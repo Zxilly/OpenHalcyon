@@ -685,27 +685,110 @@ static GWEN_A_EFFS: &[PrimitiveEffect] = &[PrimitiveEffect::ConeWave {
     applies_mark: None,
 }];
 
-static GWEN_C_EFFS: &[PrimitiveEffect] = &[PrimitiveEffect::SkillshotProjectile {
-    damage: ValueSpec::dmg3(0, [300.0, 400.0, 500.0], 2.5, 1.0, 0.0),
-    school: DamageKind::Weapon,
-    range: ValueSpec::var3("Range", [14.0; 3]),
-    speed: ValueSpec::var3("Shot Speed", [18.0; 3]),
-    radius: ValueSpec::constant(0.9),
-    piercing: true,
-    return_to_caster: false,
-    repeat_hit_mult: 1.0,
-    splash_damage: None,
-    splash_radius: 0.0,
-    stun_seconds: ValueSpec::var3("Stun Duration", [0.9, 1.2, 1.5]),
-    root_seconds: ValueSpec::zero(),
-    silence_seconds: ValueSpec::zero(),
-    slow_pct: ValueSpec::zero(),
-    slow_seconds: ValueSpec::zero(),
-    minion_mult: 0.5,
-    resets_cast_cd_on_hit: false,
-    applies_mark: None,
-    destroys_enemy_projectiles: false,
-}];
+fn gwen_b_cast(
+    ctx: &mut HeroKitContext<'_, '_>,
+    _slot: AbilitySlot,
+    rank: u8,
+    _target: CastTarget,
+) -> Result<bool, &'static str> {
+    ctx.cleanse_cc(ctx.caster);
+    let imm = ctx.eval_var(
+        "Ability__Gwen__B",
+        rank,
+        ValueSpec::var("CC Immunity Duration", [0.5; 5]),
+    );
+    let ms = ctx.eval_var(
+        "Ability__Gwen__B",
+        rank,
+        ValueSpec::var("Speed Boost Amount", [2.5, 2.8, 3.1, 3.4, 4.0]),
+    );
+    let dur = ctx.eval_var(
+        "Ability__Gwen__B",
+        rank,
+        ValueSpec::var("Speed Boost Duration", [2.2; 5]),
+    );
+    ctx.set_unstoppable(ctx.caster, imm);
+    ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, ms, dur);
+    Ok(true)
+}
+
+fn rotate_dir(dx: f32, dy: f32, deg: f32) -> (f32, f32) {
+    let rad = deg.to_radians();
+    let (s, c) = rad.sin_cos();
+    (dx * c - dy * s, dx * s + dy * c)
+}
+
+fn gwen_c_cast(
+    ctx: &mut HeroKitContext<'_, '_>,
+    slot: AbilitySlot,
+    rank: u8,
+    target: CastTarget,
+) -> Result<bool, &'static str> {
+    let range = ctx.eval_var(
+        "Ability__Gwen__C",
+        rank,
+        ValueSpec::var3("Range", [14.0; 3]),
+    );
+    let speed = ctx.eval_var(
+        "Ability__Gwen__C",
+        rank,
+        ValueSpec::var3("Shot Speed", [18.0; 3]),
+    );
+    let dmg = ctx.eval_var(
+        "Ability__Gwen__C",
+        rank,
+        ValueSpec::dmg3(0, [300.0, 400.0, 500.0], 2.5, 1.0, 0.0),
+    );
+    let stun = ctx.eval_var(
+        "Ability__Gwen__C",
+        rank,
+        ValueSpec::var3("Stun Duration", [0.9, 1.2, 1.5]),
+    );
+    let origin = ctx.caster_pos();
+    let aim = ctx.resolve_target_pos(target, range);
+    let (dx, dy) = unit_dir(origin, aim);
+    let angles: &[f32] = if ctx.talent_special() == TalentSpecial::GwenThreeCards {
+        &[-15.0, 0.0, 15.0]
+    } else {
+        &[0.0]
+    };
+    for &deg in angles {
+        let (rx, ry) = rotate_dir(dx, dy, deg);
+        let end = clamp_pos(Position {
+            x: origin.x + rx * range,
+            y: origin.y + ry * range,
+        });
+        ctx.spawn_effect(
+            KitEffectKind::Projectile {
+                ability_slot: slot.idx() as u8,
+                rank,
+                speed_per_tick: speed / TICK_HZ as f32,
+                radius: 0.9,
+                damage: dmg,
+                school: DamageSchool::Weapon,
+                piercing: true,
+                returning: false,
+                return_to_caster: false,
+                repeat_mult: 1.0,
+                splash_damage: 0.0,
+                splash_radius: 0.0,
+                stun_ticks: seconds_to_ticks(stun),
+                root_ticks: 0,
+                silence_ticks: 0,
+                slow_pct: 0.0,
+                slow_ticks: 0,
+                minion_mult: 0.5,
+                resets_cd_on_hit: false,
+                applies_mark: None,
+                destroys_projectiles: false,
+                hit_actors: Vec::new(),
+            },
+            origin,
+            end,
+        );
+    }
+    Ok(true)
+}
 
 pub(super) static GWEN: HeroKitSpec = HeroKitSpec {
     hero_id: "Gwen",
@@ -733,6 +816,7 @@ pub(super) static GWEN: HeroKitSpec = HeroKitSpec {
         targeting: CastTargeting::InstantSelf,
         cooldown: ValueSpec::var("Cooldown", [19.0, 17.0, 15.0, 13.0, 10.0]),
         cost: ValueSpec::var("Energy Cost", [60.0, 65.0, 70.0, 75.0, 80.0]),
+        custom_exec: Some(gwen_b_cast),
         ..AbilityKitSpec::DEFAULT
     },
     c: AbilityKitSpec {
@@ -743,7 +827,7 @@ pub(super) static GWEN: HeroKitSpec = HeroKitSpec {
         range: ValueSpec::var3("Range", [14.0; 3]),
         cooldown: ValueSpec::var3("Cooldown", [90.0, 75.0, 60.0]),
         cost: ValueSpec::var3("Energy Cost", [100.0, 85.0, 70.0]),
-        effects: GWEN_C_EFFS,
+        custom_exec: Some(gwen_c_cast),
         ..AbilityKitSpec::DEFAULT
     },
     ..HeroKitSpec::DEFAULT
@@ -915,6 +999,66 @@ fn idris_c_leap(
     Ok(true)
 }
 
+fn idris_b_cast(
+    ctx: &mut HeroKitContext<'_, '_>,
+    slot: AbilitySlot,
+    rank: u8,
+    target: CastTarget,
+) -> Result<bool, &'static str> {
+    let range = 11.0;
+    let dmg = ctx.eval_var(
+        "Ability__Idris__B",
+        rank,
+        ValueSpec::dmg(0, [60.0, 110.0, 160.0, 210.0, 260.0], 1.0, 0.8, 0.0),
+    );
+    let origin = ctx.caster_pos();
+    let aim = ctx.resolve_target_pos(target, range);
+    let (dx, dy) = unit_dir(origin, aim);
+    let (angles, single) = if ctx.talent_special() == TalentSpecial::IdrisTripleChakram {
+        let ang = ctx.talent_mod("ANGLE_MODIFIER").unwrap_or(25.0);
+        ([-ang, 0.0, ang], false)
+    } else {
+        ([0.0, 0.0, 0.0], true)
+    };
+    let slice = if single { &angles[..1] } else { &angles[..] };
+    for &deg in slice {
+        let (rx, ry) = rotate_dir(dx, dy, deg);
+        let end = clamp_pos(Position {
+            x: origin.x + rx * range,
+            y: origin.y + ry * range,
+        });
+        ctx.spawn_effect(
+            KitEffectKind::Projectile {
+                ability_slot: slot.idx() as u8,
+                rank,
+                speed_per_tick: 16.0 / TICK_HZ as f32,
+                radius: 1.0,
+                damage: dmg,
+                school: DamageSchool::Crystal,
+                piercing: true,
+                returning: false,
+                return_to_caster: true,
+                repeat_mult: 0.5,
+                splash_damage: 0.0,
+                splash_radius: 0.0,
+                stun_ticks: 0,
+                root_ticks: 0,
+                silence_ticks: 0,
+                slow_pct: 0.0,
+                slow_ticks: 0,
+                minion_mult: 0.7,
+                resets_cd_on_hit: false,
+                applies_mark: None,
+                destroys_projectiles: false,
+                hit_actors: Vec::new(),
+            },
+            origin,
+            end,
+        );
+    }
+    Ok(true)
+}
+
 pub(super) static IDRIS: HeroKitSpec = HeroKitSpec {
     hero_id: "Idris",
     type_id: 273,
@@ -944,6 +1088,7 @@ pub(super) static IDRIS: HeroKitSpec = HeroKitSpec {
         range: ValueSpec::constant(11.0),
         cooldown: ValueSpec::var("Cooldown", [8.5, 8.0, 7.5, 7.0, 5.0]),
         cost: ValueSpec::var("Alt Energy Cost", [30.0; 5]),
+        custom_exec: Some(idris_b_cast),
         ..AbilityKitSpec::DEFAULT
     },
     c: AbilityKitSpec {
@@ -1246,27 +1391,37 @@ fn kestrel_b_cast(
     Ok(true)
 }
 
-static KESTREL_C_EFFS: &[PrimitiveEffect] = &[PrimitiveEffect::SkillshotProjectile {
-    damage: ValueSpec::var3_scaled("Damage", [600.0, 800.0, 1000.0], 1.8),
-    school: DamageKind::Weapon,
-    range: ValueSpec::constant(200.0),
-    speed: ValueSpec::constant(45.0),
-    radius: ValueSpec::constant(1.2),
-    piercing: false,
-    return_to_caster: false,
-    repeat_hit_mult: 1.0,
-    splash_damage: None,
-    splash_radius: 0.0,
-    stun_seconds: ValueSpec::zero(),
-    root_seconds: ValueSpec::zero(),
-    silence_seconds: ValueSpec::zero(),
-    slow_pct: ValueSpec::zero(),
-    slow_seconds: ValueSpec::zero(),
-    minion_mult: 0.5,
-    resets_cast_cd_on_hit: false,
-    applies_mark: None,
-    destroys_enemy_projectiles: false,
-}];
+fn kestrel_c_cast(
+    ctx: &mut HeroKitContext<'_, '_>,
+    slot: AbilitySlot,
+    rank: u8,
+    target: CastTarget,
+) -> Result<bool, &'static str> {
+    let piercing = ctx.talent_special() == TalentSpecial::KestrelUltPierces;
+    let eff = [PrimitiveEffect::SkillshotProjectile {
+        damage: ValueSpec::var3_scaled("Damage", [600.0, 800.0, 1000.0], 1.8),
+        school: DamageKind::Weapon,
+        range: ValueSpec::constant(200.0),
+        speed: ValueSpec::constant(45.0),
+        radius: ValueSpec::constant(1.2),
+        piercing,
+        return_to_caster: false,
+        repeat_hit_mult: 1.0,
+        splash_damage: None,
+        splash_radius: 0.0,
+        stun_seconds: ValueSpec::zero(),
+        root_seconds: ValueSpec::zero(),
+        silence_seconds: ValueSpec::zero(),
+        slow_pct: ValueSpec::zero(),
+        slow_seconds: ValueSpec::zero(),
+        minion_mult: 0.5,
+        resets_cast_cd_on_hit: false,
+        applies_mark: None,
+        destroys_enemy_projectiles: false,
+    }];
+    ctx.exec_primitives("Ability__Kestrel__C", slot, rank, target, &eff);
+    Ok(true)
+}
 
 pub(super) static KESTREL: HeroKitSpec = HeroKitSpec {
     hero_id: "Kestrel",
@@ -1308,7 +1463,7 @@ pub(super) static KESTREL: HeroKitSpec = HeroKitSpec {
         range: ValueSpec::constant(200.0),
         cooldown: ValueSpec::var3("Cooldown", [50.0, 40.0, 30.0]),
         cost: ValueSpec::var3("Energy Cost", [140.0, 155.0, 170.0]),
-        effects: KESTREL_C_EFFS,
+        custom_exec: Some(kestrel_c_cast),
         ..AbilityKitSpec::DEFAULT
     },
     ..HeroKitSpec::DEFAULT
@@ -1698,7 +1853,7 @@ fn miho_a_cast(
         ValueSpec::dmg(0, [30.0, 50.0, 70.0, 90.0, 130.0], 0.0, 0.0, 1.0),
     ) * ctx.talent_dmg_mult(slot);
     for j in ctx.enemies_in_radius(lerp_pos(origin, goal, 0.5), 5.0, false) {
-        ctx.deal_damage(j, dmg, DamageSchool::Weapon, 0.0, false);
+        ctx.deal_damage(j, dmg, DamageSchool::Weapon, 0.0, true);
         miho_apply_keen_eye(ctx, j, 1);
     }
     Ok(true)
@@ -2109,6 +2264,36 @@ fn ringo_perk_kill(
     }
 }
 
+fn ringo_perk_attack(
+    ctx: &mut HeroKitContext<'_, '_>,
+    target_idx: usize,
+    base_damage: f32,
+    _was_crit: bool,
+) -> (f32, DamageSchool) {
+    if ctx.talent_special() == TalentSpecial::RingoSplitShotB {
+        let e = &ctx.room.entities[ctx.caster];
+        let b_active = e.status.haste_until > ctx.tick
+            || e.hero_kit.as_deref().is_some_and(|k| {
+                k.buffs
+                    .iter()
+                    .any(|b| b.stat == BuffStatKind::AttackSpeed && ctx.tick < b.until)
+            });
+        if b_active {
+            let search_r = ctx.talent_mod("SEARCH_RANGE").unwrap_or(4.0);
+            let mult = ctx.talent_mod("DAMAGE_MODIFIER").unwrap_or(0.875);
+            let tpos = ctx.room.entities[target_idx].position;
+            if let Some(sec) = ctx
+                .enemies_in_radius(tpos, search_r, false)
+                .into_iter()
+                .find(|&j| j != target_idx)
+            {
+                ctx.deal_damage(sec, base_damage * mult, DamageSchool::Weapon, 0.0, false);
+            }
+        }
+    }
+    (0.0, DamageSchool::Weapon)
+}
+
 fn ringo_c_cast(
     ctx: &mut HeroKitContext<'_, '_>,
     slot: AbilitySlot,
@@ -2221,6 +2406,7 @@ pub(super) static RINGO: HeroKitSpec = HeroKitSpec {
     resource: ResourceKind::Energy,
     perk: HeroicPerkSpec {
         id: "Perk__Ringo",
+        on_basic_attack: Some(ringo_perk_attack),
         on_kill_assist: Some(ringo_perk_kill),
         ..HeroicPerkSpec::DEFAULT
     },
@@ -2267,7 +2453,7 @@ pub(super) static RINGO: HeroKitSpec = HeroKitSpec {
 fn saw_perk_attack(
     ctx: &mut HeroKitContext<'_, '_>,
     target_idx: usize,
-    _base_damage: f32,
+    base_damage: f32,
     _was_crit: bool,
 ) -> (f32, DamageSchool) {
     let stacks = ctx.add_mark(ctx.caster, marks::SPIN_UP, 1, 12, 3.5);
@@ -2287,6 +2473,37 @@ fn saw_perk_attack(
             -0.05 * f32::from(stacks),
             3.5,
         );
+    }
+    if ctx.talent_special() == TalentSpecial::SawPiercingBasics {
+        let dmg_mod = ctx.talent_mod("DAMAGE_MODIFIER").unwrap_or(0.9);
+        let origin = ctx.caster_pos();
+        let tpos = ctx.room.entities[target_idx].position;
+        let (dx, dy) = unit_dir(origin, tpos);
+        let pierce_range = ctx.room.entities[ctx.caster].stats.range
+            + ctx.room.kit_bonus_stats(ctx.caster).attack_range
+            + 2.0;
+        let ray_end = clamp_pos(Position {
+            x: origin.x + dx * pierce_range,
+            y: origin.y + dy * pierce_range,
+        });
+        let caster_team = ctx.caster_team();
+        let pierced: Vec<usize> = ctx
+            .room
+            .entities
+            .iter()
+            .enumerate()
+            .filter_map(|(j, e)| {
+                (j != target_idx
+                    && e.team != caster_team
+                    && e.hp > 0.0
+                    && matches!(e.kind, Kind::Hero | Kind::Neutral | Kind::Minion)
+                    && crate::combat::line_distance(e.position, origin, ray_end) <= 1.2)
+                    .then_some(j)
+            })
+            .collect();
+        for pj in pierced {
+            ctx.deal_damage(pj, base_damage * dmg_mod, DamageSchool::Weapon, 0.0, false);
+        }
     }
     // Mad Cannon ammo check on C charges when C is learned.
     let mut bonus = 0.0;
@@ -3205,7 +3422,7 @@ fn vox_a_cast(
         });
     if let Some(j) = nearest {
         for _ in 0..2 {
-            ctx.deal_damage(j, shot_dmg, DamageSchool::Weapon, 0.0, false);
+            ctx.deal_damage(j, shot_dmg, DamageSchool::Weapon, 0.0, true);
             vox_resonance_bounce(ctx, j);
         }
     }
@@ -3494,19 +3711,33 @@ fn ylva_b_cast(
     Ok(true)
 }
 
-const YLVA_C_EFFECTS: &[PrimitiveEffect] = &[PrimitiveEffect::TrapZone {
-    arm_delay: ValueSpec::var3("ArmDuration", [2.0; 3]),
-    duration: ValueSpec::var3("TrapDuration", [60.0; 3]),
-    trigger_radius: ValueSpec::var3("TrapTriggerRadius", [2.5; 3]),
-    blast_radius: ValueSpec::var3("ExplosionRadius", [6.0; 3]),
-    damage: ValueSpec::dmg3(0, [300.0, 450.0, 600.0], 1.5, 0.0, 0.0),
-    school: DamageKind::Crystal,
-    root_seconds: ValueSpec::var3("RootDuration", [1.6, 1.8, 2.0]),
-    stun_seconds: ValueSpec::zero(),
-    slow_pct: ValueSpec::zero(),
-    max_traps: 1,
-    reveals_enemies: true,
-}];
+fn ylva_c_cast(
+    ctx: &mut HeroKitContext<'_, '_>,
+    slot: AbilitySlot,
+    rank: u8,
+    target: CastTarget,
+) -> Result<bool, &'static str> {
+    let max_traps = if ctx.talent_special() == TalentSpecial::YlvaThreeBindingMines {
+        ctx.talent_mod("TRAP_LIMIT").unwrap_or(3.0).round().max(1.0) as u8
+    } else {
+        1
+    };
+    let eff = [PrimitiveEffect::TrapZone {
+        arm_delay: ValueSpec::var3("ArmDuration", [2.0; 3]),
+        duration: ValueSpec::var3("TrapDuration", [60.0; 3]),
+        trigger_radius: ValueSpec::var3("TrapTriggerRadius", [2.5; 3]),
+        blast_radius: ValueSpec::var3("ExplosionRadius", [6.0; 3]),
+        damage: ValueSpec::dmg3(0, [300.0, 450.0, 600.0], 1.5, 0.0, 0.0),
+        school: DamageKind::Crystal,
+        root_seconds: ValueSpec::var3("RootDuration", [1.6, 1.8, 2.0]),
+        stun_seconds: ValueSpec::zero(),
+        slow_pct: ValueSpec::zero(),
+        max_traps,
+        reveals_enemies: true,
+    }];
+    ctx.exec_primitives("Ability__Ylva__C", slot, rank, target, &eff);
+    Ok(true)
+}
 
 pub(super) static YLVA: HeroKitSpec = HeroKitSpec {
     hero_id: "Ylva",
@@ -3549,7 +3780,7 @@ pub(super) static YLVA: HeroKitSpec = HeroKitSpec {
         cost: ValueSpec::var3("Energy Cost", [50.0, 60.0, 70.0]),
         charges: ValueSpec::constant(1.0),
         between_charges_cd: ValueSpec::constant(1.0),
-        effects: YLVA_C_EFFECTS,
+        custom_exec: Some(ylva_c_cast),
         ..AbilityKitSpec::DEFAULT
     },
     ..HeroKitSpec::DEFAULT

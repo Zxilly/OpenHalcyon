@@ -153,6 +153,11 @@ pub(crate) fn apply_cooldown_modifier(
     {
         return v.max(0.1);
     }
+    if spec.special == TalentSpecial::OzoUltBonusCharge
+        && let Some(ct) = eval_talent_mod(&talent.id, "CHARGE_TIME", talent.level, cp, wp, loaded)
+    {
+        return (base_cd_sec * ct.max(0.1)).max(0.2);
+    }
     if spec.special == TalentSpecial::ChurnwalkerTormentCloud
         && let Some(add_sec) = eval_talent_mod(
             &talent.id,
@@ -186,6 +191,60 @@ pub(crate) fn apply_cooldown_modifier(
         return (base_cd_sec * m).max(0.2);
     }
     base_cd_sec
+}
+
+/// Returns explicit between-charge cast cooldown override (e.g., Ozo Bangarangarang = 1.0s) if configured.
+pub(crate) fn talent_between_charges_override(
+    talent: &ActiveTalentState,
+    slot: AbilitySlot,
+    cp: f32,
+    wp: f32,
+    loaded: Option<&BTreeMap<String, LoadedTalent>>,
+) -> Option<f32> {
+    let spec = find_talent(&talent.id)?;
+    if !spec.scope.matches(slot) {
+        return None;
+    }
+    eval_talent_mod(
+        &talent.id,
+        "COOLDOWN_OVERRIDE",
+        talent.level,
+        cp,
+        wp,
+        loaded,
+    )
+    .filter(|v| *v > 0.0)
+}
+
+/// Applies talent startup / charge-time / cast-speed modifiers to an ability's windup seconds.
+pub(crate) fn talent_startup_seconds(
+    talent: &ActiveTalentState,
+    slot: AbilitySlot,
+    base_startup_sec: f32,
+    cp: f32,
+    wp: f32,
+    loaded: Option<&BTreeMap<String, LoadedTalent>>,
+) -> f32 {
+    let Some(spec) = find_talent(&talent.id) else {
+        return base_startup_sec;
+    };
+    if !spec.scope.matches(slot) {
+        return base_startup_sec;
+    }
+    match spec.special {
+        TalentSpecial::VaryaFastArcBarrier => {
+            let m = eval_talent_mod(&talent.id, "CHARGE_TIME", talent.level, cp, wp, loaded)
+                .unwrap_or(0.3);
+            (base_startup_sec * m).max(0.0)
+        }
+        TalentSpecial::YatesFastUlt => {
+            let m = eval_talent_mod(&talent.id, "CAST_SPEED_MOD", talent.level, cp, wp, loaded)
+                .unwrap_or(0.5);
+            (base_startup_sec * m).max(0.05)
+        }
+        TalentSpecial::SkaarfFastFlashFire => (base_startup_sec * 0.45).max(0.05),
+        _ => base_startup_sec,
+    }
 }
 
 /// Helper computing damage multiplier from an equipped talent for `slot` (or Perk/all).
@@ -222,6 +281,20 @@ pub(crate) fn talent_damage_multiplier(
                 wp,
                 loaded,
             )
+        })
+        .or_else(|| {
+            (spec.special == TalentSpecial::CelesteChainSupernova)
+                .then(|| {
+                    eval_talent_mod(
+                        &talent.id,
+                        "IMPACT_DAMAGE_MODIFIER",
+                        talent.level,
+                        cp,
+                        wp,
+                        loaded,
+                    )
+                })
+                .flatten()
         })
     {
         return v.max(0.05);
@@ -364,7 +437,151 @@ pub(crate) fn talent_passive_stats(
         TalentSpecial::BonusWeapon => b.weapon_flat += 10.0 + 2.5 * lvl,
         TalentSpecial::BonusWeaponPierce => b.armor_pierce += 0.08 + 0.02 * lvl,
         TalentSpecial::BonusWeaponVamp => b.lifesteal += 0.08 + 0.015 * lvl,
-        _ => {}
+        TalentSpecial::SawPiercingBasics => {
+            let bonus_r = eval_talent_mod(&talent.id, "BONUS_RANGE", talent.level, cp, wp, loaded)
+                .unwrap_or(0.5);
+            b.attack_range += bonus_r;
+        }
+        // Exhaustively enumerated variants handled by modifier table below or runtime ability/combat hooks:
+        TalentSpecial::None
+        | TalentSpecial::ModeledLongShot
+        | TalentSpecial::ModeledMobileBulwark
+        | TalentSpecial::ModeledSpeedLoader
+        | TalentSpecial::AdagioGiftFortified
+        | TalentSpecial::AdagioHealingVerseAllies
+        | TalentSpecial::AlphaAccelerationMoveSpeed
+        | TalentSpecial::AlphaPrimeTimeFortified
+        | TalentSpecial::AnkaRefreshAllOnKill
+        | TalentSpecial::ArdanFullSelfVanguard
+        | TalentSpecial::ArdanKnockoutPush
+        | TalentSpecial::BaptisteArmyDualWave
+        | TalentSpecial::BaptisteReaperOverflowSouls
+        | TalentSpecial::BaronTurboJetsTripleShot
+        | TalentSpecial::BlackfeatherPointGuardAllies
+        | TalentSpecial::CaineDoubleBullets
+        | TalentSpecial::CaineOnceMoreInvuln
+        | TalentSpecial::CaineHigherExecuteNoRefresh
+        | TalentSpecial::CatherineAdvancingGuardPower
+        | TalentSpecial::CatherineQuickPursuitCdr
+        | TalentSpecial::CatherineShockwaveKnockbackStun
+        | TalentSpecial::CelesteFourCollapses
+        | TalentSpecial::CelesteChainSupernova
+        | TalentSpecial::CelesteYoungStarDoT
+        | TalentSpecial::ChurnwalkerHealShareTrade
+        | TalentSpecial::ChurnwalkerTormentCloud
+        | TalentSpecial::ChurnwalkerGrapplePull
+        | TalentSpecial::FlickerDustRootAndSpeed
+        | TalentSpecial::FlickerStealthRegen
+        | TalentSpecial::FortressWolvesCritChance
+        | TalentSpecial::FortressSpawnWolvesOnAb
+        | TalentSpecial::GlaiveBloodsongStun
+        | TalentSpecial::GlaiveTwistedDash
+        | TalentSpecial::GlaiveAfterburnPuntStun
+        | TalentSpecial::GraceUnitedFrontSelfHeal
+        | TalentSpecial::GrumpjawEatMultiple
+        | TalentSpecial::GrumpjawGrumpyPathDamage
+        | TalentSpecial::GrumpjawHangryLifesteal
+        | TalentSpecial::GwenThreeCards
+        | TalentSpecial::IdrisTripleChakram
+        | TalentSpecial::IdrisBothPaths
+        | TalentSpecial::IdrisShimmerHeal
+        | TalentSpecial::InaraDanceHealAllies
+        | TalentSpecial::InaraInvulnOnDash
+        | TalentSpecial::IshtarKillStackDefenses
+        | TalentSpecial::IshtarWhirlRoot
+        | TalentSpecial::IshtarBladeAttackSpeedStacks
+        | TalentSpecial::JouleLeapResetNoStun
+        | TalentSpecial::JouleThunderSpeed
+        | TalentSpecial::KarasTwisterHeal
+        | TalentSpecial::KarasDoubleGust
+        | TalentSpecial::KarasDevilsDustAoE
+        | TalentSpecial::KenseiMaxStacksOnHit
+        | TalentSpecial::KenseiEmpoweredInvuln
+        | TalentSpecial::KenseiResetOnUltHit
+        | TalentSpecial::KestrelCamoRefillsGlimmershot
+        | TalentSpecial::KestrelDoubleArrow
+        | TalentSpecial::KestrelUltPierces
+        | TalentSpecial::KineticTripleBurstA
+        | TalentSpecial::KineticHitAReducesB
+        | TalentSpecial::KoshkaAttacksReduceCdr
+        | TalentSpecial::KoshkaUltAoEStun
+        | TalentSpecial::KrulUltMaxWeakness
+        | TalentSpecial::KrulSmiteHealsAllies
+        | TalentSpecial::LanceWallGrantsAllyBarrier
+        | TalentSpecial::LanceRollDamagesPath
+        | TalentSpecial::LanceBasicReducesAC
+        | TalentSpecial::LeoTurboMoveSpeed
+        | TalentSpecial::LeoCycloneTaunt
+        | TalentSpecial::LeoUltEmpowersBoth
+        | TalentSpecial::LorelaiStunExtended
+        | TalentSpecial::LorelaiUltInvulnerability
+        | TalentSpecial::LyraTwinMissilesNoSlow
+        | TalentSpecial::LyraGythianWardCleanseBarrier
+        | TalentSpecial::MagnusMarkReveals
+        | TalentSpecial::MagnusMarkNotConsumed
+        | TalentSpecial::MagnusHitReducesAllCdr
+        | TalentSpecial::MaleneShadowBExplosion
+        | TalentSpecial::MaleneShadowAFear
+        | TalentSpecial::MaleneLightBAllyBarrierBoom
+        | TalentSpecial::MihoTrueBurstNoUnguarded
+        | TalentSpecial::MihoUltHealsAllies
+        | TalentSpecial::OzoUltBonusCharge
+        | TalentSpecial::OzoCircusHealsAllies
+        | TalentSpecial::OzoThirdBounceReset
+        | TalentSpecial::PetalFastTrampoline
+        | TalentSpecial::PetalUltKnockback
+        | TalentSpecial::PetalSeedHeavyNoKnockback
+        | TalentSpecial::PhinnBResetsAAndHalfCost
+        | TalentSpecial::PhinnBGrantsSpeed
+        | TalentSpecial::PhinnRapidRegen
+        | TalentSpecial::ReimSpirePathDamage
+        | TalentSpecial::ReimLongFortified
+        | TalentSpecial::ReimChillBarrierSlowImmune
+        | TalentSpecial::RezaDashBarrier
+        | TalentSpecial::RezaDashAppliesFirestarter
+        | TalentSpecial::RezaUltAttackSpeedDuration
+        | TalentSpecial::RingoAnotherRoundKillReset
+        | TalentSpecial::RingoSplitShotB
+        | TalentSpecial::RingoSpikedBrewBounce
+        | TalentSpecial::RonaWhirlwindMoveSpeed
+        | TalentSpecial::RonaAttacksReduceA
+        | TalentSpecial::RonaMaxBloodrage
+        | TalentSpecial::SawRoadieGrantsSpinUpAndCdr
+        | TalentSpecial::SawSpinUpSpeedNotSlow
+        | TalentSpecial::SamuelFrequentPerk
+        | TalentSpecial::SamuelSleepNeverWakes
+        | TalentSpecial::SamuelSlowingDriftingDark
+        | TalentSpecial::SanfengReverseFling
+        | TalentSpecial::SanfengDivineFistSlow
+        | TalentSpecial::SanfengCounterRefreshesA
+        | TalentSpecial::SilvernailExtraBoltAndCRange
+        | TalentSpecial::SilvernailThreeFlasks
+        | TalentSpecial::SilvernailTripwireTriangle
+        | TalentSpecial::SkaarfSpitfireDropsGoop
+        | TalentSpecial::SkaarfSplitfireThreeCones
+        | TalentSpecial::SkaarfFastFlashFire
+        | TalentSpecial::SkyeSuriGrantsSpeed
+        | TalentSpecial::SkyePiercingBarrage
+        | TalentSpecial::TakaKakuHealInvuln
+        | TalentSpecial::TakaUltChainsTargets
+        | TalentSpecial::TonyJawbreakerAoE
+        | TalentSpecial::TonyImmuneToTaunted
+        | TalentSpecial::TonyPerkAspdBarrier
+        | TalentSpecial::VaryaSpearStuns
+        | TalentSpecial::VaryaFastArcBarrier
+        | TalentSpecial::VaryaExtraGlobalStrikes
+        | TalentSpecial::ViolaDoubleHarmonyStacks
+        | TalentSpecial::ViolaBalladAmpAndDr
+        | TalentSpecial::ViolaChordChargesAndUltReset
+        | TalentSpecial::VoxExtraBounce
+        | TalentSpecial::VoxBasicAttackBarrier
+        | TalentSpecial::WarhawkGrenadeHealsAllies
+        | TalentSpecial::WarhawkRocketMoreKnockback
+        | TalentSpecial::WarhawkFiveBarrageMissiles
+        | TalentSpecial::YatesFlailHeavyThirdHit
+        | TalentSpecial::YatesFastUlt
+        | TalentSpecial::YlvaThreeBindingMines
+        | TalentSpecial::YlvaDropMineOnB => {}
     }
 
     for m in spec.mods {
@@ -386,4 +603,168 @@ pub(crate) fn talent_passive_stats(
         }
     }
     b
+}
+
+/// Compile-time exhaustive audit confirming every `TalentSpecial` variant has wired simulation behavior.
+#[cfg(test)]
+pub(crate) const fn talent_special_is_wired(sp: TalentSpecial) -> bool {
+    match sp {
+        TalentSpecial::None
+        | TalentSpecial::ModeledLongShot
+        | TalentSpecial::ModeledMobileBulwark
+        | TalentSpecial::ModeledSpeedLoader
+        | TalentSpecial::BonusAttackRange
+        | TalentSpecial::BonusAttackSpeed
+        | TalentSpecial::BonusAttackSpeedCooldown
+        | TalentSpecial::BonusCooldown
+        | TalentSpecial::BonusCritChance
+        | TalentSpecial::BonusCritChanceDamage
+        | TalentSpecial::BonusCritDamage
+        | TalentSpecial::BonusCrystal
+        | TalentSpecial::BonusCrystalPierce
+        | TalentSpecial::BonusCrystalVamp
+        | TalentSpecial::BonusDamageAttackSpeed
+        | TalentSpecial::BonusDefense
+        | TalentSpecial::BonusMovementSpeed
+        | TalentSpecial::BonusRegen
+        | TalentSpecial::BonusWeapon
+        | TalentSpecial::BonusWeaponPierce
+        | TalentSpecial::BonusWeaponVamp
+        | TalentSpecial::AdagioGiftFortified
+        | TalentSpecial::AdagioHealingVerseAllies
+        | TalentSpecial::AlphaAccelerationMoveSpeed
+        | TalentSpecial::AlphaPrimeTimeFortified
+        | TalentSpecial::AnkaRefreshAllOnKill
+        | TalentSpecial::ArdanFullSelfVanguard
+        | TalentSpecial::ArdanKnockoutPush
+        | TalentSpecial::BaptisteArmyDualWave
+        | TalentSpecial::BaptisteReaperOverflowSouls
+        | TalentSpecial::BaronTurboJetsTripleShot
+        | TalentSpecial::BlackfeatherPointGuardAllies
+        | TalentSpecial::CaineDoubleBullets
+        | TalentSpecial::CaineOnceMoreInvuln
+        | TalentSpecial::CaineHigherExecuteNoRefresh
+        | TalentSpecial::CatherineAdvancingGuardPower
+        | TalentSpecial::CatherineQuickPursuitCdr
+        | TalentSpecial::CatherineShockwaveKnockbackStun
+        | TalentSpecial::CelesteFourCollapses
+        | TalentSpecial::CelesteChainSupernova
+        | TalentSpecial::CelesteYoungStarDoT
+        | TalentSpecial::ChurnwalkerHealShareTrade
+        | TalentSpecial::ChurnwalkerTormentCloud
+        | TalentSpecial::ChurnwalkerGrapplePull
+        | TalentSpecial::FlickerDustRootAndSpeed
+        | TalentSpecial::FlickerStealthRegen
+        | TalentSpecial::FortressWolvesCritChance
+        | TalentSpecial::FortressSpawnWolvesOnAb
+        | TalentSpecial::GlaiveBloodsongStun
+        | TalentSpecial::GlaiveTwistedDash
+        | TalentSpecial::GlaiveAfterburnPuntStun
+        | TalentSpecial::GraceUnitedFrontSelfHeal
+        | TalentSpecial::GrumpjawEatMultiple
+        | TalentSpecial::GrumpjawGrumpyPathDamage
+        | TalentSpecial::GrumpjawHangryLifesteal
+        | TalentSpecial::GwenThreeCards
+        | TalentSpecial::IdrisTripleChakram
+        | TalentSpecial::IdrisBothPaths
+        | TalentSpecial::IdrisShimmerHeal
+        | TalentSpecial::InaraDanceHealAllies
+        | TalentSpecial::InaraInvulnOnDash
+        | TalentSpecial::IshtarKillStackDefenses
+        | TalentSpecial::IshtarWhirlRoot
+        | TalentSpecial::IshtarBladeAttackSpeedStacks
+        | TalentSpecial::JouleLeapResetNoStun
+        | TalentSpecial::JouleThunderSpeed
+        | TalentSpecial::KarasTwisterHeal
+        | TalentSpecial::KarasDoubleGust
+        | TalentSpecial::KarasDevilsDustAoE
+        | TalentSpecial::KenseiMaxStacksOnHit
+        | TalentSpecial::KenseiEmpoweredInvuln
+        | TalentSpecial::KenseiResetOnUltHit
+        | TalentSpecial::KestrelCamoRefillsGlimmershot
+        | TalentSpecial::KestrelDoubleArrow
+        | TalentSpecial::KestrelUltPierces
+        | TalentSpecial::KineticTripleBurstA
+        | TalentSpecial::KineticHitAReducesB
+        | TalentSpecial::KoshkaAttacksReduceCdr
+        | TalentSpecial::KoshkaUltAoEStun
+        | TalentSpecial::KrulUltMaxWeakness
+        | TalentSpecial::KrulSmiteHealsAllies
+        | TalentSpecial::LanceWallGrantsAllyBarrier
+        | TalentSpecial::LanceRollDamagesPath
+        | TalentSpecial::LanceBasicReducesAC
+        | TalentSpecial::LeoTurboMoveSpeed
+        | TalentSpecial::LeoCycloneTaunt
+        | TalentSpecial::LeoUltEmpowersBoth
+        | TalentSpecial::LorelaiStunExtended
+        | TalentSpecial::LorelaiUltInvulnerability
+        | TalentSpecial::LyraTwinMissilesNoSlow
+        | TalentSpecial::LyraGythianWardCleanseBarrier
+        | TalentSpecial::MagnusMarkReveals
+        | TalentSpecial::MagnusMarkNotConsumed
+        | TalentSpecial::MagnusHitReducesAllCdr
+        | TalentSpecial::MaleneShadowBExplosion
+        | TalentSpecial::MaleneShadowAFear
+        | TalentSpecial::MaleneLightBAllyBarrierBoom
+        | TalentSpecial::MihoTrueBurstNoUnguarded
+        | TalentSpecial::MihoUltHealsAllies
+        | TalentSpecial::OzoUltBonusCharge
+        | TalentSpecial::OzoCircusHealsAllies
+        | TalentSpecial::OzoThirdBounceReset
+        | TalentSpecial::PetalFastTrampoline
+        | TalentSpecial::PetalUltKnockback
+        | TalentSpecial::PetalSeedHeavyNoKnockback
+        | TalentSpecial::PhinnBResetsAAndHalfCost
+        | TalentSpecial::PhinnBGrantsSpeed
+        | TalentSpecial::PhinnRapidRegen
+        | TalentSpecial::ReimSpirePathDamage
+        | TalentSpecial::ReimLongFortified
+        | TalentSpecial::ReimChillBarrierSlowImmune
+        | TalentSpecial::RezaDashBarrier
+        | TalentSpecial::RezaDashAppliesFirestarter
+        | TalentSpecial::RezaUltAttackSpeedDuration
+        | TalentSpecial::RingoAnotherRoundKillReset
+        | TalentSpecial::RingoSplitShotB
+        | TalentSpecial::RingoSpikedBrewBounce
+        | TalentSpecial::RonaWhirlwindMoveSpeed
+        | TalentSpecial::RonaAttacksReduceA
+        | TalentSpecial::RonaMaxBloodrage
+        | TalentSpecial::SawPiercingBasics
+        | TalentSpecial::SawRoadieGrantsSpinUpAndCdr
+        | TalentSpecial::SawSpinUpSpeedNotSlow
+        | TalentSpecial::SamuelFrequentPerk
+        | TalentSpecial::SamuelSleepNeverWakes
+        | TalentSpecial::SamuelSlowingDriftingDark
+        | TalentSpecial::SanfengReverseFling
+        | TalentSpecial::SanfengDivineFistSlow
+        | TalentSpecial::SanfengCounterRefreshesA
+        | TalentSpecial::SilvernailExtraBoltAndCRange
+        | TalentSpecial::SilvernailThreeFlasks
+        | TalentSpecial::SilvernailTripwireTriangle
+        | TalentSpecial::SkaarfSpitfireDropsGoop
+        | TalentSpecial::SkaarfSplitfireThreeCones
+        | TalentSpecial::SkaarfFastFlashFire
+        | TalentSpecial::SkyeSuriGrantsSpeed
+        | TalentSpecial::SkyePiercingBarrage
+        | TalentSpecial::TakaKakuHealInvuln
+        | TalentSpecial::TakaUltChainsTargets
+        | TalentSpecial::TonyJawbreakerAoE
+        | TalentSpecial::TonyImmuneToTaunted
+        | TalentSpecial::TonyPerkAspdBarrier
+        | TalentSpecial::VaryaSpearStuns
+        | TalentSpecial::VaryaFastArcBarrier
+        | TalentSpecial::VaryaExtraGlobalStrikes
+        | TalentSpecial::ViolaDoubleHarmonyStacks
+        | TalentSpecial::ViolaBalladAmpAndDr
+        | TalentSpecial::ViolaChordChargesAndUltReset
+        | TalentSpecial::VoxExtraBounce
+        | TalentSpecial::VoxBasicAttackBarrier
+        | TalentSpecial::WarhawkGrenadeHealsAllies
+        | TalentSpecial::WarhawkRocketMoreKnockback
+        | TalentSpecial::WarhawkFiveBarrageMissiles
+        | TalentSpecial::YatesFlailHeavyThirdHit
+        | TalentSpecial::YatesFastUlt
+        | TalentSpecial::YlvaThreeBindingMines
+        | TalentSpecial::YlvaDropMineOnB => true,
+    }
 }

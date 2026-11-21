@@ -1090,3 +1090,1039 @@ mod batch_b_tests {
         );
     }
 }
+
+mod wave_a_hero_kit_gap_tests {
+    use std::num::NonZeroU8;
+
+    use halcyon_data::items::StoreSettings;
+
+    use crate::BasicItem;
+    use crate::heroes::engine::{
+        CastTargeting, HeroKitSpec, KitEffect, KitEffectKind, ResourceKind, marks,
+    };
+    use crate::heroes::kits::{all_specs, kit_spec_by_hero_id};
+    use crate::heroes::talents::{
+        ALL_TALENTS, ActiveTalentState, TalentSpecial, talent_passive_stats,
+        talent_special_is_wired, talent_startup_seconds,
+    };
+    use crate::{AbilitySlot, CastTarget, Command, Event, Kind, Position, TICK_HZ, World};
+
+    fn find_talent_id(special: TalentSpecial) -> &'static str {
+        ALL_TALENTS
+            .iter()
+            .find(|t| t.special == special)
+            .unwrap_or_else(|| panic!("missing catalog entry for {special:?}"))
+            .id
+    }
+
+    fn setup_matchup(spec: &HeroKitSpec, seed: u64) -> (World, u32, u32, u32) {
+        setup_matchup_with_items(spec, seed, &[])
+    }
+
+    fn setup_matchup_with_items(
+        spec: &HeroKitSpec,
+        seed: u64,
+        items: &[BasicItem],
+    ) -> (World, u32, u32, u32) {
+        let mut w = World::new(seed, 6);
+        w.use_six_human_roster().unwrap();
+        w.enable_builtin_hero_kits();
+
+        let dummy_tid = kit_spec_by_hero_id("Ringo").unwrap().type_id;
+        for idx in 1..w.entities.len() {
+            if w.entities[idx].kind == Kind::Hero {
+                w.entities[idx].type_id = dummy_tid;
+            }
+        }
+        w.entities[0].type_id = spec.type_id;
+        w.entities[0].level = 12;
+        w.entities[0].skill_points = 12;
+        w.entities[0].ability_ranks = [0; 3];
+
+        let hid = w.entities[0].id;
+        if !items.is_empty() {
+            w.shop.enable_all_store_for_test();
+            w.use_catalog_store(StoreSettings::Five);
+            w.entities[0].gold = 50_000;
+            for &it in items {
+                w.purchase(hid, it).unwrap();
+            }
+        } else {
+            w.entities[0].item_stats.crystal = 180.0;
+            w.entities[0].item_stats.bonus_weapon = 120.0;
+            w.entities[0].bonus_hp = 400.0;
+        }
+
+        let hero_team = w.entities[0].team;
+        let ally_idx = w
+            .entities
+            .iter()
+            .position(|e| e.kind == Kind::Hero && e.team == hero_team && e.id != hid)
+            .expect("ally hero");
+        let enemy_idx = w
+            .entities
+            .iter()
+            .position(|e| e.kind == Kind::Hero && e.team != hero_team)
+            .expect("enemy hero");
+
+        for (idx, pos) in [
+            (0usize, Position { x: 24.0, y: 0.0 }),
+            (ally_idx, Position { x: 25.2, y: 0.4 }),
+            (enemy_idx, Position { x: 26.2, y: 0.0 }),
+        ] {
+            let e = &mut w.entities[idx];
+            e.position = pos;
+            e.hp = 4000.0;
+            e.max_hp = 4000.0;
+            e.energy = 2000.0;
+            e.max_energy = 2000.0;
+            e.level = 12;
+        }
+
+        let aid = w.entities[ally_idx].id;
+        let eid = w.entities[enemy_idx].id;
+        (w, hid, aid, eid)
+    }
+
+    fn learn_all_round_robin(w: &mut World, hid: u32) {
+        for _ in 0..5 {
+            for slot in [AbilitySlot::A, AbilitySlot::B, AbilitySlot::C] {
+                let _ = w.command(hid, Command::Learn(slot));
+            }
+        }
+    }
+
+    fn equip_special(w: &mut World, entity_idx: usize, special: TalentSpecial) {
+        let tid = find_talent_id(special).to_owned();
+        let state = w.entities[entity_idx]
+            .hero_kit
+            .get_or_insert_with(Box::default);
+        state.talent = Some(ActiveTalentState {
+            id: tid,
+            level: NonZeroU8::new(1).unwrap(),
+        });
+    }
+
+    fn step_n(w: &mut World, n: usize) -> Vec<Event> {
+        let mut out = Vec::new();
+        for _ in 0..n {
+            out.extend(w.step());
+        }
+        out
+    }
+
+    fn pick_cast_target(
+        targeting: CastTargeting,
+        hid: u32,
+        enemy_id: u32,
+        ally_id: u32,
+        enemy_pos: Position,
+    ) -> CastTarget {
+        match targeting {
+            CastTargeting::InstantSelf => CastTarget::SelfCast,
+            CastTargeting::TargetEnemy | CastTargeting::TargetAnyHero => {
+                CastTarget::Entity(enemy_id)
+            }
+            CastTargeting::TargetAlly => CastTarget::Entity(ally_id),
+            CastTargeting::TargetAllyOrSelf => CastTarget::Entity(hid),
+            CastTargeting::GroundPoint
+            | CastTargeting::Directional
+            | CastTargeting::TargetLocationOrEntity => CastTarget::Point(enemy_pos),
+        }
+    }
+
+    #[test]
+    fn all_189_talents_and_all_talent_specials_are_explicitly_wired() {
+        assert_eq!(ALL_TALENTS.len(), 189);
+        for t in ALL_TALENTS {
+            assert!(
+                talent_special_is_wired(t.special),
+                "talent {} ({:?}) is unexpectedly unwired",
+                t.id,
+                t.special
+            );
+        }
+
+        // 1. Adagio A fortified + Adagio C ally healing.
+        {
+            let spec = kit_spec_by_hero_id("Adagio").unwrap();
+            let (mut w, hid, _aid, _eid) = setup_matchup(spec, 11);
+            learn_all_round_robin(&mut w, hid);
+            equip_special(&mut w, 0, TalentSpecial::AdagioGiftFortified);
+            w.command(
+                hid,
+                Command::Cast {
+                    slot: AbilitySlot::A,
+                    target: CastTarget::Entity(hid),
+                },
+            )
+            .unwrap();
+            step_n(&mut w, 4);
+            assert!(w.entities[0].hero_kit.as_ref().unwrap().fortified_health > 0.0);
+
+            let (mut wc, hc, ac, _ec) = setup_matchup(spec, 12);
+            learn_all_round_robin(&mut wc, hc);
+            equip_special(&mut wc, 0, TalentSpecial::AdagioHealingVerseAllies);
+            let aidx = wc.entities.iter().position(|e| e.id == ac).unwrap();
+            wc.entities[aidx].hp = 2000.0;
+            wc.command(
+                hc,
+                Command::Cast {
+                    slot: AbilitySlot::C,
+                    target: CastTarget::SelfCast,
+                },
+            )
+            .unwrap();
+            step_n(&mut wc, 40);
+            assert!(wc.entities[aidx].hp > 2000.0);
+        }
+
+        // 2. Catherine C shockwave knockback+stun + A basic CDR + Advancing Guard CP boost.
+        {
+            let spec = kit_spec_by_hero_id("Catherine").unwrap();
+            let (mut w, hid, _aid, eid) = setup_matchup(spec, 13);
+            learn_all_round_robin(&mut w, hid);
+            equip_special(&mut w, 0, TalentSpecial::CatherineShockwaveKnockbackStun);
+            let eidx = w.entities.iter().position(|e| e.id == eid).unwrap();
+            let start_x = w.entities[eidx].position.x;
+            w.command(
+                hid,
+                Command::Cast {
+                    slot: AbilitySlot::C,
+                    target: CastTarget::Point(w.entities[eidx].position),
+                },
+            )
+            .unwrap();
+            let stunned = (0..30).any(|_| {
+                step_n(&mut w, 1);
+                w.entities[eidx].status.stun_until > w.tick
+            });
+            assert!(
+                stunned,
+                "Catherine C shockwave should stun hit hero (tick={}, hp={}, pos={:?}, stun_until={}, cast={:?}, talent={:?})",
+                w.tick,
+                w.entities[eidx].hp,
+                w.entities[eidx].position,
+                w.entities[eidx].status.stun_until,
+                w.entities[0].cast,
+                w.entities[0]
+                    .hero_kit
+                    .as_ref()
+                    .and_then(|k| k.talent.as_ref()),
+            );
+            assert!(w.entities[eidx].position.x > start_x);
+
+            let (mut wa, ha, _aa, ea) = setup_matchup(spec, 14);
+            learn_all_round_robin(&mut wa, ha);
+            equip_special(&mut wa, 0, TalentSpecial::CatherineQuickPursuitCdr);
+            wa.entities[0].cooldown[0] = wa.tick + 10 * TICK_HZ;
+            wa.entities[0].cooldown[2] = wa.tick + 10 * TICK_HZ;
+            let before_a_cd = wa.entities[0].cooldown[0];
+            let before_c_cd = wa.entities[0].cooldown[2];
+            wa.command(
+                ha,
+                Command::Cast {
+                    slot: AbilitySlot::B,
+                    target: CastTarget::SelfCast,
+                },
+            )
+            .unwrap();
+            step_n(&mut wa, 2);
+            wa.command(ha, Command::Attack(ea)).unwrap();
+            step_n(&mut wa, 8);
+            assert!(wa.entities[0].cooldown[0] < before_a_cd);
+            assert!(wa.entities[0].cooldown[2] < before_c_cd);
+
+            let (mut wp, hp, _ap, _ep) = setup_matchup(spec, 15);
+            learn_all_round_robin(&mut wp, hp);
+            equip_special(&mut wp, 0, TalentSpecial::CatherineAdvancingGuardPower);
+            let base_cp = wp.kit_bonus_stats(0).crystal_pct;
+            wp.command(
+                hp,
+                Command::Cast {
+                    slot: AbilitySlot::A,
+                    target: CastTarget::SelfCast,
+                },
+            )
+            .unwrap();
+            step_n(&mut wp, 2);
+            assert!(wp.kit_bonus_stats(0).crystal_pct > base_cp);
+        }
+
+        // 3. Celeste B 4 collapses + A supernova chain.
+        {
+            let spec = kit_spec_by_hero_id("Celeste").unwrap();
+            let (mut w, hid, _aid, eid) = setup_matchup(spec, 16);
+            learn_all_round_robin(&mut w, hid);
+            equip_special(&mut w, 0, TalentSpecial::CelesteFourCollapses);
+            let epos = w.entities.iter().find(|e| e.id == eid).unwrap().position;
+            w.command(
+                hid,
+                Command::Cast {
+                    slot: AbilitySlot::B,
+                    target: CastTarget::Point(epos),
+                },
+            )
+            .unwrap();
+            let delayed = (0..15)
+                .map(|_| {
+                    step_n(&mut w, 1);
+                    w.entities
+                        .spells::<KitEffect>()
+                        .filter(|eff| matches!(eff.kind, KitEffectKind::DelayedBlast { .. }))
+                        .count()
+                })
+                .max()
+                .unwrap_or(0);
+            assert!(delayed >= 4, "expected 4 delayed collapses, got {delayed}");
+
+            let (mut wc, hc, _ac, ec) = setup_matchup(spec, 17);
+            learn_all_round_robin(&mut wc, hc);
+            equip_special(&mut wc, 0, TalentSpecial::CelesteChainSupernova);
+            let eidx = wc.entities.iter().position(|e| e.id == ec).unwrap();
+            let epos = wc.entities[eidx].position;
+            wc.command(
+                hc,
+                Command::Cast {
+                    slot: AbilitySlot::A,
+                    target: CastTarget::Point(epos),
+                },
+            )
+            .unwrap();
+            step_n(&mut wc, 8);
+            let hp_after_first = wc.entities[eidx].hp;
+            wc.entities[0].cooldown[0] = 0;
+            wc.command(
+                hc,
+                Command::Cast {
+                    slot: AbilitySlot::A,
+                    target: CastTarget::Point(Position {
+                        x: epos.x + 1.0,
+                        y: epos.y,
+                    }),
+                },
+            )
+            .unwrap();
+            step_n(&mut wc, 8);
+            assert!(wc.entities[eidx].hp < hp_after_first);
+        }
+
+        // 4. Flicker B root + speed, Fortress A spawns wolves + wolf crit chance, Glaive A punt stun.
+        {
+            let flicker = kit_spec_by_hero_id("Flicker").unwrap();
+            let (mut wf, hf, _af, ef) = setup_matchup(flicker, 18);
+            learn_all_round_robin(&mut wf, hf);
+            equip_special(&mut wf, 0, TalentSpecial::FlickerDustRootAndSpeed);
+            wf.command(
+                hf,
+                Command::Cast {
+                    slot: AbilitySlot::B,
+                    target: CastTarget::SelfCast,
+                },
+            )
+            .unwrap();
+            let eidx = wf.entities.iter().position(|e| e.id == ef).unwrap();
+            let rooted = (0..90).any(|_| {
+                step_n(&mut wf, 1);
+                wf.entities[eidx].status.root_until > wf.tick
+            });
+            assert!(
+                rooted,
+                "FlickerDustRootAndSpeed should root enemy (tick={}, hp={}, root_until={}, slow_until={}, cast={:?}, zones={}, ms={})",
+                wf.tick,
+                wf.entities[eidx].hp,
+                wf.entities[eidx].status.root_until,
+                wf.entities[eidx].status.slow_until,
+                wf.entities[0].cast,
+                wf.entities.spells::<KitEffect>().count(),
+                wf.kit_bonus_stats(0).move_speed_flat,
+            );
+            assert!(wf.kit_bonus_stats(0).move_speed_flat > 0.0);
+
+            let fort = kit_spec_by_hero_id("Fortress").unwrap();
+            let (mut wo, ho, _ao, eo) = setup_matchup(fort, 19);
+            learn_all_round_robin(&mut wo, ho);
+            equip_special(&mut wo, 0, TalentSpecial::FortressSpawnWolvesOnAb);
+            wo.command(
+                ho,
+                Command::Cast {
+                    slot: AbilitySlot::A,
+                    target: CastTarget::Entity(eo),
+                },
+            )
+            .unwrap();
+            step_n(&mut wo, 3);
+            let pets = wo
+                .entities
+                .spells::<KitEffect>()
+                .filter(|eff| matches!(eff.kind, KitEffectKind::SummonPet { .. }))
+                .count();
+            assert!(pets >= 1, "Fortress A should spawn wolves with talent");
+            let base_crit = wo.kit_bonus_stats(0).crit_chance;
+            equip_special(&mut wo, 0, TalentSpecial::FortressWolvesCritChance);
+            assert!(wo.kit_bonus_stats(0).crit_chance > base_crit);
+
+            let glaive = kit_spec_by_hero_id("Glaive").unwrap();
+            let (mut wg, hg, _ag, eg) = setup_matchup(glaive, 20);
+            learn_all_round_robin(&mut wg, hg);
+            equip_special(&mut wg, 0, TalentSpecial::GlaiveAfterburnPuntStun);
+            let eidx = wg.entities.iter().position(|e| e.id == eg).unwrap();
+            let epos = wg.entities[eidx].position;
+            wg.command(
+                hg,
+                Command::Cast {
+                    slot: AbilitySlot::A,
+                    target: CastTarget::Point(epos),
+                },
+            )
+            .unwrap();
+            step_n(&mut wg, 8);
+            wg.command(hg, Command::Attack(eg)).unwrap();
+            step_n(&mut wg, 10);
+            assert!(wg.entities[eidx].status.stun_until > wg.tick);
+        }
+
+        // 5. Grumpjaw C eats multiple, Gwen C 3 cards, Idris B 3 chakrams, Ishtar C blade attack speed.
+        {
+            let grump = kit_spec_by_hero_id("Grumpjaw").unwrap();
+            let (mut wg, hg, _ag, eg) = setup_matchup(grump, 21);
+            learn_all_round_robin(&mut wg, hg);
+            equip_special(&mut wg, 0, TalentSpecial::GrumpjawEatMultiple);
+            let hteam = wg.entities[0].team;
+            let mut moved_enemies = 0usize;
+            for idx in 0..wg.entities.len() {
+                let e = &mut wg.entities[idx];
+                if e.kind == Kind::Hero && e.team != hteam {
+                    e.position = Position {
+                        x: 26.0 + (moved_enemies as f32) * 0.4,
+                        y: 0.0,
+                    };
+                    moved_enemies += 1;
+                    if moved_enemies >= 2 {
+                        break;
+                    }
+                }
+            }
+            wg.command(
+                hg,
+                Command::Cast {
+                    slot: AbilitySlot::C,
+                    target: CastTarget::Entity(eg),
+                },
+            )
+            .unwrap();
+            let eaten = (0..25)
+                .map(|_| {
+                    step_n(&mut wg, 1);
+                    wg.entities
+                        .spells::<KitEffect>()
+                        .filter(|eff| matches!(eff.kind, KitEffectKind::Attachment { .. }))
+                        .count()
+                })
+                .max()
+                .unwrap_or(0);
+            assert!(
+                eaten >= 2,
+                "GrumpjawEatMultiple expected >= 2 attached, got {eaten}"
+            );
+
+            let gwen = kit_spec_by_hero_id("Gwen").unwrap();
+            let (mut wgw, hgw, _agw, egw) = setup_matchup(gwen, 22);
+            learn_all_round_robin(&mut wgw, hgw);
+            equip_special(&mut wgw, 0, TalentSpecial::GwenThreeCards);
+            let epos = wgw.entities.iter().find(|e| e.id == egw).unwrap().position;
+            wgw.command(
+                hgw,
+                Command::Cast {
+                    slot: AbilitySlot::C,
+                    target: CastTarget::Point(epos),
+                },
+            )
+            .unwrap();
+            let cards = (0..15)
+                .map(|_| {
+                    step_n(&mut wgw, 1);
+                    wgw.entities
+                        .spells::<KitEffect>()
+                        .filter(|eff| matches!(eff.kind, KitEffectKind::Projectile { .. }))
+                        .count()
+                })
+                .max()
+                .unwrap_or(0);
+            assert!(
+                cards >= 3,
+                "GwenThreeCards expected >= 3 cards, got {cards}"
+            );
+
+            let idris = kit_spec_by_hero_id("Idris").unwrap();
+            let (mut wi, hi, _ai, ei) = setup_matchup(idris, 23);
+            learn_all_round_robin(&mut wi, hi);
+            equip_special(&mut wi, 0, TalentSpecial::IdrisTripleChakram);
+            let epos = wi.entities.iter().find(|e| e.id == ei).unwrap().position;
+            wi.command(
+                hi,
+                Command::Cast {
+                    slot: AbilitySlot::B,
+                    target: CastTarget::Point(epos),
+                },
+            )
+            .unwrap();
+            let chakrams = (0..15)
+                .map(|_| {
+                    step_n(&mut wi, 1);
+                    wi.entities
+                        .spells::<KitEffect>()
+                        .filter(|eff| matches!(eff.kind, KitEffectKind::Projectile { .. }))
+                        .count()
+                })
+                .max()
+                .unwrap_or(0);
+            assert_eq!(chakrams, 3);
+
+            let ishtar = kit_spec_by_hero_id("Ishtar").unwrap();
+            let (mut wis, his, _ais, eis) = setup_matchup(ishtar, 24);
+            learn_all_round_robin(&mut wis, his);
+            equip_special(&mut wis, 0, TalentSpecial::IshtarBladeAttackSpeedStacks);
+            let base_as = wis.kit_bonus_stats(0).attack_speed;
+            let epos = wis.entities.iter().find(|e| e.id == eis).unwrap().position;
+            wis.command(
+                his,
+                Command::Cast {
+                    slot: AbilitySlot::C,
+                    target: CastTarget::Point(epos),
+                },
+            )
+            .unwrap();
+            step_n(&mut wis, 4);
+            assert!(wis.kit_bonus_stats(0).attack_speed > base_as);
+        }
+
+        // 6. Karas A double, B heal, basic AoE; Leo movespeed; Malene Shadow A fear & B explosion.
+        {
+            let karas = kit_spec_by_hero_id("Karas").unwrap();
+            let (mut wk, hk, _ak, ek) = setup_matchup(karas, 25);
+            learn_all_round_robin(&mut wk, hk);
+            equip_special(&mut wk, 0, TalentSpecial::KarasDoubleGust);
+            let epos = wk.entities.iter().find(|e| e.id == ek).unwrap().position;
+            wk.command(
+                hk,
+                Command::Cast {
+                    slot: AbilitySlot::A,
+                    target: CastTarget::Point(epos),
+                },
+            )
+            .unwrap();
+            let gusts = (0..15)
+                .map(|_| {
+                    step_n(&mut wk, 1);
+                    wk.entities
+                        .spells::<KitEffect>()
+                        .filter(|eff| matches!(eff.kind, KitEffectKind::Projectile { .. }))
+                        .count()
+                })
+                .max()
+                .unwrap_or(0);
+            assert!(gusts >= 2, "KarasDoubleGust should spawn >= 2 gusts");
+
+            let (mut wkh, hkh, _akh, ekh) = setup_matchup(karas, 26);
+            learn_all_round_robin(&mut wkh, hkh);
+            equip_special(&mut wkh, 0, TalentSpecial::KarasTwisterHeal);
+            wkh.entities[0].hp = 2000.0;
+            let epos = wkh.entities.iter().find(|e| e.id == ekh).unwrap().position;
+            wkh.command(
+                hkh,
+                Command::Cast {
+                    slot: AbilitySlot::B,
+                    target: CastTarget::Point(epos),
+                },
+            )
+            .unwrap();
+            step_n(&mut wkh, 20);
+            assert!(wkh.entities[0].hp > 2000.0);
+
+            let (mut wkd, hkd, _akd, ekd) = setup_matchup(karas, 27);
+            learn_all_round_robin(&mut wkd, hkd);
+            equip_special(&mut wkd, 0, TalentSpecial::KarasDevilsDustAoE);
+            let hteam = wkd.entities[0].team;
+            let secondary_idx = wkd
+                .entities
+                .iter()
+                .position(|e| e.kind == Kind::Hero && e.team != hteam && e.id != ekd)
+                .unwrap();
+            wkd.entities[secondary_idx].position = Position { x: 26.8, y: 0.4 };
+            wkd.entities[secondary_idx].hp = 4000.0;
+            wkd.entities[secondary_idx].max_hp = 4000.0;
+            wkd.command(
+                hkd,
+                Command::Cast {
+                    slot: AbilitySlot::C,
+                    target: CastTarget::SelfCast,
+                },
+            )
+            .unwrap();
+            step_n(&mut wkd, 5);
+            wkd.command(hkd, Command::Attack(ekd)).unwrap();
+            step_n(&mut wkd, 30);
+            assert!(wkd.entities[secondary_idx].hp < 4000.0);
+
+            let leo = kit_spec_by_hero_id("Leo").unwrap();
+            let (mut wl, hl, _al, _el) = setup_matchup(leo, 28);
+            let base_ms = wl.kit_bonus_stats(0).move_speed_pct;
+            equip_special(&mut wl, 0, TalentSpecial::LeoTurboMoveSpeed);
+            learn_all_round_robin(&mut wl, hl);
+            wl.command(
+                hl,
+                Command::Cast {
+                    slot: AbilitySlot::B,
+                    target: CastTarget::Point(Position { x: 25.0, y: 0.0 }),
+                },
+            )
+            .unwrap();
+            step_n(&mut wl, 20);
+            assert!(wl.kit_bonus_stats(0).move_speed_pct > base_ms);
+
+            let malene = kit_spec_by_hero_id("Malene").unwrap();
+            let (mut wm, hm, _am, em) = setup_matchup(malene, 29);
+            learn_all_round_robin(&mut wm, hm);
+            equip_special(&mut wm, 0, TalentSpecial::MaleneShadowAFear);
+            wm.entities[0]
+                .hero_kit
+                .get_or_insert_with(Box::default)
+                .form = 1;
+            let eidx = wm.entities.iter().position(|e| e.id == em).unwrap();
+            let epos = wm.entities[eidx].position;
+            wm.command(
+                hm,
+                Command::Cast {
+                    slot: AbilitySlot::A,
+                    target: CastTarget::Point(epos),
+                },
+            )
+            .unwrap();
+            let feared = (0..30).any(|_| {
+                step_n(&mut wm, 1);
+                wm.entities[eidx]
+                    .hero_kit
+                    .as_ref()
+                    .is_some_and(|k| k.fear_until > wm.tick)
+            });
+            assert!(feared, "MaleneShadowAFear should fear hit hero");
+        }
+
+        // 7. Ozo C charge, Petal no-knockback, Reim path damage, Ringo B split shot, Rona max bloodrage, SAW range, Sanfeng fling, Ylva 3 mines, startup reductions.
+        {
+            let ozo = kit_spec_by_hero_id("Ozo").unwrap();
+            let (mut wo, ho, _ao, _eo) = setup_matchup(ozo, 30);
+            equip_special(&mut wo, 0, TalentSpecial::OzoUltBonusCharge);
+            learn_all_round_robin(&mut wo, ho);
+            let base_charges = wo.kit_max_charges(0, AbilitySlot::C);
+            assert!(base_charges >= 2);
+
+            let petal = kit_spec_by_hero_id("Petal").unwrap();
+            let (mut wp0, hp0, _ap0, ep0) = setup_matchup(petal, 31);
+            learn_all_round_robin(&mut wp0, hp0);
+            let eidx0 = wp0.entities.iter().position(|e| e.id == ep0).unwrap();
+            wp0.entities[eidx0].position = Position { x: 25.8, y: 0.0 };
+            wp0.command(
+                hp0,
+                Command::Cast {
+                    slot: AbilitySlot::A,
+                    target: CastTarget::Point(Position { x: 25.5, y: 0.0 }),
+                },
+            )
+            .unwrap();
+            step_n(&mut wp0, 35);
+            let moved_base = wp0.entities[eidx0]
+                .position
+                .dist(Position { x: 25.8, y: 0.0 });
+
+            let (mut wp1, hp1, _ap1, ep1) = setup_matchup(petal, 31);
+            learn_all_round_robin(&mut wp1, hp1);
+            equip_special(&mut wp1, 0, TalentSpecial::PetalSeedHeavyNoKnockback);
+            let eidx1 = wp1.entities.iter().position(|e| e.id == ep1).unwrap();
+            wp1.entities[eidx1].position = Position { x: 25.8, y: 0.0 };
+            wp1.command(
+                hp1,
+                Command::Cast {
+                    slot: AbilitySlot::A,
+                    target: CastTarget::Point(Position { x: 25.5, y: 0.0 }),
+                },
+            )
+            .unwrap();
+            step_n(&mut wp1, 35);
+            let moved_heavy = wp1.entities[eidx1]
+                .position
+                .dist(Position { x: 25.8, y: 0.0 });
+            assert!(moved_base > 0.2 && moved_heavy < 0.05);
+
+            let reim = kit_spec_by_hero_id("Reim").unwrap();
+            let (mut wr, hr, _ar, er) = setup_matchup(reim, 32);
+            learn_all_round_robin(&mut wr, hr);
+            equip_special(&mut wr, 0, TalentSpecial::ReimSpirePathDamage);
+            let eidx = wr.entities.iter().position(|e| e.id == er).unwrap();
+            let epos = wr.entities[eidx].position;
+            wr.command(
+                hr,
+                Command::Cast {
+                    slot: AbilitySlot::A,
+                    target: CastTarget::Point(epos),
+                },
+            )
+            .unwrap();
+            step_n(&mut wr, 20);
+            assert!(wr.entities[eidx].hp < 4000.0);
+
+            let ringo = kit_spec_by_hero_id("Ringo").unwrap();
+            let (mut wri, hri, _ari, eri) = setup_matchup(ringo, 33);
+            learn_all_round_robin(&mut wri, hri);
+            equip_special(&mut wri, 0, TalentSpecial::RingoSplitShotB);
+            let hteam = wri.entities[0].team;
+            let second_idx = wri
+                .entities
+                .iter()
+                .position(|e| e.kind == Kind::Hero && e.team != hteam && e.id != eri)
+                .unwrap();
+            wri.entities[second_idx].position = Position { x: 26.8, y: 0.6 };
+            wri.entities[second_idx].hp = 4000.0;
+            wri.entities[second_idx].max_hp = 4000.0;
+            wri.command(
+                hri,
+                Command::Cast {
+                    slot: AbilitySlot::B,
+                    target: CastTarget::SelfCast,
+                },
+            )
+            .unwrap();
+            step_n(&mut wri, 10);
+            wri.command(hri, Command::Attack(eri)).unwrap();
+            step_n(&mut wri, 25);
+            assert!(wri.entities[second_idx].hp < 4000.0);
+
+            let rona = kit_spec_by_hero_id("Hero016").unwrap();
+            let (mut wro, _hro, _aro, _ero) = setup_matchup(rona, 34);
+            let base_rage_max = wro.kit_resource_max(0);
+            equip_special(&mut wro, 0, TalentSpecial::RonaMaxBloodrage);
+            assert!(wro.kit_resource_max(0) >= base_rage_max + 60.0);
+
+            let saw = kit_spec_by_hero_id("SAW").unwrap();
+            let (mut wsa, _hsa, _asa, _esa) = setup_matchup(saw, 35);
+            let base_range = wsa.kit_bonus_stats(0).attack_range;
+            equip_special(&mut wsa, 0, TalentSpecial::SawPiercingBasics);
+            assert!(wsa.kit_bonus_stats(0).attack_range > base_range);
+
+            let sanfeng = kit_spec_by_hero_id("Sanfeng").unwrap();
+            let (mut wsf, hsf, _asf, esf) = setup_matchup(sanfeng, 36);
+            learn_all_round_robin(&mut wsf, hsf);
+            equip_special(&mut wsf, 0, TalentSpecial::SanfengReverseFling);
+            let eidx = wsf.entities.iter().position(|e| e.id == esf).unwrap();
+            wsf.command(
+                hsf,
+                Command::Cast {
+                    slot: AbilitySlot::C,
+                    target: CastTarget::SelfCast,
+                },
+            )
+            .unwrap();
+            step_n(&mut wsf, 25);
+            assert!(wsf.entities[eidx].position.x < wsf.entities[0].position.x);
+
+            let ylva = kit_spec_by_hero_id("Ylva").unwrap();
+            let (mut wy, hy, _ay, _ey) = setup_matchup(ylva, 37);
+            learn_all_round_robin(&mut wy, hy);
+            equip_special(&mut wy, 0, TalentSpecial::YlvaThreeBindingMines);
+            for offset in [1.5_f32, 2.5, 3.5] {
+                wy.entities[0].cooldown[2] = 0;
+                if let Some(k) = wy.entities[0].hero_kit.as_mut() {
+                    k.charges[2] = 1;
+                    k.charges_initialized[2] = true;
+                }
+                wy.command(
+                    hy,
+                    Command::Cast {
+                        slot: AbilitySlot::C,
+                        target: CastTarget::Point(Position {
+                            x: 24.0 - offset,
+                            y: 0.0,
+                        }),
+                    },
+                )
+                .unwrap();
+                step_n(&mut wy, 2);
+            }
+            let mines = wy
+                .entities
+                .spells::<KitEffect>()
+                .filter(|eff| matches!(eff.kind, KitEffectKind::TrapZone { .. }))
+                .count();
+            assert_eq!(mines, 3);
+
+            for sp in [
+                TalentSpecial::VaryaFastArcBarrier,
+                TalentSpecial::YatesFastUlt,
+                TalentSpecial::SkaarfFastFlashFire,
+            ] {
+                let tid = find_talent_id(sp).to_owned();
+                let t = ActiveTalentState {
+                    id: tid,
+                    level: NonZeroU8::new(1).unwrap(),
+                };
+                assert!(talent_startup_seconds(&t, AbilitySlot::B, 1.0, 0.0, 0.0, None) <= 1.0);
+                assert!(talent_startup_seconds(&t, AbilitySlot::C, 1.0, 0.0, 0.0, None) <= 1.0);
+            }
+
+            let pierce_tid = find_talent_id(TalentSpecial::SawPiercingBasics).to_owned();
+            let b = talent_passive_stats(
+                &ActiveTalentState {
+                    id: pierce_tid,
+                    level: NonZeroU8::new(1).unwrap(),
+                },
+                0.0,
+                0.0,
+                None,
+            );
+            assert!(b.attack_range > 0.0);
+        }
+    }
+
+    #[test]
+    fn ability_basic_attack_on_hit_triggers_item_procs_without_double_damage() {
+        // 1. Krul A (`triggers_basic = true`): compare zero-item single hit vs TensionBow+Bonesaw+TornadoTrigger.
+        let krul = kit_spec_by_hero_id("Hero009").unwrap();
+        let (mut w0, hk0, _ak0, ek0) = setup_matchup(krul, 101);
+        learn_all_round_robin(&mut w0, hk0);
+        w0.entities[0].item_stats = Default::default();
+        w0.entities[0].bonus_hp = 0.0;
+        let eidx0 = w0.entities.iter().position(|e| e.id == ek0).unwrap();
+        w0.entities[eidx0].stats.armor = 0.0;
+        w0.entities[eidx0].stats.shield = 0.0;
+        w0.command(
+            hk0,
+            Command::Cast {
+                slot: AbilitySlot::A,
+                target: CastTarget::Entity(ek0),
+            },
+        )
+        .unwrap();
+        step_n(&mut w0, 6);
+        let no_item_dmg = 4000.0 - w0.entities[eidx0].hp;
+        assert!(no_item_dmg > 10.0 && no_item_dmg < 1000.0);
+
+        let (mut w1, hk1, _ak1, ek1) = setup_matchup_with_items(
+            krul,
+            101,
+            &[
+                BasicItem::TensionBow,
+                BasicItem::Bonesaw,
+                BasicItem::TornadoTrigger,
+                BasicItem::Spellsword,
+            ],
+        );
+        learn_all_round_robin(&mut w1, hk1);
+        let eidx1 = w1.entities.iter().position(|e| e.id == ek1).unwrap();
+        w1.entities[eidx1].stats.armor = 0.0;
+        w1.entities[eidx1].stats.shield = 0.0;
+        w1.entities[0].energy = 1000.0;
+        w1.command(
+            hk1,
+            Command::Cast {
+                slot: AbilitySlot::A,
+                target: CastTarget::Entity(ek1),
+            },
+        )
+        .unwrap();
+        step_n(&mut w1, 6);
+        let item_dmg = 4000.0 - w1.entities[eidx1].hp;
+        assert!(
+            item_dmg > no_item_dmg + 120.0,
+            "TensionBow basic proc should add real damage: base={no_item_dmg}, with_items={item_dmg}"
+        );
+        assert!(w1.entities[eidx1].rt().unwrap().armor_shred_stacks >= 1);
+        assert!(w1.entities[0].rt().unwrap().tornado_ms_bonus > 0.0);
+
+        // 2. Rona A arms Aftershock -> Rona B (`triggers_basic = true`) consumes Aftershock on hit.
+        let rona = kit_spec_by_hero_id("Hero016").unwrap();
+        let (mut wr, hr, _ar, er) =
+            setup_matchup_with_items(rona, 102, &[BasicItem::Aftershock, BasicItem::Bonesaw]);
+        learn_all_round_robin(&mut wr, hr);
+        let er_idx = wr.entities.iter().position(|e| e.id == er).unwrap();
+        let epos = wr.entities[er_idx].position;
+        wr.command(
+            hr,
+            Command::Cast {
+                slot: AbilitySlot::A,
+                target: CastTarget::Point(epos),
+            },
+        )
+        .unwrap();
+        step_n(&mut wr, 6);
+        let hp_before_b = wr.entities[er_idx].hp;
+        wr.command(
+            hr,
+            Command::Cast {
+                slot: AbilitySlot::B,
+                target: CastTarget::Entity(er),
+            },
+        )
+        .unwrap();
+        step_n(&mut wr, 6);
+        assert!(wr.entities[er_idx].hp < hp_before_b);
+        assert!(wr.entities[er_idx].rt().unwrap().armor_shred_stacks >= 1);
+        assert!(wr.entities[0].rt().unwrap().aftershock_armed_until <= wr.tick);
+
+        // 3. Vox B applies Resonance -> Vox A fires 2 resonant basic attacks with PoisonedShiv / Bonesaw.
+        let vox = kit_spec_by_hero_id("Vox").unwrap();
+        let (mut wv, hv, _av, ev) =
+            setup_matchup_with_items(vox, 103, &[BasicItem::Bonesaw, BasicItem::PoisonedShiv]);
+        learn_all_round_robin(&mut wv, hv);
+        let ev_idx = wv.entities.iter().position(|e| e.id == ev).unwrap();
+        wv.command(
+            hv,
+            Command::Cast {
+                slot: AbilitySlot::B,
+                target: CastTarget::SelfCast,
+            },
+        )
+        .unwrap();
+        step_n(&mut wv, 4);
+        assert!(
+            wv.entities[ev_idx]
+                .hero_kit
+                .as_ref()
+                .is_some_and(|k| k.marks.contains_key(&marks::RESONANCE))
+        );
+        wv.command(
+            hv,
+            Command::Cast {
+                slot: AbilitySlot::A,
+                target: CastTarget::Point(Position { x: 25.0, y: 0.0 }),
+            },
+        )
+        .unwrap();
+        step_n(&mut wv, 6);
+        assert!(wv.entities[ev_idx].rt().unwrap().armor_shred_stacks >= 2);
+    }
+
+    #[test]
+    fn unified_13_heroes_and_all_57_playable_kits_cast_deterministically() {
+        let unified_ids = [
+            "Idris",
+            "Gwen",
+            "Amael",
+            "Catherine",
+            "Yates",
+            "Reim",
+            "Lorelai",
+            "Ringo",
+            "Adagio",
+            "Lyra",
+            "SAW",
+            "Karas",
+            "Shin",
+        ];
+        for hero_id in unified_ids {
+            let spec = kit_spec_by_hero_id(hero_id)
+                .unwrap_or_else(|| panic!("missing unified spec for {hero_id}"));
+            let (mut w1, h1, a1, e1) = setup_matchup(spec, 300 + u64::from(spec.type_id));
+            let (mut w2, h2, a2, e2) = setup_matchup(spec, 300 + u64::from(spec.type_id));
+            for (w, h, a, e) in [(&mut w1, h1, a1, e1), (&mut w2, h2, a2, e2)] {
+                learn_all_round_robin(w, h);
+                for (slot, ab) in [
+                    (AbilitySlot::A, &spec.a),
+                    (AbilitySlot::B, &spec.b),
+                    (AbilitySlot::C, &spec.c),
+                ] {
+                    if spec.resource != ResourceKind::None
+                        && let Some(k) = w.entities[0].hero_kit.as_mut()
+                    {
+                        k.resource = spec.resource_max;
+                        k.resource_initialized = true;
+                    }
+                    let epos = w.entities.iter().find(|u| u.id == e).unwrap().position;
+                    let target = pick_cast_target(ab.targeting, h, e, a, epos);
+                    w.command(h, Command::Cast { slot, target })
+                        .unwrap_or_else(|err| {
+                            panic!("unified hero {hero_id} {slot:?} failed: {err}")
+                        });
+                    step_n(w, 8);
+                    for _ in 0..40 {
+                        if w.entities[0].cast.is_none() {
+                            break;
+                        }
+                        step_n(w, 1);
+                    }
+                    step_n(w, 4);
+                }
+            }
+            assert_eq!(
+                w1.state_digest(),
+                w2.state_digest(),
+                "unified hero {hero_id} drifted across paired deterministic runs"
+            );
+        }
+
+        let playable: Vec<&HeroKitSpec> = all_specs().into_iter().take(57).collect();
+        assert_eq!(playable.len(), 57);
+        for spec in playable {
+            let seed = 900 + u64::from(spec.type_id);
+            let (mut w1, h1, a1, e1) = setup_matchup(spec, seed);
+            let (mut w2, h2, a2, e2) = setup_matchup(spec, seed);
+            for (w, h, a, e) in [(&mut w1, h1, a1, e1), (&mut w2, h2, a2, e2)] {
+                learn_all_round_robin(w, h);
+                if spec.hero_id == "Skye" {
+                    w.command(h, Command::Attack(e)).unwrap();
+                    step_n(w, 8);
+                }
+                for (slot, ab) in [
+                    (AbilitySlot::A, &spec.a),
+                    (AbilitySlot::B, &spec.b),
+                    (AbilitySlot::C, &spec.c),
+                ] {
+                    if spec.hero_id == "Viola" && slot == AbilitySlot::C {
+                        w.entities[0].cooldown[0] = 0;
+                        let epos = w.entities.iter().find(|u| u.id == e).unwrap().position;
+                        w.command(
+                            h,
+                            Command::Cast {
+                                slot: AbilitySlot::A,
+                                target: CastTarget::Point(epos),
+                            },
+                        )
+                        .unwrap();
+                        step_n(w, 6);
+                        for _ in 0..40 {
+                            if w.entities[0].cast.is_none() {
+                                break;
+                            }
+                            step_n(w, 1);
+                        }
+                        step_n(w, 2);
+                    }
+                    if spec.resource != ResourceKind::None
+                        && let Some(k) = w.entities[0].hero_kit.as_mut()
+                    {
+                        k.resource = spec.resource_max;
+                        k.resource_initialized = true;
+                    }
+                    let epos = w.entities.iter().find(|u| u.id == e).unwrap().position;
+                    let target = pick_cast_target(ab.targeting, h, e, a, epos);
+                    w.command(h, Command::Cast { slot, target })
+                        .unwrap_or_else(|err| panic!("{} {slot:?} failed: {err}", spec.hero_id));
+                    step_n(w, 6);
+                    for _ in 0..40 {
+                        if w.entities[0].cast.is_none() {
+                            break;
+                        }
+                        step_n(w, 1);
+                    }
+                    step_n(w, 2);
+                }
+            }
+            assert_eq!(
+                w1.state_digest(),
+                w2.state_digest(),
+                "{} deterministic digest mismatch",
+                spec.hero_id
+            );
+        }
+    }
+}

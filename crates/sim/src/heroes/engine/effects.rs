@@ -1,10 +1,11 @@
 use super::{
     BuffStatKind, DamageKind, HeroKitContext, KitEffect, KitEffectKind, PrimitiveEffect,
-    clamp_map_pos, dir_between, point_to_segment_dist, seconds_to_ticks, slot_from_idx,
+    clamp_map_pos, dir_between, marks, point_to_segment_dist, seconds_to_ticks, slot_from_idx,
 };
 use crate::combat::persistent_spells::TimedSpell;
 use crate::combat::{AbilitySlot, CastTarget};
 use crate::ecs::score::DamageSchool;
+use crate::heroes::talents::TalentSpecial;
 use crate::{Event, Kind, Position, Room, TICK_HZ};
 
 impl TimedSpell for KitEffect {
@@ -140,11 +141,21 @@ impl TimedSpell for KitEffect {
                 let next = prev.advance(self.goal, *speed_per_tick);
                 self.position = next;
 
+                let owner_tid = world.entities[owner_idx].type_id;
+                let owner_kestrel_pierce_turrets = owner_tid == 267
+                    && *ability_slot == 2
+                    && world.entities[owner_idx]
+                        .hero_kit
+                        .as_deref()
+                        .and_then(|k| k.talent.as_ref())
+                        .and_then(|t| crate::heroes::talents::find_talent(&t.id))
+                        .is_some_and(|s| s.special == TalentSpecial::KestrelUltPierces);
                 let mut hit_targets = Vec::new();
                 for (j, e) in world.entities.iter().enumerate() {
                     if e.team == self.team
                         || e.hp <= 0.0
-                        || !matches!(e.kind, Kind::Hero | Kind::Minion | Kind::Neutral)
+                        || !(matches!(e.kind, Kind::Hero | Kind::Minion | Kind::Neutral)
+                            || (owner_kestrel_pierce_turrets && e.kind == Kind::Tower))
                     {
                         continue;
                     }
@@ -161,31 +172,47 @@ impl TimedSpell for KitEffect {
                     let slot = slot_from_idx(*ability_slot);
                     let mut ctx = HeroKitContext::new(world, events, owner_idx);
                     let dmg_mult = ctx.talent_dmg_mult(slot);
+                    if owner_tid == 253
+                        && slot == AbilitySlot::B
+                        && ctx.talent_special() == TalentSpecial::JouleThunderSpeed
+                    {
+                        let ms = ctx.talent_mod("BONUS_MOVESPEED_STRENGTH").unwrap_or(1.5);
+                        let dur = ctx.talent_mod("BONUS_MOVESPEED_DURATION").unwrap_or(2.0);
+                        ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, ms, dur);
+                    }
                     for j in hit_targets {
                         let target_id = ctx.room.entities[j].id;
                         hit_actors.push(target_id);
-                        let is_hero = ctx.room.entities[j].kind == Kind::Hero;
+                        let kind = ctx.room.entities[j].kind;
+                        let is_hero = kind == Kind::Hero;
                         let mut raw = *damage * dmg_mult;
-                        if !is_hero {
+                        if kind == Kind::Tower {
+                            raw *= ctx.talent_mod("TURRET_DAMAGE").unwrap_or(0.2);
+                        } else if !is_hero {
                             raw *= *minion_mult;
                         }
                         if hit_actors.len() > 1 {
                             raw *= *repeat_mult;
                         }
+                        if owner_tid == 273 && slot == AbilitySlot::B && is_hero {
+                            ctx.add_resource(10.0);
+                        }
                         ctx.deal_damage(j, raw, *school, 0.0, false);
                         if *stun_ticks > 0 && is_hero {
                             ctx.apply_stun_ticks(j, *stun_ticks);
                         }
-                        if *root_ticks > 0 {
+                        if *root_ticks > 0 && kind != Kind::Tower {
                             ctx.apply_root_ticks(j, *root_ticks);
                         }
-                        if *silence_ticks > 0 {
+                        if *silence_ticks > 0 && kind != Kind::Tower {
                             ctx.apply_silence_ticks(j, *silence_ticks);
                         }
-                        if *slow_ticks > 0 && *slow_pct > 0.0 {
+                        if *slow_ticks > 0 && *slow_pct > 0.0 && kind != Kind::Tower {
                             ctx.apply_slow_ticks(j, *slow_pct, *slow_ticks);
                         }
-                        if let Some((m, add, dur_ticks)) = applies_mark {
+                        if kind != Kind::Tower
+                            && let Some((m, add, dur_ticks)) = applies_mark
+                        {
                             ctx.add_mark_ticks(j, *m, *add, 10, *dur_ticks);
                         }
                         if *resets_cd_on_hit && is_hero {
@@ -361,9 +388,15 @@ impl TimedSpell for KitEffect {
                 let slot = slot_from_idx(*ability_slot);
                 let mut ctx = HeroKitContext::new(world, events, owner_idx);
                 let dmg = *damage * ctx.talent_dmg_mult(slot);
+                let petal_knockback = ctx.room.entities[owner_idx].type_id == 246
+                    && slot == AbilitySlot::A
+                    && ctx.talent_special() != TalentSpecial::PetalSeedHeavyNoKnockback;
                 let enemies = ctx.enemies_in_radius(center, *blast_radius, false);
                 for e in enemies {
                     ctx.deal_damage(e, dmg, *school, 0.0, false);
+                    if petal_knockback {
+                        ctx.knockback(e, center, 2.0, 0.0);
+                    }
                     if *root_ticks > 0 {
                         ctx.apply_root_ticks(e, *root_ticks);
                     }
@@ -498,12 +531,14 @@ impl TimedSpell for KitEffect {
                 }
                 if *path_damage > 0.0 {
                     let mult = ctx.talent_dmg_mult(slot);
+                    let triggers_basic =
+                        ctx.room.entities[owner_idx].type_id == 280 && slot == AbilitySlot::C;
                     let enemies = ctx.enemies_in_radius(cur_pos, *path_radius, false);
                     for j in enemies {
                         let id = ctx.room.entities[j].id;
                         if !hit_actors.contains(&id) {
                             hit_actors.push(id);
-                            ctx.deal_damage(j, *path_damage * mult, *school, 0.0, false);
+                            ctx.deal_damage(j, *path_damage * mult, *school, 0.0, triggers_basic);
                             if *slow_ticks > 0 && *slow_pct > 0.0 {
                                 ctx.apply_slow_ticks(j, *slow_pct, *slow_ticks);
                             }
@@ -1530,6 +1565,23 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                         },
                         spawn_pos,
                         spawn_pos,
+                    );
+                }
+                if spawn_n > 0
+                    && self.room.entities[self.caster].type_id == 922
+                    && self.talent_special() == TalentSpecial::IshtarBladeAttackSpeedStacks
+                {
+                    let max_st = self
+                        .talent_mod("MAX_STACKS")
+                        .unwrap_or(20.0)
+                        .round()
+                        .max(1.0) as u8;
+                    self.add_mark(
+                        self.caster,
+                        marks::LIVING_BLADE_ASPD,
+                        spawn_n as u8,
+                        max_st,
+                        10.0,
                     );
                 }
             }

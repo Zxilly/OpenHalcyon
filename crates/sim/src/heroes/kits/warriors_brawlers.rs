@@ -1061,10 +1061,12 @@ fn grumpjaw_a_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     let stacks = ctx.mark_stacks(ctx.caster, marks::LIVING_ARMOR);
+    let start = ctx.caster_pos();
     let goal = ctx.resolve_target_pos(target, 8.0);
-    if ctx.room.spell_motion_clear(ctx.caster_pos(), goal) {
+    if ctx.room.spell_motion_clear(start, goal) {
         ctx.room.place_spell_actor(ctx.caster, goal, ctx.events);
     }
+    let end = ctx.caster_pos();
     let dmg = (ctx.eval_var(
         "Ability__Grumpjaw__A",
         rank,
@@ -1094,9 +1096,34 @@ fn grumpjaw_a_cast(
         rank,
         ValueSpec::var("Victim Slow Duration", [1.0, 1.3, 1.6, 1.9, 2.5]),
     );
-    for j in ctx.enemies_in_radius(ctx.caster_pos(), 3.5, false) {
+    let hits = ctx.enemies_in_radius(end, 3.5, false);
+    for &j in &hits {
         ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);
         ctx.apply_slow(j, 0.65, slow_dur);
+    }
+    if ctx.talent_special() == TalentSpecial::GrumpjawGrumpyPathDamage {
+        let ratio = ctx.talent_mod("SWIPE_TO_CHARGE_DAMAGE").unwrap_or(0.9);
+        let rad = ctx.talent_mod("RADIUS").unwrap_or(1.2) + 1.0;
+        let path_dmg = dmg * ratio;
+        let caster_team = ctx.caster_team();
+        let path_hits: Vec<usize> = ctx
+            .room
+            .entities
+            .iter()
+            .enumerate()
+            .filter_map(|(j, e)| {
+                (!hits.contains(&j)
+                    && e.team != caster_team
+                    && e.hp > 0.0
+                    && matches!(e.kind, Kind::Hero | Kind::Neutral | Kind::Minion)
+                    && crate::combat::line_distance(e.position, start, end) <= rad)
+                    .then_some(j)
+            })
+            .collect();
+        for pj in path_hits {
+            ctx.deal_damage(pj, path_dmg, DamageSchool::Crystal, 0.0, false);
+            ctx.apply_slow(pj, 0.65, slow_dur);
+        }
     }
     Ok(true)
 }
@@ -1143,6 +1170,60 @@ fn grumpjaw_c_cast(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
+    let dmg = ctx.eval_var(
+        "Ability__Grumpjaw__C",
+        rank,
+        ValueSpec::dmg3(0, [400.0, 550.0, 700.0], 1.5, 0.0, 0.0),
+    ) * ctx.talent_dmg_mult(AbilitySlot::C);
+    let dur = 3.0 + ctx.talent_mod("BONUS_DURATION").unwrap_or(0.0);
+    if ctx.talent_special() == TalentSpecial::GrumpjawEatMultiple {
+        let start = ctx.caster_pos();
+        let dest = ctx.resolve_target_pos(target, 7.0);
+        if ctx.room.spell_motion_clear(start, dest) {
+            ctx.room.place_spell_actor(ctx.caster, dest, ctx.events);
+        }
+        let end = ctx.caster_pos();
+        let caster_team = ctx.caster_team();
+        let eaten: Vec<usize> = ctx
+            .room
+            .entities
+            .iter()
+            .enumerate()
+            .filter_map(|(j, e)| {
+                (e.team != caster_team
+                    && e.hp > 0.0
+                    && e.kind == Kind::Hero
+                    && crate::combat::line_distance(e.position, start, end) <= 2.4)
+                    .then_some(j)
+            })
+            .collect();
+        let mut first_host = None;
+        for j in eaten {
+            let host_id = ctx.room.entities[j].id;
+            first_host.get_or_insert(host_id);
+            ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);
+            ctx.spawn_effect(
+                KitEffectKind::Attachment {
+                    ability_slot: 2,
+                    host_id,
+                    is_devour: true,
+                    dps: 0.0,
+                    end_damage: 0.0,
+                    end_radius: 1.5,
+                    school: DamageSchool::Crystal,
+                    next_tick: ctx.tick + TICK_HZ,
+                    end_tick: ctx.tick + seconds_to_ticks(dur),
+                },
+                end,
+                end,
+            );
+        }
+        if let Some(hid) = first_host {
+            ctx.open_recast(AbilitySlot::C, 1, hid, dur);
+        }
+        return Ok(true);
+    }
+
     let tj = ctx.resolve_target_idx(target).or_else(|| {
         ctx.enemies_in_radius(ctx.resolve_target_pos(target, 4.0), 2.5, true)
             .into_iter()
@@ -1152,12 +1233,6 @@ fn grumpjaw_c_cast(
         return Ok(true);
     };
     let host_id = ctx.room.entities[j].id;
-    let dmg = ctx.eval_var(
-        "Ability__Grumpjaw__C",
-        rank,
-        ValueSpec::dmg3(0, [400.0, 550.0, 700.0], 1.5, 0.0, 0.0),
-    ) * ctx.talent_dmg_mult(AbilitySlot::C);
-    let dur = 3.0 + ctx.talent_mod("BONUS_DURATION").unwrap_or(0.0);
     ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);
     ctx.spawn_effect(
         KitEffectKind::Attachment {
@@ -1190,37 +1265,48 @@ fn grumpjaw_c_spit(
         .map_or(0, |k| k.recast_target[2]);
     ctx.clear_recast(AbilitySlot::C);
     let owner_id = ctx.caster_id();
-    let to_rm: Vec<_> = ctx
+    let to_rm: Vec<(bevy_ecs::entity::Entity, u32)> = ctx
         .room
         .entities
         .ecs
         .query::<(bevy_ecs::entity::Entity, &crate::heroes::engine::KitEffect)>()
         .iter(&ctx.room.entities.ecs)
         .filter_map(|(eh, eff)| {
-            (eff.owner_id == owner_id
-                && matches!(
-                    eff.kind,
-                    KitEffectKind::Attachment {
-                        is_devour: true,
-                        ..
-                    }
-                ))
-            .then_some(eh)
+            if eff.owner_id == owner_id
+                && let KitEffectKind::Attachment {
+                    is_devour: true,
+                    host_id,
+                    ..
+                } = eff.kind
+            {
+                Some((eh, host_id))
+            } else {
+                None
+            }
         })
         .collect();
-    for eh in to_rm {
+    let dest = ctx.resolve_target_pos(target, 4.0);
+    let mut spat = false;
+    for (eh, host_id) in to_rm {
         ctx.room
             .entities
             .remove_spell_handle::<crate::heroes::engine::KitEffect>(eh);
-    }
-    if let Some(j) = ctx.room.index(tid) {
-        let dest = ctx.resolve_target_pos(target, 4.0);
-        if ctx
-            .room
-            .spell_motion_clear(ctx.room.entities[j].position, dest)
+        if let Some(j) = ctx.room.index(host_id)
+            && ctx
+                .room
+                .spell_motion_clear(ctx.room.entities[j].position, dest)
         {
             ctx.room.place_spell_actor(j, dest, ctx.events);
+            spat = true;
         }
+    }
+    if !spat
+        && let Some(j) = ctx.room.index(tid)
+        && ctx
+            .room
+            .spell_motion_clear(ctx.room.entities[j].position, dest)
+    {
+        ctx.room.place_spell_actor(j, dest, ctx.events);
     }
     Ok(true)
 }
@@ -1858,7 +1944,11 @@ fn leo_on_ability_cast(
     _rank: u8,
     _target: CastTarget,
 ) {
-    ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, 0.5, 3.0);
+    let mut bonus = 0.5;
+    if ctx.talent_special() == TalentSpecial::LeoTurboMoveSpeed {
+        bonus += ctx.talent_mod("PASSIVE_MOVEMENT").unwrap_or(0.05) * 3.0;
+    }
+    ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, bonus, 3.0);
 }
 
 fn leo_a_cast(
@@ -2481,6 +2571,49 @@ const REIM_B_EFFECTS: &[PrimitiveEffect] = &[PrimitiveEffect::DelayedBlast {
     applies_mark: None,
 }];
 
+fn reim_a_cast(
+    ctx: &mut HeroKitContext<'_, '_>,
+    slot: AbilitySlot,
+    rank: u8,
+    target: CastTarget,
+) -> Result<bool, &'static str> {
+    ctx.exec_primitives("Ability__Reim__A", slot, rank, target, REIM_A_EFFECTS);
+    if ctx.talent_special() == TalentSpecial::ReimSpirePathDamage {
+        let origin = ctx.caster_pos();
+        let range = ctx.eval_var(
+            "Ability__Reim__A",
+            rank,
+            ValueSpec::var("Range", [6.0, 6.0, 6.0, 6.0, 8.0]),
+        );
+        let goal = ctx.resolve_target_pos(target, range);
+        let impact_dmg = ctx.eval_var(
+            "Ability__Reim__A",
+            rank,
+            ValueSpec::dmg(1, [80.0, 140.0, 200.0, 260.0, 320.0], 1.6, 0.0, 0.0),
+        ) * ctx.talent_dmg_mult(slot);
+        let travel_ratio = ctx.talent_mod("IMPACT_TO_TRAVEL_DAMAGE").unwrap_or(0.35);
+        let travel_dmg = impact_dmg * travel_ratio;
+        let caster_team = ctx.caster_team();
+        let path_hits: Vec<usize> = ctx
+            .room
+            .entities
+            .iter()
+            .enumerate()
+            .filter_map(|(j, e)| {
+                (e.team != caster_team
+                    && e.hp > 0.0
+                    && matches!(e.kind, Kind::Hero | Kind::Neutral | Kind::Minion)
+                    && crate::combat::line_distance(e.position, origin, goal) <= 1.8)
+                    .then_some(j)
+            })
+            .collect();
+        for pj in path_hits {
+            ctx.deal_damage(pj, travel_dmg, DamageSchool::Crystal, 0.0, false);
+        }
+    }
+    Ok(true)
+}
+
 pub(super) static REIM: HeroKitSpec = HeroKitSpec {
     hero_id: "Reim",
     type_id: 266,
@@ -2499,7 +2632,7 @@ pub(super) static REIM: HeroKitSpec = HeroKitSpec {
         range: ValueSpec::var("Range", [6.0, 6.0, 6.0, 6.0, 8.0]),
         cooldown: ValueSpec::var("Cooldown", [4.0, 3.5, 3.0, 2.5, 2.0]),
         cost: ValueSpec::var("Energy Cost", [30.0, 35.0, 40.0, 45.0, 50.0]),
-        effects: REIM_A_EFFECTS,
+        custom_exec: Some(reim_a_cast),
         ..AbilityKitSpec::DEFAULT
     },
     b: AbilityKitSpec {
@@ -2644,7 +2777,7 @@ fn rona_b_cast(
             rank,
             ValueSpec::dmg(0, [10.0, 20.0, 30.0, 40.0, 70.0], 1.0, 0.0, 0.9),
         ) * ctx.talent_dmg_mult(slot);
-        ctx.deal_damage(j, dmg, DamageSchool::Weapon, 0.0, false);
+        ctx.deal_damage(j, dmg, DamageSchool::Weapon, 0.0, true);
         let rage = ctx.eval_var(
             "Ability__Rona__B",
             rank,
@@ -2954,6 +3087,51 @@ const SANFENG_C_EFFECTS: &[PrimitiveEffect] = &[PrimitiveEffect::ConeWave {
     applies_mark: None,
 }];
 
+fn sanfeng_c_cast(
+    ctx: &mut HeroKitContext<'_, '_>,
+    slot: AbilitySlot,
+    rank: u8,
+    target: CastTarget,
+) -> Result<bool, &'static str> {
+    if ctx.talent_special() != TalentSpecial::SanfengReverseFling {
+        ctx.exec_primitives("Ability__Sanfeng__C", slot, rank, target, SANFENG_C_EFFECTS);
+        return Ok(true);
+    }
+    let range = ctx.eval_var(
+        "Ability__Sanfeng__C",
+        rank,
+        ValueSpec::var3("DAMAGE_RADIUS", [6.5; 3]),
+    );
+    let dmg = ctx.eval_var(
+        "Ability__Sanfeng__C",
+        rank,
+        ValueSpec::dmg3(0, [400.0, 600.0, 800.0], 0.6, 0.4, 0.0),
+    ) * ctx.talent_dmg_mult(slot);
+    let stun = ctx.eval_var(
+        "Ability__Sanfeng__C",
+        rank,
+        ValueSpec::var3("STUN_DURATION", [1.6; 3]),
+    );
+    let fling = ctx.talent_mod("DISTANCE_THROWN").unwrap_or(10.0);
+    let origin = ctx.caster_pos();
+    for j in ctx.enemies_in_radius(origin, range, false) {
+        let is_hero = ctx.room.entities[j].kind == Kind::Hero;
+        let mult = if is_hero { 1.0 } else { 0.75 };
+        ctx.deal_damage(j, dmg * mult, DamageSchool::Weapon, 0.0, false);
+        if is_hero {
+            ctx.apply_stun(j, stun);
+            let epos = ctx.room.entities[j].position;
+            let (dx, dy) = unit_dir(origin, epos);
+            let far_side = Position {
+                x: epos.x + dx,
+                y: epos.y + dy,
+            };
+            ctx.knockback(j, far_side, fling, 0.0);
+        }
+    }
+    Ok(true)
+}
+
 pub(super) static SANFENG: HeroKitSpec = HeroKitSpec {
     hero_id: "Sanfeng",
     type_id: 446,
@@ -2994,7 +3172,7 @@ pub(super) static SANFENG: HeroKitSpec = HeroKitSpec {
         range: ValueSpec::var3("DAMAGE_RADIUS", [6.5; 3]),
         cooldown: ValueSpec::var3("COOLDOWN", [100.0, 80.0, 60.0]),
         cost: ValueSpec::zero(),
-        effects: SANFENG_C_EFFECTS,
+        custom_exec: Some(sanfeng_c_cast),
         ..AbilityKitSpec::DEFAULT
     },
     ..HeroKitSpec::DEFAULT
