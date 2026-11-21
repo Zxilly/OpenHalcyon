@@ -19,6 +19,12 @@ use halcyon_types::player_actions;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+mod rate_limit;
+pub use rate_limit::{
+    ClientKey, ManualClock, RateLimitConfig, RateLimitDecision, RateLimitErrorBody, RateLimiter,
+    TrafficClass, wrap_rate_limit, wrap_rate_limit_with,
+};
+
 use crate::{
     PlatformError, PlayerProfile, Result,
     events::action_api,
@@ -33,7 +39,11 @@ use crate::{
 };
 
 pub fn router(state: AppState) -> Router {
-    router_with_matches(state.clone(), Arc::new(state))
+    router_with_rate_limit(state, RateLimitConfig::default())
+}
+
+pub fn router_with_rate_limit(state: AppState, rate_limit: RateLimitConfig) -> Router {
+    router_with_matches_and_rate_limit(state.clone(), Arc::new(state), rate_limit)
 }
 
 /// Match operations selected by the home service. The public API authenticates
@@ -61,6 +71,18 @@ pub trait PublicMatches: Send + Sync {
 }
 
 pub fn router_with_matches(state: AppState, matches: Arc<dyn PublicMatches>) -> Router {
+    router_with_matches_and_rate_limit(state, matches, RateLimitConfig::default())
+}
+
+pub fn router_with_matches_and_rate_limit(
+    state: AppState,
+    matches: Arc<dyn PublicMatches>,
+    rate_limit: RateLimitConfig,
+) -> Router {
+    wrap_rate_limit(unthrottled_router_with_matches(state, matches), rate_limit)
+}
+
+fn unthrottled_router_with_matches(state: AppState, matches: Arc<dyn PublicMatches>) -> Router {
     Router::new()
         .route("/bootstrap", get(bootstrap))
         .route("/api/v1/guests", post(create_guest))
@@ -914,5 +936,174 @@ mod replay_http_tests {
             [chunk0.as_slice(), chunk1.as_slice()].concat()
         );
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn router_with_rate_limit_enforces_429_retry_after_refill_and_ws_throttling() {
+        use axum::extract::ConnectInfo;
+        use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::open(
+            PlatformConfig {
+                database_path: dir.path().join("rl.sqlite"),
+                public_address: "127.0.0.1:8443".into(),
+                seats_per_match: 10,
+            },
+            Arc::new(DummyHost),
+        )
+        .unwrap();
+
+        let guest1 = state.create_guest("PlayerOne".into()).await.unwrap();
+        let guest2 = state.create_guest("PlayerTwo".into()).await.unwrap();
+
+        let cfg = RateLimitConfig {
+            enabled: true,
+            requests_per_second: 1.0,
+            burst: 2,
+            ws_handshakes_per_second: 1.0,
+            ws_burst: 1,
+            max_buckets: 32,
+            bucket_ttl_secs: 60,
+            trust_proxy_headers: false,
+        };
+        let (limiter, clock) = RateLimiter::with_manual_clock(cfg.clone());
+        let app = wrap_rate_limit_with(
+            unthrottled_router_with_matches(state.clone(), Arc::new(state.clone())),
+            limiter,
+        );
+        let _public_router = router_with_rate_limit(state, cfg);
+
+        let ip_a = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10)), 1000);
+        let ip_b = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 20)), 1001);
+
+        let build_req = |uri: &str, ip: SocketAddr, bearer: Option<&str>, ws: bool| {
+            let mut builder = axum::http::Request::builder().uri(uri);
+            if let Some(token) = bearer {
+                builder =
+                    builder.header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"));
+            }
+            if ws {
+                builder = builder
+                    .header(axum::http::header::UPGRADE, "websocket")
+                    .header(axum::http::header::CONNECTION, "Upgrade")
+                    .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+                    .header("sec-websocket-version", "13");
+            }
+            let mut req = builder.body(Body::empty()).unwrap();
+            req.extensions_mut().insert(ConnectInfo(ip));
+            req
+        };
+
+        // IP A consumes burst=2 on /bootstrap, 3rd returns 429 + Retry-After + typed JSON body.
+        for _ in 0..2 {
+            let resp = app
+                .clone()
+                .oneshot(build_req("/bootstrap", ip_a, None, false))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+        }
+        let limited = app
+            .clone()
+            .oneshot(build_req("/bootstrap", ip_a, None, false))
+            .await
+            .unwrap();
+        assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            limited
+                .headers()
+                .get(axum::http::header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok()),
+            Some("1")
+        );
+        let err_bytes = to_bytes(limited.into_body(), 64 * 1024).await.unwrap();
+        let err_body: RateLimitErrorBody = serde_json::from_slice(&err_bytes).unwrap();
+        assert_eq!(err_body.error, "rate limit exceeded");
+        assert_eq!(err_body.retry_after_secs, 1);
+
+        // IP B is unaffected while IP A is throttled.
+        let other_ip = app
+            .clone()
+            .oneshot(build_req("/bootstrap", ip_b, None, false))
+            .await
+            .unwrap();
+        assert_eq!(other_ip.status(), StatusCode::OK);
+
+        // Advancing time refills IP A's token bucket.
+        clock.advance(Duration::from_secs(1));
+        let refilled = app
+            .clone()
+            .oneshot(build_req("/bootstrap", ip_a, None, false))
+            .await
+            .unwrap();
+        assert_eq!(refilled.status(), StatusCode::OK);
+
+        // Authenticated sessions on the SAME IP have independent per-session buckets.
+        for _ in 0..2 {
+            let r1 = app
+                .clone()
+                .oneshot(build_req(
+                    "/api/v1/me",
+                    ip_a,
+                    Some(&guest1.session_token),
+                    false,
+                ))
+                .await
+                .unwrap();
+            assert_eq!(r1.status(), StatusCode::OK);
+        }
+        let r1_limited = app
+            .clone()
+            .oneshot(build_req(
+                "/api/v1/me",
+                ip_a,
+                Some(&guest1.session_token),
+                false,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(r1_limited.status(), StatusCode::TOO_MANY_REQUESTS);
+
+        let r2_ok = app
+            .clone()
+            .oneshot(build_req(
+                "/api/v1/me",
+                ip_a,
+                Some(&guest2.session_token),
+                false,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(r2_ok.status(), StatusCode::OK);
+
+        // WebSocket upgrade handshake uses ws_burst=1 independently of HTTP bucket.
+        let ws_ok = app
+            .clone()
+            .oneshot(build_req(
+                "/api/v1/events/ws",
+                ip_a,
+                Some(&guest2.session_token),
+                true,
+            ))
+            .await
+            .unwrap();
+        assert_ne!(ws_ok.status(), StatusCode::TOO_MANY_REQUESTS);
+        let ws_limited = app
+            .clone()
+            .oneshot(build_req(
+                "/api/v1/events/ws",
+                ip_a,
+                Some(&guest2.session_token),
+                true,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(ws_limited.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(
+            ws_limited
+                .headers()
+                .contains_key(axum::http::header::RETRY_AFTER)
+        );
     }
 }

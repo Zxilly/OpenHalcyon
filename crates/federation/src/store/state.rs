@@ -64,20 +64,38 @@ pub(super) fn advance(m: &mut Machine, e: &Entry<Types>) -> Outcome {
             m.membership = StoredMembership::new(Some(e.log_id), membership.clone());
             Ok(())
         }
-        EntryPayload::Normal(p) => match m.results.entry((p.caller, p.request_id)) {
-            std::collections::btree_map::Entry::Occupied(existing) => {
-                let (command, outcome) = existing.get();
-                if command == &p.command {
-                    *outcome
-                } else {
-                    Err(ApplyError::Conflict)
+        EntryPayload::Normal(p) => match (&p.command, &p.state_command) {
+            (Some(cmd), None) => match m.results.entry((p.caller, p.request_id)) {
+                std::collections::btree_map::Entry::Occupied(existing) => {
+                    let (command, outcome) = existing.get();
+                    if command == cmd {
+                        *outcome
+                    } else {
+                        Err(ApplyError::Conflict)
+                    }
                 }
-            }
-            std::collections::btree_map::Entry::Vacant(slot) => {
-                let outcome = m.pool.apply_at(p.caller, p.command.clone(), p.epoch);
-                slot.insert((p.command.clone(), outcome));
-                outcome
-            }
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    let outcome = m.pool.apply_at(p.caller, cmd.clone(), p.epoch);
+                    slot.insert((cmd.clone(), outcome));
+                    outcome
+                }
+            },
+            (None, Some(scmd)) => match m.state_results.entry((p.caller, p.request_id)) {
+                std::collections::btree_map::Entry::Occupied(existing) => {
+                    let (command, outcome) = existing.get();
+                    if command == scmd {
+                        *outcome
+                    } else {
+                        Err(ApplyError::Conflict)
+                    }
+                }
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    let outcome = m.replicated.apply(p.caller, scmd.clone(), p.epoch);
+                    slot.insert((scmd.clone(), outcome));
+                    outcome
+                }
+            },
+            _ => Err(ApplyError::Invalid),
         },
     };
     m.applied = Some(e.log_id);
@@ -97,18 +115,37 @@ pub(super) fn apply(
     let mut outcomes = Vec::with_capacity(entries.len());
     for e in replayed {
         let outcome = match &e.payload {
-            EntryPayload::Normal(p) => {
-                let (command, outcome) = state
-                    .machine
-                    .results
-                    .get(&(p.caller, p.request_id))
-                    .ok_or_else(|| anyhow::anyhow!("unknown proposal below last applied index"))?;
-                if command == &p.command {
-                    *outcome
-                } else {
-                    Err(ApplyError::Conflict)
+            EntryPayload::Normal(p) => match (&p.command, &p.state_command) {
+                (Some(cmd), None) => {
+                    let (command, outcome) = state
+                        .machine
+                        .results
+                        .get(&(p.caller, p.request_id))
+                        .ok_or_else(|| {
+                        anyhow::anyhow!("unknown proposal below last applied index")
+                    })?;
+                    if command == cmd {
+                        *outcome
+                    } else {
+                        Err(ApplyError::Conflict)
+                    }
                 }
-            }
+                (None, Some(scmd)) => {
+                    let (command, outcome) = state
+                        .machine
+                        .state_results
+                        .get(&(p.caller, p.request_id))
+                        .ok_or_else(|| {
+                            anyhow::anyhow!("unknown state proposal below last applied index")
+                        })?;
+                    if command == scmd {
+                        *outcome
+                    } else {
+                        Err(ApplyError::Conflict)
+                    }
+                }
+                _ => Err(ApplyError::Invalid),
+            },
             _ => Ok(()),
         };
         outcomes.push(outcome);

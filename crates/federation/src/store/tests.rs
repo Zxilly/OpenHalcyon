@@ -1,6 +1,6 @@
 use super::*;
 use halcyon_matchmaking::{Endpoint, Phase, Queue, Ticket, TicketRef, result_digest};
-use std::time::Instant;
+use std::{collections::BTreeSet, time::Instant};
 
 #[derive(serde::Serialize)]
 struct StoredResultSample {
@@ -20,12 +20,14 @@ const POOL: Uuid = Uuid::from_u128(2);
 fn entry(index: u64, request: Uuid, command: Command) -> Entry<Types> {
     Entry {
         log_id: LogId::new(openraft::CommittedLeaderId::new(1, HOME), index),
-        payload: EntryPayload::Normal(Proposal {
-            caller: HOME,
-            request_id: request,
-            command,
-            epoch: None,
-        }),
+        payload: EntryPayload::Normal(Proposal::matchmaking(HOME, request, command)),
+    }
+}
+
+fn state_entry(index: u64, caller: Uuid, request: Uuid, command: StateCommand) -> Entry<Types> {
+    Entry {
+        log_id: LogId::new(openraft::CommittedLeaderId::new(1, HOME), index),
+        payload: EntryPayload::Normal(Proposal::state(caller, request, command)),
     }
 }
 fn fixture(rooms: u64) -> Machine {
@@ -487,4 +489,480 @@ async fn joint_voters_vote_commit_and_purge_survive_reopen_and_invalid_snapshot(
         store.get_current_snapshot().await.unwrap().unwrap().meta,
         snap.meta
     );
+}
+
+#[tokio::test]
+async fn replicated_sessions_social_and_match_ledgers_are_idempotent_deterministic_and_recoverable()
+{
+    let tmp = tempfile::tempdir().unwrap();
+    let path_a = tmp.path().join("node_a.db");
+    let path_b = tmp.path().join("node_b.db");
+    let mut store_a = Store::open(&path_a, POOL, HOME).unwrap();
+    let mut store_b = Store::open(&path_b, POOL, Uuid::from_u128(99)).unwrap();
+
+    let node_b = Uuid::from_u128(20);
+    let account_id = Uuid::from_u128(1001);
+    let player_a = Uuid::from_u128(1002);
+    let player_b = Uuid::from_u128(1003);
+    let player_c = Uuid::from_u128(1004);
+    let party_id = Uuid::from_u128(2001);
+    let guild_id = Uuid::from_u128(3001);
+    let match_id = Uuid::from_u128(4001);
+    let guild_delta_id = Uuid::from_u128(5001);
+    let penalty_event_id = Uuid::from_u128(6001);
+
+    let session_v1 = PlayerSessionEntry {
+        player_id: player_a,
+        account_id,
+        session_token: "token-v1".into(),
+        handle: "Alpha".into(),
+        owner_node: HOME,
+        status: PresenceStatus::Online,
+        invisible: false,
+        status_message: Some("In lobby".into()),
+        active_room: None,
+        version: 1,
+        updated_at_ms: 10_000,
+    };
+    let session_v2 = PlayerSessionEntry {
+        player_id: player_a,
+        account_id,
+        session_token: "token-v2".into(),
+        handle: "Alpha".into(),
+        owner_node: node_b,
+        status: PresenceStatus::InMatch,
+        invisible: false,
+        status_message: Some("Playing 5v5".into()),
+        active_room: Some(match_id),
+        version: 2,
+        updated_at_ms: 20_000,
+    };
+
+    let mut friend_entries = BTreeMap::new();
+    friend_entries.insert(
+        player_b,
+        FriendEntry {
+            friend_id: player_b,
+            handle: "Bravo".into(),
+            favorite: false,
+            since_ms: 5_000,
+        },
+    );
+    let friends_v1 = PlayerFriendsSnapshot {
+        player_id: player_a,
+        version: 1,
+        friends: friend_entries,
+        pending_requests: BTreeMap::new(),
+        updated_at_ms: 10_000,
+    };
+
+    let party_v1 = PartyMembershipSnapshot {
+        party_id,
+        version: 1,
+        leader_id: player_a,
+        mode: "5v5_pvp_casual".into(),
+        members: BTreeMap::from([
+            (
+                player_a,
+                PartyMemberEntry {
+                    player_id: player_a,
+                    role: PartyRole::Leader,
+                    side: 0,
+                    ready: true,
+                },
+            ),
+            (
+                player_b,
+                PartyMemberEntry {
+                    player_id: player_b,
+                    role: PartyRole::Member,
+                    side: 0,
+                    ready: false,
+                },
+            ),
+        ]),
+        invites: BTreeSet::new(),
+        disbanded: false,
+        updated_at_ms: 11_000,
+    };
+
+    let guild_v1 = GuildSnapshot {
+        guild_id,
+        version: 1,
+        name: "Halcyon Vanguard".into(),
+        tag: "HV".into(),
+        motto: "Fold strong".into(),
+        members: BTreeMap::from([(
+            player_a,
+            GuildMemberEntry {
+                player_id: player_a,
+                handle: "Alpha".into(),
+                role: GuildRole::Leader,
+                fame_contributed: 100,
+            },
+        )]),
+        fame: 100,
+        xp: 250,
+        level: 1,
+        season_chest_level: 1,
+        tier: 0,
+        disbanded: false,
+        applied_deltas: BTreeSet::new(),
+        updated_at_ms: 12_000,
+    };
+
+    let ledger_summary = MatchLedgerSummary {
+        match_id,
+        queue: "5v5_pvp_ranked".into(),
+        host_node: node_b,
+        winner_team: Some(0),
+        duration_secs: 1420,
+        result_digest: "deadbeef".into(),
+        settled_at_ms: 30_000,
+        participants: BTreeMap::from([
+            (
+                player_a,
+                MatchParticipantLedger {
+                    player_id: player_a,
+                    team: 0,
+                    won: true,
+                    mmr_before: 1200,
+                    mmr_after: 1224,
+                    mmr_delta: 24,
+                    vst_before_milli: 1_500_000,
+                    vst_after_milli: 1_532_000,
+                    penalty: LedgerPenaltyKind::None,
+                    penalty_delta: 0,
+                    karma_delta: 2,
+                },
+            ),
+            (
+                player_b,
+                MatchParticipantLedger {
+                    player_id: player_b,
+                    team: 1,
+                    won: false,
+                    mmr_before: 1200,
+                    mmr_after: 1180,
+                    mmr_delta: -20,
+                    vst_before_milli: 1_500_000,
+                    vst_after_milli: 1_475_000,
+                    penalty: LedgerPenaltyKind::Afk,
+                    penalty_delta: 1,
+                    karma_delta: -5,
+                },
+            ),
+        ]),
+    };
+
+    let entries = vec![
+        state_entry(
+            1,
+            HOME,
+            Uuid::from_u128(7001),
+            StateCommand::UpsertSession(session_v1.clone()),
+        ),
+        // Same session payload with new request_id is idempotent by key/version.
+        state_entry(
+            2,
+            HOME,
+            Uuid::from_u128(7002),
+            StateCommand::UpsertSession(session_v1),
+        ),
+        // Node B takes over session at version 2.
+        state_entry(
+            3,
+            node_b,
+            Uuid::from_u128(7003),
+            StateCommand::UpsertSession(session_v2.clone()),
+        ),
+        // Stale node HOME attempting to mutate or end session must be rejected.
+        state_entry(
+            4,
+            HOME,
+            Uuid::from_u128(7004),
+            StateCommand::EndSession {
+                player_id: player_a,
+                session_token: "token-v1".into(),
+                version: 3,
+                updated_at_ms: 21_000,
+            },
+        ),
+        state_entry(
+            5,
+            HOME,
+            Uuid::from_u128(7005),
+            StateCommand::UpsertFriendsSnapshot(friends_v1),
+        ),
+        state_entry(
+            6,
+            HOME,
+            Uuid::from_u128(7006),
+            StateCommand::ApplyFriendDelta {
+                player_id: player_a,
+                version: 2,
+                delta: FriendDelta::SetFavorite {
+                    friend_id: player_b,
+                    favorite: true,
+                },
+                updated_at_ms: 15_000,
+            },
+        ),
+        state_entry(
+            7,
+            HOME,
+            Uuid::from_u128(7007),
+            StateCommand::UpsertPartySnapshot(party_v1),
+        ),
+        state_entry(
+            8,
+            HOME,
+            Uuid::from_u128(7008),
+            StateCommand::ApplyPartyDelta {
+                party_id,
+                version: 2,
+                delta: PartyDelta::Join {
+                    player_id: player_c,
+                    side: 1,
+                },
+                updated_at_ms: 16_000,
+            },
+        ),
+        state_entry(
+            9,
+            HOME,
+            Uuid::from_u128(7009),
+            StateCommand::ApplyPartyDelta {
+                party_id,
+                version: 3,
+                delta: PartyDelta::Leave {
+                    player_id: player_a,
+                },
+                updated_at_ms: 17_000,
+            },
+        ),
+        state_entry(
+            10,
+            HOME,
+            Uuid::from_u128(7010),
+            StateCommand::UpsertGuildSnapshot(guild_v1),
+        ),
+        state_entry(
+            11,
+            HOME,
+            Uuid::from_u128(7011),
+            StateCommand::ApplyGuildDelta {
+                guild_id,
+                version: 2,
+                delta: GuildDelta::RecordProgression {
+                    delta_id: guild_delta_id,
+                    contributor_id: Some(player_a),
+                    fame_delta: 40,
+                    xp_delta: 120,
+                    level: Some(2),
+                    season_chest_level: Some(2),
+                    tier: Some(1),
+                },
+                updated_at_ms: 18_000,
+            },
+        ),
+        // Duplicate delta_id with same version is idempotent; bumping version rejects double-apply.
+        state_entry(
+            12,
+            HOME,
+            Uuid::from_u128(7012),
+            StateCommand::ApplyGuildDelta {
+                guild_id,
+                version: 2,
+                delta: GuildDelta::RecordProgression {
+                    delta_id: guild_delta_id,
+                    contributor_id: Some(player_a),
+                    fame_delta: 40,
+                    xp_delta: 120,
+                    level: Some(2),
+                    season_chest_level: Some(2),
+                    tier: Some(1),
+                },
+                updated_at_ms: 18_000,
+            },
+        ),
+        state_entry(
+            13,
+            HOME,
+            Uuid::from_u128(7013),
+            StateCommand::ApplyGuildDelta {
+                guild_id,
+                version: 3,
+                delta: GuildDelta::RecordProgression {
+                    delta_id: guild_delta_id,
+                    contributor_id: Some(player_a),
+                    fame_delta: 40,
+                    xp_delta: 120,
+                    level: Some(2),
+                    season_chest_level: Some(2),
+                    tier: Some(1),
+                },
+                updated_at_ms: 18_500,
+            },
+        ),
+        state_entry(
+            14,
+            node_b,
+            Uuid::from_u128(7014),
+            StateCommand::CommitMatchLedger(ledger_summary.clone()),
+        ),
+        // Identical match_id summary is idempotent; altered summary conflicts.
+        state_entry(
+            15,
+            HOME,
+            Uuid::from_u128(7015),
+            StateCommand::CommitMatchLedger(ledger_summary.clone()),
+        ),
+        state_entry(
+            16,
+            HOME,
+            Uuid::from_u128(7016),
+            StateCommand::CommitMatchLedger(MatchLedgerSummary {
+                duration_secs: 999,
+                ..ledger_summary.clone()
+            }),
+        ),
+        state_entry(
+            17,
+            HOME,
+            Uuid::from_u128(7017),
+            StateCommand::RecordPenaltyLedger(PenaltyLedgerEntry {
+                event_id: penalty_event_id,
+                player_id: player_b,
+                penalty: LedgerPenaltyKind::LowPriorityQueue,
+                penalty_delta: 1,
+                lpq_matches_delta: 3,
+                karma_delta: -10,
+                occurred_at_ms: 31_000,
+            }),
+        ),
+    ];
+
+    let expected_outcomes = vec![
+        Ok(()),
+        Ok(()),
+        Ok(()),
+        Err(ApplyError::Forbidden),
+        Ok(()),
+        Ok(()),
+        Ok(()),
+        Ok(()),
+        Ok(()),
+        Ok(()),
+        Ok(()),
+        Ok(()),
+        Err(ApplyError::Conflict),
+        Ok(()),
+        Ok(()),
+        Err(ApplyError::Conflict),
+        Ok(()),
+    ];
+
+    let outcomes_a = store_a.apply_to_state_machine(&entries).await.unwrap();
+    let outcomes_b = store_b.apply_to_state_machine(&entries).await.unwrap();
+    assert_eq!(outcomes_a, expected_outcomes);
+    assert_eq!(outcomes_b, expected_outcomes);
+
+    // Replay returns the exact same outcomes without mutating state.
+    assert_eq!(
+        store_a.apply_to_state_machine(&entries).await.unwrap(),
+        expected_outcomes
+    );
+
+    let snap_a = store_a.build_snapshot().await.unwrap();
+    let snap_b = store_b.build_snapshot().await.unwrap();
+    let bytes_a = snap_a.snapshot.into_inner();
+    let bytes_b = snap_b.snapshot.into_inner();
+    // Snapshots across nodes applying the same entries are byte-for-byte identical.
+    assert_eq!(bytes_a, bytes_b);
+
+    let mut fresh = Store::open(&tmp.path().join("fresh_state.db"), POOL, node_b).unwrap();
+    fresh
+        .install_snapshot(&snap_a.meta, Box::new(Cursor::new(bytes_a)))
+        .await
+        .unwrap();
+    drop(store_a);
+    let reopened = Store::open(&path_a, POOL, HOME).unwrap();
+
+    for store in [&fresh, &reopened] {
+        store.inspect_state(|replicated| {
+            assert!(replicated.session_by_token("token-v1").is_none());
+            assert_eq!(replicated.session_by_token("token-v2"), Some(&session_v2));
+            assert_eq!(replicated.session_owner(player_a), Some(node_b));
+
+            let friends = replicated.friends_snapshot(player_a).unwrap();
+            assert_eq!(friends.version, 2);
+            assert!(friends.friends[&player_b].favorite);
+
+            let party = replicated.party_snapshot(party_id).unwrap();
+            assert_eq!(party.leader_id, player_b);
+            assert_eq!(party.members.len(), 2);
+            assert!(replicated.player_party(player_a).is_none());
+            assert_eq!(
+                replicated.player_party(player_c).unwrap().party_id,
+                party_id
+            );
+
+            let guild = replicated.guild_snapshot(guild_id).unwrap();
+            assert_eq!(guild.fame, 140);
+            assert_eq!(guild.xp, 370);
+            assert_eq!(guild.level, 2);
+            assert_eq!(guild.season_chest_level, 2);
+            assert_eq!(guild.tier, 1);
+            assert_eq!(guild.members[&player_a].fame_contributed, 140);
+
+            assert_eq!(replicated.match_ledger(match_id), Some(&ledger_summary));
+            let ledger_a = replicated.player_ledger(player_a).unwrap();
+            assert_eq!(ledger_a.matches_completed, 1);
+            assert_eq!(ledger_a.wins, 1);
+            assert_eq!(ledger_a.mmr_by_queue["5v5_pvp_ranked"], 1224);
+            assert_eq!(ledger_a.vst_milli_by_queue["5v5_pvp_ranked"], 1_532_000);
+            assert_eq!(ledger_a.karma_score, 52);
+
+            let ledger_b = replicated.player_ledger(player_b).unwrap();
+            assert_eq!(ledger_b.matches_completed, 1);
+            assert_eq!(ledger_b.wins, 0);
+            assert_eq!(ledger_b.afk_count, 1);
+            assert_eq!(ledger_b.lpq_matches_remaining, 3);
+            assert_eq!(ledger_b.karma_score, 35);
+            assert_eq!(ledger_b.last_penalty, LedgerPenaltyKind::LowPriorityQueue);
+        });
+    }
+}
+
+#[test]
+fn legacy_proposal_wire_format_deserializes_with_state_command_defaulting_to_none() {
+    #[derive(serde::Serialize)]
+    struct LegacyProposal {
+        caller: Uuid,
+        request_id: Uuid,
+        command: Command,
+        epoch: Option<i64>,
+    }
+
+    let legacy = LegacyProposal {
+        caller: HOME,
+        request_id: Uuid::from_u128(11),
+        command: Command::Abort {
+            id: Uuid::from_u128(22),
+        },
+        epoch: Some(42),
+    };
+    let wire = encode(&legacy).unwrap();
+    let decoded: Proposal = decode(&wire).unwrap();
+    assert_eq!(decoded.caller, HOME);
+    assert_eq!(decoded.request_id, Uuid::from_u128(11));
+    assert_eq!(
+        decoded.command,
+        Some(Command::Abort {
+            id: Uuid::from_u128(22)
+        })
+    );
+    assert_eq!(decoded.state_command, None);
+    assert_eq!(decoded.epoch, Some(42));
 }

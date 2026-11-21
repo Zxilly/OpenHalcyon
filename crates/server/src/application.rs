@@ -1,5 +1,5 @@
 //! Composes the headless application through Bevy and drives socket I/O on Tokio.
-use std::{fs::File, future::Future, io, sync::Arc};
+use std::{fs::File, future::Future, io, net::SocketAddr, sync::Arc};
 
 use anyhow::{Context, Result};
 use axum::{Router, routing::get};
@@ -258,6 +258,7 @@ async fn serve_endpoints(
     Platform::configure_ping_sites(&mut ce, c.ping_sites)?;
     Platform::configure_native_state_updates(&mut ce, c.native_state_updates)?;
     Platform::configure_unlock_all_talents(&mut ce, c.unlock_all_talents)?;
+    Platform::configure_rate_limit(&mut ce, c.rate_limit.clone())?;
     if let Some(provider) = c.provider {
         Platform::configure_provider(&mut ce, provider)?;
     }
@@ -278,15 +279,17 @@ async fn serve_endpoints(
     let notify = TcpListener::bind(c.notify_listen)
         .await
         .context("binding notifications")?;
-    let player_router = ce.public_api().layer(axum::middleware::map_response(
-        |mut response: axum::response::Response| async move {
-            response.headers_mut().insert(
-                axum::http::header::CACHE_CONTROL,
-                axum::http::HeaderValue::from_static("no-store"),
-            );
-            response
-        },
-    ));
+    let player_router =
+        ce.public_api_with_rate_limit(c.rate_limit)
+            .layer(axum::middleware::map_response(
+                |mut response: axum::response::Response| async move {
+                    response.headers_mut().insert(
+                        axum::http::header::CACHE_CONTROL,
+                        axum::http::HeaderValue::from_static("no-store"),
+                    );
+                    response
+                },
+            ));
     let mut router = ce
         .rpc()
         .merge(player_router)
@@ -316,9 +319,9 @@ async fn serve_endpoints(
         }
     };
     let result = tokio::select! {
-        result=axum::serve(bootstrap,ce.bootstrap())=>result,
-        result=axum::serve(notify,ce.notifications())=>result,
-        result=axum_server::bind_rustls(c.platform_listen,tls).serve(router.into_make_service())=>result,
+        result=axum::serve(bootstrap,ce.bootstrap().into_make_service_with_connect_info::<SocketAddr>())=>result,
+        result=axum::serve(notify,ce.notifications().into_make_service_with_connect_info::<SocketAddr>())=>result,
+        result=axum_server::bind_rustls(c.platform_listen,tls).serve(router.into_make_service_with_connect_info::<SocketAddr>())=>result,
         result=chat=>result,
         signal=shutdown=>signal,
     };
