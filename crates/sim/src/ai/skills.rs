@@ -27,11 +27,13 @@ impl Room<'_> {
     ) -> Option<Command> {
         use AbilitySlot::{A, B, C};
         use CastTarget::SelfCast;
+        use halcyon_data::BotDifficultyExt;
 
         let hero = &self.entities[caster];
         if hero.status.silence_until > self.tick {
             return None;
         }
+        let profile = self.effective_bot_difficulty(caster).behavior_profile();
 
         // 1. High-priority modeled hero support/signature triggers (e.g. Adagio heal, Lorelai veil).
         if hero.type_id == EntityTemplate::Adagio.as_raw()
@@ -40,7 +42,12 @@ impl Room<'_> {
             return Some(heal);
         }
         if let Some(enemy_entity) = enemy {
-            if let Some(specific) = self.modeled_hero_specific_cast(caster, enemy_entity, bb.mode) {
+            if let Some(specific) = self.modeled_hero_specific_cast(
+                caster,
+                enemy_entity,
+                bb.mode,
+                profile.skillshot_lead_factor,
+            ) {
                 return Some(specific);
             }
         } else if bb.mode == MacroMode::Retreat
@@ -104,9 +111,14 @@ impl Room<'_> {
             {
                 continue;
             }
-            let Some(target) =
-                self.resolve_cast_target(caster, classified, enemy, lowest_ally_id, hero.id)
-            else {
+            let Some(target) = self.resolve_cast_target(
+                caster,
+                classified,
+                enemy,
+                lowest_ally_id,
+                hero.id,
+                profile.skillshot_lead_factor,
+            ) else {
                 continue;
             };
             if !self.can_cast(caster, slot, target) {
@@ -119,6 +131,27 @@ impl Room<'_> {
                 && !classified.roles.contains(AbilityRole::Escape)
             {
                 score = 0.0;
+            } else if profile.combo_chain_bonus > 0.0
+                && (classified.roles.contains(AbilityRole::Burst)
+                    || classified.roles.contains(AbilityRole::CrowdControl)
+                    || classified.roles.contains(AbilityRole::Poke)
+                    || classified.roles.contains(AbilityRole::Engage))
+            {
+                let chaining_cooldown = hero
+                    .cooldown
+                    .iter()
+                    .enumerate()
+                    .any(|(idx, &cd)| idx != slot.idx() && cd > self.tick);
+                let enemy_cc = enemy.is_some_and(|e| {
+                    e.status.stun_until > self.tick
+                        || e.status.root_until > self.tick
+                        || e.status.slow_until > self.tick
+                        || e.status.bulwark_slow_until > self.tick
+                        || e.status.water_slow_until > self.tick
+                });
+                if chaining_cooldown || enemy_cc {
+                    score = (score + profile.combo_chain_bonus).clamp(0.0, 1.25);
+                }
             }
             // Fallback synergy for basic Ringo-style generic kits when no GameData was loaded.
             if enemy.is_some()
@@ -129,13 +162,15 @@ impl Room<'_> {
             {
                 score = score.max(0.82);
             }
-            let min_threshold = if enemy.is_none() {
+            let base_threshold = if enemy.is_none() {
                 0.55
             } else if slot == C {
                 0.42
             } else {
                 0.28
             };
+            let min_threshold =
+                (base_threshold + profile.ability_cast_threshold_offset).clamp(0.10, 0.90);
             if score < min_threshold {
                 continue;
             }
@@ -184,12 +219,58 @@ impl Room<'_> {
         None
     }
 
+    fn predict_skillshot_position(
+        &self,
+        caster: usize,
+        target: &Entity,
+        lead_factor: f32,
+    ) -> Position {
+        if lead_factor <= 0.01 || target.stats.speed <= 0.0 {
+            return target.position;
+        }
+        let hero = &self.entities[caster];
+        let [vx, vy] = self
+            .entities
+            .meta
+            .steering
+            .velocity_of(target.id)
+            .filter(|v| v[0] * v[0] + v[1] * v[1] > 0.01)
+            .unwrap_or_else(|| {
+                if let Command::MoveTo(dest) = target.order {
+                    let dx = dest.x - target.position.x;
+                    let dy = dest.y - target.position.y;
+                    let d = dx.hypot(dy);
+                    if d > 0.05 {
+                        return [(dx / d) * target.stats.speed, (dy / d) * target.stats.speed];
+                    }
+                }
+                [0.0, 0.0]
+            });
+        if vx == 0.0 && vy == 0.0 {
+            return target.position;
+        }
+        let dist = hero.position.dist(target.position);
+        let lead_time = (dist / 16.0).clamp(0.05, 0.65) * lead_factor;
+        let predicted = Position {
+            x: target.position.x + vx * lead_time,
+            y: target.position.y + vy * lead_time,
+        };
+        if self.is_position_walkable(predicted)
+            && hero.position.dist(predicted) <= hero.stats.range + 12.0
+        {
+            predicted
+        } else {
+            target.position
+        }
+    }
+
     /// Preserves exact hero-specific combat cast rules for the 9 bespoke modeled heroes.
     fn modeled_hero_specific_cast(
         &self,
         caster: usize,
         enemy: &Entity,
         mode: MacroMode,
+        lead_factor: f32,
     ) -> Option<Command> {
         use AbilitySlot::{A, B, C};
         use CastTarget::SelfCast;
@@ -199,7 +280,9 @@ impl Room<'_> {
         }
         let hero = &self.entities[caster];
         let distance = hero.position.dist(enemy.position);
-        let point = CastTarget::Point(enemy.position);
+        let aim_pos = self.predict_skillshot_position(caster, enemy, lead_factor);
+        let point = CastTarget::Point(aim_pos);
+        let fallback_point = CastTarget::Point(enemy.position);
         let cast = |eligible, slot, target| {
             (eligible && self.can_cast(caster, slot, target))
                 .then_some(Command::Cast { slot, target })
@@ -214,7 +297,9 @@ impl Room<'_> {
                     SelfCast,
                 ),
                 Some(EntityTemplate::Gwen) => cast(true, B, SelfCast),
-                Some(EntityTemplate::Lorelai) => self.lorelai_action(caster, enemy.position),
+                Some(EntityTemplate::Lorelai) => self
+                    .lorelai_action(caster, aim_pos)
+                    .or_else(|| self.lorelai_action(caster, enemy.position)),
                 _ => None,
             };
         }
@@ -227,7 +312,8 @@ impl Room<'_> {
                 .sigil_order(caster, enemy)
                 .or_else(|| cast(self.bulwark_reaches(caster, enemy.position), B, SelfCast)),
             Some(EntityTemplate::Amael) => self.amael_kick_order(caster, enemy),
-            Some(EntityTemplate::Karas) => cast(self.abilities.twister.is_some(), B, point),
+            Some(EntityTemplate::Karas) => cast(self.abilities.twister.is_some(), B, point)
+                .or_else(|| cast(self.abilities.twister.is_some(), B, fallback_point)),
             Some(EntityTemplate::Catherine) => {
                 cast(self.pursuit_reaches(caster, enemy.position), A, SelfCast)
                     .or_else(|| {
@@ -238,21 +324,29 @@ impl Room<'_> {
                         )
                     })
                     .or_else(|| cast(true, C, point))
+                    .or_else(|| cast(true, C, fallback_point))
             }
             Some(EntityTemplate::Yates) => {
                 cast(self.overwhelm_reaches(caster, enemy.position), B, SelfCast)
                     .or_else(|| cast(true, A, point))
+                    .or_else(|| cast(true, A, fallback_point))
                     .or_else(|| cast(true, C, point))
+                    .or_else(|| cast(true, C, fallback_point))
             }
-            Some(EntityTemplate::Lorelai) => self.lorelai_action(caster, enemy.position),
+            Some(EntityTemplate::Lorelai) => self
+                .lorelai_action(caster, aim_pos)
+                .or_else(|| self.lorelai_action(caster, enemy.position)),
             Some(EntityTemplate::Reim) => cast(
                 self.chill_winds_radius(caster)
                     .is_some_and(|radius| distance <= radius),
                 B,
                 SelfCast,
             )
-            .or_else(|| cast(true, A, point)),
-            Some(EntityTemplate::Idris) => cast(true, B, point),
+            .or_else(|| cast(true, A, point))
+            .or_else(|| cast(true, A, fallback_point)),
+            Some(EntityTemplate::Idris) => {
+                cast(true, B, point).or_else(|| cast(true, B, fallback_point))
+            }
             _ => None,
         }
     }
@@ -264,6 +358,7 @@ impl Room<'_> {
         enemy: Option<&Entity>,
         lowest_ally_id: Option<u32>,
         self_id: u32,
+        lead_factor: f32,
     ) -> Option<CastTarget> {
         let slot = classified.slot;
         match classified.targeting {
@@ -314,7 +409,9 @@ impl Room<'_> {
             }
             TargetPattern::PointOrDirection => {
                 let e = enemy?;
+                let led = self.predict_skillshot_position(caster, e, lead_factor);
                 for cand in [
+                    CastTarget::Point(led),
                     CastTarget::Point(e.position),
                     CastTarget::Entity(e.id),
                     CastTarget::SelfCast,

@@ -580,6 +580,26 @@ impl Room<'_> {
         unlocked && actor.position.dist(JUNGLE_SHOP_POS) <= JUNGLE_SHOP_RADIUS
     }
 
+    /// Computes a full-map polyanya route across 3v3 Halcyon Fold / Blitz lane and jungle geometry,
+    /// using the native `.navmesh` when installed and falling back to the built-in `fold_mesh`
+    /// polyanya navigation mesh when running without `HALCYON_DELIVERY`.
+    pub fn fold_navmesh_route(&self, from: Position, to: Position) -> Option<Vec<Position>> {
+        if let Some(nav) = self.native_navigation.as_ref() {
+            nav.route_waypoints(from, to)
+        } else {
+            crate::nav::fold_mesh::route(from, to)
+        }
+    }
+
+    /// Returns `true` if `p` lies on walkable lane or jungle terrain in 3v3 Halcyon Fold / Blitz.
+    pub fn fold_navmesh_walkable(&self, p: Position) -> bool {
+        if let Some(nav) = self.native_navigation.as_ref() {
+            nav.has_ground(p)
+        } else {
+            crate::nav::fold_mesh::has_ground(p)
+        }
+    }
+
     /// Returns the wire shopkeeper actor ID (`2000` left base, `2008` right base,
     /// `2016` center jungle shop) if `id` is an alive hero currently eligible to
     /// buy at a 3v3 Halcyon Fold or Blitz item shop.
@@ -1574,5 +1594,49 @@ mod tests {
             w.purchase(1, BasicItem::TeleportBoots),
             Err("item unavailable")
         );
+    }
+
+    #[test]
+    fn halcyon_fold_fallback_polyanya_routes_lane_and_jungle_without_native_assets() {
+        let mut w = World::new(11, 6);
+        w.use_six_human_roster().unwrap();
+        w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        w.use_halcyon_fold().unwrap();
+        assert!(w.native_navigation.is_none());
+
+        let lane_start = Position { x: 0.0, y: 0.0 };
+        for goal in [
+            KRAKEN_POS,
+            GOLD_MINE_POS,
+            Position {
+                x: -40.915,
+                y: 20.251,
+            },
+            Position {
+                x: 40.915,
+                y: 20.251,
+            },
+            MINION_MINE_POSITIONS[0],
+            MINION_MINE_POSITIONS[1],
+        ] {
+            assert!(
+                w.fold_navmesh_walkable(goal),
+                "goal off fallback mesh: {goal:?}"
+            );
+            let route = w
+                .fold_navmesh_route(lane_start, goal)
+                .expect("lane -> jungle objective route exists");
+            assert!(!route.is_empty());
+            for wp in route {
+                assert!(
+                    w.fold_navmesh_walkable(wp),
+                    "waypoint off fallback mesh: {wp:?}"
+                );
+            }
+        }
+        let shop_route = w
+            .fold_navmesh_route(lane_start, JUNGLE_SHOP_POS)
+            .expect("lane -> jungle shop route exists");
+        assert!(shop_route.last().unwrap().dist(JUNGLE_SHOP_POS) <= JUNGLE_SHOP_RADIUS);
     }
 }

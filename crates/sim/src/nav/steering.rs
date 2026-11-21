@@ -106,6 +106,13 @@ impl SteeringState {
         }
     }
 
+    pub(crate) fn velocity_of(&self, id: u32) -> Option<[f32; 2]> {
+        self.velocities
+            .binary_search_by_key(&id, |r| r.id)
+            .ok()
+            .map(|idx| self.velocities[idx].vel)
+    }
+
     pub(crate) fn digest(&self, hash: &mut impl std::io::Write) {
         if self.velocities.iter().any(|r| r.vel != [0.0, 0.0]) {
             let active: Vec<_> = self

@@ -69,14 +69,25 @@ impl Default for ThreatAssessment {
 impl Room<'_> {
     /// Returns `true` when `p` is valid movement ground in the active layout or navmesh.
     pub(crate) fn is_position_walkable(&self, p: Position) -> bool {
-        p.x.is_finite()
-            && p.y.is_finite()
-            && (self.layout.walkable(p)
-                || (self.map_5v5.is_some() && crate::maps::sovereigns_5v5::in_5v5_bounds(p))
-                || self
-                    .native_navigation
-                    .as_ref()
-                    .is_some_and(|map| map.can_project(p)))
+        if !p.x.is_finite() || !p.y.is_finite() {
+            return false;
+        }
+        if self.native_navigation.is_none()
+            && matches!(
+                self.layout,
+                Layout::HalcyonFold { .. } | Layout::Blitz { .. }
+            )
+        {
+            return crate::nav::fold_mesh::can_project(p)
+                && (crate::nav::fold_mesh::has_ground(p)
+                    || crate::nav::fold_mesh::nearest_ground(p, 1.25).is_some());
+        }
+        self.layout.walkable(p)
+            || (self.map_5v5.is_some() && crate::maps::sovereigns_5v5::in_5v5_bounds(p))
+            || self
+                .native_navigation
+                .as_ref()
+                .is_some_and(|map| map.can_project(p))
     }
 
     /// Returns `true` when a hero at `from` can legally path toward `to`.
@@ -84,15 +95,19 @@ impl Room<'_> {
         if !self.is_position_walkable(to) {
             return false;
         }
-        if self.native_navigation.is_some() || self.map_5v5.is_some() {
+        if let Some(nav) = self.native_navigation.as_ref() {
+            return nav.can_route(from, to);
+        }
+        if self.map_5v5.is_some() {
             return true;
         }
         match self.layout {
             Layout::SoloMid { .. } => crate::maps::solo_side::steer(from, to).is_some(),
-            Layout::Validation
-            | Layout::Aral { .. }
-            | Layout::HalcyonFold { .. }
-            | Layout::Blitz { .. } => true,
+            Layout::HalcyonFold { .. } | Layout::Blitz { .. } => {
+                crate::nav::fold_mesh::can_project(to)
+                    && crate::nav::fold_mesh::route(from, to).is_some()
+            }
+            Layout::Validation | Layout::Aral { .. } => true,
         }
     }
 
@@ -105,7 +120,10 @@ impl Room<'_> {
     /// Evaluates deterministic threat & influence for hero `hero_idx` at candidate `probe`.
     /// Performs zero heap allocations and breaks all ties deterministically by `entity.id`.
     pub fn evaluate_threat_at(&self, hero_idx: usize, probe: Position) -> ThreatAssessment {
+        use halcyon_data::BotDifficultyExt;
+
         let hero = &self.entities[hero_idx];
+        let profile = self.effective_bot_difficulty(hero_idx).behavior_profile();
         let mut out = ThreatAssessment {
             probe,
             ..ThreatAssessment::default()
@@ -173,8 +191,10 @@ impl Room<'_> {
                             out.allied_minion_tanking_turret = true;
                         } else {
                             let depth = ((range + 0.5 - d) / range).clamp(0.25, 1.0);
-                            out.undefended_turret_threat =
-                                (out.undefended_turret_threat + 0.75 + 0.35 * depth).min(1.5);
+                            out.undefended_turret_threat = ((out.undefended_turret_threat
+                                + (0.75 + 0.35 * depth) * profile.turret_caution)
+                                .min(1.5 * profile.turret_caution))
+                            .clamp(0.0, 2.0);
                         }
                         if self.entities.iter().any(|eh| {
                             eh.team != hero.team
@@ -226,7 +246,9 @@ impl Room<'_> {
         let mut add_hazard = |pos: Position, radius: f32, weight: f32| {
             let d = probe.dist(pos);
             if d <= radius + 1.5 {
-                let intensity = ((radius + 1.5 - d) / (radius + 1.5)).clamp(0.1, 1.0) * weight;
+                let intensity = ((radius + 1.5 - d) / (radius + 1.5)).clamp(0.1, 1.0)
+                    * weight
+                    * profile.hazard_awareness;
                 out.hazard_threat += intensity;
                 let dx = probe.x - pos.x;
                 let dy = probe.y - pos.y;
@@ -299,7 +321,7 @@ impl Room<'_> {
         {
             let d = probe.dist(last_pos);
             if d <= 10.0 {
-                out.fog_ambush_risk = ((10.0 - d) / 10.0) * 0.25;
+                out.fog_ambush_risk = ((10.0 - d) / 10.0) * 0.25 * profile.fog_ambush_awareness;
             }
         }
 
@@ -370,7 +392,9 @@ impl Room<'_> {
         threat: &ThreatAssessment,
         home: Position,
     ) -> Position {
-        if threat.hazard_threat > 0.20 {
+        if threat.hazard_threat > 0.0
+            && (threat.hazard_repulsion.x != 0.0 || threat.hazard_repulsion.y != 0.0)
+        {
             let rx = threat.hazard_repulsion.x;
             let ry = threat.hazard_repulsion.y;
             let mag = rx.hypot(ry);

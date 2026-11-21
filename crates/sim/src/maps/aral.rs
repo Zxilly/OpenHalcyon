@@ -175,7 +175,29 @@ impl Room<'_> {
     }
 
     pub(crate) fn aral_march_goal(&self, actor: &Entity) -> Position {
-        march_goal(actor, self.layout.objective(1 - actor.team))
+        let goal = march_goal(actor, self.layout.objective(1 - actor.team));
+        if actor.position.y > 11.0
+            && matches!(
+                self.layout,
+                crate::ecs::rules::Layout::HalcyonFold { .. }
+                    | crate::ecs::rules::Layout::Blitz { .. }
+            )
+            && self.native_navigation.is_none()
+            && !crate::nav::fold_mesh::segment_clear(actor.position, goal)
+        {
+            return crate::nav::fold_mesh::next_waypoint(actor.position, goal).unwrap_or(goal);
+        }
+        goal
+    }
+
+    /// Computes a full-map polyanya route across Blitz/ARAL lane and jungle corridors, using the
+    /// native mesh when present and the built-in `fold_mesh` fallback otherwise.
+    pub fn blitz_navmesh_route(&self, from: Position, to: Position) -> Option<Vec<Position>> {
+        if let Some(nav) = self.native_navigation.as_ref() {
+            nav.route_waypoints(from, to)
+        } else {
+            crate::nav::fold_mesh::route(from, to)
+        }
     }
 }
 
@@ -371,5 +393,28 @@ mod tests {
                 .iter()
                 .any(|e| e.kind == Kind::Crystal && e.team != winner && e.hp == 0.)
         );
+    }
+
+    #[test]
+    fn blitz_fallback_polyanya_routes_from_jungle_objectives_without_native_assets() {
+        let mut w = World::new(13, 6);
+        w.use_six_human_roster().unwrap();
+        w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        w.use_blitz().unwrap();
+        assert!(w.native_navigation.is_none());
+
+        let lane = Position { x: -24.0, y: 0.0 };
+        let gold_mine = Position { x: 0.2, y: 39.5 };
+        let kraken = Position { x: 0.0, y: 23.6 };
+        for goal in [gold_mine, kraken] {
+            let route = w
+                .blitz_navmesh_route(lane, goal)
+                .expect("blitz route exists");
+            assert!(!route.is_empty());
+            assert!(route.last().unwrap().dist(goal) < 2.0);
+        }
+        w.entities[0].position = gold_mine;
+        let march = w.aral_march_goal(&w.entities[0]);
+        assert!(crate::nav::fold_mesh::has_ground(march));
     }
 }
