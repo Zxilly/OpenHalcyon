@@ -84,6 +84,10 @@ pub enum BasicItem {
     TensionBow,
     TornadoTrigger,
     WeaponInfusion,
+    IronguardContract,
+    MinionCandy,
+    NullwaveGauntlet,
+    HalcyonPotion,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HeldItem {
@@ -128,7 +132,7 @@ const fn def(
 }
 
 use NativeItemStat::*;
-const OFFERS: [Definition; 76] = [
+const OFFERS: [Definition; 80] = [
     def(
         WeaponBlade,
         458,
@@ -732,6 +736,24 @@ const OFFERS: [Definition; 76] = [
         &[(AttackSpeed, 0.4), (CritChance, 0.35), (CritDamage, 0.05)],
     ),
     def(WeaponInfusion, 493, "Item_WeaponInfusion", 500, &[], &[]),
+    def(
+        IronguardContract,
+        537,
+        "Item_IronguardContract",
+        250,
+        &[],
+        &[],
+    ),
+    def(MinionCandy, 483, "Item_MinionCandy", 75, &[], &[]),
+    def(
+        NullwaveGauntlet,
+        521,
+        "Item_NullwaveGauntlet",
+        750,
+        &[Dragonheart, Chronograph],
+        &[(Health, 400.0), (EnergyRegen, 1.0), (CooldownSpeed, 0.15)],
+    ),
+    def(HalcyonPotion, 950, "Item_HalcyonPotion", 50, &[], &[]),
 ];
 
 impl BasicItem {
@@ -746,6 +768,10 @@ impl BasicItem {
                 matches!(settings, None | Some(HalcyonFold))
             }
             StormguardBanner | Stormcrown => !matches!(settings, Some(BlitzRevamp)),
+            IronguardContract | MinionCandy | NullwaveGauntlet => {
+                !matches!(settings, Some(BlitzRevamp))
+            }
+            HalcyonPotion => true,
             CrystalInfusion | WeaponInfusion => !matches!(settings, Some(BlitzRevamp)),
             FlareLoader | ScoutPak | ScoutTuff | SuperScout2000 | TeleportBoots => {
                 matches!(settings, Some(Five | Practice))
@@ -836,6 +862,10 @@ impl BasicItem {
             TensionBow => 1450,
             TornadoTrigger => 1400,
             WeaponInfusion => 250,
+            IronguardContract => 125,
+            MinionCandy => 37,
+            NullwaveGauntlet => 1100,
+            HalcyonPotion => 25,
         }
     }
     pub(super) fn definition(self) -> &'static Definition {
@@ -858,21 +888,47 @@ pub(super) struct Offer {
     combine: u32,
     pub(super) bonuses: Vec<(NativeItemStat, f32)>,
 }
-#[derive(Clone, Serialize)]
+#[derive(Clone)]
 pub(crate) struct Shop {
     pub(crate) vision: crate::items::vision_devices::Rules,
     pub(super) attacks: crate::items::attack_items::Rules,
     pub(super) infusions: [Option<crate::items::infusions::Rule>; 2],
     pub(crate) flask: Option<FlaskRule>,
     pub(crate) sprint: Option<SprintRule>,
-    #[serde(skip_serializing_if = "crate::heroes::native::reflex::Rule::is_native")]
     pub(crate) reflex: Option<crate::heroes::native::reflex::Rule>,
-    #[serde(skip)]
     pub(crate) effect_rules: std::sync::Arc<crate::items::actives::ItemEffectRules>,
-    #[serde(skip)]
     catalog_loaded: bool,
+    extended_digest_active: bool,
     pub(super) offers: std::sync::Arc<[Offer]>,
     pub(crate) permitted: Vec<bool>,
+}
+impl serde::Serialize for Shop {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct;
+        let skip_reflex = crate::heroes::native::reflex::Rule::is_native(&self.reflex);
+        let len = if skip_reflex { 7 } else { 8 };
+        let mut s = serializer.serialize_struct("Shop", len)?;
+        s.serialize_field("vision", &self.vision)?;
+        s.serialize_field("attacks", &self.attacks)?;
+        s.serialize_field("infusions", &self.infusions)?;
+        s.serialize_field("flask", &self.flask)?;
+        s.serialize_field("sprint", &self.sprint)?;
+        if !skip_reflex {
+            s.serialize_field("reflex", &self.reflex)?;
+        }
+        let prefix = 76;
+        if self.extended_digest_active {
+            s.serialize_field("offers", &*self.offers)?;
+            s.serialize_field("permitted", &self.permitted)?;
+        } else {
+            s.serialize_field("offers", &&self.offers[..prefix])?;
+            s.serialize_field("permitted", &&self.permitted[..prefix])?;
+        }
+        s.end()
+    }
 }
 impl Default for Shop {
     fn default() -> Self {
@@ -885,6 +941,7 @@ impl Default for Shop {
             reflex: Some(crate::heroes::native::reflex::Rule::NATIVE),
             effect_rules: std::sync::Arc::new(crate::items::actives::ItemEffectRules::default()),
             catalog_loaded: false,
+            extended_digest_active: false,
             permitted: OFFERS
                 .iter()
                 .map(|d| d.kind.catalog_store_allows(None).unwrap_or(true))
@@ -915,6 +972,10 @@ impl Default for Shop {
                         TensionBow => Some(1450),
                         TornadoTrigger => Some(1400),
                         WeaponInfusion => Some(250),
+                        IronguardContract => Some(125),
+                        MinionCandy => Some(37),
+                        NullwaveGauntlet => Some(1100),
+                        HalcyonPotion => Some(25),
                         _ => None,
                     },
                     standard_5v5: !matches!(d.kind, Flare | ScoutTrap),
@@ -988,6 +1049,7 @@ impl Shop {
     }
     #[cfg(test)]
     pub(crate) fn enable_all_store_for_test(&mut self) {
+        self.extended_digest_active = true;
         self.permitted.fill(true);
         for offer in std::sync::Arc::make_mut(&mut self.offers).iter_mut() {
             if offer.refund.is_none() {
@@ -1077,7 +1139,15 @@ impl Shop {
                 if (d.kind as usize) < 5 {
                     return Err(format!("missing item {}", d.name));
                 }
-                offer.combine = 0;
+                if let Some(full) = data.item_catalog().and_then(|c| c.item(d.name)) {
+                    offer.combine = full.cost_a.unwrap_or(d.combine);
+                    offer.refund = full.cost_b.or_else(|| Some(d.kind.default_refund()));
+                } else if d.kind == HalcyonPotion {
+                    offer.combine = d.combine;
+                    offer.refund = Some(d.kind.default_refund());
+                } else {
+                    offer.combine = 0;
+                }
                 continue;
             };
             offer.combine = row
@@ -1304,6 +1374,9 @@ impl Room<'_> {
             None
         };
         self.next_item = self.next_item.checked_add(1).ok_or("item instance limit")?;
+        if (item as usize) >= 76 {
+            self.state.shop.extended_digest_active = true;
+        }
         let h = &mut self.entities[i];
         h.inventory.retain(|owned| !consumed.contains(owned));
         if let Some(prepared) = aral_inventory {
@@ -1398,6 +1471,7 @@ impl Room<'_> {
         if self.state.winner.is_some()
             || h.kind != Kind::Hero
             || h.hp <= 0.
+            || crate::items::actives::is_item_silenced(h, self.state.tick)
             || self.state.tick < h.item_stats.flask_ready
         {
             return Err("cannot activate flask");
@@ -1423,6 +1497,7 @@ impl Room<'_> {
         if self.state.winner.is_some()
             || h.kind != Kind::Hero
             || h.hp <= 0.
+            || crate::items::actives::is_item_silenced(h, self.state.tick)
             || self.state.tick < h.item_stats.sprint_ready
             || !h
                 .inventory
@@ -1438,6 +1513,7 @@ impl Room<'_> {
     }
 
     pub fn use_catalog_store(&mut self, settings: halcyon_data::items::StoreSettings) {
+        self.shop.extended_digest_active = true;
         for (permitted, definition) in self.shop.permitted.iter_mut().zip(&OFFERS) {
             if let Some(allowed) = definition.kind.catalog_store_allows(Some(settings)) {
                 *permitted = allowed;
@@ -1445,6 +1521,7 @@ impl Room<'_> {
         }
     }
     pub fn use_item_store(&mut self, entries: &[String]) {
+        self.shop.extended_digest_active = true;
         for (permitted, definition) in self.shop.permitted.iter_mut().zip(&OFFERS) {
             *permitted = entries.iter().any(|entry| entry == definition.name);
         }
@@ -1735,7 +1812,7 @@ mod tests {
         assert_eq!(shop.attacks, crate::items::attack_items::Rules::default());
         assert_eq!(shop.vision, crate::items::vision_devices::Rules::default());
         let catalog = data.item_catalog().unwrap();
-        assert_eq!((catalog.items().len(), catalog.stores().len()), (93, 5));
+        assert_eq!((catalog.items().len(), catalog.stores().len()), (94, 5));
         assert_eq!(
             catalog
                 .item("Item_SprintBoots")
@@ -1776,7 +1853,7 @@ mod tests {
             assert_eq!(shop.offers[kind as usize].refund, Some(refund));
         }
         use halcyon_data::items::ItemStore;
-        assert_eq!(OFFERS.len(), 76);
+        assert_eq!(OFFERS.len(), 80);
         for item in &OFFERS {
             let row = catalog.item(item.name).unwrap();
             assert!(row.cost_a.is_some_and(|cost| cost > 0));
@@ -1797,7 +1874,7 @@ mod tests {
                 let allowed = item
                     .kind
                     .catalog_store_allows(Some(settings))
-                    .expect("explicit store coverage for all 76 items");
+                    .expect("explicit store coverage for all 80 items");
                 assert_eq!(
                     allowed,
                     row.buyable_in_stores.iter().any(|s| s == store.key()),
@@ -2036,6 +2113,12 @@ mod tests {
             (496, 2900, &[]),
             (496, 1950, &[459, 462]),
             (533, 2000, &[]),
+            (537, 250, &[]),
+            (483, 75, &[]),
+            (521, 2200, &[]),
+            (521, 750, &[468, 475]),
+            (521, 1300, &[468, 473]),
+            (950, 50, &[]),
         ];
         for &(template, debit, parts) in profiles {
             let mut w = World::new(7, 6);

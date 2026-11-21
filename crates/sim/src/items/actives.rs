@@ -140,6 +140,25 @@ pub(crate) struct ActiveRules {
     pub super_scout_bonus_lifespan: u64,
     pub trap_damage_base: f32,
     pub trap_damage_per_level: f32,
+    pub minion_candy_range: f32,
+    pub minion_candy_duration: u64,
+    pub minion_candy_boss_duration: u64,
+    pub minion_candy_dmg_amp: f32,
+    pub minion_candy_armor: f32,
+    pub minion_candy_shield: f32,
+    pub minion_candy_speed: f32,
+    pub nullwave_cooldown: u64,
+    pub nullwave_range: f32,
+    pub nullwave_emp_duration: u64,
+    pub nullwave_emp_countdown: u64,
+    pub nullwave_base_damage: f32,
+    pub nullwave_pct_hp_damage: f32,
+    pub halcyon_potion_cooldown: u64,
+    pub halcyon_potion_burst_heal: f32,
+    pub halcyon_potion_burst_energy: f32,
+    pub halcyon_potion_hot_heal: f32,
+    pub halcyon_potion_hot_energy: f32,
+    pub halcyon_potion_hot_duration: u64,
 }
 
 impl Default for ActiveRules {
@@ -233,6 +252,25 @@ impl Default for ActiveRules {
             super_scout_bonus_lifespan: 60 * TICK_HZ,
             trap_damage_base: 135.,
             trap_damage_per_level: 45.,
+            minion_candy_range: 9.0,
+            minion_candy_duration: 60 * TICK_HZ,
+            minion_candy_boss_duration: 30 * TICK_HZ,
+            minion_candy_dmg_amp: 0.25,
+            minion_candy_armor: 33.0,
+            minion_candy_shield: 33.0,
+            minion_candy_speed: 0.5,
+            nullwave_cooldown: 35 * TICK_HZ,
+            nullwave_range: 11.0,
+            nullwave_emp_duration: 4 * TICK_HZ,
+            nullwave_emp_countdown: TICK_HZ,
+            nullwave_base_damage: 50.0,
+            nullwave_pct_hp_damage: 0.15,
+            halcyon_potion_cooldown: TICK_HZ,
+            halcyon_potion_burst_heal: 80.0,
+            halcyon_potion_burst_energy: 35.0,
+            halcyon_potion_hot_heal: 160.0,
+            halcyon_potion_hot_energy: 80.0,
+            halcyon_potion_hot_duration: 8 * TICK_HZ,
         }
     }
 }
@@ -562,6 +600,58 @@ impl ActiveRules {
                 r.trap_damage_per_level = v;
             }
         }
+        if let Some(it) = cat.item("Item_MinionCandy") {
+            use halcyon_data::items::ItemTuning as T;
+            if let Some(v) = opt_ticks(it.passive_value(T::Duration.key()))? {
+                r.minion_candy_duration = v;
+            }
+            if let Some(v) = opt_ticks(it.passive_value(T::DurationBoss.key()))? {
+                r.minion_candy_boss_duration = v;
+            }
+            if let Some(v) = opt_pos(it.passive_value(ItemActiveParameter::Range.key()))? {
+                r.minion_candy_range = v;
+            }
+            if let Some(v) = opt_frac(it.passive_value(T::BonusPctWeapon.key()))? {
+                r.minion_candy_dmg_amp = v;
+            }
+            if let Some(v) = opt_pos(it.passive_value(T::BonusArmor.key()))? {
+                r.minion_candy_armor = v;
+            }
+            if let Some(v) = opt_pos(it.passive_value(T::BonusShield.key()))? {
+                r.minion_candy_shield = v;
+            }
+            if let Some(v) = opt_pos(it.passive_value(T::BonusSpeedBoost.key()))? {
+                r.minion_candy_speed = v;
+            }
+        }
+        if let Some(it) = cat.item("Item_NullwaveGauntlet") {
+            use halcyon_data::items::ItemTuning as T;
+            if let Some(v) = opt_ticks(opt_act(it, ItemActiveParameter::Cooldown))? {
+                r.nullwave_cooldown = v;
+            }
+            if let Some(v) = opt_pos(opt_act(it, ItemActiveParameter::Range))? {
+                r.nullwave_range = v;
+            }
+            if let Some(v) = opt_ticks(it.passive_value(T::EmpDuration.key()))? {
+                r.nullwave_emp_duration = v;
+            }
+            if let Some(v) = opt_ticks(it.passive_value(T::EmpCountdown.key()))? {
+                r.nullwave_emp_countdown = v;
+            }
+        }
+        if let Some(it) = cat.item("Item_HalcyonPotion") {
+            use halcyon_data::items::ItemTuning as T;
+            if let Some(v) = opt_ticks(opt_act(it, ItemActiveParameter::Cooldown))? {
+                r.halcyon_potion_cooldown = v;
+            }
+            if let Some(v) = opt_ticks(it.passive_value(T::Duration.key()))? {
+                r.halcyon_potion_hot_duration = v;
+            }
+            if let Some(total) = opt_pos(it.passive_value(T::HealAmount.key()))? {
+                r.halcyon_potion_burst_heal = total / 3.0;
+                r.halcyon_potion_hot_heal = total * (2.0 / 3.0);
+            }
+        }
         Ok(r)
     }
 }
@@ -603,6 +693,35 @@ pub(crate) struct PulseweaveBurst {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub(crate) struct HalcyonPotionHot {
+    pub source: u32,
+    pub end_tick: u64,
+    pub heal_per_tick: f32,
+    pub energy_per_tick: f32,
+    pub amp: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub(crate) struct MinionCandyBuff {
+    pub until: u64,
+    pub weapon_delta: f32,
+    pub armor_delta: f32,
+    pub shield_delta: f32,
+    pub speed_delta: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub(crate) struct NullwavePending {
+    pub source: u32,
+    pub team: u8,
+    pub explode_tick: u64,
+    pub base_damage: f32,
+    pub pct_hp_damage: f32,
+    pub shield_pierce: f32,
+    pub emp_duration: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub(crate) struct SpellfireBurn {
     pub source: u32,
     pub team: u8,
@@ -637,6 +756,10 @@ pub(crate) struct ItemRuntimeState {
     pub flare_spent: u8,
     pub flare_recharge_at: u64,
     pub trap_ready: u64,
+    pub scout_cam_charges: crate::items::vision_devices::Charges,
+    pub nullwave_ready: u64,
+    pub halcyon_potion_ready: u64,
+    pub warmail_ready: u64,
     pub serpent_initialized: bool,
     pub serpent_pool: f32,
     pub eve_initialized: bool,
@@ -681,6 +804,10 @@ pub(crate) struct ItemRuntimeState {
     pub armor_shred_per_stack: f32,
     pub slumbering_fortify_until: u64,
     pub slumbering_fortified: f32,
+    pub nullwave_item_silenced_until: u64,
+    pub nullwave_pending: Option<NullwavePending>,
+    pub halcyon_potion_hot: Option<HalcyonPotionHot>,
+    pub minion_candy: Option<MinionCandyBuff>,
 }
 
 impl Entity {
@@ -732,8 +859,14 @@ impl Entity {
                 | Flaregun
                 | FlareLoader
                 | Contraption
+                | ScoutPak
                 | ScoutTuff
                 | SuperScout2000
+                | NullwaveGauntlet
+                | IronguardContract
+                | Warmail
+                | HalcyonPotion
+                | MinionCandy
                 | BreakingPoint
                 | DragonsEye
                 | Aftershock
@@ -820,6 +953,11 @@ pub(crate) fn armor_with_shred(target: &Entity, tick: u64) -> f32 {
     (base * mult).max(0.)
 }
 
+pub(crate) fn is_item_silenced(e: &Entity, tick: u64) -> bool {
+    e.rt()
+        .is_some_and(|rt| tick < rt.nullwave_item_silenced_until)
+}
+
 pub(crate) fn clear_ephemeral_on_death(e: &mut Entity) {
     let Some(rt) = e.item_runtime.as_deref_mut() else {
         return;
@@ -856,6 +994,10 @@ pub(crate) fn clear_ephemeral_on_death(e: &mut Entity) {
     rt.armor_shred_until = 0;
     rt.slumbering_fortify_until = 0;
     rt.slumbering_fortified = 0.;
+    rt.nullwave_item_silenced_until = 0;
+    rt.nullwave_pending = None;
+    rt.halcyon_potion_hot = None;
+    rt.minion_candy = None;
     e.status.spell_shield_up = false;
 }
 
@@ -1273,6 +1415,74 @@ pub(crate) fn advance_active_effects(room: &mut Room<'_>, events: &mut Vec<Event
                 }
             }
         }
+
+        // Halcyon Potion HoT health & energy tick.
+        let potion_hot = room.entities[i].rt().and_then(|r| r.halcyon_potion_hot);
+        if let Some(hot) = potion_hot {
+            if tick >= hot.end_tick || room.entities[i].hp <= 0. {
+                if let Some(r) = room.entities[i].item_runtime.as_deref_mut() {
+                    r.halcyon_potion_hot = None;
+                }
+            } else {
+                let mw = mortal_wounds_multiplier(&room.entities[i], tick);
+                let step_hp = hot.heal_per_tick * hot.amp * mw;
+                let e = &mut room.entities[i];
+                e.energy = (e.energy + hot.energy_per_tick).min(e.max_energy);
+                if step_hp > 0. && !e.is_rebooting() {
+                    let before = e.hp;
+                    e.hp = (e.hp + step_hp).min(e.max_hp);
+                    if e.hp > before {
+                        events.push(Event::Heal {
+                            source: hot.source,
+                            target: e.id,
+                            amount: e.hp - before,
+                            hp: e.hp,
+                        });
+                    }
+                }
+            }
+        }
+
+        // Nullwave Gauntlet EMP delayed explosion (crystal damage + 4s item silence).
+        let pending_nullwave = room.entities[i]
+            .rt()
+            .and_then(|r| r.nullwave_pending)
+            .filter(|p| tick >= p.explode_tick);
+        if let Some(nw) = pending_nullwave {
+            if let Some(r) = room.entities[i].item_runtime.as_deref_mut() {
+                r.nullwave_pending = None;
+            }
+            if room.entities[i].hp > 0. && !room.entities[i].is_rebooting() {
+                let raw = nw.base_damage + room.entities[i].max_hp * nw.pct_hp_damage;
+                let dmg = crate::items::shop::mitigated(
+                    raw,
+                    room.entities[i].stats.shield,
+                    nw.shield_pierce,
+                );
+                room.hurt_item(nw.source, nw.team, i, dmg, DamageSchool::Crystal, events);
+                if room.entities[i].hp > 0. && !room.entities[i].status.blocks_debuffs(tick) {
+                    let rt = room.entities[i].rt_mut();
+                    rt.nullwave_item_silenced_until =
+                        rt.nullwave_item_silenced_until.max(tick + nw.emp_duration);
+                }
+            }
+        }
+
+        // Minion Candy expiration on empowered minions/bosses.
+        let expired_candy = room.entities[i]
+            .rt()
+            .and_then(|r| r.minion_candy)
+            .filter(|b| tick >= b.until || room.entities[i].hp <= 0.);
+        if let Some(buff) = expired_candy {
+            let e = &mut room.entities[i];
+            e.stats.weapon = (e.stats.weapon - buff.weapon_delta).max(0.);
+            e.stats.armor = (e.stats.armor - buff.armor_delta).max(0.);
+            e.stats.shield = (e.stats.shield - buff.shield_delta).max(0.);
+            e.stats.speed = (e.stats.speed - buff.speed_delta).max(0.);
+            if let Some(r) = e.item_runtime.as_deref_mut() {
+                r.minion_candy = None;
+            }
+        }
     }
 }
 
@@ -1302,6 +1512,9 @@ impl Room<'_> {
         }
         if hero.status.silence_until > self.tick || hero.status.stun_until > self.tick {
             return Err("actor disabled");
+        }
+        if is_item_silenced(hero, self.tick) {
+            return Err("items silenced");
         }
         let actor_id = hero.id;
         // Starter Vision Totem / Healing Flask may live outside store `inventory`.
@@ -1680,11 +1893,200 @@ impl Room<'_> {
             BasicItem::Flare
             | BasicItem::FlareLoader
             | BasicItem::Flaregun
+            | BasicItem::ScoutPak
             | BasicItem::ScoutTuff
             | BasicItem::SuperScout2000
             | BasicItem::Contraption => self.activate_vision_item(i, held, target),
+            BasicItem::MinionCandy => self.activate_minion_candy(i, held, target),
+            BasicItem::NullwaveGauntlet => self.activate_nullwave_gauntlet(i, held, target),
+            BasicItem::HalcyonPotion => self.activate_halcyon_potion(i, held),
             _ => Err("item has no active effect"),
         }
+    }
+
+    fn activate_minion_candy(
+        &mut self,
+        i: usize,
+        held: HeldItem,
+        target: ItemTarget,
+    ) -> Result<(), &'static str> {
+        let tick = self.state.tick;
+        let rules = self.state.shop.effect_rules.active;
+        let hero_pos = self.entities[i].position;
+        let team = self.entities[i].team;
+        let actor_id = self.entities[i].id;
+
+        let pos = self.entities[i]
+            .inventory
+            .iter()
+            .position(|h| h.instance == held.instance)
+            .ok_or("minion candy not held")?;
+        let h = &mut self.entities[i];
+        if let Some(aral) = &mut h.aral_inventory {
+            let _ = aral.remove_held(held);
+        }
+        h.inventory.remove(pos);
+
+        for j in 0..self.entities.len() {
+            let m = &mut self.entities[j];
+            if m.team != team
+                || m.hp <= 0.
+                || !matches!(m.kind, Kind::Minion | Kind::Neutral)
+                || hero_pos.dist(m.position) > rules.minion_candy_range
+            {
+                continue;
+            }
+            let is_boss = m.kind == Kind::Neutral
+                || m.type_id == crate::maps::sovereigns_5v5::TEMPLATE_BLACKCLAW_CAPTURED;
+            let duration = if is_boss {
+                rules.minion_candy_boss_duration
+            } else {
+                rules.minion_candy_duration
+            };
+            let until = tick + duration;
+            if let Some(existing) = m.rt().and_then(|rt| rt.minion_candy)
+                && existing.until > tick
+            {
+                m.rt_mut().minion_candy = Some(MinionCandyBuff {
+                    until: existing.until.max(until),
+                    ..existing
+                });
+                continue;
+            }
+            let weapon_delta = m.stats.weapon * rules.minion_candy_dmg_amp;
+            let armor_delta = rules.minion_candy_armor;
+            let shield_delta = rules.minion_candy_shield;
+            let speed_delta = rules.minion_candy_speed;
+            m.stats.weapon += weapon_delta;
+            m.stats.armor += armor_delta;
+            m.stats.shield += shield_delta;
+            m.stats.speed += speed_delta;
+            m.rt_mut().minion_candy = Some(MinionCandyBuff {
+                until,
+                weapon_delta,
+                armor_delta,
+                shield_delta,
+                speed_delta,
+            });
+        }
+        self.state.pending_item_events.push(Event::ItemActivated {
+            actor: actor_id,
+            instance: held.instance,
+            kind: held.kind,
+            target,
+            cooldown_ticks: 0,
+        });
+        Ok(())
+    }
+
+    fn activate_nullwave_gauntlet(
+        &mut self,
+        i: usize,
+        held: HeldItem,
+        target: ItemTarget,
+    ) -> Result<(), &'static str> {
+        let ItemTarget::Entity(target_id) = target else {
+            return Err("nullwave gauntlet requires an enemy hero target");
+        };
+        let tick = self.state.tick;
+        let rules = self.state.shop.effect_rules.active;
+        if self.entities[i]
+            .rt()
+            .is_some_and(|rt| tick < rt.nullwave_ready)
+        {
+            return Err("Nullwave Gauntlet on cooldown");
+        }
+        let ti = self.index(target_id).ok_or("unknown nullwave target")?;
+        let hero = &self.entities[i];
+        let victim = &self.entities[ti];
+        if victim.kind != Kind::Hero
+            || victim.team == hero.team
+            || victim.hp <= 0.
+            || hero.position.dist(victim.position) > rules.nullwave_range
+            || !self.visible(hero.team, victim)
+        {
+            return Err("invalid nullwave target");
+        }
+        let dist = hero.position.dist(victim.position);
+        let travel_ticks = ((dist / 16.0) * TICK_HZ as f32).round().max(1.0) as u64;
+        let explode_tick = tick + travel_ticks + rules.nullwave_emp_countdown;
+        let actor_id = hero.id;
+        let team = hero.team;
+        let pierce = hero.item_stats.shield_pierce;
+        self.entities[i].rt_mut().nullwave_ready = tick + rules.nullwave_cooldown;
+        self.entities[ti].rt_mut().nullwave_pending = Some(NullwavePending {
+            source: actor_id,
+            team,
+            explode_tick,
+            base_damage: rules.nullwave_base_damage,
+            pct_hp_damage: rules.nullwave_pct_hp_damage,
+            shield_pierce: pierce,
+            emp_duration: rules.nullwave_emp_duration,
+        });
+        self.state.pending_item_events.push(Event::ItemActivated {
+            actor: actor_id,
+            instance: held.instance,
+            kind: held.kind,
+            target,
+            cooldown_ticks: rules.nullwave_cooldown,
+        });
+        Ok(())
+    }
+
+    fn activate_halcyon_potion(&mut self, i: usize, held: HeldItem) -> Result<(), &'static str> {
+        let tick = self.state.tick;
+        let rules = self.state.shop.effect_rules.active;
+        if self.entities[i]
+            .rt()
+            .is_some_and(|rt| tick < rt.halcyon_potion_ready)
+        {
+            return Err("Halcyon Potion on cooldown");
+        }
+        let pos = self.entities[i]
+            .inventory
+            .iter()
+            .position(|h| h.instance == held.instance)
+            .ok_or("halcyon potion not held")?;
+        let h = &mut self.entities[i];
+        if let Some(aral) = &mut h.aral_inventory {
+            let _ = aral.remove_held(held);
+        }
+        h.inventory.remove(pos);
+        let amp = capacitor_heal_amp(h, &rules);
+        let mw = mortal_wounds_multiplier(h, tick);
+        let burst_hp = rules.halcyon_potion_burst_heal * amp * mw;
+        let before = h.hp;
+        h.hp = (h.hp + burst_hp).min(h.max_hp);
+        h.energy = (h.energy + rules.halcyon_potion_burst_energy).min(h.max_energy);
+        let actor_id = h.id;
+        let post_hp = h.hp;
+        let healed_now = post_hp - before;
+        let dur = rules.halcyon_potion_hot_duration.max(1);
+        let rt = h.rt_mut();
+        rt.halcyon_potion_ready = tick + rules.halcyon_potion_cooldown;
+        rt.halcyon_potion_hot = Some(HalcyonPotionHot {
+            source: actor_id,
+            end_tick: tick + dur,
+            heal_per_tick: rules.halcyon_potion_hot_heal / dur as f32,
+            energy_per_tick: rules.halcyon_potion_hot_energy / dur as f32,
+            amp,
+        });
+        if healed_now > 0. {
+            self.state.pending_item_events.push(Event::Heal {
+                source: actor_id,
+                target: actor_id,
+                amount: healed_now,
+                hp: post_hp,
+            });
+        }
+        self.state.pending_item_events.push(Event::ItemActivated {
+            actor: actor_id,
+            instance: held.instance,
+            kind: held.kind,
+            target: ItemTarget::SelfCast,
+            cooldown_ticks: rules.halcyon_potion_cooldown,
+        });
+        Ok(())
     }
 
     fn activate_vision_item(
@@ -1709,6 +2111,19 @@ impl Room<'_> {
                 .map(|j| self.entities[j].position)
                 .ok_or("unknown flare target")?,
         };
+
+        // ScoutPak deploys a ScoutCam at the targeted point using ScoutCam charges & modifiers.
+        if held.kind == BasicItem::ScoutPak {
+            self.deploy_device(i, held.instance, Some(point))?;
+            self.state.pending_item_events.push(Event::ItemActivated {
+                actor: self.entities[i].id,
+                instance: held.instance,
+                kind: held.kind,
+                target: ItemTarget::Point(point),
+                cooldown_ticks: 0,
+            });
+            return Ok(());
+        }
 
         // Contraption places a ScoutTrap on SelfCast or point within SPLASH radius.
         if held.kind == BasicItem::Contraption

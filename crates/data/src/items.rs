@@ -134,6 +134,20 @@ pub enum ItemTuning {
     Barrier,
     HealAmount,
     EnergyPercent,
+
+    TankHealRange,
+    Heal,
+    Recharge,
+    DurationBoss,
+    BonusPctWeapon,
+    BonusArmor,
+    BonusShield,
+    BonusSpeedBoost,
+    EmpDuration,
+    EmpCountdown,
+    SliceLow,
+    SliceHigh,
+    Max,
 }
 impl ItemTuning {
     pub const fn key(self) -> &'static str {
@@ -178,6 +192,19 @@ impl ItemTuning {
             Self::Barrier => "BARRIER",
             Self::HealAmount => "HEAL_AMOUNT",
             Self::EnergyPercent => "ENERGY_PERCENT",
+            Self::TankHealRange => "TANK_HEAL_RANGE",
+            Self::Heal => "HEAL",
+            Self::Recharge => "RECHARGE",
+            Self::DurationBoss => "DURATION_BOSS",
+            Self::BonusPctWeapon => "BONUS_PCT_WEAPON",
+            Self::BonusArmor => "BONUS_ARMOR",
+            Self::BonusShield => "BONUS_SHIELD",
+            Self::BonusSpeedBoost => "BONUS_SPEEDBOOST",
+            Self::EmpDuration => "EMP_Duration",
+            Self::EmpCountdown => "EMP_Countdown",
+            Self::SliceLow => "SLICE_LOW",
+            Self::SliceHigh => "SLICE_HIGH",
+            Self::Max => "MAX",
         }
     }
 }
@@ -302,7 +329,7 @@ pub struct ItemCatalog {
 impl ItemCatalog {
     pub(crate) fn load(dir: &Path, hash: &mut Sha256) -> io::Result<Self> {
         let rows: Vec<FullItem> = super::read(dir, "items_full.json", hash)?;
-        let stores: BTreeMap<String, Vec<String>> = super::read(dir, "item_stores.json", hash)?;
+        let mut stores: BTreeMap<String, Vec<String>> = super::read(dir, "item_stores.json", hash)?;
         let mut items = BTreeMap::new();
         for row in rows {
             if items.insert(row.id.clone(), row).is_some() {
@@ -312,6 +339,7 @@ impl ItemCatalog {
                 ));
             }
         }
+        supplement_real_store_items(&mut items, &mut stores);
         let standard_five = stores
             .get(ItemStore::Standard5v5.key())
             .ok_or_else(|| {
@@ -405,5 +433,144 @@ impl FullItem {
             && v.base.is_finite()
             && v.base > 0.)
             .then_some(v.base)
+    }
+}
+
+fn push_unique(list: &mut Vec<String>, value: &str) {
+    if !list.iter().any(|existing| existing == value) {
+        list.push(value.to_owned());
+    }
+}
+
+fn passive_var(label: &str, value: f32) -> ItemPassiveVariable {
+    ItemPassiveVariable {
+        label: label.to_owned(),
+        value,
+        extra_floats: Vec::new(),
+        off: 0,
+        other: BTreeMap::new(),
+    }
+}
+
+/// Ensures real catalog items omitted from 4.13 client default store tables
+/// (`HalcyonPotion`, `IronguardContract`, `MinionCandy`, `NullwaveGauntlet`)
+/// remain purchasable and configured across standard 5v5/3v3 item stores.
+fn supplement_real_store_items(
+    items: &mut BTreeMap<String, FullItem>,
+    stores: &mut BTreeMap<String, Vec<String>>,
+) {
+    let std5 = ItemStore::Standard5v5.key();
+    let std3 = ItemStore::Standard3v3.key();
+    let blitz = ItemStore::Blitz3v3.key();
+
+    items
+        .entry("Item_HalcyonPotion".to_owned())
+        .or_insert_with(|| FullItem {
+            id: "Item_HalcyonPotion".to_owned(),
+            name_en: "Halcyon Potion".to_owned(),
+            name_zh: "海希安药水".to_owned(),
+            name_key: "STORE_ITEM_HALCYON_POTION_NAME".to_owned(),
+            desc_en: "Consume: Restores health and energy immediately and over 8 seconds."
+                .to_owned(),
+            desc_zh: "消耗：立即及在8秒内持续恢复生命值与法力值。".to_owned(),
+            icon: "icon_item_halcyon_potion".to_owned(),
+            short_desc_en: None,
+            tier: 1,
+            cost_a: Some(50),
+            cost_b: Some(25),
+            bonuses: Vec::new(),
+            active_variables: vec![ItemActiveVariable {
+                name: ItemActiveParameter::Cooldown.key().to_owned(),
+                unit_type: ItemParameterUnit::Seconds.key().to_owned(),
+                stat_label: None,
+                base: 1.0,
+                per_rank: 0.0,
+                overdrive: 0.0,
+                cp_ratio: 0.0,
+                wp_ratio: 0.0,
+                alt_ratio: 0.0,
+                bonus_as_ratio: 0.0,
+                clamp: 0.0,
+                stat_label_id: 201,
+                off: 0,
+                meta_raw: [201, 4, 3, 0],
+                other: BTreeMap::new(),
+            }],
+            passive_variables: vec![
+                passive_var(ItemTuning::HealAmount.key(), 240.0),
+                passive_var(ItemTuning::Duration.key(), 8.0),
+                passive_var(ItemTuning::EnergyPercent.key(), 0.25),
+            ],
+            components: Vec::new(),
+            buyable_in_stores: vec![
+                std5.to_owned(),
+                std3.to_owned(),
+                blitz.to_owned(),
+                ItemStore::Tutorial2.key().to_owned(),
+                ItemStore::Tutorial3.key().to_owned(),
+            ],
+            other: BTreeMap::new(),
+        });
+
+    for id in [
+        "Item_IronguardContract",
+        "Item_MinionCandy",
+        "Item_NullwaveGauntlet",
+    ] {
+        if let Some(entry) = items.get_mut(id) {
+            push_unique(&mut entry.buyable_in_stores, std5);
+            push_unique(&mut entry.buyable_in_stores, std3);
+        }
+        for store_key in [std5, std3] {
+            if let Some(store) = stores.get_mut(store_key) {
+                push_unique(store, id);
+            }
+        }
+    }
+
+    for store_key in [std5, std3, blitz] {
+        if let Some(store) = stores.get_mut(store_key) {
+            push_unique(store, "Item_HalcyonPotion");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires original HALCYON_DATA_EXTRA"]
+    fn supplemental_catalog_includes_halcyon_potion_and_restored_store_items() {
+        let data = crate::GameData::load_with_extra(
+            std::env::var_os("HALCYON_DELIVERY").unwrap(),
+            Some(Path::new(&std::env::var_os("HALCYON_DATA_EXTRA").unwrap())),
+        )
+        .unwrap();
+        let catalog = data.item_catalog().unwrap();
+        let potion = catalog.item("Item_HalcyonPotion").unwrap();
+        assert_eq!(
+            (potion.tier, potion.cost_a, potion.cost_b),
+            (1, Some(50), Some(25))
+        );
+        for id in [
+            "Item_HalcyonPotion",
+            "Item_IronguardContract",
+            "Item_MinionCandy",
+            "Item_NullwaveGauntlet",
+        ] {
+            assert!(
+                catalog.standard_five().contains(id),
+                "{id} missing from standard 5v5 store"
+            );
+            assert!(
+                catalog
+                    .store(ItemStore::Standard3v3)
+                    .unwrap()
+                    .iter()
+                    .any(|s| s == id),
+                "{id} missing from standard 3v3 store"
+            );
+        }
     }
 }

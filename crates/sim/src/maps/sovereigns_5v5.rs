@@ -76,6 +76,43 @@ const TURRET_TRUE_SIGHT_RADIUS: f32 = 10.5;
 const RIVER_SHOP_LEFT: Position = Position { x: -16.3, y: -33.6 };
 const RIVER_SHOP_RIGHT: Position = Position { x: 16.3, y: 33.6 };
 
+// Boss special abilities (Blackclaw & Ghostwing).
+const BLACKCLAW_FLAME_BREATH_COOLDOWN: u64 = 6 * TICK_HZ;
+const BLACKCLAW_FLAME_BREATH_RANGE: f32 = 8.0;
+const BLACKCLAW_FLAME_BREATH_COS: f32 = 0.5;
+const BLACKCLAW_FLAME_BREATH_BASE: f32 = 120.0;
+const BLACKCLAW_FLAME_BREATH_PER_LEVEL: f32 = 25.0;
+const BLACKCLAW_BURN_BASE: f32 = 35.0;
+const BLACKCLAW_BURN_PER_LEVEL: f32 = 5.0;
+const BLACKCLAW_BURN_TICKS: u8 = 3;
+
+const BLACKCLAW_STOMP_COOLDOWN: u64 = 9 * TICK_HZ;
+const BLACKCLAW_STOMP_RADIUS: f32 = 4.5;
+const BLACKCLAW_STOMP_BASE: f32 = 95.0;
+const BLACKCLAW_STOMP_PER_LEVEL: f32 = 18.0;
+const BLACKCLAW_STOMP_STUN_TICKS: u64 = TICK_HZ;
+
+const BLACKCLAW_CLEAVE_RADIUS: f32 = 4.5;
+const BLACKCLAW_CLEAVE_RATIO: f32 = 0.75;
+const BLACKCLAW_TURRET_CLEAVE_BONUS: f32 = 0.50;
+
+const GHOSTWING_SPIT_COOLDOWN: u64 = 5 * TICK_HZ;
+const GHOSTWING_SPIT_RANGE: f32 = 9.5;
+const GHOSTWING_SPIT_SPLASH_RADIUS: f32 = 2.5;
+const GHOSTWING_SPIT_BASE: f32 = 110.0;
+const GHOSTWING_SPIT_PER_LEVEL: f32 = 22.0;
+const GHOSTWING_VENOM_BASE: f32 = 25.0;
+const GHOSTWING_VENOM_PER_LEVEL: f32 = 5.0;
+const GHOSTWING_VENOM_TICKS: u8 = 3;
+
+const GHOSTWING_WING_BUFFET_COOLDOWN: u64 = 8 * TICK_HZ;
+const GHOSTWING_WING_BUFFET_RADIUS: f32 = 5.0;
+const GHOSTWING_WING_BUFFET_BASE: f32 = 90.0;
+const GHOSTWING_WING_BUFFET_PER_LEVEL: f32 = 18.0;
+const GHOSTWING_WING_BUFFET_KNOCKBACK: f32 = 2.5;
+const GHOSTWING_WING_BUFFET_SLOW_STRENGTH: f32 = 0.40;
+const GHOSTWING_WING_BUFFET_SLOW_TICKS: u64 = 2 * TICK_HZ;
+
 /// Camp icon visibility codes mirroring wire `0x042C` (`CampVisibilityState`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[repr(u8)]
@@ -478,6 +515,18 @@ struct BossPitState {
     pending_descent: Option<(u64, u8, u32)>,
     captured_id: Option<u32>,
     captured_team: Option<u8>,
+    ability_a_ready_tick: u64,
+    ability_b_ready_tick: u64,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+struct BossBurnDot {
+    source: u32,
+    team: u8,
+    target: u32,
+    raw_per_tick: f32,
+    remaining: u8,
+    next_tick: u64,
 }
 
 #[derive(Clone, Serialize)]
@@ -548,6 +597,9 @@ pub struct Map5v5State {
     blackclaw: BossPitState,
     heroes: [HeroBuffs5v5; 10],
     pending_camp_transitions: Vec<CampVisibilityTransition5v5>,
+    boss_burns: Vec<BossBurnDot>,
+    #[serde(skip)]
+    in_boss_cleave: bool,
 }
 
 impl Map5v5State {
@@ -626,6 +678,8 @@ impl Map5v5State {
                 pending_descent: None,
                 captured_id: None,
                 captured_team: None,
+                ability_a_ready_tick: 0,
+                ability_b_ready_tick: 0,
             },
             blackclaw: BossPitState {
                 entity_id: None,
@@ -634,6 +688,8 @@ impl Map5v5State {
                 pending_descent: None,
                 captured_id: None,
                 captured_team: None,
+                ability_a_ready_tick: 0,
+                ability_b_ready_tick: 0,
             },
             heroes: [HeroBuffs5v5 {
                 weapon_treant_until: 0,
@@ -645,6 +701,8 @@ impl Map5v5State {
                 recall: None,
             }; 10],
             pending_camp_transitions: Vec::new(),
+            boss_burns: Vec::new(),
+            in_boss_cleave: false,
         }
     }
 
@@ -988,15 +1046,92 @@ impl Room<'_> {
     pub(crate) fn on_5v5_damage(&mut self, src_id: u32, target_id: u32, events: &mut Vec<Event>) {
         let tick = self.tick;
         self.interrupt_recall(target_id, events);
-        let Some(map) = self.map_5v5.as_mut() else {
+        let cleave_team = {
+            let Some(map) = self.map_5v5.as_mut() else {
+                return;
+            };
+            for id in [src_id, target_id] {
+                if let Some(seat) = id.checked_sub(1).and_then(|s| usize::try_from(s).ok())
+                    && seat < 10
+                {
+                    map.heroes[seat].last_combat_tick = tick;
+                    map.heroes[seat].river_bonus_speed = 0.;
+                }
+            }
+            if !map.in_boss_cleave && map.blackclaw.captured_id == Some(src_id) {
+                map.in_boss_cleave = true;
+                map.blackclaw.captured_team
+            } else {
+                None
+            }
+        };
+        if let Some(bc_team) = cleave_team {
+            self.apply_blackclaw_turret_cleave(src_id, bc_team, target_id, events);
+            if let Some(map) = self.map_5v5.as_mut() {
+                map.in_boss_cleave = false;
+            }
+        }
+    }
+
+    fn apply_blackclaw_turret_cleave(
+        &mut self,
+        bc_id: u32,
+        bc_team: u8,
+        primary_target_id: u32,
+        events: &mut Vec<Event>,
+    ) {
+        let Some(bc_idx) = self.index(bc_id) else {
             return;
         };
-        for id in [src_id, target_id] {
-            if let Some(seat) = id.checked_sub(1).and_then(|s| usize::try_from(s).ok())
-                && seat < 10
-            {
-                map.heroes[seat].last_combat_tick = tick;
-                map.heroes[seat].river_bonus_speed = 0.;
+        let bc_weapon = self.entities[bc_idx].stats.weapon;
+        let Some(center) = self
+            .index(primary_target_id)
+            .map(|ti| self.entities[ti].position)
+        else {
+            return;
+        };
+        if bc_weapon <= 0. {
+            return;
+        }
+        let targets: Vec<(u32, Kind, f32)> = self
+            .entities
+            .iter()
+            .filter(|e| {
+                e.hp > 0.
+                    && e.team < 2
+                    && e.team != bc_team
+                    && !self.solo_structure_protected(e)
+                    && matches!(
+                        e.kind,
+                        Kind::Hero | Kind::Minion | Kind::Tower | Kind::Armory | Kind::Crystal
+                    )
+                    && e.position.dist(center) <= BLACKCLAW_CLEAVE_RADIUS
+            })
+            .map(|e| (e.id, e.kind, e.stats.armor))
+            .collect();
+        for (tid, kind, armor) in targets {
+            let is_structure = matches!(kind, Kind::Tower | Kind::Armory | Kind::Crystal);
+            let raw = if tid == primary_target_id {
+                if kind == Kind::Tower {
+                    bc_weapon * BLACKCLAW_TURRET_CLEAVE_BONUS
+                } else {
+                    continue;
+                }
+            } else if is_structure {
+                bc_weapon * BLACKCLAW_CLEAVE_RATIO * (1.0 + BLACKCLAW_TURRET_CLEAVE_BONUS)
+            } else {
+                bc_weapon * BLACKCLAW_CLEAVE_RATIO
+            };
+            let dmg = crate::items::shop::mitigated(raw, armor, 0.);
+            if let Some(tj) = self.index(tid) {
+                self.apply_damage(
+                    bc_id,
+                    bc_team,
+                    tj,
+                    dmg,
+                    (DamageSchool::Weapon, ImpactEffect::Standard),
+                    events,
+                );
             }
         }
     }
@@ -1334,6 +1469,8 @@ impl Room<'_> {
             ent.max_hp = max_hp;
             ent.hp = max_hp;
             map.ghostwing.entity_id = Some(id);
+            map.ghostwing.ability_a_ready_tick = 0;
+            map.ghostwing.ability_b_ready_tick = 0;
             map.neutral_homes.insert(
                 id,
                 NeutralHome {
@@ -1371,6 +1508,8 @@ impl Room<'_> {
             ent.max_hp = max_hp;
             ent.hp = max_hp;
             map.blackclaw.entity_id = Some(id);
+            map.blackclaw.ability_a_ready_tick = 0;
+            map.blackclaw.ability_b_ready_tick = 0;
             map.neutral_homes.insert(
                 id,
                 NeutralHome {
@@ -1412,6 +1551,8 @@ impl Room<'_> {
             ent.order = Command::MoveTo(goal);
             map.blackclaw.captured_id = Some(id);
             map.blackclaw.captured_team = Some(team);
+            map.blackclaw.ability_a_ready_tick = 0;
+            map.blackclaw.ability_b_ready_tick = 0;
             events.push(Event::Spawn { id });
             events.push(Event::BlackclawUnleashed { id, team });
         }
@@ -1520,6 +1661,13 @@ impl Room<'_> {
                     e.hp = e_max_hp;
                     e.order = Command::Stop;
                     now_resetting = false;
+                    if map.ghostwing.entity_id == Some(nid) {
+                        map.ghostwing.ability_a_ready_tick = 0;
+                        map.ghostwing.ability_b_ready_tick = 0;
+                    } else if map.blackclaw.entity_id == Some(nid) {
+                        map.blackclaw.ability_a_ready_tick = 0;
+                        map.blackclaw.ability_b_ready_tick = 0;
+                    }
                 }
             }
             if let Some(home_info) = map.neutral_homes.get_mut(&nid) {
@@ -1752,6 +1900,435 @@ impl Room<'_> {
                         });
                 }
             }
+        }
+
+        // 9. Advance Blackclaw & Ghostwing cooldown-driven boss special abilities and DoTs.
+        self.advance_boss_abilities(events);
+        self.advance_boss_burns(events);
+    }
+
+    fn boss_combat_context(&self, boss_id: u32) -> Option<(Position, u8, u8, Position)> {
+        let map = self.map_5v5.as_ref()?;
+        if map.is_resetting(boss_id) {
+            return None;
+        }
+        let bi = self.index(boss_id)?;
+        let boss = &self.entities[bi];
+        if boss.hp <= 0. {
+            return None;
+        }
+        let Command::Attack(primary_id) = boss.order else {
+            return None;
+        };
+        let ti = self.index(primary_id)?;
+        let target = &self.entities[ti];
+        if target.hp <= 0. || target.team == boss.team || target.team >= 2 {
+            return None;
+        }
+        Some((boss.position, boss.team, boss.level, target.position))
+    }
+
+    fn push_boss_burn(map: &mut Map5v5State, dot: BossBurnDot) {
+        if let Some(existing) = map
+            .boss_burns
+            .iter_mut()
+            .find(|b| b.target == dot.target && b.source == dot.source)
+        {
+            *existing = dot;
+        } else {
+            map.boss_burns.push(dot);
+        }
+    }
+
+    fn advance_boss_abilities(&mut self, events: &mut Vec<Event>) {
+        let (gw_id, bc_id, cap_id) = {
+            let Some(map) = self.map_5v5.as_ref() else {
+                return;
+            };
+            (
+                map.ghostwing.entity_id,
+                map.blackclaw.entity_id,
+                map.blackclaw.captured_id,
+            )
+        };
+        if let Some(id) = bc_id {
+            self.advance_blackclaw_abilities(id, false, events);
+        }
+        if let Some(id) = cap_id {
+            self.advance_blackclaw_abilities(id, true, events);
+        }
+        if let Some(id) = gw_id {
+            self.advance_ghostwing_abilities(id, events);
+        }
+    }
+
+    fn advance_blackclaw_abilities(
+        &mut self,
+        boss_id: u32,
+        include_structures: bool,
+        events: &mut Vec<Event>,
+    ) {
+        let Some((boss_pos, boss_team, boss_level, primary_pos)) =
+            self.boss_combat_context(boss_id)
+        else {
+            return;
+        };
+        let tick = self.tick;
+        let (a_ready, b_ready) = {
+            let Some(map) = self.map_5v5.as_ref() else {
+                return;
+            };
+            (
+                map.blackclaw.ability_a_ready_tick,
+                map.blackclaw.ability_b_ready_tick,
+            )
+        };
+        let lvl_bonus = f32::from(boss_level.saturating_sub(1));
+
+        // Pit Stomp AoE knock-up/stun & crystal damage.
+        if tick >= b_ready {
+            let stomp_targets: Vec<(u32, Kind, f32)> = self
+                .entities
+                .iter()
+                .filter(|e| {
+                    e.hp > 0.
+                        && e.team < 2
+                        && e.team != boss_team
+                        && !self.solo_structure_protected(e)
+                        && (matches!(e.kind, Kind::Hero | Kind::Minion)
+                            || (include_structures
+                                && matches!(e.kind, Kind::Tower | Kind::Armory | Kind::Crystal)))
+                        && e.position.dist(boss_pos) <= BLACKCLAW_STOMP_RADIUS
+                })
+                .map(|e| (e.id, e.kind, e.stats.shield))
+                .collect();
+            if !stomp_targets.is_empty() {
+                if let Some(map) = self.map_5v5.as_mut() {
+                    map.blackclaw.ability_b_ready_tick = tick + BLACKCLAW_STOMP_COOLDOWN;
+                    map.blackclaw.ability_a_ready_tick =
+                        map.blackclaw.ability_a_ready_tick.max(tick + TICK_HZ);
+                }
+                let raw = BLACKCLAW_STOMP_BASE + BLACKCLAW_STOMP_PER_LEVEL * lvl_bonus;
+                let primary_id = stomp_targets[0].0;
+                events.push(Event::Attack {
+                    source: boss_id,
+                    target: primary_id,
+                });
+                for (tid, kind, shield) in stomp_targets {
+                    let dmg = crate::items::shop::mitigated(raw, shield, 0.);
+                    if let Some(tj) = self.index(tid) {
+                        if matches!(kind, Kind::Hero | Kind::Minion)
+                            && !self.entities[tj].status.blocks_debuffs(tick)
+                        {
+                            self.entities[tj].status.stun_until = self.entities[tj]
+                                .status
+                                .stun_until
+                                .max(tick + BLACKCLAW_STOMP_STUN_TICKS);
+                            self.entities[tj].winding = None;
+                            self.entities[tj].cast = None;
+                        }
+                        self.apply_damage(
+                            boss_id,
+                            boss_team,
+                            tj,
+                            dmg,
+                            (DamageSchool::Crystal, ImpactEffect::Standard),
+                            events,
+                        );
+                    }
+                }
+                return;
+            }
+        }
+
+        // Frontal Flame Breath cone (crystal damage + Burn DoT).
+        if tick >= a_ready && boss_pos.dist(primary_pos) <= BLACKCLAW_FLAME_BREATH_RANGE {
+            let d = boss_pos.dist(primary_pos).max(1e-4);
+            let fwd_x = (primary_pos.x - boss_pos.x) / d;
+            let fwd_y = (primary_pos.y - boss_pos.y) / d;
+            let cone_targets: Vec<(u32, f32)> = self
+                .entities
+                .iter()
+                .filter(|e| {
+                    if e.hp <= 0.
+                        || e.team >= 2
+                        || e.team == boss_team
+                        || self.solo_structure_protected(e)
+                        || !(matches!(e.kind, Kind::Hero | Kind::Minion)
+                            || (include_structures
+                                && matches!(e.kind, Kind::Tower | Kind::Armory | Kind::Crystal)))
+                    {
+                        return false;
+                    }
+                    let dist = e.position.dist(boss_pos);
+                    if dist > BLACKCLAW_FLAME_BREATH_RANGE {
+                        return false;
+                    }
+                    if dist <= 1.2 {
+                        return true;
+                    }
+                    let dx = (e.position.x - boss_pos.x) / dist;
+                    let dy = (e.position.y - boss_pos.y) / dist;
+                    dx * fwd_x + dy * fwd_y >= BLACKCLAW_FLAME_BREATH_COS
+                })
+                .map(|e| (e.id, e.stats.shield))
+                .collect();
+            if !cone_targets.is_empty() {
+                if let Some(map) = self.map_5v5.as_mut() {
+                    map.blackclaw.ability_a_ready_tick = tick + BLACKCLAW_FLAME_BREATH_COOLDOWN;
+                    map.blackclaw.ability_b_ready_tick =
+                        map.blackclaw.ability_b_ready_tick.max(tick + TICK_HZ);
+                }
+                let raw =
+                    BLACKCLAW_FLAME_BREATH_BASE + BLACKCLAW_FLAME_BREATH_PER_LEVEL * lvl_bonus;
+                let burn_raw = BLACKCLAW_BURN_BASE + BLACKCLAW_BURN_PER_LEVEL * lvl_bonus;
+                events.push(Event::Attack {
+                    source: boss_id,
+                    target: cone_targets[0].0,
+                });
+                for (tid, shield) in cone_targets {
+                    let dmg = crate::items::shop::mitigated(raw, shield, 0.);
+                    if let Some(tj) = self.index(tid) {
+                        self.apply_damage(
+                            boss_id,
+                            boss_team,
+                            tj,
+                            dmg,
+                            (DamageSchool::Crystal, ImpactEffect::Standard),
+                            events,
+                        );
+                        if self.index(tid).is_some_and(|j| {
+                            self.entities[j].hp > 0.
+                                && matches!(self.entities[j].kind, Kind::Hero | Kind::Minion)
+                                && !self.entities[j].status.blocks_debuffs(tick)
+                        }) && let Some(map) = self.map_5v5.as_mut()
+                        {
+                            Self::push_boss_burn(
+                                map,
+                                BossBurnDot {
+                                    source: boss_id,
+                                    team: boss_team,
+                                    target: tid,
+                                    raw_per_tick: burn_raw,
+                                    remaining: BLACKCLAW_BURN_TICKS,
+                                    next_tick: tick + TICK_HZ,
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn advance_ghostwing_abilities(&mut self, boss_id: u32, events: &mut Vec<Event>) {
+        let Some((boss_pos, boss_team, boss_level, primary_pos)) =
+            self.boss_combat_context(boss_id)
+        else {
+            return;
+        };
+        let tick = self.tick;
+        let (a_ready, b_ready) = {
+            let Some(map) = self.map_5v5.as_ref() else {
+                return;
+            };
+            (
+                map.ghostwing.ability_a_ready_tick,
+                map.ghostwing.ability_b_ready_tick,
+            )
+        };
+        let lvl_bonus = f32::from(boss_level.saturating_sub(1));
+
+        // Wing Buffet AoE knockback + 40% slow.
+        if tick >= b_ready {
+            let buffet_targets: Vec<(u32, Kind, Position, f32)> = self
+                .entities
+                .iter()
+                .filter(|e| {
+                    e.hp > 0.
+                        && e.team < 2
+                        && e.team != boss_team
+                        && matches!(e.kind, Kind::Hero | Kind::Minion)
+                        && e.position.dist(boss_pos) <= GHOSTWING_WING_BUFFET_RADIUS
+                })
+                .map(|e| (e.id, e.kind, e.position, e.stats.shield))
+                .collect();
+            if buffet_targets.iter().any(|(_, k, _, _)| *k == Kind::Hero) {
+                if let Some(map) = self.map_5v5.as_mut() {
+                    map.ghostwing.ability_b_ready_tick = tick + GHOSTWING_WING_BUFFET_COOLDOWN;
+                    map.ghostwing.ability_a_ready_tick =
+                        map.ghostwing.ability_a_ready_tick.max(tick + TICK_HZ);
+                }
+                let raw = GHOSTWING_WING_BUFFET_BASE + GHOSTWING_WING_BUFFET_PER_LEVEL * lvl_bonus;
+                events.push(Event::Attack {
+                    source: boss_id,
+                    target: buffet_targets[0].0,
+                });
+                for (tid, _, tpos, shield) in buffet_targets {
+                    let dmg = crate::items::shop::mitigated(raw, shield, 0.);
+                    if let Some(tj) = self.index(tid) {
+                        if !self.entities[tj].status.blocks_movement_impairment(tick) {
+                            let d = boss_pos.dist(tpos);
+                            let (dx, dy) = if d > 1e-4 {
+                                ((tpos.x - boss_pos.x) / d, (tpos.y - boss_pos.y) / d)
+                            } else {
+                                (1.0, 0.0)
+                            };
+                            let pushed = Position {
+                                x: tpos.x + dx * GHOSTWING_WING_BUFFET_KNOCKBACK,
+                                y: tpos.y + dy * GHOSTWING_WING_BUFFET_KNOCKBACK,
+                            };
+                            let can_place = in_5v5_bounds(pushed)
+                                && self
+                                    .native_navigation
+                                    .as_ref()
+                                    .is_none_or(|nav| nav.can_project(pushed));
+                            if can_place {
+                                self.entities[tj].position = pushed;
+                                events.push(Event::Move {
+                                    id: tid,
+                                    position: pushed,
+                                });
+                            }
+                            crate::items::actives::apply_slow(
+                                &mut self.entities[tj],
+                                tick,
+                                GHOSTWING_WING_BUFFET_SLOW_STRENGTH,
+                                GHOSTWING_WING_BUFFET_SLOW_TICKS,
+                            );
+                        }
+                        self.apply_damage(
+                            boss_id,
+                            boss_team,
+                            tj,
+                            dmg,
+                            (DamageSchool::Crystal, ImpactEffect::Standard),
+                            events,
+                        );
+                    }
+                }
+                return;
+            }
+        }
+
+        // Targeted Venomous / Crystal Spit burst + splash + DoT.
+        if tick >= a_ready && boss_pos.dist(primary_pos) <= GHOSTWING_SPIT_RANGE {
+            let splash_targets: Vec<(u32, Position, f32)> = self
+                .entities
+                .iter()
+                .filter(|e| {
+                    e.hp > 0.
+                        && e.team < 2
+                        && e.team != boss_team
+                        && matches!(e.kind, Kind::Hero | Kind::Minion)
+                        && e.position.dist(primary_pos) <= GHOSTWING_SPIT_SPLASH_RADIUS
+                })
+                .map(|e| (e.id, e.position, e.stats.shield))
+                .collect();
+            if !splash_targets.is_empty() {
+                if let Some(map) = self.map_5v5.as_mut() {
+                    map.ghostwing.ability_a_ready_tick = tick + GHOSTWING_SPIT_COOLDOWN;
+                    map.ghostwing.ability_b_ready_tick =
+                        map.ghostwing.ability_b_ready_tick.max(tick + TICK_HZ);
+                }
+                let primary_raw = GHOSTWING_SPIT_BASE + GHOSTWING_SPIT_PER_LEVEL * lvl_bonus;
+                let venom_raw = GHOSTWING_VENOM_BASE + GHOSTWING_VENOM_PER_LEVEL * lvl_bonus;
+                let primary_tid = splash_targets
+                    .iter()
+                    .min_by(|a, b| {
+                        a.1.dist(primary_pos)
+                            .total_cmp(&b.1.dist(primary_pos))
+                            .then_with(|| a.0.cmp(&b.0))
+                    })
+                    .map(|row| row.0)
+                    .unwrap_or(splash_targets[0].0);
+                events.push(Event::Attack {
+                    source: boss_id,
+                    target: primary_tid,
+                });
+                for (tid, _, shield) in splash_targets {
+                    let raw = if tid == primary_tid {
+                        primary_raw
+                    } else {
+                        primary_raw * 0.55
+                    };
+                    let dmg = crate::items::shop::mitigated(raw, shield, 0.);
+                    if let Some(tj) = self.index(tid) {
+                        self.apply_damage(
+                            boss_id,
+                            boss_team,
+                            tj,
+                            dmg,
+                            (DamageSchool::Crystal, ImpactEffect::Standard),
+                            events,
+                        );
+                        if self.index(tid).is_some_and(|j| {
+                            self.entities[j].hp > 0.
+                                && !self.entities[j].status.blocks_debuffs(tick)
+                        }) && let Some(map) = self.map_5v5.as_mut()
+                        {
+                            Self::push_boss_burn(
+                                map,
+                                BossBurnDot {
+                                    source: boss_id,
+                                    team: boss_team,
+                                    target: tid,
+                                    raw_per_tick: venom_raw,
+                                    remaining: GHOSTWING_VENOM_TICKS,
+                                    next_tick: tick + TICK_HZ,
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn advance_boss_burns(&mut self, events: &mut Vec<Event>) {
+        let tick = self.tick;
+        let due = {
+            let Some(map) = self.map_5v5.as_mut() else {
+                return;
+            };
+            let mut ready = Vec::new();
+            let mut i = 0;
+            while i < map.boss_burns.len() {
+                if map.boss_burns[i].next_tick <= tick {
+                    let mut dot = map.boss_burns[i];
+                    ready.push(dot);
+                    dot.remaining = dot.remaining.saturating_sub(1);
+                    if dot.remaining == 0 {
+                        map.boss_burns.remove(i);
+                        continue;
+                    }
+                    dot.next_tick = tick + TICK_HZ;
+                    map.boss_burns[i] = dot;
+                }
+                i += 1;
+            }
+            ready
+        };
+        for dot in due {
+            let Some(tj) = self.index(dot.target) else {
+                continue;
+            };
+            if self.entities[tj].hp <= 0. {
+                if let Some(map) = self.map_5v5.as_mut() {
+                    map.boss_burns.retain(|b| b.target != dot.target);
+                }
+                continue;
+            }
+            let dmg =
+                crate::items::shop::mitigated(dot.raw_per_tick, self.entities[tj].stats.shield, 0.);
+            self.apply_damage(
+                dot.source,
+                dot.team,
+                tj,
+                dmg,
+                (DamageSchool::Crystal, ImpactEffect::Standard),
+                events,
+            );
         }
     }
 }
@@ -2451,5 +3028,206 @@ mod tests {
         let a = run_trace();
         let b = run_trace();
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn blackclaw_uses_flame_breath_cone_burn_pit_stomp_stun_and_captured_turret_cleave() {
+        let (mut world, _) = setup_5v5_world();
+        while world.tick < BLACKCLAW_SPAWN_TICK {
+            world.step();
+        }
+        let bc_id = world.blackclaw_status().unwrap().0.unwrap();
+        let bc_idx = world.index(bc_id).unwrap();
+        world.entities[bc_idx].position = BLACKCLAW_PIT_POS;
+
+        // Place target hero 0 in front of Blackclaw at +5.0m (outside stomp 4.5m, inside Flame Breath 8.0m cone),
+        // and hero 2 behind Blackclaw (-6.0m) so Flame Breath cone ignores rear targets.
+        let front_pos = Position {
+            x: BLACKCLAW_PIT_POS.x + 5.0,
+            y: BLACKCLAW_PIT_POS.y,
+        };
+        let rear_pos = Position {
+            x: BLACKCLAW_PIT_POS.x - 6.0,
+            y: BLACKCLAW_PIT_POS.y,
+        };
+        let front_hero_id = world.entities[0].id;
+        world.entities[0].position = front_pos;
+        world.entities[2].position = rear_pos;
+        let hp_front_before = world.entities[0].hp;
+        let hp_rear_before = world.entities[2].hp;
+
+        // Aggro Blackclaw with hero 0.
+        world.entities[bc_idx].order = Command::Attack(front_hero_id);
+        let events = world.step();
+
+        // Flame Breath fires (since front_hero is at 5.0m > stomp radius 4.5m), hitting front but not rear!
+        assert!(
+            world.entities[0].hp < hp_front_before,
+            "Flame Breath must deal crystal damage to hero in frontal cone"
+        );
+        assert_eq!(
+            world.entities[2].hp, hp_rear_before,
+            "Flame Breath cone must not hit hero behind Blackclaw"
+        );
+        assert!(events.iter().any(|e| matches!(
+            e,
+            Event::Damage { source, target, .. } if *source == bc_id && *target == front_hero_id
+        )));
+
+        // Advance 1s (20 ticks) and confirm Burn DoT ticks deal follow-up damage.
+        let hp_after_breath = world.entities[0].hp;
+        for _ in 0..TICK_HZ {
+            world.step();
+        }
+        assert!(
+            world.entities[0].hp < hp_after_breath,
+            "Flame Breath Burn DoT must deal periodic damage after 1s"
+        );
+
+        // Move hero 0 inside Pit Stomp 4.5m radius; after stagger, Pit Stomp stuns hero 0.
+        let bc_idx = world.index(bc_id).unwrap();
+        world.entities[0].position = Position {
+            x: BLACKCLAW_PIT_POS.x + 3.0,
+            y: BLACKCLAW_PIT_POS.y,
+        };
+        world.entities[bc_idx].order = Command::Attack(front_hero_id);
+        world.step();
+        assert!(
+            world.entities[0].status.stun_until > world.tick,
+            "Blackclaw Pit Stomp must stun heroes within 4.5m"
+        );
+
+        // Slay Blackclaw by Team 0 -> after descent delay, captured Blackclaw turret-cleaves adjacent enemies.
+        let mut kill_events = Vec::new();
+        let bc_hp = world.entities[bc_idx].hp;
+        world.hurt(
+            front_hero_id,
+            0,
+            bc_idx,
+            bc_hp + 500.0,
+            DamageSchool::True,
+            &mut kill_events,
+        );
+        let cap_target_tick = world.tick + BLACKCLAW_DESCENT_TICKS;
+        while world.tick < cap_target_tick {
+            world.step();
+        }
+        let cap_id = world.blackclaw_status().unwrap().1.unwrap();
+        let cap_idx = world.index(cap_id).unwrap();
+
+        // Put enemy tower + nearby enemy hero within 4.0m of each other and have captured Blackclaw hit the tower.
+        let tower_idx = world
+            .entities
+            .iter()
+            .position(|e| {
+                e.kind == Kind::Tower && e.team == 1 && !world.solo_structure_protected(e)
+            })
+            .unwrap();
+        let tower_id = world.entities[tower_idx].id;
+        let tower_pos = world.entities[tower_idx].position;
+        let enemy_hero_idx = world
+            .entities
+            .iter()
+            .position(|e| e.kind == Kind::Hero && e.team == 1)
+            .unwrap();
+        world.entities[enemy_hero_idx].position = Position {
+            x: tower_pos.x,
+            y: tower_pos.y + 3.0,
+        };
+        let enemy_hp_before = world.entities[enemy_hero_idx].hp;
+        world.entities[cap_idx].position = Position {
+            x: tower_pos.x - 2.0,
+            y: tower_pos.y,
+        };
+        let mut dmg_events = Vec::new();
+        world.hurt(
+            cap_id,
+            0,
+            tower_idx,
+            100.0,
+            DamageSchool::Weapon,
+            &mut dmg_events,
+        );
+        assert!(
+            world.entities[enemy_hero_idx].hp < enemy_hp_before,
+            "Captured Blackclaw attacking turret must cleave nearby enemy within 4.5m"
+        );
+        assert!(dmg_events.iter().any(|e| matches!(
+            e,
+            Event::Damage { source, target, .. } if *source == cap_id && *target == tower_id
+        )));
+    }
+
+    #[test]
+    fn ghostwing_uses_wing_buffet_knockback_slow_and_venomous_spit_burst() {
+        let (mut world, _) = setup_5v5_world();
+        while world.tick < GHOSTWING_SPAWN_TICK {
+            world.step();
+        }
+        let gw_id = world.ghostwing_status().unwrap().0.unwrap();
+        let gw_idx = world.index(gw_id).unwrap();
+        world.entities[gw_idx].position = GHOSTWING_PIT_POS;
+
+        // Place hero 0 inside Wing Buffet 5.0m radius (at 3.0m east of Ghostwing pit center).
+        let start_pos = Position {
+            x: GHOSTWING_PIT_POS.x + 3.0,
+            y: GHOSTWING_PIT_POS.y,
+        };
+        world.entities[0].position = start_pos;
+        let hp_before = world.entities[0].hp;
+        world.entities[gw_idx].order = Command::Attack(world.entities[0].id);
+
+        let events = world.step();
+        let dist_after = world.entities[0].position.dist(GHOSTWING_PIT_POS);
+        assert!(
+            dist_after > 4.5,
+            "Wing Buffet must knock hero back from 3.0m (got dist {dist_after})"
+        );
+        assert!(
+            world.entities[0].status.slow_until > world.tick
+                && world.entities[0].status.slow_factor <= 0.65,
+            "Wing Buffet must slow hero"
+        );
+        assert!(world.entities[0].hp < hp_before);
+        assert!(events.iter().any(|e| matches!(
+            e,
+            Event::Move { id, .. } if *id == world.entities[0].id
+        )));
+
+        // Pause Ghostwing during the 1s stagger so Spit doesn't fire prematurely on tick + TICK_HZ,
+        // then move hero 0 to 7.0m (outside Wing Buffet, inside Spit 9.5m) and hero 2 within 2.5m splash.
+        let gw_idx = world.index(gw_id).unwrap();
+        world.entities[gw_idx].order = Command::Stop;
+        for _ in 0..TICK_HZ {
+            world.step();
+        }
+        let gw_idx = world.index(gw_id).unwrap();
+        let spit_pos = Position {
+            x: GHOSTWING_PIT_POS.x + 7.0,
+            y: GHOSTWING_PIT_POS.y,
+        };
+        world.entities[0].position = spit_pos;
+        world.entities[2].position = Position {
+            x: spit_pos.x,
+            y: spit_pos.y + 1.5,
+        };
+        let hp0_before_spit = world.entities[0].hp;
+        let hp2_before_spit = world.entities[2].hp;
+        world.entities[gw_idx].order = Command::Attack(world.entities[0].id);
+        world.step();
+        assert!(world.entities[0].hp < hp0_before_spit);
+        assert!(
+            world.entities[2].hp < hp2_before_spit,
+            "Ghostwing Venomous Spit must splash nearby units within 2.5m"
+        );
+
+        let hp0_after_spit = world.entities[0].hp;
+        for _ in 0..TICK_HZ {
+            world.step();
+        }
+        assert!(
+            world.entities[0].hp < hp0_after_spit,
+            "Ghostwing Venomous Spit must apply follow-up venom DoT"
+        );
     }
 }
