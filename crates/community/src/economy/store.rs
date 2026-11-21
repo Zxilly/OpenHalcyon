@@ -1,17 +1,18 @@
 use crate::{
     Action, CommunityError, Result,
-    economy::key,
+    economy::{hero_item_id, key, normalize_hero_id},
     orm::ensure_player,
     schema::{
         community_equipment as equipment, community_inventory as inventory,
         community_item_grants as grants, community_items as items,
         community_quest_progress as progress, community_quest_states as states,
-        community_quests as quests,
+        community_quests as quests, community_redemptions as receipts,
     },
     views::{Inventory, InventoryItem, Items, Quest, QuestStatus},
 };
 use diesel::{prelude::*, upsert::excluded};
 use serde_json::Value;
+use std::collections::HashMap;
 use uuid::Uuid;
 
 pub(crate) fn unsigned(value: i64) -> Result<u32> {
@@ -38,6 +39,108 @@ pub(crate) fn define_item(
         ));
     }
     Ok(())
+}
+
+pub(crate) fn define_items_batch(
+    db: &mut SqliteConnection,
+    definitions: &[(String, String, String)],
+) -> Result<()> {
+    if definitions.is_empty() {
+        return Ok(());
+    }
+    let existing: HashMap<String, (String, String)> = items::table
+        .select((items::id, items::slot, items::name))
+        .load::<(String, String, String)>(db)?
+        .into_iter()
+        .map(|(id, slot, name)| (id, (slot, name)))
+        .collect();
+    for (id, slot, name) in definitions {
+        if let Some((old_slot, old_name)) = existing.get(id) {
+            if old_slot != slot || old_name != name {
+                return Err(CommunityError::Conflict(
+                    "item id has a different definition",
+                ));
+            }
+            continue;
+        }
+        diesel::insert_into(items::table)
+            .values((items::id.eq(id), items::slot.eq(slot), items::name.eq(name)))
+            .on_conflict_do_nothing()
+            .execute(db)?;
+    }
+    Ok(())
+}
+
+fn starter_receipt(item_id: &str) -> [u8; 32] {
+    fn mix(mut x: u64) -> u64 {
+        x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        x ^ (x >> 31)
+    }
+    let mut lanes = [
+        0x7374_6172_7465_7231u64,
+        0x6865_726f_5f76_3100u64,
+        0xd1b5_4a32_d192_ed03u64,
+        0x94d0_49bb_1331_11ebu64,
+    ];
+    for (idx, &byte) in item_id.as_bytes().iter().enumerate() {
+        let lane = &mut lanes[idx % 4];
+        *lane = mix(lane.rotate_left(7) ^ u64::from(byte) ^ (idx as u64));
+    }
+    for lane in &mut lanes {
+        *lane = mix(*lane ^ (item_id.len() as u64));
+    }
+    let mut out = [0u8; 32];
+    let (chunks, _) = out.as_chunks_mut::<8>();
+    for (chunk, lane) in chunks.iter_mut().zip(lanes) {
+        *chunk = lane.to_le_bytes();
+    }
+    out
+}
+
+pub(crate) fn ensure_starter_heroes(
+    db: &mut SqliteConnection,
+    player: Uuid,
+    hero_ids: &[String],
+) -> Result<Vec<String>> {
+    let player_id = player.to_string();
+    ensure_player(db, &player_id)?;
+    let mut granted = Vec::new();
+    for raw in hero_ids {
+        let normalized = normalize_hero_id(raw);
+        if normalized.is_empty() {
+            continue;
+        }
+        let item_id = key(hero_item_id(normalized))?;
+        let display = crate::validated(normalized.to_owned(), 64, true)?;
+        define_item(db, &item_id, "hero", &display)?;
+        let receipt = starter_receipt(&item_id);
+        let prior = receipts::table
+            .find((&player_id, receipt.as_slice()))
+            .select((receipts::operation, receipts::sku))
+            .first::<(String, String)>(db)
+            .optional()?;
+        if let Some((op, sku)) = prior {
+            if op != "starterGrant" || sku != item_id {
+                return Err(CommunityError::Conflict("starter receipt conflict"));
+            }
+            continue;
+        }
+        if held(db, &player_id, &item_id)? == 0 {
+            add_item(db, &player_id, &item_id, 1)?;
+            granted.push(item_id.clone());
+        }
+        diesel::insert_into(receipts::table)
+            .values((
+                receipts::player.eq(&player_id),
+                receipts::operation.eq("starterGrant"),
+                receipts::sku.eq(&item_id),
+                receipts::request.eq(receipt.as_slice()),
+            ))
+            .execute(db)?;
+    }
+    Ok(granted)
 }
 
 #[derive(Insertable, Queryable, Selectable, PartialEq, Eq)]

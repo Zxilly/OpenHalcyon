@@ -37,8 +37,37 @@ impl Currency {
     }
 }
 
-pub(crate) fn player_info(p: &PlayerProfile, fields: PlayerActivityFields) -> Value {
-    serde_json::to_value(PlayerInfo::new(&p.name, fields)).expect("native player profile")
+/// Authoritative account hero/skin entitlement projection for `PlayerInfo`.
+#[derive(Clone, Debug)]
+pub(crate) struct PlayerEntitlements {
+    pub can_use_all_heroes: bool,
+    pub free_unlocks: Vec<String>,
+    pub unlocks: Vec<String>,
+}
+
+impl PlayerEntitlements {
+    pub(crate) fn open() -> Self {
+        Self {
+            can_use_all_heroes: true,
+            free_unlocks: Vec::new(),
+            unlocks: Vec::new(),
+        }
+    }
+}
+
+impl Default for PlayerEntitlements {
+    fn default() -> Self {
+        Self::open()
+    }
+}
+
+pub(crate) fn player_info_with_entitlements(
+    p: &PlayerProfile,
+    fields: PlayerActivityFields,
+    entitlements: PlayerEntitlements,
+) -> Value {
+    serde_json::to_value(PlayerInfo::new(&p.name, fields, entitlements))
+        .expect("native player profile")
 }
 
 #[derive(Default, Serialize)]
@@ -214,8 +243,8 @@ struct PlayerInfo<'a> {
     entitlements: Entitlements,
     is_dev: bool,
     is_organizer: bool,
-    freeunlocks: [(); 0],
-    unlocks: [(); 0],
+    freeunlocks: Vec<String>,
+    unlocks: Vec<String>,
     player_buffs: [(); 0],
     player_chests: [(); 0],
     trophy_case: [(); 0],
@@ -238,7 +267,11 @@ struct Entitlements {
 }
 
 impl<'a> PlayerInfo<'a> {
-    fn new(handle: &'a str, activity: PlayerActivityFields) -> Self {
+    fn new(
+        handle: &'a str,
+        activity: PlayerActivityFields,
+        account_entitlements: PlayerEntitlements,
+    ) -> Self {
         let activity = activity.with_defaults();
         let currency = activity.currency.clone();
         let ratings = &activity.ratings;
@@ -326,9 +359,11 @@ impl<'a> PlayerInfo<'a> {
             },
             activity,
             account_penalty_box_data,
-            can_use_all_heroes: true,
+            can_use_all_heroes: account_entitlements.can_use_all_heroes,
             can_play_ranked,
             can_play_draft,
+            freeunlocks: account_entitlements.free_unlocks,
+            unlocks: account_entitlements.unlocks,
             entitlements: Entitlements {
                 entitlement_casual: true,
                 entitlement_5v5_casual: true,

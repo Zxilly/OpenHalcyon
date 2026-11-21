@@ -309,12 +309,25 @@ impl Catalog {
     }
 
     fn balances(&self, id: &str, inventory: &BTreeMap<String, u32>) -> TalentProgress {
-        self.bindings
-            .get(id)
-            .map_or_else(TalentProgress::default, |b| TalentProgress {
+        if let Some(b) = self.bindings.get(id) {
+            return TalentProgress {
                 level: inventory.get(&b.level_item).copied().unwrap_or(0),
                 fragments: inventory.get(&b.fragment_item).copied().unwrap_or(0),
-            })
+            };
+        }
+        if self.bindings.is_empty() {
+            return TalentProgress {
+                level: inventory
+                    .get(&format!("talent_level:{id}"))
+                    .copied()
+                    .unwrap_or(0),
+                fragments: inventory
+                    .get(&format!("talent_frag:{id}"))
+                    .copied()
+                    .unwrap_or(0),
+            };
+        }
+        TalentProgress::default()
     }
 }
 
@@ -330,9 +343,6 @@ fn equal_wire_level(counts: &[Option<u32>]) -> Option<std::num::NonZeroU8> {
 
 impl Platform {
     async fn talent_inventory(&self, player: Uuid) -> Result<BTreeMap<String, u32>, Error> {
-        if self.talents.bindings.is_empty() {
-            return Ok(BTreeMap::new());
-        }
         Ok(self.community.inventory_balances(player).await?)
     }
 
