@@ -9,20 +9,151 @@ use crate::replication::{
 };
 use crate::room::Room;
 use crate::{Message, Opcode, RoomEndReason};
-use halcyon_protocol::{Fields, MatchCipher, parse_hello};
+use halcyon_protocol::{
+    Fields, MatchCipher, PauseCommand, SpectatorTimelineControl, WorldClockBody, parse_hello,
+};
 use halcyon_sim::Event;
 use halcyon_types::{HostError, HostResult, SpectatorExit};
 use std::{
+    collections::VecDeque,
     io,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use tokio::{
     io::AsyncWriteExt,
     net::{TcpListener, TcpStream},
-    sync::{mpsc, watch},
-    time::timeout,
+    sync::{Notify, mpsc, watch},
+    time::{self, timeout},
 };
 use uuid::Uuid;
+
+pub(crate) const MAX_SPECTATOR_HISTORY_FRAMES: usize = 2400;
+pub(crate) const MAX_SPECTATOR_HISTORY_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(Clone, Debug)]
+pub(crate) struct SpectatorFrame {
+    pub(crate) seq: u64,
+    pub(crate) tick: u64,
+    pub(crate) seconds: f32,
+    pub(crate) batch: Batch,
+    pub(crate) bytes_estimate: usize,
+}
+
+pub(crate) struct SpectatorHistory {
+    pub(crate) frames: VecDeque<SpectatorFrame>,
+    pub(crate) total_bytes: usize,
+    pub(crate) next_seq: u64,
+    pub(crate) read_cursor: u64,
+    pub(crate) paused: bool,
+    pub(crate) speed: f32,
+    pub(crate) replaying_past: bool,
+    pub(crate) seek_pending: bool,
+}
+
+impl Default for SpectatorHistory {
+    fn default() -> Self {
+        Self {
+            frames: VecDeque::new(),
+            total_bytes: 0,
+            next_seq: 0,
+            read_cursor: 0,
+            paused: false,
+            speed: 1.0,
+            replaying_past: false,
+            seek_pending: false,
+        }
+    }
+}
+
+impl SpectatorHistory {
+    pub(crate) fn push(&mut self, tick: u64, seconds: f32, batch: Batch) -> Option<u64> {
+        if batch.is_empty() {
+            return None;
+        }
+        let bytes_estimate: usize = batch.iter().map(|m| 2 + m.body.len()).sum();
+        if bytes_estimate > MAX_SPECTATOR_HISTORY_BYTES {
+            return None;
+        }
+        while self.frames.len() >= MAX_SPECTATOR_HISTORY_FRAMES
+            || self.total_bytes.saturating_add(bytes_estimate) > MAX_SPECTATOR_HISTORY_BYTES
+        {
+            let Some(oldest) = self.frames.pop_front() else {
+                break;
+            };
+            self.total_bytes = self.total_bytes.saturating_sub(oldest.bytes_estimate);
+        }
+        let seq = self.next_seq;
+        self.next_seq = self.next_seq.saturating_add(1);
+        self.total_bytes = self.total_bytes.saturating_add(bytes_estimate);
+        self.frames.push_back(SpectatorFrame {
+            seq,
+            tick,
+            seconds,
+            batch,
+            bytes_estimate,
+        });
+        Some(seq)
+    }
+
+    pub(crate) fn oldest_seq(&self) -> Option<u64> {
+        self.frames.front().map(|f| f.seq)
+    }
+
+    pub(crate) fn frame_at_or_after_seq(&self, seq: u64) -> Option<SpectatorFrame> {
+        let front = self.frames.front()?;
+        let effective = seq.max(front.seq);
+        let offset = usize::try_from(effective.checked_sub(front.seq)?).ok()?;
+        self.frames.get(offset).cloned()
+    }
+
+    pub(crate) fn seek_to_tick(&mut self, target_tick: u64) -> Option<SpectatorFrame> {
+        let target = self
+            .frames
+            .iter()
+            .find(|frame| frame.tick >= target_tick)
+            .or_else(|| self.frames.back())?
+            .clone();
+        self.read_cursor = target.seq;
+        self.replaying_past = true;
+        self.seek_pending = true;
+        Some(target)
+    }
+
+    pub(crate) fn apply_timeline_control(&mut self, control: SpectatorTimelineControl) -> bool {
+        match control {
+            SpectatorTimelineControl::Pause(body) => match body.command() {
+                PauseCommand::Resume => {
+                    self.paused = false;
+                    true
+                }
+                PauseCommand::PauseOrToggle => {
+                    self.paused = !self.paused;
+                    true
+                }
+                PauseCommand::Unknown(_) => false,
+            },
+            SpectatorTimelineControl::Speed(body) => {
+                if let Some(speed) = body.validated_spectator_speed() {
+                    self.speed = speed;
+                    if (speed - 1.0).abs() >= f32::EPSILON && self.read_cursor < self.next_seq {
+                        self.replaying_past = true;
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+            SpectatorTimelineControl::Seek(body) => {
+                if let Some(target_tick) = body.resolve_tick(halcyon_sim::TICK_HZ) {
+                    self.seek_to_tick(target_tick).is_some()
+                } else {
+                    false
+                }
+            }
+        }
+    }
+}
 
 pub(crate) struct Observer {
     view: tower_aggro::View,
@@ -32,7 +163,31 @@ pub(crate) struct Observer {
     address: String,
     stop: watch::Sender<bool>,
     pub(crate) live: Option<mpsc::Sender<Batch>>,
+    pub(crate) history: Arc<Mutex<SpectatorHistory>>,
+    pub(crate) notify: Arc<Notify>,
     expires: Instant,
+}
+
+impl Observer {
+    fn record_and_send(&self, tick: u64, batch: Batch) -> bool {
+        if batch.is_empty() {
+            return true;
+        }
+        let Some(tx) = &self.live else {
+            return true;
+        };
+        let seconds = tick as f32 / halcyon_sim::TICK_HZ as f32;
+        self.history
+            .lock()
+            .unwrap()
+            .push(tick, seconds, batch.clone());
+        self.notify.notify_waiters();
+        if tx.try_send(batch).is_err() {
+            self.stop.send_replace(true);
+            return false;
+        }
+        true
+    }
 }
 impl Rooms {
     pub(crate) fn observe(&self, id: Uuid, viewer: Uuid) -> HostResult<(String, Uuid)> {
@@ -86,6 +241,8 @@ impl Rooms {
                 address: address.clone(),
                 stop,
                 live: None,
+                history: Arc::default(),
+                notify: Arc::default(),
                 expires: Instant::now() + Duration::from_secs(60),
             },
         );
@@ -170,7 +327,7 @@ async fn client(
         result=handshake=>result??,
     }
     let (tx, mut rx) = mpsc::channel(16);
-    let (initial, mut revoked) = {
+    let (initial, initial_tick, history, notify, mut revoked) = {
         let mut r = room.lock().unwrap();
         if r.phase != crate::RoomPhase::Running {
             return Err(io::ErrorKind::NotConnected.into());
@@ -211,23 +368,139 @@ async fn client(
         } else {
             r.solo_structure_snapshot.append(&mut b);
         }
+        let tick = r.world.tick;
         let o = r.observers.get_mut(&grant).unwrap();
         o.scene = scene;
         o.view = view;
-        (b, revoked)
+        let history = o.history.clone();
+        let notify = o.notify.clone();
+        {
+            let mut hist = history.lock().unwrap();
+            let seconds = tick as f32 / halcyon_sim::TICK_HZ as f32;
+            if let Some(seq) = hist.push(tick, seconds, b.clone()) {
+                hist.read_cursor = seq + 1;
+            }
+            hist.paused = false;
+            hist.replaying_past = false;
+            hist.seek_pending = false;
+        }
+        (b, tick, history, notify, revoked)
     };
     let _attached = Attached(room.clone(), grant);
     let (mut rd, mut wr) = socket.into_split();
+    let outgoing_history = history.clone();
+    let outgoing_notify = notify.clone();
     let outgoing = async {
-        let mut next = Some(initial);
         let mut bytes = Vec::new();
-        while let Some(batch) = next {
+        for m in initial {
+            cipher.encode_into(&m, &mut bytes)?;
+        }
+        write(&mut wr, &manager.0, &bytes).await?;
+        let mut last_replayed_time = Some(initial_tick as f32 / halcyon_sim::TICK_HZ as f32);
+        let mut rx_closed = false;
+
+        loop {
+            while rx.try_recv().is_ok() {}
+            let (paused, speed, replaying_past, seek_pending, frame_opt, has_caught_up) = {
+                let mut hist = outgoing_history.lock().unwrap();
+                let seek_pending = std::mem::take(&mut hist.seek_pending);
+                if let Some(oldest) = hist.oldest_seq()
+                    && hist.read_cursor < oldest
+                {
+                    hist.read_cursor = oldest;
+                }
+                let caught_up = hist.read_cursor >= hist.next_seq;
+                if caught_up && !seek_pending {
+                    hist.replaying_past = false;
+                }
+                let frame_opt = if hist.paused && !seek_pending {
+                    None
+                } else {
+                    hist.frame_at_or_after_seq(hist.read_cursor)
+                };
+                (
+                    hist.paused,
+                    hist.speed,
+                    hist.replaying_past,
+                    seek_pending,
+                    frame_opt,
+                    caught_up,
+                )
+            };
+
+            if seek_pending && let Some(frame) = frame_opt {
+                {
+                    let mut hist = outgoing_history.lock().unwrap();
+                    hist.read_cursor = frame.seq.saturating_add(1);
+                }
+                last_replayed_time = Some(frame.seconds);
+                bytes.clear();
+                if !frame.batch.iter().any(|m| m.is(Opcode::SyncWorldClock)) {
+                    let clock = WorldClockBody {
+                        seconds: frame.seconds,
+                    }
+                    .encode();
+                    cipher.encode_into(&clock, &mut bytes)?;
+                }
+                for m in &frame.batch {
+                    cipher.encode_into(m, &mut bytes)?;
+                }
+                write(&mut wr, &manager.0, &bytes).await?;
+                continue;
+            }
+
+            if paused || has_caught_up || frame_opt.is_none() {
+                if !paused && has_caught_up && rx_closed {
+                    break;
+                }
+                tokio::select! {
+                    biased;
+                    _ = outgoing_notify.notified() => {}
+                    delivery = next_delivery(&mut rx, &mut ended), if !rx_closed => {
+                        if delivery.is_none() {
+                            rx_closed = true;
+                        }
+                    }
+                }
+                continue;
+            }
+
+            let Some(frame) = frame_opt else {
+                continue;
+            };
+            if replaying_past && let Some(prev_time) = last_replayed_time {
+                let dt = f64::from((frame.seconds - prev_time).max(0.0));
+                if dt > 0.0 {
+                    let delay = Duration::from_secs_f64(dt / f64::from(speed));
+                    tokio::select! {
+                        biased;
+                        _ = outgoing_notify.notified() => continue,
+                        delivery = next_delivery(&mut rx, &mut ended), if !rx_closed => {
+                            if delivery.is_none() {
+                                rx_closed = true;
+                            }
+                            continue;
+                        }
+                        _ = time::sleep(delay) => {}
+                    }
+                }
+            }
+            {
+                let mut hist = outgoing_history.lock().unwrap();
+                if hist.paused || hist.seek_pending {
+                    continue;
+                }
+                hist.read_cursor = frame.seq.saturating_add(1);
+                if hist.read_cursor >= hist.next_seq {
+                    hist.replaying_past = false;
+                }
+            }
+            last_replayed_time = Some(frame.seconds);
             bytes.clear();
-            for m in batch {
-                cipher.encode_into(&m, &mut bytes)?;
+            for m in &frame.batch {
+                cipher.encode_into(m, &mut bytes)?;
             }
             write(&mut wr, &manager.0, &bytes).await?;
-            next = next_delivery(&mut rx, &mut ended).await;
         }
         wr.shutdown().await
     };
@@ -277,6 +550,14 @@ async fn client(
                     .revoke_observer(id, grant)
                     .map_err(io::Error::other)?;
                 return Ok(());
+            }
+            if let Ok(Some(control)) = SpectatorTimelineControl::decode(opcode, body) {
+                // Timeline controls only modify this spectator's history cursor/playback state.
+                // Never route to Room::receive or World::command.
+                if history.lock().unwrap().apply_timeline_control(control) {
+                    notify.notify_waiters();
+                }
+                continue;
             }
             // No route from this socket to Room::receive or World::command.
             return Err(io::ErrorKind::PermissionDenied.into());
@@ -378,8 +659,11 @@ impl Room {
         if self.world.tick.is_multiple_of(20) {
             out.push(self.observer_snapshot());
         }
+        let tick = self.world.tick;
         self.observers.retain(|_, o| {
-            let Some(tx) = &o.live else { return true };
+            if o.live.is_none() {
+                return true;
+            }
             let mut batch = out.clone();
             if let Some(scene) = &mut o.scene {
                 scene.prepare(
@@ -404,11 +688,7 @@ impl Room {
                     }
                 }
             }
-            if !batch.is_empty() && tx.try_send(batch).is_err() {
-                o.stop.send_replace(true);
-                return false;
-            }
-            true
+            o.record_and_send(tick, batch)
         });
     }
     /// Project a native batch against each connected observer's own active scene.
@@ -417,14 +697,13 @@ impl Room {
         &mut self,
         project: impl Fn(&mut tower_aggro::View) -> Option<Batch>,
     ) {
+        let tick = self.world.tick;
         self.observers.retain(|_, observer| {
-            if let Some(tx) = &observer.live
+            if observer.live.is_some()
                 && observer.scene.is_some()
                 && let Some(batch) = project(&mut observer.view)
-                && tx.try_send(batch).is_err()
             {
-                observer.stop.send_replace(true);
-                return false;
+                return observer.record_and_send(tick, batch);
             }
             true
         });
@@ -461,14 +740,14 @@ impl Room {
         observed: &[mpsc::WeakSender<Batch>],
         out: &[Message],
     ) {
+        let tick = self.world.tick;
         self.observers.retain(|_, o| {
             if let Some(tx) = &o.live
                 && observed
                     .iter()
                     .any(|prior| prior.upgrade().is_some_and(|old| old.same_channel(tx)))
             {
-                if tx.try_send(out.to_vec()).is_err() {
-                    o.stop.send_replace(true);
+                if !o.record_and_send(tick, out.to_vec()) {
                     return false;
                 }
                 if let Some(scene) = &mut o.scene {
@@ -485,17 +764,9 @@ impl Room {
         });
     }
     pub(crate) fn publish_observers(&mut self, out: &[Message]) {
-        self.observers.retain(|_, o| {
-            if o.live
-                .as_ref()
-                .is_some_and(|tx| tx.try_send(out.to_vec()).is_err())
-            {
-                o.stop.send_replace(true);
-                false
-            } else {
-                true
-            }
-        });
+        let tick = self.world.tick;
+        self.observers
+            .retain(|_, o| o.record_and_send(tick, out.to_vec()));
     }
 }
 
