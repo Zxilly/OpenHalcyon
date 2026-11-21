@@ -57,6 +57,8 @@ fn ticket(id: Uuid, home: Uuid, generation: u64) -> halcyon_matchmaking::Ticket 
         },
         latency_ms: Default::default(),
         max_latency_ms: 100,
+        mmr: halcyon_matchmaking::DEFAULT_MMR,
+        queued_at_ms: 0,
     }
 }
 

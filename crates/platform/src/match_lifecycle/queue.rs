@@ -119,7 +119,7 @@ impl Roster {
         })
     }
 
-    pub(crate) fn ensure_free(&self, db: &mut SqliteConnection) -> Result<()> {
+    pub(crate) fn ensure_free(&self, db: &mut SqliteConnection, mode: &str) -> Result<()> {
         for member in &self.players {
             let registered =
                 diesel::select(exists(players::table.find(member))).get_result::<bool>(db)?;
@@ -147,7 +147,17 @@ impl Roster {
                 ));
             }
         }
-        Ok(())
+        match halcyon_storage::ce_stats::check_queue_eligibility(db, &self.players, mode)? {
+            halcyon_storage::ce_stats::QueueEligibility::Allowed => Ok(()),
+            halcyon_storage::ce_stats::QueueEligibility::LockedOut { .. } => Err(
+                PlatformError::Conflict("player is locked out from matchmaking due to a penalty"),
+            ),
+            halcyon_storage::ce_stats::QueueEligibility::RankedBlockedByLpq { .. } => {
+                Err(PlatformError::Conflict(
+                    "low priority queue matches must be completed before ranked",
+                ))
+            }
+        }
     }
 
     pub(crate) fn claim(&self, db: &mut SqliteConnection, ticket: &str) -> Result<()> {
@@ -241,7 +251,7 @@ impl AppState {
             state.transaction(|db| {
                 let actor = player(db, &key)?;
                 let roster = Roster::select(db, actor, &mode, seats, with_party)?;
-                roster.ensure_free(db)?;
+                roster.ensure_free(db, &mode)?;
                 let batch = roster.party.as_ref().map(|_| Uuid::new_v4().to_string());
                 if let Some(batch) = &batch {
                     roster.claim(db, batch)?;
@@ -475,6 +485,40 @@ fn acknowledge_local_result(db: &mut SqliteConnection, id: &str, match_id: &str)
     Ok(())
 }
 
+const BASE_MMR_SPREAD: u32 = 150;
+const MAX_MMR_SPREAD: u32 = 600;
+const SPREAD_EXPAND_PER_SEC: u32 = 15;
+
+fn is_unrestricted_queue(mode: &str, seats: usize) -> bool {
+    if seats <= 1 {
+        return true;
+    }
+    halcyon_data::KnownQueue::parse(mode).is_some_and(|known| {
+        known.is_single_human()
+            || matches!(
+                known.mode(),
+                halcyon_data::NativeMode::CoopBots
+                    | halcyon_data::NativeMode::SoloBots
+                    | halcyon_data::NativeMode::Practice
+                    | halcyon_data::NativeMode::Private
+                    | halcyon_data::NativeMode::PrivateDraft
+                    | halcyon_data::NativeMode::PrivateBots
+            )
+    })
+}
+
+fn batch_spread(queued_at_ms: i64, now_ms: i64) -> u32 {
+    let wait_ms = if queued_at_ms > 0 && now_ms > queued_at_ms {
+        (now_ms - queued_at_ms) as u64
+    } else {
+        0
+    };
+    let expansion = (wait_ms / 1000)
+        .saturating_mul(u64::from(SPREAD_EXPAND_PER_SEC))
+        .min(u64::from(MAX_MMR_SPREAD - BASE_MMR_SPREAD)) as u32;
+    (BASE_MMR_SPREAD + expansion).min(MAX_MMR_SPREAD)
+}
+
 fn find_group(
     db: &mut SqliteConnection,
     mode: &str,
@@ -482,6 +526,13 @@ fn find_group(
     legacy_seats: usize,
     difficulty: Option<&str>,
 ) -> Result<Option<Vec<String>>> {
+    struct QueueBatch {
+        players: Vec<String>,
+        mmr: u32,
+        queued_at_ms: i64,
+        serial_idx: usize,
+    }
+
     let legacy = i64::try_from(legacy_seats).map_err(|_| PlatformError::WorkerUnavailable)?;
     let target = i64::try_from(seats).map_err(|_| PlatformError::WorkerUnavailable)?;
     let mut query = tickets::table
@@ -503,41 +554,114 @@ fn find_group(
     };
     let rows = query
         .order(tickets::serial)
-        .select((tickets::player, tickets::batch))
-        .load::<(String, Option<String>)>(db)?;
-    let mut batches: Vec<(Option<String>, Vec<String>)> = Vec::new();
-    for (player, batch) in rows {
+        .select((tickets::player, tickets::batch, tickets::queued_at_ms))
+        .load::<(String, Option<String>, Option<i64>)>(db)?;
+    let mut grouped: Vec<(Option<String>, Vec<String>, i64)> = Vec::new();
+    for (player, batch, queued_at_ms) in rows {
         // A party's rows are always inserted contiguously in one transaction.
-        if let Some((previous, players)) = batches.last_mut()
+        if let Some((previous, players, _)) = grouped.last_mut()
             && batch.is_some()
             && *previous == batch
         {
             players.push(player);
         } else {
-            batches.push((batch, vec![player]));
+            grouped.push((batch, vec![player], queued_at_ms.unwrap_or(0)));
         }
     }
-    let mut exact: Vec<Option<Vec<String>>> = vec![None; seats + 1];
-    exact[0] = Some(Vec::new());
-    for (_, batch) in batches {
-        let count = batch.len();
-        if count > seats {
-            continue;
-        }
-        for used in (0..=seats - count).rev() {
-            if exact[used + count].is_none()
-                && let Some(selected) = &exact[used]
-            {
-                let mut result = selected.clone();
-                result.extend(batch.iter().cloned());
-                exact[used + count] = Some(result);
+
+    let now_ms = halcyon_storage::ce_stats::current_time_ms(db)?;
+    let unrestricted = is_unrestricted_queue(mode, seats);
+    let mut batches = Vec::with_capacity(grouped.len());
+    for (serial_idx, (_, players, queued_at_ms)) in grouped.into_iter().enumerate() {
+        let mmr = if unrestricted {
+            halcyon_storage::ce_stats::DEFAULT_MMR as u32
+        } else {
+            halcyon_storage::ce_stats::read_party_mmr(db, &players, mode)?
+        };
+        batches.push(QueueBatch {
+            players,
+            mmr,
+            queued_at_ms,
+            serial_idx,
+        });
+    }
+
+    if unrestricted {
+        let mut exact: Vec<Option<Vec<String>>> = vec![None; seats + 1];
+        exact[0] = Some(Vec::new());
+        for batch in batches {
+            let count = batch.players.len();
+            if count > seats {
+                continue;
+            }
+            for used in (0..=seats - count).rev() {
+                if exact[used + count].is_none()
+                    && let Some(selected) = &exact[used]
+                {
+                    let mut result = selected.clone();
+                    result.extend(batch.players.iter().cloned());
+                    exact[used + count] = Some(result);
+                }
+            }
+            if exact[seats].is_some() {
+                break;
             }
         }
-        if exact[seats].is_some() {
-            break;
+        return Ok(exact.pop().flatten());
+    }
+
+    let compatible = |a: &QueueBatch, b: &QueueBatch| -> bool {
+        let allowed =
+            batch_spread(a.queued_at_ms, now_ms).max(batch_spread(b.queued_at_ms, now_ms));
+        a.mmr.abs_diff(b.mmr) <= allowed
+    };
+
+    for (anchor_idx, anchor) in batches.iter().enumerate() {
+        if anchor.players.len() > seats {
+            continue;
+        }
+        let mut candidates: Vec<&QueueBatch> = batches
+            .iter()
+            .enumerate()
+            .filter(|(idx, cand)| *idx != anchor_idx && compatible(anchor, cand))
+            .map(|(_, cand)| cand)
+            .collect();
+        candidates.sort_unstable_by_key(|cand| (cand.mmr.abs_diff(anchor.mmr), cand.serial_idx));
+
+        let mut exact: Vec<Option<Vec<&QueueBatch>>> = vec![None; seats + 1];
+        exact[anchor.players.len()] = Some(vec![anchor]);
+        for cand in candidates {
+            let count = cand.players.len();
+            if count > seats {
+                continue;
+            }
+            for used in (anchor.players.len()..=seats - count).rev() {
+                if exact[used + count].is_some() {
+                    continue;
+                }
+                let Some(selected) = &exact[used] else {
+                    continue;
+                };
+                if selected.iter().any(|other| !compatible(other, cand)) {
+                    continue;
+                }
+                let mut next = selected.clone();
+                next.push(cand);
+                exact[used + count] = Some(next);
+            }
+            if exact[seats].is_some() {
+                break;
+            }
+        }
+        if let Some(selected) = exact[seats].take() {
+            let mut result = Vec::with_capacity(seats);
+            for batch in selected {
+                result.extend(batch.players.iter().cloned());
+            }
+            return Ok(Some(result));
         }
     }
-    Ok(exact.pop().flatten())
+    Ok(None)
 }
 
 pub(crate) fn match_players(
@@ -551,23 +675,32 @@ pub(crate) fn match_players(
         .select((tickets::player, tickets::batch, tickets::accepted))
         .load::<(String, Option<String>, bool)>(db)?;
     let mut previous = None;
-    let mut sizes = Vec::<usize>::new();
+    let mut party_groups: Vec<Vec<String>> = Vec::new();
     let mut players = Vec::new();
     let mut confirmed = true;
     for (player, batch, accepted) in rows {
         if batch.is_some()
             && batch == previous
-            && let Some(size) = sizes.last_mut()
+            && let Some(group) = party_groups.last_mut()
         {
-            *size += 1;
+            group.push(player.clone());
         } else {
-            sizes.push(1);
+            party_groups.push(vec![player.clone()]);
         }
         previous = batch;
         players.push(parse_id(&player)?);
         confirmed &= accepted;
     }
-    Ok((players, plan_teams_for_mode(mode, &sizes), confirmed))
+    let sizes: Vec<usize> = party_groups.iter().map(Vec::len).collect();
+    let mut mmrs = Vec::with_capacity(party_groups.len());
+    for group in &party_groups {
+        mmrs.push(halcyon_storage::ce_stats::read_party_mmr(db, group, mode)?);
+    }
+    Ok((
+        players,
+        plan_teams_for_mode_with_mmr(mode, &sizes, &mmrs),
+        confirmed,
+    ))
 }
 
 /// Return a stable side for each human in contiguous party rosters.
@@ -585,6 +718,103 @@ pub fn plan_teams_for_mode(mode: &str, party_sizes: &[usize]) -> Vec<u8> {
         5
     };
     plan_sides(party_sizes, side_capacity)
+}
+
+/// Partition contiguous party rosters for `mode` into two balanced teams,
+/// minimizing `|team0_avg_mmr - team1_avg_mmr|` and party-size asymmetry (premade parity).
+pub fn plan_teams_for_mode_with_mmr(
+    mode: &str,
+    party_sizes: &[usize],
+    party_mmrs: &[u32],
+) -> Vec<u8> {
+    let side_capacity = if three_per_side_map(mode) {
+        THREE_PER_SIDE_SEATS / 2
+    } else {
+        5
+    };
+    if party_sizes.len() != party_mmrs.len()
+        || party_sizes.is_empty()
+        || party_sizes.iter().any(|&s| s == 0 || s > 2 * side_capacity)
+        || party_sizes.iter().sum::<usize>() > 2 * side_capacity
+    {
+        return Vec::new();
+    }
+    if party_sizes.iter().all(|&s| s == 1) && party_mmrs.windows(2).all(|w| w[0] == w[1]) {
+        return Vec::new();
+    }
+    if party_sizes.len() <= 16
+        && let Some(teams) = search_balanced_teams(party_sizes, party_mmrs, side_capacity)
+    {
+        return teams;
+    }
+    plan_sides(party_sizes, side_capacity)
+}
+
+fn party_asymmetry(left_sizes: &[usize], right_sizes: &[usize]) -> usize {
+    let mut left = left_sizes.to_vec();
+    let mut right = right_sizes.to_vec();
+    left.sort_unstable_by(|a, b| b.cmp(a));
+    right.sort_unstable_by(|a, b| b.cmp(a));
+    let len = left.len().max(right.len());
+    left.resize(len, 0);
+    right.resize(len, 0);
+    left.into_iter()
+        .zip(right)
+        .map(|(a, b)| a.abs_diff(b))
+        .sum()
+}
+
+fn search_balanced_teams(
+    party_sizes: &[usize],
+    party_mmrs: &[u32],
+    side_capacity: usize,
+) -> Option<Vec<u8>> {
+    let k = party_sizes.len();
+    let mut best_rank: Option<(usize, usize, u128, usize)> = None;
+    for mask in 0..(1usize << (k - 1)) {
+        let mut count0 = party_sizes[0];
+        let mut count1 = 0usize;
+        let mut sum0 = (party_sizes[0] as u128) * u128::from(party_mmrs[0]);
+        let mut sum1 = 0u128;
+        let mut left_parties = vec![party_sizes[0]];
+        let mut right_parties = Vec::new();
+        for idx in 1..k {
+            let size = party_sizes[idx];
+            let mmr = party_mmrs[idx];
+            if (mask >> (idx - 1)) & 1 == 0 {
+                count0 += size;
+                sum0 += (size as u128) * u128::from(mmr);
+                left_parties.push(size);
+            } else {
+                count1 += size;
+                sum1 += (size as u128) * u128::from(mmr);
+                right_parties.push(size);
+            }
+        }
+        if count0 > side_capacity || count1 > side_capacity {
+            continue;
+        }
+        let count_diff = count0.abs_diff(count1);
+        let asymmetry = party_asymmetry(&left_parties, &right_parties);
+        let mmr_diff_milli = if count0 > 0 && count1 > 0 {
+            ((sum0 * count1 as u128).abs_diff(sum1 * count0 as u128) * 1000)
+                / (count0 as u128 * count1 as u128)
+        } else {
+            0
+        };
+        let rank = (count_diff, asymmetry, mmr_diff_milli, mask);
+        if best_rank.is_none_or(|best| rank < best) {
+            best_rank = Some(rank);
+        }
+    }
+    let (_, _, _, mask) = best_rank?;
+    let mut out = Vec::with_capacity(party_sizes.iter().sum());
+    out.extend(std::iter::repeat_n(0u8, party_sizes[0]));
+    for (idx, &size) in party_sizes.iter().enumerate().skip(1) {
+        let team = u8::from(((mask >> (idx - 1)) & 1) != 0);
+        out.extend(std::iter::repeat_n(team, size));
+    }
+    Some(out)
 }
 
 fn plan_sides(party_sizes: &[usize], side_capacity: usize) -> Vec<u8> {

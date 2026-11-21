@@ -64,6 +64,8 @@ fn fixture(rooms: u64) -> Machine {
                 },
                 latency_ms: BTreeMap::from([(HOME, 1)]),
                 max_latency_ms: 50,
+                mmr: halcyon_matchmaking::DEFAULT_MMR,
+                queued_at_ms: 0,
             }),
             Command::Allocate {
                 id,
@@ -357,6 +359,8 @@ async fn a_preparing_deadline_and_replayed_acceptance_survive_storage_restart() 
         },
         latency_ms: BTreeMap::from([(HOME, 1)]),
         max_latency_ms: 50,
+        mmr: halcyon_matchmaking::DEFAULT_MMR,
+        queued_at_ms: 0,
     };
     let reference = TicketRef {
         id: ticket.id,

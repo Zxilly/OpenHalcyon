@@ -43,7 +43,7 @@ impl MatchEventObserver for CeMatchObserver {
         players: &[String],
         result: Option<&Value>,
     ) -> halcyon_platform::Result<()> {
-        halcyon_storage::ce_stats::record_match_finished(
+        halcyon_storage::ce_stats::record_ce_match_progress(
             db,
             &match_id.to_string(),
             mode,
@@ -94,6 +94,39 @@ impl Meta {
         })
         .await
         .map_err(|_| Error::Internal)?
+    }
+
+    pub(crate) async fn ensure_queue_allowed(
+        &self,
+        id: Uuid,
+        mode: String,
+    ) -> halcyon_platform::Result<()> {
+        let player = id.to_string();
+        let db = self.0.clone();
+        let eligibility = tokio::task::spawn_blocking(move || {
+            let mut db = db
+                .lock()
+                .map_err(|_| halcyon_platform::PlatformError::WorkerUnavailable)?;
+            db.transaction(|tx| {
+                halcyon_storage::ce_stats::check_queue_eligibility(tx, &[player], &mode)
+                    .map_err(halcyon_platform::PlatformError::Database)
+            })
+        })
+        .await
+        .map_err(|_| halcyon_platform::PlatformError::WorkerUnavailable)??;
+        match eligibility {
+            halcyon_storage::ce_stats::QueueEligibility::Allowed => Ok(()),
+            halcyon_storage::ce_stats::QueueEligibility::LockedOut { .. } => {
+                Err(halcyon_platform::PlatformError::Conflict(
+                    "player is locked out from matchmaking due to a penalty",
+                ))
+            }
+            halcyon_storage::ce_stats::QueueEligibility::RankedBlockedByLpq { .. } => {
+                Err(halcyon_platform::PlatformError::Conflict(
+                    "low priority queue matches must be completed before ranked",
+                ))
+            }
+        }
     }
 
     pub async fn queued_party_size(&self, id: Uuid) -> Result<u32, Error> {

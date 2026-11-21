@@ -8,4 +8,4 @@ pub(crate) mod spectator;
 
 pub use federation::{FederatedIntent, FederatedOfferBinding};
 pub use pooled_spectator::PooledSpectator;
-pub use queue::{plan_teams, plan_teams_for_mode};
+pub use queue::{plan_teams, plan_teams_for_mode, plan_teams_for_mode_with_mmr};

@@ -31,6 +31,7 @@ pub fn ensure_schema(db: &mut SqliteConnection) -> Result<()> {
             .map_err(crate::Error::Migration)?;
         adopt_legacy_platform_schema(db, had_notifications, had_settlements)?;
         adopt_legacy_ce_match_stats(db)?;
+        adopt_ranked_mmr_and_penalties(db)?;
         Ok(())
     })
 }
@@ -151,6 +152,55 @@ pub fn adopt_legacy_ce_match_stats(db: &mut SqliteConnection) -> Result<()> {
     let has_mode = has_column(db, "ce_completed", "mode")?;
     let has_day = has_column(db, "ce_completed", "day")?;
     ce_stats::migrate_legacy_completed(db, has_mode, has_day)?;
+    Ok(())
+}
+
+/// Idempotently ensure `player_ratings` and `player_penalties` exist with all columns and legacy defaults.
+pub fn adopt_ranked_mmr_and_penalties(db: &mut SqliteConnection) -> Result<()> {
+    db.batch_execute(include_str!(
+        "../migrations/2026-11-21-000007_ranked_mmr_and_penalties/up.sql"
+    ))?;
+    for (column, definition) in [
+        ("mmr_3v3", "INTEGER NOT NULL DEFAULT 1200"),
+        ("vst_3v3", "REAL NOT NULL DEFAULT 0.0"),
+        ("tier_3v3", "INTEGER NOT NULL DEFAULT 0"),
+        ("season_max_tier_3v3", "INTEGER NOT NULL DEFAULT 0"),
+        ("mmr_5v5", "INTEGER NOT NULL DEFAULT 1200"),
+        ("vst_5v5", "REAL NOT NULL DEFAULT 0.0"),
+        ("tier_5v5", "INTEGER NOT NULL DEFAULT 0"),
+        ("season_max_tier_5v5", "INTEGER NOT NULL DEFAULT 0"),
+        ("blitz_elo", "REAL NOT NULL DEFAULT 1000.0"),
+        ("karma_score", "INTEGER NOT NULL DEFAULT 50"),
+        ("karma_level", "INTEGER NOT NULL DEFAULT 1"),
+        ("account_level", "INTEGER NOT NULL DEFAULT 1"),
+        ("account_xp", "BIGINT NOT NULL DEFAULT 0"),
+        ("updated_at_ms", "BIGINT NOT NULL DEFAULT 0"),
+    ] {
+        if !has_column(db, "player_ratings", column)? {
+            db.batch_execute(&format!(
+                "ALTER TABLE player_ratings ADD COLUMN {column} {definition}"
+            ))?;
+        }
+    }
+    for (column, definition) in [
+        ("rejection_count", "INTEGER NOT NULL DEFAULT 0"),
+        ("dodge_count", "INTEGER NOT NULL DEFAULT 0"),
+        ("afk_count", "INTEGER NOT NULL DEFAULT 0"),
+        ("reason", "TEXT NOT NULL DEFAULT 'none'"),
+        ("locked_until_ms", "BIGINT NOT NULL DEFAULT 0"),
+        ("lpq_matches_remaining", "INTEGER NOT NULL DEFAULT 0"),
+        ("updated_at_ms", "BIGINT NOT NULL DEFAULT 0"),
+    ] {
+        if !has_column(db, "player_penalties", column)? {
+            db.batch_execute(&format!(
+                "ALTER TABLE player_penalties ADD COLUMN {column} {definition}"
+            ))?;
+        }
+    }
+    db.batch_execute(
+        "INSERT OR IGNORE INTO player_ratings(player) SELECT id FROM players;
+         INSERT OR IGNORE INTO player_penalties(player) SELECT id FROM players;",
+    )?;
     Ok(())
 }
 

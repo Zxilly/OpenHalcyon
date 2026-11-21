@@ -8,7 +8,7 @@ use halcyon_matchmaking::{
 use halcyon_platform::{AbortReason, KnownQueue, LobbyPhase};
 use halcyon_platform::{
     AppState, BotDifficulty, BotDifficultyExt, FederatedIntent, PlatformError, Reservation,
-    plan_teams_for_mode,
+    plan_teams_for_mode_with_mmr,
 };
 use halcyon_types::{
     BoxFuture, HostResult, NativeOffer, PeerPlayPort,
@@ -594,6 +594,8 @@ impl Inner {
             },
             latency_ms,
             max_latency_ms: self.cfg.max_latency_ms,
+            mmr: i.mmr,
+            queued_at_ms: i.queued_at_ms,
         })
     }
     async fn commit(&self, key: Uuid, tag: &str, cmd: Command) -> anyhow::Result<()> {
@@ -801,6 +803,7 @@ impl Worker {
             Phase::Preparing => {
                 let mut players = Vec::new();
                 let mut sizes = Vec::new();
+                let mut mmrs = Vec::new();
                 let mut homes = Vec::new();
                 let mut talent_levels = Vec::new();
                 let mut queue = None;
@@ -809,6 +812,7 @@ impl Worker {
                     players.extend_from_slice(&t.players);
                     homes.extend(std::iter::repeat_n(t.home, t.players.len()));
                     sizes.push(t.players.len());
+                    mmrs.push(t.mmr);
                     if t.talent_levels.is_empty() {
                         talent_levels.resize_with(players.len(), Default::default);
                     } else {
@@ -834,7 +838,7 @@ impl Worker {
                         talent_levels,
                         match_id: a.id,
                         players,
-                        teams: plan_teams_for_mode(&queue.name, &sizes),
+                        teams: plan_teams_for_mode_with_mmr(&queue.name, &sizes, &mmrs),
                         mode: queue.name.clone(),
                         difficulty,
                     },

@@ -20,6 +20,8 @@ fn ticket(i: u128, home: Uuid, players: &[u128]) -> Ticket {
         },
         latency_ms: BTreeMap::from([(id(50), 75)]),
         max_latency_ms: 100,
+        mmr: DEFAULT_MMR,
+        queued_at_ms: 0,
     }
 }
 fn key(t: &Ticket) -> TicketRef {
@@ -513,4 +515,119 @@ fn solo_and_blitz_aliases_enqueue_plan_and_allocate() {
         .unwrap();
         assert_eq!(pool.allocations()[&room].phase, Phase::Preparing);
     }
+}
+
+#[test]
+fn mmr_spread_expands_linearly_with_wait_time_and_bot_queues_stay_unrestricted() {
+    let mut pool = Pool::default();
+    let host = id(50);
+    let mut a = ticket(1, id(10), &[101]);
+    a.queue.name = "3v3_pvp_ranked".into();
+    a.queue.seats = 2;
+    a.mmr = 1000;
+    a.queued_at_ms = 1_000;
+
+    let mut far = ticket(2, id(20), &[102]);
+    far.queue.name = "3v3_pvp_ranked".into();
+    far.queue.seats = 2;
+    far.mmr = 1350;
+    far.queued_at_ms = 1_000;
+
+    let mut way_too_far = ticket(3, id(30), &[103]);
+    way_too_far.queue.name = "3v3_pvp_ranked".into();
+    way_too_far.queue.seats = 2;
+    way_too_far.mmr = 1700;
+    way_too_far.queued_at_ms = 1_000;
+
+    for t in [&a, &far, &way_too_far] {
+        pool.apply(t.home, Command::Enqueue(t.clone())).unwrap();
+    }
+    let offers = [HostOffer {
+        id: host,
+        queue: a.queue.clone(),
+        free_seats: 2,
+        total_seats: 6,
+    }];
+
+    // At t = 1s (0s wait), spread is 150 -> diff 350 does not match.
+    assert!(plan_at(&pool, a.id, &offers, 1_000).is_none());
+    // At t = 15s (14s wait), spread = 150 + 14*15 = 360 >= 350 -> matches `far`.
+    let matched = plan_at(&pool, a.id, &offers, 15_000).unwrap();
+    assert_eq!(matched.tickets, vec![key(&a), key(&far)]);
+
+    // Even after 60s wait (spread capped at 600), diff 700 (`a` vs `way_too_far`) never matches.
+    pool.apply(far.home, Command::Cancel(key(&far))).unwrap();
+    assert!(plan_at(&pool, a.id, &offers, 61_000).is_none());
+
+    // Bot/coop queue with extreme MMR difference matches immediately without wait expansion.
+    let mut bot_a = ticket(4, id(11), &[201]);
+    bot_a.queue.name = "5v5_bots_coop".into();
+    bot_a.queue.seats = 2;
+    bot_a.mmr = 900;
+    bot_a.queued_at_ms = 1_000;
+    let mut bot_b = ticket(5, id(21), &[202]);
+    bot_b.queue.name = "5v5_bots_coop".into();
+    bot_b.queue.seats = 2;
+    bot_b.mmr = 2500;
+    bot_b.queued_at_ms = 1_000;
+    pool.apply(bot_a.home, Command::Enqueue(bot_a.clone()))
+        .unwrap();
+    pool.apply(bot_b.home, Command::Enqueue(bot_b.clone()))
+        .unwrap();
+    let bot_offers = [HostOffer {
+        id: host,
+        queue: bot_a.queue.clone(),
+        free_seats: 2,
+        total_seats: 6,
+    }];
+    assert!(plan_at(&pool, bot_a.id, &bot_offers, 1_000).is_some());
+}
+
+#[test]
+fn team_partition_minimizes_party_asymmetry_and_mmr_difference() {
+    let solo = |tid: u128, mmr: u32| -> Ticket {
+        let mut t = ticket(tid, id(10 + tid), &[1000 + tid]);
+        t.mmr = mmr;
+        t
+    };
+    let s1 = solo(1, 1500);
+    let s2 = solo(2, 1500);
+    let s3 = solo(3, 1300);
+    let s4 = solo(4, 1300);
+    let s5 = solo(5, 1100);
+    let s6 = solo(6, 1100);
+    let teams = partition_teams_for_mode("ranked_3v3", &[&s1, &s2, &s3, &s4, &s5, &s6]);
+    assert_eq!(teams.len(), 6);
+    let avg = |side: u8| -> u32 {
+        let (sum, count): (u32, u32) = [&s1, &s2, &s3, &s4, &s5, &s6]
+            .iter()
+            .zip(&teams)
+            .filter(|(_, t)| **t == side)
+            .fold((0, 0), |(s, c), (tk, _)| (s + tk.mmr, c + 1));
+        assert_eq!(count, 3);
+        sum / count
+    };
+    assert_eq!(avg(0), avg(1));
+
+    // Premade parity: two duos + two solos in 5v5/3v3 -> one duo + one solo per team.
+    let mut duo_a = ticket(10, id(51), &[301, 302]);
+    duo_a.mmr = 1300;
+    let mut duo_b = ticket(11, id(52), &[303, 304]);
+    duo_b.mmr = 1200;
+    let solo_a = solo(12, 1200);
+    let solo_b = solo(13, 1300);
+    let solo_c = solo(14, 1250);
+    let solo_d = solo(15, 1250);
+    let solo_e = solo(16, 1250);
+    let solo_f = solo(17, 1250);
+    let five_teams = partition_teams_for_mode(
+        "5v5_pvp_ranked",
+        &[
+            &duo_a, &duo_b, &solo_a, &solo_b, &solo_c, &solo_d, &solo_e, &solo_f,
+        ],
+    );
+    assert_eq!(five_teams.len(), 10);
+    assert_eq!(five_teams[0], five_teams[1]);
+    assert_eq!(five_teams[2], five_teams[3]);
+    assert_ne!(five_teams[0], five_teams[2]);
 }

@@ -1,6 +1,9 @@
 use crate::rpc::wire::Empty;
 use crate::social::activity::PlayerActivityFields;
 use halcyon_platform::PlayerProfile;
+use halcyon_storage::ce_stats::{
+    PenaltyKind, karma_glory_bonus, vst_to_tier_info, xp_to_level_bounds,
+};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -53,6 +56,25 @@ struct RankedProgress {
     skill_tier_bronze_line: f64,
 }
 
+impl RankedProgress {
+    fn from_vst(vst: f64, season_max_stored: i32) -> Self {
+        let info = vst_to_tier_info(vst);
+        let season_max_skill_tier = season_max_stored.max(i32::from(info.tier)).clamp(0, 29) as u8;
+        Self {
+            skill_tier: info.tier,
+            season_max_skill_tier,
+            elo_bucket: info.major_tier,
+            elo_earned: vst.max(0.0).round() as u32,
+            elo_earned_decay_start: 0,
+            elo_earned_decay: 0.0,
+            skill_tier_progress: info.progress,
+            skill_tier_silver_line: info.silver_line,
+            skill_tier_gold_line: info.gold_line,
+            skill_tier_bronze_line: info.bronze_line,
+        }
+    }
+}
+
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct BlitzProgress {
@@ -92,20 +114,42 @@ struct Targeting {
 #[serde(rename_all = "camelCase")]
 struct Penalties {
     match_rejection_count: u32,
+    dodge_count: u32,
+    afk_count: u32,
+    lpq_matches_remaining: u32,
     reason: PenaltyReason,
     ttl: i32,
 }
 
-#[derive(Default, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 enum PenaltyReason {
     #[default]
     None,
+    MatchRejection,
+    Dodge,
+    Afk,
+    LowPriorityQueue,
+}
+
+impl From<PenaltyKind> for PenaltyReason {
+    fn from(kind: PenaltyKind) -> Self {
+        match kind {
+            PenaltyKind::None => Self::None,
+            PenaltyKind::MatchRejection => Self::MatchRejection,
+            PenaltyKind::Dodge => Self::Dodge,
+            PenaltyKind::Afk => Self::Afk,
+            PenaltyKind::LowPriorityQueue => Self::LowPriorityQueue,
+        }
+    }
 }
 
 impl Default for Penalties {
     fn default() -> Self {
         Self {
             match_rejection_count: 0,
+            dodge_count: 0,
+            afk_count: 0,
+            lpq_matches_remaining: 0,
             reason: PenaltyReason::None,
             ttl: -2,
         }
@@ -164,6 +208,8 @@ struct PlayerInfo<'a> {
     activity: PlayerActivityFields,
     account_penalty_box_data: Penalties,
     can_use_all_heroes: bool,
+    can_play_ranked: bool,
+    can_play_draft: bool,
     #[serde(flatten)]
     entitlements: Entitlements,
     is_dev: bool,
@@ -195,22 +241,105 @@ impl<'a> PlayerInfo<'a> {
     fn new(handle: &'a str, activity: PlayerActivityFields) -> Self {
         let activity = activity.with_defaults();
         let currency = activity.currency.clone();
+        let ratings = &activity.ratings;
+        let penalties = &activity.penalties;
+
+        let xp = ratings.account_xp.max(0) as u64;
+        let (level, level_min_xp, level_max_xp) = xp_to_level_bounds(xp);
+        let karma_level = ratings.karma_level.clamp(0, 2) as u8;
+        let karma_silver_bonus = karma_glory_bonus(karma_level);
+
+        let ranked_3v3 = RankedProgress::from_vst(ratings.vst_3v3, ratings.season_max_tier_3v3);
+        let ranked_5v5 = RankedProgress::from_vst(ratings.vst_5v5, ratings.season_max_tier_5v5);
+        let blitz_bucket = ((ratings.blitz_elo - 1000.0) / 200.0)
+            .floor()
+            .clamp(0.0, 9.0) as u8;
+        let season_max_skill_tier = ranked_3v3
+            .season_max_skill_tier
+            .max(ranked_5v5.season_max_skill_tier);
+
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let locked_out = penalties.locked_until_ms > now_ms;
+        let lpq_remaining = penalties.lpq_matches_remaining.max(0) as u32;
+        let ttl = if locked_out {
+            ((penalties.locked_until_ms - now_ms + 999) / 1000).min(i64::from(i32::MAX)) as i32
+        } else {
+            -2
+        };
+        let reason = if locked_out {
+            PenaltyReason::from(PenaltyKind::parse(&penalties.reason))
+        } else if lpq_remaining > 0 {
+            PenaltyReason::LowPriorityQueue
+        } else {
+            PenaltyReason::None
+        };
+        let can_play_ranked = !locked_out && lpq_remaining == 0 && karma_level >= 1;
+        let can_play_draft = !locked_out;
+
+        let account_penalty_box_data = Penalties {
+            match_rejection_count: penalties.rejection_count.max(0) as u32,
+            dodge_count: penalties.dodge_count.max(0) as u32,
+            afk_count: penalties.afk_count.max(0) as u32,
+            lpq_matches_remaining: lpq_remaining,
+            reason,
+            ttl,
+        };
+
+        let skill_tier = ranked_3v3.skill_tier;
+        let skill_tier5v5 = ranked_5v5.skill_tier;
+        let mmr_bucket = ranked_3v3.elo_bucket;
+        let skill_tier_bronze_line = ranked_3v3.skill_tier_bronze_line;
+        let skill_tier_silver_line = ranked_3v3.skill_tier_silver_line;
+        let skill_tier_gold_line = ranked_3v3.skill_tier_gold_line;
+        let skill_tier_progress = ranked_3v3.skill_tier_progress;
+        let elo_earned = ratings.vst_3v3;
+        let elo_earned_5v5 = ratings.vst_5v5;
+        let elo_earned_blitz = ratings.blitz_elo;
+
         Self {
             handle,
             player_handle: handle,
-            level: 1,
-            level_max_xp: 100,
-            can_use_all_heroes: true,
+            level,
+            xp,
+            level_min_xp,
+            level_max_xp,
+            karma_level,
+            karma_silver_bonus,
+            skill_tier,
+            skill_tier5v5,
+            season_max_skill_tier,
+            mmr_bucket,
+            skill_tier_bronze_line,
+            skill_tier_silver_line,
+            skill_tier_gold_line,
+            skill_tier_progress,
+            elo_earned,
+            elo_earned_5v5,
+            elo_earned_blitz,
+            skill_progression_info: RankedModes {
+                ranked: ranked_3v3,
+                five_vs_five: ranked_5v5,
+                blitz_pvp_ranked: BlitzProgress {
+                    elo_bucket: blitz_bucket,
+                    elo_earned: ratings.blitz_elo,
+                },
+            },
             activity,
+            account_penalty_box_data,
+            can_use_all_heroes: true,
+            can_play_ranked,
+            can_play_draft,
             entitlements: Entitlements {
                 entitlement_casual: true,
                 entitlement_5v5_casual: true,
                 entitlement_coopbots: true,
                 entitlement_practice: true,
-                ..Default::default()
+                entitlement_ranked: can_play_ranked,
+                entitlement_5v5_ranked: can_play_ranked,
+                entitlement_draft: can_play_draft,
             },
             targeting: Targeting {
-                level: 1,
+                level,
                 currency,
                 ..Default::default()
             },

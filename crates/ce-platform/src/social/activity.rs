@@ -1,5 +1,5 @@
 use crate::auth::profile::{self, Currency, TutorialState};
-use crate::rpc::wire::{Empty, PlayerHandle, Success};
+use crate::rpc::wire::{Empty, Success};
 use crate::store::{
     match_stats::{PlayerMatches, read_player_matches},
     meta::{Meta, Preference},
@@ -71,6 +71,8 @@ impl Meta {
         self.read(move |db| {
             let player = player.to_string();
             let matches = read_player_matches(db, &player)?;
+            let ratings = halcyon_storage::ce_stats::read_player_ratings(db, &player)?;
+            let penalties = halcyon_storage::ce_stats::read_player_penalties(db, &player)?;
             let balances = community_inventory::table
                 .inner_join(community_items::table)
                 .filter(community_inventory::player.eq(&player))
@@ -95,6 +97,8 @@ impl Meta {
                     messages: pending_messages,
                     ..Default::default()
                 },
+                ratings,
+                penalties,
                 ..Default::default()
             };
             let invites = community_invites::table
@@ -187,17 +191,28 @@ impl Platform {
                     .as_array()
                     .filter(|ids| ids.len() <= 50)
                     .ok_or(Error::Invalid)?;
-                let mut profiles = Vec::new();
+                let mut requested = Vec::with_capacity(ids.len());
                 for id in ids {
                     let key = Uuid::parse_str(id.as_str().ok_or(Error::Invalid)?)
                         .map_err(|_| Error::Invalid)?;
                     if let Some(activity) = self.app.player_activity(key).await? {
-                        profiles.push(PlayerHandle {
-                            player_uuid: key,
-                            handle: activity.profile.name,
-                        });
+                        requested.push((key, activity.profile.name));
                     }
                 }
+                let profiles = self
+                    .meta
+                    .read(move |db| {
+                        let mut out = Vec::with_capacity(requested.len());
+                        for (key, handle) in requested {
+                            let ratings = halcyon_storage::ce_stats::read_player_ratings(
+                                db,
+                                &key.to_string(),
+                            )?;
+                            out.push(PublicPlayerSummary::from_ratings(key, handle, &ratings));
+                        }
+                        Ok(out)
+                    })
+                    .await?;
                 Ok(serde_json::to_value(PlayerHandles {
                     player_infos: profiles,
                 })?)
@@ -478,7 +493,7 @@ impl Platform {
                         if !evidence {
                             return Err(Error::Unavailable("no shared completed match"));
                         }
-                        diesel::insert_into(ce_honor::table)
+                        let inserted = diesel::insert_into(ce_honor::table)
                             .values((
                                 ce_honor::match_id.eq(&room),
                                 ce_honor::source.eq(&actor),
@@ -487,6 +502,9 @@ impl Platform {
                             ))
                             .on_conflict_do_nothing()
                             .execute(db)?;
+                        if inserted == 1 {
+                            halcyon_storage::ce_stats::record_honor_received(db, &target, &kind)?;
+                        }
                         Ok(if uuid.is_some() {
                             serde_json::to_value(Success { success: true })?
                         } else {
@@ -537,6 +555,10 @@ pub(crate) struct PlayerActivityFields {
     last_login: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tutorial_state: Option<TutorialState>,
+    #[serde(skip_serializing)]
+    pub ratings: halcyon_storage::ce_stats::PlayerRatings,
+    #[serde(skip_serializing)]
+    pub penalties: halcyon_storage::ce_stats::PlayerPenalties,
 }
 
 impl PlayerActivityFields {
@@ -583,8 +605,48 @@ impl PendingCounts {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+struct PublicPlayerSummary {
+    #[serde(rename = "playerUUID")]
+    player_uuid: Uuid,
+    handle: String,
+    level: u16,
+    karma_level: u8,
+    skill_tier: u8,
+    skill_tier5v5: u8,
+    season_max_skill_tier: u8,
+}
+
+impl PublicPlayerSummary {
+    fn from_ratings(
+        player_uuid: Uuid,
+        handle: String,
+        ratings: &halcyon_storage::ce_stats::PlayerRatings,
+    ) -> Self {
+        let (level, _, _) =
+            halcyon_storage::ce_stats::xp_to_level_bounds(ratings.account_xp.max(0) as u64);
+        let t3 = halcyon_storage::ce_stats::vst_to_tier_info(ratings.vst_3v3);
+        let t5 = halcyon_storage::ce_stats::vst_to_tier_info(ratings.vst_5v5);
+        let season_max = ratings
+            .season_max_tier_3v3
+            .max(ratings.season_max_tier_5v5)
+            .max(i32::from(t3.tier.max(t5.tier)))
+            .clamp(0, 29) as u8;
+        Self {
+            player_uuid,
+            handle,
+            level,
+            karma_level: ratings.karma_level.clamp(0, 2) as u8,
+            skill_tier: t3.tier,
+            skill_tier5v5: t5.tier,
+            season_max_skill_tier: season_max,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct PlayerHandles {
-    player_infos: Vec<PlayerHandle>,
+    player_infos: Vec<PublicPlayerSummary>,
 }
 
 #[derive(Serialize)]

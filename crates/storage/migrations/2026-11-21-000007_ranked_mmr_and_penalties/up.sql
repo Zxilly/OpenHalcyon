@@ -1,0 +1,28 @@
+CREATE TABLE IF NOT EXISTS player_ratings (
+    player TEXT PRIMARY KEY,
+    mmr_3v3 INTEGER NOT NULL DEFAULT 1200,
+    vst_3v3 REAL NOT NULL DEFAULT 0.0,
+    tier_3v3 INTEGER NOT NULL DEFAULT 0,
+    season_max_tier_3v3 INTEGER NOT NULL DEFAULT 0,
+    mmr_5v5 INTEGER NOT NULL DEFAULT 1200,
+    vst_5v5 REAL NOT NULL DEFAULT 0.0,
+    tier_5v5 INTEGER NOT NULL DEFAULT 0,
+    season_max_tier_5v5 INTEGER NOT NULL DEFAULT 0,
+    blitz_elo REAL NOT NULL DEFAULT 1000.0,
+    karma_score INTEGER NOT NULL DEFAULT 50,
+    karma_level INTEGER NOT NULL DEFAULT 1,
+    account_level INTEGER NOT NULL DEFAULT 1,
+    account_xp BIGINT NOT NULL DEFAULT 0,
+    updated_at_ms BIGINT NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS player_penalties (
+    player TEXT PRIMARY KEY,
+    rejection_count INTEGER NOT NULL DEFAULT 0,
+    dodge_count INTEGER NOT NULL DEFAULT 0,
+    afk_count INTEGER NOT NULL DEFAULT 0,
+    reason TEXT NOT NULL DEFAULT 'none',
+    locked_until_ms BIGINT NOT NULL DEFAULT 0,
+    lpq_matches_remaining INTEGER NOT NULL DEFAULT 0,
+    updated_at_ms BIGINT NOT NULL DEFAULT 0
+);

@@ -12,7 +12,10 @@ use std::{
 use uuid::Uuid;
 
 pub use accounts::{AccountStore, PasswordAccount, session_owner, touch_presence};
-pub use migrations::{adopt_legacy_ce_match_stats, adopt_legacy_platform_schema, ensure_schema};
+pub use migrations::{
+    adopt_legacy_ce_match_stats, adopt_legacy_platform_schema, adopt_ranked_mmr_and_penalties,
+    ensure_schema,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

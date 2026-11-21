@@ -122,6 +122,15 @@ impl WorkingSet {
     }
 
     pub fn plan(&self, anchor: Uuid, offers: &[HostOffer]) -> Option<MatchPlan> {
-        proposal::plan_active(self.tickets.get(&anchor)?, self.tickets.values(), offers)
+        self.plan_at(anchor, offers, proposal::current_time_ms())
+    }
+
+    pub fn plan_at(&self, anchor: Uuid, offers: &[HostOffer], now_ms: i64) -> Option<MatchPlan> {
+        proposal::plan_active(
+            self.tickets.get(&anchor)?,
+            self.tickets.values(),
+            offers,
+            now_ms,
+        )
     }
 }
