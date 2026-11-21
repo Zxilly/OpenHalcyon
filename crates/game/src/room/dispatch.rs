@@ -8,8 +8,10 @@ use crate::replication::{
     messages::{self, wire_id},
     slots::point_move,
 };
-use halcyon_protocol::{Fields, LiveFields, Message, Opcode, ce::KnownQueue, wire_opcode};
-use halcyon_sim::{Command, Position};
+use halcyon_protocol::{
+    Fields, LiveFields, Message, Opcode, StaticAction, StaticValue, ce::KnownQueue, wire_opcode,
+};
+use halcyon_sim::{AbilitySlot, BlitzTalentSlot, Command, Kind, Position, native_learn_operand};
 use std::time::Instant;
 
 struct PreambleStep {
@@ -42,7 +44,7 @@ impl Room {
             && self.phase == RoomPhase::HeroSelect
             && !legacy
             && !solo_scene
-            && self.known_queue != Some(KnownQueue::Ranked)
+            && self.seats[i].peers[0].is_some()
             && let Some(out) = self.try_handle_draft_5v5(i, &m, sync_after_pick)
         {
             return Ok(out);
@@ -151,7 +153,7 @@ impl Room {
             })) if game && suffix.iter().all(|&byte| byte == 0) => {
                 self.handle_item_vector_request(i, x_bits, z_bits, instance);
             }
-            Fields::Live(LiveFields::TalentSelection(selection)) => {
+            Fields::Live(LiveFields::TalentSelection(selection)) if self.allows_talents() => {
                 out = if fold_blitz::is_blitz(self.known_queue) {
                     fold_blitz::talent_response(self, i, selection)
                 } else {
@@ -218,7 +220,7 @@ impl Room {
             } if m.is(Opcode::DraftRefreshRequest)
                 && (legacy
                     || self.solo_scene()
-                    || self.known_queue == Some(KnownQueue::Ranked)
+                    || self.draft_5v5.is_some()
                     || fold_blitz::is_managed(self.known_queue))
                 && ch == 0
                 && self.phase == RoomPhase::HeroSelect
@@ -227,13 +229,17 @@ impl Room {
                 out = if legacy {
                     aral::refresh(self, i)
                 } else {
-                    messages::draft_catalog(
+                    let mut batch = messages::draft_catalog(
                         &self.world,
                         &self.players,
                         &self.catalog,
                         &self.queue,
                         &self.picks,
-                    )
+                    );
+                    if let Some(d) = self.draft_5v5.as_ref().filter(|d| d.is_ranked()) {
+                        batch.push(d.ranked_packet(&self.world, &self.picks).encode());
+                    }
+                    batch
                 };
                 out.push(m);
             }
@@ -255,6 +261,9 @@ impl Room {
                 out.push(m);
             }
             Fields::Clock(_) | Fields::Heartbeat => out.push(m),
+            Fields::StaticAction(action) => {
+                out = self.handle_static_action(i, ch, game, &m, action);
+            }
             _ if (legacy || solo_scene)
                 && matches!(
                     m.opcode,
@@ -360,6 +369,16 @@ impl Room {
         sync_after_pick: bool,
     ) -> Option<Batch> {
         let action = halcyon_protocol::draft::DraftAction::decode(m)?;
+        if matches!(
+            action,
+            halcyon_protocol::draft::DraftAction::SelectPosition { .. }
+                | halcyon_protocol::draft::DraftAction::SelectBuildPath { .. }
+        ) && !matches!(
+            m.fields(),
+            Ok(Fields::ControlByte { remaining, .. }) if remaining.iter().all(|&b| b == 0)
+        ) {
+            return Some(Vec::new());
+        }
         let mut draft = self.draft_5v5.take()?;
         if let halcyon_protocol::draft::DraftAction::SelectSkin { skin_id, .. } = action
             && !self.seats[i].loading_roster_sent
@@ -374,14 +393,12 @@ impl Room {
             &mut self.picks,
             self.data.as_deref(),
         );
-        let ranked_msg = draft
-            .is_ranked()
-            .then(|| draft.ranked_packet(&self.world, &self.picks).encode());
         self.draft_5v5 = Some(draft);
         let mut out = vec![];
         if let Ok(outcome) = outcome {
             if outcome.state_changed {
-                let roster = self.roster_with_echo(Some(i), outcome.echo.then_some(m));
+                let (roster, ranked_msg) =
+                    self.roster_with_echo_and_ranked(Some(i), outcome.echo.then_some(m));
                 out.push(roster);
                 if let Some(pkt) = ranked_msg {
                     out.push(pkt);
@@ -603,5 +620,176 @@ impl Room {
             }
         }
         Ok(out)
+    }
+
+    fn handle_static_action(
+        &mut self,
+        i: usize,
+        ch: usize,
+        game: bool,
+        m: &Message,
+        action: StaticAction<'_>,
+    ) -> Batch {
+        let Some(actor_id) = self
+            .world
+            .entities
+            .get(i)
+            .filter(|e| e.kind == Kind::Hero && !e.bot)
+            .map(|e| e.id)
+        else {
+            return Vec::new();
+        };
+        let wire_actor = u32::from(wire_id(actor_id));
+        match m.known_opcode() {
+            Some(Opcode::QuickBuyItem) if game => {
+                let Some((_, StaticValue::Be32(target_or_slot))) = action.primitives().next()
+                else {
+                    return Vec::new();
+                };
+                self.quick_buy(i, target_or_slot)
+            }
+            Some(Opcode::DowngradeAbility) if game && self.is_practice_or_tutorial() => {
+                let mut words = action.primitives().filter_map(|(_, v)| match v {
+                    StaticValue::Be32(w) => Some(w),
+                    _ => None,
+                });
+                let (Some(w0), Some(w1)) = (words.next(), words.next()) else {
+                    return Vec::new();
+                };
+                let raw_slot = if w0 == wire_actor {
+                    w1
+                } else if w1 == 0 && w0 <= 5 {
+                    w0
+                } else {
+                    return Vec::new();
+                };
+                let hero_type = self.world.entities[i].type_id;
+                let slot_idx = [AbilitySlot::A, AbilitySlot::B, AbilitySlot::C]
+                    .into_iter()
+                    .find(|&slot| {
+                        u32::from(slot as u8) == raw_slot
+                            || native_learn_operand(hero_type, slot).map(u32::from)
+                                == Some(raw_slot)
+                    })
+                    .map(|slot| slot as usize);
+                let Some(slot_idx) = slot_idx else {
+                    return Vec::new();
+                };
+                let hero = &mut self.world.entities[i];
+                if hero.ability_ranks[slot_idx] == 0 {
+                    return Vec::new();
+                }
+                hero.ability_ranks[slot_idx] -= 1;
+                hero.skill_points = hero.skill_points.saturating_add(1);
+                let out = vec![m.clone()];
+                self.publish_observers(&out);
+                out
+            }
+            Some(Opcode::UnequipTalent)
+                if self.allows_talents()
+                    && (fold_blitz::is_blitz(self.known_queue)
+                        || self.legacy_aral()
+                        || self.known_queue == Some(KnownQueue::BattleRoyaleBotsSolo))
+                    && (game
+                        || (ch == 0
+                            && matches!(
+                                self.phase,
+                                RoomPhase::HeroSelect | RoomPhase::Loading | RoomPhase::Running
+                            ))) =>
+            {
+                let Some((_, StaticValue::Be32(w0))) = action.primitives().next() else {
+                    return Vec::new();
+                };
+                if w0 != 0 && w0 != wire_actor {
+                    return Vec::new();
+                }
+                self.seats[i].equipped_talent = None;
+                if self.world.blitz_state().is_some() {
+                    let _ = self.world.equip_blitz_talent(
+                        actor_id,
+                        BlitzTalentSlot::NoTalent,
+                        0,
+                        self.data.as_deref(),
+                    );
+                }
+                if let Some(data) = self.data.as_deref() {
+                    let _ = self.world.set_named_talent(actor_id, None, data);
+                }
+                let cleared = halcyon_protocol::EquippedTalent {
+                    actor: wire_actor,
+                    selection: halcyon_protocol::TalentSelection::NoTalent,
+                    level: 0,
+                };
+                let mut out = vec![m.clone()];
+                if let Ok(msg) = cleared.message() {
+                    out.push(msg);
+                }
+                if matches!(self.phase, RoomPhase::Loading | RoomPhase::Running) {
+                    let shared = crate::transport::TeamBatch::new(out.clone());
+                    for (j, other) in self.seats.iter().enumerate() {
+                        if j != i
+                            && let Some(peer) = other.gameplay_peer()
+                        {
+                            peer.send(crate::transport::Delivery::Team(shared.clone()));
+                        }
+                    }
+                } else {
+                    for (j, other) in self.seats.iter().enumerate() {
+                        if j != i
+                            && let Some(peer) = &other.peers[0]
+                        {
+                            peer.send(crate::transport::Delivery::Private(out.clone()));
+                        }
+                    }
+                }
+                self.publish_observers(&out);
+                out
+            }
+            Some(Opcode::PlayVoiceOver) if game || self.room_hud_connection(i, ch) => {
+                let mut words = action.primitives().filter_map(|(_, v)| match v {
+                    StaticValue::Be32(w) => Some(w),
+                    _ => None,
+                });
+                let (Some(actor_word), Some(vo_id)) = (words.next(), words.next()) else {
+                    return Vec::new();
+                };
+                if actor_word != wire_actor || vo_id == 0 {
+                    return Vec::new();
+                }
+                let sender_team = self.world.entities[i].team;
+                let out = vec![m.clone()];
+                let shared = crate::transport::TeamBatch::new(out.clone());
+                for (j, other) in self.seats.iter().enumerate() {
+                    if j != i
+                        && (self.world.entities[j].team == sender_team
+                            || self
+                                .world
+                                .visible(self.world.entities[j].team, &self.world.entities[i]))
+                        && let Some(peer) = other.gameplay_peer()
+                    {
+                        peer.send(crate::transport::Delivery::Team(shared.clone()));
+                    }
+                }
+                self.publish_observers(&out);
+                out
+            }
+            Some(Opcode::PauseTutorial) if game && self.is_practice_or_tutorial() => {
+                let Some((_, StaticValue::Be32(flag))) = action.primitives().next() else {
+                    return Vec::new();
+                };
+                if flag > 1 {
+                    return Vec::new();
+                }
+                self.tutorial_paused = if flag == 0 {
+                    false
+                } else {
+                    !self.tutorial_paused
+                };
+                let out = vec![m.clone()];
+                self.publish_observers(&out);
+                out
+            }
+            _ => Vec::new(),
+        }
     }
 }

@@ -120,6 +120,30 @@ pub(crate) fn prepare_world(room: &mut Room) -> std::io::Result<()> {
                 .install_map_data(data)
                 .map_err(std::io::Error::other)?;
         }
+        if room.known_queue == Some(KnownQueue::BlitzPvpPure) {
+            room.talent_levels.clear();
+            for seat in &mut room.seats {
+                seat.equipped_talent = None;
+            }
+            let hero_ids: Vec<u32> = room
+                .world
+                .entities
+                .iter()
+                .filter(|e| e.kind == Kind::Hero)
+                .map(|e| e.id)
+                .collect();
+            for id in hero_ids {
+                let _ = room.world.equip_blitz_talent(
+                    id,
+                    halcyon_sim::BlitzTalentSlot::NoTalent,
+                    0,
+                    None,
+                );
+                if let Some(data) = room.data.as_deref() {
+                    let _ = room.world.set_named_talent(id, None, data);
+                }
+            }
+        }
     } else if room.known_queue == Some(KnownQueue::BattleRoyaleBotsSolo) {
         room.world.use_aral_lane().map_err(std::io::Error::other)?;
         if let Some(data) = &room.data {

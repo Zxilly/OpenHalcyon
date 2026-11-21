@@ -1,7 +1,7 @@
 use super::actions::surrender;
 use super::state::{Peer, Room, Seat, Sink};
-use crate::host::admin_views::{Channel, EventDetail, EventKind, RoomPhase};
-use crate::modes::{aral, fold_blitz, scene};
+use crate::host::admin_views::{self, Channel, EventDetail, EventKind, RoomEndReason, RoomPhase};
+use crate::modes::{aral, draft_5v5::DraftTimeoutOutcome, fold_blitz, scene};
 use crate::replication::{
     self,
     messages::{self, setup, snapshot, world_header},
@@ -143,6 +143,9 @@ impl Room {
         self.seats[idx].last = Some(Utc::now());
         if self.phase == RoomPhase::Allocated {
             self.phase(RoomPhase::HeroSelect);
+            if let Some(d) = &mut self.draft_5v5 {
+                d.step_started = Instant::now();
+            }
         }
         self.event(
             EventKind::Connection,
@@ -302,6 +305,14 @@ impl Room {
         except: Option<usize>,
         echo: Option<&Message>,
     ) -> Message {
+        self.roster_with_echo_and_ranked(except, echo).0
+    }
+
+    pub(crate) fn roster_with_echo_and_ranked(
+        &self,
+        except: Option<usize>,
+        echo: Option<&Message>,
+    ) -> (Message, Option<Message>) {
         let legacy = self.legacy_aral();
         let roster = if legacy {
             aral::roster(self, self.aral_remaining(), false)
@@ -344,10 +355,16 @@ impl Room {
                 p.send(transport::Delivery::Private(batch));
             }
         }
-        roster
+        (roster, ranked_045b)
     }
 
-    pub(super) fn enter_5v5_loading(&mut self, actor_seat: usize, out: &mut Vec<Message>) {
+    pub(crate) fn enter_5v5_loading_broadcast(
+        &mut self,
+        except_actor_seat: Option<usize>,
+    ) -> Vec<Message> {
+        if fold_blitz::is_managed(self.known_queue) {
+            let _ = fold_blitz::prepare_world(self);
+        }
         if !self.world.is_5v5_enabled()
             && !self.solo_scene()
             && !self.legacy_aral()
@@ -366,13 +383,131 @@ impl Room {
             if seat.peers[0].is_some() {
                 seat.loading_roster_sent = true;
             }
-            if idx != actor_seat
+            if except_actor_seat != Some(idx)
                 && let Some(peer) = &seat.peers[0]
             {
                 peer.send(transport::Delivery::Private(loading_batch.clone()));
             }
         }
-        out.extend(loading_batch);
+        loading_batch
+    }
+
+    pub(super) fn enter_5v5_loading(&mut self, actor_seat: usize, out: &mut Vec<Message>) {
+        out.extend(self.enter_5v5_loading_broadcast(Some(actor_seat)));
+    }
+
+    pub(crate) fn advance_draft_5v5_timeout(&mut self) {
+        let Some(mut draft) = self.draft_5v5.take() else {
+            return;
+        };
+        let outcome = draft.advance_timeout(
+            &mut self.world,
+            &mut self.seats,
+            &mut self.picks,
+            self.data.as_deref(),
+        );
+        self.draft_5v5 = Some(draft);
+        match outcome {
+            DraftTimeoutOutcome::None => {}
+            DraftTimeoutOutcome::Updated => {
+                let _ = self.roster_update(None);
+                self.last_roster = Instant::now();
+            }
+            DraftTimeoutOutcome::StartLoading => {
+                let _ = self.roster_update(None);
+                self.enter_5v5_loading_broadcast(None);
+            }
+            DraftTimeoutOutcome::Dodged { dodger_seats } => {
+                self.end_for_dodge(&dodger_seats);
+            }
+        }
+    }
+
+    pub(crate) fn end_for_dodge(&mut self, dodger_seats: &[usize]) {
+        if *self.stop.borrow() {
+            return;
+        }
+        self.dodgers.clear();
+        for &seat in dodger_seats {
+            if let Some(&player_id) = self.players.get(seat)
+                && !self.dodgers.contains(&player_id)
+            {
+                self.dodgers.push(player_id);
+            }
+        }
+        self.reason = Some(RoomEndReason::Dodged);
+        self.phase(RoomPhase::Ending);
+        let end_frame = halcyon_protocol::EndMatchBody {
+            team_word: 0,
+            reason: halcyon_protocol::EndMatchReason::DraftSync,
+        }
+        .encode_padded();
+        let batch = vec![end_frame];
+        self.publish_observers(&batch);
+        let team_batch = transport::TeamBatch::new(batch.clone());
+        for seat in &self.seats {
+            if let Some(peer) = &seat.peers[1] {
+                peer.send(transport::Delivery::Team(team_batch.clone()));
+            } else if let Some(peer) = &seat.peers[0] {
+                peer.send(transport::Delivery::Private(batch.clone()));
+            }
+        }
+        self.stop.send_replace(true);
+    }
+
+    pub(crate) fn result_report(&self, end: RoomEndReason) -> admin_views::ResultReport<'_> {
+        let mut deserters = Vec::new();
+        let players = self
+            .players
+            .iter()
+            .enumerate()
+            .map(|(seat, id)| {
+                let actor = &self.world.entities[seat];
+                let combat = &self.combat[(actor.id - 1) as usize];
+                let score = self
+                    .world
+                    .player_score(actor.id)
+                    .expect("reserved hero actor");
+                let dodged = self.dodgers.contains(id);
+                let afk = self
+                    .seats
+                    .get(seat)
+                    .is_some_and(|s| s.presence.is_deserter());
+                if afk {
+                    deserters.push(*id);
+                }
+                (
+                    *id,
+                    admin_views::PlayerResult {
+                        score,
+                        combat,
+                        team: actor.team,
+                        victory: self.world.winner.map(|w| actor.team == w),
+                        dodged,
+                        afk,
+                        hero: &self.picks[seat].name,
+                        gold: actor.gold,
+                        item_templates: actor
+                            .inventory
+                            .iter()
+                            .map(|held| held.kind.template())
+                            .collect(),
+                        level: actor.level,
+                        xp: actor.xp,
+                    },
+                )
+            })
+            .collect();
+        admin_views::ResultReport {
+            reason: end.as_str(),
+            surrendered_team: self.surrender.iter().position(surrender::Ballot::passed),
+            winner: self.world.winner,
+            ticks: self.world.tick,
+            dodgers: self.dodgers.clone(),
+            deserters,
+            players,
+            teams: self.world.team_scores(),
+        }
     }
 
     pub(super) fn validated_skin(&self, hero: &str, requested: u32) -> u32 {

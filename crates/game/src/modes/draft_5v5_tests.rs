@@ -651,3 +651,652 @@ fn draft_selection_resolves_client_lookup2_default_skins_for_all_playable_heroes
         assert_eq!(picks[0].skin, expected, "{hero}");
     }
 }
+
+fn static_1word(opcode: Opcode, word: u32) -> Message {
+    Message::known(opcode, word.to_be_bytes())
+}
+
+fn static_2words(opcode: Opcode, a: u32, b: u32) -> Message {
+    let mut body = [0u8; 8];
+    body[0..4].copy_from_slice(&a.to_be_bytes());
+    body[4..8].copy_from_slice(&b.to_be_bytes());
+    Message::known(opcode, body)
+}
+
+#[tokio::test]
+async fn ranked_3v3_fold_draft_2_bans_and_1_2_2_1_snake_picks_swap_and_loading() {
+    let data = test_data();
+    let rooms = Rooms::new(
+        "127.0.0.1".parse().unwrap(),
+        "127.0.0.1".into(),
+        1,
+        data.clone(),
+    );
+    let room_id = Uuid::new_v4();
+    let players: Vec<Uuid> = (0..6).map(|_| Uuid::new_v4()).collect();
+    rooms
+        .reserve(Reservation {
+            talent_levels: Vec::new(),
+            match_id: room_id,
+            players: players.clone(),
+            teams: vec![0, 0, 0, 1, 1, 1],
+            mode: "3v3_pvp_ranked".into(),
+            difficulty: None,
+        })
+        .unwrap();
+    let shared = rooms.room(room_id).unwrap();
+
+    let mut draft_rxs = Vec::with_capacity(6);
+    for (seat, &pid) in players.iter().enumerate() {
+        let mut r = shared.lock().unwrap();
+        let (tx, rx) = mpsc::channel(256);
+        let (_, ch, _, initial) = r.attach(pid, tx, watch::channel(false).0).unwrap();
+        assert_eq!(ch, 0);
+        let pkt_msg = initial
+            .iter()
+            .find(|m| m.opcode == crate::wire_opcode::DraftRosterRanked)
+            .expect("3v3 ranked attach must emit 0x045B");
+        let pkt = RankedDraftStatePacket::decode(&pkt_msg.body).unwrap();
+        assert_eq!(pkt.phase, RankedWirePhase::Ban);
+        assert!(pkt.seats[seat].present);
+        assert!(!pkt.seats[6].present);
+        draft_rxs.push(rx);
+    }
+
+    let catalog_ids: Vec<u32> = if let Some(ref d) = data {
+        d.hero_names
+            .iter()
+            .filter_map(|name| d.type_id(name).map(u32::from))
+            .take(8)
+            .collect()
+    } else {
+        vec![u32::from(EntityTemplate::Ringo.as_raw())]
+    };
+    let ban_a = catalog_ids[0];
+    let ban_b = *catalog_ids.get(1).unwrap_or(&ban_a);
+    let unique = catalog_ids.len() >= 8;
+
+    {
+        let mut r = shared.lock().unwrap();
+        let draft = r.draft_5v5.as_ref().unwrap();
+        assert_eq!(draft.ban_order, vec![0, 3]);
+        assert_eq!(
+            draft.pick_blocks,
+            vec![vec![0], vec![3, 4], vec![1, 2], vec![5]]
+        );
+        // Seat 0 bans, seat 3 bans (or skips without full data) -> transitions directly to Pick turn 0.
+        r.receive(0, 0, DraftAction::SelectBan { hero_id: ban_a }.encode())
+            .unwrap();
+        r.receive(0, 0, DraftAction::ConfirmBan { confirm: 1 }.encode())
+            .unwrap();
+        if unique {
+            r.receive(3, 0, DraftAction::SelectBan { hero_id: ban_b }.encode())
+                .unwrap();
+            r.receive(3, 0, DraftAction::ConfirmBan { confirm: 1 }.encode())
+                .unwrap();
+        } else {
+            r.receive(3, 0, DraftAction::SkipBan { flags: 1 }.encode())
+                .unwrap();
+        }
+        assert_eq!(
+            r.draft_5v5.as_ref().unwrap().phase,
+            Draft5v5Phase::Pick { turn: 0 }
+        );
+
+        let pool: Vec<u32> = if unique {
+            catalog_ids[2..8].to_vec()
+        } else {
+            vec![ban_a; 6]
+        };
+        let snake = [0, 3, 4, 1, 2, 5];
+        for (step, &seat) in snake.iter().enumerate() {
+            r.receive(
+                seat,
+                0,
+                DraftAction::SelectHero {
+                    hero_id: pool[step],
+                    flags: 0,
+                }
+                .encode(),
+            )
+            .unwrap();
+            r.receive(seat, 0, DraftAction::LockHero { confirm: 1 }.encode())
+                .unwrap();
+        }
+        assert_eq!(r.draft_5v5.as_ref().unwrap().phase, Draft5v5Phase::Swap);
+
+        // Same-team swap in 3v3 Ranked (0 <-> 1) works cleanly, then all 6 ready up -> Loading.
+        let before_0 = r.picks[0].name.clone();
+        let before_1 = r.picks[1].name.clone();
+        r.receive(
+            0,
+            0,
+            DraftAction::SwapRequest {
+                first: 0,
+                second: 1,
+            }
+            .encode(),
+        )
+        .unwrap();
+        r.receive(
+            1,
+            0,
+            DraftAction::SwapResponse {
+                first: 1,
+                second: 0,
+            }
+            .encode(),
+        )
+        .unwrap();
+        assert_eq!(r.picks[0].name, before_1);
+        assert_eq!(r.picks[1].name, before_0);
+        for seat in 0..6 {
+            r.receive(seat, 0, DraftAction::ReadyControl { control: 1 }.encode())
+                .unwrap();
+        }
+        assert_eq!(r.phase, RoomPhase::Loading);
+        assert!(r.world.halcyon_fold_state().is_some());
+    }
+    assert!(
+        drain_delivery(&mut draft_rxs[0])
+            .iter()
+            .any(|m| m.is(Opcode::DraftTransitionToLoading))
+    );
+}
+
+#[tokio::test]
+async fn draft_timeout_auto_pass_hover_lock_dodge_and_casual_private_fallback() {
+    use crate::host::admin_views::{RoomEndReason, value as report_value};
+    use std::time::Duration;
+
+    let data = test_data();
+    let rooms = Rooms::new(
+        "127.0.0.1".parse().unwrap(),
+        "127.0.0.1".into(),
+        8,
+        data.clone(),
+    );
+
+    // 1. Ranked 3v3 ("ranked"): Ban timeout -> auto-pass; hovered Pick -> auto-lock; missing Pick -> Dodged.
+    let id = Uuid::new_v4();
+    let players: Vec<Uuid> = (0..6).map(|_| Uuid::new_v4()).collect();
+    rooms
+        .reserve(Reservation {
+            talent_levels: Vec::new(),
+            match_id: id,
+            players: players.clone(),
+            teams: vec![0, 0, 0, 1, 1, 1],
+            mode: "ranked".into(),
+            difficulty: None,
+        })
+        .unwrap();
+    let shared = rooms.room(id).unwrap();
+    let mut rxs = Vec::new();
+    for &pid in &players {
+        let mut r = shared.lock().unwrap();
+        let (tx, rx) = mpsc::channel(256);
+        r.attach(pid, tx, watch::channel(false).0).unwrap();
+        rxs.push(rx);
+    }
+
+    // Expire both bans via tick timeout.
+    for expected_turn in [1u8, 2u8] {
+        let mut r = shared.lock().unwrap();
+        r.draft_5v5.as_mut().unwrap().step_started = Instant::now() - Duration::from_secs(31);
+        r.tick();
+        if expected_turn == 1 {
+            assert_eq!(
+                r.draft_5v5.as_ref().unwrap().phase,
+                Draft5v5Phase::Ban { turn: 1 }
+            );
+        } else {
+            assert_eq!(
+                r.draft_5v5.as_ref().unwrap().phase,
+                Draft5v5Phase::Pick { turn: 0 }
+            );
+        }
+        assert_eq!(r.draft_5v5.as_ref().unwrap().bans, [0; 4]);
+    }
+    assert!(
+        drain_delivery(&mut rxs[0])
+            .iter()
+            .any(|m| m.is(Opcode::DraftRosterRanked))
+    );
+
+    // Seat 0 hovers Ringo without locking -> Pick turn 0 timeout auto-locks Seat 0 and advances to Pick turn 1.
+    let ringo = u32::from(EntityTemplate::Ringo.as_raw());
+    {
+        let mut r = shared.lock().unwrap();
+        r.receive(
+            0,
+            0,
+            DraftAction::SelectHero {
+                hero_id: ringo,
+                flags: 0,
+            }
+            .encode(),
+        )
+        .unwrap();
+        r.draft_5v5.as_mut().unwrap().step_started = Instant::now() - Duration::from_secs(31);
+        r.tick();
+        assert!(r.seats[0].locked);
+        assert_eq!(
+            r.draft_5v5.as_ref().unwrap().phase,
+            Draft5v5Phase::Pick { turn: 1 }
+        );
+    }
+
+    // Block [3, 4]: nobody hovered -> Ranked timeout dodges both [3, 4] and ends room with reason "dodged".
+    {
+        let mut r = shared.lock().unwrap();
+        r.draft_5v5.as_mut().unwrap().step_started = Instant::now() - Duration::from_secs(31);
+        r.tick();
+        assert_eq!(r.phase, RoomPhase::Ending);
+        assert_eq!(r.reason, Some(RoomEndReason::Dodged));
+        assert_eq!(r.dodgers, vec![players[3], players[4]]);
+        let json = report_value(r.result_report(RoomEndReason::Dodged));
+        assert_eq!(json["reason"], "dodged");
+        let dodger_arr = json["dodgers"].as_array().unwrap();
+        assert_eq!(dodger_arr.len(), 2);
+        assert_eq!(json["players"][players[3].to_string()]["dodged"], true);
+        assert_eq!(json["players"][players[0].to_string()]["dodged"], false);
+    }
+    assert!(
+        drain_delivery(&mut rxs[0])
+            .iter()
+            .any(|m| m.is(Opcode::EndMatch))
+    );
+
+    // 2. Ranked 3v3 Swap timeout -> clears pending swap, marks Complete, transitions to Loading.
+    let swap_id = Uuid::new_v4();
+    let swap_players: Vec<Uuid> = (0..6).map(|_| Uuid::new_v4()).collect();
+    rooms
+        .reserve(Reservation {
+            talent_levels: Vec::new(),
+            match_id: swap_id,
+            players: swap_players.clone(),
+            teams: vec![0, 0, 0, 1, 1, 1],
+            mode: "ranked_3v3".into(),
+            difficulty: None,
+        })
+        .unwrap();
+    let swap_room = rooms.room(swap_id).unwrap();
+    for &pid in &swap_players {
+        let mut r = swap_room.lock().unwrap();
+        let (tx, _) = mpsc::channel(64);
+        r.attach(pid, tx, watch::channel(false).0).unwrap();
+    }
+    {
+        let mut r = swap_room.lock().unwrap();
+        for seat in 0..6 {
+            r.seats[seat].locked = true;
+            r.picks[seat].selected = true;
+            r.picks[seat].locked = true;
+        }
+        let d = r.draft_5v5.as_mut().unwrap();
+        d.phase = Draft5v5Phase::Swap;
+        d.pending_swap = Some(PendingSwap {
+            requester: 0,
+            target: 1,
+        });
+        d.step_started = Instant::now() - Duration::from_secs(31);
+        r.tick();
+        assert_eq!(r.phase, RoomPhase::Loading);
+        assert_eq!(r.draft_5v5.as_ref().unwrap().phase, Draft5v5Phase::Complete);
+        assert!(r.draft_5v5.as_ref().unwrap().pending_swap.is_none());
+    }
+
+    // 3. Casual 5v5 & PrivateDraft Pick timeouts -> auto-assign first available valid hero, never dodge.
+    for mode in ["5v5_pvp_casual", "5v5_private_draft"] {
+        let cid = Uuid::new_v4();
+        let cplayers: Vec<Uuid> = (0..10).map(|_| Uuid::new_v4()).collect();
+        rooms
+            .reserve(Reservation {
+                talent_levels: Vec::new(),
+                match_id: cid,
+                players: cplayers.clone(),
+                teams: vec![0, 0, 0, 0, 0, 1, 1, 1, 1, 1],
+                mode: mode.into(),
+                difficulty: None,
+            })
+            .unwrap();
+        let croom = rooms.room(cid).unwrap();
+        for &pid in &cplayers {
+            let mut r = croom.lock().unwrap();
+            let (tx, _) = mpsc::channel(64);
+            r.attach(pid, tx, watch::channel(false).0).unwrap();
+        }
+        let mut r = croom.lock().unwrap();
+        if mode == "5v5_private_draft" {
+            let d = r.draft_5v5.as_mut().unwrap();
+            d.phase = Draft5v5Phase::Pick { turn: 0 };
+        }
+        r.draft_5v5.as_mut().unwrap().step_started = Instant::now() - Duration::from_secs(31);
+        r.tick();
+        assert!(r.dodgers.is_empty(), "{mode} must not dodge on timeout");
+        if mode == "5v5_pvp_casual" {
+            assert_eq!(r.phase, RoomPhase::Loading);
+            assert!(r.seats.iter().all(|s| s.locked));
+        } else {
+            assert!(r.seats[0].locked);
+            assert_eq!(
+                r.draft_5v5.as_ref().unwrap().phase,
+                Draft5v5Phase::Pick { turn: 1 }
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn private_custom_room_team_slot_swap_and_role_select_045d_0460() {
+    let data = test_data();
+    let rooms = Rooms::new(
+        "127.0.0.1".parse().unwrap(),
+        "127.0.0.1".into(),
+        8,
+        data.clone(),
+    );
+
+    // PrivateBots (2 humans + 8 bots): swap human 0 from team 0 -> team 1, update role, verify Sovereign's Rise places team 1 on Red side.
+    let id = Uuid::new_v4();
+    let humans = vec![Uuid::new_v4(), Uuid::new_v4()];
+    rooms
+        .reserve(Reservation {
+            talent_levels: Vec::new(),
+            match_id: id,
+            players: humans.clone(),
+            teams: vec![0, 0],
+            mode: "5v5_private_bots".into(),
+            difficulty: None,
+        })
+        .unwrap();
+    let shared = rooms.room(id).unwrap();
+    let mut rxs = Vec::new();
+    for &pid in &humans {
+        let mut r = shared.lock().unwrap();
+        let (tx, rx) = mpsc::channel(128);
+        r.attach(pid, tx, watch::channel(false).0).unwrap();
+        rxs.push(rx);
+    }
+    let _ = drain_delivery(&mut rxs[1]);
+
+    {
+        let mut r = shared.lock().unwrap();
+        assert_eq!(r.world.entities[0].team, 0);
+        // 0x045D SelectSlotOrTeam cycle (0): swaps seat 0 (team 0) with a bot on team 1 while preserving player UUID index 0.
+        let reply = r
+            .receive(0, 0, DraftAction::SelectSlotOrTeam { slot: 0 }.encode())
+            .unwrap();
+        assert!(reply.iter().any(|m| m.is(Opcode::DraftRosterFull)));
+        assert_eq!(r.world.entities[0].team, 1);
+        assert_eq!(r.players[0], humans[0]);
+        assert!(
+            drain_delivery(&mut rxs[1])
+                .iter()
+                .any(|m| m.is(Opcode::DraftRosterFull))
+        );
+
+        // 0x0460 SelectRole (Mid = 2): updates role selector + preference & broadcasts.
+        let role_reply = r
+            .receive(0, 0, DraftAction::SelectRole { selector: 2 }.encode())
+            .unwrap();
+        assert!(role_reply.iter().any(|m| m.is(Opcode::DraftSelectRole)));
+        assert_eq!(r.draft_5v5.as_ref().unwrap().role_selectors[0], Some(2));
+        assert_eq!(r.picks[0].preferences.position_raw(), 2);
+
+        // Lock both humans -> enters Loading & initializes Sovereign's Rise with swapped team!
+        for seat in 0..2 {
+            r.receive(seat, 0, DraftAction::LockHero { confirm: 1 }.encode())
+                .unwrap();
+        }
+        assert_eq!(r.phase, RoomPhase::Loading);
+        assert!(r.world.is_5v5_enabled());
+        assert_eq!(r.world.entities[0].team, 1);
+        // Locked seat in PrivateDraft / Private rejects late SelectSlotOrTeam.
+        let room = &mut *r;
+        let mut locked_draft = room.draft_5v5.take().unwrap();
+        let locked_err = locked_draft.handle_action(
+            0,
+            DraftAction::SelectSlotOrTeam { slot: 1 },
+            &mut room.world,
+            &mut room.seats,
+            &mut room.picks,
+            room.data.as_deref(),
+        );
+        room.draft_5v5 = Some(locked_draft);
+        assert!(locked_err.is_err());
+    }
+
+    // 10-human PrivateDraft (`5v5_private_draft`) swap before bans, then rejected after first ban!
+    let pd_id = Uuid::new_v4();
+    let pd_players: Vec<Uuid> = (0..10).map(|_| Uuid::new_v4()).collect();
+    rooms
+        .reserve(Reservation {
+            talent_levels: Vec::new(),
+            match_id: pd_id,
+            players: pd_players.clone(),
+            teams: vec![0, 0, 0, 0, 0, 1, 1, 1, 1, 1],
+            mode: "5v5_private_draft".into(),
+            difficulty: None,
+        })
+        .unwrap();
+    let pd = rooms.room(pd_id).unwrap();
+    for &pid in &pd_players {
+        let mut r = pd.lock().unwrap();
+        let (tx, _) = mpsc::channel(64);
+        r.attach(pid, tx, watch::channel(false).0).unwrap();
+    }
+    let mut r = pd.lock().unwrap();
+    // Swap seat 0 (team 0) into Red slot 6 (`slot = 6` -> idx 5 on team 1), rebuild schedule!
+    let swap = r
+        .receive(0, 0, DraftAction::SelectSlotOrTeam { slot: 6 }.encode())
+        .unwrap();
+    assert!(
+        swap.iter()
+            .any(|m| m.opcode == crate::wire_opcode::DraftRosterRanked)
+    );
+    assert_eq!(r.world.entities[0].team, 1);
+    assert_eq!(r.world.entities[5].team, 0);
+    // New Blue captain is idx 1 (`teams[0][0] == 1`). Seat 1 skips ban 0, after which slot swaps are rejected.
+    r.receive(1, 0, DraftAction::SkipBan { flags: 1 }.encode())
+        .unwrap();
+    assert!(
+        r.receive(0, 0, DraftAction::SelectSlotOrTeam { slot: 1 }.encode())
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn five_v_five_afk_promotes_to_deserter_and_populates_result_report() {
+    use crate::host::admin_views::{RoomEndReason, value as report_value};
+
+    let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
+    let id = Uuid::new_v4();
+    let players: Vec<Uuid> = (0..10).map(|_| Uuid::new_v4()).collect();
+    rooms
+        .reserve(Reservation {
+            talent_levels: Vec::new(),
+            match_id: id,
+            players: players.clone(),
+            teams: vec![0, 0, 0, 0, 0, 1, 1, 1, 1, 1],
+            mode: "5v5_pvp_ranked".into(),
+            difficulty: None,
+        })
+        .unwrap();
+    let shared = rooms.room(id).unwrap();
+    let mut r = shared.lock().unwrap();
+    r.phase = RoomPhase::Running;
+    r.world_connected(2, 1);
+    r.world_disconnected(2, 1);
+    r.world.tick = 5 * 60 * halcyon_sim::TICK_HZ - 1;
+    r.tick();
+    assert!(r.seats[2].presence.is_deserter());
+    // Rejoin later still records the player as having deserted in result_report.
+    r.world_connected(2, 1);
+    let report = report_value(r.result_report(RoomEndReason::Completed));
+    assert_eq!(report["deserters"].as_array().unwrap().len(), 1);
+    assert_eq!(report["deserters"][0], players[2].to_string());
+    assert_eq!(report["players"][players[2].to_string()]["afk"], true);
+    assert_eq!(report["players"][players[0].to_string()]["afk"], false);
+}
+
+#[tokio::test]
+async fn wire_quick_buy_downgrade_ability_play_vo_and_pause_tutorial() {
+    let data = test_data();
+    let rooms = Rooms::new(
+        "127.0.0.1".parse().unwrap(),
+        "127.0.0.1".into(),
+        8,
+        data.clone(),
+    );
+
+    // 1. Practice room: PauseTutorial, DowngradeAbility, QuickBuyItem.
+    let id = Uuid::new_v4();
+    let p0 = Uuid::new_v4();
+    rooms
+        .reserve(Reservation {
+            talent_levels: Vec::new(),
+            match_id: id,
+            players: vec![p0],
+            teams: vec![],
+            mode: "5v5_practice".into(),
+            difficulty: None,
+        })
+        .unwrap();
+    let shared = rooms.room(id).unwrap();
+    let (tx, _) = mpsc::channel(64);
+    {
+        let mut r = shared.lock().unwrap();
+        r.attach(p0, tx, watch::channel(false).0).unwrap();
+        r.phase = RoomPhase::Running;
+    }
+
+    // PauseTutorial (0x0475): 1 pauses (world tick freezes), 0 resumes (world tick advances).
+    {
+        let mut r = shared.lock().unwrap();
+        let before = r.world.tick;
+        let pause_msg = static_1word(Opcode::PauseTutorial, 1);
+        let ack = r.receive(0, 1, pause_msg).unwrap();
+        assert_eq!(ack.len(), 1);
+        assert!(r.tutorial_paused);
+        r.tick();
+        assert_eq!(r.world.tick, before);
+        let toggle_off = static_1word(Opcode::PauseTutorial, 1);
+        r.receive(0, 1, toggle_off).unwrap();
+        assert!(!r.tutorial_paused);
+        r.tick();
+        assert_eq!(r.world.tick, before + 1);
+    }
+
+    // DowngradeAbility (0x043B): refund 1 rank in Practice.
+    {
+        let mut r = shared.lock().unwrap();
+        r.world.entities[0].ability_ranks[0] = 2;
+        r.world.entities[0].skill_points = 0;
+        let wire_actor = u32::from(crate::replication::messages::wire_id(
+            r.world.entities[0].id,
+        ));
+        let dg = static_2words(Opcode::DowngradeAbility, wire_actor, 0);
+        let ack = r.receive(0, 1, dg.clone()).unwrap();
+        assert_eq!(ack.len(), 1);
+        assert_eq!(r.world.entities[0].ability_ranks[0], 1);
+        assert_eq!(r.world.entities[0].skill_points, 1);
+        r.receive(0, 1, dg.clone()).unwrap();
+        assert_eq!(r.world.entities[0].ability_ranks[0], 0);
+        assert_eq!(r.world.entities[0].skill_points, 2);
+        // Reject when already rank 0.
+        assert!(r.receive(0, 1, dg).unwrap().is_empty());
+        assert_eq!(r.world.entities[0].skill_points, 2);
+    }
+
+    // QuickBuyItem (0x0437): with 400g requesting Sorrowblade (3100g total), buys affordable WeaponBlade (300g).
+    {
+        let mut r = shared.lock().unwrap();
+        r.world.entities[0].gold = 400;
+        r.world.entities[0].inventory.clear();
+        let qb = static_1word(Opcode::QuickBuyItem, BasicItem::Sorrowblade.template());
+        let ack = r.receive(0, 1, qb).unwrap();
+        assert!(ack.iter().any(|m| m.is(Opcode::BuyItem)));
+        assert_eq!(r.world.entities[0].inventory.len(), 1);
+        assert_eq!(
+            r.world.entities[0].inventory[0].kind,
+            BasicItem::WeaponBlade
+        );
+        assert_eq!(r.world.entities[0].gold, 100);
+    }
+
+    // 2. Casual 5v5 room: DowngradeAbility & PauseTutorial rejected; PlayVoiceOver rebroadcasts to ally + observer.
+    let pvp_id = Uuid::new_v4();
+    let pvp_players: Vec<Uuid> = (0..10).map(|_| Uuid::new_v4()).collect();
+    rooms
+        .reserve(Reservation {
+            talent_levels: Vec::new(),
+            match_id: pvp_id,
+            players: pvp_players.clone(),
+            teams: vec![0, 0, 0, 0, 0, 1, 1, 1, 1, 1],
+            mode: "5v5_pvp_casual".into(),
+            difficulty: None,
+        })
+        .unwrap();
+    let pvp = rooms.room(pvp_id).unwrap();
+    let mut game_rxs = Vec::new();
+    for (seat, &pid) in pvp_players.iter().enumerate() {
+        let mut r = pvp.lock().unwrap();
+        let (tx, rx) = mpsc::channel(128);
+        r.attach(pid, tx, watch::channel(false).0).unwrap();
+        r.seats[seat].locked = true;
+        game_rxs.push(rx);
+    }
+    let mut ally_rxs = Vec::new();
+    for &pid in &pvp_players {
+        let mut r = pvp.lock().unwrap();
+        let (tx, rx) = mpsc::channel(128);
+        r.attach(pid, tx, watch::channel(false).0).unwrap();
+        ally_rxs.push(rx);
+    }
+    let _ = drain_delivery(&mut ally_rxs[1]);
+    let (_, pvp_obs) = rooms.observe(pvp_id, Uuid::new_v4()).unwrap();
+    let (pvp_obs_tx, mut pvp_obs_rx) = mpsc::channel(64);
+    {
+        let mut r = pvp.lock().unwrap();
+        r.observers.get_mut(&pvp_obs).unwrap().live = Some(pvp_obs_tx);
+        r.world.entities[0].ability_ranks[0] = 2;
+        let wire_actor = u32::from(crate::replication::messages::wire_id(
+            r.world.entities[0].id,
+        ));
+        assert!(
+            r.receive(0, 1, static_2words(Opcode::DowngradeAbility, wire_actor, 0))
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(r.world.entities[0].ability_ranks[0], 2);
+        assert!(
+            r.receive(0, 1, static_1word(Opcode::PauseTutorial, 1))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(!r.tutorial_paused);
+
+        // Wrong actor or zero VO rejected cleanly.
+        assert!(
+            r.receive(
+                0,
+                1,
+                static_2words(Opcode::PlayVoiceOver, wire_actor + 1, 7)
+            )
+            .unwrap()
+            .is_empty()
+        );
+        assert!(
+            r.receive(0, 1, static_2words(Opcode::PlayVoiceOver, wire_actor, 0))
+                .unwrap()
+                .is_empty()
+        );
+        let vo = static_2words(Opcode::PlayVoiceOver, wire_actor, 42);
+        let out = r.receive(0, 1, vo.clone()).unwrap();
+        assert_eq!(out, vec![vo.clone()]);
+        assert!(drain_delivery(&mut ally_rxs[1]).contains(&vo));
+        assert!(drain_observer(&mut pvp_obs_rx).contains(&vo));
+    }
+}

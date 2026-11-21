@@ -5,7 +5,6 @@ use crate::modes::{draft_5v5, fold_blitz};
 use crate::replication::messages::wire_id;
 use crate::replication::messages::{self};
 use crate::replication::slots::actor_slots;
-use crate::room::actions::surrender;
 use crate::room::tick_latency::TickLatency;
 use crate::room::{Combat, FederationOrigin, Pick, Room, Seat};
 use crate::transport;
@@ -294,45 +293,8 @@ impl Rooms {
             if !r.admitted {
                 return;
             }
-            let players = r
-                .players
-                .iter()
-                .enumerate()
-                .map(|(seat, id)| {
-                    let actor = &r.world.entities[seat];
-                    let combat = &r.combat[(actor.id - 1) as usize];
-                    let score = r.world.player_score(actor.id).expect("reserved hero actor");
-                    (
-                        *id,
-                        admin_views::PlayerResult {
-                            score,
-                            combat,
-                            team: actor.team,
-                            victory: r.world.winner.map(|w| actor.team == w),
-                            hero: &r.picks[seat].name,
-                            gold: actor.gold,
-                            item_templates: actor
-                                .inventory
-                                .iter()
-                                .map(|held| held.kind.template())
-                                .collect(),
-                            level: actor.level,
-                            xp: actor.xp,
-                        },
-                    )
-                })
-                .collect();
-            (
-                r.id,
-                admin_views::value(admin_views::ResultReport {
-                    reason: end.as_str(),
-                    surrendered_team: r.surrender.iter().position(surrender::Ballot::passed),
-                    winner: r.world.winner,
-                    ticks: r.world.tick,
-                    players,
-                    teams: r.world.team_scores(),
-                }),
-            )
+            let report = r.result_report(end);
+            (r.id, admin_views::value(report))
         };
         let handler = self.0.finish.lock().unwrap().clone();
         if let Some(f) = handler
@@ -529,7 +491,10 @@ impl Rooms {
         if !halcyon_data::valid_talent_levels(&req.mode, req.players.len(), &req.talent_levels) {
             return Err(HostError::Invalid("invalid talent grants for roster"));
         }
-        let talent_levels = if req.talent_levels.iter().all(|grants| grants.is_empty()) {
+        let known_queue = KnownQueue::parse(&req.mode);
+        let talent_levels = if known_queue == Some(KnownQueue::BlitzPvpPure)
+            || req.talent_levels.iter().all(|grants| grants.is_empty())
+        {
             Vec::new()
         } else {
             req.talent_levels
@@ -566,7 +531,6 @@ impl Rooms {
         {
             return Err(HostError::Invalid("invalid roster"));
         }
-        let known_queue = KnownQueue::parse(&req.mode);
         let legacy_aral = known_queue == Some(KnownQueue::CasualAral);
         let six_humans = known_queue.is_some_and(KnownQueue::requires_six_humans);
         if six_humans && req.players.len() != halcyon_data::THREE_PER_SIDE_SEATS {
@@ -647,7 +611,15 @@ impl Rooms {
             }
         } else if req.players.len() == 10
             && !six_humans
-            && !known_queue.is_some_and(KnownQueue::is_single_human)
+            && !known_queue.is_some_and(|q| {
+                q.is_single_human()
+                    || matches!(
+                        q.mode(),
+                        halcyon_types::NativeMode::Private
+                            | halcyon_types::NativeMode::PrivateDraft
+                            | halcyon_types::NativeMode::PrivateBots
+                    )
+            })
         {
             world
                 .use_sovereigns_rise_5v5(self.0.data.as_deref())
@@ -725,6 +697,8 @@ impl Rooms {
             since: t,
             ended: None,
             reason: None,
+            dodgers: Vec::new(),
+            tutorial_paused: false,
             termination: None,
             events: vec![],
             stop,
