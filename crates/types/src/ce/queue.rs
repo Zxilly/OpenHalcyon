@@ -14,6 +14,12 @@ pub enum NativeMode {
     PrivateBots,
     Practice,
     Aral,
+    Tutorial,
+    Onslaught,
+    Rumble,
+    OneForAll,
+    Aram,
+    Bravery,
 }
 
 impl NativeMode {
@@ -31,13 +37,19 @@ impl NativeMode {
             Self::PrivateBots => "*GameMode_5v5_PrivateBots*",
             Self::Practice => "*GameMode_5v5_Practice*",
             Self::Aral => "*GameMode_Aral_Casual*",
+            Self::Tutorial => "*GameMode_Tutorial_Tutorial01*",
+            Self::Onslaught => "*GameMode_Horde_Casual*",
+            Self::Rumble => "*GameMode_Rumble_Casual*",
+            Self::OneForAll => "*GameMode_5v5_OneForAll*",
+            Self::Aram => "*GameMode_Aram_Casual*",
+            Self::Bravery => "*GameMode_Experiment_UltimateBravery*",
         }
     }
 
     pub const fn is_three_per_side(self) -> bool {
         matches!(
             self,
-            Self::Aral | Self::CasualFold | Self::RankedFold | Self::Blitz
+            Self::Aral | Self::CasualFold | Self::RankedFold | Self::Blitz | Self::Onslaught
         )
     }
 
@@ -47,6 +59,30 @@ impl NativeMode {
 
     pub const fn is_blitz(self) -> bool {
         matches!(self, Self::Blitz)
+    }
+
+    pub const fn is_tutorial(self) -> bool {
+        matches!(self, Self::Tutorial)
+    }
+
+    pub const fn is_onslaught(self) -> bool {
+        matches!(self, Self::Onslaught)
+    }
+
+    pub const fn is_rumble(self) -> bool {
+        matches!(self, Self::Rumble)
+    }
+
+    pub const fn is_one_for_all(self) -> bool {
+        matches!(self, Self::OneForAll)
+    }
+
+    pub const fn is_aram(self) -> bool {
+        matches!(self, Self::Aram)
+    }
+
+    pub const fn is_bravery(self) -> bool {
+        matches!(self, Self::Bravery)
     }
 }
 
@@ -85,6 +121,11 @@ impl KnownQueue {
             Self::BlitzPvpPure => "*GameMode_Blitz_Pure*",
             Self::SoloBotsFold | Self::StandardBotsSolo => "*GameMode_HF_SoloBots*",
             Self::BattleRoyaleBotsSolo => "*GameMode_Aral_SoloBots*",
+            Self::Tutorial02 => "*GameMode_Tutorial_Tutorial02*",
+            Self::Tutorial5v5 => "*GameMode_Tutorial_Tutorial05_5v5*",
+            Self::OnslaughtPrivate | Self::HordePrivate => "*GameMode_Horde_Private*",
+            Self::OneForAllExperiment => "*GameMode_Experiment_OneForAll*",
+            Self::AramExperiment => "*GameMode_Experiment_Aram*",
             _ => self.mode().asset(),
         }
     }
@@ -106,9 +147,13 @@ impl KnownQueue {
         matches!(self, Self::Practice)
     }
 
+    pub const fn is_tutorial(self) -> bool {
+        self.mode().is_tutorial()
+    }
+
     /// True for queues whose matchmaking admission requires one human seat.
     pub const fn is_single_human(self) -> bool {
-        self.is_solo_bots() || self.is_practice()
+        self.is_solo_bots() || self.is_practice() || self.is_tutorial()
     }
 
     pub const fn supports_bot_difficulty(self) -> bool {
@@ -126,7 +171,9 @@ impl KnownQueue {
 
     /// True for PvP 3-per-side queues requiring 6 human seats before matchmaking completes.
     pub const fn requires_six_humans(self) -> bool {
-        self.is_three_per_side_map() && !self.is_single_human()
+        self.is_three_per_side_map()
+            && !self.is_single_human()
+            && !matches!(self, Self::OnslaughtPrivate | Self::HordePrivate)
     }
 
     /// Total hero seats allocated inside the game room (6 for Fold/Blitz/ARAL, 10 for 5v5).
@@ -183,6 +230,28 @@ queues! {
     AralCasual = "aral_casual" => Aral,
     Aral = "aral" => Aral,
     BattleRoyaleBotsSolo = "battle_royale_bots_solo" => Aral,
+    Tutorial = "tutorial" => Tutorial,
+    Tutorial01 = "tutorial_01" => Tutorial,
+    Tutorial02 = "tutorial_02" => Tutorial,
+    Tutorial5v5 = "tutorial_5v5" => Tutorial,
+    Onslaught = "onslaught" => Onslaught,
+    Horde = "horde" => Onslaught,
+    HordeCasual = "horde_casual" => Onslaught,
+    OnslaughtPrivate = "onslaught_private" => Onslaught,
+    HordePrivate = "horde_private" => Onslaught,
+    Rumble = "rumble" => Rumble,
+    RumbleCasual = "rumble_casual" => Rumble,
+    HalcyonFold5v5 = "5v5_halcyon_fold" => Rumble,
+    OneForAll = "one_for_all" => OneForAll,
+    OneForAllFive = "5v5_one_for_all" => OneForAll,
+    OneForAllExperiment = "experiment_one_for_all" => OneForAll,
+    Aram = "aram" => Aram,
+    AramCasual = "aram_casual" => Aram,
+    AramFive = "5v5_aram" => Aram,
+    AramExperiment = "experiment_aram" => Aram,
+    Bravery = "bravery" => Bravery,
+    UltimateBravery = "ultimate_bravery" => Bravery,
+    BraveryFive = "5v5_bravery" => Bravery,
 }
 
 #[cfg(test)]
@@ -290,6 +359,119 @@ mod tests {
             assert_eq!(queue.is_single_human(), human_seats == 1);
             assert_eq!(queue.requires_six_humans(), human_seats == 6);
             assert_eq!(queue.supports_bot_difficulty(), diff);
+        }
+    }
+
+    #[test]
+    fn new_game_modes_map_seats_assets_and_queue_predicates() {
+        for (wire, mode, asset, hero_seats, human_seats, six_humans, single_human) in [
+            (
+                "tutorial",
+                NativeMode::Tutorial,
+                "*GameMode_Tutorial_Tutorial01*",
+                10,
+                1,
+                false,
+                true,
+            ),
+            (
+                "tutorial_02",
+                NativeMode::Tutorial,
+                "*GameMode_Tutorial_Tutorial02*",
+                10,
+                1,
+                false,
+                true,
+            ),
+            (
+                "tutorial_5v5",
+                NativeMode::Tutorial,
+                "*GameMode_Tutorial_Tutorial05_5v5*",
+                10,
+                1,
+                false,
+                true,
+            ),
+            (
+                "onslaught",
+                NativeMode::Onslaught,
+                "*GameMode_Horde_Casual*",
+                6,
+                6,
+                true,
+                false,
+            ),
+            (
+                "onslaught_private",
+                NativeMode::Onslaught,
+                "*GameMode_Horde_Private*",
+                6,
+                6,
+                false,
+                false,
+            ),
+            (
+                "rumble",
+                NativeMode::Rumble,
+                "*GameMode_Rumble_Casual*",
+                10,
+                10,
+                false,
+                false,
+            ),
+            (
+                "one_for_all",
+                NativeMode::OneForAll,
+                "*GameMode_5v5_OneForAll*",
+                10,
+                10,
+                false,
+                false,
+            ),
+            (
+                "experiment_one_for_all",
+                NativeMode::OneForAll,
+                "*GameMode_Experiment_OneForAll*",
+                10,
+                10,
+                false,
+                false,
+            ),
+            (
+                "aram",
+                NativeMode::Aram,
+                "*GameMode_Aram_Casual*",
+                10,
+                10,
+                false,
+                false,
+            ),
+            (
+                "experiment_aram",
+                NativeMode::Aram,
+                "*GameMode_Experiment_Aram*",
+                10,
+                10,
+                false,
+                false,
+            ),
+            (
+                "bravery",
+                NativeMode::Bravery,
+                "*GameMode_Experiment_UltimateBravery*",
+                10,
+                10,
+                false,
+                false,
+            ),
+        ] {
+            let queue = KnownQueue::parse(wire).expect(wire);
+            assert_eq!(queue.mode(), mode);
+            assert_eq!(queue.asset(), asset);
+            assert_eq!(queue.hero_seats(), hero_seats);
+            assert_eq!(queue.human_seats(10), human_seats);
+            assert_eq!(queue.requires_six_humans(), six_humans);
+            assert_eq!(queue.is_single_human(), single_human);
         }
     }
 }

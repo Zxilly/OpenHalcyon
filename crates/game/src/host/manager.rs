@@ -609,6 +609,30 @@ impl Rooms {
                     HostError::HostUnavailable
                 })?;
             }
+        } else if known_queue.is_some_and(|q| q.mode() == halcyon_types::NativeMode::Rumble)
+            && req.players.len() == 10
+        {
+            world
+                .use_rumble_fold_5v5(crate::modes::fun_modes::RumbleState::default().starting_gold)
+                .map_err(|_| HostError::Invalid("invalid Rumble 5v5 layout"))?;
+            if let Some(data) = &self.0.data {
+                world.install_map_data(data).map_err(|error| {
+                    tracing::warn!(%error, "invalid Rumble map assets");
+                    HostError::HostUnavailable
+                })?;
+            }
+        } else if known_queue.is_some_and(|q| q.mode() == halcyon_types::NativeMode::Onslaught)
+            && hero_seats == halcyon_data::THREE_PER_SIDE_SEATS
+        {
+            world
+                .use_halcyon_fold()
+                .map_err(|_| HostError::Invalid("invalid Onslaught Fold layout"))?;
+            if let Some(data) = &self.0.data {
+                world.install_map_data(data).map_err(|error| {
+                    tracing::warn!(%error, "invalid Onslaught map assets");
+                    HostError::HostUnavailable
+                })?;
+            }
         } else if req.players.len() == 10
             && !six_humans
             && !known_queue.is_some_and(|q| {
@@ -624,6 +648,11 @@ impl Rooms {
             world
                 .use_sovereigns_rise_5v5(self.0.data.as_deref())
                 .map_err(|_| HostError::HostUnavailable)?;
+            if known_queue.is_some_and(|q| q.mode() == halcyon_types::NativeMode::Aram) {
+                world
+                    .configure_aram_mid_only(2_000, 3)
+                    .map_err(|_| HostError::Invalid("invalid ARAM layout"))?;
+            }
         }
         let draft_5v5 = draft_5v5::Draft5v5::for_room(known_queue, &world);
         world.set_bot_difficulty(req.difficulty);
@@ -663,6 +692,8 @@ impl Rooms {
             unlock_all_talents: self.unlock_all_talents(),
             federation,
             draft_5v5,
+            practice: Default::default(),
+            fun_mode: crate::modes::fun_modes::FunModeState::None,
             ringo_attacks: Default::default(),
             scene_views: (0..req.players.len()).map(|_| Default::default()).collect(),
             solo_slots: actor_slots::ActorSlots::from_roster(&world.entities),
@@ -708,6 +739,7 @@ impl Rooms {
             phase_start: Instant::now(),
             last_roster: Instant::now(),
         };
+        crate::modes::fun_modes::init_room_mode(&mut room);
         room.event(
             EventKind::PhaseChanged,
             crate::RoomPhase::Allocated.as_str(),
@@ -760,5 +792,30 @@ impl MatchHost for Rooms {
 
     fn reserve(&self, req: Reservation) -> HostResult<HostedMatch> {
         self.allocate(req, true, None)
+    }
+}
+
+#[cfg(test)]
+impl Rooms {
+    pub(crate) fn practice_command(
+        &self,
+        room_id: Uuid,
+        player: Uuid,
+        command: crate::modes::practice::PracticeCommand,
+    ) -> Result<crate::modes::practice::PracticeOutcome, &'static str> {
+        let Some(shared) = self.room(room_id) else {
+            return Err("room not found");
+        };
+        let Ok(mut room) = shared.lock() else {
+            return Err("room unavailable");
+        };
+        if !room.admitted || room.phase != crate::RoomPhase::Running || room.world.winner.is_some()
+        {
+            return Err("room is not running");
+        }
+        let Some(seat) = room.players.iter().position(|p| *p == player) else {
+            return Err("player not in room");
+        };
+        room.apply_practice_command(seat, command)
     }
 }

@@ -500,9 +500,14 @@ fn is_unrestricted_queue(mode: &str, seats: usize) -> bool {
                 halcyon_data::NativeMode::CoopBots
                     | halcyon_data::NativeMode::SoloBots
                     | halcyon_data::NativeMode::Practice
+                    | halcyon_data::NativeMode::Tutorial
                     | halcyon_data::NativeMode::Private
                     | halcyon_data::NativeMode::PrivateDraft
                     | halcyon_data::NativeMode::PrivateBots
+            )
+            || matches!(
+                known,
+                halcyon_data::KnownQueue::OnslaughtPrivate | halcyon_data::KnownQueue::HordePrivate
             )
     })
 }
@@ -864,4 +869,36 @@ fn plan_sides(party_sizes: &[usize], side_capacity: usize) -> Vec<u8> {
         })
         .min_by_key(|(rank, _)| *rank)
         .map_or_else(Vec::new, |(_, layout)| layout)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queue_validation_unrestricted_and_team_planning_support_all_six_new_modes() {
+        assert!(validate_mode("tutorial", 1).is_ok());
+        assert!(validate_mode("tutorial", 2).is_err());
+        assert!(is_unrestricted_queue("tutorial", 1));
+
+        assert!(validate_mode("onslaught", 6).is_ok());
+        assert!(validate_mode("onslaught", 2).is_err());
+        assert!(validate_mode("onslaught_private", 2).is_ok());
+        assert!(is_unrestricted_queue("onslaught_private", 2));
+        assert!(!is_unrestricted_queue("onslaught", 6));
+
+        for mode in ["rumble", "one_for_all", "aram", "bravery"] {
+            assert!(validate_mode(mode, 10).is_ok());
+            assert!(!is_unrestricted_queue(mode, 10));
+            let teams = plan_teams_for_mode(mode, &[3, 2, 3, 2]);
+            assert_eq!(teams.len(), 10);
+            assert_eq!(teams.iter().filter(|&&t| t == 0).count(), 5);
+            assert_eq!(teams.iter().filter(|&&t| t == 1).count(), 5);
+        }
+
+        let onslaught_teams = plan_teams_for_mode("onslaught", &[2, 1, 2, 1]);
+        assert_eq!(onslaught_teams.len(), 6);
+        assert_eq!(onslaught_teams.iter().filter(|&&t| t == 0).count(), 3);
+        assert_eq!(onslaught_teams.iter().filter(|&&t| t == 1).count(), 3);
+    }
 }

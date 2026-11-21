@@ -2,7 +2,7 @@ use super::actions::surrender;
 use super::state::Room;
 use crate::abilities;
 use crate::host::admin_views::{RoomEndReason, RoomPhase};
-use crate::modes::{aral, fold_blitz, scene};
+use crate::modes::{aral, fold_blitz, fun_modes, scene};
 use crate::replication::npc_projectile;
 use crate::transport;
 use halcyon_protocol::ce::{KnownQueue, NativeMode};
@@ -56,6 +56,9 @@ impl Room {
         if !legacy && self.phase == RoomPhase::HeroSelect {
             self.advance_draft_5v5_timeout();
         }
+        if matches!(self.phase, RoomPhase::Loading | RoomPhase::Running) && self.world.tick == 0 {
+            let _ = fun_modes::prepare_world(self);
+        }
 
         // The world advances once the selected transport has confirmed admission.
         if self.phase != RoomPhase::Running || self.tutorial_paused {
@@ -66,6 +69,8 @@ impl Room {
             scene::initial_structures(self);
         }
         let events = self.world.step();
+        self.practice.observe_tick(&mut self.world, &events);
+        fun_modes::on_tick(self, &events);
         fold_blitz::publish_tick(self, &events);
         let (observer_camps, team_camps) = self.drain_5v5_camp_messages();
         self.solo_structure_snapshot.observe(&events);

@@ -1,10 +1,11 @@
 use crate::combat::AbilityBook;
 #[cfg(test)]
-use crate::ecs::score::{self, DamageSchool};
+use crate::ecs::score;
+use crate::ecs::score::DamageSchool;
 use crate::ecs::world::{NAMES, Stats, base};
 #[cfg(test)]
-use crate::{AbilitySlot, BasicItem, CastTarget, Command};
-use crate::{Entity, Event, Kind, Position, Room, TICK_HZ, World};
+use crate::{AbilitySlot, BasicItem, CastTarget};
+use crate::{Command, Entity, Event, Kind, Position, Room, TICK_HZ, World};
 use halcyon_data::{EntityTemplate, GameData};
 use serde::Serialize;
 
@@ -168,7 +169,12 @@ impl Layout {
             | Self::Blitz { hero_starts }
                 if actor.kind == Kind::Hero =>
             {
-                hero_starts[(actor.id - 1) as usize]
+                let idx = (actor.id - 1) as usize;
+                hero_starts.get(idx).copied().unwrap_or_else(|| {
+                    let pads = &crate::maps::aral::PADS[usize::from(actor.team).min(1)];
+                    let &(x, z) = &pads[idx % pads.len()];
+                    Position { x, y: z }
+                })
             }
             Self::Aral { .. } | Self::HalcyonFold { .. } | Self::Blitz { .. } => {
                 self.wave(actor.team, 0)
@@ -255,6 +261,9 @@ impl Room<'_> {
     /// upgrades its siege slot to a Super Minion (`MinionCaptain5v5`), with a
     /// second Captain when all three opposing armories are down.
     pub(crate) fn spawn_solo_mid_wave(&mut self, events: &mut Vec<Event>) {
+        if self.first_wave == u64::MAX {
+            return;
+        }
         let Some(elapsed) = self.tick.checked_sub(19 * TICK_HZ) else {
             return;
         };
@@ -267,6 +276,10 @@ impl Room<'_> {
         if slot >= 5 {
             return;
         }
+        let aram_mid_only = !self
+            .entities
+            .iter()
+            .any(|e| e.kind == Kind::Tower && e.position.y.abs() > 6.0);
         for team in 0..2 {
             let enemy_team = 1 - team;
             let all_enemy_armories_down = self.living_armories(enemy_team) == 0;
@@ -290,7 +303,7 @@ impl Room<'_> {
             );
             events.push(Event::Spawn { id });
         }
-        if slot < 4 {
+        if slot < 4 && !aram_mid_only {
             for team in 0..2 {
                 let enemy_team = 1 - team;
                 let all_enemy_armories_down = self.living_armories(enemy_team) == 0;
@@ -327,6 +340,9 @@ impl Room<'_> {
         }
         if matches!(self.layout, Layout::SoloMid { .. }) {
             return Ok(());
+        }
+        if matches!(self.layout, Layout::HalcyonFold { .. }) {
+            return Err("Solo layout cannot replace an active Halcyon Fold layout".into());
         }
         let mut counts = [0usize; 2];
         let mut starts = [Position::default(); 10];
@@ -396,6 +412,528 @@ impl Room<'_> {
         self.entities.sort_unstable_by_key(|e| e.id);
         self.next_id = SOLO_CRYSTAL_START_INSTANCES.end - 1499;
         Ok(())
+    }
+
+    fn hero_index(&self, actor_id: u32) -> Result<usize, String> {
+        let idx = self
+            .index(actor_id)
+            .ok_or_else(|| format!("unknown actor {actor_id}"))?;
+        if self.entities[idx].kind != Kind::Hero {
+            return Err(format!("actor {actor_id} is not a hero"));
+        }
+        Ok(idx)
+    }
+
+    pub fn practice_add_gold(&mut self, actor_id: u32, amount: u32) -> Result<u32, String> {
+        let idx = self.hero_index(actor_id)?;
+        let hero = &mut self.entities[idx];
+        hero.gold = hero.gold.saturating_add(amount);
+        Ok(hero.gold)
+    }
+
+    pub fn practice_add_levels(&mut self, actor_id: u32, levels: u8) -> Result<(u8, u8), String> {
+        let idx = self.hero_index(actor_id)?;
+        let hero = &mut self.entities[idx];
+        let target = hero.level.saturating_add(levels).min(12);
+        let delta = target.saturating_sub(hero.level);
+        if delta > 0 {
+            let was_dead = hero.hp <= 0.0;
+            let reboot_hp = hero.is_rebooting().then_some(hero.hp);
+            hero.level = target;
+            hero.skill_points = hero.skill_points.saturating_add(delta);
+            hero.apply_growth(delta);
+            if let Some(hp) = reboot_hp {
+                hero.hp = hp;
+            } else if was_dead {
+                hero.hp = 0.0;
+            }
+        }
+        if hero.level >= 12 {
+            hero.xp = 0.0;
+        }
+        Ok((hero.level, hero.skill_points))
+    }
+
+    pub fn practice_set_max_level(&mut self, actor_id: u32) -> Result<(u8, u8), String> {
+        self.practice_add_levels(actor_id, 12)
+    }
+
+    pub fn practice_reset_cooldowns(&mut self, actor_id: u32) -> Result<(), String> {
+        let idx = self.hero_index(actor_id)?;
+        let hero = &mut self.entities[idx];
+        hero.cooldown = [0; 3];
+        hero.item_stats.sprint_ready = 0;
+        hero.item_stats.reflex_ready = hero.item_stats.reflex_ready.map(|_| 0);
+        if let Some(rt) = hero.item_runtime.as_deref_mut() {
+            rt.crucible_ready = 0;
+            rt.fountain_ready = 0;
+            rt.atlas_ready = 0;
+            rt.war_treads_ready = 0;
+            rt.teleport_ready = 0;
+            rt.shiversteel_ready = 0;
+            rt.aftershock_ready = 0;
+            rt.clockwork_ready = 0;
+            rt.protector_ready = 0;
+            rt.rooks_ready = 0;
+            rt.dragonblood_ready = 0;
+            rt.stormguard_ready = 0;
+            rt.slumbering_ready = 0;
+            rt.seraphic_ready = 0;
+            rt.pulseweave_ready = 0;
+            rt.flare_cast_ready = 0;
+            rt.flare_spent = 0;
+            rt.flare_recharge_at = 0;
+            rt.trap_ready = 0;
+            rt.scout_cam_charges = Default::default();
+            rt.nullwave_ready = 0;
+            rt.halcyon_potion_ready = 0;
+            rt.warmail_ready = 0;
+            rt.capacitor_lockouts.clear();
+        }
+        if let Some(kit) = hero.hero_kit.as_deref_mut() {
+            kit.recast_until = [0; 3];
+            kit.charge_regen_at = [0; 3];
+        }
+        Ok(())
+    }
+
+    pub fn actor_cooldowns(&self, actor_id: u32) -> Option<[u64; 3]> {
+        let idx = self.hero_index(actor_id).ok()?;
+        Some(self.entities[idx].cooldown)
+    }
+
+    pub fn practice_set_minions_paused(&mut self, paused: bool) {
+        if paused {
+            self.state.first_wave = u64::MAX;
+        } else {
+            self.state.first_wave = if matches!(self.state.layout, Layout::SoloMid { .. }) {
+                19 * TICK_HZ
+            } else {
+                900
+            };
+        }
+    }
+
+    pub fn practice_minions_paused(&self) -> bool {
+        self.state.first_wave == u64::MAX
+    }
+
+    pub fn practice_spawn_wave(&mut self) -> Vec<u32> {
+        let mut ids = Vec::new();
+        match self.state.layout {
+            Layout::SoloMid { .. } => {
+                let mid_lineup = [4usize, 4, 6, 5, 5];
+                for team in 0..2u8 {
+                    let pos = self.state.layout.wave(team, 0);
+                    for &slot in &mid_lineup {
+                        ids.push(self.spawn(team, Kind::Minion, slot, pos, false));
+                    }
+                    let side_lineup = [4usize, 4, 6, 5];
+                    for side in [-1, 1] {
+                        let s_pos = crate::maps::solo_side::anchor(team, side);
+                        for &slot in &side_lineup {
+                            let id = self.spawn(team, Kind::Minion, slot, s_pos, false);
+                            if let Some(e) = self.entities.last_mut() {
+                                e.solo_side = side;
+                            }
+                            ids.push(id);
+                        }
+                    }
+                }
+            }
+            Layout::HalcyonFold { .. } | Layout::Blitz { .. } | Layout::Aral { .. } => {
+                let lineup = [4usize, 4, 5, 5];
+                for team in 0..2u8 {
+                    let pos = self.state.layout.wave(team, 0);
+                    for &slot in &lineup {
+                        ids.push(self.spawn(team, Kind::Minion, slot, pos, false));
+                    }
+                }
+            }
+            Layout::Validation => {
+                let lineup = [4usize, 4, 5, 5];
+                for team in 0..2u8 {
+                    for (idx, &slot) in lineup.iter().enumerate() {
+                        let pos = self.state.layout.wave(team, idx);
+                        ids.push(self.spawn(team, Kind::Minion, slot, pos, false));
+                    }
+                }
+            }
+        }
+        ids
+    }
+
+    pub fn practice_spawn_dummy(&mut self, pos: Position) -> u32 {
+        let stats = Stats::new(EntityTemplate::GoldTreant, 100_000.0, 0.0, 0.0, 0.0, 0.0);
+        self.spawn_with_stats(
+            crate::maps::native_camps::NEUTRAL_TEAM,
+            Kind::Neutral,
+            stats,
+            pos,
+            false,
+        )
+    }
+
+    pub fn practice_top_up_dummy(&mut self, dummy_id: u32) {
+        if let Some(idx) = self.index(dummy_id) {
+            let e = &mut self.entities[idx];
+            if e.kind == Kind::Neutral && e.hp < e.max_hp * 0.25 {
+                e.hp = e.max_hp;
+            }
+        }
+    }
+
+    pub fn practice_clear_dummies(&mut self, dummy_ids: &[u32]) {
+        if dummy_ids.is_empty() {
+            return;
+        }
+        for idx in 0..self.entities.len() {
+            let e = &mut self.entities[idx];
+            if let Command::Attack(target) = e.order
+                && dummy_ids.contains(&target)
+            {
+                e.order = Command::Stop;
+            }
+        }
+        self.entities.retain(|e| !dummy_ids.contains(&e.id));
+    }
+
+    pub fn practice_spawn_boss(&mut self, template: EntityTemplate) -> Result<u32, String> {
+        let (stats, pos) = match template {
+            EntityTemplate::Ghostwing => {
+                let stats = Stats::new(EntityTemplate::Ghostwing, 4_800.0, 145.0, 55.0, 4.5, 3.2);
+                let pos = if matches!(self.state.layout, Layout::SoloMid { .. }) {
+                    Position { x: -2.85, y: 29.77 }
+                } else {
+                    Position { x: 0.0, y: 8.0 }
+                };
+                (stats, pos)
+            }
+            EntityTemplate::BlackclawUncaptured => {
+                let stats = Stats::new(
+                    EntityTemplate::BlackclawUncaptured,
+                    6_200.0,
+                    180.0,
+                    65.0,
+                    4.5,
+                    3.2,
+                );
+                let pos = if matches!(self.state.layout, Layout::SoloMid { .. }) {
+                    Position { x: 2.85, y: -29.77 }
+                } else {
+                    Position { x: 0.0, y: 8.0 }
+                };
+                (stats, pos)
+            }
+            EntityTemplate::HfKrakenJungle | EntityTemplate::KrakenJungle => {
+                let stats = Stats::new(template, 5_500.0, 150.0, 60.0, 3.5, 3.2);
+                let pos = if matches!(self.state.layout, Layout::Validation) {
+                    Position { x: 0.0, y: 8.0 }
+                } else {
+                    crate::maps::fold_3v3::KRAKEN_POS
+                };
+                (stats, pos)
+            }
+            _ => return Err("unsupported practice boss template".into()),
+        };
+
+        let target_type_id = template as u16;
+        for idx in 0..self.entities.len() {
+            let existing = &mut self.entities[idx];
+            if existing.kind == Kind::Neutral
+                && existing.type_id == target_type_id
+                && existing.hp > 0.0
+            {
+                existing.hp = existing.max_hp;
+                return Ok(existing.id);
+            }
+        }
+
+        let id = self.spawn_with_stats(
+            crate::maps::native_camps::NEUTRAL_TEAM,
+            Kind::Neutral,
+            stats,
+            pos,
+            false,
+        );
+        Ok(id)
+    }
+
+    pub fn practice_reset_match(&mut self, opening_gold: u32) {
+        self.entities
+            .retain(|e| matches!(e.kind, Kind::Hero | Kind::Tower | Kind::Crystal));
+        for idx in 0..self.entities.len() {
+            let e = &mut self.entities[idx];
+            match e.kind {
+                Kind::Hero => {
+                    let extra = f32::from(e.level.saturating_sub(1));
+                    let g = e.stats.growth;
+                    e.max_hp = (e.max_hp - e.bonus_hp - g.hp * extra).max(1.0);
+                    e.max_energy = (e.max_energy - g.energy * extra).max(0.0);
+                    e.stats.weapon = (e.stats.weapon - g.weapon * extra).max(0.0);
+                    e.stats.armor = (e.stats.armor - g.armor * extra).max(0.0);
+                    e.stats.shield = (e.stats.shield - g.shield * extra).max(0.0);
+                    e.bonus_hp = 0.0;
+                    e.inventory.clear();
+                    e.item_stats = Default::default();
+                    e.item_runtime = None;
+                    e.hero_kit = None;
+                    e.hp = e.max_hp;
+                    e.energy = e.max_energy;
+                    e.level = 1;
+                    e.xp = 0.0;
+                    e.skill_points = 1;
+                    e.ability_ranks = [0; 3];
+                    e.cooldown = [0; 3];
+                    e.cast = None;
+                    e.status = Default::default();
+                    e.order = Command::Stop;
+                    e.path = Default::default();
+                    e.next_attack = 0;
+                    e.winding = None;
+                    e.respawn = 0;
+                    e.gold = opening_gold;
+                    e.position = self.state.layout.home(e);
+                }
+                Kind::Tower | Kind::Crystal => {
+                    e.hp = e.max_hp;
+                    e.order = Command::Stop;
+                    e.winding = None;
+                    e.next_attack = 0;
+                }
+                _ => {}
+            }
+        }
+        self.state.tick = 0;
+        self.state.winner = None;
+        self.state.first_blood = false;
+        self.state.scores = Default::default();
+        self.state.team_scores = Default::default();
+        self.state.first_wave = if matches!(self.state.layout, Layout::SoloMid { .. }) {
+            19 * TICK_HZ
+        } else {
+            900
+        };
+    }
+
+    pub fn apply_true_damage(&mut self, target_id: u32, amount: f32) -> Vec<Event> {
+        let mut events = Vec::new();
+        if amount <= 0.0 {
+            return events;
+        }
+        if let Some(idx) = self.index(target_id) {
+            let src_team = if self.entities[idx].team == crate::maps::native_camps::NEUTRAL_TEAM {
+                0
+            } else {
+                crate::maps::native_camps::NEUTRAL_TEAM
+            };
+            self.hurt(0, src_team, idx, amount, DamageSchool::True, &mut events);
+        }
+        events
+    }
+
+    pub fn suppress_hero_respawn(&mut self, hero_id: u32) {
+        if let Some(idx) = self.index(hero_id)
+            && self.entities[idx].kind == Kind::Hero
+            && self.entities[idx].hp <= 0.0
+        {
+            self.entities[idx].respawn = u64::MAX;
+        }
+    }
+
+    pub fn onslaught_reset_round(&mut self, round_bonus_gold: u32) {
+        self.entities
+            .retain(|e| matches!(e.kind, Kind::Hero | Kind::Tower | Kind::Crystal));
+        for idx in 0..self.entities.len() {
+            let e = &mut self.entities[idx];
+            match e.kind {
+                Kind::Hero => {
+                    e.hp = e.max_hp;
+                    e.energy = e.max_energy;
+                    e.cooldown = [0; 3];
+                    e.cast = None;
+                    e.status = Default::default();
+                    e.order = Command::Stop;
+                    e.path = Default::default();
+                    e.winding = None;
+                    e.next_attack = 0;
+                    e.respawn = 0;
+                    e.gold = e.gold.saturating_add(round_bonus_gold);
+                    e.position = self.state.layout.home(e);
+                }
+                Kind::Tower | Kind::Crystal => {
+                    e.hp = e.max_hp;
+                    e.order = Command::Stop;
+                    e.winding = None;
+                    e.next_attack = 0;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub fn set_winner(&mut self, team: u8) {
+        self.state.winner = Some(team);
+    }
+
+    /// Install 5v5 Rumble on 3v3 Halcyon Fold map geometry with accelerated gold/XP pace.
+    pub fn use_rumble_fold_5v5(&mut self, starting_gold: u32) -> Result<(), String> {
+        if self.tick != 0 {
+            return Err("Rumble Fold requires an unstarted world".into());
+        }
+        let mut counts = [0usize; 2];
+        for hero in self.entities.iter().filter(|e| e.kind == Kind::Hero) {
+            let team = usize::from(hero.team);
+            if team < 2 {
+                counts[team] += 1;
+            }
+        }
+        if counts != [5, 5] {
+            return Err("Rumble Fold requires five heroes on each team".into());
+        }
+        let mut starts = [Position::default(); 6];
+        for hero in self.entities.iter().filter(|e| e.kind == Kind::Hero) {
+            let idx = (hero.id - 1) as usize;
+            if let Some(slot) = starts.get_mut(idx) {
+                let team = usize::from(hero.team);
+                let &(x, z) = &crate::maps::aral::PADS[team][idx % 3];
+                *slot = Position { x, y: z };
+            }
+        }
+        self.layout = Layout::HalcyonFold {
+            hero_starts: starts,
+        };
+        self.entities.retain(|actor| actor.kind == Kind::Hero);
+        for idx in 0..self.entities.len() {
+            let hero = &mut self.entities[idx];
+            hero.position = self.state.layout.home(hero);
+            hero.gold = starting_gold;
+            if let Some(score) = self.state.scores.get_mut((hero.id - 1) as usize) {
+                score.gold_income.starting_balance = starting_gold;
+            }
+        }
+        let outer = Stats::new(
+            EntityTemplate::HfOuterTurret,
+            2500.0,
+            200.0,
+            100.0,
+            9.0,
+            0.0,
+        );
+        let middle = Stats::new(
+            EntityTemplate::HfMiddleTurret,
+            3000.0,
+            250.0,
+            100.0,
+            9.0,
+            0.0,
+        );
+        let base_t = Stats::new(EntityTemplate::HfBaseTurret, 3500.0, 300.0, 100.0, 9.0, 0.0);
+        let vain = Stats::new(EntityTemplate::HfVainTurret, 3000.0, 300.0, 100.0, 9.0, 0.0);
+        let crystal_home = Stats::new(
+            EntityTemplate::VainCrystalHome3v3,
+            10000.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+        );
+        let crystal_away = Stats::new(
+            EntityTemplate::VainCrystalAway3v3,
+            10000.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+        );
+        for team in 0..2u8 {
+            let first = crate::maps::fold_3v3::FIRST_STATIC_ACTOR + u32::from(team) * 8;
+            self.next_id = first + 1;
+            let crystal_stats = if team == 0 {
+                crystal_home
+            } else {
+                crystal_away
+            };
+            self.spawn_with_stats(
+                team,
+                Kind::Crystal,
+                crystal_stats,
+                self.layout.objective(team),
+                false,
+            );
+            for (slot, stats, x, z) in [
+                (3u32, vain, 75.48f32, 11.96f32),
+                (4, vain, 68.59, 19.97),
+                (5, base_t, 54.0, 2.92),
+                (6, middle, 35.78, 1.17),
+                (7, outer, 17.06, 1.93),
+            ] {
+                self.next_id = first + slot;
+                self.spawn_with_stats(team, Kind::Tower, stats, point(team, x, z), false);
+            }
+        }
+        self.next_id = crate::maps::fold_3v3::FIRST_DYNAMIC_ACTOR;
+        self.state.halcyon_fold = Some(Box::new(crate::maps::fold_3v3::FoldState::default()));
+        Ok(())
+    }
+
+    /// Configure an already-initialized Sovereign's Rise 5v5 room for mid-only ARAM rules.
+    pub fn configure_aram_mid_only(
+        &mut self,
+        starting_gold: u32,
+        starting_level: u8,
+    ) -> Result<(), String> {
+        if !matches!(self.state.layout, Layout::SoloMid { .. }) {
+            return Err("ARAM mid-only requires Sovereign's Rise 5v5 layout".into());
+        }
+        self.entities
+            .retain(|e| !(e.kind == Kind::Tower && e.position.y.abs() > 6.0));
+        let target_level = starting_level.clamp(1, 12);
+        for idx in 0..self.entities.len() {
+            let e = &mut self.entities[idx];
+            if e.kind == Kind::Hero {
+                e.solo_side = 0;
+                e.gold = starting_gold;
+                if let Some(score) = self.state.scores.get_mut((e.id - 1) as usize) {
+                    score.gold_income.starting_balance = starting_gold;
+                }
+                if target_level > e.level {
+                    let delta = target_level - e.level;
+                    e.level = target_level;
+                    e.skill_points = e.skill_points.saturating_add(delta);
+                    e.apply_growth(delta);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn hero_at_fountain_or_dead(&self, actor_id: u32) -> bool {
+        let Some(idx) = self.index(actor_id) else {
+            return false;
+        };
+        let hero = &self.entities[idx];
+        hero.kind == Kind::Hero && (hero.hp <= 0.0 || self.state.layout.at_base(hero, true))
+    }
+
+    pub fn award_mode_pace(&mut self, bonus_gold: u32, bonus_xp: f32) -> Vec<Event> {
+        let mut events = Vec::new();
+        for i in 0..self.entities.len() {
+            if self.entities[i].kind != Kind::Hero {
+                continue;
+            }
+            if bonus_gold > 0 {
+                self.entities[i].gold = self.entities[i].gold.saturating_add(bonus_gold);
+                events.push(Event::GoldAward {
+                    id: self.entities[i].id,
+                    amount: bonus_gold,
+                });
+            }
+            if bonus_xp > 0.0 {
+                self.award_xp(i, bonus_xp, &mut events);
+            }
+        }
+        events
     }
 }
 
@@ -1087,5 +1625,81 @@ mod phase_cost {
             event_count,
             w.state_digest()
         );
+    }
+
+    #[test]
+    fn practice_primitives_and_rumble_aram_onslaught_helpers_behave_deterministically() {
+        let mut w = World::new(42, 1);
+        assert_eq!(w.practice_add_gold(1, 5000).unwrap(), 5000);
+        assert_eq!(w.practice_add_levels(1, 2).unwrap(), (3, 3));
+        assert_eq!(w.practice_set_max_level(1).unwrap(), (12, 12));
+
+        w.entities[0].cooldown = [100, 200, 300];
+        w.practice_reset_cooldowns(1).unwrap();
+        assert_eq!(w.entities[0].cooldown, [0, 0, 0]);
+
+        w.practice_set_minions_paused(true);
+        assert!(w.practice_minions_paused());
+        w.practice_set_minions_paused(false);
+        assert!(!w.practice_minions_paused());
+
+        let wave_ids = w.practice_spawn_wave();
+        assert_eq!(wave_ids.len(), 8);
+
+        let dummy_id = w.practice_spawn_dummy(Position { x: 2.0, y: 2.0 });
+        assert!(w.index(dummy_id).is_some());
+        let events = w.apply_true_damage(dummy_id, 250.0);
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::Damage { target, amount, .. } if *target == dummy_id && (*amount - 250.0).abs() < 0.01))
+        );
+        w.practice_clear_dummies(&[dummy_id]);
+        assert!(w.index(dummy_id).is_none());
+
+        let gw = w.practice_spawn_boss(EntityTemplate::Ghostwing).unwrap();
+        let bc = w
+            .practice_spawn_boss(EntityTemplate::BlackclawUncaptured)
+            .unwrap();
+        let kr = w
+            .practice_spawn_boss(EntityTemplate::HfKrakenJungle)
+            .unwrap();
+        assert!(w.index(gw).is_some() && w.index(bc).is_some() && w.index(kr).is_some());
+
+        w.practice_reset_match(600);
+        assert_eq!(w.entities[0].gold, 600);
+        assert_eq!(w.entities[0].level, 1);
+        assert_eq!(w.entities[0].skill_points, 1);
+        assert!(w.index(gw).is_none());
+
+        let mut rumble = World::new(7, 10);
+        rumble.use_rumble_fold_5v5(1200).unwrap();
+        assert_eq!(
+            rumble
+                .entities
+                .iter()
+                .filter(|e| e.kind == Kind::Hero)
+                .count(),
+            10
+        );
+        assert_eq!(rumble.entities[9].gold, 1200);
+        assert!(rumble.award_mode_pace(20, 40.0).len() >= 10);
+
+        let mut aram = World::new(9, 10);
+        aram.use_solo_mid_lane().unwrap();
+        aram.configure_aram_mid_only(2000, 3).unwrap();
+        assert_eq!(aram.entities[0].gold, 2000);
+        assert_eq!(aram.entities[0].level, 3);
+        assert!(
+            !aram
+                .entities
+                .iter()
+                .any(|e| e.kind == Kind::Tower && e.position.y.abs() > 6.0)
+        );
+        assert!(aram.hero_at_fountain_or_dead(1));
+        aram.entities[0].position = Position { x: 0.0, y: 0.0 };
+        assert!(!aram.hero_at_fountain_or_dead(1));
+        aram.entities[0].hp = 0.0;
+        assert!(aram.hero_at_fountain_or_dead(1));
     }
 }

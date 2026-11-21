@@ -159,6 +159,8 @@ pub(crate) fn prepare_world(room: &mut Room) -> std::io::Result<()> {
         room.world
             .use_sovereigns_rise_5v5(room.data.as_deref())
             .map_err(std::io::Error::other)?;
+    } else {
+        crate::modes::fun_modes::prepare_world(room)?;
     }
     Ok(())
 }
