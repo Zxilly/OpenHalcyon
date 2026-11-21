@@ -464,4 +464,41 @@ mod tests {
             "aborted match must commit before client observes TCP EOF"
         );
     }
+
+    #[tokio::test]
+    async fn serve_starts_and_shuts_down_with_xmpp_and_rate_limit_configured() {
+        let directory = tempfile::tempdir().unwrap();
+        Config::init(directory.path(), "localhost".into()).unwrap();
+        let mut config = Config::read(&directory.path().join("server.toml")).unwrap();
+
+        let xmpp_probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let xmpp_addr = xmpp_probe.local_addr().unwrap();
+        drop(xmpp_probe);
+
+        let ephemeral: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        config.bootstrap_listen = ephemeral;
+        config.platform_listen = ephemeral;
+        config.notify_listen = ephemeral;
+        config.xmpp_listen = Some(xmpp_addr);
+        config.admin = None;
+        config.rate_limit = halcyon_platform::RateLimitConfig {
+            enabled: true,
+            requests_per_second: 25.0,
+            burst: 10,
+            ws_handshakes_per_second: 5.0,
+            ws_burst: 3,
+            max_buckets: 128,
+            bucket_ttl_secs: 60,
+            trust_proxy_headers: false,
+        };
+
+        let owner_path = config.database.with_added_extension("owner");
+        serve(config, async {
+            let duplicate = File::options().write(true).open(&owner_path)?;
+            assert!(duplicate.try_lock().is_err(), "serve must retain ownership");
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
 }
