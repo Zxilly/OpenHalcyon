@@ -23,7 +23,7 @@ use uuid::Uuid;
 
 use super::wire::{Empty, PlayerHandle, Seconds, StateSnapshot, Success};
 use crate::{
-    Config, Error, Platform,
+    Config, Error, Platform, RateLimitConfig,
     auth::{Scope, Tokens, profile, provider},
     catalog::{content, talents},
     match_flow::{ping, spectator},
@@ -99,6 +99,7 @@ pub(crate) fn create_platform(
         )?)?,
         skins: load("official_getSkinManifest.json", Value::from("{}"))?,
         archived_manifests: manifests.is_some(),
+        rate_limit: RateLimitConfig::default(),
     }))
 }
 

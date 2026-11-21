@@ -22,18 +22,11 @@ use serde_json::Value;
 use std::{
     collections::HashMap,
     path::Path as FsPath,
-    sync::{Arc, Mutex, OnceLock, Weak},
+    sync::{Arc, Mutex},
 };
 use store::meta::Meta;
 use thiserror::Error;
 use uuid::Uuid;
-
-type RateLimitRegistry = Mutex<HashMap<usize, (Weak<Platform>, RateLimitConfig)>>;
-
-fn rate_limit_registry() -> &'static RateLimitRegistry {
-    static REGISTRY: OnceLock<RateLimitRegistry> = OnceLock::new();
-    REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
-}
 
 pub(crate) use rpc::dispatch::{expiry_in, now};
 
@@ -97,6 +90,7 @@ pub struct Platform {
     pub(crate) talents: catalog::talents::Catalog,
     pub(crate) skins: Value,
     pub(crate) archived_manifests: bool,
+    pub(crate) rate_limit: RateLimitConfig,
 }
 
 impl Platform {
@@ -150,29 +144,12 @@ impl Platform {
         config: RateLimitConfig,
     ) -> Result<(), Error> {
         config.validate().map_err(Error::Config)?;
-        if Arc::get_mut(platform).is_none() {
-            return Err(Error::Config(
+        Arc::get_mut(platform)
+            .ok_or(Error::Config(
                 "configure rate limit before sharing the platform",
-            ));
-        }
-        let key = Arc::as_ptr(platform) as usize;
-        let weak = Arc::downgrade(platform);
-        let mut registry = rate_limit_registry().lock().map_err(|_| Error::Internal)?;
-        registry.retain(|_, (entry, _)| entry.strong_count() > 0);
-        registry.insert(key, (weak, config));
+            ))?
+            .rate_limit = config;
         Ok(())
-    }
-
-    fn configured_rate_limit(self: &Arc<Self>) -> RateLimitConfig {
-        let key = Arc::as_ptr(self) as usize;
-        let Ok(mut registry) = rate_limit_registry().lock() else {
-            return RateLimitConfig::default();
-        };
-        registry.retain(|_, (entry, _)| entry.strong_count() > 0);
-        registry
-            .get(&key)
-            .map(|(_, cfg)| cfg.clone())
-            .unwrap_or_default()
     }
 
     pub fn with_peers(
@@ -192,7 +169,7 @@ impl Platform {
     }
 
     pub fn bootstrap(self: &Arc<Self>) -> Router {
-        self.bootstrap_with_rate_limit(self.configured_rate_limit())
+        self.bootstrap_with_rate_limit(self.rate_limit.clone())
     }
 
     pub fn bootstrap_with_rate_limit(self: &Arc<Self>, config: RateLimitConfig) -> Router {
@@ -200,7 +177,7 @@ impl Platform {
     }
 
     pub fn rpc(self: &Arc<Self>) -> Router {
-        self.rpc_with_rate_limit(self.configured_rate_limit())
+        self.rpc_with_rate_limit(self.rate_limit.clone())
     }
 
     pub fn rpc_with_rate_limit(self: &Arc<Self>, config: RateLimitConfig) -> Router {
@@ -208,7 +185,7 @@ impl Platform {
     }
 
     pub fn notifications(self: &Arc<Self>) -> Router {
-        self.notifications_with_rate_limit(self.configured_rate_limit())
+        self.notifications_with_rate_limit(self.rate_limit.clone())
     }
 
     pub fn notifications_with_rate_limit(self: &Arc<Self>, config: RateLimitConfig) -> Router {
@@ -444,5 +421,44 @@ mod rate_limit_tests {
             .unwrap();
         assert_eq!(second_ws.status(), StatusCode::TOO_MANY_REQUESTS);
         assert!(second_ws.headers().contains_key(header::RETRY_AFTER));
+    }
+
+    #[test]
+    fn configure_rate_limit_preserves_unique_ownership_for_with_xmpp() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut platform = test_platform(dir.path());
+        let strict = RateLimitConfig {
+            enabled: true,
+            requests_per_second: 20.0,
+            burst: 2,
+            ws_handshakes_per_second: 1.0,
+            ws_burst: 1,
+            max_buckets: 32,
+            bucket_ttl_secs: 60,
+            trust_proxy_headers: false,
+        };
+
+        assert!(matches!(
+            Platform::configure_rate_limit(
+                &mut platform,
+                RateLimitConfig {
+                    burst: 0,
+                    ..strict.clone()
+                },
+            ),
+            Err(Error::Config(_))
+        ));
+
+        Platform::configure_rate_limit(&mut platform, strict.clone()).unwrap();
+
+        let shared_copy = platform.clone();
+        assert!(matches!(
+            Platform::configure_rate_limit(&mut platform, strict.clone()),
+            Err(Error::Config(_))
+        ));
+        drop(shared_copy);
+
+        let platform = platform.with_xmpp("127.0.0.1:5222").unwrap();
+        assert_eq!(platform.rate_limit, strict);
     }
 }
