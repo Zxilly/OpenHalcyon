@@ -10,6 +10,7 @@ use crate::{Message, Room};
 
 pub(crate) mod catalog;
 pub(crate) mod cooldowns;
+pub(crate) mod hero_wire;
 pub(crate) mod legacy;
 
 pub(crate) use legacy::amael::recordable as recordable_amael;
@@ -35,6 +36,7 @@ pub(crate) struct NativeAbilities {
     cast: Option<PendingCast>,
     pub(crate) catalog_cast: Option<catalog::PendingCatalogCast>,
     pub(crate) tripwires: catalog::TripwireWireTracker,
+    pub(crate) kit_wire: hero_wire::HeroWireTracker,
 }
 
 impl NativeAbilities {
@@ -538,6 +540,19 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
             chill_winds::root(room, source, target, instance);
             continue;
         }
+        if !aral
+            && matches!(
+                *event,
+                Event::Damage { .. }
+                    | Event::Heal { .. }
+                    | Event::Move { .. }
+                    | Event::Death { .. }
+                    | Event::Respawn { .. }
+            )
+        {
+            hero_wire::on_combat_event(room, event);
+            continue;
+        }
         let (source, slot) = match *event {
             Event::Cast { source, slot, .. } | Event::Learned { source, slot } => (source, slot),
             _ => continue,
@@ -734,6 +749,9 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
         } else {
             witness(room, source, target_id, &message, ally_release);
         }
+    }
+    if !aral {
+        hero_wire::end_of_tick(room);
     }
 }
 

@@ -92,7 +92,7 @@ impl Row {
 }
 
 /// FNV-1a 32-bit hash over a case-sensitive Android definition name.
-const fn fnv1a_32(name: &str) -> u32 {
+pub(super) const fn fnv1a_32(name: &str) -> u32 {
     let bytes = name.as_bytes();
     let mut hash = 0x811c9dc5u32;
     let mut i = 0;
