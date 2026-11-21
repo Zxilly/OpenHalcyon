@@ -1,5 +1,5 @@
 use crate::{
-    Action, CommunityError, GroupKind, GroupSettings, Result, Role,
+    Action, Community, CommunityError, GroupKind, GroupSettings, Result, Role,
     groups::{normalize_settings, require_owner, validate_settings_scope},
     orm::ensure_player,
     schema::{
@@ -14,6 +14,12 @@ use diesel::{
     prelude::*,
     sql_types::{BigInt, Text},
 };
+use halcyon_storage::social::{
+    GroupProgression, GuildListingWithProgression, GuildSearchFilter, ensure_group_progression,
+    read_group_progression, record_player_group_activity, search_guilds as storage_search_guilds,
+    update_group_metadata,
+};
+use serde::Serialize;
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -106,6 +112,32 @@ fn narrow(n: i64) -> Result<u8> {
     u8::try_from(n).map_err(|_| CommunityError::WorkerUnavailable)
 }
 
+fn parse_role(raw: &str) -> Result<Role> {
+    match raw {
+        "owner" => Ok(Role::Owner),
+        "officer" => Ok(Role::Officer),
+        "member" => Ok(Role::Member),
+        _ => Err(CommunityError::WorkerUnavailable),
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExtendedGroupView {
+    #[serde(flatten)]
+    base: GroupView,
+    fame: i64,
+    xp: i64,
+    level: i32,
+    season_chest_level: i32,
+    tier: i32,
+    region: String,
+    language_code: String,
+    guild_type: String,
+    minimum_skill_tier: i32,
+    updated_at_ms: i64,
+}
+
 fn group_view(db: &mut SqliteConnection, actor: &str, id: &str) -> Result<Value> {
     let row = group(db, id)?;
     let kind = GroupKind::parse(&row.kind)?;
@@ -129,15 +161,13 @@ fn group_view(db: &mut SqliteConnection, actor: &str, id: &str) -> Result<Value>
             Ok(GroupMember {
                 player_id,
                 handle,
-                role: serde::Deserialize::deserialize(serde::de::value::StrDeserializer::<
-                    serde::de::value::Error,
-                >::new(&role))
-                .map_err(|_| CommunityError::WorkerUnavailable)?,
+                role: parse_role(&role)?,
                 side: narrow(side)?,
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    Ok(serde_json::to_value(GroupView {
+    let progression = read_group_progression(db, id)?;
+    let base = GroupView {
         id: row.id,
         kind,
         name: row.name,
@@ -151,6 +181,19 @@ fn group_view(db: &mut SqliteConnection, actor: &str, id: &str) -> Result<Value>
         max_members: kind.limit(),
         member_count: members.len(),
         members: member.then_some(members),
+    };
+    Ok(serde_json::to_value(ExtendedGroupView {
+        base,
+        fame: progression.fame,
+        xp: progression.xp,
+        level: progression.level,
+        season_chest_level: progression.season_chest_level,
+        tier: progression.tier,
+        region: progression.region,
+        language_code: progression.language_code,
+        guild_type: progression.guild_type,
+        minimum_skill_tier: progression.minimum_skill_tier,
+        updated_at_ms: progression.updated_at_ms,
     })?)
 }
 fn search(db: &mut SqliteConnection, term: String, limit: usize, offset: i64) -> Result<Value> {
@@ -231,6 +274,10 @@ fn apply_edit(
     validate_settings_scope(kind, &settings)?;
     unlocked(db, id, kind)?;
     let settings = normalize_settings(settings)?;
+    let region = settings.region.clone();
+    let language_code = settings.language_code.clone();
+    let guild_type = settings.guild_type.clone();
+    let minimum_skill_tier = settings.minimum_skill_tier;
     if settings.name.is_some()
         || settings.tag.is_some()
         || settings.motto.is_some()
@@ -240,6 +287,20 @@ fn apply_edit(
         diesel::update(groups::table.find(id))
             .set(GroupEdit::from(settings))
             .execute(db)?;
+    }
+    if region.is_some()
+        || language_code.is_some()
+        || guild_type.is_some()
+        || minimum_skill_tier.is_some()
+    {
+        update_group_metadata(
+            db,
+            id,
+            region.as_deref(),
+            language_code.as_deref(),
+            guild_type.as_deref(),
+            minimum_skill_tier,
+        )?;
     }
     Ok(())
 }
@@ -402,6 +463,7 @@ pub(crate) fn execute(db: &mut SqliteConnection, actor: &str, action: Action) ->
                     members::role.eq(Role::Owner.as_str()),
                 ))
                 .execute(db)?;
+            ensure_group_progression(db, &id)?;
             apply_edit(db, &id, kind, settings)?;
             group_view(db, actor, &id)
         }
@@ -639,4 +701,217 @@ pub fn party_snapshot(db: &mut SqliteConnection, actor: &str) -> Result<Option<P
 
 pub fn party_invited(db: &mut SqliteConnection, party_id: &str, actor: &str) -> Result<bool> {
     invited(db, party_id, actor)
+}
+
+impl Community {
+    /// Search guilds with preset, text, tag, region, language, type, skill-tier, and privacy filters.
+    pub async fn search_guilds_filtered(
+        &self,
+        filter: GuildSearchFilter,
+    ) -> Result<Vec<GuildListingWithProgression>> {
+        if filter.page == 0 {
+            return Err(CommunityError::Invalid("invalid guild page"));
+        }
+        if !(1..=100).contains(&filter.limit) {
+            return Err(CommunityError::Invalid("invalid guild page size"));
+        }
+        self.orm_read(move |db| Ok(storage_search_guilds(db, &filter)?))
+            .await
+    }
+
+    /// Read persisted progression metadata for a guild or team.
+    pub async fn group_progression(&self, group_id: Uuid) -> Result<GroupProgression> {
+        let id = group_id.to_string();
+        self.orm_read(move |db| {
+            let _ = group(db, &id)?;
+            Ok(read_group_progression(db, &id)?)
+        })
+        .await
+    }
+
+    /// Award guild/team progression for a member activity event outside match completion.
+    pub async fn record_group_activity(
+        &self,
+        actor: Uuid,
+        fame_delta: i64,
+        xp_delta: i64,
+    ) -> Result<()> {
+        let player = actor.to_string();
+        self.orm_transaction(move |db| {
+            ensure_player(db, &player)?;
+            record_player_group_activity(db, &player, fame_delta, xp_delta)?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Verify membership in a guild, team, or party and return `(group_name, role, player_handle)`.
+    pub async fn authorize_group_member(
+        &self,
+        actor: Uuid,
+        kind: GroupKind,
+        group_id: Uuid,
+    ) -> Result<Option<(String, Role, String)>> {
+        let player_id = actor.to_string();
+        let group_str = group_id.to_string();
+        self.orm_read(move |db| {
+            let row = members::table
+                .inner_join(groups::table.on(groups::id.eq(members::group_id)))
+                .inner_join(players::table.on(players::id.eq(members::player)))
+                .filter(members::group_id.eq(&group_str))
+                .filter(members::kind.eq(kind.as_str()))
+                .filter(members::player.eq(&player_id))
+                .select((groups::name, members::role, players::handle))
+                .first::<(String, String, String)>(db)
+                .optional()?;
+            match row {
+                Some((name, role_raw, handle)) => Ok(Some((name, parse_role(&role_raw)?, handle))),
+                None => Ok(None),
+            }
+        })
+        .await
+    }
+
+    /// List all guild, team, and party memberships for XMPP MUC service discovery.
+    pub async fn player_group_rooms(
+        &self,
+        actor: Uuid,
+    ) -> Result<Vec<(GroupKind, String, String, Role, String)>> {
+        let player_id = actor.to_string();
+        self.orm_read(move |db| {
+            let rows = members::table
+                .inner_join(groups::table.on(groups::id.eq(members::group_id)))
+                .inner_join(players::table.on(players::id.eq(members::player)))
+                .filter(members::player.eq(&player_id))
+                .order((groups::kind.asc(), groups::id.asc()))
+                .select((
+                    groups::kind,
+                    groups::id,
+                    groups::name,
+                    members::role,
+                    players::handle,
+                ))
+                .load::<(String, String, String, String, String)>(db)?;
+            rows.into_iter()
+                .map(|(kind, id, name, role_raw, handle)| {
+                    Ok((
+                        GroupKind::parse(&kind)?,
+                        id,
+                        name,
+                        parse_role(&role_raw)?,
+                        handle,
+                    ))
+                })
+                .collect()
+        })
+        .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn team_tags_guild_filters_activity_and_room_auth_work() {
+        let store = Community::open(":memory:".as_ref()).unwrap();
+        let owner = Uuid::new_v4();
+        let member = Uuid::new_v4();
+        let outsider = Uuid::new_v4();
+        for (id, handle) in [
+            (owner, "Captain"),
+            (member, "Lantern"),
+            (outsider, "Drifter"),
+        ] {
+            store
+                .observe_player(id, handle.to_owned(), true)
+                .await
+                .unwrap();
+        }
+
+        let team = store
+            .execute(
+                owner,
+                Action::CreateGroup {
+                    kind: GroupKind::Team,
+                    name: "Vanguard".into(),
+                    settings: GroupSettings {
+                        tag: Some("VAN".into()),
+                        region: Some("EU".into()),
+                        ..Default::default()
+                    },
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(team["tag"], "VAN");
+        assert_eq!(team["region"], "eu");
+
+        let guild = store
+            .execute(
+                owner,
+                Action::CreateGroup {
+                    kind: GroupKind::Guild,
+                    name: "Iron Bastion".into(),
+                    settings: GroupSettings {
+                        tag: Some("IRON".into()),
+                        invite_only: Some(false),
+                        region: Some("na".into()),
+                        language_code: Some("en".into()),
+                        guild_type: Some("GUILD_TYPE_COMPETITIVE".into()),
+                        minimum_skill_tier: Some(6),
+                        ..Default::default()
+                    },
+                },
+            )
+            .await
+            .unwrap();
+        let guild_id = Uuid::parse_str(guild["id"].as_str().unwrap()).unwrap();
+        store
+            .execute(member, Action::JoinOpenGuild { group: guild_id })
+            .await
+            .unwrap();
+
+        store.record_group_activity(owner, 180, 120).await.unwrap();
+        let prog = store.group_progression(guild_id).await.unwrap();
+        assert_eq!(prog.fame, 180);
+        assert_eq!(prog.xp, 120);
+        assert_eq!(prog.level, 2);
+        assert_eq!(prog.season_chest_level, 2);
+
+        let hits = store
+            .search_guilds_filtered(GuildSearchFilter {
+                region: Some("na".into()),
+                language_code: Some("EN".into()),
+                guild_type: Some("GUILD_TYPE_COMPETITIVE".into()),
+                minimum_skill_tier: Some(5),
+                min_num_members: Some(2),
+                max_num_members: Some(50),
+                page: 1,
+                limit: 10,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].fame, 180);
+        assert_eq!(hits[0].season_chest_level, 2);
+
+        assert!(
+            store
+                .authorize_group_member(member, GroupKind::Guild, guild_id)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            store
+                .authorize_group_member(outsider, GroupKind::Guild, guild_id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let rooms = store.player_group_rooms(owner).await.unwrap();
+        assert_eq!(rooms.len(), 2);
+    }
 }

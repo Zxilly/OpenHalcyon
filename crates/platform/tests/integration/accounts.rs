@@ -152,7 +152,7 @@ async fn accounts_adopt_existing_rows_rotate_credentials_and_share_uniqueness() 
         old.query_row("SELECT count(*) FROM __diesel_schema_migrations", [], |r| r
             .get::<_, u32>(0))
             .unwrap(),
-        4
+        5
     );
     assert_eq!(
         old.query_row(
@@ -166,6 +166,15 @@ async fn accounts_adopt_existing_rows_rotate_credentials_and_share_uniqueness() 
     assert_eq!(
         old.query_row(
             "SELECT count(*) FROM __diesel_schema_migrations WHERE version='20261121000007'",
+            [],
+            |r| r.get::<_, u32>(0)
+        )
+        .unwrap(),
+        1
+    );
+    assert_eq!(
+        old.query_row(
+            "SELECT count(*) FROM __diesel_schema_migrations WHERE version='20261121000008'",
             [],
             |r| r.get::<_, u32>(0)
         )

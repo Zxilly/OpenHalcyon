@@ -11,6 +11,7 @@ use halcyon_community::views::{
 };
 use halcyon_community::{Action, Community, GroupKind, GroupSettings, Role};
 use halcyon_platform::{AppState, PlayerProfile};
+use halcyon_storage::social::{GuildListingWithProgression, GuildSearchFilter};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -76,53 +77,86 @@ impl<'a> Args<'a> {
     }
 }
 
-/// The archive only establishes this browse preset and 1-based page numbers.
-fn native_guild_page(args: &Args<'_>) -> Result<Option<u32>, Error> {
-    let (Some(Value::String(_)), Some(Value::Object(options))) =
-        (args.entries.first(), args.structured.as_ref())
-    else {
-        return Ok(None);
-    };
-    if !options.contains_key("page") && !options.contains_key("minimumSkillTier") {
-        return Ok(None);
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GuildSearchRequest {
+    page: Option<u32>,
+    limit: Option<usize>,
+    page_size: Option<usize>,
+    #[serde(alias = "minSkillTier")]
+    minimum_skill_tier: Option<i32>,
+    min_num_members: Option<u32>,
+    max_num_members: Option<u32>,
+    guild_type: Option<String>,
+    #[serde(alias = "languageCode", alias = "language")]
+    guild_language_code: Option<String>,
+    #[serde(alias = "guildRegion")]
+    region: Option<String>,
+    #[serde(alias = "inviteOnly")]
+    guild_invite_only: Option<bool>,
+    name: Option<String>,
+    tag: Option<String>,
+    #[serde(alias = "term")]
+    query: Option<String>,
+}
+
+fn parse_guild_search(args: &Args<'_>) -> Result<(GuildSearchFilter, bool), Error> {
+    if let Some(payload) = args.structured.as_ref() {
+        if args.entries.len() != 1 {
+            return Err(Error::Invalid);
+        }
+        let req = GuildSearchRequest::deserialize(payload).map_err(|_| Error::Invalid)?;
+        if req.page == Some(0) {
+            return Err(Error::Invalid);
+        }
+        let limit = req.limit.or(req.page_size).unwrap_or(50);
+        if !(1..=100).contains(&limit) {
+            return Err(Error::Invalid);
+        }
+        let is_browse_preset = payload.as_object().is_some_and(|options| {
+            options.contains_key("page")
+                || options.contains_key("minimumSkillTier")
+                || options.contains_key("guildType")
+        });
+        return Ok((
+            GuildSearchFilter {
+                query: req.query,
+                name: req.name,
+                tag: req.tag,
+                region: req.region,
+                language_code: req.guild_language_code,
+                guild_type: req.guild_type,
+                minimum_skill_tier: req.minimum_skill_tier,
+                min_num_members: req.min_num_members,
+                max_num_members: req.max_num_members,
+                invite_only: req.guild_invite_only,
+                page: req.page.unwrap_or(1),
+                limit,
+            },
+            is_browse_preset,
+        ));
     }
-    let preset =
-        GuildBrowseOptions::deserialize(args.structured.as_ref().expect("structured guild search"))
-            .map_err(|_| Error::Invalid)?;
-    if args.entries.len() != 1
-        || preset.page == 0
-        || preset.minimum_skill_tier != -2
-        || preset.min_num_members != 0
-        || preset.max_num_members != 200
-        || preset.guild_type != GuildBrowseType::Any
-        || preset.guild_language_code != "EN"
-        || preset.guild_invite_only
-        || !preset.name.is_empty()
-        || !preset.tag.is_empty()
-    {
+    if args.entries.is_empty() {
         return Err(Error::Invalid);
     }
-    Ok(Some(preset.page))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct GuildBrowseOptions {
-    page: u32,
-    minimum_skill_tier: i32,
-    min_num_members: u32,
-    max_num_members: u32,
-    guild_type: GuildBrowseType,
-    guild_language_code: String,
-    guild_invite_only: bool,
-    name: String,
-    tag: String,
-}
-
-#[derive(Deserialize, PartialEq, Eq)]
-enum GuildBrowseType {
-    #[serde(rename = "GUILD_TYPE_ANY")]
-    Any,
+    let term = args.text(0, &[])?;
+    let page = match args.entries.get(1) {
+        Some(value) => value
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|&p| p != 0)
+            .ok_or(Error::Invalid)?,
+        None => 1,
+    };
+    Ok((
+        GuildSearchFilter {
+            query: Some(term),
+            page,
+            limit: 50,
+            ..Default::default()
+        },
+        false,
+    ))
 }
 
 #[derive(Deserialize)]
@@ -147,7 +181,6 @@ enum View {
     TeamInvites,
     Guild,
     GuildInvites,
-    GuildSearch,
     Inventory,
     Quests,
 }
@@ -280,8 +313,16 @@ struct TeamView<'a> {
 #[serde(rename_all = "camelCase")]
 struct TeamDetails<'a> {
     team_name: &'a str,
+    team_tag: &'a str,
     num_members: usize,
     max_members: u8,
+    fame: i64,
+    team_fame: i64,
+    tier: i32,
+    team_tier: i32,
+    skill_tier: i32,
+    region: &'a str,
+    created_time: i64,
 }
 
 #[derive(Serialize)]
@@ -305,11 +346,56 @@ struct GuildDetails<'a> {
     num_members: usize,
     max_members: u8,
     created_time: i64,
+    fame: i64,
+    guild_fame: i64,
+    xp: i64,
+    guild_xp: i64,
+    level: i32,
+    guild_level: i32,
+    season_chest_level: i32,
+    region: &'a str,
+    guild_language_code: &'a str,
+    guild_type: &'a str,
+    minimum_skill_tier: i32,
+}
+
+const fn default_level() -> i32 {
+    1
+}
+
+const fn default_skill_tier() -> i32 {
+    -2
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CommunityGroupPayload {
+    #[serde(flatten)]
+    base: GroupView,
+    #[serde(default)]
+    fame: i64,
+    #[serde(default)]
+    xp: i64,
+    #[serde(default = "default_level")]
+    level: i32,
+    #[serde(default = "default_level")]
+    season_chest_level: i32,
+    #[serde(default)]
+    tier: i32,
+    #[serde(default)]
+    region: String,
+    #[serde(default)]
+    language_code: String,
+    #[serde(default)]
+    guild_type: String,
+    #[serde(default = "default_skill_tier")]
+    minimum_skill_tier: i32,
 }
 
 fn group(view: View, result: Value, actor: Uuid) -> Result<Value, Error> {
-    let result = Option::<GroupView>::deserialize(result)?;
-    let group = result.as_ref();
+    let result = Option::<CommunityGroupPayload>::deserialize(result)?;
+    let payload = result.as_ref();
+    let group = payload.map(|p| &p.base);
     let actor = actor.to_string();
     let members: Vec<_> = group
         .and_then(|g| g.members.as_ref())
@@ -347,24 +433,43 @@ fn group(view: View, result: Value, actor: Uuid) -> Result<Value, Error> {
             success: true,
             team_uuid: id,
             members: &members,
-            details: group.map(|g| TeamDetails {
-                team_name: &g.name,
-                num_members: g.member_count,
-                max_members: g.max_members,
+            details: payload.map(|p| TeamDetails {
+                team_name: &p.base.name,
+                team_tag: &p.base.tag,
+                num_members: p.base.member_count,
+                max_members: p.base.max_members,
+                fame: p.fame,
+                team_fame: p.fame,
+                tier: p.tier,
+                team_tier: p.tier,
+                skill_tier: p.tier,
+                region: &p.region,
+                created_time: p.base.created,
             }),
         })?,
         _ => serde_json::to_value(GuildView {
             success: true,
             guild_uuid: id,
             members: &members,
-            details: group.map(|g| GuildDetails {
-                guild_name: &g.name,
-                guild_tag: &g.tag,
-                guild_message: &g.motto,
-                guild_invite_only: g.invite_only,
-                num_members: g.member_count,
-                max_members: g.max_members,
-                created_time: g.created,
+            details: payload.map(|p| GuildDetails {
+                guild_name: &p.base.name,
+                guild_tag: &p.base.tag,
+                guild_message: &p.base.motto,
+                guild_invite_only: p.base.invite_only,
+                num_members: p.base.member_count,
+                max_members: p.base.max_members,
+                created_time: p.base.created,
+                fame: p.fame,
+                guild_fame: p.fame,
+                xp: p.xp,
+                guild_xp: p.xp,
+                level: p.level,
+                guild_level: p.level,
+                season_chest_level: p.season_chest_level,
+                region: &p.region,
+                guild_language_code: &p.language_code,
+                guild_type: &p.guild_type,
+                minimum_skill_tier: p.minimum_skill_tier,
             }),
         })?,
     })
@@ -455,6 +560,32 @@ fn quests(result: Value) -> Result<Value, Error> {
     })?)
 }
 
+fn optional_text(payload: &Value, keys: &[&str]) -> Result<Option<String>, Error> {
+    keys.iter()
+        .find_map(|key| payload.get(*key))
+        .map(|value| value.as_str().map(str::to_owned).ok_or(Error::Invalid))
+        .transpose()
+}
+
+fn optional_bool(payload: &Value, keys: &[&str]) -> Result<Option<bool>, Error> {
+    keys.iter()
+        .find_map(|key| payload.get(*key))
+        .map(|value| value.as_bool().ok_or(Error::Invalid))
+        .transpose()
+}
+
+fn optional_i32(payload: &Value, keys: &[&str]) -> Result<Option<i32>, Error> {
+    keys.iter()
+        .find_map(|key| payload.get(*key))
+        .map(|value| {
+            value
+                .as_i64()
+                .and_then(|n| i32::try_from(n).ok())
+                .ok_or(Error::Invalid)
+        })
+        .transpose()
+}
+
 fn group_settings(args: &Args<'_>) -> Result<GroupSettings, Error> {
     let payload = args.structured.as_ref().ok_or(Error::Invalid)?;
     if payload.as_object().is_none_or(|object| {
@@ -470,29 +601,103 @@ fn group_settings(args: &Args<'_>) -> Result<GroupSettings, Error> {
                         | "guildMessage"
                         | "inviteOnly"
                         | "guildInviteOnly"
+                        | "region"
+                        | "guildRegion"
+                        | "languageCode"
+                        | "guildLanguageCode"
+                        | "language"
+                        | "guildType"
+                        | "minimumSkillTier"
+                        | "minSkillTier"
                 )
             })
     }) {
         return Err(Error::Invalid);
     }
-    fn optional_text(payload: &Value, keys: &[&str]) -> Result<Option<String>, Error> {
-        keys.iter()
-            .find_map(|key| payload.get(*key))
-            .map(|value| value.as_str().map(str::to_owned).ok_or(Error::Invalid))
-            .transpose()
-    }
-    let invite_only = payload
-        .get("inviteOnly")
-        .or_else(|| payload.get("guildInviteOnly"))
-        .map(|value| value.as_bool().ok_or(Error::Invalid))
-        .transpose()?;
     Ok(GroupSettings {
         name: optional_text(payload, &["guildName", "name"])?,
         tag: optional_text(payload, &["guildTag", "tag"])?,
         motto: optional_text(payload, &["guildMessage", "motto"])?,
-        invite_only,
+        invite_only: optional_bool(payload, &["inviteOnly", "guildInviteOnly"])?,
         mode: None,
+        region: optional_text(payload, &["region", "guildRegion"])?,
+        language_code: optional_text(payload, &["guildLanguageCode", "languageCode", "language"])?,
+        guild_type: optional_text(payload, &["guildType"])?,
+        minimum_skill_tier: optional_i32(payload, &["minimumSkillTier", "minSkillTier"])?,
     })
+}
+
+fn is_known_region(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "na" | "eu" | "ea" | "sa" | "sea" | "sg" | "cn"
+    )
+}
+
+fn parse_create_team(args: &Args<'_>) -> Result<(String, GroupSettings), Error> {
+    if let Some(payload) = args.structured.as_ref() {
+        let name = args.text(0, &["name", "teamName"])?;
+        let settings = GroupSettings {
+            tag: optional_text(payload, &["tag", "teamTag"])?,
+            motto: optional_text(payload, &["motto", "teamMessage"])?,
+            invite_only: optional_bool(payload, &["inviteOnly", "teamInviteOnly"])?,
+            region: optional_text(payload, &["region", "teamRegion"])?,
+            ..Default::default()
+        };
+        return Ok((name, settings));
+    }
+    match args.entries {
+        [Value::String(name)] => Ok((name.clone(), GroupSettings::default())),
+        [Value::String(name), Value::String(tag)] => Ok((
+            name.clone(),
+            GroupSettings {
+                tag: Some(tag.clone()),
+                ..Default::default()
+            },
+        )),
+        [
+            Value::String(prefix),
+            Value::String(name),
+            Value::String(tag),
+        ] if prefix.is_empty() => {
+            if name.trim().is_empty() || tag.trim().is_empty() {
+                return Err(Error::Invalid);
+            }
+            Ok((
+                name.clone(),
+                GroupSettings {
+                    tag: Some(tag.clone()),
+                    ..Default::default()
+                },
+            ))
+        }
+        [Value::String(name), Value::String(tag), extra] => {
+            if name.trim().is_empty() {
+                return Err(Error::Invalid);
+            }
+            let mut settings = GroupSettings {
+                tag: Some(tag.clone()),
+                ..Default::default()
+            };
+            match extra {
+                Value::Null => {}
+                Value::Bool(invite_only) => settings.invite_only = Some(*invite_only),
+                Value::String(raw) => {
+                    let trimmed = raw.trim();
+                    if !trimmed.is_empty() {
+                        if is_known_region(trimmed) {
+                            settings.region = Some(trimmed.to_owned());
+                        } else {
+                            settings.motto = Some(raw.clone());
+                        }
+                    }
+                }
+                _ => return Err(Error::Invalid),
+            }
+            Ok((name.clone(), settings))
+        }
+        _ => Err(Error::Invalid),
+    }
 }
 
 pub(crate) enum Reply {
@@ -509,15 +714,9 @@ pub(crate) async fn dispatch(
 ) -> Result<Reply, Error> {
     let args = Args::new(params)?;
     let actor = profile.player_id;
-    let native_search = if method == RpcMethod::GuildSearch {
-        native_guild_page(&args)?
-    } else {
-        None
-    };
     let native_info = method == RpcMethod::QueryGuildInfo
         && matches!(args.entries, [Value::String(_), Value::Bool(true)]);
-    let native_empty = native_search.is_some()
-        || native_info
+    let native_empty = native_info
         || (args.entries.is_empty()
             && matches!(
                 method,
@@ -525,17 +724,11 @@ pub(crate) async fn dispatch(
                     | RpcMethod::QueryGuildInvites
                     | RpcMethod::QueryTeamInvites
             ));
-    match (method, args.entries) {
-        (RpcMethod::JoinGuild, [Value::String(group)]) if group.is_empty() => {
-            return Ok(Reply::Standalone(serde_json::to_value(Empty {})?));
-        }
-        (RpcMethod::CreateTeam, [Value::String(prefix), Value::String(a), Value::String(b)])
-            if prefix.is_empty() && !a.trim().is_empty() && !b.trim().is_empty() =>
-        {
-            // The two strings' roles and the original mutation outcome are unknown.
-            return Ok(Reply::Standalone(serde_json::to_value(Empty {})?));
-        }
-        _ => {}
+    if matches!(
+        (method, args.entries),
+        (RpcMethod::JoinGuild, [Value::String(group)]) if group.is_empty()
+    ) {
+        return Ok(Reply::Standalone(serde_json::to_value(Empty {})?));
     }
 
     let (action, view) = match method {
@@ -712,14 +905,17 @@ pub(crate) async fn dispatch(
             },
             View::Party,
         ),
-        RpcMethod::CreateTeam => (
-            Action::CreateGroup {
-                kind: GroupKind::Team,
-                name: args.text(0, &["name", "teamName"])?,
-                settings: Default::default(),
-            },
-            View::Team,
-        ),
+        RpcMethod::CreateTeam => {
+            let (name, settings) = parse_create_team(&args)?;
+            (
+                Action::CreateGroup {
+                    kind: GroupKind::Team,
+                    name,
+                    settings,
+                },
+                View::Team,
+            )
+        }
         RpcMethod::LeaveTeam => (
             Action::LeaveGroup {
                 kind: GroupKind::Team,
@@ -903,16 +1099,17 @@ pub(crate) async fn dispatch(
                 View::Guild,
             )
         }
-        RpcMethod::GuildSearch => (
-            match native_search {
-                Some(page) => Action::BrowseOpenGuilds { page },
-                None => Action::SearchGuilds {
-                    term: args.text(0, &["query", "name", "tag"])?,
-                    limit: 50,
-                },
-            },
-            View::GuildSearch,
-        ),
+        RpcMethod::GuildSearch => {
+            let (filter, empty_as_empty_object) = parse_guild_search(&args)?;
+            let nearest_guilds = community.search_guilds_filtered(filter).await?;
+            if empty_as_empty_object && nearest_guilds.is_empty() {
+                return Ok(Reply::Standalone(serde_json::to_value(Empty {})?));
+            }
+            return Ok(Reply::Standalone(serde_json::to_value(GuildSearch {
+                success: true,
+                nearest_guilds,
+            })?));
+        }
         RpcMethod::GetInventoryGroups | RpcMethod::GetEquipmentSlotInfo => {
             (Action::Inventory, View::Inventory)
         }
@@ -1008,10 +1205,8 @@ pub(crate) async fn dispatch(
     };
     if native_empty
         && (data.is_null()
-            || (matches!(
-                view,
-                View::GuildSearch | View::GuildInvites | View::TeamInvites
-            ) && array(&data, "items").is_empty())
+            || (matches!(view, View::GuildInvites | View::TeamInvites)
+                && array(&data, "items").is_empty())
             || (native_info && group_kind(&data) != Some(GroupKind::Guild)))
     {
         return Ok(Reply::Standalone(serde_json::to_value(Empty {})?));
@@ -1052,11 +1247,6 @@ pub(crate) async fn dispatch(
                 pending,
             })?)
         }
-        View::GuildSearch => Ok(serde_json::to_value(GuildSearch {
-            success: true,
-            nearest_guilds: Items::<halcyon_community::views::GuildListing>::deserialize(data)?
-                .items,
-        })?),
         View::Inventory => inventory(data),
         View::Quests => quests(data),
     }?;
@@ -1088,7 +1278,7 @@ enum PendingInvites {
 #[serde(rename_all = "camelCase")]
 struct GuildSearch {
     success: bool,
-    nearest_guilds: Vec<halcyon_community::views::GuildListing>,
+    nearest_guilds: Vec<GuildListingWithProgression>,
 }
 
 fn group_kind(value: &Value) -> Option<GroupKind> {
@@ -1345,5 +1535,283 @@ mod tests {
             call(&community, &guest, RpcMethod::StoreProcessIAP, None).await,
             Err(Error::Unsupported)
         ));
+    }
+
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct GuildCreateParams<'a> {
+        name: &'a str,
+        tag: &'a str,
+        motto: &'a str,
+        invite_only: bool,
+        region: &'a str,
+        guild_language_code: &'a str,
+        guild_type: &'a str,
+        minimum_skill_tier: i32,
+    }
+
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct GuildFilterParams<'a> {
+        page: u32,
+        minimum_skill_tier: i32,
+        min_num_members: u32,
+        max_num_members: u32,
+        guild_type: &'a str,
+        guild_language_code: &'a str,
+        region: &'a str,
+        guild_invite_only: bool,
+        name: &'a str,
+        tag: &'a str,
+    }
+
+    #[derive(Serialize)]
+    struct MatchSeat<'a> {
+        team: u8,
+        victory: bool,
+        hero: &'a str,
+    }
+
+    #[derive(Serialize)]
+    struct MatchResultPayload<'a> {
+        reason: &'a str,
+        players: BTreeMap<String, MatchSeat<'a>>,
+    }
+
+    #[tokio::test]
+    async fn guild_team_progression_three_arg_create_team_and_search_filters_persist() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("social-prog.sqlite");
+        let community = Community::open(&db_path).unwrap();
+        let captain = player("Captain");
+        let wingman = player("Wingman");
+        let scout = player("Scout");
+        for profile in [&captain, &wingman, &scout] {
+            community
+                .observe_player(profile.player_id, profile.name.clone(), true)
+                .await
+                .unwrap();
+        }
+
+        // 3-arg CreateTeam variants: ("", name, tag) and (name, tag, region) and (name, tag, bool).
+        let team_reply = match dispatch(
+            &community,
+            &captain,
+            RpcMethod::CreateTeam,
+            &[
+                Value::Null,
+                Value::String(String::new()),
+                Value::String("Aegis".into()),
+                Value::String("AEG".into()),
+            ],
+            None,
+        )
+        .await
+        .unwrap()
+        {
+            Reply::Standalone(v) | Reply::PlayerInfo(v) => v,
+        };
+        assert_eq!(team_reply["teamName"], "Aegis");
+        assert_eq!(team_reply["teamTag"], "AEG");
+        assert_eq!(team_reply["teamFame"], 0);
+        assert_eq!(team_reply["teamTier"], 0);
+
+        let team2 = match dispatch(
+            &community,
+            &scout,
+            RpcMethod::CreateTeam,
+            &[
+                Value::Null,
+                Value::String("Horizon".into()),
+                Value::String("HRZ".into()),
+                Value::String("eu".into()),
+            ],
+            None,
+        )
+        .await
+        .unwrap()
+        {
+            Reply::Standalone(v) | Reply::PlayerInfo(v) => v,
+        };
+        assert_eq!(team2["teamName"], "Horizon");
+        assert_eq!(team2["teamTag"], "HRZ");
+        assert_eq!(team2["region"], "eu");
+
+        assert!(matches!(
+            dispatch(
+                &community,
+                &wingman,
+                RpcMethod::CreateTeam,
+                &[
+                    Value::Null,
+                    Value::String(String::new()),
+                    Value::String("   ".into()),
+                    Value::String("TAG".into()),
+                ],
+                None,
+            )
+            .await,
+            Err(Error::Invalid)
+        ));
+
+        // Create two guilds with different region/language/type/skill-tier/privacy.
+        let g1 = call(
+            &community,
+            &captain,
+            RpcMethod::CreateGuild,
+            Some(
+                serde_json::to_value(GuildCreateParams {
+                    name: "Vanguard Prime",
+                    tag: "VGP",
+                    motto: "Ranked push",
+                    invite_only: false,
+                    region: "eu",
+                    guild_language_code: "DE",
+                    guild_type: "GUILD_TYPE_COMPETITIVE",
+                    minimum_skill_tier: 6,
+                })
+                .unwrap(),
+            ),
+        )
+        .await
+        .unwrap();
+        let g1_id = g1["guildUUID"].as_str().unwrap().to_owned();
+        call(
+            &community,
+            &wingman,
+            RpcMethod::JoinGuild,
+            Some(Value::String(g1_id.clone())),
+        )
+        .await
+        .unwrap();
+
+        call(
+            &community,
+            &scout,
+            RpcMethod::CreateGuild,
+            Some(
+                serde_json::to_value(GuildCreateParams {
+                    name: "Night Watch",
+                    tag: "NWT",
+                    motto: "Casual",
+                    invite_only: true,
+                    region: "na",
+                    guild_language_code: "EN",
+                    guild_type: "GUILD_TYPE_ANY",
+                    minimum_skill_tier: -2,
+                })
+                .unwrap(),
+            ),
+        )
+        .await
+        .unwrap();
+
+        // Simulate completed match involving captain (in g1 + Aegis team) and wingman (in g1).
+        let finish_payload = serde_json::to_value(MatchResultPayload {
+            reason: "completed",
+            players: BTreeMap::from([
+                (
+                    captain.player_id.to_string(),
+                    MatchSeat {
+                        team: 0,
+                        victory: true,
+                        hero: "Ringo",
+                    },
+                ),
+                (
+                    wingman.player_id.to_string(),
+                    MatchSeat {
+                        team: 0,
+                        victory: true,
+                        hero: "Ardan",
+                    },
+                ),
+            ]),
+        })
+        .unwrap();
+        community
+            .orm_transaction(move |db| {
+                halcyon_storage::ce_stats::record_match_finished(
+                    db,
+                    "room-guild-prog",
+                    Some("ranked_5v5"),
+                    &[captain.player_id.to_string(), wingman.player_id.to_string()],
+                    Some(&finish_payload),
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        let guild_info = call(
+            &community,
+            &captain,
+            RpcMethod::QueryGuildInfo,
+            Some(Value::String(g1_id.clone())),
+        )
+        .await
+        .unwrap();
+        assert_eq!(guild_info["guildFame"], 250);
+        assert_eq!(guild_info["guildXp"], 250);
+        assert_eq!(guild_info["guildLevel"], 3);
+        assert_eq!(guild_info["seasonChestLevel"], 2);
+
+        let team_info = call(&community, &captain, RpcMethod::QueryTeamInfo, None)
+            .await
+            .unwrap();
+        assert_eq!(team_info["teamFame"], 100);
+        assert_eq!(team_info["teamTier"], 1);
+
+        // Filtered GuildSearch matches Vanguard Prime with region/lang/type/tier/member-count/tag.
+        let search_eu = call(
+            &community,
+            &scout,
+            RpcMethod::GuildSearch,
+            Some(
+                serde_json::to_value(GuildFilterParams {
+                    page: 1,
+                    minimum_skill_tier: 5,
+                    min_num_members: 2,
+                    max_num_members: 10,
+                    guild_type: "GUILD_TYPE_COMPETITIVE",
+                    guild_language_code: "DE",
+                    region: "eu",
+                    guild_invite_only: false,
+                    name: "",
+                    tag: "vgp",
+                })
+                .unwrap(),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(search_eu["nearestGuilds"][0]["id"], g1_id);
+        assert_eq!(search_eu["nearestGuilds"][0]["fame"], 250);
+        assert_eq!(search_eu["nearestGuilds"][0]["seasonChestLevel"], 2);
+
+        // Private filter matches Night Watch.
+        let search_private = call(
+            &community,
+            &captain,
+            RpcMethod::GuildSearch,
+            Some(
+                serde_json::to_value(GuildFilterParams {
+                    page: 1,
+                    minimum_skill_tier: -2,
+                    min_num_members: 0,
+                    max_num_members: 50,
+                    guild_type: "GUILD_TYPE_ANY",
+                    guild_language_code: "EN",
+                    region: "na",
+                    guild_invite_only: true,
+                    name: "Night",
+                    tag: "",
+                })
+                .unwrap(),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(search_private["nearestGuilds"][0]["tag"], "NWT");
     }
 }
