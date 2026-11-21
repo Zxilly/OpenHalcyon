@@ -32,6 +32,7 @@ pub fn ensure_schema(db: &mut SqliteConnection) -> Result<()> {
         adopt_legacy_platform_schema(db, had_notifications, had_settlements)?;
         adopt_legacy_ce_match_stats(db)?;
         adopt_ranked_mmr_and_penalties(db)?;
+        adopt_social_chat_and_guild_progression(db)?;
         Ok(())
     })
 }
@@ -200,6 +201,50 @@ pub fn adopt_ranked_mmr_and_penalties(db: &mut SqliteConnection) -> Result<()> {
     db.batch_execute(
         "INSERT OR IGNORE INTO player_ratings(player) SELECT id FROM players;
          INSERT OR IGNORE INTO player_penalties(player) SELECT id FROM players;",
+    )?;
+    Ok(())
+}
+
+/// Idempotently ensure `chat_messages` and `group_progression` exist with all columns and legacy backfills.
+pub fn adopt_social_chat_and_guild_progression(db: &mut SqliteConnection) -> Result<()> {
+    db.batch_execute(include_str!(
+        "../migrations/2026-11-21-000008_social_chat_and_guild_progression/up.sql"
+    ))?;
+    for (column, definition) in [
+        ("room_jid", "TEXT NULL"),
+        ("sender", "TEXT NOT NULL DEFAULT ''"),
+        ("recipient", "TEXT NULL"),
+        ("stanza_type", "TEXT NOT NULL DEFAULT 'chat'"),
+        ("body", "TEXT NOT NULL DEFAULT ''"),
+        ("created_at_ms", "BIGINT NOT NULL DEFAULT 0"),
+        ("delivered", "INTEGER NOT NULL DEFAULT 0"),
+    ] {
+        if !has_column(db, "chat_messages", column)? {
+            db.batch_execute(&format!(
+                "ALTER TABLE chat_messages ADD COLUMN {column} {definition}"
+            ))?;
+        }
+    }
+    for (column, definition) in [
+        ("fame", "BIGINT NOT NULL DEFAULT 0"),
+        ("xp", "BIGINT NOT NULL DEFAULT 0"),
+        ("level", "INTEGER NOT NULL DEFAULT 1"),
+        ("season_chest_level", "INTEGER NOT NULL DEFAULT 1"),
+        ("tier", "INTEGER NOT NULL DEFAULT 0"),
+        ("region", "TEXT NOT NULL DEFAULT 'na'"),
+        ("language_code", "TEXT NOT NULL DEFAULT 'EN'"),
+        ("guild_type", "TEXT NOT NULL DEFAULT 'GUILD_TYPE_ANY'"),
+        ("minimum_skill_tier", "INTEGER NOT NULL DEFAULT -2"),
+        ("updated_at_ms", "BIGINT NOT NULL DEFAULT 0"),
+    ] {
+        if !has_column(db, "group_progression", column)? {
+            db.batch_execute(&format!(
+                "ALTER TABLE group_progression ADD COLUMN {column} {definition}"
+            ))?;
+        }
+    }
+    db.batch_execute(
+        "INSERT OR IGNORE INTO group_progression(group_id) SELECT id FROM community_groups;",
     )?;
     Ok(())
 }

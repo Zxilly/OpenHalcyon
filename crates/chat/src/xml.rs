@@ -1,7 +1,10 @@
 use crate::invalid;
 use quick_xml::{Reader, Writer, events::Event};
 use roxmltree::Document;
-use std::io;
+use std::{
+    io,
+    time::{SystemTime, UNIX_EPOCH},
+};
 use tokio::io::{AsyncRead, AsyncReadExt, BufReader, Take};
 
 pub(crate) const CLIENT: &str = "jabber:client";
@@ -10,10 +13,57 @@ pub(crate) const SASL: &str = "urn:ietf:params:xml:ns:xmpp-sasl";
 pub(crate) const STARTTLS: &str = "urn:ietf:params:xml:ns:xmpp-tls";
 pub(crate) const BIND: &str = "urn:ietf:params:xml:ns:xmpp-bind";
 pub(crate) const ROSTER: &str = "jabber:iq:roster";
+pub(crate) const PING: &str = "urn:xmpp:ping";
+pub(crate) const SESSION: &str = "urn:ietf:params:xml:ns:xmpp-session";
+pub(crate) const STANZAS: &str = "urn:ietf:params:xml:ns:xmpp-stanzas";
+pub(crate) const DISCO_INFO: &str = "http://jabber.org/protocol/disco#info";
+pub(crate) const DISCO_ITEMS: &str = "http://jabber.org/protocol/disco#items";
+pub(crate) const MUC: &str = "http://jabber.org/protocol/muc";
+pub(crate) const MUC_USER: &str = "http://jabber.org/protocol/muc#user";
+pub(crate) const DELAY: &str = "urn:xmpp:delay";
 const MAX_STANZA: u64 = 16 * 1024;
 
 pub(crate) fn escape(s: &str) -> String {
     quick_xml::escape::escape(s).into_owned()
+}
+
+pub(crate) fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+
+/// Convert Unix epoch milliseconds into XEP-0082 UTC ISO-8601 timestamp string.
+pub(crate) fn format_utc_ms(ms: i64) -> String {
+    let secs = ms.div_euclid(1000);
+    let millis = ms.rem_euclid(1000);
+    let days = secs.div_euclid(86_400);
+    let rem_secs = secs.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    let hour = rem_secs / 3600;
+    let minute = (rem_secs % 3600) / 60;
+    let second = rem_secs % 60;
+    if millis == 0 {
+        format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+    } else {
+        format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z")
+    }
+}
+
+/// Howard Hinnant's civil-from-days algorithm for proleptic Gregorian calendar dates.
+fn civil_from_days(days_since_epoch: i64) -> (i64, i64, i64) {
+    let z = days_since_epoch + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    let year = y + i64::from(m <= 2);
+    (year, m, d)
 }
 pub(crate) struct Input<R> {
     reader: Reader<Take<BufReader<R>>>,

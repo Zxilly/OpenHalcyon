@@ -78,6 +78,103 @@ impl Community {
         })
         .await
     }
+
+    /// Look up the player's community display handle.
+    pub async fn player_handle(&self, player: Uuid) -> Result<Option<String>> {
+        let id = player.to_string();
+        self.orm_read(move |db| {
+            Ok(players::table
+                .find(&id)
+                .select(players::handle)
+                .first::<String>(db)
+                .optional()?)
+        })
+        .await
+    }
+
+    /// Persist an offline 1v1 XMPP chat message (`delivered = 0`).
+    pub async fn persist_offline_chat_message(
+        &self,
+        sender: String,
+        recipient: String,
+        body: String,
+        created_at_ms: i64,
+    ) -> Result<i64> {
+        self.orm_transaction(move |db| {
+            Ok(halcyon_storage::social::persist_offline_chat_message(
+                db,
+                &sender,
+                &recipient,
+                &body,
+                created_at_ms,
+            )?)
+        })
+        .await
+    }
+
+    /// Fetch undelivered 1v1 XMPP chat messages for `recipient_player_id`.
+    pub async fn list_undelivered_chat_messages(
+        &self,
+        recipient_player_id: Uuid,
+        limit: i64,
+    ) -> Result<Vec<halcyon_storage::social::ChatMessageRow>> {
+        let id = recipient_player_id.to_string();
+        self.orm_read(move |db| {
+            Ok(halcyon_storage::social::list_undelivered_chat_messages(
+                db, &id, limit,
+            )?)
+        })
+        .await
+    }
+
+    /// Mark persisted offline 1v1 XMPP chat messages as delivered (`delivered = 1`).
+    pub async fn mark_chat_messages_delivered(
+        &self,
+        recipient_player_id: Uuid,
+        ids: Vec<i64>,
+    ) -> Result<usize> {
+        let id = recipient_player_id.to_string();
+        self.orm_transaction(move |db| {
+            Ok(halcyon_storage::social::mark_chat_messages_delivered(
+                db, &id, &ids,
+            )?)
+        })
+        .await
+    }
+
+    /// Persist a MUC `type='groupchat'` message in `chat_messages`.
+    pub async fn persist_room_chat_message(
+        &self,
+        room_jid: String,
+        sender: String,
+        body: String,
+        created_at_ms: i64,
+    ) -> Result<i64> {
+        self.orm_transaction(move |db| {
+            Ok(halcyon_storage::social::persist_room_chat_message(
+                db,
+                &room_jid,
+                &sender,
+                &body,
+                created_at_ms,
+            )?)
+        })
+        .await
+    }
+
+    /// Load recent MUC `type='groupchat'` messages for a room, oldest first.
+    pub async fn list_recent_room_messages(
+        &self,
+        room_jid: String,
+        limit: i64,
+    ) -> Result<Vec<halcyon_storage::social::ChatMessageRow>> {
+        self.orm_read(move |db| {
+            Ok(halcyon_storage::social::list_recent_room_messages(
+                db, &room_jid, limit,
+            )?)
+        })
+        .await
+    }
 }
 
 fn check_peer(db: &mut SqliteConnection, actor: &str, target: Uuid) -> Result<String> {

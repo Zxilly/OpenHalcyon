@@ -864,6 +864,7 @@ pub fn settle_match_ratings_and_penalties(
         f64::from(DEFAULT_MMR)
     };
 
+    let mut group_participants: Vec<(String, Option<bool>)> = Vec::new();
     for player in participants {
         let seat = payload.players.get(player);
         let outcome = extract_player_outcome(result, player);
@@ -878,6 +879,8 @@ pub fn settle_match_ratings_and_penalties(
         }
         if is_afk {
             apply_afk_penalty(db, player, now_ms)?;
+        } else {
+            group_participants.push((player.clone(), outcome.won));
         }
 
         let mut ratings = pre_ratings
@@ -986,6 +989,7 @@ pub fn settle_match_ratings_and_penalties(
         }
     }
 
+    crate::social::settle_match_group_progression(db, mode_kind, &group_participants, now_ms)?;
     Ok(())
 }
 

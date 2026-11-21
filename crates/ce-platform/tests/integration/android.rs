@@ -1292,10 +1292,6 @@ async fn captured_guild_team_and_metric_envelopes_preserve_local_permissions() {
             "queryGuildInfo",
             serde_json::to_value((&visitor, &absent, true)).unwrap(),
         ),
-        (
-            "createTeam",
-            serde_json::to_value((&visitor, "", "team", "tag")).unwrap(),
-        ),
         ("joinGuild", serde_json::to_value((&visitor, "")).unwrap()),
         (
             "recordMatchExperienceMetrics",
@@ -1319,6 +1315,28 @@ async fn captured_guild_team_and_metric_envelopes_preserve_local_permissions() {
         rpc(&router, RpcMethod::QueryTeamInfo.as_str(), (&visitor,)).await["returnValue"]["teamUUID"],
         Value::Null
     );
+    let native_team = rpc(
+        &router,
+        RpcMethod::CreateTeam.as_str(),
+        (&visitor, "", "team", "tag"),
+    )
+    .await;
+    assert_eq!(native_team["code"], 0);
+    assert!(
+        native_team["returnValue"]["teamUUID"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
+    assert_eq!(native_team["returnValue"]["teamName"], "team");
+    assert_eq!(native_team["returnValue"]["teamTag"], "tag");
+    assert_eq!(native_team["returnValue"]["teamFame"], 0);
+    assert_eq!(native_team["returnValue"]["teamTier"], 0);
+    let queried_team = rpc(&router, RpcMethod::QueryTeamInfo.as_str(), (&visitor,)).await;
+    assert_eq!(
+        queried_team["returnValue"]["teamUUID"],
+        native_team["returnValue"]["teamUUID"]
+    );
+    assert_eq!(queried_team["returnValue"]["teamName"], "team");
 
     let private = rpc(
         &router,
@@ -1424,10 +1442,11 @@ async fn captured_guild_team_and_metric_envelopes_preserve_local_permissions() {
     )
     .await;
     assert_eq!(join["returnValue"]["numMembers"], 2);
+    let team_creator = guest(&router).await;
     let created = rpc(
         &router,
         RpcMethod::CreateTeam.as_str(),
-        (&visitor, NamedRequest { name: "Local Team" }),
+        (&team_creator, NamedRequest { name: "Local Team" }),
     )
     .await;
     assert_eq!(created["returnValue"]["teamName"], "Local Team");

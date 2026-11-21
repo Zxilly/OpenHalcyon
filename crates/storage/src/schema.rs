@@ -487,6 +487,35 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    chat_messages (id) {
+        id -> BigInt,
+        room_jid -> Nullable<Text>,
+        sender -> Text,
+        recipient -> Nullable<Text>,
+        stanza_type -> Text,
+        body -> Text,
+        created_at_ms -> BigInt,
+        delivered -> Integer,
+    }
+}
+
+diesel::table! {
+    group_progression (group_id) {
+        group_id -> Text,
+        fame -> BigInt,
+        xp -> BigInt,
+        level -> Integer,
+        season_chest_level -> Integer,
+        tier -> Integer,
+        region -> Text,
+        language_code -> Text,
+        guild_type -> Text,
+        minimum_skill_tier -> Integer,
+        updated_at_ms -> BigInt,
+    }
+}
+
 diesel::joinable!(notification_events -> events (event_cursor));
 diesel::joinable!(federated_queue_members -> federated_queue (ticket));
 diesel::joinable!(federated_site_reports -> federated_queue (ticket));
@@ -498,6 +527,7 @@ diesel::joinable!(community_inventory -> community_items (item));
 diesel::joinable!(community_equipment -> community_items (item));
 diesel::joinable!(community_invites -> community_groups (group_id));
 diesel::joinable!(community_members -> community_groups (group_id));
+diesel::joinable!(group_progression -> community_groups (group_id));
 
 diesel::allow_tables_to_appear_in_same_query!(
     players,
@@ -550,4 +580,6 @@ diesel::allow_tables_to_appear_in_same_query!(
     ce_hero_matches,
     player_ratings,
     player_penalties,
+    chat_messages,
+    group_progression,
 );
