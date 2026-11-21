@@ -74,6 +74,7 @@ pub(crate) fn create_platform(
             .ok_or(Error::Config("manifest is missing returnValue"))
     };
     let community = halcyon_community::Community::open(database)?;
+    community.define_items_sync(&content::default_items())?;
     let meta = Meta::open(database)?;
     install_match_stats_hook(&app)?;
     Ok(Arc::new(Platform {
@@ -90,7 +91,7 @@ pub(crate) fn create_platform(
         community,
         meta,
         provider: None,
-        content: Default::default(),
+        content: content::Content::builtin_defaults(),
         peers: None,
         talents: talents::Catalog::parse(load(
             "official_getTalentsData.json",
@@ -110,18 +111,20 @@ pub(crate) fn attach_game_data(
     ))?;
     if let Some(data) = data.as_deref() {
         this.talents.add_supplement(data);
-        if !this.archived_manifests
-            && let Some(catalog) = data.cosmetics()
-        {
-            #[derive(Serialize)]
-            struct SkinManifest<'a> {
-                skins: &'a [halcyon_data::skins::OfficialSkin],
-                themes: &'a [halcyon_data::skins::Theme],
+        if let Some(catalog) = data.cosmetics() {
+            let cosmetic_items = this.content.merge_cosmetics(catalog);
+            this.community.define_items_sync(&cosmetic_items)?;
+            if !this.archived_manifests {
+                #[derive(Serialize)]
+                struct SkinManifest<'a> {
+                    skins: &'a [halcyon_data::skins::OfficialSkin],
+                    themes: &'a [halcyon_data::skins::Theme],
+                }
+                this.skins = Value::String(serde_json::to_string(&SkinManifest {
+                    skins: &catalog.official_skins,
+                    themes: &catalog.official_themes,
+                })?);
             }
-            this.skins = Value::String(serde_json::to_string(&SkinManifest {
-                skins: &catalog.official_skins,
-                themes: &catalog.official_themes,
-            })?);
         }
     }
     this.game_data = data;
@@ -264,6 +267,8 @@ async fn dispatch(s: &Platform, m: RpcMethod, params: &[Value]) -> Result<(Strin
         s.community
             .observe_player(profile.player_id, profile.name.clone(), true)
             .await?;
+        s.ensure_starter_heroes_if_enforced(profile.player_id)
+            .await?;
         let token = s
             .tokens
             .sign(profile.player_id, &guest.session_token, Scope::Session)?;
@@ -313,6 +318,7 @@ async fn dispatch(s: &Platform, m: RpcMethod, params: &[Value]) -> Result<(Strin
             s.community
                 .observe_player(id, profile.name.clone(), true)
                 .await?;
+            s.ensure_starter_heroes_if_enforced(id).await?;
             s.meta
                 .set(id, Preference::LastLogin, Value::from(now() as f64))
                 .await?;
@@ -640,7 +646,12 @@ impl Platform {
         profile: &PlayerProfile,
     ) -> Result<Value, Error> {
         let fields = self.meta.player_fields(profile.player_id).await?;
-        Ok(profile::player_info(profile, fields))
+        let entitlements = self.ownership_entitlements(profile.player_id).await?;
+        Ok(profile::player_info_with_entitlements(
+            profile,
+            fields,
+            entitlements,
+        ))
     }
 
     pub(crate) async fn start_session(
@@ -666,6 +677,7 @@ impl Platform {
         } else {
             self.meta.player_fields(p.player_id).await?
         };
+        let entitlements = self.ownership_entitlements(p.player_id).await?;
         let pending = fields.pending.with_defaults();
         let player_config = if projection == SessionProjection::Resume {
             Some(
@@ -695,7 +707,7 @@ impl Platform {
         Ok(serde_json::to_value(SessionBootstrap {
             state,
             player_uuid: p.player_id,
-            player_info: profile::player_info(p, fields),
+            player_info: profile::player_info_with_entitlements(p, fields, entitlements),
             handle: &p.name,
             platform_url: format!("https://{}", self.config.authority),
             region: "na",

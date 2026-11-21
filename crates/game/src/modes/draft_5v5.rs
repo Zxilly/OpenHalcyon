@@ -8,6 +8,7 @@ use halcyon_protocol::draft::{
     DraftAction, RankedDraftSeat, RankedDraftStatePacket, RankedWirePhase,
 };
 use halcyon_sim::{Kind, World};
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 const PHASE_DURATION_SECS: f32 = 30.0;
@@ -55,10 +56,125 @@ pub(crate) enum Draft5v5Error {
     HeroBanned,
     HeroAlreadyTaken,
     InvalidHero,
+    HeroNotOwned,
+    SkinNotOwned,
     SameTeamRequired,
     SeatNotLocked,
     NoPendingSwap,
     InvalidSwapTarget,
+}
+
+/// Per-seat hero and skin entitlements enforced when `enforce_ownership` is enabled.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct SeatEntitlements {
+    pub(crate) owned_heroes: BTreeSet<String>,
+    pub(crate) owned_skins: BTreeSet<u32>,
+}
+
+/// Authoritative draft hero and skin ownership configuration (`false` by default).
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct OwnershipPolicy {
+    pub(crate) enforce_ownership: bool,
+    pub(crate) free_hero_rotation: BTreeSet<String>,
+    pub(crate) seat_entitlements: BTreeMap<usize, SeatEntitlements>,
+}
+
+pub(crate) fn canonical_hero_id(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let trimmed = trimmed
+        .strip_prefix("hero:")
+        .unwrap_or(trimmed)
+        .strip_prefix('*')
+        .and_then(|s| s.strip_suffix('*'))
+        .unwrap_or(trimmed);
+    match trimmed {
+        "Krul" => "Hero009".to_owned(),
+        "Skaarf" => "Hero010".to_owned(),
+        "Rona" => "Hero016".to_owned(),
+        "Taka" => "Sayoc".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+pub(crate) fn default_skin_for(data: Option<&GameData>, hero_name: &str) -> u32 {
+    data.and_then(|d| d.indexed_skin(hero_name, None))
+        .unwrap_or_else(|| halcyon_data::skins::default_skin_hash(hero_name))
+}
+
+fn is_catalog_skin_for_hero(data: Option<&GameData>, hero_name: &str, skin_id: u32) -> bool {
+    if skin_id == 0 || skin_id == default_skin_for(data, hero_name) {
+        return true;
+    }
+    match data {
+        Some(d) => {
+            d.indexed_skin(hero_name, Some(skin_id)) == Some(skin_id)
+                || d.skin_names.iter().any(|name| {
+                    name.starts_with(&format!("{hero_name}_"))
+                        && halcyon_protocol::skin_hash(name) == skin_id
+                })
+        }
+        None => true,
+    }
+}
+
+impl OwnershipPolicy {
+    pub(crate) fn is_hero_usable(&self, seat: usize, hero_name: &str, is_bot: bool) -> bool {
+        if !self.enforce_ownership || is_bot {
+            return true;
+        }
+        let canon = canonical_hero_id(hero_name);
+        self.free_hero_rotation.contains(&canon)
+            || self
+                .free_hero_rotation
+                .iter()
+                .any(|h| canonical_hero_id(h) == canon)
+            || self.seat_entitlements.get(&seat).is_some_and(|ent| {
+                ent.owned_heroes.contains(&canon)
+                    || ent
+                        .owned_heroes
+                        .iter()
+                        .any(|h| canonical_hero_id(h) == canon)
+            })
+    }
+
+    pub(crate) fn is_skin_usable(
+        &self,
+        seat: usize,
+        hero_name: &str,
+        skin_id: u32,
+        is_bot: bool,
+        data: Option<&GameData>,
+    ) -> bool {
+        let default_skin = default_skin_for(data, hero_name);
+        if skin_id == 0
+            || skin_id == default_skin
+            || skin_id == halcyon_data::skins::default_skin_hash(hero_name)
+        {
+            return true;
+        }
+        if !self.enforce_ownership || is_bot {
+            return true;
+        }
+        self.seat_entitlements
+            .get(&seat)
+            .is_some_and(|ent| ent.owned_skins.contains(&skin_id))
+    }
+
+    pub(crate) fn sanitize_pick_skin(
+        &self,
+        seat: usize,
+        is_bot: bool,
+        pick: &mut Pick,
+        data: Option<&GameData>,
+    ) {
+        if self.enforce_ownership
+            && !is_bot
+            && !pick.name.is_empty()
+            && !self.is_skin_usable(seat, &pick.name, pick.skin, false, data)
+        {
+            pick.skin = default_skin_for(data, &pick.name);
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -97,6 +213,7 @@ pub(crate) struct Draft5v5 {
     pub(crate) swap_ready: [bool; 10],
     pub(crate) role_selectors: [Option<u8>; 10],
     pub(crate) step_started: Instant,
+    pub(crate) ownership: OwnershipPolicy,
 }
 
 impl Draft5v5 {
@@ -165,7 +282,12 @@ impl Draft5v5 {
             swap_ready: [false; 10],
             role_selectors: [None; 10],
             step_started: Instant::now(),
+            ownership: OwnershipPolicy::default(),
         })
+    }
+
+    pub(crate) fn configure_ownership(&mut self, ownership: OwnershipPolicy) {
+        self.ownership = ownership;
     }
 
     fn rebuild_schedule(&mut self, world: &World) {
@@ -381,7 +503,14 @@ impl Draft5v5 {
                 }
                 let name =
                     hero_name_for_template(data, hero_id).ok_or(Draft5v5Error::InvalidHero)?;
+                let is_bot = world.entities.get(seat).is_some_and(|e| e.bot);
+                if !self.ownership.is_hero_usable(seat, &name, is_bot) {
+                    return Err(Draft5v5Error::HeroNotOwned);
+                }
                 apply_hero_selection(seat, &name, hero_id, flags, world, picks, data)?;
+                if let Some(pick) = picks.get_mut(seat) {
+                    self.ownership.sanitize_pick_skin(seat, is_bot, pick, data);
+                }
                 Ok(DraftOutcome {
                     state_changed: true,
                     start_loading: false,
@@ -399,11 +528,29 @@ impl Draft5v5 {
                         echo: true,
                     });
                 }
+                let is_bot = world.entities.get(seat).is_some_and(|e| e.bot);
+                let current_template = world.entities.get(seat).map_or(0, |e| u32::from(e.type_id));
+                let current_hero = picks
+                    .get(seat)
+                    .filter(|p| !p.name.is_empty())
+                    .map(|p| p.name.clone())
+                    .or_else(|| hero_name_for_template(data, current_template))
+                    .unwrap_or_default();
+                if self.ownership.enforce_ownership && !is_bot {
+                    if current_hero.is_empty()
+                        || !self.ownership.is_hero_usable(seat, &current_hero, false)
+                    {
+                        return Err(Draft5v5Error::HeroNotOwned);
+                    }
+                    if let Some(pick) = picks.get_mut(seat) {
+                        self.ownership.sanitize_pick_skin(seat, false, pick, data);
+                    }
+                }
                 if self.mode == Draft5v5Mode::RankedBp {
                     if !self.active_pick_block().contains(&seat) {
                         return Err(Draft5v5Error::WrongTurn);
                     }
-                    let template_id = u32::from(world.entities[seat].type_id);
+                    let template_id = current_template;
                     if self.is_banned(template_id) {
                         return Err(Draft5v5Error::HeroBanned);
                     }
@@ -474,7 +621,29 @@ impl Draft5v5 {
                 let rejected = a == Some(swap.requester) && b == Some(swap.target);
                 self.pending_swap = None;
                 if !rejected {
+                    if self.ownership.enforce_ownership {
+                        let req_bot = world.entities.get(swap.requester).is_some_and(|e| e.bot);
+                        let tgt_bot = world.entities.get(swap.target).is_some_and(|e| e.bot);
+                        let req_new_hero = picks[swap.target].name.clone();
+                        let tgt_new_hero = picks[swap.requester].name.clone();
+                        if !self
+                            .ownership
+                            .is_hero_usable(swap.requester, &req_new_hero, req_bot)
+                            || !self
+                                .ownership
+                                .is_hero_usable(swap.target, &tgt_new_hero, tgt_bot)
+                        {
+                            return Err(Draft5v5Error::HeroNotOwned);
+                        }
+                    }
                     swap_seat_heroes(swap.requester, swap.target, world, picks, data);
+                    for seat_idx in [swap.requester, swap.target] {
+                        let is_bot = world.entities.get(seat_idx).is_some_and(|e| e.bot);
+                        if let Some(pick) = picks.get_mut(seat_idx) {
+                            self.ownership
+                                .sanitize_pick_skin(seat_idx, is_bot, pick, data);
+                        }
+                    }
                 }
                 Ok(DraftOutcome {
                     state_changed: true,
@@ -522,11 +691,35 @@ impl Draft5v5 {
                     echo: true,
                 })
             }
-            DraftAction::SelectSkin { .. } => Ok(DraftOutcome {
-                state_changed: true,
-                start_loading: false,
-                echo: true,
-            }),
+            DraftAction::SelectSkin { skin_id, .. } => {
+                let is_bot = world.entities.get(seat).is_some_and(|e| e.bot);
+                if self.ownership.enforce_ownership && !is_bot {
+                    let hero_name = picks.get(seat).map(|p| p.name.clone()).unwrap_or_default();
+                    if hero_name.is_empty()
+                        || !is_catalog_skin_for_hero(data, &hero_name, skin_id)
+                        || !self
+                            .ownership
+                            .is_skin_usable(seat, &hero_name, skin_id, false, data)
+                    {
+                        if let Some(pick) = picks.get_mut(seat) {
+                            pick.skin = default_skin_for(data, &hero_name);
+                        }
+                        return Err(Draft5v5Error::SkinNotOwned);
+                    }
+                    if let Some(pick) = picks.get_mut(seat) {
+                        pick.skin = if skin_id == 0 {
+                            default_skin_for(data, &hero_name)
+                        } else {
+                            skin_id
+                        };
+                    }
+                }
+                Ok(DraftOutcome {
+                    state_changed: true,
+                    start_loading: false,
+                    echo: true,
+                })
+            }
         }
     }
 
@@ -626,18 +819,39 @@ impl Draft5v5 {
                             seat < seats.len() && world.entities.get(seat).is_some_and(|e| !e.bot);
                         if !is_human {
                             let _ = lock_fallback_hero(
-                                seat, true, &self.bans, world, seats, picks, data,
+                                seat,
+                                FallbackPolicy {
+                                    bans: &self.bans,
+                                    ownership: &self.ownership,
+                                    unique_required: true,
+                                },
+                                world,
+                                seats,
+                                picks,
+                                data,
                             );
                             continue;
                         }
                         let tid = world.entities.get(seat).map_or(0, |e| u32::from(e.type_id));
+                        let hovered_name = picks
+                            .get(seat)
+                            .filter(|p| !p.name.is_empty())
+                            .map(|p| p.name.clone())
+                            .or_else(|| hero_name_for_template(data, tid));
                         let valid_hover = picks.get(seat).is_some_and(|p| p.selected)
                             && tid != 0
                             && !self.is_banned(tid)
-                            && !is_hero_locked_elsewhere(tid, seat, world, seats, picks);
+                            && !is_hero_locked_elsewhere(tid, seat, world, seats, picks)
+                            && (!self.ownership.enforce_ownership
+                                || hovered_name.as_deref().is_some_and(|n| {
+                                    self.ownership.is_hero_usable(seat, n, false)
+                                }));
                         if valid_hover {
                             seats[seat].locked = true;
                             picks[seat].locked = true;
+                            if let Some(pick) = picks.get_mut(seat) {
+                                self.ownership.sanitize_pick_skin(seat, false, pick, data);
+                            }
                         } else {
                             missing.push(seat);
                         }
@@ -650,7 +864,16 @@ impl Draft5v5 {
                         }
                         for seat in missing {
                             let _ = lock_fallback_hero(
-                                seat, true, &self.bans, world, seats, picks, data,
+                                seat,
+                                FallbackPolicy {
+                                    bans: &self.bans,
+                                    ownership: &self.ownership,
+                                    unique_required: true,
+                                },
+                                world,
+                                seats,
+                                picks,
+                                data,
                             );
                         }
                     }
@@ -672,12 +895,37 @@ impl Draft5v5 {
                         if seats[seat].locked {
                             continue;
                         }
-                        if picks.get(seat).is_some_and(|p| p.selected) {
+                        let is_bot = world.entities.get(seat).is_some_and(|e| e.bot);
+                        let tid = world.entities.get(seat).map_or(0, |e| u32::from(e.type_id));
+                        let hovered_name = picks
+                            .get(seat)
+                            .filter(|p| !p.name.is_empty())
+                            .map(|p| p.name.clone())
+                            .or_else(|| hero_name_for_template(data, tid));
+                        let usable_hover = picks.get(seat).is_some_and(|p| p.selected)
+                            && (!self.ownership.enforce_ownership
+                                || is_bot
+                                || hovered_name.as_deref().is_some_and(|n| {
+                                    self.ownership.is_hero_usable(seat, n, is_bot)
+                                }));
+                        if usable_hover {
                             seats[seat].locked = true;
                             picks[seat].locked = true;
+                            if let Some(pick) = picks.get_mut(seat) {
+                                self.ownership.sanitize_pick_skin(seat, is_bot, pick, data);
+                            }
                         } else {
                             let _ = lock_fallback_hero(
-                                seat, false, &self.bans, world, seats, picks, data,
+                                seat,
+                                FallbackPolicy {
+                                    bans: &self.bans,
+                                    ownership: &self.ownership,
+                                    unique_required: false,
+                                },
+                                world,
+                                seats,
+                                picks,
+                                data,
                             );
                         }
                     }
@@ -828,30 +1076,40 @@ fn resolve_private_swap_target(
     Ok(Some(idx))
 }
 
+struct FallbackPolicy<'a> {
+    bans: &'a [u32; 4],
+    ownership: &'a OwnershipPolicy,
+    unique_required: bool,
+}
+
 fn first_available_hero(
     seat: usize,
-    unique_required: bool,
-    bans: &[u32; 4],
+    policy: &FallbackPolicy<'_>,
     world: &World,
     seats: &[Seat],
     picks: &[Pick],
     data: Option<&GameData>,
 ) -> Option<(u32, String)> {
-    let is_valid = |tid: u32| -> bool {
-        !unique_required
-            || (!bans.contains(&tid) && !is_hero_locked_elsewhere(tid, seat, world, seats, picks))
+    let is_bot = world.entities.get(seat).is_none_or(|e| e.bot);
+    let is_valid = |tid: u32, hero: &str| -> bool {
+        (!policy.unique_required
+            || (!policy.bans.contains(&tid)
+                && !is_hero_locked_elsewhere(tid, seat, world, seats, picks)))
+            && policy.ownership.is_hero_usable(seat, hero, is_bot)
     };
     if let Some(d) = data {
         for hero in &d.hero_names {
             if let Some(tid) = d.type_id(hero).map(u32::from)
-                && is_valid(tid)
+                && is_valid(tid, hero)
             {
                 return Some((tid, hero.clone()));
             }
         }
     }
     let ringo_tid = u32::from(EntityTemplate::Ringo.as_raw());
-    if is_valid(ringo_tid) || data.is_none() {
+    if is_valid(ringo_tid, "Ringo")
+        || (data.is_none() && (!policy.ownership.enforce_ownership || is_bot))
+    {
         Some((ringo_tid, "Ringo".to_owned()))
     } else {
         None
@@ -860,14 +1118,13 @@ fn first_available_hero(
 
 fn lock_fallback_hero(
     seat: usize,
-    unique_required: bool,
-    bans: &[u32; 4],
+    policy: FallbackPolicy<'_>,
     world: &mut World,
     seats: &mut [Seat],
     picks: &mut [Pick],
     data: Option<&GameData>,
 ) -> Result<(), Draft5v5Error> {
-    let (tid, name) = first_available_hero(seat, unique_required, bans, world, seats, picks, data)
+    let (tid, name) = first_available_hero(seat, &policy, world, seats, picks, data)
         .ok_or(Draft5v5Error::InvalidHero)?;
     apply_hero_selection(seat, &name, tid, 0, world, picks, data)?;
     if let Some(s) = seats.get_mut(seat) {
@@ -1018,3 +1275,431 @@ fn swap_seat_heroes(
 #[cfg(test)]
 #[path = "draft_5v5_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod ownership_tests {
+    use super::*;
+    use crate::modes::draft_preferences::Preferences;
+    use halcyon_data::EntityTemplate;
+    use halcyon_protocol::skin_hash;
+    use halcyon_sim::World;
+    use std::sync::Arc;
+
+    fn test_data() -> Option<Arc<GameData>> {
+        let delivery = std::env::var_os("HALCYON_DELIVERY")?;
+        let extra = std::env::var_os("HALCYON_DATA_EXTRA");
+        GameData::load_with_extra(
+            std::path::Path::new(&delivery),
+            extra.as_deref().map(std::path::Path::new),
+        )
+        .ok()
+        .map(Arc::new)
+    }
+
+    fn setup_draft(
+        queue: KnownQueue,
+        humans: u8,
+        data: Option<&GameData>,
+    ) -> (Draft5v5, World, Vec<Seat>, Vec<Pick>) {
+        let mut world = World::new(7, humans);
+        let _ = world.assign_teams(&vec![0; usize::from(humans.min(5))]);
+        let _ = world.use_sovereigns_rise_5v5(data);
+        let hero_seats = world
+            .entities
+            .iter()
+            .take(10)
+            .filter(|e| e.kind == Kind::Hero)
+            .count();
+        let seats: Vec<Seat> = (0..hero_seats).map(|_| Seat::default()).collect();
+        let picks: Vec<Pick> = (0..hero_seats)
+            .map(|i| Pick {
+                preferences: Preferences::default(),
+                name: "Ringo".to_owned(),
+                skin: default_skin_for(data, "Ringo"),
+                selected: i >= usize::from(humans),
+                locked: i >= usize::from(humans),
+            })
+            .collect();
+        let draft = Draft5v5::for_room(Some(queue), &world).expect("5v5 draft state");
+        (draft, world, seats, picks)
+    }
+
+    #[test]
+    fn ownership_disabled_allows_open_heroes_and_skins() {
+        let data = test_data();
+        let (mut draft, mut world, mut seats, mut picks) =
+            setup_draft(KnownQueue::CasualFive, 10, data.as_deref());
+        assert!(!draft.ownership.enforce_ownership);
+
+        let ringo_tpl = u32::from(EntityTemplate::Ringo.as_raw());
+        draft
+            .handle_action(
+                0,
+                DraftAction::SelectHero {
+                    hero_id: ringo_tpl,
+                    flags: 0,
+                },
+                &mut world,
+                &mut seats,
+                &mut picks,
+                data.as_deref(),
+            )
+            .unwrap();
+        let custom_skin = skin_hash("Ringo_Skin_Shogun_T1");
+        draft
+            .handle_action(
+                0,
+                DraftAction::SelectSkin {
+                    skin_id: custom_skin,
+                    flags: 0,
+                },
+                &mut world,
+                &mut seats,
+                &mut picks,
+                data.as_deref(),
+            )
+            .unwrap();
+        draft
+            .handle_action(
+                0,
+                DraftAction::LockHero { confirm: 1 },
+                &mut world,
+                &mut seats,
+                &mut picks,
+                data.as_deref(),
+            )
+            .unwrap();
+        assert!(seats[0].locked);
+    }
+
+    #[test]
+    fn ownership_enabled_enforces_owned_rotation_and_skins() {
+        let data = test_data();
+        let (mut draft, mut world, mut seats, mut picks) =
+            setup_draft(KnownQueue::CasualFive, 2, data.as_deref());
+
+        let ringo_tpl = u32::from(EntityTemplate::Ringo.as_raw());
+        let owned_skin = skin_hash("Ringo_Skin_Shogun_T1");
+        let unowned_skin = skin_hash("Ringo_Skin_Bakuto_T1");
+        let mut seat_entitlements = BTreeMap::new();
+        seat_entitlements.insert(
+            0,
+            SeatEntitlements {
+                owned_heroes: BTreeSet::from(["Ringo".to_owned(), "Skaarf".to_owned()]),
+                owned_skins: BTreeSet::from([owned_skin]),
+            },
+        );
+        draft.configure_ownership(OwnershipPolicy {
+            enforce_ownership: true,
+            free_hero_rotation: BTreeSet::from(["Catherine".to_owned()]),
+            seat_entitlements,
+        });
+
+        // Seat 0 owns Ringo + Shogun skin, but not Bakuto skin.
+        draft
+            .handle_action(
+                0,
+                DraftAction::SelectHero {
+                    hero_id: ringo_tpl,
+                    flags: 0,
+                },
+                &mut world,
+                &mut seats,
+                &mut picks,
+                data.as_deref(),
+            )
+            .unwrap();
+        let err = draft
+            .handle_action(
+                0,
+                DraftAction::SelectSkin {
+                    skin_id: unowned_skin,
+                    flags: 0,
+                },
+                &mut world,
+                &mut seats,
+                &mut picks,
+                data.as_deref(),
+            )
+            .unwrap_err();
+        assert_eq!(err, Draft5v5Error::SkinNotOwned);
+        assert_eq!(picks[0].skin, default_skin_for(data.as_deref(), "Ringo"));
+
+        draft
+            .handle_action(
+                0,
+                DraftAction::SelectSkin {
+                    skin_id: owned_skin,
+                    flags: 0,
+                },
+                &mut world,
+                &mut seats,
+                &mut picks,
+                data.as_deref(),
+            )
+            .unwrap();
+        assert_eq!(picks[0].skin, owned_skin);
+
+        // Seat 1 owns nothing and Ringo is NOT in rotation -> SelectHero & direct LockHero reject.
+        let err = draft
+            .handle_action(
+                1,
+                DraftAction::SelectHero {
+                    hero_id: ringo_tpl,
+                    flags: 0,
+                },
+                &mut world,
+                &mut seats,
+                &mut picks,
+                data.as_deref(),
+            )
+            .unwrap_err();
+        assert_eq!(err, Draft5v5Error::HeroNotOwned);
+        let err = draft
+            .handle_action(
+                1,
+                DraftAction::LockHero { confirm: 1 },
+                &mut world,
+                &mut seats,
+                &mut picks,
+                data.as_deref(),
+            )
+            .unwrap_err();
+        assert_eq!(err, Draft5v5Error::HeroNotOwned);
+
+        // Bot seat (seat 2) bypasses ownership enforcement.
+        seats[2].locked = false;
+        draft
+            .handle_action(
+                2,
+                DraftAction::SelectHero {
+                    hero_id: ringo_tpl,
+                    flags: 0,
+                },
+                &mut world,
+                &mut seats,
+                &mut picks,
+                data.as_deref(),
+            )
+            .unwrap();
+
+        if let Some(d) = data.as_deref() {
+            // Seat 1 CAN pick weekly rotation hero Catherine, cannot pick unowned Koshka.
+            let catherine_tpl = u32::from(d.type_id("Catherine").unwrap());
+            let koshka_tpl = u32::from(d.type_id("Koshka").unwrap());
+            let skaarf_tpl = u32::from(d.type_id("Hero010").unwrap());
+
+            let err = draft
+                .handle_action(
+                    1,
+                    DraftAction::SelectHero {
+                        hero_id: koshka_tpl,
+                        flags: 0,
+                    },
+                    &mut world,
+                    &mut seats,
+                    &mut picks,
+                    Some(d),
+                )
+                .unwrap_err();
+            assert_eq!(err, Draft5v5Error::HeroNotOwned);
+
+            draft
+                .handle_action(
+                    1,
+                    DraftAction::SelectHero {
+                        hero_id: catherine_tpl,
+                        flags: 0,
+                    },
+                    &mut world,
+                    &mut seats,
+                    &mut picks,
+                    Some(d),
+                )
+                .unwrap();
+            assert_eq!(picks[1].name, "Catherine");
+
+            // Seat 0 owns Skaarf alias -> canonicalizes to Hero010 and permits picking Hero010.
+            draft
+                .handle_action(
+                    0,
+                    DraftAction::SelectHero {
+                        hero_id: skaarf_tpl,
+                        flags: 0,
+                    },
+                    &mut world,
+                    &mut seats,
+                    &mut picks,
+                    Some(d),
+                )
+                .unwrap();
+            assert_eq!(picks[0].name, "Hero010");
+        }
+    }
+
+    #[test]
+    fn ownership_enabled_ranked_swap_and_timeout_enforce_entitlements() {
+        let Some(data) = test_data() else {
+            return;
+        };
+        let (mut draft, mut world, mut seats, mut picks) =
+            setup_draft(KnownQueue::RankedFive, 10, Some(&data));
+        // Move past the 4 ban turns into Pick phase.
+        draft.phase = Draft5v5Phase::Pick { turn: 0 };
+
+        let ringo_tpl = u32::from(EntityTemplate::Ringo.as_raw());
+        let catherine_tpl = u32::from(data.type_id("Catherine").unwrap());
+        let koshka_tpl = u32::from(data.type_id("Koshka").unwrap());
+        let shogun = skin_hash("Ringo_Skin_Shogun_T1");
+
+        let mut seat_entitlements = BTreeMap::new();
+        for seat in 0..10 {
+            seat_entitlements.insert(
+                seat,
+                SeatEntitlements {
+                    owned_heroes: BTreeSet::from(["Catherine".to_owned(), "Koshka".to_owned()]),
+                    owned_skins: BTreeSet::new(),
+                },
+            );
+        }
+        // Seat 0 owns Ringo + Catherine + Shogun skin; seat 1 owns Ringo? Wait seat 1 is team 1; seat 2 is team 0!
+        // Put Ringo only on seat 0 initially, NOT on seat 2.
+        seat_entitlements
+            .get_mut(&0)
+            .unwrap()
+            .owned_heroes
+            .insert("Ringo".to_owned());
+        seat_entitlements
+            .get_mut(&0)
+            .unwrap()
+            .owned_skins
+            .insert(shogun);
+        draft.configure_ownership(OwnershipPolicy {
+            enforce_ownership: true,
+            free_hero_rotation: BTreeSet::new(),
+            seat_entitlements,
+        });
+
+        // Pre-populate Swap phase where seat 0 locked Ringo (Shogun skin) and seat 2 locked Catherine.
+        apply_hero_selection(
+            0,
+            "Ringo",
+            ringo_tpl,
+            0,
+            &mut world,
+            &mut picks,
+            Some(&data),
+        )
+        .unwrap();
+        picks[0].skin = shogun;
+        picks[0].locked = true;
+        seats[0].locked = true;
+        apply_hero_selection(
+            2,
+            "Catherine",
+            catherine_tpl,
+            0,
+            &mut world,
+            &mut picks,
+            Some(&data),
+        )
+        .unwrap();
+        picks[2].locked = true;
+        seats[2].locked = true;
+        for s in [1, 3, 4, 5, 6, 7, 8, 9] {
+            seats[s].locked = true;
+            picks[s].locked = true;
+        }
+        draft.phase = Draft5v5Phase::Swap;
+
+        draft
+            .handle_action(
+                0,
+                DraftAction::SwapRequest {
+                    first: 0,
+                    second: 2,
+                },
+                &mut world,
+                &mut seats,
+                &mut picks,
+                Some(&data),
+            )
+            .unwrap();
+        // Seat 2 does not own Ringo -> swap acceptance rejects cleanly.
+        let err = draft
+            .handle_action(
+                2,
+                DraftAction::SwapResponse {
+                    first: 2,
+                    second: 0,
+                },
+                &mut world,
+                &mut seats,
+                &mut picks,
+                Some(&data),
+            )
+            .unwrap_err();
+        assert_eq!(err, Draft5v5Error::HeroNotOwned);
+
+        // Grant Ringo (without Shogun skin) to seat 2 -> swap succeeds and seat 2 skin reverts to default!
+        draft
+            .ownership
+            .seat_entitlements
+            .get_mut(&2)
+            .unwrap()
+            .owned_heroes
+            .insert("Ringo".to_owned());
+        draft
+            .handle_action(
+                0,
+                DraftAction::SwapRequest {
+                    first: 0,
+                    second: 2,
+                },
+                &mut world,
+                &mut seats,
+                &mut picks,
+                Some(&data),
+            )
+            .unwrap();
+        draft
+            .handle_action(
+                2,
+                DraftAction::SwapResponse {
+                    first: 2,
+                    second: 0,
+                },
+                &mut world,
+                &mut seats,
+                &mut picks,
+                Some(&data),
+            )
+            .unwrap();
+        assert_eq!(picks[2].name, "Ringo");
+        assert_eq!(picks[2].skin, default_skin_for(Some(&data), "Ringo"));
+        assert_eq!(picks[0].name, "Catherine");
+
+        // Seat 3 owns Catherine, Koshka, and Adagio; even with Koshka banned and Catherine taken by
+        // seat 2, fallback picks Adagio and never falls back to unowned Ringo.
+        draft
+            .ownership
+            .seat_entitlements
+            .get_mut(&3)
+            .unwrap()
+            .owned_heroes
+            .insert("Adagio".to_owned());
+        seats[3].locked = false;
+        picks[3].locked = false;
+        picks[3].selected = false;
+        draft.bans[0] = koshka_tpl;
+        draft.dodges_on_timeout = false;
+        draft.phase = Draft5v5Phase::Pick { turn: 0 };
+        draft.pick_blocks = vec![vec![3]];
+        draft.step_started = Instant::now() - std::time::Duration::from_secs(40);
+        let outcome = draft.advance_timeout(&mut world, &mut seats, &mut picks, Some(&data));
+        assert_eq!(outcome, DraftTimeoutOutcome::Updated);
+        assert!(seats[3].locked);
+        assert_ne!(u32::from(world.entities[3].type_id), koshka_tpl);
+        assert!(draft.ownership.is_hero_usable(3, &picks[3].name, false));
+    }
+}

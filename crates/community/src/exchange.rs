@@ -1,6 +1,9 @@
 use crate::{
     Community, CommunityError, GroupKind, Result,
-    economy::store::{add_item, held},
+    economy::{
+        HERO_ITEM_PREFIX, SKIN_ITEM_PREFIX, hero_item_id, skin_item_id,
+        store::{add_item, held},
+    },
     orm::ensure_player,
     schema::{
         community_equipment as equipment, community_inventory as inventory,
@@ -24,6 +27,34 @@ pub struct Recipe {
 }
 
 impl Recipe {
+    /// Construct a one-time server-authoritative recipe unlocking a hero entitlement.
+    pub fn hero_unlock(hero_id: &str, currency: &str, cost: u32) -> Self {
+        Self {
+            cost: BTreeMap::from([(currency.to_owned(), cost)]),
+            reward: BTreeMap::from([(hero_item_id(hero_id), 1)]),
+            limit: Some(1),
+        }
+    }
+
+    /// Construct a one-time server-authoritative recipe unlocking a skin entitlement.
+    pub fn skin_unlock(skin_key: &str, currency: &str, cost: u32) -> Self {
+        Self {
+            cost: BTreeMap::from([(currency.to_owned(), cost)]),
+            reward: BTreeMap::from([(skin_item_id(skin_key), 1)]),
+            limit: Some(1),
+        }
+    }
+
+    fn is_paid_single_entitlement(&self) -> bool {
+        self.limit == Some(1)
+            && !self.cost.is_empty()
+            && !self.reward.is_empty()
+            && self.reward.iter().all(|(item, &count)| {
+                count == 1
+                    && (item.starts_with(HERO_ITEM_PREFIX) || item.starts_with(SKIN_ITEM_PREFIX))
+            })
+    }
+
     pub fn validate(&self) -> Result<()> {
         if self.reward.is_empty()
             || self.limit == Some(0)
@@ -138,6 +169,18 @@ impl Community {
                     return Err(CommunityError::Conflict("offer limit reached"));
                 }
             }
+            if recipe.is_paid_single_entitlement() {
+                let mut already_owned = true;
+                for item in recipe.reward.keys() {
+                    if held(db, &player, item)? == 0 {
+                        already_owned = false;
+                        break;
+                    }
+                }
+                if already_owned {
+                    return Err(CommunityError::Conflict("entitlement already owned"));
+                }
+            }
             for (item, cost) in &recipe.cost {
                 match held(db, &player, item)?.checked_sub(*cost) {
                     None => return Err(CommunityError::Conflict("insufficient inventory")),
@@ -171,5 +214,143 @@ impl Community {
             Ok(())
         })
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ItemDefinition;
+    use crate::economy::{hero_item_id, skin_item_id};
+
+    #[tokio::test]
+    async fn starter_heroes_and_hero_skin_unlock_recipes_enforce_single_ownership() {
+        let store = Community::open(":memory:".as_ref()).unwrap();
+        let player = Uuid::new_v4();
+        store
+            .observe_player(player, "StarterTester".into(), true)
+            .await
+            .unwrap();
+        store
+            .define_items(vec![
+                ItemDefinition {
+                    id: "silver".into(),
+                    slot: "currency".into(),
+                    name: "Silver".into(),
+                },
+                ItemDefinition {
+                    id: "essence".into(),
+                    slot: "currency".into(),
+                    name: "Essence".into(),
+                },
+                ItemDefinition {
+                    id: hero_item_id("Baron"),
+                    slot: "hero".into(),
+                    name: "Baron".into(),
+                },
+                ItemDefinition {
+                    id: skin_item_id("Ringo_Skin_Pirate"),
+                    slot: "skin".into(),
+                    name: "Ringo_Skin_Pirate".into(),
+                },
+            ])
+            .await
+            .unwrap();
+
+        let starters: Vec<String> = Community::DEFAULT_STARTER_HEROES
+            .iter()
+            .map(|h| (*h).to_owned())
+            .collect();
+        let first_grant = store
+            .ensure_starter_heroes(player, &starters)
+            .await
+            .unwrap();
+        assert_eq!(first_grant.len(), Community::DEFAULT_STARTER_HEROES.len());
+        let repeat_grant = store
+            .ensure_starter_heroes(player, &starters)
+            .await
+            .unwrap();
+        assert!(repeat_grant.is_empty());
+        assert!(store.has_hero(player, "Ringo").await.unwrap());
+        assert!(!store.has_hero(player, "Baron").await.unwrap());
+
+        store
+            .award_item(Uuid::new_v4(), player, "silver".into(), 10_000)
+            .await
+            .unwrap();
+        store
+            .award_item(Uuid::new_v4(), player, "essence".into(), 500)
+            .await
+            .unwrap();
+
+        // Attempting to buy an already-owned starter hero is rejected without debiting silver.
+        let ringo_buy = store
+            .redeem(
+                player,
+                "storeRequestPurchaseSKU".into(),
+                "hero:Ringo".into(),
+                [1; 32],
+                Recipe::hero_unlock("Ringo", "silver", 8_000),
+            )
+            .await;
+        assert!(matches!(ringo_buy, Err(CommunityError::Conflict(_))));
+        assert_eq!(
+            store.inventory_balances(player).await.unwrap()["silver"],
+            10_000
+        );
+
+        // Purchasing Baron succeeds once and is idempotent under the same receipt.
+        let baron_recipe = Recipe::hero_unlock("Baron", "silver", 8_000);
+        store
+            .redeem(
+                player,
+                "storeRequestPurchaseSKU".into(),
+                "hero:Baron".into(),
+                [2; 32],
+                baron_recipe.clone(),
+            )
+            .await
+            .unwrap();
+        store
+            .redeem(
+                player,
+                "storeRequestPurchaseSKU".into(),
+                "hero:Baron".into(),
+                [2; 32],
+                baron_recipe.clone(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            store.inventory_balances(player).await.unwrap()["silver"],
+            2_000
+        );
+        assert!(store.has_hero(player, "Baron").await.unwrap());
+
+        // Weaving an unowned skin works once and updates unlock projection.
+        let skin_recipe = Recipe::skin_unlock("Ringo_Skin_Pirate", "essence", 500);
+        store
+            .redeem(
+                player,
+                "weaveHeroSkin".into(),
+                "Ringo_Skin_Pirate".into(),
+                [3; 32],
+                skin_recipe.clone(),
+            )
+            .await
+            .unwrap();
+        assert!(store.has_skin(player, "Ringo_Skin_Pirate").await.unwrap());
+        assert!(
+            !store
+                .inventory_balances(player)
+                .await
+                .unwrap()
+                .contains_key("essence")
+        );
+
+        let unlocks = store.player_unlock_strings(player).await.unwrap();
+        assert!(unlocks.contains(&"*Baron*".to_owned()));
+        assert!(unlocks.contains(&"*Ringo*".to_owned()));
+        assert!(unlocks.contains(&"Ringo_Skin_Pirate".to_owned()));
     }
 }
