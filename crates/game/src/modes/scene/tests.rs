@@ -411,7 +411,8 @@ async fn solo_promotes_only_the_requesting_socket_and_reconnects_with_fog() {
             assert_eq!(
                 compact_structures,
                 [
-                    295, 297, 297, 297, 339, 339, 339, 340, 340, 340, 341, 341, 341
+                    295, 297, 297, 297, 339, 339, 339, 340, 340, 340, 341, 341, 341, 349, 349, 349,
+                    349, 349, 349, 349, 349, 350, 350, 350, 350, 351, 352,
                 ]
             );
         } else {
@@ -1597,4 +1598,97 @@ async fn enemy_turrets_2011_and_2012_spawn_compact_03f2_after_tick_zero() {
     }
     seen.sort_by_key(|row| row.0);
     assert_eq!(seen, [(2011, 340, 11, 2438.125), (2012, 340, 12, 2750.0)]);
+}
+
+#[tokio::test]
+async fn five_v_five_bots_solo_initializes_full_map_5v5_camps_and_042c_visibility() {
+    let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
+    let id = Uuid::new_v4();
+    let player = Uuid::new_v4();
+    rooms
+        .reserve(Reservation {
+            talent_levels: Vec::new(),
+            match_id: id,
+            players: vec![player],
+            teams: vec![0],
+            mode: "5v5_bots_solo".into(),
+            difficulty: None,
+        })
+        .unwrap();
+    let shared = rooms.room(id).unwrap();
+    let (tx, mut rx) = mpsc::channel(4096);
+    {
+        let mut r = shared.lock().unwrap();
+        r.admitted = true;
+        r.phase(crate::RoomPhase::Loading);
+        r.seats[0].preamble.observe(
+            &Message::known(crate::Opcode::RequestSceneSnapshot, [0; 6]),
+            1500,
+        );
+        r.seats[0].preamble.observe(
+            &Message::known(crate::Opcode::ConfirmSceneOwner, [0, 0, 5, 220, 1, 0]),
+            1500,
+        );
+        r.seats[0].preamble.observe(
+            &Message::known(crate::Opcode::SceneReadyConfirm, [0; 6]),
+            1500,
+        );
+        r.seats[0].peers[0] = Some(crate::Peer {
+            generation: 1,
+            tx,
+            stalled: watch::channel(false).0,
+        });
+        let opening = super::solo_opening(&mut r, 0).unwrap();
+        assert!(!opening.is_empty());
+        super::initial_structures(&mut r);
+        assert!(
+            r.world.is_5v5_enabled(),
+            "5v5_bots_solo must initialize Map5v5State instead of bare solo mid lane"
+        );
+        assert!(
+            r.world.ghostwing_status().is_some() && r.world.blackclaw_status().is_some(),
+            "Map5v5State must initialize Ghostwing and Blackclaw pits"
+        );
+        assert_eq!(r.world.camp_5v5_declarations().len(), 14);
+        r.seats[0].control_world = true;
+        r.seats[0].world_actor_written = true;
+        r.phase(crate::RoomPhase::Running);
+    }
+
+    // Advance past 35s (CAMP_SPAWN_TICK) camp spawn time and observe 0x042C CampVisibility + camp actors.
+    for _ in 0..=halcyon_sim::map_5v5::CAMP_SPAWN_TICK + 2 {
+        shared.lock().unwrap().tick();
+    }
+
+    let mut camp_vis_count = 0usize;
+    let mut marker_spawns = 0usize;
+    while let Ok(d) = rx.try_recv() {
+        for m in d.into_records() {
+            if m.opcode == crate::wire_opcode::CampVisibility {
+                camp_vis_count += 1;
+            }
+            if m.is(crate::Opcode::EntitySpawn) && m.body.len() == 122 {
+                let tpl = u32::from_be_bytes(m.body[..4].try_into().unwrap());
+                if matches!(tpl, 349..=352) {
+                    marker_spawns += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(
+        marker_spawns, 14,
+        "initial_structures must declare all 14 camp & boss markers"
+    );
+    assert!(
+        camp_vis_count >= 12,
+        "expected 0x042C camp visibility updates for all 12 ordinary camps, got {camp_vis_count}"
+    );
+    let r = shared.lock().unwrap();
+    let camp_neutrals = r
+        .world
+        .entities
+        .iter()
+        .filter(|e| e.kind == halcyon_sim::Kind::Neutral && e.hp > 0.)
+        .count();
+    assert_eq!(camp_neutrals, 18);
 }

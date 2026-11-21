@@ -85,6 +85,17 @@ pub(crate) struct PassiveRules {
     pub lifespring_heal_pct: f32,
     pub lifespring_ooc_ticks: u64,
     pub metal_jacket_basic_reduction: f32,
+    pub ironguard_range: f32,
+    pub ironguard_heal: f32,
+    pub ironguard_energy: f32,
+    pub ironguard_gold_share: u32,
+    pub ironguard_hp_regen: f32,
+    pub ironguard_energy_regen: f32,
+    pub warmail_slice_low: f32,
+    pub warmail_slice_high: f32,
+    pub warmail_vamp: f32,
+    pub warmail_max: f32,
+    pub warmail_cooldown: u64,
 }
 
 impl Default for PassiveRules {
@@ -161,6 +172,17 @@ impl Default for PassiveRules {
             lifespring_heal_pct: 0.015,
             lifespring_ooc_ticks: 5 * TICK_HZ,
             metal_jacket_basic_reduction: 0.15,
+            ironguard_range: 14.0,
+            ironguard_heal: 75.0,
+            ironguard_energy: 10.0,
+            ironguard_gold_share: 15,
+            ironguard_hp_regen: 2.5,
+            ironguard_energy_regen: 1.5,
+            warmail_slice_low: 0.12,
+            warmail_slice_high: 0.12,
+            warmail_vamp: 0.5,
+            warmail_max: 300.0,
+            warmail_cooldown: 3 * TICK_HZ / 2,
         }
     }
 }
@@ -418,6 +440,36 @@ impl PassiveRules {
             && let Some(v) = opt_frac(it.passive_value("BASIC_ATTACK_REDUCTION"))?
         {
             r.metal_jacket_basic_reduction = v;
+        }
+        if let Some(it) = cat.item("Item_IronguardContract") {
+            use halcyon_data::items::ItemTuning as T;
+            if let Some(v) = opt_pos(it.passive_value(T::TankHealRange.key()))? {
+                r.ironguard_range = v;
+            }
+            if let Some(v) = opt_pos(it.passive_value(T::Heal.key()))? {
+                r.ironguard_heal = v;
+            }
+            if let Some(v) = opt_pos(it.passive_value(T::Recharge.key()))? {
+                r.ironguard_energy = v;
+            }
+        }
+        if let Some(it) = cat.item("Item_Warmail") {
+            use halcyon_data::items::ItemTuning as T;
+            if let Some(v) = opt_frac(it.passive_value(T::SliceLow.key()))? {
+                r.warmail_slice_low = v;
+            }
+            if let Some(v) = opt_frac(it.passive_value(T::SliceHigh.key()))? {
+                r.warmail_slice_high = v;
+            }
+            if let Some(v) = opt_frac(it.passive_value(T::Vamp.key()))? {
+                r.warmail_vamp = v;
+            }
+            if let Some(v) = opt_pos(it.passive_value(T::Max.key()))? {
+                r.warmail_max = v;
+            }
+            if let Some(v) = opt_ticks(it.passive_value("COOLDOWN"))? {
+                r.warmail_cooldown = v;
+            }
         }
         Ok(r)
     }
@@ -716,6 +768,43 @@ pub(crate) fn on_damage_landed(room: &mut Room<'_>, ctx: DamageContext, events: 
                 });
             }
         }
+
+        // Warmail passive retaliation & vamp on incoming hero damage (1.5s cooldown).
+        if hp_loss > 0.
+            && target_alive
+            && matches!(origin, DamageOrigin::BasicAttack | DamageOrigin::Ability)
+            && room.entities[target_idx].has_item(BasicItem::Warmail)
+            && room.entities[target_idx]
+                .rt()
+                .is_none_or(|rt| tick >= rt.warmail_ready)
+        {
+            let target_id = room.entities[target_idx].id;
+            let target_level = room.entities[target_idx].level;
+            let target_pierce = room.entities[target_idx].item_stats.shield_pierce;
+            let attacker_max_hp = room.entities[si].max_hp;
+            let attacker_shield = room.entities[si].stats.shield;
+            let slice = level_lerp(
+                rules.warmail_slice_low,
+                rules.warmail_slice_high,
+                target_level,
+            );
+            let raw = (attacker_max_hp * slice).min(rules.warmail_max);
+            let dmg = crate::items::shop::mitigated(raw, attacker_shield, target_pierce);
+            room.entities[target_idx].rt_mut().warmail_ready = tick + rules.warmail_cooldown;
+            let before = room.entities[si].hp;
+            room.hurt_item(
+                target_id,
+                target_team,
+                si,
+                dmg,
+                DamageSchool::Crystal,
+                events,
+            );
+            let dealt = (before - room.entities[si].hp).max(0.);
+            if dealt > 0. && room.entities[target_idx].hp > 0. {
+                room.heal(target_id, target_idx, dealt * rules.warmail_vamp, events);
+            }
+        }
     }
 
     // 2. Attacker triggers (Hero vs enemy).
@@ -892,6 +981,14 @@ pub(crate) fn on_damage_landed(room: &mut Room<'_>, ctx: DamageContext, events: 
                 room.heal(src, si, heal_amount, events);
             }
         }
+    }
+
+    // Ironguard Contract: nearby ally lane/jungle kill sustain + gold share.
+    if matches!(target_kind, Kind::Minion | Kind::Neutral)
+        && room.entities[target_idx].hp <= 0.
+        && hp_loss > 0.
+    {
+        trigger_ironguard_contract_on_kill(room, si, target_idx, &rules, events);
     }
 }
 
@@ -1082,6 +1179,61 @@ pub(crate) fn on_basic_hit(
     0.
 }
 
+fn trigger_ironguard_contract_on_kill(
+    room: &mut Room<'_>,
+    killer_idx: usize,
+    victim_idx: usize,
+    rules: &PassiveRules,
+    events: &mut Vec<Event>,
+) {
+    let killer = &room.entities[killer_idx];
+    let victim = &room.entities[victim_idx];
+    if killer.kind != Kind::Hero
+        || killer.hp <= 0.
+        || victim.team == killer.team
+        || !matches!(victim.kind, Kind::Minion | Kind::Neutral)
+        || victim.hp > 0.
+    {
+        return;
+    }
+    let killer_team = killer.team;
+    let killer_id = killer.id;
+    let kill_pos = victim.position;
+    let killer_pos = killer.position;
+    let holder_idx = room.entities.iter().position(|e| {
+        e.kind == Kind::Hero
+            && e.team == killer_team
+            && e.id != killer_id
+            && e.hp > 0.
+            && e.has_item(BasicItem::IronguardContract)
+            && (e.position.dist(kill_pos) <= rules.ironguard_range
+                || e.position.dist(killer_pos) <= rules.ironguard_range)
+    });
+    let Some(hj) = holder_idx else {
+        return;
+    };
+    let holder_id = room.entities[hj].id;
+    for recipient_idx in [hj, killer_idx] {
+        let recipient = &mut room.entities[recipient_idx];
+        recipient.energy = (recipient.energy + rules.ironguard_energy).min(recipient.max_energy);
+        room.heal(holder_id, recipient_idx, rules.ironguard_heal, events);
+    }
+    if rules.ironguard_gold_share > 0 {
+        room.entities[hj].gold += rules.ironguard_gold_share;
+        if let Some(seat) = holder_id
+            .checked_sub(1)
+            .and_then(|s| usize::try_from(s).ok())
+            && let Some(score) = room.state.scores.get_mut(seat)
+        {
+            score.gold_income.lane_proximity_awards += u64::from(rules.ironguard_gold_share);
+        }
+        events.push(Event::GoldAward {
+            id: holder_id,
+            amount: rules.ironguard_gold_share,
+        });
+    }
+}
+
 pub(crate) fn advance_passives(room: &mut Room<'_>, events: &mut Vec<Event>) {
     let tick = room.state.tick;
     let rules = room.state.shop.effect_rules.passive;
@@ -1239,6 +1391,16 @@ pub(crate) fn advance_passives(room: &mut Room<'_>, events: &mut Vec<Event>) {
                 if drop_now {
                     adjust_de_stacks(&mut room.entities[i], new_stacks, rules.de_cp_per_stack);
                 }
+            }
+        }
+
+        // Ironguard Contract ambient health & energy regen.
+        if room.entities[i].has_item(BasicItem::IronguardContract) {
+            let e = &mut room.entities[i];
+            e.energy = (e.energy + rules.ironguard_energy_regen * dt).min(e.max_energy);
+            if e.hp < e.max_hp {
+                let id = e.id;
+                room.heal(id, i, rules.ironguard_hp_regen * dt, events);
             }
         }
 

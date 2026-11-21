@@ -139,7 +139,7 @@ impl VisionDevice {
         self
     }
 }
-#[derive(Default, Clone, Copy, Serialize)]
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct Charges {
     spent: u8,
     next: u64,
@@ -217,7 +217,7 @@ impl Room<'_> {
                     VisionDeviceKind::Flare => v.point.dist(p) <= flare_radius,
                     VisionDeviceKind::ScoutCam => {
                         v.point.dist(p) <= 10.
-                            && self.layout.clear(v.point, p)
+                            && (self.is_5v5_enabled() || self.layout.clear(v.point, p))
                             && self
                                 .native_navigation
                                 .as_ref()
@@ -225,7 +225,7 @@ impl Room<'_> {
                     }
                     VisionDeviceKind::ScoutTrap => {
                         v.point.dist(p) <= self.shop.vision.sight
-                            && self.layout.clear(v.point, p)
+                            && (self.is_5v5_enabled() || self.layout.clear(v.point, p))
                             && self
                                 .native_navigation
                                 .as_ref()
@@ -246,22 +246,62 @@ impl Room<'_> {
         {
             return Err("vision deployment unavailable");
         }
+        if crate::items::actives::is_item_silenced(&self.entities[i], self.state.tick) {
+            return Err("items silenced");
+        }
         let hero = &self.entities[i];
         let active_rules = self.shop.effect_rules.active;
         let (kind, point) = if let Some(p) = point {
-            if !matches!(self.layout, Layout::Aral { .. }) || i >= 6 {
+            let is_aral = matches!(self.layout, Layout::Aral { .. }) && i < 6;
+            let is_5v5 =
+                matches!(self.layout, Layout::SoloMid { .. }) && self.is_5v5_enabled() && i < 10;
+            if !is_aral && !is_5v5 {
                 return Err("vision deployment unavailable");
             }
-            let slots = hero
-                .aral_inventory
-                .as_ref()
-                .ok_or("ARAL inventory unavailable")?;
-            if !slots.slots().iter().flatten().any(|s| {
-                s.instance == instance && s.template == AralStarter::VisionTotem.grant().template
-            }) {
-                return Err("vision totem not held");
+            let holds_scout_pak = hero
+                .inventory
+                .iter()
+                .any(|s| s.instance == instance && s.kind == BasicItem::ScoutPak);
+            if is_aral {
+                let holds_totem = hero.aral_inventory.as_ref().is_some_and(|slots| {
+                    slots.slots().iter().flatten().any(|s| {
+                        s.instance == instance
+                            && s.template == AralStarter::VisionTotem.grant().template
+                    })
+                });
+                if !holds_totem && !holds_scout_pak {
+                    if hero.aral_inventory.is_none() {
+                        return Err("ARAL inventory unavailable");
+                    }
+                    return Err("vision totem not held");
+                }
+            } else {
+                let holds_5v5_vision = instance == AralStarter::VisionTotem.grant().instance
+                    || hero.inventory.iter().any(|s| {
+                        s.instance == instance
+                            && matches!(
+                                s.kind,
+                                BasicItem::ScoutPak
+                                    | BasicItem::ScoutTuff
+                                    | BasicItem::SuperScout2000
+                            )
+                    });
+                if !holds_5v5_vision {
+                    return Err("vision totem not held");
+                }
             }
-            if !self.layout.walkable(p)
+            let walkable = if !p.x.is_finite() || !p.y.is_finite() {
+                false
+            } else if is_5v5 {
+                crate::maps::sovereigns_5v5::in_5v5_bounds(p)
+                    && self
+                        .native_navigation
+                        .as_ref()
+                        .is_none_or(|nav| nav.can_project(p))
+            } else {
+                self.layout.walkable(p)
+            };
+            if !walkable
                 || hero.position.dist(p) > self.shop.vision.reach
                 || self
                     .native_navigation
@@ -311,7 +351,11 @@ impl Room<'_> {
             VisionDeviceKind::ScoutCam => {
                 let period = (180 * TICK_HZ).saturating_sub(cd_reduction);
                 let max_charges = vision_rules.charges.saturating_add(bonus_charges);
-                let c = &mut self.state.vision_charges[i];
+                let c = if let Some(c) = self.state.vision_charges.get_mut(i) {
+                    c
+                } else {
+                    &mut self.entities[i].rt_mut().scout_cam_charges
+                };
                 c.recharge_with_period(tick, period);
                 if c.spent >= max_charges {
                     return Err("no scout cam charge");
@@ -320,7 +364,9 @@ impl Room<'_> {
                     c.next = tick + period;
                 }
                 c.spent += 1;
-                self.state.scores[i].scout_cam_uses += 1;
+                if let Some(score) = self.state.scores.get_mut(i) {
+                    score.scout_cam_uses += 1;
+                }
                 device_expires = tick + vision_rules.life + bonus_lifespan;
             }
             VisionDeviceKind::ScoutTrap => {
@@ -639,5 +685,91 @@ mod tests {
         assert!(w.vision_devices().len() == 0);
         assert_eq!(w.entities[enemy].status.reveal_until, 166);
         assert_eq!(w.entities[0].status.reveal_until, 0);
+    }
+
+    #[test]
+    fn five_v_five_scout_cam_deploys_across_all_10_seats_with_modifiers() {
+        let mut w = World::new(31, 10);
+        w.assign_teams(&[0, 0, 0, 0, 0, 1, 1, 1, 1, 1]).unwrap();
+        w.use_sovereigns_rise_5v5(None).unwrap();
+        w.use_catalog_store(halcyon_data::items::StoreSettings::Five);
+        for seat in 0..10 {
+            w.entities[seat].gold = 10_000;
+        }
+
+        // Seat 8 (index 8 >= 6) deploys native VisionTotem (2001) at pit/river within reach.
+        let p8 = Position { x: 2.0, y: 20.0 };
+        w.entities[8].position = p8;
+        let deploy_p8 = Position { x: 6.0, y: 20.0 };
+        w.command(
+            w.entities[8].id,
+            Command::DeployVisionTotem {
+                instance: AralStarter::VisionTotem.grant().instance,
+                point: deploy_p8,
+            },
+        )
+        .unwrap();
+        w.command(
+            w.entities[8].id,
+            Command::DeployVisionTotem {
+                instance: AralStarter::VisionTotem.grant().instance,
+                point: deploy_p8,
+            },
+        )
+        .unwrap();
+        // Base 2 charges exhausted for seat 8 until ScoutPak or recharge.
+        assert!(
+            w.command(
+                w.entities[8].id,
+                Command::DeployVisionTotem {
+                    instance: AralStarter::VisionTotem.grant().instance,
+                    point: deploy_p8,
+                }
+            )
+            .is_err()
+        );
+        assert!(w.device_sight(1, deploy_p8));
+        assert!(!w.device_sight(0, deploy_p8));
+
+        // Reach limit still enforced on 5v5.
+        assert!(
+            w.command(
+                w.entities[0].id,
+                Command::DeployVisionTotem {
+                    instance: AralStarter::VisionTotem.grant().instance,
+                    point: Position { x: 0.0, y: 0.0 },
+                }
+            )
+            .is_err()
+        );
+
+        // Seat 9 buys ScoutPak at base, granting +1 max charge and activating ScoutCam directly.
+        let id9 = w.entities[9].id;
+        let pak = w.purchase(id9, BasicItem::ScoutPak).unwrap().granted;
+        w.entities[9].position = Position { x: -10.0, y: 20.0 };
+        for offset in [1.0, 2.0, 3.0] {
+            let pt = Position {
+                x: -10.0 + offset,
+                y: 20.0,
+            };
+            w.command(
+                id9,
+                Command::ActivateItem {
+                    instance: pak.instance,
+                    target: crate::ItemTarget::Point(pt),
+                },
+            )
+            .unwrap();
+        }
+        assert!(
+            w.command(
+                id9,
+                Command::ActivateItem {
+                    instance: pak.instance,
+                    target: crate::ItemTarget::Point(Position { x: -6.0, y: 20.0 }),
+                }
+            )
+            .is_err()
+        );
     }
 }

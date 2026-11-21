@@ -42,6 +42,15 @@ fn point(index: usize, team: u8, side: i8) -> Position {
     }
 }
 
+pub(crate) fn armory_id_for_lane(team: u8, side: i8) -> u32 {
+    let lane_offset = match side {
+        -1 => 0,
+        0 => 1,
+        _ => 2,
+    };
+    501 + 3 * u32::from(team) + lane_offset
+}
+
 pub(crate) fn anchor(team: u8, side: i8) -> Position {
     point(0, team, side)
 }

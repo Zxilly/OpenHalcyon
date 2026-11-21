@@ -251,6 +251,9 @@ pub(crate) fn solo_inner_towers() -> [Stats; 2] {
 
 impl Room<'_> {
     /// The native Solo replay has three staggered lanes for each team.
+    /// Once an enemy lane armory is destroyed, every allied wave in that lane
+    /// upgrades its siege slot to a Super Minion (`MinionCaptain5v5`), with a
+    /// second Captain when all three opposing armories are down.
     pub(crate) fn spawn_solo_mid_wave(&mut self, events: &mut Vec<Event>) {
         let Some(elapsed) = self.tick.checked_sub(19 * TICK_HZ) else {
             return;
@@ -260,31 +263,53 @@ impl Room<'_> {
             return;
         }
         let wave = elapsed / (25 * TICK_HZ) + 1;
-        let lineup = if wave.is_multiple_of(4) {
-            [4, 4, 5, 5, 7]
-        } else {
-            [4, 4, 6, 5, 5]
-        };
-        let Some(&stat) = lineup.get((offset / TICK_HZ) as usize) else {
+        let slot = (offset / TICK_HZ) as usize;
+        if slot >= 5 {
             return;
-        };
+        }
         for team in 0..2 {
-            let id = self.spawn(team, Kind::Minion, stat, self.layout.wave(team, 0), false);
+            let enemy_team = 1 - team;
+            let all_enemy_armories_down = self.living_armories(enemy_team) == 0;
+            let mid_armory = crate::maps::solo_side::armory_id_for_lane(enemy_team, 0);
+            let mid_super = self
+                .index(mid_armory)
+                .is_some_and(|idx| self.entities[idx].hp <= 0.);
+            let mid_lineup = if all_enemy_armories_down && mid_super {
+                [4, 4, 7, 5, 7]
+            } else if mid_super || wave.is_multiple_of(4) {
+                [4, 4, 5, 5, 7]
+            } else {
+                [4, 4, 6, 5, 5]
+            };
+            let id = self.spawn(
+                team,
+                Kind::Minion,
+                mid_lineup[slot],
+                self.layout.wave(team, 0),
+                false,
+            );
             events.push(Event::Spawn { id });
         }
-        let slot = (offset / TICK_HZ) as usize;
         if slot < 4 {
-            let side_stat = if wave.is_multiple_of(4) {
-                [4, 4, 5, 7]
-            } else {
-                [4, 4, 6, 5]
-            };
             for team in 0..2 {
+                let enemy_team = 1 - team;
+                let all_enemy_armories_down = self.living_armories(enemy_team) == 0;
                 for side in [-1, 1] {
+                    let side_armory = crate::maps::solo_side::armory_id_for_lane(enemy_team, side);
+                    let side_super = self
+                        .index(side_armory)
+                        .is_some_and(|idx| self.entities[idx].hp <= 0.);
+                    let side_lineup = if all_enemy_armories_down && side_super {
+                        [4, 7, 5, 7]
+                    } else if side_super || wave.is_multiple_of(4) {
+                        [4, 4, 5, 7]
+                    } else {
+                        [4, 4, 6, 5]
+                    };
                     let id = self.spawn(
                         team,
                         Kind::Minion,
-                        side_stat[slot],
+                        side_lineup[slot],
                         crate::maps::solo_side::anchor(team, side),
                         false,
                     );
@@ -906,6 +931,94 @@ mod armory_tests {
         assert_eq!(world.entities[i].hp, 4350.);
         assert_eq!(world.living_armories(1), 1);
         assert_eq!(events.last(), Some(&Event::Spawn { id: 504 }));
+    }
+
+    #[test]
+    fn destroyed_opposing_lane_armory_upgrades_that_lane_wave_to_super_minions() {
+        let mut world = World::new(29, 10);
+        world.use_solo_mid_lane().unwrap();
+        let mut events = Vec::new();
+        // Destroy Team 1's mid base turret (2107 -> 608) then Team 1's mid armory (505):
+        // Team 0's mid lane gets Super Minions (MinionCaptain5v5), while Team 0's side lanes
+        // and Team 1's lanes keep regular wave 1 composition.
+        let mid_turret_idx = world.index(2107 - 1499).unwrap();
+        world.hurt(1, 0, mid_turret_idx, 5000., DamageSchool::True, &mut events);
+        let mid_armory_idx = world.index(505).unwrap();
+        world.hurt(1, 0, mid_armory_idx, 4350., DamageSchool::True, &mut events);
+        assert_eq!(world.entities[mid_armory_idx].hp, 0.);
+
+        world.tick = 19 * TICK_HZ;
+        for step in 0..5 {
+            world.spawn_solo_mid_wave(&mut events);
+            world.tick += TICK_HZ;
+            let _ = step;
+        }
+        let captain_id = EntityTemplate::MinionCaptain5v5.as_raw();
+        let siege_id = EntityTemplate::MinionSiege5v5.as_raw();
+        let team0_mid_captains = world
+            .entities
+            .iter()
+            .filter(|e| {
+                e.kind == Kind::Minion && e.team == 0 && e.solo_side == 0 && e.type_id == captain_id
+            })
+            .count();
+        let team0_side_captains = world
+            .entities
+            .iter()
+            .filter(|e| {
+                e.kind == Kind::Minion && e.team == 0 && e.solo_side != 0 && e.type_id == captain_id
+            })
+            .count();
+        let team0_side_sieges = world
+            .entities
+            .iter()
+            .filter(|e| {
+                e.kind == Kind::Minion && e.team == 0 && e.solo_side != 0 && e.type_id == siege_id
+            })
+            .count();
+        let team1_mid_captains = world
+            .entities
+            .iter()
+            .filter(|e| {
+                e.kind == Kind::Minion && e.team == 1 && e.solo_side == 0 && e.type_id == captain_id
+            })
+            .count();
+        assert_eq!(team0_mid_captains, 1);
+        assert_eq!(team0_side_captains, 0);
+        assert_eq!(team0_side_sieges, 2);
+        assert_eq!(team1_mid_captains, 0);
+
+        // Destroying all three Team 1 base turrets & armories upgrades every Team 0 lane to double Captains.
+        for wire_turret in [2093_u32, 2121] {
+            let idx = world.index(wire_turret - 1499).unwrap();
+            world.hurt(1, 0, idx, 5000., DamageSchool::True, &mut events);
+        }
+        for id in [504, 506] {
+            let idx = world.index(id).unwrap();
+            world.hurt(1, 0, idx, 4350., DamageSchool::True, &mut events);
+        }
+        assert_eq!(world.living_armories(1), 0);
+        let wave2_tick = 19 * TICK_HZ + 25 * TICK_HZ;
+        for slot in 0..5 {
+            world.tick = wave2_tick + slot * TICK_HZ;
+            world.spawn_solo_mid_wave(&mut events);
+        }
+        let team0_mid_captains_after = world
+            .entities
+            .iter()
+            .filter(|e| {
+                e.kind == Kind::Minion && e.team == 0 && e.solo_side == 0 && e.type_id == captain_id
+            })
+            .count();
+        let team0_side_captains_after = world
+            .entities
+            .iter()
+            .filter(|e| {
+                e.kind == Kind::Minion && e.team == 0 && e.solo_side != 0 && e.type_id == captain_id
+            })
+            .count();
+        assert_eq!(team0_mid_captains_after, 3); // 1 from wave 1 + 2 from wave 2
+        assert_eq!(team0_side_captains_after, 4); // 2 each in top and bot lanes
     }
 }
 

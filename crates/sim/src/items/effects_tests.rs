@@ -1264,7 +1264,7 @@ fn state_digest_determinism_and_healing_flask_cooldown_event() {
 
 #[test]
 #[ignore = "requires original HALCYON_DATA_EXTRA items_full.json"]
-fn catalog_loaded_rules_match_all_76_store_items_and_items_full() {
+fn catalog_loaded_rules_match_all_80_store_items_and_items_full() {
     let data = GameData::load_with_extra(
         std::env::var_os("HALCYON_DELIVERY").unwrap(),
         Some(std::path::Path::new(
@@ -1283,7 +1283,7 @@ fn catalog_loaded_rules_match_all_76_store_items_and_items_full() {
     assert!(w.shop.effect_rules.passive.seraphic_cooldown == 35 * TICK_HZ);
     assert!((w.shop.effect_rules.passive.stormcrown_per_level - 22.727).abs() < 1e-3);
 
-    // Every one of the 76 ordinary store items in `items_full.json` can be purchased & sold cleanly.
+    // Every one of the 80 ordinary store items in catalog can be purchased & sold cleanly.
     w.shop.enable_all_store_for_test();
     for kind in crate::items::shop::Shop::all_kinds() {
         w.entities[0].gold = 50_000;
@@ -1339,7 +1339,7 @@ fn catalog_loaded_rules_match_all_76_store_items_and_items_full() {
 }
 
 #[test]
-fn all_76_store_items_buy_upgrade_sell_and_clear_stale_runtime() {
+fn all_80_store_items_buy_upgrade_sell_and_clear_stale_runtime() {
     let mut w = sim_room(19);
     enable_all_store(&mut w);
     let mut count = 0usize;
@@ -1355,7 +1355,7 @@ fn all_76_store_items_buy_upgrade_sell_and_clear_stale_runtime() {
         assert!(w.entities[0].inventory.is_empty());
         count += 1;
     }
-    assert_eq!(count, 76);
+    assert_eq!(count, 80);
 
     // Store restrictions across 5v5, Practice, Halcyon Fold (3v3), Blitz, and ARAL (`None`).
     let mut modes = World::new(23, 6);
@@ -1442,4 +1442,276 @@ fn all_76_store_items_buy_upgrade_sell_and_clear_stale_runtime() {
     assert!(rt.teleport_channel.is_none());
     assert!(rt.pending_atlas_tick.is_none());
     assert!(rt_check.entities[0].item_stats.reflex_ready.is_some());
+}
+
+#[test]
+fn ironguard_contract_ambient_regen_and_nearby_ally_kill_sustain_gold_share() {
+    let mut w = sim_room(41);
+    park_away_other_heroes(&mut w, &[1, 3]);
+    w.purchase(1, BasicItem::IronguardContract).unwrap();
+
+    // Hero 1 (holder) and Hero 3 (allied killer) start injured with spent energy at same position.
+    let spot = w.entities[0].position;
+    w.entities[2].position = Position {
+        x: spot.x + 3.0,
+        y: spot.y,
+    };
+    w.entities[0].hp = 1000.;
+    w.entities[0].energy = 200.;
+    w.entities[2].hp = 1000.;
+    w.entities[2].energy = 200.;
+    let gold_holder_before = w.entities[0].gold;
+
+    // 1 second of ambient regen increases Hero 1 HP & energy cleanly.
+    step_ticks(&mut w, TICK_HZ);
+    assert!(w.entities[0].hp > 1000.);
+    assert!(w.entities[0].energy > 200.);
+
+    // Ally (Hero 3) kills an enemy jungle monster within 14m -> both gain 75 HP + 10 energy + holder gets 15g share.
+    let neutral_id = w.spawn(
+        2,
+        Kind::Neutral,
+        4,
+        Position {
+            x: spot.x + 5.0,
+            y: spot.y,
+        },
+        false,
+    );
+    let neutral_idx = w.index(neutral_id).unwrap();
+    w.entities[neutral_idx].hp = 50.0;
+    let hp1_before = w.entities[0].hp;
+    let en1_before = w.entities[0].energy;
+    let hp3_before = w.entities[2].hp;
+    let en3_before = w.entities[2].energy;
+    let mut kill_events = Vec::new();
+    w.hurt(
+        w.entities[2].id,
+        0,
+        neutral_idx,
+        100.0,
+        crate::ecs::score::DamageSchool::Weapon,
+        &mut kill_events,
+    );
+    assert!((w.entities[0].hp - (hp1_before + 75.0)).abs() < 1e-2);
+    assert!((w.entities[0].energy - (en1_before + 10.0)).abs() < 1e-2);
+    assert!((w.entities[2].hp - (hp3_before + 75.0)).abs() < 1e-2);
+    assert!((w.entities[2].energy - (en3_before + 10.0)).abs() < 1e-2);
+    assert_eq!(w.entities[0].gold, gold_holder_before + 15);
+    assert!(kill_events.iter().any(|e| matches!(
+        e,
+        Event::GoldAward { id, amount } if *id == w.entities[0].id && *amount == 15
+    )));
+}
+
+#[test]
+fn minion_candy_consumes_and_empowers_nearby_allied_minions_and_expires() {
+    let mut w = sim_room(42);
+    let candy = w.purchase(1, BasicItem::MinionCandy).unwrap().granted;
+    let p0 = w.entities[0].position;
+    let mid = w.spawn(
+        0,
+        Kind::Minion,
+        4,
+        Position {
+            x: p0.x + 4.0,
+            y: p0.y,
+        },
+        false,
+    );
+    let far_id = w.spawn(
+        0,
+        Kind::Minion,
+        4,
+        Position {
+            x: p0.x + 25.0,
+            y: p0.y,
+        },
+        false,
+    );
+    let m_idx = w.index(mid).unwrap();
+    let f_idx = w.index(far_id).unwrap();
+    let (base_wp, base_armor, base_shield, base_speed) = (
+        w.entities[m_idx].stats.weapon,
+        w.entities[m_idx].stats.armor,
+        w.entities[m_idx].stats.shield,
+        w.entities[m_idx].stats.speed,
+    );
+
+    w.command(
+        1,
+        Command::ActivateItem {
+            instance: candy.instance,
+            target: ItemTarget::SelfCast,
+        },
+    )
+    .unwrap();
+    assert!(w.entities[0].inventory.is_empty());
+    assert!((w.entities[m_idx].stats.weapon - base_wp * 1.25).abs() < 1e-3);
+    assert_eq!(w.entities[m_idx].stats.armor, base_armor + 33.0);
+    assert_eq!(w.entities[m_idx].stats.shield, base_shield + 33.0);
+    assert!((w.entities[m_idx].stats.speed - (base_speed + 0.5)).abs() < 1e-3);
+    assert_eq!(w.entities[f_idx].stats.armor, base_armor);
+
+    // Advance past 60s expiry -> empowered minion returns to baseline stats.
+    w.tick += 60 * TICK_HZ;
+    w.step();
+    assert!((w.entities[m_idx].stats.weapon - base_wp).abs() < 1e-3);
+    assert_eq!(w.entities[m_idx].stats.armor, base_armor);
+    assert_eq!(w.entities[m_idx].stats.shield, base_shield);
+    assert!((w.entities[m_idx].stats.speed - base_speed).abs() < 1e-3);
+}
+
+#[test]
+fn nullwave_gauntlet_silences_enemy_active_items_for_4s_and_deals_crystal_damage() {
+    let mut w = sim_room(43);
+    park_away_other_heroes(&mut w, &[1, 2]);
+    let gaun = w.purchase(1, BasicItem::NullwaveGauntlet).unwrap().granted;
+    assert_eq!(w.entities[0].max_hp, 2400.0);
+    assert!((w.entities[0].item_stats.cooldown - 0.15).abs() < 1e-5);
+    assert!((w.entities[0].item_stats.energy_regen - 1.0).abs() < 1e-5);
+
+    // Enemy hero 2 buys Crucible so they have an active item to be silenced.
+    let enemy_crucible = w.purchase(2, BasicItem::Crucible).unwrap().granted;
+    // Place both heroes in mid lane away from Team 0's base tower at x=12.
+    w.entities[0].position = Position { x: 25.0, y: 0.0 };
+    w.entities[1].position = Position { x: 33.0, y: 0.0 };
+    let hp_before = w.entities[1].hp;
+
+    w.command(
+        1,
+        Command::ActivateItem {
+            instance: gaun.instance,
+            target: ItemTarget::Entity(2),
+        },
+    )
+    .unwrap();
+    // Cannot recast while on 35s cooldown.
+    assert!(
+        w.command(
+            1,
+            Command::ActivateItem {
+                instance: gaun.instance,
+                target: ItemTarget::Entity(2),
+            }
+        )
+        .is_err()
+    );
+
+    // Before EMP countdown finishes (~1.5s), item not yet silenced and damage not yet applied.
+    step_ticks(&mut w, 10);
+    assert_eq!(w.entities[1].hp, hp_before);
+
+    // After projectile + 1.0s countdown (total <= 35 ticks), EMP explodes: deals crystal damage & 4s item silence.
+    step_ticks(&mut w, 30);
+    assert!(
+        w.entities[1].hp < hp_before - 200.0,
+        "Nullwave EMP must deal 50 + 15% max HP crystal damage (remaining hp: {})",
+        w.entities[1].hp
+    );
+    assert!(
+        w.command(
+            2,
+            Command::ActivateItem {
+                instance: enemy_crucible.instance,
+                target: ItemTarget::SelfCast,
+            }
+        )
+        .is_err(),
+        "Enemy must be item-silenced for 4s after Nullwave EMP explosion"
+    );
+
+    // After 4s silence expires, enemy can activate items again.
+    step_ticks(&mut w, 4 * TICK_HZ);
+    w.command(
+        2,
+        Command::ActivateItem {
+            instance: enemy_crucible.instance,
+            target: ItemTarget::SelfCast,
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn halcyon_potion_consumes_grants_burst_and_hot_health_and_energy() {
+    let mut w = sim_room(44);
+    let potion = w.purchase(1, BasicItem::HalcyonPotion).unwrap().granted;
+    w.entities[0].hp = 1000.0;
+    w.entities[0].energy = 200.0;
+
+    w.command(
+        1,
+        Command::ActivateItem {
+            instance: potion.instance,
+            target: ItemTarget::SelfCast,
+        },
+    )
+    .unwrap();
+    assert!(w.entities[0].inventory.is_empty());
+    assert!((w.entities[0].hp - 1080.0).abs() < 1e-2);
+    assert!((w.entities[0].energy - 235.0).abs() < 1e-2);
+
+    // Over 8 seconds, HoT restores additional ~160 HP and ~80 Energy (+ base regen).
+    step_ticks(&mut w, 8 * TICK_HZ);
+    assert!(
+        w.entities[0].hp >= 1239.0,
+        "expected burst+HoT >= 240 HP (got {})",
+        w.entities[0].hp - 1000.0
+    );
+    assert!(
+        w.entities[0].energy >= 314.0,
+        "expected burst+HoT >= 115 Energy (got {})",
+        w.entities[0].energy - 200.0
+    );
+}
+
+#[test]
+fn warmail_passive_retaliates_on_cooldown_and_heals_holder() {
+    let mut w = sim_room(45);
+    park_away_other_heroes(&mut w, &[1, 2]);
+    w.purchase(1, BasicItem::Warmail).unwrap();
+    w.entities[0].hp = 1500.0;
+    let p0 = w.entities[0].position;
+    w.entities[1].position = Position {
+        x: p0.x + 2.0,
+        y: p0.y,
+    };
+    let attacker_hp_before = w.entities[1].hp;
+    let mut events = Vec::new();
+    w.hurt(
+        2,
+        1,
+        0,
+        100.0,
+        crate::ecs::score::DamageSchool::Weapon,
+        &mut events,
+    );
+    // Warmail deals 12% of attacker max_hp (240 <= 300 max) crystal damage & heals holder by 50% (120 HP).
+    assert!((w.entities[1].hp - (attacker_hp_before - 240.0)).abs() < 1e-2);
+    assert!((w.entities[0].hp - (1500.0 - 100.0 + 120.0)).abs() < 1e-2);
+
+    // Immediate follow-up hit within 1.5s cooldown does not trigger Warmail again.
+    let attacker_hp_mid = w.entities[1].hp;
+    w.hurt(
+        2,
+        1,
+        0,
+        50.0,
+        crate::ecs::score::DamageSchool::Weapon,
+        &mut events,
+    );
+    assert_eq!(w.entities[1].hp, attacker_hp_mid);
+
+    // After 1.5s (30 ticks), Warmail retaliation triggers again.
+    w.tick += 3 * TICK_HZ / 2;
+    w.hurt(
+        2,
+        1,
+        0,
+        50.0,
+        crate::ecs::score::DamageSchool::Weapon,
+        &mut events,
+    );
+    assert!(w.entities[1].hp < attacker_hp_mid - 200.0);
 }

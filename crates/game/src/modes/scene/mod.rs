@@ -161,13 +161,8 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Batc
     let initial = room.phase == RoomPhase::Loading && room.world.tick == 0;
     if initial {
         room.world
-            .use_solo_mid_lane()
+            .use_sovereigns_rise_5v5(room.data.as_deref())
             .map_err(std::io::Error::other)?;
-        if let Some(data) = &room.data {
-            room.world
-                .install_map_data(data)
-                .map_err(std::io::Error::other)?;
-        }
     }
     let mut out = vec![
         messages::scene_mode(&room.queue, 1),
@@ -210,6 +205,7 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Batc
         out.extend(mode_variables::Opening::Solo.messages());
     } else {
         room.solo_structure_snapshot.append(&mut out);
+        messages::append_5v5_camp_markers(&mut out, &room.world, team + 1);
     }
     out.extend(room.recommended_paths(Some(team)));
     Ok(out)
@@ -250,6 +246,7 @@ pub(crate) fn initial_structures(room: &mut Room) {
             ));
             room.scene_views[0].shop_base_declared = true;
         }
+        messages::append_5v5_camp_markers(&mut batch, &room.world, team + 1);
         room.scene_views[0].declarations(&batch);
         peer.send(transport::Delivery::Private(batch));
     }
