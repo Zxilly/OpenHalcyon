@@ -17,6 +17,10 @@ impl Platform {
         difficulty: Option<BotDifficulty>,
         estimates: BTreeMap<Uuid, u32>,
     ) -> halcyon_platform::Result<()> {
+        let profile = self.app.profile(session).await?;
+        self.meta
+            .ensure_queue_allowed(profile.player_id, mode.clone())
+            .await?;
         let seats = self.app.seats_for_mode(&mode);
         match &self.peers {
             Some(peers) => peers

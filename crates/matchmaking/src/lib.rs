@@ -5,7 +5,10 @@
 
 mod proposal;
 mod work;
-pub use proposal::{HostOffer, MatchPlan, plan};
+pub use proposal::{
+    BASE_MMR_SPREAD, HostOffer, MAX_MMR_SPREAD, MatchPlan, is_unrestricted_queue, partition_teams,
+    partition_teams_for_mode, plan, plan_at, spread_for_ticket,
+};
 pub use work::WorkingSet;
 
 use serde::{Deserialize, Serialize};
@@ -14,6 +17,19 @@ use thiserror::Error;
 use uuid::Uuid;
 
 pub const MAX_SEATS: usize = 10;
+pub const DEFAULT_MMR: u32 = 1200;
+
+const fn default_mmr() -> u32 {
+    DEFAULT_MMR
+}
+
+const fn is_default_mmr(mmr: &u32) -> bool {
+    *mmr == DEFAULT_MMR
+}
+
+const fn is_zero_i64(value: &i64) -> bool {
+    *value == 0
+}
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 pub struct Queue {
@@ -35,6 +51,10 @@ pub struct Ticket {
     /// Measured or policy-approved estimates from this party to prospective hosts.
     pub latency_ms: BTreeMap<Uuid, u32>,
     pub max_latency_ms: u32,
+    #[serde(default = "default_mmr", skip_serializing_if = "is_default_mmr")]
+    pub mmr: u32,
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    pub queued_at_ms: i64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]

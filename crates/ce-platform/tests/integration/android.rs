@@ -1621,3 +1621,285 @@ async fn android_solo_bot_and_practice_queues_auto_accept_into_playing() {
         assert_eq!(playing["returnValue"]["port"], 7123, "{lobby}");
     }
 }
+
+#[derive(serde::Serialize)]
+struct RankedResultPlayer<'a> {
+    team: u8,
+    victory: Option<bool>,
+    hero: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dodged: Option<bool>,
+}
+
+#[derive(serde::Serialize)]
+struct RankedMatchOutcome<'a> {
+    reason: &'a str,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    dodgers: Vec<String>,
+    players: std::collections::BTreeMap<String, RankedResultPlayer<'a>>,
+}
+
+#[tokio::test]
+async fn ranked_profile_penalties_karma_and_queue_lockout_end_to_end() {
+    struct TwoSeatHost;
+    impl MatchHost for TwoSeatHost {
+        fn reserve(&self, room: Reservation) -> HostResult<HostedMatch> {
+            assert_eq!(room.players.len(), 2);
+            Ok(HostedMatch {
+                address: "localhost:7199".into(),
+            })
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ranked-profile.sqlite");
+    let app = AppState::open(
+        PlatformConfig {
+            database_path: path.clone(),
+            public_address: "localhost:8443".into(),
+            seats_per_match: 2,
+        },
+        Arc::new(TwoSeatHost),
+    )
+    .unwrap();
+    let adapter = Platform::new(
+        app.clone(),
+        Config {
+            authority: "localhost:8443".into(),
+            notify_authority: "localhost:2112".into(),
+        },
+        &[42; 32],
+        &path,
+        None,
+    )
+    .unwrap();
+    let r = adapter.rpc();
+
+    let mut ids = Vec::new();
+    let mut tokens = Vec::new();
+    let mut recoveries = Vec::new();
+    for idx in 0..2 {
+        let guest = rpc(
+            &r,
+            RpcMethod::CreateGuestPlayer.as_str(),
+            android_guest(&format!("ranked-dev-{idx}"), "0"),
+        )
+        .await;
+        let rec = guest["returnValue"]["playerUUID"].clone();
+        let sess = rpc(&r, RpcMethod::StartSessionForPlayer.as_str(), (&rec,)).await;
+        ids.push(
+            sess["returnValue"]["playerUUID"]
+                .as_str()
+                .unwrap()
+                .to_owned(),
+        );
+        tokens.push(sess["sessionToken"].as_str().unwrap().to_owned());
+        recoveries.push(rec);
+    }
+
+    // Play 5 ranked 5v5 wins for player 0 and honor player 0 to reach Great Karma (level 2, +0.20)
+    // while keeping MMR spread within base 150 so match 6 can still pair immediately.
+    for _ in 0..5 {
+        for tok in &tokens {
+            assert_eq!(
+                rpc(
+                    &r,
+                    RpcMethod::JoinLobby.as_str(),
+                    (
+                        tok,
+                        LobbyJoin {
+                            lobby: "5v5_pvp_ranked"
+                        },
+                        "147219"
+                    )
+                )
+                .await["code"],
+                0
+            );
+        }
+        let room_str = rpc(&r, RpcMethod::QueryPendingMatch.as_str(), (&tokens[0],)).await
+            ["returnValue"]["matchId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        for tok in &tokens {
+            assert_eq!(
+                rpc(&r, RpcMethod::AcceptMatch.as_str(), (tok, &room_str)).await["code"],
+                0
+            );
+        }
+        let room_uuid: uuid::Uuid = room_str.parse().unwrap();
+        let result = serde_json::to_value(RankedMatchOutcome {
+            reason: "completed",
+            dodgers: Vec::new(),
+            players: std::collections::BTreeMap::from([
+                (
+                    ids[0].clone(),
+                    RankedResultPlayer {
+                        team: 0,
+                        victory: Some(true),
+                        hero: "Ringo",
+                        dodged: None,
+                    },
+                ),
+                (
+                    ids[1].clone(),
+                    RankedResultPlayer {
+                        team: 1,
+                        victory: Some(false),
+                        hero: "Ardan",
+                        dodged: None,
+                    },
+                ),
+            ]),
+        })
+        .unwrap();
+        app.finish_match(room_uuid, result).unwrap();
+        assert_eq!(
+            rpc(
+                &r,
+                RpcMethod::ReportHonorPlayer.as_str(),
+                (&tokens[1], &room_str, &ids[0], "honor")
+            )
+            .await["code"],
+            0
+        );
+        for tok in &tokens {
+            assert_eq!(
+                rpc(&r, RpcMethod::NotifyExitPostMatch.as_str(), (tok,)).await["code"],
+                0
+            );
+        }
+    }
+
+    let info0 = rpc(&r, RpcMethod::GetPlayerInfo.as_str(), (&tokens[0],)).await;
+    let p0 = &info0["returnValue"];
+    assert!(p0["xp"].as_u64().unwrap() >= 600);
+    assert!(p0["level"].as_u64().unwrap() >= 4);
+    assert!(p0["levelMinXP"].as_u64().unwrap() <= p0["xp"].as_u64().unwrap());
+    assert!(p0["xp"].as_u64().unwrap() < p0["levelMaxXP"].as_u64().unwrap());
+    assert_eq!(p0["karmaLevel"], 2);
+    assert_eq!(p0["karmaSilverBonus"], 0.2);
+    assert!(p0["elo_earned_5v5"].as_f64().unwrap() > 150.0);
+    assert!(p0["skillTier5v5"].as_u64().unwrap() >= 1);
+    assert_eq!(p0["seasonMaxSkillTier"], p0["skillTier5v5"]);
+    assert!(
+        p0["skillProgressionInfo"]["5v5_pvp_ranked"]["skillTier"]
+            .as_u64()
+            .unwrap()
+            >= 1
+    );
+    assert_eq!(p0["canPlayRanked"], true);
+    assert_eq!(p0["canPlayDraft"], true);
+    assert_eq!(p0["accountPenaltyBoxData"]["ttl"], -2);
+    assert_eq!(p0["accountPenaltyBoxData"]["reason"], "None");
+
+    let infos = rpc(
+        &r,
+        RpcMethod::GetPlayerInfos.as_str(),
+        (&tokens[1], [&ids[0]]),
+    )
+    .await;
+    assert_eq!(infos["returnValue"]["playerInfos"][0]["karmaLevel"], 2);
+    assert_eq!(
+        infos["returnValue"]["playerInfos"][0]["skillTier5v5"],
+        p0["skillTier5v5"]
+    );
+
+    // Verify resumed session bootstrap reflects persisted ratings.
+    let resumed0 = rpc(
+        &r,
+        RpcMethod::StartSessionForPlayer.as_str(),
+        (&recoveries[0],),
+    )
+    .await;
+    assert_eq!(resumed0["returnValue"]["playerInfo"]["karmaLevel"], 2);
+    let token0 = resumed0["sessionToken"].as_str().unwrap().to_owned();
+    tokens[0] = token0;
+
+    // Simulate draft dodge by player 1 -> locks player 1 out and populates PenaltyBoxData.
+    for tok in &tokens {
+        assert_eq!(
+            rpc(
+                &r,
+                RpcMethod::JoinLobby.as_str(),
+                (
+                    tok,
+                    LobbyJoin {
+                        lobby: "5v5_pvp_ranked"
+                    },
+                    "147219"
+                )
+            )
+            .await["code"],
+            0
+        );
+    }
+    let dodge_room_str = rpc(&r, RpcMethod::QueryPendingMatch.as_str(), (&tokens[0],)).await
+        ["returnValue"]["matchId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for tok in &tokens {
+        assert_eq!(
+            rpc(&r, RpcMethod::AcceptMatch.as_str(), (tok, &dodge_room_str)).await["code"],
+            0
+        );
+    }
+    let dodge_outcome = serde_json::to_value(RankedMatchOutcome {
+        reason: "dodged",
+        dodgers: vec![ids[1].clone()],
+        players: std::collections::BTreeMap::from([
+            (
+                ids[0].clone(),
+                RankedResultPlayer {
+                    team: 0,
+                    victory: None,
+                    hero: "Ringo",
+                    dodged: Some(false),
+                },
+            ),
+            (
+                ids[1].clone(),
+                RankedResultPlayer {
+                    team: 1,
+                    victory: None,
+                    hero: "",
+                    dodged: Some(true),
+                },
+            ),
+        ]),
+    })
+    .unwrap();
+    app.finish_match(dodge_room_str.parse().unwrap(), dodge_outcome)
+        .unwrap();
+    for tok in &tokens {
+        assert_eq!(
+            rpc(&r, RpcMethod::NotifyExitPostMatch.as_str(), (tok,)).await["code"],
+            0
+        );
+    }
+
+    let p1_info = rpc(&r, RpcMethod::GetPlayerInfo.as_str(), (&tokens[1],)).await;
+    let penalty = &p1_info["returnValue"]["accountPenaltyBoxData"];
+    assert_eq!(penalty["dodgeCount"], 1);
+    assert_eq!(penalty["reason"], "Dodge");
+    assert!(penalty["ttl"].as_i64().unwrap() > 0);
+    assert_eq!(p1_info["returnValue"]["canPlayRanked"], false);
+    assert_eq!(p1_info["returnValue"]["canPlayDraft"], false);
+
+    // Locked-out player 1 is rejected from JoinLobby by ce-platform/platform.
+    let blocked = rpc(
+        &r,
+        RpcMethod::JoinLobby.as_str(),
+        (
+            &tokens[1],
+            LobbyJoin {
+                lobby: "5v5_pvp_casual",
+            },
+            "147219",
+        ),
+    )
+    .await;
+    assert_eq!(blocked["code"], -2);
+}

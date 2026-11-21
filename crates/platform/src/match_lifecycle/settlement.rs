@@ -155,6 +155,13 @@ fn finish_local_match(
             result: Some(result),
         },
     )?;
+    halcyon_storage::ce_stats::settle_match_ratings_and_penalties(
+        db,
+        &match_id,
+        Some(&mode),
+        &players,
+        Some(result),
+    )?;
     if let Some(observer) = observer {
         observer.on_match_finished(db, match_uuid, Some(&mode), &players, Some(result))?;
     }
@@ -316,6 +323,16 @@ fn project_federated(
         .select(federated_queue_members::player)
         .load::<String>(db)?;
     insert_events_for(db, &members, &message)?;
+    if phase == LobbyPhase::Finished {
+        let room = match_id.ok_or(PlatformError::HostUnavailable)?;
+        halcyon_storage::ce_stats::settle_match_ratings_and_penalties(
+            db,
+            &room.to_string(),
+            Some(&mode),
+            &members,
+            result,
+        )?;
+    }
     if let Some(observer) = observer {
         match phase {
             LobbyPhase::Queued => observer.on_queued(db, &members, &mode)?,

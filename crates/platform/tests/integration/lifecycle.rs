@@ -1952,3 +1952,368 @@ async fn solo_practice_and_blitz_queue_aliases_match_expected_human_seats() {
         ]
     );
 }
+
+#[derive(serde::Serialize)]
+struct RankedPlayerOutcome<'a> {
+    team: u8,
+    victory: bool,
+    hero: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    afk: Option<bool>,
+}
+
+#[derive(serde::Serialize)]
+struct RankedFinish<'a> {
+    reason: &'a str,
+    deserters: Vec<String>,
+    players: std::collections::BTreeMap<String, RankedPlayerOutcome<'a>>,
+}
+
+#[tokio::test]
+async fn ranked_settlement_and_escalating_penalties_enforce_queue_lockouts() {
+    #[derive(Default)]
+    struct AnyHost;
+    impl MatchHost for AnyHost {
+        fn reserve(&self, _: Reservation) -> HostResult<HostedMatch> {
+            Ok(HostedMatch {
+                address: "localhost:9100".into(),
+            })
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("ranked.sqlite");
+    let state = AppState::open(
+        PlatformConfig {
+            database_path: db_path.clone(),
+            public_address: "localhost:8000".into(),
+            seats_per_match: 2,
+        },
+        Arc::new(AnyHost),
+    )
+    .unwrap();
+
+    let p1 = state.create_guest("Winner".into()).await.unwrap();
+    let p2 = state.create_guest("Deserter".into()).await.unwrap();
+
+    // Two offer rejections escalate to an active lockout.
+    for _ in 0..2 {
+        state
+            .join(&p1.session_token, "5v5_pvp_casual".into())
+            .await
+            .unwrap();
+        state
+            .join(&p2.session_token, "5v5_pvp_casual".into())
+            .await
+            .unwrap();
+        let room = state
+            .profile(&p2.session_token)
+            .await
+            .unwrap()
+            .lobby
+            .unwrap()
+            .match_id
+            .unwrap();
+        assert!(
+            state
+                .reject_local_offer(&p2.session_token, room)
+                .await
+                .unwrap()
+        );
+        state.leave(&p1.session_token).await.unwrap();
+    }
+    assert!(matches!(
+        state.join(&p2.session_token, "5v5_pvp_casual".into()).await,
+        Err(PlatformError::Conflict(_))
+    ));
+
+    // Clear offer-rejection lockout to exercise ranked AFK + LPQ settlement.
+    let raw = rusqlite::Connection::open(&db_path).unwrap();
+    raw.execute(
+        "UPDATE player_penalties SET locked_until_ms = 0 WHERE player = ?",
+        [p2.player_id.to_string()],
+    )
+    .unwrap();
+
+    state
+        .join(&p1.session_token, "5v5_pvp_ranked".into())
+        .await
+        .unwrap();
+    state
+        .join(&p2.session_token, "5v5_pvp_ranked".into())
+        .await
+        .unwrap();
+    let room = state
+        .profile(&p1.session_token)
+        .await
+        .unwrap()
+        .lobby
+        .unwrap()
+        .match_id
+        .unwrap();
+    state.accept(&p1.session_token, room).await.unwrap();
+    state.accept(&p2.session_token, room).await.unwrap();
+
+    let finish = serde_json::to_value(RankedFinish {
+        reason: "completed",
+        deserters: vec![p2.player_id.to_string()],
+        players: std::collections::BTreeMap::from([
+            (
+                p1.player_id.to_string(),
+                RankedPlayerOutcome {
+                    team: 0,
+                    victory: true,
+                    hero: "Ringo",
+                    afk: None,
+                },
+            ),
+            (
+                p2.player_id.to_string(),
+                RankedPlayerOutcome {
+                    team: 1,
+                    victory: false,
+                    hero: "Catherine",
+                    afk: Some(true),
+                },
+            ),
+        ]),
+    })
+    .unwrap();
+    state.finish_match(room, finish).unwrap();
+    state
+        .acknowledge_post_match(&p1.session_token)
+        .await
+        .unwrap();
+    state
+        .acknowledge_post_match(&p2.session_token)
+        .await
+        .unwrap();
+
+    let mut orm = halcyon_storage::DatabaseAddress::new(&db_path)
+        .connect()
+        .unwrap();
+    let r1 = halcyon_storage::ce_stats::read_player_ratings(&mut orm, &p1.player_id.to_string())
+        .unwrap();
+    assert_eq!(r1.mmr_5v5, 1216);
+    assert!(r1.vst_5v5 > 0.0);
+    assert_eq!(r1.account_xp, 120);
+    assert_eq!(r1.account_level, 2);
+
+    let pen2 =
+        halcyon_storage::ce_stats::read_player_penalties(&mut orm, &p2.player_id.to_string())
+            .unwrap();
+    assert_eq!(pen2.afk_count, 1);
+    assert_eq!(pen2.lpq_matches_remaining, 2);
+    assert!(matches!(
+        state.join(&p2.session_token, "5v5_pvp_ranked".into()).await,
+        Err(PlatformError::Conflict(_))
+    ));
+
+    // Expire lockout timer: ranked remains blocked by LPQ while casual is open and clears LPQ.
+    raw.execute(
+        "UPDATE player_penalties SET locked_until_ms = 0 WHERE player = ?",
+        [p2.player_id.to_string()],
+    )
+    .unwrap();
+    assert!(matches!(
+        state.join(&p2.session_token, "5v5_pvp_ranked".into()).await,
+        Err(PlatformError::Conflict(_))
+    ));
+    for _ in 0..2 {
+        state
+            .join(&p1.session_token, "5v5_pvp_casual".into())
+            .await
+            .unwrap();
+        state
+            .join(&p2.session_token, "5v5_pvp_casual".into())
+            .await
+            .unwrap();
+        let casual_room = state
+            .profile(&p1.session_token)
+            .await
+            .unwrap()
+            .lobby
+            .unwrap()
+            .match_id
+            .unwrap();
+        state.accept(&p1.session_token, casual_room).await.unwrap();
+        state.accept(&p2.session_token, casual_room).await.unwrap();
+        let clean = serde_json::to_value(RankedFinish {
+            reason: "completed",
+            deserters: Vec::new(),
+            players: std::collections::BTreeMap::from([
+                (
+                    p1.player_id.to_string(),
+                    RankedPlayerOutcome {
+                        team: 0,
+                        victory: true,
+                        hero: "Ringo",
+                        afk: None,
+                    },
+                ),
+                (
+                    p2.player_id.to_string(),
+                    RankedPlayerOutcome {
+                        team: 1,
+                        victory: false,
+                        hero: "Catherine",
+                        afk: None,
+                    },
+                ),
+            ]),
+        })
+        .unwrap();
+        state.finish_match(casual_room, clean).unwrap();
+        state
+            .acknowledge_post_match(&p1.session_token)
+            .await
+            .unwrap();
+        state
+            .acknowledge_post_match(&p2.session_token)
+            .await
+            .unwrap();
+    }
+    let pen2_after =
+        halcyon_storage::ce_stats::read_player_penalties(&mut orm, &p2.player_id.to_string())
+            .unwrap();
+    assert_eq!(pen2_after.lpq_matches_remaining, 0);
+    state
+        .join(&p2.session_token, "5v5_pvp_ranked".into())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn local_matchmaking_respects_mmr_spread_and_balances_teams() {
+    #[derive(Default)]
+    struct AnyHost;
+    impl MatchHost for AnyHost {
+        fn reserve(&self, _: Reservation) -> HostResult<HostedMatch> {
+            Ok(HostedMatch {
+                address: "localhost:9101".into(),
+            })
+        }
+    }
+
+    let teams = halcyon_platform::plan_teams_for_mode_with_mmr(
+        "5v5_pvp_ranked",
+        &[2, 2, 1, 1, 1, 1, 1, 1],
+        &[1300, 1200, 1200, 1300, 1250, 1250, 1250, 1250],
+    );
+    assert_eq!(teams.len(), 10);
+    assert_eq!(teams[0], teams[1]);
+    assert_eq!(teams[2], teams[3]);
+    assert_ne!(teams[0], teams[2]);
+
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("mmr_spread.sqlite");
+    let state = AppState::open(
+        PlatformConfig {
+            database_path: db_path.clone(),
+            public_address: "localhost:8000".into(),
+            seats_per_match: 2,
+        },
+        Arc::new(AnyHost),
+    )
+    .unwrap();
+
+    let low = state.create_guest("Low".into()).await.unwrap();
+    let high = state.create_guest("High".into()).await.unwrap();
+    let near = state.create_guest("Near".into()).await.unwrap();
+    let raw = rusqlite::Connection::open(&db_path).unwrap();
+    raw.execute(
+        "UPDATE player_ratings SET mmr_5v5 = 1000 WHERE player = ?",
+        [low.player_id.to_string()],
+    )
+    .unwrap();
+    raw.execute(
+        "UPDATE player_ratings SET mmr_5v5 = 1400 WHERE player = ?",
+        [high.player_id.to_string()],
+    )
+    .unwrap();
+    raw.execute(
+        "UPDATE player_ratings SET mmr_5v5 = 1060 WHERE player = ?",
+        [near.player_id.to_string()],
+    )
+    .unwrap();
+
+    state
+        .join(&low.session_token, "5v5_pvp_ranked".into())
+        .await
+        .unwrap();
+    state
+        .join(&high.session_token, "5v5_pvp_ranked".into())
+        .await
+        .unwrap();
+    assert!(
+        state
+            .profile(&low.session_token)
+            .await
+            .unwrap()
+            .lobby
+            .unwrap()
+            .match_id
+            .is_none()
+    );
+
+    // Near MMR player matches Low immediately while High stays queued.
+    state
+        .join(&near.session_token, "5v5_pvp_ranked".into())
+        .await
+        .unwrap();
+    let matched_room = state
+        .profile(&low.session_token)
+        .await
+        .unwrap()
+        .lobby
+        .unwrap()
+        .match_id
+        .unwrap();
+    assert_eq!(
+        state
+            .profile(&near.session_token)
+            .await
+            .unwrap()
+            .lobby
+            .unwrap()
+            .match_id,
+        Some(matched_room)
+    );
+    assert!(
+        state
+            .profile(&high.session_token)
+            .await
+            .unwrap()
+            .lobby
+            .unwrap()
+            .match_id
+            .is_none()
+    );
+
+    // Backdating High's queued_at_ms by 25s expands spread to 150 + 25*15 = 525 >= 400.
+    raw.execute(
+        "UPDATE tickets SET queued_at_ms = queued_at_ms - 25000 WHERE player = ?",
+        [high.player_id.to_string()],
+    )
+    .unwrap();
+    let other_low = state.create_guest("OtherLow".into()).await.unwrap();
+    raw.execute(
+        "UPDATE player_ratings SET mmr_5v5 = 1000 WHERE player = ?",
+        [other_low.player_id.to_string()],
+    )
+    .unwrap();
+    state
+        .join(&other_low.session_token, "5v5_pvp_ranked".into())
+        .await
+        .unwrap();
+    assert!(
+        state
+            .profile(&high.session_token)
+            .await
+            .unwrap()
+            .lobby
+            .unwrap()
+            .match_id
+            .is_some()
+    );
+}

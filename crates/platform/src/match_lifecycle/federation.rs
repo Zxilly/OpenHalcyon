@@ -47,6 +47,8 @@ pub struct FederatedIntent {
     pub address: Option<String>,
     pub result: Option<Value>,
     pub pre_freeze: bool,
+    pub mmr: u32,
+    pub queued_at_ms: i64,
 }
 
 impl FederatedIntent {
@@ -73,6 +75,7 @@ struct QueueRow {
     result: Option<String>,
     enqueue_schema: i64,
     difficulty: Option<String>,
+    queued_at_ms: Option<i64>,
 }
 
 fn hydrate_intent(db: &mut SqliteConnection, row: QueueRow) -> Result<FederatedIntent> {
@@ -85,6 +88,7 @@ fn hydrate_intent(db: &mut SqliteConnection, row: QueueRow) -> Result<FederatedI
         .iter()
         .map(|s| parse_id(s))
         .collect::<Result<Vec<_>>>()?;
+    let mmr = halcyon_storage::ce_stats::read_party_mmr(db, &member_strs, &row.mode)?;
     let estimates_raw = federated_site_reports::table
         .find(&row.ticket)
         .select(federated_site_reports::estimates)
@@ -116,6 +120,8 @@ fn hydrate_intent(db: &mut SqliteConnection, row: QueueRow) -> Result<FederatedI
         pre_freeze: row.enqueue_schema == 0,
         difficulty: parse_difficulty(row.difficulty)?,
         reported_ms,
+        mmr,
+        queued_at_ms: row.queued_at_ms.unwrap_or(0),
     })
 }
 
@@ -241,7 +247,7 @@ impl AppState {
                     }
                     return Err(PlatformError::Conflict("player has a federated ticket"));
                 }
-                roster.ensure_free(db)?;
+                roster.ensure_free(db, &mode)?;
                 let ticket = Uuid::new_v4().to_string();
                 roster.claim(db, &ticket)?;
                 let queued_at_ms =

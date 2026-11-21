@@ -454,6 +454,39 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    player_ratings (player) {
+        player -> Text,
+        mmr_3v3 -> Integer,
+        vst_3v3 -> Double,
+        tier_3v3 -> Integer,
+        season_max_tier_3v3 -> Integer,
+        mmr_5v5 -> Integer,
+        vst_5v5 -> Double,
+        tier_5v5 -> Integer,
+        season_max_tier_5v5 -> Integer,
+        blitz_elo -> Double,
+        karma_score -> Integer,
+        karma_level -> Integer,
+        account_level -> Integer,
+        account_xp -> BigInt,
+        updated_at_ms -> BigInt,
+    }
+}
+
+diesel::table! {
+    player_penalties (player) {
+        player -> Text,
+        rejection_count -> Integer,
+        dodge_count -> Integer,
+        afk_count -> Integer,
+        reason -> Text,
+        locked_until_ms -> BigInt,
+        lpq_matches_remaining -> Integer,
+        updated_at_ms -> BigInt,
+    }
+}
+
 diesel::joinable!(notification_events -> events (event_cursor));
 diesel::joinable!(federated_queue_members -> federated_queue (ticket));
 diesel::joinable!(federated_site_reports -> federated_queue (ticket));
@@ -515,4 +548,6 @@ diesel::allow_tables_to_appear_in_same_query!(
     ce_player_matches,
     ce_daily_wins,
     ce_hero_matches,
+    player_ratings,
+    player_penalties,
 );

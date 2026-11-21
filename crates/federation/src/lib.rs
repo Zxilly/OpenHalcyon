@@ -225,6 +225,8 @@ mod tests {
             },
             latency_ms: BTreeMap::from([(cfg[host].node_id, 20)]),
             max_latency_ms: 50,
+            mmr: halcyon_matchmaking::DEFAULT_MMR,
+            queued_at_ms: 0,
         };
         let r = Uuid::new_v4();
         let f = nodes[home].as_ref().unwrap();

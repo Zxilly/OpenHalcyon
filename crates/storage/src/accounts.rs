@@ -1,7 +1,10 @@
 use crate::{
     DatabaseAddress, Error, Result,
     migrations::ensure_schema,
-    schema::{events, local_accounts, notification_events, players, sessions},
+    schema::{
+        events, local_accounts, notification_events, player_penalties, player_ratings, players,
+        sessions,
+    },
 };
 use diesel::sql_types::Text;
 use diesel::{dsl::exists, prelude::*, sqlite::SqliteConnection, upsert::excluded};
@@ -201,6 +204,14 @@ impl AccountStore {
                     players::name.eq(name),
                     players::recovery.eq(recovery_key),
                 ))
+                .execute(db)?;
+            diesel::insert_into(player_ratings::table)
+                .values(player_ratings::player.eq(&player))
+                .on_conflict_do_nothing()
+                .execute(db)?;
+            diesel::insert_into(player_penalties::table)
+                .values(player_penalties::player.eq(&player))
+                .on_conflict_do_nothing()
                 .execute(db)?;
             issue_session(db, &player, session_key)
         })

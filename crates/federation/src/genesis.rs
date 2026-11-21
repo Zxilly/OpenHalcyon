@@ -195,6 +195,8 @@ mod tests {
             },
             latency_ms: BTreeMap::new(),
             max_latency_ms: 100,
+            mmr: halcyon_matchmaking::DEFAULT_MMR,
+            queued_at_ms: 0,
         };
         b.submit(Uuid::new_v4(), Command::Enqueue(ticket.clone()))
             .await

@@ -52,6 +52,7 @@ impl AppState {
                         native_rejections::room.eq(&room),
                     ))
                     .execute(db)?;
+                halcyon_storage::ce_stats::record_offer_rejection(db, &actor)?;
                 Ok(true)
             })
         })
@@ -86,7 +87,7 @@ impl AppState {
                     .first::<(String, String, String)>(db)
                     .optional()?
                 {
-                    diesel::insert_into(native_rejections::table)
+                    let inserted = diesel::insert_into(native_rejections::table)
                         .values((
                             native_rejections::player.eq(member),
                             native_rejections::room.eq(match_id),
@@ -94,6 +95,9 @@ impl AppState {
                         ))
                         .on_conflict_do_nothing()
                         .execute(db)?;
+                    if inserted == 1 {
+                        halcyon_storage::ce_stats::record_offer_rejection(db, &actor)?;
+                    }
                 }
                 let ticket = native_rejections::table
                     .filter(native_rejections::player.eq(&actor))

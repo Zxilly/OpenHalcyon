@@ -17,6 +17,7 @@ pub use events::event_body::{AbortReason, EventKind, LobbyPhase};
 pub use http::{Chat, CreateGuest, PublicMatches, Queue, ResumeGuest, router, router_with_matches};
 pub use match_lifecycle::{
     FederatedIntent, FederatedOfferBinding, PooledSpectator, plan_teams, plan_teams_for_mode,
+    plan_teams_for_mode_with_mmr,
 };
 pub use service::{
     AppState, Event, EventBatch, Guest, Lobby, MatchEventObserver, PlatformConfig, PlatformCounts,
