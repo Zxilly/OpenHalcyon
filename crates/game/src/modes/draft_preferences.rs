@@ -85,9 +85,10 @@ mod tests {
 
     #[tokio::test]
     async fn draft_preferences_are_seat_scoped_and_reappear_on_reconnect() {
-        for (mode, roster) in [
-            ("ranked", Opcode::DraftRosterFull),
-            ("casual_aral", Opcode::DraftRosterAral),
+        for (mode, roster, ranked) in [
+            ("3v3_pvp_casual", Opcode::DraftRosterFull, false),
+            ("casual_aral", Opcode::DraftRosterAral, false),
+            ("ranked", Opcode::DraftRosterFull, true),
         ] {
             let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
             let id = Uuid::new_v4();
@@ -126,9 +127,14 @@ mod tests {
                 (Message::known(Opcode::DraftSelectPosition, [255]), [255, 2]),
             ] {
                 let result = room.receive(1, 0, req.clone()).unwrap();
-                assert_eq!(result.len(), 2);
+                assert_eq!(result.len(), if ranked { 3 } else { 2 });
                 assert!(result[0].is(roster));
-                assert_eq!(result[1], req);
+                if ranked {
+                    assert!(result[1].is(Opcode::DraftRosterRanked));
+                    assert_eq!(result[2], req);
+                } else {
+                    assert_eq!(result[1], req);
+                }
                 assert_eq!(&result[0].body[161 + 13..161 + 15], &expected);
                 assert_eq!(&result[0].body[8..161 + 13], &before.body[8..161 + 13]);
                 assert_eq!(&result[0].body[161 + 15..], &before.body[161 + 15..]);

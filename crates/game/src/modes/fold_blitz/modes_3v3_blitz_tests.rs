@@ -1393,3 +1393,122 @@ async fn blitz_visibility_transitions_emit_042b_for_enemies_minions_and_neutrals
     assert!(has_vis(&reconnect, enemy_hero_wire, 15));
     assert!(has_vis(&reconnect, sentry_wire, 15));
 }
+
+#[tokio::test]
+async fn blitz_pvp_pure_disables_all_talents_and_unequip_talent_0482_works_in_normal_blitz() {
+    // 1. BlitzPvpPure rejects talent selection (`0x0481`) and `UnequipTalent` (`0x0482`) and clears talent state.
+    let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 8, None);
+    let pure_id = Uuid::new_v4();
+    let pure_players = six_players();
+    rooms
+        .reserve(Reservation {
+            talent_levels: Vec::new(),
+            match_id: pure_id,
+            players: pure_players.clone(),
+            teams: vec![0, 0, 0, 1, 1, 1],
+            mode: "blitz_pvp_pure".into(),
+            difficulty: None,
+        })
+        .unwrap();
+    let pure_room = rooms.room(pure_id).unwrap();
+    for (seat, &pid) in pure_players.iter().enumerate() {
+        let mut r = pure_room.lock().unwrap();
+        let (tx, _) = mpsc::channel(64);
+        r.attach(pid, tx, watch::channel(false).0).unwrap();
+        r.receive(seat, 0, Message::known(crate::Opcode::DraftLockHero, []))
+            .unwrap();
+    }
+    for &pid in &pure_players {
+        let mut r = pure_room.lock().unwrap();
+        let (tx, _) = mpsc::channel(64);
+        r.attach(pid, tx, watch::channel(false).0).unwrap();
+    }
+    {
+        let mut r = pure_room.lock().unwrap();
+        assert!(!r.allows_talents());
+        assert!(r.talent_levels.is_empty());
+        assert_eq!(r.phase, crate::RoomPhase::Running);
+        assert!(
+            r.receive(0, 1, TalentSelection::Slot0.request())
+                .unwrap()
+                .is_empty()
+        );
+        assert!(r.seats[0].equipped_talent.is_none());
+        let wire_actor = u32::from(messages::wire_id(r.world.entities[0].id));
+        let unequip = Message::known(crate::Opcode::UnequipTalent, wire_actor.to_be_bytes());
+        assert!(r.receive(0, 1, unequip).unwrap().is_empty());
+    }
+
+    // 2. Normal Blitz equips `Slot0` and `UnequipTalent` (`0x0482`) clears equipped talent & broadcasts `NoTalent`.
+    let blitz_id = Uuid::new_v4();
+    let blitz_players = six_players();
+    let mut levels = vec![TalentLevels::default(); 6];
+    let ringo = EntityTemplate::Ringo.as_raw();
+    levels[0].insert(ringo, NonZeroU8::new(5).unwrap());
+    rooms
+        .reserve(Reservation {
+            talent_levels: levels,
+            match_id: blitz_id,
+            players: blitz_players.clone(),
+            teams: vec![0, 0, 0, 1, 1, 1],
+            mode: "blitz_3v3".into(),
+            difficulty: None,
+        })
+        .unwrap();
+    let blitz_room = rooms.room(blitz_id).unwrap();
+    for (seat, &pid) in blitz_players.iter().enumerate() {
+        let mut r = blitz_room.lock().unwrap();
+        let (tx, _) = mpsc::channel(64);
+        r.attach(pid, tx, watch::channel(false).0).unwrap();
+        r.receive(seat, 0, Message::known(crate::Opcode::DraftLockHero, []))
+            .unwrap();
+    }
+    let mut peer_rxs = Vec::new();
+    for &pid in &blitz_players {
+        let mut r = blitz_room.lock().unwrap();
+        let (tx, rx) = mpsc::channel(64);
+        r.attach(pid, tx, watch::channel(false).0).unwrap();
+        peer_rxs.push(rx);
+    }
+    while peer_rxs[1].try_recv().is_ok() {}
+    {
+        let mut r = blitz_room.lock().unwrap();
+        assert!(r.allows_talents());
+        let equip = r.receive(0, 1, TalentSelection::Slot0.request()).unwrap();
+        assert!(equip.iter().any(|m| m.is(crate::Opcode::EquipTalent)));
+        assert!(r.seats[0].equipped_talent.is_some());
+
+        let wire_actor = u32::from(messages::wire_id(r.world.entities[0].id));
+        let unequip = Message::known(crate::Opcode::UnequipTalent, wire_actor.to_be_bytes());
+        let out = r.receive(0, 1, unequip).unwrap();
+        assert!(out.iter().any(|m| m.is(crate::Opcode::UnequipTalent)));
+        assert!(out.iter().any(|m| matches!(
+            m.fields(),
+            Ok(Fields::Live(LiveFields::TalentEquipped(t)))
+                if t.actor == wire_actor && t.selection == TalentSelection::NoTalent && t.level == 0
+        )));
+        assert!(r.seats[0].equipped_talent.is_none());
+    }
+    let peer1 = peer_rxs[1].try_recv().unwrap().into_records();
+    assert!(peer1.iter().any(|m| m.is(crate::Opcode::EquipTalent)));
+    let peer1_unequip = peer_rxs[1].try_recv().unwrap().into_records();
+    assert!(
+        peer1_unequip
+            .iter()
+            .any(|m| m.is(crate::Opcode::UnequipTalent))
+    );
+
+    // 3. Blitz AFK -> Deserter promotion appears in `result_report`.
+    {
+        use crate::host::admin_views::{RoomEndReason, value as report_value};
+        let mut r = blitz_room.lock().unwrap();
+        r.world_connected(2, 1);
+        r.world_disconnected(2, 1);
+        r.world.tick = 5 * 60 * TICK_HZ - 1;
+        r.tick();
+        assert!(r.seats[2].presence.is_deserter());
+        let report = report_value(r.result_report(RoomEndReason::Completed));
+        assert_eq!(report["deserters"][0], blitz_players[2].to_string());
+        assert_eq!(report["players"][blitz_players[2].to_string()]["afk"], true);
+    }
+}

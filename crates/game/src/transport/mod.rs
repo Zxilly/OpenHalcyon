@@ -429,7 +429,7 @@ fn kick(player: Uuid) -> Message {
 fn allows_final_flush(reason: Option<RoomEndReason>) -> bool {
     matches!(
         reason,
-        Some(RoomEndReason::Completed | RoomEndReason::AdminTerminated)
+        Some(RoomEndReason::Completed | RoomEndReason::Dodged | RoomEndReason::AdminTerminated)
     )
 }
 

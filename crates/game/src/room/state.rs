@@ -75,6 +75,9 @@ pub(crate) fn authorize_talent_level(
     selection: halcyon_protocol::TalentSelection,
 ) -> Option<u8> {
     use halcyon_protocol::TalentSelection;
+    if !room.allows_talents() {
+        return None;
+    }
     if selection == TalentSelection::NoTalent {
         return Some(0);
     }
@@ -153,6 +156,8 @@ pub(crate) struct Room {
     pub(crate) since: DateTime<Utc>,
     pub(crate) ended: Option<DateTime<Utc>>,
     pub(crate) reason: Option<RoomEndReason>,
+    pub(crate) dodgers: Vec<Uuid>,
+    pub(crate) tutorial_paused: bool,
     pub(crate) termination: Option<admin_views::Termination>,
     pub(crate) events: Vec<admin_views::RoomEvent>,
     pub(crate) stop: watch::Sender<bool>,
@@ -254,6 +259,25 @@ impl Room {
 
     pub(crate) fn solo_scene(&self) -> bool {
         self.players.len() == 1 && self.known_queue.is_some_and(KnownQueue::is_single_human)
+    }
+
+    pub(crate) fn allows_talents(&self) -> bool {
+        self.known_queue != Some(KnownQueue::BlitzPvpPure)
+    }
+
+    pub(crate) fn is_practice_or_tutorial(&self) -> bool {
+        if self
+            .known_queue
+            .is_some_and(|q| q.mode() == halcyon_types::NativeMode::Practice)
+        {
+            return true;
+        }
+        let lower = self.queue.to_ascii_lowercase();
+        lower.contains("tutorial") || lower.contains("practice")
+    }
+
+    pub(crate) fn tracks_absences(&self) -> bool {
+        self.players.len() > 1 && !self.is_practice_or_tutorial()
     }
 
     pub(crate) fn hero_slot(&self, actor: &halcyon_sim::Entity) -> Option<u8> {

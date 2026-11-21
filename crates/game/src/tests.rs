@@ -77,7 +77,31 @@ async fn ranked_and_solo_draft_requests_repeat_the_registered_catalog_and_curren
             let request = Message::known(crate::Opcode::DraftRefreshRequest, [0; 6]);
             let result = room.receive(0, 0, request.clone()).unwrap();
             assert_eq!(result.last(), Some(&request));
-            assert_eq!(result[..result.len() - 1], initial[1..]);
+            if queue == "ranked" {
+                assert_eq!(
+                    initial.last().unwrap().opcode,
+                    crate::wire_opcode::DraftRosterRanked
+                );
+                assert_eq!(
+                    result[result.len() - 2].opcode,
+                    crate::wire_opcode::DraftRosterRanked
+                );
+                assert_eq!(result[..result.len() - 2], initial[1..initial.len() - 1]);
+                let init_ranked = halcyon_protocol::draft::RankedDraftStatePacket::decode(
+                    &initial.last().unwrap().body,
+                )
+                .unwrap();
+                let rep_ranked = halcyon_protocol::draft::RankedDraftStatePacket::decode(
+                    &result[result.len() - 2].body,
+                )
+                .unwrap();
+                assert_eq!(rep_ranked.phase, init_ranked.phase);
+                assert_eq!(rep_ranked.active_turn, init_ranked.active_turn);
+                assert_eq!(rep_ranked.bans, init_ranked.bans);
+                assert_eq!(rep_ranked.seats, init_ranked.seats);
+            } else {
+                assert_eq!(result[..result.len() - 1], initial[1..]);
+            }
         }
         let malformed = Message::known(crate::Opcode::DraftRefreshRequest, [0, 1, 0, 0, 0, 0]);
         assert_eq!(room.receive(0, 0, malformed.clone()).unwrap(), [malformed]);
@@ -157,7 +181,14 @@ async fn ranked_three_per_side_from_platform_to_each_draft_seat() {
             .unwrap();
         assert_eq!(&opening[0].body[16..18], &[3, 3]);
         assert_eq!(opening[0].body[100], room.world.entities[seat].team + 1);
-        let roster = opening.last().unwrap();
+        assert_eq!(
+            opening.last().unwrap().opcode,
+            crate::wire_opcode::DraftRosterRanked
+        );
+        let roster = opening
+            .iter()
+            .find(|m| m.opcode == crate::wire_opcode::DraftRosterFull)
+            .unwrap();
         assert_eq!(roster.opcode, crate::wire_opcode::DraftRosterFull);
         for (i, row) in roster.body.as_chunks::<161>().0.iter().enumerate() {
             assert_eq!(row[8], u8::from(i < 6));
@@ -168,7 +199,11 @@ async fn ranked_three_per_side_from_platform_to_each_draft_seat() {
         }
         let req = Message::known(crate::Opcode::DraftRefreshRequest, [0; 6]);
         let repeat = room.receive(seat, 0, req).unwrap();
-        assert_eq!(&repeat[..repeat.len() - 1], &opening[1..]);
+        assert_eq!(
+            repeat[repeat.len() - 2].opcode,
+            crate::wire_opcode::DraftRosterRanked
+        );
+        assert_eq!(&repeat[..repeat.len() - 2], &opening[1..opening.len() - 1]);
     }
     drop(room);
     let players: Vec<_> = guests.iter().map(|g| g.player_id).collect();

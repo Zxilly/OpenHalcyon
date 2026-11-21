@@ -9,6 +9,13 @@ use halcyon_protocol::{ActorFlagChange, ActorFlags};
 pub(crate) struct Presence {
     world_channels: [bool; 2],
     absence: Absence,
+    ever_deserted: bool,
+}
+
+impl Presence {
+    pub(crate) fn is_deserter(&self) -> bool {
+        self.ever_deserted || matches!(self.absence, Absence::Deserter)
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -52,7 +59,7 @@ impl Room {
         batch
     }
 
-    /// Called after a running ARAL world advances on the simulation clock.
+    /// Called after a running world advances on the simulation clock.
     pub(crate) fn advance_absences(&mut self) {
         for i in 0..self.seats.len() {
             let presence = &mut self.seats[i].presence;
@@ -60,6 +67,7 @@ impl Room {
                 && self.world.tick.saturating_sub(since) >= DESERTER_TICKS
             {
                 presence.absence = Absence::Deserter;
+                presence.ever_deserted = true;
                 self.announce_presence(i, ActorFlagChange::Deserter);
             }
         }
@@ -95,8 +103,10 @@ impl Room {
     }
 
     pub(crate) fn world_disconnected(&mut self, seat: usize, channel: usize) {
+        let track = self.tracks_absences();
         let presence = &mut self.seats[seat].presence;
         if std::mem::take(&mut presence.world_channels[channel])
+            && track
             && self.phase == RoomPhase::Running
             && !presence.world_channels.contains(&true)
         {
@@ -118,8 +128,14 @@ mod tests {
     use uuid::Uuid;
 
     #[tokio::test]
-    async fn only_running_aral_ticks_promote_an_absent_player() {
-        for (mode, count, expected) in [("casual_aral", 6, true), ("ranked", 6, false)] {
+    async fn competitive_running_ticks_promote_absent_players_while_practice_skips_afk() {
+        for (mode, count, expected) in [
+            ("casual_aral", 6, true),
+            ("ranked", 6, true),
+            ("5v5_pvp_casual", 10, true),
+            ("blitz_3v3", 6, true),
+            ("5v5_practice", 1, false),
+        ] {
             let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
             let id = Uuid::new_v4();
             rooms

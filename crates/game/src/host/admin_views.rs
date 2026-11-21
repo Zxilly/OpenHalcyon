@@ -34,6 +34,7 @@ impl RoomPhase {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RoomEndReason {
     Completed,
+    Dodged,
     AdminTerminated,
     Error,
 }
@@ -42,6 +43,7 @@ impl RoomEndReason {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Completed => "completed",
+            Self::Dodged => "dodged",
             Self::AdminTerminated => "admin_terminated",
             Self::Error => "error",
         }
@@ -206,6 +208,8 @@ pub(crate) struct ResultReport<'a> {
     pub surrendered_team: Option<usize>,
     pub winner: Option<u8>,
     pub ticks: u64,
+    pub dodgers: Vec<Uuid>,
+    pub deserters: Vec<Uuid>,
     pub players: BTreeMap<Uuid, PlayerResult<'a>>,
     pub teams: &'a [halcyon_sim::TeamScore; 2],
 }
@@ -218,6 +222,8 @@ pub(crate) struct PlayerResult<'a> {
     pub combat: &'a Combat,
     pub team: u8,
     pub victory: Option<bool>,
+    pub dodged: bool,
+    pub afk: bool,
     pub hero: &'a str,
     pub gold: u32,
     pub item_templates: Vec<u32>,

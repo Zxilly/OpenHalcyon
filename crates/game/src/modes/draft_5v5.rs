@@ -74,9 +74,19 @@ pub(crate) struct DraftOutcome {
     pub(crate) echo: bool,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum DraftTimeoutOutcome {
+    None,
+    Updated,
+    StartLoading,
+    Dodged { dodger_seats: Vec<usize> },
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Draft5v5 {
     pub(crate) mode: Draft5v5Mode,
+    pub(crate) is_private: bool,
+    pub(crate) dodges_on_timeout: bool,
     pub(crate) phase: Draft5v5Phase,
     pub(crate) bans: [u32; 4],
     pub(crate) hovered_ban: Option<u32>,
@@ -91,8 +101,11 @@ pub(crate) struct Draft5v5 {
 
 impl Draft5v5 {
     pub(crate) fn for_room(known_queue: Option<KnownQueue>, world: &World) -> Option<Self> {
-        let mode = match known_queue.map(KnownQueue::mode) {
-            Some(NativeMode::RankedFive | NativeMode::PrivateDraft) => Draft5v5Mode::RankedBp,
+        let native = known_queue.map(KnownQueue::mode);
+        let mode = match native {
+            Some(NativeMode::RankedFive | NativeMode::RankedFold | NativeMode::PrivateDraft) => {
+                Draft5v5Mode::RankedBp
+            }
             Some(
                 NativeMode::CasualFive
                 | NativeMode::Private
@@ -102,7 +115,6 @@ impl Draft5v5 {
             ) => Draft5v5Mode::Casual,
             Some(
                 NativeMode::Aral
-                | NativeMode::RankedFold
                 | NativeMode::CasualFold
                 | NativeMode::Blitz
                 | NativeMode::SoloBots,
@@ -111,40 +123,20 @@ impl Draft5v5 {
             }
             None => Draft5v5Mode::Casual,
         };
+        let is_private = matches!(
+            native,
+            Some(NativeMode::Private | NativeMode::PrivateDraft | NativeMode::PrivateBots)
+        );
+        let dodges_on_timeout = matches!(
+            native,
+            Some(NativeMode::RankedFive | NativeMode::RankedFold)
+        );
 
-        let mut teams: [Vec<usize>; 2] = [Vec::new(), Vec::new()];
-        for (idx, e) in world
-            .entities
-            .iter()
-            .take(10)
-            .enumerate()
-            .filter(|(_, e)| e.kind == Kind::Hero)
-        {
-            if let Some(bucket) = teams.get_mut(usize::from(e.team)) {
-                bucket.push(idx);
-            }
-        }
-        if teams[0].is_empty() && teams[1].is_empty() {
-            return None;
-        }
-
-        // 5v5 Ranked Ban/Pick/Swap schedule:
-        // Bans: alternating [Blue captain, Red captain, Blue captain, Red captain] (4 bans).
-        // Picks: 1-2-2-2-2-1 snake across team seats.
-        let mut ban_order = Vec::with_capacity(4);
-        if !teams[0].is_empty() && !teams[1].is_empty() {
-            for turn in 0..4 {
-                let team = turn % 2;
-                ban_order.push(teams[team][0]);
-            }
-        }
-
-        let pick_blocks = build_snake_blocks(&teams[0], &teams[1]);
-        let pick_order: Vec<usize> = pick_blocks.iter().flatten().copied().collect();
+        let schedule = build_schedule(world)?;
 
         let phase = match mode {
             Draft5v5Mode::RankedBp => {
-                if !ban_order.is_empty() {
+                if !schedule.ban_order.is_empty() {
                     Draft5v5Phase::Ban { turn: 0 }
                 } else {
                     Draft5v5Phase::Pick { turn: 0 }
@@ -155,17 +147,28 @@ impl Draft5v5 {
 
         Some(Self {
             mode,
+            is_private,
+            dodges_on_timeout,
             phase,
             bans: [0; 4],
             hovered_ban: None,
-            ban_order,
-            pick_blocks,
-            pick_order,
+            ban_order: schedule.ban_order,
+            pick_blocks: schedule.pick_blocks,
+            pick_order: schedule.pick_order,
             pending_swap: None,
             swap_ready: [false; 10],
             role_selectors: [None; 10],
             step_started: Instant::now(),
         })
+    }
+
+    fn rebuild_schedule(&mut self, world: &World) {
+        if let Some(schedule) = build_schedule(world) {
+            self.ban_order = schedule.ban_order;
+            self.pick_blocks = schedule.pick_blocks;
+            self.pick_order = schedule.pick_order;
+            self.hovered_ban = None;
+        }
     }
 
     pub(crate) fn is_ranked(&self) -> bool {
@@ -209,9 +212,38 @@ impl Draft5v5 {
     ) -> Result<DraftOutcome, Draft5v5Error> {
         match action {
             DraftAction::SelectSlotOrTeam { slot } => {
-                if seat < self.role_selectors.len() {
-                    self.role_selectors[seat] = Some(slot);
+                if !self.is_private {
+                    return Err(Draft5v5Error::WrongPhase);
                 }
+                if is_seat_locked(seat, seats, picks) {
+                    return Err(Draft5v5Error::AlreadyLocked);
+                }
+                if matches!(self.phase, Draft5v5Phase::Swap | Draft5v5Phase::Complete) {
+                    return Err(Draft5v5Error::WrongPhase);
+                }
+                if self.mode == Draft5v5Mode::RankedBp
+                    && (!matches!(self.phase, Draft5v5Phase::Ban { turn: 0 })
+                        || self.bans != [0; 4]
+                        || (0..seats.len()).any(|s| seats[s].locked))
+                {
+                    return Err(Draft5v5Error::WrongPhase);
+                }
+                let Some(target) = resolve_private_swap_target(seat, slot, world, seats, picks)?
+                else {
+                    return Ok(DraftOutcome {
+                        state_changed: false,
+                        start_loading: false,
+                        echo: true,
+                    });
+                };
+                let team_a = world.entities[seat].team;
+                let team_b = world.entities[target].team;
+                world.entities[seat].team = team_b;
+                world.entities[target].team = team_a;
+                let pos_a = world.entities[seat].position;
+                world.entities[seat].position = world.entities[target].position;
+                world.entities[target].position = pos_a;
+                self.rebuild_schedule(world);
                 Ok(DraftOutcome {
                     state_changed: true,
                     start_loading: false,
@@ -219,8 +251,23 @@ impl Draft5v5 {
                 })
             }
             DraftAction::SelectRole { selector } => {
+                if matches!(self.phase, Draft5v5Phase::Complete) {
+                    return Err(Draft5v5Error::WrongPhase);
+                }
+                if !self.is_private {
+                    return Err(Draft5v5Error::WrongPhase);
+                }
                 if seat < self.role_selectors.len() {
-                    self.role_selectors[seat] = Some(selector);
+                    self.role_selectors[seat] = (selector != u8::MAX).then_some(selector);
+                }
+                if let Some(pick) = picks.get_mut(seat) {
+                    if selector == u8::MAX {
+                        pick.preferences.set_position(None);
+                    } else if let Some(pos) =
+                        halcyon_protocol::draft::DraftPosition::from_wire(selector)
+                    {
+                        pick.preferences.set_position(Some(pos));
+                    }
                 }
                 Ok(DraftOutcome {
                     state_changed: true,
@@ -539,6 +586,292 @@ impl Draft5v5 {
         }
         current_turn
     }
+
+    pub(crate) fn advance_timeout(
+        &mut self,
+        world: &mut World,
+        seats: &mut [Seat],
+        picks: &mut [Pick],
+        data: Option<&GameData>,
+    ) -> DraftTimeoutOutcome {
+        if matches!(self.phase, Draft5v5Phase::Complete)
+            || self.step_started.elapsed().as_secs_f32() < PHASE_DURATION_SECS
+        {
+            return DraftTimeoutOutcome::None;
+        }
+        match self.phase {
+            Draft5v5Phase::Ban { turn } => {
+                if let Some(slot) = self.bans.get_mut(usize::from(turn)) {
+                    *slot = 0;
+                }
+                self.hovered_ban = None;
+                self.advance_ban(turn);
+                DraftTimeoutOutcome::Updated
+            }
+            Draft5v5Phase::Pick { turn } => {
+                if self.mode == Draft5v5Mode::RankedBp {
+                    let block = self.active_pick_block().to_vec();
+                    let mut missing = Vec::new();
+                    for seat in block {
+                        if is_seat_locked(seat, seats, picks) {
+                            continue;
+                        }
+                        let is_human =
+                            seat < seats.len() && world.entities.get(seat).is_some_and(|e| !e.bot);
+                        if !is_human {
+                            let _ = lock_fallback_hero(
+                                seat, true, &self.bans, world, seats, picks, data,
+                            );
+                            continue;
+                        }
+                        let tid = world.entities.get(seat).map_or(0, |e| u32::from(e.type_id));
+                        let valid_hover = picks.get(seat).is_some_and(|p| p.selected)
+                            && tid != 0
+                            && !self.is_banned(tid)
+                            && !is_hero_locked_elsewhere(tid, seat, world, seats, picks);
+                        if valid_hover {
+                            seats[seat].locked = true;
+                            picks[seat].locked = true;
+                        } else {
+                            missing.push(seat);
+                        }
+                    }
+                    if !missing.is_empty() {
+                        if self.dodges_on_timeout {
+                            return DraftTimeoutOutcome::Dodged {
+                                dodger_seats: missing,
+                            };
+                        }
+                        for seat in missing {
+                            let _ = lock_fallback_hero(
+                                seat, true, &self.bans, world, seats, picks, data,
+                            );
+                        }
+                    }
+                    if self
+                        .pick_order
+                        .iter()
+                        .all(|&s| is_seat_locked(s, seats, picks))
+                    {
+                        self.phase = Draft5v5Phase::Swap;
+                        self.step_started = Instant::now();
+                    } else {
+                        let next_turn = self.next_unlocked_pick_turn(turn, seats, picks);
+                        self.phase = Draft5v5Phase::Pick { turn: next_turn };
+                        self.step_started = Instant::now();
+                    }
+                    DraftTimeoutOutcome::Updated
+                } else {
+                    for seat in 0..seats.len() {
+                        if seats[seat].locked {
+                            continue;
+                        }
+                        if picks.get(seat).is_some_and(|p| p.selected) {
+                            seats[seat].locked = true;
+                            picks[seat].locked = true;
+                        } else {
+                            let _ = lock_fallback_hero(
+                                seat, false, &self.bans, world, seats, picks, data,
+                            );
+                        }
+                    }
+                    self.phase = Draft5v5Phase::Complete;
+                    self.step_started = Instant::now();
+                    DraftTimeoutOutcome::StartLoading
+                }
+            }
+            Draft5v5Phase::Swap => {
+                self.pending_swap = None;
+                self.phase = Draft5v5Phase::Complete;
+                self.step_started = Instant::now();
+                DraftTimeoutOutcome::StartLoading
+            }
+            Draft5v5Phase::Complete => DraftTimeoutOutcome::None,
+        }
+    }
+}
+
+fn hero_count(world: &World) -> usize {
+    world
+        .entities
+        .iter()
+        .take(10)
+        .filter(|e| e.kind == Kind::Hero)
+        .count()
+}
+
+struct DraftSchedule {
+    ban_order: Vec<usize>,
+    pick_blocks: Vec<Vec<usize>>,
+    pick_order: Vec<usize>,
+}
+
+fn build_schedule(world: &World) -> Option<DraftSchedule> {
+    let mut teams: [Vec<usize>; 2] = [Vec::new(), Vec::new()];
+    for (idx, e) in world
+        .entities
+        .iter()
+        .take(10)
+        .enumerate()
+        .filter(|(_, e)| e.kind == Kind::Hero)
+    {
+        if let Some(bucket) = teams.get_mut(usize::from(e.team)) {
+            bucket.push(idx);
+        }
+    }
+    if teams[0].is_empty() && teams[1].is_empty() {
+        return None;
+    }
+
+    // 3v3 Ranked uses 2 alternating captain bans + 1-2-2-1 snake picks;
+    // 5v5 Ranked uses 4 alternating captain bans + 1-2-2-2-2-1 snake picks.
+    let ban_count = if teams[0].len() <= 3 && teams[1].len() <= 3 {
+        2
+    } else {
+        4
+    };
+    let mut ban_order = Vec::with_capacity(ban_count);
+    if !teams[0].is_empty() && !teams[1].is_empty() {
+        for turn in 0..ban_count {
+            let team = turn % 2;
+            ban_order.push(teams[team][0]);
+        }
+    }
+
+    let pick_blocks = build_snake_blocks(&teams[0], &teams[1]);
+    let pick_order: Vec<usize> = pick_blocks.iter().flatten().copied().collect();
+    Some(DraftSchedule {
+        ban_order,
+        pick_blocks,
+        pick_order,
+    })
+}
+
+fn is_swappable(
+    idx: usize,
+    seat: usize,
+    count: usize,
+    world: &World,
+    seats: &[Seat],
+    picks: &[Pick],
+) -> bool {
+    idx != seat && idx < count && (world.entities[idx].bot || !is_seat_locked(idx, seats, picks))
+}
+
+fn first_swappable_on_team(
+    team: u8,
+    seat: usize,
+    count: usize,
+    world: &World,
+    seats: &[Seat],
+    picks: &[Pick],
+) -> Option<usize> {
+    (0..count)
+        .find(|&idx| {
+            world.entities[idx].team == team
+                && world.entities[idx].bot
+                && is_swappable(idx, seat, count, world, seats, picks)
+        })
+        .or_else(|| {
+            (0..count).find(|&idx| {
+                world.entities[idx].team == team
+                    && is_swappable(idx, seat, count, world, seats, picks)
+            })
+        })
+}
+
+fn resolve_private_swap_target(
+    seat: usize,
+    slot: u8,
+    world: &World,
+    seats: &[Seat],
+    picks: &[Pick],
+) -> Result<Option<usize>, Draft5v5Error> {
+    let count = hero_count(world);
+    let current_team = world.entities[seat].team;
+    if slot == 0 {
+        let target_team = 1 - current_team;
+        return first_swappable_on_team(target_team, seat, count, world, seats, picks)
+            .map(Some)
+            .ok_or(Draft5v5Error::InvalidSwapTarget);
+    }
+    let idx = usize::from(slot - 1);
+    if idx >= count {
+        return Err(Draft5v5Error::InvalidSwapTarget);
+    }
+    if slot <= 2 {
+        let target_team = slot - 1;
+        if current_team == target_team {
+            return Ok(None);
+        }
+        if world.entities[idx].team == target_team
+            && is_swappable(idx, seat, count, world, seats, picks)
+        {
+            return Ok(Some(idx));
+        }
+        return first_swappable_on_team(target_team, seat, count, world, seats, picks)
+            .map(Some)
+            .ok_or(Draft5v5Error::InvalidSwapTarget);
+    }
+    if world.entities[idx].team == current_team {
+        return Ok(None);
+    }
+    if !is_swappable(idx, seat, count, world, seats, picks) {
+        return Err(Draft5v5Error::InvalidSwapTarget);
+    }
+    Ok(Some(idx))
+}
+
+fn first_available_hero(
+    seat: usize,
+    unique_required: bool,
+    bans: &[u32; 4],
+    world: &World,
+    seats: &[Seat],
+    picks: &[Pick],
+    data: Option<&GameData>,
+) -> Option<(u32, String)> {
+    let is_valid = |tid: u32| -> bool {
+        !unique_required
+            || (!bans.contains(&tid) && !is_hero_locked_elsewhere(tid, seat, world, seats, picks))
+    };
+    if let Some(d) = data {
+        for hero in &d.hero_names {
+            if let Some(tid) = d.type_id(hero).map(u32::from)
+                && is_valid(tid)
+            {
+                return Some((tid, hero.clone()));
+            }
+        }
+    }
+    let ringo_tid = u32::from(EntityTemplate::Ringo.as_raw());
+    if is_valid(ringo_tid) || data.is_none() {
+        Some((ringo_tid, "Ringo".to_owned()))
+    } else {
+        None
+    }
+}
+
+fn lock_fallback_hero(
+    seat: usize,
+    unique_required: bool,
+    bans: &[u32; 4],
+    world: &mut World,
+    seats: &mut [Seat],
+    picks: &mut [Pick],
+    data: Option<&GameData>,
+) -> Result<(), Draft5v5Error> {
+    let (tid, name) = first_available_hero(seat, unique_required, bans, world, seats, picks, data)
+        .ok_or(Draft5v5Error::InvalidHero)?;
+    apply_hero_selection(seat, &name, tid, 0, world, picks, data)?;
+    if let Some(s) = seats.get_mut(seat) {
+        s.locked = true;
+    }
+    if let Some(p) = picks.get_mut(seat) {
+        p.selected = true;
+        p.locked = true;
+    }
+    Ok(())
 }
 
 fn is_seat_locked(seat: usize, seats: &[Seat], picks: &[Pick]) -> bool {

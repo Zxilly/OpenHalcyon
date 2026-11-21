@@ -18,6 +18,9 @@ impl Room {
             self.advance_ending();
             return;
         }
+        if matches!(self.phase, RoomPhase::Ending | RoomPhase::Ended) {
+            return;
+        }
         if self.last_active.elapsed().as_secs() > 300
             && self
                 .seats
@@ -50,9 +53,12 @@ impl Room {
             self.aral_progress();
             return;
         }
+        if !legacy && self.phase == RoomPhase::HeroSelect {
+            self.advance_draft_5v5_timeout();
+        }
 
         // The world advances once the selected transport has confirmed admission.
-        if self.phase != RoomPhase::Running {
+        if self.phase != RoomPhase::Running || self.tutorial_paused {
             return;
         }
         if self.world.tick == 0 && self.solo_scene() && self.seats[0].control_world {
@@ -63,7 +69,7 @@ impl Room {
         fold_blitz::publish_tick(self, &events);
         let (observer_camps, team_camps) = self.drain_5v5_camp_messages();
         self.solo_structure_snapshot.observe(&events);
-        if legacy && self.world.winner.is_none() {
+        if self.tracks_absences() && self.world.winner.is_none() {
             self.advance_absences();
         }
         aral::death::flush(self, self.world.tick);
