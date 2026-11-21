@@ -628,22 +628,41 @@ async fn spectator_pause_speed_and_seek_are_isolated_from_live_simulation() {
         cipher.decode(&buf).unwrap()
     }
 
-    // Consume the initial snapshot batch up through tick 1's MoveToCorrection.
+    // Consume the initial snapshot batch up through a unique landmark MoveToCorrection frame.
     let first = read_next(&mut rd, &cipher).await;
     assert_eq!(first.opcode, crate::wire_opcode::DraftRosterFull);
-    {
+    let expected_seek_msg = Message::position(1500, 1.0, 0.0);
+    let expected_seek_wire_body = cipher
+        .decode(&cipher.encode(&expected_seek_msg).unwrap()[2..])
+        .unwrap()
+        .body;
+    let seek_target_tick = {
         let mut r = shared.lock().unwrap();
-        r.world.tick = 1;
-        r.publish_observers(&[Message::position(1500, 1.0, 0.0)]);
-    }
-    loop {
-        let msg = read_next(&mut rd, &cipher).await;
-        if msg.opcode == crate::wire_opcode::MoveToCorrection {
-            break;
+        r.world.tick = r.world.tick.max(50);
+        let tick = r.world.tick;
+        r.publish_observers(std::slice::from_ref(&expected_seek_msg));
+        tick
+    };
+    timeout(Duration::from_secs(2), async {
+        loop {
+            let msg = read_next(&mut rd, &cipher).await;
+            if msg.opcode == crate::wire_opcode::MoveToCorrection
+                && msg.body == expected_seek_wire_body
+            {
+                break;
+            }
         }
-    }
+    })
+    .await
+    .expect("spectator should receive landmark MoveToCorrection");
 
-    // Pause spectator stream (0x0475): drain any pre-pause in-flight frames, then verify live simulation keeps advancing while spectator receives nothing.
+    let observer_history = {
+        let r = shared.lock().unwrap();
+        r.observers.get(&grant).unwrap().history.clone()
+    };
+
+    // Pause spectator stream (0x0475), wait deterministically until paused, drain any pre-pause
+    // in-flight socket data, then verify live simulation keeps advancing while spectator receives nothing.
     wr.write_all(
         &cipher
             .encode(&PauseTutorialBody::pause_or_toggle().encode_padded())
@@ -651,9 +670,16 @@ async fn spectator_pause_speed_and_seek_are_isolated_from_live_simulation() {
     )
     .await
     .unwrap();
-    tokio::time::sleep(Duration::from_millis(40)).await;
+    timeout(Duration::from_secs(2), async {
+        while !observer_history.lock().unwrap().paused {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("PauseTutorial should pause spectator history");
+    tokio::task::yield_now().await;
     while matches!(
-        timeout(Duration::from_millis(30), rd.peek(&mut [0u8; 1])).await,
+        timeout(Duration::from_millis(20), rd.peek(&mut [0u8; 1])).await,
         Ok(Ok(1..))
     ) {
         let _ = read_next(&mut rd, &cipher).await;
@@ -677,7 +703,7 @@ async fn spectator_pause_speed_and_seek_are_isolated_from_live_simulation() {
         "paused spectator should receive zero live simulation frames"
     );
 
-    // Out-of-range speed (0x0476) is ignored safely; valid 4.0x + seek to tick 1 replays buffered frame.
+    // Out-of-range speed (0x0476) is ignored safely; valid 4.0x + seek to landmark replays SyncWorldClock + MoveToCorrection.
     wr.write_all(
         &cipher
             .encode(&SetSimulationSpeedBody { speed: 99.0 }.encode_padded())
@@ -692,26 +718,32 @@ async fn spectator_pause_speed_and_seek_are_isolated_from_live_simulation() {
     )
     .await
     .unwrap();
+    timeout(Duration::from_secs(2), async {
+        while (observer_history.lock().unwrap().speed - 4.0).abs() >= f32::EPSILON {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("valid SetSimulationSpeed 4.0x should be applied");
+
     wr.write_all(
         &cipher
-            .encode(&SetPlayerAsSpectatorBody::seek_tick(1).encode_padded())
+            .encode(
+                &SetPlayerAsSpectatorBody::seek_tick(u32::try_from(seek_target_tick).unwrap())
+                    .encode_padded(),
+            )
             .unwrap(),
     )
     .await
     .unwrap();
 
-    let clock_or_frame = read_next(&mut rd, &cipher).await;
-    assert!(matches!(
-        clock_or_frame.known_opcode(),
-        Some(Opcode::SyncWorldClock | Opcode::MoveToCorrection)
-    ));
-    let next_msg = read_next(&mut rd, &cipher).await;
-    assert!(matches!(
-        next_msg.known_opcode(),
-        Some(Opcode::SyncWorldClock | Opcode::MoveToCorrection)
-    ));
+    let clock_msg = read_next(&mut rd, &cipher).await;
+    assert_eq!(clock_msg.known_opcode(), Some(Opcode::SyncWorldClock));
+    let replayed_msg = read_next(&mut rd, &cipher).await;
+    assert_eq!(replayed_msg.known_opcode(), Some(Opcode::MoveToCorrection));
+    assert_eq!(replayed_msg.body, expected_seek_wire_body);
 
-    // Resume playback and confirm buffered ticks catch up.
+    // Resume playback and confirm buffered post-pause ticks catch up.
     wr.write_all(
         &cipher
             .encode(&PauseTutorialBody::resume().encode_padded())
@@ -719,8 +751,18 @@ async fn spectator_pause_speed_and_seek_are_isolated_from_live_simulation() {
     )
     .await
     .unwrap();
-    let resumed = read_next(&mut rd, &cipher).await;
-    assert_eq!(resumed.opcode, crate::wire_opcode::MoveToCorrection);
+    timeout(Duration::from_secs(2), async {
+        loop {
+            let msg = read_next(&mut rd, &cipher).await;
+            if msg.opcode == crate::wire_opcode::MoveToCorrection
+                && msg.body != expected_seek_wire_body
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("resumed spectator should catch up through buffered post-pause frames");
 
     // Gameplay/mutation packets on spectator socket are rejected without touching live World!
     let pos_before = shared.lock().unwrap().world.entities[0].position;

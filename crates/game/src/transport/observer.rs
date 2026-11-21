@@ -49,6 +49,7 @@ pub(crate) struct SpectatorHistory {
     pub(crate) speed: f32,
     pub(crate) replaying_past: bool,
     pub(crate) seek_pending: bool,
+    pub(crate) control_epoch: u64,
 }
 
 impl Default for SpectatorHistory {
@@ -62,6 +63,7 @@ impl Default for SpectatorHistory {
             speed: 1.0,
             replaying_past: false,
             seek_pending: false,
+            control_epoch: 0,
         }
     }
 }
@@ -121,7 +123,7 @@ impl SpectatorHistory {
     }
 
     pub(crate) fn apply_timeline_control(&mut self, control: SpectatorTimelineControl) -> bool {
-        match control {
+        let changed = match control {
             SpectatorTimelineControl::Pause(body) => match body.command() {
                 PauseCommand::Resume => {
                     self.paused = false;
@@ -151,7 +153,11 @@ impl SpectatorHistory {
                     false
                 }
             }
+        };
+        if changed {
+            self.control_epoch = self.control_epoch.wrapping_add(1);
         }
+        changed
     }
 }
 
@@ -181,7 +187,7 @@ impl Observer {
             .lock()
             .unwrap()
             .push(tick, seconds, batch.clone());
-        self.notify.notify_waiters();
+        self.notify.notify_one();
         if tx.try_send(batch).is_err() {
             self.stop.send_replace(true);
             return false;
@@ -399,9 +405,17 @@ async fn client(
         let mut last_replayed_time = Some(initial_tick as f32 / halcyon_sim::TICK_HZ as f32);
         let mut rx_closed = false;
 
-        loop {
+        'outgoing: loop {
             while rx.try_recv().is_ok() {}
-            let (paused, speed, replaying_past, seek_pending, frame_opt, has_caught_up) = {
+            let (
+                paused,
+                speed,
+                replaying_past,
+                seek_pending,
+                control_epoch,
+                frame_opt,
+                has_caught_up,
+            ) = {
                 let mut hist = outgoing_history.lock().unwrap();
                 let seek_pending = std::mem::take(&mut hist.seek_pending);
                 if let Some(oldest) = hist.oldest_seq()
@@ -423,6 +437,7 @@ async fn client(
                     hist.speed,
                     hist.replaying_past,
                     seek_pending,
+                    hist.control_epoch,
                     frame_opt,
                     caught_up,
                 )
@@ -431,7 +446,9 @@ async fn client(
             if seek_pending && let Some(frame) = frame_opt {
                 {
                     let mut hist = outgoing_history.lock().unwrap();
-                    hist.read_cursor = frame.seq.saturating_add(1);
+                    if !hist.seek_pending {
+                        hist.read_cursor = frame.seq.saturating_add(1);
+                    }
                 }
                 last_replayed_time = Some(frame.seconds);
                 bytes.clear();
@@ -472,23 +489,36 @@ async fn client(
                 let dt = f64::from((frame.seconds - prev_time).max(0.0));
                 if dt > 0.0 {
                     let delay = Duration::from_secs_f64(dt / f64::from(speed));
-                    tokio::select! {
-                        biased;
-                        _ = outgoing_notify.notified() => continue,
-                        delivery = next_delivery(&mut rx, &mut ended), if !rx_closed => {
-                            if delivery.is_none() {
-                                rx_closed = true;
+                    let sleep = time::sleep(delay);
+                    tokio::pin!(sleep);
+                    loop {
+                        tokio::select! {
+                            biased;
+                            _ = outgoing_notify.notified() => {
+                                let hist = outgoing_history.lock().unwrap();
+                                if hist.paused
+                                    || hist.seek_pending
+                                    || hist.control_epoch != control_epoch
+                                {
+                                    continue 'outgoing;
+                                }
                             }
-                            continue;
+                            delivery = next_delivery(&mut rx, &mut ended), if !rx_closed => {
+                                if delivery.is_none() {
+                                    rx_closed = true;
+                                } else {
+                                    while rx.try_recv().is_ok() {}
+                                }
+                            }
+                            _ = &mut sleep => break,
                         }
-                        _ = time::sleep(delay) => {}
                     }
                 }
             }
             {
                 let mut hist = outgoing_history.lock().unwrap();
-                if hist.paused || hist.seek_pending {
-                    continue;
+                if hist.paused || hist.seek_pending || hist.control_epoch != control_epoch {
+                    continue 'outgoing;
                 }
                 hist.read_cursor = frame.seq.saturating_add(1);
                 if hist.read_cursor >= hist.next_seq {
@@ -555,7 +585,7 @@ async fn client(
                 // Timeline controls only modify this spectator's history cursor/playback state.
                 // Never route to Room::receive or World::command.
                 if history.lock().unwrap().apply_timeline_control(control) {
-                    notify.notify_waiters();
+                    notify.notify_one();
                 }
                 continue;
             }
