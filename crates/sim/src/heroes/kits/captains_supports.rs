@@ -31,6 +31,241 @@ fn adagio_on_ability_hit(ctx: &mut HeroKitContext<'_, '_>, target_idx: usize, dm
     }
 }
 
+fn adagio_a_cast(
+    ctx: &mut HeroKitContext<'_, '_>,
+    slot: AbilitySlot,
+    rank: u8,
+    target: CastTarget,
+) -> Result<bool, &'static str> {
+    ctx.reset_attack_cd();
+    let tj = ctx.resolve_target_idx(target).unwrap_or(ctx.caster);
+    let self_cast = tj == ctx.caster;
+    let heal_mult = ctx.talent_heal_mult(slot);
+    let bonus_hp = ctx.room.entities[ctx.caster].bonus_hp.max(0.0);
+    let hp_ratio = ctx.eval_var(
+        "Ability__Adagio__A",
+        rank,
+        ValueSpec::var("Burst_Heal_Health_Ratio", [0.09; 5]),
+    );
+    let burst = (ctx.eval_var(
+        "Ability__Adagio__A",
+        rank,
+        ValueSpec::var_scaled(
+            "BurstHealStrength",
+            [40.0, 60.0, 80.0, 100.0, 140.0],
+            0.3,
+            0.0,
+            0.0,
+            0.0,
+        ),
+    ) + bonus_hp * hp_ratio)
+        * heal_mult;
+    let hot_per_sec = ctx.eval_var(
+        "Ability__Adagio__A",
+        rank,
+        ValueSpec::var_scaled(
+            "HealPerSecond",
+            [10.0, 20.0, 30.0, 40.0, 50.0],
+            0.1,
+            0.0,
+            0.0,
+            0.0,
+        ),
+    ) * heal_mult;
+    ctx.heal_unit(tj, burst);
+    let tid_heal = ctx.room.entities[tj].id;
+    let tpos = ctx.room.entities[tj].position;
+    let hot_ticks = seconds_to_ticks(3.0);
+    // Apply 3s HoT via instant per-half-second ticks or remaining heal aura.
+    ctx.heal_unit(tj, hot_per_sec * 1.5);
+    if ctx.talent_special() == TalentSpecial::AdagioGiftFortified {
+        let fort_ratio = ctx.talent_mod("HEAL_TO_FORTIFIED_RATIO").unwrap_or(0.8);
+        ctx.grant_fortified(tj, burst * fort_ratio, 3.0);
+    }
+    let _ = tid_heal;
+    let _ = hot_ticks;
+
+    let burn_dur = ctx.eval_var(
+        "Ability__Adagio__A",
+        rank,
+        ValueSpec::var("BurnDuration", [5.0, 5.5, 6.0, 6.5, 7.0]),
+    );
+    let burn_rad = ctx.eval_var(
+        "Ability__Adagio__A",
+        rank,
+        ValueSpec::var("BurnRadius", [5.0; 5]),
+    );
+    let burn_tick = ctx.eval_var(
+        "Ability__Adagio__A",
+        rank,
+        ValueSpec::dmg(0, [5.0, 10.0, 15.0, 20.0, 30.0], 0.15, 0.0, 0.0),
+    ) * ctx.talent_dmg_mult(slot);
+    let slow = ctx.eval_var(
+        "Ability__Adagio__A",
+        rank,
+        ValueSpec::var("Slow_Strength", [0.7; 5]),
+    );
+    let slow_dur = ctx.eval_var(
+        "Ability__Adagio__A",
+        rank,
+        ValueSpec::var("Slow_Duration", [0.9; 5]),
+    );
+    for ej in ctx.enemies_in_radius(tpos, burn_rad, false) {
+        ctx.add_mark(ej, marks::ARCANE_FIRE, 1, 1, burn_dur);
+        if self_cast {
+            ctx.apply_slow(ej, slow, slow_dur);
+        }
+        let eid = ctx.room.entities[ej].id;
+        let epos = ctx.room.entities[ej].position;
+        ctx.spawn_effect(
+            KitEffectKind::DoT {
+                ability_slot: slot.idx() as u8,
+                target_id: eid,
+                tick_damage: burn_tick,
+                school: DamageSchool::Crystal,
+                ticks_interval: TICK_HZ / 2,
+                next_tick: ctx.tick + TICK_HZ / 2,
+                end_tick: ctx.tick + seconds_to_ticks(burn_dur),
+                minion_mult: 0.7,
+            },
+            epos,
+            epos,
+        );
+    }
+    Ok(true)
+}
+
+fn adagio_b_cast(
+    ctx: &mut HeroKitContext<'_, '_>,
+    slot: AbilitySlot,
+    rank: u8,
+    target: CastTarget,
+) -> Result<bool, &'static str> {
+    ctx.reset_attack_cd();
+    let tj = ctx.resolve_target_idx(target).unwrap_or(ctx.caster);
+    let self_cast = tj == ctx.caster;
+    let stacks = ctx
+        .eval_var(
+            "Ability__Adagio__B",
+            rank,
+            ValueSpec::var("EmpoweredAttackStacks", [5.0, 5.0, 5.0, 5.0, 7.0]),
+        )
+        .round()
+        .max(1.0) as u8;
+    let dur = ctx.eval_var(
+        "Ability__Adagio__B",
+        rank,
+        ValueSpec::var("Stack_Duration", [6.0; 5]),
+    );
+    let base = ctx.eval_var(
+        "Ability__Adagio__B",
+        rank,
+        ValueSpec::var_scaled(
+            "BaseBonusDamage",
+            [30.0, 50.0, 70.0, 90.0, 130.0],
+            0.6,
+            0.0,
+            0.0,
+            0.0,
+        ),
+    );
+    let self_extra = if self_cast {
+        ctx.eval_var(
+            "Ability__Adagio__B",
+            rank,
+            ValueSpec::var_scaled(
+                "SelfBonusDamage",
+                [5.0, 10.0, 15.0, 20.0, 30.0],
+                0.3,
+                0.0,
+                0.0,
+                0.0,
+            ),
+        )
+    } else {
+        0.0
+    };
+    let burn_bonus = ctx.eval_var(
+        "Ability__Adagio__B",
+        rank,
+        ValueSpec::var_scaled(
+            "BurnBonusDamage",
+            [5.0, 15.0, 25.0, 35.0, 55.0],
+            0.6,
+            0.0,
+            0.0,
+            0.0,
+        ),
+    );
+    let tpos = ctx.room.entities[tj].position;
+    let any_burning = ctx
+        .enemies_in_radius(tpos, 9.0, false)
+        .into_iter()
+        .any(|ej| ctx.mark_stacks(ej, marks::ARCANE_FIRE) > 0);
+    let bonus_dmg = (base + self_extra + if any_burning { burn_bonus } else { 0.0 })
+        * ctx.talent_dmg_mult(slot);
+    ctx.add_buff(tj, BuffStatKind::WeaponPowerFlat, bonus_dmg * 0.5, dur);
+    let until = ctx.tick + seconds_to_ticks(dur).max(1);
+    let k = ctx.room.entities[tj]
+        .hero_kit
+        .get_or_insert_with(Box::default);
+    k.empowered_attacks = stacks;
+    k.empowered_bonus_damage = bonus_dmg;
+    k.empowered_is_crystal = true;
+    k.empowered_stun_sec = 0.0;
+    k.empowered_slow_pct = 0.0;
+    k.empowered_slow_sec = 0.0;
+    k.empowered_knockback = 0.0;
+    k.empowered_until = until;
+    Ok(true)
+}
+
+fn adagio_c_cast(
+    ctx: &mut HeroKitContext<'_, '_>,
+    slot: AbilitySlot,
+    rank: u8,
+    _target: CastTarget,
+) -> Result<bool, &'static str> {
+    let fort = ctx.eval_var(
+        "Ability__Adagio__C",
+        rank,
+        ValueSpec::var3("FortifiedHealthStrength", [300.0, 550.0, 800.0]),
+    );
+    ctx.grant_fortified(ctx.caster, fort, 2.5);
+    let rad = ctx.eval_var(
+        "Ability__Adagio__C",
+        rank,
+        ValueSpec::var3("EffectRadius", [9.0; 3]),
+    );
+    let dmg = ctx.eval_var(
+        "Ability__Adagio__C",
+        rank,
+        ValueSpec::dmg3(0, [800.0, 1000.0, 1200.0], 1.0, 0.0, 0.0),
+    ) * ctx.talent_dmg_mult(slot);
+    let stun = ctx.eval_var(
+        "Ability__Adagio__C",
+        rank,
+        ValueSpec::var3("Stun_Duration", [1.6, 2.3, 3.0]),
+    );
+    let origin = ctx.caster_pos();
+    for ej in ctx.enemies_in_radius(origin, rad, false) {
+        let burning = ctx.mark_stacks(ej, marks::ARCANE_FIRE) > 0;
+        ctx.deal_damage(ej, dmg, DamageSchool::Crystal, 0.0, false);
+        if burning {
+            ctx.apply_stun(ej, stun);
+        }
+    }
+    if ctx.talent_special() == TalentSpecial::AdagioHealingVerseAllies {
+        let ratio = ctx.talent_mod("HEAL_MAX_HEALTH_RATIO").unwrap_or(0.65);
+        let heal_mult = ctx.talent_heal_mult(slot);
+        for aj in ctx.allies_in_radius(origin, rad, true, true) {
+            let amt = ctx.room.entities[aj].max_hp * ratio * heal_mult;
+            ctx.heal_unit(aj, amt);
+        }
+    }
+    Ok(true)
+}
+
 pub(super) static ADAGIO: HeroKitSpec = HeroKitSpec {
     hero_id: "Adagio",
     type_id: 244,
@@ -46,21 +281,7 @@ pub(super) static ADAGIO: HeroKitSpec = HeroKitSpec {
         range: ValueSpec::var("Range", [7.5; 5]),
         cooldown: ValueSpec::var("Cooldown", [12.0, 11.0, 10.0, 9.0, 8.0]),
         cost: ValueSpec::var("Energy Cost", [120.0, 135.0, 150.0, 165.0, 180.0]),
-        effects: &[PrimitiveEffect::AllyHealBarrier {
-            radius: ValueSpec::constant(5.0),
-            include_self: true,
-            target_only: true,
-            burst_heal: ValueSpec::var("BurstHealStrength", [40.0, 60.0, 80.0, 100.0, 140.0]),
-            hot_per_sec: ValueSpec::var("HealPerSecond", [10.0, 20.0, 30.0, 40.0, 50.0]),
-            hot_duration: ValueSpec::constant(3.0),
-            barrier: ValueSpec::zero(),
-            barrier_duration: ValueSpec::zero(),
-            fortified: ValueSpec::zero(),
-            fortified_duration: ValueSpec::zero(),
-            self_cast_mult: 1.0,
-            grants_attack_buff_stacks: 0,
-            grants_attack_bonus_dmg: ValueSpec::zero(),
-        }],
+        custom_exec: Some(adagio_a_cast),
         ..AbilityKitSpec::DEFAULT
     },
     b: AbilityKitSpec {
@@ -69,21 +290,7 @@ pub(super) static ADAGIO: HeroKitSpec = HeroKitSpec {
         range: ValueSpec::var("Range", [7.5; 5]),
         cooldown: ValueSpec::var("Cooldown", [9.0; 5]),
         cost: ValueSpec::var("Energy Cost", [105.0, 130.0, 155.0, 180.0, 205.0]),
-        effects: &[PrimitiveEffect::SelfBuff {
-            stat: BuffStatKind::WeaponPowerFlat,
-            amount: ValueSpec::var("BaseBonusDamage", [30.0, 50.0, 70.0, 90.0, 130.0]),
-            duration: ValueSpec::constant(6.0),
-            empowered_attacks: 5,
-            empowered_bonus_damage: ValueSpec::var(
-                "BaseBonusDamage",
-                [30.0, 50.0, 70.0, 90.0, 130.0],
-            ),
-            empowered_stun_seconds: 0.0,
-            empowered_slow_pct: 0.0,
-            empowered_slow_seconds: 0.0,
-            empowered_knockback: 0.0,
-            resets_attack_cd: true,
-        }],
+        custom_exec: Some(adagio_b_cast),
         ..AbilityKitSpec::DEFAULT
     },
     c: AbilityKitSpec {
@@ -94,23 +301,7 @@ pub(super) static ADAGIO: HeroKitSpec = HeroKitSpec {
         range: ValueSpec::var3("EffectRadius", [9.0; 3]),
         cooldown: ValueSpec::var3("Cooldown", [100.0, 80.0, 60.0]),
         cost: ValueSpec::var3("Energy Cost", [140.0, 190.0, 240.0]),
-        effects: &[PrimitiveEffect::DelayedBlast {
-            delay: ValueSpec::zero(),
-            radius: ValueSpec::var3("EffectRadius", [9.0; 3]),
-            inner_radius: 0.0,
-            damage: ValueSpec::dmg3(0, [800.0, 1000.0, 1200.0], 1.0, 0.0, 0.0),
-            outer_mult: 1.0,
-            school: DamageKind::Crystal,
-            stun_seconds: ValueSpec::zero(),
-            root_seconds: ValueSpec::zero(),
-            sleep_seconds: ValueSpec::zero(),
-            slow_pct: ValueSpec::zero(),
-            slow_seconds: ValueSpec::zero(),
-            reveal_seconds: 0.0,
-            bonus_if_marked: None,
-            minion_mult: 1.0,
-            applies_mark: None,
-        }],
+        custom_exec: Some(adagio_c_cast),
         ..AbilityKitSpec::DEFAULT
     },
     ..HeroKitSpec::DEFAULT
@@ -316,9 +507,6 @@ fn catherine_on_ability_cast(
     _target: CastTarget,
 ) {
     if matches!(slot, AbilitySlot::A | AbilitySlot::C) {
-        let dur = ctx.talent_mod("DURATION").unwrap_or(0.0);
-        let wp = ctx.talent_mod("WEAPON_POWER_PER_STACK").unwrap_or(0.0);
-        let cp = ctx.talent_mod("CRYSTAL_POWER_PER_STACK").unwrap_or(0.0);
         let st = ctx.room.entities[ctx.caster]
             .hero_kit
             .get_or_insert_with(Box::default);
@@ -326,11 +514,159 @@ fn catherine_on_ability_cast(
         let stacks = st.counters[0] as f32;
         ctx.add_buff(ctx.caster, BuffStatKind::Armor, stacks * 2.0, 3600.0);
         ctx.add_buff(ctx.caster, BuffStatKind::Shield, stacks * 2.0, 3600.0);
-        if dur > 0.0 && (wp > 0.0 || cp > 0.0) {
-            ctx.add_buff(ctx.caster, BuffStatKind::WeaponPowerPct, wp * stacks, dur);
-            ctx.add_buff(ctx.caster, BuffStatKind::CrystalPowerPct, cp * stacks, dur);
+        if ctx.talent_special() == TalentSpecial::CatherineAdvancingGuardPower {
+            let dur = ctx.talent_mod("DURATION").unwrap_or(30.0);
+            let wp = ctx.talent_mod("WEAPON_POWER_PER_STACK").unwrap_or(0.01);
+            let cp = ctx.talent_mod("CRYSTAL_POWER_PER_STACK").unwrap_or(0.01);
+            if dur > 0.0 && (wp > 0.0 || cp > 0.0) {
+                ctx.add_buff(ctx.caster, BuffStatKind::WeaponPowerPct, wp * stacks, dur);
+                ctx.add_buff(ctx.caster, BuffStatKind::CrystalPowerPct, cp * stacks, dur);
+            }
         }
     }
+}
+
+fn catherine_a_cast(
+    ctx: &mut HeroKitContext<'_, '_>,
+    slot: AbilitySlot,
+    rank: u8,
+    _target: CastTarget,
+) -> Result<bool, &'static str> {
+    ctx.reset_attack_cd();
+    let ms = ctx.eval_var(
+        "Ability__Catherine__A",
+        rank,
+        ValueSpec::var("SpeedBoostStrength", [2.75; 5]),
+    );
+    let dur = ctx.eval_var(
+        "Ability__Catherine__A",
+        rank,
+        ValueSpec::var("SpeedBoostDuration", [1.5, 1.5, 1.5, 1.5, 2.0]),
+    );
+    let win = ctx.eval_var(
+        "Ability__Catherine__A",
+        rank,
+        ValueSpec::var("StunWindow", [1.5, 1.5, 1.5, 1.5, 2.0]),
+    );
+    let stun = ctx.eval_var(
+        "Ability__Catherine__A",
+        rank,
+        ValueSpec::var("StunDuration", [0.7, 0.7, 0.7, 0.7, 0.8]),
+    );
+    let dmg = ctx.eval_var(
+        "Ability__Catherine__A",
+        rank,
+        ValueSpec::dmg(0, [35.0, 60.0, 85.0, 110.0, 135.0], 1.0, 0.0, 0.0),
+    ) * ctx.talent_dmg_mult(slot);
+    ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, ms, dur);
+    ctx.add_buff(ctx.caster, BuffStatKind::AttackRange, 1.0, win);
+    ctx.empower_next_attacks(1, dmg, true, stun, 0.0, 0.0, 0.0, win);
+    Ok(true)
+}
+
+fn catherine_b_cast(
+    ctx: &mut HeroKitContext<'_, '_>,
+    slot: AbilitySlot,
+    rank: u8,
+    _target: CastTarget,
+) -> Result<bool, &'static str> {
+    let dur = ctx.eval_var(
+        "Ability__Catherine__B",
+        rank,
+        ValueSpec::var("BubbleDuration", [4.0; 5]),
+    );
+    let rad = ctx.eval_var(
+        "Ability__Catherine__B",
+        rank,
+        ValueSpec::var("BurnRange", [3.2; 5]),
+    );
+    let dps = ctx.eval_var(
+        "Ability__Catherine__B",
+        rank,
+        ValueSpec::dmg(0, [45.0, 65.0, 85.0, 105.0, 125.0], 0.5, 0.0, 0.0),
+    ) * ctx.talent_dmg_mult(slot);
+    let until = ctx.tick + seconds_to_ticks(dur).max(1);
+    let st = ctx.room.entities[ctx.caster]
+        .hero_kit
+        .get_or_insert_with(Box::default);
+    st.timers[0] = until;
+    let origin = ctx.caster_pos();
+    ctx.spawn_effect(
+        KitEffectKind::GroundZone {
+            ability_slot: slot.idx() as u8,
+            zone_kind: 9,
+            radius: rad,
+            ticks_interval: TICK_HZ / 2,
+            next_tick: ctx.tick + TICK_HZ / 2,
+            end_tick: until,
+            tick_damage: dps,
+            tick_heal: 0.0,
+            school: DamageSchool::Crystal,
+            slow_pct: 0.0,
+            ally_speed_bonus: 0.0,
+            end_damage: 0.0,
+            end_root_ticks: 0,
+            end_stun_ticks: 0,
+            drift_dx: 0.0,
+            drift_dy: 0.0,
+            follow_caster: true,
+            ignited: false,
+            minion_mult: 0.7,
+            applies_mark: None,
+        },
+        origin,
+        origin,
+    );
+    Ok(true)
+}
+
+fn catherine_c_cast(
+    ctx: &mut HeroKitContext<'_, '_>,
+    slot: AbilitySlot,
+    rank: u8,
+    target: CastTarget,
+) -> Result<bool, &'static str> {
+    let range = ctx.eval_var(
+        "Ability__Catherine__C",
+        rank,
+        ValueSpec::var3("Range", [11.0; 3]),
+    );
+    let dmg = ctx.eval_var(
+        "Ability__Catherine__C",
+        rank,
+        ValueSpec::dmg3(0, [400.0, 550.0, 700.0], 1.5, 0.0, 0.0),
+    ) * ctx.talent_dmg_mult(slot);
+    let sil = ctx.eval_var(
+        "Ability__Catherine__C",
+        rank,
+        ValueSpec::var3("SilenceDuration", [1.5, 2.0, 2.5]),
+    );
+    let shockwave = ctx.talent_special() == TalentSpecial::CatherineShockwaveKnockbackStun;
+    let kb_dist = ctx.talent_mod("BOUNCE_DISTANCE").unwrap_or(6.0);
+    let kb_stun = ctx.talent_mod("BOUNCE_TIME").unwrap_or(0.5);
+    let origin = ctx.caster_pos();
+    let aim = ctx.resolve_target_pos(target, range);
+    let (ax, ay) = unit_dir(origin, aim);
+    let cos_thresh = 45.0_f32.to_radians().cos();
+    for j in ctx.enemies_in_radius(origin, range, false) {
+        let tpos = ctx.room.entities[j].position;
+        let (tx, ty) = unit_dir(origin, tpos);
+        if origin.dist(tpos) > 0.6 && (ax * tx + ay * ty) < cos_thresh {
+            continue;
+        }
+        let is_hero = ctx.room.entities[j].kind == Kind::Hero;
+        let mult = if is_hero { 1.0 } else { 0.7 };
+        ctx.deal_damage(j, dmg * mult, DamageSchool::Crystal, 0.0, false);
+        if shockwave {
+            if is_hero {
+                ctx.knockback(j, origin, kb_dist, 0.0);
+                ctx.apply_stun(j, kb_stun);
+            }
+        } else {
+            ctx.apply_silence(j, sil);
+        }
+    }
+    Ok(true)
 }
 
 pub(super) static CATHERINE: HeroKitSpec = HeroKitSpec {
@@ -347,6 +683,7 @@ pub(super) static CATHERINE: HeroKitSpec = HeroKitSpec {
         targeting: CastTargeting::InstantSelf,
         cooldown: ValueSpec::var("Cooldown", [16.0, 15.0, 14.0, 13.0, 12.0]),
         cost: ValueSpec::var("Energy Cost", [30.0, 40.0, 50.0, 60.0, 70.0]),
+        custom_exec: Some(catherine_a_cast),
         ..AbilityKitSpec::DEFAULT
     },
     b: AbilityKitSpec {
@@ -354,15 +691,18 @@ pub(super) static CATHERINE: HeroKitSpec = HeroKitSpec {
         targeting: CastTargeting::InstantSelf,
         cooldown: ValueSpec::var("Cooldown", [13.0, 12.5, 12.0, 11.5, 11.0]),
         cost: ValueSpec::var("Energy Cost", [40.0, 50.0, 60.0, 70.0, 80.0]),
+        custom_exec: Some(catherine_b_cast),
         ..AbilityKitSpec::DEFAULT
     },
     c: AbilityKitSpec {
         ability_id: "Ability__Catherine__C",
         targeting: CastTargeting::Directional,
         max_rank: 3,
+        startup: ValueSpec::var3("PreCastLock", [0.966; 3]),
         range: ValueSpec::var3("Range", [11.0; 3]),
         cooldown: ValueSpec::var3("Cooldown", [90.0, 80.0, 70.0]),
         cost: ValueSpec::var3("Energy Cost", [120.0, 140.0, 160.0]),
+        custom_exec: Some(catherine_c_cast),
         ..AbilityKitSpec::DEFAULT
     },
     ..HeroKitSpec::DEFAULT
@@ -616,28 +956,73 @@ static FLICKER_A_EFFS: &[PrimitiveEffect] = &[PrimitiveEffect::GroundAoE {
     zone_kind: 4,
 }];
 
-static FLICKER_B_EFFS: &[PrimitiveEffect] = &[PrimitiveEffect::GroundAoE {
-    radius: ValueSpec::var("Range", [4.0; 5]),
-    duration: ValueSpec::var("DUST_DURATION", [3.0; 5]),
-    ticks_per_sec: 2.0,
-    dps: ValueSpec::dmg(0, [20.0, 40.0, 60.0, 80.0, 120.0], 0.5, 0.0, 0.0),
-    hps: ValueSpec::zero(),
-    school: DamageKind::Crystal,
-    slow_pct: ValueSpec::var("SlowStrength", [0.4, 0.45, 0.5, 0.55, 0.65]),
-    end_damage: Some(ValueSpec::dmg(
-        1,
-        [80.0, 140.0, 200.0, 260.0, 380.0],
-        1.0,
-        0.0,
-        0.0,
-    )),
-    end_root_seconds: ValueSpec::zero(),
-    end_stun_seconds: ValueSpec::zero(),
-    drifts_toward_aim: false,
-    minion_mult: 0.5,
-    applies_mark: None,
-    zone_kind: 5,
-}];
+fn flicker_b_cast(
+    ctx: &mut HeroKitContext<'_, '_>,
+    slot: AbilitySlot,
+    rank: u8,
+    _target: CastTarget,
+) -> Result<bool, &'static str> {
+    let rad = ctx.eval_var(
+        "Ability__Flicker__B",
+        rank,
+        ValueSpec::var("Range", [4.0; 5]),
+    );
+    let dur = ctx.eval_var(
+        "Ability__Flicker__B",
+        rank,
+        ValueSpec::var("DUST_DURATION", [3.0; 5]),
+    );
+    let dps = ctx.eval_var(
+        "Ability__Flicker__B",
+        rank,
+        ValueSpec::dmg(0, [20.0, 40.0, 60.0, 80.0, 120.0], 0.5, 0.0, 0.0),
+    );
+    let slow = ctx.eval_var(
+        "Ability__Flicker__B",
+        rank,
+        ValueSpec::var("SlowStrength", [0.4, 0.45, 0.5, 0.55, 0.65]),
+    );
+    let end_dmg = ctx.eval_var(
+        "Ability__Flicker__B",
+        rank,
+        ValueSpec::dmg(1, [80.0, 140.0, 200.0, 260.0, 380.0], 1.0, 0.0, 0.0),
+    );
+    let root_ticks = if ctx.talent_special() == TalentSpecial::FlickerDustRootAndSpeed {
+        let bonus_ms = ctx.talent_mod("BONUS_MOVESPEED_STRENGTH").unwrap_or(1.5);
+        ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, bonus_ms, dur);
+        seconds_to_ticks(ctx.talent_mod("ROOT_DURATION").unwrap_or(1.2))
+    } else {
+        0
+    };
+    let center = ctx.caster_pos();
+    ctx.spawn_effect(
+        KitEffectKind::GroundZone {
+            ability_slot: slot.idx() as u8,
+            zone_kind: 5,
+            radius: rad,
+            ticks_interval: TICK_HZ / 2,
+            next_tick: ctx.tick + TICK_HZ / 2,
+            end_tick: ctx.tick + seconds_to_ticks(dur),
+            tick_damage: dps,
+            tick_heal: 0.0,
+            school: DamageSchool::Crystal,
+            slow_pct: slow,
+            ally_speed_bonus: 0.0,
+            end_damage: end_dmg,
+            end_root_ticks: root_ticks,
+            end_stun_ticks: 0,
+            drift_dx: 0.0,
+            drift_dy: 0.0,
+            follow_caster: true,
+            ignited: false,
+            minion_mult: 0.5,
+            applies_mark: None,
+        },
+        center,
+        center,
+    );
+    Ok(true)
+}
 
 static FLICKER_C_EFFS: &[PrimitiveEffect] = &[PrimitiveEffect::StealthMode {
     pre_delay: ValueSpec::var3("PRE_CAST_DELAY", [1.0; 3]),
@@ -677,7 +1062,7 @@ pub(super) static FLICKER: HeroKitSpec = HeroKitSpec {
         range: ValueSpec::var("Range", [4.0; 5]),
         cooldown: ValueSpec::var("Cooldown", [12.0, 11.0, 10.0, 9.0, 7.0]),
         cost: ValueSpec::var("Energy Cost", [60.0, 70.0, 80.0, 90.0, 100.0]),
-        effects: FLICKER_B_EFFS,
+        custom_exec: Some(flicker_b_cast),
         ..AbilityKitSpec::DEFAULT
     },
     c: AbilityKitSpec {
@@ -806,6 +1191,60 @@ static FORTRESS_C_EFFS: &[PrimitiveEffect] = &[
     },
 ];
 
+fn fortress_maybe_spawn_flank_wolf(ctx: &mut HeroKitContext<'_, '_>, slot: AbilitySlot) {
+    if ctx.talent_special() != TalentSpecial::FortressSpawnWolvesOnAb {
+        return;
+    }
+    let rank_c = ctx.room.entities[ctx.caster].ability_ranks[2].max(1);
+    let bleed_scale = ctx.talent_mod("BLEED_DAMAGE").unwrap_or(0.6);
+    let wolf_dmg = ctx.eval_var(
+        "Ability__Fortress__C",
+        rank_c,
+        ValueSpec::var3("WolfDamage", [20.0, 40.0, 60.0]),
+    ) * (1.0 + bleed_scale);
+    let summon = [PrimitiveEffect::SummonPet {
+        count: 1,
+        max_active: 3,
+        duration: ValueSpec::constant(8.0),
+        pet_hp: ValueSpec::var3("Wolf Base Health", [300.0, 450.0, 600.0]),
+        pet_damage: ValueSpec::constant(wolf_dmg),
+        school: DamageKind::Weapon,
+        hit_ticks: 3,
+        applies_mark: Some((MarkKind::Custom(marks::BLEED), 1, 3.0)),
+        replace_existing: false,
+        pet_kind: 1,
+    }];
+    ctx.exec_primitives(
+        "Ability__Fortress__C",
+        slot,
+        rank_c,
+        CastTarget::SelfCast,
+        &summon,
+    );
+}
+
+fn fortress_a_cast(
+    ctx: &mut HeroKitContext<'_, '_>,
+    slot: AbilitySlot,
+    rank: u8,
+    target: CastTarget,
+) -> Result<bool, &'static str> {
+    ctx.exec_primitives("Ability__Fortress__A", slot, rank, target, FORTRESS_A_EFFS);
+    fortress_maybe_spawn_flank_wolf(ctx, slot);
+    Ok(true)
+}
+
+fn fortress_b_cast(
+    ctx: &mut HeroKitContext<'_, '_>,
+    slot: AbilitySlot,
+    rank: u8,
+    target: CastTarget,
+) -> Result<bool, &'static str> {
+    ctx.exec_primitives("Ability__Fortress__B", slot, rank, target, FORTRESS_B_EFFS);
+    fortress_maybe_spawn_flank_wolf(ctx, slot);
+    Ok(true)
+}
+
 pub(super) static FORTRESS: HeroKitSpec = HeroKitSpec {
     hero_id: "Fortress",
     type_id: 259,
@@ -823,7 +1262,7 @@ pub(super) static FORTRESS: HeroKitSpec = HeroKitSpec {
         range: ValueSpec::var("RANGE", [7.0, 7.0, 7.0, 7.0, 9.0]),
         cooldown: ValueSpec::var("Cooldown", [10.0, 9.5, 9.0, 8.5, 8.0]),
         cost: ValueSpec::var("Energy Cost", [40.0, 45.0, 50.0, 55.0, 60.0]),
-        effects: FORTRESS_A_EFFS,
+        custom_exec: Some(fortress_a_cast),
         ..AbilityKitSpec::DEFAULT
     },
     b: AbilityKitSpec {
@@ -833,7 +1272,7 @@ pub(super) static FORTRESS: HeroKitSpec = HeroKitSpec {
         range: ValueSpec::constant(3.2),
         cooldown: ValueSpec::var("Cooldown", [10.0, 9.5, 9.0, 8.5, 8.0]),
         cost: ValueSpec::var("Energy Cost", [50.0, 55.0, 60.0, 65.0, 70.0]),
-        effects: FORTRESS_B_EFFS,
+        custom_exec: Some(fortress_b_cast),
         ..AbilityKitSpec::DEFAULT
     },
     c: AbilityKitSpec {

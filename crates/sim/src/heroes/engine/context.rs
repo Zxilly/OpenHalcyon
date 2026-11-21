@@ -200,8 +200,18 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
             DamageSchool::True => effective_raw,
         };
         let hp_before = self.room.entities[target_idx].hp;
-        self.room
-            .hurt(src_id, team, target_idx, mitigated, school, self.events);
+        if triggers_basic {
+            let _ = self.room.trigger_ability_basic_hit(
+                self.caster,
+                target_idx,
+                mitigated,
+                school,
+                self.events,
+            );
+        } else {
+            self.room
+                .hurt(src_id, team, target_idx, mitigated, school, self.events);
+        }
         let actual_dmg = (hp_before - self.room.entities[target_idx].hp).max(0.0);
         if caster_bonus.lifesteal > 0.0 && actual_dmg > 0.0 {
             self.heal_unit(self.caster, actual_dmg * caster_bonus.lifesteal);
@@ -210,11 +220,6 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
             && let Some(cb) = spec.perk.on_ability_damage
         {
             cb(self, target_idx, mitigated);
-        }
-        if triggers_basic {
-            let _ = self
-                .room
-                .item_stats_trigger_basic_placeholder(self.caster, target_idx);
         }
     }
 
@@ -1011,13 +1016,16 @@ impl Room<'_> {
             .round() as u8;
         if let Some(t) = e.hero_kit.as_deref().and_then(|k| k.talent.as_ref()) {
             let loaded = self.abilities.hero_kits.as_ref().map(|b| &b.talents);
-            base = base.saturating_add(talents::talent_bonus_charges(
+            let bonus = talents::talent_bonus_charges(
                 t,
                 slot,
                 e.item_stats.crystal,
                 e.stats.weapon,
                 loaded,
-            ));
+            );
+            if bonus > 0 {
+                base = base.max(1).saturating_add(bonus);
+            }
         }
         base
     }
@@ -1348,7 +1356,7 @@ impl Room<'_> {
         }
         let cda = 1.0 + e.item_stats.cooldown + bonus.cooldown_accel;
         let cd_ticks = seconds_to_ticks((cd_sec / cda.max(0.2)).max(0.0));
-        let windup_ticks = seconds_to_ticks(eval_f(ab.startup));
+        let windup_ticks = self.kit_windup_ticks(i, slot);
 
         Ok((
             eval_rank,
@@ -1423,10 +1431,25 @@ impl Room<'_> {
             if k.charge_regen_at[slot.idx()] <= tick {
                 k.charge_regen_at[slot.idx()] = tick + cd_ticks.max(1);
             }
-            let between = seconds_to_ticks(
-                ab.between_charges_cd
-                    .eval_fallback(eval_rank, EvalInputs::default()),
-            );
+            let between_sec = self.entities[i]
+                .hero_kit
+                .as_deref()
+                .and_then(|k| k.talent.as_ref())
+                .and_then(|t| {
+                    let loaded = self.abilities.hero_kits.as_ref().map(|b| &b.talents);
+                    talents::talent_between_charges_override(
+                        t,
+                        slot,
+                        self.entities[i].item_stats.crystal,
+                        self.entities[i].stats.weapon,
+                        loaded,
+                    )
+                })
+                .unwrap_or_else(|| {
+                    ab.between_charges_cd
+                        .eval_fallback(eval_rank, EvalInputs::default())
+                });
+            let between = seconds_to_ticks(between_sec);
             self.entities[i].cooldown[slot.idx()] = self.tick + between;
         } else {
             self.entities[i].cooldown[slot.idx()] = self.tick + cd_ticks;
@@ -1442,7 +1465,7 @@ impl Room<'_> {
         };
         let rank = self.entities[i].ability_ranks[slot.idx()].max(1);
         let inputs = EvalInputs::default();
-        let sec = if let Some(book) = &self.abilities.hero_kits {
+        let mut sec = if let Some(book) = &self.abilities.hero_kits {
             book.eval_value(
                 self.entities[i].type_id,
                 ab.ability_id,
@@ -1453,6 +1476,21 @@ impl Room<'_> {
         } else {
             ab.startup.eval_fallback(rank, inputs)
         };
+        if let Some(t) = self.entities[i]
+            .hero_kit
+            .as_deref()
+            .and_then(|k| k.talent.as_ref())
+        {
+            let loaded = self.abilities.hero_kits.as_ref().map(|b| &b.talents);
+            sec = talents::talent_startup_seconds(
+                t,
+                slot,
+                sec,
+                self.entities[i].item_stats.crystal,
+                self.entities[i].stats.weapon,
+                loaded,
+            );
+        }
         seconds_to_ticks(sec)
     }
 
@@ -1535,6 +1573,51 @@ impl Room<'_> {
                 b.lifesteal += tb.lifesteal;
                 b.hp_regen_per_sec += tb.hp_regen_per_sec;
                 b.max_resource_bonus += tb.max_resource_bonus;
+
+                if let Some(sp) = find_talent(&t.id).map(|s| s.special) {
+                    let cp = e.item_stats.crystal;
+                    let wp = e.stats.weapon;
+                    if sp == TalentSpecial::FortressWolvesCritChance {
+                        let active_wolves = self
+                            .entities
+                            .spells::<KitEffect>()
+                            .filter(|eff| {
+                                eff.owner_id == e.id
+                                    && matches!(eff.kind, KitEffectKind::SummonPet { .. })
+                            })
+                            .count() as f32;
+                        if active_wolves > 0.0 {
+                            let per_wolf = talents::eval_talent_mod(
+                                &t.id,
+                                "CRITICAL_CHANCE_PER_WOLF",
+                                t.level,
+                                cp,
+                                wp,
+                                loaded,
+                            )
+                            .unwrap_or(0.15);
+                            b.crit_chance += active_wolves * per_wolf;
+                        }
+                    } else if sp == TalentSpecial::IshtarBladeAttackSpeedStacks {
+                        let stacks = k
+                            .marks
+                            .get(&marks::LIVING_BLADE_ASPD)
+                            .filter(|m| self.tick < m.until)
+                            .map_or(0, |m| m.stacks);
+                        if stacks > 0 {
+                            let per_stack = talents::eval_talent_mod(
+                                &t.id,
+                                "ATK_SPEED_PER_STACK",
+                                t.level,
+                                cp,
+                                wp,
+                                loaded,
+                            )
+                            .unwrap_or(0.06);
+                            b.attack_speed += f32::from(stacks) * per_stack;
+                        }
+                    }
+                }
             }
         }
         b
@@ -1588,6 +1671,9 @@ impl Room<'_> {
                 }
             }
 
+            // Pre-compute bonus stats cleanly for charge recharge & passive regen.
+            let bonus = self.kit_bonus_stats(i);
+
             // Recharge ability ammo charges when needed.
             for slot in [AbilitySlot::A, AbilitySlot::B, AbilitySlot::C] {
                 let max_c = self.kit_max_charges(i, slot);
@@ -1602,21 +1688,38 @@ impl Room<'_> {
                         .is_some_and(|k| tick >= k.charge_regen_at[slot.idx()])
                 {
                     let slot_rank = self.entities[i].ability_ranks[slot.idx()].max(1);
-                    let next_cd = self.active_ability_spec(i, slot).map_or(3.0, |a| {
+                    let mut next_cd = self.active_ability_spec(i, slot).map_or(3.0, |a| {
                         a.cooldown.eval_fallback(slot_rank, EvalInputs::default())
                     });
+                    if let Some(t) = self.entities[i]
+                        .hero_kit
+                        .as_deref()
+                        .and_then(|k| k.talent.as_ref())
+                    {
+                        let loaded = self.abilities.hero_kits.as_ref().map(|b| &b.talents);
+                        next_cd = talents::apply_cooldown_modifier(
+                            t,
+                            slot,
+                            next_cd,
+                            self.entities[i].item_stats.crystal,
+                            self.entities[i].stats.weapon,
+                            loaded,
+                        );
+                    }
+                    let cda = (1.0 + self.entities[i].item_stats.cooldown + bonus.cooldown_accel)
+                        .max(0.2);
+                    let cd_ticks = seconds_to_ticks((next_cd / cda).max(0.0)).max(1);
                     if let Some(k) = self.entities[i].hero_kit.as_deref_mut() {
                         k.charges[slot.idx()] = (cur_c + 1).min(max_c);
                         k.charges_initialized[slot.idx()] = true;
                         if k.charges[slot.idx()] < max_c {
-                            k.charge_regen_at[slot.idx()] = tick + seconds_to_ticks(next_cd).max(1);
+                            k.charge_regen_at[slot.idx()] = tick + cd_ticks;
                         }
                     }
                 }
             }
 
             // Passive HP regen from talents (e.g., Talent_BonusRegen, Phinn RaidBoss, Flicker FairyHealing).
-            let bonus = self.kit_bonus_stats(i);
             let mut regen_hp = bonus.hp_regen_per_sec / TICK_HZ as f32;
             if let Some(t) = self.entities[i]
                 .hero_kit
@@ -1658,7 +1761,161 @@ impl Room<'_> {
                             regen_hp += (self.entities[i].max_hp * pct) / TICK_HZ as f32;
                         }
                     }
-                    _ => {}
+                    TalentSpecial::None
+                    | TalentSpecial::ModeledLongShot
+                    | TalentSpecial::ModeledMobileBulwark
+                    | TalentSpecial::ModeledSpeedLoader
+                    | TalentSpecial::BonusAttackRange
+                    | TalentSpecial::BonusAttackSpeed
+                    | TalentSpecial::BonusAttackSpeedCooldown
+                    | TalentSpecial::BonusCooldown
+                    | TalentSpecial::BonusCritChance
+                    | TalentSpecial::BonusCritChanceDamage
+                    | TalentSpecial::BonusCritDamage
+                    | TalentSpecial::BonusCrystal
+                    | TalentSpecial::BonusCrystalPierce
+                    | TalentSpecial::BonusCrystalVamp
+                    | TalentSpecial::BonusDamageAttackSpeed
+                    | TalentSpecial::BonusDefense
+                    | TalentSpecial::BonusMovementSpeed
+                    | TalentSpecial::BonusRegen
+                    | TalentSpecial::BonusWeapon
+                    | TalentSpecial::BonusWeaponPierce
+                    | TalentSpecial::BonusWeaponVamp
+                    | TalentSpecial::AdagioGiftFortified
+                    | TalentSpecial::AdagioHealingVerseAllies
+                    | TalentSpecial::AlphaAccelerationMoveSpeed
+                    | TalentSpecial::AlphaPrimeTimeFortified
+                    | TalentSpecial::AnkaRefreshAllOnKill
+                    | TalentSpecial::ArdanFullSelfVanguard
+                    | TalentSpecial::ArdanKnockoutPush
+                    | TalentSpecial::BaptisteArmyDualWave
+                    | TalentSpecial::BaptisteReaperOverflowSouls
+                    | TalentSpecial::BaronTurboJetsTripleShot
+                    | TalentSpecial::BlackfeatherPointGuardAllies
+                    | TalentSpecial::CaineDoubleBullets
+                    | TalentSpecial::CaineOnceMoreInvuln
+                    | TalentSpecial::CaineHigherExecuteNoRefresh
+                    | TalentSpecial::CatherineAdvancingGuardPower
+                    | TalentSpecial::CatherineQuickPursuitCdr
+                    | TalentSpecial::CatherineShockwaveKnockbackStun
+                    | TalentSpecial::CelesteFourCollapses
+                    | TalentSpecial::CelesteChainSupernova
+                    | TalentSpecial::CelesteYoungStarDoT
+                    | TalentSpecial::ChurnwalkerHealShareTrade
+                    | TalentSpecial::ChurnwalkerTormentCloud
+                    | TalentSpecial::ChurnwalkerGrapplePull
+                    | TalentSpecial::FlickerDustRootAndSpeed
+                    | TalentSpecial::FortressWolvesCritChance
+                    | TalentSpecial::FortressSpawnWolvesOnAb
+                    | TalentSpecial::GlaiveBloodsongStun
+                    | TalentSpecial::GlaiveTwistedDash
+                    | TalentSpecial::GlaiveAfterburnPuntStun
+                    | TalentSpecial::GraceUnitedFrontSelfHeal
+                    | TalentSpecial::GrumpjawEatMultiple
+                    | TalentSpecial::GrumpjawGrumpyPathDamage
+                    | TalentSpecial::GrumpjawHangryLifesteal
+                    | TalentSpecial::GwenThreeCards
+                    | TalentSpecial::IdrisTripleChakram
+                    | TalentSpecial::IdrisBothPaths
+                    | TalentSpecial::IdrisShimmerHeal
+                    | TalentSpecial::InaraDanceHealAllies
+                    | TalentSpecial::InaraInvulnOnDash
+                    | TalentSpecial::IshtarKillStackDefenses
+                    | TalentSpecial::IshtarWhirlRoot
+                    | TalentSpecial::IshtarBladeAttackSpeedStacks
+                    | TalentSpecial::JouleLeapResetNoStun
+                    | TalentSpecial::JouleThunderSpeed
+                    | TalentSpecial::KarasTwisterHeal
+                    | TalentSpecial::KarasDoubleGust
+                    | TalentSpecial::KarasDevilsDustAoE
+                    | TalentSpecial::KenseiMaxStacksOnHit
+                    | TalentSpecial::KenseiEmpoweredInvuln
+                    | TalentSpecial::KenseiResetOnUltHit
+                    | TalentSpecial::KestrelCamoRefillsGlimmershot
+                    | TalentSpecial::KestrelDoubleArrow
+                    | TalentSpecial::KestrelUltPierces
+                    | TalentSpecial::KineticTripleBurstA
+                    | TalentSpecial::KineticHitAReducesB
+                    | TalentSpecial::KoshkaAttacksReduceCdr
+                    | TalentSpecial::KoshkaUltAoEStun
+                    | TalentSpecial::KrulUltMaxWeakness
+                    | TalentSpecial::KrulSmiteHealsAllies
+                    | TalentSpecial::LanceWallGrantsAllyBarrier
+                    | TalentSpecial::LanceRollDamagesPath
+                    | TalentSpecial::LanceBasicReducesAC
+                    | TalentSpecial::LeoTurboMoveSpeed
+                    | TalentSpecial::LeoCycloneTaunt
+                    | TalentSpecial::LeoUltEmpowersBoth
+                    | TalentSpecial::LorelaiStunExtended
+                    | TalentSpecial::LorelaiUltInvulnerability
+                    | TalentSpecial::LyraTwinMissilesNoSlow
+                    | TalentSpecial::LyraGythianWardCleanseBarrier
+                    | TalentSpecial::MagnusMarkReveals
+                    | TalentSpecial::MagnusMarkNotConsumed
+                    | TalentSpecial::MagnusHitReducesAllCdr
+                    | TalentSpecial::MaleneShadowBExplosion
+                    | TalentSpecial::MaleneShadowAFear
+                    | TalentSpecial::MaleneLightBAllyBarrierBoom
+                    | TalentSpecial::MihoTrueBurstNoUnguarded
+                    | TalentSpecial::MihoUltHealsAllies
+                    | TalentSpecial::OzoUltBonusCharge
+                    | TalentSpecial::OzoCircusHealsAllies
+                    | TalentSpecial::OzoThirdBounceReset
+                    | TalentSpecial::PetalFastTrampoline
+                    | TalentSpecial::PetalUltKnockback
+                    | TalentSpecial::PetalSeedHeavyNoKnockback
+                    | TalentSpecial::PhinnBResetsAAndHalfCost
+                    | TalentSpecial::PhinnBGrantsSpeed
+                    | TalentSpecial::ReimSpirePathDamage
+                    | TalentSpecial::ReimLongFortified
+                    | TalentSpecial::ReimChillBarrierSlowImmune
+                    | TalentSpecial::RezaDashBarrier
+                    | TalentSpecial::RezaDashAppliesFirestarter
+                    | TalentSpecial::RezaUltAttackSpeedDuration
+                    | TalentSpecial::RingoAnotherRoundKillReset
+                    | TalentSpecial::RingoSplitShotB
+                    | TalentSpecial::RingoSpikedBrewBounce
+                    | TalentSpecial::RonaWhirlwindMoveSpeed
+                    | TalentSpecial::RonaAttacksReduceA
+                    | TalentSpecial::RonaMaxBloodrage
+                    | TalentSpecial::SawPiercingBasics
+                    | TalentSpecial::SawRoadieGrantsSpinUpAndCdr
+                    | TalentSpecial::SawSpinUpSpeedNotSlow
+                    | TalentSpecial::SamuelFrequentPerk
+                    | TalentSpecial::SamuelSleepNeverWakes
+                    | TalentSpecial::SamuelSlowingDriftingDark
+                    | TalentSpecial::SanfengReverseFling
+                    | TalentSpecial::SanfengDivineFistSlow
+                    | TalentSpecial::SanfengCounterRefreshesA
+                    | TalentSpecial::SilvernailExtraBoltAndCRange
+                    | TalentSpecial::SilvernailThreeFlasks
+                    | TalentSpecial::SilvernailTripwireTriangle
+                    | TalentSpecial::SkaarfSpitfireDropsGoop
+                    | TalentSpecial::SkaarfSplitfireThreeCones
+                    | TalentSpecial::SkaarfFastFlashFire
+                    | TalentSpecial::SkyeSuriGrantsSpeed
+                    | TalentSpecial::SkyePiercingBarrage
+                    | TalentSpecial::TakaKakuHealInvuln
+                    | TalentSpecial::TakaUltChainsTargets
+                    | TalentSpecial::TonyJawbreakerAoE
+                    | TalentSpecial::TonyImmuneToTaunted
+                    | TalentSpecial::TonyPerkAspdBarrier
+                    | TalentSpecial::VaryaSpearStuns
+                    | TalentSpecial::VaryaFastArcBarrier
+                    | TalentSpecial::VaryaExtraGlobalStrikes
+                    | TalentSpecial::ViolaDoubleHarmonyStacks
+                    | TalentSpecial::ViolaBalladAmpAndDr
+                    | TalentSpecial::ViolaChordChargesAndUltReset
+                    | TalentSpecial::VoxExtraBounce
+                    | TalentSpecial::VoxBasicAttackBarrier
+                    | TalentSpecial::WarhawkGrenadeHealsAllies
+                    | TalentSpecial::WarhawkRocketMoreKnockback
+                    | TalentSpecial::WarhawkFiveBarrageMissiles
+                    | TalentSpecial::YatesFlailHeavyThirdHit
+                    | TalentSpecial::YatesFastUlt
+                    | TalentSpecial::YlvaThreeBindingMines
+                    | TalentSpecial::YlvaDropMineOnB => {}
                 }
             }
             if regen_hp > 0.0 && self.entities[i].hp < self.entities[i].max_hp {
@@ -1708,6 +1965,58 @@ impl Room<'_> {
                 .is_some_and(|s| s.special == TalentSpecial::TonyImmuneToTaunted)
         {
             return 0.0;
+        }
+
+        // Catherine Stormguard (B): HeroKit bubble caps burst damage > 7.5% max HP and reflects to nearby enemies.
+        let tick_now = self.tick;
+        if self.hero_kit_enabled()
+            && self.entities[target_idx].type_id == 242
+            && self.entities[target_idx]
+                .hero_kit
+                .as_deref()
+                .is_some_and(|k| tick_now < k.timers[0] && k.counters[2] == 0)
+        {
+            let thresh = self.entities[target_idx].max_hp * 0.075;
+            if amount > thresh {
+                let excess = amount - thresh;
+                let rank_b =
+                    usize::from(self.entities[target_idx].ability_ranks[1].clamp(1, 5) - 1);
+                let refl_mult = 1.0 + [0.0, 0.05, 0.1, 0.15, 0.25][rank_b];
+                let reflected = excess * refl_mult;
+                amount = thresh;
+                if let Some(k) = self.entities[target_idx].hero_kit.as_deref_mut() {
+                    k.timers[0] = k.timers[0].saturating_sub(4);
+                    k.counters[2] = 1;
+                }
+                let cpos = self.entities[target_idx].position;
+                let cid = self.entities[target_idx].id;
+                let cteam = self.entities[target_idx].team;
+                let cpierce = self.entities[target_idx].item_stats.shield_pierce;
+                let victims: Vec<usize> = self
+                    .entities
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(j, e)| {
+                        (e.team != cteam
+                            && e.hp > 0.0
+                            && matches!(e.kind, Kind::Hero | Kind::Neutral | Kind::Minion)
+                            && e.position.dist(cpos) <= 10.0)
+                            .then_some(j)
+                    })
+                    .take(3)
+                    .collect();
+                for vj in victims {
+                    let applied = crate::items::shop::mitigated(
+                        reflected,
+                        self.entities[vj].stats.shield,
+                        cpierce,
+                    );
+                    self.hurt(cid, cteam, vj, applied, DamageSchool::Crystal, events);
+                }
+                if let Some(k2) = self.entities[target_idx].hero_kit.as_deref_mut() {
+                    k2.counters[2] = 0;
+                }
+            }
         }
 
         // Fortified Health absorbs 50% of remaining damage.
@@ -1806,9 +2115,33 @@ impl Room<'_> {
         amount.max(0.0)
     }
 
-    /// Placeholder invoked cleanly from `deal_damage(..., triggers_basic=true)` when an ability triggers basic-attack items.
-    fn item_stats_trigger_basic_placeholder(&mut self, _caster: usize, _target: usize) -> bool {
-        false
+    /// Dispatches basic-attack on-hit item passives (`AttackItems` + `passives::on_basic_hit`
+    /// + 5v5 weapon treant slow) cleanly for abilities flagged `triggers_basic = true`.
+    pub(crate) fn trigger_ability_basic_hit(
+        &mut self,
+        caster: usize,
+        target: usize,
+        damage: f32,
+        school: DamageSchool,
+        events: &mut Vec<Event>,
+    ) -> bool {
+        if caster >= self.entities.len()
+            || target >= self.entities.len()
+            || self.entities[target].hp <= 0.0
+        {
+            return false;
+        }
+        let src_id = self.entities[caster].id;
+        let team = self.entities[caster].team;
+        let living_target = matches!(
+            self.entities[target].kind,
+            Kind::Hero | Kind::Neutral | Kind::Minion
+        );
+        self.basic_hit(src_id, team, target, damage, school, events);
+        if living_target {
+            self.on_5v5_basic_hit(src_id, target);
+        }
+        true
     }
 
     /// Telemetry helper for UI and unit tests: query active alternate form (`0` or `1`).
@@ -1928,7 +2261,68 @@ impl Room<'_> {
             }
             if kb > 0.0 {
                 let pos = ctx.caster_pos();
+                let before_pos = ctx.room.entities[target_idx].position;
                 ctx.knockback(target_idx, pos, kb, 0.0);
+                let after_pos = ctx.room.entities[target_idx].position;
+                if type_id == 249 && ctx.talent_special() == TalentSpecial::GlaiveAfterburnPuntStun
+                {
+                    let rank_a = ctx.room.entities[ctx.caster].ability_ranks[0].max(1);
+                    let base_a = ctx.eval_var(
+                        "Ability__Glaive__A",
+                        rank_a,
+                        ValueSpec::dmg(0, [100.0, 150.0, 200.0, 250.0, 300.0], 1.3, 0.0, 0.0),
+                    );
+                    let mod_dmg = ctx.talent_mod("DAMAGE_MODIFIER").unwrap_or(0.7);
+                    let stun_sec = ctx.talent_mod("STUN_DURATION").unwrap_or(1.0);
+                    let punt_dmg = base_a * mod_dmg;
+                    let caster_team = ctx.caster_team();
+                    let path_hits: Vec<usize> = ctx
+                        .room
+                        .entities
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(j, e)| {
+                            (j != target_idx
+                                && e.team != caster_team
+                                && e.hp > 0.0
+                                && matches!(e.kind, Kind::Hero | Kind::Minion | Kind::Neutral)
+                                && crate::combat::line_distance(e.position, before_pos, after_pos)
+                                    <= 2.2)
+                                .then_some(j)
+                        })
+                        .collect();
+                    for pj in path_hits {
+                        ctx.deal_damage(pj, punt_dmg, DamageSchool::Crystal, 0.0, false);
+                        ctx.apply_stun(pj, stun_sec);
+                    }
+                }
+            }
+        }
+
+        // Catherine Quick Pursuit (B Epic): while Stormguard B is active, basic attacks reduce A & C cooldowns.
+        if type_id == 242 && ctx.talent_special() == TalentSpecial::CatherineQuickPursuitCdr {
+            let b_active = ctx.room.entities[ctx.caster]
+                .hero_kit
+                .as_deref()
+                .is_some_and(|k| ctx.tick < k.timers[0])
+                || ctx.room.entities[ctx.caster]
+                    .status
+                    .captain_effects
+                    .read()
+                    .stormguard
+                    .is_some();
+            if b_active {
+                let pct_a = ctx.talent_mod("COOLDOWN_REDUCTION_A").unwrap_or(0.1);
+                let pct_c = ctx.talent_mod("COOLDOWN_REDUCTION_C").unwrap_or(0.05);
+                for (slot_idx, pct) in [(0usize, pct_a), (2usize, pct_c)] {
+                    let cd = ctx.room.entities[ctx.caster].cooldown[slot_idx];
+                    if cd > ctx.tick && pct > 0.0 {
+                        let rem = cd - ctx.tick;
+                        let cut = ((rem as f32 * pct).round() as u64).max(1);
+                        ctx.room.entities[ctx.caster].cooldown[slot_idx] =
+                            ctx.tick + rem.saturating_sub(cut);
+                    }
+                }
             }
         }
 
@@ -1990,7 +2384,160 @@ impl Room<'_> {
                 TalentSpecial::IshtarKillStackDefenses => {
                     ctx.add_mark(actor, marks::ISHTAR_INDOMITABLE, 1, 10, 3600.0);
                 }
-                _ => {}
+                TalentSpecial::None
+                | TalentSpecial::ModeledLongShot
+                | TalentSpecial::ModeledMobileBulwark
+                | TalentSpecial::ModeledSpeedLoader
+                | TalentSpecial::BonusAttackRange
+                | TalentSpecial::BonusAttackSpeed
+                | TalentSpecial::BonusAttackSpeedCooldown
+                | TalentSpecial::BonusCooldown
+                | TalentSpecial::BonusCritChance
+                | TalentSpecial::BonusCritChanceDamage
+                | TalentSpecial::BonusCritDamage
+                | TalentSpecial::BonusCrystal
+                | TalentSpecial::BonusCrystalPierce
+                | TalentSpecial::BonusCrystalVamp
+                | TalentSpecial::BonusDamageAttackSpeed
+                | TalentSpecial::BonusDefense
+                | TalentSpecial::BonusMovementSpeed
+                | TalentSpecial::BonusRegen
+                | TalentSpecial::BonusWeapon
+                | TalentSpecial::BonusWeaponPierce
+                | TalentSpecial::BonusWeaponVamp
+                | TalentSpecial::AdagioGiftFortified
+                | TalentSpecial::AdagioHealingVerseAllies
+                | TalentSpecial::AlphaAccelerationMoveSpeed
+                | TalentSpecial::AlphaPrimeTimeFortified
+                | TalentSpecial::ArdanFullSelfVanguard
+                | TalentSpecial::ArdanKnockoutPush
+                | TalentSpecial::BaptisteArmyDualWave
+                | TalentSpecial::BaptisteReaperOverflowSouls
+                | TalentSpecial::BaronTurboJetsTripleShot
+                | TalentSpecial::BlackfeatherPointGuardAllies
+                | TalentSpecial::CaineDoubleBullets
+                | TalentSpecial::CaineOnceMoreInvuln
+                | TalentSpecial::CaineHigherExecuteNoRefresh
+                | TalentSpecial::CatherineAdvancingGuardPower
+                | TalentSpecial::CatherineQuickPursuitCdr
+                | TalentSpecial::CatherineShockwaveKnockbackStun
+                | TalentSpecial::CelesteFourCollapses
+                | TalentSpecial::CelesteChainSupernova
+                | TalentSpecial::CelesteYoungStarDoT
+                | TalentSpecial::ChurnwalkerHealShareTrade
+                | TalentSpecial::ChurnwalkerTormentCloud
+                | TalentSpecial::ChurnwalkerGrapplePull
+                | TalentSpecial::FlickerDustRootAndSpeed
+                | TalentSpecial::FlickerStealthRegen
+                | TalentSpecial::FortressWolvesCritChance
+                | TalentSpecial::FortressSpawnWolvesOnAb
+                | TalentSpecial::GlaiveBloodsongStun
+                | TalentSpecial::GlaiveTwistedDash
+                | TalentSpecial::GlaiveAfterburnPuntStun
+                | TalentSpecial::GraceUnitedFrontSelfHeal
+                | TalentSpecial::GrumpjawEatMultiple
+                | TalentSpecial::GrumpjawGrumpyPathDamage
+                | TalentSpecial::GrumpjawHangryLifesteal
+                | TalentSpecial::GwenThreeCards
+                | TalentSpecial::IdrisTripleChakram
+                | TalentSpecial::IdrisBothPaths
+                | TalentSpecial::IdrisShimmerHeal
+                | TalentSpecial::InaraDanceHealAllies
+                | TalentSpecial::InaraInvulnOnDash
+                | TalentSpecial::IshtarWhirlRoot
+                | TalentSpecial::IshtarBladeAttackSpeedStacks
+                | TalentSpecial::JouleLeapResetNoStun
+                | TalentSpecial::JouleThunderSpeed
+                | TalentSpecial::KarasTwisterHeal
+                | TalentSpecial::KarasDoubleGust
+                | TalentSpecial::KarasDevilsDustAoE
+                | TalentSpecial::KenseiMaxStacksOnHit
+                | TalentSpecial::KenseiEmpoweredInvuln
+                | TalentSpecial::KenseiResetOnUltHit
+                | TalentSpecial::KestrelCamoRefillsGlimmershot
+                | TalentSpecial::KestrelDoubleArrow
+                | TalentSpecial::KestrelUltPierces
+                | TalentSpecial::KineticTripleBurstA
+                | TalentSpecial::KineticHitAReducesB
+                | TalentSpecial::KoshkaAttacksReduceCdr
+                | TalentSpecial::KoshkaUltAoEStun
+                | TalentSpecial::KrulUltMaxWeakness
+                | TalentSpecial::KrulSmiteHealsAllies
+                | TalentSpecial::LanceWallGrantsAllyBarrier
+                | TalentSpecial::LanceRollDamagesPath
+                | TalentSpecial::LanceBasicReducesAC
+                | TalentSpecial::LeoTurboMoveSpeed
+                | TalentSpecial::LeoCycloneTaunt
+                | TalentSpecial::LeoUltEmpowersBoth
+                | TalentSpecial::LorelaiStunExtended
+                | TalentSpecial::LorelaiUltInvulnerability
+                | TalentSpecial::LyraTwinMissilesNoSlow
+                | TalentSpecial::LyraGythianWardCleanseBarrier
+                | TalentSpecial::MagnusMarkReveals
+                | TalentSpecial::MagnusMarkNotConsumed
+                | TalentSpecial::MagnusHitReducesAllCdr
+                | TalentSpecial::MaleneShadowBExplosion
+                | TalentSpecial::MaleneShadowAFear
+                | TalentSpecial::MaleneLightBAllyBarrierBoom
+                | TalentSpecial::MihoTrueBurstNoUnguarded
+                | TalentSpecial::MihoUltHealsAllies
+                | TalentSpecial::OzoUltBonusCharge
+                | TalentSpecial::OzoCircusHealsAllies
+                | TalentSpecial::OzoThirdBounceReset
+                | TalentSpecial::PetalFastTrampoline
+                | TalentSpecial::PetalUltKnockback
+                | TalentSpecial::PetalSeedHeavyNoKnockback
+                | TalentSpecial::PhinnBResetsAAndHalfCost
+                | TalentSpecial::PhinnBGrantsSpeed
+                | TalentSpecial::PhinnRapidRegen
+                | TalentSpecial::ReimSpirePathDamage
+                | TalentSpecial::ReimLongFortified
+                | TalentSpecial::ReimChillBarrierSlowImmune
+                | TalentSpecial::RezaDashBarrier
+                | TalentSpecial::RezaDashAppliesFirestarter
+                | TalentSpecial::RezaUltAttackSpeedDuration
+                | TalentSpecial::RingoSplitShotB
+                | TalentSpecial::RingoSpikedBrewBounce
+                | TalentSpecial::RonaWhirlwindMoveSpeed
+                | TalentSpecial::RonaAttacksReduceA
+                | TalentSpecial::RonaMaxBloodrage
+                | TalentSpecial::SawPiercingBasics
+                | TalentSpecial::SawRoadieGrantsSpinUpAndCdr
+                | TalentSpecial::SawSpinUpSpeedNotSlow
+                | TalentSpecial::SamuelFrequentPerk
+                | TalentSpecial::SamuelSleepNeverWakes
+                | TalentSpecial::SamuelSlowingDriftingDark
+                | TalentSpecial::SanfengReverseFling
+                | TalentSpecial::SanfengDivineFistSlow
+                | TalentSpecial::SanfengCounterRefreshesA
+                | TalentSpecial::SilvernailExtraBoltAndCRange
+                | TalentSpecial::SilvernailThreeFlasks
+                | TalentSpecial::SilvernailTripwireTriangle
+                | TalentSpecial::SkaarfSpitfireDropsGoop
+                | TalentSpecial::SkaarfSplitfireThreeCones
+                | TalentSpecial::SkaarfFastFlashFire
+                | TalentSpecial::SkyeSuriGrantsSpeed
+                | TalentSpecial::SkyePiercingBarrage
+                | TalentSpecial::TakaKakuHealInvuln
+                | TalentSpecial::TakaUltChainsTargets
+                | TalentSpecial::TonyJawbreakerAoE
+                | TalentSpecial::TonyImmuneToTaunted
+                | TalentSpecial::TonyPerkAspdBarrier
+                | TalentSpecial::VaryaSpearStuns
+                | TalentSpecial::VaryaFastArcBarrier
+                | TalentSpecial::VaryaExtraGlobalStrikes
+                | TalentSpecial::ViolaDoubleHarmonyStacks
+                | TalentSpecial::ViolaBalladAmpAndDr
+                | TalentSpecial::ViolaChordChargesAndUltReset
+                | TalentSpecial::VoxExtraBounce
+                | TalentSpecial::VoxBasicAttackBarrier
+                | TalentSpecial::WarhawkGrenadeHealsAllies
+                | TalentSpecial::WarhawkRocketMoreKnockback
+                | TalentSpecial::WarhawkFiveBarrageMissiles
+                | TalentSpecial::YatesFlailHeavyThirdHit
+                | TalentSpecial::YatesFastUlt
+                | TalentSpecial::YlvaThreeBindingMines
+                | TalentSpecial::YlvaDropMineOnB => {}
             }
         }
 

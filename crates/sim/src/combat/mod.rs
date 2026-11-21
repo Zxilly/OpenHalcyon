@@ -562,11 +562,60 @@ impl Room<'_> {
             cooldown: (seconds * TICK_HZ as f32).ceil() as u64,
         }
     }
+    fn apply_kit_talent_to_skill_rules(
+        &self,
+        i: usize,
+        s: Skill,
+        slot: AbilitySlot,
+        mut r: Rules,
+    ) -> Rules {
+        if !self.hero_kit_enabled() {
+            return r;
+        }
+        let e = &self.entities[i];
+        let Some(t) = e.hero_kit.as_deref().and_then(|k| k.talent.as_ref()) else {
+            return r;
+        };
+        let loaded = self.abilities.hero_kits.as_ref().map(|b| &b.talents);
+        let cp = e.item_stats.crystal;
+        let wp = e.stats.weapon;
+        let skip_range = s == Skill::Achilles && e.long_shot.is_some();
+        let skip_cd = (s == Skill::Achilles && e.long_shot.is_some())
+            || (s == Skill::Chakram && e.speed_loader.is_some());
+        if !skip_range {
+            r.range = (r.range
+                + crate::heroes::talents::talent_bonus_range(t, slot, cp, wp, loaded))
+            .max(0.0);
+        }
+        if !skip_cd {
+            let base_cd = r.cooldown as f32 / TICK_HZ as f32;
+            let adj_cd =
+                crate::heroes::talents::apply_cooldown_modifier(t, slot, base_cd, cp, wp, loaded);
+            r.cooldown = (adj_cd * TICK_HZ as f32).ceil() as u64;
+        }
+        let base_windup = r.windup as f32 / TICK_HZ as f32;
+        let adj_windup =
+            crate::heroes::talents::talent_startup_seconds(t, slot, base_windup, cp, wp, loaded);
+        r.windup = (adj_windup * TICK_HZ as f32).round() as u64;
+        r
+    }
+
     fn modeled_skill(&self, hero: u16, slot: AbilitySlot) -> Option<Skill> {
+        // Outside ARAL replay lock (5v5/Blitz/SoloSide or builtin-only HeroKit worlds),
+        // every hero runs directly through unified HeroKit execution.
+        let in_modern_mode = matches!(
+            self.layout,
+            Layout::Blitz { .. } | Layout::SoloMid { .. } | Layout::HalcyonFold { .. }
+        );
+        let builtin_kit_only = self.abilities.pursuit.is_none() && self.abilities.ringo_a.is_none();
+        if self.hero_kit_enabled() && (in_modern_mode || builtin_kit_only) {
+            return None;
+        }
         skill(hero, slot).filter(|s| match s {
             Skill::SuperKick => {
                 matches!(self.layout, Layout::Aral { .. }) && self.abilities.super_kick.is_some()
             }
+            Skill::Strike => !self.hero_kit_enabled(),
             Skill::Verse => self.abilities.verse.is_some(),
             Skill::Skedaddle => self.abilities.skedaddle.is_some(),
             Skill::WinterSpire => self.abilities.winter_spire.is_some(),
@@ -621,7 +670,8 @@ impl Room<'_> {
         let e = &self.entities[i];
         if let Some(skill) = self.modeled_skill(e.type_id, slot) {
             let rank = usize::from(e.ability_ranks[slot.idx()].checked_sub(1)?);
-            return Some(self.rules(skill, rank).range);
+            let r = self.apply_kit_talent_to_skill_rules(i, skill, slot, self.rules(skill, rank));
+            return Some(r.range);
         }
         self.hero_kit_enabled()
             .then(|| self.kit_effective_range(i, slot))
@@ -676,6 +726,7 @@ impl Room<'_> {
             r.range += t.range;
             r.cooldown = (r.cooldown as f32 * t.cooldown).ceil() as u64;
         }
+        r = self.apply_kit_talent_to_skill_rules(i, s, slot, r);
         let resource = if s == Skill::Chakram {
             crate::heroes::native::chakram::stamina(e, self.tick)
         } else {
@@ -862,11 +913,37 @@ impl Room<'_> {
                 slot: c.slot,
                 target: c.target,
             });
-            let _ = self.kit_begin_or_release_cast(i, c.slot, c.target, events);
+            if self
+                .kit_begin_or_release_cast(i, c.slot, c.target, events)
+                .unwrap_or(false)
+            {
+                let tick = self.state.tick;
+                let e = &mut self.entities[i];
+                crate::items::passives::on_ability_cast(
+                    e,
+                    tick,
+                    &self.state.shop.effect_rules.active,
+                    &self.state.shop.effect_rules.passive,
+                );
+            }
             return;
         }
         if let Some(channel) = c.verse {
             self.release_verse(i, channel.rank, events);
+            if self.hero_kit_enabled() {
+                let mut ctx = crate::heroes::engine::HeroKitContext::new(self, events, i);
+                if ctx.talent_special()
+                    == crate::heroes::talents::TalentSpecial::AdagioHealingVerseAllies
+                {
+                    let ratio = ctx.talent_mod("HEAL_MAX_HEALTH_RATIO").unwrap_or(0.65);
+                    let heal_mult = ctx.talent_heal_mult(AbilitySlot::C);
+                    let origin = ctx.caster_pos();
+                    for aj in ctx.allies_in_radius(origin, 9.0, true, true) {
+                        let amt = ctx.room.entities[aj].max_hp * ratio * heal_mult;
+                        ctx.heal_unit(aj, amt);
+                    }
+                }
+            }
             return;
         }
         let Ok((s, r, rule)) = self.castable(i, c.slot, c.target) else {
@@ -876,6 +953,17 @@ impl Room<'_> {
             self.detonate_sigil(i, events);
             return;
         }
+        let kit_cdr = if self.hero_kit_enabled()
+            && self.entities[i]
+                .hero_kit
+                .as_deref()
+                .and_then(|k| k.talent.as_ref())
+                .is_some()
+        {
+            self.kit_bonus_stats(i).cooldown_accel
+        } else {
+            0.0
+        };
         let e = &mut self.entities[i];
         if s == Skill::Chakram {
             e.status.stamina_spent =
@@ -884,8 +972,9 @@ impl Room<'_> {
         } else {
             e.energy -= rule.cost;
         }
-        e.cooldown[c.slot.idx()] =
-            self.state.tick + (rule.cooldown as f32 / (1. + e.item_stats.cooldown)).ceil() as u64;
+        e.cooldown[c.slot.idx()] = self.state.tick
+            + (rule.cooldown as f32 / (1. + e.item_stats.cooldown + kit_cdr).max(0.2)).ceil()
+                as u64;
         crate::items::passives::on_ability_cast(
             e,
             self.state.tick,
@@ -968,7 +1057,39 @@ impl Room<'_> {
             Skill::Skedaddle => self.release_skedaddle(i, r, events),
             Skill::Bulwark => self.create_bulwark(i, r, events),
             Skill::Stormguard => self.raise_stormguard(i, r),
-            Skill::BlastTremor => self.blast_tremor(i, r, point, events),
+            Skill::BlastTremor => {
+                self.blast_tremor(i, r, point, events);
+                if self.hero_kit_enabled() {
+                    let mut ctx = crate::heroes::engine::HeroKitContext::new(self, events, i);
+                    if ctx.talent_special()
+                        == crate::heroes::talents::TalentSpecial::CatherineShockwaveKnockbackStun
+                    {
+                        let kb_dist = ctx.talent_mod("BOUNCE_DISTANCE").unwrap_or(6.0);
+                        let kb_stun = ctx.talent_mod("BOUNCE_TIME").unwrap_or(0.5);
+                        let aim = ctx.resolve_target_pos(c.target, rule.range);
+                        let (ax, ay) = (
+                            (aim.x - origin.x) / origin.dist(aim).max(1e-4),
+                            (aim.y - origin.y) / origin.dist(aim).max(1e-4),
+                        );
+                        let cos_thresh = 45.0_f32.to_radians().cos();
+                        for ej in ctx.enemies_in_radius(origin, rule.range, false) {
+                            let ep = ctx.room.entities[ej].position;
+                            let d = origin.dist(ep).max(1e-4);
+                            if d > 0.6
+                                && ((ep.x - origin.x) * ax + (ep.y - origin.y) * ay) / d
+                                    < cos_thresh
+                            {
+                                continue;
+                            }
+                            ctx.room.entities[ej].status.silence_until = 0;
+                            if ctx.room.entities[ej].kind == Kind::Hero {
+                                ctx.knockback(ej, origin, kb_dist, 0.0);
+                                ctx.apply_stun(ej, kb_stun);
+                            }
+                        }
+                    }
+                }
+            }
             Skill::WolfMaw => self.launch_flail(i, r, point),
             Skill::IronMandate => self.land_mandate(i, r, point, events),
             Skill::Pursuit => {
@@ -983,13 +1104,19 @@ impl Room<'_> {
                     Some(rules.charge(r, self.tick, cp));
             }
             Skill::ChillWinds => {
+                let dmg_mult = if self.hero_kit_enabled() {
+                    crate::heroes::engine::HeroKitContext::new(self, events, i)
+                        .talent_dmg_mult(c.slot)
+                } else {
+                    1.0
+                };
                 let b = self
                     .abilities
                     .chill_winds
                     .as_ref()
                     .expect("validated Chill Winds");
                 let radius = b.radius[r];
-                let damage = b.damage.at(r, cp, 0.);
+                let damage = b.damage.at(r, cp, 0.) * dmg_mult;
                 let end = self.tick + (b.root_seconds[r] * TICK_HZ as f32).round() as u64;
                 events.push(Event::ChillWinds {
                     source: src,
@@ -1041,6 +1168,16 @@ impl Room<'_> {
                 }
             }
             Skill::WinterSpire => {
+                let (dmg_mult, creep_ratio) = if self.hero_kit_enabled() {
+                    let ctx = crate::heroes::engine::HeroKitContext::new(self, events, i);
+                    let m = ctx.talent_dmg_mult(c.slot);
+                    let creep = (ctx.talent_special()
+                        == crate::heroes::talents::TalentSpecial::ReimSpirePathDamage)
+                        .then(|| ctx.talent_mod("IMPACT_TO_TRAVEL_DAMAGE").unwrap_or(0.35));
+                    (m, creep)
+                } else {
+                    (1.0, None)
+                };
                 let state = &mut *self.state;
                 let a = state
                     .abilities
@@ -1051,10 +1188,9 @@ impl Room<'_> {
                     + ((a.first_delay[r] * TICK_HZ as f32).round() as u64)
                         .saturating_sub(rule.windup);
                 let second = first + (a.shatter_delay[r] * TICK_HZ as f32).round() as u64;
-                for (due, damage) in [
-                    (first, a.first.at(r, cp, 0.)),
-                    (second, a.shatter.at(r, cp, 0.)),
-                ] {
+                let first_dmg = a.first.at(r, cp, 0.) * dmg_mult;
+                let shatter_dmg = a.shatter.at(r, cp, 0.) * dmg_mult;
+                for (due, damage) in [(first, first_dmg), (second, shatter_dmg)] {
                     self.entities.spawn_spell(SpellEffect {
                         due,
                         src,
@@ -1064,6 +1200,27 @@ impl Room<'_> {
                         heal: 0.,
                         channel: 0,
                     });
+                }
+                if let Some(creep) = creep_ratio {
+                    let mut ctx = crate::heroes::engine::HeroKitContext::new(self, events, i);
+                    let travel_dmg = shatter_dmg * creep;
+                    let caster_team = ctx.caster_team();
+                    let path_hits: Vec<usize> = ctx
+                        .room
+                        .entities
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(j, e)| {
+                            (e.team != caster_team
+                                && e.hp > 0.0
+                                && matches!(e.kind, Kind::Hero | Kind::Neutral | Kind::Minion)
+                                && line_distance(e.position, origin, point) <= 1.8)
+                                .then_some(j)
+                        })
+                        .collect();
+                    for pj in path_hits {
+                        ctx.deal_damage(pj, travel_dmg, DamageSchool::Crystal, 0.0, false);
+                    }
                 }
                 if matches!(self.layout, Layout::Aral { .. }) {
                     let id = self.next_id;
@@ -1079,15 +1236,28 @@ impl Room<'_> {
                 self.cast_water(i, c.slot, c.target, r, events);
             }
             Skill::Chakram => {
+                let (dmg_mult, triple_ang) = if self.hero_kit_enabled() {
+                    let ctx = crate::heroes::engine::HeroKitContext::new(self, events, i);
+                    let m = ctx.talent_dmg_mult(c.slot);
+                    let tri = (ctx.talent_special()
+                        == crate::heroes::talents::TalentSpecial::IdrisTripleChakram)
+                        .then(|| ctx.talent_mod("ANGLE_MODIFIER").unwrap_or(25.0));
+                    (m, tri)
+                } else {
+                    (1.0, None)
+                };
                 let (damage, refund) = if let Some(ranks) = &self.abilities.idris_b {
                     // The tooltip specifies CBASE, CR and BWR (bonus weapon ratio).
                     let items = &self.entities[i].item_stats;
                     (
-                        ranks.damage.at(r, items.crystal, items.bonus_weapon),
+                        ranks.damage.at(r, items.crystal, items.bonus_weapon) * dmg_mult,
                         Some(ranks.stamina_from_hero[r]),
                     )
                 } else {
-                    (weapon * self.abilities.chakram_weapon_ratio, None)
+                    (
+                        weapon * self.abilities.chakram_weapon_ratio * dmg_mult,
+                        None,
+                    )
                 };
                 let mut shot = crate::heroes::native::chakram::Chakram::new(
                     src, team, origin, point, damage, refund,
@@ -1100,6 +1270,21 @@ impl Room<'_> {
                     shot.arm_native(id + 2, self.tick + 6);
                 }
                 self.entities.spawn_spell(shot);
+                if let Some(ang) = triple_ang {
+                    let dx = point.x - origin.x;
+                    let dy = point.y - origin.y;
+                    for sign in [-1.0_f32, 1.0_f32] {
+                        let (s, c_a) = (sign * ang).to_radians().sin_cos();
+                        let side_pt = Position {
+                            x: origin.x + dx * c_a - dy * s,
+                            y: origin.y + dx * s + dy * c_a,
+                        };
+                        self.entities
+                            .spawn_spell(crate::heroes::native::chakram::Chakram::new(
+                                src, team, origin, side_pt, damage, refund,
+                            ));
+                    }
+                }
             }
             Skill::Achilles => {
                 let j = aimed.unwrap();
@@ -1139,6 +1324,16 @@ impl Room<'_> {
                 e.next_attack = self.state.tick;
             }
             Skill::Hellfire => {
+                let (dmg_mult, bounce_range) = if self.hero_kit_enabled() {
+                    let ctx = crate::heroes::engine::HeroKitContext::new(self, events, i);
+                    let m = ctx.talent_dmg_mult(c.slot);
+                    let br = (ctx.talent_special()
+                        == crate::heroes::talents::TalentSpecial::RingoSpikedBrewBounce)
+                        .then(|| ctx.talent_mod("BOUNCE_RANGE").unwrap_or(8.0));
+                    (m, br)
+                } else {
+                    (1.0, None)
+                };
                 let state = &mut *self.state;
                 let j = aimed.unwrap();
                 let travel =
@@ -1146,12 +1341,13 @@ impl Room<'_> {
                 if let Some(c) = &state.abilities.ringo_c {
                     let cp = self.entities[i].item_stats.crystal;
                     let impact = state.tick + travel;
+                    let impact_dmg = c.impact.at(r, cp, 0.) * dmg_mult;
                     let base = SpellEffect {
                         due: impact,
                         src,
                         team,
                         area: Area::Hellfire(id, c.radius[r], true),
-                        damage: c.impact.at(r, cp, 0.),
+                        damage: impact_dmg,
                         heal: 0.,
                         channel: 0,
                     };
@@ -1160,13 +1356,40 @@ impl Room<'_> {
                         self.entities.spawn_spell(SpellEffect {
                             due: impact + second * TICK_HZ,
                             area: Area::Hellfire(id, c.burn_radius[r], false),
-                            damage: c.burn.at(r, cp, 0.),
+                            damage: c.burn.at(r, cp, 0.) * dmg_mult,
                             ..base
                         });
                     }
+                    if let Some(br) = bounce_range {
+                        let tpos = self.entities[j].position;
+                        if let Some(next_j) = self
+                            .entities
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(k, e)| {
+                                (k != j
+                                    && e.team != team
+                                    && e.hp > 0.
+                                    && matches!(e.kind, Kind::Hero | Kind::Neutral | Kind::Minion)
+                                    && e.position.dist(tpos) <= br)
+                                    .then_some(k)
+                            })
+                            .next()
+                        {
+                            let mut ctx =
+                                crate::heroes::engine::HeroKitContext::new(self, events, i);
+                            ctx.deal_damage(
+                                next_j,
+                                impact_dmg * 0.7,
+                                DamageSchool::Crystal,
+                                0.0,
+                                false,
+                            );
+                        }
+                    }
                     return;
                 }
-                let damage = 140. + r as f32 * 45.;
+                let damage = (140. + r as f32 * 45.) * dmg_mult;
                 self.entities.spawn_spell(SpellEffect::impact(
                     self.tick + travel,
                     src,
@@ -1187,20 +1410,53 @@ impl Room<'_> {
                 }
             }
             Skill::Gift if self.abilities.fire.is_some() => {
-                self.gift_of_fire(i, aimed.unwrap(), r, events)
+                let fort_info = if self.hero_kit_enabled() {
+                    let ctx = crate::heroes::engine::HeroKitContext::new(self, events, i);
+                    (ctx.talent_special()
+                        == crate::heroes::talents::TalentSpecial::AdagioGiftFortified)
+                        .then(|| ctx.talent_mod("HEAL_TO_FORTIFIED_RATIO").unwrap_or(0.8))
+                } else {
+                    None
+                };
+                let tj = aimed.unwrap();
+                let hp_before = self.entities[tj].hp;
+                self.gift_of_fire(i, tj, r, events);
+                if let Some(ratio) = fort_info {
+                    let burst = (self.entities[tj].hp - hp_before).max(40.0 + 20.0 * r as f32);
+                    crate::heroes::engine::HeroKitContext::new(self, events, i).grant_fortified(
+                        tj,
+                        burst * ratio,
+                        3.0,
+                    );
+                }
             }
             Skill::Gift => {
                 let j = aimed.unwrap();
-                self.heal(
-                    src,
-                    j,
-                    self.abilities
-                        .other
-                        .as_ref()
-                        .map_or(45. + 25. * r as f32, |o| o.gift.at(r, cp, 0.))
-                        + bonus_hp * self.abilities.gift_hp,
-                    events,
-                );
+                let (heal_mult, fort_info) = if self.hero_kit_enabled() {
+                    let ctx = crate::heroes::engine::HeroKitContext::new(self, events, i);
+                    let hm = ctx.talent_heal_mult(c.slot);
+                    let fi = (ctx.talent_special()
+                        == crate::heroes::talents::TalentSpecial::AdagioGiftFortified)
+                        .then(|| ctx.talent_mod("HEAL_TO_FORTIFIED_RATIO").unwrap_or(0.8));
+                    (hm, fi)
+                } else {
+                    (1.0, None)
+                };
+                let amt = (self
+                    .abilities
+                    .other
+                    .as_ref()
+                    .map_or(45. + 25. * r as f32, |o| o.gift.at(r, cp, 0.))
+                    + bonus_hp * self.abilities.gift_hp)
+                    * heal_mult;
+                self.heal(src, j, amt, events);
+                if let Some(ratio) = fort_info {
+                    crate::heroes::engine::HeroKitContext::new(self, events, i).grant_fortified(
+                        j,
+                        amt * ratio,
+                        3.0,
+                    );
+                }
             }
             Skill::Agent => {
                 if let Some(f) = &self.state.abilities.fire {
@@ -1298,8 +1554,40 @@ impl Room<'_> {
                     });
                 }
             }
-            Skill::Wind if self.abilities.twister.is_some() => self.begin_twister(i, r, point),
+            Skill::Wind if self.abilities.twister.is_some() => {
+                self.begin_twister(i, r, point);
+                if self.hero_kit_enabled() {
+                    let mut ctx = crate::heroes::engine::HeroKitContext::new(self, events, i);
+                    if ctx.talent_special()
+                        == crate::heroes::talents::TalentSpecial::KarasTwisterHeal
+                    {
+                        let per_hero = ctx.talent_mod("HEAL_ON_ATTACK").unwrap_or(125.0);
+                        let heal_mult = ctx.talent_heal_mult(c.slot);
+                        let caster_team = ctx.caster_team();
+                        let heroes_hit = ctx
+                            .room
+                            .entities
+                            .iter()
+                            .filter(|e| {
+                                e.team != caster_team
+                                    && e.hp > 0.0
+                                    && e.kind == Kind::Hero
+                                    && line_distance(e.position, origin, point) <= 2.2
+                            })
+                            .count();
+                        if heroes_hit > 0 {
+                            ctx.heal_unit(i, per_hero * (heroes_hit as f32) * heal_mult);
+                        }
+                    }
+                }
+            }
             Skill::Wind => {
+                let dmg_mult = if self.hero_kit_enabled() {
+                    crate::heroes::engine::HeroKitContext::new(self, events, i)
+                        .talent_dmg_mult(c.slot)
+                } else {
+                    1.0
+                };
                 self.entities.spawn_spell(SpellEffect {
                     due: self.tick + 1,
                     src,
@@ -1310,10 +1598,28 @@ impl Room<'_> {
                         .abilities
                         .other
                         .as_ref()
-                        .map_or(self.state.abilities.wind_dmg[r], |o| o.karas.at(r, cp, 0.)),
+                        .map_or(self.state.abilities.wind_dmg[r], |o| o.karas.at(r, cp, 0.))
+                        * dmg_mult,
                     heal: 0.,
                     channel: 0,
                 });
+                if self.hero_kit_enabled() {
+                    let mut ctx = crate::heroes::engine::HeroKitContext::new(self, events, i);
+                    if ctx.talent_special()
+                        == crate::heroes::talents::TalentSpecial::KarasTwisterHeal
+                    {
+                        let per_hero = ctx.talent_mod("HEAL_ON_ATTACK").unwrap_or(125.0);
+                        let heal_mult = ctx.talent_heal_mult(c.slot);
+                        let hits = ctx
+                            .enemies_in_radius(point, 2.0, true)
+                            .into_iter()
+                            .filter(|&j| ctx.room.entities[j].kind == Kind::Hero)
+                            .count();
+                        if hits > 0 {
+                            ctx.heal_unit(i, per_hero * (hits as f32) * heal_mult);
+                        }
+                    }
+                }
             }
         }
         if self.hero_kit_enabled()

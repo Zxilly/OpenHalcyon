@@ -61,9 +61,23 @@ fn celeste_a_cast(
         });
 
     if let Some((eh, star_pos)) = star_handle {
-        ctx.room
-            .entities
-            .remove_spell_handle::<crate::heroes::engine::KitEffect>(eh);
+        let mut to_detonate = vec![(eh, star_pos)];
+        if ctx.talent_special() == TalentSpecial::CelesteChainSupernova {
+            let others: Vec<_> = ctx
+                .room
+                .entities
+                .ecs
+                .query::<(bevy_ecs::entity::Entity, &crate::heroes::engine::KitEffect)>()
+                .iter(&ctx.room.entities.ecs)
+                .filter_map(|(o_eh, o_eff)| {
+                    (o_eh != eh
+                        && o_eff.owner_id == owner_id
+                        && matches!(o_eff.kind, KitEffectKind::GroundZone { zone_kind: 1, .. }))
+                    .then_some((o_eh, o_eff.position))
+                })
+                .collect();
+            to_detonate.extend(others);
+        }
         let nova = ctx.eval_var(
             "Ability__Celeste__A",
             rank,
@@ -76,29 +90,34 @@ fn celeste_a_cast(
                 0.0,
             ),
         ) * ctx.talent_mod("NOVA_DAMAGE_MODIFIER").unwrap_or(1.0);
-        ctx.spawn_effect(
-            KitEffectKind::DelayedBlast {
-                ability_slot: 0,
-                release_tick: ctx.tick + seconds_to_ticks(0.4),
-                radius: 3.5,
-                inner_radius: 0.0,
-                damage: nova,
-                outer_mult: 1.0,
-                school: DamageSchool::Crystal,
-                stun_ticks: 0,
-                root_ticks: 0,
-                sleep_ticks: 0,
-                sleep_unwaking: false,
-                slow_pct: 0.0,
-                slow_ticks: 0,
-                reveal_ticks: seconds_to_ticks(2.0),
-                bonus_mark: None,
-                minion_mult: 0.5,
-                applies_mark: None,
-            },
-            star_pos,
-            star_pos,
-        );
+        for (det_eh, det_pos) in to_detonate {
+            ctx.room
+                .entities
+                .remove_spell_handle::<crate::heroes::engine::KitEffect>(det_eh);
+            ctx.spawn_effect(
+                KitEffectKind::DelayedBlast {
+                    ability_slot: 0,
+                    release_tick: ctx.tick + seconds_to_ticks(0.4),
+                    radius: 3.5,
+                    inner_radius: 0.0,
+                    damage: nova,
+                    outer_mult: 1.0,
+                    school: DamageSchool::Crystal,
+                    stun_ticks: 0,
+                    root_ticks: 0,
+                    sleep_ticks: 0,
+                    sleep_unwaking: false,
+                    slow_pct: 0.0,
+                    slow_ticks: 0,
+                    reveal_ticks: seconds_to_ticks(2.0),
+                    bonus_mark: None,
+                    minion_mult: 0.5,
+                    applies_mark: None,
+                },
+                det_pos,
+                det_pos,
+            );
+        }
     } else {
         let dmg = ctx.eval_var(
             "Ability__Celeste__A",
@@ -171,30 +190,76 @@ fn celeste_a_cast(
     Ok(true)
 }
 
-static CELESTE_B_EFFS: &[PrimitiveEffect] = &[PrimitiveEffect::DelayedBlast {
-    delay: ValueSpec::var("Damage Delay", [0.8; 5]),
-    radius: ValueSpec::var("Damage Range", [2.1; 5]),
-    inner_radius: 0.0,
-    damage: ValueSpec::var_scaled(
-        "Damage",
-        [100.0, 175.0, 250.0, 325.0, 475.0],
-        0.4,
-        0.0,
-        0.0,
-        0.0,
-    ),
-    outer_mult: 1.0,
-    school: DamageKind::Crystal,
-    stun_seconds: ValueSpec::var("StunDuration", [1.0, 1.0, 1.0, 1.0, 1.5]),
-    root_seconds: ValueSpec::zero(),
-    sleep_seconds: ValueSpec::zero(),
-    slow_pct: ValueSpec::zero(),
-    slow_seconds: ValueSpec::zero(),
-    reveal_seconds: 1.5,
-    bonus_if_marked: None,
-    minion_mult: 1.0,
-    applies_mark: None,
-}];
+fn celeste_b_cast(
+    ctx: &mut HeroKitContext<'_, '_>,
+    slot: AbilitySlot,
+    rank: u8,
+    target: CastTarget,
+) -> Result<bool, &'static str> {
+    let delay = ctx.eval_var(
+        "Ability__Celeste__B",
+        rank,
+        ValueSpec::var("Damage Delay", [0.8; 5]),
+    );
+    let rad = ctx.eval_var(
+        "Ability__Celeste__B",
+        rank,
+        ValueSpec::var("Damage Range", [2.1; 5]),
+    );
+    let dmg = ctx.eval_var(
+        "Ability__Celeste__B",
+        rank,
+        ValueSpec::var_scaled(
+            "Damage",
+            [100.0, 175.0, 250.0, 325.0, 475.0],
+            0.4,
+            0.0,
+            0.0,
+            0.0,
+        ),
+    ) * ctx.talent_dmg_mult(slot);
+    let stun = ctx.eval_var(
+        "Ability__Celeste__B",
+        rank,
+        ValueSpec::var("StunDuration", [1.0, 1.0, 1.0, 1.0, 1.5]),
+    );
+    let center = ctx.resolve_target_pos(target, 7.5);
+    let offsets: &[(f32, f32)] = if ctx.talent_special() == TalentSpecial::CelesteFourCollapses {
+        &[(1.6, 0.0), (-1.6, 0.0), (0.0, 1.6), (0.0, -1.6)]
+    } else {
+        &[(0.0, 0.0)]
+    };
+    for &(ox, oy) in offsets {
+        let p = clamp_pos(Position {
+            x: center.x + ox,
+            y: center.y + oy,
+        });
+        ctx.spawn_effect(
+            KitEffectKind::DelayedBlast {
+                ability_slot: slot.idx() as u8,
+                release_tick: ctx.tick + seconds_to_ticks(delay),
+                radius: rad,
+                inner_radius: 0.0,
+                damage: dmg,
+                outer_mult: 1.0,
+                school: DamageSchool::Crystal,
+                stun_ticks: seconds_to_ticks(stun),
+                root_ticks: 0,
+                sleep_ticks: 0,
+                sleep_unwaking: false,
+                slow_pct: 0.0,
+                slow_ticks: 0,
+                reveal_ticks: seconds_to_ticks(1.5),
+                bonus_mark: None,
+                minion_mult: 1.0,
+                applies_mark: None,
+            },
+            p,
+            p,
+        );
+    }
+    Ok(true)
+}
 
 static CELESTE_C_EFFS: &[PrimitiveEffect] = &[PrimitiveEffect::SkillshotProjectile {
     damage: ValueSpec::dmg3(0, [300.0, 325.0, 350.0], 0.9, 0.0, 0.0),
@@ -245,7 +310,7 @@ pub(super) static CELESTE: HeroKitSpec = HeroKitSpec {
         range: ValueSpec::constant(7.5),
         cooldown: ValueSpec::var("Cooldown", [14.0, 13.0, 12.0, 11.0, 9.0]),
         cost: ValueSpec::var("Energy Cost", [100.0, 100.0, 100.0, 100.0, 0.0]),
-        effects: CELESTE_B_EFFS,
+        custom_exec: Some(celeste_b_cast),
         ..AbilityKitSpec::DEFAULT
     },
     c: AbilityKitSpec {
@@ -453,6 +518,7 @@ fn karas_on_basic_attack(
         .map_or(0, |k| k.counters[1]);
     if shroud > 0 {
         let r = ctx.room.entities[ctx.caster].ability_ranks[2].max(1);
+        let every_hit = ctx.talent_special() == TalentSpecial::KarasDevilsDustAoE;
         let hits = {
             let st = ctx.room.entities[ctx.caster]
                 .hero_kit
@@ -460,7 +526,7 @@ fn karas_on_basic_attack(
                 .unwrap();
             st.counters[1] -= 1;
             st.counters[2] = (st.counters[2] + 1) % 4;
-            st.counters[2] == 0
+            every_hit || st.counters[2] == 0
         };
         if hits {
             let aoe = ctx.eval_var(
@@ -483,6 +549,131 @@ fn karas_on_basic_attack(
     (0.0, DamageSchool::Crystal)
 }
 
+fn karas_a_cast(
+    ctx: &mut HeroKitContext<'_, '_>,
+    slot: AbilitySlot,
+    rank: u8,
+    target: CastTarget,
+) -> Result<bool, &'static str> {
+    let range = ctx.eval_var(
+        "Ability__Karas__A",
+        rank,
+        ValueSpec::var("Range", [7.0, 7.5, 8.0, 8.5, 10.0]),
+    );
+    let speed = ctx.eval_var(
+        "Ability__Karas__A",
+        rank,
+        ValueSpec::var("A_BladeSpeed", [22.0; 5]),
+    );
+    let dmg = ctx.eval_var(
+        "Ability__Karas__A",
+        rank,
+        ValueSpec::dmg(0, [110.0, 140.0, 170.0, 200.0, 290.0], 1.2, 0.0, 0.0),
+    );
+    let slow = ctx.eval_var(
+        "Ability__Karas__A",
+        rank,
+        ValueSpec::var("A_Slow", [0.12; 5]),
+    );
+    let slow_dur = ctx.eval_var(
+        "Ability__Karas__A",
+        rank,
+        ValueSpec::var("A_Slow_Duration", [1.5, 1.75, 2.0, 2.25, 2.5]),
+    );
+    let origin = ctx.caster_pos();
+    let aim = ctx.resolve_target_pos(target, range);
+    let (dx, dy) = unit_dir(origin, aim);
+    let offsets: &[f32] = if ctx.talent_special() == TalentSpecial::KarasDoubleGust {
+        &[-0.7, 0.7]
+    } else {
+        &[0.0]
+    };
+    let (px, py) = (-dy, dx);
+    for &off in offsets {
+        let start = clamp_pos(Position {
+            x: origin.x + px * off,
+            y: origin.y + py * off,
+        });
+        let end = clamp_pos(Position {
+            x: start.x + dx * range,
+            y: start.y + dy * range,
+        });
+        ctx.spawn_effect(
+            KitEffectKind::Projectile {
+                ability_slot: slot.idx() as u8,
+                rank,
+                speed_per_tick: speed / TICK_HZ as f32,
+                radius: 1.2,
+                damage: dmg,
+                school: DamageSchool::Crystal,
+                piercing: true,
+                returning: false,
+                return_to_caster: false,
+                repeat_mult: 1.0,
+                splash_damage: 0.0,
+                splash_radius: 0.0,
+                stun_ticks: 0,
+                root_ticks: 0,
+                silence_ticks: 0,
+                slow_pct: slow,
+                slow_ticks: seconds_to_ticks(slow_dur),
+                minion_mult: 0.7,
+                resets_cd_on_hit: false,
+                applies_mark: None,
+                destroys_projectiles: false,
+                hit_actors: Vec::new(),
+            },
+            start,
+            end,
+        );
+    }
+    Ok(true)
+}
+
+fn karas_b_cast(
+    ctx: &mut HeroKitContext<'_, '_>,
+    slot: AbilitySlot,
+    rank: u8,
+    target: CastTarget,
+) -> Result<bool, &'static str> {
+    let range = ctx.eval_var("Ability__Karas__B", rank, ValueSpec::var("Range", [7.0; 5]));
+    let origin = ctx.caster_pos();
+    let dest = ctx.resolve_target_pos(target, range);
+    move_toward_or_dash(ctx, dest);
+    let dmg = ctx.eval_var(
+        "Ability__Karas__B",
+        rank,
+        ValueSpec::dmg(0, [100.0, 120.0, 140.0, 160.0, 200.0], 0.85, 0.0, 0.0),
+    ) * ctx.talent_dmg_mult(slot);
+    let mut heroes_hit = 0_u32;
+    let caster_team = ctx.caster_team();
+    let hits: Vec<usize> = ctx
+        .room
+        .entities
+        .iter()
+        .enumerate()
+        .filter_map(|(j, e)| {
+            (e.team != caster_team
+                && e.hp > 0.0
+                && matches!(e.kind, Kind::Hero | Kind::Neutral | Kind::Minion)
+                && crate::combat::line_distance(e.position, origin, dest) <= 2.2)
+                .then_some(j)
+        })
+        .collect();
+    for j in hits {
+        if ctx.room.entities[j].kind == Kind::Hero {
+            heroes_hit += 1;
+        }
+        ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);
+    }
+    if heroes_hit > 0 && ctx.talent_special() == TalentSpecial::KarasTwisterHeal {
+        let per_hero = ctx.talent_mod("HEAL_ON_ATTACK").unwrap_or(125.0);
+        let heal_amt = per_hero * (heroes_hit as f32) * ctx.talent_heal_mult(slot);
+        ctx.heal_unit(ctx.caster, heal_amt);
+    }
+    Ok(true)
+}
+
 fn karas_c_cast(
     ctx: &mut HeroKitContext<'_, '_>,
     _slot: AbilitySlot,
@@ -502,28 +693,6 @@ fn karas_c_cast(
     Ok(true)
 }
 
-static KARAS_A_EFFS: &[PrimitiveEffect] = &[PrimitiveEffect::SkillshotProjectile {
-    damage: ValueSpec::dmg(0, [110.0, 140.0, 170.0, 200.0, 290.0], 1.2, 0.0, 0.0),
-    school: DamageKind::Crystal,
-    range: ValueSpec::var("Range", [7.0, 7.5, 8.0, 8.5, 10.0]),
-    speed: ValueSpec::var("A_BladeSpeed", [22.0; 5]),
-    radius: ValueSpec::constant(1.2),
-    piercing: true,
-    return_to_caster: false,
-    repeat_hit_mult: 1.0,
-    splash_damage: None,
-    splash_radius: 0.0,
-    stun_seconds: ValueSpec::zero(),
-    root_seconds: ValueSpec::zero(),
-    silence_seconds: ValueSpec::zero(),
-    slow_pct: ValueSpec::var("A_Slow", [0.12; 5]),
-    slow_seconds: ValueSpec::var("A_Slow_Duration", [1.5, 1.75, 2.0, 2.25, 2.5]),
-    minion_mult: 0.7,
-    resets_cast_cd_on_hit: false,
-    applies_mark: None,
-    destroys_enemy_projectiles: false,
-}];
-
 pub(super) static KARAS: HeroKitSpec = HeroKitSpec {
     hero_id: "Karas",
     type_id: 926,
@@ -542,7 +711,7 @@ pub(super) static KARAS: HeroKitSpec = HeroKitSpec {
         range: ValueSpec::var("Range", [7.0, 7.5, 8.0, 8.5, 10.0]),
         cooldown: ValueSpec::var("Cooldown", [12.0, 11.0, 10.0, 9.0, 8.0]),
         cost: ValueSpec::var("Energy Cost", [60.0, 65.0, 70.0, 75.0, 80.0]),
-        effects: KARAS_A_EFFS,
+        custom_exec: Some(karas_a_cast),
         ..AbilityKitSpec::DEFAULT
     },
     b: AbilityKitSpec {
@@ -552,6 +721,7 @@ pub(super) static KARAS: HeroKitSpec = HeroKitSpec {
         range: ValueSpec::var("Range", [7.0; 5]),
         cooldown: ValueSpec::var("Cooldown", [13.0, 12.0, 11.0, 10.0, 9.0]),
         cost: ValueSpec::var("Energy Cost", [60.0, 70.0, 80.0, 90.0, 100.0]),
+        custom_exec: Some(karas_b_cast),
         ..AbilityKitSpec::DEFAULT
     },
     c: AbilityKitSpec {
@@ -943,49 +1113,97 @@ const MALENE_A1_EFFECTS: &[PrimitiveEffect] = &[PrimitiveEffect::SkillshotProjec
     destroys_enemy_projectiles: false,
 }];
 
-const MALENE_A2_EFFECTS: &[PrimitiveEffect] = &[PrimitiveEffect::ConeWave {
-    range: ValueSpec::var("RANGE", [8.5; 5]),
-    half_angle_deg: 28.0,
-    damage: ValueSpec::dmg(0, [30.0, 60.0, 90.0, 120.0, 150.0], 0.65, 0.0, 0.0),
-    school: DamageKind::Crystal,
-    multi_bolts: 3,
-    extra_hit_mult: 0.5,
-    slow_pct: ValueSpec::zero(),
-    slow_seconds: ValueSpec::zero(),
-    stun_seconds: ValueSpec::zero(),
-    fear_seconds: ValueSpec::zero(),
-    silence_seconds: ValueSpec::zero(),
-    knockback_dist: 0.0,
-    reveal_seconds: 0.0,
-    minion_mult: 0.7,
-    applies_mark: None,
-}];
-
-const MALENE_B2_EFFECTS: &[PrimitiveEffect] = &[
-    PrimitiveEffect::CleanseImmune {
-        cleanse_cc: false,
-        cc_immune_seconds: ValueSpec::zero(),
-        untargetable_seconds: ValueSpec::constant(1.5),
-    },
-    PrimitiveEffect::DashBlink {
-        range: ValueSpec::var("Range", [10.0; 5]),
-        duration: ValueSpec::var("Travel Time", [1.5; 5]),
-        instant_blink: false,
-        invuln_during: true,
-        unstoppable_during: true,
-        path_radius: 1.5,
-        path_damage: ValueSpec::zero(),
-        arrival_radius: 3.5,
-        arrival_damage: ValueSpec::dmg(0, [80.0, 160.0, 240.0, 320.0, 480.0], 0.7, 0.0, 0.0),
+fn malene_a2_cast(
+    ctx: &mut HeroKitContext<'_, '_>,
+    slot: AbilitySlot,
+    rank: u8,
+    target: CastTarget,
+) -> Result<bool, &'static str> {
+    let fear = if ctx.talent_special() == TalentSpecial::MaleneShadowAFear {
+        ctx.talent_mod("FEAR_DURATION").unwrap_or(0.6)
+    } else {
+        0.0
+    };
+    let eff = [PrimitiveEffect::ConeWave {
+        range: ValueSpec::var("RANGE", [8.5; 5]),
+        half_angle_deg: 28.0,
+        damage: ValueSpec::dmg(0, [30.0, 60.0, 90.0, 120.0, 150.0], 0.65, 0.0, 0.0),
         school: DamageKind::Crystal,
-        slow_pct: ValueSpec::var("Shadow Slow Amount", [0.3, 0.35, 0.4, 0.45, 0.5]),
-        slow_seconds: ValueSpec::var("Shadow Slow Duration", [2.0; 5]),
+        multi_bolts: 3,
+        extra_hit_mult: 0.5,
+        slow_pct: ValueSpec::zero(),
+        slow_seconds: ValueSpec::zero(),
         stun_seconds: ValueSpec::zero(),
+        fear_seconds: ValueSpec::constant(fear),
+        silence_seconds: ValueSpec::zero(),
         knockback_dist: 0.0,
-        backward_hop: false,
+        reveal_seconds: 0.0,
+        minion_mult: 0.7,
         applies_mark: None,
-    },
-];
+    }];
+    ctx.exec_primitives("Ability__Malene__A2", slot, rank, target, &eff);
+    Ok(true)
+}
+
+fn malene_b2_cast(
+    ctx: &mut HeroKitContext<'_, '_>,
+    slot: AbilitySlot,
+    rank: u8,
+    target: CastTarget,
+) -> Result<bool, &'static str> {
+    let dmg = ctx.eval_var(
+        "Ability__Malene__B2",
+        rank,
+        ValueSpec::dmg(0, [80.0, 160.0, 240.0, 320.0, 480.0], 0.7, 0.0, 0.0),
+    ) * ctx.talent_dmg_mult(slot);
+    let slow = ctx.eval_var(
+        "Ability__Malene__B2",
+        rank,
+        ValueSpec::var("Shadow Slow Amount", [0.3, 0.35, 0.4, 0.45, 0.5]),
+    );
+    let slow_dur = ctx.eval_var(
+        "Ability__Malene__B2",
+        rank,
+        ValueSpec::var("Shadow Slow Duration", [2.0; 5]),
+    );
+    let origin = ctx.caster_pos();
+    for j in ctx.enemies_in_radius(origin, 3.5, false) {
+        ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);
+        ctx.apply_slow(j, slow, slow_dur);
+    }
+    let arrival_dmg = if ctx.talent_special() == TalentSpecial::MaleneShadowBExplosion {
+        ValueSpec::constant(dmg)
+    } else {
+        ValueSpec::zero()
+    };
+    let eff = [
+        PrimitiveEffect::CleanseImmune {
+            cleanse_cc: false,
+            cc_immune_seconds: ValueSpec::zero(),
+            untargetable_seconds: ValueSpec::constant(1.5),
+        },
+        PrimitiveEffect::DashBlink {
+            range: ValueSpec::var("Range", [10.0; 5]),
+            duration: ValueSpec::var("Travel Time", [1.5; 5]),
+            instant_blink: false,
+            invuln_during: true,
+            unstoppable_during: true,
+            path_radius: 1.5,
+            path_damage: ValueSpec::zero(),
+            arrival_radius: 3.5,
+            arrival_damage: arrival_dmg,
+            school: DamageKind::Crystal,
+            slow_pct: ValueSpec::constant(slow),
+            slow_seconds: ValueSpec::constant(slow_dur),
+            stun_seconds: ValueSpec::zero(),
+            knockback_dist: 0.0,
+            backward_hop: false,
+            applies_mark: None,
+        },
+    ];
+    ctx.exec_primitives("Ability__Malene__B2", slot, rank, target, &eff);
+    Ok(true)
+}
 
 static MALENE_VARIANTS: &[AbilityVariantSpec] = &[
     AbilityVariantSpec {
@@ -998,7 +1216,7 @@ static MALENE_VARIANTS: &[AbilityVariantSpec] = &[
             range: ValueSpec::var("RANGE", [8.5; 5]),
             cooldown: ValueSpec::var("Cooldown", [10.0, 9.5, 9.0, 8.5, 8.0]),
             cost: ValueSpec::var("Energy Cost", [40.0, 50.0, 60.0, 70.0, 35.0]),
-            effects: MALENE_A2_EFFECTS,
+            custom_exec: Some(malene_a2_cast),
             ..AbilityKitSpec::DEFAULT
         },
     },
@@ -1012,7 +1230,7 @@ static MALENE_VARIANTS: &[AbilityVariantSpec] = &[
             range: ValueSpec::var("Range", [10.0; 5]),
             cooldown: ValueSpec::var("Cooldown", [20.0, 19.0, 18.0, 17.0, 14.0]),
             cost: ValueSpec::var("Energy Cost", [80.0, 90.0, 100.0, 110.0, 120.0]),
-            effects: MALENE_B2_EFFECTS,
+            custom_exec: Some(malene_b2_cast),
             ..AbilityKitSpec::DEFAULT
         },
     },
@@ -1820,34 +2038,33 @@ fn skaarf_b_cast(
     Ok(true)
 }
 
-const SKAARF_C_EFFECTS: &[PrimitiveEffect] = &[
-    PrimitiveEffect::SelfBuff {
-        stat: BuffStatKind::MoveSpeedFlat,
-        amount: ValueSpec::var3("SPEED_BOOST", [1.0; 3]),
-        duration: ValueSpec::constant(4.5),
-        empowered_attacks: 0,
-        empowered_bonus_damage: ValueSpec::zero(),
-        empowered_stun_seconds: 0.0,
-        empowered_slow_pct: 0.0,
-        empowered_slow_seconds: 0.0,
-        empowered_knockback: 0.0,
-        resets_attack_cd: false,
-    },
-    PrimitiveEffect::SelfBuff {
-        stat: BuffStatKind::FortifiedHealth,
-        amount: ValueSpec::constant(220.0),
-        duration: ValueSpec::constant(4.5),
-        empowered_attacks: 0,
-        empowered_bonus_damage: ValueSpec::zero(),
-        empowered_stun_seconds: 0.0,
-        empowered_slow_pct: 0.0,
-        empowered_slow_seconds: 0.0,
-        empowered_knockback: 0.0,
-        resets_attack_cd: false,
-    },
-    PrimitiveEffect::ChannelBeam {
-        duration: ValueSpec::var3("CHANNEL_DUR", [3.0; 3]),
-        ticks_per_sec: 6.0,
+fn skaarf_c_cast(
+    ctx: &mut HeroKitContext<'_, '_>,
+    slot: AbilitySlot,
+    rank: u8,
+    target: CastTarget,
+) -> Result<bool, &'static str> {
+    let flash = ctx.talent_special() == TalentSpecial::SkaarfFastFlashFire;
+    let dur = if flash {
+        1.8
+    } else {
+        ctx.eval_var(
+            "Ability__Skaarf__C",
+            rank,
+            ValueSpec::var3("CHANNEL_DUR", [3.0; 3]),
+        )
+    };
+    let tps = if flash { 10.0 } else { 6.0 };
+    let ms = ctx.eval_var(
+        "Ability__Skaarf__C",
+        rank,
+        ValueSpec::var3("SPEED_BOOST", [1.0; 3]),
+    );
+    ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, ms, dur + 1.0);
+    ctx.grant_fortified(ctx.caster, 220.0, dur + 1.0);
+    let eff = [PrimitiveEffect::ChannelBeam {
+        duration: ValueSpec::constant(dur),
+        ticks_per_sec: tps,
         range: ValueSpec::constant(7.5),
         width: 2.6,
         dps: ValueSpec::var_scaled(
@@ -1866,8 +2083,10 @@ const SKAARF_C_EFFECTS: &[PrimitiveEffect] = &[
         shield_pierce: ValueSpec::constant(0.25),
         structure_mult: 0.2,
         minion_mult: 0.5,
-    },
-];
+    }];
+    ctx.exec_primitives("Ability__Skaarf__C", slot, rank, target, &eff);
+    Ok(true)
+}
 
 pub(super) static SKAARF: HeroKitSpec = HeroKitSpec {
     hero_id: "Hero010",
@@ -1908,7 +2127,7 @@ pub(super) static SKAARF: HeroKitSpec = HeroKitSpec {
         range: ValueSpec::constant(7.5),
         cooldown: ValueSpec::var3("Cooldown", [90.0, 75.0, 60.0]),
         cost: ValueSpec::var3("Energy Cost", [100.0, 125.0, 150.0]),
-        effects: SKAARF_C_EFFECTS,
+        custom_exec: Some(skaarf_c_cast),
         ..AbilityKitSpec::DEFAULT
     },
     ..HeroKitSpec::DEFAULT
