@@ -213,8 +213,30 @@ fn item_components(kind: BasicItem) -> &'static [BasicItem] {
         SuperScout2000 => &[ScoutTuff, ScoutPak],
         TensionBow => &[SixSins, PiercingSpear],
         TornadoTrigger => &[BlazingSalvo, LuckyStrike],
+        NullwaveGauntlet => &[Dragonheart, Chronograph],
         WeaponBlade | LightArmor | LightShield | Oakheart | EnergyBattery | CrystalBit
         | SwiftShooter | Hourglass | SprintBoots | BookOfEulogies | MinionsFoot
-        | CrystalInfusion | WeaponInfusion | Flare | FlareLoader | ScoutTrap => &[],
+        | CrystalInfusion | WeaponInfusion | Flare | FlareLoader | ScoutTrap
+        | IronguardContract | MinionCandy | HalcyonPotion => &[],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quick_buy_component_recipes_cover_new_items() {
+        assert_eq!(
+            item_components(BasicItem::NullwaveGauntlet),
+            &[BasicItem::Dragonheart, BasicItem::Chronograph]
+        );
+        for leaf in [
+            BasicItem::IronguardContract,
+            BasicItem::MinionCandy,
+            BasicItem::HalcyonPotion,
+        ] {
+            assert!(item_components(leaf).is_empty());
+        }
     }
 }
