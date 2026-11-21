@@ -152,6 +152,11 @@ struct MacroContext {
     hp_ratio: f32,
     at_fountain: bool,
     supports_recall: bool,
+    smart_recall: bool,
+    retreat_hp_threshold: f32,
+    threatened_retreat_hp_threshold: f32,
+    teamfight_min_hp_ratio: f32,
+    jungle_farm_min_hp_ratio: f32,
     total_threat: f32,
     nearby_enemy_heroes: u8,
     nearby_allied_heroes: u8,
@@ -183,9 +188,9 @@ fn enter_mode(
 fn eval_macro_action(action: MacroAction, bb: &mut MacroBlackboard, ctx: &MacroContext) -> Status {
     match action {
         MacroAction::RetreatAndRecall => {
-            let critical_low = ctx.hp_ratio < 0.23;
+            let critical_low = ctx.hp_ratio < ctx.retreat_hp_threshold;
             let team_support = f32::from(ctx.nearby_allied_heroes.min(2)) * 0.12;
-            let threatened_low = ctx.hp_ratio < 0.34
+            let threatened_low = ctx.hp_ratio < ctx.threatened_retreat_hp_threshold
                 && ctx.total_threat > (0.65 + team_support)
                 && !ctx.finishable_duel;
             let fountain_recover =
@@ -194,13 +199,15 @@ fn eval_macro_action(action: MacroAction, bb: &mut MacroBlackboard, ctx: &MacroC
                 && if ctx.at_fountain {
                     ctx.hp_ratio < 0.72
                 } else {
-                    ctx.hp_ratio < 0.48 || ctx.total_threat >= 0.20
+                    ctx.hp_ratio < (ctx.retreat_hp_threshold + 0.25).max(0.48)
+                        || ctx.total_threat >= 0.20
                 };
 
             if critical_low || threatened_low || fountain_recover || stay_committed {
                 bb.retreat_committed = true;
                 if ctx.supports_recall
-                    && ctx.hp_ratio < 0.30
+                    && ctx.smart_recall
+                    && ctx.hp_ratio < (ctx.retreat_hp_threshold + 0.07)
                     && ctx.hero_pos.dist(ctx.home) > 24.0
                     && ctx.nearby_enemy_heroes == 0
                     && ctx.bush_concealed
@@ -245,7 +252,7 @@ fn eval_macro_action(action: MacroAction, bb: &mut MacroBlackboard, ctx: &MacroC
         }
         MacroAction::TeamfightSupport => {
             if let Some((target_id, target_pos)) = ctx.teamfight_target
-                && ctx.hp_ratio >= 0.34
+                && ctx.hp_ratio >= ctx.teamfight_min_hp_ratio
             {
                 enter_mode(bb, ctx, MacroMode::Teamfight, Some(target_id), target_pos);
                 Running
@@ -255,7 +262,7 @@ fn eval_macro_action(action: MacroAction, bb: &mut MacroBlackboard, ctx: &MacroC
         }
         MacroAction::JungleCampFarm => {
             if let Some((camp_id, camp_pos)) = ctx.jungle_camp
-                && ctx.hp_ratio >= 0.40
+                && ctx.hp_ratio >= ctx.jungle_farm_min_hp_ratio
                 && ctx.nearby_enemy_heroes == 0
             {
                 enter_mode(bb, ctx, MacroMode::JungleFarm, Some(camp_id), camp_pos);
@@ -390,7 +397,10 @@ impl Room<'_> {
     /// Mode-agnostic query returning the highest-priority contestable or threatening objective
     /// for hero `hero_idx`, deterministically broken by `entity.id`.
     pub fn best_objective_for(&self, hero_idx: usize) -> Option<ObjectiveInfo> {
+        use halcyon_data::BotDifficultyExt;
+
         let hero = &self.entities[hero_idx];
+        let profile = self.effective_bot_difficulty(hero_idx).behavior_profile();
         let primary_laner = self.is_primary_3v3_laner(hero);
         let hp_ratio = (hero.hp / hero.max_hp.max(1.0)).clamp(0.0, 1.0);
         let enemy_crystal_pos = self.layout.objective(1 - hero.team);
@@ -398,6 +408,9 @@ impl Room<'_> {
         if hero.position.dist(enemy_crystal_pos) <= 18.0 {
             return None;
         }
+
+        let scan_limit = 42.0 * profile.objective_search_radius_scale;
+        let boss_limit = 55.0 * profile.objective_search_radius_scale.max(1.0);
 
         let mut best: Option<(f32, u32, ObjectiveInfo)> = None;
         for e in &self.entities {
@@ -410,14 +423,14 @@ impl Room<'_> {
             let dist = hero.position.dist(e.position);
             let is_captured_enemy_boss = e.team == 1 - hero.team
                 && matches!(kind, ObjectiveKind::Blackclaw | ObjectiveKind::Kraken);
-            if (!is_captured_enemy_boss && dist > 42.0) || dist > 55.0 {
+            if (!is_captured_enemy_boss && dist > scan_limit) || dist > boss_limit {
                 continue;
             }
             if !self.is_position_reachable(hero.position, e.position) {
                 continue;
             }
             let visible_or_global_boss = self.visible(hero.team, e) || is_captured_enemy_boss;
-            if !visible_or_global_boss && dist > 32.0 {
+            if !visible_or_global_boss && dist > 32.0 * profile.objective_search_radius_scale {
                 continue;
             }
 
@@ -448,13 +461,16 @@ impl Room<'_> {
             }
 
             if !is_captured_enemy_boss {
-                if hp_ratio < 0.45 {
+                if hp_ratio < profile.objective_min_hp_ratio {
+                    continue;
+                }
+                if profile.objective_eagerness < 0.35 && dist > 12.0 && allies == 0 {
                     continue;
                 }
                 let max_range = if allies > 0 || self.visible(hero.team, e) {
-                    42.0
+                    42.0 * profile.objective_search_radius_scale
                 } else {
-                    26.0
+                    26.0 * profile.objective_search_radius_scale
                 };
                 if dist > max_range {
                     continue;
@@ -462,11 +478,11 @@ impl Room<'_> {
                 if enemies > allies + 1 {
                     continue;
                 }
-            } else if dist > 55.0 {
+            } else if dist > boss_limit {
                 continue;
             }
 
-            let priority = match kind {
+            let base_priority = match kind {
                 ObjectiveKind::Blackclaw | ObjectiveKind::Kraken if is_captured_enemy_boss => 120.0,
                 ObjectiveKind::Blackclaw | ObjectiveKind::Kraken => 95.0,
                 ObjectiveKind::Ghostwing => 85.0,
@@ -475,6 +491,11 @@ impl Room<'_> {
             } + f32::from(allies) * 14.0
                 - dist * 0.8
                 - f32::from(enemies) * 6.0;
+            let priority =
+                base_priority * profile.objective_eagerness + profile.objective_priority_bonus;
+            if !is_captured_enemy_boss && priority <= 0.0 {
+                continue;
+            }
 
             let info = ObjectiveInfo {
                 entity_id: e.id,
@@ -673,7 +694,10 @@ impl Room<'_> {
     }
 
     fn build_macro_context(&self, hero_idx: usize, threat: &ThreatAssessment) -> MacroContext {
+        use halcyon_data::BotDifficultyExt;
+
         let hero = &self.entities[hero_idx];
+        let profile = self.effective_bot_difficulty(hero_idx).behavior_profile();
         let home = self.layout.home(hero);
         let lane_goal = if matches!(
             self.layout,
@@ -714,6 +738,11 @@ impl Room<'_> {
             hp_ratio,
             at_fountain,
             supports_recall: !matches!(self.layout, Layout::Aral { .. } | Layout::Validation),
+            smart_recall: profile.smart_recall,
+            retreat_hp_threshold: profile.retreat_hp_threshold,
+            threatened_retreat_hp_threshold: profile.threatened_retreat_hp_threshold,
+            teamfight_min_hp_ratio: profile.teamfight_min_hp_ratio,
+            jungle_farm_min_hp_ratio: profile.jungle_farm_min_hp_ratio,
             total_threat: threat.total_threat,
             nearby_enemy_heroes: threat.nearby_enemy_heroes,
             nearby_allied_heroes: threat.nearby_allied_heroes,

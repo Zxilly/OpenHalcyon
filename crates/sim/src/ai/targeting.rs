@@ -92,7 +92,11 @@ impl Room<'_> {
         focus_entity: Option<u32>,
         threat: &ThreatAssessment,
     ) -> Option<&Entity> {
+        use halcyon_data::BotDifficultyExt;
+
         let e = &self.entities[caster];
+        let profile = self.effective_bot_difficulty(caster).behavior_profile();
+        let last_hit_cutoff = e.stats.weapon * profile.last_hit_threshold_mult;
         let sensor = e.stats.sight();
         let mut candidate = None;
         let mut best: Option<(u8, f32, u32)> = None;
@@ -123,7 +127,9 @@ impl Room<'_> {
             } else if !self.combat_clear(e, t) || !self.visible(e.team, t) {
                 return;
             }
-            let hit_tick = self.tick + 3 + (d * TICK_HZ as f32 / 18.).ceil() as u64;
+            let flight_ticks =
+                3.0 + (d * TICK_HZ as f32 / 18.0) * profile.last_hit_prediction_scale;
+            let hit_tick = self.tick + flight_ticks.ceil() as u64;
             let predicted = if t.kind == Kind::Minion {
                 self.predicted_hp(t, hit_tick)
             } else {
@@ -132,6 +138,10 @@ impl Room<'_> {
             if predicted <= 0. {
                 return;
             }
+            let near_soon_lethal = profile.last_hit_hold_fire
+                && t.kind == Kind::Minion
+                && predicted > last_hit_cutoff
+                && self.predicted_hp(t, self.tick + 12) <= e.stats.weapon;
 
             let tier: u8 = match mode {
                 MacroMode::Retreat => {
@@ -174,7 +184,7 @@ impl Room<'_> {
                     Kind::Hero if is_focus => 0,
                     Kind::Hero => 1,
                     Kind::Minion
-                        if predicted <= e.stats.weapon && threat.lowest_ally_hp_ratio >= 0.45 =>
+                        if predicted <= last_hit_cutoff && threat.lowest_ally_hp_ratio >= 0.45 =>
                     {
                         2
                     }
@@ -193,8 +203,9 @@ impl Room<'_> {
                     }
                 }
                 MacroMode::LanePush => match t.kind {
-                    Kind::Minion if predicted <= e.stats.weapon => 0,
+                    Kind::Minion if predicted <= last_hit_cutoff => 0,
                     Kind::Hero => 1,
+                    Kind::Minion if near_soon_lethal => 4,
                     Kind::Minion => 2,
                     Kind::Tower | Kind::Armory => 3,
                     Kind::Crystal => 4,
@@ -208,8 +219,13 @@ impl Room<'_> {
             } else {
                 0.0
             };
+            let focus_shift = if is_focus {
+                (profile.target_focus_weight - 1.0) * 1.5
+            } else {
+                0.0
+            };
             let hp_bias = if t.kind == Kind::Hero {
-                (t.hp / t.max_hp.max(1.0)) * 2.0
+                (t.hp / t.max_hp.max(1.0)) * 2.0 * profile.target_focus_weight - focus_shift
             } else {
                 0.0
             };

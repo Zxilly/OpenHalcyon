@@ -820,9 +820,27 @@ impl Room<'_> {
         mode: MacroMode,
         move_goal_dist: f32,
     ) -> [Option<ActiveItemIntent>; 7] {
+        use halcyon_data::BotDifficultyExt;
+
         let mut out = [None; 7];
         let mut count = 0usize;
         let hero = &self.entities[caster];
+        let profile = self.effective_bot_difficulty(caster).behavior_profile();
+        let weight_score = |category: ActiveItemCategory, raw: f32| -> f32 {
+            let mult = match category {
+                ActiveItemCategory::DefensiveBarrierCleanse => {
+                    profile.active_item_defensive_priority
+                }
+                ActiveItemCategory::SelfHeal | ActiveItemCategory::TeamHeal => {
+                    profile.active_item_heal_priority
+                }
+                ActiveItemCategory::AttackSpeedSlow | ActiveItemCategory::TargetSlow => {
+                    profile.active_item_utility_priority
+                }
+                ActiveItemCategory::SpeedEngageEscape => profile.active_item_boots_priority,
+            };
+            clamp01(raw * mult)
+        };
         let hp_ratio = (hero.hp / hero.max_hp.max(1.0)).clamp(0.0, 1.0);
         let missing_hp = 1.0 - hp_ratio;
         let ally_missing = 1.0 - threat.lowest_ally_hp_ratio;
@@ -850,7 +868,7 @@ impl Room<'_> {
                 item: BasicItem::Oakheart, // sentinel for ARAL HealingFlask command path
                 instance,
                 category: ActiveItemCategory::SelfHeal,
-                score: clamp01(flask_score),
+                score: weight_score(ActiveItemCategory::SelfHeal, clamp01(flask_score)),
                 executable_now: self.shop.flask.is_some(),
             });
             count += 1;
@@ -1019,7 +1037,7 @@ impl Room<'_> {
                     item: held.kind,
                     instance: held.instance,
                     category,
-                    score,
+                    score: weight_score(category, score),
                     executable_now,
                 });
                 count += 1;
@@ -1028,7 +1046,7 @@ impl Room<'_> {
         out
     }
 
-    /// Picks the highest-scoring currently executable active item command (`>= 0.60` threshold).
+    /// Picks the highest-scoring currently executable active item command calibrated by bot difficulty.
     pub(crate) fn best_executable_active_item(
         &self,
         caster: usize,
@@ -1036,16 +1054,30 @@ impl Room<'_> {
         mode: MacroMode,
         move_goal_dist: f32,
     ) -> Option<Command> {
+        use halcyon_data::BotDifficultyExt;
+
+        let profile = self.effective_bot_difficulty(caster).behavior_profile();
         let intents = self.evaluate_active_item_intents(caster, threat, mode, move_goal_dist);
         let best = intents
             .into_iter()
             .flatten()
-            .filter(|intent| intent.executable_now && intent.score >= 0.60)
+            .filter(|intent| intent.executable_now && intent.score >= profile.active_item_min_score)
             .max_by(|a, b| {
                 a.score
                     .total_cmp(&b.score)
                     .then_with(|| b.instance.cmp(&a.instance))
             })?;
+        if profile.active_item_usage_pct < 100 {
+            let hero_id = u64::from(self.entities[caster].id);
+            let roll_key = self
+                .tick
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(hero_id.wrapping_mul(1442695040888963407))
+                ^ u64::from(best.instance).wrapping_mul(2685821657736338717);
+            if ((roll_key >> 32) % 100) >= u64::from(profile.active_item_usage_pct) {
+                return None;
+            }
+        }
         match best.category {
             ActiveItemCategory::SelfHeal => Some(Command::ActivateHealingFlask {
                 instance: best.instance,
