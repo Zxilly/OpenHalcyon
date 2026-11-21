@@ -54,6 +54,8 @@ async fn bulwark_release_reaches_a_registered_visible_opponent_and_registered_ob
                 address: String::new(),
                 stop: watch::channel(false).0,
                 live: Some(tx),
+                history: Arc::default(),
+                notify: Arc::default(),
                 expires: Instant::now() + Duration::from_secs(60),
             },
         );
@@ -121,6 +123,8 @@ async fn chill_winds_observers_need_declarations_for_each_referenced_actor() {
                 address: String::new(),
                 stop: watch::channel(false).0,
                 live: Some(tx),
+                history: Arc::default(),
+                notify: Arc::default(),
                 expires: Instant::now() + Duration::from_secs(60),
             },
         );
@@ -531,4 +535,247 @@ async fn observer_respawn_and_purchase_emit_one_grant_and_actual_currency() {
     }
     rooms.revoke_observer(id, grant).unwrap();
     assert!(rx.recv().await.is_none());
+}
+
+#[test]
+fn spectator_history_buffer_is_bounded_by_frames_and_bytes() {
+    let mut history = SpectatorHistory::default();
+    for tick in 0..((MAX_SPECTATOR_HISTORY_FRAMES as u64) + 150) {
+        history.push(
+            tick,
+            tick as f32 / halcyon_sim::TICK_HZ as f32,
+            vec![Message::position(1500, tick as f32, 0.0)],
+        );
+    }
+    assert_eq!(history.frames.len(), MAX_SPECTATOR_HISTORY_FRAMES);
+    assert_eq!(history.frames.front().unwrap().tick, 150);
+    assert_eq!(
+        history.frames.back().unwrap().tick,
+        (MAX_SPECTATOR_HISTORY_FRAMES as u64) + 149
+    );
+    assert!(history.total_bytes <= MAX_SPECTATOR_HISTORY_BYTES);
+
+    let mut byte_capped = SpectatorHistory::default();
+    let big_body = vec![0xabu8; 1024 * 1024];
+    for tick in 0..16u64 {
+        byte_capped.push(
+            tick,
+            tick as f32 / 20.0,
+            vec![Message::known(Opcode::HeroSpawn, big_body.clone())],
+        );
+    }
+    assert!(byte_capped.total_bytes <= MAX_SPECTATOR_HISTORY_BYTES);
+    assert!(byte_capped.frames.len() <= 8);
+}
+
+#[tokio::test]
+async fn spectator_pause_speed_and_seek_are_isolated_from_live_simulation() {
+    use halcyon_protocol::{
+        ACK_FRAME, PauseTutorialBody, SetPlayerAsSpectatorBody, SetSimulationSpeedBody,
+        hello_with_port,
+    };
+    use tokio::io::AsyncReadExt;
+
+    let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
+    let id = Uuid::new_v4();
+    let player = Uuid::new_v4();
+    rooms
+        .reserve(Reservation {
+            talent_levels: Vec::new(),
+            match_id: id,
+            players: vec![player],
+            teams: vec![0],
+            mode: "5v5_pvp_casual".into(),
+            difficulty: None,
+        })
+        .unwrap();
+    let shared = rooms.room(id).unwrap();
+    {
+        let mut r = shared.lock().unwrap();
+        r.phase(crate::RoomPhase::Running);
+        r.seats[0].locked = true;
+    }
+    let (addr, grant) = rooms.observe(id, Uuid::new_v4()).unwrap();
+    let mut sock = TcpStream::connect(&addr).await.unwrap();
+    let port = sock.peer_addr().unwrap().port();
+    sock.write_all(&hello_with_port("127.0.0.1", port).unwrap())
+        .await
+        .unwrap();
+    let mut ack = [0; 5];
+    sock.read_exact(&mut ack).await.unwrap();
+    assert_eq!(ack, ACK_FRAME);
+    let cipher = MatchCipher::new(&id.to_string());
+    let mut uuid_body = [0u8; 70];
+    let grant_str = grant.to_string();
+    uuid_body[..grant_str.len()].copy_from_slice(grant_str.as_bytes());
+    sock.write_all(
+        &cipher
+            .encode(&Message::known(Opcode::RegisterPlayerUuid, uuid_body))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+
+    let (mut rd, mut wr) = sock.into_split();
+
+    async fn read_next(rd: &mut tokio::net::tcp::OwnedReadHalf, cipher: &MatchCipher) -> Message {
+        let size = timeout(Duration::from_secs(2), rd.read_u16())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut buf = vec![0u8; usize::from(size)];
+        rd.read_exact(&mut buf).await.unwrap();
+        cipher.decode(&buf).unwrap()
+    }
+
+    // Consume the initial snapshot batch up through a unique landmark MoveToCorrection frame.
+    let first = read_next(&mut rd, &cipher).await;
+    assert_eq!(first.opcode, crate::wire_opcode::DraftRosterFull);
+    let expected_seek_msg = Message::position(1500, 1.0, 0.0);
+    let expected_seek_wire_body = cipher
+        .decode(&cipher.encode(&expected_seek_msg).unwrap()[2..])
+        .unwrap()
+        .body;
+    let seek_target_tick = {
+        let mut r = shared.lock().unwrap();
+        r.world.tick = r.world.tick.max(50);
+        let tick = r.world.tick;
+        r.publish_observers(std::slice::from_ref(&expected_seek_msg));
+        tick
+    };
+    timeout(Duration::from_secs(2), async {
+        loop {
+            let msg = read_next(&mut rd, &cipher).await;
+            if msg.opcode == crate::wire_opcode::MoveToCorrection
+                && msg.body == expected_seek_wire_body
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("spectator should receive landmark MoveToCorrection");
+
+    let observer_history = {
+        let r = shared.lock().unwrap();
+        r.observers.get(&grant).unwrap().history.clone()
+    };
+
+    // Pause spectator stream (0x0475), wait deterministically until paused, drain any pre-pause
+    // in-flight socket data, then verify live simulation keeps advancing while spectator receives nothing.
+    wr.write_all(
+        &cipher
+            .encode(&PauseTutorialBody::pause_or_toggle().encode_padded())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    timeout(Duration::from_secs(2), async {
+        while !observer_history.lock().unwrap().paused {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("PauseTutorial should pause spectator history");
+    tokio::task::yield_now().await;
+    while matches!(
+        timeout(Duration::from_millis(20), rd.peek(&mut [0u8; 1])).await,
+        Ok(Ok(1..))
+    ) {
+        let _ = read_next(&mut rd, &cipher).await;
+    }
+    {
+        let mut r = shared.lock().unwrap();
+        assert!(!r.tutorial_paused);
+        let before = r.world.tick;
+        r.tick();
+        assert_eq!(r.world.tick, before + 1);
+        for offset in 1..=4u64 {
+            let tick = before + 1 + offset;
+            r.world.tick = tick;
+            r.publish_observers(&[Message::position(1500, 777.0 + tick as f32, 1.0)]);
+        }
+    }
+    assert!(
+        timeout(Duration::from_millis(100), rd.peek(&mut [0u8; 1]))
+            .await
+            .is_err(),
+        "paused spectator should receive zero live simulation frames"
+    );
+
+    // Out-of-range speed (0x0476) is ignored safely; valid 4.0x + seek to landmark replays SyncWorldClock + MoveToCorrection.
+    wr.write_all(
+        &cipher
+            .encode(&SetSimulationSpeedBody { speed: 99.0 }.encode_padded())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    wr.write_all(
+        &cipher
+            .encode(&SetSimulationSpeedBody { speed: 4.0 }.encode_padded())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    timeout(Duration::from_secs(2), async {
+        while (observer_history.lock().unwrap().speed - 4.0).abs() >= f32::EPSILON {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("valid SetSimulationSpeed 4.0x should be applied");
+
+    wr.write_all(
+        &cipher
+            .encode(
+                &SetPlayerAsSpectatorBody::seek_tick(u32::try_from(seek_target_tick).unwrap())
+                    .encode_padded(),
+            )
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+
+    let clock_msg = read_next(&mut rd, &cipher).await;
+    assert_eq!(clock_msg.known_opcode(), Some(Opcode::SyncWorldClock));
+    let replayed_msg = read_next(&mut rd, &cipher).await;
+    assert_eq!(replayed_msg.known_opcode(), Some(Opcode::MoveToCorrection));
+    assert_eq!(replayed_msg.body, expected_seek_wire_body);
+
+    // Resume playback and confirm buffered post-pause ticks catch up.
+    wr.write_all(
+        &cipher
+            .encode(&PauseTutorialBody::resume().encode_padded())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    timeout(Duration::from_secs(2), async {
+        loop {
+            let msg = read_next(&mut rd, &cipher).await;
+            if msg.opcode == crate::wire_opcode::MoveToCorrection
+                && msg.body != expected_seek_wire_body
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("resumed spectator should catch up through buffered post-pause frames");
+
+    // Gameplay/mutation packets on spectator socket are rejected without touching live World!
+    let pos_before = shared.lock().unwrap().world.entities[0].position;
+    wr.write_all(&cipher.encode(&Message::movement(88.0, 77.0)).unwrap())
+        .await
+        .unwrap();
+    let mut eof = [0u8; 256];
+    timeout(Duration::from_secs(2), async {
+        while rd.read(&mut eof).await.unwrap_or(0) != 0 {}
+    })
+    .await
+    .unwrap();
+    let r = shared.lock().unwrap();
+    assert_eq!(r.world.entities[0].position, pos_before);
+    assert!(!r.tutorial_paused);
 }

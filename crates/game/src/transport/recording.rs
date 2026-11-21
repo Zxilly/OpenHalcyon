@@ -6,8 +6,12 @@ use crate::modes::{aral, scene};
 use crate::replication::{Batch, compact, npc_attack, npc_projectile, structure_effects};
 use crate::{Message, Opcode};
 use halcyon_data::EntityTemplate;
-use halcyon_protocol::ReplayWriter;
+use halcyon_protocol::{
+    FixedAscii, REPLAY_FORMAT_VERSION, REPLAY_MANIFEST_FILE, ReplayChunkMetadata, ReplayManifest,
+    ReplayParticipantSummary, ReplayWriter, VgrHeaderFrame,
+};
 use std::{
+    collections::BTreeMap,
     io,
     path::{Path, PathBuf},
     sync::{
@@ -56,11 +60,27 @@ struct Sample {
     tick: u64,
     records: Batch,
 }
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct RecordingMetadata {
+    pub(crate) queue: String,
+    pub(crate) started_at: String,
+    pub(crate) participants: Vec<ReplayParticipantSummary>,
+}
+
+struct SaveContext {
+    match_dir: PathBuf,
+    room_id: Uuid,
+    generation: u64,
+    metadata: RecordingMetadata,
+}
+
 pub(crate) struct Recorder {
     tx: mpsc::Sender<Sample>,
     budget: Arc<AtomicU64>,
 }
 impl Recorder {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn start(
         root: PathBuf,
         room_id: Uuid,
@@ -68,12 +88,35 @@ impl Recorder {
         first_tick: u64,
         budget: Arc<AtomicU64>,
     ) -> Self {
+        Self::start_with_metadata(
+            root,
+            room_id,
+            generation,
+            first_tick,
+            budget,
+            RecordingMetadata::default(),
+        )
+    }
+
+    pub fn start_with_metadata(
+        root: PathBuf,
+        room_id: Uuid,
+        generation: u64,
+        first_tick: u64,
+        budget: Arc<AtomicU64>,
+        metadata: RecordingMetadata,
+    ) -> Self {
         let (tx, rx) = mpsc::channel(QUEUE_DEPTH);
         tokio::spawn(async move {
-            let directory = root
-                .join(room_id.to_string())
-                .join(format!("seat-0-{generation}-{}", Uuid::new_v4()));
-            if let Err(error) = save(directory, first_tick, rx).await {
+            let match_dir = root.join(room_id.to_string());
+            let directory = match_dir.join(format!("seat-0-{generation}-{}", Uuid::new_v4()));
+            let context = SaveContext {
+                match_dir,
+                room_id,
+                generation,
+                metadata,
+            };
+            if let Err(error) = save_with_context(directory, first_tick, rx, Some(context)).await {
                 tracing::warn!(room=%room_id,%error,"replay recording stopped");
             }
         });
@@ -419,6 +462,10 @@ struct Chunk {
     file: fs::File,
     partial: PathBuf,
     index: u64,
+    bytes: u64,
+    first_tick: Option<u64>,
+    last_tick: u64,
+    record_count: u64,
 }
 impl Chunk {
     async fn open(dir: &Path, index: u64) -> io::Result<Self> {
@@ -432,41 +479,211 @@ impl Chunk {
             file,
             partial,
             index,
+            bytes: 0,
+            first_tick: None,
+            last_tick: 0,
+            record_count: 0,
         })
     }
-    async fn close(mut self, complete: bool) -> io::Result<()> {
+
+    fn metadata(&self, complete: bool) -> ReplayChunkMetadata {
+        let file_name = if complete {
+            format!("{:08}.vgr", self.index)
+        } else {
+            format!("{:08}.vgr.partial", self.index)
+        };
+        ReplayChunkMetadata {
+            index: self.index,
+            file_name,
+            complete,
+            bytes: self.bytes,
+            first_tick: self.first_tick.unwrap_or(0),
+            last_tick: self.last_tick,
+            record_count: self.record_count,
+        }
+    }
+
+    async fn close(mut self, complete: bool) -> io::Result<ReplayChunkMetadata> {
+        let meta = self.metadata(complete);
         self.file.flush().await?;
         self.file.sync_data().await?;
         drop(self.file);
         if complete {
             fs::rename(&self.partial, self.partial.with_extension("")).await?;
         }
+        Ok(meta)
+    }
+}
+
+async fn write_header_frame(dir: &Path, first_tick: u64, ctx: &SaveContext) -> io::Result<()> {
+    let header = VgrHeaderFrame {
+        version: REPLAY_FORMAT_VERSION,
+        tick_hz: halcyon_sim::TICK_HZ as u16,
+        first_tick,
+        generation: ctx.generation,
+        participant_count: u8::try_from(ctx.metadata.participants.len()).unwrap_or(u8::MAX),
+        match_id: *ctx.room_id.as_bytes(),
+        queue: FixedAscii::from_str_trunc(&ctx.metadata.queue),
+    };
+    let msg = header.to_message()?;
+    let mut buf = Vec::new();
+    let seconds = first_tick as f32 / halcyon_sim::TICK_HZ as f32;
+    ReplayWriter::new(&mut buf).write_record(seconds, &msg)?;
+    let path = dir.join("header.vgr");
+    let tmp = dir.join(format!("header.vgr.tmp.{}", Uuid::new_v4()));
+    write_private_file(&tmp, &buf).await?;
+    fs::rename(&tmp, &path).await?;
+    Ok(())
+}
+
+async fn write_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut file = options.open(path).await?;
+    file.write_all(bytes).await?;
+    file.flush().await?;
+    file.sync_data().await?;
+    Ok(())
+}
+
+struct ManifestTracker {
+    segment_dir: PathBuf,
+    match_dir: PathBuf,
+    manifest: ReplayManifest,
+    chunks: BTreeMap<u64, ReplayChunkMetadata>,
+    first_recorded_tick: Option<u64>,
+    last_recorded_tick: Option<u64>,
+}
+
+impl ManifestTracker {
+    fn new(segment_dir: PathBuf, ctx: SaveContext) -> Self {
+        let started_at = if ctx.metadata.started_at.is_empty() {
+            chrono::Utc::now().to_rfc3339()
+        } else {
+            ctx.metadata.started_at
+        };
+        Self {
+            segment_dir,
+            match_dir: ctx.match_dir,
+            manifest: ReplayManifest {
+                version: REPLAY_FORMAT_VERSION,
+                match_id: ctx.room_id.hyphenated().to_string(),
+                queue: ctx.metadata.queue,
+                started_at,
+                chunk_count: 0,
+                duration_ticks: 0,
+                total_bytes: 0,
+                participants: ctx.metadata.participants,
+                chunks: Vec::new(),
+            },
+            chunks: BTreeMap::new(),
+            first_recorded_tick: None,
+            last_recorded_tick: None,
+        }
+    }
+
+    fn record_batch(&mut self, tick: u64) {
+        self.first_recorded_tick =
+            Some(self.first_recorded_tick.map_or(tick, |prev| prev.min(tick)));
+        self.last_recorded_tick = Some(self.last_recorded_tick.map_or(tick, |prev| prev.max(tick)));
+    }
+
+    fn upsert_chunk(&mut self, chunk: ReplayChunkMetadata) {
+        self.chunks.insert(chunk.index, chunk);
+    }
+
+    async fn flush(&mut self) -> io::Result<()> {
+        self.manifest.chunks = self.chunks.values().cloned().collect();
+        self.manifest.chunk_count = self.manifest.chunks.len() as u64;
+        self.manifest.total_bytes = self.manifest.chunks.iter().map(|c| c.bytes).sum();
+        self.manifest.duration_ticks = match (self.first_recorded_tick, self.last_recorded_tick) {
+            (Some(first), Some(last)) => last.saturating_sub(first).saturating_add(1),
+            _ => 0,
+        };
+        let encoded = serde_json::to_vec_pretty(&self.manifest)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        for dir in [&self.segment_dir, &self.match_dir] {
+            let target = dir.join(REPLAY_MANIFEST_FILE);
+            let tmp = dir.join(format!("{REPLAY_MANIFEST_FILE}.tmp.{}", Uuid::new_v4()));
+            write_private_file(&tmp, &encoded).await?;
+            fs::rename(&tmp, &target).await?;
+        }
         Ok(())
     }
 }
-async fn save(dir: PathBuf, first_tick: u64, mut rx: mpsc::Receiver<Sample>) -> io::Result<()> {
+
+#[cfg_attr(not(test), allow(dead_code))]
+async fn save(dir: PathBuf, first_tick: u64, rx: mpsc::Receiver<Sample>) -> io::Result<()> {
+    save_with_context(dir, first_tick, rx, None).await
+}
+
+async fn save_with_context(
+    dir: PathBuf,
+    first_tick: u64,
+    mut rx: mpsc::Receiver<Sample>,
+    context: Option<SaveContext>,
+) -> io::Result<()> {
     fs::create_dir_all(&dir).await?;
+    let mut tracker = match context {
+        Some(ctx) => {
+            write_header_frame(&dir, first_tick, &ctx).await?;
+            let mut tracker = ManifestTracker::new(dir.clone(), ctx);
+            tracker.flush().await?;
+            Some(tracker)
+        }
+        None => None,
+    };
     let mut chunk: Option<Chunk> = None;
     let mut bytes = Vec::new();
     while let Some(sample) = rx.recv().await {
         let index = sample.tick / CHUNK_TICKS;
+        let mut rotated_or_opened = false;
         if chunk.as_ref().is_none_or(|c| c.index != index) {
             if let Some(previous) = chunk.take() {
                 let full = first_tick <= previous.index * CHUNK_TICKS;
-                previous.close(full).await?;
+                let closed_meta = previous.close(full).await?;
+                if let Some(tracker) = tracker.as_mut() {
+                    tracker.upsert_chunk(closed_meta);
+                }
             }
             chunk = Some(Chunk::open(&dir, index).await?);
+            rotated_or_opened = true;
         }
         bytes.clear();
         let mut writer = ReplayWriter::new(&mut bytes);
         let seconds = sample.tick as f32 / halcyon_sim::TICK_HZ as f32;
+        let count = sample.records.len() as u64;
         for msg in sample.records {
             writer.write_record(seconds, &msg)?;
         }
-        chunk.as_mut().unwrap().file.write_all(&bytes).await?;
+        let active = chunk.as_mut().unwrap();
+        active.file.write_all(&bytes).await?;
+        active.bytes = active.bytes.saturating_add(bytes.len() as u64);
+        active.first_tick = Some(
+            active
+                .first_tick
+                .map_or(sample.tick, |t| t.min(sample.tick)),
+        );
+        active.last_tick = active.last_tick.max(sample.tick);
+        active.record_count = active.record_count.saturating_add(count);
+        if let Some(tracker) = tracker.as_mut() {
+            tracker.record_batch(sample.tick);
+            tracker.upsert_chunk(active.metadata(false));
+            if rotated_or_opened {
+                tracker.flush().await?;
+            }
+        }
     }
     if let Some(last) = chunk {
-        last.close(false).await?;
+        let closed_meta = last.close(false).await?;
+        if let Some(tracker) = tracker.as_mut() {
+            tracker.upsert_chunk(closed_meta);
+        }
+    }
+    if let Some(tracker) = tracker.as_mut() {
+        tracker.flush().await?;
     }
     Ok(())
 }
@@ -710,5 +927,92 @@ mod tests {
             bad.body[121] = team;
             assert!(!sanitize(&mut bad));
         }
+    }
+
+    #[tokio::test]
+    async fn recorder_emits_structured_vgr_header_and_manifest_without_player_uuids() {
+        let temp = tempfile::tempdir().unwrap();
+        let match_id = Uuid::new_v4();
+        let player_id = Uuid::new_v4();
+        let metadata = RecordingMetadata {
+            queue: "5v5_bots_solo".into(),
+            started_at: "2026-11-21T16:00:00Z".into(),
+            participants: vec![
+                ReplayParticipantSummary {
+                    slot: 0,
+                    team: 0,
+                    hero: "Ringo".into(),
+                    skin: 0xf240_ebfe,
+                    bot: false,
+                },
+                ReplayParticipantSummary {
+                    slot: 1,
+                    team: 1,
+                    hero: "Catherine".into(),
+                    skin: 0x0102_0304,
+                    bot: true,
+                },
+            ],
+        };
+        let mut recorder = Recorder::start_with_metadata(
+            temp.path().to_path_buf(),
+            match_id,
+            2,
+            10,
+            Arc::default(),
+            metadata,
+        );
+        assert!(recorder.record(10, vec![Message::position(1500, 1.0, 2.0)]));
+        assert!(recorder.record(210, vec![Message::position(1500, 3.0, 4.0)]));
+        drop(recorder.tx);
+
+        let match_dir = temp.path().join(match_id.to_string());
+        let manifest_bytes = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            loop {
+                if let Ok(bytes) = std::fs::read(match_dir.join(REPLAY_MANIFEST_FILE))
+                    && let Ok(parsed) = serde_json::from_slice::<ReplayManifest>(&bytes)
+                    && parsed.chunk_count == 2
+                    && parsed.duration_ticks == 201
+                {
+                    break bytes;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(
+            !manifest_bytes
+                .windows(36)
+                .any(|w| w == player_id.to_string().as_bytes())
+        );
+        let manifest: ReplayManifest = serde_json::from_slice(&manifest_bytes).unwrap();
+        assert_eq!(manifest.match_id, match_id.hyphenated().to_string());
+        assert_eq!(manifest.queue, "5v5_bots_solo");
+        assert_eq!(manifest.started_at, "2026-11-21T16:00:00Z");
+        assert_eq!(manifest.chunk_count, 2);
+        assert_eq!(manifest.duration_ticks, 201);
+        assert!(manifest.total_bytes > 0);
+        assert_eq!(manifest.participants.len(), 2);
+        assert_eq!(manifest.chunks.len(), 2);
+        assert_eq!(manifest.chunks[0].index, 0);
+        assert!(!manifest.chunks[0].complete);
+        assert_eq!(manifest.chunks[1].index, 1);
+
+        let segment = std::fs::read_dir(&match_dir)
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .find(|p| p.is_dir())
+            .unwrap();
+        let header_bytes = std::fs::read(segment.join("header.vgr")).unwrap();
+        let mut reader = ReplayReader::new(header_bytes.as_slice());
+        let record = reader.next_record().unwrap().unwrap();
+        let header = VgrHeaderFrame::from_message(&record.message).unwrap();
+        assert_eq!(header.match_id, *match_id.as_bytes());
+        assert_eq!(header.queue.trimmed_str(), Some("5v5_bots_solo"));
+        assert_eq!(header.first_tick, 10);
+        assert_eq!(header.generation, 2);
+        assert_eq!(header.participant_count, 2);
+        assert!(reader.next_record().unwrap().is_none());
     }
 }

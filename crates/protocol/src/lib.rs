@@ -19,7 +19,9 @@ pub use codec::replay::{ReplayReader, ReplayRecord, ReplayWriter};
 pub use codec::wire_text::{self, FixedAscii};
 pub use codec::{ACK_FRAME, MAX_PAYLOAD, read_frame};
 
-pub use opcode::{Opcode, UnknownOpcodeName, wire_opcode};
+pub use opcode::{
+    Opcode, OpcodeAuditCategory, OpcodeAuditEntry, UnknownOpcodeName, WireOpcode, wire_opcode,
+};
 pub use solo_structure::SoloStructure;
 
 pub use spec::live::LiveFields;
@@ -60,9 +62,13 @@ pub use packets::lobby::{
 pub use packets::match_ui::{
     AnnouncementBody, AnnouncementKey, AralSurrenderBoard, ClockSyncBody, CrystalShatteredBody,
     EndMatchBody, EndMatchReason, Flyout, FlyoutText, HudQuickMessage, KickPlayerBody,
-    MAX_SURRENDER_SLOTS, MapPing, MatchStatistics, MatchStatisticsMut, ModifyGameModeVarBody,
-    PlayerStatistics, StartMatchBody, StatisticsReport, StatisticsWireBody, SurrenderPhase,
-    SurrenderRequestBody, SurrenderVote, TeamStatistics, TeamSurrenderBoard, WorldClockBody,
+    MAX_PLAYBACK_SPEED, MAX_SURRENDER_SLOTS, MIN_PLAYBACK_SPEED, MapPing, MatchStatistics,
+    MatchStatisticsMut, ModifyGameModeVarBody, PauseCommand, PauseTutorialBody, PlayerStatistics,
+    REPLAY_FORMAT_VERSION, REPLAY_MANIFEST_FILE, ReplayChunkMetadata, ReplayManifest,
+    ReplayParticipantSummary, SetPlayerAsSpectatorBody, SetSimulationSpeedBody, SpectatorSeekUnit,
+    SpectatorTimelineControl, StartMatchBody, StatisticsReport, StatisticsWireBody, SurrenderPhase,
+    SurrenderRequestBody, SurrenderVote, TeamStatistics, TeamSurrenderBoard,
+    VGR_HEADER_EXTENSION_OPCODE, VgrHeaderFrame, WorldClockBody,
 };
 pub use packets::spawn::{
     EntitySpawnBody, EntityStatMask, HeroSpawnBody, HeroSpawnPrefix, WireTeam,

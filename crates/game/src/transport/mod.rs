@@ -1,4 +1,5 @@
 pub(crate) mod observer;
+pub(crate) mod playback;
 pub(crate) mod reconnect;
 pub(crate) mod recording;
 
@@ -326,13 +327,32 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
                 && (ch == 1 || batch.contains(crate::wire_opcode::SceneSettings))
             {
                 let state = room.lock().unwrap();
+                let participants = (0..state.picks.len())
+                    .filter_map(|slot| {
+                        let entity = state.world.entities.get(slot)?;
+                        let pick = state.picks.get(slot)?;
+                        Some(halcyon_protocol::ReplayParticipantSummary {
+                            slot: u8::try_from(slot).ok()?,
+                            team: entity.team,
+                            hero: pick.name.clone(),
+                            skin: pick.skin,
+                            bot: entity.bot,
+                        })
+                    })
+                    .collect();
+                let metadata = recording::RecordingMetadata {
+                    queue: state.queue.clone(),
+                    started_at: state.created.to_rfc3339(),
+                    participants,
+                };
                 recording = replay_root.take().map(|root| {
-                    recording::Recorder::start(
+                    recording::Recorder::start_with_metadata(
                         root,
                         state.id,
                         generation,
                         state.world.tick,
                         state.replay_bytes.clone(),
+                        metadata,
                     )
                 });
             }
