@@ -171,15 +171,20 @@ impl Federation {
     pub(crate) async fn snapshot_then_purge(&self) {
         let applied = self.metrics().last_applied.unwrap();
         self.raft.trigger().snapshot().await.unwrap();
-        self.raft
+        let metrics = self
+            .raft
             .wait(Some(Duration::from_secs(5)))
-            .snapshot(applied, "snapshot built")
+            .metrics(
+                |m| m.snapshot.is_some_and(|s| s >= applied),
+                "snapshot built",
+            )
             .await
             .unwrap();
-        self.raft.trigger().purge_log(applied.index).await.unwrap();
+        let snapped = metrics.snapshot.unwrap();
+        self.raft.trigger().purge_log(snapped.index).await.unwrap();
         self.raft
             .wait(Some(Duration::from_secs(5)))
-            .metrics(|m| m.purged == Some(applied), "prefix purged")
+            .metrics(|m| m.purged == Some(snapped), "prefix purged")
             .await
             .unwrap();
     }
@@ -200,14 +205,184 @@ impl Federation {
         Ok(())
     }
     pub async fn submit(&self, request_id: Uuid, command: Command) -> anyhow::Result<Outcome> {
-        self.submit_as(Proposal {
-            caller: self.net.cfg.node_id,
+        self.submit_as(Proposal::matchmaking(
+            self.net.cfg.node_id,
             request_id,
             command,
-            epoch: None,
-        })
+        ))
         .await
     }
+
+    pub async fn submit_state(
+        &self,
+        request_id: Uuid,
+        command: StateCommand,
+    ) -> anyhow::Result<Outcome> {
+        self.submit_as(Proposal::state(self.net.cfg.node_id, request_id, command))
+            .await
+    }
+
+    pub async fn upsert_session(
+        &self,
+        request_id: Uuid,
+        entry: PlayerSessionEntry,
+    ) -> anyhow::Result<Outcome> {
+        self.submit_state(request_id, StateCommand::UpsertSession(entry))
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn update_presence(
+        &self,
+        request_id: Uuid,
+        player_id: Uuid,
+        version: u64,
+        status: PresenceStatus,
+        invisible: bool,
+        status_message: Option<String>,
+        active_room: Option<Uuid>,
+        updated_at_ms: i64,
+    ) -> anyhow::Result<Outcome> {
+        self.submit_state(
+            request_id,
+            StateCommand::UpdatePresence {
+                player_id,
+                version,
+                status,
+                invisible,
+                status_message,
+                active_room,
+                updated_at_ms,
+            },
+        )
+        .await
+    }
+
+    pub async fn end_session(
+        &self,
+        request_id: Uuid,
+        player_id: Uuid,
+        session_token: String,
+        version: u64,
+        updated_at_ms: i64,
+    ) -> anyhow::Result<Outcome> {
+        self.submit_state(
+            request_id,
+            StateCommand::EndSession {
+                player_id,
+                session_token,
+                version,
+                updated_at_ms,
+            },
+        )
+        .await
+    }
+
+    pub async fn upsert_friends_snapshot(
+        &self,
+        request_id: Uuid,
+        snapshot: PlayerFriendsSnapshot,
+    ) -> anyhow::Result<Outcome> {
+        self.submit_state(request_id, StateCommand::UpsertFriendsSnapshot(snapshot))
+            .await
+    }
+
+    pub async fn apply_friend_delta(
+        &self,
+        request_id: Uuid,
+        player_id: Uuid,
+        version: u64,
+        delta: FriendDelta,
+        updated_at_ms: i64,
+    ) -> anyhow::Result<Outcome> {
+        self.submit_state(
+            request_id,
+            StateCommand::ApplyFriendDelta {
+                player_id,
+                version,
+                delta,
+                updated_at_ms,
+            },
+        )
+        .await
+    }
+
+    pub async fn upsert_party_snapshot(
+        &self,
+        request_id: Uuid,
+        snapshot: PartyMembershipSnapshot,
+    ) -> anyhow::Result<Outcome> {
+        self.submit_state(request_id, StateCommand::UpsertPartySnapshot(snapshot))
+            .await
+    }
+
+    pub async fn apply_party_delta(
+        &self,
+        request_id: Uuid,
+        party_id: Uuid,
+        version: u64,
+        delta: PartyDelta,
+        updated_at_ms: i64,
+    ) -> anyhow::Result<Outcome> {
+        self.submit_state(
+            request_id,
+            StateCommand::ApplyPartyDelta {
+                party_id,
+                version,
+                delta,
+                updated_at_ms,
+            },
+        )
+        .await
+    }
+
+    pub async fn upsert_guild_snapshot(
+        &self,
+        request_id: Uuid,
+        snapshot: GuildSnapshot,
+    ) -> anyhow::Result<Outcome> {
+        self.submit_state(request_id, StateCommand::UpsertGuildSnapshot(snapshot))
+            .await
+    }
+
+    pub async fn apply_guild_delta(
+        &self,
+        request_id: Uuid,
+        guild_id: Uuid,
+        version: u64,
+        delta: GuildDelta,
+        updated_at_ms: i64,
+    ) -> anyhow::Result<Outcome> {
+        self.submit_state(
+            request_id,
+            StateCommand::ApplyGuildDelta {
+                guild_id,
+                version,
+                delta,
+                updated_at_ms,
+            },
+        )
+        .await
+    }
+
+    pub async fn commit_match_ledger(
+        &self,
+        request_id: Uuid,
+        summary: MatchLedgerSummary,
+    ) -> anyhow::Result<Outcome> {
+        self.submit_state(request_id, StateCommand::CommitMatchLedger(summary))
+            .await
+    }
+
+    pub async fn record_penalty_ledger(
+        &self,
+        request_id: Uuid,
+        entry: PenaltyLedgerEntry,
+    ) -> anyhow::Result<Outcome> {
+        self.submit_state(request_id, StateCommand::RecordPenaltyLedger(entry))
+            .await
+    }
+
     pub(crate) fn voter(&self, id: Uuid) -> bool {
         self.metrics()
             .membership_config
@@ -228,20 +403,28 @@ impl Federation {
     }
     async fn write_here(&self, mut p: Proposal) -> anyhow::Result<Outcome> {
         ensure!(self.voter(p.caller), "caller is not a voter");
-        if let Command::Allocate { host, .. } = &p.command
-            && !self.voter(*host)
-        {
-            return Ok(Err(ApplyError::Invalid));
+        match (&p.command, &p.state_command) {
+            (Some(Command::Allocate { host, .. }), None) => {
+                if !self.voter(*host) {
+                    return Ok(Err(ApplyError::Invalid));
+                }
+                p.epoch = Some(unix_epoch());
+            }
+            (Some(cmd), None) => {
+                p.epoch = matches!(
+                    cmd,
+                    Command::Accept { .. }
+                        | Command::Reject { .. }
+                        | Command::HostReady { .. }
+                        | Command::Expire { .. }
+                )
+                .then(unix_epoch);
+            }
+            (None, Some(_)) => {
+                p.epoch = Some(unix_epoch());
+            }
+            _ => return Ok(Err(ApplyError::Invalid)),
         }
-        p.epoch = matches!(
-            p.command,
-            Command::Allocate { .. }
-                | Command::Accept { .. }
-                | Command::Reject { .. }
-                | Command::HostReady { .. }
-                | Command::Expire { .. }
-        )
-        .then(unix_epoch);
         Ok(timeout(DEADLINE, self.raft.client_write(p)).await??.data)
     }
     /// Read this node's last applied committed state without a quorum round trip.
@@ -250,8 +433,17 @@ impl Federation {
         self.store.inspect(project)
     }
 
+    /// Read this node's last applied replicated session/social/ledger state without a quorum round trip.
+    pub fn inspect_state_applied<T>(&self, project: impl FnOnce(&ReplicatedState) -> T) -> T {
+        self.store.inspect_state(project)
+    }
+
     pub async fn read(&self) -> anyhow::Result<Pool> {
         self.inspect(Clone::clone).await
+    }
+
+    pub async fn read_state(&self) -> anyhow::Result<ReplicatedState> {
+        self.inspect_state(Clone::clone).await
     }
 
     /// Read a projection under the local state lock after confirming the quorum
@@ -265,6 +457,83 @@ impl Federation {
             return Ok(project(&pool));
         }
         Ok(self.store.inspect(project))
+    }
+
+    pub async fn inspect_state<T>(
+        &self,
+        project: impl FnOnce(&ReplicatedState) -> T,
+    ) -> anyhow::Result<T> {
+        if let Some(old_leader) = self.read_barrier().await? {
+            let state = self
+                .net
+                .post(old_leader, "/internal/read-state", &(), DEADLINE)
+                .await?;
+            return Ok(project(&state));
+        }
+        Ok(self.store.inspect_state(project))
+    }
+
+    pub async fn player_session(
+        &self,
+        player_id: Uuid,
+    ) -> anyhow::Result<Option<PlayerSessionEntry>> {
+        self.inspect_state(|s| s.player_session(player_id).cloned())
+            .await
+    }
+
+    pub async fn session_by_token(
+        &self,
+        token: &str,
+    ) -> anyhow::Result<Option<PlayerSessionEntry>> {
+        self.inspect_state(|s| s.session_by_token(token).cloned())
+            .await
+    }
+
+    pub async fn friends_snapshot(
+        &self,
+        player_id: Uuid,
+    ) -> anyhow::Result<Option<PlayerFriendsSnapshot>> {
+        self.inspect_state(|s| s.friends_snapshot(player_id).cloned())
+            .await
+    }
+
+    pub async fn party_snapshot(
+        &self,
+        party_id: Uuid,
+    ) -> anyhow::Result<Option<PartyMembershipSnapshot>> {
+        self.inspect_state(|s| s.party_snapshot(party_id).cloned())
+            .await
+    }
+
+    pub async fn player_party(
+        &self,
+        player_id: Uuid,
+    ) -> anyhow::Result<Option<PartyMembershipSnapshot>> {
+        self.inspect_state(|s| s.player_party(player_id).cloned())
+            .await
+    }
+
+    pub async fn guild_snapshot(&self, guild_id: Uuid) -> anyhow::Result<Option<GuildSnapshot>> {
+        self.inspect_state(|s| s.guild_snapshot(guild_id).cloned())
+            .await
+    }
+
+    pub async fn player_guild(&self, player_id: Uuid) -> anyhow::Result<Option<GuildSnapshot>> {
+        self.inspect_state(|s| s.player_guild(player_id).cloned())
+            .await
+    }
+
+    pub async fn match_ledger(&self, match_id: Uuid) -> anyhow::Result<Option<MatchLedgerSummary>> {
+        self.inspect_state(|s| s.match_ledger(match_id).cloned())
+            .await
+    }
+
+    pub async fn player_ledger(
+        &self,
+        player_id: Uuid,
+    ) -> anyhow::Result<Option<PlayerLedgerSummary>> {
+        self.inspect_state(|s| s.player_ledger(player_id).cloned())
+            .await
     }
 
     // A previous peer executable returns HTTP 404 for the read-index request.
@@ -302,6 +571,10 @@ impl Federation {
     async fn read_here(&self) -> anyhow::Result<Pool> {
         timeout(DEADLINE, self.raft.ensure_linearizable()).await??;
         Ok(self.store.inspect(Clone::clone))
+    }
+    async fn read_state_here(&self) -> anyhow::Result<ReplicatedState> {
+        timeout(DEADLINE, self.raft.ensure_linearizable()).await??;
+        Ok(self.store.inspect_state(Clone::clone))
     }
     /// A linearizable read that sends the pool only when the applied index changed.
     pub async fn changes(&self, known: Option<u64>) -> anyhow::Result<(u64, Option<Pool>)> {
@@ -349,6 +622,8 @@ impl Federation {
             16
         } else if matches!(path, "/internal/chat" | "/internal/player-action") {
             1024
+        } else if path == "/internal/session-action" {
+            64 * 1024
         } else {
             MAX_BODY
         };
@@ -405,6 +680,9 @@ impl Federation {
         if parts.method == Method::POST {
             match path {
                 "/internal/player-action" => return cbor(&self.action_here(peer, decode(&body)?)?),
+                "/internal/session-action" => {
+                    return cbor(&self.session_action_here(peer, decode(&body)?).await?);
+                }
                 "/internal/chat" => {
                     self.chat_here(peer, decode(&body)?).await?;
                     return cbor(&());
@@ -425,6 +703,7 @@ impl Federation {
                     return cbor(&());
                 }
                 "/internal/read" => return cbor(&self.read_here().await?),
+                "/internal/read-state" => return cbor(&self.read_state_here().await?),
                 "/internal/read-index" => {
                     let (id, _) = timeout(DEADLINE, self.raft.get_read_log_id()).await??;
                     return cbor(&id.map(|id| id.index));
@@ -455,19 +734,73 @@ impl Federation {
             .into_response());
         }
         if parts.method == Method::GET {
-            let data = self
-                .inspect(|pool| match seg.as_slice() {
-                    ["tickets", id] => Uuid::parse_str(id)
-                        .ok()
-                        .and_then(|id| pool.tickets().get(&id))
-                        .map(serde_json::to_value),
-                    ["allocations", id] => Uuid::parse_str(id)
-                        .ok()
-                        .and_then(|id| pool.allocations().get(&id))
-                        .map(serde_json::to_value),
-                    _ => None,
-                })
-                .await?;
+            let data = match seg.as_slice() {
+                ["tickets", id] => {
+                    let id = Uuid::parse_str(id).ok();
+                    self.inspect(|pool| {
+                        id.and_then(|id| pool.tickets().get(&id))
+                            .map(serde_json::to_value)
+                    })
+                    .await?
+                }
+                ["allocations", id] => {
+                    let id = Uuid::parse_str(id).ok();
+                    self.inspect(|pool| {
+                        id.and_then(|id| pool.allocations().get(&id))
+                            .map(serde_json::to_value)
+                    })
+                    .await?
+                }
+                ["sessions", id] => {
+                    let id = Uuid::parse_str(id).ok();
+                    self.inspect_state(|s| {
+                        id.and_then(|id| s.player_session(id))
+                            .map(serde_json::to_value)
+                    })
+                    .await?
+                }
+                ["social", "friends", id] => {
+                    let id = Uuid::parse_str(id).ok();
+                    self.inspect_state(|s| {
+                        id.and_then(|id| s.friends_snapshot(id))
+                            .map(serde_json::to_value)
+                    })
+                    .await?
+                }
+                ["social", "parties", id] => {
+                    let id = Uuid::parse_str(id).ok();
+                    self.inspect_state(|s| {
+                        id.and_then(|id| s.party_snapshot(id))
+                            .map(serde_json::to_value)
+                    })
+                    .await?
+                }
+                ["social", "guilds", id] => {
+                    let id = Uuid::parse_str(id).ok();
+                    self.inspect_state(|s| {
+                        id.and_then(|id| s.guild_snapshot(id))
+                            .map(serde_json::to_value)
+                    })
+                    .await?
+                }
+                ["ledgers", "matches", id] => {
+                    let id = Uuid::parse_str(id).ok();
+                    self.inspect_state(|s| {
+                        id.and_then(|id| s.match_ledger(id))
+                            .map(serde_json::to_value)
+                    })
+                    .await?
+                }
+                ["ledgers", "players", id] => {
+                    let id = Uuid::parse_str(id).ok();
+                    self.inspect_state(|s| {
+                        id.and_then(|id| s.player_ledger(id))
+                            .map(serde_json::to_value)
+                    })
+                    .await?
+                }
+                _ => None,
+            };
             return Ok(match data {
                 Some(v) => axum::Json(v?).into_response(),
                 None => StatusCode::NOT_FOUND.into_response(),
@@ -526,12 +859,7 @@ impl Federation {
             );
         }
         let result = self
-            .submit_as(Proposal {
-                caller: peer,
-                request_id: w.request_id,
-                command: w.command,
-                epoch: None,
-            })
+            .submit_as(Proposal::matchmaking(peer, w.request_id, w.command))
             .await?;
         Ok(match result {
             Ok(()) => StatusCode::NO_CONTENT,

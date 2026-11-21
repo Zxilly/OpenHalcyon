@@ -11,21 +11,29 @@ mod store;
 
 pub use auth::{ProviderConfig, ProviderProduct};
 pub use catalog::TalentProgress;
+pub use halcyon_platform::{RateLimitConfig, RateLimitErrorBody};
 pub use match_flow::PingSite;
 
 use auth::Tokens;
 use axum::Router;
-use halcyon_platform::{AppState, PlatformError};
+use halcyon_platform::{AppState, PlatformError, wrap_rate_limit};
 use halcyon_types::{HostError, PeerPlayPort};
 use serde_json::Value;
 use std::{
     collections::HashMap,
     path::Path as FsPath,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock, Weak},
 };
 use store::meta::Meta;
 use thiserror::Error;
 use uuid::Uuid;
+
+type RateLimitRegistry = Mutex<HashMap<usize, (Weak<Platform>, RateLimitConfig)>>;
+
+fn rate_limit_registry() -> &'static RateLimitRegistry {
+    static REGISTRY: OnceLock<RateLimitRegistry> = OnceLock::new();
+    REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+}
 
 pub(crate) use rpc::dispatch::{expiry_in, now};
 
@@ -136,6 +144,37 @@ impl Platform {
         Ok(())
     }
 
+    /// Configure HTTP, CE RPC, and WebSocket/chat handshake rate limits before sharing the platform.
+    pub fn configure_rate_limit(
+        platform: &mut Arc<Self>,
+        config: RateLimitConfig,
+    ) -> Result<(), Error> {
+        config.validate().map_err(Error::Config)?;
+        if Arc::get_mut(platform).is_none() {
+            return Err(Error::Config(
+                "configure rate limit before sharing the platform",
+            ));
+        }
+        let key = Arc::as_ptr(platform) as usize;
+        let weak = Arc::downgrade(platform);
+        let mut registry = rate_limit_registry().lock().map_err(|_| Error::Internal)?;
+        registry.retain(|_, (entry, _)| entry.strong_count() > 0);
+        registry.insert(key, (weak, config));
+        Ok(())
+    }
+
+    fn configured_rate_limit(self: &Arc<Self>) -> RateLimitConfig {
+        let key = Arc::as_ptr(self) as usize;
+        let Ok(mut registry) = rate_limit_registry().lock() else {
+            return RateLimitConfig::default();
+        };
+        registry.retain(|_, (entry, _)| entry.strong_count() > 0);
+        registry
+            .get(&key)
+            .map(|(_, cfg)| cfg.clone())
+            .unwrap_or_default()
+    }
+
     pub fn with_peers(
         app: AppState,
         config: Config,
@@ -153,14 +192,257 @@ impl Platform {
     }
 
     pub fn bootstrap(self: &Arc<Self>) -> Router {
-        rpc::dispatch::bootstrap_router(self.clone())
+        self.bootstrap_with_rate_limit(self.configured_rate_limit())
+    }
+
+    pub fn bootstrap_with_rate_limit(self: &Arc<Self>, config: RateLimitConfig) -> Router {
+        wrap_rate_limit(rpc::dispatch::bootstrap_router(self.clone()), config)
     }
 
     pub fn rpc(self: &Arc<Self>) -> Router {
-        rpc::dispatch::rpc_router(self.clone())
+        self.rpc_with_rate_limit(self.configured_rate_limit())
+    }
+
+    pub fn rpc_with_rate_limit(self: &Arc<Self>, config: RateLimitConfig) -> Router {
+        wrap_rate_limit(rpc::dispatch::rpc_router(self.clone()), config)
     }
 
     pub fn notifications(self: &Arc<Self>) -> Router {
-        rpc::dispatch::notify_router(self.clone())
+        self.notifications_with_rate_limit(self.configured_rate_limit())
+    }
+
+    pub fn notifications_with_rate_limit(self: &Arc<Self>, config: RateLimitConfig) -> Router {
+        wrap_rate_limit(rpc::dispatch::notify_router(self.clone()), config)
+    }
+
+    pub fn public_api_with_rate_limit(self: &Arc<Self>, config: RateLimitConfig) -> Router {
+        halcyon_platform::router_with_matches_and_rate_limit(self.app.clone(), self.clone(), config)
+    }
+}
+
+#[cfg(test)]
+mod rate_limit_tests {
+    use super::*;
+    use crate::auth::Scope;
+    use axum::{
+        body::{Body, to_bytes},
+        extract::ConnectInfo,
+        http::{Request, StatusCode, header},
+    };
+    use halcyon_platform::{HostResult, HostedMatch, MatchHost, PlatformConfig, Reservation};
+    use serde::{Deserialize, Serialize};
+    use std::{
+        net::{IpAddr, Ipv4Addr, SocketAddr},
+        time::Duration,
+    };
+    use tower::ServiceExt;
+
+    #[derive(Clone, Default)]
+    struct DummyHost;
+
+    impl MatchHost for DummyHost {
+        fn reserve(&self, _req: Reservation) -> HostResult<HostedMatch> {
+            Ok(HostedMatch {
+                address: "127.0.0.1:12345".into(),
+            })
+        }
+    }
+
+    #[derive(Serialize)]
+    struct RpcCallBody<P> {
+        method: &'static str,
+        params: P,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RpcReplyEnvelope {
+        code: i32,
+        session_token: String,
+    }
+
+    fn test_platform(dir: &FsPath) -> Arc<Platform> {
+        let app = AppState::open(
+            PlatformConfig {
+                database_path: dir.join("ce.sqlite"),
+                public_address: "127.0.0.1:8443".into(),
+                seats_per_match: 10,
+            },
+            Arc::new(DummyHost),
+        )
+        .unwrap();
+        let secret = [*Uuid::new_v4().as_bytes(), *Uuid::new_v4().as_bytes()].concat();
+        Platform::new(
+            app,
+            Config {
+                authority: "127.0.0.1:8443".into(),
+                notify_authority: "127.0.0.1:2112".into(),
+            },
+            &secret,
+            &dir.join("ce.sqlite"),
+            None,
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn configure_rate_limit_applies_to_bootstrap_rpc_and_ws_chat_handshakes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut platform = test_platform(dir.path());
+        let strict = RateLimitConfig {
+            enabled: true,
+            requests_per_second: 20.0,
+            burst: 2,
+            ws_handshakes_per_second: 1.0,
+            ws_burst: 1,
+            max_buckets: 32,
+            bucket_ttl_secs: 60,
+            trust_proxy_headers: false,
+        };
+        Platform::configure_rate_limit(&mut platform, strict.clone()).unwrap();
+
+        // Once shared, configure_rate_limit must reject mutation cleanly.
+        let shared_copy = platform.clone();
+        assert!(matches!(
+            Platform::configure_rate_limit(&mut platform, strict.clone()),
+            Err(Error::Config(_))
+        ));
+        drop(shared_copy);
+
+        // 1. Bootstrap router enforces configured rate limit.
+        let bootstrap = platform.bootstrap();
+        let ip1 = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 1)), 4001);
+        let ip2 = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 2)), 4002);
+        for _ in 0..2 {
+            let mut req = Request::get("/kindred/live/147219-status-redirect")
+                .body(Body::empty())
+                .unwrap();
+            req.extensions_mut().insert(ConnectInfo(ip1));
+            assert_eq!(
+                bootstrap.clone().oneshot(req).await.unwrap().status(),
+                StatusCode::OK
+            );
+        }
+        let mut req_limited = Request::get("/kindred/live/147219-status-redirect")
+            .body(Body::empty())
+            .unwrap();
+        req_limited.extensions_mut().insert(ConnectInfo(ip1));
+        let limited = bootstrap.clone().oneshot(req_limited).await.unwrap();
+        assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            limited
+                .headers()
+                .get(header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok()),
+            Some("1")
+        );
+        let body: RateLimitErrorBody =
+            serde_json::from_slice(&to_bytes(limited.into_body(), 16 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(body.error, "rate limit exceeded");
+
+        // bootstrap_with_rate_limit overrides cleanly for other callers / IPs.
+        let permissive = platform.bootstrap_with_rate_limit(RateLimitConfig::default());
+        let mut req_p = Request::get("/kindred/live/147219-status-redirect")
+            .body(Body::empty())
+            .unwrap();
+        req_p.extensions_mut().insert(ConnectInfo(ip2));
+        assert_eq!(
+            permissive.oneshot(req_p).await.unwrap().status(),
+            StatusCode::OK
+        );
+
+        // 2. RPC router enforces per-IP unauthenticated limits & per-session isolation.
+        let rpc = platform.rpc();
+        let guest_a = platform.app.create_guest("CeA".into()).await.unwrap();
+        let guest_b = platform.app.create_guest("CeB".into()).await.unwrap();
+        let tok_a = platform
+            .tokens
+            .sign(guest_a.player_id, &guest_a.session_token, Scope::Session)
+            .unwrap();
+        let tok_b = platform
+            .tokens
+            .sign(guest_b.player_id, &guest_b.session_token, Scope::Session)
+            .unwrap();
+
+        let rpc_req = |method: &'static str, token: &str, ip: SocketAddr| {
+            let payload = serde_json::to_vec(&RpcCallBody {
+                method,
+                params: [token],
+            })
+            .unwrap();
+            let mut req = Request::post(format!("/JSONRpc/{method}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(payload))
+                .unwrap();
+            req.extensions_mut().insert(ConnectInfo(ip));
+            req
+        };
+
+        for _ in 0..2 {
+            let res = rpc
+                .clone()
+                .oneshot(rpc_req("update", &tok_a, ip1))
+                .await
+                .unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+            let parsed: RpcReplyEnvelope =
+                serde_json::from_slice(&to_bytes(res.into_body(), 1024 * 1024).await.unwrap())
+                    .unwrap();
+            assert_eq!(parsed.code, 0);
+            assert!(!parsed.session_token.is_empty());
+        }
+        let rpc_limited = rpc
+            .clone()
+            .oneshot(rpc_req("update", &tok_a, ip1))
+            .await
+            .unwrap();
+        assert_eq!(rpc_limited.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(rpc_limited.headers().contains_key(header::RETRY_AFTER));
+
+        // Session B on the exact same IP still succeeds because buckets are per-session.
+        let rpc_b = rpc
+            .clone()
+            .oneshot(rpc_req("update", &tok_b, ip1))
+            .await
+            .unwrap();
+        assert_eq!(rpc_b.status(), StatusCode::OK);
+
+        // Refill restores session A.
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        let rpc_refilled = rpc
+            .clone()
+            .oneshot(rpc_req("update", &tok_a, ip1))
+            .await
+            .unwrap();
+        assert_eq!(rpc_refilled.status(), StatusCode::OK);
+
+        // 3. Notifications / chat WS handshake throttling (ws_burst = 1).
+        let notify = platform.notifications();
+        let grant = platform.grants.issue(&guest_a.session_token).unwrap();
+        let ws_chat_req = |grant: Uuid, ip: SocketAddr| {
+            let mut req = Request::get(format!("/chat/{grant}"))
+                .header(header::UPGRADE, "websocket")
+                .header(header::CONNECTION, "Upgrade")
+                .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+                .header("sec-websocket-version", "13")
+                .body(Body::empty())
+                .unwrap();
+            req.extensions_mut().insert(ConnectInfo(ip));
+            req
+        };
+        let first_ws = notify
+            .clone()
+            .oneshot(ws_chat_req(grant, ip1))
+            .await
+            .unwrap();
+        assert_ne!(first_ws.status(), StatusCode::TOO_MANY_REQUESTS);
+        let second_ws = notify
+            .clone()
+            .oneshot(ws_chat_req(grant, ip1))
+            .await
+            .unwrap();
+        assert_eq!(second_ws.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(second_ws.headers().contains_key(header::RETRY_AFTER));
     }
 }

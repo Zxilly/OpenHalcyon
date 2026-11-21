@@ -337,3 +337,116 @@ struct QueueEvent<'a> {
     r#type: &'a str,
     mode: &'a str,
 }
+
+#[tokio::test]
+async fn production_server_enforces_rate_limit_from_server_toml() {
+    let dir = tempfile::tempdir().unwrap();
+    let certificate = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
+    let pem = certificate.cert.pem();
+    fs::write(dir.path().join("tls.pem"), &pem).unwrap();
+    fs::write(
+        dir.path().join("tls.key"),
+        certificate.key_pair.serialize_pem(),
+    )
+    .unwrap();
+    let secret = [
+        *uuid::Uuid::new_v4().as_bytes(),
+        *uuid::Uuid::new_v4().as_bytes(),
+    ]
+    .concat();
+    fs::write(dir.path().join("jwt.key"), secret).unwrap();
+
+    let listeners = [(); 3].map(|()| TcpListener::bind("127.0.0.1:0").unwrap());
+    let [bootstrap, https, notify] = listeners.each_ref().map(|sock| sock.local_addr().unwrap());
+    let config = dir.path().join("server.toml");
+    let instance = uuid::Uuid::new_v4();
+    fs::write(
+        &config,
+        format!(
+            r#"
+instance_id = "{instance}"
+public_host = "127.0.0.1"
+bootstrap_listen = "{bootstrap}"
+platform_listen = "{https}"
+notify_listen = "{notify}"
+game_bind = "127.0.0.1"
+max_rooms = 1
+seats_per_match = 2
+database = "platform.sqlite"
+jwt_secret = "jwt.key"
+certificate = "tls.pem"
+private_key = "tls.key"
+
+[rate_limit]
+enabled = true
+requests_per_second = 0.5
+burst = 2
+ws_handshakes_per_second = 0.5
+ws_burst = 1
+max_buckets = 64
+bucket_ttl_secs = 60
+"#
+        ),
+    )
+    .unwrap();
+    drop(listeners);
+
+    let mut server = Server(
+        Command::new(env!("CARGO_BIN_EXE_openhalcyon"))
+            .args(["serve", "--config"])
+            .arg(config)
+            .env("TOKIO_WORKER_THREADS", "2")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let client = Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(2))
+        .add_root_certificate(Certificate::from_pem(pem.as_bytes()).unwrap())
+        .build()
+        .unwrap();
+    let origin = format!("https://{https}");
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            assert!(server.0.try_wait().unwrap().is_none(), "serve exited");
+            if let Ok(response) = client.get(format!("{origin}/health")).send().await {
+                assert_eq!(response.status(), StatusCode::OK);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("HTTPS listener did not become ready");
+
+    // 1. Cleartext bootstrap listener enforces burst=2 -> 3rd returns 429 + Retry-After.
+    let bootstrap_url = format!("http://{bootstrap}/kindred/live/147219-status-redirect");
+    for _ in 0..2 {
+        let resp = client.get(&bootstrap_url).send().await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
+    let throttled_boot = client.get(&bootstrap_url).send().await.unwrap();
+    assert_eq!(throttled_boot.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(throttled_boot.headers().contains_key("retry-after"));
+    let err: halcyon_platform::RateLimitErrorBody = throttled_boot.json().await.unwrap();
+    assert_eq!(err.error, "rate limit exceeded");
+
+    // 2. HTTPS platform listener enforces burst=2 on public API.
+    for _ in 0..2 {
+        let resp = client
+            .get(format!("{origin}/bootstrap"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
+    let throttled_https = client
+        .get(format!("{origin}/bootstrap"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(throttled_https.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(throttled_https.headers().contains_key("retry-after"));
+}

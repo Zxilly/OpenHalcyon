@@ -120,6 +120,9 @@ impl Store {
     pub fn inspect<T>(&self, reader: impl FnOnce(&Pool) -> T) -> T {
         reader(&self.0.lock().unwrap().machine.pool)
     }
+    pub fn inspect_state<T>(&self, reader: impl FnOnce(&ReplicatedState) -> T) -> T {
+        reader(&self.0.lock().unwrap().machine.replicated)
+    }
     pub fn pool_changes(&self, known: Option<u64>) -> Result<(u64, Option<Pool>), E> {
         let state = self.0.lock().unwrap();
         let index = state.machine.applied.map_or(0, |id| id.index);

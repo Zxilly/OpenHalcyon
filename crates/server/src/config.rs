@@ -44,6 +44,8 @@ pub struct Config {
     pub provider: Option<halcyon_ce_platform::ProviderConfig>,
     pub admin: Option<Admin>,
     pub federation: Option<Peers>,
+    #[serde(default)]
+    pub rate_limit: halcyon_platform::RateLimitConfig,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -127,6 +129,7 @@ impl Config {
             content_file: None,
             provider: None,
             federation: None,
+            rate_limit: Default::default(),
             admin: Some(Admin {
                 origin: format!("https://{host}:8443"),
                 username: "admin".into(),
@@ -184,13 +187,16 @@ impl Config {
         if let Some(provider) = &mut c.provider {
             provider.public_key_pem = base.join(&provider.public_key_pem);
         }
+        c.rate_limit
+            .validate()
+            .map_err(|reason| anyhow::anyhow!("invalid rate_limit configuration: {reason}"))?;
         Ok(c)
     }
 }
 
 #[cfg(test)]
 mod latency_config_tests {
-    use super::Peers;
+    use super::{Config, Peers};
 
     #[test]
     fn omitted_and_empty_rtt_maps_deserialize_to_auto_mode() {
@@ -204,5 +210,77 @@ mod latency_config_tests {
         ))
         .unwrap();
         assert_eq!(explicit.latency_ms[&uuid::Uuid::from_u128(1)], 27);
+    }
+
+    #[test]
+    fn server_toml_rate_limit_is_backwards_compatible_and_validates_overrides() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("server.toml");
+        let base = r#"
+instance_id = "00000000-0000-0000-0000-000000000001"
+public_host = "127.0.0.1"
+bootstrap_listen = "127.0.0.1:8080"
+platform_listen = "127.0.0.1:8443"
+notify_listen = "127.0.0.1:2112"
+game_bind = "127.0.0.1"
+max_rooms = 2
+seats_per_match = 2
+database = "platform.sqlite"
+jwt_secret = "jwt.key"
+certificate = "tls.pem"
+private_key = "tls.key"
+"#;
+        // 1. Existing server.toml without [rate_limit] loads generous defaults.
+        std::fs::write(&path, base).unwrap();
+        let legacy = Config::read(&path).unwrap();
+        assert_eq!(
+            legacy.rate_limit,
+            halcyon_platform::RateLimitConfig::default()
+        );
+        assert!(legacy.rate_limit.enabled);
+
+        // 2. Partial [rate_limit] section accepts integer rates and preserves omitted defaults.
+        std::fs::write(
+            &path,
+            format!("{base}\n[rate_limit]\nrequests_per_second = 40\nburst = 80\n"),
+        )
+        .unwrap();
+        let partial = Config::read(&path).unwrap();
+        assert_eq!(partial.rate_limit.requests_per_second, 40.0);
+        assert_eq!(partial.rate_limit.burst, 80);
+        assert_eq!(
+            partial.rate_limit.ws_burst,
+            halcyon_platform::RateLimitConfig::default().ws_burst
+        );
+
+        // 3. Explicit full [rate_limit] with floats and disabled flag parses cleanly.
+        std::fs::write(
+            &path,
+            format!(
+                "{base}\n[rate_limit]\nenabled = false\nrequests_per_second = 12.5\nburst = 20\nws_handshakes_per_second = 3.5\nws_burst = 5\nmax_buckets = 512\nbucket_ttl_secs = 90\ntrust_proxy_headers = true\n"
+            ),
+        )
+        .unwrap();
+        let custom = Config::read(&path).unwrap();
+        assert!(!custom.rate_limit.enabled);
+        assert_eq!(custom.rate_limit.requests_per_second, 12.5);
+        assert_eq!(custom.rate_limit.ws_handshakes_per_second, 3.5);
+        assert_eq!(custom.rate_limit.max_buckets, 512);
+        assert!(custom.rate_limit.trust_proxy_headers);
+
+        // 4. Invalid [rate_limit] values (zero burst, unknown field) are rejected cleanly.
+        std::fs::write(&path, format!("{base}\n[rate_limit]\nburst = 0\n")).unwrap();
+        assert!(Config::read(&path).is_err());
+        std::fs::write(&path, format!("{base}\n[rate_limit]\nunknown_key = 1\n")).unwrap();
+        assert!(Config::read(&path).is_err());
+
+        // 5. Config::init writes a round-trippable server.toml.
+        let init_dir = dir.path().join("init");
+        Config::init(&init_dir, "localhost".into()).unwrap();
+        let initialized = Config::read(&init_dir.join("server.toml")).unwrap();
+        assert_eq!(
+            initialized.rate_limit,
+            halcyon_platform::RateLimitConfig::default()
+        );
     }
 }
