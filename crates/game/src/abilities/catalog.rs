@@ -484,7 +484,7 @@ static HERO_SLOT_PROFILES: [HeroCatalogSpec; 61] = [
         learn_slots: [1, 2, 3],
         selectors: &[
             p(1, AbilitySlot::A, CatalogInputKind::Point),
-            p(2, AbilitySlot::B, CatalogInputKind::SelfOnly),
+            p(2, AbilitySlot::B, CatalogInputKind::TargetActor),
             p(3, AbilitySlot::C, CatalogInputKind::TargetActor),
             r(4, AbilitySlot::C, CatalogInputKind::TargetActor),
             r(5, AbilitySlot::C, CatalogInputKind::PointOrSelf),
@@ -979,6 +979,28 @@ pub(super) fn selector_spec(type_id: u16, selector: u8) -> Option<&'static Selec
         .find(|entry| entry.selector == selector)
 }
 
+pub(super) fn primary_selector(type_id: u16, slot: AbilitySlot) -> Option<u8> {
+    hero_profile(type_id)?
+        .selectors
+        .iter()
+        .find(|entry| entry.role == CatalogSlotRole::Primary(slot))
+        .map(|entry| entry.selector)
+}
+
+fn reply_selector(reply: &Message) -> Option<u8> {
+    if reply.is(Opcode::PlayPointAbility) {
+        halcyon_protocol::PlayPointAbilityBody::read_body(&reply.body)
+            .ok()
+            .map(|b| b.selector)
+    } else if reply.is(Opcode::PlayTargetAbility) {
+        halcyon_protocol::PlayTargetAbilityBody::read_body(&reply.body)
+            .ok()
+            .map(|b| b.selector)
+    } else {
+        None
+    }
+}
+
 pub(super) fn cancel_message(actor_wire: u32, selector: u8, cancel_shared: bool) -> Message {
     halcyon_protocol::CancelAbilityBody {
         actor: actor_wire,
@@ -1304,6 +1326,7 @@ pub(crate) fn receive(room: &mut Room, seat: usize, m: Message) -> Vec<Message> 
                 .unwrap_or(0);
             let cancel = cancel_message(wire, selector, false);
             native_abilities::witness(room, id, None, &cancel, None);
+            native_abilities::hero_wire::on_cancel(room, id);
             vec![m, cancel]
         }
         Some(Opcode::RequestUpgradeAbility) => {
@@ -1351,6 +1374,7 @@ pub(crate) fn receive(room: &mut Room, seat: usize, m: Message) -> Vec<Message> 
                 CatalogCastIntent::Cancel { reply } => {
                     room.seats[seat].native_abilities.catalog_cast = None;
                     native_abilities::witness(room, id, None, &reply, None);
+                    native_abilities::hero_wire::on_cancel(room, id);
                     vec![m, reply]
                 }
                 CatalogCastIntent::Cast {
@@ -1467,6 +1491,9 @@ pub(crate) fn publish_event(room: &mut Room, event: &Event) {
             else {
                 return;
             };
+            let role = reply_selector(&reply)
+                .and_then(|sel| selector_spec(hero, sel))
+                .map(|s| s.role);
             let target_id = match target {
                 CastTarget::Entity(id) => Some(id),
                 CastTarget::SelfCast | CastTarget::Point(_) => None,
@@ -1480,6 +1507,7 @@ pub(crate) fn publish_event(room: &mut Room, event: &Event) {
             if hero == SILVERNAIL_TYPE_ID && slot == AbilitySlot::A {
                 handle_silvernail_stake_event(room, idx, source, actor_wire, target);
             }
+            native_abilities::hero_wire::on_cast(room, idx, source, slot, target, role);
         }
         _ => {}
     }
