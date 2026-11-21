@@ -111,13 +111,19 @@ impl Draft5v5 {
                 | NativeMode::Private
                 | NativeMode::PrivateBots
                 | NativeMode::CoopBots
-                | NativeMode::Practice,
+                | NativeMode::Practice
+                | NativeMode::Rumble
+                | NativeMode::OneForAll
+                | NativeMode::Aram
+                | NativeMode::Bravery,
             ) => Draft5v5Mode::Casual,
             Some(
                 NativeMode::Aral
                 | NativeMode::CasualFold
                 | NativeMode::Blitz
-                | NativeMode::SoloBots,
+                | NativeMode::SoloBots
+                | NativeMode::Tutorial
+                | NativeMode::Onslaught,
             ) => {
                 return None;
             }

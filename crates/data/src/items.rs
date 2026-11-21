@@ -75,7 +75,10 @@ impl StoreSettings {
     pub const fn for_mode(mode: NativeMode) -> Option<Self> {
         match mode {
             NativeMode::Aral => None,
-            NativeMode::CasualFold | NativeMode::RankedFold => Some(Self::HalcyonFold),
+            NativeMode::CasualFold
+            | NativeMode::RankedFold
+            | NativeMode::Onslaught
+            | NativeMode::Rumble => Some(Self::HalcyonFold),
             NativeMode::Blitz => Some(Self::BlitzRevamp),
             NativeMode::Practice => Some(Self::Practice),
             NativeMode::CasualFive
@@ -84,7 +87,11 @@ impl StoreSettings {
             | NativeMode::CoopBots
             | NativeMode::Private
             | NativeMode::PrivateDraft
-            | NativeMode::PrivateBots => Some(Self::Five),
+            | NativeMode::PrivateBots
+            | NativeMode::Tutorial
+            | NativeMode::OneForAll
+            | NativeMode::Aram
+            | NativeMode::Bravery => Some(Self::Five),
         }
     }
 }

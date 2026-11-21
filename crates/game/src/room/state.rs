@@ -122,6 +122,8 @@ pub(crate) struct Room {
     pub(crate) unlock_all_talents: bool,
     pub(crate) federation: Option<FederationOrigin>,
     pub(crate) draft_5v5: Option<draft_5v5::Draft5v5>,
+    pub(crate) practice: crate::modes::practice::PracticeState,
+    pub(crate) fun_mode: crate::modes::fun_modes::FunModeState,
     pub(crate) scene_views: Vec<tower_aggro::View>,
     pub(crate) ringo_attacks: ringo::AttackHistory,
     pub(crate) solo_slots: actor_slots::ActorSlots,
@@ -266,10 +268,12 @@ impl Room {
     }
 
     pub(crate) fn is_practice_or_tutorial(&self) -> bool {
-        if self
-            .known_queue
-            .is_some_and(|q| q.mode() == halcyon_types::NativeMode::Practice)
-        {
+        if self.known_queue.is_some_and(|q| {
+            matches!(
+                q.mode(),
+                halcyon_types::NativeMode::Practice | halcyon_types::NativeMode::Tutorial
+            )
+        }) {
             return true;
         }
         let lower = self.queue.to_ascii_lowercase();

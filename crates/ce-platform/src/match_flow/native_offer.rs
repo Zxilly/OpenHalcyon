@@ -53,26 +53,7 @@ impl Platform {
         }
         if let Some(o) = self.native_offer(key, p).await? {
             let l = p.lobby.as_ref().expect("bound offer");
-            rv.num_players = o.seats.len();
-            rv.num_queued_entries = Some(o.entries as usize);
-            rv.prev_state = Some(LobbyState::PendingAuto);
-            if l.phase_kind() == Some(LobbyPhase::Finished) {
-                rv.notify = true;
-            }
-            if l.phase_kind() == Some(LobbyPhase::Offered) {
-                if KnownQueue::parse(&l.mode) == Some(KnownQueue::CasualAral)
-                    && o.seats
-                        .iter()
-                        .any(|s| s.player == p.player_id && !s.accepted)
-                {
-                    rv.state = LobbyState::MatchedPartners;
-                }
-                if let Some(exp) = o.expires {
-                    rv.ttl = Seconds::Whole((exp - now() as i64).max(0));
-                    rv.expiry = Seconds::Whole(exp);
-                }
-            }
-            rv.timestamp.get_or_insert_with(wire::timestamp);
+            apply_offer_projection(&mut rv, l, &o, p.player_id, now() as i64);
         }
         Ok(rv)
     }
@@ -129,4 +110,97 @@ struct OfferSeat {
     player_uuid: Uuid,
     response: u8,
     accept_delay: f64,
+}
+
+fn apply_offer_projection(
+    rv: &mut StateSnapshot,
+    lobby: &halcyon_platform::Lobby,
+    offer: &NativeOffer,
+    player_id: Uuid,
+    now_secs: i64,
+) {
+    let known = KnownQueue::parse(&lobby.mode);
+    rv.num_players = offer
+        .seats
+        .len()
+        .max(known.map_or(0, |q| usize::from(q.is_single_human())));
+    rv.num_queued_entries = Some(offer.entries as usize);
+    rv.prev_state = Some(LobbyState::PendingAuto);
+    if lobby.phase_kind() == Some(LobbyPhase::Finished) {
+        rv.notify = true;
+    }
+    if lobby.phase_kind() == Some(LobbyPhase::Offered) {
+        if known == Some(KnownQueue::CasualAral)
+            && offer
+                .seats
+                .iter()
+                .any(|s| s.player == player_id && !s.accepted)
+        {
+            rv.state = LobbyState::MatchedPartners;
+        }
+        if let Some(exp) = offer.expires {
+            rv.ttl = Seconds::Whole((exp - now_secs).max(0));
+            rv.expiry = Seconds::Whole(exp);
+        }
+    }
+    rv.timestamp.get_or_insert_with(wire::timestamp);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use halcyon_platform::{Lobby, NativeSeat};
+
+    fn sample_profile(player_id: Uuid, mode: &str, match_id: Uuid) -> PlayerProfile {
+        PlayerProfile {
+            player_id,
+            name: "Player".into(),
+            lobby: Some(Lobby {
+                mode: mode.into(),
+                phase: LobbyPhase::Offered.as_str().into(),
+                queued_at_ms: Some(1_000),
+                settled_at_ms: None,
+                match_id: Some(match_id),
+                address: None,
+                result: None,
+                spectator_id: None,
+            }),
+        }
+    }
+
+    #[test]
+    fn projected_offers_report_expected_seats_and_states_across_modes() {
+        for (mode, expected_seats, expected_state) in [
+            ("casual_aral", 6, LobbyState::MatchedPartners),
+            ("tutorial", 1, LobbyState::MatchPending),
+            ("onslaught", 6, LobbyState::MatchPending),
+            ("rumble", 10, LobbyState::MatchPending),
+            ("one_for_all", 10, LobbyState::MatchPending),
+            ("aram", 10, LobbyState::MatchPending),
+            ("bravery", 10, LobbyState::MatchPending),
+        ] {
+            let match_id = Uuid::new_v4();
+            let players: Vec<Uuid> = (0..expected_seats).map(|_| Uuid::new_v4()).collect();
+            let profile = sample_profile(players[0], mode, match_id);
+            let offer = NativeOffer {
+                id: match_id,
+                seats: players
+                    .iter()
+                    .map(|&player| NativeSeat {
+                        player,
+                        accepted: false,
+                    })
+                    .collect(),
+                entries: expected_seats as u32,
+                expires: Some(250),
+            };
+            let mut snapshot = StateSnapshot::from_profile(&profile);
+            let lobby = profile.lobby.as_ref().unwrap();
+            apply_offer_projection(&mut snapshot, lobby, &offer, players[0], 200);
+            assert_eq!(snapshot.num_players, expected_seats, "mode={mode}");
+            assert_eq!(snapshot.state, expected_state, "mode={mode}");
+            assert_eq!(snapshot.prev_state, Some(LobbyState::PendingAuto));
+            assert_eq!(snapshot.num_queued_entries, Some(expected_seats));
+        }
+    }
 }

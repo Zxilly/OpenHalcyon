@@ -2,7 +2,7 @@ use super::actions::commands;
 use super::state::{Pick, Room};
 use crate::abilities;
 use crate::host::admin_views::{Channel, EventDetail, EventKind, RoomPhase};
-use crate::modes::{aral, draft_5v5, draft_preferences, fold_blitz, hud, scene};
+use crate::modes::{aral, draft_5v5, draft_preferences, fold_blitz, fun_modes, hud, scene};
 use crate::replication::{
     Batch,
     messages::{self, wire_id},
@@ -137,6 +137,9 @@ impl Room {
                 if !self.handle_item_activation(i, instance) {
                     return Ok(out);
                 }
+                if let Some(id) = self.world.entities.get(i).map(|e| e.id) {
+                    self.practice.clear_cooldowns_on_cast(&mut self.world, id);
+                }
             }
             Fields::Live(LiveFields::Item(halcyon_protocol::ItemAction::TargetRequest {
                 arguments: [target_wire, instance],
@@ -145,6 +148,9 @@ impl Room {
                 if !self.handle_item_target_request(i, target_wire, instance) {
                     return Ok(out);
                 }
+                if let Some(id) = self.world.entities.get(i).map(|e| e.id) {
+                    self.practice.clear_cooldowns_on_cast(&mut self.world, id);
+                }
             }
             Fields::Live(LiveFields::Item(halcyon_protocol::ItemAction::VectorRequest {
                 vector_bits: [x_bits, _, z_bits],
@@ -152,6 +158,9 @@ impl Room {
                 suffix,
             })) if game && suffix.iter().all(|&byte| byte == 0) => {
                 self.handle_item_vector_request(i, x_bits, z_bits, instance);
+                if let Some(id) = self.world.entities.get(i).map(|e| e.id) {
+                    self.practice.clear_cooldowns_on_cast(&mut self.world, id);
+                }
             }
             Fields::Live(LiveFields::TalentSelection(selection)) if self.allows_talents() => {
                 out = if fold_blitz::is_blitz(self.known_queue) {
@@ -171,6 +180,17 @@ impl Room {
                 ..
             }) if game => {
                 out = abilities::receive(self, i, ch, m);
+                if let Some(id) = self.world.entities.get(i).map(|e| e.id) {
+                    self.practice.clear_cooldowns_on_cast(&mut self.world, id);
+                }
+            }
+            Fields::Outbound(action)
+                if (game || (self.solo_scene() && ch == 0))
+                    && m.is(Opcode::RequestLevelLogicEvent) =>
+            {
+                if let halcyon_protocol::OutboundOperands::Word(event_id) = action.operands {
+                    out = self.handle_level_logic_event(i, event_id);
+                }
             }
             Fields::Live(LiveFields::SurrenderRequest(vote))
                 if game
@@ -189,7 +209,9 @@ impl Room {
                 self.handle_live_command(i, ch, legacy, &m, request, &mut out);
             }
             Fields::ShopRequest { actor, item }
-                if game && actor == u32::from(wire_id(i as u32 + 1)) =>
+                if game
+                    && actor == u32::from(wire_id(i as u32 + 1))
+                    && fun_modes::allows_shop_purchase(self, i, item) =>
             {
                 out = self.buy(i, actor, item);
             }
@@ -200,7 +222,17 @@ impl Room {
                 && ch == 0
                 && remaining.iter().all(|&byte| byte == 0) =>
             {
-                out = aral::reroll(self, i);
+                if self
+                    .known_queue
+                    .is_some_and(|q| q.mode() == halcyon_types::NativeMode::Aram)
+                {
+                    if fun_modes::AramState::reroll(self, i).is_ok() {
+                        out.push(self.roster_update(Some(i)));
+                        out.push(m);
+                    }
+                } else if fun_modes::allows_reroll_or_swap(self) {
+                    out = aral::reroll(self, i);
+                }
             }
             Fields::ControlByte { value, remaining }
                 if ch == 0
@@ -249,7 +281,20 @@ impl Room {
             Fields::HeroSelection { template, choice }
                 if ch == 0 && !legacy && !self.seats[i].locked =>
             {
-                self.handle_hero_selection(i, template, choice, m, &mut out);
+                if self
+                    .known_queue
+                    .is_some_and(|q| q.mode() == halcyon_types::NativeMode::Aram)
+                {
+                    if let Some(name) =
+                        draft_5v5::hero_name_for_template(self.data.as_deref(), template)
+                        && fun_modes::AramState::claim_from_pool(self, i, &name).is_ok()
+                    {
+                        out.push(self.roster_update(Some(i)));
+                        out.push(m);
+                    }
+                } else if !fun_modes::locks_manual_hero_selection(self) {
+                    self.handle_hero_selection(i, template, choice, m, &mut out);
+                }
             }
             Fields::SkinSelection(skin)
                 if ch == 0
@@ -369,6 +414,37 @@ impl Room {
         sync_after_pick: bool,
     ) -> Option<Batch> {
         let action = halcyon_protocol::draft::DraftAction::decode(m)?;
+        if let halcyon_protocol::draft::DraftAction::SelectHero { hero_id, .. } = action
+            && self
+                .known_queue
+                .is_some_and(|q| q.mode() == halcyon_types::NativeMode::Aram)
+        {
+            if !self.seats[i].locked
+                && let Some(name) = draft_5v5::hero_name_for_template(self.data.as_deref(), hero_id)
+                && fun_modes::AramState::claim_from_pool(self, i, &name).is_ok()
+            {
+                return Some(vec![self.roster_update(Some(i)), m.clone()]);
+            }
+            return Some(Vec::new());
+        }
+        if fun_modes::locks_manual_hero_selection(self)
+            && matches!(
+                action,
+                halcyon_protocol::draft::DraftAction::SelectHero { .. }
+            )
+        {
+            return Some(Vec::new());
+        }
+        if !fun_modes::allows_reroll_or_swap(self)
+            && matches!(
+                action,
+                halcyon_protocol::draft::DraftAction::SelectHero { .. }
+                    | halcyon_protocol::draft::DraftAction::SwapRequest { .. }
+                    | halcyon_protocol::draft::DraftAction::SwapResponse { .. }
+            )
+        {
+            return Some(Vec::new());
+        }
         if matches!(
             action,
             halcyon_protocol::draft::DraftAction::SelectPosition { .. }
@@ -408,6 +484,13 @@ impl Room {
                 out.push(m.clone());
             }
             if outcome.start_loading {
+                let _ = fun_modes::prepare_world(self);
+                if self
+                    .known_queue
+                    .is_some_and(|q| q.mode() == halcyon_types::NativeMode::OneForAll)
+                {
+                    out.push(self.roster_update(None));
+                }
                 self.enter_5v5_loading(i, &mut out);
             }
             if sync_after_pick {
@@ -540,6 +623,13 @@ impl Room {
             }
             if self.seats.iter().all(|s| s.locked) {
                 let _ = fold_blitz::prepare_world(self);
+                let _ = fun_modes::prepare_world(self);
+                if self
+                    .known_queue
+                    .is_some_and(|q| q.mode() == halcyon_types::NativeMode::OneForAll)
+                {
+                    out.push(self.roster_update(None));
+                }
                 self.phase(RoomPhase::Loading);
             }
         }
@@ -646,7 +736,26 @@ impl Room {
                 else {
                     return Vec::new();
                 };
-                self.quick_buy(i, target_or_slot)
+                if !fun_modes::allows_quick_buy(self, i, target_or_slot) {
+                    return Vec::new();
+                }
+                let effective = if let fun_modes::FunModeState::Bravery(ref bravery) = self.fun_mode
+                    && halcyon_sim::BasicItem::from_template(target_or_slot).is_none()
+                    && let Some(loadout) = bravery.loadouts.get(i)
+                    && let Some(actor_ent) = self.world.entities.get(i)
+                {
+                    match loadout
+                        .target_items
+                        .iter()
+                        .find(|&&t| !actor_ent.inventory.iter().any(|h| h.kind == t))
+                    {
+                        Some(&next_item) => next_item.template(),
+                        None => return Vec::new(),
+                    }
+                } else {
+                    target_or_slot
+                };
+                self.quick_buy(i, effective)
             }
             Some(Opcode::DowngradeAbility) if game && self.is_practice_or_tutorial() => {
                 let mut words = action.primitives().filter_map(|(_, v)| match v {
@@ -785,6 +894,7 @@ impl Room {
                 } else {
                     !self.tutorial_paused
                 };
+                fun_modes::on_tutorial_pause_changed(self);
                 let out = vec![m.clone()];
                 self.publish_observers(&out);
                 out

@@ -1,6 +1,10 @@
+use crate::modes::{
+    fun_modes,
+    practice::{self, PracticeCommand, PracticeLogicEvent, PracticeOutcome},
+};
 use crate::replication::{Batch, messages::wire_id};
 use crate::room::Room;
-use halcyon_protocol::{LiveFields, RecommendedBuildPath};
+use halcyon_protocol::{LiveFields, RecommendedBuildPath, ce::KnownQueue};
 use halcyon_sim::{Command, Position};
 
 /// Translate only gameplay requests whose input and authoritative behavior are known.
@@ -59,6 +63,30 @@ impl Room {
             self.publish_observers(&response);
         }
         response
+    }
+
+    pub(crate) fn apply_practice_command(
+        &mut self,
+        seat: usize,
+        command: PracticeCommand,
+    ) -> Result<PracticeOutcome, &'static str> {
+        practice::execute(self, seat, command)
+    }
+
+    pub(crate) fn handle_level_logic_event(&mut self, seat: usize, event_id: u32) -> Batch {
+        if self.known_queue.is_some_and(KnownQueue::is_practice) {
+            let hero_pos = self
+                .world
+                .entities
+                .get(seat)
+                .map_or_else(Position::default, |e| e.position);
+            if let Some(logic) = PracticeLogicEvent::from_word(event_id) {
+                let _ = self.apply_practice_command(seat, logic.into_command(hero_pos));
+            }
+        } else if self.known_queue.is_some_and(KnownQueue::is_tutorial) {
+            let _ = fun_modes::on_tutorial_logic_event(self, event_id);
+        }
+        Vec::new()
     }
 }
 
