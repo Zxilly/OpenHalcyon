@@ -477,6 +477,7 @@ fn sanitize(m: &mut Message) -> bool {
                             body.reason,
                             halcyon_protocol::EndMatchReason::CrystalShattered
                                 | halcyon_protocol::EndMatchReason::Surrender
+                                | halcyon_protocol::EndMatchReason::ScoreOrTimeLimit
                         )
                 },
             ) => {}
@@ -900,6 +901,23 @@ mod tests {
         assert_eq!(reader.next_record().unwrap().unwrap().time, 19.95);
         assert!(reader.next_record().unwrap().is_none());
     }
+    #[test]
+    fn recording_keeps_blitz_score_or_time_limit_end_match() {
+        use halcyon_protocol::{EndMatchBody, EndMatchReason};
+
+        let end = |team_word, reason| EndMatchBody { team_word, reason }.encode_padded();
+        let mut finished = end(2, EndMatchReason::ScoreOrTimeLimit);
+        let original = finished.clone();
+        assert!(sanitize(&mut finished));
+        assert_eq!(finished, original);
+
+        assert!(!sanitize(&mut end(0, EndMatchReason::ScoreOrTimeLimit)));
+        assert!(!sanitize(&mut end(1, EndMatchReason::DraftSync)));
+        let mut malformed = original;
+        malformed.body[5] = 1;
+        assert!(!sanitize(&mut malformed));
+    }
+
     #[tokio::test]
     async fn keyframes_rotate_before_deltas_and_partial_reconnect_keeps_remaining_effects() {
         use halcyon_protocol::{
