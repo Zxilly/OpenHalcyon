@@ -142,12 +142,17 @@ mod tests {
     #[test]
     fn lethal_hit_opens_a_targetable_reboot_then_recovers_or_dies_once() {
         for (aral, destroyed) in [(true, false), (true, true), (false, false), (false, true)] {
-            let mut world = World::new(42, if aral { 6 } else { 10 });
+            let mut world = if aral {
+                World::new(42, 6)
+            } else {
+                World::from_data(42, 10, halcyon_data::GameData::builtin()).unwrap()
+            };
             if aral {
                 world.use_six_human_roster().unwrap();
                 world.use_aral_lane().unwrap();
             } else {
                 world.use_solo_mid_lane().unwrap();
+                world.enable_builtin_hero_kits();
             }
             let enemy = world
                 .entities

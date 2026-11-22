@@ -524,14 +524,18 @@ impl Room<'_> {
             return;
         }
         let tick = self.state.tick;
-        if crate::heroes::native::reboot::on_lethal(
-            &mut self.entities,
-            i,
-            src,
-            tick,
-            &mut self.state.next_id,
-            events,
-        ) {
+        let native_perks =
+            self.hero_kit_enabled() || matches!(self.state.layout, Layout::Aral { .. });
+        if native_perks
+            && crate::heroes::native::reboot::on_lethal(
+                &mut self.entities,
+                i,
+                src,
+                tick,
+                &mut self.state.next_id,
+                events,
+            )
+        {
             return;
         }
         if self.entities[i].kind == Kind::Hero {
@@ -665,7 +669,7 @@ impl Room<'_> {
         }
         let _ = dead_team;
         if enemy
-            && (self.hero_kit_enabled() || matches!(self.state.layout, Layout::Aral { .. }))
+            && native_perks
             && let Some(killer_index) = self.index(src)
         {
             let killer = &self.entities[killer_index];
