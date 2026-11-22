@@ -141,10 +141,20 @@ mod tests {
     use crate::ecs::score::DamageSchool;
     #[test]
     fn lethal_hit_opens_a_targetable_reboot_then_recovers_or_dies_once() {
-        for destroyed in [false, true] {
-            let mut world = World::new(42, 6);
-            world.use_six_human_roster().unwrap();
-            world.use_aral_lane().unwrap();
+        for (aral, destroyed) in [(true, false), (true, true), (false, false), (false, true)] {
+            let mut world = World::new(42, if aral { 6 } else { 10 });
+            if aral {
+                world.use_six_human_roster().unwrap();
+                world.use_aral_lane().unwrap();
+            } else {
+                world.use_solo_mid_lane().unwrap();
+            }
+            let enemy = world
+                .entities
+                .iter()
+                .find(|actor| actor.kind == Kind::Hero && actor.team == 1)
+                .unwrap()
+                .id;
             world.entities[0].type_id = EntityTemplate::Alpha.as_raw();
             world.entities.set_level(0, 12);
             let max_energy =
@@ -158,7 +168,7 @@ mod tests {
             world.entities.set_ability_ranks(0, ranks);
             let hp = vitals.max_hp;
             let mut events = Vec::new();
-            world.hurt(4, 1, 0, 20., DamageSchool::True, &mut events);
+            world.hurt(enemy, 1, 0, 20., DamageSchool::True, &mut events);
             assert!(matches!(
                 events.last(),
                 Some(Event::HeroAbility(HeroAbilityEvent::RebootStarted {
@@ -173,9 +183,9 @@ mod tests {
                     .iter()
                     .any(|e| matches!(e, Event::Lifecycle(LifecycleEvent::Death { .. })))
             );
-            assert!(world.command(1, Command::Attack(4)).is_err());
+            assert!(world.command(1, Command::Attack(enemy)).is_err());
             if destroyed {
-                world.hurt(4, 1, 0, 3000., DamageSchool::True, &mut events);
+                world.hurt(enemy, 1, 0, 3000., DamageSchool::True, &mut events);
                 assert_eq!(world.entities.hp(0), 0.);
                 assert_eq!(
                     events
@@ -202,7 +212,7 @@ mod tests {
                 ));
                 assert_eq!(world.entities.hp(0), hp * 0.4);
                 world.tick = DURATION + 1;
-                world.hurt(4, 1, 0, hp, DamageSchool::True, &mut events);
+                world.hurt(enemy, 1, 0, hp, DamageSchool::True, &mut events);
                 assert_eq!(world.entities.hp(0), 0.);
             }
         }

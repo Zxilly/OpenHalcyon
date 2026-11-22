@@ -118,7 +118,12 @@ pub(crate) fn publish(room: &mut Room, actor: u32, instance: u32, seconds: f32, 
 
 pub(crate) fn recordable(m: &Message) -> bool {
     use halcyon_protocol::Fields;
-    let hero = |actor| (1500..=1505).contains(&actor);
+    const HERO_WIRE_ACTORS: std::ops::RangeInclusive<u32> = 1500..=1509;
+    let hero = |actor| HERO_WIRE_ACTORS.contains(&actor);
+    if m.is(crate::Opcode::ActorUndead) {
+        return halcyon_protocol::ActorUndeadBody::read_exact(&m.body)
+            .is_ok_and(|body| hero(body.actor));
+    }
     let recharge = |duration| matches!(duration, 65. | 75. | 85.);
     if let Some(mutation) = m.buff_mutation() {
         return matches!(mutation.change, BuffChange::Duration(seconds) if recharge(seconds))

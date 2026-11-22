@@ -236,11 +236,12 @@ fn sanitize(m: &mut Message) -> bool {
             && buff.prefix.duration_bits==0x58b0 && buff.prefix.target==buff.prefix.source
             && (1500..=1505).contains(&buff.prefix.target) && buff.extras.is_none() && buff.suffix.is_empty()) =>
             {}
-        Some(Opcode::ActorUndead)
-            if halcyon_protocol::ActorUndeadBody::read_exact(&m.body)
-                .is_ok_and(|body| (1500..=1505).contains(&body.actor)) => {}
-        Some(Opcode::ApplyBuffCompact | Opcode::ModifyBuffDuration | Opcode::ModifyCooldown)
-            if abilities::recordable_reboot(m) => {}
+        Some(
+            Opcode::ActorUndead
+            | Opcode::ApplyBuffCompact
+            | Opcode::ModifyBuffDuration
+            | Opcode::ModifyCooldown,
+        ) if abilities::recordable_reboot(m) => {}
         Some(Opcode::PlayerInfo) => {
             let Ok(mut info) = halcyon_protocol::PlayerInfoBody::read_body(&m.body) else {
                 return false;

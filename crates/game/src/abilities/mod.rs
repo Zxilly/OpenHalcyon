@@ -474,21 +474,19 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
         catalog::tick_tripwires(room);
     }
     for (event_index, event) in events.iter().enumerate() {
-        if aral
-            && let Event::HeroAbility(HeroAbilityEvent::RebootRecovered {
-                actor,
-                instance,
-                cooldown_seconds,
-                hp,
-            }) = *event
+        if let Event::HeroAbility(HeroAbilityEvent::RebootRecovered {
+            actor,
+            instance,
+            cooldown_seconds,
+            hp,
+        }) = *event
         {
             reboot::publish(room, actor, instance, cooldown_seconds, hp);
             continue;
         }
-        if aral
-            && let Event::HeroAbility(HeroAbilityEvent::RebootStarted {
-                actor, instance, ..
-            }) = *event
+        if let Event::HeroAbility(HeroAbilityEvent::RebootStarted {
+            actor, instance, ..
+        }) = *event
         {
             reboot::start(room, actor, instance);
             continue;

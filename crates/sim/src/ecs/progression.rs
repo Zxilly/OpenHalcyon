@@ -485,18 +485,15 @@ impl Room<'_> {
             }
             return;
         }
-        let aral = matches!(self.state.layout, Layout::Aral { .. });
         let tick = self.state.tick;
-        if aral
-            && crate::heroes::native::reboot::on_lethal(
-                &mut self.entities,
-                i,
-                src,
-                tick,
-                &mut self.state.next_id,
-                events,
-            )
-        {
+        if crate::heroes::native::reboot::on_lethal(
+            &mut self.entities,
+            i,
+            src,
+            tick,
+            &mut self.state.next_id,
+            events,
+        ) {
             return;
         }
         if self.entities[i].kind == Kind::Hero {
