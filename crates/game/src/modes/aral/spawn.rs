@@ -1,53 +1,17 @@
 use halcyon_data::EntityTemplate;
-use halcyon_protocol::{EntitySpawnBody, EntityStatMask, HeroSpawnBody, Message};
+use halcyon_protocol::{EntitySpawnBody, EntityStatMask, Message};
 use halcyon_sim::{Entity, Kind, World};
 
 use crate::Pick;
+use crate::modes::fold_blitz;
+use crate::modes::scene::spawn_common::{
+    SceneryVariant, ThreeLaneStructureMode, three_lane_scenery_body, three_lane_structure_spawn,
+};
 use crate::replication::{messages, messages::wire_id, slots::point_move};
 
 /// One actual ARAL tower or crystal, registered at its observed map slot.
 pub(crate) fn structure(world: &World, entity: &Entity) -> Option<Message> {
-    let slot = world.aral_structure_slot(entity.id)?;
-    let (height, forward, profile_word84) =
-        match (entity.kind, EntityTemplate::from_raw(entity.type_id)?, slot) {
-            (Kind::Crystal, EntityTemplate::VainCrystalHome3v3, 1) => (0.0, [0.0, 0.0, 1.0], 12.0),
-            (Kind::Crystal, EntityTemplate::VainCrystalAway3v3, 9) => {
-                (0.1, [0.104_528_464, 0.0, 0.994_521_9], 12.0)
-            }
-            (Kind::Tower, EntityTemplate::Turret, 5) => {
-                (0.0, [0.965_925_8, 0.0, 0.258_819_07], 1.0)
-            }
-            (Kind::Tower, EntityTemplate::Turret, 13) => {
-                (0.0, [-0.965_925_8, 0.0, 0.258_819_07], 1.0)
-            }
-            (Kind::Tower, EntityTemplate::Turret, 6 | 7) => (0.0, [1.0, 0.0, 0.0], 1.0),
-            (Kind::Tower, EntityTemplate::Turret, 14 | 15) => (0.0, [-1.0, 0.0, 0.0], 1.0),
-            (Kind::Tower, EntityTemplate::VainTurret, 3 | 4 | 11 | 12) => {
-                let x = if entity.team == 0 {
-                    0.766_044_44
-                } else {
-                    -0.766_044_44
-                };
-                (0.0, [x, 0.0, -0.642_787_64], 1.0)
-            }
-            _ => return None,
-        };
-    if !sane(entity) {
-        return None;
-    }
-    let mut body = base(entity, EntitySpawnBody::STRUCTURE_SKIN, slot);
-    body.position = [entity.position.x, height, entity.position.y];
-    body.forward = forward;
-    body.hp = entity.hp;
-    body.max_hp = entity.max_hp;
-    body.word84 = profile_word84;
-    if entity.kind == Kind::Tower {
-        body.word64 = 1.0;
-    }
-    body.set_team_visibility(1, EntitySpawnBody::VISIBILITY_ACTIVE_MASK);
-    body.level = 1;
-    body.lane_index = EntitySpawnBody::NO_LANE_INDEX;
-    Some(body.encode())
+    three_lane_structure_spawn(world, entity, ThreeLaneStructureMode::Aral)
 }
 
 /// Fixed map scenery. These actors have no simulation, vision, or economic effect.
@@ -59,55 +23,7 @@ pub(crate) fn scenery() -> impl Iterator<Item = Message> {
 }
 
 fn scenery_body(slot: u8) -> Option<EntitySpawnBody> {
-    let (template, position, direction, hp) = match slot {
-        0 => (
-            EntityTemplate::NeutralJungleMinionStore,
-            [-88.5, 0.89, 2.0],
-            [0.766_044_44, 0.0, -0.642_787_64],
-            868.0,
-        ),
-        8 => (
-            EntityTemplate::NeutralJungleMinionStore,
-            [88.565, 1.8, 0.51],
-            [0.0, 0.0, 1.0],
-            868.0,
-        ),
-        2 => (
-            EntityTemplate::VisionBeacon,
-            [-76.12, 0.0, 19.9],
-            [0.0, 0.0, 1.0],
-            9999.0,
-        ),
-        10 => (
-            EntityTemplate::VisionBeacon,
-            [76.12, 0.1, 19.9],
-            [0.104_528_464, -0.0, 0.994_521_9],
-            9999.0,
-        ),
-        _ => return None,
-    };
-    let team = slot / 8;
-    let mut body = EntitySpawnBody::new(
-        u32::from(template.as_raw()),
-        EntitySpawnBody::STRUCTURE_SKIN,
-        2000 + u32::from(slot),
-        slot,
-        team + 1,
-    );
-    body.position = position;
-    body.forward = direction;
-    body.hp = hp;
-    body.max_hp = hp;
-    body.word84 = 12.0;
-    let mask_fill = if template == EntityTemplate::NeutralJungleMinionStore {
-        body.radius = 2.5;
-        body.word64 = 1.0;
-        3
-    } else {
-        0
-    };
-    body.set_team_visibility(mask_fill, EntitySpawnBody::VISIBILITY_ACTIVE_MASK);
-    Some(body)
+    three_lane_scenery_body(SceneryVariant::Aral, slot, fold_blitz::non_hero_skin)
 }
 
 const FIRST_WAVE_SLOT: usize = 22;
@@ -162,9 +78,7 @@ impl WaveSlots {
         {
             Some(pristine_minion(entity, slot))
         } else {
-            let full = messages::spawn(entity, picks, data);
-            let mut body =
-                HeroSpawnBody::read_body(&full.body).expect("messages::spawn emits 750B HeroSpawn");
+            let mut body = messages::hero_spawn_body(Some(world), entity, picks, data);
             if native_minion {
                 body.skin = EntitySpawnBody::MINION_SKIN;
             }

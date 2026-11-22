@@ -152,37 +152,27 @@ pub(crate) fn talent_snapshot(room: &Room) -> Vec<Message> {
 }
 
 pub(crate) fn roster(room: &Room, remaining: f32, private: bool) -> Message {
-    use halcyon_protocol::{DraftRosterBody, DraftSlotBody, FixedAscii};
+    use halcyon_protocol::DraftRosterBody;
     let slots = std::array::from_fn(|index| {
-        let mut slot = DraftSlotBody::empty_with_skin(index as u8, DraftSlotBody::ARAL_EMPTY_SKIN);
-        if let (Some(player), Some(pick)) = (room.players.get(index), room.picks.get(index)) {
-            let actor = &room.world.entities[index];
-            slot.occupied = 1;
-            slot.set_preferences(pick.preferences.to_wire());
-            slot.selected = u8::from(pick.selected);
-            slot.locked = u8::from(pick.locked);
-            slot.team = actor.team + 1;
-            slot.template = actor.type_id;
-            slot.entity = messages::wire_id(actor.id);
-            slot.skin = pick.skin;
-            slot.display_name = FixedAscii::from_str_trunc(messages::GUEST_HANDLE);
-            if !private {
-                slot.identity = FixedAscii::from_str_trunc(&player.to_string());
-            }
-        }
-        slot
+        messages::draft_slot_entry(
+            &room.world,
+            &room.players,
+            &room.picks,
+            index,
+            messages::DraftRosterKind::Aral { private },
+        )
     });
     DraftRosterBody::aral(remaining.clamp(0., DRAFT_SECONDS), DRAFT_SECONDS, slots).encode_aral()
 }
 
 pub(crate) fn setup(room: &Room, seat: usize, remaining: f32) -> Batch {
-    let actor = messages::wire_id(seat as u32 + 1);
-    let settings = halcyon_protocol::MatchSettingsBody::draft_three(
-        u32::from(actor),
-        MODE,
+    let settings = messages::draft_three_settings(
+        seat,
+        &room.queue,
         room.world.entities[seat].team + 1,
+        room.difficulty,
     );
-    let mut batch = vec![settings.encode()];
+    let mut batch = vec![settings];
     batch.extend(draft_catalog(room, remaining));
     batch
 }
@@ -271,7 +261,7 @@ pub(crate) fn refresh(room: &mut Room, seat: usize) -> Batch {
 
 pub(crate) fn opening(room: &mut Room, team: Option<u8>) -> Batch {
     let mut batch: Batch = Vec::new();
-    batch.push(messages::scene_mode(&room.queue, 0));
+    batch.push(messages::scene_mode_at(&room.queue, 0, room.world.tick));
     batch.extend(scene::players(room));
     batch.push(messages::world_clock(room.world.tick));
     let mut map_objects: Vec<_> = spawn::scenery().collect();

@@ -171,18 +171,42 @@ pub(crate) fn populate_hero_talents(
     body.set_talents(&slots, equipped);
 }
 
-/// Populate `TalentComponent` fields on an encoded `0x03F3` hero spawn frame when applicable.
+/// Populates `HeroSpawnBody` (`0x03F3`) combat KDA, CS, lifecycle/respawn, ability state,
+/// and active talents for one hero declaration.
+pub(crate) fn populate_hero_spawn_body(
+    room: &Room,
+    entity: &halcyon_sim::Entity,
+    body: &mut halcyon_protocol::HeroSpawnBody,
+) {
+    if entity.kind != halcyon_sim::Kind::Hero {
+        return;
+    }
+    crate::replication::messages::populate_hero_world_fields(Some(&room.world), entity, body);
+    if let Some(combat) = entity
+        .id
+        .checked_sub(1)
+        .and_then(|idx| room.combat.get(idx as usize))
+    {
+        body.kills = combat.kills as f32;
+        body.deaths = combat.deaths as f32;
+        body.assists = 0.0;
+    }
+    if room.talent_mode_enabled() {
+        populate_hero_talents(room, entity, body);
+    }
+}
+
+/// Populates unified hero fields and talents on an encoded `0x03F3` hero spawn frame.
 pub(crate) fn populate_hero_spawn(
     room: &Room,
     entity: &halcyon_sim::Entity,
     decl: crate::Message,
 ) -> crate::Message {
     if entity.kind == halcyon_sim::Kind::Hero
-        && room.talent_mode_enabled()
         && decl.is(crate::Opcode::HeroSpawn)
         && let Ok(mut body) = halcyon_protocol::HeroSpawnBody::read_body(&decl.body)
     {
-        populate_hero_talents(room, entity, &mut body);
+        populate_hero_spawn_body(room, entity, &mut body);
         return body.encode();
     }
     decl

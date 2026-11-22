@@ -1692,3 +1692,109 @@ async fn five_v_five_bots_solo_initializes_full_map_5v5_camps_and_042c_visibilit
         .count();
     assert_eq!(camp_neutrals, 18);
 }
+
+#[tokio::test]
+async fn unified_sync_shops_parity_across_5v5_fold_and_blitz() {
+    use halcyon_protocol::{BuffChange, Fields, SoloStructure};
+
+    let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 3, None);
+    for (mode, expected_store_operand, expects_base_decl) in [
+        ("5v5_bots_solo", None, true),
+        ("solo_bots", Some(SoloStructure::STORE_3V3_OPERAND), false),
+        (
+            "blitz_bots_solo",
+            Some(SoloStructure::STORE_BLITZ_OPERAND),
+            false,
+        ),
+    ] {
+        let id = Uuid::new_v4();
+        let player = Uuid::new_v4();
+        rooms
+            .reserve(Reservation {
+                talent_levels: Vec::new(),
+                match_id: id,
+                players: vec![player],
+                teams: Vec::new(),
+                mode: mode.into(),
+                difficulty: None,
+            })
+            .unwrap();
+        let shared = rooms.room(id).unwrap();
+        let mut room = shared.lock().unwrap();
+        let (tx, mut rx) = mpsc::channel(256);
+        room.attach(player, tx, watch::channel(false).0).unwrap();
+        room.receive(0, 0, Message::known(crate::Opcode::DraftLockHero, []))
+            .unwrap();
+        room.seats[0].loading_roster_sent = true;
+        room.receive(
+            0,
+            0,
+            Message::known(crate::Opcode::RequestSceneSnapshot, [0; 6]),
+        )
+        .unwrap();
+        let wire_hero = u32::from(crate::replication::messages::wire_id(
+            room.world.entities[0].id,
+        ));
+        let mut confirm = [0u8; 6];
+        confirm[..4].copy_from_slice(&wire_hero.to_be_bytes());
+        confirm[4..].copy_from_slice(&[1, 0]);
+        room.receive(
+            0,
+            0,
+            Message::known(crate::Opcode::ConfirmSceneOwner, confirm),
+        )
+        .unwrap();
+        room.receive(
+            0,
+            0,
+            Message::known(crate::Opcode::SceneReadyConfirm, [0; 6]),
+        )
+        .unwrap();
+        room.seats[0].world_actor_written = true;
+        while rx.try_recv().is_ok() {}
+
+        super::sync_shops(&mut room);
+        let at_base: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+            .flat_map(crate::transport::Delivery::into_records)
+            .collect();
+        let mut got_173 = false;
+        let mut allow_instance = None;
+        let mut allow_operand = None;
+        for m in &at_base {
+            if let Ok(Fields::BuffApplication(b)) = m.fields() {
+                if b.prefix.definition == 173 && b.prefix.target == wire_hero {
+                    got_173 = true;
+                }
+                if b.prefix.definition == 174 && b.prefix.target == wire_hero {
+                    allow_instance = Some(b.prefix.instance);
+                    allow_operand = b.extras.as_ref().map(|e| e.words[2]);
+                }
+            }
+        }
+        assert!(got_173, "missing Buff 173 in {mode}");
+        let instance = allow_instance.expect("missing Buff 174 in base shop");
+        if let Some(op) = expected_store_operand {
+            assert_eq!(allow_operand, Some(op), "store operand mismatch in {mode}");
+        }
+        assert_eq!(room.scene_views[0].shop_base_declared, expects_base_decl);
+
+        // Moving away from shop cancels Buff 174 uniformly across modes.
+        room.world.entities[0].position = halcyon_sim::Position { x: 0.0, y: 0.0 };
+        super::sync_shops(&mut room);
+        let left: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+            .flat_map(crate::transport::Delivery::into_records)
+            .collect();
+        assert!(
+            left.iter().any(|m| {
+                matches!(
+                    m.buff_mutation(),
+                    Some(bm)
+                        if bm.target == wire_hero
+                            && bm.instance == instance
+                            && bm.change == BuffChange::Cancel
+                )
+            }),
+            "leaving shop must emit BuffMutation::Cancel in {mode}"
+        );
+    }
+}

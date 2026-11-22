@@ -1,0 +1,329 @@
+//! Shared 3-lane structure, static scenery, dynamic entity spawn, and opening visibility
+//! helpers shared across 3v3 Halcyon Fold, Blitz, ARAL, and 5v5 opening/reconnect snapshots.
+
+use std::collections::HashSet;
+
+use crate::Room;
+use crate::replication::{
+    Batch, actor_visibility_message, messages::wire_id, uses_visibility_toggle,
+};
+use halcyon_data::EntityTemplate;
+use halcyon_protocol::{EntityLifeState, EntitySpawnBody, Message};
+use halcyon_sim::{Entity, Kind, World};
+
+const SCENERY_ACTOR_BASE: u32 = 2000;
+const JUNGLE_SHOP_SLOT: u8 = 16;
+
+/// Ruleset selecting slot lookup and strictness for shared 3-lane structure tables.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ThreeLaneStructureMode {
+    /// 3v3 Halcyon Fold or Blitz (`halcyon_fold_structure_slot` / `blitz_structure_slot`).
+    FoldOrBlitz,
+    /// ARAL (`aral_structure_slot`, requiring exact team bounds & template/slot alignment).
+    Aral,
+}
+
+/// Static 3-lane scenery table selector.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SceneryVariant {
+    /// 3v3 Halcyon Fold (base shops, vision beacons, Jungle Shop center).
+    Fold,
+    /// Blitz (base shops, vision beacons, Blitz Jungle Shop center).
+    Blitz,
+    /// Legacy/Solo ARAL (base shops + vision beacons only, matching exact wire sign bits).
+    Aral,
+}
+
+fn sane_three_lane_entity(entity: &Entity, check_team_and_cap: bool) -> bool {
+    (1..=u32::from(u16::MAX) - 1500).contains(&entity.id)
+        && (!check_team_and_cap || (entity.team < 2 && entity.hp <= entity.max_hp))
+        && entity.position.x.is_finite()
+        && entity.position.y.is_finite()
+        && entity.hp.is_finite()
+        && entity.max_hp.is_finite()
+        && entity.hp > 0.0
+}
+
+fn structure_orientation(
+    kind: Kind,
+    template: EntityTemplate,
+    team: u8,
+    slot: u8,
+    strict_aral: bool,
+) -> Option<(f32, [f32; 3], f32)> {
+    let dir_sign = if team == 0 { 1.0 } else { -1.0 };
+    if strict_aral {
+        match (kind, template, slot) {
+            (Kind::Crystal, EntityTemplate::VainCrystalHome3v3, 1) => {
+                Some((0.0, [0.0, 0.0, 1.0], 12.0))
+            }
+            (Kind::Crystal, EntityTemplate::VainCrystalAway3v3, 9) => {
+                Some((0.1, [0.104_528_464, 0.0, 0.994_521_9], 12.0))
+            }
+            (Kind::Tower, EntityTemplate::Turret, 5 | 13) => {
+                Some((0.0, [dir_sign * 0.965_925_8, 0.0, 0.258_819_07], 1.0))
+            }
+            (Kind::Tower, EntityTemplate::Turret, 6 | 7 | 14 | 15) => {
+                Some((0.0, [dir_sign, 0.0, 0.0], 1.0))
+            }
+            (Kind::Tower, EntityTemplate::VainTurret, 3 | 4 | 11 | 12) => {
+                Some((0.0, [dir_sign * 0.766_044_44, 0.0, -0.642_787_64], 1.0))
+            }
+            _ => None,
+        }
+    } else {
+        match (kind, template, slot % 8) {
+            (Kind::Crystal, EntityTemplate::VainCrystalHome3v3, 1) => {
+                Some((0.0, [0.0, 0.0, 1.0], 12.0))
+            }
+            (Kind::Crystal, EntityTemplate::VainCrystalAway3v3, 1) => {
+                Some((0.1, [0.104_528_464, 0.0, 0.994_521_9], 12.0))
+            }
+            (Kind::Tower, _, 5) => Some((0.0, [dir_sign * 0.965_925_8, 0.0, 0.258_819_07], 1.0)),
+            (Kind::Tower, _, 6 | 7) => Some((0.0, [dir_sign, 0.0, 0.0], 1.0)),
+            (Kind::Tower, _, 3 | 4) => {
+                Some((0.0, [dir_sign * 0.766_044_44, 0.0, -0.642_787_64], 1.0))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Builds a compact `0x03F2` structure spawn message shared across Halcyon Fold, Blitz, and ARAL.
+pub(crate) fn three_lane_structure_spawn(
+    world: &World,
+    entity: &Entity,
+    mode: ThreeLaneStructureMode,
+) -> Option<Message> {
+    let strict_aral = mode == ThreeLaneStructureMode::Aral;
+    if !sane_three_lane_entity(entity, strict_aral) {
+        return None;
+    }
+    let slot = match mode {
+        ThreeLaneStructureMode::FoldOrBlitz => world
+            .halcyon_fold_structure_slot(entity.id)
+            .or_else(|| world.blitz_structure_slot(entity.id))?,
+        ThreeLaneStructureMode::Aral => world.aral_structure_slot(entity.id)?,
+    };
+    let template = EntityTemplate::from_raw(entity.type_id)?;
+    let (height, forward, stat_level) =
+        structure_orientation(entity.kind, template, entity.team, slot, strict_aral)?;
+    let mut body = EntitySpawnBody::new(
+        u32::from(entity.type_id),
+        EntitySpawnBody::STRUCTURE_SKIN,
+        u32::from(wire_id(entity.id)),
+        slot,
+        entity.team + 1,
+    );
+    body.position = [entity.position.x, height, entity.position.y];
+    body.forward = forward;
+    body.hp = entity.hp;
+    body.max_hp = entity.max_hp;
+    if entity.kind == Kind::Tower {
+        body.set_attack_speed(1.0);
+    }
+    body.set_stat_level(stat_level);
+    body.set_owner_actor(None);
+    body.set_life_state(EntityLifeState::Alive);
+    body.set_team_visibility(1, EntitySpawnBody::VISIBILITY_ACTIVE_MASK);
+    Some(body.encode())
+}
+
+/// Builds one static 3-lane scenery `EntitySpawnBody` (base shopkeepers, vision beacons, or
+/// center Jungle Shop).
+pub(crate) fn three_lane_scenery_body(
+    variant: SceneryVariant,
+    slot: u8,
+    skin_lookup: fn(EntityTemplate) -> Option<u32>,
+) -> Option<EntitySpawnBody> {
+    let slot10_y = if variant == SceneryVariant::Aral {
+        -0.0
+    } else {
+        0.0
+    };
+    let (template, position, forward, hp) = match slot {
+        0 => (
+            EntityTemplate::NeutralJungleMinionStore,
+            [-88.5, 0.89, 2.0],
+            [0.766_044_44, 0.0, -0.642_787_64],
+            868.0,
+        ),
+        8 => (
+            EntityTemplate::NeutralJungleMinionStore,
+            [88.565, 1.8, 0.51],
+            [0.0, 0.0, 1.0],
+            868.0,
+        ),
+        2 => (
+            EntityTemplate::VisionBeacon,
+            [-76.12, 0.0, 19.9],
+            [0.0, 0.0, 1.0],
+            9999.0,
+        ),
+        10 => (
+            EntityTemplate::VisionBeacon,
+            [76.12, 0.1, 19.9],
+            [0.104_528_464, slot10_y, 0.994_521_9],
+            9999.0,
+        ),
+        JUNGLE_SHOP_SLOT if variant != SceneryVariant::Aral => (
+            if variant == SceneryVariant::Blitz {
+                EntityTemplate::BlitzJungleShopCenter
+            } else {
+                EntityTemplate::JungleShopCenter
+            },
+            [0.2, 0.0, 42.0],
+            [0.0, 0.0, -1.0],
+            450.0,
+        ),
+        _ => return None,
+    };
+    let team_index = if slot == JUNGLE_SHOP_SLOT {
+        0
+    } else {
+        slot / 8 + 1
+    };
+    let skin = skin_lookup(template).unwrap_or(EntitySpawnBody::STRUCTURE_SKIN);
+    let mut body = EntitySpawnBody::new(
+        u32::from(template.as_raw()),
+        skin,
+        SCENERY_ACTOR_BASE + u32::from(slot),
+        slot,
+        team_index,
+    );
+    body.position = position;
+    body.forward = forward;
+    body.hp = hp;
+    body.max_hp = hp;
+    body.set_stat_level(12.0);
+    let mask_fill = if matches!(
+        template,
+        EntityTemplate::NeutralJungleMinionStore
+            | EntityTemplate::JungleShopCenter
+            | EntityTemplate::BlitzJungleShopCenter
+    ) {
+        body.set_move_speed(2.5);
+        body.set_attack_speed(1.0);
+        3
+    } else {
+        0
+    };
+    body.set_owner_actor(None);
+    body.set_life_state(EntityLifeState::Alive);
+    body.set_team_visibility(mask_fill, EntitySpawnBody::VISIBILITY_ACTIVE_MASK);
+    Some(body)
+}
+
+/// Generates static scenery `0x03F2` messages for `variant`.
+pub(crate) fn three_lane_scenery(
+    variant: SceneryVariant,
+    skin_lookup: fn(EntityTemplate) -> Option<u32>,
+) -> Vec<Message> {
+    let slots: &[u8] = if variant == SceneryVariant::Aral {
+        &[0, 2, 8, 10]
+    } else {
+        &[0, 8, 2, 10, JUNGLE_SHOP_SLOT]
+    };
+    slots
+        .iter()
+        .filter_map(|&slot| three_lane_scenery_body(variant, slot, skin_lookup))
+        .map(|body| body.encode())
+        .collect()
+}
+
+/// Builds a compact `0x03F2` spawn frame for dynamic lane minions, jungle camps, or neutrals.
+pub(crate) fn dynamic_entity_spawn(
+    slot: u8,
+    entity: &Entity,
+    skin: u32,
+    first_dynamic_slot: u8,
+    actor_slot_limit: u8,
+) -> Option<Message> {
+    if entity.kind == Kind::Hero
+        || !(first_dynamic_slot..actor_slot_limit).contains(&slot)
+        || !(1..=u32::from(u16::MAX) - 1500).contains(&entity.id)
+        || !entity.position.x.is_finite()
+        || !entity.position.y.is_finite()
+        || !entity.hp.is_finite()
+        || !entity.max_hp.is_finite()
+        || entity.hp <= 0.0
+        || entity.max_hp <= 0.0
+    {
+        return None;
+    }
+    let hp = entity.hp.min(entity.max_hp);
+    let forward = match entity.team {
+        0 => [1.0, 0.0, 0.0],
+        1 => [-1.0, 0.0, 0.0],
+        _ => [0.0, 0.0, 1.0],
+    };
+    let move_speed = if entity.kind == Kind::Minion {
+        3.5
+    } else {
+        3.6
+    };
+    let team_index = if entity.team < 2 { entity.team + 1 } else { 0 };
+    let mut body = EntitySpawnBody::new(
+        u32::from(entity.type_id),
+        skin,
+        u32::from(wire_id(entity.id)),
+        slot,
+        team_index,
+    );
+    body.position = [
+        entity.position.x,
+        f32::from_bits(EntitySpawnBody::GROUND_HEIGHT_BITS),
+        entity.position.y,
+    ];
+    body.forward = forward;
+    body.hp = hp;
+    body.max_hp = entity.max_hp;
+    body.set_move_speed(move_speed);
+    body.set_attack_speed(1.0);
+    body.set_stat_level(1.0);
+    body.set_owner_actor(None);
+    body.set_life_state(if hp > 0.0 {
+        EntityLifeState::Alive
+    } else {
+        EntityLifeState::Dead
+    });
+    body.lane_index = if entity.team < 2 && entity.kind == Kind::Minion {
+        1 + 3 * entity.team
+    } else {
+        EntitySpawnBody::NO_LANE_INDEX
+    };
+    body.set_team_visibility(0, EntitySpawnBody::VISIBILITY_ACTIVE_MASK);
+    Some(body.encode())
+}
+
+/// Records `entity` as visible to `team` and emits `ModifyVisibility` if required.
+pub(crate) fn record_visible_declaration(
+    visible: &mut [HashSet<u32>; 2],
+    team: u8,
+    entity: &Entity,
+    out: &mut Batch,
+) {
+    visible[usize::from(team)].insert(entity.id);
+    if uses_visibility_toggle(team, entity) {
+        out.push(actor_visibility_message(entity.id, team, true));
+    }
+}
+
+/// Synchronizes `room.visible[team]` and opening `ModifyVisibility` frames across live entities
+/// (optionally constrained to `declared` IDs).
+pub(crate) fn sync_opening_visibility(
+    room: &mut Room,
+    team: u8,
+    declared: Option<&HashSet<u32>>,
+    out: &mut Batch,
+) {
+    for entity in &room.world.entities {
+        if entity.hp <= 0.0
+            || declared.is_some_and(|set| !set.contains(&entity.id))
+            || !room.world.visible(team, entity)
+        {
+            continue;
+        }
+        record_visible_declaration(&mut room.visible, team, entity, out);
+    }
+}

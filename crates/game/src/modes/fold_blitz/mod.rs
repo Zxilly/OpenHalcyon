@@ -10,12 +10,9 @@ pub(crate) use opening::{
     solo_opening,
 };
 pub(crate) use setup::{
-    hero_slot, is_blitz, is_managed, prepare_world, trim_to_three_per_side_roster,
+    hero_slot, is_blitz, is_managed, non_hero_skin, prepare_world, trim_to_three_per_side_roster,
 };
-pub(crate) use tick_sync::{publish_tick, sync_shops, talent_response};
-
-#[cfg(test)]
-use setup::non_hero_skin;
+pub(crate) use tick_sync::{publish_tick, talent_response};
 
 #[cfg(test)]
 #[path = "modes_3v3_blitz_tests.rs"]
