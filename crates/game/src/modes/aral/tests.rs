@@ -1350,16 +1350,26 @@ async fn play_six_seats(scenario: Scenario) {
     .await;
     request_scene(&mut returned, &cipher, 1503, false).await;
     ready(&mut returned, &cipher).await;
+    let destination = (75.0, -5.06);
     returned
-        .write_all(&cipher.encode(&point(75.0, -5.06)).unwrap())
+        .write_all(&cipher.encode(&point(destination.0, destination.1)).unwrap())
         .await
         .unwrap();
-    assert_eq!(
-        until(&mut returned, &cipher, crate::wire_opcode::MoveTo)
-            .await
-            .body[0],
-        19
-    );
+    let ack = timeout(Duration::from_secs(3), async {
+        loop {
+            let message = next(&mut returned, &cipher).await;
+            if message.is(crate::Opcode::MoveTo) {
+                let movement =
+                    halcyon_protocol::MoveToBody::read_exact_or_padded(&message.body).unwrap();
+                if movement.selector == 19 {
+                    break movement;
+                }
+            }
+        }
+    })
+    .await
+    .expect("reconnected seat 3 did not receive its movement acknowledgement");
+    assert_eq!((ack.x, ack.y), destination);
     clients[3] = returned;
 
     if surrender {
