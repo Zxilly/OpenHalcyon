@@ -135,6 +135,23 @@ pub(crate) enum EventDetail {
         #[serde(flatten)]
         opcode: EventOpcode,
     },
+    DraftDelivery {
+        seat: usize,
+        generation: u64,
+        stage: DraftDeliveryStage,
+        opcodes: Vec<EventOpcode>,
+        message_count: usize,
+        wire_bytes: usize,
+    },
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum DraftDeliveryStage {
+    Setup,
+    Refresh,
+    Ready,
+    Selection,
 }
 
 #[derive(Clone, Debug, Serialize)]

@@ -45,6 +45,71 @@ async fn final_frames(mut stream: TcpStream, cipher: &MatchCipher) -> Vec<Messag
 }
 
 #[tokio::test]
+async fn blitz_control_records_only_first_written_draft_batches() {
+    let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
+    let id = Uuid::new_v4();
+    let player = Uuid::new_v4();
+    let hosted = rooms
+        .reserve(Reservation {
+            talent_levels: Vec::new(),
+            match_id: id,
+            players: vec![player],
+            teams: Vec::new(),
+            mode: "blitz_bots_solo".into(),
+            difficulty: None,
+        })
+        .unwrap();
+    let cipher = MatchCipher::new(&id.to_string());
+    let mut client = identified(&hosted.address, player, &cipher).await;
+    let ready = Message::known(Opcode::DraftReadyControl, [0; 6]);
+    let refresh = Message::known(Opcode::DraftRefreshRequest, [0; 6]);
+    for request in [&refresh, &refresh, &ready] {
+        client
+            .write_all(&cipher.encode(request).unwrap())
+            .await
+            .unwrap();
+        timeout(Duration::from_secs(2), async {
+            loop {
+                if cipher.decode(&frame(&mut client).await.unwrap()).unwrap() == *request {
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+    }
+    let events = timeout(Duration::from_secs(2), async {
+        loop {
+            let page = rooms.events(id, 0, 100).unwrap();
+            let observed: Vec<_> = page["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|event| event["message"] == "Draft batch written")
+                .cloned()
+                .collect();
+            if observed.iter().any(|event| event["stage"] == "ready") {
+                break observed;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(events.len(), 3);
+    assert_eq!(events[0]["stage"], "setup");
+    assert_eq!(events[1]["stage"], "refresh");
+    assert!(events.iter().all(|event| event["generation"] == 1
+        && event["wireBytes"].as_u64().unwrap() > 0
+        && event.get("playerId").is_none()));
+    assert_eq!(events[0]["opcodes"][0]["opcodeName"], "ActionMatchSettings");
+    assert_eq!(
+        events[1]["opcodes"].as_array().unwrap().last().unwrap()["opcode"],
+        "0x0458"
+    );
+}
+
+#[tokio::test]
 async fn grants_no_grace_on_forced_close_and_bounds_a_stalled_natural_flush() {
     let mut tasks = JoinSet::<()>::new();
     tasks.spawn(std::future::pending());
