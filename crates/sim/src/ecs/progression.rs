@@ -498,25 +498,14 @@ impl Room<'_> {
                     Layout::Blitz { .. } => crate::maps::blitz::respawn_ticks(self.state.tick),
                     _ => RESPAWN + (self.state.tick / 60).min(900),
                 };
-            let team = {
-                let t = &mut self.entities[i];
-                t.order = Command::Stop;
-                t.team
-            };
+            let team = self.entities[i].team;
             if kind != Kind::Armory {
-                let clock = self.entities.combat_clock_mut(i);
-                clock.winding = None;
-                clock.respawn = respawn_tick;
-            } else {
-                self.entities.combat_clock_mut(i).winding = None;
+                self.entities.combat_clock_mut(i).respawn = respawn_tick;
             }
-            let ability = self.entities.ability_runtime_mut(i);
-            ability.cast = None;
-            ability.status = Default::default();
+            self.entities.notify_actor_defeated(i);
             events.push(Event::Death { id, killer: src });
             team
         };
-        self.entities.forget_target(i);
         if kind != Kind::Hero
             && let Some(map) = &mut self.state.native_navigation
         {

@@ -688,8 +688,10 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
             return;
         }
         let until = self.tick + dur;
+        let actor_id = self.room.entities[target_idx].id;
         let k = self.kit_or_insert_at(target_idx);
         k.untargetable_until = k.untargetable_until.max(until);
+        self.room.entities.invalidate_target(actor_id, false);
     }
 
     pub(crate) fn set_stealth(&mut self, target_idx: usize, sec: f32, speed: f32, grace_sec: f32) {
@@ -699,10 +701,12 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         }
         let until = self.tick + dur;
         let grace = self.tick + seconds_to_ticks(grace_sec);
+        let actor_id = self.room.entities[target_idx].id;
         let k = self.kit_or_insert_at(target_idx);
         k.stealth_until = k.stealth_until.max(until);
         k.stealth_grace_until = k.stealth_grace_until.max(grace);
         k.stealth_speed = k.stealth_speed.max(speed);
+        self.room.entities.invalidate_target(actor_id, false);
     }
 
     pub(crate) fn knockback(

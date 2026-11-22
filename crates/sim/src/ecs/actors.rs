@@ -43,56 +43,240 @@ impl<T> std::ops::DerefMut for Storage<'_, T> {
         }
     }
 }
+#[derive(bevy_ecs::resource::Resource, Default)]
+pub(crate) struct ActorHandleRegistry {
+    live: HashMap<Handle, u32>,
+    removed_ids: HashMap<Handle, u32>,
+    remove_epoch: u64,
+}
+
+impl ActorHandleRegistry {
+    pub(crate) fn insert_live(&mut self, handle: Handle, id: u32) {
+        self.live.insert(handle, id);
+    }
+
+    /// Syncs an in-place `Entity.id` change for a live actor handle.
+    pub(crate) fn sync_live_id(&mut self, handle: Handle, id: u32) {
+        self.live.insert(handle, id);
+    }
+
+    pub(crate) fn move_to_removed(&mut self, handle: Handle, fallback_id: Option<u32>) {
+        if let Some(id) = self.live.remove(&handle).or(fallback_id) {
+            self.removed_ids.insert(handle, id);
+        }
+        self.remove_epoch = self.remove_epoch.wrapping_add(1);
+    }
+
+    pub(crate) fn take_removed(&mut self, handle: Handle) -> Option<u32> {
+        self.removed_ids.remove(&handle)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn live_id(&self, handle: Handle) -> Option<u32> {
+        self.live.get(&handle).copied()
+    }
+
+    pub(crate) fn remove_epoch(&self) -> u64 {
+        self.remove_epoch
+    }
+}
+
+/// Domain trigger fired when an actor dies (`hp <= 0.`) to reset its own
+/// combat, ability, and targeting state via an ECS observer.
+#[derive(bevy_ecs::event::Event, Debug, Clone, Copy)]
+pub(crate) struct ActorDefeated {
+    pub actor: Handle,
+    pub actor_id: u32,
+}
+
+/// Domain trigger fired when a living actor becomes an invalid target
+/// (stealthed or untargetable) so attackers drop active attack locks.
+#[derive(bevy_ecs::event::Event, Debug, Clone, Copy)]
+pub(crate) struct TargetInvalidated {
+    pub target_id: u32,
+    pub clear_last_seen: bool,
+}
+
+fn reset_defeated_actor_state(
+    handle: Handle,
+    expected_id: Option<u32>,
+    actors: &mut bevy_ecs::prelude::Query<(
+        &mut Entity,
+        &mut ActorCombatClock,
+        &mut ActorAbilityRuntime,
+    )>,
+    last_seen: &bevy_ecs::prelude::Query<(), bevy_ecs::prelude::With<LastSeenTarget>>,
+    commands: &mut bevy_ecs::prelude::Commands,
+) {
+    if let Ok((mut entity, mut clock, mut ability)) = actors.get_mut(handle) {
+        if expected_id.is_none_or(|id| entity.id == id) {
+            entity.order = crate::Command::Stop;
+        }
+        clock.winding = None;
+        ability.cast = None;
+        ability.status = Default::default();
+    }
+    if last_seen.contains(handle) {
+        commands.queue(move |world: &mut World| {
+            if let Ok(mut entity) = world.get_entity_mut(handle) {
+                entity.remove::<LastSeenTarget>();
+            }
+        });
+    }
+}
+
+fn on_actor_defeated(
+    event: bevy_ecs::observer::On<ActorDefeated>,
+    mut actors: bevy_ecs::prelude::Query<(
+        &mut Entity,
+        &mut ActorCombatClock,
+        &mut ActorAbilityRuntime,
+    )>,
+    last_seen: bevy_ecs::prelude::Query<(), bevy_ecs::prelude::With<LastSeenTarget>>,
+    mut commands: bevy_ecs::prelude::Commands,
+) {
+    reset_defeated_actor_state(
+        event.actor,
+        Some(event.actor_id),
+        &mut actors,
+        &last_seen,
+        &mut commands,
+    );
+}
+
+fn on_remove_actor_identity(
+    event: bevy_ecs::observer::On<bevy_ecs::lifecycle::Remove<ActorIdentity>>,
+    mut actors: bevy_ecs::prelude::Query<(
+        &mut Entity,
+        &mut ActorCombatClock,
+        &mut ActorAbilityRuntime,
+    )>,
+    last_seen: bevy_ecs::prelude::Query<(), bevy_ecs::prelude::With<LastSeenTarget>>,
+    mut commands: bevy_ecs::prelude::Commands,
+) {
+    reset_defeated_actor_state(event.entity, None, &mut actors, &last_seen, &mut commands);
+}
+
+fn on_target_invalidated(
+    event: bevy_ecs::observer::On<TargetInvalidated>,
+    mut attackers: bevy_ecs::prelude::Query<(&mut Entity, &mut ActorCombatClock)>,
+    last_seen: bevy_ecs::prelude::Query<(Handle, &LastSeenTarget)>,
+    mut commands: bevy_ecs::prelude::Commands,
+) {
+    let target_id = event.target_id;
+    for (mut attacker, mut clock) in attackers.iter_mut() {
+        if attacker.order == crate::Command::Attack(target_id) {
+            attacker.order = crate::Command::Stop;
+        }
+        if clock.winding.is_some_and(|(_, target)| target == target_id) {
+            clock.winding = None;
+        }
+    }
+    if event.clear_last_seen {
+        for (handle, memory) in last_seen.iter() {
+            if memory.0 == target_id {
+                commands.queue(move |world: &mut World| {
+                    if let Ok(mut entity) = world.get_entity_mut(handle) {
+                        entity.remove::<LastSeenTarget>();
+                    }
+                });
+            }
+        }
+    }
+}
+
 #[derive(Default, bevy_ecs::resource::Resource)]
 pub(crate) struct ActorMetadata {
     order: Vec<Handle>,
     gameplay_ids: Vec<u32>,
-    handle_ids: HashMap<Handle, u32>,
     scan: Option<(usize, bevy_ecs::query::QueryState<&'static Entity>)>,
     pub(crate) spell_jobs: Vec<Handle>,
     pub(crate) steering: crate::nav::steering::SteeringState,
+    pruned_epoch: u64,
 }
 impl ActorMetadata {
     pub(crate) fn order(&self) -> &[Handle] {
         &self.order
     }
-
-    pub(crate) fn sync_handle_id(&mut self, handle: Handle, id: u32) {
-        self.handle_ids.insert(handle, id);
-    }
-
-    pub(crate) fn take_removed_handle_id(&mut self, handle: Handle) -> Option<u32> {
-        self.handle_ids.remove(&handle)
-    }
 }
 impl Default for Actors<'static> {
     fn default() -> Self {
+        let mut ecs = World::default();
+        ecs.init_resource::<ActorHandleRegistry>();
+        ecs.add_observer(on_actor_defeated);
+        ecs.add_observer(on_remove_actor_identity);
+        ecs.add_observer(on_target_invalidated);
         Self {
-            ecs: Storage::Owned(Box::default()),
+            ecs: Storage::Owned(Box::new(ecs)),
             meta: Storage::Owned(Box::new(ActorMetadata {
                 order: Vec::with_capacity(50),
                 gameplay_ids: Vec::with_capacity(50),
-                handle_ids: HashMap::with_capacity(50),
                 scan: None,
                 spell_jobs: Vec::new(),
                 steering: Default::default(),
+                pruned_epoch: 0,
             })),
         }
     }
 }
 impl Actors<'_> {
+    pub(crate) fn sync_removed_handles(&mut self) {
+        let remove_epoch = self
+            .ecs
+            .get_resource::<ActorHandleRegistry>()
+            .map_or(0, ActorHandleRegistry::remove_epoch);
+        if self.meta.pruned_epoch == remove_epoch {
+            return;
+        }
+        let ecs = &self.ecs;
+        let meta = &mut *self.meta;
+        if meta.order.iter().any(|&h| ecs.get::<Entity>(h).is_none()) {
+            meta.gameplay_ids.clear();
+            meta.order.retain(|&h| {
+                if let Some(actor) = ecs.get::<Entity>(h) {
+                    meta.gameplay_ids.push(actor.id);
+                    true
+                } else {
+                    false
+                }
+            });
+        }
+        meta.pruned_epoch = remove_epoch;
+    }
+
+    pub(crate) fn notify_actor_defeated(&mut self, index: usize) {
+        let Some(&actor) = self.meta.order.get(index) else {
+            return;
+        };
+        let actor_id = self[index].id;
+        self.ecs.trigger(ActorDefeated { actor, actor_id });
+        self.ecs.flush();
+    }
+
+    pub(crate) fn invalidate_target(&mut self, target_id: u32, clear_last_seen: bool) {
+        self.ecs.trigger(TargetInvalidated {
+            target_id,
+            clear_last_seen,
+        });
+        if clear_last_seen {
+            self.ecs.flush();
+        }
+    }
+
     /// Move only lightweight index/scratch ownership to the ECS for an exclusive schedule.
     pub(crate) fn with_scoped_schedule<R>(&mut self, f: impl FnOnce(&mut World) -> R) -> R {
         assert!(
             !self.ecs.contains_resource::<ActorMetadata>(),
             "actor schedule is already active"
         );
+        self.sync_removed_handles();
         self.ecs.insert_resource(std::mem::take(&mut *self.meta));
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&mut self.ecs)));
         *self.meta = self
             .ecs
             .remove_resource()
             .expect("actor index restored by scoped systems");
+        self.sync_removed_handles();
         match result {
             Ok(value) => value,
             Err(panic) => std::panic::resume_unwind(panic),
@@ -105,6 +289,7 @@ impl Actors<'_> {
                     ecs: Storage::Scoped(ecs),
                     meta: Storage::Scoped(&mut meta),
                 };
+                actors.sync_removed_handles();
                 actors.refresh_scan();
                 f(actors)
             },
@@ -166,13 +351,6 @@ impl Actors<'_> {
             *last_seen = sighting;
         } else {
             self.ecs.entity_mut(actor).insert(sighting);
-        }
-    }
-
-    pub(crate) fn forget_target(&mut self, index: usize) {
-        let actor = self.meta.order[index];
-        if self.ecs.get::<LastSeenTarget>(actor).is_some() {
-            self.ecs.entity_mut(actor).remove::<LastSeenTarget>();
         }
     }
 
@@ -573,7 +751,6 @@ impl Actors<'_> {
             .id();
         self.meta.gameplay_ids.push(gameplay_id);
         self.meta.order.push(handle);
-        self.meta.handle_ids.insert(handle, gameplay_id);
         self.refresh_scan();
     }
     fn refresh_scan(&mut self) {
@@ -605,7 +782,6 @@ impl Actors<'_> {
         for &handle in &meta.order {
             let id = self.ecs.get::<Entity>(handle).unwrap().id;
             meta.gameplay_ids.push(id);
-            meta.handle_ids.insert(handle, id);
         }
     }
     pub fn binary_search_by_key<B: Ord>(
@@ -630,14 +806,14 @@ impl Actors<'_> {
             if keep(actor) {
                 true
             } else {
-                removed.push((*id, actor.id));
+                removed.push(*id);
                 false
             }
         });
-        for (id, gameplay_id) in removed {
-            self.meta.handle_ids.insert(id, gameplay_id);
+        for id in removed {
             self.ecs.despawn(id);
         }
+        self.ecs.flush();
         self.rebuild_gameplay_ids();
     }
     pub fn truncate(&mut self, len: usize) {
@@ -645,11 +821,9 @@ impl Actors<'_> {
         self.meta.gameplay_ids.truncate(start);
         let drained: Vec<_> = self.meta.order.drain(start..).collect();
         for id in drained {
-            if let Some(actor) = self.ecs.get::<Entity>(id) {
-                self.meta.handle_ids.insert(id, actor.id);
-            }
             self.ecs.despawn(id);
         }
+        self.ecs.flush();
     }
 }
 
@@ -669,7 +843,6 @@ pub(crate) fn remove_defeated_units(
     let ActorMetadata {
         order,
         gameplay_ids,
-        handle_ids,
         ..
     } = &mut *meta;
     gameplay_ids.clear();
@@ -677,10 +850,8 @@ pub(crate) fn remove_defeated_units(
         let actor = actors.get(id).expect("live actor handle");
         if survives(actor) {
             gameplay_ids.push(actor.id);
-            handle_ids.insert(id, actor.id);
             true
         } else {
-            handle_ids.insert(id, actor.id);
             commands.entity(id).despawn();
             false
         }
@@ -882,5 +1053,162 @@ mod tests {
         }));
         assert!(panic.is_err());
         assert_eq!(room.entities[0].id, id);
+    }
+
+    #[test]
+    fn target_invalidated_observer_clears_attack_locks_winding_and_last_seen() {
+        use crate::{Command, Position, World};
+
+        let mut world = World::new(3, 4);
+        world.entities.truncate(3);
+        let target_a = world.entities[2].id;
+        let target_b = world.entities[1].id;
+        let seen_pos = Position { x: 12.0, y: 0.0 };
+
+        world.entities[0].order = Command::Attack(target_a);
+        world.entities.combat_clock_mut(0).winding = Some((10, target_a));
+        world.entities.remember_target(0, target_a, seen_pos, 1);
+
+        world.entities[1].order = Command::Attack(target_b);
+        world.entities.combat_clock_mut(1).winding = Some((10, target_b));
+        world.entities.remember_target(1, target_b, seen_pos, 1);
+
+        // `clear_last_seen = false` drops attack locks and winding while keeping sighting memory.
+        world.entities.invalidate_target(target_a, false);
+        assert_eq!(world.entities[0].order, Command::Stop);
+        assert_eq!(world.entities.combat_clock(0).winding, None);
+        assert_eq!(world.entities.last_seen(0), Some((target_a, seen_pos, 1)));
+        assert_eq!(world.entities[1].order, Command::Attack(target_b));
+        assert_eq!(world.entities.combat_clock(1).winding, Some((10, target_b)));
+
+        // Re-arm attacker 0 and trigger `clear_last_seen = true` -> removes `LastSeenTarget` too.
+        world.entities[0].order = Command::Attack(target_a);
+        world.entities.combat_clock_mut(0).winding = Some((12, target_a));
+        world.entities.invalidate_target(target_a, true);
+        assert_eq!(world.entities[0].order, Command::Stop);
+        assert_eq!(world.entities.combat_clock(0).winding, None);
+        assert_eq!(world.entities.last_seen(0), None);
+        let handle0 = world.entities.meta.order()[0];
+        assert!(world.entities.ecs.get::<LastSeenTarget>(handle0).is_none());
+
+        // Unrelated target locks remain untouched.
+        assert_eq!(world.entities[1].order, Command::Attack(target_b));
+        assert_eq!(world.entities.combat_clock(1).winding, Some((10, target_b)));
+        assert_eq!(world.entities.last_seen(1), Some((target_b, seen_pos, 1)));
+    }
+
+    #[test]
+    fn stealth_and_untargetable_transitions_clear_attacker_locks_via_observer() {
+        use crate::{AbilitySlot, CastTarget, Command, Position, World};
+
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(11, 4, data).unwrap();
+        world.assign_teams(&[0, 1, 0, 1]).unwrap();
+        world.select_hero(0, "Sayoc", data).unwrap();
+        world.select_hero(1, "Ringo", data).unwrap();
+        world.enable_builtin_hero_kits();
+        world.entities.truncate(2);
+
+        world.entities[0].position = Position { x: 20.0, y: 0.0 };
+        world.entities[1].position = Position { x: 22.5, y: 0.0 };
+        world.entities[0].skill_points = 3;
+        world.entities[0].energy = 500.0;
+        world.entities[0].max_energy = 500.0;
+
+        let taka_id = world.entities[0].id;
+        world
+            .command(taka_id, Command::Learn(AbilitySlot::A))
+            .unwrap();
+        world
+            .command(taka_id, Command::Learn(AbilitySlot::B))
+            .unwrap();
+
+        // Attacker locks onto Taka and starts windup.
+        world.command(2, Command::Attack(taka_id)).unwrap();
+        world.entities.combat_clock_mut(1).winding = Some((world.tick + 10, taka_id));
+        assert_eq!(world.entities[1].order, Command::Attack(taka_id));
+
+        // Taka casts Kaiten (A) -> `set_untargetable` fires `TargetInvalidated`, clearing lock & windup.
+        world
+            .command(
+                taka_id,
+                Command::Cast {
+                    slot: AbilitySlot::A,
+                    target: CastTarget::Entity(2),
+                },
+            )
+            .unwrap();
+        world.step();
+        assert_eq!(world.entities[1].order, Command::Stop);
+        assert_eq!(world.entities.combat_clock(1).winding, None);
+
+        // Wait until Kaiten untargetable expires, re-lock, and cast Kaku (B) -> `set_stealth` clears lock.
+        for _ in 0..20 {
+            world.step();
+        }
+        world.entities[1].position = Position { x: 22.5, y: 0.0 };
+        world.command(2, Command::Attack(taka_id)).unwrap();
+        world.entities.combat_clock_mut(1).winding = Some((world.tick + 10, taka_id));
+        world
+            .command(
+                taka_id,
+                Command::Cast {
+                    slot: AbilitySlot::B,
+                    target: CastTarget::SelfCast,
+                },
+            )
+            .unwrap();
+        world.step();
+        assert!(world.is_stealthed(0));
+        assert_eq!(world.entities[1].order, Command::Stop);
+        assert_eq!(world.entities.combat_clock(1).winding, None);
+    }
+
+    #[test]
+    fn actor_defeated_and_remove_observers_clean_own_state() {
+        use crate::ecs::score::DamageSchool;
+        use crate::{Command, ImpactEffect, Position, World};
+
+        let mut world = World::new(3, 4);
+        world.entities.truncate(2);
+        let pos = Position { x: 10.0, y: 0.0 };
+        world.entities[0].order = Command::Attack(2);
+        world.entities.combat_clock_mut(0).winding = Some((10, 2));
+        world.entities.status_mut(0).slow_until = 99;
+        world.entities.remember_target(0, 2, pos, 1);
+
+        // Keep an opposing attacker targeting actor 0; ActorDefeated must preserve lazy attacker timing.
+        world.entities[1].order = Command::Attack(1);
+        world.entities.combat_clock_mut(1).winding = Some((10, 1));
+        world.entities.remember_target(1, 1, pos, 1);
+
+        let hp = world.entities[0].hp;
+        world.apply_damage(
+            2,
+            1,
+            0,
+            hp,
+            (DamageSchool::Weapon, ImpactEffect::Standard),
+            &mut Vec::new(),
+        );
+        assert_eq!(world.entities[0].order, Command::Stop);
+        assert_eq!(world.entities.combat_clock(0).winding, None);
+        assert_eq!(world.entities.status(0).slow_until, 0);
+        assert_eq!(world.entities.last_seen(0), None);
+        assert_eq!(world.entities[1].order, Command::Attack(1));
+        assert_eq!(world.entities.combat_clock(1).winding, Some((10, 1)));
+        assert_eq!(world.entities.last_seen(1), Some((1, pos, 1)));
+
+        // Removing `ActorIdentity` also runs `on_remove_actor_identity` cleanup on that entity.
+        let handle1 = world.entities.meta.order()[1];
+        world
+            .entities
+            .ecs
+            .entity_mut(handle1)
+            .remove::<ActorIdentity>();
+        world.entities.ecs.flush();
+        assert_eq!(world.entities[1].order, Command::Stop);
+        assert_eq!(world.entities.combat_clock(1).winding, None);
+        assert_eq!(world.entities.last_seen(1), None);
     }
 }

@@ -1,10 +1,11 @@
-use super::actors::ActorMetadata;
+use super::actors::{ActorHandleRegistry, ActorMetadata};
 use super::fixed_tick::Frame;
 use crate::{Entity, Kind, Position};
 use bevy_ecs::change_detection::DetectChangesMut;
 use bevy_ecs::entity::Entity as Handle;
-use bevy_ecs::lifecycle::RemovedComponents;
-use bevy_ecs::prelude::{Added, Changed, Component, Query, ResMut};
+use bevy_ecs::lifecycle::{HookContext, RemovedComponents};
+use bevy_ecs::prelude::{Added, Changed, Component, Query, Res, ResMut};
+use bevy_ecs::world::DeferredWorld;
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU8;
 
@@ -67,6 +68,7 @@ pub(crate) struct ActorBonusHp(pub f32);
 
 /// Replicated identity component attached on every actor spawn.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[component(on_add = Self::on_add, on_remove = Self::on_remove)]
 pub struct ActorIdentity {
     pub id: u32,
     pub team: u8,
@@ -83,6 +85,23 @@ impl ActorIdentity {
             kind: e.kind,
             type_id: e.type_id,
             bot: e.bot,
+        }
+    }
+
+    fn on_add(mut world: DeferredWorld, ctx: HookContext) {
+        let Some(identity) = world.get::<Self>(ctx.entity) else {
+            return;
+        };
+        let id = identity.id;
+        if let Some(mut registry) = world.get_resource_mut::<ActorHandleRegistry>() {
+            registry.insert_live(ctx.entity, id);
+        }
+    }
+
+    fn on_remove(mut world: DeferredWorld, ctx: HookContext) {
+        let fallback_id = world.get::<Self>(ctx.entity).map(|identity| identity.id);
+        if let Some(mut registry) = world.get_resource_mut::<ActorHandleRegistry>() {
+            registry.move_to_removed(ctx.entity, fallback_id);
         }
     }
 }
@@ -272,7 +291,7 @@ impl ActorDeltaBatch {
 /// Syncs fine-grained replication components from live actor state via bit-exact `set_if_neq`.
 #[allow(clippy::type_complexity)]
 pub(crate) fn sync_actor_replication_components(
-    mut meta: ResMut<ActorMetadata>,
+    mut registry: ResMut<ActorHandleRegistry>,
     mut query: Query<(
         Handle,
         &Entity,
@@ -289,7 +308,7 @@ pub(crate) fn sync_actor_replication_components(
         &mut query
     {
         if id.set_if_neq(ActorIdentity::from_entity(entity)) {
-            meta.sync_handle_id(handle, entity.id);
+            registry.sync_live_id(handle, entity.id);
         }
         tf.set_if_neq(ActorTransform::from_entity(entity));
         vitals.set_if_neq(ActorVitals::from_entity(entity));
@@ -303,7 +322,8 @@ pub(crate) fn sync_actor_replication_components(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn collect_actor_replication_deltas(
     mut frame: ResMut<Frame>,
-    mut meta: ResMut<ActorMetadata>,
+    meta: Res<ActorMetadata>,
+    mut registry: ResMut<ActorHandleRegistry>,
     added: Query<&ActorIdentity, Added<ActorIdentity>>,
     moved: Query<(), Changed<ActorTransform>>,
     vitals: Query<(), Changed<ActorVitals>>,
@@ -340,7 +360,7 @@ pub(crate) fn collect_actor_replication_deltas(
         }
     }
     for handle in removed.read() {
-        if let Some(id) = meta.take_removed_handle_id(handle) {
+        if let Some(id) = registry.take_removed(handle) {
             batch.removed.push(id);
         }
     }
@@ -511,6 +531,66 @@ mod tests {
         world.step();
         let batch_retained = world.take_actor_deltas();
         assert_eq!(batch_retained.removed, vec![m3]);
+
+        world.step();
+        assert!(world.take_actor_deltas().removed.is_empty());
+    }
+
+    #[test]
+    fn direct_ecs_despawn_updates_handle_registry_hook_and_surfaces_removed_delta() {
+        let mut world = idle_two_hero_room();
+        let m1 = world.spawn(0, Kind::Minion, 4, Position { x: 20.0, y: 0.0 }, false);
+        world.step();
+        assert_eq!(world.take_actor_deltas().added, vec![1, 2, m1]);
+
+        let handle = world.entities.meta.order()[2];
+        assert_eq!(world.entities[2].id, m1);
+        assert_eq!(
+            world
+                .entities
+                .ecs
+                .resource::<ActorHandleRegistry>()
+                .live_id(handle),
+            Some(m1)
+        );
+
+        // Despawn directly on the raw ECS world outside `Actors::retain`/`truncate`.
+        assert!(world.entities.ecs.despawn(handle));
+        assert_eq!(
+            world
+                .entities
+                .ecs
+                .resource::<ActorHandleRegistry>()
+                .live_id(handle),
+            None
+        );
+
+        world.step();
+        let batch = world.take_actor_deltas();
+        assert_eq!(batch.removed, vec![m1]);
+        assert_eq!(world.entities.len(), 2);
+
+        // In-place `Entity.id` updates sync through `ActorHandleRegistry::sync_live_id`.
+        let m2 = world.spawn(0, Kind::Minion, 4, Position { x: 25.0, y: 0.0 }, false);
+        world.step();
+        let _ = world.take_actor_deltas();
+        let handle2 = world.entities.meta.order()[2];
+        assert_eq!(world.entities[2].id, m2);
+        let reassigned_id = m2 + 50;
+        world.entities[2].id = reassigned_id;
+        world.step();
+        let _ = world.take_actor_deltas();
+        assert_eq!(
+            world
+                .entities
+                .ecs
+                .resource::<ActorHandleRegistry>()
+                .live_id(handle2),
+            Some(reassigned_id)
+        );
+        assert!(world.entities.ecs.despawn(handle2));
+        world.step();
+        assert_eq!(world.take_actor_deltas().removed, vec![reassigned_id]);
 
         world.step();
         assert!(world.take_actor_deltas().removed.is_empty());

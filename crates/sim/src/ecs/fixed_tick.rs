@@ -5,7 +5,7 @@ use crate::Room;
 use crate::RoomState;
 use crate::TICK_HZ;
 use bevy_ecs::prelude::{
-    IntoScheduleConfigs, Mut, Res, Resource, Schedule, Schedules, World as Ecs,
+    IntoScheduleConfigs, Mut, Res, Resource, Schedule, Schedules, SystemSet, World as Ecs,
 };
 use bevy_ecs::schedule::ScheduleLabel;
 use std::ops::{Deref, DerefMut};
@@ -39,6 +39,19 @@ impl DerefMut for StateSlot<'_> {
 
 #[derive(ScheduleLabel, Clone, Debug, Hash, PartialEq, Eq)]
 struct FixedTick;
+
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum TickPhase {
+    TickClockAndDevices,
+    SpellFamilies,
+    SpawnersAndEconomy,
+    ItemsAndPassives,
+    MapModes,
+    ActorTurns,
+    CleanupAndMilestones,
+    ApplyDeferred,
+    ReplicationDeltas,
+}
 
 #[derive(Resource)]
 pub(crate) struct Frame {
@@ -105,17 +118,45 @@ fn install(ecs: &mut Ecs) {
     }
     let mut schedule = Schedule::new(FixedTick);
     schedule.set_executor(bevy_ecs::schedule::SingleThreadedExecutor::new());
-    schedule.add_systems(
+    schedule.configure_sets(
         (
-            advance,
-            crate::ecs::actors::remove_defeated_units.run_if(contested),
-            milestones.run_if(milestone_due),
-            bevy_ecs::schedule::ApplyDeferred,
-            crate::ecs::components::sync_actor_replication_components,
-            crate::ecs::components::collect_actor_replication_deltas,
+            TickPhase::TickClockAndDevices,
+            TickPhase::SpellFamilies,
+            TickPhase::SpawnersAndEconomy.run_if(contested),
+            TickPhase::ItemsAndPassives.run_if(contested),
+            TickPhase::MapModes.run_if(contested),
+            TickPhase::ActorTurns.run_if(contested),
+            TickPhase::CleanupAndMilestones,
+            TickPhase::ApplyDeferred,
+            TickPhase::ReplicationDeltas,
         )
             .chain(),
     );
+    schedule.add_systems((
+        tick_clock_and_devices.in_set(TickPhase::TickClockAndDevices),
+        spell_families.in_set(TickPhase::SpellFamilies),
+        (spawn_tick_waves, team_upkeep)
+            .chain()
+            .in_set(TickPhase::SpawnersAndEconomy),
+        (advance_active_effects, advance_passives)
+            .chain()
+            .in_set(TickPhase::ItemsAndPassives),
+        advance_5v5.in_set(TickPhase::MapModes),
+        actor_turns.in_set(TickPhase::ActorTurns),
+        (
+            crate::ecs::actors::remove_defeated_units.run_if(contested),
+            milestones.run_if(milestone_due),
+        )
+            .chain()
+            .in_set(TickPhase::CleanupAndMilestones),
+        bevy_ecs::schedule::ApplyDeferred.in_set(TickPhase::ApplyDeferred),
+        (
+            crate::ecs::components::sync_actor_replication_components,
+            crate::ecs::components::collect_actor_replication_deltas,
+        )
+            .chain()
+            .in_set(TickPhase::ReplicationDeltas),
+    ));
     ecs.add_schedule(schedule);
 }
 fn contested(frame: Res<Frame>) -> bool {
@@ -145,12 +186,15 @@ fn with_room<R>(
         })
     })
 }
-/// These phases share exclusive access and commit their writes immediately.
-fn advance(ecs: &mut Ecs) {
-    let contested = with_room(ecs, |room, events, diagnostics| {
+fn tick_clock_and_devices(ecs: &mut Ecs) {
+    with_room(ecs, |room, _, _| {
         room.state.tick += 1;
         room.advance_devices();
         room.state.nav_budget = 6;
+    });
+}
+fn spell_families(ecs: &mut Ecs) {
+    let contested = with_room(ecs, |room, events, _| {
         room.advance_spell_family::<crate::combat::SpellEffect>(events);
         room.advance_spell_family::<crate::heroes::native::chakram::Chakram>(events);
         room.advance_spell_family::<crate::heroes::native::lorelai::Water>(events);
@@ -159,22 +203,37 @@ fn advance(ecs: &mut Ecs) {
         room.advance_spell_family::<crate::heroes::native::twister::Dash>(events);
         room.advance_spell_family::<crate::heroes::native::sigil::Field>(events);
         room.advance_spell_family::<crate::heroes::engine::KitEffect>(events);
-        if room.winner.is_some() {
-            return false;
-        }
-        room.spawn_tick_waves(events);
-        room.team_upkeep(events);
+        room.winner.is_none()
+    });
+    ecs.resource_mut::<Frame>().after_effects = contested;
+}
+fn spawn_tick_waves(ecs: &mut Ecs) {
+    with_room(ecs, |room, events, _| room.spawn_tick_waves(events));
+}
+fn team_upkeep(ecs: &mut Ecs) {
+    with_room(ecs, |room, events, _| room.team_upkeep(events));
+}
+fn advance_active_effects(ecs: &mut Ecs) {
+    with_room(ecs, |room, events, _| {
         crate::items::actives::advance_active_effects(room, events);
+    });
+}
+fn advance_passives(ecs: &mut Ecs) {
+    with_room(ecs, |room, events, _| {
         crate::items::passives::advance_passives(room, events);
-        room.advance_5v5(events);
+    });
+}
+fn advance_5v5(ecs: &mut Ecs) {
+    with_room(ecs, |room, events, _| room.advance_5v5(events));
+}
+fn actor_turns(ecs: &mut Ecs) {
+    with_room(ecs, |room, events, diagnostics| {
         match diagnostics {
             Some(d) => room.resolve_actor_turns::<true>(events, Some(d)),
             None => room.resolve_actor_turns::<false>(events, None),
         }
         events.append(&mut room.state.pending_item_events);
-        true
     });
-    ecs.resource_mut::<Frame>().after_effects = contested;
 }
 fn milestones(ecs: &mut Ecs) {
     with_room(ecs, |room, _, _| {
@@ -229,12 +288,68 @@ mod tests {
                 .unwrap()
                 .add_systems(
                     (|ecs: &mut Ecs| with_room(ecs, |_, _, _| panic!("injected phase failure")))
-                        .after(advance),
+                        .after(TickPhase::ActorTurns),
                 );
         });
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| room.step()));
         assert!(result.is_err());
         assert_eq!(room.entities.len(), before);
         assert_eq!(room.tick, 2);
+    }
+
+    #[test]
+    fn diagnosed_tick_and_spell_win_preserve_stage_gating_and_diagnostics() {
+        let mut room = World::new(3, 0);
+        let mut diag = BotDiagnostics::new(&room);
+        for _ in 0..10 {
+            room.step_diagnosed(&mut diag);
+        }
+        assert!(diag.heroes().values().any(|h| h.decisions > 0));
+
+        // Kill enemy crystal via `SpellEffect` in `SpellFamilies`; downstream contested stages must skip
+        // while `ReplicationDeltas` and `diag` restoration still complete cleanly.
+        let crystal_idx = room
+            .entities
+            .iter()
+            .position(|e| e.kind == crate::Kind::Crystal && e.team == 1)
+            .unwrap();
+        let crystal_id = room.entities[crystal_idx].id;
+        room.entities[crystal_idx].hp = 1.0;
+
+        let defeated_minion = room.spawn(
+            0,
+            crate::Kind::Minion,
+            4,
+            Position { x: 20.0, y: 0.0 },
+            false,
+        );
+        let minion_idx = room.index(defeated_minion).unwrap();
+        room.entities[minion_idx].hp = 0.0;
+
+        let due_tick = room.tick + 1;
+        room.entities
+            .spawn_spell(crate::combat::SpellEffect::impact(
+                due_tick,
+                1,
+                0,
+                crystal_id,
+                10.0,
+                crate::ecs::score::DamageSchool::True,
+            ));
+
+        let decisions_before: u64 = diag.heroes().values().map(|h| h.decisions).sum();
+        let events = room.step_diagnosed(&mut diag);
+        let decisions_after: u64 = diag.heroes().values().map(|h| h.decisions).sum();
+
+        assert_eq!(room.winner, Some(0));
+        assert!(events.contains(&Event::End { winner: 0 }));
+        assert_eq!(decisions_after, decisions_before);
+        // `remove_defeated_units` is gated on `contested`, so the defeated minion remains uncollected.
+        assert!(room.index(defeated_minion).is_some());
+        assert!(
+            room.take_actor_deltas()
+                .vitals_changed
+                .contains(&crystal_id)
+        );
     }
 }
