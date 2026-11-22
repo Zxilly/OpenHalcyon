@@ -363,9 +363,18 @@ fn alpha_c_cast(
     rank: u8,
     _target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let lvl = f32::from(ctx.room.entities.level(ctx.caster).saturating_sub(1)) / 11.0;
-    let barrier = (400.0 + 600.0 * lvl) * ctx.talent_barrier_mult(AbilitySlot::C);
-    ctx.grant_barrier(ctx.caster, barrier, 3.0, None);
+    let level = ctx.room.entities.level(ctx.caster).clamp(6, 12);
+    let lvl = f32::from(level - 6) / 6.0;
+    let (barrier, delay, radius) = {
+        let vars = ctx.vars("Ability__Alpha__C", rank);
+        let base = vars.var3("Barrier Amount Level06", [400.; 3]);
+        let max = vars.var3("Barrier Amount Level12", [1000.; 3]);
+        (
+            (base + (max - base) * lvl) * ctx.talent_barrier_mult(AbilitySlot::C),
+            vars.var3("Explosion Delay", [3.; 3]),
+            vars.var3("Explosion Radius", [4.5; 3]),
+        )
+    };
     let spd = if ctx.talent_special() == TalentSpecial::AlphaAccelerationMoveSpeed {
         ctx.talent_mod("BONUS_MOVESPEED_STRENGTH").unwrap_or(2.0)
     } else {
@@ -374,18 +383,14 @@ fn alpha_c_cast(
     ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, spd, 1.5);
     let dmg = ctx.dmg3_cp("Ability__Alpha__C", rank, 0, [529.0, 933.0, 1337.0], 2.5)
         * ctx.talent_dmg_mult(AbilitySlot::C);
-    let pos = ctx.caster_pos();
-    ctx.spawn_effect(
-        KitEffectKind::delayed_blast(
-            2,
-            ctx.tick + seconds_to_ticks(3.0),
-            4.5,
-            dmg,
-            DamageSchool::Crystal,
-        ),
-        pos,
-        pos,
-    );
+    ctx.room.entities.status_mut(ctx.caster).alpha_detonation =
+        Some(crate::heroes::native::reboot::Detonation {
+            release_tick: ctx.tick + seconds_to_ticks(delay),
+            barrier,
+            radius,
+            damage: dmg,
+        });
+    ctx.room.entities.sync_shield_state(ctx.caster, ctx.tick);
     Ok(true)
 }
 

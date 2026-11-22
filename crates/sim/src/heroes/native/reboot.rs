@@ -10,6 +10,54 @@ use serde::Serialize;
 
 const DURATION: u64 = 7 * TICK_HZ / 2;
 
+#[derive(Clone, Copy, Debug, Serialize)]
+pub(crate) struct Detonation {
+    pub release_tick: u64,
+    pub barrier: f32,
+    pub radius: f32,
+    pub damage: f32,
+}
+
+impl crate::Room<'_> {
+    pub(crate) fn detonate_alpha(
+        &mut self,
+        index: usize,
+        source: u32,
+        events: &mut Vec<Event>,
+    ) -> bool {
+        let Some(detonation) = self.entities.status(index).alpha_detonation else {
+            return false;
+        };
+        if self.tick < detonation.release_tick && detonation.barrier > 0. {
+            return false;
+        }
+        self.entities.status_mut(index).alpha_detonation = None;
+        self.entities.sync_shield_state(index, self.tick);
+        {
+            let mut ctx = crate::heroes::engine::HeroKitContext::new(self, events, index);
+            for target in ctx.enemies_in_radius(ctx.caster_pos(), detonation.radius, false) {
+                ctx.deal_damage(
+                    target,
+                    detonation.damage,
+                    crate::DamageSchool::Crystal,
+                    0.,
+                    false,
+                );
+            }
+        }
+        let rebooting = on_lethal(
+            &mut self.entities,
+            index,
+            source,
+            self.state.tick,
+            &mut self.state.next_id,
+            events,
+        );
+        self.entities.sync_shield_state(index, self.tick);
+        rebooting
+    }
+}
+
 // Alpha's native perk parameters are separate from her A/B/C ability tables.
 fn cooldown(actors: &Actors<'_>, index: usize) -> f32 {
     match actors.ability_ranks(index)[AbilitySlot::C.idx()] {
@@ -139,6 +187,77 @@ mod tests {
 
     use crate::World;
     use crate::ecs::score::DamageSchool;
+    #[test]
+    fn termination_protocol_detonates_at_current_position_on_timer_or_broken_shield() {
+        use crate::{CastTarget, CombatEvent, Position};
+
+        let data = halcyon_data::GameData::builtin();
+        for early in [false, true] {
+            let mut world = World::from_data(137, 2, data).unwrap();
+            world.assign_teams(&[0, 1]).unwrap();
+            world.enable_builtin_hero_kits();
+            world.select_hero(0, "Alpha", data).unwrap();
+            let actor = world.entities[0].id;
+            let enemy = world.entities[1].id;
+            for i in 0..2 {
+                world.entities[i].bot = false;
+            }
+            world.entities.set_level(0, 6);
+            world.entities.set_skill_points(0, 1);
+            world.entities.set_position(0, Position { x: 24., y: 0. });
+            world.entities.set_position(1, Position { x: 31., y: 0. });
+            world.entities.status_mut(0).barrier = 50.;
+            world.entities.status_mut(0).barrier_until = 100;
+            world
+                .command(actor, Command::Learn(AbilitySlot::C))
+                .unwrap();
+            world
+                .command(
+                    actor,
+                    Command::Cast {
+                        slot: AbilitySlot::C,
+                        target: CastTarget::SelfCast,
+                    },
+                )
+                .unwrap();
+            for _ in 0..10 {
+                world.step();
+                if world.entities.status(0).alpha_detonation.is_some() {
+                    break;
+                }
+            }
+            let pending = world.entities.status(0).alpha_detonation.unwrap();
+            assert_eq!(pending.barrier, 400.);
+            assert_eq!(pending.release_tick, world.tick + 60);
+            assert_eq!(world.entities.shield_state(0).barrier, 450.);
+            world.entities.set_position(0, Position { x: 30., y: 0. });
+            let mut events = Vec::new();
+            if early {
+                world.hurt(enemy, 1, 0, 449., DamageSchool::True, &mut events);
+                assert!(world.entities.hp(0) > 0.);
+                assert_eq!(world.entities.shield_state(0).barrier, 1.);
+                assert!(!world.entities.is_rebooting(0));
+                world.hurt(enemy, 1, 0, 1., DamageSchool::True, &mut events);
+                assert!(world.tick < pending.release_tick);
+            } else {
+                while world.tick + 1 < pending.release_tick {
+                    world.step();
+                    assert!(!world.entities.is_rebooting(0));
+                }
+                events = world.step();
+                assert_eq!(world.tick, pending.release_tick);
+            }
+            let blast = events.iter().position(|e| matches!(e,
+                Event::Combat(CombatEvent::Damage { source, target, amount, .. }) if *source == actor && *target == enemy && *amount > 0.)).unwrap();
+            let reboot = events.iter().position(|e| matches!(e,
+                Event::HeroAbility(HeroAbilityEvent::RebootStarted { actor: owner, .. }) if *owner == actor)).unwrap();
+            assert!(blast < reboot);
+            assert!(world.entities.is_rebooting(0));
+            assert!(world.entities.status(0).alpha_detonation.is_none());
+            assert_eq!(world.entities.shield_state(0).barrier, 0.);
+        }
+    }
+
     #[test]
     fn lethal_hit_opens_a_targetable_reboot_then_recovers_or_dies_once() {
         for (aral, destroyed) in [(true, false), (true, true), (false, false), (false, true)] {

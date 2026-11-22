@@ -894,6 +894,11 @@ impl Actors<'_> {
         if ability.status.barrier_until > tick {
             barrier += ability.status.barrier;
         }
+        if let Some(detonation) = ability.status.alpha_detonation
+            && tick < detonation.release_tick
+        {
+            barrier += detonation.barrier;
+        }
         if tick < ability.status.flask_until {
             barrier += ability.status.flask_barrier;
         }

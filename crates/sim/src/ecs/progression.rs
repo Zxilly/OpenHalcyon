@@ -382,6 +382,15 @@ impl Room<'_> {
             };
             ability.status.barrier -= absorbed;
             let remaining = n - absorbed;
+            let remaining = if let Some(ref mut detonation) = ability.status.alpha_detonation
+                && self.state.tick < detonation.release_tick
+            {
+                let absorbed = remaining.min(detonation.barrier);
+                detonation.barrier -= absorbed;
+                remaining - absorbed
+            } else {
+                remaining
+            };
             let flask_absorbed = if self.state.tick < ability.status.flask_until {
                 remaining.min(ability.status.flask_barrier)
             } else {
@@ -443,6 +452,7 @@ impl Room<'_> {
         let amount = remaining.min(vitals.hp);
         if amount <= 0. {
             crate::items::passives::on_damage_landed(self, ctx, events);
+            self.detonate_alpha(i, src, events);
             return;
         }
         self.break_stealth(i, true);
@@ -517,6 +527,9 @@ impl Room<'_> {
         ctx.hp_loss = amount;
         crate::items::passives::on_damage_landed(self, ctx, events);
         self.on_5v5_damage(src, id, events);
+        if self.detonate_alpha(i, src, events) {
+            return;
+        }
         if self.entities.hp(i) > 0. {
             if post_kind == Kind::Neutral && team < 2 && post_order == Command::Stop {
                 self.entities.set_order(i, Command::Attack(src));

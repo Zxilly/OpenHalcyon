@@ -1621,6 +1621,7 @@ impl Room<'_> {
                     self.state.tick,
                     events,
                 );
+                self.detonate_alpha(i, self.entities[i].id, events);
                 if crate::heroes::native::reboot::advance(
                     &mut self.entities,
                     i,

@@ -164,6 +164,8 @@ pub(crate) struct Status {
     #[serde(flatten)]
     pub(crate) captain_effects: CaptainEffects,
     pub(crate) double_down: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) alpha_detonation: Option<crate::heroes::native::reboot::Detonation>,
     pub(crate) stamina_spent: f32,
     pub(crate) stamina_spent_at: u64,
     pub(crate) stun_until: u64,
