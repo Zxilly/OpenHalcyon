@@ -5,7 +5,7 @@ use std::{
 };
 
 use axum::{
-    Json, Router,
+    Router,
     body::Bytes,
     extract::{DefaultBodyLimit, Path, State},
     routing::{get, post},
@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::wire::{Empty, PlayerHandle, Seconds, StateSnapshot, Success};
+use super::wire::{CompactJson, Empty, PlayerHandle, Seconds, StateSnapshot, Success};
 use crate::{
     Config, Error, Platform, RateLimitConfig,
     auth::{Scope, Tokens, profile, provider},
@@ -179,7 +179,7 @@ pub(crate) async fn rpc(
     State(s): State<Arc<Platform>>,
     Path(method): Path<String>,
     body: Bytes,
-) -> Json<RpcResponse> {
+) -> CompactJson<RpcResponse> {
     let result = match serde_json::from_slice::<Request>(&body) {
         Ok(request) if request.method == method => {
             dispatch(&s, RpcMethod::from_wire(&method), &request.params).await
@@ -227,7 +227,7 @@ pub(crate) async fn rpc(
             }
         }
     };
-    Json(value)
+    CompactJson(value)
 }
 
 fn arg(params: &[Value], i: usize) -> Result<&str, Error> {

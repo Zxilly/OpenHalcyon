@@ -1,7 +1,7 @@
 use super::{Error, Platform, now};
-use crate::rpc::wire::{Empty, PartyNotice};
+use crate::rpc::wire::{CompactJson, Empty, PartyNotice};
 use axum::{
-    Json, Router,
+    Router,
     extract::{
         Path, Query, State, WebSocketUpgrade,
         ws::{Message, WebSocket, rejection::WebSocketUpgradeRejection},
@@ -266,7 +266,7 @@ async fn poll(
     let key = s.grants.resolve(id).ok_or(StatusCode::UNAUTHORIZED)?;
     Ok((
         [(header::CACHE_CONTROL, "no-store")],
-        Json(update(&s, &key, cursor.position()?).await?.1),
+        CompactJson(update(&s, &key, cursor.position()?).await?.1),
     ))
 }
 
@@ -335,7 +335,14 @@ async fn chat(
                 batch=s.app.events(&key,cursor,true)=>{
                     let Ok(batch)=batch else{break};cursor=batch.cursor;
                     for event in batch.events {
-                        if event.kind() == Some(EventKind::Chat) && !send(&mut sock,Message::Text(event.body.to_string().into())).await{return}
+                        if event.kind() == Some(EventKind::Chat) {
+                            let Ok(payload) = serde_json::to_string(&event.body) else {
+                                return;
+                            };
+                            if !send(&mut sock, Message::Text(payload.into())).await {
+                                return;
+                            }
+                        }
                     }
                 }
                 msg=sock.recv()=>match msg {
