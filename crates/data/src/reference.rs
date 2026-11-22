@@ -1,8 +1,7 @@
 //! The operator's CE dictionaries, asset index, protocol observations and session settings.
 use halcyon_types::skin_hash;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, io, path::Path};
+use std::{collections::BTreeMap, io};
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct AssetEntry {
@@ -130,7 +129,6 @@ pub struct References {
     dictionaries: BTreeMap<String, BTreeMap<String, String>>,
     pub observations: BTreeMap<u16, OpcodeObservation>,
     pub replay_entities: BTreeMap<u32, ReplayEntity>,
-    pub digest: String,
 }
 
 fn invalid(reason: &'static str) -> io::Error {
@@ -138,11 +136,16 @@ fn invalid(reason: &'static str) -> io::Error {
 }
 
 impl References {
-    pub(crate) fn load(dir: &Path) -> io::Result<Self> {
-        let mut hash = Sha256::new();
-        let constants = crate::read(dir, "server_constants.json", &mut hash)?;
+    pub(crate) fn load_builtin() -> io::Result<Self> {
+        let constants = crate::parse_json(
+            crate::assets::SERVER_CONSTANTS,
+            "extra/server_constants.json",
+        )?;
         let mut assets = BTreeMap::new();
-        for row in crate::read::<Vec<AssetEntry>>(dir, "cff0_complete_index.json", &mut hash)? {
+        for row in crate::parse_json::<Vec<AssetEntry>>(
+            crate::assets::CFF0_COMPLETE_INDEX,
+            "extra/cff0_complete_index.json",
+        )? {
             if row.md5.len() != 32
                 || !row.md5.bytes().all(|b| b.is_ascii_hexdigit())
                 || assets.insert(row.md5.to_ascii_uppercase(), row).is_some()
@@ -151,22 +154,27 @@ impl References {
             }
         }
         let mut languages = BTreeMap::new();
-        for language in
-            crate::read::<Vec<Language>>(dir, "localization/languages_index.json", &mut hash)?
-        {
+        for language in crate::parse_json::<Vec<Language>>(
+            crate::assets::LANGUAGES_INDEX,
+            "extra/localization/languages_index.json",
+        )? {
             if languages.insert(language.lang.clone(), language).is_some() {
                 return Err(invalid("duplicate language index entry"));
             }
         }
         let mut dictionaries: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
-        for (lang, file) in [
-            ("en", "localization/en.json"),
-            ("zh_CN", "localization/zh_CN.json"),
+        for (lang, name, bytes) in [
+            ("en", "extra/localization/en.json", crate::assets::LANG_EN),
+            (
+                "zh_CN",
+                "extra/localization/zh_CN.json",
+                crate::assets::LANG_ZH_CN,
+            ),
         ] {
             let index = languages
                 .get(lang)
                 .ok_or_else(|| invalid("dictionary missing from language index"))?;
-            let entries: BTreeMap<String, String> = crate::read(dir, file, &mut hash)?;
+            let entries: BTreeMap<String, String> = crate::parse_json(bytes, name)?;
             if usize::try_from(index.entry_count).ok() != Some(entries.len()) {
                 return Err(invalid(
                     "dictionary entry count differs from language index",
@@ -175,10 +183,9 @@ impl References {
             dictionaries.insert(lang.into(), entries);
         }
         let mut observations = BTreeMap::new();
-        for row in crate::read::<Vec<OpcodeObservation>>(
-            dir,
-            "protocol_empirical/opcodes_observed.json",
-            &mut hash,
+        for row in crate::parse_json::<Vec<OpcodeObservation>>(
+            crate::assets::OPCODES_OBSERVED,
+            "extra/protocol_empirical/opcodes_observed.json",
         )? {
             let raw = row
                 .opcode_hex
@@ -202,10 +209,9 @@ impl References {
             }
         }
         let mut replay_entities = BTreeMap::new();
-        for actor in crate::read::<Vec<ReplayEntity>>(
-            dir,
-            "protocol_empirical/replay_entities_5v5.json",
-            &mut hash,
+        for actor in crate::parse_json::<Vec<ReplayEntity>>(
+            crate::assets::REPLAY_ENTITIES_5V5,
+            "extra/protocol_empirical/replay_entities_5v5.json",
         )? {
             let hash = actor
                 .skin_hash_hex
@@ -224,7 +230,6 @@ impl References {
             languages,
             observations,
             replay_entities,
-            digest: format!("{:x}", hash.finalize()),
         })
     }
 
@@ -272,13 +277,9 @@ impl References {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     #[test]
-    #[ignore = "requires the operator's 147219 supplement"]
     fn installed_reference_pack_agrees_with_recordings_and_dictionary() {
-        let path = std::env::var_os("HALCYON_DATA_EXTRA").expect("set HALCYON_DATA_EXTRA");
-        let r = References::load(Path::new(&path)).unwrap();
+        let r = crate::GameData::builtin().references().unwrap();
         assert_eq!((r.assets.len(), r.languages.len()), (942, 14));
         assert_eq!(r.dictionary_size("en"), Some(7329));
         assert_eq!(r.dictionary_size("zh_CN"), Some(7328));

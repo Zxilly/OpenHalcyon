@@ -232,19 +232,12 @@ mod tests {
     use super::*;
     use crate::World;
     #[test]
-    #[ignore = "requires original delivery and supplemental combat data"]
     fn sigil_charges_deplete_by_hero_exposure_and_reactivation_consumes_only_its_remaining_healing()
     {
-        let d = GameData::load_with_extra(
-            std::env::var_os("HALCYON_DELIVERY").unwrap(),
-            Some(std::path::Path::new(
-                &std::env::var_os("HALCYON_DATA_EXTRA").unwrap(),
-            )),
-        )
-        .unwrap();
-        let mut w = World::from_data(12, 6, &d).unwrap();
+        let d = GameData::builtin();
+        let mut w = World::from_data(12, 6, d).unwrap();
         w.use_six_human_roster().unwrap();
-        w.select_hero(0, "Lyra", &d).unwrap();
+        w.select_hero(0, "Lyra", d).unwrap();
         w.use_aral_lane().unwrap();
         for idx in 0..w.entities.len().min(6) {
             let t = &mut w.entities[idx];

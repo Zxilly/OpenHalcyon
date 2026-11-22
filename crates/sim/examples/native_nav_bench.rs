@@ -1,6 +1,6 @@
 use halcyon_data::{BotDifficulty, GameData, NavMesh};
 use halcyon_sim::{AbilitySlot, Event, World};
-use std::{hint::black_box, path::Path, time::Instant};
+use std::{hint::black_box, time::Instant};
 
 fn mix(hash: &mut u64, bits: u32) {
     *hash = (*hash ^ u64::from(bits)).wrapping_mul(1_099_511_628_211);
@@ -146,11 +146,11 @@ fn match_run(data: &GameData, roster: Roster) {
     }
 }
 fn main() {
-    let args: Vec<_> = std::env::args().collect();
-    let data = GameData::load_with_extra(&args[1], Some(Path::new(&args[2]))).unwrap();
-    match args[3].as_str() {
-        "room" => return match_run(&data, Roster::Navigation),
-        "room-effects" => return match_run(&data, Roster::Effects),
+    let data = GameData::builtin();
+    let mode = std::env::args().nth(1);
+    match mode.as_deref() {
+        Some("room") => return match_run(data, Roster::Navigation),
+        Some("room-effects") => return match_run(data, Roster::Effects),
         _ => {}
     }
     let maps = data.native_maps().unwrap();

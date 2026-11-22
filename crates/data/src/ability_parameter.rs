@@ -168,9 +168,7 @@ impl ModeledTalent {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::combat_content::{Ability, CombatContent, DamageVariable};
-    use sha2::{Digest, Sha256};
-    use std::path::Path;
+    use crate::combat_content::{Ability, DamageVariable};
 
     #[test]
     fn aoe_damage_operand_resolves_fnv1a_header_and_supplement_amael_c() {
@@ -191,18 +189,15 @@ mod tests {
             .expect("synthetic AoEDamage lookup by FNV-1a header");
         assert_eq!(aoe.header_u32, 2_853_935_461);
         assert_eq!(aoe.ranks, [400., 525., 650.]);
-        if let Some(extra) = std::env::var_os("HALCYON_DATA_EXTRA") {
-            let content = CombatContent::load(Path::new(&extra), &mut Sha256::new())
-                .expect("load HALCYON_DATA_EXTRA combat content");
-            let amael_c = content
-                .ability("Amael", "Ability__Amael__C")
-                .expect("Ability__Amael__C");
-            let loaded = amael_c
-                .damage(DamageOperand::AoEDamage.as_str())
-                .expect("Ability__Amael__C AoEDamage");
-            assert_eq!(loaded.header_u32, 2_853_935_461);
-            assert_eq!(loaded.ranks, [400., 525., 650.]);
-            assert_eq!((loaded.cp_ratio, loaded.wp_ratio), (1.8, 1.5));
-        }
+        let content = crate::GameData::builtin().combat_content();
+        let amael_c = content
+            .ability("Amael", "Ability__Amael__C")
+            .expect("Ability__Amael__C");
+        let loaded = amael_c
+            .damage(DamageOperand::AoEDamage.as_str())
+            .expect("Ability__Amael__C AoEDamage");
+        assert_eq!(loaded.header_u32, 2_853_935_461);
+        assert_eq!(loaded.ranks, [400., 525., 650.]);
+        assert_eq!((loaded.cp_ratio, loaded.wp_ratio), (1.8, 1.5));
     }
 }

@@ -2224,31 +2224,26 @@ mod tests {
         assert_eq!(balances.get("talent_level:ringo_rare"), Some(&1));
         assert_eq!(balances.get("talent_frag:ringo_rare"), Some(&5));
 
-        if let Some(delivery) = std::env::var_os("HALCYON_DELIVERY")
-            && let Ok(gd) = halcyon_data::GameData::load_with_extra(
-                std::path::Path::new(&delivery),
-                std::env::var_os("HALCYON_DATA_EXTRA")
-                    .as_deref()
-                    .map(std::path::Path::new),
-            )
-        {
-            let gd_dir = tempfile::tempdir().unwrap();
-            let mut gd_platform = open_test_platform(gd_dir.path()).await;
-            Platform::configure_game_data(&mut gd_platform, Some(Arc::new(gd))).unwrap();
-            let gd_api = gd_platform.rpc();
-            let (_, _, gd_token, _) = create_session(&gd_api).await;
-            rpc_ok(&gd_api, RpcMethod::OpenRewardChest, (&gd_token, "welcome")).await;
-            rpc_ok(
-                &gd_api,
-                RpcMethod::PurchaseDailyPick,
-                (&gd_token, "daily_pick_1"),
-            )
-            .await;
-            rpc_ok(&gd_api, RpcMethod::UpgradeTalent, (&gd_token, "ringo_rare")).await;
-            let talents = rpc_ok(&gd_api, RpcMethod::GetTalentsData, (&gd_token,)).await;
-            assert_eq!(talents["returnValue"]["ringo_rare"]["level"], 1);
-            assert_eq!(talents["returnValue"]["ringo_rare"]["fragments"], 5);
-        }
+        let gd_dir = tempfile::tempdir().unwrap();
+        let mut gd_platform = open_test_platform(gd_dir.path()).await;
+        Platform::configure_game_data(
+            &mut gd_platform,
+            Some(Arc::clone(halcyon_data::GameData::builtin())),
+        )
+        .unwrap();
+        let gd_api = gd_platform.rpc();
+        let (_, _, gd_token, _) = create_session(&gd_api).await;
+        rpc_ok(&gd_api, RpcMethod::OpenRewardChest, (&gd_token, "welcome")).await;
+        rpc_ok(
+            &gd_api,
+            RpcMethod::PurchaseDailyPick,
+            (&gd_token, "daily_pick_1"),
+        )
+        .await;
+        rpc_ok(&gd_api, RpcMethod::UpgradeTalent, (&gd_token, "ringo_rare")).await;
+        let talents = rpc_ok(&gd_api, RpcMethod::GetTalentsData, (&gd_token,)).await;
+        assert_eq!(talents["returnValue"]["ringo_rare"]["level"], 1);
+        assert_eq!(talents["returnValue"]["ringo_rare"]["fragments"], 5);
 
         // Guild chest & join bonus require membership, then execute cleanly without content.json.
         let unguilded = rpc_raw(

@@ -663,13 +663,10 @@ mod tests {
     use crate::ecs::world::base;
     use halcyon_data::GameData;
     #[test]
-    #[ignore = "requires original delivery and 4.13.4 units_full.json"]
     fn supplemented_solo_minion_kills_distribute_base_gold_and_xp() {
-        let base = std::env::var_os("HALCYON_DELIVERY").unwrap();
-        let extra = std::env::var_os("HALCYON_DATA_EXTRA").unwrap();
-        let data = GameData::load_with_extra(base, Some(std::path::Path::new(&extra))).unwrap();
+        let data = GameData::builtin();
         for solo in [false, true] {
-            let mut w = World::from_data(1, 10, &data).unwrap();
+            let mut w = World::from_data(1, 10, data).unwrap();
             if solo {
                 w.use_solo_mid_lane().unwrap();
             }
@@ -821,7 +818,6 @@ mod tests {
     #[test]
     fn draft_reselection_restores_base_stats_then_applies_growth_once() {
         use halcyon_data::ManifestEntry;
-        use serde_json::Value;
 
         let unit = halcyon_data::Unit {
             name: "Lorelai".into(),
@@ -840,24 +836,15 @@ mod tests {
             shield_per_level: 2.,
             other: Default::default(),
         };
-        let data = GameData {
-            extra: Default::default(),
-            units: vec![unit],
-            items: vec![],
-            manifest: vec![ManifestEntry {
-                name: "*Lorelai*".into(),
-                entity_type_id: 409,
-                pair_index: 0,
-                path: "build://Characters/Hero009/Lorelai.def".into(),
-            }],
-            rules: vec![],
-            official_rules: Value::Null,
-            abilities: vec![],
-            combat_constants: Value::Null,
-            content_digest: String::new(),
-            hero_names: vec!["Lorelai".into()],
-            skin_names: vec![],
-        };
+        let mut data = GameData::default();
+        data.units = vec![unit];
+        data.manifest = vec![ManifestEntry {
+            name: "*Lorelai*".into(),
+            entity_type_id: 409,
+            pair_index: 0,
+            path: "build://Characters/Hero009/Lorelai.def".into(),
+        }];
+        data.hero_names = vec!["Lorelai".into()];
         let mut aral = World::new(1, 6);
         aral.use_six_human_roster().unwrap();
         aral.assign_teams(&[]).unwrap();

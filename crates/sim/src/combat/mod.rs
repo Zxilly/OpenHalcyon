@@ -2028,13 +2028,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the original delivery and optional 4.13.4 server data"]
     fn delivered_ringo_tables_reach_every_learnable_rank() {
-        use std::{env, path::PathBuf};
-        let base = PathBuf::from(env::var_os("HALCYON_DELIVERY").expect("HALCYON_DELIVERY"));
-        let extra = PathBuf::from(env::var_os("HALCYON_DATA_EXTRA").expect("HALCYON_DATA_EXTRA"));
-        let data = GameData::load_with_extra(base, Some(&extra)).unwrap();
-        let w = World::from_data(1, 10, &data).unwrap();
+        let data = GameData::builtin();
+        let w = World::from_data(1, 10, data).unwrap();
         for (skill, costs, seconds, range) in [
             (
                 Skill::Achilles,

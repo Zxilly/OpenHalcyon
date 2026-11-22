@@ -1,0 +1,2972 @@
+[
+ {
+  "id": "BattleRoyale_3v3",
+  "root_label": null,
+  "len": 776,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "ItemStore_Standard_3v3",
+   "Standard_3v3_MinionSettings"
+  ]
+ },
+ {
+  "id": "Blitz_3v3",
+  "root_label": null,
+  "len": 968,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "ItemStore_Standard_3v3",
+   "Blitz_3v3_MinionSettings"
+  ]
+ },
+ {
+  "id": "Blitz_3v3_MinionSettings",
+  "root_label": "",
+  "len": 200,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TankMinion",
+   "TankMinion",
+   "LeadMinion",
+   "RangedMinion"
+  ]
+ },
+ {
+  "id": "Blitz_3v3_Revamp",
+  "root_label": null,
+  "len": 1064,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "Blitz_3v3_Revamp_MinionSettings"
+  ]
+ },
+ {
+  "id": "Blitz_3v3_Revamp_MinionSettings",
+  "root_label": "",
+  "len": 248,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TankMinion",
+   "TankMinion",
+   "TankMinion",
+   "LeadMinion",
+   "RangedMinion"
+  ]
+ },
+ {
+  "id": "BossCamp_BotLeft",
+  "root_label": "Ghostwing_5v5",
+  "len": 408,
+  "parameters": {
+   "__LevelScaling.StartingLevel__": {
+    "type": "int",
+    "value": 1
+   },
+   "__LevelScaling.ScalingStartTime__": {
+    "type": "float",
+    "value": 360.0
+   },
+   "__LevelScaling.ScalingMaxLevel__": {
+    "type": "int",
+    "value": 10
+   },
+   "__LevelScaling.SecondsPerLevel__": {
+    "type": "float",
+    "value": 120.0
+   }
+  },
+  "local_spawns": [
+   {
+    "name": "Spawn1",
+    "local_pos": [
+     -1.0,
+     0.0,
+     1.0
+    ]
+   }
+  ],
+  "entity_refs": []
+ },
+ {
+  "id": "BossCamp_TopRight",
+  "root_label": "Blackclaw_5v5",
+  "len": 408,
+  "parameters": {
+   "__LevelScaling.StartingLevel__": {
+    "type": "int",
+    "value": 1
+   },
+   "__LevelScaling.ScalingStartTime__": {
+    "type": "float",
+    "value": 720.0
+   },
+   "__LevelScaling.ScalingMaxLevel__": {
+    "type": "int",
+    "value": 7
+   },
+   "__LevelScaling.SecondsPerLevel__": {
+    "type": "float",
+    "value": 120.0
+   }
+  },
+  "local_spawns": [
+   {
+    "name": "Spawn1",
+    "local_pos": [
+     1.0,
+     0.0,
+     -1.0
+    ]
+   }
+  ],
+  "entity_refs": []
+ },
+ {
+  "id": "BotLaneVainNode_Left",
+  "root_label": "BotLaneVainNode_Left",
+  "len": 136,
+  "parameters": {},
+  "local_spawns": [
+   {
+    "name": "Spawn1",
+    "local_pos": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   }
+  ],
+  "entity_refs": []
+ },
+ {
+  "id": "BotLaneVainNode_Right",
+  "root_label": "BotLaneVainNode_Right",
+  "len": 136,
+  "parameters": {},
+  "local_spawns": [
+   {
+    "name": "Spawn1",
+    "local_pos": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   }
+  ],
+  "entity_refs": []
+ },
+ {
+  "id": "BuffCampA",
+  "root_label": "BuffCampA",
+  "len": 472,
+  "parameters": {
+   "__LevelScaling.StartingLevel__": {
+    "type": "int",
+    "value": 1
+   },
+   "__LevelScaling.ScalingStartTime__": {
+    "type": "float",
+    "value": 120.0
+   },
+   "__LevelScaling.ScalingMaxLevel__": {
+    "type": "int",
+    "value": 7
+   },
+   "__LevelScaling.SecondsPerLevel__": {
+    "type": "float",
+    "value": 120.0
+   }
+  },
+  "local_spawns": [
+   {
+    "name": "Spawn1",
+    "local_pos": [
+     2.95,
+     0.0,
+     -2.88
+    ]
+   },
+   {
+    "name": "Timer",
+    "local_pos": [
+     2.95,
+     0.0,
+     -2.88
+    ]
+   }
+  ],
+  "entity_refs": []
+ },
+ {
+  "id": "BuffCampB",
+  "root_label": "BuffCampB",
+  "len": 472,
+  "parameters": {
+   "__LevelScaling.StartingLevel__": {
+    "type": "int",
+    "value": 1
+   },
+   "__LevelScaling.ScalingStartTime__": {
+    "type": "float",
+    "value": 120.0
+   },
+   "__LevelScaling.ScalingMaxLevel__": {
+    "type": "int",
+    "value": 7
+   },
+   "__LevelScaling.SecondsPerLevel__": {
+    "type": "float",
+    "value": 120.0
+   }
+  },
+  "local_spawns": [
+   {
+    "name": "Spawn1",
+    "local_pos": [
+     -1.36,
+     0.0,
+     1.68
+    ]
+   },
+   {
+    "name": "Timer",
+    "local_pos": [
+     -1.36,
+     0.0,
+     1.68
+    ]
+   }
+  ],
+  "entity_refs": []
+ },
+ {
+  "id": "DesignTestingGrounds_VainNode",
+  "root_label": "DesignTestingGrounds_VainNode",
+  "len": 152,
+  "parameters": {},
+  "local_spawns": [
+   {
+    "name": "Spawn1",
+    "local_pos": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   }
+  ],
+  "entity_refs": []
+ },
+ {
+  "id": "DesignTestingSettings",
+  "root_label": null,
+  "len": 1304,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "KindredItems",
+   "DesignTestingGrounds_VainNode",
+   "TestDummy",
+   "MovingTarget",
+   "Kinetic_ProjectileSpammer",
+   "Phinn_DoNothing"
+  ]
+ },
+ {
+  "id": "DesignTestingSettings_5v5",
+  "root_label": null,
+  "len": 936,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "KindredItems",
+   "TestDummy"
+  ]
+ },
+ {
+  "id": "Experiment_Aram_Settings",
+  "root_label": null,
+  "len": 2440,
+  "parameters": {},
+  "local_spawns": [
+   {
+    "name": "RTopVainNode",
+    "local_pos": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "name": "RMidVainNode",
+    "local_pos": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "name": "RBotVainNode",
+    "local_pos": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   }
+  ],
+  "entity_refs": [
+   "ItemStore_Standard_5v5",
+   "Standard_5v5_MinionSettings",
+   "TopLaneVainNode_Left",
+   "MidLaneVainNode_Left",
+   "BotLaneVainNode_Left",
+   "TopLaneVainNode_Right",
+   "MidLaneVainNode_Right",
+   "BotLaneVainNode_Right",
+   "LaneMinionSpawnPoint",
+   "LaneMinionSpawnPoint"
+  ]
+ },
+ {
+  "id": "Experiment_HalcyonFold5v5_Settings",
+  "root_label": null,
+  "len": 5144,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "ItemStore_Standard_3v3",
+   "HF_LShop",
+   "HF_RShop",
+   "HF_CenterShop",
+   "HF_CenterBottom",
+   "HF_GoldMinerSpawnPoint",
+   "HF_CenterKraken",
+   "HF_LCrystalMine",
+   "HF_RCrystalMine",
+   "HF_LCampA",
+   "HF_LCampB",
+   "HF_LCampC",
+   "HF_LCampD",
+   "HF_RCampA",
+   "HF_RCampB",
+   "HF_RCampC",
+   "HF_RCampD",
+   "HF_LaneMinionSpawnPoint",
+   "HF_LaneMinionSpawnPoint"
+  ]
+ },
+ {
+  "id": "Experiment_LanceBall_Settings",
+  "root_label": null,
+  "len": 680,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "KindredItems"
+  ]
+ },
+ {
+  "id": "Experiment_OneForAll_Settings",
+  "root_label": null,
+  "len": 5352,
+  "parameters": {},
+  "local_spawns": [
+   {
+    "name": "RTopVainNode",
+    "local_pos": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "name": "RMidVainNode",
+    "local_pos": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "name": "RBotVainNode",
+    "local_pos": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   }
+  ],
+  "entity_refs": [
+   "ItemStore_Standard_5v5",
+   "Standard_5v5_MinionSettings",
+   "NeutralCampA",
+   "BuffCampA",
+   "NeutralCampB",
+   "BuffCampB",
+   "NeutralCampD",
+   "NeutralCampC",
+   "TopLaneVainNode_Left",
+   "MidLaneVainNode_Left",
+   "BotLaneVainNode_Left",
+   "TopLaneVainNode_Right",
+   "MidLaneVainNode_Right",
+   "BotLaneVainNode_Right",
+   "BossCamp_BotLeft",
+   "BossCamp_TopRight",
+   "LaneMinionSpawnPoint",
+   "LaneMinionSpawnPoint",
+   "LaneMinionSpawnPoint",
+   "LaneMinionSpawnPoint",
+   "LaneMinionSpawnPoint",
+   "LaneMinionSpawnPoint"
+  ]
+ },
+ {
+  "id": "GameMode_5v5_AllBots",
+  "root_label": null,
+  "len": 296,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TestingGrounds_5v5",
+   "Standard_5v5"
+  ]
+ },
+ {
+  "id": "GameMode_5v5_Base",
+  "root_label": null,
+  "len": 280,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TestingGrounds_5v5",
+   "Standard_5v5"
+  ]
+ },
+ {
+  "id": "GameMode_5v5_Casual",
+  "root_label": null,
+  "len": 392,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TestingGrounds_5v5",
+   "Standard_5v5"
+  ]
+ },
+ {
+  "id": "GameMode_5v5_CoopBots",
+  "root_label": null,
+  "len": 296,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TestingGrounds_5v5",
+   "Standard_5v5"
+  ]
+ },
+ {
+  "id": "GameMode_5v5_HiddenBots",
+  "root_label": null,
+  "len": 312,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TestingGrounds_5v5",
+   "Standard_5v5"
+  ]
+ },
+ {
+  "id": "GameMode_5v5_MapViewer_Private",
+  "root_label": null,
+  "len": 424,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "MapViewer_5v5",
+   "MapViewer_5v5_GameplaySettings"
+  ]
+ },
+ {
+  "id": "GameMode_5v5_OneForAll",
+  "root_label": null,
+  "len": 440,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TestingGrounds_5v5",
+   "Experiment_OneForAll_Settings"
+  ]
+ },
+ {
+  "id": "GameMode_5v5_Practice",
+  "root_label": null,
+  "len": 376,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TestingGrounds_5v5",
+   "Practice_5v5"
+  ]
+ },
+ {
+  "id": "GameMode_5v5_Private",
+  "root_label": null,
+  "len": 408,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TestingGrounds_5v5",
+   "Standard_5v5"
+  ]
+ },
+ {
+  "id": "GameMode_5v5_PrivateBots",
+  "root_label": null,
+  "len": 424,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TestingGrounds_5v5",
+   "Standard_5v5"
+  ]
+ },
+ {
+  "id": "GameMode_5v5_PrivateDraft",
+  "root_label": null,
+  "len": 424,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TestingGrounds_5v5",
+   "Standard_5v5"
+  ]
+ },
+ {
+  "id": "GameMode_5v5_Ranked",
+  "root_label": null,
+  "len": 392,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TestingGrounds_5v5",
+   "Standard_5v5"
+  ]
+ },
+ {
+  "id": "GameMode_5v5_SoloBots",
+  "root_label": null,
+  "len": 296,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TestingGrounds_5v5",
+   "Standard_5v5"
+  ]
+ },
+ {
+  "id": "GameMode_Aral_AllBots",
+  "root_label": null,
+  "len": 296,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TestingGrounds_ARAL",
+   "BattleRoyale_3v3"
+  ]
+ },
+ {
+  "id": "GameMode_Aral_Base",
+  "root_label": null,
+  "len": 280,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TestingGrounds_ARAL",
+   "BattleRoyale_3v3"
+  ]
+ },
+ {
+  "id": "GameMode_Aral_Casual",
+  "root_label": null,
+  "len": 392,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TestingGrounds_ARAL",
+   "BattleRoyale_3v3"
+  ]
+ },
+ {
+  "id": "GameMode_Aral_CoopBots",
+  "root_label": null,
+  "len": 296,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TestingGrounds_ARAL",
+   "BattleRoyale_3v3"
+  ]
+ },
+ {
+  "id": "GameMode_Aral_HiddenBots",
+  "root_label": null,
+  "len": 312,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TestingGrounds_ARAL",
+   "BattleRoyale_3v3"
+  ]
+ },
+ {
+  "id": "GameMode_Aral_Private",
+  "root_label": null,
+  "len": 408,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TestingGrounds_ARAL",
+   "BattleRoyale_3v3"
+  ]
+ },
+ {
+  "id": "GameMode_Aral_PrivateBots",
+  "root_label": null,
+  "len": 424,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TestingGrounds_ARAL",
+   "BattleRoyale_3v3"
+  ]
+ },
+ {
+  "id": "GameMode_Aral_SoloBots",
+  "root_label": null,
+  "len": 312,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TestingGrounds_ARAL",
+   "BattleRoyale_3v3"
+  ]
+ },
+ {
+  "id": "GameMode_Aram_Casual",
+  "root_label": null,
+  "len": 408,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "Experiment_Aram_Level",
+   "Experiment_Aram_Settings"
+  ]
+ },
+ {
+  "id": "GameMode_Blitz_Base",
+  "root_label": null,
+  "len": 264,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TestingGrounds_Blitz",
+   "Blitz_3v3"
+  ]
+ },
+ {
+  "id": "GameMode_Blitz_CoopBots",
+  "root_label": null,
+  "len": 296,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TestingGrounds_Blitz",
+   "Blitz_3v3"
+  ]
+ },
+ {
+  "id": "GameMode_Blitz_HiddenBots",
+  "root_label": null,
+  "len": 296,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TestingGrounds_Blitz",
+   "Blitz_3v3"
+  ]
+ },
+ {
+  "id": "GameMode_Blitz_Private",
+  "root_label": null,
+  "len": 408,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TestingGrounds_Blitz",
+   "Blitz_3v3"
+  ]
+ },
+ {
+  "id": "GameMode_Blitz_PrivateBots",
+  "root_label": null,
+  "len": 392,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TestingGrounds_Blitz",
+   "Blitz_3v3"
+  ]
+ },
+ {
+  "id": "GameMode_Blitz_Pure",
+  "root_label": null,
+  "len": 392,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TestingGrounds_Blitz",
+   "Blitz_3v3"
+  ]
+ },
+ {
+  "id": "GameMode_Blitz_Ranked",
+  "root_label": null,
+  "len": 392,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TestingGrounds_Blitz",
+   "Blitz_3v3"
+  ]
+ },
+ {
+  "id": "GameMode_Blitz_Revamp",
+  "root_label": null,
+  "len": 408,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "Blitz_Revamp_Level",
+   "Blitz_3v3_Revamp"
+  ]
+ },
+ {
+  "id": "GameMode_Blitz_Revamp_Private",
+  "root_label": null,
+  "len": 440,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "Blitz_Revamp_Level",
+   "Blitz_3v3_Revamp"
+  ]
+ },
+ {
+  "id": "GameMode_Blitz_SoloBots",
+  "root_label": null,
+  "len": 296,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TestingGrounds_Blitz",
+   "Blitz_3v3"
+  ]
+ },
+ {
+  "id": "GameMode_DevOnly_DesignTestingGrounds",
+  "root_label": null,
+  "len": 312,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "DesignTestingGrounds",
+   "DesignTestingSettings"
+  ]
+ },
+ {
+  "id": "GameMode_DevOnly_DesignTestingGrounds_5v5",
+  "root_label": null,
+  "len": 328,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "DesignTestingGrounds_5v5",
+   "DesignTestingSettings_5v5"
+  ]
+ },
+ {
+  "id": "GameMode_Experiment_Aram",
+  "root_label": null,
+  "len": 408,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "Experiment_Aram_Level",
+   "Experiment_Aram_Settings"
+  ]
+ },
+ {
+  "id": "GameMode_Experiment_HalcyonFold5v5",
+  "root_label": null,
+  "len": 440,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "Experiment_HalcyonFold5v5_Level",
+   "Experiment_HalcyonFold5v5_Settings"
+  ]
+ },
+ {
+  "id": "GameMode_Experiment_LanceBall",
+  "root_label": null,
+  "len": 328,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "Experiment_LanceBall_Level",
+   "Experiment_LanceBall_Settings"
+  ]
+ },
+ {
+  "id": "GameMode_Experiment_OneForAll",
+  "root_label": null,
+  "len": 440,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TestingGrounds_5v5",
+   "Experiment_OneForAll_Settings"
+  ]
+ },
+ {
+  "id": "GameMode_Experiment_UltimateBravery",
+  "root_label": null,
+  "len": 440,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TestingGrounds_5v5",
+   "Standard_5v5"
+  ]
+ },
+ {
+  "id": "GameMode_HF_AllBots",
+  "root_label": null,
+  "len": 296,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TestingGrounds_HF",
+   "Standard_HF"
+  ]
+ },
+ {
+  "id": "GameMode_HF_Base",
+  "root_label": null,
+  "len": 264,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TestingGrounds_HF",
+   "Standard_HF"
+  ]
+ },
+ {
+  "id": "GameMode_HF_Casual",
+  "root_label": null,
+  "len": 376,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TestingGrounds_HF",
+   "Standard_HF"
+  ]
+ },
+ {
+  "id": "GameMode_HF_CoopBots",
+  "root_label": null,
+  "len": 280,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TestingGrounds_HF",
+   "Standard_HF"
+  ]
+ },
+ {
+  "id": "GameMode_HF_HiddenBots",
+  "root_label": null,
+  "len": 296,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TestingGrounds_HF",
+   "Standard_HF"
+  ]
+ },
+ {
+  "id": "GameMode_HF_Practice",
+  "root_label": null,
+  "len": 376,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TestingGrounds_HF",
+   "PracticeMode"
+  ]
+ },
+ {
+  "id": "GameMode_HF_Private",
+  "root_label": null,
+  "len": 392,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TestingGrounds_HF",
+   "Standard_HF"
+  ]
+ },
+ {
+  "id": "GameMode_HF_PrivateBots",
+  "root_label": null,
+  "len": 408,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TestingGrounds_HF",
+   "Standard_HF"
+  ]
+ },
+ {
+  "id": "GameMode_HF_PrivateDraft",
+  "root_label": null,
+  "len": 408,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TestingGrounds_HF",
+   "Standard_HF"
+  ]
+ },
+ {
+  "id": "GameMode_HF_Ranked",
+  "root_label": null,
+  "len": 376,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TestingGrounds_HF",
+   "Standard_HF"
+  ]
+ },
+ {
+  "id": "GameMode_HF_SoloBots",
+  "root_label": null,
+  "len": 280,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TestingGrounds_HF",
+   "Standard_HF"
+  ]
+ },
+ {
+  "id": "GameMode_Horde_Casual",
+  "root_label": null,
+  "len": 376,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TestingGrounds_HF",
+   "Horde"
+  ]
+ },
+ {
+  "id": "GameMode_Horde_Private",
+  "root_label": null,
+  "len": 408,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TestingGrounds_HF",
+   "Horde"
+  ]
+ },
+ {
+  "id": "GameMode_PVE_KrakenRaidBoss",
+  "root_label": null,
+  "len": 312,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "Level_KrakenRaidBoss",
+   "GameplaySettings_KrakenRaidBoss"
+  ]
+ },
+ {
+  "id": "GameMode_Rumble_Casual",
+  "root_label": null,
+  "len": 424,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "Experiment_HalcyonFold5v5_Level",
+   "Experiment_HalcyonFold5v5_Settings"
+  ]
+ },
+ {
+  "id": "GameMode_Tutorial_Tutorial01",
+  "root_label": null,
+  "len": 296,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TutorialLevel1",
+   "Tutorial01"
+  ]
+ },
+ {
+  "id": "GameMode_Tutorial_Tutorial01_Joystick",
+  "root_label": null,
+  "len": 312,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TutorialLevel1_Joystick",
+   "Tutorial01_Joystick"
+  ]
+ },
+ {
+  "id": "GameMode_Tutorial_Tutorial02",
+  "root_label": null,
+  "len": 296,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TutorialLevel2",
+   "Tutorial02"
+  ]
+ },
+ {
+  "id": "GameMode_Tutorial_Tutorial02_Joystick",
+  "root_label": null,
+  "len": 312,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TutorialLevel2_Joystick",
+   "Tutorial02_Joystick"
+  ]
+ },
+ {
+  "id": "GameMode_Tutorial_Tutorial05_5v5",
+  "root_label": null,
+  "len": 312,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TutorialLevel5_5v5",
+   "Tutorial05_5v5"
+  ]
+ },
+ {
+  "id": "GameplaySettings_KrakenRaidBoss",
+  "root_label": null,
+  "len": 584,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "ItemStore_Standard_3v3",
+   "Standard_3v3_MinionSettings"
+  ]
+ },
+ {
+  "id": "GenericCamp_Flag_Hostile",
+  "root_label": null,
+  "len": 1352,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": []
+ },
+ {
+  "id": "GenericCamp_Flag_Neutral",
+  "root_label": null,
+  "len": 1352,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": []
+ },
+ {
+  "id": "GenericCamp_Kraken_Hostile",
+  "root_label": null,
+  "len": 1352,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": []
+ },
+ {
+  "id": "GenericCamp_Kraken_Neutral",
+  "root_label": null,
+  "len": 1352,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": []
+ },
+ {
+  "id": "HF_5v5_MinionSettings",
+  "root_label": "",
+  "len": 200,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TankMinion",
+   "TankMinion",
+   "LeadMinion",
+   "RangedMinion"
+  ]
+ },
+ {
+  "id": "HF_BaseTurret",
+  "root_label": null,
+  "len": 5864,
+  "parameters": {
+   "headWobbleA_bnd": {
+    "type": "int",
+    "value": 6646882
+   },
+   "turret_bnd": {
+    "type": "int",
+    "value": 7566177
+   }
+  },
+  "local_spawns": [],
+  "entity_refs": []
+ },
+ {
+  "id": "HF_BigBear",
+  "root_label": null,
+  "len": 3336,
+  "parameters": {
+   "spineC_bnd": {
+    "type": "int",
+    "value": 7566177
+   }
+  },
+  "local_spawns": [],
+  "entity_refs": []
+ },
+ {
+  "id": "HF_CenterBottom",
+  "root_label": "HF_CenterBottom",
+  "len": 488,
+  "parameters": {
+   "__LevelScaling.StartingLevel__": {
+    "type": "int",
+    "value": 1
+   },
+   "__LevelScaling.ScalingStartTime__": {
+    "type": "float",
+    "value": 0.0
+   },
+   "__LevelScaling.ScalingMaxLevel__": {
+    "type": "int",
+    "value": 12
+   },
+   "__LevelScaling.SecondsPerLevel__": {
+    "type": "float",
+    "value": 120.0
+   }
+  },
+  "local_spawns": [
+   {
+    "name": "Spawn1",
+    "local_pos": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "name": "Timer",
+    "local_pos": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   }
+  ],
+  "entity_refs": []
+ },
+ {
+  "id": "HF_CenterKraken",
+  "root_label": "HF_CenterKraken",
+  "len": 488,
+  "parameters": {
+   "__LevelScaling.StartingLevel__": {
+    "type": "int",
+    "value": 1
+   },
+   "__LevelScaling.ScalingStartTime__": {
+    "type": "float",
+    "value": 0.0
+   },
+   "__LevelScaling.ScalingMaxLevel__": {
+    "type": "int",
+    "value": 12
+   },
+   "__LevelScaling.SecondsPerLevel__": {
+    "type": "float",
+    "value": 120.0
+   }
+  },
+  "local_spawns": [
+   {
+    "name": "Spawn1",
+    "local_pos": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "name": "Timer",
+    "local_pos": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   }
+  ],
+  "entity_refs": []
+ },
+ {
+  "id": "HF_CenterShop",
+  "root_label": "HF_CenterShop",
+  "len": 200,
+  "parameters": {},
+  "local_spawns": [
+   {
+    "name": "Spawn1",
+    "local_pos": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "name": "Timer",
+    "local_pos": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   }
+  ],
+  "entity_refs": []
+ },
+ {
+  "id": "HF_CrystalMiner",
+  "root_label": null,
+  "len": 4392,
+  "parameters": {
+   "build://Characters/JungleMinion/Art/jungleMinion.mine_fidget01.anim": {
+    "type": "int",
+    "value": 1
+   },
+   "spineC_bnd": {
+    "type": "int",
+    "value": 7566177
+   }
+  },
+  "local_spawns": [],
+  "entity_refs": []
+ },
+ {
+  "id": "HF_ElderTreant",
+  "root_label": null,
+  "len": 5992,
+  "parameters": {
+   "build://Characters/JungleHeal/Art/jungleHeal.fidget01.anim": {
+    "type": "int",
+    "value": 1
+   },
+   "build://Characters/JungleHeal/Art/jungleHeal.fidget02.anim": {
+    "type": "int",
+    "value": 1
+   },
+   "build://Characters/JungleHeal/Art/jungleHeal.fidget03.anim": {
+    "type": "int",
+    "value": 1
+   },
+   "build://Characters/JungleHeal/Art/jungleHeal.attack01.anim": {
+    "type": "int",
+    "value": 1
+   },
+   "spineB_bnd": {
+    "type": "int",
+    "value": 7566177
+   }
+  },
+  "local_spawns": [],
+  "entity_refs": []
+ },
+ {
+  "id": "HF_GoldMiner",
+  "root_label": null,
+  "len": 4184,
+  "parameters": {
+   "build://Characters/JungleMinion/Art/jungleMinion.mine_fidget01.anim": {
+    "type": "int",
+    "value": 1
+   },
+   "spineC_bnd": {
+    "type": "int",
+    "value": 7566177
+   }
+  },
+  "local_spawns": [],
+  "entity_refs": []
+ },
+ {
+  "id": "HF_GoldMinerSpawnPoint",
+  "root_label": "HF_GoldMinerSpawnPoint",
+  "len": 616,
+  "parameters": {
+   "StartingGold": {
+    "type": "float",
+    "value": 50.0
+   },
+   "GoldPerSecond": {
+    "type": "float",
+    "value": 2.5
+   },
+   "GoldCap": {
+    "type": "float",
+    "value": 400.0
+   },
+   "__LevelScaling.StartingLevel__": {
+    "type": "int",
+    "value": 1
+   },
+   "__LevelScaling.ScalingStartTime__": {
+    "type": "float",
+    "value": 0.0
+   },
+   "__LevelScaling.ScalingMaxLevel__": {
+    "type": "int",
+    "value": 12
+   },
+   "__LevelScaling.SecondsPerLevel__": {
+    "type": "float",
+    "value": 120.0
+   }
+  },
+  "local_spawns": [
+   {
+    "name": "Spawn1",
+    "local_pos": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "name": "Timer",
+    "local_pos": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   }
+  ],
+  "entity_refs": []
+ },
+ {
+  "id": "HF_Kraken_Captured",
+  "root_label": null,
+  "len": 5192,
+  "parameters": {
+   "spineC_bnd": {
+    "type": "int",
+    "value": 7566177
+   }
+  },
+  "local_spawns": [],
+  "entity_refs": [
+   "DesignTestingGrounds_5v5"
+  ]
+ },
+ {
+  "id": "HF_Kraken_Jungle",
+  "root_label": null,
+  "len": 4472,
+  "parameters": {
+   "spineC_bnd": {
+    "type": "int",
+    "value": 7566177
+   }
+  },
+  "local_spawns": [],
+  "entity_refs": []
+ },
+ {
+  "id": "HF_LCampA",
+  "root_label": "HF_LCampA",
+  "len": 472,
+  "parameters": {
+   "__LevelScaling.StartingLevel__": {
+    "type": "int",
+    "value": 1
+   },
+   "__LevelScaling.ScalingStartTime__": {
+    "type": "float",
+    "value": 0.0
+   },
+   "__LevelScaling.ScalingMaxLevel__": {
+    "type": "int",
+    "value": 7
+   },
+   "__LevelScaling.SecondsPerLevel__": {
+    "type": "float",
+    "value": 120.0
+   }
+  },
+  "local_spawns": [
+   {
+    "name": "Spawn1",
+    "local_pos": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "name": "Timer",
+    "local_pos": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   }
+  ],
+  "entity_refs": []
+ },
+ {
+  "id": "HF_LCampB",
+  "root_label": "HF_LCampB",
+  "len": 536,
+  "parameters": {
+   "__LevelScaling.StartingLevel__": {
+    "type": "int",
+    "value": 1
+   },
+   "__LevelScaling.ScalingStartTime__": {
+    "type": "float",
+    "value": 0.0
+   },
+   "__LevelScaling.ScalingMaxLevel__": {
+    "type": "int",
+    "value": 7
+   },
+   "__LevelScaling.SecondsPerLevel__": {
+    "type": "float",
+    "value": 120.0
+   }
+  },
+  "local_spawns": [
+   {
+    "name": "Spawn1",
+    "local_pos": [
+     -1.11,
+     0.0,
+     0.32
+    ]
+   },
+   {
+    "name": "Spawn2",
+    "local_pos": [
+     1.0,
+     0.0,
+     -0.8
+    ]
+   },
+   {
+    "name": "Timer",
+    "local_pos": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   }
+  ],
+  "entity_refs": []
+ },
+ {
+  "id": "HF_LCampC",
+  "root_label": "HF_LCampC",
+  "len": 472,
+  "parameters": {
+   "__LevelScaling.StartingLevel__": {
+    "type": "int",
+    "value": 1
+   },
+   "__LevelScaling.ScalingStartTime__": {
+    "type": "float",
+    "value": 0.0
+   },
+   "__LevelScaling.ScalingMaxLevel__": {
+    "type": "int",
+    "value": 7
+   },
+   "__LevelScaling.SecondsPerLevel__": {
+    "type": "float",
+    "value": 120.0
+   }
+  },
+  "local_spawns": [
+   {
+    "name": "Spawn1",
+    "local_pos": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "name": "Timer",
+    "local_pos": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   }
+  ],
+  "entity_refs": []
+ },
+ {
+  "id": "HF_LCampD",
+  "root_label": "HF_LCampD",
+  "len": 536,
+  "parameters": {
+   "__LevelScaling.StartingLevel__": {
+    "type": "int",
+    "value": 1
+   },
+   "__LevelScaling.ScalingStartTime__": {
+    "type": "float",
+    "value": 0.0
+   },
+   "__LevelScaling.ScalingMaxLevel__": {
+    "type": "int",
+    "value": 7
+   },
+   "__LevelScaling.SecondsPerLevel__": {
+    "type": "float",
+    "value": 120.0
+   }
+  },
+  "local_spawns": [
+   {
+    "name": "Spawn1",
+    "local_pos": [
+     -0.93,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "name": "Spawn2",
+    "local_pos": [
+     0.96,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "name": "Timer",
+    "local_pos": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   }
+  ],
+  "entity_refs": []
+ },
+ {
+  "id": "HF_LCrystalMine",
+  "root_label": "HF_LCrystalMine",
+  "len": 488,
+  "parameters": {
+   "__LevelScaling.StartingLevel__": {
+    "type": "int",
+    "value": 1
+   },
+   "__LevelScaling.ScalingStartTime__": {
+    "type": "float",
+    "value": 0.0
+   },
+   "__LevelScaling.ScalingMaxLevel__": {
+    "type": "int",
+    "value": 12
+   },
+   "__LevelScaling.SecondsPerLevel__": {
+    "type": "float",
+    "value": 120.0
+   }
+  },
+  "local_spawns": [
+   {
+    "name": "Spawn1",
+    "local_pos": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "name": "Timer",
+    "local_pos": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   }
+  ],
+  "entity_refs": []
+ },
+ {
+  "id": "HF_LShop",
+  "root_label": "HF_LShop",
+  "len": 200,
+  "parameters": {},
+  "local_spawns": [
+   {
+    "name": "Spawn1",
+    "local_pos": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "name": "Timer",
+    "local_pos": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   }
+  ],
+  "entity_refs": []
+ },
+ {
+  "id": "HF_LaneMinionSpawnPoint",
+  "root_label": "HF_LaneMinionSpawnPoint",
+  "len": 408,
+  "parameters": {
+   "PathIndex": {
+    "type": "int",
+    "value": 0
+   },
+   "__LevelScaling.StartingLevel__": {
+    "type": "int",
+    "value": 1
+   },
+   "__LevelScaling.ScalingStartTime__": {
+    "type": "float",
+    "value": 0.0
+   },
+   "__LevelScaling.ScalingMaxLevel__": {
+    "type": "int",
+    "value": 12
+   },
+   "__LevelScaling.SecondsPerLevel__": {
+    "type": "float",
+    "value": 120.0
+   }
+  },
+  "local_spawns": [],
+  "entity_refs": []
+ },
+ {
+  "id": "HF_MiddleTurret",
+  "root_label": null,
+  "len": 5864,
+  "parameters": {
+   "headWobbleA_bnd": {
+    "type": "int",
+    "value": 6646882
+   },
+   "turret_bnd": {
+    "type": "int",
+    "value": 7566177
+   }
+  },
+  "local_spawns": [],
+  "entity_refs": []
+ },
+ {
+  "id": "HF_Minion_Captain",
+  "root_label": null,
+  "len": 3416,
+  "parameters": {
+   "build://Characters/LeadMinion/Art/leadMinion.run_alt.anim": {
+    "type": "int",
+    "value": 1
+   },
+   "spineC_bnd": {
+    "type": "int",
+    "value": 7566177
+   }
+  },
+  "local_spawns": [],
+  "entity_refs": []
+ },
+ {
+  "id": "HF_Minion_Melee",
+  "root_label": null,
+  "len": 3864,
+  "parameters": {
+   "build://Characters/Minion/Art/minion.MeleeRun02.anim": {
+    "type": "int",
+    "value": 1
+   },
+   "build://Characters/Minion/Art/minion.MeleeDeath02.anim": {
+    "type": "int",
+    "value": 1
+   },
+   "spineD_bnd": {
+    "type": "int",
+    "value": 7566177
+   }
+  },
+  "local_spawns": [],
+  "entity_refs": []
+ },
+ {
+  "id": "HF_Minion_Range",
+  "root_label": null,
+  "len": 3480,
+  "parameters": {
+   "build://Characters/Minion/Art/minion.RangeRun02.anim": {
+    "type": "int",
+    "value": 1
+   },
+   "build://Characters/Minion/Art/minion.RangeRun03.anim": {
+    "type": "int",
+    "value": 1
+   },
+   "build://Characters/Minion/Art/minion.RangeDeath02.anim": {
+    "type": "int",
+    "value": 1
+   },
+   "spineD_bnd": {
+    "type": "int",
+    "value": 7566177
+   }
+  },
+  "local_spawns": [],
+  "entity_refs": []
+ },
+ {
+  "id": "HF_Minion_Siege",
+  "root_label": null,
+  "len": 3336,
+  "parameters": {
+   "build://Characters/LeadMinion/Art/leadMinion.run_alt.anim": {
+    "type": "int",
+    "value": 1
+   },
+   "spineC_bnd": {
+    "type": "int",
+    "value": 7566177
+   }
+  },
+  "local_spawns": [],
+  "entity_refs": []
+ },
+ {
+  "id": "HF_OuterTurret",
+  "root_label": null,
+  "len": 5864,
+  "parameters": {
+   "headWobbleA_bnd": {
+    "type": "int",
+    "value": 6646882
+   },
+   "turret_bnd": {
+    "type": "int",
+    "value": 7566177
+   }
+  },
+  "local_spawns": [],
+  "entity_refs": []
+ },
+ {
+  "id": "HF_RCampA",
+  "root_label": "HF_RCampA",
+  "len": 472,
+  "parameters": {
+   "__LevelScaling.StartingLevel__": {
+    "type": "int",
+    "value": 1
+   },
+   "__LevelScaling.ScalingStartTime__": {
+    "type": "float",
+    "value": 0.0
+   },
+   "__LevelScaling.ScalingMaxLevel__": {
+    "type": "int",
+    "value": 7
+   },
+   "__LevelScaling.SecondsPerLevel__": {
+    "type": "float",
+    "value": 120.0
+   }
+  },
+  "local_spawns": [
+   {
+    "name": "Spawn1",
+    "local_pos": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "name": "Timer",
+    "local_pos": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   }
+  ],
+  "entity_refs": []
+ },
+ {
+  "id": "HF_RCampB",
+  "root_label": "HF_RCampB",
+  "len": 536,
+  "parameters": {
+   "__LevelScaling.StartingLevel__": {
+    "type": "int",
+    "value": 1
+   },
+   "__LevelScaling.ScalingStartTime__": {
+    "type": "float",
+    "value": 0.0
+   },
+   "__LevelScaling.ScalingMaxLevel__": {
+    "type": "int",
+    "value": 7
+   },
+   "__LevelScaling.SecondsPerLevel__": {
+    "type": "float",
+    "value": 120.0
+   }
+  },
+  "local_spawns": [
+   {
+    "name": "Spawn1",
+    "local_pos": [
+     -1.11,
+     0.0,
+     -0.32
+    ]
+   },
+   {
+    "name": "Spawn2",
+    "local_pos": [
+     1.0,
+     0.0,
+     0.8
+    ]
+   },
+   {
+    "name": "Timer",
+    "local_pos": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   }
+  ],
+  "entity_refs": []
+ },
+ {
+  "id": "HF_RCampC",
+  "root_label": "HF_RCampC",
+  "len": 472,
+  "parameters": {
+   "__LevelScaling.StartingLevel__": {
+    "type": "int",
+    "value": 1
+   },
+   "__LevelScaling.ScalingStartTime__": {
+    "type": "float",
+    "value": 0.0
+   },
+   "__LevelScaling.ScalingMaxLevel__": {
+    "type": "int",
+    "value": 7
+   },
+   "__LevelScaling.SecondsPerLevel__": {
+    "type": "float",
+    "value": 120.0
+   }
+  },
+  "local_spawns": [
+   {
+    "name": "Spawn1",
+    "local_pos": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "name": "Timer",
+    "local_pos": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   }
+  ],
+  "entity_refs": []
+ },
+ {
+  "id": "HF_RCampD",
+  "root_label": "HF_RCampD",
+  "len": 536,
+  "parameters": {
+   "__LevelScaling.StartingLevel__": {
+    "type": "int",
+    "value": 1
+   },
+   "__LevelScaling.ScalingStartTime__": {
+    "type": "float",
+    "value": 0.0
+   },
+   "__LevelScaling.ScalingMaxLevel__": {
+    "type": "int",
+    "value": 7
+   },
+   "__LevelScaling.SecondsPerLevel__": {
+    "type": "float",
+    "value": 120.0
+   }
+  },
+  "local_spawns": [
+   {
+    "name": "Spawn1",
+    "local_pos": [
+     -0.745,
+     0.0,
+     -0.72
+    ]
+   },
+   {
+    "name": "Spawn2",
+    "local_pos": [
+     0.745,
+     0.0,
+     0.72
+    ]
+   },
+   {
+    "name": "Timer",
+    "local_pos": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   }
+  ],
+  "entity_refs": []
+ },
+ {
+  "id": "HF_RCrystalMine",
+  "root_label": "HF_RCrystalMine",
+  "len": 488,
+  "parameters": {
+   "__LevelScaling.StartingLevel__": {
+    "type": "int",
+    "value": 1
+   },
+   "__LevelScaling.ScalingStartTime__": {
+    "type": "float",
+    "value": 0.0
+   },
+   "__LevelScaling.ScalingMaxLevel__": {
+    "type": "int",
+    "value": 12
+   },
+   "__LevelScaling.SecondsPerLevel__": {
+    "type": "float",
+    "value": 120.0
+   }
+  },
+  "local_spawns": [
+   {
+    "name": "Spawn1",
+    "local_pos": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "name": "Timer",
+    "local_pos": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   }
+  ],
+  "entity_refs": []
+ },
+ {
+  "id": "HF_RShop",
+  "root_label": "HF_RShop",
+  "len": 200,
+  "parameters": {},
+  "local_spawns": [
+   {
+    "name": "Spawn1",
+    "local_pos": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "name": "Timer",
+    "local_pos": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   }
+  ],
+  "entity_refs": []
+ },
+ {
+  "id": "HF_SmallBear",
+  "root_label": null,
+  "len": 3336,
+  "parameters": {
+   "spineC_bnd": {
+    "type": "int",
+    "value": 7566177
+   }
+  },
+  "local_spawns": [],
+  "entity_refs": []
+ },
+ {
+  "id": "HF_Treant",
+  "root_label": null,
+  "len": 5976,
+  "parameters": {
+   "build://Characters/JungleHeal/Art/jungleHeal.fidget01.anim": {
+    "type": "int",
+    "value": 1
+   },
+   "build://Characters/JungleHeal/Art/jungleHeal.fidget02.anim": {
+    "type": "int",
+    "value": 1
+   },
+   "build://Characters/JungleHeal/Art/jungleHeal.fidget03.anim": {
+    "type": "int",
+    "value": 1
+   },
+   "build://Characters/JungleHeal/Art/jungleHeal.attack01.anim": {
+    "type": "int",
+    "value": 1
+   },
+   "spineB_bnd": {
+    "type": "int",
+    "value": 7566177
+   }
+  },
+  "local_spawns": [],
+  "entity_refs": []
+ },
+ {
+  "id": "HF_VainTurret",
+  "root_label": null,
+  "len": 5864,
+  "parameters": {
+   "headWobbleA_bnd": {
+    "type": "int",
+    "value": 6646882
+   },
+   "turret_bnd": {
+    "type": "int",
+    "value": 7566177
+   }
+  },
+  "local_spawns": [],
+  "entity_refs": []
+ },
+ {
+  "id": "ItemStore_Blitz_3v3_Revamp",
+  "root_label": "",
+  "len": 3576,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "Item_Cheater",
+   "Item_CheaterLethal",
+   "Item_VideoHelper",
+   "Item_CheaterImmortality",
+   "Item_RefundAbilityPoint",
+   "Item_GetRidOfGold",
+   "Item_Boombox",
+   "Item_WeaponBlade",
+   "Item_BookOfEulogies",
+   "Item_SwiftShooter",
+   "Item_MinionsFoot",
+   "Item_HeavySteel",
+   "Item_SixSins",
+   "Item_BarbedNeedle",
+   "Item_PiercingSpear",
+   "Item_BlazingSalvo",
+   "Item_LuckyStrike",
+   "Item_Sorrowblade",
+   "Item_SerpentMask",
+   "Item_Spellsword",
+   "Item_PoisonedShiv",
+   "Item_BreakingPoint",
+   "Item_TensionBow",
+   "Item_Bonesaw",
+   "Item_TornadoTrigger",
+   "Item_TyrantsMonocle",
+   "Item_CrystalBit",
+   "Item_EnergyBattery",
+   "Item_Hourglass",
+   "Item_HeavyPrism",
+   "Item_EclipsePrism",
+   "Item_PiercingShard",
+   "Item_VoidBattery",
+   "Item_Chronograph",
+   "Item_Shatterglass",
+   "Item_Spellfire",
+   "Item_Frostburn",
+   "Item_DragonsEye",
+   "Item_Clockwork",
+   "Item_BrokenMyth",
+   "Item_EveOfHarvest",
+   "Item_Aftershock",
+   "Item_AlternatingCurrent",
+   "Item_Oakheart",
+   "Item_LightShield",
+   "Item_LightArmor",
+   "Item_Lifespring",
+   "Item_ReflexBlock",
+   "Item_Dragonheart",
+   "Item_ProtectorContract",
+   "Item_KineticShield",
+   "Item_Warmail",
+   "Item_CoatOfPlates",
+   "Item_Pulseweave",
+   "Item_FountainOfRenewal",
+   "Item_Crucible",
+   "Item_SeraphicShell",
+   "Item_Aegis",
+   "Item_CapacitorPlate",
+   "Item_RooksDecree",
+   "Item_SlumberingHusk",
+   "Item_MetalJacket",
+   "Item_AtlasPauldron",
+   "Item_SprintBoots",
+   "Item_TravelBoots",
+   "Item_DragonbloodContract",
+   "Item_JourneyBoots",
+   "Item_WarTreads",
+   "Item_HalcyonChargers",
+   "Item_Shiversteel",
+   "Item_LevelCandy",
+   "Item_GoldCandy",
+   "Item_ImmortalStunSelf",
+   "Item_CooldownDamageSelf"
+  ]
+ },
+ {
+  "id": "ItemStore_Standard_3v3",
+  "root_label": "",
+  "len": 3976,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "Item_Cheater",
+   "Item_CheaterLethal",
+   "Item_VideoHelper",
+   "Item_CheaterImmortality",
+   "Item_RefundAbilityPoint",
+   "Item_GetRidOfGold",
+   "Item_Boombox",
+   "Item_Template",
+   "Item_WeaponBlade",
+   "Item_BookOfEulogies",
+   "Item_SwiftShooter",
+   "Item_MinionsFoot",
+   "Item_HeavySteel",
+   "Item_SixSins",
+   "Item_BarbedNeedle",
+   "Item_PiercingSpear",
+   "Item_BlazingSalvo",
+   "Item_LuckyStrike",
+   "Item_Sorrowblade",
+   "Item_SerpentMask",
+   "Item_Spellsword",
+   "Item_PoisonedShiv",
+   "Item_BreakingPoint",
+   "Item_TensionBow",
+   "Item_Bonesaw",
+   "Item_TornadoTrigger",
+   "Item_TyrantsMonocle",
+   "Item_CrystalBit",
+   "Item_EnergyBattery",
+   "Item_Hourglass",
+   "Item_HeavyPrism",
+   "Item_EclipsePrism",
+   "Item_PiercingShard",
+   "Item_VoidBattery",
+   "Item_Chronograph",
+   "Item_Shatterglass",
+   "Item_Spellfire",
+   "Item_Frostburn",
+   "Item_DragonsEye",
+   "Item_Clockwork",
+   "Item_BrokenMyth",
+   "Item_EveOfHarvest",
+   "Item_Aftershock",
+   "Item_AlternatingCurrent",
+   "Item_Oakheart",
+   "Item_LightShield",
+   "Item_LightArmor",
+   "Item_Lifespring",
+   "Item_ReflexBlock",
+   "Item_Dragonheart",
+   "Item_ProtectorContract",
+   "Item_KineticShield",
+   "Item_Warmail",
+   "Item_CoatOfPlates",
+   "Item_Pulseweave",
+   "Item_FountainOfRenewal",
+   "Item_Crucible",
+   "Item_SeraphicShell",
+   "Item_Aegis",
+   "Item_CapacitorPlate",
+   "Item_RooksDecree",
+   "Item_SlumberingHusk",
+   "Item_MetalJacket",
+   "Item_AtlasPauldron",
+   "Item_SprintBoots",
+   "Item_TravelBoots",
+   "Item_Flaregun",
+   "Item_StormguardBanner",
+   "Item_DragonbloodContract",
+   "Item_JourneyBoots",
+   "Item_WarTreads",
+   "Item_HalcyonChargers",
+   "Item_Contraption",
+   "Item_Stormcrown",
+   "Item_Shiversteel",
+   "Item_Flare",
+   "Item_ScoutTrap",
+   "Item_WeaponInfusion",
+   "Item_CrystalInfusion",
+   "Item_LevelCandy",
+   "Item_GoldCandy",
+   "Item_ImmortalStunSelf",
+   "Item_CooldownDamageSelf"
+  ]
+ },
+ {
+  "id": "ItemStore_Standard_5v5",
+  "root_label": "",
+  "len": 3992,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "Item_Cheater",
+   "Item_CheaterLethal",
+   "Item_VideoHelper",
+   "Item_CheaterImmortality",
+   "Item_RefundAbilityPoint",
+   "Item_GetRidOfGold",
+   "Item_Boombox",
+   "Item_WeaponBlade",
+   "Item_BookOfEulogies",
+   "Item_SwiftShooter",
+   "Item_MinionsFoot",
+   "Item_HeavySteel",
+   "Item_SixSins",
+   "Item_BarbedNeedle",
+   "Item_PiercingSpear",
+   "Item_BlazingSalvo",
+   "Item_LuckyStrike",
+   "Item_Sorrowblade",
+   "Item_SerpentMask",
+   "Item_Spellsword",
+   "Item_PoisonedShiv",
+   "Item_BreakingPoint",
+   "Item_TensionBow",
+   "Item_Bonesaw",
+   "Item_TornadoTrigger",
+   "Item_TyrantsMonocle",
+   "Item_CrystalBit",
+   "Item_EnergyBattery",
+   "Item_Hourglass",
+   "Item_HeavyPrism",
+   "Item_EclipsePrism",
+   "Item_PiercingShard",
+   "Item_VoidBattery",
+   "Item_Chronograph",
+   "Item_Shatterglass",
+   "Item_Spellfire",
+   "Item_Frostburn",
+   "Item_DragonsEye",
+   "Item_Clockwork",
+   "Item_BrokenMyth",
+   "Item_EveOfHarvest",
+   "Item_Aftershock",
+   "Item_AlternatingCurrent",
+   "Item_Oakheart",
+   "Item_LightShield",
+   "Item_LightArmor",
+   "Item_Lifespring",
+   "Item_ReflexBlock",
+   "Item_Dragonheart",
+   "Item_ProtectorContract",
+   "Item_KineticShield",
+   "Item_Warmail",
+   "Item_CoatOfPlates",
+   "Item_Pulseweave",
+   "Item_FountainOfRenewal",
+   "Item_Crucible",
+   "Item_SeraphicShell",
+   "Item_Aegis",
+   "Item_CapacitorPlate",
+   "Item_RooksDecree",
+   "Item_SlumberingHusk",
+   "Item_MetalJacket",
+   "Item_AtlasPauldron",
+   "Item_SprintBoots",
+   "Item_TravelBoots",
+   "Item_StormguardBanner",
+   "Item_DragonbloodContract",
+   "Item_TeleportBoots",
+   "Item_JourneyBoots",
+   "Item_WarTreads",
+   "Item_HalcyonChargers",
+   "Item_Shiversteel",
+   "Item_Stormcrown",
+   "Item_FlareLoader",
+   "Item_ScoutPak",
+   "Item_ScoutTuff",
+   "Item_SuperScout2000",
+   "Item_WeaponInfusion",
+   "Item_CrystalInfusion",
+   "Item_LevelCandy",
+   "Item_GoldCandy",
+   "Item_ImmortalStunSelf",
+   "Item_CooldownDamageSelf"
+  ]
+ },
+ {
+  "id": "JungleMinion_Blitz_AllySentry",
+  "root_label": null,
+  "len": 4792,
+  "parameters": {
+   "build://Characters/JungleMinion/Art/jungleMinion.mine_fidget01.anim": {
+    "type": "int",
+    "value": 1
+   },
+   "spineC_bnd": {
+    "type": "int",
+    "value": 7566177
+   }
+  },
+  "local_spawns": [],
+  "entity_refs": []
+ },
+ {
+  "id": "JungleMinion_Blitz_MiddleSentry",
+  "root_label": null,
+  "len": 4408,
+  "parameters": {
+   "build://Characters/JungleMinion/Art/jungleMinion.mine_fidget01.anim": {
+    "type": "int",
+    "value": 1
+   },
+   "spineC_bnd": {
+    "type": "int",
+    "value": 7566177
+   }
+  },
+  "local_spawns": [],
+  "entity_refs": []
+ },
+ {
+  "id": "LaneMinionSpawnPoint",
+  "root_label": "LaneMinionSpawnPoint",
+  "len": 456,
+  "parameters": {
+   "PathIndex": {
+    "type": "int",
+    "value": 0
+   },
+   "NumRangeSpawns": {
+    "type": "int",
+    "value": 0
+   },
+   "__LevelScaling.StartingLevel__": {
+    "type": "int",
+    "value": 1
+   },
+   "__LevelScaling.ScalingStartTime__": {
+    "type": "float",
+    "value": 120.0
+   },
+   "__LevelScaling.ScalingMaxLevel__": {
+    "type": "int",
+    "value": 12
+   },
+   "__LevelScaling.SecondsPerLevel__": {
+    "type": "float",
+    "value": 120.0
+   }
+  },
+  "local_spawns": [],
+  "entity_refs": []
+ },
+ {
+  "id": "MapViewer_5v5_GameplaySettings",
+  "root_label": null,
+  "len": 1208,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "ItemStore_Standard_5v5",
+   "MapViewer_5v5_MinionSettings",
+   "NeutralCampA",
+   "BuffCampA",
+   "NeutralCampB",
+   "BuffCampB",
+   "NeutralCampD",
+   "NeutralCampC",
+   "BossCampA",
+   "BossCampB"
+  ]
+ },
+ {
+  "id": "MapViewer_5v5_MinionSettings",
+  "root_label": "",
+  "len": 616,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "MeleeMinion5v5",
+   "MeleeMinion5v5",
+   "SiegeMinion5v5",
+   "RangeMinion5v5",
+   "MeleeMinion5v5",
+   "MeleeMinion5v5",
+   "SiegeMinion5v5",
+   "RangeMinion5v5",
+   "MeleeMinion5v5",
+   "MeleeMinion5v5",
+   "RangeMinion5v5",
+   "CannonMinion5v5"
+  ]
+ },
+ {
+  "id": "MidLaneVainNode_Left",
+  "root_label": "MidLaneVainNode_Left",
+  "len": 136,
+  "parameters": {},
+  "local_spawns": [
+   {
+    "name": "Spawn1",
+    "local_pos": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   }
+  ],
+  "entity_refs": []
+ },
+ {
+  "id": "MidLaneVainNode_Right",
+  "root_label": "MidLaneVainNode_Right",
+  "len": 136,
+  "parameters": {},
+  "local_spawns": [
+   {
+    "name": "Spawn1",
+    "local_pos": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   }
+  ],
+  "entity_refs": []
+ },
+ {
+  "id": "NeutralCampA",
+  "root_label": "NeutralCampA",
+  "len": 536,
+  "parameters": {
+   "__LevelScaling.StartingLevel__": {
+    "type": "int",
+    "value": 1
+   },
+   "__LevelScaling.ScalingStartTime__": {
+    "type": "float",
+    "value": 120.0
+   },
+   "__LevelScaling.ScalingMaxLevel__": {
+    "type": "int",
+    "value": 7
+   },
+   "__LevelScaling.SecondsPerLevel__": {
+    "type": "float",
+    "value": 120.0
+   }
+  },
+  "local_spawns": [
+   {
+    "name": "Spawn1",
+    "local_pos": [
+     4.17,
+     0.0,
+     -3.75
+    ]
+   },
+   {
+    "name": "Spawn2",
+    "local_pos": [
+     1.34,
+     0.0,
+     -5.32
+    ]
+   },
+   {
+    "name": "Timer",
+    "local_pos": [
+     2.755,
+     0.0,
+     -4.535
+    ]
+   }
+  ],
+  "entity_refs": []
+ },
+ {
+  "id": "NeutralCampB",
+  "root_label": "NeutralCampB",
+  "len": 536,
+  "parameters": {
+   "__LevelScaling.StartingLevel__": {
+    "type": "int",
+    "value": 1
+   },
+   "__LevelScaling.ScalingStartTime__": {
+    "type": "float",
+    "value": 120.0
+   },
+   "__LevelScaling.ScalingMaxLevel__": {
+    "type": "int",
+    "value": 7
+   },
+   "__LevelScaling.SecondsPerLevel__": {
+    "type": "float",
+    "value": 120.0
+   }
+  },
+  "local_spawns": [
+   {
+    "name": "Spawn1",
+    "local_pos": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "name": "Spawn2",
+    "local_pos": [
+     0.03,
+     0.0,
+     3.45
+    ]
+   },
+   {
+    "name": "Timer",
+    "local_pos": [
+     0.015,
+     0.0,
+     1.725
+    ]
+   }
+  ],
+  "entity_refs": []
+ },
+ {
+  "id": "NeutralCampC",
+  "root_label": "NeutralCampC",
+  "len": 536,
+  "parameters": {
+   "__LevelScaling.StartingLevel__": {
+    "type": "int",
+    "value": 1
+   },
+   "__LevelScaling.ScalingStartTime__": {
+    "type": "float",
+    "value": 120.0
+   },
+   "__LevelScaling.ScalingMaxLevel__": {
+    "type": "int",
+    "value": 7
+   },
+   "__LevelScaling.SecondsPerLevel__": {
+    "type": "float",
+    "value": 120.0
+   }
+  },
+  "local_spawns": [
+   {
+    "name": "Spawn1",
+    "local_pos": [
+     4.91,
+     0.0,
+     2.15
+    ]
+   },
+   {
+    "name": "Spawn2",
+    "local_pos": [
+     1.42,
+     0.0,
+     3.49
+    ]
+   },
+   {
+    "name": "Timer",
+    "local_pos": [
+     2.165,
+     0.0,
+     2.82
+    ]
+   }
+  ],
+  "entity_refs": []
+ },
+ {
+  "id": "NeutralCampD",
+  "root_label": "NeutralCampD",
+  "len": 472,
+  "parameters": {
+   "__LevelScaling.StartingLevel__": {
+    "type": "int",
+    "value": 1
+   },
+   "__LevelScaling.ScalingStartTime__": {
+    "type": "float",
+    "value": 120.0
+   },
+   "__LevelScaling.ScalingMaxLevel__": {
+    "type": "int",
+    "value": 7
+   },
+   "__LevelScaling.SecondsPerLevel__": {
+    "type": "float",
+    "value": 120.0
+   }
+  },
+  "local_spawns": [
+   {
+    "name": "Spawn1",
+    "local_pos": [
+     -3.16,
+     0.0,
+     -4.6
+    ]
+   },
+   {
+    "name": "Timer",
+    "local_pos": [
+     -3.16,
+     0.0,
+     -4.6
+    ]
+   }
+  ],
+  "entity_refs": []
+ },
+ {
+  "id": "Practice_5v5",
+  "root_label": null,
+  "len": 3704,
+  "parameters": {},
+  "local_spawns": [
+   {
+    "name": "RTopVainNode",
+    "local_pos": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "name": "RMidVainNode",
+    "local_pos": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "name": "RBotVainNode",
+    "local_pos": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   }
+  ],
+  "entity_refs": [
+   "ItemStore_Standard_5v5",
+   "Standard_5v5_MinionSettings",
+   "NeutralCampA",
+   "BuffCampA",
+   "NeutralCampB",
+   "BuffCampB",
+   "NeutralCampD",
+   "NeutralCampC",
+   "TopLaneVainNode_Left",
+   "MidLaneVainNode_Left",
+   "BotLaneVainNode_Left",
+   "TopLaneVainNode_Right",
+   "MidLaneVainNode_Right",
+   "BotLaneVainNode_Right",
+   "BossCamp_BotLeft",
+   "BossCamp_TopRight",
+   "LaneMinionSpawnPoint",
+   "LaneMinionSpawnPoint",
+   "LaneMinionSpawnPoint",
+   "LaneMinionSpawnPoint",
+   "LaneMinionSpawnPoint",
+   "LaneMinionSpawnPoint"
+  ]
+ },
+ {
+  "id": "Standard_3v3_MinionSettings",
+  "root_label": "",
+  "len": 200,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "TankMinion",
+   "TankMinion",
+   "LeadMinion",
+   "RangedMinion"
+  ]
+ },
+ {
+  "id": "Standard_5v5",
+  "root_label": null,
+  "len": 3640,
+  "parameters": {},
+  "local_spawns": [
+   {
+    "name": "RTopVainNode",
+    "local_pos": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "name": "RMidVainNode",
+    "local_pos": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "name": "RBotVainNode",
+    "local_pos": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   }
+  ],
+  "entity_refs": [
+   "ItemStore_Standard_5v5",
+   "Standard_5v5_MinionSettings",
+   "NeutralCampA",
+   "BuffCampA",
+   "NeutralCampB",
+   "BuffCampB",
+   "NeutralCampD",
+   "NeutralCampC",
+   "TopLaneVainNode_Left",
+   "MidLaneVainNode_Left",
+   "BotLaneVainNode_Left",
+   "TopLaneVainNode_Right",
+   "MidLaneVainNode_Right",
+   "BotLaneVainNode_Right",
+   "BossCamp_BotLeft",
+   "BossCamp_TopRight",
+   "LaneMinionSpawnPoint",
+   "LaneMinionSpawnPoint",
+   "LaneMinionSpawnPoint",
+   "LaneMinionSpawnPoint",
+   "LaneMinionSpawnPoint",
+   "LaneMinionSpawnPoint"
+  ]
+ },
+ {
+  "id": "Standard_5v5_MinionSettings",
+  "root_label": "",
+  "len": 808,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "5v5_Minion_Melee",
+   "5v5_Minion_Melee",
+   "5v5_Minion_Siege",
+   "5v5_Minion_Range",
+   "5v5_Minion_Melee",
+   "5v5_Minion_Melee",
+   "5v5_Minion_Siege",
+   "5v5_Minion_Range",
+   "5v5_Minion_Melee",
+   "5v5_Minion_Melee",
+   "5v5_Minion_Siege",
+   "5v5_Minion_Range",
+   "5v5_Minion_Melee",
+   "5v5_Minion_Melee",
+   "5v5_Minion_Range",
+   "5v5_Minion_Captain"
+  ]
+ },
+ {
+  "id": "Standard_HF",
+  "root_label": null,
+  "len": 2088,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "ItemStore_Standard_3v3",
+   "HF_LShop",
+   "HF_RShop",
+   "HF_CenterShop",
+   "HF_CenterBottom",
+   "HF_GoldMinerSpawnPoint",
+   "HF_CenterKraken",
+   "HF_LCrystalMine",
+   "HF_RCrystalMine",
+   "HF_LCampA",
+   "HF_LCampB",
+   "HF_LCampC",
+   "HF_LCampD",
+   "HF_RCampA",
+   "HF_RCampB",
+   "HF_RCampC",
+   "HF_RCampD",
+   "HF_LaneMinionSpawnPoint",
+   "HF_LaneMinionSpawnPoint"
+  ]
+ },
+ {
+  "id": "TopLaneVainNode_Left",
+  "root_label": "TopLaneVainNode_Left",
+  "len": 136,
+  "parameters": {},
+  "local_spawns": [
+   {
+    "name": "Spawn1",
+    "local_pos": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   }
+  ],
+  "entity_refs": []
+ },
+ {
+  "id": "TopLaneVainNode_Right",
+  "root_label": "TopLaneVainNode_Right",
+  "len": 136,
+  "parameters": {},
+  "local_spawns": [
+   {
+    "name": "Spawn1",
+    "local_pos": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   }
+  ],
+  "entity_refs": []
+ },
+ {
+  "id": "Tutorial05_5v5_MinionSettings",
+  "root_label": "",
+  "len": 808,
+  "parameters": {},
+  "local_spawns": [],
+  "entity_refs": [
+   "5v5_Minion_Melee",
+   "5v5_Minion_Melee",
+   "5v5_Minion_Siege",
+   "5v5_Minion_Range",
+   "5v5_Minion_Melee",
+   "5v5_Minion_Melee",
+   "5v5_Minion_Siege",
+   "5v5_Minion_Range",
+   "5v5_Minion_Melee",
+   "5v5_Minion_Melee",
+   "5v5_Minion_Siege",
+   "5v5_Minion_Range",
+   "5v5_Minion_Melee",
+   "5v5_Minion_Melee",
+   "5v5_Minion_Range",
+   "5v5_Minion_Captain"
+  ]
+ },
+ {
+  "id": "VainNode",
+  "root_label": null,
+  "len": 3528,
+  "parameters": {
+   "crystal_bnd": {
+    "type": "int",
+    "value": 7566177
+   }
+  },
+  "local_spawns": [],
+  "entity_refs": []
+ }
+]

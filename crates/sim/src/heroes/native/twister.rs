@@ -136,18 +136,11 @@ mod tests {
     use crate::Command;
     use crate::World;
     #[test]
-    #[ignore = "requires original delivery and supplemental combat data"]
     fn twister_traverses_the_requested_path_and_hits_each_crossed_body_once() {
-        let data = GameData::load_with_extra(
-            std::env::var_os("HALCYON_DELIVERY").unwrap(),
-            Some(std::path::Path::new(
-                &std::env::var_os("HALCYON_DATA_EXTRA").unwrap(),
-            )),
-        )
-        .unwrap();
-        let mut w = World::from_data(12, 6, &data).unwrap();
+        let data = GameData::builtin();
+        let mut w = World::from_data(12, 6, data).unwrap();
         w.use_six_human_roster().unwrap();
-        w.select_hero(0, "Karas", &data).unwrap();
+        w.select_hero(0, "Karas", data).unwrap();
         w.use_aral_lane().unwrap();
         for idx in 0..w.entities.len().min(6) {
             let e = &mut w.entities[idx];

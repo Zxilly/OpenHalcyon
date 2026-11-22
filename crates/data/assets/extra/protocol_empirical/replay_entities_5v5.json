@@ -1,0 +1,92 @@
+[
+ {
+  "eid": 1500,
+  "entity_type_id": 925,
+  "entity_name": "Amael",
+  "skin_hash_hex": "0x4260123e",
+  "skin_name": "Amael_Skin_Gladiator",
+  "team": 1,
+  "payload_len": 752
+ },
+ {
+  "eid": 1515,
+  "entity_type_id": 440,
+  "entity_name": "Inara",
+  "skin_hash_hex": "0xf9f318cc",
+  "skin_name": "Inara_DefaultSkin",
+  "team": 1,
+  "payload_len": 752
+ },
+ {
+  "eid": 1516,
+  "entity_type_id": 257,
+  "entity_name": "Ardan",
+  "skin_hash_hex": "0xe4a6ffc2",
+  "skin_name": "Ardan_DefaultSkin",
+  "team": 1,
+  "payload_len": 752
+ },
+ {
+  "eid": 1517,
+  "entity_type_id": 397,
+  "entity_name": "Tony",
+  "skin_hash_hex": "0xe371cc67",
+  "skin_name": "Tony_DefaultSkin",
+  "team": 1,
+  "payload_len": 752
+ },
+ {
+  "eid": 1518,
+  "entity_type_id": 413,
+  "entity_name": "Varya",
+  "skin_hash_hex": "0xfe311283",
+  "skin_name": "Varya_DefaultSkin",
+  "team": 1,
+  "payload_len": 752
+ },
+ {
+  "eid": 1519,
+  "entity_type_id": 265,
+  "entity_name": "Skye",
+  "skin_hash_hex": "0xf59cdb08",
+  "skin_name": "Skye_DefaultSkin",
+  "team": 2,
+  "payload_len": 752
+ },
+ {
+  "eid": 1520,
+  "entity_type_id": 268,
+  "entity_name": "Alpha",
+  "skin_hash_hex": "0xbbe7ea02",
+  "skin_name": "Alpha_DefaultSkin",
+  "team": 2,
+  "payload_len": 752
+ },
+ {
+  "eid": 1521,
+  "entity_type_id": 397,
+  "entity_name": "Tony",
+  "skin_hash_hex": "0xe371cc67",
+  "skin_name": "Tony_DefaultSkin",
+  "team": 2,
+  "payload_len": 752
+ },
+ {
+  "eid": 1522,
+  "entity_type_id": 273,
+  "entity_name": "Idris",
+  "skin_hash_hex": "0x3869d74a",
+  "skin_name": "Idris_DefaultSkin",
+  "team": 2,
+  "payload_len": 752
+ },
+ {
+  "eid": 1523,
+  "entity_type_id": 261,
+  "entity_name": "Baron",
+  "skin_hash_hex": "0x5b65dad4",
+  "skin_name": "Baron_DefaultSkin",
+  "team": 2,
+  "payload_len": 752
+ }
+]

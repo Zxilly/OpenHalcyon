@@ -28,16 +28,9 @@ pub(crate) fn field_replay_world(data: &GameData) -> World {
 
 /// Replays simultaneous casts and their overlapping field, heal and burn ticks.
 #[test]
-#[ignore = "requires original delivery and supplemental combat data"]
 fn overlapping_bulwark_and_fire_match_baseline() {
-    let data = GameData::load_with_extra(
-        std::env::var_os("HALCYON_DELIVERY").unwrap(),
-        Some(std::path::Path::new(
-            &std::env::var_os("HALCYON_DATA_EXTRA").unwrap(),
-        )),
-    )
-    .unwrap();
-    let mut world = field_replay_world(&data);
+    let data = GameData::builtin();
+    let mut world = field_replay_world(data);
     for seat in 0..world.entities.len().min(6) {
         let actor = &mut world.entities[seat];
         actor.position = Position {

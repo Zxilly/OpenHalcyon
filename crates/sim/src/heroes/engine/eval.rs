@@ -325,7 +325,7 @@ pub(crate) struct HeroKitBook {
 
 impl HeroKitBook {
     pub(crate) fn load(data: &GameData) -> Result<Option<Self>, String> {
-        let content = data.extra.combat_content();
+        let content = data.combat_content();
         if content.heroes().len() == 0 && content.talents().len() == 0 {
             return Ok(None);
         }

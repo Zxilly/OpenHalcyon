@@ -1,0 +1,9488 @@
+[
+ {
+  "name": "Blitz_3v3_MinionSettings",
+  "len": 200,
+  "header": [
+   {
+    "off": 8,
+    "f": 5.0
+   },
+   {
+    "off": 12,
+    "f": 23.0
+   },
+   {
+    "off": 16,
+    "u": 4
+   },
+   {
+    "off": 24,
+    "u": 6
+   },
+   {
+    "off": 28,
+    "f": 120.0
+   },
+   {
+    "off": 112,
+    "f": 1.0
+   },
+   {
+    "off": 144,
+    "f": 2.0
+   },
+   {
+    "off": 176,
+    "f": 3.0
+   },
+   {
+    "off": 196,
+    "u": 10862
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TankMinion*",
+   "*TankMinion*",
+   "*LeadMinion*",
+   "*RangedMinion*"
+  ],
+  "minion_refs": [
+   {
+    "name": "*TankMinion*",
+    "off": 88,
+    "after": 0.0
+   },
+   {
+    "name": "*TankMinion*",
+    "off": 120,
+    "after": 0.0
+   },
+   {
+    "name": "*LeadMinion*",
+    "off": 152,
+    "after": 0.0
+   },
+   {
+    "name": "*RangedMinion*",
+    "off": 184,
+    "after": null
+   }
+  ]
+ },
+ {
+  "name": "Blitz_3v3_Revamp_MinionSettings",
+  "len": 248,
+  "header": [
+   {
+    "off": 8,
+    "f": 5.0
+   },
+   {
+    "off": 12,
+    "f": 20.0
+   },
+   {
+    "off": 16,
+    "u": 4
+   },
+   {
+    "off": 24,
+    "u": 6
+   },
+   {
+    "off": 28,
+    "f": 120.0
+   },
+   {
+    "off": 120,
+    "f": 1.0
+   },
+   {
+    "off": 152,
+    "f": 2.0
+   },
+   {
+    "off": 184,
+    "f": 3.0
+   },
+   {
+    "off": 216,
+    "f": 4.0
+   },
+   {
+    "off": 236,
+    "u": 10862
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TankMinion*",
+   "*TankMinion*",
+   "*TankMinion*",
+   "*LeadMinion*",
+   "*RangedMinion*"
+  ],
+  "minion_refs": [
+   {
+    "name": "*TankMinion*",
+    "off": 96,
+    "after": 0.0
+   },
+   {
+    "name": "*TankMinion*",
+    "off": 128,
+    "after": 0.0
+   },
+   {
+    "name": "*TankMinion*",
+    "off": 160,
+    "after": 0.0
+   },
+   {
+    "name": "*LeadMinion*",
+    "off": 192,
+    "after": 0.0
+   },
+   {
+    "name": "*RangedMinion*",
+    "off": 224,
+    "after": 0.0
+   }
+  ]
+ },
+ {
+  "name": "DesignTestingSettings",
+  "len": 1304,
+  "header": [
+   {
+    "off": 4,
+    "f": 10.0
+   },
+   {
+    "off": 8,
+    "f": 1.0
+   },
+   {
+    "off": 12,
+    "f": 900.0
+   },
+   {
+    "off": 16,
+    "f": 10.0
+   },
+   {
+    "off": 20,
+    "f": 300.0
+   },
+   {
+    "off": 24,
+    "f": 1.25
+   },
+   {
+    "off": 32,
+    "f": 1.0
+   },
+   {
+    "off": 36,
+    "f": 10.0
+   },
+   {
+    "off": 40,
+    "u": 1
+   },
+   {
+    "off": 48,
+    "f": 1.0
+   },
+   {
+    "off": 52,
+    "f": 2.0
+   },
+   {
+    "off": 56,
+    "f": 900.0
+   },
+   {
+    "off": 60,
+    "f": 360.0
+   },
+   {
+    "off": 64,
+    "f": 1.0
+   },
+   {
+    "off": 68,
+    "f": 1.0
+   },
+   {
+    "off": 72,
+    "f": 1.5
+   },
+   {
+    "off": 76,
+    "f": 1.0
+   },
+   {
+    "off": 80,
+    "f": 60.0
+   },
+   {
+    "off": 84,
+    "f": 1.0
+   },
+   {
+    "off": 92,
+    "f": 5.0
+   },
+   {
+    "off": 104,
+    "f": 1.2
+   },
+   {
+    "off": 108,
+    "f": 1.2
+   },
+   {
+    "off": 112,
+    "f": 250.0
+   },
+   {
+    "off": 116,
+    "f": 1000.0
+   },
+   {
+    "off": 120,
+    "f": 125.0
+   },
+   {
+    "off": 124,
+    "f": 3.0
+   },
+   {
+    "off": 128,
+    "f": 75.0
+   },
+   {
+    "off": 132,
+    "f": 125.0
+   },
+   {
+    "off": 136,
+    "f": 75.0
+   },
+   {
+    "off": 144,
+    "f": 5.0
+   },
+   {
+    "off": 148,
+    "f": 0.06
+   },
+   {
+    "off": 152,
+    "f": 1.0
+   },
+   {
+    "off": 156,
+    "f": 0.5
+   },
+   {
+    "off": 160,
+    "u": 1
+   },
+   {
+    "off": 164,
+    "f": 6.0
+   },
+   {
+    "off": 168,
+    "f": 1.2
+   },
+   {
+    "off": 172,
+    "f": 90.0
+   },
+   {
+    "off": 176,
+    "f": 10.0
+   },
+   {
+    "off": 180,
+    "f": 0.6
+   },
+   {
+    "off": 184,
+    "f": 0.4
+   },
+   {
+    "off": 188,
+    "f": 0.8
+   },
+   {
+    "off": 196,
+    "f": 13.0
+   },
+   {
+    "off": 200,
+    "f": 24.0
+   },
+   {
+    "off": 204,
+    "f": 5.0
+   },
+   {
+    "off": 208,
+    "f": 25.0
+   },
+   {
+    "off": 212,
+    "f": 60.0
+   },
+   {
+    "off": 216,
+    "f": 0.1
+   },
+   {
+    "off": 224,
+    "f": 0.9
+   },
+   {
+    "off": 228,
+    "u": 1
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*KindredItems*",
+   "*DesignTestingGrounds_VainNode*",
+   "*TestDummy*",
+   "*MovingTarget*",
+   "*Kinetic_ProjectileSpammer*",
+   "*Phinn_DoNothing*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "DesignTestingSettings_5v5",
+  "len": 936,
+  "header": [
+   {
+    "off": 4,
+    "f": 10.0
+   },
+   {
+    "off": 8,
+    "f": 1.0
+   },
+   {
+    "off": 12,
+    "f": 900.0
+   },
+   {
+    "off": 16,
+    "f": 10.0
+   },
+   {
+    "off": 20,
+    "f": 300.0
+   },
+   {
+    "off": 24,
+    "f": 1.25
+   },
+   {
+    "off": 32,
+    "f": 1.0
+   },
+   {
+    "off": 36,
+    "f": 10.0
+   },
+   {
+    "off": 40,
+    "u": 1
+   },
+   {
+    "off": 48,
+    "f": 1.0
+   },
+   {
+    "off": 52,
+    "f": 2.0
+   },
+   {
+    "off": 56,
+    "f": 900.0
+   },
+   {
+    "off": 60,
+    "f": 360.0
+   },
+   {
+    "off": 64,
+    "f": 1.0
+   },
+   {
+    "off": 68,
+    "f": 1.0
+   },
+   {
+    "off": 72,
+    "f": 1.5
+   },
+   {
+    "off": 76,
+    "f": 1.0
+   },
+   {
+    "off": 80,
+    "f": 60.0
+   },
+   {
+    "off": 84,
+    "f": 1.0
+   },
+   {
+    "off": 92,
+    "f": 5.0
+   },
+   {
+    "off": 104,
+    "f": 1.2
+   },
+   {
+    "off": 108,
+    "f": 1.2
+   },
+   {
+    "off": 112,
+    "f": 250.0
+   },
+   {
+    "off": 116,
+    "f": 1000.0
+   },
+   {
+    "off": 120,
+    "f": 125.0
+   },
+   {
+    "off": 124,
+    "f": 3.0
+   },
+   {
+    "off": 128,
+    "f": 75.0
+   },
+   {
+    "off": 132,
+    "f": 125.0
+   },
+   {
+    "off": 136,
+    "f": 75.0
+   },
+   {
+    "off": 144,
+    "f": 5.0
+   },
+   {
+    "off": 148,
+    "f": 0.06
+   },
+   {
+    "off": 152,
+    "f": 1.0
+   },
+   {
+    "off": 156,
+    "f": 0.5
+   },
+   {
+    "off": 160,
+    "u": 1
+   },
+   {
+    "off": 164,
+    "f": 6.0
+   },
+   {
+    "off": 168,
+    "f": 1.2
+   },
+   {
+    "off": 172,
+    "f": 90.0
+   },
+   {
+    "off": 176,
+    "f": 10.0
+   },
+   {
+    "off": 180,
+    "f": 0.6
+   },
+   {
+    "off": 184,
+    "f": 0.4
+   },
+   {
+    "off": 188,
+    "f": 0.8
+   },
+   {
+    "off": 196,
+    "f": 13.0
+   },
+   {
+    "off": 200,
+    "f": 24.0
+   },
+   {
+    "off": 204,
+    "f": 1.0
+   },
+   {
+    "off": 208,
+    "f": 1.0
+   },
+   {
+    "off": 212,
+    "f": 1.0
+   },
+   {
+    "off": 216,
+    "f": 0.1
+   },
+   {
+    "off": 224,
+    "f": 0.9
+   },
+   {
+    "off": 228,
+    "u": 1
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*KindredItems*",
+   "*TestDummy*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "Experiment_Aram_Level",
+  "len": 67144,
+  "header": [
+   {
+    "off": 8,
+    "u": 2
+   },
+   {
+    "off": 32,
+    "f": 0.85
+   },
+   {
+    "off": 36,
+    "f": 1.0
+   },
+   {
+    "off": 48,
+    "f": 210.0
+   },
+   {
+    "off": 52,
+    "f": 128.0
+   },
+   {
+    "off": 56,
+    "f": -45.0
+   },
+   {
+    "off": 60,
+    "f": 0.675
+   },
+   {
+    "off": 64,
+    "f": 0.5
+   },
+   {
+    "off": 68,
+    "f": 0.5
+   },
+   {
+    "off": 72,
+    "f": 0.035
+   },
+   {
+    "off": 76,
+    "f": 0.8
+   },
+   {
+    "off": 80,
+    "f": 0.8
+   },
+   {
+    "off": 84,
+    "f": 1.5
+   },
+   {
+    "off": 88,
+    "f": 1.5
+   },
+   {
+    "off": 92,
+    "f": 1.5
+   },
+   {
+    "off": 96,
+    "f": 1.5
+   },
+   {
+    "off": 128,
+    "f": 1.2
+   },
+   {
+    "off": 132,
+    "f": 1.1
+   },
+   {
+    "off": 136,
+    "f": 0.6
+   },
+   {
+    "off": 140,
+    "f": 1.4
+   },
+   {
+    "off": 144,
+    "f": 1.0
+   },
+   {
+    "off": 148,
+    "f": 1.2
+   },
+   {
+    "off": 152,
+    "f": 0.85
+   },
+   {
+    "off": 156,
+    "f": 1.2
+   },
+   {
+    "off": 160,
+    "f": 1.3
+   },
+   {
+    "off": 164,
+    "f": 1.25
+   },
+   {
+    "off": 168,
+    "f": 1.1
+   },
+   {
+    "off": 172,
+    "f": 0.7
+   },
+   {
+    "off": 176,
+    "f": 1.0
+   },
+   {
+    "off": 180,
+    "f": 1.0
+   },
+   {
+    "off": 184,
+    "f": 0.75
+   },
+   {
+    "off": 208,
+    "f": 10.0
+   },
+   {
+    "off": 216,
+    "u": 1
+   },
+   {
+    "off": 220,
+    "f": 1.0
+   },
+   {
+    "off": 224,
+    "f": -1.5
+   },
+   {
+    "off": 228,
+    "f": 0.5
+   },
+   {
+    "off": 232,
+    "u": 1
+   },
+   {
+    "off": 236,
+    "f": -120.0
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TestingGrounds_5v5_V3_Visuals*",
+   "*TestingGrounds_5v5_MidLaneBarriers_With_CenterJungle_Visuals*",
+   "*ARAM_SpawnBlockers_VFX*",
+   "*Koshka*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "Experiment_Aram_Settings",
+  "len": 2440,
+  "header": [
+   {
+    "off": 0,
+    "f": 15.0
+   },
+   {
+    "off": 4,
+    "f": 30.0
+   },
+   {
+    "off": 16,
+    "f": 10.0
+   },
+   {
+    "off": 20,
+    "f": 300.0
+   },
+   {
+    "off": 24,
+    "f": 1.25
+   },
+   {
+    "off": 40,
+    "u": 9999
+   },
+   {
+    "off": 92,
+    "f": 20.0
+   },
+   {
+    "off": 96,
+    "f": 1.0
+   },
+   {
+    "off": 104,
+    "f": 1.2
+   },
+   {
+    "off": 112,
+    "f": 250.0
+   },
+   {
+    "off": 116,
+    "f": 1000.0
+   },
+   {
+    "off": 120,
+    "f": 125.0
+   },
+   {
+    "off": 124,
+    "f": 3.0
+   },
+   {
+    "off": 128,
+    "f": 75.0
+   },
+   {
+    "off": 132,
+    "f": 125.0
+   },
+   {
+    "off": 136,
+    "f": 75.0
+   },
+   {
+    "off": 144,
+    "f": 3.0
+   },
+   {
+    "off": 148,
+    "f": 0.06
+   },
+   {
+    "off": 152,
+    "f": 1.0
+   },
+   {
+    "off": 156,
+    "f": 0.5
+   },
+   {
+    "off": 160,
+    "u": 4
+   },
+   {
+    "off": 164,
+    "f": 6.0
+   },
+   {
+    "off": 168,
+    "f": 1.2
+   },
+   {
+    "off": 172,
+    "f": 68.0
+   },
+   {
+    "off": 176,
+    "f": 16.0
+   },
+   {
+    "off": 180,
+    "f": 1.8
+   },
+   {
+    "off": 196,
+    "f": 5.5
+   },
+   {
+    "off": 200,
+    "f": 9.0
+   },
+   {
+    "off": 204,
+    "f": 10.0
+   },
+   {
+    "off": 208,
+    "f": 35.0
+   },
+   {
+    "off": 212,
+    "f": 50.0
+   },
+   {
+    "off": 220,
+    "u": 1
+   },
+   {
+    "off": 224,
+    "f": 0.9
+   }
+  ],
+  "labels": [
+   {
+    "label": "PathIndex",
+    "off": 1728,
+    "before": [
+     {
+      "off": 1680,
+      "u": 25705
+     },
+     {
+      "off": 1724,
+      "u": 1
+     }
+    ]
+   },
+   {
+    "label": "NumRangeSpawns",
+    "off": 1760,
+    "before": [
+     {
+      "off": 1724,
+      "u": 1
+     },
+     {
+      "off": 1736,
+      "u": 120
+     },
+     {
+      "off": 1756,
+      "u": 2
+     }
+    ]
+   },
+   {
+    "label": "PathIndex",
+    "off": 1896,
+    "before": [
+     {
+      "off": 1892,
+      "u": 4
+     }
+    ]
+   },
+   {
+    "label": "NumRangeSpawns",
+    "off": 1928,
+    "before": [
+     {
+      "off": 1892,
+      "u": 4
+     },
+     {
+      "off": 1904,
+      "u": 120
+     },
+     {
+      "off": 1924,
+      "u": 2
+     }
+    ]
+   }
+  ],
+  "refs": [
+   "*ItemStore_Standard_5v5*",
+   "*Standard_5v5_MinionSettings*",
+   "*TopLaneVainNode_Left*",
+   "*MidLaneVainNode_Left*",
+   "*BotLaneVainNode_Left*",
+   "*TopLaneVainNode_Right*",
+   "*MidLaneVainNode_Right*",
+   "*BotLaneVainNode_Right*",
+   "*LaneMinionSpawnPoint*",
+   "*LaneMinionSpawnPoint*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "Experiment_HalcyonFold5v5_Level",
+  "len": 17512,
+  "header": [
+   {
+    "off": 8,
+    "u": 1
+   },
+   {
+    "off": 32,
+    "f": 0.85
+   },
+   {
+    "off": 36,
+    "f": 1.0
+   },
+   {
+    "off": 48,
+    "f": 186.6
+   },
+   {
+    "off": 52,
+    "f": 64.35
+   },
+   {
+    "off": 60,
+    "f": 1.0
+   },
+   {
+    "off": 64,
+    "f": 0.5
+   },
+   {
+    "off": 68,
+    "f": 0.2
+   },
+   {
+    "off": 76,
+    "f": 1.0
+   },
+   {
+    "off": 80,
+    "f": 1.0
+   },
+   {
+    "off": 84,
+    "f": 1.5
+   },
+   {
+    "off": 88,
+    "f": 1.5
+   },
+   {
+    "off": 92,
+    "f": 1.5
+   },
+   {
+    "off": 96,
+    "f": 1.5
+   },
+   {
+    "off": 128,
+    "f": 1.0
+   },
+   {
+    "off": 132,
+    "f": 1.0
+   },
+   {
+    "off": 136,
+    "f": 1.0
+   },
+   {
+    "off": 140,
+    "f": 1.0
+   },
+   {
+    "off": 144,
+    "f": 1.0
+   },
+   {
+    "off": 148,
+    "f": 1.0
+   },
+   {
+    "off": 152,
+    "f": 1.0
+   },
+   {
+    "off": 156,
+    "f": 1.0
+   },
+   {
+    "off": 160,
+    "f": 1.0
+   },
+   {
+    "off": 164,
+    "f": 1.5
+   },
+   {
+    "off": 168,
+    "f": 1.0
+   },
+   {
+    "off": 172,
+    "f": 1.0
+   },
+   {
+    "off": 176,
+    "f": 1.0
+   },
+   {
+    "off": 180,
+    "f": 1.0
+   },
+   {
+    "off": 184,
+    "f": 0.6
+   },
+   {
+    "off": 208,
+    "f": 4.0
+   },
+   {
+    "off": 220,
+    "f": 1.0
+   },
+   {
+    "off": 224,
+    "f": -1.0
+   },
+   {
+    "off": 228,
+    "f": 1.0
+   },
+   {
+    "off": 236,
+    "f": -50.0
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*HalcyonFoldVisuals*",
+   "*Koshka*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "Experiment_HalcyonFold5v5_Settings",
+  "len": 5144,
+  "header": [
+   {
+    "off": 0,
+    "f": 10.0
+   },
+   {
+    "off": 4,
+    "f": 30.0
+   },
+   {
+    "off": 16,
+    "f": 10.0
+   },
+   {
+    "off": 20,
+    "f": 300.0
+   },
+   {
+    "off": 24,
+    "f": 1.25
+   },
+   {
+    "off": 40,
+    "u": 9999
+   },
+   {
+    "off": 92,
+    "f": 10.0
+   },
+   {
+    "off": 96,
+    "f": 0.85
+   },
+   {
+    "off": 100,
+    "f": 0.85
+   },
+   {
+    "off": 104,
+    "f": 1.2
+   },
+   {
+    "off": 108,
+    "f": 1.2
+   },
+   {
+    "off": 112,
+    "f": 250.0
+   },
+   {
+    "off": 116,
+    "f": 1000.0
+   },
+   {
+    "off": 120,
+    "f": 125.0
+   },
+   {
+    "off": 124,
+    "f": 3.0
+   },
+   {
+    "off": 128,
+    "f": 75.0
+   },
+   {
+    "off": 132,
+    "f": 125.0
+   },
+   {
+    "off": 136,
+    "f": 75.0
+   },
+   {
+    "off": 144,
+    "f": 3.0
+   },
+   {
+    "off": 148,
+    "f": 0.06
+   },
+   {
+    "off": 152,
+    "f": 1.0
+   },
+   {
+    "off": 156,
+    "f": 0.5
+   },
+   {
+    "off": 160,
+    "u": 3
+   },
+   {
+    "off": 164,
+    "f": 6.0
+   },
+   {
+    "off": 168,
+    "f": 1.2
+   },
+   {
+    "off": 172,
+    "f": 68.0
+   },
+   {
+    "off": 176,
+    "f": 16.0
+   },
+   {
+    "off": 180,
+    "f": 2.5
+   },
+   {
+    "off": 196,
+    "f": 7.0
+   },
+   {
+    "off": 200,
+    "f": 12.0
+   },
+   {
+    "off": 204,
+    "f": 5.0
+   },
+   {
+    "off": 208,
+    "f": 25.0
+   },
+   {
+    "off": 212,
+    "f": 60.0
+   },
+   {
+    "off": 220,
+    "u": 257
+   },
+   {
+    "off": 224,
+    "f": 0.9
+   },
+   {
+    "off": 228,
+    "u": 1
+   }
+  ],
+  "labels": [
+   {
+    "label": "__LevelScaling.StartingLevel__",
+    "off": 1152,
+    "before": [
+     {
+      "off": 1148,
+      "u": 2
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.ScalingStartTime__",
+    "off": 1200,
+    "before": [
+     {
+      "off": 1180,
+      "u": 24415
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.SecondsPerLevel__",
+    "off": 1256,
+    "before": [
+     {
+      "off": 1232,
+      "u": 95
+     },
+     {
+      "off": 1248,
+      "f": 60.0
+     }
+    ]
+   },
+   {
+    "label": "GoldPerSecond",
+    "off": 1432,
+    "before": [
+     {
+      "off": 1424,
+      "f": 10.0
+     }
+    ]
+   },
+   {
+    "label": "GoldCap",
+    "off": 1464,
+    "before": [
+     {
+      "off": 1424,
+      "f": 10.0
+     },
+     {
+      "off": 1444,
+      "u": 100
+     },
+     {
+      "off": 1456,
+      "f": 1000.0
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.StartingLevel__",
+    "off": 1488,
+    "before": [
+     {
+      "off": 1444,
+      "u": 100
+     },
+     {
+      "off": 1456,
+      "f": 1000.0
+     },
+     {
+      "off": 1484,
+      "u": 2
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.ScalingStartTime__",
+    "off": 1536,
+    "before": [
+     {
+      "off": 1516,
+      "u": 24415
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.SecondsPerLevel__",
+    "off": 1592,
+    "before": [
+     {
+      "off": 1568,
+      "u": 95
+     },
+     {
+      "off": 1584,
+      "f": 60.0
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.StartingLevel__",
+    "off": 1752,
+    "before": [
+     {
+      "off": 1748,
+      "u": 2
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.ScalingStartTime__",
+    "off": 1800,
+    "before": [
+     {
+      "off": 1780,
+      "u": 24415
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.SecondsPerLevel__",
+    "off": 1856,
+    "before": [
+     {
+      "off": 1832,
+      "u": 95
+     },
+     {
+      "off": 1848,
+      "f": 60.0
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.StartingLevel__",
+    "off": 2016,
+    "before": [
+     {
+      "off": 2012,
+      "u": 2
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.ScalingStartTime__",
+    "off": 2064,
+    "before": [
+     {
+      "off": 2044,
+      "u": 24415
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.SecondsPerLevel__",
+    "off": 2120,
+    "before": [
+     {
+      "off": 2096,
+      "u": 95
+     },
+     {
+      "off": 2112,
+      "f": 60.0
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.StartingLevel__",
+    "off": 2280,
+    "before": [
+     {
+      "off": 2276,
+      "u": 2
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.ScalingStartTime__",
+    "off": 2328,
+    "before": [
+     {
+      "off": 2308,
+      "u": 24415
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.SecondsPerLevel__",
+    "off": 2384,
+    "before": [
+     {
+      "off": 2360,
+      "u": 95
+     },
+     {
+      "off": 2376,
+      "f": 60.0
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.StartingLevel__",
+    "off": 2528,
+    "before": [
+     {
+      "off": 2524,
+      "u": 2
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.ScalingStartTime__",
+    "off": 2576,
+    "before": [
+     {
+      "off": 2556,
+      "u": 24415
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.SecondsPerLevel__",
+    "off": 2632,
+    "before": [
+     {
+      "off": 2608,
+      "u": 95
+     },
+     {
+      "off": 2624,
+      "f": 60.0
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.StartingLevel__",
+    "off": 2776,
+    "before": [
+     {
+      "off": 2772,
+      "u": 2
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.ScalingStartTime__",
+    "off": 2824,
+    "before": [
+     {
+      "off": 2804,
+      "u": 24415
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.SecondsPerLevel__",
+    "off": 2880,
+    "before": [
+     {
+      "off": 2856,
+      "u": 95
+     },
+     {
+      "off": 2872,
+      "f": 60.0
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.StartingLevel__",
+    "off": 3024,
+    "before": [
+     {
+      "off": 3020,
+      "u": 2
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.ScalingStartTime__",
+    "off": 3072,
+    "before": [
+     {
+      "off": 3052,
+      "u": 24415
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.SecondsPerLevel__",
+    "off": 3128,
+    "before": [
+     {
+      "off": 3104,
+      "u": 95
+     },
+     {
+      "off": 3120,
+      "f": 60.0
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.StartingLevel__",
+    "off": 3272,
+    "before": [
+     {
+      "off": 3268,
+      "u": 2
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.ScalingStartTime__",
+    "off": 3320,
+    "before": [
+     {
+      "off": 3300,
+      "u": 24415
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.SecondsPerLevel__",
+    "off": 3376,
+    "before": [
+     {
+      "off": 3352,
+      "u": 95
+     },
+     {
+      "off": 3368,
+      "f": 60.0
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.StartingLevel__",
+    "off": 3520,
+    "before": [
+     {
+      "off": 3516,
+      "u": 2
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.ScalingStartTime__",
+    "off": 3568,
+    "before": [
+     {
+      "off": 3548,
+      "u": 24415
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.SecondsPerLevel__",
+    "off": 3624,
+    "before": [
+     {
+      "off": 3600,
+      "u": 95
+     },
+     {
+      "off": 3616,
+      "f": 60.0
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.StartingLevel__",
+    "off": 3768,
+    "before": [
+     {
+      "off": 3764,
+      "u": 2
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.ScalingStartTime__",
+    "off": 3816,
+    "before": [
+     {
+      "off": 3796,
+      "u": 24415
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.SecondsPerLevel__",
+    "off": 3872,
+    "before": [
+     {
+      "off": 3848,
+      "u": 95
+     },
+     {
+      "off": 3864,
+      "f": 60.0
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.StartingLevel__",
+    "off": 4016,
+    "before": [
+     {
+      "off": 4012,
+      "u": 2
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.ScalingStartTime__",
+    "off": 4064,
+    "before": [
+     {
+      "off": 4044,
+      "u": 24415
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.SecondsPerLevel__",
+    "off": 4120,
+    "before": [
+     {
+      "off": 4096,
+      "u": 95
+     },
+     {
+      "off": 4112,
+      "f": 60.0
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.StartingLevel__",
+    "off": 4264,
+    "before": [
+     {
+      "off": 4260,
+      "u": 2
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.ScalingStartTime__",
+    "off": 4312,
+    "before": [
+     {
+      "off": 4292,
+      "u": 24415
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.SecondsPerLevel__",
+    "off": 4368,
+    "before": [
+     {
+      "off": 4344,
+      "u": 95
+     },
+     {
+      "off": 4360,
+      "f": 60.0
+     }
+    ]
+   },
+   {
+    "label": "PathIndex",
+    "off": 4536,
+    "before": []
+   },
+   {
+    "label": "__LevelScaling.StartingLevel__",
+    "off": 4568,
+    "before": [
+     {
+      "off": 4544,
+      "u": 120
+     },
+     {
+      "off": 4564,
+      "u": 2
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.ScalingStartTime__",
+    "off": 4616,
+    "before": [
+     {
+      "off": 4596,
+      "u": 24415
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.SecondsPerLevel__",
+    "off": 4672,
+    "before": [
+     {
+      "off": 4648,
+      "u": 95
+     },
+     {
+      "off": 4664,
+      "f": 60.0
+     }
+    ]
+   },
+   {
+    "label": "PathIndex",
+    "off": 4840,
+    "before": [
+     {
+      "off": 4836,
+      "u": 1
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.StartingLevel__",
+    "off": 4872,
+    "before": [
+     {
+      "off": 4836,
+      "u": 1
+     },
+     {
+      "off": 4848,
+      "u": 120
+     },
+     {
+      "off": 4868,
+      "u": 2
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.ScalingStartTime__",
+    "off": 4920,
+    "before": [
+     {
+      "off": 4900,
+      "u": 24415
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.SecondsPerLevel__",
+    "off": 4976,
+    "before": [
+     {
+      "off": 4952,
+      "u": 95
+     },
+     {
+      "off": 4968,
+      "f": 60.0
+     }
+    ]
+   }
+  ],
+  "refs": [
+   "*ItemStore_Standard_3v3*",
+   "*HF_LShop*",
+   "*HF_RShop*",
+   "*HF_CenterShop*",
+   "*HF_CenterBottom*",
+   "*HF_GoldMinerSpawnPoint*",
+   "*HF_CenterKraken*",
+   "*HF_LCrystalMine*",
+   "*HF_RCrystalMine*",
+   "*HF_LCampA*",
+   "*HF_LCampB*",
+   "*HF_LCampC*",
+   "*HF_LCampD*",
+   "*HF_RCampA*",
+   "*HF_RCampB*",
+   "*HF_RCampC*",
+   "*HF_RCampD*",
+   "*HF_LaneMinionSpawnPoint*",
+   "*HF_LaneMinionSpawnPoint*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "Experiment_LanceBall_Level",
+  "len": 3896,
+  "header": [
+   {
+    "off": 8,
+    "u": 2
+   },
+   {
+    "off": 32,
+    "f": 0.85
+   },
+   {
+    "off": 36,
+    "f": 1.0
+   },
+   {
+    "off": 48,
+    "f": 210.0
+   },
+   {
+    "off": 52,
+    "f": 128.0
+   },
+   {
+    "off": 56,
+    "f": -45.0
+   },
+   {
+    "off": 60,
+    "f": 0.675
+   },
+   {
+    "off": 64,
+    "f": 0.5
+   },
+   {
+    "off": 68,
+    "f": 0.5
+   },
+   {
+    "off": 72,
+    "f": 0.035
+   },
+   {
+    "off": 76,
+    "f": 0.8
+   },
+   {
+    "off": 80,
+    "f": 0.8
+   },
+   {
+    "off": 84,
+    "f": 1.5
+   },
+   {
+    "off": 88,
+    "f": 1.5
+   },
+   {
+    "off": 92,
+    "f": 1.5
+   },
+   {
+    "off": 96,
+    "f": 1.5
+   },
+   {
+    "off": 128,
+    "f": 1.2
+   },
+   {
+    "off": 132,
+    "f": 1.1
+   },
+   {
+    "off": 136,
+    "f": 0.6
+   },
+   {
+    "off": 140,
+    "f": 1.4
+   },
+   {
+    "off": 144,
+    "f": 1.0
+   },
+   {
+    "off": 148,
+    "f": 1.2
+   },
+   {
+    "off": 152,
+    "f": 0.85
+   },
+   {
+    "off": 156,
+    "f": 1.2
+   },
+   {
+    "off": 160,
+    "f": 1.3
+   },
+   {
+    "off": 164,
+    "f": 1.25
+   },
+   {
+    "off": 168,
+    "f": 1.1
+   },
+   {
+    "off": 172,
+    "f": 0.7
+   },
+   {
+    "off": 176,
+    "f": 1.0
+   },
+   {
+    "off": 180,
+    "f": 1.0
+   },
+   {
+    "off": 184,
+    "f": 0.75
+   },
+   {
+    "off": 208,
+    "f": 10.0
+   },
+   {
+    "off": 220,
+    "f": 1.0
+   },
+   {
+    "off": 224,
+    "f": -1.0
+   },
+   {
+    "off": 228,
+    "f": 1.0
+   },
+   {
+    "off": 232,
+    "u": 1
+   },
+   {
+    "off": 236,
+    "f": -50.0
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TestingGrounds_5v5_V3_Visuals*",
+   "*LanceBall_Lance*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "Experiment_LanceBall_Settings",
+  "len": 680,
+  "header": [
+   {
+    "off": 0,
+    "f": 5.0
+   },
+   {
+    "off": 4,
+    "f": 10.0
+   },
+   {
+    "off": 8,
+    "f": 1.0
+   },
+   {
+    "off": 12,
+    "f": 900.0
+   },
+   {
+    "off": 16,
+    "f": 10.0
+   },
+   {
+    "off": 20,
+    "f": 300.0
+   },
+   {
+    "off": 24,
+    "f": 1.25
+   },
+   {
+    "off": 32,
+    "f": 1.0
+   },
+   {
+    "off": 36,
+    "f": 10.0
+   },
+   {
+    "off": 40,
+    "u": 1
+   },
+   {
+    "off": 48,
+    "f": 1.0
+   },
+   {
+    "off": 52,
+    "f": 2.0
+   },
+   {
+    "off": 56,
+    "f": 900.0
+   },
+   {
+    "off": 60,
+    "f": 360.0
+   },
+   {
+    "off": 76,
+    "f": 1.0
+   },
+   {
+    "off": 80,
+    "f": 60.0
+   },
+   {
+    "off": 84,
+    "f": 1.0
+   },
+   {
+    "off": 92,
+    "f": 5.0
+   },
+   {
+    "off": 104,
+    "f": 1.2
+   },
+   {
+    "off": 108,
+    "f": 1.2
+   },
+   {
+    "off": 112,
+    "f": 250.0
+   },
+   {
+    "off": 116,
+    "f": 1000.0
+   },
+   {
+    "off": 120,
+    "f": 125.0
+   },
+   {
+    "off": 124,
+    "f": 3.0
+   },
+   {
+    "off": 128,
+    "f": 75.0
+   },
+   {
+    "off": 132,
+    "f": 125.0
+   },
+   {
+    "off": 136,
+    "f": 75.0
+   },
+   {
+    "off": 144,
+    "f": 5.0
+   },
+   {
+    "off": 148,
+    "f": 0.06
+   },
+   {
+    "off": 152,
+    "f": 1.0
+   },
+   {
+    "off": 156,
+    "f": 0.5
+   },
+   {
+    "off": 160,
+    "u": 12
+   },
+   {
+    "off": 164,
+    "f": 6.0
+   },
+   {
+    "off": 168,
+    "f": 1.2
+   },
+   {
+    "off": 172,
+    "f": 90.0
+   },
+   {
+    "off": 176,
+    "f": 10.0
+   },
+   {
+    "off": 180,
+    "f": 0.6
+   },
+   {
+    "off": 184,
+    "f": 0.4
+   },
+   {
+    "off": 188,
+    "f": 0.8
+   },
+   {
+    "off": 196,
+    "f": 10.0
+   },
+   {
+    "off": 200,
+    "f": 20.0
+   },
+   {
+    "off": 204,
+    "f": 3.0
+   },
+   {
+    "off": 208,
+    "f": 3.0
+   },
+   {
+    "off": 212,
+    "f": 3.0
+   },
+   {
+    "off": 216,
+    "f": 0.1
+   },
+   {
+    "off": 224,
+    "f": 0.9
+   },
+   {
+    "off": 228,
+    "u": 1
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*KindredItems*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "Experiment_OneForAll_Settings",
+  "len": 5352,
+  "header": [
+   {
+    "off": 0,
+    "f": 15.0
+   },
+   {
+    "off": 4,
+    "f": 40.0
+   },
+   {
+    "off": 16,
+    "f": 10.0
+   },
+   {
+    "off": 20,
+    "f": 300.0
+   },
+   {
+    "off": 24,
+    "f": 1.25
+   },
+   {
+    "off": 40,
+    "u": 9999
+   },
+   {
+    "off": 92,
+    "f": 3.0
+   },
+   {
+    "off": 96,
+    "f": 0.85
+   },
+   {
+    "off": 104,
+    "f": 1.2
+   },
+   {
+    "off": 112,
+    "f": 250.0
+   },
+   {
+    "off": 116,
+    "f": 1000.0
+   },
+   {
+    "off": 120,
+    "f": 125.0
+   },
+   {
+    "off": 124,
+    "f": 3.0
+   },
+   {
+    "off": 128,
+    "f": 75.0
+   },
+   {
+    "off": 132,
+    "f": 125.0
+   },
+   {
+    "off": 136,
+    "f": 75.0
+   },
+   {
+    "off": 144,
+    "f": 3.0
+   },
+   {
+    "off": 148,
+    "f": 0.06
+   },
+   {
+    "off": 152,
+    "f": 1.0
+   },
+   {
+    "off": 156,
+    "f": 0.5
+   },
+   {
+    "off": 160,
+    "u": 3
+   },
+   {
+    "off": 164,
+    "f": 6.0
+   },
+   {
+    "off": 168,
+    "f": 1.2
+   },
+   {
+    "off": 172,
+    "f": 68.0
+   },
+   {
+    "off": 176,
+    "f": 16.0
+   },
+   {
+    "off": 180,
+    "f": 1.8
+   },
+   {
+    "off": 196,
+    "f": 8.0
+   },
+   {
+    "off": 200,
+    "f": 13.0
+   },
+   {
+    "off": 204,
+    "f": 10.0
+   },
+   {
+    "off": 208,
+    "f": 35.0
+   },
+   {
+    "off": 212,
+    "f": 50.0
+   },
+   {
+    "off": 220,
+    "u": 1
+   },
+   {
+    "off": 224,
+    "f": 0.9
+   },
+   {
+    "off": 228,
+    "u": 1
+   }
+  ],
+  "labels": [
+   {
+    "label": "PathIndex",
+    "off": 2408,
+    "before": []
+   },
+   {
+    "label": "NumRangeSpawns",
+    "off": 2440,
+    "before": [
+     {
+      "off": 2416,
+      "u": 120
+     },
+     {
+      "off": 2436,
+      "u": 1
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.StartingLevel__",
+    "off": 2472,
+    "before": [
+     {
+      "off": 2436,
+      "u": 1
+     },
+     {
+      "off": 2452,
+      "u": 29550
+     },
+     {
+      "off": 2468,
+      "u": 2
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.ScalingStartTime__",
+    "off": 2520,
+    "before": [
+     {
+      "off": 2500,
+      "u": 24415
+     },
+     {
+      "off": 2512,
+      "f": 120.0
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.ScalingMaxLevel__",
+    "off": 2576,
+    "before": [
+     {
+      "off": 2552,
+      "u": 95
+     },
+     {
+      "off": 2572,
+      "u": 12
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.SecondsPerLevel__",
+    "off": 2632,
+    "before": [
+     {
+      "off": 2624,
+      "f": 60.0
+     }
+    ]
+   },
+   {
+    "label": "PathIndex",
+    "off": 2824,
+    "before": [
+     {
+      "off": 2820,
+      "u": 1
+     }
+    ]
+   },
+   {
+    "label": "NumRangeSpawns",
+    "off": 2856,
+    "before": [
+     {
+      "off": 2820,
+      "u": 1
+     },
+     {
+      "off": 2832,
+      "u": 120
+     },
+     {
+      "off": 2852,
+      "u": 2
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.StartingLevel__",
+    "off": 2888,
+    "before": [
+     {
+      "off": 2852,
+      "u": 2
+     },
+     {
+      "off": 2868,
+      "u": 29550
+     },
+     {
+      "off": 2884,
+      "u": 2
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.ScalingStartTime__",
+    "off": 2936,
+    "before": [
+     {
+      "off": 2916,
+      "u": 24415
+     },
+     {
+      "off": 2928,
+      "f": 120.0
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.ScalingMaxLevel__",
+    "off": 2992,
+    "before": [
+     {
+      "off": 2968,
+      "u": 95
+     },
+     {
+      "off": 2988,
+      "u": 12
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.SecondsPerLevel__",
+    "off": 3048,
+    "before": [
+     {
+      "off": 3040,
+      "f": 60.0
+     }
+    ]
+   },
+   {
+    "label": "PathIndex",
+    "off": 3240,
+    "before": [
+     {
+      "off": 3236,
+      "u": 2
+     }
+    ]
+   },
+   {
+    "label": "NumRangeSpawns",
+    "off": 3272,
+    "before": [
+     {
+      "off": 3236,
+      "u": 2
+     },
+     {
+      "off": 3248,
+      "u": 120
+     },
+     {
+      "off": 3268,
+      "u": 1
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.StartingLevel__",
+    "off": 3304,
+    "before": [
+     {
+      "off": 3268,
+      "u": 1
+     },
+     {
+      "off": 3284,
+      "u": 29550
+     },
+     {
+      "off": 3300,
+      "u": 2
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.ScalingStartTime__",
+    "off": 3352,
+    "before": [
+     {
+      "off": 3332,
+      "u": 24415
+     },
+     {
+      "off": 3344,
+      "f": 120.0
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.ScalingMaxLevel__",
+    "off": 3408,
+    "before": [
+     {
+      "off": 3384,
+      "u": 95
+     },
+     {
+      "off": 3404,
+      "u": 12
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.SecondsPerLevel__",
+    "off": 3464,
+    "before": [
+     {
+      "off": 3456,
+      "f": 60.0
+     }
+    ]
+   },
+   {
+    "label": "PathIndex",
+    "off": 3656,
+    "before": [
+     {
+      "off": 3652,
+      "u": 3
+     }
+    ]
+   },
+   {
+    "label": "NumRangeSpawns",
+    "off": 3688,
+    "before": [
+     {
+      "off": 3652,
+      "u": 3
+     },
+     {
+      "off": 3664,
+      "u": 120
+     },
+     {
+      "off": 3684,
+      "u": 1
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.StartingLevel__",
+    "off": 3720,
+    "before": [
+     {
+      "off": 3684,
+      "u": 1
+     },
+     {
+      "off": 3700,
+      "u": 29550
+     },
+     {
+      "off": 3716,
+      "u": 2
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.ScalingStartTime__",
+    "off": 3768,
+    "before": [
+     {
+      "off": 3748,
+      "u": 24415
+     },
+     {
+      "off": 3760,
+      "f": 120.0
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.ScalingMaxLevel__",
+    "off": 3824,
+    "before": [
+     {
+      "off": 3800,
+      "u": 95
+     },
+     {
+      "off": 3820,
+      "u": 12
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.SecondsPerLevel__",
+    "off": 3880,
+    "before": [
+     {
+      "off": 3872,
+      "f": 60.0
+     }
+    ]
+   },
+   {
+    "label": "PathIndex",
+    "off": 4072,
+    "before": [
+     {
+      "off": 4068,
+      "u": 4
+     }
+    ]
+   },
+   {
+    "label": "NumRangeSpawns",
+    "off": 4104,
+    "before": [
+     {
+      "off": 4068,
+      "u": 4
+     },
+     {
+      "off": 4080,
+      "u": 120
+     },
+     {
+      "off": 4100,
+      "u": 2
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.StartingLevel__",
+    "off": 4136,
+    "before": [
+     {
+      "off": 4100,
+      "u": 2
+     },
+     {
+      "off": 4116,
+      "u": 29550
+     },
+     {
+      "off": 4132,
+      "u": 2
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.ScalingStartTime__",
+    "off": 4184,
+    "before": [
+     {
+      "off": 4164,
+      "u": 24415
+     },
+     {
+      "off": 4176,
+      "f": 120.0
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.ScalingMaxLevel__",
+    "off": 4240,
+    "before": [
+     {
+      "off": 4216,
+      "u": 95
+     },
+     {
+      "off": 4236,
+      "u": 12
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.SecondsPerLevel__",
+    "off": 4296,
+    "before": [
+     {
+      "off": 4288,
+      "f": 60.0
+     }
+    ]
+   },
+   {
+    "label": "PathIndex",
+    "off": 4488,
+    "before": [
+     {
+      "off": 4484,
+      "u": 5
+     }
+    ]
+   },
+   {
+    "label": "NumRangeSpawns",
+    "off": 4520,
+    "before": [
+     {
+      "off": 4484,
+      "u": 5
+     },
+     {
+      "off": 4496,
+      "u": 120
+     },
+     {
+      "off": 4516,
+      "u": 1
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.StartingLevel__",
+    "off": 4552,
+    "before": [
+     {
+      "off": 4516,
+      "u": 1
+     },
+     {
+      "off": 4532,
+      "u": 29550
+     },
+     {
+      "off": 4548,
+      "u": 2
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.ScalingStartTime__",
+    "off": 4600,
+    "before": [
+     {
+      "off": 4580,
+      "u": 24415
+     },
+     {
+      "off": 4592,
+      "f": 120.0
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.ScalingMaxLevel__",
+    "off": 4656,
+    "before": [
+     {
+      "off": 4632,
+      "u": 95
+     },
+     {
+      "off": 4652,
+      "u": 12
+     }
+    ]
+   },
+   {
+    "label": "__LevelScaling.SecondsPerLevel__",
+    "off": 4712,
+    "before": [
+     {
+      "off": 4704,
+      "f": 60.0
+     }
+    ]
+   }
+  ],
+  "refs": [
+   "*ItemStore_Standard_5v5*",
+   "*Standard_5v5_MinionSettings*",
+   "*NeutralCampA*",
+   "*BuffCampA*",
+   "*NeutralCampB*",
+   "*BuffCampB*",
+   "*NeutralCampD*",
+   "*NeutralCampC*",
+   "*TopLaneVainNode_Left*",
+   "*MidLaneVainNode_Left*",
+   "*BotLaneVainNode_Left*",
+   "*TopLaneVainNode_Right*",
+   "*MidLaneVainNode_Right*",
+   "*BotLaneVainNode_Right*",
+   "*BossCamp_BotLeft*",
+   "*BossCamp_TopRight*",
+   "*LaneMinionSpawnPoint*",
+   "*LaneMinionSpawnPoint*",
+   "*LaneMinionSpawnPoint*",
+   "*LaneMinionSpawnPoint*",
+   "*LaneMinionSpawnPoint*",
+   "*LaneMinionSpawnPoint*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_5v5_AllBots",
+  "len": 296,
+  "header": [
+   {
+    "off": 0,
+    "u": 44
+   },
+   {
+    "off": 48,
+    "u": 8
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 56,
+    "u": 1
+   },
+   {
+    "off": 76,
+    "u": 1
+   },
+   {
+    "off": 88,
+    "u": 257
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 128,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 720
+   },
+   {
+    "off": 136,
+    "u": 4
+   },
+   {
+    "off": 144,
+    "u": 4
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TestingGrounds_5v5*",
+   "*Standard_5v5*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_5v5_Base",
+  "len": 280,
+  "header": [
+   {
+    "off": 0,
+    "u": 64
+   },
+   {
+    "off": 48,
+    "u": 8
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 88,
+    "u": 257
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 128,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 720
+   },
+   {
+    "off": 136,
+    "u": 4
+   },
+   {
+    "off": 144,
+    "u": 4
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TestingGrounds_5v5*",
+   "*Standard_5v5*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_5v5_Casual",
+  "len": 392,
+  "header": [
+   {
+    "off": 0,
+    "u": 38
+   },
+   {
+    "off": 48,
+    "u": 8
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 64,
+    "u": 1
+   },
+   {
+    "off": 76,
+    "u": 65536
+   },
+   {
+    "off": 88,
+    "u": 257
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 128,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 720
+   },
+   {
+    "off": 136,
+    "u": 4
+   },
+   {
+    "off": 144,
+    "u": 4
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TestingGrounds_5v5*",
+   "*Standard_5v5*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_5v5_CoopBots",
+  "len": 296,
+  "header": [
+   {
+    "off": 0,
+    "u": 50
+   },
+   {
+    "off": 48,
+    "u": 8
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 72,
+    "u": 65536
+   },
+   {
+    "off": 76,
+    "u": 65536
+   },
+   {
+    "off": 88,
+    "u": 257
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 128,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 720
+   },
+   {
+    "off": 136,
+    "u": 4
+   },
+   {
+    "off": 144,
+    "u": 4
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TestingGrounds_5v5*",
+   "*Standard_5v5*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_5v5_HiddenBots",
+  "len": 312,
+  "header": [
+   {
+    "off": 0,
+    "u": 39
+   },
+   {
+    "off": 48,
+    "u": 8
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 64,
+    "u": 1
+   },
+   {
+    "off": 76,
+    "u": 65792
+   },
+   {
+    "off": 88,
+    "u": 257
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 128,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 720
+   },
+   {
+    "off": 136,
+    "u": 4
+   },
+   {
+    "off": 144,
+    "u": 4
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TestingGrounds_5v5*",
+   "*Standard_5v5*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_5v5_MapViewer_Private",
+  "len": 424,
+  "header": [
+   {
+    "off": 0,
+    "u": 35
+   },
+   {
+    "off": 48,
+    "u": 8
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 64,
+    "u": 1
+   },
+   {
+    "off": 68,
+    "u": 65792
+   },
+   {
+    "off": 72,
+    "u": 256
+   },
+   {
+    "off": 76,
+    "u": 65537
+   },
+   {
+    "off": 88,
+    "u": 257
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 128,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 720
+   },
+   {
+    "off": 136,
+    "u": 4
+   },
+   {
+    "off": 144,
+    "u": 4
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*MapViewer_5v5*",
+   "*MapViewer_5v5_GameplaySettings*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_5v5_OneForAll",
+  "len": 440,
+  "header": [
+   {
+    "off": 0,
+    "u": 59
+   },
+   {
+    "off": 48,
+    "u": 8
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 76,
+    "u": 65536
+   },
+   {
+    "off": 88,
+    "u": 257
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 128,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 720
+   },
+   {
+    "off": 136,
+    "u": 4
+   },
+   {
+    "off": 144,
+    "u": 4
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TestingGrounds_5v5*",
+   "*Experiment_OneForAll_Settings*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_5v5_Practice",
+  "len": 376,
+  "header": [
+   {
+    "off": 0,
+    "u": 51
+   },
+   {
+    "off": 48,
+    "u": 8
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 64,
+    "u": 65536
+   },
+   {
+    "off": 68,
+    "u": 256
+   },
+   {
+    "off": 88,
+    "u": 257
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 128,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 720
+   },
+   {
+    "off": 136,
+    "u": 4
+   },
+   {
+    "off": 144,
+    "u": 4
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TestingGrounds_5v5*",
+   "*Practice_5v5*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_5v5_Private",
+  "len": 408,
+  "header": [
+   {
+    "off": 0,
+    "u": 35
+   },
+   {
+    "off": 48,
+    "u": 8
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 64,
+    "u": 1
+   },
+   {
+    "off": 72,
+    "u": 256
+   },
+   {
+    "off": 76,
+    "u": 65537
+   },
+   {
+    "off": 88,
+    "u": 257
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 128,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 720
+   },
+   {
+    "off": 136,
+    "u": 4
+   },
+   {
+    "off": 144,
+    "u": 4
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TestingGrounds_5v5*",
+   "*Standard_5v5*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_5v5_PrivateBots",
+  "len": 424,
+  "header": [
+   {
+    "off": 0,
+    "u": 47
+   },
+   {
+    "off": 48,
+    "u": 8
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 72,
+    "u": 65792
+   },
+   {
+    "off": 76,
+    "u": 65537
+   },
+   {
+    "off": 88,
+    "u": 257
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 128,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 720
+   },
+   {
+    "off": 136,
+    "u": 4
+   },
+   {
+    "off": 144,
+    "u": 4
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TestingGrounds_5v5*",
+   "*Standard_5v5*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_5v5_PrivateDraft",
+  "len": 424,
+  "header": [
+   {
+    "off": 0,
+    "u": 48
+   },
+   {
+    "off": 48,
+    "u": 8
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 60,
+    "u": 65536
+   },
+   {
+    "off": 64,
+    "u": 1
+   },
+   {
+    "off": 72,
+    "u": 256
+   },
+   {
+    "off": 76,
+    "u": 65537
+   },
+   {
+    "off": 88,
+    "u": 257
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 128,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 720
+   },
+   {
+    "off": 136,
+    "u": 4
+   },
+   {
+    "off": 144,
+    "u": 4
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TestingGrounds_5v5*",
+   "*Standard_5v5*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_5v5_Ranked",
+  "len": 392,
+  "header": [
+   {
+    "off": 0,
+    "u": 37
+   },
+   {
+    "off": 48,
+    "u": 8
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 64,
+    "u": 257
+   },
+   {
+    "off": 76,
+    "u": 65536
+   },
+   {
+    "off": 88,
+    "u": 257
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 128,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 720
+   },
+   {
+    "off": 136,
+    "u": 4
+   },
+   {
+    "off": 144,
+    "u": 4
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TestingGrounds_5v5*",
+   "*Standard_5v5*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_5v5_SoloBots",
+  "len": 296,
+  "header": [
+   {
+    "off": 0,
+    "u": 41
+   },
+   {
+    "off": 48,
+    "u": 8
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 60,
+    "u": 65536
+   },
+   {
+    "off": 72,
+    "u": 65537
+   },
+   {
+    "off": 76,
+    "u": 65536
+   },
+   {
+    "off": 88,
+    "u": 257
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 128,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 720
+   },
+   {
+    "off": 136,
+    "u": 4
+   },
+   {
+    "off": 144,
+    "u": 4
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TestingGrounds_5v5*",
+   "*Standard_5v5*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_Aral_AllBots",
+  "len": 296,
+  "header": [
+   {
+    "off": 0,
+    "u": 21
+   },
+   {
+    "off": 48,
+    "u": 6
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 56,
+    "u": 65536
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 128,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 720
+   },
+   {
+    "off": 136,
+    "u": 3
+   },
+   {
+    "off": 144,
+    "u": 3
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   },
+   {
+    "off": 168,
+    "u": 1
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TestingGrounds_ARAL*",
+   "*BattleRoyale_3v3*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_Aral_Base",
+  "len": 280,
+  "header": [
+   {
+    "off": 0,
+    "u": 64
+   },
+   {
+    "off": 48,
+    "u": 8
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 56,
+    "u": 65536
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 128,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 300
+   },
+   {
+    "off": 136,
+    "u": 3
+   },
+   {
+    "off": 144,
+    "u": 3
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   },
+   {
+    "off": 168,
+    "u": 1
+   },
+   {
+    "off": 236,
+    "u": 42
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TestingGrounds_ARAL*",
+   "*BattleRoyale_3v3*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_Aral_Casual",
+  "len": 392,
+  "header": [
+   {
+    "off": 0,
+    "u": 15
+   },
+   {
+    "off": 48,
+    "u": 8
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 56,
+    "u": 65536
+   },
+   {
+    "off": 64,
+    "u": 1
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 128,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 300
+   },
+   {
+    "off": 136,
+    "u": 3
+   },
+   {
+    "off": 144,
+    "u": 3
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   },
+   {
+    "off": 168,
+    "u": 1
+   },
+   {
+    "off": 228,
+    "f": 42.5004
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TestingGrounds_ARAL*",
+   "*BattleRoyale_3v3*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_Aral_CoopBots",
+  "len": 296,
+  "header": [
+   {
+    "off": 0,
+    "u": 18
+   },
+   {
+    "off": 48,
+    "u": 8
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 56,
+    "u": 65536
+   },
+   {
+    "off": 72,
+    "u": 65536
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 128,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 300
+   },
+   {
+    "off": 136,
+    "u": 3
+   },
+   {
+    "off": 144,
+    "u": 3
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   },
+   {
+    "off": 168,
+    "u": 1
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TestingGrounds_ARAL*",
+   "*BattleRoyale_3v3*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_Aral_HiddenBots",
+  "len": 312,
+  "header": [
+   {
+    "off": 0,
+    "u": 26
+   },
+   {
+    "off": 48,
+    "u": 8
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 56,
+    "u": 65536
+   },
+   {
+    "off": 64,
+    "u": 1
+   },
+   {
+    "off": 76,
+    "u": 65792
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 128,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 300
+   },
+   {
+    "off": 136,
+    "u": 3
+   },
+   {
+    "off": 144,
+    "u": 3
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   },
+   {
+    "off": 168,
+    "u": 1
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TestingGrounds_ARAL*",
+   "*BattleRoyale_3v3*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_Aral_Private",
+  "len": 408,
+  "header": [
+   {
+    "off": 0,
+    "u": 11
+   },
+   {
+    "off": 48,
+    "u": 8
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 56,
+    "u": 65536
+   },
+   {
+    "off": 64,
+    "u": 1
+   },
+   {
+    "off": 72,
+    "u": 256
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 128,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 300
+   },
+   {
+    "off": 136,
+    "u": 3
+   },
+   {
+    "off": 144,
+    "u": 3
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   },
+   {
+    "off": 168,
+    "u": 1
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TestingGrounds_ARAL*",
+   "*BattleRoyale_3v3*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_Aral_PrivateBots",
+  "len": 424,
+  "header": [
+   {
+    "off": 0,
+    "u": 23
+   },
+   {
+    "off": 48,
+    "u": 8
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 56,
+    "u": 65536
+   },
+   {
+    "off": 72,
+    "u": 65536
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 128,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 300
+   },
+   {
+    "off": 136,
+    "u": 3
+   },
+   {
+    "off": 144,
+    "u": 3
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   },
+   {
+    "off": 168,
+    "u": 1
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TestingGrounds_ARAL*",
+   "*BattleRoyale_3v3*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_Aral_SoloBots",
+  "len": 312,
+  "header": [
+   {
+    "off": 0,
+    "u": 22
+   },
+   {
+    "off": 48,
+    "u": 8
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 56,
+    "u": 65536
+   },
+   {
+    "off": 72,
+    "u": 65537
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 128,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 300
+   },
+   {
+    "off": 136,
+    "u": 3
+   },
+   {
+    "off": 144,
+    "u": 3
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   },
+   {
+    "off": 168,
+    "u": 1
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TestingGrounds_ARAL*",
+   "*BattleRoyale_3v3*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_Aram_Casual",
+  "len": 408,
+  "header": [
+   {
+    "off": 0,
+    "u": 61
+   },
+   {
+    "off": 48,
+    "u": 8
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 56,
+    "u": 65536
+   },
+   {
+    "off": 64,
+    "u": 1
+   },
+   {
+    "off": 76,
+    "u": 65536
+   },
+   {
+    "off": 88,
+    "u": 257
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 128,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 720
+   },
+   {
+    "off": 136,
+    "u": 4
+   },
+   {
+    "off": 144,
+    "u": 4
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*Experiment_Aram_Level*",
+   "*Experiment_Aram_Settings*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_Blitz_Base",
+  "len": 264,
+  "header": [
+   {
+    "off": 0,
+    "u": 64
+   },
+   {
+    "off": 48,
+    "u": 8
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 84,
+    "u": 65536
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 720
+   },
+   {
+    "off": 136,
+    "u": 3
+   },
+   {
+    "off": 144,
+    "u": 3
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   },
+   {
+    "off": 168,
+    "u": 1
+   },
+   {
+    "off": 200,
+    "f": 237.3804
+   },
+   {
+    "off": 216,
+    "u": 13174
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TestingGrounds_Blitz*",
+   "*Blitz_3v3*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_Blitz_CoopBots",
+  "len": 296,
+  "header": [
+   {
+    "off": 0,
+    "u": 33
+   },
+   {
+    "off": 48,
+    "u": 8
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 72,
+    "u": 65536
+   },
+   {
+    "off": 84,
+    "u": 65536
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 720
+   },
+   {
+    "off": 136,
+    "u": 3
+   },
+   {
+    "off": 144,
+    "u": 3
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   },
+   {
+    "off": 168,
+    "u": 1
+   },
+   {
+    "off": 200,
+    "f": 237.3804
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TestingGrounds_Blitz*",
+   "*Blitz_3v3*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_Blitz_HiddenBots",
+  "len": 296,
+  "header": [
+   {
+    "off": 0,
+    "u": 32
+   },
+   {
+    "off": 48,
+    "u": 8
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 64,
+    "u": 1
+   },
+   {
+    "off": 84,
+    "u": 65536
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 128,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 180
+   },
+   {
+    "off": 136,
+    "u": 3
+   },
+   {
+    "off": 144,
+    "u": 3
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   },
+   {
+    "off": 168,
+    "u": 1
+   },
+   {
+    "off": 200,
+    "f": 237.3804
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TestingGrounds_Blitz*",
+   "*Blitz_3v3*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_Blitz_Private",
+  "len": 408,
+  "header": [
+   {
+    "off": 0,
+    "u": 12
+   },
+   {
+    "off": 48,
+    "u": 8
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 64,
+    "u": 1
+   },
+   {
+    "off": 72,
+    "u": 256
+   },
+   {
+    "off": 84,
+    "u": 65536
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 720
+   },
+   {
+    "off": 136,
+    "u": 3
+   },
+   {
+    "off": 144,
+    "u": 3
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   },
+   {
+    "off": 168,
+    "u": 1
+   },
+   {
+    "off": 200,
+    "f": 237.3804
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TestingGrounds_Blitz*",
+   "*Blitz_3v3*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_Blitz_PrivateBots",
+  "len": 392,
+  "header": [
+   {
+    "off": 0,
+    "u": 31
+   },
+   {
+    "off": 48,
+    "u": 8
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 72,
+    "u": 65536
+   },
+   {
+    "off": 84,
+    "u": 65536
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 720
+   },
+   {
+    "off": 136,
+    "u": 3
+   },
+   {
+    "off": 144,
+    "u": 3
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   },
+   {
+    "off": 168,
+    "u": 1
+   },
+   {
+    "off": 200,
+    "f": 237.3804
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TestingGrounds_Blitz*",
+   "*Blitz_3v3*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_Blitz_Pure",
+  "len": 392,
+  "header": [
+   {
+    "off": 0,
+    "u": 58
+   },
+   {
+    "off": 48,
+    "u": 8
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 64,
+    "u": 1
+   },
+   {
+    "off": 76,
+    "u": 65536
+   },
+   {
+    "off": 84,
+    "u": 65536
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 128,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 180
+   },
+   {
+    "off": 136,
+    "u": 3
+   },
+   {
+    "off": 144,
+    "u": 3
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   },
+   {
+    "off": 168,
+    "u": 1
+   },
+   {
+    "off": 200,
+    "f": 237.3804
+   },
+   {
+    "off": 232,
+    "f": 42.5004
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TestingGrounds_Blitz*",
+   "*Blitz_3v3*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_Blitz_Ranked",
+  "len": 392,
+  "header": [
+   {
+    "off": 0,
+    "u": 27
+   },
+   {
+    "off": 48,
+    "u": 8
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 64,
+    "u": 257
+   },
+   {
+    "off": 84,
+    "u": 65536
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 128,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 180
+   },
+   {
+    "off": 136,
+    "u": 3
+   },
+   {
+    "off": 144,
+    "u": 3
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   },
+   {
+    "off": 168,
+    "u": 1
+   },
+   {
+    "off": 200,
+    "f": 237.3804
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TestingGrounds_Blitz*",
+   "*Blitz_3v3*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_Blitz_Revamp",
+  "len": 408,
+  "header": [
+   {
+    "off": 0,
+    "u": 62
+   },
+   {
+    "off": 48,
+    "u": 8
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 64,
+    "u": 1
+   },
+   {
+    "off": 76,
+    "u": 65536
+   },
+   {
+    "off": 84,
+    "u": 65536
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 9001
+   },
+   {
+    "off": 136,
+    "u": 3
+   },
+   {
+    "off": 144,
+    "u": 3
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   },
+   {
+    "off": 168,
+    "u": 1
+   },
+   {
+    "off": 232,
+    "f": 42.5004
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*Blitz_Revamp_Level*",
+   "*Blitz_3v3_Revamp*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_Blitz_Revamp_Private",
+  "len": 440,
+  "header": [
+   {
+    "off": 0,
+    "u": 63
+   },
+   {
+    "off": 48,
+    "u": 8
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 60,
+    "u": 65536
+   },
+   {
+    "off": 64,
+    "u": 1
+   },
+   {
+    "off": 72,
+    "u": 256
+   },
+   {
+    "off": 76,
+    "u": 65537
+   },
+   {
+    "off": 84,
+    "u": 65536
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 9001
+   },
+   {
+    "off": 136,
+    "u": 3
+   },
+   {
+    "off": 144,
+    "u": 3
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   },
+   {
+    "off": 168,
+    "u": 1
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*Blitz_Revamp_Level*",
+   "*Blitz_3v3_Revamp*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_Blitz_SoloBots",
+  "len": 296,
+  "header": [
+   {
+    "off": 0,
+    "u": 30
+   },
+   {
+    "off": 48,
+    "u": 8
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 72,
+    "u": 65537
+   },
+   {
+    "off": 84,
+    "u": 65536
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 720
+   },
+   {
+    "off": 136,
+    "u": 3
+   },
+   {
+    "off": 144,
+    "u": 3
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   },
+   {
+    "off": 168,
+    "u": 1
+   },
+   {
+    "off": 200,
+    "f": 237.3804
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TestingGrounds_Blitz*",
+   "*Blitz_3v3*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_DevOnly_DesignTestingGrounds",
+  "len": 312,
+  "header": [
+   {
+    "off": 0,
+    "u": 28
+   },
+   {
+    "off": 48,
+    "u": 8
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 68,
+    "u": 256
+   },
+   {
+    "off": 72,
+    "u": 1
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 128,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 720
+   },
+   {
+    "off": 136,
+    "u": 3
+   },
+   {
+    "off": 144,
+    "u": 3
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   },
+   {
+    "off": 168,
+    "u": 1
+   },
+   {
+    "off": 200,
+    "f": 237.3804
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*DesignTestingGrounds*",
+   "*DesignTestingSettings*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_Experiment_Aram",
+  "len": 408,
+  "header": [
+   {
+    "off": 0,
+    "u": 54
+   },
+   {
+    "off": 48,
+    "u": 8
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 56,
+    "u": 65536
+   },
+   {
+    "off": 64,
+    "u": 1
+   },
+   {
+    "off": 72,
+    "u": 256
+   },
+   {
+    "off": 76,
+    "u": 65537
+   },
+   {
+    "off": 88,
+    "u": 257
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 128,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 720
+   },
+   {
+    "off": 136,
+    "u": 4
+   },
+   {
+    "off": 144,
+    "u": 4
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*Experiment_Aram_Level*",
+   "*Experiment_Aram_Settings*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_Experiment_HalcyonFold5v5",
+  "len": 440,
+  "header": [
+   {
+    "off": 0,
+    "u": 57
+   },
+   {
+    "off": 48,
+    "u": 8
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 56,
+    "u": 1
+   },
+   {
+    "off": 60,
+    "u": 65536
+   },
+   {
+    "off": 64,
+    "u": 1
+   },
+   {
+    "off": 72,
+    "u": 256
+   },
+   {
+    "off": 76,
+    "u": 65537
+   },
+   {
+    "off": 88,
+    "u": 256
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 128,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 720
+   },
+   {
+    "off": 136,
+    "u": 3
+   },
+   {
+    "off": 144,
+    "u": 3
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   },
+   {
+    "off": 168,
+    "u": 1
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*Experiment_HalcyonFold5v5_Level*",
+   "*Experiment_HalcyonFold5v5_Settings*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_Experiment_LanceBall",
+  "len": 328,
+  "header": [
+   {
+    "off": 0,
+    "u": 49
+   },
+   {
+    "off": 48,
+    "u": 8
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 64,
+    "u": 1
+   },
+   {
+    "off": 72,
+    "u": 256
+   },
+   {
+    "off": 76,
+    "u": 65537
+   },
+   {
+    "off": 88,
+    "u": 1
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 128,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 720
+   },
+   {
+    "off": 136,
+    "u": 3
+   },
+   {
+    "off": 144,
+    "u": 3
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   },
+   {
+    "off": 168,
+    "u": 1
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*Experiment_LanceBall_Level*",
+   "*Experiment_LanceBall_Settings*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_Experiment_OneForAll",
+  "len": 440,
+  "header": [
+   {
+    "off": 0,
+    "u": 56
+   },
+   {
+    "off": 48,
+    "u": 8
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 72,
+    "u": 256
+   },
+   {
+    "off": 76,
+    "u": 65537
+   },
+   {
+    "off": 88,
+    "u": 257
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 128,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 720
+   },
+   {
+    "off": 136,
+    "u": 4
+   },
+   {
+    "off": 144,
+    "u": 4
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TestingGrounds_5v5*",
+   "*Experiment_OneForAll_Settings*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_Experiment_UltimateBravery",
+  "len": 440,
+  "header": [
+   {
+    "off": 0,
+    "u": 55
+   },
+   {
+    "off": 48,
+    "u": 8
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 60,
+    "u": 65536
+   },
+   {
+    "off": 64,
+    "u": 1
+   },
+   {
+    "off": 76,
+    "u": 65536
+   },
+   {
+    "off": 88,
+    "u": 257
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 128,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 720
+   },
+   {
+    "off": 136,
+    "u": 4
+   },
+   {
+    "off": 144,
+    "u": 4
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TestingGrounds_5v5*",
+   "*Standard_5v5*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_HF_AllBots",
+  "len": 296,
+  "header": [
+   {
+    "off": 0,
+    "u": 20
+   },
+   {
+    "off": 48,
+    "u": 8
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 56,
+    "u": 1
+   },
+   {
+    "off": 76,
+    "u": 1
+   },
+   {
+    "off": 88,
+    "u": 256
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 128,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 720
+   },
+   {
+    "off": 136,
+    "u": 3
+   },
+   {
+    "off": 144,
+    "u": 3
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   },
+   {
+    "off": 168,
+    "u": 1
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TestingGrounds_HF*",
+   "*Standard_HF*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_HF_Base",
+  "len": 264,
+  "header": [
+   {
+    "off": 0,
+    "u": 64
+   },
+   {
+    "off": 48,
+    "u": 8
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 56,
+    "u": 1
+   },
+   {
+    "off": 88,
+    "u": 256
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 128,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 720
+   },
+   {
+    "off": 136,
+    "u": 3
+   },
+   {
+    "off": 144,
+    "u": 3
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   },
+   {
+    "off": 168,
+    "u": 1
+   },
+   {
+    "off": 228,
+    "u": 10822
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TestingGrounds_HF*",
+   "*Standard_HF*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_HF_Casual",
+  "len": 376,
+  "header": [
+   {
+    "off": 0,
+    "u": 9
+   },
+   {
+    "off": 48,
+    "u": 8
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 56,
+    "u": 1
+   },
+   {
+    "off": 64,
+    "u": 1
+   },
+   {
+    "off": 76,
+    "u": 65536
+   },
+   {
+    "off": 88,
+    "u": 256
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 128,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 720
+   },
+   {
+    "off": 136,
+    "u": 3
+   },
+   {
+    "off": 144,
+    "u": 3
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   },
+   {
+    "off": 168,
+    "u": 1
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TestingGrounds_HF*",
+   "*Standard_HF*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_HF_CoopBots",
+  "len": 280,
+  "header": [
+   {
+    "off": 0,
+    "u": 8
+   },
+   {
+    "off": 48,
+    "u": 8
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 56,
+    "u": 1
+   },
+   {
+    "off": 72,
+    "u": 65536
+   },
+   {
+    "off": 76,
+    "u": 65536
+   },
+   {
+    "off": 88,
+    "u": 256
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 128,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 720
+   },
+   {
+    "off": 136,
+    "u": 3
+   },
+   {
+    "off": 144,
+    "u": 3
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   },
+   {
+    "off": 168,
+    "u": 1
+   },
+   {
+    "off": 236,
+    "u": 10822
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TestingGrounds_HF*",
+   "*Standard_HF*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_HF_HiddenBots",
+  "len": 296,
+  "header": [
+   {
+    "off": 0,
+    "u": 25
+   },
+   {
+    "off": 48,
+    "u": 8
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 56,
+    "u": 1
+   },
+   {
+    "off": 64,
+    "u": 1
+   },
+   {
+    "off": 76,
+    "u": 65792
+   },
+   {
+    "off": 88,
+    "u": 256
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 128,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 720
+   },
+   {
+    "off": 136,
+    "u": 3
+   },
+   {
+    "off": 144,
+    "u": 3
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   },
+   {
+    "off": 168,
+    "u": 1
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TestingGrounds_HF*",
+   "*Standard_HF*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_HF_Practice",
+  "len": 376,
+  "header": [
+   {
+    "off": 0,
+    "u": 2
+   },
+   {
+    "off": 48,
+    "u": 8
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 56,
+    "u": 1
+   },
+   {
+    "off": 64,
+    "u": 65536
+   },
+   {
+    "off": 68,
+    "u": 256
+   },
+   {
+    "off": 88,
+    "u": 256
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 128,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 720
+   },
+   {
+    "off": 136,
+    "u": 3
+   },
+   {
+    "off": 144,
+    "u": 3
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   },
+   {
+    "off": 168,
+    "u": 1
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TestingGrounds_HF*",
+   "*PracticeMode*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_HF_Private",
+  "len": 392,
+  "header": [
+   {
+    "off": 0,
+    "u": 1
+   },
+   {
+    "off": 48,
+    "u": 8
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 56,
+    "u": 1
+   },
+   {
+    "off": 60,
+    "u": 65536
+   },
+   {
+    "off": 64,
+    "u": 1
+   },
+   {
+    "off": 72,
+    "u": 256
+   },
+   {
+    "off": 76,
+    "u": 65537
+   },
+   {
+    "off": 88,
+    "u": 256
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 128,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 720
+   },
+   {
+    "off": 136,
+    "u": 3
+   },
+   {
+    "off": 144,
+    "u": 3
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   },
+   {
+    "off": 168,
+    "u": 1
+   },
+   {
+    "off": 236,
+    "u": 42
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TestingGrounds_HF*",
+   "*Standard_HF*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_HF_PrivateBots",
+  "len": 408,
+  "header": [
+   {
+    "off": 0,
+    "u": 24
+   },
+   {
+    "off": 48,
+    "u": 8
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 56,
+    "u": 1
+   },
+   {
+    "off": 72,
+    "u": 65536
+   },
+   {
+    "off": 76,
+    "u": 65536
+   },
+   {
+    "off": 88,
+    "u": 256
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 128,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 720
+   },
+   {
+    "off": 136,
+    "u": 3
+   },
+   {
+    "off": 144,
+    "u": 3
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   },
+   {
+    "off": 168,
+    "u": 1
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TestingGrounds_HF*",
+   "*Standard_HF*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_HF_PrivateDraft",
+  "len": 408,
+  "header": [
+   {
+    "off": 0,
+    "u": 10
+   },
+   {
+    "off": 48,
+    "u": 8
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 56,
+    "u": 1
+   },
+   {
+    "off": 60,
+    "u": 65536
+   },
+   {
+    "off": 64,
+    "u": 1
+   },
+   {
+    "off": 72,
+    "u": 256
+   },
+   {
+    "off": 76,
+    "u": 65537
+   },
+   {
+    "off": 88,
+    "u": 256
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 128,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 720
+   },
+   {
+    "off": 136,
+    "u": 3
+   },
+   {
+    "off": 144,
+    "u": 3
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   },
+   {
+    "off": 168,
+    "u": 1
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TestingGrounds_HF*",
+   "*Standard_HF*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_HF_Ranked",
+  "len": 376,
+  "header": [
+   {
+    "off": 48,
+    "u": 8
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 56,
+    "u": 1
+   },
+   {
+    "off": 64,
+    "u": 257
+   },
+   {
+    "off": 76,
+    "u": 65536
+   },
+   {
+    "off": 88,
+    "u": 256
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 128,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 720
+   },
+   {
+    "off": 136,
+    "u": 3
+   },
+   {
+    "off": 144,
+    "u": 3
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   },
+   {
+    "off": 168,
+    "u": 1
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TestingGrounds_HF*",
+   "*Standard_HF*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_HF_SoloBots",
+  "len": 280,
+  "header": [
+   {
+    "off": 0,
+    "u": 19
+   },
+   {
+    "off": 48,
+    "u": 8
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 56,
+    "u": 1
+   },
+   {
+    "off": 72,
+    "u": 65537
+   },
+   {
+    "off": 76,
+    "u": 65536
+   },
+   {
+    "off": 88,
+    "u": 256
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 128,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 720
+   },
+   {
+    "off": 136,
+    "u": 3
+   },
+   {
+    "off": 144,
+    "u": 3
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   },
+   {
+    "off": 168,
+    "u": 1
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TestingGrounds_HF*",
+   "*Standard_HF*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_Horde_Casual",
+  "len": 376,
+  "header": [
+   {
+    "off": 0,
+    "u": 17
+   },
+   {
+    "off": 48,
+    "u": 6
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 68,
+    "u": 65536
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 128,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 720
+   },
+   {
+    "off": 136,
+    "u": 3
+   },
+   {
+    "off": 144,
+    "u": 3
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   },
+   {
+    "off": 168,
+    "u": 1
+   },
+   {
+    "off": 236,
+    "u": 42
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TestingGrounds_HF*",
+   "*Horde*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_Horde_Private",
+  "len": 408,
+  "header": [
+   {
+    "off": 0,
+    "u": 16
+   },
+   {
+    "off": 48,
+    "u": 6
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 60,
+    "u": 256
+   },
+   {
+    "off": 72,
+    "u": 256
+   },
+   {
+    "off": 76,
+    "u": 1
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 128,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 720
+   },
+   {
+    "off": 136,
+    "u": 3
+   },
+   {
+    "off": 144,
+    "u": 3
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   },
+   {
+    "off": 168,
+    "u": 1
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TestingGrounds_HF*",
+   "*Horde*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_PVE_KrakenRaidBoss",
+  "len": 312,
+  "header": [
+   {
+    "off": 0,
+    "u": 34
+   },
+   {
+    "off": 48,
+    "u": 6
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 128,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 720
+   },
+   {
+    "off": 136,
+    "u": 3
+   },
+   {
+    "off": 144,
+    "u": 3
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   },
+   {
+    "off": 168,
+    "u": 1
+   },
+   {
+    "off": 200,
+    "f": 237.3804
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*Level_KrakenRaidBoss*",
+   "*GameplaySettings_KrakenRaidBoss*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_Rumble_Casual",
+  "len": 424,
+  "header": [
+   {
+    "off": 0,
+    "u": 60
+   },
+   {
+    "off": 48,
+    "u": 8
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 56,
+    "u": 1
+   },
+   {
+    "off": 64,
+    "u": 1
+   },
+   {
+    "off": 76,
+    "u": 65536
+   },
+   {
+    "off": 88,
+    "u": 256
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 128,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 720
+   },
+   {
+    "off": 136,
+    "u": 3
+   },
+   {
+    "off": 144,
+    "u": 3
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   },
+   {
+    "off": 168,
+    "u": 1
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*Experiment_HalcyonFold5v5_Level*",
+   "*Experiment_HalcyonFold5v5_Settings*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_Tutorial_Tutorial01",
+  "len": 296,
+  "header": [
+   {
+    "off": 0,
+    "u": 3
+   },
+   {
+    "off": 48,
+    "u": 6
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 56,
+    "u": 256
+   },
+   {
+    "off": 72,
+    "u": 65793
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 128,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 720
+   },
+   {
+    "off": 136,
+    "u": 3
+   },
+   {
+    "off": 144,
+    "u": 3
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   },
+   {
+    "off": 168,
+    "u": 1
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TutorialLevel1*",
+   "*Tutorial01*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_Tutorial_Tutorial01_Joystick",
+  "len": 312,
+  "header": [
+   {
+    "off": 0,
+    "u": 52
+   },
+   {
+    "off": 48,
+    "u": 6
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 56,
+    "u": 256
+   },
+   {
+    "off": 72,
+    "u": 65793
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 128,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 720
+   },
+   {
+    "off": 136,
+    "u": 3
+   },
+   {
+    "off": 144,
+    "u": 3
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   },
+   {
+    "off": 168,
+    "u": 1
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TutorialLevel1_Joystick*",
+   "*Tutorial01_Joystick*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_Tutorial_Tutorial02",
+  "len": 296,
+  "header": [
+   {
+    "off": 0,
+    "u": 4
+   },
+   {
+    "off": 48,
+    "u": 6
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 56,
+    "u": 256
+   },
+   {
+    "off": 72,
+    "u": 65793
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 128,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 720
+   },
+   {
+    "off": 136,
+    "u": 3
+   },
+   {
+    "off": 144,
+    "u": 3
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   },
+   {
+    "off": 168,
+    "u": 1
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TutorialLevel2*",
+   "*Tutorial02*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_Tutorial_Tutorial02_Joystick",
+  "len": 312,
+  "header": [
+   {
+    "off": 0,
+    "u": 53
+   },
+   {
+    "off": 48,
+    "u": 8
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 56,
+    "u": 256
+   },
+   {
+    "off": 72,
+    "u": 65793
+   },
+   {
+    "off": 76,
+    "u": 65537
+   },
+   {
+    "off": 88,
+    "u": 257
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 128,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 720
+   },
+   {
+    "off": 136,
+    "u": 4
+   },
+   {
+    "off": 144,
+    "u": 4
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TutorialLevel2_Joystick*",
+   "*Tutorial02_Joystick*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameMode_Tutorial_Tutorial05_5v5",
+  "len": 312,
+  "header": [
+   {
+    "off": 0,
+    "u": 45
+   },
+   {
+    "off": 48,
+    "u": 8
+   },
+   {
+    "off": 52,
+    "u": 6
+   },
+   {
+    "off": 56,
+    "u": 256
+   },
+   {
+    "off": 72,
+    "u": 65793
+   },
+   {
+    "off": 76,
+    "u": 65537
+   },
+   {
+    "off": 88,
+    "u": 257
+   },
+   {
+    "off": 92,
+    "u": 3
+   },
+   {
+    "off": 96,
+    "u": 1
+   },
+   {
+    "off": 100,
+    "u": 1
+   },
+   {
+    "off": 128,
+    "u": 1
+   },
+   {
+    "off": 132,
+    "u": 720
+   },
+   {
+    "off": 136,
+    "u": 4
+   },
+   {
+    "off": 144,
+    "u": 4
+   },
+   {
+    "off": 148,
+    "u": 30
+   },
+   {
+    "off": 152,
+    "u": 120
+   },
+   {
+    "off": 156,
+    "u": 15
+   },
+   {
+    "off": 160,
+    "u": 5
+   },
+   {
+    "off": 164,
+    "u": 3
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TutorialLevel5_5v5*",
+   "*Tutorial05_5v5*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "GameplaySettings_KrakenRaidBoss",
+  "len": 584,
+  "header": [
+   {
+    "off": 0,
+    "f": 5.0
+   },
+   {
+    "off": 4,
+    "f": 25.0
+   },
+   {
+    "off": 12,
+    "f": 5.0
+   },
+   {
+    "off": 16,
+    "f": 10.0
+   },
+   {
+    "off": 20,
+    "f": 300.0
+   },
+   {
+    "off": 24,
+    "f": 1.25
+   },
+   {
+    "off": 32,
+    "f": 10.0
+   },
+   {
+    "off": 36,
+    "f": 10.0
+   },
+   {
+    "off": 40,
+    "u": 100
+   },
+   {
+    "off": 44,
+    "f": 1.0
+   },
+   {
+    "off": 48,
+    "f": 10.0
+   },
+   {
+    "off": 56,
+    "f": 15.0
+   },
+   {
+    "off": 60,
+    "f": 60.0
+   },
+   {
+    "off": 64,
+    "f": 10.0
+   },
+   {
+    "off": 68,
+    "f": 10.0
+   },
+   {
+    "off": 76,
+    "f": 10.0
+   },
+   {
+    "off": 80,
+    "f": 10.0
+   },
+   {
+    "off": 92,
+    "f": 30.0
+   },
+   {
+    "off": 96,
+    "f": 0.75
+   },
+   {
+    "off": 100,
+    "f": 0.75
+   },
+   {
+    "off": 104,
+    "f": 1.2
+   },
+   {
+    "off": 108,
+    "f": 1.2
+   },
+   {
+    "off": 112,
+    "f": 250.0
+   },
+   {
+    "off": 116,
+    "f": 1000.0
+   },
+   {
+    "off": 120,
+    "f": 125.0
+   },
+   {
+    "off": 124,
+    "f": 3.0
+   },
+   {
+    "off": 128,
+    "f": 75.0
+   },
+   {
+    "off": 132,
+    "f": 125.0
+   },
+   {
+    "off": 136,
+    "f": 75.0
+   },
+   {
+    "off": 144,
+    "f": 5.0
+   },
+   {
+    "off": 148,
+    "f": 0.06
+   },
+   {
+    "off": 152,
+    "f": 1.0
+   },
+   {
+    "off": 156,
+    "f": 0.5
+   },
+   {
+    "off": 160,
+    "u": 1
+   },
+   {
+    "off": 164,
+    "f": 6.0
+   },
+   {
+    "off": 168,
+    "f": 1.2
+   },
+   {
+    "off": 172,
+    "f": 90.0
+   },
+   {
+    "off": 176,
+    "f": 10.0
+   },
+   {
+    "off": 184,
+    "f": 0.4
+   },
+   {
+    "off": 188,
+    "f": 0.8
+   },
+   {
+    "off": 196,
+    "f": 30.0
+   },
+   {
+    "off": 200,
+    "f": 60.0
+   },
+   {
+    "off": 204,
+    "f": 5.0
+   },
+   {
+    "off": 208,
+    "f": 5.0
+   },
+   {
+    "off": 212,
+    "f": 5.0
+   },
+   {
+    "off": 216,
+    "f": 0.1
+   },
+   {
+    "off": 220,
+    "u": 257
+   },
+   {
+    "off": 224,
+    "f": 0.9
+   },
+   {
+    "off": 228,
+    "u": 1
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*ItemStore_Standard_3v3*",
+   "*Standard_3v3_MinionSettings*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "HF_5v5_MinionSettings",
+  "len": 200,
+  "header": [
+   {
+    "off": 8,
+    "f": 15.0
+   },
+   {
+    "off": 12,
+    "f": 23.0
+   },
+   {
+    "off": 16,
+    "u": 2
+   },
+   {
+    "off": 20,
+    "f": 60.0
+   },
+   {
+    "off": 24,
+    "u": 12
+   },
+   {
+    "off": 28,
+    "f": 60.0
+   },
+   {
+    "off": 112,
+    "f": 1.0
+   },
+   {
+    "off": 144,
+    "f": 2.0
+   },
+   {
+    "off": 176,
+    "f": 3.0
+   },
+   {
+    "off": 196,
+    "u": 10862
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TankMinion*",
+   "*TankMinion*",
+   "*LeadMinion*",
+   "*RangedMinion*"
+  ],
+  "minion_refs": [
+   {
+    "name": "*TankMinion*",
+    "off": 88,
+    "after": 0.0
+   },
+   {
+    "name": "*TankMinion*",
+    "off": 120,
+    "after": 0.0
+   },
+   {
+    "name": "*LeadMinion*",
+    "off": 152,
+    "after": 0.0
+   },
+   {
+    "name": "*RangedMinion*",
+    "off": 184,
+    "after": null
+   }
+  ]
+ },
+ {
+  "name": "ItemStore_Standard_3v3",
+  "len": 3976,
+  "header": [
+   {
+    "off": 8,
+    "u": 1
+   },
+   {
+    "off": 12,
+    "u": 100
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*Item_Cheater*",
+   "*Item_CheaterLethal*",
+   "*Item_VideoHelper*",
+   "*Item_CheaterImmortality*",
+   "*Item_RefundAbilityPoint*",
+   "*Item_GetRidOfGold*",
+   "*Item_Boombox*",
+   "*Item_Template*",
+   "*Item_WeaponBlade*",
+   "*Item_BookOfEulogies*",
+   "*Item_SwiftShooter*",
+   "*Item_MinionsFoot*",
+   "*Item_HeavySteel*",
+   "*Item_SixSins*",
+   "*Item_BarbedNeedle*",
+   "*Item_PiercingSpear*",
+   "*Item_BlazingSalvo*",
+   "*Item_LuckyStrike*",
+   "*Item_Sorrowblade*",
+   "*Item_SerpentMask*",
+   "*Item_Spellsword*",
+   "*Item_PoisonedShiv*",
+   "*Item_BreakingPoint*",
+   "*Item_TensionBow*",
+   "*Item_Bonesaw*",
+   "*Item_TornadoTrigger*",
+   "*Item_TyrantsMonocle*",
+   "*Item_CrystalBit*",
+   "*Item_EnergyBattery*",
+   "*Item_Hourglass*",
+   "*Item_HeavyPrism*",
+   "*Item_EclipsePrism*",
+   "*Item_PiercingShard*",
+   "*Item_VoidBattery*",
+   "*Item_Chronograph*",
+   "*Item_Shatterglass*",
+   "*Item_Spellfire*",
+   "*Item_Frostburn*",
+   "*Item_DragonsEye*",
+   "*Item_Clockwork*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "ItemStore_Standard_5v5",
+  "len": 3992,
+  "header": [
+   {
+    "off": 8,
+    "u": 1
+   },
+   {
+    "off": 12,
+    "u": 100
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*Item_Cheater*",
+   "*Item_CheaterLethal*",
+   "*Item_VideoHelper*",
+   "*Item_CheaterImmortality*",
+   "*Item_RefundAbilityPoint*",
+   "*Item_GetRidOfGold*",
+   "*Item_Boombox*",
+   "*Item_WeaponBlade*",
+   "*Item_BookOfEulogies*",
+   "*Item_SwiftShooter*",
+   "*Item_MinionsFoot*",
+   "*Item_HeavySteel*",
+   "*Item_SixSins*",
+   "*Item_BarbedNeedle*",
+   "*Item_PiercingSpear*",
+   "*Item_BlazingSalvo*",
+   "*Item_LuckyStrike*",
+   "*Item_Sorrowblade*",
+   "*Item_SerpentMask*",
+   "*Item_Spellsword*",
+   "*Item_PoisonedShiv*",
+   "*Item_BreakingPoint*",
+   "*Item_TensionBow*",
+   "*Item_Bonesaw*",
+   "*Item_TornadoTrigger*",
+   "*Item_TyrantsMonocle*",
+   "*Item_CrystalBit*",
+   "*Item_EnergyBattery*",
+   "*Item_Hourglass*",
+   "*Item_HeavyPrism*",
+   "*Item_EclipsePrism*",
+   "*Item_PiercingShard*",
+   "*Item_VoidBattery*",
+   "*Item_Chronograph*",
+   "*Item_Shatterglass*",
+   "*Item_Spellfire*",
+   "*Item_Frostburn*",
+   "*Item_DragonsEye*",
+   "*Item_Clockwork*",
+   "*Item_BrokenMyth*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "MapViewer_5v5_GameplaySettings",
+  "len": 1208,
+  "header": [
+   {
+    "off": 4,
+    "f": 30.0
+   },
+   {
+    "off": 16,
+    "f": 10.0
+   },
+   {
+    "off": 20,
+    "f": 300.0
+   },
+   {
+    "off": 24,
+    "f": 1.25
+   },
+   {
+    "off": 40,
+    "u": 9999
+   },
+   {
+    "off": 64,
+    "f": 35.0
+   },
+   {
+    "off": 88,
+    "f": 600.0
+   },
+   {
+    "off": 92,
+    "f": 5.0
+   },
+   {
+    "off": 96,
+    "f": 0.6
+   },
+   {
+    "off": 100,
+    "f": 0.85
+   },
+   {
+    "off": 104,
+    "f": 1.2
+   },
+   {
+    "off": 108,
+    "f": 1.2
+   },
+   {
+    "off": 112,
+    "f": 250.0
+   },
+   {
+    "off": 116,
+    "f": 1000.0
+   },
+   {
+    "off": 120,
+    "f": 125.0
+   },
+   {
+    "off": 124,
+    "f": 3.0
+   },
+   {
+    "off": 128,
+    "f": 75.0
+   },
+   {
+    "off": 132,
+    "f": 125.0
+   },
+   {
+    "off": 136,
+    "f": 75.0
+   },
+   {
+    "off": 144,
+    "f": 5.0
+   },
+   {
+    "off": 148,
+    "f": 0.06
+   },
+   {
+    "off": 152,
+    "f": 1.0
+   },
+   {
+    "off": 156,
+    "f": 0.5
+   },
+   {
+    "off": 160,
+    "u": 1
+   },
+   {
+    "off": 164,
+    "f": 6.0
+   },
+   {
+    "off": 168,
+    "f": 1.2
+   },
+   {
+    "off": 172,
+    "f": 90.0
+   },
+   {
+    "off": 176,
+    "f": 10.0
+   },
+   {
+    "off": 180,
+    "f": 0.6
+   },
+   {
+    "off": 184,
+    "f": 0.4
+   },
+   {
+    "off": 188,
+    "f": 0.8
+   },
+   {
+    "off": 196,
+    "f": 13.0
+   },
+   {
+    "off": 200,
+    "f": 24.0
+   },
+   {
+    "off": 204,
+    "f": 5.0
+   },
+   {
+    "off": 208,
+    "f": 25.0
+   },
+   {
+    "off": 212,
+    "f": 60.0
+   },
+   {
+    "off": 216,
+    "f": 0.1
+   },
+   {
+    "off": 220,
+    "u": 1
+   },
+   {
+    "off": 224,
+    "f": 0.9
+   },
+   {
+    "off": 228,
+    "u": 1
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*ItemStore_Standard_5v5*",
+   "*MapViewer_5v5_MinionSettings*",
+   "*NeutralCampA*",
+   "*BuffCampA*",
+   "*NeutralCampB*",
+   "*BuffCampB*",
+   "*NeutralCampD*",
+   "*NeutralCampC*",
+   "*BossCampA*",
+   "*BossCampB*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "MapViewer_5v5_MinionSettings",
+  "len": 616,
+  "header": [
+   {
+    "off": 12,
+    "f": 90.0
+   },
+   {
+    "off": 16,
+    "u": 2
+   },
+   {
+    "off": 20,
+    "f": 240.0
+   },
+   {
+    "off": 24,
+    "u": 6
+   },
+   {
+    "off": 28,
+    "f": 165.0
+   },
+   {
+    "off": 184,
+    "f": 1.0
+   },
+   {
+    "off": 224,
+    "f": 2.0
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*MeleeMinion5v5*",
+   "*MeleeMinion5v5*",
+   "*SiegeMinion5v5*",
+   "*RangeMinion5v5*",
+   "*MeleeMinion5v5*",
+   "*MeleeMinion5v5*",
+   "*SiegeMinion5v5*",
+   "*RangeMinion5v5*",
+   "*MeleeMinion5v5*",
+   "*MeleeMinion5v5*",
+   "*RangeMinion5v5*",
+   "*CannonMinion5v5*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "Standard_3v3_MinionSettings",
+  "len": 200,
+  "header": [
+   {
+    "off": 8,
+    "f": 15.0
+   },
+   {
+    "off": 12,
+    "f": 23.0
+   },
+   {
+    "off": 16,
+    "u": 2
+   },
+   {
+    "off": 20,
+    "f": 240.0
+   },
+   {
+    "off": 24,
+    "u": 6
+   },
+   {
+    "off": 28,
+    "f": 165.0
+   },
+   {
+    "off": 112,
+    "f": 1.0
+   },
+   {
+    "off": 144,
+    "f": 2.0
+   },
+   {
+    "off": 176,
+    "f": 3.0
+   },
+   {
+    "off": 196,
+    "u": 10862
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*TankMinion*",
+   "*TankMinion*",
+   "*LeadMinion*",
+   "*RangedMinion*"
+  ],
+  "minion_refs": [
+   {
+    "name": "*TankMinion*",
+    "off": 88,
+    "after": 0.0
+   },
+   {
+    "name": "*TankMinion*",
+    "off": 120,
+    "after": 0.0
+   },
+   {
+    "name": "*LeadMinion*",
+    "off": 152,
+    "after": 0.0
+   },
+   {
+    "name": "*RangedMinion*",
+    "off": 184,
+    "after": null
+   }
+  ]
+ },
+ {
+  "name": "Standard_5v5",
+  "len": 3640,
+  "header": [
+   {
+    "off": 0,
+    "f": 10.0
+   },
+   {
+    "off": 4,
+    "f": 40.0
+   },
+   {
+    "off": 16,
+    "f": 10.0
+   },
+   {
+    "off": 20,
+    "f": 300.0
+   },
+   {
+    "off": 24,
+    "f": 1.25
+   },
+   {
+    "off": 40,
+    "u": 9999
+   },
+   {
+    "off": 88,
+    "f": 600.0
+   },
+   {
+    "off": 92,
+    "f": 3.0
+   },
+   {
+    "off": 96,
+    "f": 0.5
+   },
+   {
+    "off": 104,
+    "f": 1.2
+   },
+   {
+    "off": 112,
+    "f": 250.0
+   },
+   {
+    "off": 116,
+    "f": 1000.0
+   },
+   {
+    "off": 120,
+    "f": 125.0
+   },
+   {
+    "off": 124,
+    "f": 3.0
+   },
+   {
+    "off": 128,
+    "f": 75.0
+   },
+   {
+    "off": 132,
+    "f": 125.0
+   },
+   {
+    "off": 136,
+    "f": 75.0
+   },
+   {
+    "off": 144,
+    "f": 3.0
+   },
+   {
+    "off": 148,
+    "f": 0.06
+   },
+   {
+    "off": 152,
+    "f": 1.0
+   },
+   {
+    "off": 156,
+    "f": 0.5
+   },
+   {
+    "off": 160,
+    "u": 1
+   },
+   {
+    "off": 164,
+    "f": 6.0
+   },
+   {
+    "off": 168,
+    "f": 1.2
+   },
+   {
+    "off": 172,
+    "f": 68.0
+   },
+   {
+    "off": 176,
+    "f": 16.0
+   },
+   {
+    "off": 180,
+    "f": 0.6
+   },
+   {
+    "off": 196,
+    "f": 22.0
+   },
+   {
+    "off": 200,
+    "f": 32.0
+   },
+   {
+    "off": 204,
+    "f": 5.0
+   },
+   {
+    "off": 208,
+    "f": 45.0
+   },
+   {
+    "off": 212,
+    "f": 75.0
+   },
+   {
+    "off": 220,
+    "u": 1
+   },
+   {
+    "off": 224,
+    "f": 0.9
+   },
+   {
+    "off": 228,
+    "u": 1
+   }
+  ],
+  "labels": [
+   {
+    "label": "PathIndex",
+    "off": 2152,
+    "before": [
+     {
+      "off": 2104,
+      "u": 28783
+     }
+    ]
+   },
+   {
+    "label": "NumRangeSpawns",
+    "off": 2184,
+    "before": [
+     {
+      "off": 2160,
+      "u": 120
+     },
+     {
+      "off": 2180,
+      "u": 1
+     }
+    ]
+   },
+   {
+    "label": "PathIndex",
+    "off": 2320,
+    "before": [
+     {
+      "off": 2272,
+      "u": 25705
+     },
+     {
+      "off": 2316,
+      "u": 1
+     }
+    ]
+   },
+   {
+    "label": "NumRangeSpawns",
+    "off": 2352,
+    "before": [
+     {
+      "off": 2316,
+      "u": 1
+     },
+     {
+      "off": 2328,
+      "u": 120
+     },
+     {
+      "off": 2348,
+      "u": 2
+     }
+    ]
+   },
+   {
+    "label": "PathIndex",
+    "off": 2488,
+    "before": [
+     {
+      "off": 2440,
+      "u": 29807
+     },
+     {
+      "off": 2484,
+      "u": 2
+     }
+    ]
+   },
+   {
+    "label": "NumRangeSpawns",
+    "off": 2520,
+    "before": [
+     {
+      "off": 2484,
+      "u": 2
+     },
+     {
+      "off": 2496,
+      "u": 120
+     },
+     {
+      "off": 2516,
+      "u": 1
+     }
+    ]
+   },
+   {
+    "label": "PathIndex",
+    "off": 2656,
+    "before": [
+     {
+      "off": 2652,
+      "u": 3
+     }
+    ]
+   },
+   {
+    "label": "NumRangeSpawns",
+    "off": 2688,
+    "before": [
+     {
+      "off": 2652,
+      "u": 3
+     },
+     {
+      "off": 2664,
+      "u": 120
+     },
+     {
+      "off": 2684,
+      "u": 1
+     }
+    ]
+   },
+   {
+    "label": "PathIndex",
+    "off": 2824,
+    "before": [
+     {
+      "off": 2820,
+      "u": 4
+     }
+    ]
+   },
+   {
+    "label": "NumRangeSpawns",
+    "off": 2856,
+    "before": [
+     {
+      "off": 2820,
+      "u": 4
+     },
+     {
+      "off": 2832,
+      "u": 120
+     },
+     {
+      "off": 2852,
+      "u": 2
+     }
+    ]
+   },
+   {
+    "label": "PathIndex",
+    "off": 2992,
+    "before": [
+     {
+      "off": 2988,
+      "u": 5
+     }
+    ]
+   },
+   {
+    "label": "NumRangeSpawns",
+    "off": 3024,
+    "before": [
+     {
+      "off": 2988,
+      "u": 5
+     },
+     {
+      "off": 3000,
+      "u": 120
+     },
+     {
+      "off": 3020,
+      "u": 1
+     }
+    ]
+   }
+  ],
+  "refs": [
+   "*ItemStore_Standard_5v5*",
+   "*Standard_5v5_MinionSettings*",
+   "*NeutralCampA*",
+   "*BuffCampA*",
+   "*NeutralCampB*",
+   "*BuffCampB*",
+   "*NeutralCampD*",
+   "*NeutralCampC*",
+   "*TopLaneVainNode_Left*",
+   "*MidLaneVainNode_Left*",
+   "*BotLaneVainNode_Left*",
+   "*TopLaneVainNode_Right*",
+   "*MidLaneVainNode_Right*",
+   "*BotLaneVainNode_Right*",
+   "*BossCamp_BotLeft*",
+   "*BossCamp_TopRight*",
+   "*LaneMinionSpawnPoint*",
+   "*LaneMinionSpawnPoint*",
+   "*LaneMinionSpawnPoint*",
+   "*LaneMinionSpawnPoint*",
+   "*LaneMinionSpawnPoint*",
+   "*LaneMinionSpawnPoint*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "Standard_5v5_MinionSettings",
+  "len": 808,
+  "header": [
+   {
+    "off": 8,
+    "f": 20.0
+   },
+   {
+    "off": 12,
+    "f": 100.0
+   },
+   {
+    "off": 16,
+    "u": 1
+   },
+   {
+    "off": 20,
+    "f": 240.0
+   },
+   {
+    "off": 24,
+    "u": 12
+   },
+   {
+    "off": 28,
+    "f": 120.0
+   },
+   {
+    "off": 200,
+    "u": 10853
+   },
+   {
+    "off": 216,
+    "f": 1.0
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*5v5_Minion_Melee*",
+   "*5v5_Minion_Melee*",
+   "*5v5_Minion_Siege*",
+   "*5v5_Minion_Range*",
+   "*5v5_Minion_Melee*",
+   "*5v5_Minion_Melee*",
+   "*5v5_Minion_Siege*",
+   "*5v5_Minion_Range*",
+   "*5v5_Minion_Melee*",
+   "*5v5_Minion_Melee*",
+   "*5v5_Minion_Siege*",
+   "*5v5_Minion_Range*",
+   "*5v5_Minion_Melee*",
+   "*5v5_Minion_Melee*",
+   "*5v5_Minion_Range*",
+   "*5v5_Minion_Captain*"
+  ],
+  "minion_refs": [
+   {
+    "name": "*5v5_Minion_Melee*",
+    "off": 184,
+    "after": 0.0
+   },
+   {
+    "name": "*5v5_Minion_Melee*",
+    "off": 224,
+    "after": 0.0
+   },
+   {
+    "name": "*5v5_Minion_Siege*",
+    "off": 264,
+    "after": 0.0
+   },
+   {
+    "name": "*5v5_Minion_Range*",
+    "off": 304,
+    "after": 0.0
+   },
+   {
+    "name": "*5v5_Minion_Melee*",
+    "off": 344,
+    "after": 0.0
+   },
+   {
+    "name": "*5v5_Minion_Melee*",
+    "off": 384,
+    "after": 0.0
+   },
+   {
+    "name": "*5v5_Minion_Siege*",
+    "off": 424,
+    "after": 0.0
+   },
+   {
+    "name": "*5v5_Minion_Range*",
+    "off": 464,
+    "after": 0.0
+   },
+   {
+    "name": "*5v5_Minion_Melee*",
+    "off": 504,
+    "after": 0.0
+   },
+   {
+    "name": "*5v5_Minion_Melee*",
+    "off": 544,
+    "after": 0.0
+   },
+   {
+    "name": "*5v5_Minion_Siege*",
+    "off": 584,
+    "after": 0.0
+   },
+   {
+    "name": "*5v5_Minion_Range*",
+    "off": 624,
+    "after": 0.0
+   },
+   {
+    "name": "*5v5_Minion_Melee*",
+    "off": 664,
+    "after": 0.0
+   },
+   {
+    "name": "*5v5_Minion_Melee*",
+    "off": 704,
+    "after": 0.0
+   },
+   {
+    "name": "*5v5_Minion_Range*",
+    "off": 744,
+    "after": 0.0
+   },
+   {
+    "name": "*5v5_Minion_Captain*",
+    "off": 784,
+    "after": 0.0
+   }
+  ]
+ },
+ {
+  "name": "Standard_HF",
+  "len": 2088,
+  "header": [
+   {
+    "off": 0,
+    "f": 10.0
+   },
+   {
+    "off": 4,
+    "f": 35.0
+   },
+   {
+    "off": 16,
+    "f": 10.0
+   },
+   {
+    "off": 20,
+    "f": 300.0
+   },
+   {
+    "off": 24,
+    "f": 1.25
+   },
+   {
+    "off": 40,
+    "u": 9999
+   },
+   {
+    "off": 88,
+    "f": 600.0
+   },
+   {
+    "off": 92,
+    "f": 6.0
+   },
+   {
+    "off": 96,
+    "f": 0.5
+   },
+   {
+    "off": 100,
+    "f": 0.5
+   },
+   {
+    "off": 104,
+    "f": 1.2
+   },
+   {
+    "off": 108,
+    "f": 1.2
+   },
+   {
+    "off": 112,
+    "f": 250.0
+   },
+   {
+    "off": 116,
+    "f": 1000.0
+   },
+   {
+    "off": 120,
+    "f": 125.0
+   },
+   {
+    "off": 124,
+    "f": 3.0
+   },
+   {
+    "off": 128,
+    "f": 75.0
+   },
+   {
+    "off": 132,
+    "f": 125.0
+   },
+   {
+    "off": 136,
+    "f": 75.0
+   },
+   {
+    "off": 144,
+    "f": 3.0
+   },
+   {
+    "off": 148,
+    "f": 0.06
+   },
+   {
+    "off": 152,
+    "f": 1.0
+   },
+   {
+    "off": 156,
+    "f": 0.5
+   },
+   {
+    "off": 160,
+    "u": 1
+   },
+   {
+    "off": 164,
+    "f": 6.0
+   },
+   {
+    "off": 168,
+    "f": 1.2
+   },
+   {
+    "off": 172,
+    "f": 68.0
+   },
+   {
+    "off": 176,
+    "f": 16.0
+   },
+   {
+    "off": 180,
+    "f": 1.0
+   },
+   {
+    "off": 196,
+    "f": 12.0
+   },
+   {
+    "off": 200,
+    "f": 24.0
+   },
+   {
+    "off": 208,
+    "f": 24.0
+   },
+   {
+    "off": 212,
+    "f": 60.0
+   },
+   {
+    "off": 216,
+    "f": 0.1
+   },
+   {
+    "off": 220,
+    "u": 257
+   },
+   {
+    "off": 224,
+    "f": 0.9
+   },
+   {
+    "off": 228,
+    "u": 1
+   }
+  ],
+  "labels": [
+   {
+    "label": "PathIndex",
+    "off": 1824,
+    "before": [
+     {
+      "off": 1776,
+      "f": 12800.041
+     }
+    ]
+   },
+   {
+    "label": "PathIndex",
+    "off": 1944,
+    "before": [
+     {
+      "off": 1896,
+      "f": 12800.041
+     },
+     {
+      "off": 1940,
+      "u": 1
+     }
+    ]
+   }
+  ],
+  "refs": [
+   "*ItemStore_Standard_3v3*",
+   "*HF_LShop*",
+   "*HF_RShop*",
+   "*HF_CenterShop*",
+   "*HF_CenterBottom*",
+   "*HF_GoldMinerSpawnPoint*",
+   "*HF_CenterKraken*",
+   "*HF_LCrystalMine*",
+   "*HF_RCrystalMine*",
+   "*HF_LCampA*",
+   "*HF_LCampB*",
+   "*HF_LCampC*",
+   "*HF_LCampD*",
+   "*HF_RCampA*",
+   "*HF_RCampB*",
+   "*HF_RCampC*",
+   "*HF_RCampD*",
+   "*HF_LaneMinionSpawnPoint*",
+   "*HF_LaneMinionSpawnPoint*"
+  ],
+  "minion_refs": []
+ },
+ {
+  "name": "Tutorial05_5v5_MinionSettings",
+  "len": 808,
+  "header": [
+   {
+    "off": 8,
+    "f": 10.0
+   },
+   {
+    "off": 12,
+    "f": 100.0
+   },
+   {
+    "off": 16,
+    "u": 1
+   },
+   {
+    "off": 20,
+    "f": 240.0
+   },
+   {
+    "off": 24,
+    "u": 12
+   },
+   {
+    "off": 28,
+    "f": 120.0
+   },
+   {
+    "off": 200,
+    "u": 10853
+   },
+   {
+    "off": 216,
+    "f": 1.0
+   }
+  ],
+  "labels": [],
+  "refs": [
+   "*5v5_Minion_Melee*",
+   "*5v5_Minion_Melee*",
+   "*5v5_Minion_Siege*",
+   "*5v5_Minion_Range*",
+   "*5v5_Minion_Melee*",
+   "*5v5_Minion_Melee*",
+   "*5v5_Minion_Siege*",
+   "*5v5_Minion_Range*",
+   "*5v5_Minion_Melee*",
+   "*5v5_Minion_Melee*",
+   "*5v5_Minion_Siege*",
+   "*5v5_Minion_Range*",
+   "*5v5_Minion_Melee*",
+   "*5v5_Minion_Melee*",
+   "*5v5_Minion_Range*",
+   "*5v5_Minion_Captain*"
+  ],
+  "minion_refs": [
+   {
+    "name": "*5v5_Minion_Melee*",
+    "off": 184,
+    "after": 0.0
+   },
+   {
+    "name": "*5v5_Minion_Melee*",
+    "off": 224,
+    "after": 0.0
+   },
+   {
+    "name": "*5v5_Minion_Siege*",
+    "off": 264,
+    "after": 0.0
+   },
+   {
+    "name": "*5v5_Minion_Range*",
+    "off": 304,
+    "after": 0.0
+   },
+   {
+    "name": "*5v5_Minion_Melee*",
+    "off": 344,
+    "after": 0.0
+   },
+   {
+    "name": "*5v5_Minion_Melee*",
+    "off": 384,
+    "after": 0.0
+   },
+   {
+    "name": "*5v5_Minion_Siege*",
+    "off": 424,
+    "after": 0.0
+   },
+   {
+    "name": "*5v5_Minion_Range*",
+    "off": 464,
+    "after": 0.0
+   },
+   {
+    "name": "*5v5_Minion_Melee*",
+    "off": 504,
+    "after": 0.0
+   },
+   {
+    "name": "*5v5_Minion_Melee*",
+    "off": 544,
+    "after": 0.0
+   },
+   {
+    "name": "*5v5_Minion_Siege*",
+    "off": 584,
+    "after": 0.0
+   },
+   {
+    "name": "*5v5_Minion_Range*",
+    "off": 624,
+    "after": 0.0
+   },
+   {
+    "name": "*5v5_Minion_Melee*",
+    "off": 664,
+    "after": 0.0
+   },
+   {
+    "name": "*5v5_Minion_Melee*",
+    "off": 704,
+    "after": 0.0
+   },
+   {
+    "name": "*5v5_Minion_Range*",
+    "off": 744,
+    "after": 0.0
+   },
+   {
+    "name": "*5v5_Minion_Captain*",
+    "off": 784,
+    "after": 0.0
+   }
+  ]
+ }
+]

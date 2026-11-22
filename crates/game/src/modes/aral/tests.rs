@@ -240,18 +240,9 @@ async fn ready(socket: &mut TcpStream, cipher: &MatchCipher) {
 }
 
 #[tokio::test]
-#[ignore = "requires original delivery and supplemental combat data"]
 async fn lyra_native_mobile_bulwark_requires_the_seats_named_level_evidence() {
     use halcyon_protocol::TalentSelection::*;
-    let data = std::sync::Arc::new(
-        halcyon_data::GameData::load_with_extra(
-            std::env::var_os("HALCYON_DELIVERY").unwrap(),
-            Some(std::path::Path::new(
-                &std::env::var_os("HALCYON_DATA_EXTRA").unwrap(),
-            )),
-        )
-        .unwrap(),
-    );
+    let data = std::sync::Arc::clone(halcyon_data::GameData::builtin());
     let rooms = Rooms::new(
         "127.0.0.1".parse().unwrap(),
         "127.0.0.1".into(),

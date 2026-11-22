@@ -8,19 +8,17 @@ use crate::items::actives::ItemTarget;
 use crate::items::aral_inventory::AralInventory;
 use crate::items::shop::{BasicItem, HeldItem, ItemSale, ItemStats, Purchase};
 use crate::items::vision_devices::VisionDevice;
-use halcyon_data::{EntityTemplate, GameData, Unit};
+use halcyon_data::{EntityTemplate, GameData, RULES_VERSION, Unit};
 use serde::{Deserialize, Serialize};
 
-/// Different simulation sources or content packs receive distinct federation queue keys.
-pub fn rules_digest(data: Option<&GameData>) -> String {
-    use sha2::{Digest, Sha256};
-    let mut h = Sha256::new();
-    h.update(include_bytes!(concat!(
-        env!("OUT_DIR"),
-        "/simulation.sha256"
-    )));
-    h.update(data.map_or("built-in", |d| &d.content_digest));
-    format!("{:x}", h.finalize())
+/// Manual federation compatibility version covering the embedded data and simulation rules.
+pub fn rules_version() -> &'static str {
+    RULES_VERSION
+}
+
+/// Federation compatibility key returned as an owned `String` for queue configuration.
+pub fn rules_digest(_data: Option<&GameData>) -> String {
+    RULES_VERSION.to_owned()
 }
 
 pub const TICK_HZ: u64 = 20;

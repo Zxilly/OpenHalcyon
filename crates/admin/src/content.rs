@@ -35,8 +35,8 @@ pub(super) enum Collection {
 #[serde(rename_all = "camelCase")]
 pub(super) struct Installed {
     installed: bool,
-    rules_content_digest: Option<String>,
-    reference_digest: Option<String>,
+    rules_content_digest: Option<&'static str>,
+    reference_digest: Option<&'static str>,
     collections: Vec<Collection>,
 }
 
@@ -45,8 +45,8 @@ pub(super) async fn installed(State(state): State<Admin>) -> Json<Installed> {
     let reference = data.and_then(|data| data.references());
     Json(Installed {
         installed: reference.is_some(),
-        rules_content_digest: data.map(|data| data.content_digest.clone()),
-        reference_digest: reference.map(|r| r.digest.clone()),
+        rules_content_digest: data.map(|_| halcyon_data::RULES_VERSION),
+        reference_digest: reference.map(|_| halcyon_data::RULES_VERSION),
         collections: Collection::iter()
             .filter(|collection| {
                 reference.is_some() || matches!(collection, Collection::OpcodeRegistry)
@@ -154,7 +154,7 @@ pub(super) async fn browse(
     }
     let data = state.rooms.game_data().ok_or_else(Problem::not_found)?;
     let r = data.references().ok_or_else(Problem::not_found)?;
-    let combat = data.extra.combat_content();
+    let combat = data.combat_content();
     let cosmetics = || data.cosmetics().ok_or_else(Problem::not_found);
     let maps = || data.native_maps().ok_or_else(Problem::not_found);
     let items = || data.item_catalog().ok_or_else(Problem::not_found);

@@ -12,7 +12,7 @@ use crate::combat::AbilitySlot;
 /// Load all talent definitions from `GameData` into deterministic `BTreeMap`.
 pub(crate) fn load_talents_from_data(data: &GameData) -> BTreeMap<String, LoadedTalent> {
     let mut out = BTreeMap::new();
-    for t in data.extra.combat_content().talents() {
+    for t in data.combat_content().talents() {
         let mut mods = BTreeMap::new();
         for m in &t.modifiers {
             mods.insert(
@@ -66,7 +66,7 @@ pub(crate) fn find_hero_talent_by_rarity(
         TalentRarity::Generic => return None,
     };
     if let Some(d) = data {
-        for talent in d.extra.combat_content().talents() {
+        for talent in d.combat_content().talents() {
             if talent.official_id.is_none() || talent.rarity.as_deref() != Some(rarity_str) {
                 continue;
             }

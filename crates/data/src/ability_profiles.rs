@@ -2206,7 +2206,6 @@ mod tests {
     use crate::all_hero_ability_slots;
     use crate::pfx_effects::{lookup_pfx_by_hash, pfx_hash};
     use std::collections::BTreeSet;
-    use std::path::Path;
 
     #[test]
     fn covers_all_61_heroes_and_matches_cff0_slot_ids() {
@@ -2260,12 +2259,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires local delivery and extra game data assets"]
     fn hydrated_catalog_matches_abilities_json_cooldowns_for_all_186_slots() {
-        let base = std::env::var_os("HALCYON_DELIVERY").expect("HALCYON_DELIVERY");
-        let extra = std::env::var_os("HALCYON_DATA_EXTRA").expect("HALCYON_DATA_EXTRA");
-        let data = GameData::load_with_extra(base, Some(Path::new(&extra))).unwrap();
-        let hydrated = HydratedAbilityCatalog::from_game_data(&data);
+        let data = GameData::builtin();
+        let hydrated = HydratedAbilityCatalog::from_game_data(data);
         assert!(!hydrated.is_empty());
 
         for profile in all_hero_ability_profiles() {

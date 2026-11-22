@@ -253,20 +253,13 @@ async fn learns_once_and_only_confirms_the_registered_caster_after_release() {
 }
 
 #[tokio::test]
-#[ignore = "requires original delivery and supplemental combat data"]
 async fn authenticated_amael_learns_and_confirms_the_registered_enemy_kick() {
-    let data = halcyon_data::GameData::load_with_extra(
-        std::env::var_os("HALCYON_DELIVERY").unwrap(),
-        Some(std::path::Path::new(
-            &std::env::var_os("HALCYON_DATA_EXTRA").unwrap(),
-        )),
-    )
-    .unwrap();
+    let data = std::sync::Arc::clone(halcyon_data::GameData::builtin());
     let rooms = Rooms::new(
         "127.0.0.1".parse().unwrap(),
         "127.0.0.1".into(),
         1,
-        Some(std::sync::Arc::new(data)),
+        Some(data),
     );
     let id = Uuid::new_v4();
     rooms
@@ -347,7 +340,6 @@ async fn authenticated_amael_learns_and_confirms_the_registered_enemy_kick() {
 }
 
 #[tokio::test]
-#[ignore = "requires original delivery and supplemental combat data"]
 async fn amael_elbow_drop_delivers_owner_release_visible_observer_and_gates_hidden_victims() {
     use halcyon_protocol::{ACK_FRAME, MatchCipher, async_frame::FrameReader, hello};
     use std::time::Duration;
@@ -355,18 +347,12 @@ async fn amael_elbow_drop_delivers_owner_release_visible_observer_and_gates_hidd
     use tokio::net::TcpStream;
     use tokio::time::timeout;
 
-    let data = halcyon_data::GameData::load_with_extra(
-        std::env::var_os("HALCYON_DELIVERY").unwrap(),
-        Some(std::path::Path::new(
-            &std::env::var_os("HALCYON_DATA_EXTRA").unwrap(),
-        )),
-    )
-    .unwrap();
+    let data = std::sync::Arc::clone(halcyon_data::GameData::builtin());
     let rooms = Rooms::new(
         "127.0.0.1".parse().unwrap(),
         "127.0.0.1".into(),
         1,
-        Some(std::sync::Arc::new(data)),
+        Some(data),
     );
     let id = Uuid::new_v4();
     rooms

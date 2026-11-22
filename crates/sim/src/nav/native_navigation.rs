@@ -927,15 +927,12 @@ mod tests {
     use crate::Command;
     use crate::World;
     #[test]
-    #[ignore = "requires the native ARAL brush geometry"]
     fn bot_cannot_acquire_a_hidden_hero_until_its_team_can_see_inside_the_brush() {
-        let base = std::env::var_os("HALCYON_DELIVERY").unwrap();
-        let extra = std::path::PathBuf::from(std::env::var_os("HALCYON_DATA_EXTRA").unwrap());
-        let data = GameData::load_with_extra(base, Some(&extra)).unwrap();
-        let mut world = World::from_data(0, 6, &data).unwrap();
+        let data = GameData::builtin();
+        let mut world = World::from_data(0, 6, data).unwrap();
         world.use_six_human_roster().unwrap();
         world.use_aral_lane().unwrap();
-        world.install_map_data(&data).unwrap();
+        world.install_map_data(data).unwrap();
         for idx in 2..world.entities.len() {
             let e = &mut world.entities[idx];
             e.hp = 0.;
@@ -960,14 +957,11 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the local base delivery and server-data supplement"]
     fn supplemental_native_hero_uses_connected_ground_in_both_modes() {
-        let base = std::env::var_os("HALCYON_DELIVERY").unwrap();
-        let extra = std::path::PathBuf::from(std::env::var_os("HALCYON_DATA_EXTRA").unwrap());
-        let data = GameData::load_with_extra(base, Some(&extra)).unwrap();
+        let data = GameData::builtin();
         let maps = data.native_maps().unwrap();
         for aral in [false, true] {
-            let mut world = World::from_data(0, if aral { 6 } else { 1 }, &data).unwrap();
+            let mut world = World::from_data(0, if aral { 6 } else { 1 }, data).unwrap();
             if aral {
                 world.use_six_human_roster().unwrap();
                 world.use_aral_lane().unwrap();
@@ -1013,15 +1007,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the local base delivery and server-data supplement"]
     fn polyanya_and_dodgy_steering_navigate_f002_a001_f003_crowd_deterministically() {
-        let base = std::env::var_os("HALCYON_DELIVERY").unwrap();
-        let extra = std::path::PathBuf::from(std::env::var_os("HALCYON_DATA_EXTRA").unwrap());
-        let data = GameData::load_with_extra(base, Some(&extra)).unwrap();
+        let data = GameData::builtin();
         let maps = data.native_maps().unwrap();
 
         let run_crowd = |aral: bool| {
-            let mut world = World::from_data(7, 6, &data).unwrap();
+            let mut world = World::from_data(7, 6, data).unwrap();
             if aral {
                 world.use_six_human_roster().unwrap();
                 world.use_aral_lane().unwrap();
@@ -1158,11 +1149,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the local base delivery and server-data supplement"]
     fn vismesh_terrain_occlusion_blocks_wall_los_across_5v5_3v3_blitz_and_c001() {
-        let base = std::env::var_os("HALCYON_DELIVERY").unwrap();
-        let extra = std::path::PathBuf::from(std::env::var_os("HALCYON_DATA_EXTRA").unwrap());
-        let data = GameData::load_with_extra(base, Some(&extra)).unwrap();
+        let data = GameData::builtin();
         let maps = data.native_maps().unwrap();
 
         let assert_map_occlusion = |vis: &VisOcclusion, label: &str| {
@@ -1214,26 +1202,26 @@ mod tests {
         for mode in 0..3u8 {
             let (mut world, label) = match mode {
                 0 => {
-                    let mut w = World::from_data(1, 10, &data).unwrap();
+                    let mut w = World::from_data(1, 10, data).unwrap();
                     w.use_solo_mid_lane().unwrap();
                     (w, "5v5_F002")
                 }
                 1 => {
-                    let mut w = World::from_data(2, 6, &data).unwrap();
+                    let mut w = World::from_data(2, 6, data).unwrap();
                     w.use_six_human_roster().unwrap();
                     w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
                     w.use_halcyon_fold().unwrap();
                     (w, "3v3_HalcyonFold_A001")
                 }
                 _ => {
-                    let mut w = World::from_data(3, 6, &data).unwrap();
+                    let mut w = World::from_data(3, 6, data).unwrap();
                     w.use_six_human_roster().unwrap();
                     w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
                     w.use_blitz().unwrap();
                     (w, "Blitz_A001")
                 }
             };
-            world.install_map_data(&data).unwrap();
+            world.install_map_data(data).unwrap();
             let nav = world.native_navigation.as_ref().unwrap();
             let vis = nav.vis.as_ref().expect("vismesh occlusion loaded");
             assert!(nav.polyanya.is_some(), "{label}: polyanya missing");
@@ -1340,14 +1328,11 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the local base delivery and server-data supplement"]
     fn fold_3v3_and_blitz_route_across_lane_and_jungle_with_polyanya() {
-        let base = std::env::var_os("HALCYON_DELIVERY").unwrap();
-        let extra = std::path::PathBuf::from(std::env::var_os("HALCYON_DATA_EXTRA").unwrap());
-        let data = GameData::load_with_extra(base, Some(&extra)).unwrap();
+        let data = GameData::builtin();
 
         for is_blitz in [false, true] {
-            let mut world = World::from_data(9, 6, &data).unwrap();
+            let mut world = World::from_data(9, 6, data).unwrap();
             world.use_six_human_roster().unwrap();
             world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
             if is_blitz {
@@ -1355,7 +1340,7 @@ mod tests {
             } else {
                 world.use_halcyon_fold().unwrap();
             }
-            world.install_map_data(&data).unwrap();
+            world.install_map_data(data).unwrap();
             let nav = world.native_navigation.as_ref().unwrap();
             assert!(nav.polyanya.is_some());
             let pairs = [

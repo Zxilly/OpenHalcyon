@@ -1303,16 +1303,9 @@ fn state_digest_determinism_and_healing_flask_cooldown_event() {
 }
 
 #[test]
-#[ignore = "requires original HALCYON_DATA_EXTRA items_full.json"]
 fn catalog_loaded_rules_match_all_80_store_items_and_items_full() {
-    let data = GameData::load_with_extra(
-        std::env::var_os("HALCYON_DELIVERY").unwrap(),
-        Some(std::path::Path::new(
-            &std::env::var_os("HALCYON_DATA_EXTRA").unwrap(),
-        )),
-    )
-    .expect("game data from env");
-    let mut w = World::from_data(1, 6, &data).unwrap();
+    let data = GameData::builtin();
+    let mut w = World::from_data(1, 6, data).unwrap();
     w.use_catalog_store(StoreSettings::Five);
     assert!(w.shop.effect_rules.active.aegis_cooldown == 45 * TICK_HZ);
     assert!(w.shop.effect_rules.active.fountain_cooldown == 75 * TICK_HZ);
@@ -1350,7 +1343,7 @@ fn catalog_loaded_rules_match_all_80_store_items_and_items_full() {
         "ItemStore_Tutorial3",
     ] {
         let entries = catalog.stores().get(store_key).unwrap();
-        let mut store_world = World::from_data(3, 6, &data).unwrap();
+        let mut store_world = World::from_data(3, 6, data).unwrap();
         store_world.use_item_store(entries);
         let mut count = 0usize;
         for kind in crate::items::shop::Shop::all_kinds() {

@@ -379,7 +379,7 @@ impl<const N: usize> Damage<N> {
 }
 impl OtherSpells {
     pub fn load(data: &GameData) -> Result<Option<Self>, String> {
-        if data.extra.combat_content().heroes().len() == 0 {
+        if data.combat_content().heroes().len() == 0 {
             return Ok(None);
         }
         let get = |h: &str, id: &str| {
@@ -463,11 +463,9 @@ impl ChillWinds {
 mod tests {
     use super::*;
     use crate::{AbilitySlot, CastTarget, Command, Event, Position, World};
-    use std::{num::NonZeroU8, path::Path};
-    fn original() -> GameData {
-        let base = std::env::var_os("HALCYON_DELIVERY").unwrap();
-        let extra = std::env::var_os("HALCYON_DATA_EXTRA").unwrap();
-        GameData::load_with_extra(base, Some(Path::new(&extra))).unwrap()
+    use std::num::NonZeroU8;
+    fn original() -> &'static GameData {
+        GameData::builtin()
     }
     fn room(data: &GameData, hero: &str) -> World {
         let mut w = World::from_data(42, 6, data).unwrap();
@@ -479,42 +477,40 @@ mod tests {
         w
     }
     #[test]
-    #[ignore = "requires original delivery and supplemental combat data"]
     fn named_talents_follow_the_selected_hero_and_clear_without_leaking_modifiers() {
         let d = original();
-        let mut w = room(&d, "Ringo");
+        let mut w = room(d, "Ringo");
         let level = NonZeroU8::new(1).unwrap();
         let shot = Some((ModeledTalent::LongShot.as_str(), level));
         let mobile = Some((ModeledTalent::MobileBulwark.as_str(), level));
-        w.set_named_talent(1, shot, &d).unwrap();
-        assert!(w.set_named_talent(1, mobile, &d).is_err());
+        w.set_named_talent(1, shot, d).unwrap();
+        assert!(w.set_named_talent(1, mobile, d).is_err());
         assert!(
-            w.set_named_talent(1, Some(("extension/unknown", level)), &d)
+            w.set_named_talent(1, Some(("extension/unknown", level)), d)
                 .is_err()
         );
         assert!(w.entities.long_shot(0).is_some());
         assert!(w.entities.mobile_bulwark(0).is_none());
-        w.select_hero(0, "Lyra", &d).unwrap();
+        w.select_hero(0, "Lyra", d).unwrap();
         assert!(w.entities.long_shot(0).is_none());
-        w.set_named_talent(1, mobile, &d).unwrap();
-        assert!(w.set_named_talent(1, shot, &d).is_err());
+        w.set_named_talent(1, mobile, d).unwrap();
+        assert!(w.set_named_talent(1, shot, d).is_err());
         assert_eq!(w.entities.mobile_bulwark(0), Some(1.4));
-        w.set_named_talent(1, None, &d).unwrap();
+        w.set_named_talent(1, None, d).unwrap();
         assert!(w.entities.mobile_bulwark(0).is_none());
-        w.set_named_talent(1, mobile, &d).unwrap();
-        w.select_hero(0, "Ringo", &d).unwrap();
+        w.set_named_talent(1, mobile, d).unwrap();
+        w.select_hero(0, "Ringo", d).unwrap();
         assert!(w.entities.mobile_bulwark(0).is_none());
         assert!(w.entities.long_shot(0).is_none());
-        w.set_named_talent(1, shot, &d).unwrap();
-        w.set_named_talent(1, None, &d).unwrap();
+        w.set_named_talent(1, shot, d).unwrap();
+        w.set_named_talent(1, None, d).unwrap();
         assert!(w.entities.long_shot(0).is_none());
     }
 
     #[test]
-    #[ignore = "requires original delivery and supplemental combat data"]
     fn catherine_pursuit_resets_the_basic_and_empowers_exactly_one_melee_hit() {
         let data = original();
-        let mut w = room(&data, "Catherine");
+        let mut w = room(data, "Catherine");
         w.entities[0].skill_points = 1;
         w.entities[0].item_stats.crystal = 40.;
         w.command(1, Command::Learn(AbilitySlot::A)).unwrap();
@@ -586,10 +582,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires original delivery and supplemental combat data"]
     fn yates_overwhelm_checks_energy_then_hits_at_the_moving_caster_after_charge() {
         let data = original();
-        let mut w = room(&data, "Yates");
+        let mut w = room(data, "Yates");
         w.entities[0].position = Position::default();
         w.entities[1].position = Position { x: 3.5, y: 0. };
         w.entities[0].energy = 59.;
@@ -641,11 +636,10 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires original delivery and supplemental combat data"]
     fn chill_winds_roots_movement_only_and_matches_observed_lane_damage() {
         let data = original();
-        let mut w = room(&data, "Reim");
-        w.select_hero(1, "Ringo", &data).unwrap();
+        let mut w = room(data, "Reim");
+        w.select_hero(1, "Ringo", data).unwrap();
         let victim_pos = Position { x: 3., y: 0. };
         w.entities[1].position = victim_pos;
         w.entities[1].stats.shield = 0.;
@@ -704,10 +698,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the original delivery and supplemental combat data"]
     fn winter_spire_bot_and_player_use_the_same_two_ranked_area_hits() {
         let data = original();
-        let mut w = room(&data, "Reim");
+        let mut w = room(data, "Reim");
         w.command(1, Command::Learn(AbilitySlot::A)).unwrap();
         let p = Position { x: 4., y: 0. };
         w.entities[1].position = p;
@@ -758,10 +751,9 @@ mod tests {
         assert_eq!(w.entities.cooldown(0)[0], 82);
     }
     #[test]
-    #[ignore = "requires original delivery and supplemental combat data"]
     fn waterwall_reads_rank_crystal_and_bonus_hp_without_unlearned_splash() {
         let data = original();
-        let mut w = room(&data, "Lorelai");
+        let mut w = room(data, "Lorelai");
         w.entities[0].level = 6;
         *w.entities.bonus_hp_mut(0) = 200.;
         w.entities[0].item_stats.crystal = 25.;
@@ -787,10 +779,9 @@ mod tests {
         );
     }
     #[test]
-    #[ignore = "requires original delivery and supplemental combat data"]
     fn hellfire_impact_pierces_shield_and_four_burns_follow_the_target() {
         let data = original();
-        let mut w = room(&data, "Ringo");
+        let mut w = room(data, "Ringo");
         w.entities[0].level = 6;
         w.command(1, Command::Learn(AbilitySlot::C)).unwrap();
         w.entities[1].stats.shield = 100.;
@@ -833,10 +824,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires original delivery and supplemental combat data"]
     fn recorded_aral_lane_rewards_use_mode_multiplier_before_splitting() {
         let data = original();
-        let mut w = room(&data, "Ringo");
+        let mut w = room(data, "Ringo");
         for (template, gold, xp) in [
             (halcyon_data::EntityTemplate::RangedMinion, 70, 12.),
             (halcyon_data::EntityTemplate::LeadMinion, 160, 24.),
@@ -847,7 +837,7 @@ mod tests {
                 .iter()
                 .find(|u| data.type_id(&u.name) == Some(template.as_raw()))
                 .unwrap();
-            let stats = crate::ecs::world::Stats::load(template.as_raw(), unit, &data);
+            let stats = crate::ecs::world::Stats::load(template.as_raw(), unit, data);
             let id = w.spawn_with_stats(1, crate::Kind::Minion, stats, Position::default(), false);
             let idx = w.index(id).unwrap();
             let mut events = Vec::new();
@@ -868,10 +858,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires original delivery and supplemental combat data"]
     fn named_ringo_talent_changes_an_actual_targeted_release() {
         let data = original();
-        let mut w = room(&data, "Ringo");
+        let mut w = room(data, "Ringo");
         let t = CastTarget::Entity(2);
         let cast = Command::Cast {
             slot: AbilitySlot::A,
@@ -880,7 +869,7 @@ mod tests {
         w.command(1, Command::Learn(AbilitySlot::A)).unwrap();
         assert_eq!(w.command(1, cast), Err("cast out of range"));
         let lvl = NonZeroU8::new(4).unwrap();
-        w.set_named_talent(1, Some(("Talent_Ringo_LongShot", lvl)), &data)
+        w.set_named_talent(1, Some(("Talent_Ringo_LongShot", lvl)), data)
             .unwrap();
         w.entities[0].item_stats.crystal = 20.;
         w.entities[1].stats.shield = 0.;
@@ -893,7 +882,7 @@ mod tests {
             w.entities.cooldown(0)[0],
             4 + (180_f32 * 1.29).ceil() as u64
         );
-        w.set_named_talent(1, None, &data).unwrap();
+        w.set_named_talent(1, None, data).unwrap();
         w.tick = 500;
         assert_eq!(w.command(1, cast), Err("cast out of range"));
         w.entities[1].position.x = 17.5;
@@ -908,10 +897,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires original delivery and supplemental combat data"]
     fn supplemented_chakram_refunds_each_hero_impact_and_debits_stamina_at_release() {
         let data = original();
-        let mut w = room(&data, "Idris");
+        let mut w = room(data, "Idris");
         w.entities[0].position = w.layout.home(&w.entities[0]);
         let grant = w
             .purchase(1, crate::BasicItem::WeaponInfusion)

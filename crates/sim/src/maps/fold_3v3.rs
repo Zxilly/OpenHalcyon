@@ -581,8 +581,8 @@ impl Room<'_> {
     }
 
     /// Computes a full-map polyanya route across 3v3 Halcyon Fold / Blitz lane and jungle geometry,
-    /// using the native `.navmesh` when installed and falling back to the built-in `fold_mesh`
-    /// polyanya navigation mesh when running without `HALCYON_DELIVERY`.
+    /// using the embedded native `.navmesh` when installed and falling back to the synthetic `fold_mesh`
+    /// polyanya navigation mesh when native map navigation is not attached.
     pub fn fold_navmesh_route(&self, from: Position, to: Position) -> Option<Vec<Position>> {
         if let Some(nav) = self.native_navigation.as_ref() {
             nav.route_waypoints(from, to)
@@ -1562,12 +1562,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires local delivery and A001/server_data_extra map assets"]
     fn halcyon_fold_loads_a001_navmesh_hf_units_and_standard_3v3_store() {
-        let base = std::env::var_os("HALCYON_DELIVERY").unwrap();
-        let extra = std::path::PathBuf::from(std::env::var_os("HALCYON_DATA_EXTRA").unwrap());
-        let data = GameData::load_with_extra(base, Some(&extra)).unwrap();
-        let mut w = World::from_data(5, 6, &data).unwrap();
+        let data = GameData::builtin();
+        let mut w = World::from_data(5, 6, data).unwrap();
         w.use_six_human_roster().unwrap();
         w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
         w.use_halcyon_fold().unwrap();
@@ -1577,7 +1574,7 @@ mod tests {
         {
             w.use_item_store(entries);
         }
-        w.install_map_data(&data).unwrap();
+        w.install_map_data(data).unwrap();
         assert!(matches!(w.layout, Layout::HalcyonFold { .. }));
         assert_eq!(w.entities.len(), 18);
         assert!(w.native_navigation.is_some());

@@ -69,19 +69,14 @@ fn idris_only() -> Arc<GameData> {
         .into(),
     })
     .collect();
-    Arc::new(GameData {
-        extra: Default::default(),
-        units,
-        items,
-        manifest,
-        rules: Vec::new(),
-        official_rules: sample("aral_rules"),
-        abilities: Vec::new(),
-        combat_constants: serde_json::to_value(EmptyReply {}).unwrap(),
-        content_digest: "synthetic-aral-idris".into(),
-        hero_names: vec!["Idris".into()],
-        skin_names: Vec::new(),
-    })
+    let mut data = GameData::default();
+    data.units = units;
+    data.items = items;
+    data.manifest = manifest;
+    data.official_rules = sample("aral_rules");
+    data.combat_constants = serde_json::to_value(EmptyReply {}).unwrap();
+    data.hero_names = vec!["Idris".into()];
+    Arc::new(data)
 }
 
 fn content(path: &Path) -> (PathBuf, [String; 3]) {

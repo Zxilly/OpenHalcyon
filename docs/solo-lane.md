@@ -119,7 +119,7 @@ The 12 side towers use their own original actors, slots and tower tier. Each tea
 
 ### Reproducing the Solo bot side comparison
 
-Run `cargo run --locked --release -p halcyon-sim --example solo_sides -- ../vg/_ana/delivery` with the local 147219 delivery. The command writes one CSV row per match with seed, winner, ending tick, each side's enemy tower kills, and the actor ID and tick of the first destroyed tower. All 128 matches use Medium difficulty, alternating seats, 10 bots and seeds 0 through 31 inclusive in each group. The clock runs at 20 Hz.
+Run `cargo run --locked --release -p halcyon-sim --example solo_sides` using the embedded 147219 delivery. The command writes one CSV row per match with seed, winner, ending tick, each side's enemy tower kills, and the actor ID and tick of the first destroyed tower. All 128 matches use Medium difficulty, alternating seats, 10 bots and seeds 0 through 31 inclusive in each group. The clock runs at 20 Hz.
 
 | Roster at west / east | West wins | East wins | Ending tick, min / median / max |
 | --- | ---: | ---: | --- |

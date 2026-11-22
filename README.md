@@ -13,7 +13,7 @@ battlefield and HUD. Moving the touchscreen joystick sent both movement
 opcodes on the original TCP connection. The native Solo opening uses measured
 hero and structure positions. The host now simulates all three lanes, their
 18 turrets and six armories using recorded slots and minion routes. A device run verified movement
-from its starting pad and later ended in a native crash. Pure-Rust unit and single-socket E2E tests now cover Solo bot slot routing, unconditional minion slot recycling, dead-hero reconnect, fog re-entry deduplication, stalled-peer replacement, and settlement completion before client TCP EOF (`crates/server/tests/solo_lifecycle.rs`). Live Android 147219 crash reproduction, on-device reconnect, and the on-device post-match UI remain unverified. [CE compatibility](docs/protocol-coverage.md) 路 [Solo lanes](docs/solo-lane.md)
+from its starting pad and later ended in a native crash. Pure-Rust unit and single-socket E2E tests now cover Solo bot slot routing, unconditional minion slot recycling, dead-hero reconnect, fog re-entry deduplication, stalled-peer replacement, and settlement completion before client TCP EOF (`crates/server/tests/solo_lifecycle.rs`). Live Android 147219 crash reproduction, on-device reconnect, and the on-device post-match UI remain unverified. [CE compatibility](docs/protocol-coverage.md) 脗路 [Solo lanes](docs/solo-lane.md)
 
 The Rust game host runs a match through crystal destruction and settlement.
 An integration test starts three independent server processes, signs two CE
@@ -27,11 +27,11 @@ archived matches. The simulation uses the recorded team pads, tower and crystal
 positions and staggered waves. Idris and Lorelai accept their evidenced native
 skill-learning and casting requests. Their combat rules describe which parameters
 come from published data and which are local tuning.
-[ARAL](docs/aral.md) 路 [Idris](crates/sim/idris.md) 路 [Lorelai](crates/sim/lorelai.md)
+[ARAL](docs/aral.md) 脗路 [Idris](crates/sim/idris.md) 脗路 [Lorelai](crates/sim/lorelai.md)
 
 ## Server architecture
 
-The headless Bevy App starts the local services and manages room settlement. Each hosted match owns one Bevy ECS world for actors, projectiles, persistent abilities and vision devices. The room runs an ordered fixed-tick schedule, so an earlier actor's damage or movement is visible to the next actor. Independent rooms can advance concurrently. Tokio handles sockets and HTTP, Diesel persists instance state, and OpenRaft coordinates matchmaking among peers. [Runtime and federation](docs/runtime-and-federation.md) · [Simulation](crates/sim/README.md)
+The headless Bevy App starts the local services and manages room settlement. Each hosted match owns one Bevy ECS world for actors, projectiles, persistent abilities and vision devices. The room runs an ordered fixed-tick schedule, so an earlier actor's damage or movement is visible to the next actor. Independent rooms can advance concurrently. Tokio handles sockets and HTTP, Diesel persists instance state, and OpenRaft coordinates matchmaking among peers. [Runtime and federation](docs/runtime-and-federation.md) 隆陇 [Simulation](crates/sim/README.md)
 
 ## Run an instance
 
@@ -45,18 +45,13 @@ On Windows the executable is `target\release\openhalcyon.exe`. Set `--host` to a
 
 The bootstrap endpoint is `http://HOST:8080/kindred/live/147219-status-redirect`. It advertises the HTTPS platform on port 8443. Notifications use port 2112. Newly initialized instances also advertise XMPP with STARTTLS on port 5222. Sign in to `https://HOST:8443/admin` as `admin` using `initial-admin-password`. Game rooms advertise their own TCP ports.
 
-Paths in `server.toml` are relative to that file. For a local research installation set `data_dir` to the directory containing `units.json`, `items.json` and `entity_manifest.json`, and `manifests_dir` to the directory containing the archived talents and skin manifest responses. Place these top-level keys before any TOML section. Only manifest payloads are consumed from those two responses. Keep private captures outside the checkout. With no external data the simulation uses built-in unit statistics. Native Solo uses the three-lane layout. Legacy ARAL uses its measured single lane. Other queues use the validation layout.
+Paths in `server.toml` are relative to that file. Game data (units, items, entity manifests, the 0x0453 draft catalog, combat constants, native abilities, talents, stores, skins, localization and Detour navmeshes) is bundled directly into the binary via `GameData::builtin()` and versioned with `RULES_VERSION` (`openhalcyon-ce-4.13.4-v1`). For optional archived talents and skin manifest responses, set top-level `manifests_dir` before any TOML section. Only manifest payloads are consumed from those two responses. Keep private captures outside the checkout. Native Solo uses the three-lane layout. Legacy ARAL uses its measured single lane.
 
-For the optional CE supplement, set `data_extra_dir` alongside `data_dir`. This supplies combat, equipment, native map geometry and client manifests. In the operations panel, **Game data** opens the searchable catalog and its localized messages. The installation guide lists the source files, runtime consumers and real-data regression tests. [Supplemental game data](docs/supplemental-data.md)
+In the operations panel, **Game data** opens the searchable catalog and its localized messages. The catalog guide lists the embedded assets, runtime consumers and regression tests. [Supplemental game data](docs/supplemental-data.md)
 
-Run `openhalcyon check-data --data-dir data/delivery --data-extra-dir data/server_data_extra` before connecting a node to the pool. It loads the same rules as the server and parses every installed walk and visibility mesh, including maps outside the active queues. The JSON report includes pack counts, tile totals and the digests used to compare installations. Omit `--data-extra-dir` to check a base delivery alone.
+Run `openhalcyon check-data` before connecting a node to the pool. It validates the built-in data pack, compiles the same rules as the server and parses every embedded walk and visibility mesh, including maps outside the active queues. The JSON report includes pack counts, tile totals, `rulesVersion`, `rulesDigest` and `contentDigest`.
 
-An operator with a decoded draft trace can export the catalog once. Run
-`openhalcyon export-catalog --trace /private/match_decoded.jsonl > /srv/game-data/catalog.json`.
-Instances load this ordered list of 0x0453 hero and skin names from their
-`data_dir`. It produces the same federation content digest as the original
-catalog records. Older research directories can still supply the adjacent
-decoded trace. Keep the original trace on the research machine.
+An operator with a decoded draft trace can regenerate the ordered list of 0x0453 hero and skin names via `openhalcyon export-catalog --trace /private/match_decoded.jsonl`. Keep private research traces outside the checkout.
 
 To forward a fixed range through a firewall, set the top-level value
 `game_port_range = { first = 7100, last = 7131 }`. Forward those TCP ports
@@ -74,7 +69,7 @@ private VGR recording.
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace --all-targets
-cargo run --release -p halcyon-sim --example lane_bench -- /path/to/delivery
+cargo run --release -p halcyon-sim --example lane_bench
 ```
 
 The TCP codec and replay parser live in `crates/protocol`, the CE JSON-RPC and notification handlers in `crates/ce-platform`, and guest persistence in `crates/platform`. Game connections deliver commands to `crates/sim` through `crates/game`. Match allocation, replicated state and federation integration live in `crates/matchmaking`, `crates/federation` and `crates/peer-play`. The administrative router and dashboard are in `crates/admin`.

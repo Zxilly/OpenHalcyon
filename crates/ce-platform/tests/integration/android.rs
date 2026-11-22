@@ -37,25 +37,26 @@ async fn rpc(router: &Router, method: &str, args: impl serde::Serialize) -> Valu
 }
 
 #[tokio::test]
-#[ignore = "requires the 147219 operator data and archived public manifests"]
 async fn supplement_serves_native_manifests_and_local_session_settings() {
-    let delivery = std::path::PathBuf::from(std::env::var_os("HALCYON_DELIVERY").unwrap());
-    let extra = std::path::PathBuf::from(std::env::var_os("HALCYON_DATA_EXTRA").unwrap());
-    let data = Arc::new(halcyon_data::GameData::load_with_extra(&delivery, Some(&extra)).unwrap());
-    for manifests in [None, Some(delivery.parent().unwrap())] {
-        check_native_manifests(&data, &delivery, manifests).await;
-    }
+    let data = halcyon_data::GameData::builtin();
+    check_native_manifests(data, None).await;
+}
+
+#[tokio::test]
+#[ignore = "requires archived public manifests (HALCYON_MANIFESTS_DIR)"]
+async fn archived_manifests_match_builtin_native_catalog() {
+    let data = halcyon_data::GameData::builtin();
+    let manifests = std::path::PathBuf::from(std::env::var_os("HALCYON_MANIFESTS_DIR").unwrap());
+    check_native_manifests(data, Some(&manifests)).await;
 }
 
 async fn check_native_manifests(
     data: &Arc<halcyon_data::GameData>,
-    delivery: &std::path::Path,
     manifests: Option<&std::path::Path>,
 ) {
-    let archived = |name: &str| -> Value {
-        let path = delivery.parent().unwrap().join(name);
+    let archived = |dir: &std::path::Path, name: &str| -> Value {
         let mut envelope: Value =
-            serde_json::from_reader(std::fs::File::open(path).unwrap()).unwrap();
+            serde_json::from_reader(std::fs::File::open(dir.join(name)).unwrap()).unwrap();
         envelope["returnValue"].take()
     };
     let dir = tempfile::tempdir().unwrap();
@@ -117,19 +118,53 @@ async fn check_native_manifests(
     }
     let skins = rpc(&router, RpcMethod::GetSkinManifest.as_str(), (token,)).await;
     let actual: Value = serde_json::from_str(skins["returnValue"].as_str().unwrap()).unwrap();
-    let expected: Value =
-        serde_json::from_str(archived("official_getSkinManifest.json").as_str().unwrap()).unwrap();
-    assert_eq!(actual, expected);
     let talents = rpc(&router, RpcMethod::GetTalentsData.as_str(), (token,)).await;
-    let actual = talents["returnValue"].as_object().unwrap();
-    let expected = archived("official_getTalentsData.json");
-    assert_eq!(actual.len(), expected.as_object().unwrap().len());
-    for (id, row) in actual {
-        for field in ["id", "def", "hero"] {
-            assert_eq!(row[field], expected[id][field], "{id} {field}");
+    let actual_talents = talents["returnValue"].as_object().unwrap();
+    if let Some(manifests_dir) = manifests {
+        let expected: Value = serde_json::from_str(
+            archived(manifests_dir, "official_getSkinManifest.json")
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(actual, expected);
+        let expected_talents = archived(manifests_dir, "official_getTalentsData.json");
+        assert_eq!(
+            actual_talents.len(),
+            expected_talents.as_object().unwrap().len()
+        );
+        for (id, row) in actual_talents {
+            for field in ["id", "def", "hero"] {
+                assert_eq!(row[field], expected_talents[id][field], "{id} {field}");
+            }
+            assert_eq!(row["level"], 0);
+            assert_eq!(row["fragments"], 0);
         }
-        assert_eq!(row["level"], 0);
-        assert_eq!(row["fragments"], 0);
+    } else {
+        let cosmetics = data.cosmetics().unwrap();
+        assert_eq!(
+            actual["skins"].as_array().unwrap().len(),
+            cosmetics.official_skins.len()
+        );
+        assert_eq!(
+            actual["themes"].as_array().unwrap().len(),
+            cosmetics.official_themes.len()
+        );
+        let official_talents: Vec<_> = data
+            .combat_content()
+            .talents()
+            .filter(|t| t.official_id.is_some() && t.hero.is_some())
+            .collect();
+        assert_eq!(actual_talents.len(), official_talents.len());
+        for t in official_talents {
+            let id = t.official_id.as_deref().unwrap();
+            let row = &actual_talents[id];
+            assert_eq!(row["id"], id);
+            assert_eq!(row["def"], format!("*{}*", t.id));
+            assert_eq!(row["hero"], format!("*{}*", t.hero.as_deref().unwrap()));
+            assert_eq!(row["level"], 0);
+            assert_eq!(row["fragments"], 0);
+        }
     }
 }
 #[tokio::test]

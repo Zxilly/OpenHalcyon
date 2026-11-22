@@ -202,31 +202,24 @@ mod tests {
         }
     }
     #[test]
-    #[ignore = "requires original delivery and supplemental ability and talent data"]
     fn supplied_assets_identify_the_named_talent_and_rank_table() {
-        let data = GameData::load_with_extra(
-            std::env::var_os("HALCYON_DELIVERY").unwrap(),
-            Some(std::path::Path::new(
-                &std::env::var_os("HALCYON_DATA_EXTRA").unwrap(),
-            )),
-        )
-        .unwrap();
-        let rules = Rules::load(&data).unwrap().unwrap();
+        let data = GameData::builtin();
+        let rules = Rules::load(data).unwrap().unwrap();
         assert_eq!(rules.cost, [60., 65., 70., 75., 80.]);
         assert_eq!(rules.cooldown, [19., 17., 15., 13., 10.]);
         assert_eq!(rules.speed, [2.5, 2.8, 3.1, 3.4, 4.]);
         assert_eq!(rules.immunity, [0.5; 5]);
         assert_eq!(rules.duration, [2.2; 5]);
-        let mut world = World::from_data(42, 6, &data).unwrap();
+        let mut world = World::from_data(42, 6, data).unwrap();
         world.use_six_human_roster().unwrap();
         world.use_aral_lane().unwrap();
-        world.select_hero(0, "Gwen", &data).unwrap();
+        world.select_hero(0, "Gwen", data).unwrap();
         let named = halcyon_data::ModeledTalent::SpeedLoader.as_str();
         world
-            .set_named_talent(1, Some((named, std::num::NonZeroU8::MIN)), &data)
+            .set_named_talent(1, Some((named, std::num::NonZeroU8::MIN)), data)
             .unwrap();
         assert!(world.entities.speed_loader(0).is_some());
-        world.set_named_talent(1, None, &data).unwrap();
+        world.set_named_talent(1, None, data).unwrap();
         assert!(world.entities.speed_loader(0).is_none());
     }
 }

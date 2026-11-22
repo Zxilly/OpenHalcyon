@@ -1,0 +1,114 @@
+[
+ {
+  "lang": "ja",
+  "obb_relpath": "0E/0EF93E2B0285230A0AE4D42CE3668EE2",
+  "md5": "0EF93E2B0285230A0AE4D42CE3668EE2",
+  "char_count": 490444,
+  "entry_count": 7329,
+  "sample_title": "このレベルの所要時間は約[AMOUNT]分です。"
+ },
+ {
+  "lang": "fr",
+  "obb_relpath": "11/114BF244DEE37CDF8CD6B9F21C1B4ABD",
+  "md5": "114BF244DEE37CDF8CD6B9F21C1B4ABD",
+  "char_count": 736455,
+  "entry_count": 7329,
+  "sample_title": "Ce niveau prend environ [AMOUNT] minutes."
+ },
+ {
+  "lang": "vi",
+  "obb_relpath": "1B/1B2124909EB9C6019863104EAB609C25",
+  "md5": "1B2124909EB9C6019863104EAB609C25",
+  "char_count": 680136,
+  "entry_count": 7329,
+  "sample_title": "Cấp độ này sẽ kéo dài khoảng [AMOUNT] phút."
+ },
+ {
+  "lang": "ru",
+  "obb_relpath": "36/36177036E9FCFA2A20401269E5702F72",
+  "md5": "36177036E9FCFA2A20401269E5702F72",
+  "char_count": 690666,
+  "entry_count": 7329,
+  "sample_title": "Эта игра займет примерно [AMOUNT] мин."
+ },
+ {
+  "lang": "id",
+  "obb_relpath": "6D/6D20A9A8A5C4E21B749620A732803E31",
+  "md5": "6D20A9A8A5C4E21B749620A732803E31",
+  "char_count": 672162,
+  "entry_count": 7329,
+  "sample_title": "Level ini membutuhkan waktu sekitar [AMOUNT] menit."
+ },
+ {
+  "lang": "pt",
+  "obb_relpath": "75/750FE474ABC37CF86D1B2656E764C301",
+  "md5": "750FE474ABC37CF86D1B2656E764C301",
+  "char_count": 679820,
+  "entry_count": 7329,
+  "sample_title": "Este nível levará cerca de [AMOUNT] minutos."
+ },
+ {
+  "lang": "en",
+  "obb_relpath": "7E/7ED4F1146624D2D991A07272993B26C4",
+  "md5": "7ED4F1146624D2D991A07272993B26C4",
+  "char_count": 659247,
+  "entry_count": 7329,
+  "sample_title": "This level will take about [AMOUNT] minutes."
+ },
+ {
+  "lang": "zh_TW",
+  "obb_relpath": "8E/8E01CA1FDF6F074AC6911296A3833AF6",
+  "md5": "8E01CA1FDF6F074AC6911296A3833AF6",
+  "char_count": 443187,
+  "entry_count": 7329,
+  "sample_title": "此關卡將需約 [AMOUNT] 分鐘。"
+ },
+ {
+  "lang": "es",
+  "obb_relpath": "96/962C8DEBFA9AB46171B7D586550619E8",
+  "md5": "962C8DEBFA9AB46171B7D586550619E8",
+  "char_count": 721691,
+  "entry_count": 7329,
+  "sample_title": "Este nivel te llevará unos [AMOUNT] minutos."
+ },
+ {
+  "lang": "it",
+  "obb_relpath": "AD/AD781E3AFD081331766D10250DA662C9",
+  "md5": "AD781E3AFD081331766D10250DA662C9",
+  "char_count": 690522,
+  "entry_count": 7329,
+  "sample_title": "Questo livello durerà circa [AMOUNT] minuti."
+ },
+ {
+  "lang": "ko",
+  "obb_relpath": "AE/AE9CB5A29032FAFA098A4BBE22C79B84",
+  "md5": "AE9CB5A29032FAFA098A4BBE22C79B84",
+  "char_count": 479517,
+  "entry_count": 7329,
+  "sample_title": "이 단계는 약 [AMOUNT]분 걸립니다."
+ },
+ {
+  "lang": "tr",
+  "obb_relpath": "B3/B340CE81B7B19A3672A5928EC1C03395",
+  "md5": "B340CE81B7B19A3672A5928EC1C03395",
+  "char_count": 661353,
+  "entry_count": 7329,
+  "sample_title": "Bu seviye yaklaşık [AMOUNT] dakika sürecek."
+ },
+ {
+  "lang": "de",
+  "obb_relpath": "BF/BFF7587C694DD4520AAE4F133D4E2F6B",
+  "md5": "BFF7587C694DD4520AAE4F133D4E2F6B",
+  "char_count": 714900,
+  "entry_count": 7329,
+  "sample_title": "Dieses Tutorial dauert etwa [AMOUNT] Minuten."
+ },
+ {
+  "lang": "zh_CN",
+  "obb_relpath": "CB/CB18EE5517537ED8CDC0114FFBB8A4A2",
+  "md5": "CB18EE5517537ED8CDC0114FFBB8A4A2",
+  "char_count": 445181,
+  "entry_count": 7328,
+  "sample_title": "本关卡时长[AMOUNT]分钟。"
+ }
+]

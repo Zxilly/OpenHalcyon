@@ -1,0 +1,5604 @@
+[
+ {
+  "id": "Item_Aegis",
+  "name_en": "Aegis",
+  "name_zh": "庇护",
+  "name_key": "STORE_ITEM_CRYSTAL_MATRIX_NAME",
+  "desc_en": "Activate: Reflex Block ([COOLDOWN] cooldown)",
+  "desc_zh": "激活：格挡护腕（冷却时间[COOLDOWN]）",
+  "short_desc_en": null,
+  "icon": "icon_item_aegis",
+  "tier": 3,
+  "cost_a": 900,
+  "cost_b": 1200,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 200.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   },
+   {
+    "stat_id": 7,
+    "stat": "ARMOR",
+    "value": 45.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   },
+   {
+    "stat_id": 8,
+    "stat": "SHIELD",
+    "value": 45.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [],
+  "components": [
+   "Item_Warmail",
+   "Item_ReflexBlock"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_Aftershock",
+  "name_en": "Aftershock",
+  "name_zh": "余震",
+  "name_key": "STORE_ITEM_AFTERSHOCK_NAME",
+  "desc_en": "Passive: After using an ability, your next basic attack deals crystal damage equal to [PCT_MAX_HEALTH]. [COOLDOWN] cooldown.",
+  "desc_zh": "被动：使用技能后，您的下一次普攻将带有两个额外效果：法术伤害和生命偷取。法术伤害值，为敌方最大生命值的[PCT_MAX_HEALTH]的法术伤害（对建筑和神秘野怪，伤害值上限300）。技能冷却时间为[COOLDOWN]。",
+  "short_desc_en": null,
+  "icon": "icon_item_aftershock",
+  "tier": 3,
+  "cost_a": 1150,
+  "cost_b": 1300,
+  "bonuses": [
+   {
+    "stat_id": 5,
+    "stat": "CRYSTAL_POWER",
+    "value": 30.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   },
+   {
+    "stat_id": 3,
+    "stat": "ENERGY_REGEN",
+    "value": 1.0,
+    "layer": 0,
+    "field": 3,
+    "field_name": "pct"
+   },
+   {
+    "stat_id": 25,
+    "stat": "COOLDOWN_SPEED",
+    "value": 0.15,
+    "layer": 0,
+    "field": 2,
+    "field_name": "amp"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [
+   {
+    "label": "COOLDOWN",
+    "value": 1.0,
+    "extra_floats": [],
+    "off": 912
+   }
+  ],
+  "components": [
+   "Item_Chronograph",
+   "Item_EclipsePrism"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_AlternatingCurrent",
+  "name_en": "Alternating Current",
+  "name_zh": "交流电",
+  "name_key": "STORE_ITEM_ALTERNATING_CURRENT_NAME",
+  "desc_en": "Passive: Every other basic attack deals [RATIO] of your crystal power as bonus damage.",
+  "desc_zh": "被动：每间隔一次的普通攻击，都将给敌人造成您自身法术强度[RATIO]的额外伤害。",
+  "short_desc_en": null,
+  "icon": "icon_item_alternating_current",
+  "tier": 3,
+  "cost_a": 1050,
+  "cost_b": 1400,
+  "bonuses": [
+   {
+    "stat_id": 5,
+    "stat": "CRYSTAL_POWER",
+    "value": 45.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   },
+   {
+    "stat_id": 15,
+    "stat": "ATTACK_SPEED_DISPLAY",
+    "value": 0.4,
+    "layer": 0,
+    "field": 2,
+    "field_name": "amp"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [
+   {
+    "label": "RATIO",
+    "value": 0.5,
+    "extra_floats": [],
+    "off": 992
+   }
+  ],
+  "components": [
+   "Item_BlazingSalvo",
+   "Item_HeavyPrism"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_AtlasPauldron",
+  "name_en": "Atlas Pauldron",
+  "name_zh": "阿特拉斯肩甲",
+  "name_key": "STORE_ITEM_ATLAS_PAULDRON_NAME",
+  "desc_en": "Activate: Maim nearby enemies, lowering their attack speed by [AS_SLOW] of their total for [DURATION] in a [RANGE]-meter range. Additionally reduces weapon power damage by [WP_DAMAGE_REDUCTION]. ([COOLDOWN] cooldown)",
+  "desc_zh": "激活：降低周围[RANGE]米范围内敌人[AS_SLOW]的总攻击速度，持续[DURATION]。额外降低[WP_DAMAGE_REDUCTION]的物理强度伤害（冷却时间[COOLDOWN]）",
+  "short_desc_en": null,
+  "icon": "icon_item_atlas_pauldron",
+  "tier": 3,
+  "cost_a": 950,
+  "cost_b": 850,
+  "bonuses": [
+   {
+    "stat_id": 7,
+    "stat": "ARMOR",
+    "value": 65.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   }
+  ],
+  "active_variables": [
+   {
+    "name": "Cooldown",
+    "base": 45.0,
+    "per_rank": 0.0,
+    "overdrive": 0.0,
+    "cp_ratio": 0.0,
+    "wp_ratio": 0.0,
+    "alt_ratio": 0.0,
+    "bonus_as_ratio": 0.0,
+    "clamp": 0.0,
+    "stat_label_id": 201,
+    "stat_label": null,
+    "unit_type": "seconds",
+    "meta_raw": [
+     201,
+     4,
+     3,
+     0
+    ],
+    "off": 832
+   }
+  ],
+  "passive_variables": [
+   {
+    "label": "AS_SLOW",
+    "value": 0.5,
+    "extra_floats": [],
+    "off": 952
+   },
+   {
+    "label": "DURATION",
+    "value": 4.0,
+    "extra_floats": [],
+    "off": 1000
+   },
+   {
+    "label": "RANGE",
+    "value": 4.5,
+    "extra_floats": [],
+    "off": 1056
+   },
+   {
+    "label": "DELAY",
+    "value": 0.8,
+    "extra_floats": [],
+    "off": 1104
+   },
+   {
+    "label": "WP_DAMAGE_REDUCTION",
+    "value": 0.3,
+    "extra_floats": [],
+    "off": 1152
+   }
+  ],
+  "components": [
+   "Item_CoatOfPlates"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_BarbedNeedle",
+  "name_en": "Barbed Needle",
+  "name_zh": "尖刺",
+  "name_key": "STORE_ITEM_BARBED_NEEDLE_NAME",
+  "desc_en": "[EM]Vampirism[/EM]: +[VAMP] lifesteal (does not stack with other [EM]Vampirism[/EM])\n\nPassive: Book of Eulogies",
+  "desc_zh": "[EM]吸血[/EM]：+[VAMP]生命偷取（无法与其他[EM]吸血[/EM]效果叠加）\n\n被动：悼词之书",
+  "short_desc_en": null,
+  "icon": "icon_item_barbed_needle",
+  "tier": 2,
+  "cost_a": 500,
+  "cost_b": 400,
+  "bonuses": [
+   {
+    "stat_id": 4,
+    "stat": "WEAPON_POWER",
+    "value": 10.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [
+   {
+    "label": "VAMP",
+    "value": 0.1,
+    "extra_floats": [],
+    "off": 936
+   }
+  ],
+  "components": [
+   "Item_BookOfEulogies"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5",
+   "ItemStore_Tutorial2"
+  ]
+ },
+ {
+  "id": "Item_BlazingSalvo",
+  "name_en": "Blazing Salvo",
+  "name_zh": "炽焰齐射",
+  "name_key": "STORE_ITEM_ATTACK_SPEED_2_NAME",
+  "desc_en": "",
+  "desc_zh": "",
+  "short_desc_en": null,
+  "icon": "icon_item_blazing_salvo",
+  "tier": 2,
+  "cost_a": 400,
+  "cost_b": 350,
+  "bonuses": [
+   {
+    "stat_id": 15,
+    "stat": "ATTACK_SPEED_DISPLAY",
+    "value": 0.2,
+    "layer": 0,
+    "field": 2,
+    "field_name": "amp"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [],
+  "components": [
+   "Item_SwiftShooter"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_Bonesaw",
+  "name_en": "Bonesaw",
+  "name_zh": "骨锯",
+  "name_key": "STORE_ITEM_BONESAW_NAME",
+  "desc_en": "Passive: Your basic attacks shred [SHRED] of the target's armor for [DURATION]. Max [MAX] stacks.\n\n[EM]Armorbreaker[/EM]: +[ARMOR_PEN] armor pierce (does not stack with other [EM]Armorbreakers[/EM])",
+  "desc_zh": "被动：您的普通攻击会削弱目标[SHRED]的护甲，持续[DURATION]。最多叠加[MAX]层。\n\n[EM] 物穿[/EM]：+[ARMOR_PEN]护甲穿透（无法与其他[EM] 物穿[/EM]效果叠加）",
+  "short_desc_en": null,
+  "icon": "icon_item_bonesaw",
+  "tier": 3,
+  "cost_a": 1300,
+  "cost_b": 1450,
+  "bonuses": [
+   {
+    "stat_id": 4,
+    "stat": "WEAPON_POWER",
+    "value": 30.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   },
+   {
+    "stat_id": 15,
+    "stat": "ATTACK_SPEED_DISPLAY",
+    "value": 0.3,
+    "layer": 0,
+    "field": 2,
+    "field_name": "amp"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [
+   {
+    "label": "ARMOR_PEN",
+    "value": 0.2,
+    "extra_floats": [],
+    "off": 976
+   },
+   {
+    "label": "SHRED",
+    "value": 0.1,
+    "extra_floats": [],
+    "off": 1032
+   },
+   {
+    "label": "DURATION",
+    "value": 3.0,
+    "extra_floats": [],
+    "off": 1080
+   },
+   {
+    "label": "MAX",
+    "value": 5.0,
+    "extra_floats": [],
+    "off": 1136
+   }
+  ],
+  "components": [
+   "Item_BlazingSalvo",
+   "Item_PiercingSpear"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_BookOfEulogies",
+  "name_en": "Book of Eulogies",
+  "name_zh": "悼词之书",
+  "name_key": "STORE_ITEM_BOOK_OF_EULOGIES_NAME",
+  "desc_en": "Passive: Restores [HEAL_RANGED] health whenever you kill a minion or monster ([HEAL_MELEE] if using a melee default attack).\n\n[EM]Vampirism[/EM]: +[VAMP] lifesteal (does not stack with other [EM]Vampirism[/EM])",
+  "desc_zh": "被动：每击杀一个小兵或野怪，您将恢复[HEAL_RANGED]生命值（若使用近战普通攻击，则恢复[HEAL_MELEE]生命值）。\n\n[EM]吸血[/EM]：+[VAMP]生命偷取（无法与其他[EM]吸血[/EM]效果叠加）",
+  "short_desc_en": null,
+  "icon": "icon_item_book_of_eulogies",
+  "tier": 1,
+  "cost_a": 300,
+  "cost_b": 150,
+  "bonuses": [
+   {
+    "stat_id": 4,
+    "stat": "WEAPON_POWER",
+    "value": 5.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [
+   {
+    "label": "VAMP",
+    "value": 0.05,
+    "extra_floats": [],
+    "off": 928
+   },
+   {
+    "label": "HEAL_RANGED",
+    "value": 10.0,
+    "extra_floats": [],
+    "off": 976
+   },
+   {
+    "label": "HEAL_MELEE",
+    "value": 30.0,
+    "extra_floats": [],
+    "off": 1032
+   }
+  ],
+  "components": [],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5",
+   "ItemStore_Tutorial2"
+  ]
+ },
+ {
+  "id": "Item_Boombox",
+  "name_en": "Top Secret",
+  "name_zh": "Top Secret",
+  "name_key": "STORE_ITEM_BOOMBOX_NAME",
+  "desc_en": "Not gonna say anything, man.",
+  "desc_zh": "Not gonna say anything, man.",
+  "short_desc_en": null,
+  "icon": "icon_item_cheater",
+  "tier": 3,
+  "cost_a": 0,
+  "cost_b": 0,
+  "bonuses": [],
+  "active_variables": [],
+  "passive_variables": [],
+  "components": [],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_BreakingPoint",
+  "name_en": "Breaking Point",
+  "name_zh": "突破点",
+  "name_key": "STORE_ITEM_BREAKING_POINT_NAME",
+  "desc_en": "Passive: Gain [WEAPON] weapon power for every [DAMAGE_TO_STACK] weapon damage done to enemy heroes +[STACK_STEP]/[RANGED_STACK_STEP] (Melee/Ranged) damage needed for each stack thereafter. [MAX_STACKS] stacks max. Decays [STACKS_TO_DECAY] stacks per second after you’ve stopped stacking for [TIME_TO_DECAY].",
+  "desc_zh": "被动：对敌方英雄每造成[DAMAGE_TO_STACK]物理伤害，将获得[WEAPON]物理强度，之后每叠加一层所需的伤害将增加[STACK_STEP]/[RANGED_STACK_STEP]（近战/远程）。最多叠加[MAX_STACKS]层。在您停止堆叠[TIME_TO_DECAY]后，每秒将会减少[STACKS_TO_DECAY]叠加层。",
+  "short_desc_en": null,
+  "icon": "icon_item_breaking_point",
+  "tier": 3,
+  "cost_a": 850,
+  "cost_b": 1350,
+  "bonuses": [
+   {
+    "stat_id": 4,
+    "stat": "WEAPON_POWER",
+    "value": 50.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   },
+   {
+    "stat_id": 15,
+    "stat": "ATTACK_SPEED_DISPLAY",
+    "value": 0.2,
+    "layer": 0,
+    "field": 2,
+    "field_name": "amp"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [
+   {
+    "label": "MAX_STACKS",
+    "value": 35.0,
+    "extra_floats": [],
+    "off": 952
+   },
+   {
+    "label": "WEAPON",
+    "value": 5.0,
+    "extra_floats": [],
+    "off": 1008
+   },
+   {
+    "label": "DAMAGE_TO_STACK",
+    "value": 100.0,
+    "extra_floats": [],
+    "off": 1056
+   },
+   {
+    "label": "STACK_STEP",
+    "value": 5.0,
+    "extra_floats": [],
+    "off": 1112
+   },
+   {
+    "label": "TIME_TO_DECAY",
+    "value": 3.0,
+    "extra_floats": [],
+    "off": 1168
+   },
+   {
+    "label": "STACKS_TO_DECAY",
+    "value": 5.0,
+    "extra_floats": [],
+    "off": 1224
+   },
+   {
+    "label": "RANGED_STACK_STEP",
+    "value": 10.0,
+    "extra_floats": [],
+    "off": 1280
+   }
+  ],
+  "components": [
+   "Item_HeavySteel",
+   "Item_BlazingSalvo"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_BrokenMyth",
+  "name_en": "Broken Myth",
+  "name_zh": "破碎神话",
+  "name_key": "STORE_ITEM_BROKEN_MYTH_NAME",
+  "desc_en": "[EM]Shieldbreaker[/EM]: +[SHIELD_PIERCE] shield pierce (does not stack with other [EM]Shieldbreakers[/EM])",
+  "desc_zh": "[EM]法穿[/EM]：+[SHIELD_PIERCE]法术穿透（无法与其他[EM]法穿[/EM]效果叠加）",
+  "short_desc_en": null,
+  "icon": "icon_item_broken_myth",
+  "tier": 3,
+  "cost_a": 1350,
+  "cost_b": 1450,
+  "bonuses": [
+   {
+    "stat_id": 5,
+    "stat": "CRYSTAL_POWER",
+    "value": 50.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [
+   {
+    "label": "SHIELD_PIERCE",
+    "value": 0.45,
+    "extra_floats": [],
+    "off": 912
+   }
+  ],
+  "components": [
+   "Item_PiercingShard",
+   "Item_EclipsePrism"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5",
+   "ItemStore_Tutorial3"
+  ]
+ },
+ {
+  "id": "Item_CapacitorPlate",
+  "name_en": "Capacitor Plate",
+  "name_zh": "电容护板",
+  "name_key": "STORE_ITEM_CAPACITOR_PLATE_NAME",
+  "desc_en": "Passive: Your heals and barriers are [HEAL_AMP] stronger.\n\nPassive: Your heals and barriers also grant other allied heroes bonus move speed for [MSPD_DURATION]. ([LOCKOUT_DURATION] cooldown per hero)",
+  "desc_zh": "被动：您的治疗和护盾效果将增强[HEAL_AMP]。\n\n被动：您的治疗和护盾还会使其他友方英雄获得额外的移动速度，持续[MSPD_DURATION]。（每个英雄的冷却时间为[LOCKOUT_DURATION]）",
+  "short_desc_en": null,
+  "icon": "icon_item_capacitor_plate",
+  "tier": 3,
+  "cost_a": 550,
+  "cost_b": 1000,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 450.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   },
+   {
+    "stat_id": 7,
+    "stat": "ARMOR",
+    "value": 30.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   },
+   {
+    "stat_id": 8,
+    "stat": "SHIELD",
+    "value": 30.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   },
+   {
+    "stat_id": 25,
+    "stat": "COOLDOWN_SPEED",
+    "value": 0.15,
+    "layer": 0,
+    "field": 2,
+    "field_name": "amp"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [
+   {
+    "label": "HEAL_AMP",
+    "value": 0.15,
+    "extra_floats": [],
+    "off": 1000
+   },
+   {
+    "label": "BARRIER_AMP",
+    "value": 0.15,
+    "extra_floats": [],
+    "off": 1056
+   },
+   {
+    "label": "MSPD_STRENGTH",
+    "value": 1.5,
+    "extra_floats": [],
+    "off": 1112
+   },
+   {
+    "label": "MSPD_DURATION",
+    "value": 3.0,
+    "extra_floats": [],
+    "off": 1168
+   },
+   {
+    "label": "LOCKOUT_DURATION",
+    "value": 15.0,
+    "extra_floats": [],
+    "off": 1224
+   }
+  ],
+  "components": [
+   "Item_Dragonheart",
+   "Item_Warmail"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_Cheater",
+  "name_en": "Cheater",
+  "name_zh": "Cheater",
+  "name_key": "STORE_ITEM_CHEATER_NAME",
+  "desc_en": "This is a long description for the item so that the text field would overflow and cause the entire block to scroll, allowing QA to test the scrolling and make sure the large block fo text does not clip over the buy/sell button and cause it to become unclickable.",
+  "desc_zh": "This is a long description for the item so that the text field would overflow and cause the entire block to scroll, allowing QA to test the scrolling and make sure the large block fo text does not clip over the buy/sell button and cause it to become unclickable.",
+  "short_desc_en": null,
+  "icon": "icon_item_cheater",
+  "tier": 2,
+  "cost_a": 0,
+  "cost_b": 30000,
+  "bonuses": [
+   {
+    "stat_id": 3,
+    "stat": "ENERGY_REGEN",
+    "value": 1000.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [],
+  "components": [],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_CheaterImmortality",
+  "name_en": "Cheater Immortality",
+  "name_zh": "Cheater Immortality",
+  "name_key": "STORE_ITEM_CHEATER_IMMORTALITY_NAME",
+  "desc_en": "All damage the holder takes is flagged as non-lethal",
+  "desc_zh": "All damage the holder takes is flagged as non-lethal",
+  "short_desc_en": null,
+  "icon": "icon_item_cheater",
+  "tier": 1,
+  "cost_a": 0,
+  "cost_b": 30000,
+  "bonuses": [],
+  "active_variables": [],
+  "passive_variables": [],
+  "components": [],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_CheaterLethal",
+  "name_en": "Cheater Lethal",
+  "name_zh": "Cheater Lethal",
+  "name_key": "STORE_ITEM_CHEATER_LETHAL_NAME",
+  "desc_en": "",
+  "desc_zh": "",
+  "short_desc_en": null,
+  "icon": "icon_item_cheater",
+  "tier": 3,
+  "cost_a": 0,
+  "cost_b": 0,
+  "bonuses": [
+   {
+    "stat_id": 4,
+    "stat": "WEAPON_POWER",
+    "value": 99999.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   },
+   {
+    "stat_id": 18,
+    "stat": "ATTACK_RANGE",
+    "value": 8.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [],
+  "components": [],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_Chronograph",
+  "name_en": "Chronograph",
+  "name_zh": "计时器",
+  "name_key": "STORE_ITEM_COOLDOWN_2_NAME",
+  "desc_en": "",
+  "desc_zh": "",
+  "short_desc_en": null,
+  "icon": "icon_item_chronograph",
+  "tier": 2,
+  "cost_a": 550,
+  "cost_b": 400,
+  "bonuses": [
+   {
+    "stat_id": 25,
+    "stat": "COOLDOWN_SPEED",
+    "value": 0.15,
+    "layer": 0,
+    "field": 2,
+    "field_name": "amp"
+   },
+   {
+    "stat_id": 3,
+    "stat": "ENERGY_REGEN",
+    "value": 0.75,
+    "layer": 0,
+    "field": 3,
+    "field_name": "pct"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [],
+  "components": [
+   "Item_Hourglass"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5",
+   "ItemStore_Tutorial3"
+  ]
+ },
+ {
+  "id": "Item_Clockwork",
+  "name_en": "Clockwork",
+  "name_zh": "发条装置",
+  "name_key": "STORE_ITEM_CLOCKWORK_NAME",
+  "desc_en": "Passive: Upon damaging an enemy hero with an ability, refresh all ability cooldowns by [REDUCTION_AMOUNT] (max of [REDUCTION_CAP]). This can only occur once every [LOCKOUT_DURATION].",
+  "desc_zh": "被动：使用技能对一名敌方英雄造成伤害时，所有技能的冷却时间减少[REDUCTION_AMOUNT]（最多减少[REDUCTION_CAP]）。此效果每[LOCKOUT_DURATION]触发一次。",
+  "short_desc_en": null,
+  "icon": "icon_item_clockwork",
+  "tier": 3,
+  "cost_a": 900,
+  "cost_b": 1200,
+  "bonuses": [
+   {
+    "stat_id": 5,
+    "stat": "CRYSTAL_POWER",
+    "value": 30.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   },
+   {
+    "stat_id": 2,
+    "stat": "ENERGY",
+    "value": 400.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   },
+   {
+    "stat_id": 3,
+    "stat": "ENERGY_REGEN",
+    "value": 5.0,
+    "layer": 0,
+    "field": 3,
+    "field_name": "pct"
+   },
+   {
+    "stat_id": 25,
+    "stat": "COOLDOWN_SPEED",
+    "value": 0.2,
+    "layer": 0,
+    "field": 2,
+    "field_name": "amp"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [
+   {
+    "label": "LOCKOUT_DURATION",
+    "value": 3.0,
+    "extra_floats": [],
+    "off": 944
+   },
+   {
+    "label": "REDUCTION_AMOUNT",
+    "value": 0.1,
+    "extra_floats": [],
+    "off": 1008
+   },
+   {
+    "label": "REDUCTION_CAP",
+    "value": 3.0,
+    "extra_floats": [],
+    "off": 1072
+   }
+  ],
+  "components": [
+   "Item_Chronograph",
+   "Item_VoidBattery"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5",
+   "ItemStore_Tutorial3"
+  ]
+ },
+ {
+  "id": "Item_CoatOfPlates",
+  "name_en": "Coat of Plates",
+  "name_zh": "金属护甲",
+  "name_key": "STORE_ITEM_ARMOR_2_NAME",
+  "desc_en": "",
+  "desc_zh": "",
+  "short_desc_en": null,
+  "icon": "icon_item_coat_of_plates",
+  "tier": 2,
+  "cost_a": 450,
+  "cost_b": 375,
+  "bonuses": [
+   {
+    "stat_id": 7,
+    "stat": "ARMOR",
+    "value": 55.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [],
+  "components": [
+   "Item_LightArmor"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_Contraption",
+  "name_en": "Contraption",
+  "name_zh": "奇异装置",
+  "name_key": "STORE_ITEM_CONTRAPTION_NAME",
+  "desc_en": "Activate: Target yourself to place a Scout Trap. Target the ground farther away to fire a Flare. [Cooldown2] cooldown. [Charges] charges max. [Cooldown] per charge.",
+  "desc_zh": "激活：以自身为坐标放置一个侦察陷阱。以远处地面为目标发射一发照明弹。冷却时间[Cooldown2]。最多储能[Charges]次。单次充能时间[Cooldown]。",
+  "short_desc_en": null,
+  "icon": "icon_item_contraption",
+  "tier": 3,
+  "cost_a": 700,
+  "cost_b": 1050,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 450.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   },
+   {
+    "stat_id": 3,
+    "stat": "ENERGY_REGEN",
+    "value": 2.0,
+    "layer": 0,
+    "field": 3,
+    "field_name": "pct"
+   },
+   {
+    "stat_id": 25,
+    "stat": "COOLDOWN_SPEED",
+    "value": 0.2,
+    "layer": 0,
+    "field": 2,
+    "field_name": "amp"
+   }
+  ],
+  "active_variables": [
+   {
+    "name": "Charges",
+    "base": 4.0,
+    "per_rank": 0.0,
+    "overdrive": 0.0,
+    "cp_ratio": 0.0,
+    "wp_ratio": 0.0,
+    "alt_ratio": 0.0,
+    "bonus_as_ratio": 0.0,
+    "clamp": 0.0,
+    "stat_label_id": 201,
+    "stat_label": null,
+    "unit_type": "flat_int",
+    "meta_raw": [
+     201,
+     1,
+     3,
+     0
+    ],
+    "off": 920
+   },
+   {
+    "name": "Cooldown",
+    "base": 20.0,
+    "per_rank": 0.0,
+    "overdrive": 0.0,
+    "cp_ratio": 0.0,
+    "wp_ratio": 0.0,
+    "alt_ratio": 0.0,
+    "bonus_as_ratio": 0.0,
+    "clamp": 0.0,
+    "stat_label_id": 201,
+    "stat_label": null,
+    "unit_type": "seconds",
+    "meta_raw": [
+     201,
+     4,
+     3,
+     0
+    ],
+    "off": 984
+   },
+   {
+    "name": "Cooldown2",
+    "base": 5.0,
+    "per_rank": 0.0,
+    "overdrive": 0.0,
+    "cp_ratio": 0.0,
+    "wp_ratio": 0.0,
+    "alt_ratio": 0.0,
+    "bonus_as_ratio": 0.0,
+    "clamp": 0.0,
+    "stat_label_id": 201,
+    "stat_label": null,
+    "unit_type": "seconds",
+    "meta_raw": [
+     201,
+     4,
+     3,
+     0
+    ],
+    "off": 1056
+   }
+  ],
+  "passive_variables": [
+   {
+    "label": "SPLASH",
+    "value": 2.5,
+    "extra_floats": [],
+    "off": 1216
+   }
+  ],
+  "components": [
+   "Item_Chronograph",
+   "Item_Flaregun"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Standard_3v3"
+  ]
+ },
+ {
+  "id": "Item_CooldownDamageSelf",
+  "name_en": "Cooldown and Damage Self",
+  "name_zh": "Cooldown and Damage Self",
+  "name_key": "STORE_ITEM_COOLDOWN_DAMAGESELF_NAME",
+  "desc_en": "Activate: Deal damage to yourself",
+  "desc_zh": "Activate: Deal damage to yourself",
+  "short_desc_en": null,
+  "icon": "icon_item_cheater",
+  "tier": 3,
+  "cost_a": 0,
+  "cost_b": 30000,
+  "bonuses": [
+   {
+    "stat_id": 25,
+    "stat": "COOLDOWN_SPEED",
+    "value": 1200.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   },
+   {
+    "stat_id": 3,
+    "stat": "ENERGY_REGEN",
+    "value": 1000.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   }
+  ],
+  "active_variables": [
+   {
+    "name": "Cooldown",
+    "base": 1.0,
+    "per_rank": 0.0,
+    "overdrive": 0.0,
+    "cp_ratio": 0.0,
+    "wp_ratio": 0.0,
+    "alt_ratio": 0.0,
+    "bonus_as_ratio": 0.0,
+    "clamp": 0.0,
+    "stat_label_id": 201,
+    "stat_label": null,
+    "unit_type": "seconds",
+    "meta_raw": [
+     201,
+     4,
+     3,
+     0
+    ],
+    "off": 784
+   }
+  ],
+  "passive_variables": [],
+  "components": [],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_Crucible",
+  "name_en": "Crucible",
+  "name_zh": "熔炉",
+  "name_key": "STORE_ITEM_TEAM_BLOCK_NAME",
+  "desc_en": "Activate: Trigger Reflex Block for you and nearby teammates. ([COOLDOWN] cooldown)",
+  "desc_zh": "激活：为您自身和周围队友触发格挡护腕。（冷却时间[COOLDOWN]）",
+  "short_desc_en": null,
+  "icon": "icon_item_crucible",
+  "tier": 3,
+  "cost_a": 650,
+  "cost_b": 1000,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 550.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   }
+  ],
+  "active_variables": [
+   {
+    "name": "Cooldown",
+    "base": 75.0,
+    "per_rank": 0.0,
+    "overdrive": 0.0,
+    "cp_ratio": 0.0,
+    "wp_ratio": 0.0,
+    "alt_ratio": 0.0,
+    "bonus_as_ratio": 0.0,
+    "clamp": 0.0,
+    "stat_label_id": 201,
+    "stat_label": null,
+    "unit_type": "seconds",
+    "meta_raw": [
+     201,
+     4,
+     3,
+     0
+    ],
+    "off": 848
+   }
+  ],
+  "passive_variables": [
+   {
+    "label": "RANGE",
+    "value": 12.0,
+    "extra_floats": [],
+    "off": 936
+   }
+  ],
+  "components": [
+   "Item_ReflexBlock",
+   "Item_Dragonheart"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_CrystalBit",
+  "name_en": "Crystal Bit",
+  "name_zh": "水晶石",
+  "name_key": "STORE_ITEM_CRYSTAL_1_NAME",
+  "desc_en": "",
+  "desc_zh": "",
+  "short_desc_en": null,
+  "icon": "icon_item_crystal_bit",
+  "tier": 1,
+  "cost_a": 300,
+  "cost_b": 150,
+  "bonuses": [
+   {
+    "stat_id": 5,
+    "stat": "CRYSTAL_POWER",
+    "value": 15.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [],
+  "components": [],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5",
+   "ItemStore_Tutorial3"
+  ]
+ },
+ {
+  "id": "Item_CrystalInfusion",
+  "name_en": "Crystal Infusion",
+  "name_zh": "法术增强溶剂",
+  "name_key": "STORE_ITEM_CRISIS_CRYSTAL_NAME",
+  "desc_en": "Consume: Temporarily gain [CRYSTAL_MIN]-[CRYSTAL_MAX] crystal power, [CDA_MIN]-[CDA_MAX] cooldown reduction, and [SHIELD_MIN]-[SHIELD_MAX] armor & shield based on your level. Last [DURATION]. Can only have one infusion active at a time.",
+  "desc_zh": "消耗：基于你的等级，暂时获得[CRYSTAL_MIN]-[CRYSTAL_MAX]法术强度、[CDA_MIN]-[CDA_MAX]冷却缩减、以及[SHIELD_MIN]-[SHIELD_MAX]护甲和魔法抗性。持续时间[DURATION]。每次仅能有一种溶剂生效。",
+  "short_desc_en": null,
+  "icon": "icon_item_crystal_infusion",
+  "tier": 3,
+  "cost_a": 500,
+  "cost_b": 250,
+  "bonuses": [],
+  "active_variables": [
+   {
+    "name": "Cooldown",
+    "base": 0.0,
+    "per_rank": 0.0,
+    "overdrive": 0.0,
+    "cp_ratio": 0.0,
+    "wp_ratio": 0.0,
+    "alt_ratio": 0.0,
+    "bonus_as_ratio": 0.0,
+    "clamp": 0.0,
+    "stat_label_id": 201,
+    "stat_label": null,
+    "unit_type": "seconds",
+    "meta_raw": [
+     201,
+     4,
+     3,
+     0
+    ],
+    "off": 760
+   }
+  ],
+  "passive_variables": [
+   {
+    "label": "TIME",
+    "value": 2.5,
+    "extra_floats": [],
+    "off": 920
+   },
+   {
+    "label": "CRYSTAL_MIN",
+    "value": 30.0,
+    "extra_floats": [],
+    "off": 968
+   },
+   {
+    "label": "CRYSTAL_MAX",
+    "value": 60.0,
+    "extra_floats": [],
+    "off": 1024
+   },
+   {
+    "label": "CDA_MIN",
+    "value": 0.075,
+    "extra_floats": [],
+    "off": 1080
+   },
+   {
+    "label": "CDA_MAX",
+    "value": 0.15,
+    "extra_floats": [],
+    "off": 1128
+   },
+   {
+    "label": "ARMOR_MIN",
+    "value": 10.0,
+    "extra_floats": [],
+    "off": 1176
+   },
+   {
+    "label": "ARMOR_MAX",
+    "value": 20.0,
+    "extra_floats": [],
+    "off": 1232
+   },
+   {
+    "label": "SHIELD_MIN",
+    "value": 10.0,
+    "extra_floats": [],
+    "off": 1288
+   },
+   {
+    "label": "SHIELD_MAX",
+    "value": 20.0,
+    "extra_floats": [],
+    "off": 1344
+   },
+   {
+    "label": "DURATION",
+    "value": 150.0,
+    "extra_floats": [],
+    "off": 1400
+   }
+  ],
+  "components": [],
+  "buyable_in_stores": [
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_DragonbloodContract",
+  "name_en": "Dragonblood Contract",
+  "name_zh": "龙血契约",
+  "name_key": "STORE_ITEM_DRAGONBLOOD_CONTRACT_NAME",
+  "desc_en": "Passive: Basic attacks apply a [MELEE_SLOW]/[RANGED_SLOW] (Melee/Ranged) slow for [SLOW_DURATION]. ([COOLDOWN] cooldown)",
+  "desc_zh": "被动：普攻对敌人施加[MELEE_SLOW]/[RANGED_SLOW] （近战/远程）减速，持续 [SLOW_DURATION]。（冷却时间为[COOLDOWN]）",
+  "short_desc_en": null,
+  "icon": "icon_item_dragonblood_contract",
+  "tier": 2,
+  "cost_a": 300,
+  "cost_b": 300,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 250.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [
+   {
+    "label": "SLOW_DURATION",
+    "value": 1.0,
+    "extra_floats": [],
+    "off": 888
+   },
+   {
+    "label": "MELEE_SLOW",
+    "value": 0.35,
+    "extra_floats": [],
+    "off": 944
+   },
+   {
+    "label": "RANGED_SLOW",
+    "value": 0.2,
+    "extra_floats": [],
+    "off": 1000
+   },
+   {
+    "label": "COOLDOWN",
+    "value": 6.0,
+    "extra_floats": [],
+    "off": 1056
+   }
+  ],
+  "components": [
+   "Item_Oakheart"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_Dragonheart",
+  "name_en": "Dragonheart",
+  "name_zh": "巨龙之心",
+  "name_key": "STORE_ITEM_HEALTH_2_NAME",
+  "desc_en": "",
+  "desc_zh": "",
+  "short_desc_en": null,
+  "icon": "icon_item_dragonheart",
+  "tier": 2,
+  "cost_a": 350,
+  "cost_b": 325,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 350.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [],
+  "components": [
+   "Item_Oakheart"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5",
+   "ItemStore_Tutorial2"
+  ]
+ },
+ {
+  "id": "Item_DragonsEye",
+  "name_en": "Dragon's Eye",
+  "name_zh": "魔龙之眼",
+  "name_key": "STORE_ITEM_DRAGONS_EYE_NAME",
+  "desc_en": "Passive: Gain [BONUS_CRYSTAL] crystal power each second you damage enemy heroes. After [AMP_DURATION], lose [FALLOFF_PER_SEC] stack per second. [MAX_STACKS] stacks max.",
+  "desc_zh": "被动：在对敌方英雄造成伤害时，每秒获得[BONUS_CRYSTAL]法术强度。在[AMP_DURATION]后每秒失去[FALLOFF_PER_SEC]层。最多叠加[MAX_STACKS]层。",
+  "short_desc_en": null,
+  "icon": "icon_item_dragon_eye",
+  "tier": 3,
+  "cost_a": 1300,
+  "cost_b": 1500,
+  "bonuses": [
+   {
+    "stat_id": 5,
+    "stat": "CRYSTAL_POWER",
+    "value": 75.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [
+   {
+    "label": "BONUS_CRYSTAL",
+    "value": 10.0,
+    "extra_floats": [],
+    "off": 888
+   },
+   {
+    "label": "AMP_DURATION",
+    "value": 5.0,
+    "extra_floats": [],
+    "off": 944
+   },
+   {
+    "label": "FALLOFF_PER_SEC",
+    "value": 3.0,
+    "extra_floats": [],
+    "off": 1000
+   },
+   {
+    "label": "MAX_STACKS",
+    "value": 15.0,
+    "extra_floats": [],
+    "off": 1056
+   }
+  ],
+  "components": [
+   "Item_EclipsePrism",
+   "Item_HeavyPrism"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_EclipsePrism",
+  "name_en": "Eclipse Prism",
+  "name_zh": "日蚀棱镜",
+  "name_key": "STORE_ITEM_CRYSTAL2_NAME",
+  "desc_en": "",
+  "desc_zh": "",
+  "short_desc_en": null,
+  "icon": "icon_item_eclipse_prism",
+  "tier": 2,
+  "cost_a": 350,
+  "cost_b": 325,
+  "bonuses": [
+   {
+    "stat_id": 5,
+    "stat": "CRYSTAL_POWER",
+    "value": 30.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [],
+  "components": [
+   "Item_CrystalBit"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5",
+   "ItemStore_Tutorial3"
+  ]
+ },
+ {
+  "id": "Item_EnergyBattery",
+  "name_en": "Energy Battery",
+  "name_zh": "能量电池",
+  "name_key": "STORE_ITEM_ENERGY_1_NAME",
+  "desc_en": "",
+  "desc_zh": "",
+  "short_desc_en": null,
+  "icon": "icon_item_energy_battery",
+  "tier": 1,
+  "cost_a": 300,
+  "cost_b": 150,
+  "bonuses": [
+   {
+    "stat_id": 2,
+    "stat": "ENERGY",
+    "value": 100.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   },
+   {
+    "stat_id": 3,
+    "stat": "ENERGY_REGEN",
+    "value": 1.5,
+    "layer": 0,
+    "field": 3,
+    "field_name": "pct"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [],
+  "components": [],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5",
+   "ItemStore_Tutorial3"
+  ]
+ },
+ {
+  "id": "Item_EveOfHarvest",
+  "name_en": "Eve of Harvest",
+  "name_zh": "收获前夕",
+  "name_key": "STORE_ITEM_EVE_OF_HARVEST_NAME",
+  "desc_en": "Passive: Your next [CAP_MIN]-[CAP_MAX] (level 1-12) points of crystal damage to enemy heroes has +[VAMP] lifesteal, recharges over [RECHARGE_TIME].\n\n[EM]Vampirism[/EM]: +[OMNI_VAMP] lifesteal (does not stack with other [EM]Vampirism[/EM])",
+  "desc_zh": "被动：您之后对敌方英雄造成的[CAP_MIN]-[CAP_MAX](1-12级)法术伤害将使您获得[VAMP]的额外生命偷取，充能时间[RECHARGE_TIME]。\n\n[EM]吸血[/EM]：+[OMNI_VAMP]生命偷取（无法与其他[EM]吸血[/EM]效果叠加） ",
+  "short_desc_en": null,
+  "icon": "icon_item_eve_of_harvest",
+  "tier": 3,
+  "cost_a": 850,
+  "cost_b": 1300,
+  "bonuses": [
+   {
+    "stat_id": 5,
+    "stat": "CRYSTAL_POWER",
+    "value": 60.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   },
+   {
+    "stat_id": 2,
+    "stat": "ENERGY",
+    "value": 300.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   },
+   {
+    "stat_id": 3,
+    "stat": "ENERGY_REGEN",
+    "value": 4.0,
+    "layer": 0,
+    "field": 3,
+    "field_name": "pct"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [
+   {
+    "label": "VAMP",
+    "value": 0.25,
+    "extra_floats": [],
+    "off": 1048
+   },
+   {
+    "label": "CAP_MIN",
+    "value": 400.0,
+    "extra_floats": [],
+    "off": 1096
+   },
+   {
+    "label": "CAP_MAX",
+    "value": 800.0,
+    "extra_floats": [],
+    "off": 1144
+   },
+   {
+    "label": "RECHARGE_TIME",
+    "value": 120.0,
+    "extra_floats": [],
+    "off": 1192
+   },
+   {
+    "label": "OMNI_VAMP",
+    "value": 0.15,
+    "extra_floats": [],
+    "off": 1248
+   }
+  ],
+  "components": [
+   "Item_VoidBattery",
+   "Item_HeavyPrism"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5",
+   "ItemStore_Tutorial3"
+  ]
+ },
+ {
+  "id": "Item_Flare",
+  "name_en": "Flare",
+  "name_zh": "照明弹",
+  "name_key": "STORE_ITEM_FLARE_NAME",
+  "desc_en": "Consume: Reveal an area for [DURATION]. Can see over walls, into brush, and stealthed units. Scout Traps within this area are permanently revealed.",
+  "desc_zh": "消耗：持续暴露某一地区[DURATION]。可以透视墙体、草丛和隐身单位。该区域内的侦察陷阱将永久显形。",
+  "short_desc_en": null,
+  "icon": "icon_item_flare",
+  "tier": 1,
+  "cost_a": 25,
+  "cost_b": 15,
+  "bonuses": [],
+  "active_variables": [
+   {
+    "name": "Cooldown",
+    "base": 5.0,
+    "per_rank": 0.0,
+    "overdrive": 0.0,
+    "cp_ratio": 0.0,
+    "wp_ratio": 0.0,
+    "alt_ratio": 0.0,
+    "bonus_as_ratio": 0.0,
+    "clamp": 0.0,
+    "stat_label_id": 201,
+    "stat_label": null,
+    "unit_type": "seconds",
+    "meta_raw": [
+     201,
+     4,
+     3,
+     0
+    ],
+    "off": 712
+   },
+   {
+    "name": "Range",
+    "base": 15.0,
+    "per_rank": 0.0,
+    "overdrive": 0.0,
+    "cp_ratio": 0.0,
+    "wp_ratio": 0.0,
+    "alt_ratio": 0.0,
+    "bonus_as_ratio": 0.0,
+    "clamp": 0.0,
+    "stat_label_id": 201,
+    "stat_label": null,
+    "unit_type": "decimal",
+    "meta_raw": [
+     201,
+     3,
+     3,
+     0
+    ],
+    "off": 784
+   }
+  ],
+  "passive_variables": [
+   {
+    "label": "DURATION",
+    "value": 5.0,
+    "extra_floats": [],
+    "off": 952
+   },
+   {
+    "label": "Shot Duration",
+    "value": 0.5,
+    "extra_floats": [],
+    "off": 1008
+   }
+  ],
+  "components": [],
+  "buyable_in_stores": [
+   "ItemStore_Standard_3v3"
+  ]
+ },
+ {
+  "id": "Item_FlareLoader",
+  "name_en": "Flare Loader",
+  "name_zh": "照明弹装载器",
+  "name_key": "STORE_ITEM_FLARE_GUN_BETA_NAME",
+  "desc_en": "Activate: [EM]Flare[/EM] - Fires a Flare that lasts [DURATION], granting vision and true sight in the area. Flares have [Charges] max charges and recover 1 charge every [Cooldown].",
+  "desc_zh": "激活：发射出一个持续[DURATION]的[EM]照明弹[/EM]，提供目标地区的视野和真实视野。照明弹拥有最高[Charges]次储能，每[Cooldown]恢复一次储能。",
+  "short_desc_en": null,
+  "icon": "icon_item_flare_gun",
+  "tier": 1,
+  "cost_a": 300,
+  "cost_b": 150,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 150.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   }
+  ],
+  "active_variables": [
+   {
+    "name": "Charges",
+    "base": 3.0,
+    "per_rank": 0.0,
+    "overdrive": 0.0,
+    "cp_ratio": 0.0,
+    "wp_ratio": 0.0,
+    "alt_ratio": 0.0,
+    "bonus_as_ratio": 0.0,
+    "clamp": 0.0,
+    "stat_label_id": 201,
+    "stat_label": null,
+    "unit_type": "flat_int",
+    "meta_raw": [
+     201,
+     1,
+     3,
+     0
+    ],
+    "off": 880
+   },
+   {
+    "name": "Cooldown",
+    "base": 75.0,
+    "per_rank": 0.0,
+    "overdrive": 0.0,
+    "cp_ratio": 0.0,
+    "wp_ratio": 0.0,
+    "alt_ratio": 0.0,
+    "bonus_as_ratio": 0.0,
+    "clamp": 0.0,
+    "stat_label_id": 201,
+    "stat_label": null,
+    "unit_type": "seconds",
+    "meta_raw": [
+     201,
+     4,
+     3,
+     0
+    ],
+    "off": 944
+   },
+   {
+    "name": "Range",
+    "base": 14.0,
+    "per_rank": 0.0,
+    "overdrive": 0.0,
+    "cp_ratio": 0.0,
+    "wp_ratio": 0.0,
+    "alt_ratio": 0.0,
+    "bonus_as_ratio": 0.0,
+    "clamp": 0.0,
+    "stat_label_id": 201,
+    "stat_label": null,
+    "unit_type": "decimal",
+    "meta_raw": [
+     201,
+     3,
+     3,
+     0
+    ],
+    "off": 1016
+   }
+  ],
+  "passive_variables": [
+   {
+    "label": "DURATION",
+    "value": 3.0,
+    "extra_floats": [],
+    "off": 1184
+   },
+   {
+    "label": "Shot Duration",
+    "value": 0.5,
+    "extra_floats": [],
+    "off": 1240
+   }
+  ],
+  "components": [],
+  "buyable_in_stores": [
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_Flaregun",
+  "name_en": "Flare Gun",
+  "name_zh": "信号枪",
+  "name_key": "STORE_ITEM_FLARE_GUN_NAME",
+  "desc_en": "Activate: Fire a flare. [Cooldown2] cooldown. [Charges] charges max. [Cooldown] per charge.",
+  "desc_zh": "激活：发射一发照明弹。冷却时间[Cooldown2]。最多储能[Charges]次。单次充能时间为[Cooldown]。",
+  "short_desc_en": null,
+  "icon": "icon_item_flare_gun",
+  "tier": 2,
+  "cost_a": 300,
+  "cost_b": 300,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 300.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   }
+  ],
+  "active_variables": [
+   {
+    "name": "Charges",
+    "base": 2.0,
+    "per_rank": 0.0,
+    "overdrive": 0.0,
+    "cp_ratio": 0.0,
+    "wp_ratio": 0.0,
+    "alt_ratio": 0.0,
+    "bonus_as_ratio": 0.0,
+    "clamp": 0.0,
+    "stat_label_id": 201,
+    "stat_label": null,
+    "unit_type": "flat_int",
+    "meta_raw": [
+     201,
+     1,
+     3,
+     0
+    ],
+    "off": 824
+   },
+   {
+    "name": "Cooldown",
+    "base": 20.0,
+    "per_rank": 0.0,
+    "overdrive": 0.0,
+    "cp_ratio": 0.0,
+    "wp_ratio": 0.0,
+    "alt_ratio": 0.0,
+    "bonus_as_ratio": 0.0,
+    "clamp": 0.0,
+    "stat_label_id": 201,
+    "stat_label": null,
+    "unit_type": "seconds",
+    "meta_raw": [
+     201,
+     4,
+     3,
+     0
+    ],
+    "off": 888
+   },
+   {
+    "name": "Cooldown2",
+    "base": 5.0,
+    "per_rank": 0.0,
+    "overdrive": 0.0,
+    "cp_ratio": 0.0,
+    "wp_ratio": 0.0,
+    "alt_ratio": 0.0,
+    "bonus_as_ratio": 0.0,
+    "clamp": 0.0,
+    "stat_label_id": 201,
+    "stat_label": null,
+    "unit_type": "seconds",
+    "meta_raw": [
+     201,
+     4,
+     3,
+     0
+    ],
+    "off": 960
+   },
+   {
+    "name": "Range",
+    "base": 15.0,
+    "per_rank": 0.0,
+    "overdrive": 0.0,
+    "cp_ratio": 0.0,
+    "wp_ratio": 0.0,
+    "alt_ratio": 0.0,
+    "bonus_as_ratio": 0.0,
+    "clamp": 0.0,
+    "stat_label_id": 201,
+    "stat_label": null,
+    "unit_type": "decimal",
+    "meta_raw": [
+     201,
+     3,
+     3,
+     0
+    ],
+    "off": 1032
+   }
+  ],
+  "passive_variables": [
+   {
+    "label": "DURATION",
+    "value": 5.0,
+    "extra_floats": [],
+    "off": 1200
+   },
+   {
+    "label": "Shot Duration",
+    "value": 0.5,
+    "extra_floats": [],
+    "off": 1256
+   }
+  ],
+  "components": [
+   "Item_Oakheart"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Standard_3v3"
+  ]
+ },
+ {
+  "id": "Item_FountainOfRenewal",
+  "name_en": "Fountain of Renewal",
+  "name_zh": "恢复喷泉",
+  "name_key": "STORE_ITEM_FOUNTAIN_NAME",
+  "desc_en": "Passive: Lifespring\n\nActivate: Heals you and nearby allies for [HEAL_PER_PCT_MISSING_HEALTH] health for each % missing health per second for [HEAL_TIME]. ([Cooldown] cooldown)",
+  "desc_zh": "被动：生命之源\n\n激活：每秒为自身和周围队友恢复已损失的生命值百分比数乘以[HEAL_PER_PCT_MISSING_HEALTH]的生命值，持续[HEAL_TIME]。（冷却时间[Cooldown]）",
+  "short_desc_en": null,
+  "icon": "icon_item_fountain_of_renewal",
+  "tier": 3,
+  "cost_a": 500,
+  "cost_b": 1050,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 400.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   },
+   {
+    "stat_id": 7,
+    "stat": "ARMOR",
+    "value": 40.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   },
+   {
+    "stat_id": 8,
+    "stat": "SHIELD",
+    "value": 40.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   }
+  ],
+  "active_variables": [
+   {
+    "name": "Cooldown",
+    "base": 75.0,
+    "per_rank": 0.0,
+    "overdrive": 0.0,
+    "cp_ratio": 0.0,
+    "wp_ratio": 0.0,
+    "alt_ratio": 0.0,
+    "bonus_as_ratio": 0.0,
+    "clamp": 0.0,
+    "stat_label_id": 201,
+    "stat_label": null,
+    "unit_type": "seconds",
+    "meta_raw": [
+     201,
+     4,
+     3,
+     0
+    ],
+    "off": 960
+   }
+  ],
+  "passive_variables": [
+   {
+    "label": "HEAL_PER_PCT_MISSING_HEALTH",
+    "value": 2.5,
+    "extra_floats": [],
+    "off": 1072
+   },
+   {
+    "label": "HEAL_TIME",
+    "value": 3.0,
+    "extra_floats": [],
+    "off": 1144
+   },
+   {
+    "label": "RANGE",
+    "value": 12.0,
+    "extra_floats": [],
+    "off": 1200
+   },
+   {
+    "label": "Shot Travel Time",
+    "value": 0.5,
+    "extra_floats": [],
+    "off": 1248
+   }
+  ],
+  "components": [
+   "Item_Warmail",
+   "Item_Lifespring"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_Frostburn",
+  "name_en": "Frostburn",
+  "name_zh": "霜燃",
+  "name_key": "STORE_ITEM_FROSTBURN_NAME",
+  "desc_en": "Passive: Abilities slow enemy heroes by [SLOW_STRENGTH] for [SLOW_DURATION].",
+  "desc_zh": "被动：技能将使得敌方英雄减速[SLOW_STRENGTH]，持续[SLOW_DURATION]。",
+  "short_desc_en": null,
+  "icon": "icon_item_frostburn",
+  "tier": 3,
+  "cost_a": 1000,
+  "cost_b": 1350,
+  "bonuses": [
+   {
+    "stat_id": 5,
+    "stat": "CRYSTAL_POWER",
+    "value": 90.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [
+   {
+    "label": "SLOW_STRENGTH",
+    "value": 0.25,
+    "extra_floats": [],
+    "off": 856
+   },
+   {
+    "label": "SLOW_DURATION",
+    "value": 1.5,
+    "extra_floats": [],
+    "off": 912
+   }
+  ],
+  "components": [
+   "Item_HeavyPrism",
+   "Item_EclipsePrism"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5",
+   "ItemStore_Tutorial3"
+  ]
+ },
+ {
+  "id": "Item_GetRidOfGold",
+  "name_en": "Get Rid Of Gold",
+  "name_zh": "Get Rid Of Gold",
+  "name_key": "STORE_ITEM_GET_RID_OF_GOLD_NAME",
+  "desc_en": "Hard coded to remove 30000 gold from the user",
+  "desc_zh": "Hard coded to remove 30000 gold from the user",
+  "short_desc_en": null,
+  "icon": "icon_item_cheater",
+  "tier": 2,
+  "cost_a": 0,
+  "cost_b": 0,
+  "bonuses": [],
+  "active_variables": [],
+  "passive_variables": [],
+  "components": [],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_GoldCandy",
+  "name_en": "Pot of Gold",
+  "name_zh": "一罐金子",
+  "name_key": "STORE_ITEM_GOLD_CANDY_NAME",
+  "desc_en": "Activate: Instantly grant yourself 1000 gold.",
+  "desc_zh": "激活：立即获得1000枚金币。",
+  "short_desc_en": null,
+  "icon": "icon_item_pulseweave",
+  "tier": 3,
+  "cost_a": 0,
+  "cost_b": 0,
+  "bonuses": [],
+  "active_variables": [
+   {
+    "name": "Cooldown",
+    "base": 0.0,
+    "per_rank": 0.0,
+    "overdrive": 0.0,
+    "cp_ratio": 0.0,
+    "wp_ratio": 0.0,
+    "alt_ratio": 0.0,
+    "bonus_as_ratio": 0.0,
+    "clamp": 0.0,
+    "stat_label_id": 201,
+    "stat_label": null,
+    "unit_type": "decimal",
+    "meta_raw": [
+     201,
+     3,
+     3,
+     0
+    ],
+    "off": 704
+   }
+  ],
+  "passive_variables": [],
+  "components": [],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_HalcyonChargers",
+  "name_en": "Halcyon Chargers",
+  "name_zh": "海希安充能靴",
+  "name_key": "STORE_ITEM_HALCYON_CHARGERS_NAME",
+  "desc_en": "Boots: +[MOVE] move speed (does not stack)\n\nPassive: Travel Boots\n\nActivate: Sprint for [SPRINT_DURATION] ([Cooldown] cooldown).",
+  "desc_zh": "靴类：+[MOVE]移动速度（靴类效果无法叠加）\n\n被动：旅行靴\n\n激活：冲刺[SPRINT_DURATION]（冷却时间[Cooldown]）。",
+  "short_desc_en": null,
+  "icon": "icon_item_halcyon_chargers",
+  "tier": 3,
+  "cost_a": 50,
+  "cost_b": 700,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 150.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   },
+   {
+    "stat_id": 25,
+    "stat": "COOLDOWN_SPEED",
+    "value": 0.1,
+    "layer": 0,
+    "field": 2,
+    "field_name": "amp"
+   },
+   {
+    "stat_id": 2,
+    "stat": "ENERGY",
+    "value": 250.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   },
+   {
+    "stat_id": 3,
+    "stat": "ENERGY_REGEN",
+    "value": 3.5,
+    "layer": 0,
+    "field": 3,
+    "field_name": "pct"
+   }
+  ],
+  "active_variables": [
+   {
+    "name": "Cooldown",
+    "base": 45.0,
+    "per_rank": 0.0,
+    "overdrive": 0.0,
+    "cp_ratio": 0.0,
+    "wp_ratio": 0.0,
+    "alt_ratio": 0.0,
+    "bonus_as_ratio": 0.0,
+    "clamp": 0.0,
+    "stat_label_id": 201,
+    "stat_label": null,
+    "unit_type": "seconds",
+    "meta_raw": [
+     201,
+     4,
+     3,
+     0
+    ],
+    "off": 1064
+   }
+  ],
+  "passive_variables": [
+   {
+    "label": "MOVE",
+    "value": 0.5,
+    "extra_floats": [],
+    "off": 1176
+   },
+   {
+    "label": "TRAVEL",
+    "value": 0.5,
+    "extra_floats": [],
+    "off": 1224
+   },
+   {
+    "label": "SPRINT",
+    "value": 3.0,
+    "extra_floats": [],
+    "off": 1272
+   },
+   {
+    "label": "SPRINT_DURATION",
+    "value": 3.0,
+    "extra_floats": [],
+    "off": 1320
+   }
+  ],
+  "components": [
+   "Item_TravelBoots",
+   "Item_VoidBattery"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_HealingFlask",
+  "name_en": "Healing Flask",
+  "name_zh": "恢复药剂",
+  "name_key": "STORE_ITEM_HEALING_FLASK_NAME",
+  "desc_en": "Activate: Block [BARRIER] damage and recover [HEAL_AMOUNT] health and [ENERGY_PERCENT] energy over the next [DURATION]. ([Cooldown] cooldown).",
+  "desc_zh": "激活：阻挡[BARRIER]伤害并在接下来的[DURATION]内恢复[HEAL_AMOUNT]生命值和[ENERGY_PERCENT]法力值。（冷却时间为[Cooldown]）",
+  "short_desc_en": null,
+  "icon": "icon_item_empty",
+  "tier": 1,
+  "cost_a": 300,
+  "cost_b": 0,
+  "bonuses": [],
+  "active_variables": [
+   {
+    "name": "Cooldown",
+    "base": 120.0,
+    "per_rank": 0.0,
+    "overdrive": 0.0,
+    "cp_ratio": 0.0,
+    "wp_ratio": 0.0,
+    "alt_ratio": 0.0,
+    "bonus_as_ratio": 0.0,
+    "clamp": 0.0,
+    "stat_label_id": 201,
+    "stat_label": null,
+    "unit_type": "seconds",
+    "meta_raw": [
+     201,
+     4,
+     3,
+     0
+    ],
+    "off": 736
+   }
+  ],
+  "passive_variables": [
+   {
+    "label": "DURATION",
+    "value": 5.0,
+    "extra_floats": [],
+    "off": 848
+   },
+   {
+    "label": "BARRIER",
+    "value": 115.0,
+    "extra_floats": [
+     35.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "off": 904
+   },
+   {
+    "label": "HEAL_AMOUNT",
+    "value": 200.0,
+    "extra_floats": [
+     25.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "off": 952
+   },
+   {
+    "label": "ENERGY_PERCENT",
+    "value": 0.3,
+    "extra_floats": [],
+    "off": 1008
+   }
+  ],
+  "components": [],
+  "buyable_in_stores": []
+ },
+ {
+  "id": "Item_HeavyPrism",
+  "name_en": "Heavy Prism",
+  "name_zh": "重型棱镜",
+  "name_key": "STORE_ITEM_ECLIPSE_PRISM_NAME",
+  "desc_en": "",
+  "desc_zh": "",
+  "short_desc_en": null,
+  "icon": "icon_item_heavy_prism",
+  "tier": 2,
+  "cost_a": 750,
+  "cost_b": 525,
+  "bonuses": [
+   {
+    "stat_id": 5,
+    "stat": "CRYSTAL_POWER",
+    "value": 45.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [],
+  "components": [
+   "Item_CrystalBit"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5",
+   "ItemStore_Tutorial3"
+  ]
+ },
+ {
+  "id": "Item_HeavySteel",
+  "name_en": "Heavy Steel",
+  "name_zh": "重型钢剑",
+  "name_key": "STORE_ITEM_WIELDERS_EDGE_NAME",
+  "desc_en": "",
+  "desc_zh": "",
+  "short_desc_en": null,
+  "icon": "icon_item_heavy_steel",
+  "tier": 2,
+  "cost_a": 850,
+  "cost_b": 575,
+  "bonuses": [
+   {
+    "stat_id": 4,
+    "stat": "WEAPON_POWER",
+    "value": 45.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [],
+  "components": [
+   "Item_WeaponBlade"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_Hourglass",
+  "name_en": "Hourglass",
+  "name_zh": "沙漏",
+  "name_key": "STORE_ITEM_COOLDOWN_1_NAME",
+  "desc_en": "",
+  "desc_zh": "",
+  "short_desc_en": null,
+  "icon": "icon_item_hourglass",
+  "tier": 1,
+  "cost_a": 250,
+  "cost_b": 125,
+  "bonuses": [
+   {
+    "stat_id": 25,
+    "stat": "COOLDOWN_SPEED",
+    "value": 0.075,
+    "layer": 0,
+    "field": 2,
+    "field_name": "amp"
+   },
+   {
+    "stat_id": 3,
+    "stat": "ENERGY_REGEN",
+    "value": 0.25,
+    "layer": 0,
+    "field": 3,
+    "field_name": "pct"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [],
+  "components": [],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5",
+   "ItemStore_Tutorial3"
+  ]
+ },
+ {
+  "id": "Item_ImmortalStunSelf",
+  "name_en": "Immortal and Stun Self",
+  "name_zh": "Immortal and Stun Self",
+  "name_key": "STORE_ITEM_IMMORTAL_STUNSELF_NAME",
+  "desc_en": "Activate: Stun yourself",
+  "desc_zh": "Activate: Stun yourself",
+  "short_desc_en": null,
+  "icon": "icon_item_cheater",
+  "tier": 3,
+  "cost_a": 0,
+  "cost_b": 30000,
+  "bonuses": [],
+  "active_variables": [
+   {
+    "name": "Cooldown",
+    "base": 1.0,
+    "per_rank": 0.0,
+    "overdrive": 0.0,
+    "cp_ratio": 0.0,
+    "wp_ratio": 0.0,
+    "alt_ratio": 0.0,
+    "bonus_as_ratio": 0.0,
+    "clamp": 0.0,
+    "stat_label_id": 201,
+    "stat_label": null,
+    "unit_type": "seconds",
+    "meta_raw": [
+     201,
+     4,
+     3,
+     0
+    ],
+    "off": 776
+   }
+  ],
+  "passive_variables": [],
+  "components": [],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_IronguardContract",
+  "name_en": "Ironguard Contract",
+  "name_zh": "铁卫契约",
+  "name_key": "STORE_ITEM_IRONGUARD_CONTRACT_NAME",
+  "desc_en": "Passive: When a nearby ally kills a jungle monster or large lane minion, it heals you and your ally by [HEAL] health and [RECHARGE] energy each.",
+  "desc_zh": "被动：当您附近的队友击杀了一个野怪或者线上小兵头领，您和您的队友可以恢复[HEAL]生命值和[RECHARGE]法力值。",
+  "short_desc_en": null,
+  "icon": "icon_item_ironguard_contract",
+  "tier": 2,
+  "cost_a": 250,
+  "cost_b": 125,
+  "bonuses": [],
+  "active_variables": [],
+  "passive_variables": [
+   {
+    "label": "TANK_HEAL_RANGE",
+    "value": 14.0,
+    "extra_floats": [],
+    "off": 808
+   },
+   {
+    "label": "HEAL",
+    "value": 75.0,
+    "extra_floats": [],
+    "off": 864
+   },
+   {
+    "label": "RECHARGE",
+    "value": 10.0,
+    "extra_floats": [],
+    "off": 912
+   }
+  ],
+  "components": [],
+  "buyable_in_stores": []
+ },
+ {
+  "id": "Item_JourneyBoots",
+  "name_en": "Journey Boots",
+  "name_zh": "征途之靴",
+  "name_key": "STORE_ITEM_JOURNEY_BOOTS_NAME",
+  "desc_en": "Boots: +[MOVE] move speed (does not stack)\n\nPassive: Travel Boots\n\nActivate: Sprint for [SPRINT_DURATION] ([Cooldown] cooldown). Damaging heroes instantly sets the cooldown to [COMBAT_COOLDOWN] if it is above it.",
+  "desc_zh": "靴类：+[MOVE]移动速度（靴类效果无法叠加）\n\n被动：旅行靴\n\n激活：冲刺[SPRINT_DURATION]（冷却时间[Cooldown]）。对敌方英雄造成伤害后，冷却时间将会立刻变为[COMBAT_COOLDOWN]（如果当前冷却时间大于此数）",
+  "short_desc_en": null,
+  "icon": "icon_item_journey_boots",
+  "tier": 3,
+  "cost_a": 750,
+  "cost_b": 700,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 150.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   }
+  ],
+  "active_variables": [
+   {
+    "name": "Cooldown",
+    "base": 60.0,
+    "per_rank": 0.0,
+    "overdrive": 0.0,
+    "cp_ratio": 0.0,
+    "wp_ratio": 0.0,
+    "alt_ratio": 0.0,
+    "bonus_as_ratio": 0.0,
+    "clamp": 0.0,
+    "stat_label_id": 201,
+    "stat_label": null,
+    "unit_type": "seconds",
+    "meta_raw": [
+     201,
+     4,
+     3,
+     0
+    ],
+    "off": 880
+   }
+  ],
+  "passive_variables": [
+   {
+    "label": "MOVE",
+    "value": 0.5,
+    "extra_floats": [],
+    "off": 1000
+   },
+   {
+    "label": "TRAVEL",
+    "value": 0.5,
+    "extra_floats": [],
+    "off": 1048
+   },
+   {
+    "label": "SPRINT",
+    "value": 2.0,
+    "extra_floats": [],
+    "off": 1096
+   },
+   {
+    "label": "SPRINT_DURATION",
+    "value": 2.0,
+    "extra_floats": [],
+    "off": 1144
+   },
+   {
+    "label": "COMBAT_COOLDOWN",
+    "value": 30.0,
+    "extra_floats": [],
+    "off": 1200
+   }
+  ],
+  "components": [
+   "Item_TravelBoots"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5",
+   "ItemStore_Tutorial3"
+  ]
+ },
+ {
+  "id": "Item_KineticShield",
+  "name_en": "Kinetic Shield",
+  "name_zh": "动能之盾",
+  "name_key": "STORE_ITEM_SHIELD_2_NAME",
+  "desc_en": "",
+  "desc_zh": "",
+  "short_desc_en": null,
+  "icon": "icon_item_heavy_shield",
+  "tier": 2,
+  "cost_a": 450,
+  "cost_b": 375,
+  "bonuses": [
+   {
+    "stat_id": 8,
+    "stat": "SHIELD",
+    "value": 55.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [],
+  "components": [
+   "Item_LightShield"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_LevelCandy",
+  "name_en": "Level Juice",
+  "name_zh": "升级果汁",
+  "name_key": "STORE_ITEM_LEVEL_CANDY_NAME",
+  "desc_en": "Activate: Instantly level up.",
+  "desc_zh": "激活：立即升级。",
+  "short_desc_en": null,
+  "icon": "icon_item_level_juice",
+  "tier": 3,
+  "cost_a": 0,
+  "cost_b": 0,
+  "bonuses": [],
+  "active_variables": [
+   {
+    "name": "Cooldown",
+    "base": 0.0,
+    "per_rank": 0.0,
+    "overdrive": 0.0,
+    "cp_ratio": 0.0,
+    "wp_ratio": 0.0,
+    "alt_ratio": 0.0,
+    "bonus_as_ratio": 0.0,
+    "clamp": 0.0,
+    "stat_label_id": 201,
+    "stat_label": null,
+    "unit_type": "seconds",
+    "meta_raw": [
+     201,
+     4,
+     3,
+     0
+    ],
+    "off": 704
+   }
+  ],
+  "passive_variables": [],
+  "components": [],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_Lifespring",
+  "name_en": "Lifespring",
+  "name_zh": "生命之源",
+  "name_key": "STORE_ITEM_LIFEWELL_NAME",
+  "desc_en": "Passive: Regenerate [PCT_MISSING_HEALTH_HEAL] of your missing health per second whenever you are out of combat with enemy heroes for [TIME_OUT_OF_COMBAT].",
+  "desc_zh": "被动：当您脱离与敌方英雄的战斗[TIME_OUT_OF_COMBAT]后，每秒将恢复自身已损失生命值的[PCT_MISSING_HEALTH_HEAL]。",
+  "short_desc_en": null,
+  "icon": "icon_item_lifespring",
+  "tier": 2,
+  "cost_a": 500,
+  "cost_b": 400,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 200.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [
+   {
+    "label": "PCT_MISSING_HEALTH_HEAL",
+    "value": 0.015,
+    "extra_floats": [],
+    "off": 808
+   },
+   {
+    "label": "TIME_OUT_OF_COMBAT",
+    "value": 5.0,
+    "extra_floats": [],
+    "off": 872
+   }
+  ],
+  "components": [
+   "Item_Oakheart"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_LightArmor",
+  "name_en": "Light Armor",
+  "name_zh": "轻甲",
+  "name_key": "STORE_ITEM_ARMOR_1_NAME",
+  "desc_en": "",
+  "desc_zh": "",
+  "short_desc_en": null,
+  "icon": "icon_item_light_armor",
+  "tier": 1,
+  "cost_a": 300,
+  "cost_b": 150,
+  "bonuses": [
+   {
+    "stat_id": 7,
+    "stat": "ARMOR",
+    "value": 25.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [],
+  "components": [],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_LightShield",
+  "name_en": "Light Shield",
+  "name_zh": "光盾",
+  "name_key": "STORE_ITEM_SHIELD_1_NAME",
+  "desc_en": "",
+  "desc_zh": "",
+  "short_desc_en": null,
+  "icon": "icon_item_light_shield",
+  "tier": 1,
+  "cost_a": 300,
+  "cost_b": 150,
+  "bonuses": [
+   {
+    "stat_id": 8,
+    "stat": "SHIELD",
+    "value": 25.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [],
+  "components": [],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_LuckyStrike",
+  "name_en": "Lucky Strike",
+  "name_zh": "幸运之击",
+  "name_key": "STORE_ITEM_LUCKY_STRIKE_NAME",
+  "desc_en": "",
+  "desc_zh": "",
+  "short_desc_en": null,
+  "icon": "icon_item_lucky_strike",
+  "tier": 2,
+  "cost_a": 600,
+  "cost_b": 450,
+  "bonuses": [
+   {
+    "stat_id": 30,
+    "stat": "CRIT_CHANCE",
+    "value": 0.2,
+    "layer": 0,
+    "field": 2,
+    "field_name": "amp"
+   },
+   {
+    "stat_id": 31,
+    "stat": "CRIT_DAMAGE",
+    "value": 0.05,
+    "layer": 0,
+    "field": 2,
+    "field_name": "amp"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [
+   {
+    "label": "CRIT",
+    "value": 0.5,
+    "extra_floats": [],
+    "off": 800
+   }
+  ],
+  "components": [
+   "Item_MinionsFoot"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_MetalJacket",
+  "name_en": "Metal Jacket",
+  "name_zh": "金属装甲",
+  "name_key": "STORE_ITEM_ARMOR_3_NAME",
+  "desc_en": "Passive: Take [BASIC_ATTACK_REDUCTION] less damage from basic attacks.",
+  "desc_zh": "被动：受到的普通攻击伤害减少[BASIC_ATTACK_REDUCTION]。",
+  "short_desc_en": null,
+  "icon": "icon_item_metal_jacket",
+  "tier": 3,
+  "cost_a": 1150,
+  "cost_b": 950,
+  "bonuses": [
+   {
+    "stat_id": 7,
+    "stat": "ARMOR",
+    "value": 95.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [
+   {
+    "label": "BASIC_ATTACK_REDUCTION",
+    "value": 0.15,
+    "extra_floats": [],
+    "off": 808
+   }
+  ],
+  "components": [
+   "Item_CoatOfPlates"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_MinionCandy",
+  "name_en": "Minion Candy",
+  "name_zh": "爪牙糖果",
+  "name_key": "STORE_ITEM_MINION_CANDY_NAME",
+  "desc_en": "Consume: Empowers nearby friendly minions for [DURATION] and friendly jungle bosses for [DURATION_BOSS]. They are granted [BONUS_PCT_WEAPON] increased damage, [BONUS_ARMOR] armor, [BONUS_SHIELD] shield, and [BONUS_SPEEDBOOST] increased movement speed.",
+  "desc_zh": "消耗：增强附近的己方小兵[DURATION]，己方野区怪物[DURATION_BOSS]。赋予他们额外[BONUS_PCT_WEAPON]伤害、[BONUS_ARMOR]护甲、[BONUS_SHIELD]魔法抗性和[BONUS_SPEEDBOOST]移动速度。",
+  "short_desc_en": null,
+  "icon": "icon_item_minion_candy",
+  "tier": 1,
+  "cost_a": 75,
+  "cost_b": 37,
+  "bonuses": [],
+  "active_variables": [
+   {
+    "name": "Cooldown",
+    "base": 0.0,
+    "per_rank": 0.0,
+    "overdrive": 0.0,
+    "cp_ratio": 0.0,
+    "wp_ratio": 0.0,
+    "alt_ratio": 0.0,
+    "bonus_as_ratio": 0.0,
+    "clamp": 0.0,
+    "stat_label_id": 201,
+    "stat_label": null,
+    "unit_type": "seconds",
+    "meta_raw": [
+     201,
+     4,
+     3,
+     0
+    ],
+    "off": 752
+   }
+  ],
+  "passive_variables": [
+   {
+    "label": "DURATION",
+    "value": 60.0,
+    "extra_floats": [],
+    "off": 904
+   },
+   {
+    "label": "DURATION_BOSS",
+    "value": 30.0,
+    "extra_floats": [],
+    "off": 960
+   },
+   {
+    "label": "Range",
+    "value": 9.0,
+    "extra_floats": [],
+    "off": 1016
+   },
+   {
+    "label": "BONUS_PCT_WEAPON",
+    "value": 0.25,
+    "extra_floats": [],
+    "off": 1064
+   },
+   {
+    "label": "BONUS_PCT_MINIONSTRENGTH",
+    "value": 0.25,
+    "extra_floats": [],
+    "off": 1128
+   },
+   {
+    "label": "BONUS_ARMOR",
+    "value": 33.0,
+    "extra_floats": [],
+    "off": 1200
+   },
+   {
+    "label": "BONUS_SHIELD",
+    "value": 33.0,
+    "extra_floats": [],
+    "off": 1256
+   },
+   {
+    "label": "BONUS_STRUCTURE_DEFENSE",
+    "value": 33.0,
+    "extra_floats": [],
+    "off": 1312
+   },
+   {
+    "label": "BONUS_SPEEDBOOST",
+    "value": 0.5,
+    "extra_floats": [],
+    "off": 1376
+   }
+  ],
+  "components": [],
+  "buyable_in_stores": []
+ },
+ {
+  "id": "Item_MinionsFoot",
+  "name_en": "Minion's Foot",
+  "name_zh": "小兵之足",
+  "name_key": "STORE_ITEM_MINIONS_FOOT_NAME",
+  "desc_en": "Passive: After buying this item, your very first attack on an enemy hero will crit.",
+  "desc_zh": "被动：购买该装备后，您对敌方英雄的首次攻击为暴击。",
+  "short_desc_en": null,
+  "icon": "icon_item_minions_foot",
+  "tier": 1,
+  "cost_a": 300,
+  "cost_b": 150,
+  "bonuses": [
+   {
+    "stat_id": 30,
+    "stat": "CRIT_CHANCE",
+    "value": 0.1,
+    "layer": 0,
+    "field": 2,
+    "field_name": "amp"
+   },
+   {
+    "stat_id": 31,
+    "stat": "CRIT_DAMAGE",
+    "value": 0.05,
+    "layer": 0,
+    "field": 2,
+    "field_name": "amp"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [],
+  "components": [],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_NullwaveGauntlet",
+  "name_en": "Nullwave Gauntlet",
+  "name_zh": "沉默神铠",
+  "name_key": "STORE_ITEM_NULLWAVE_GAUNTLET_NAME",
+  "desc_en": "Activate: Fires a blast at an enemy hero which explodes shortly after hitting its target, item silencing for [EMP_Duration] and dealing crystal damage equal to [BaseDamage] + [PctHealthDamage]. ([Cooldown] cooldown).",
+  "desc_zh": "激活：朝敌方英雄发射冲击波，在击中目标一小段时间后爆炸。沉默目标[EMP_Duration]并造成强度为[BaseDamage]+[PctHealthDamage]的法术伤害。（[Cooldown]冷却时间）",
+  "short_desc_en": null,
+  "icon": "icon_item_nullwave_gauntlet",
+  "tier": 3,
+  "cost_a": 750,
+  "cost_b": 1100,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 400.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   },
+   {
+    "stat_id": 3,
+    "stat": "ENERGY_REGEN",
+    "value": 1.0,
+    "layer": 0,
+    "field": 3,
+    "field_name": "pct"
+   },
+   {
+    "stat_id": 25,
+    "stat": "COOLDOWN_SPEED",
+    "value": 0.15,
+    "layer": 0,
+    "field": 2,
+    "field_name": "amp"
+   }
+  ],
+  "active_variables": [
+   {
+    "name": "Cooldown",
+    "base": 35.0,
+    "per_rank": 0.0,
+    "overdrive": 0.0,
+    "cp_ratio": 0.0,
+    "wp_ratio": 0.0,
+    "alt_ratio": 0.0,
+    "bonus_as_ratio": 0.0,
+    "clamp": 0.0,
+    "stat_label_id": 201,
+    "stat_label": null,
+    "unit_type": "seconds",
+    "meta_raw": [
+     201,
+     4,
+     3,
+     0
+    ],
+    "off": 928
+   },
+   {
+    "name": "Range",
+    "base": 11.0,
+    "per_rank": 0.0,
+    "overdrive": 0.0,
+    "cp_ratio": 0.0,
+    "wp_ratio": 0.0,
+    "alt_ratio": 0.0,
+    "bonus_as_ratio": 0.0,
+    "clamp": 0.0,
+    "stat_label_id": 201,
+    "stat_label": null,
+    "unit_type": "decimal",
+    "meta_raw": [
+     201,
+     3,
+     3,
+     0
+    ],
+    "off": 1000
+   }
+  ],
+  "passive_variables": [
+   {
+    "label": "EMP_Duration",
+    "value": 4.0,
+    "extra_floats": [],
+    "off": 1168
+   },
+   {
+    "label": "EMP_Countdown",
+    "value": 1.0,
+    "extra_floats": [],
+    "off": 1224
+   }
+  ],
+  "components": [
+   "Item_Dragonheart",
+   "Item_Chronograph"
+  ],
+  "buyable_in_stores": []
+ },
+ {
+  "id": "Item_Oakheart",
+  "name_en": "Oakheart",
+  "name_zh": "橡树之心",
+  "name_key": "STORE_ITEM_HEALTH_1_NAME",
+  "desc_en": "",
+  "desc_zh": "",
+  "short_desc_en": null,
+  "icon": "icon_item_oakheart",
+  "tier": 1,
+  "cost_a": 300,
+  "cost_b": 150,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 150.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [],
+  "components": [],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5",
+   "ItemStore_Tutorial2"
+  ]
+ },
+ {
+  "id": "Item_PiercingShard",
+  "name_en": "Piercing Shard",
+  "name_zh": "尖利碎片",
+  "name_key": "STORE_ITEM_PIERCING_SHARD_NAME",
+  "desc_en": "[EM]Shieldbreaker[/EM]: +[SHIELD_PIERCE] shield pierce (does not stack with other [EM]Shieldbreaker[/EM])",
+  "desc_zh": "[EM]法穿[/EM]：+[SHIELD_PIERCE]法术穿透（无法与其他[EM]法穿[/EM]效果叠加）",
+  "short_desc_en": null,
+  "icon": "icon_item_piercing_shard",
+  "tier": 2,
+  "cost_a": 600,
+  "cost_b": 450,
+  "bonuses": [
+   {
+    "stat_id": 5,
+    "stat": "CRYSTAL_POWER",
+    "value": 20.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [
+   {
+    "label": "SHIELD_PIERCE",
+    "value": 0.1,
+    "extra_floats": [],
+    "off": 840
+   }
+  ],
+  "components": [
+   "Item_CrystalBit"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5",
+   "ItemStore_Tutorial3"
+  ]
+ },
+ {
+  "id": "Item_PiercingSpear",
+  "name_en": "Piercing Spear",
+  "name_zh": "穿刺之矛",
+  "name_key": "STORE_ITEM_PIERCING_SPEAR_NAME",
+  "desc_en": "[EM]Armorbreaker[/EM]: +[ARMOR_PEN] armor pierce (does not stack with other [EM]Armorbreaker[/EM])",
+  "desc_zh": "[EM]物穿[/EM]：+[ARMOR_PEN]护甲穿透（无法与其他[EM]物穿[/EM]效果叠加）",
+  "short_desc_en": null,
+  "icon": "icon_item_piercing_spear",
+  "tier": 2,
+  "cost_a": 600,
+  "cost_b": 450,
+  "bonuses": [
+   {
+    "stat_id": 4,
+    "stat": "WEAPON_POWER",
+    "value": 15.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [
+   {
+    "label": "ARMOR_PEN",
+    "value": 0.1,
+    "extra_floats": [],
+    "off": 840
+   }
+  ],
+  "components": [
+   "Item_WeaponBlade"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_PoisonedShiv",
+  "name_en": "Poisoned Shiv",
+  "name_zh": "毒液刀",
+  "name_key": "STORE_ITEM_POISONED_SHIV_NAME",
+  "desc_en": "Passive: Every [Hits_To_Proc] basic attacks will apply a mortal wound for [Mortal_Wound_Duration].\n\n[EM]Vampirism[/EM]: +[VAMP] lifesteal (does not stack with other [EM]Vampirism[/EM])\n\nPassive: Book of Eulogies",
+  "desc_zh": "被动：每[Hits_To_Proc]次普通攻击会造成一个持续[Mortal_Wound_Duration]的致命伤害。\n\n[EM]吸血[/EM]：+[VAMP] 生命偷取（无法与其他[EM]吸血[/EM]效果叠加）\n\n被动：悼词之书",
+  "short_desc_en": null,
+  "icon": "icon_item_poisoned_shiv",
+  "tier": 3,
+  "cost_a": 1250,
+  "cost_b": 1375,
+  "bonuses": [
+   {
+    "stat_id": 4,
+    "stat": "WEAPON_POWER",
+    "value": 35.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   },
+   {
+    "stat_id": 15,
+    "stat": "ATTACK_SPEED_DISPLAY",
+    "value": 0.35,
+    "layer": 0,
+    "field": 2,
+    "field_name": "amp"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [
+   {
+    "label": "Hits_To_Proc",
+    "value": 2.0,
+    "extra_floats": [],
+    "off": 1048
+   },
+   {
+    "label": "Mortal_Wound_Duration",
+    "value": 2.0,
+    "extra_floats": [],
+    "off": 1104
+   },
+   {
+    "label": "VAMP",
+    "value": 0.1,
+    "extra_floats": [],
+    "off": 1168
+   }
+  ],
+  "components": [
+   "Item_BlazingSalvo",
+   "Item_BarbedNeedle"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_ProtectorContract",
+  "name_en": "Protector Contract",
+  "name_zh": "护卫者契约",
+  "name_key": "STORE_ITEM_PROTECTOR_CONTRACT_NAME",
+  "desc_en": "Passive: After using an ability, your next basic attack against an enemy hero will grant [BARRIER_STRENGTH] barrier to nearby allies for [DURATION]. ([COOLDOWN] cooldown)",
+  "desc_zh": "被动：使用一个技能后，下次对敌方英雄的普攻将使您周围的队友获得强度为[BARRIER_STRENGTH]的护盾，持续[DURATION]。（冷却时间为[COOLDOWN]）",
+  "short_desc_en": null,
+  "icon": "icon_item_protector_contract",
+  "tier": 2,
+  "cost_a": 300,
+  "cost_b": 300,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 300.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [
+   {
+    "label": "BARRIER_STRENGTH",
+    "value": 150.0,
+    "extra_floats": [],
+    "off": 872
+   },
+   {
+    "label": "DURATION",
+    "value": 2.0,
+    "extra_floats": [],
+    "off": 936
+   },
+   {
+    "label": "COOLDOWN",
+    "value": 12.0,
+    "extra_floats": [],
+    "off": 992
+   }
+  ],
+  "components": [
+   "Item_Oakheart"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_Pulseweave",
+  "name_en": "Pulseweave",
+  "name_zh": "脉冲波",
+  "name_key": "STORE_ITEM_PULSEWEAVE_NAME",
+  "desc_en": "Passive: Upon taking damage from an enemy hero, gain bonus move speed for [TRIGGER_TIME] then deal [DAMAGE_BASE] (+[DAMAGE_BHP_SCALING] of bonus health) damage and slow nearby enemies by [SLOW_BASE_STRENGTH] (+[SLOW_BHP_SCALING] of bonus health) for [SLOW_DURATION]. Deals [DAMAGE_PER_SECOND] of that damage per second to nearby enemies while available. ([COOLDOWN] cooldown)\n\nPassive: +[BONUS_BASE_MSPD] base move speed.\n\nPassive: Lifespring.",
+  "desc_zh": "被动：在受到敌方英雄伤害时，您将获得[TRIGGER_TIME]移动加速，然后造成[DAMAGE_BASE]（+[DAMAGE_BHP_SCALING]额外生命值）伤害并使周围敌人减速[SLOW_BASE_STRENGTH]（+[SLOW_BHP_SCALING]额外生命值），持续[SLOW_DURATION]。脉冲波在非冷却时间每秒对周围敌人造成上述伤害[DAMAGE_PER_SECOND]的伤害。（冷却时间为[COOLDOWN]）\n\n被动：+[BONUS_BASE_MSPD]基础移动速度\n\n被动：生命之源。",
+  "short_desc_en": null,
+  "icon": "icon_item_pulseweave",
+  "tier": 3,
+  "cost_a": 550,
+  "cost_b": 1000,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 600.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [
+   {
+    "label": "BONUS_BASE_MSPD",
+    "value": 0.08,
+    "extra_floats": [],
+    "off": 984
+   },
+   {
+    "label": "COOLDOWN",
+    "value": 45.0,
+    "extra_floats": [],
+    "off": 1040
+   },
+   {
+    "label": "TRIGGER_TIME",
+    "value": 3.0,
+    "extra_floats": [],
+    "off": 1096
+   },
+   {
+    "label": "MSPD_STRENGTH",
+    "value": 2.0,
+    "extra_floats": [],
+    "off": 1152
+   },
+   {
+    "label": "DAMAGE_BHP_SCALING",
+    "value": 0.15,
+    "extra_floats": [],
+    "off": 1208
+   },
+   {
+    "label": "SLOW_BASE_STRENGTH",
+    "value": 0.05,
+    "extra_floats": [],
+    "off": 1272
+   },
+   {
+    "label": "SLOW_BHP_SCALING",
+    "value": 0.0003,
+    "extra_floats": [],
+    "off": 1336
+   },
+   {
+    "label": "SLOW_DURATION",
+    "value": 3.0,
+    "extra_floats": [],
+    "off": 1400
+   },
+   {
+    "label": "BURN_RADIUS",
+    "value": 2.7,
+    "extra_floats": [],
+    "off": 1456
+   },
+   {
+    "label": "DAMAGE_PER_SECOND",
+    "value": 0.5,
+    "extra_floats": [],
+    "off": 1512
+   }
+  ],
+  "components": [
+   "Item_Dragonheart",
+   "Item_Lifespring"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_ReflexBlock",
+  "name_en": "Reflex Block",
+  "name_zh": "格挡护腕",
+  "name_key": "STORE_ITEM_REFLEX_BLOCK_NAME",
+  "desc_en": "Activate: Gain [BARRIER_MIN]-[BARRIER_MAX] (level 1-12) barrier and block all debuffs for [TIME]. ([COOLDOWN] cooldown)",
+  "desc_zh": "激活：获得一个[BARRIER_MIN]-[BARRIER_MAX]的护盾（1-12级），并阻挡所有减益效果[TIME]。（冷却时间[COOLDOWN]） ",
+  "short_desc_en": null,
+  "icon": "icon_item_reflex_block",
+  "tier": 2,
+  "cost_a": 400,
+  "cost_b": 350,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 150.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [
+   {
+    "label": "BARRIER_MIN",
+    "value": 100.0,
+    "extra_floats": [],
+    "off": 824
+   },
+   {
+    "label": "BARRIER_MAX",
+    "value": 600.0,
+    "extra_floats": [],
+    "off": 880
+   },
+   {
+    "label": "TIME",
+    "value": 1.5,
+    "extra_floats": [],
+    "off": 936
+   }
+  ],
+  "components": [
+   "Item_Oakheart"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_RefundAbilityPoint",
+  "name_en": "Refund Ability Point",
+  "name_zh": "Refund Ability Point",
+  "name_key": "STORE_ITEM_REFUND_ABILITY_POINT_NAME",
+  "desc_en": "Activate: Takes the last ability point you spent out of the ability you spent it on and gives it back to you. ",
+  "desc_zh": "Activate: Takes the last ability point you spent out of the ability you spent it on and gives it back to you. ",
+  "short_desc_en": null,
+  "icon": "icon_item_cheater",
+  "tier": 2,
+  "cost_a": 0,
+  "cost_b": 30000,
+  "bonuses": [],
+  "active_variables": [
+   {
+    "name": "Cooldown",
+    "base": 0.0,
+    "per_rank": 0.0,
+    "overdrive": 0.0,
+    "cp_ratio": 0.0,
+    "wp_ratio": 0.0,
+    "alt_ratio": 0.0,
+    "bonus_as_ratio": 0.0,
+    "clamp": 0.0,
+    "stat_label_id": 201,
+    "stat_label": null,
+    "unit_type": "seconds",
+    "meta_raw": [
+     201,
+     4,
+     3,
+     0
+    ],
+    "off": 744
+   }
+  ],
+  "passive_variables": [],
+  "components": [],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_RooksDecree",
+  "name_en": "Rook's Decree",
+  "name_zh": "钢铁壁垒",
+  "name_key": "STORE_ITEM_ROOKS_DECREE_NAME",
+  "desc_en": "Passive: After using an ability, your next basic attack against an enemy hero will grant [BARRIER_STRENGTH] (+[BONUS_HEALTH_RATIO] of bonus health) barrier to nearby allies for [DURATION]. ([COOLDOWN] cooldown)",
+  "desc_zh": "被动：使用一个技能后，您的下一次对敌方英雄的普通攻击将使周围的队友获得[BARRIER_STRENGTH]（+[BONUS_HEALTH_RATIO]额外生命值）的护盾，持续[DURATION]。（冷却时间为[COOLDOWN]）",
+  "short_desc_en": null,
+  "icon": "icon_item_rooks_decree",
+  "tier": 3,
+  "cost_a": 600,
+  "cost_b": 1000,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 550.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   },
+   {
+    "stat_id": 7,
+    "stat": "ARMOR",
+    "value": 30.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   },
+   {
+    "stat_id": 8,
+    "stat": "SHIELD",
+    "value": 30.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   },
+   {
+    "stat_id": 25,
+    "stat": "COOLDOWN_SPEED",
+    "value": 0.05,
+    "layer": 0,
+    "field": 2,
+    "field_name": "amp"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [
+   {
+    "label": "BONUS_HEALTH_RATIO",
+    "value": 0.15,
+    "extra_floats": [],
+    "off": 984
+   },
+   {
+    "label": "BARRIER_STRENGTH",
+    "value": 150.0,
+    "extra_floats": [],
+    "off": 1048
+   },
+   {
+    "label": "COOLDOWN",
+    "value": 10.0,
+    "extra_floats": [],
+    "off": 1112
+   },
+   {
+    "label": "DURATION",
+    "value": 2.0,
+    "extra_floats": [],
+    "off": 1168
+   }
+  ],
+  "components": [
+   "Item_ProtectorContract",
+   "Item_Warmail"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_ScoutPak",
+  "name_en": "ScoutPak",
+  "name_zh": "侦查背包",
+  "name_key": "STORE_ITEM_TOTEM_MULTIPLIER_NAME",
+  "desc_en": "[EM]Breadth[/EM]: You can hold [BONUS_CHARGES] additional Scout Cam(s) and obtain charges [COOLDOWN] faster per Scout Cam.",
+  "desc_zh": "[EM]宽度[/EM]：您可以额外拥有[BONUS_CHARGES]个侦查之眼，并且每个侦查之眼的充能速度将加快[COOLDOWN]。 ",
+  "short_desc_en": null,
+  "icon": "icon_item_scoutpak",
+  "tier": 2,
+  "cost_a": 250,
+  "cost_b": 250,
+  "bonuses": [
+   {
+    "stat_id": 25,
+    "stat": "COOLDOWN_SPEED",
+    "value": 0.1,
+    "layer": 0,
+    "field": 2,
+    "field_name": "amp"
+   },
+   {
+    "stat_id": 3,
+    "stat": "ENERGY_REGEN",
+    "value": 2.0,
+    "layer": 0,
+    "field": 3,
+    "field_name": "pct"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [
+   {
+    "label": "BONUS_CHARGES",
+    "value": 1.0,
+    "extra_floats": [],
+    "off": 864
+   },
+   {
+    "label": "COOLDOWN",
+    "value": 30.0,
+    "extra_floats": [],
+    "off": 920
+   }
+  ],
+  "components": [
+   "Item_Hourglass"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_ScoutTrap",
+  "name_en": "Scout Trap",
+  "name_zh": "侦察陷阱",
+  "name_key": "STORE_ITEM_SCOUT_TRAP_NAME",
+  "desc_en": "Consume: Place a trap at your feet. Trap grants vision & will explode on contact with enemy heroes after a short delay. Deals splash damage and reveals affected enemies for [REVEAL_DURATION].",
+  "desc_zh": "消耗：在脚下放置一个陷阱。陷阱能提供视野，敌方英雄接触到陷阱后，陷阱会在短暂延迟后爆炸。爆炸造成溅射伤害，并暴露溅射到的敌人，持续[REVEAL_DURATION]。",
+  "short_desc_en": null,
+  "icon": "icon_item_scout_trap",
+  "tier": 2,
+  "cost_a": 50,
+  "cost_b": 25,
+  "bonuses": [],
+  "active_variables": [
+   {
+    "name": "Cooldown",
+    "base": 4.0,
+    "per_rank": 0.0,
+    "overdrive": 0.0,
+    "cp_ratio": 0.0,
+    "wp_ratio": 0.0,
+    "alt_ratio": 0.0,
+    "bonus_as_ratio": 0.0,
+    "clamp": 0.0,
+    "stat_label_id": 201,
+    "stat_label": null,
+    "unit_type": "seconds",
+    "meta_raw": [
+     201,
+     4,
+     3,
+     0
+    ],
+    "off": 728
+   }
+  ],
+  "passive_variables": [
+   {
+    "label": "DAMAGE",
+    "value": 135.0,
+    "extra_floats": [],
+    "off": 952
+   },
+   {
+    "label": "DAMAGE_PER_LEVEL",
+    "value": 45.0,
+    "extra_floats": [],
+    "off": 1000
+   },
+   {
+    "label": "DAMAGE_DECAY",
+    "value": 0.5,
+    "extra_floats": [],
+    "off": 1064
+   },
+   {
+    "label": "CHARGEUP_TIME",
+    "value": 2.0,
+    "extra_floats": [],
+    "off": 1120
+   },
+   {
+    "label": "TRIGGER_RADIUS",
+    "value": 1.9,
+    "extra_floats": [],
+    "off": 1176
+   },
+   {
+    "label": "DETONATE_RADIUS",
+    "value": 3.2,
+    "extra_floats": [],
+    "off": 1232
+   },
+   {
+    "label": "DETONATE_DELAY",
+    "value": 1.3,
+    "extra_floats": [],
+    "off": 1288
+   },
+   {
+    "label": "REVEAL_DURATION",
+    "value": 5.0,
+    "extra_floats": [],
+    "off": 1344
+   },
+   {
+    "label": "VISION_RADIUS",
+    "value": 6.0,
+    "extra_floats": [],
+    "off": 1400
+   }
+  ],
+  "components": [],
+  "buyable_in_stores": [
+   "ItemStore_Standard_3v3"
+  ]
+ },
+ {
+  "id": "Item_ScoutTuff",
+  "name_en": "ScoutTuff",
+  "name_zh": "侦查镜头",
+  "name_key": "STORE_ITEM_TOTEM_BUFFER_NAME",
+  "desc_en": "[EM]Depth[/EM]: Scout Cams last [BONUS_LIFESPAN] longer and take [BONUS_HEALTH] extra hit(s) to kill.\n\nActivate: [EM]Flare[/EM].",
+  "desc_zh": "[EM]深度[/EM]：侦查之眼的持续时间将增加[BONUS_LIFESPAN]，并且能额外多承受[BONUS_HEALTH]次攻击。\n\n激活：[EM]照明弹[/EM]",
+  "short_desc_en": null,
+  "icon": "icon_item_scouttuff",
+  "tier": 2,
+  "cost_a": 200,
+  "cost_b": 250,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 250.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   }
+  ],
+  "active_variables": [
+   {
+    "name": "Charges",
+    "base": 3.0,
+    "per_rank": 0.0,
+    "overdrive": 0.0,
+    "cp_ratio": 0.0,
+    "wp_ratio": 0.0,
+    "alt_ratio": 0.0,
+    "bonus_as_ratio": 0.0,
+    "clamp": 0.0,
+    "stat_label_id": 201,
+    "stat_label": null,
+    "unit_type": "flat_int",
+    "meta_raw": [
+     201,
+     1,
+     3,
+     0
+    ],
+    "off": 904
+   },
+   {
+    "name": "Cooldown",
+    "base": 75.0,
+    "per_rank": 0.0,
+    "overdrive": 0.0,
+    "cp_ratio": 0.0,
+    "wp_ratio": 0.0,
+    "alt_ratio": 0.0,
+    "bonus_as_ratio": 0.0,
+    "clamp": 0.0,
+    "stat_label_id": 201,
+    "stat_label": null,
+    "unit_type": "seconds",
+    "meta_raw": [
+     201,
+     4,
+     3,
+     0
+    ],
+    "off": 968
+   },
+   {
+    "name": "Range",
+    "base": 14.0,
+    "per_rank": 0.0,
+    "overdrive": 0.0,
+    "cp_ratio": 0.0,
+    "wp_ratio": 0.0,
+    "alt_ratio": 0.0,
+    "bonus_as_ratio": 0.0,
+    "clamp": 0.0,
+    "stat_label_id": 201,
+    "stat_label": null,
+    "unit_type": "decimal",
+    "meta_raw": [
+     201,
+     3,
+     3,
+     0
+    ],
+    "off": 1040
+   }
+  ],
+  "passive_variables": [
+   {
+    "label": "BONUS_HEALTH",
+    "value": 1.0,
+    "extra_floats": [],
+    "off": 1208
+   },
+   {
+    "label": "BONUS_LIFESPAN",
+    "value": 30.0,
+    "extra_floats": [],
+    "off": 1264
+   }
+  ],
+  "components": [
+   "Item_FlareLoader"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_SeraphicShell",
+  "name_en": "Celestial Shroud",
+  "name_zh": "星空护罩",
+  "name_key": "STORE_ITEM_SERAPHIC_SHELL_NAME",
+  "desc_en": "Passive: Grants immunity to abilities and debuffs. Disabled for [COOLDOWN] shortly after negating ability damage from heroes.",
+  "desc_zh": "被动：免疫技能伤害和减益。阻挡敌方英雄的技能伤害后将有[COOLDOWN]冷却时间。",
+  "short_desc_en": null,
+  "icon": "icon_item_celestial_shroud",
+  "tier": 3,
+  "cost_a": 450,
+  "cost_b": 950,
+  "bonuses": [
+   {
+    "stat_id": 8,
+    "stat": "SHIELD",
+    "value": 95.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   },
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 300.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [
+   {
+    "label": "MAGIC_DAMAGE_REDUCTION",
+    "value": 1.0,
+    "extra_floats": [],
+    "off": 928
+   },
+   {
+    "label": "COOLDOWN",
+    "value": 35.0,
+    "extra_floats": [],
+    "off": 992
+   },
+   {
+    "label": "BLOCK_DURATION",
+    "value": 0.5,
+    "extra_floats": [],
+    "off": 1048
+   }
+  ],
+  "components": [
+   "Item_KineticShield",
+   "Item_ReflexBlock"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_SerpentMask",
+  "name_en": "Serpent Mask",
+  "name_zh": "毒蛇守卫面具",
+  "name_key": "STORE_ITEM_SERPENT_MASK_NAME",
+  "desc_en": "Passive: Your next [CAP_MIN]-[CAP_MAX] (level 1-12) points of weapon damage to enemy heroes has +[VAMP] lifesteal, recharges over [RECHARGE_TIME].\n\n[EM]Vampirism[/EM]: +[OMNI_VAMP] lifesteal (does not stack with other [EM]Vampirism[/EM])\n\nPassive: Book of Eulogies",
+  "desc_zh": "被动：您之后对敌方英雄造成的[CAP_MIN]-[CAP_MAX](1-12级)物理伤害将使您获得[VAMP]的额外生命偷取，充能时间[RECHARGE_TIME]。\n\n[EM]吸血[/EM]：+[OMNI_VAMP]生命偷取（无法与其他[EM]吸血[/EM]效果叠加） \n\n被动：悼词之书",
+  "short_desc_en": null,
+  "icon": "icon_item_serpents_mask",
+  "tier": 3,
+  "cost_a": 850,
+  "cost_b": 1400,
+  "bonuses": [
+   {
+    "stat_id": 4,
+    "stat": "WEAPON_POWER",
+    "value": 70.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [
+   {
+    "label": "VAMP",
+    "value": 0.25,
+    "extra_floats": [],
+    "off": 1048
+   },
+   {
+    "label": "CAP_MIN",
+    "value": 400.0,
+    "extra_floats": [],
+    "off": 1096
+   },
+   {
+    "label": "CAP_MAX",
+    "value": 800.0,
+    "extra_floats": [],
+    "off": 1144
+   },
+   {
+    "label": "RECHARGE_TIME",
+    "value": 120.0,
+    "extra_floats": [],
+    "off": 1192
+   },
+   {
+    "label": "OMNI_VAMP",
+    "value": 0.15,
+    "extra_floats": [],
+    "off": 1248
+   }
+  ],
+  "components": [
+   "Item_HeavySteel",
+   "Item_BarbedNeedle"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_Shatterglass",
+  "name_en": "Shatterglass",
+  "name_zh": "水晶碎片",
+  "name_key": "STORE_ITEM_CRYSTAL_3_NAME",
+  "desc_en": "",
+  "desc_zh": "",
+  "short_desc_en": null,
+  "icon": "icon_item_shatterglass",
+  "tier": 3,
+  "cost_a": 1300,
+  "cost_b": 1500,
+  "bonuses": [
+   {
+    "stat_id": 5,
+    "stat": "CRYSTAL_POWER",
+    "value": 130.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [],
+  "components": [
+   "Item_EclipsePrism",
+   "Item_HeavyPrism"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5",
+   "ItemStore_Tutorial3"
+  ]
+ },
+ {
+  "id": "Item_Shiversteel",
+  "name_en": "Shiversteel",
+  "name_zh": "战栗钢索",
+  "name_key": "STORE_ITEM_SHIVERSTEEL_NAME",
+  "desc_en": "Passive: Basic attacks apply a [MELEE_SLOW]/[RANGED_SLOW] (Melee/Ranged) slow for [SLOW_DURATION].",
+  "desc_zh": "被动：普通攻击对敌人施加[MELEE_SLOW]/[RANGED_SLOW] （近战/远程）的减速效果，持续 [SLOW_DURATION]。",
+  "short_desc_en": null,
+  "icon": "icon_item_shiversteel",
+  "tier": 3,
+  "cost_a": 1100,
+  "cost_b": 1200,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 600.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   },
+   {
+    "stat_id": 15,
+    "stat": "ATTACK_SPEED_DISPLAY",
+    "value": 0.2,
+    "layer": 0,
+    "field": 2,
+    "field_name": "amp"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [
+   {
+    "label": "SLOW_DURATION",
+    "value": 1.0,
+    "extra_floats": [],
+    "off": 904
+   },
+   {
+    "label": "MELEE_SLOW",
+    "value": 0.35,
+    "extra_floats": [],
+    "off": 960
+   },
+   {
+    "label": "RANGED_SLOW",
+    "value": 0.2,
+    "extra_floats": [],
+    "off": 1016
+   }
+  ],
+  "components": [
+   "Item_DragonbloodContract",
+   "Item_BlazingSalvo"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5",
+   "ItemStore_Tutorial2"
+  ]
+ },
+ {
+  "id": "Item_SixSins",
+  "name_en": "Six Sins",
+  "name_zh": "六角罪镖",
+  "name_key": "STORE_ITEM_WEAPON_2_NAME",
+  "desc_en": "",
+  "desc_zh": "",
+  "short_desc_en": null,
+  "icon": "icon_item_six_sins",
+  "tier": 2,
+  "cost_a": 350,
+  "cost_b": 325,
+  "bonuses": [
+   {
+    "stat_id": 4,
+    "stat": "WEAPON_POWER",
+    "value": 25.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [],
+  "components": [
+   "Item_WeaponBlade"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5",
+   "ItemStore_Tutorial2"
+  ]
+ },
+ {
+  "id": "Item_SlumberingHusk",
+  "name_en": "Slumbering Husk",
+  "name_zh": "休憩盔甲",
+  "name_key": "STORE_ITEM_SLUMBERING_HUSK_NAME",
+  "desc_en": "Passive: Taking [Trigger_Threshold] of your max health in damage over [Burst_Window] fortifies your remaining health for [Fortified_Health_Duration]. ([Lockout_Duration] cooldown).",
+  "desc_zh": "被动：如果在[Burst_Window]内，受到超过最大生命值[Trigger_Threshold]的伤害，您的剩余生命值将变为加强型生命值，持续[Fortified_Health_Duration]（冷却时间[Lockout_Duration]）。",
+  "short_desc_en": null,
+  "icon": "icon_item_slumbering_husk",
+  "tier": 3,
+  "cost_a": 600,
+  "cost_b": 1050,
+  "bonuses": [
+   {
+    "stat_id": 7,
+    "stat": "ARMOR",
+    "value": 55.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   },
+   {
+    "stat_id": 8,
+    "stat": "SHIELD",
+    "value": 55.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [
+   {
+    "label": "Trigger_Threshold",
+    "value": 0.25,
+    "extra_floats": [],
+    "off": 952
+   },
+   {
+    "label": "Burst_Window",
+    "value": 1.0,
+    "extra_floats": [],
+    "off": 1016
+   },
+   {
+    "label": "Fortified_Health_Duration",
+    "value": 3.0,
+    "extra_floats": [],
+    "off": 1072
+   },
+   {
+    "label": "Lockout_Duration",
+    "value": 30.0,
+    "extra_floats": [],
+    "off": 1144
+   }
+  ],
+  "components": [
+   "Item_KineticShield",
+   "Item_CoatOfPlates"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_Sorrowblade",
+  "name_en": "Sorrowblade",
+  "name_zh": "哀伤之剑",
+  "name_key": "STORE_ITEM_WEAPON_3_NAME",
+  "desc_en": "",
+  "desc_zh": "",
+  "short_desc_en": null,
+  "icon": "icon_item_sorrowblade",
+  "tier": 3,
+  "cost_a": 1300,
+  "cost_b": 1550,
+  "bonuses": [
+   {
+    "stat_id": 4,
+    "stat": "WEAPON_POWER",
+    "value": 120.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [],
+  "components": [
+   "Item_SixSins",
+   "Item_HeavySteel"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_Spellfire",
+  "name_en": "Spellfire",
+  "name_zh": "魔龙之心",
+  "name_key": "STORE_ITEM_SPELLFIRE_NAME",
+  "desc_en": "Passive: Abilities dealing damage to enemies (excluding lane minions) deal [DAMAGE_BASE]-[DAMAGE_MAX] (level 1-12) + [DAMAGE_RATIO] of your crystal power as bonus crystal damage over [DAMAGE_DURATION] and apply Mortal Wounds for the duration.",
+  "desc_zh": "被动：对敌方（不包括线上小兵）造成伤害的技能在接下来的[DAMAGE_DURATION]内造成[DAMAGE_BASE]-[DAMAGE_MAX]（1-12级）+[DAMAGE_RATIO]法术强度的额外法术伤害，并在此期间对目标施加致命伤。",
+  "short_desc_en": null,
+  "icon": "icon_item_spellfire",
+  "tier": 3,
+  "cost_a": 1000,
+  "cost_b": 1500,
+  "bonuses": [
+   {
+    "stat_id": 5,
+    "stat": "CRYSTAL_POWER",
+    "value": 80.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [
+   {
+    "label": "DAMAGE_RATIO",
+    "value": 0.5,
+    "extra_floats": [],
+    "off": 880
+   },
+   {
+    "label": "DAMAGE_DURATION",
+    "value": 3.0,
+    "extra_floats": [],
+    "off": 936
+   },
+   {
+    "label": "TICKS_PER_SECOND",
+    "value": 2.0,
+    "extra_floats": [],
+    "off": 992
+   },
+   {
+    "label": "DAMAGE_BASE",
+    "value": 7.0,
+    "extra_floats": [],
+    "off": 1056
+   },
+   {
+    "label": "DAMAGE_MAX",
+    "value": 40.0,
+    "extra_floats": [],
+    "off": 1112
+   }
+  ],
+  "components": [
+   "Item_HeavyPrism",
+   "Item_EclipsePrism"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_Spellsword",
+  "name_en": "Spellsword",
+  "name_zh": "噬魂之剑",
+  "name_key": "STORE_ITEM_SPELLSWORD_NAME",
+  "desc_en": "Passive: Every basic attack grants you [NON_HERO_ENERGY_RECHARGE] energy ([HERO_ENERGY_RECHARGE] on heroes).",
+  "desc_zh": "被动：每次普通攻击将使您恢复[NON_HERO_ENERGY_RECHARGE]法力值（普攻目标为英雄时，恢复[HERO_ENERGY_RECHARGE]）",
+  "short_desc_en": null,
+  "icon": "icon_item_spellsword",
+  "tier": 3,
+  "cost_a": 200,
+  "cost_b": 1400,
+  "bonuses": [
+   {
+    "stat_id": 4,
+    "stat": "WEAPON_POWER",
+    "value": 85.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   },
+   {
+    "stat_id": 25,
+    "stat": "COOLDOWN_SPEED",
+    "value": 0.2,
+    "layer": 0,
+    "field": 2,
+    "field_name": "amp"
+   },
+   {
+    "stat_id": 3,
+    "stat": "ENERGY_REGEN",
+    "value": 2.0,
+    "layer": 0,
+    "field": 3,
+    "field_name": "pct"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [
+   {
+    "label": "NON_HERO_ENERGY_RECHARGE",
+    "value": 4.0,
+    "extra_floats": [],
+    "off": 1008
+   }
+  ],
+  "components": [
+   "Item_HeavySteel",
+   "Item_SixSins",
+   "Item_Chronograph"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_SprintBoots",
+  "name_en": "Sprint Boots",
+  "name_zh": "冲刺之靴",
+  "name_key": "STORE_ITEM_BOOTS_1_NAME",
+  "desc_en": "Boots: +[MOVE] move speed (does not stack)\n\nActivate: Sprint for [SPRINT_DURATION] ([COOLDOWN] cooldown).",
+  "desc_zh": "靴类：+[MOVE]移动速度。(靴类效果无法叠加) \n\n激活：冲刺[SPRINT_DURATION]（冷却时间[COOLDOWN]）。",
+  "short_desc_en": null,
+  "icon": "icon_item_sprint_boots",
+  "tier": 1,
+  "cost_a": 300,
+  "cost_b": 150,
+  "bonuses": [],
+  "active_variables": [
+   {
+    "name": "Cooldown",
+    "base": 150.0,
+    "per_rank": 0.0,
+    "overdrive": 0.0,
+    "cp_ratio": 0.0,
+    "wp_ratio": 0.0,
+    "alt_ratio": 0.0,
+    "bonus_as_ratio": 0.0,
+    "clamp": 0.0,
+    "stat_label_id": 201,
+    "stat_label": null,
+    "unit_type": "seconds",
+    "meta_raw": [
+     201,
+     4,
+     3,
+     0
+    ],
+    "off": 760
+   }
+  ],
+  "passive_variables": [
+   {
+    "label": "MOVE",
+    "value": 0.3,
+    "extra_floats": [],
+    "off": 864
+   },
+   {
+    "label": "SPRINT",
+    "value": 2.0,
+    "extra_floats": [],
+    "off": 912
+   },
+   {
+    "label": "SPRINT_DURATION",
+    "value": 2.0,
+    "extra_floats": [],
+    "off": 960
+   }
+  ],
+  "components": [],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5",
+   "ItemStore_Tutorial2",
+   "ItemStore_Tutorial3"
+  ]
+ },
+ {
+  "id": "Item_Stormcrown",
+  "name_en": "Stormcrown",
+  "name_zh": "风暴王冠",
+  "name_key": "STORE_ITEM_STORMCROWN_NAME",
+  "desc_en": "[EM]Stormguard[/EM]: Every [COOLDOWN], your next basic attack will deal [DAMAGE] bonus true damage. [DAMAGE_HEROES] effectiveness against non-jungle monsters. (Does not stack with other [EM]Stormguard[/EM])",
+  "desc_zh": "[EM]风暴守护[/EM]：每隔[COOLDOWN]，您的下一次普通攻击将造成[DAMAGE]额外真实伤害。对于非野怪的效果为[DAMAGE_HEROES]（无法与其他[EM]风暴守护[/EM]效果叠加）",
+  "short_desc_en": null,
+  "icon": "icon_item_stormcrown",
+  "tier": 3,
+  "cost_a": 1000,
+  "cost_b": 1200,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 300.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   },
+   {
+    "stat_id": 3,
+    "stat": "ENERGY_REGEN",
+    "value": 2.0,
+    "layer": 0,
+    "field": 3,
+    "field_name": "pct"
+   },
+   {
+    "stat_id": 25,
+    "stat": "COOLDOWN_SPEED",
+    "value": 0.2,
+    "layer": 0,
+    "field": 2,
+    "field_name": "amp"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [
+   {
+    "label": "DAMAGE",
+    "value": 500.0,
+    "extra_floats": [
+     22.727,
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "off": 984
+   },
+   {
+    "label": "DAMAGE_HEROES",
+    "value": 0.25,
+    "extra_floats": [],
+    "off": 1032
+   },
+   {
+    "label": "COOLDOWN",
+    "value": 6.0,
+    "extra_floats": [],
+    "off": 1088
+   }
+  ],
+  "components": [
+   "Item_StormguardBanner",
+   "Item_Chronograph"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_StormguardBanner",
+  "name_en": "Stormguard Banner",
+  "name_zh": "风暴守卫战旗",
+  "name_key": "STORE_ITEM_STORMGUARD_BANNER_NAME",
+  "desc_en": "[EM]Stormguard[/EM]: Every [COOLDOWN], your next basic attack will deal [DAMAGE] bonus true damage. [DAMAGE_HEROES] effectiveness against non-jungle monsters. (Does not stack with other [EM]Stormguard[/EM])",
+  "desc_zh": "[EM]风暴守护[/EM]：每隔[COOLDOWN]，您的下一次普通攻击将造成[DAMAGE]额外真实伤害。对于非野怪的效果为[DAMAGE_HEROES]（无法与其他[EM]风暴守护[/EM]效果叠加）",
+  "short_desc_en": null,
+  "icon": "icon_item_stormguard_banner",
+  "tier": 2,
+  "cost_a": 300,
+  "cost_b": 300,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 150.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [
+   {
+    "label": "DAMAGE",
+    "value": 250.0,
+    "extra_floats": [
+     4.545,
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "off": 896
+   },
+   {
+    "label": "COOLDOWN",
+    "value": 6.0,
+    "extra_floats": [],
+    "off": 1000
+   }
+  ],
+  "components": [
+   "Item_Oakheart"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_SuperScout2000",
+  "name_en": "SuperScout 2000",
+  "name_zh": "超级侦查2000",
+  "name_key": "STORE_ITEM_TOTEM_ENHANCER_NAME",
+  "desc_en": "[EM]Breadth[/EM]: You can hold [BONUS_CHARGES] additional Scout Cam(s) and obtain charges [COOLDOWN] faster per Scout Cam.\n\n[EM]Depth[/EM]: Scout Cams last [BONUS_LIFESPAN] longer and take [BONUS_HEALTH] extra hit(s) to kill.\n\nActivate: [EM]Flare[/EM].",
+  "desc_zh": "[EM]宽度[/EM]：您可以额外携带[BONUS_CHARGES]个侦查之眼，并且每个侦查之眼的充能速度加快[COOLDOWN]。 \n\n[EM]深度[/EM]：侦查之眼的持续时间将增加[BONUS_LIFESPAN]，并且能额外承受[BONUS_HEALTH]次攻击。\n\n激活：[EM]照明弹[/EM]",
+  "short_desc_en": null,
+  "icon": "icon_item_superscout_2000",
+  "tier": 3,
+  "cost_a": 1000,
+  "cost_b": 1000,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 450.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   },
+   {
+    "stat_id": 3,
+    "stat": "ENERGY_REGEN",
+    "value": 4.5,
+    "layer": 0,
+    "field": 3,
+    "field_name": "pct"
+   },
+   {
+    "stat_id": 25,
+    "stat": "COOLDOWN_SPEED",
+    "value": 0.2,
+    "layer": 0,
+    "field": 2,
+    "field_name": "amp"
+   }
+  ],
+  "active_variables": [
+   {
+    "name": "Charges",
+    "base": 3.0,
+    "per_rank": 0.0,
+    "overdrive": 0.0,
+    "cp_ratio": 0.0,
+    "wp_ratio": 0.0,
+    "alt_ratio": 0.0,
+    "bonus_as_ratio": 0.0,
+    "clamp": 0.0,
+    "stat_label_id": 201,
+    "stat_label": null,
+    "unit_type": "flat_int",
+    "meta_raw": [
+     201,
+     1,
+     3,
+     0
+    ],
+    "off": 1064
+   },
+   {
+    "name": "Cooldown",
+    "base": 75.0,
+    "per_rank": 0.0,
+    "overdrive": 0.0,
+    "cp_ratio": 0.0,
+    "wp_ratio": 0.0,
+    "alt_ratio": 0.0,
+    "bonus_as_ratio": 0.0,
+    "clamp": 0.0,
+    "stat_label_id": 201,
+    "stat_label": null,
+    "unit_type": "seconds",
+    "meta_raw": [
+     201,
+     4,
+     3,
+     0
+    ],
+    "off": 1128
+   },
+   {
+    "name": "Range",
+    "base": 14.0,
+    "per_rank": 0.0,
+    "overdrive": 0.0,
+    "cp_ratio": 0.0,
+    "wp_ratio": 0.0,
+    "alt_ratio": 0.0,
+    "bonus_as_ratio": 0.0,
+    "clamp": 0.0,
+    "stat_label_id": 201,
+    "stat_label": null,
+    "unit_type": "decimal",
+    "meta_raw": [
+     201,
+     3,
+     3,
+     0
+    ],
+    "off": 1200
+   }
+  ],
+  "passive_variables": [
+   {
+    "label": "BONUS_HEALTH",
+    "value": 3.0,
+    "extra_floats": [],
+    "off": 1384
+   },
+   {
+    "label": "BONUS_LIFESPAN",
+    "value": 60.0,
+    "extra_floats": [],
+    "off": 1440
+   },
+   {
+    "label": "BONUS_CHARGES",
+    "value": 3.0,
+    "extra_floats": [],
+    "off": 1496
+   },
+   {
+    "label": "COOLDOWN",
+    "value": 60.0,
+    "extra_floats": [],
+    "off": 1552
+   }
+  ],
+  "components": [
+   "Item_ScoutTuff",
+   "Item_ScoutPak"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_SwiftShooter",
+  "name_en": "Swift Shooter",
+  "name_zh": "迅捷火枪",
+  "name_key": "STORE_ITEM_ATTACK_SPEED_1_NAME",
+  "desc_en": "",
+  "desc_zh": "",
+  "short_desc_en": null,
+  "icon": "icon_item_swift_shooter",
+  "tier": 1,
+  "cost_a": 300,
+  "cost_b": 150,
+  "bonuses": [
+   {
+    "stat_id": 15,
+    "stat": "ATTACK_SPEED_DISPLAY",
+    "value": 0.1,
+    "layer": 0,
+    "field": 2,
+    "field_name": "amp"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [],
+  "components": [],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5",
+   "ItemStore_Tutorial2"
+  ]
+ },
+ {
+  "id": "Item_TeleportBoots",
+  "name_en": "Teleport Boots ",
+  "name_zh": "传送靴",
+  "name_key": "STORE_ITEM_WARP_GENERATOR_NAME",
+  "desc_en": "Boots: +[MOVE] move speed (does not stack)\n\nPassive: Travel Boots\n\nActivate: After channeling for [CHANNEL_TIME], teleport to allied structure, minion or Scout Cam. Grant [TARGET_BARRIER] barrier to the target while channeling. Gain a burst of move speed upon arrival ([Cooldown] cooldown).",
+  "desc_zh": "靴类：+[MOVE]移动速度（靴类效果无法叠加）\n\n被动：旅行靴 \n\n激活：[CHANNEL_TIME]后，将您传送至我方建筑，小兵或侦查之眼处。在传送过程中，指定的单位将获得[TARGET_BARRIER]护盾。英雄在抵达目的地后将获得瞬间加速（[Cooldown]冷却）。",
+  "short_desc_en": null,
+  "icon": "icon_item_teleport_boots",
+  "tier": 3,
+  "cost_a": 750,
+  "cost_b": 700,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 150.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   },
+   {
+    "stat_id": 8,
+    "stat": "SHIELD",
+    "value": 15.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   },
+   {
+    "stat_id": 7,
+    "stat": "ARMOR",
+    "value": 15.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   }
+  ],
+  "active_variables": [
+   {
+    "name": "Cooldown",
+    "base": 150.0,
+    "per_rank": 0.0,
+    "overdrive": 0.0,
+    "cp_ratio": 0.0,
+    "wp_ratio": 0.0,
+    "alt_ratio": 0.0,
+    "bonus_as_ratio": 0.0,
+    "clamp": 0.0,
+    "stat_label_id": 201,
+    "stat_label": null,
+    "unit_type": "seconds",
+    "meta_raw": [
+     201,
+     4,
+     3,
+     0
+    ],
+    "off": 1000
+   },
+   {
+    "name": "Range",
+    "base": 200.0,
+    "per_rank": 0.0,
+    "overdrive": 0.0,
+    "cp_ratio": 0.0,
+    "wp_ratio": 0.0,
+    "alt_ratio": 0.0,
+    "bonus_as_ratio": 0.0,
+    "clamp": 0.0,
+    "stat_label_id": 201,
+    "stat_label": null,
+    "unit_type": "decimal",
+    "meta_raw": [
+     201,
+     3,
+     3,
+     0
+    ],
+    "off": 1072
+   }
+  ],
+  "passive_variables": [
+   {
+    "label": "MOVE",
+    "value": 0.5,
+    "extra_floats": [],
+    "off": 1272
+   },
+   {
+    "label": "CHANNEL_TIME",
+    "value": 2.5,
+    "extra_floats": [],
+    "off": 1320
+   },
+   {
+    "label": "TARGET_BARRIER",
+    "value": 600.0,
+    "extra_floats": [],
+    "off": 1376
+   }
+  ],
+  "components": [
+   "Item_TravelBoots"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_Template",
+  "name_en": "mLocName appears here",
+  "name_zh": "mLocName appears here",
+  "name_key": "STORE_ITEM_TEMPLATE_NAME",
+  "desc_en": "mLocDesc goes here and contains the full description of what the active part of the item does. If it does not have an active or a passive effect, this can be left blank.",
+  "desc_zh": "mLocDesc goes here and contains the full description of what the active part of the item does. If it does not have an active or a passive effect, this can be left blank.",
+  "short_desc_en": null,
+  "icon": "icon_item_cheater",
+  "tier": 3,
+  "cost_a": 1,
+  "cost_b": 30000,
+  "bonuses": [
+   {
+    "stat_id": 5,
+    "stat": "CRYSTAL_POWER",
+    "value": 9999.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   }
+  ],
+  "active_variables": [
+   {
+    "name": "Cooldown",
+    "base": 75.0,
+    "per_rank": 0.0,
+    "overdrive": 0.0,
+    "cp_ratio": 0.0,
+    "wp_ratio": 0.0,
+    "alt_ratio": 0.0,
+    "bonus_as_ratio": 0.0,
+    "clamp": 0.0,
+    "stat_label_id": 201,
+    "stat_label": null,
+    "unit_type": "seconds",
+    "meta_raw": [
+     201,
+     4,
+     3,
+     0
+    ],
+    "off": 800
+   }
+  ],
+  "passive_variables": [
+   {
+    "label": "RANGE",
+    "value": 12.0,
+    "extra_floats": [],
+    "off": 888
+   }
+  ],
+  "components": [
+   "Item_WeaponBlade"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Standard_3v3"
+  ]
+ },
+ {
+  "id": "Item_TensionBow",
+  "name_en": "Tension Bow",
+  "name_zh": "紧绷之弩",
+  "name_key": "STORE_ITEM_TENSION_BOW_NAME",
+  "desc_en": "Passive: Every [TIME], your next basic attack will deal [DAMAGE_STRINGS] ([WP]+[BONUS_WEAPON_RATIO] of bonus weapon power[/WP]) bonus damage.\n\n[EM]Armorbreaker[/EM]: +[ARMOR_PEN] armor pierce (does not stack with other [EM]Armorbreakers[/EM])",
+  "desc_zh": "被动：每隔[TIME]，您的下一次普通攻击将造成[DAMAGE_STRINGS]（[WP]+[BONUS_WEAPON_RATIO]额外物理强度[/WP]）的额外伤害。\n\n[EM]物穿[/EM]：+[ARMOR_PEN]护甲穿透（无法与其他[EM]物穿[/EM]效果叠加）",
+  "short_desc_en": null,
+  "icon": "icon_item_tension_bow",
+  "tier": 3,
+  "cost_a": 1350,
+  "cost_b": 1450,
+  "bonuses": [
+   {
+    "stat_id": 4,
+    "stat": "WEAPON_POWER",
+    "value": 40.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [
+   {
+    "label": "ARMOR_PEN",
+    "value": 0.3,
+    "extra_floats": [],
+    "off": 1040
+   },
+   {
+    "label": "TIME",
+    "value": 6.0,
+    "extra_floats": [],
+    "off": 1096
+   },
+   {
+    "label": "DAMAGE",
+    "value": 100.0,
+    "extra_floats": [
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0
+    ],
+    "off": 1144
+   },
+   {
+    "label": "DAMAGE_STRINGS",
+    "value": 100.0,
+    "extra_floats": [],
+    "off": 1192
+   },
+   {
+    "label": "BONUS_WEAPON_RATIO",
+    "value": 1.0,
+    "extra_floats": [],
+    "off": 1248
+   }
+  ],
+  "components": [
+   "Item_SixSins",
+   "Item_PiercingSpear"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_TornadoTrigger",
+  "name_en": "Tornado Trigger",
+  "name_zh": "飓风触发器",
+  "name_key": "STORE_ITEM_ATTACK_SPEED_3_NAME",
+  "desc_en": "Passive: Basic attacks grant you [MSPD_STRENGTH] bonus base move speed for [MSPD_DURATION].",
+  "desc_zh": "被动：普通攻击使您获得[MSPD_STRENGTH]额外基础移动速度，持续[MSPD_DURATION]。",
+  "short_desc_en": null,
+  "icon": "icon_item_tornado_trigger",
+  "tier": 3,
+  "cost_a": 1200,
+  "cost_b": 1400,
+  "bonuses": [
+   {
+    "stat_id": 15,
+    "stat": "ATTACK_SPEED_DISPLAY",
+    "value": 0.4,
+    "layer": 0,
+    "field": 2,
+    "field_name": "amp"
+   },
+   {
+    "stat_id": 30,
+    "stat": "CRIT_CHANCE",
+    "value": 0.35,
+    "layer": 0,
+    "field": 2,
+    "field_name": "amp"
+   },
+   {
+    "stat_id": 31,
+    "stat": "CRIT_DAMAGE",
+    "value": 0.05,
+    "layer": 0,
+    "field": 2,
+    "field_name": "amp"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [
+   {
+    "label": "MSPD_STRENGTH",
+    "value": 0.1,
+    "extra_floats": [],
+    "off": 944
+   },
+   {
+    "label": "MSPD_DURATION",
+    "value": 1.2,
+    "extra_floats": [],
+    "off": 1000
+   }
+  ],
+  "components": [
+   "Item_BlazingSalvo",
+   "Item_LuckyStrike"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_TravelBoots",
+  "name_en": "Travel Boots",
+  "name_zh": "旅行靴",
+  "name_key": "STORE_ITEM_BOOTS_2_NAME",
+  "desc_en": "Boots: +[MOVE] move speed (does not stack)\n\nTravel Boots: +[TRAVEL] move speed (cancels upon taking damage from enemy heroes).\n\nActivate: Sprint for [SPRINT_DURATION] ([COOLDOWN] cooldown).",
+  "desc_zh": "被动：+[MOVE]移动速度（靴类效果无法叠加)\n\n旅行靴：+[TRAVEL]移动速度（加速效果在受到敌方英雄伤害时取消）\n\n激活：冲刺[SPRINT_DURATION]秒（冷却时间[COOLDOWN]）。",
+  "short_desc_en": null,
+  "icon": "icon_item_travel_boots",
+  "tier": 2,
+  "cost_a": 350,
+  "cost_b": 325,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 100.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   }
+  ],
+  "active_variables": [
+   {
+    "name": "Cooldown",
+    "base": 90.0,
+    "per_rank": 0.0,
+    "overdrive": 0.0,
+    "cp_ratio": 0.0,
+    "wp_ratio": 0.0,
+    "alt_ratio": 0.0,
+    "bonus_as_ratio": 0.0,
+    "clamp": 0.0,
+    "stat_label_id": 201,
+    "stat_label": null,
+    "unit_type": "seconds",
+    "meta_raw": [
+     201,
+     4,
+     3,
+     0
+    ],
+    "off": 856
+   }
+  ],
+  "passive_variables": [
+   {
+    "label": "MOVE",
+    "value": 0.3,
+    "extra_floats": [],
+    "off": 968
+   },
+   {
+    "label": "TRAVEL",
+    "value": 0.5,
+    "extra_floats": [],
+    "off": 1016
+   },
+   {
+    "label": "SPRINT",
+    "value": 2.0,
+    "extra_floats": [],
+    "off": 1064
+   },
+   {
+    "label": "SPRINT_DURATION",
+    "value": 2.0,
+    "extra_floats": [],
+    "off": 1112
+   }
+  ],
+  "components": [
+   "Item_SprintBoots"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5",
+   "ItemStore_Tutorial3"
+  ]
+ },
+ {
+  "id": "Item_TyrantsMonocle",
+  "name_en": "Tyrant's Monocle",
+  "name_zh": "暴君的单片眼镜",
+  "name_key": "STORE_ITEM_CRITICAL_NAME",
+  "desc_en": "",
+  "desc_zh": "",
+  "short_desc_en": null,
+  "icon": "icon_item_tyrants_monocle",
+  "tier": 3,
+  "cost_a": 1350,
+  "cost_b": 1450,
+  "bonuses": [
+   {
+    "stat_id": 4,
+    "stat": "WEAPON_POWER",
+    "value": 60.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   },
+   {
+    "stat_id": 30,
+    "stat": "CRIT_CHANCE",
+    "value": 0.35,
+    "layer": 0,
+    "field": 2,
+    "field_name": "amp"
+   },
+   {
+    "stat_id": 31,
+    "stat": "CRIT_DAMAGE",
+    "value": 0.15,
+    "layer": 0,
+    "field": 2,
+    "field_name": "amp"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [],
+  "components": [
+   "Item_SixSins",
+   "Item_LuckyStrike"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_VideoHelper",
+  "name_en": "Video Helper",
+  "name_zh": "视频助手",
+  "name_key": "STORE_ITEM_VIDEOHELPER_NAME",
+  "desc_en": "Handy for setting up situations in videos.",
+  "desc_zh": "对于在视频中创建多种场面非常有用。",
+  "short_desc_en": null,
+  "icon": "icon_item_cheater",
+  "tier": 1,
+  "cost_a": 0,
+  "cost_b": 30000,
+  "bonuses": [
+   {
+    "stat_id": 25,
+    "stat": "COOLDOWN_SPEED",
+    "value": 1200.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   },
+   {
+    "stat_id": 1,
+    "stat": "HEALTH_REGEN",
+    "value": 350.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   },
+   {
+    "stat_id": 18,
+    "stat": "ATTACK_RANGE",
+    "value": 1.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [],
+  "components": [],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_VisionTotem",
+  "name_en": "Scout Cam",
+  "name_zh": "侦察之眼",
+  "name_key": "STORE_ITEM_VISION_TOTEM_NAME",
+  "desc_en": "Drop a Scout Cam that provides vision in a 10m radius for 150s. Scout Cams become invisible 2s after placement, take 5 hits to kill, have 2 max charges and recover 1 charge every 180s.",
+  "desc_zh": "侦查之眼提供范围为10米的视野，持续时间150秒。侦查之眼在被放置2秒后隐形，可承受5次攻击，最多储能2次，每180秒恢复一个储能。",
+  "short_desc_en": null,
+  "icon": "icon_item_empty",
+  "tier": 2,
+  "cost_a": null,
+  "cost_b": null,
+  "bonuses": [],
+  "active_variables": [
+   {
+    "name": "Charges",
+    "base": 2.0,
+    "per_rank": 0.0,
+    "overdrive": 0.0,
+    "cp_ratio": 0.0,
+    "wp_ratio": 0.0,
+    "alt_ratio": 0.0,
+    "bonus_as_ratio": 0.0,
+    "clamp": 0.0,
+    "stat_label_id": 201,
+    "stat_label": null,
+    "unit_type": "flat_int",
+    "meta_raw": [
+     201,
+     1,
+     3,
+     0
+    ],
+    "off": 752
+   },
+   {
+    "name": "Cooldown",
+    "base": 150.0,
+    "per_rank": 0.0,
+    "overdrive": 0.0,
+    "cp_ratio": 0.0,
+    "wp_ratio": 0.0,
+    "alt_ratio": 0.0,
+    "bonus_as_ratio": 0.0,
+    "clamp": 0.0,
+    "stat_label_id": 201,
+    "stat_label": null,
+    "unit_type": "seconds",
+    "meta_raw": [
+     201,
+     4,
+     3,
+     0
+    ],
+    "off": 816
+   },
+   {
+    "name": "Range",
+    "base": 7.5,
+    "per_rank": 0.0,
+    "overdrive": 0.0,
+    "cp_ratio": 0.0,
+    "wp_ratio": 0.0,
+    "alt_ratio": 0.0,
+    "bonus_as_ratio": 0.0,
+    "clamp": 0.0,
+    "stat_label_id": 201,
+    "stat_label": null,
+    "unit_type": "decimal",
+    "meta_raw": [
+     201,
+     3,
+     3,
+     0
+    ],
+    "off": 888
+   }
+  ],
+  "passive_variables": [
+   {
+    "label": "LIFESPAN",
+    "value": 150.0,
+    "extra_floats": [],
+    "off": 1088
+   },
+   {
+    "label": "INVIS_CHARGEUP_TIME",
+    "value": 2.0,
+    "extra_floats": [],
+    "off": 1144
+   }
+  ],
+  "components": [],
+  "buyable_in_stores": []
+ },
+ {
+  "id": "Item_VoidBattery",
+  "name_en": "Void Battery",
+  "name_zh": "虚空电池",
+  "name_key": "STORE_ITEM_ENERGY_2_NAME",
+  "desc_en": "",
+  "desc_zh": "",
+  "short_desc_en": null,
+  "icon": "icon_item_void_battery",
+  "tier": 2,
+  "cost_a": 400,
+  "cost_b": 350,
+  "bonuses": [
+   {
+    "stat_id": 2,
+    "stat": "ENERGY",
+    "value": 250.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   },
+   {
+    "stat_id": 3,
+    "stat": "ENERGY_REGEN",
+    "value": 3.0,
+    "layer": 0,
+    "field": 3,
+    "field_name": "pct"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [],
+  "components": [
+   "Item_EnergyBattery"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5",
+   "ItemStore_Tutorial3"
+  ]
+ },
+ {
+  "id": "Item_WarTreads",
+  "name_en": "War Treads",
+  "name_zh": "战靴",
+  "name_key": "STORE_ITEM_WAR_TREADS_NAME",
+  "desc_en": "Boots: +[MOVE] move speed (does not stack)\n\nPassive: Travel Boots\n\nActivate: Grant a sprint to all nearby teammates for [BASE_DURATION] ([Cooldown] cooldown).",
+  "desc_zh": "靴类：+[MOVE]移动速度。（靴类效果无法叠加）\n\n被动：旅行靴 \n\n激活：周围的队友都可获得冲刺效果，持续[BASE_DURATION]（冷却时间[Cooldown]）",
+  "short_desc_en": null,
+  "icon": "icon_item_war_treads",
+  "tier": 3,
+  "cost_a": 300,
+  "cost_b": 800,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 400.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   }
+  ],
+  "active_variables": [
+   {
+    "name": "Cooldown",
+    "base": 60.0,
+    "per_rank": 0.0,
+    "overdrive": 0.0,
+    "cp_ratio": 0.0,
+    "wp_ratio": 0.0,
+    "alt_ratio": 0.0,
+    "bonus_as_ratio": 0.0,
+    "clamp": 0.0,
+    "stat_label_id": 201,
+    "stat_label": null,
+    "unit_type": "seconds",
+    "meta_raw": [
+     201,
+     4,
+     3,
+     0
+    ],
+    "off": 936
+   }
+  ],
+  "passive_variables": [
+   {
+    "label": "SPEED",
+    "value": 3.0,
+    "extra_floats": [],
+    "off": 1072
+   },
+   {
+    "label": "BASE_DURATION",
+    "value": 3.0,
+    "extra_floats": [],
+    "off": 1120
+   },
+   {
+    "label": "RANGE",
+    "value": 12.0,
+    "extra_floats": [],
+    "off": 1240
+   },
+   {
+    "label": "MOVE",
+    "value": 0.5,
+    "extra_floats": [],
+    "off": 1352
+   },
+   {
+    "label": "TRAVEL",
+    "value": 0.5,
+    "extra_floats": [],
+    "off": 1400
+   }
+  ],
+  "components": [
+   "Item_Dragonheart",
+   "Item_TravelBoots"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_Warmail",
+  "name_en": "Warmail",
+  "name_zh": "龙鳞盔甲",
+  "name_key": "STORE_ITEM_WARMAIL_NAME",
+  "desc_en": "",
+  "desc_zh": "",
+  "short_desc_en": null,
+  "icon": "icon_item_warmage_mail",
+  "tier": 2,
+  "cost_a": 200,
+  "cost_b": 400,
+  "bonuses": [
+   {
+    "stat_id": 7,
+    "stat": "ARMOR",
+    "value": 30.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   },
+   {
+    "stat_id": 8,
+    "stat": "SHIELD",
+    "value": 30.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [
+   {
+    "label": "SLICE_LOW",
+    "value": 0.12,
+    "extra_floats": [],
+    "off": 848
+   },
+   {
+    "label": "SLICE_HIGH",
+    "value": 0.12,
+    "extra_floats": [],
+    "off": 904
+   },
+   {
+    "label": "VAMP",
+    "value": 0.5,
+    "extra_floats": [],
+    "off": 960
+   },
+   {
+    "label": "MAX",
+    "value": 300.0,
+    "extra_floats": [],
+    "off": 1008
+   },
+   {
+    "label": "COOLDOWN",
+    "value": 1.5,
+    "extra_floats": [],
+    "off": 1056
+   }
+  ],
+  "components": [
+   "Item_LightArmor",
+   "Item_LightShield"
+  ],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ },
+ {
+  "id": "Item_WeaponBlade",
+  "name_en": "Weapon Blade",
+  "name_zh": "尖刀",
+  "name_key": "STORE_ITEM_WEAPON_1_NAME",
+  "desc_en": "",
+  "desc_zh": "",
+  "short_desc_en": null,
+  "icon": "icon_item_weapon_blade",
+  "tier": 1,
+  "cost_a": 300,
+  "cost_b": 150,
+  "bonuses": [
+   {
+    "stat_id": 4,
+    "stat": "WEAPON_POWER",
+    "value": 10.0,
+    "layer": 0,
+    "field": 1,
+    "field_name": "flat"
+   }
+  ],
+  "active_variables": [],
+  "passive_variables": [],
+  "components": [],
+  "buyable_in_stores": [
+   "ItemStore_Blitz_3v3_Revamp",
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5",
+   "ItemStore_Tutorial2"
+  ]
+ },
+ {
+  "id": "Item_WeaponInfusion",
+  "name_en": "Weapon Infusion",
+  "name_zh": "物理增强溶剂",
+  "name_key": "STORE_ITEM_CRISIS_WEAPON_NAME",
+  "desc_en": "Consume: Temporarily gain [WEAPON_MIN]-[WEAPON_MAX] weapon power, [ATTACKSPEED_MIN]-[ATTACKSPEED_MAX] attack speed, and [ARMOR_MIN]-[ARMOR_MAX] armor & shield based on your level. Last [DURATION]. Can only have one infusion at a time.",
+  "desc_zh": "消耗：基于你的等级，暂时获得[WEAPON_MIN]-[WEAPON_MAX]物理强度，[ATTACKSPEED_MIN]-[ATTACKSPEED_MAX]攻击速度，[ARMOR_MIN]-[ARMOR_MAX]护甲和魔法抗性。持续[DURATION]。每次仅能有一种溶剂生效。",
+  "short_desc_en": null,
+  "icon": "icon_item_weapon_infusion",
+  "tier": 3,
+  "cost_a": 500,
+  "cost_b": 250,
+  "bonuses": [],
+  "active_variables": [
+   {
+    "name": "Cooldown",
+    "base": 0.0,
+    "per_rank": 0.0,
+    "overdrive": 0.0,
+    "cp_ratio": 0.0,
+    "wp_ratio": 0.0,
+    "alt_ratio": 0.0,
+    "bonus_as_ratio": 0.0,
+    "clamp": 0.0,
+    "stat_label_id": 201,
+    "stat_label": null,
+    "unit_type": "seconds",
+    "meta_raw": [
+     201,
+     4,
+     3,
+     0
+    ],
+    "off": 760
+   }
+  ],
+  "passive_variables": [
+   {
+    "label": "TIME",
+    "value": 2.5,
+    "extra_floats": [],
+    "off": 920
+   },
+   {
+    "label": "WEAPON_MIN",
+    "value": 20.0,
+    "extra_floats": [],
+    "off": 968
+   },
+   {
+    "label": "WEAPON_MAX",
+    "value": 40.0,
+    "extra_floats": [],
+    "off": 1024
+   },
+   {
+    "label": "ATTACKSPEED_MIN",
+    "value": 0.15,
+    "extra_floats": [],
+    "off": 1080
+   },
+   {
+    "label": "ATTACKSPEED_MAX",
+    "value": 0.35,
+    "extra_floats": [],
+    "off": 1136
+   },
+   {
+    "label": "ARMOR_MIN",
+    "value": 10.0,
+    "extra_floats": [],
+    "off": 1192
+   },
+   {
+    "label": "ARMOR_MAX",
+    "value": 20.0,
+    "extra_floats": [],
+    "off": 1248
+   },
+   {
+    "label": "SHIELD_MIN",
+    "value": 10.0,
+    "extra_floats": [],
+    "off": 1304
+   },
+   {
+    "label": "SHIELD_MAX",
+    "value": 20.0,
+    "extra_floats": [],
+    "off": 1360
+   },
+   {
+    "label": "DURATION",
+    "value": 150.0,
+    "extra_floats": [],
+    "off": 1416
+   }
+  ],
+  "components": [],
+  "buyable_in_stores": [
+   "ItemStore_Standard_3v3",
+   "ItemStore_Standard_5v5"
+  ]
+ }
+]

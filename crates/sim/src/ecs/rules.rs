@@ -1569,17 +1569,13 @@ mod armory_tests {
 #[cfg(test)]
 mod phase_cost {
     use super::*;
-    use std::{hint::black_box, path::Path, time::Instant};
+    use std::{hint::black_box, time::Instant};
 
     #[test]
-    #[ignore = "release microbenchmark with original delivery and supplemental data"]
+    #[ignore = "release microbenchmark"]
     fn effect_phase_cost() {
-        let data = GameData::load_with_extra(
-            std::env::var_os("HALCYON_DELIVERY").unwrap(),
-            Some(Path::new(&std::env::var_os("HALCYON_DATA_EXTRA").unwrap())),
-        )
-        .unwrap();
-        let mut w = crate::heroes::native::effects_replay::field_replay_world(&data);
+        let data = GameData::builtin();
+        let mut w = crate::heroes::native::effects_replay::field_replay_world(data);
         for i in 0..w.entities.len().min(6) {
             let a = &mut w.entities[i];
             a.position = Position {

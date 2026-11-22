@@ -1,4 +1,4 @@
-//! Read the separately supplied 4.13.4 delivery. Unknown fields retain their original names and values.
+//! Embedded CE 4.13.4 game data and typed lookup indexes. Unknown fields retain their original names and values.
 mod ability_parameter;
 pub use ability_parameter::{AbilityParameter, DamageOperand, ModeledTalent, TalentParameter};
 pub mod ability_profiles;
@@ -16,11 +16,11 @@ pub use ability_slots::{
     all_hero_ability_slots, lookup_hero_ability_slots, lookup_hero_ability_slots_by_id,
     lookup_hero_ability_slots_by_raw,
 };
+mod assets;
 pub mod combat_content;
 pub use combat_content::TalentRarity;
 mod difficulty;
 mod entity_template;
-mod extra;
 mod item_bonuses;
 pub mod items;
 mod native_maps;
@@ -43,9 +43,8 @@ mod talent_buffs;
 mod unit_rewards;
 pub use difficulty::{BotDifficulty, BotDifficultyExt, bot_difficulty_rules_digest};
 pub use entity_template::EntityTemplate;
-pub use extra::ExtraData;
-pub use halcyon_types::TalentLevels;
 pub use halcyon_types::ce::{KnownQueue, NativeMode};
+pub use halcyon_types::{RULES_VERSION, TalentLevels};
 pub use talent_buffs::{
     hero_talent_slot_is_reversed, talent_buff_by_name, talent_buff_definition, talent_buff_name,
     talent_component_hash,
@@ -280,8 +279,11 @@ pub fn three_per_side_map(mode: &str) -> bool {
 
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, fs, io, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+    sync::{Arc, OnceLock},
+};
 
 #[derive(Debug, Deserialize)]
 pub struct Unit {
@@ -303,7 +305,7 @@ pub struct Unit {
     pub other: BTreeMap<String, Value>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct Item {
     pub id: String,
     pub name: String,
@@ -321,9 +323,8 @@ pub struct ManifestEntry {
     pub path: String,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct GameData {
-    pub extra: ExtraData,
     pub units: Vec<Unit>,
     pub items: Vec<Item>,
     pub manifest: Vec<ManifestEntry>,
@@ -331,60 +332,87 @@ pub struct GameData {
     pub official_rules: Value,
     pub abilities: Vec<Value>,
     pub combat_constants: Value,
-    pub content_digest: String,
     pub hero_names: Vec<String>,
     pub skin_names: Vec<String>,
+    pub(crate) references: Option<reference::References>,
+    pub(crate) native_maps: Option<NativeMaps>,
+    pub(crate) solo_lane_rewards: Option<SoloLaneRewards>,
+    pub(crate) item_bonuses: item_bonuses::ItemBonuses,
+    pub(crate) skins: Option<skins::SkinIndex>,
+    pub(crate) combat: combat_content::CombatContent,
+    pub(crate) item_catalog: Option<items::ItemCatalog>,
 }
 impl GameData {
-    pub fn references(&self) -> Option<&reference::References> {
-        self.extra.references.as_ref()
-    }
-    pub fn load(dir: impl AsRef<Path>) -> io::Result<Self> {
-        Self::load_with_extra(dir, None)
+    /// Returns the lazily parsed singleton built from the repository's embedded CE 4.13.4 assets.
+    pub fn builtin() -> &'static Arc<Self> {
+        static BUILTIN: OnceLock<Arc<GameData>> = OnceLock::new();
+        BUILTIN.get_or_init(|| {
+            Arc::new(
+                Self::load_builtin().expect("embedded built-in CE 4.13.4 game data must be valid"),
+            )
+        })
     }
 
-    pub fn load_with_extra(dir: impl AsRef<Path>, extra: Option<&Path>) -> io::Result<Self> {
-        let dir = dir.as_ref();
-        let mut hash = Sha256::new();
-        let mut catalog = read_catalog(dir, &mut hash)?;
+    fn load_builtin() -> io::Result<Self> {
+        let catalog = parse_catalog(assets::CATALOG)?;
+        let references = reference::References::load_builtin()?;
+        let mut combat = combat_content::CombatContent::load_builtin()?;
+        combat.resolve_tooltip_operands(&references);
+        let item_catalog = items::ItemCatalog::load_builtin()?;
+        let solo_lane_rewards = SoloLaneRewards::from_rows(combat.units())?;
+        let item_bonuses = item_bonuses::ItemBonuses::from_catalog(&item_catalog)?;
+        let native_maps = NativeMaps::load_builtin()?;
+        let mut opt_catalog = Some(catalog);
+        let skins = skins::SkinIndex::load_builtin(&mut opt_catalog)?;
+        let mut catalog = opt_catalog.unwrap_or_default();
         Ok(Self {
-            units: read(dir, "units.json", &mut hash)?,
-            items: read(dir, "items.json", &mut hash)?,
-            manifest: read(dir, "entity_manifest.json", &mut hash)?,
-            rules: read(dir, "rules.json", &mut hash)?,
-            official_rules: read(dir, "official_rules.json", &mut hash)?,
-            abilities: read(dir, "ability_raw.json", &mut hash)?,
-            combat_constants: read(dir, "combat_constants.json", &mut hash)?,
-            extra: match extra {
-                Some(dir) => ExtraData::load(dir, &mut hash, &mut catalog)?,
-                None => ExtraData::default(),
-            },
-            hero_names: catalog
-                .as_mut()
-                .map(|c| std::mem::take(&mut c.heroes))
-                .unwrap_or_default(),
-            skin_names: catalog.map(|c| c.skins).unwrap_or_default(),
-            content_digest: format!("{:x}", hash.finalize()),
+            units: parse_json(assets::UNITS, "delivery/units.json")?,
+            items: parse_json(assets::ITEMS, "delivery/items.json")?,
+            manifest: parse_json(assets::ENTITY_MANIFEST, "delivery/entity_manifest.json")?,
+            rules: parse_json(assets::RULES, "delivery/rules.json")?,
+            official_rules: parse_json(assets::OFFICIAL_RULES, "delivery/official_rules.json")?,
+            abilities: parse_json(assets::ABILITY_RAW, "delivery/ability_raw.json")?,
+            combat_constants: parse_json(
+                assets::COMBAT_CONSTANTS,
+                "delivery/combat_constants.json",
+            )?,
+            hero_names: std::mem::take(&mut catalog.heroes),
+            skin_names: catalog.skins,
+            references: Some(references),
+            native_maps: Some(native_maps),
+            solo_lane_rewards: Some(solo_lane_rewards),
+            item_bonuses,
+            skins: Some(skins),
+            combat,
+            item_catalog: Some(item_catalog),
         })
+    }
+
+    pub fn references(&self) -> Option<&reference::References> {
+        self.references.as_ref()
     }
     /// Borrows an unambiguous rank table. Lookups preserve the hero and ability IDs.
     pub fn ability_ranks(&self, hero: &str, ability: &str, variable: &str) -> Option<&[f32]> {
-        self.extra.ranks(hero, ability, variable)
+        self.combat
+            .ability(hero, ability)?
+            .variable(variable)?
+            .ranks
+            .as_deref()
     }
     pub fn item_catalog(&self) -> Option<&items::ItemCatalog> {
-        self.extra.items.as_ref()
+        self.item_catalog.as_ref()
     }
-    pub fn standard_5v5_items(&self) -> Option<&std::collections::BTreeSet<String>> {
-        self.extra.standard_five()
+    pub fn standard_5v5_items(&self) -> Option<&BTreeSet<String>> {
+        self.item_catalog.as_ref().map(|i| i.standard_five())
     }
     pub fn supplemental_item_bonus(&self, item: &str, stat: u8) -> Option<f32> {
-        self.extra.item_bonuses.get(item, stat)
+        self.item_bonuses.get(item, stat)
     }
     pub fn unit(&self, name: &str) -> Option<&Unit> {
         self.units.iter().find(|v| v.name == name)
     }
     pub fn native_maps(&self) -> Option<&NativeMaps> {
-        self.extra.native_maps.as_ref()
+        self.native_maps.as_ref()
     }
     pub fn type_id(&self, name: &str) -> Option<u16> {
         self.manifest
@@ -394,52 +422,29 @@ impl GameData {
     }
 }
 
-fn read<T: DeserializeOwned>(dir: &Path, name: &str, hash: &mut Sha256) -> io::Result<T> {
-    let path = dir.join(name);
-    let bytes = fs::read(&path)
-        .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
-    hash.update(name.as_bytes());
-    hash.update((bytes.len() as u64).to_be_bytes());
-    hash.update(&bytes);
-    serde_json::from_slice(&bytes).map_err(|e| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("{}: {e}", path.display()),
-        )
-    })
+pub(crate) fn parse_json<T: DeserializeOwned>(bytes: &[u8], name: &str) -> io::Result<T> {
+    serde_json::from_slice(bytes)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{name}: {e}")))
 }
 
 #[derive(Default)]
-struct DraftCatalog {
-    heroes: Vec<String>,
-    skins: Vec<String>,
+pub(crate) struct DraftCatalog {
+    pub(crate) heroes: Vec<String>,
+    pub(crate) skins: Vec<String>,
 }
 
-fn read_catalog(dir: &Path, hash: &mut Sha256) -> io::Result<Option<DraftCatalog>> {
-    use std::io::BufReader;
-    let names: Vec<String> = match fs::File::open(dir.join("catalog.json")) {
-        Ok(file) => serde_json::from_reader(BufReader::new(file))?,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            match fs::File::open(dir.join("../match_decoded.jsonl")) {
-                Ok(file) => catalog_from_trace(BufReader::new(file))?,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-                Err(e) => return Err(e),
-            }
-        }
-        Err(e) => return Err(e),
-    };
+pub(crate) fn parse_catalog(bytes: &[u8]) -> io::Result<DraftCatalog> {
+    let names: Vec<String> = parse_json(bytes, "delivery/catalog.json")?;
     let mut catalog = DraftCatalog::default();
     for name in names {
         validate_name(&name)?;
-        hash.update([0x04, 0x53, name.len() as u8]);
-        hash.update(name.as_bytes());
         if let Some(hero) = name.strip_prefix('*').and_then(|s| s.strip_suffix('*')) {
             catalog.heroes.push(hero.to_owned())
         } else {
             catalog.skins.push(name)
         }
     }
-    Ok(Some(catalog))
+    Ok(catalog)
 }
 
 fn validate_name(name: &str) -> io::Result<()> {

@@ -24,14 +24,7 @@ fn arm_hero_for_fast_clear(world: &mut World) {
 }
 
 fn test_data() -> Option<Arc<GameData>> {
-    let delivery = std::env::var_os("HALCYON_DELIVERY")?;
-    let extra = std::env::var_os("HALCYON_DATA_EXTRA");
-    GameData::load_with_extra(
-        std::path::Path::new(&delivery),
-        extra.as_deref().map(std::path::Path::new),
-    )
-    .ok()
-    .map(Arc::new)
+    Some(Arc::clone(GameData::builtin()))
 }
 
 fn drain_delivery(rx: &mut mpsc::Receiver<Delivery>) -> Vec<Message> {

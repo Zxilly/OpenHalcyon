@@ -1,0 +1,2006 @@
+[
+ {
+  "opcode_dec": 0,
+  "opcode_hex": "0x0000",
+  "vgr_name": null,
+  "directions": [
+   "C->S",
+   "S->C"
+  ],
+  "count_aral_3matches": 1001,
+  "count_vgr_5v5": 0,
+  "observed_sizes": {
+   "8": 1001
+  },
+  "read_side_tag": {
+   "size": null,
+   "reader": "0x842840",
+   "notes": "opcode 0 -> default branch of 0x82b85c: sub_842840(BE float32 at payload+2, clock sync). No fixed struct; body 4B => block 8B."
+  },
+  "sample_hex": "00004269511c0000"
+ },
+ {
+  "opcode_dec": 5,
+  "opcode_hex": "0x0005",
+  "vgr_name": null,
+  "directions": [
+   "C->S"
+  ],
+  "count_aral_3matches": 3,
+  "count_vgr_5v5": 0,
+  "observed_sizes": {
+   "134": 3
+  },
+  "read_side_tag": {
+   "size": 136,
+   "reader": null,
+   "notes": "HANDSHAKE opcode. Block = [u16 BE 0x0086 = payload_len 134][u16 BE 0x0005][132B body: GS address ASCII, NUL padded, last 4 bytes BE string length]. Writer sub_828F20 (immediate 0x05008600). Read side: falls in `default` and is silently ignored. The 0x0086 seen on the wire is the LENGTH field, not a tag."
+  },
+  "sample_hex": "00053139322e3136382e36342e3100000000000000000000000000000000000000000000000000000000000000000000"
+ },
+ {
+  "opcode_dec": 6,
+  "opcode_hex": "0x0006",
+  "vgr_name": null,
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 3,
+  "count_vgr_5v5": 0,
+  "observed_sizes": {
+   "3": 3
+  },
+  "read_side_tag": {
+   "size": 10,
+   "reader": "0x84273c",
+   "notes": "HEARTBEAT opcode -> default branch of 0x82b85c: v7==6 calls sub_84273C(1) then sub_828FD0(); no payload fields consumed. Wire [u16 len=8][u16 6][6B] = 10B (the observed 0x0008 is the length prefix)."
+  },
+  "sample_hex": "000600"
+ },
+ {
+  "opcode_dec": 1000,
+  "opcode_hex": "0x03E8",
+  "vgr_name": null,
+  "directions": [
+   "C->S",
+   "S->C"
+  ],
+  "count_aral_3matches": 18,
+  "count_vgr_5v5": 0,
+  "observed_sizes": {
+   "72": 18
+  },
+  "read_side_tag": null,
+  "sample_hex": "03e862363464316662392d383238372d343730322d626164342d32663737646439343164396100000000000000000000"
+ },
+ {
+  "opcode_dec": 1001,
+  "opcode_hex": "0x03E9",
+  "vgr_name": "GAME_SETUP",
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 3,
+  "count_vgr_5v5": 14,
+  "observed_sizes": {
+   "103": 14,
+   "104": 3
+  },
+  "read_side_tag": {
+   "size": 105,
+   "reader": "0x8292e4",
+   "notes": "fixed 101B body at payload+2 (block 105B = 2 len + 2 opcode + 101B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "03e9000005df000000010000ffff00000000030300000000000000000000000000002a47616d654d6f64655f4172616c"
+ },
+ {
+  "opcode_dec": 1002,
+  "opcode_hex": "0x03EA",
+  "vgr_name": null,
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 4,
+  "count_vgr_5v5": 0,
+  "observed_sizes": {
+   "8": 4
+  },
+  "read_side_tag": {
+   "size": 8,
+   "reader": "0xbec410",
+   "notes": "fixed 4B body at payload+2 (block 8B = 2 len + 2 opcode + 4B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "03ea000005df0000"
+ },
+ {
+  "opcode_dec": 1004,
+  "opcode_hex": "0x03EC",
+  "vgr_name": null,
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 1,
+  "count_vgr_5v5": 0,
+  "observed_sizes": {
+   "8": 1
+  },
+  "read_side_tag": {
+   "size": 8,
+   "reader": "0x82b05c",
+   "notes": "fixed 4B body at payload+2 (block 8B = 2 len + 2 opcode + 4B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "03ec000005df0000"
+ },
+ {
+  "opcode_dec": 1005,
+  "opcode_hex": "0x03ED",
+  "vgr_name": null,
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 8,
+  "count_vgr_5v5": 0,
+  "observed_sizes": {
+   "80": 8
+  },
+  "read_side_tag": {
+   "size": 76,
+   "reader": "0x8293e4",
+   "notes": "fixed 72B body at payload+2 (block 76B = 2 len + 2 opcode + 72B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "03ede7acace4b880e5908d00000000000000000000000000000000000000000000000000000000000000000000000000"
+ },
+ {
+  "opcode_dec": 1006,
+  "opcode_hex": "0x03EE",
+  "vgr_name": "PLAYER_INFO",
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 36,
+  "count_vgr_5v5": 150,
+  "observed_sizes": {
+   "218": 140,
+   "224": 46
+  },
+  "read_side_tag": {
+   "size": 220,
+   "reader": "0x8298c8",
+   "notes": "fixed 216B body at payload+2 (block 220B = 2 len + 2 opcode + 216B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "03ee54656d706f7261727920736b79616e64736f756c0000000000000000000000000000000000000000000000000000"
+ },
+ {
+  "opcode_dec": 1007,
+  "opcode_hex": "0x03EF",
+  "vgr_name": "TICK_SYNC_A",
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 3,
+  "count_vgr_5v5": 1,
+  "observed_sizes": {
+   "8": 4
+  },
+  "read_side_tag": {
+   "size": 4,
+   "reader": "0xc073e8",
+   "notes": "fixed 0B body at payload+2 (block 4B = 2 len + 2 opcode + 0B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "03ef000000000000"
+ },
+ {
+  "opcode_dec": 1009,
+  "opcode_hex": "0x03F1",
+  "vgr_name": "TICK_SYNC_C",
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 3,
+  "count_vgr_5v5": 1,
+  "observed_sizes": {
+   "8": 4
+  },
+  "read_side_tag": {
+   "size": 9,
+   "reader": "0xc01e48",
+   "notes": "fixed 5B body at payload+2 (block 9B = 2 len + 2 opcode + 5B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "03f1000000020000"
+ },
+ {
+  "opcode_dec": 1010,
+  "opcode_hex": "0x03F2",
+  "vgr_name": "SNAPSHOT",
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 626,
+  "count_vgr_5v5": 1423,
+  "observed_sizes": {
+   "124": 1208,
+   "128": 841
+  },
+  "read_side_tag": {
+   "size": 126,
+   "reader": "0x828854",
+   "notes": "fixed 122B body at payload+2 (block 126B = 2 len + 2 opcode + 122B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "03f20000012cc10b41da000007df41887ae1000000003ff70a3dbf80000000000000b33bbd2e455ac000455ac0000000"
+ },
+ {
+  "opcode_dec": 1011,
+  "opcode_hex": "0x03F3",
+  "vgr_name": "ENTITY_SPAWN",
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 18,
+  "count_vgr_5v5": 140,
+  "observed_sizes": {
+   "748": 130,
+   "752": 28
+  },
+  "read_side_tag": {
+   "size": 750,
+   "reader": "0x828a10",
+   "notes": "fixed 746B body at payload+2 (block 750B = 2 len + 2 opcode + 746B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "03f3000001130be3631a000005e100000002ffff42a670a43fe381c23f3851ecbf7fef3b00000000bcb94fa344a57d71"
+ },
+ {
+  "opcode_dec": 1012,
+  "opcode_hex": "0x03F4",
+  "vgr_name": null,
+  "directions": [
+   "C->S"
+  ],
+  "count_aral_3matches": 33,
+  "count_vgr_5v5": 0,
+  "observed_sizes": {
+   "16": 33
+  },
+  "read_side_tag": {
+   "size": null,
+   "reader": null,
+   "notes": "explicitly ignored no-op in 0x82b85c (case body is empty / `return result;`): payload is never inspected, the block is skipped using the u16 length prefix only"
+  },
+  "sample_hex": "03f4c2941e56c02f1aca000000000000"
+ },
+ {
+  "opcode_dec": 1013,
+  "opcode_hex": "0x03F5",
+  "vgr_name": null,
+  "directions": [
+   "C->S"
+  ],
+  "count_aral_3matches": 22,
+  "count_vgr_5v5": 0,
+  "observed_sizes": {
+   "16": 22
+  },
+  "read_side_tag": {
+   "size": null,
+   "reader": null,
+   "notes": "explicitly ignored no-op in 0x82b85c (case body is empty / `return result;`): payload is never inspected, the block is skipped using the u16 length prefix only"
+  },
+  "sample_hex": "03f5c28fb5bfc0330fa1000000000000"
+ },
+ {
+  "opcode_dec": 1016,
+  "opcode_hex": "0x03F8",
+  "vgr_name": "ENTITY_FLOAT",
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 16401,
+  "count_vgr_5v5": 4397,
+  "observed_sizes": {
+   "16": 20446,
+   "11": 352
+  },
+  "read_side_tag": {
+   "size": 13,
+   "reader": "0x827bcc",
+   "notes": "fixed 9B body at payload+2 (block 13B = 2 len + 2 opcode + 9B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "03f816c280428f4129eb850000000000"
+ },
+ {
+  "opcode_dec": 1017,
+  "opcode_hex": "0x03F9",
+  "vgr_name": "ENTITY_ACT2",
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 1087,
+  "count_vgr_5v5": 24,
+  "observed_sizes": {
+   "16": 1111
+  },
+  "read_side_tag": {
+   "size": 18,
+   "reader": "0x827c40",
+   "notes": "fixed 14B body at payload+2 (block 18B = 2 len + 2 opcode + 14B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "03f915c12efec13d192e1f3fad1f6401"
+ },
+ {
+  "opcode_dec": 1018,
+  "opcode_hex": "0x03FA",
+  "vgr_name": "EXT_1018",
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 767,
+  "count_vgr_5v5": 48,
+  "observed_sizes": {
+   "24": 815
+  },
+  "read_side_tag": {
+   "size": 24,
+   "reader": "0x827db8",
+   "notes": "fixed 20B body at payload+2 (block 24B = 2 len + 2 opcode + 20B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "03fa000005dc000005e1c10d15123d192e1f4080b1420000"
+ },
+ {
+  "opcode_dec": 1019,
+  "opcode_hex": "0x03FB",
+  "vgr_name": "EXT_1019",
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 882,
+  "count_vgr_5v5": 34,
+  "observed_sizes": {
+   "24": 916
+  },
+  "read_side_tag": {
+   "size": 21,
+   "reader": "0x827cc0",
+   "notes": "fixed 17B body at payload+2 (block 21B = 2 len + 2 opcode + 17B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "03fb000005dcc1136ce73d192e1f408c8105000000000000"
+ },
+ {
+  "opcode_dec": 1026,
+  "opcode_hex": "0x0402",
+  "vgr_name": null,
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 25,
+  "count_vgr_5v5": 0,
+  "observed_sizes": {
+   "24": 25
+  },
+  "read_side_tag": {
+   "size": 20,
+   "reader": "0xbfee84",
+   "notes": "fixed 16B body at payload+2 (block 20B = 2 len + 2 opcode + 16B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "0402000005df412000004029ae8500000001000000000000"
+ },
+ {
+  "opcode_dec": 1027,
+  "opcode_hex": "0x0403",
+  "vgr_name": "UNK_0403",
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 312,
+  "count_vgr_5v5": 11,
+  "observed_sizes": {
+   "24": 323
+  },
+  "read_side_tag": {
+   "size": 25,
+   "reader": "0x8280dc",
+   "notes": "fixed 21B body at payload+2 (block 25B = 2 len + 2 opcode + 21B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "0403000005dd41800000c033516e3d192e1f4033dfb10000"
+ },
+ {
+  "opcode_dec": 1030,
+  "opcode_hex": "0x0406",
+  "vgr_name": "UNK_0406",
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 25,
+  "count_vgr_5v5": 10,
+  "observed_sizes": {
+   "40": 35
+  },
+  "read_side_tag": {
+   "size": 36,
+   "reader": "0x828254",
+   "notes": "fixed 32B body at payload+2 (block 36B = 2 len + 2 opcode + 32B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "0406000012cf0000000000000000000005de3e3270a0bfbf3fab3d192e1f4111239a000000000000"
+ },
+ {
+  "opcode_dec": 1031,
+  "opcode_hex": "0x0407",
+  "vgr_name": "UNK_0407",
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 25,
+  "count_vgr_5v5": 4,
+  "observed_sizes": {
+   "24": 29
+  },
+  "read_side_tag": {
+   "size": 20,
+   "reader": "0x8282e0",
+   "notes": "fixed 16B body at payload+2 (block 20B = 2 len + 2 opcode + 16B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "0407000012cfc0f412fb3f86630b40bc5d16000000000000"
+ },
+ {
+  "opcode_dec": 1033,
+  "opcode_hex": "0x0409",
+  "vgr_name": "UNK_0409",
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 32,
+  "count_vgr_5v5": 7,
+  "observed_sizes": {
+   "24": 39
+  },
+  "read_side_tag": {
+   "size": 21,
+   "reader": "0x8283c4",
+   "notes": "fixed 17B body at payload+2 (block 21B = 2 len + 2 opcode + 17B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "0409000005dcc29c5c293fa666663f6147ae010000000000"
+ },
+ {
+  "opcode_dec": 1035,
+  "opcode_hex": "0x040B",
+  "vgr_name": "UNK_040b",
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 516,
+  "count_vgr_5v5": 97,
+  "observed_sizes": {
+   "8": 613
+  },
+  "read_side_tag": {
+   "size": 8,
+   "reader": "0xc01f00",
+   "notes": "fixed 4B body at payload+2 (block 8B = 2 len + 2 opcode + 4B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "040b000012950000"
+ },
+ {
+  "opcode_dec": 1037,
+  "opcode_hex": "0x040D",
+  "vgr_name": "EXT_1037",
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 1609,
+  "count_vgr_5v5": 854,
+  "observed_sizes": {
+   "24": 2463
+  },
+  "read_side_tag": {
+   "size": 21,
+   "reader": "0x829d78",
+   "notes": "fixed 17B body at payload+2 (block 21B = 2 len + 2 opcode + 17B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "040d000012f2005dd10c42780000004f1a1a170000000000"
+ },
+ {
+  "opcode_dec": 1038,
+  "opcode_hex": "0x040E",
+  "vgr_name": "UNK_040e",
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 237,
+  "count_vgr_5v5": 15,
+  "observed_sizes": {
+   "32": 252
+  },
+  "read_side_tag": {
+   "size": 32,
+   "reader": "0x829df4",
+   "notes": "fixed 28B body at payload+2 (block 32B = 2 len + 2 opcode + 28B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "040e000012696f486deec0e83716000000004020681000000000008414140000"
+ },
+ {
+  "opcode_dec": 1039,
+  "opcode_hex": "0x040F",
+  "vgr_name": null,
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 49,
+  "count_vgr_5v5": 0,
+  "observed_sizes": {
+   "48": 49
+  },
+  "read_side_tag": {
+   "size": 48,
+   "reader": "0x829e80",
+   "notes": "fixed 44B body at payload+2 (block 48B = 2 len + 2 opcode + 44B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "040f000012623e3270a0c1136ce73d192e1f408c81053f7fff41bb9c5a623f7fffbbbb3ba39d00000000007d10100000"
+ },
+ {
+  "opcode_dec": 1040,
+  "opcode_hex": "0x0410",
+  "vgr_name": "UNK_0410",
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 204,
+  "count_vgr_5v5": 3,
+  "observed_sizes": {
+   "24": 207
+  },
+  "read_side_tag": {
+   "size": 21,
+   "reader": "0x829f2c",
+   "notes": "fixed 17B body at payload+2 (block 21B = 2 len + 2 opcode + 17B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "041000001269c11384763fcb81c33fa77f4a010000000000"
+ },
+ {
+  "opcode_dec": 1042,
+  "opcode_hex": "0x0412",
+  "vgr_name": null,
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 452,
+  "count_vgr_5v5": 0,
+  "observed_sizes": {
+   "16": 452
+  },
+  "read_side_tag": {
+   "size": null,
+   "reader": null,
+   "notes": "explicitly ignored no-op in 0x82b85c (case body is empty / `return result;`): payload is never inspected, the block is skipped using the u16 length prefix only"
+  },
+  "sample_hex": "0412bf68f2703bbb47d8408bbe3f0300"
+ },
+ {
+  "opcode_dec": 1044,
+  "opcode_hex": "0x0414",
+  "vgr_name": null,
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 12,
+  "count_vgr_5v5": 0,
+  "observed_sizes": {
+   "8": 12
+  },
+  "read_side_tag": {
+   "size": null,
+   "reader": null,
+   "notes": "explicitly ignored no-op in 0x82b85c (case body is empty / `return result;`): payload is never inspected, the block is skipped using the u16 length prefix only"
+  },
+  "sample_hex": "0414080100000000"
+ },
+ {
+  "opcode_dec": 1045,
+  "opcode_hex": "0x0415",
+  "vgr_name": "UNK_0415",
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 3340,
+  "count_vgr_5v5": 1693,
+  "observed_sizes": {
+   "16": 5033
+  },
+  "read_side_tag": {
+   "size": 13,
+   "reader": "0x82852c",
+   "notes": "fixed 9B body at payload+2 (block 13B = 2 len + 2 opcode + 9B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "0415000005dc000005e10e0000000000"
+ },
+ {
+  "opcode_dec": 1046,
+  "opcode_hex": "0x0416",
+  "vgr_name": "UNK_0416",
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 508,
+  "count_vgr_5v5": 21,
+  "observed_sizes": {
+   "24": 529
+  },
+  "read_side_tag": {
+   "size": 21,
+   "reader": "0x8285bc",
+   "notes": "fixed 17B body at payload+2 (block 21B = 2 len + 2 opcode + 17B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "0416000005dcbf68f2703bbb47d8408bbe3f030000000000"
+ },
+ {
+  "opcode_dec": 1049,
+  "opcode_hex": "0x0419",
+  "vgr_name": "UNK_0419",
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 12,
+  "count_vgr_5v5": 1,
+  "observed_sizes": {
+   "32": 13
+  },
+  "read_side_tag": {
+   "size": 28,
+   "reader": "0x82870c",
+   "notes": "fixed 24B body at payload+2 (block 28B = 2 len + 2 opcode + 24B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "0419e91e17d5000005e1bf25c8b83d192e1f412a1201c0485500000000000000"
+ },
+ {
+  "opcode_dec": 1050,
+  "opcode_hex": "0x041A",
+  "vgr_name": "UNK_041a",
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 180,
+  "count_vgr_5v5": 195,
+  "observed_sizes": {
+   "16": 375
+  },
+  "read_side_tag": {
+   "size": 17,
+   "reader": "0xc05dec",
+   "notes": "fixed 13B body at payload+2 (block 17B = 2 len + 2 opcode + 13B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "041a000005e100000008000000030000"
+ },
+ {
+  "opcode_dec": 1051,
+  "opcode_hex": "0x041B",
+  "vgr_name": "UNK_041b",
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 79,
+  "count_vgr_5v5": 234,
+  "observed_sizes": {
+   "16": 313
+  },
+  "read_side_tag": {
+   "size": 12,
+   "reader": "0xc00ad0",
+   "notes": "fixed 8B body at payload+2 (block 12B = 2 len + 2 opcode + 8B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "041b000005dc00000008000000000000"
+ },
+ {
+  "opcode_dec": 1052,
+  "opcode_hex": "0x041C",
+  "vgr_name": "UNK_041c",
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 2747,
+  "count_vgr_5v5": 153,
+  "observed_sizes": {
+   "24": 2900
+  },
+  "read_side_tag": {
+   "size": 19,
+   "reader": "0x829fac",
+   "notes": "fixed 15B body at payload+2 (block 19B = 2 len + 2 opcode + 15B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "041c000005e1ffffffff43c8000015000100000000000000"
+ },
+ {
+  "opcode_dec": 1053,
+  "opcode_hex": "0x041D",
+  "vgr_name": "ENTITY_STAT",
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 51485,
+  "count_vgr_5v5": 10116,
+  "observed_sizes": {
+   "16": 61601
+  },
+  "read_side_tag": {
+   "size": 16,
+   "reader": "0x82a024",
+   "notes": "fixed 12B body at payload+2 (block 16B = 2 len + 2 opcode + 12B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "041d000005e140200000030001000000"
+ },
+ {
+  "opcode_dec": 1054,
+  "opcode_hex": "0x041E",
+  "vgr_name": "UNK_041e",
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 7167,
+  "count_vgr_5v5": 1735,
+  "observed_sizes": {
+   "24": 8902
+  },
+  "read_side_tag": {
+   "size": 20,
+   "reader": "0x82a0bc",
+   "notes": "fixed 16B body at payload+2 (block 20B = 2 len + 2 opcode + 16B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "041e000005dc000005e0c358c1c9000a0100000000000000"
+ },
+ {
+  "opcode_dec": 1055,
+  "opcode_hex": "0x041F",
+  "vgr_name": "UNK_041f",
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 18,
+  "count_vgr_5v5": 6,
+  "observed_sizes": {
+   "16": 24
+  },
+  "read_side_tag": {
+   "size": 12,
+   "reader": "0xc04fa4",
+   "notes": "fixed 8B body at payload+2 (block 12B = 2 len + 2 opcode + 8B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "041ff53cc2dd00000000000000000000"
+ },
+ {
+  "opcode_dec": 1057,
+  "opcode_hex": "0x0421",
+  "vgr_name": null,
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 17,
+  "count_vgr_5v5": 0,
+  "observed_sizes": {
+   "32": 17
+  },
+  "read_side_tag": {
+   "size": 29,
+   "reader": "0x82a208",
+   "notes": "fixed 25B body at payload+2 (block 29B = 2 len + 2 opcode + 25B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "0421000012d4000005de000012cf40b00000bf800000c032bc40010000000000"
+ },
+ {
+  "opcode_dec": 1059,
+  "opcode_hex": "0x0423",
+  "vgr_name": null,
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 17,
+  "count_vgr_5v5": 0,
+  "observed_sizes": {
+   "8": 17
+  },
+  "read_side_tag": {
+   "size": 8,
+   "reader": "0xc01174",
+   "notes": "fixed 4B body at payload+2 (block 8B = 2 len + 2 opcode + 4B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "0423000012d40000"
+ },
+ {
+  "opcode_dec": 1060,
+  "opcode_hex": "0x0424",
+  "vgr_name": null,
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 958,
+  "count_vgr_5v5": 0,
+  "observed_sizes": {
+   "8": 958
+  },
+  "read_side_tag": {
+   "size": null,
+   "reader": null,
+   "notes": "explicitly ignored no-op in 0x82b85c (case body is empty / `return result;`): payload is never inspected, the block is skipped using the u16 length prefix only"
+  },
+  "sample_hex": "0424000007d70000"
+ },
+ {
+  "opcode_dec": 1064,
+  "opcode_hex": "0x0428",
+  "vgr_name": "UNK_0428",
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 885,
+  "count_vgr_5v5": 158,
+  "observed_sizes": {
+   "16": 1043
+  },
+  "read_side_tag": {
+   "size": 17,
+   "reader": "0xc04e08",
+   "notes": "fixed 13B body at payload+2 (block 17B = 2 len + 2 opcode + 13B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "0428000005dcd60c580b3e43ab360100"
+ },
+ {
+  "opcode_dec": 1067,
+  "opcode_hex": "0x042B",
+  "vgr_name": "ENTITY_STATE",
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 23178,
+  "count_vgr_5v5": 3999,
+  "observed_sizes": {
+   "16": 27177
+  },
+  "read_side_tag": {
+   "size": 12,
+   "reader": "0xc0542c",
+   "notes": "fixed 8B body at payload+2 (block 12B = 2 len + 2 opcode + 8B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "042b000011b900010000000000000000"
+ },
+ {
+  "opcode_dec": 1068,
+  "opcode_hex": "0x042C",
+  "vgr_name": "UNK_042c",
+  "directions": [],
+  "count_aral_3matches": 0,
+  "count_vgr_5v5": 248,
+  "observed_sizes": {
+   "8": 248
+  },
+  "read_side_tag": {
+   "size": 10,
+   "reader": "0x82aee0",
+   "notes": "fixed 6B body at payload+2 (block 10B = 2 len + 2 opcode + 6B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "042c000019b40000"
+ },
+ {
+  "opcode_dec": 1070,
+  "opcode_hex": "0x042E",
+  "vgr_name": null,
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 26764,
+  "count_vgr_5v5": 0,
+  "observed_sizes": {
+   "16": 26764
+  },
+  "read_side_tag": {
+   "size": 16,
+   "reader": "0x8284bc",
+   "notes": "fixed 12B body at payload+2 (block 16B = 2 len + 2 opcode + 12B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "042e000011b8c28e8f5c414ee1480000"
+ },
+ {
+  "opcode_dec": 1071,
+  "opcode_hex": "0x042F",
+  "vgr_name": "UNK_042f",
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 3,
+  "count_vgr_5v5": 1,
+  "observed_sizes": {
+   "8": 4
+  },
+  "read_side_tag": {
+   "size": 8,
+   "reader": "0xbfe6f0",
+   "notes": "fixed 4B body at payload+2 (block 8B = 2 len + 2 opcode + 4B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "042f000005dd0000"
+ },
+ {
+  "opcode_dec": 1072,
+  "opcode_hex": "0x0430",
+  "vgr_name": "UNK_0430",
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 464,
+  "count_vgr_5v5": 102,
+  "observed_sizes": {
+   "16": 566
+  },
+  "read_side_tag": {
+   "size": 12,
+   "reader": "0xbfe470",
+   "notes": "fixed 8B body at payload+2 (block 12B = 2 len + 2 opcode + 8B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "0430000011b8000005e0000000000000"
+ },
+ {
+  "opcode_dec": 1073,
+  "opcode_hex": "0x0431",
+  "vgr_name": "UNK_0431",
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 435,
+  "count_vgr_5v5": 91,
+  "observed_sizes": {
+   "8": 526
+  },
+  "read_side_tag": {
+   "size": 8,
+   "reader": "0xbfe30c",
+   "notes": "fixed 4B body at payload+2 (block 8B = 2 len + 2 opcode + 4B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "0431000011b80000"
+ },
+ {
+  "opcode_dec": 1074,
+  "opcode_hex": "0x0432",
+  "vgr_name": "UNK_0432",
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 28,
+  "count_vgr_5v5": 6,
+  "observed_sizes": {
+   "24": 34
+  },
+  "read_side_tag": {
+   "size": 20,
+   "reader": "0x8291ac",
+   "notes": "fixed 16B body at payload+2 (block 20B = 2 len + 2 opcode + 16B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "0432000005dcc29c5c293fa666663f6147ae000000000000"
+ },
+ {
+  "opcode_dec": 1075,
+  "opcode_hex": "0x0433",
+  "vgr_name": null,
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 41,
+  "count_vgr_5v5": 0,
+  "observed_sizes": {
+   "16": 41
+  },
+  "read_side_tag": {
+   "size": 12,
+   "reader": "0xc075fc",
+   "notes": "fixed 8B body at payload+2 (block 12B = 2 len + 2 opcode + 8B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "0433000005dc4157f562000000000000"
+ },
+ {
+  "opcode_dec": 1076,
+  "opcode_hex": "0x0434",
+  "vgr_name": "UNK_0434",
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 123,
+  "count_vgr_5v5": 9,
+  "observed_sizes": {
+   "16": 132
+  },
+  "read_side_tag": {
+   "size": 12,
+   "reader": "0xc03ef8",
+   "notes": "fixed 8B body at payload+2 (block 12B = 2 len + 2 opcode + 8B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "0434000005e100000001000000000000"
+ },
+ {
+  "opcode_dec": 1077,
+  "opcode_hex": "0x0435",
+  "vgr_name": null,
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 77,
+  "count_vgr_5v5": 0,
+  "observed_sizes": {
+   "32": 77
+  },
+  "read_side_tag": {
+   "size": 28,
+   "reader": "0x829d10",
+   "notes": "fixed 24B body at payload+2 (block 28B = 2 len + 2 opcode + 24B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "0435000005e1000005e1140be4b6ffffffffffffffffffffffff000000000000"
+ },
+ {
+  "opcode_dec": 1078,
+  "opcode_hex": "0x0436",
+  "vgr_name": null,
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 138,
+  "count_vgr_5v5": 0,
+  "observed_sizes": {
+   "8": 138
+  },
+  "read_side_tag": {
+   "size": null,
+   "reader": null,
+   "notes": "explicitly ignored no-op in 0x82b85c (case body is empty / `return result;`): payload is never inspected, the block is skipped using the u16 length prefix only"
+  },
+  "sample_hex": "0436000000000000"
+ },
+ {
+  "opcode_dec": 1080,
+  "opcode_hex": "0x0438",
+  "vgr_name": null,
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 2,
+  "count_vgr_5v5": 0,
+  "observed_sizes": {
+   "8": 2
+  },
+  "read_side_tag": {
+   "size": null,
+   "reader": null,
+   "notes": "explicitly ignored no-op in 0x82b85c (case body is empty / `return result;`): payload is never inspected, the block is skipped using the u16 length prefix only"
+  },
+  "sample_hex": "0438000005e10403"
+ },
+ {
+  "opcode_dec": 1081,
+  "opcode_hex": "0x0439",
+  "vgr_name": null,
+  "directions": [
+   "C->S",
+   "S->C"
+  ],
+  "count_aral_3matches": 147,
+  "count_vgr_5v5": 0,
+  "observed_sizes": {
+   "16": 147
+  },
+  "read_side_tag": {
+   "size": 12,
+   "reader": "0xc005bc",
+   "notes": "fixed 8B body at payload+2 (block 12B = 2 len + 2 opcode + 8B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "0439000005df000001f9000000000000"
+ },
+ {
+  "opcode_dec": 1082,
+  "opcode_hex": "0x043A",
+  "vgr_name": "UNK_043a",
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 138,
+  "count_vgr_5v5": 18,
+  "observed_sizes": {
+   "16": 156
+  },
+  "read_side_tag": {
+   "size": 12,
+   "reader": "0xc02f78",
+   "notes": "fixed 8B body at payload+2 (block 12B = 2 len + 2 opcode + 8B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "043a000005e000000000000000000000"
+ },
+ {
+  "opcode_dec": 1084,
+  "opcode_hex": "0x043C",
+  "vgr_name": "UNK_043c",
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 1007,
+  "count_vgr_5v5": 51,
+  "observed_sizes": {
+   "16": 1058
+  },
+  "read_side_tag": {
+   "size": 14,
+   "reader": "0x82a5ec",
+   "notes": "fixed 10B body at payload+2 (block 14B = 2 len + 2 opcode + 10B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "043c000005dc00000000000000000000"
+ },
+ {
+  "opcode_dec": 1085,
+  "opcode_hex": "0x043D",
+  "vgr_name": "UNK_043d",
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 180,
+  "count_vgr_5v5": 29,
+  "observed_sizes": {
+   "16": 209
+  },
+  "read_side_tag": {
+   "size": 16,
+   "reader": "0xc03154",
+   "notes": "fixed 12B body at payload+2 (block 16B = 2 len + 2 opcode + 12B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "043d000005e1000001c9000007d00000"
+ },
+ {
+  "opcode_dec": 1086,
+  "opcode_hex": "0x043E",
+  "vgr_name": "ENTITY_PROP",
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 19162,
+  "count_vgr_5v5": 8038,
+  "observed_sizes": {
+   "24": 27200
+  },
+  "read_side_tag": {
+   "size": 20,
+   "reader": "0x82a6c8",
+   "notes": "fixed 16B body at payload+2 (block 20B = 2 len + 2 opcode + 16B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "043e000005e1000005e13e00000009ce0079000000000000"
+ },
+ {
+  "opcode_dec": 1087,
+  "opcode_hex": "0x043F",
+  "vgr_name": "ENTITY_DATA",
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 7490,
+  "count_vgr_5v5": 7247,
+  "observed_sizes": {
+   "40": 11626,
+   "36": 3111
+  },
+  "read_side_tag": {
+   "size": 38,
+   "reader": "0x82a7c0",
+   "notes": "fixed 34B body at payload+2 (block 38B = 2 len + 2 opcode + 34B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "043f000005e1000005e1bc000000083d02ef00010000000000000000000000000000000000000000"
+ },
+ {
+  "opcode_dec": 1088,
+  "opcode_hex": "0x0440",
+  "vgr_name": null,
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 27,
+  "count_vgr_5v5": 0,
+  "observed_sizes": {
+   "16": 27
+  },
+  "read_side_tag": {
+   "size": 14,
+   "reader": "0xc06f7c",
+   "notes": "fixed 10B body at payload+2 (block 14B = 2 len + 2 opcode + 10B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "0440000005e10005ffffffff00000000"
+ },
+ {
+  "opcode_dec": 1089,
+  "opcode_hex": "0x0441",
+  "vgr_name": "UNK_0441",
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 379,
+  "count_vgr_5v5": 54,
+  "observed_sizes": {
+   "16": 433
+  },
+  "read_side_tag": {
+   "size": 16,
+   "reader": "0xc04628",
+   "notes": "fixed 12B body at payload+2 (block 16B = 2 len + 2 opcode + 12B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "0441000005dd0000127b410000000000"
+ },
+ {
+  "opcode_dec": 1091,
+  "opcode_hex": "0x0443",
+  "vgr_name": "UNK_0443",
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 1137,
+  "count_vgr_5v5": 1,
+  "observed_sizes": {
+   "16": 1138
+  },
+  "read_side_tag": {
+   "size": 16,
+   "reader": "0xc048bc",
+   "notes": "fixed 12B body at payload+2 (block 16B = 2 len + 2 opcode + 12B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "0443000005dc0000160e000000050000"
+ },
+ {
+  "opcode_dec": 1093,
+  "opcode_hex": "0x0445",
+  "vgr_name": "UNK_0445",
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 772,
+  "count_vgr_5v5": 131,
+  "observed_sizes": {
+   "16": 903
+  },
+  "read_side_tag": {
+   "size": 12,
+   "reader": "0xc009d0",
+   "notes": "fixed 8B body at payload+2 (block 12B = 2 len + 2 opcode + 8B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "0445000005dc00000856000000000000"
+ },
+ {
+  "opcode_dec": 1094,
+  "opcode_hex": "0x0446",
+  "vgr_name": "UNK_0446",
+  "directions": [],
+  "count_aral_3matches": 0,
+  "count_vgr_5v5": 1,
+  "observed_sizes": {
+   "16": 1
+  },
+  "read_side_tag": {
+   "size": 12,
+   "reader": "0xc07d9c",
+   "notes": "fixed 8B body at payload+2 (block 12B = 2 len + 2 opcode + 8B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "0446000005ee00003c62000000000000"
+ },
+ {
+  "opcode_dec": 1095,
+  "opcode_hex": "0x0447",
+  "vgr_name": null,
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 15,
+  "count_vgr_5v5": 0,
+  "observed_sizes": {
+   "16": 15
+  },
+  "read_side_tag": {
+   "size": 16,
+   "reader": "0xc0108c",
+   "notes": "fixed 12B body at payload+2 (block 16B = 2 len + 2 opcode + 12B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "0447000007d6000007fd000000010000"
+ },
+ {
+  "opcode_dec": 1096,
+  "opcode_hex": "0x0448",
+  "vgr_name": null,
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 68,
+  "count_vgr_5v5": 0,
+  "observed_sizes": {
+   "8": 68
+  },
+  "read_side_tag": {
+   "size": null,
+   "reader": null,
+   "notes": "explicitly ignored no-op in 0x82b85c (case body is empty / `return result;`): payload is never inspected, the block is skipped using the u16 length prefix only"
+  },
+  "sample_hex": "0448000007d00000"
+ },
+ {
+  "opcode_dec": 1098,
+  "opcode_hex": "0x044A",
+  "vgr_name": null,
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 28,
+  "count_vgr_5v5": 0,
+  "observed_sizes": {
+   "24": 28
+  },
+  "read_side_tag": {
+   "size": null,
+   "reader": null,
+   "notes": "explicitly ignored no-op in 0x82b85c (case body is empty / `return result;`): payload is never inspected, the block is skipped using the u16 length prefix only"
+  },
+  "sample_hex": "044a4053e0e83c05438cc04b707a000007d1000000000000"
+ },
+ {
+  "opcode_dec": 1099,
+  "opcode_hex": "0x044B",
+  "vgr_name": "UNK_044b",
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 68,
+  "count_vgr_5v5": 1,
+  "observed_sizes": {
+   "16": 69
+  },
+  "read_side_tag": {
+   "size": 14,
+   "reader": "0xc00bd4",
+   "notes": "fixed 10B body at payload+2 (block 14B = 2 len + 2 opcode + 10B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "044b000005dc000007d3000100000000"
+ },
+ {
+  "opcode_dec": 1100,
+  "opcode_hex": "0x044C",
+  "vgr_name": "UNK_044c",
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 95,
+  "count_vgr_5v5": 2,
+  "observed_sizes": {
+   "24": 97
+  },
+  "read_side_tag": {
+   "size": 25,
+   "reader": "0x82b1f8",
+   "notes": "fixed 21B body at payload+2 (block 25B = 2 len + 2 opcode + 21B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "044c000005e0000007d1ffffffff4053e0e8c04b707a0100"
+ },
+ {
+  "opcode_dec": 1101,
+  "opcode_hex": "0x044D",
+  "vgr_name": null,
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 1,
+  "count_vgr_5v5": 0,
+  "observed_sizes": {
+   "16": 1
+  },
+  "read_side_tag": {
+   "size": 12,
+   "reader": "0xc06994",
+   "notes": "fixed 8B body at payload+2 (block 12B = 2 len + 2 opcode + 8B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "044d000005de000007d5000000000000"
+ },
+ {
+  "opcode_dec": 1102,
+  "opcode_hex": "0x044E",
+  "vgr_name": null,
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 28,
+  "count_vgr_5v5": 0,
+  "observed_sizes": {
+   "24": 28
+  },
+  "read_side_tag": {
+   "size": 26,
+   "reader": "0x82b0a0",
+   "notes": "fixed 22B body at payload+2 (block 26B = 2 len + 2 opcode + 22B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "044e000005dd000005dd0000000000000000000000000701"
+ },
+ {
+  "opcode_dec": 1103,
+  "opcode_hex": "0x044F",
+  "vgr_name": null,
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 16,
+  "count_vgr_5v5": 0,
+  "observed_sizes": {
+   "24": 16
+  },
+  "read_side_tag": {
+   "size": 21,
+   "reader": "0x8841dc",
+   "notes": "fixed 17B body at payload+2 (block 21B = 2 len + 2 opcode + 17B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "044f000005dd05ffffffff00000000000000000000000000"
+ },
+ {
+  "opcode_dec": 1105,
+  "opcode_hex": "0x0451",
+  "vgr_name": null,
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 105,
+  "count_vgr_5v5": 0,
+  "observed_sizes": {
+   "8": 105
+  },
+  "read_side_tag": {
+   "size": 8,
+   "reader": "0x82b300",
+   "notes": "fixed 4B body at payload+2 (block 8B = 2 len + 2 opcode + 4B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "0451000000000000"
+ },
+ {
+  "opcode_dec": 1106,
+  "opcode_hex": "0x0452",
+  "vgr_name": null,
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 1,
+  "count_vgr_5v5": 0,
+  "observed_sizes": {
+   "8": 1
+  },
+  "read_side_tag": {
+   "size": 4,
+   "reader": "0x82b334",
+   "notes": "state query handled by sub_82B334; no payload bytes read (block = 2 len + 2 opcode)"
+  },
+  "sample_hex": "0452000000000000"
+ },
+ {
+  "opcode_dec": 1107,
+  "opcode_hex": "0x0453",
+  "vgr_name": null,
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 825,
+  "count_vgr_5v5": 0,
+  "observed_sizes": {
+   "40": 825
+  },
+  "read_side_tag": {
+   "size": 36,
+   "reader": "0x8e077c",
+   "notes": "fixed 32B body at payload+2 (block 36B = 2 len + 2 opcode + 32B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "04532a41646167696f2a000000000000000000000000000000000000000000000000000000000000"
+ },
+ {
+  "opcode_dec": 1108,
+  "opcode_hex": "0x0454",
+  "vgr_name": null,
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 3,
+  "count_vgr_5v5": 0,
+  "observed_sizes": {
+   "72": 3
+  },
+  "read_side_tag": {
+   "size": 72,
+   "reader": "0x8e07a0",
+   "notes": "fixed 68B body at payload+2 (block 72B = 2 len + 2 opcode + 68B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "0454000000032a47616d654d6f64655f4172616c5f43617375616c2a0000000000000000000000000000000000000000"
+ },
+ {
+  "opcode_dec": 1110,
+  "opcode_hex": "0x0456",
+  "vgr_name": null,
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 17,
+  "count_vgr_5v5": 0,
+  "observed_sizes": {
+   "8": 17
+  },
+  "read_side_tag": {
+   "size": null,
+   "reader": null,
+   "notes": "explicitly ignored no-op in 0x82b85c (case body is empty / `return result;`): payload is never inspected, the block is skipped using the u16 length prefix only"
+  },
+  "sample_hex": "0456000000000000"
+ },
+ {
+  "opcode_dec": 1112,
+  "opcode_hex": "0x0458",
+  "vgr_name": null,
+  "directions": [
+   "C->S",
+   "S->C"
+  ],
+  "count_aral_3matches": 22,
+  "count_vgr_5v5": 0,
+  "observed_sizes": {
+   "8": 22
+  },
+  "read_side_tag": {
+   "size": null,
+   "reader": null,
+   "notes": "explicitly ignored no-op in 0x82b85c (case body is empty / `return result;`): payload is never inspected, the block is skipped using the u16 length prefix only"
+  },
+  "sample_hex": "0458000000000000"
+ },
+ {
+  "opcode_dec": 1114,
+  "opcode_hex": "0x045A",
+  "vgr_name": null,
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 696,
+  "count_vgr_5v5": 0,
+  "observed_sizes": {
+   "2592": 696
+  },
+  "read_side_tag": {
+   "size": 2588,
+   "reader": "0x8e07e8",
+   "notes": "fixed 2584B body at payload+2 (block 2588B = 2 len + 2 opcode + 2584B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "045a419fff7141a0000001000000ffffff0001ffff05dc0000000054656d706f7261727920736b79616e64736f756c00"
+ },
+ {
+  "opcode_dec": 1116,
+  "opcode_hex": "0x045C",
+  "vgr_name": "UNK_045c",
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 54,
+  "count_vgr_5v5": 24,
+  "observed_sizes": {
+   "104": 78
+  },
+  "read_side_tag": {
+   "size": 100,
+   "reader": "0x82b460",
+   "notes": "fixed 96B body at payload+2 (block 100B = 2 len + 2 opcode + 96B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "045c000005dc0100000005dd0100000005de0100000005df0100000005e00100000005e1010000000000000000000000"
+ },
+ {
+  "opcode_dec": 1119,
+  "opcode_hex": "0x045F",
+  "vgr_name": null,
+  "directions": [
+   "C->S",
+   "S->C"
+  ],
+  "count_aral_3matches": 47,
+  "count_vgr_5v5": 0,
+  "observed_sizes": {
+   "8": 47
+  },
+  "read_side_tag": {
+   "size": null,
+   "reader": null,
+   "notes": "explicitly ignored no-op in 0x82b85c (case body is empty / `return result;`): payload is never inspected, the block is skipped using the u16 length prefix only"
+  },
+  "sample_hex": "045f0f1c4fd80000"
+ },
+ {
+  "opcode_dec": 1122,
+  "opcode_hex": "0x0462",
+  "vgr_name": null,
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 3,
+  "count_vgr_5v5": 0,
+  "observed_sizes": {
+   "8": 3
+  },
+  "read_side_tag": {
+   "size": null,
+   "reader": null,
+   "notes": "explicitly ignored no-op in 0x82b85c (case body is empty / `return result;`): payload is never inspected, the block is skipped using the u16 length prefix only"
+  },
+  "sample_hex": "0462000000000000"
+ },
+ {
+  "opcode_dec": 1131,
+  "opcode_hex": "0x046B",
+  "vgr_name": null,
+  "directions": [
+   "C->S",
+   "S->C"
+  ],
+  "count_aral_3matches": 21,
+  "count_vgr_5v5": 0,
+  "observed_sizes": {
+   "8": 21
+  },
+  "read_side_tag": {
+   "size": null,
+   "reader": null,
+   "notes": "explicitly ignored no-op in 0x82b85c (case body is empty / `return result;`): payload is never inspected, the block is skipped using the u16 length prefix only"
+  },
+  "sample_hex": "046b000000000000"
+ },
+ {
+  "opcode_dec": 1132,
+  "opcode_hex": "0x046C",
+  "vgr_name": null,
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 3,
+  "count_vgr_5v5": 0,
+  "observed_sizes": {
+   "8": 3
+  },
+  "read_side_tag": {
+   "size": 5,
+   "reader": "0x8e0854",
+   "notes": "fixed 1B body at payload+2 (block 5B = 2 len + 2 opcode + 1B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "046c000000000000"
+ },
+ {
+  "opcode_dec": 1133,
+  "opcode_hex": "0x046D",
+  "vgr_name": "UNK_046d",
+  "directions": [
+   "C->S",
+   "S->C"
+  ],
+  "count_aral_3matches": 21,
+  "count_vgr_5v5": 1,
+  "observed_sizes": {
+   "8": 22
+  },
+  "read_side_tag": {
+   "size": null,
+   "reader": null,
+   "notes": "explicitly ignored no-op in 0x82b85c (case body is empty / `return result;`): payload is never inspected, the block is skipped using the u16 length prefix only"
+  },
+  "sample_hex": "046d000000000000"
+ },
+ {
+  "opcode_dec": 1134,
+  "opcode_hex": "0x046E",
+  "vgr_name": "UNK_046e",
+  "directions": [
+   "C->S",
+   "S->C"
+  ],
+  "count_aral_3matches": 14,
+  "count_vgr_5v5": 1,
+  "observed_sizes": {
+   "8": 15
+  },
+  "read_side_tag": {
+   "size": null,
+   "reader": null,
+   "notes": "explicitly ignored no-op in 0x82b85c (case body is empty / `return result;`): payload is never inspected, the block is skipped using the u16 length prefix only"
+  },
+  "sample_hex": "046e000000000000"
+ },
+ {
+  "opcode_dec": 1135,
+  "opcode_hex": "0x046F",
+  "vgr_name": "MODE_NAME",
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 3,
+  "count_vgr_5v5": 14,
+  "observed_sizes": {
+   "71": 14,
+   "72": 3
+  },
+  "read_side_tag": {
+   "size": 73,
+   "reader": "0x82b4c8",
+   "notes": "fixed 69B body at payload+2 (block 73B = 2 len + 2 opcode + 69B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "046f2a47616d654d6f64655f4172616c5f43617375616c2a000000000000000000000000000000000000000000000000"
+ },
+ {
+  "opcode_dec": 1136,
+  "opcode_hex": "0x0470",
+  "vgr_name": "UNK_0470",
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 7,
+  "count_vgr_5v5": 16,
+  "observed_sizes": {
+   "3": 14,
+   "8": 9
+  },
+  "read_side_tag": {
+   "size": 5,
+   "reader": "0x82b558",
+   "notes": "fixed 1B body at payload+2 (block 5B = 2 len + 2 opcode + 1B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "0470000000000000"
+ },
+ {
+  "opcode_dec": 1137,
+  "opcode_hex": "0x0471",
+  "vgr_name": "UNK_0471",
+  "directions": [
+   "C->S",
+   "S->C"
+  ],
+  "count_aral_3matches": 14,
+  "count_vgr_5v5": 1,
+  "observed_sizes": {
+   "8": 15
+  },
+  "read_side_tag": {
+   "size": 9,
+   "reader": "0xbec5d0",
+   "notes": "fixed 5B body at payload+2 (block 9B = 2 len + 2 opcode + 5B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "0471000005df0100"
+ },
+ {
+  "opcode_dec": 1138,
+  "opcode_hex": "0x0472",
+  "vgr_name": null,
+  "directions": [
+   "C->S"
+  ],
+  "count_aral_3matches": 1,
+  "count_vgr_5v5": 0,
+  "observed_sizes": {
+   "8": 1
+  },
+  "read_side_tag": {
+   "size": null,
+   "reader": null,
+   "notes": "explicitly ignored no-op in 0x82b85c (case body is empty / `return result;`): payload is never inspected, the block is skipped using the u16 length prefix only"
+  },
+  "sample_hex": "0472010000000000"
+ },
+ {
+  "opcode_dec": 1139,
+  "opcode_hex": "0x0473",
+  "vgr_name": null,
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 13,
+  "count_vgr_5v5": 0,
+  "observed_sizes": {
+   "160": 13
+  },
+  "read_side_tag": {
+   "size": 155,
+   "reader": "0x82b5bc",
+   "notes": "fixed 151B body at payload+2 (block 155B = 2 len + 2 opcode + 151B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "047300000000000005dfffffffffffffffffffc936a8084645d5ffc93688ffc9368c0000000a00000000ffc936f20b07"
+ },
+ {
+  "opcode_dec": 1144,
+  "opcode_hex": "0x0478",
+  "vgr_name": "UNK_0478",
+  "directions": [],
+  "count_aral_3matches": 0,
+  "count_vgr_5v5": 14,
+  "observed_sizes": {
+   "16": 14
+  },
+  "read_side_tag": {
+   "size": 13,
+   "reader": "0x82af68",
+   "notes": "fixed 9B body at payload+2 (block 13B = 2 len + 2 opcode + 9B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "0478000019a600000000010000000000"
+ },
+ {
+  "opcode_dec": 1145,
+  "opcode_hex": "0x0479",
+  "vgr_name": null,
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 1,
+  "count_vgr_5v5": 0,
+  "observed_sizes": {
+   "72": 1
+  },
+  "read_side_tag": {
+   "size": 70,
+   "reader": "0x82968c",
+   "notes": "fixed 66B body at payload+2 (block 70B = 2 len + 2 opcode + 66B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "047931616232653830372d303330642d343362372d383133332d61633637346335316239336600000000000000000000"
+ },
+ {
+  "opcode_dec": 1152,
+  "opcode_hex": "0x0480",
+  "vgr_name": null,
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 3,
+  "count_vgr_5v5": 0,
+  "observed_sizes": {
+   "88": 3
+  },
+  "read_side_tag": {
+   "size": 86,
+   "reader": "0x8e0830",
+   "notes": "fixed 82B body at payload+2 (block 86B = 2 len + 2 opcode + 82B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "048000000001000000050000000000000000000000000000000000000000000000000000000000000000000000000000"
+ },
+ {
+  "opcode_dec": 1153,
+  "opcode_hex": "0x0481",
+  "vgr_name": null,
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 17,
+  "count_vgr_5v5": 0,
+  "observed_sizes": {
+   "8": 17
+  },
+  "read_side_tag": {
+   "size": 10,
+   "reader": "0xc01d20",
+   "notes": "fixed 6B body at payload+2 (block 10B = 2 len + 2 opcode + 6B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "0481000005dc0005"
+ },
+ {
+  "opcode_dec": 1156,
+  "opcode_hex": "0x0484",
+  "vgr_name": null,
+  "directions": [
+   "C->S",
+   "S->C"
+  ],
+  "count_aral_3matches": 19,
+  "count_vgr_5v5": 0,
+  "observed_sizes": {
+   "8": 19
+  },
+  "read_side_tag": {
+   "size": null,
+   "reader": null,
+   "notes": "explicitly ignored no-op in 0x82b85c (case body is empty / `return result;`): payload is never inspected, the block is skipped using the u16 length prefix only"
+  },
+  "sample_hex": "0484ff0000000000"
+ },
+ {
+  "opcode_dec": 1157,
+  "opcode_hex": "0x0485",
+  "vgr_name": null,
+  "directions": [
+   "C->S",
+   "S->C"
+  ],
+  "count_aral_3matches": 19,
+  "count_vgr_5v5": 0,
+  "observed_sizes": {
+   "8": 19
+  },
+  "read_side_tag": {
+   "size": null,
+   "reader": null,
+   "notes": "explicitly ignored no-op in 0x82b85c (case body is empty / `return result;`): payload is never inspected, the block is skipped using the u16 length prefix only"
+  },
+  "sample_hex": "0485fe0000000000"
+ },
+ {
+  "opcode_dec": 1160,
+  "opcode_hex": "0x0488",
+  "vgr_name": null,
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 17,
+  "count_vgr_5v5": 0,
+  "observed_sizes": {
+   "8": 17
+  },
+  "read_side_tag": {
+   "size": 9,
+   "reader": "0xc06cc4",
+   "notes": "fixed 5B body at payload+2 (block 9B = 2 len + 2 opcode + 5B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "0488000005e1fe00"
+ },
+ {
+  "opcode_dec": 1162,
+  "opcode_hex": "0x048A",
+  "vgr_name": "UNK_048a",
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 138,
+  "count_vgr_5v5": 1403,
+  "observed_sizes": {
+   "24": 1541
+  },
+  "read_side_tag": {
+   "size": 26,
+   "reader": "0x8295f4",
+   "notes": "fixed 22B body at payload+2 (block 26B = 2 len + 2 opcode + 22B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "048a000005e1b855d7520000000040a00000010101000100"
+ },
+ {
+  "opcode_dec": 1164,
+  "opcode_hex": "0x048C",
+  "vgr_name": "UNK_048c",
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 268,
+  "count_vgr_5v5": 111,
+  "observed_sizes": {
+   "16": 379
+  },
+  "read_side_tag": {
+   "size": 12,
+   "reader": "0x829584",
+   "notes": "fixed 8B body at payload+2 (block 12B = 2 len + 2 opcode + 8B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "048c0fff411000000000000000000000"
+ },
+ {
+  "opcode_dec": 1165,
+  "opcode_hex": "0x048D",
+  "vgr_name": "UNK_048d",
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 3,
+  "count_vgr_5v5": 1,
+  "observed_sizes": {
+   "1616": 4
+  },
+  "read_side_tag": {
+   "size": 1616,
+   "reader": "0x81dfc0",
+   "notes": "fixed 1612B body at payload+2 (block 1616B = 2 len + 2 opcode + 1612B); bytes word-swapped in place, handler called with the decoded struct"
+  },
+  "sample_hex": "048d000005dc000005dd000005de000005df000005e0000005e1ffffffffffffffffffffffffffffffffffffffffffff"
+ },
+ {
+  "opcode_dec": 1167,
+  "opcode_hex": "0x048F",
+  "vgr_name": null,
+  "directions": [
+   "S->C"
+  ],
+  "count_aral_3matches": 1,
+  "count_vgr_5v5": 0,
+  "observed_sizes": {
+   "8": 1
+  },
+  "read_side_tag": {
+   "size": 4,
+   "reader": "0xbe20fc",
+   "notes": "zero-body opcode: falls through LABEL_163 -> sub_BE20FC; installs a local object (off_26BE348), no wire fields read"
+  },
+  "sample_hex": "048f000000000000"
+ }
+]

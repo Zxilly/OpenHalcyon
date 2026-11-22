@@ -1,0 +1,322 @@
+[
+ {
+  "file": "A001__A001_nav.navmesh",
+  "source_path": "build://Environment/A001/A001_nav.navmesh",
+  "obb_md5": "4D562D63B9D0796F7FCC5EC61ADB111B",
+  "size_bytes": 395396,
+  "detour_header": {
+   "tile_count": 870,
+   "origin_xyz": [
+    -92.0978,
+    -0.0529,
+    -15.0866
+   ],
+   "tile_width": 3.0,
+   "tile_height": 3.0,
+   "max_tiles": 16384,
+   "max_polys": 256,
+   "tile0_magic": "VAND",
+   "tile0_version": 7
+  }
+ },
+ {
+  "file": "A001__A001_vis.navmesh",
+  "source_path": "build://Environment/A001/A001_vis.navmesh",
+  "obb_md5": "E6C81898A1C0146B5A35A62BCFF3531F",
+  "size_bytes": 413668,
+  "detour_header": {
+   "tile_count": 955,
+   "origin_xyz": [
+    -92.0978,
+    -0.0,
+    -15.7285
+   ],
+   "tile_width": 3.0,
+   "tile_height": 3.0,
+   "max_tiles": 16384,
+   "max_polys": 256,
+   "tile0_magic": "VAND",
+   "tile0_version": 7
+  }
+ },
+ {
+  "file": "A001__navMesh_aramWOSpawn.navmesh",
+  "source_path": "build://Environment/A001/navMesh_aramWOSpawn.navmesh",
+  "obb_md5": "3842AF45F19825D588C252A696E27BE9",
+  "size_bytes": 197012,
+  "detour_header": {
+   "tile_count": 459,
+   "origin_xyz": [
+    -92.0194,
+    -0.0226,
+    -9.3189
+   ],
+   "tile_width": 3.0,
+   "tile_height": 3.0,
+   "max_tiles": 16384,
+   "max_polys": 256,
+   "tile0_magic": "VAND",
+   "tile0_version": 7
+  }
+ },
+ {
+  "file": "A001__navMesh_aramWSpawn.navmesh",
+  "source_path": "build://Environment/A001/navMesh_aramWSpawn.navmesh",
+  "obb_md5": "BB1E34F637F168EE95AE62E70F7171F8",
+  "size_bytes": 217624,
+  "detour_header": {
+   "tile_count": 511,
+   "origin_xyz": [
+    -92.0194,
+    -0.0226,
+    -15.0866
+   ],
+   "tile_width": 3.0,
+   "tile_height": 3.0,
+   "max_tiles": 16384,
+   "max_polys": 256,
+   "tile0_magic": "VAND",
+   "tile0_version": 7
+  }
+ },
+ {
+  "file": "A001__navmesh_horde.navmesh",
+  "source_path": "build://Environment/A001/navmesh_horde.navmesh",
+  "obb_md5": "62B58DEDF999AF0B5ACCB9852FD717AE",
+  "size_bytes": 254356,
+  "detour_header": {
+   "tile_count": 541,
+   "origin_xyz": [
+    -55.4409,
+    -0.0529,
+    -7.8828
+   ],
+   "tile_width": 3.0,
+   "tile_height": 3.0,
+   "max_tiles": 16384,
+   "max_polys": 256,
+   "tile0_magic": "VAND",
+   "tile0_version": 7
+  }
+ },
+ {
+  "file": "C001__C001_navMesh.navmesh",
+  "source_path": "build://Environment/C001/C001_navMesh.navmesh",
+  "obb_md5": "381FE2709FB13063DCE039C2FBB4C865",
+  "size_bytes": 188752,
+  "detour_header": {
+   "tile_count": 463,
+   "origin_xyz": [
+    -49.1279,
+    -0.0,
+    -40.6973
+   ],
+   "tile_width": 3.0,
+   "tile_height": 3.0,
+   "max_tiles": 16384,
+   "max_polys": 256,
+   "tile0_magic": "VAND",
+   "tile0_version": 7
+  }
+ },
+ {
+  "file": "C001__C001_visMesh.navmesh",
+  "source_path": "build://Environment/C001/C001_visMesh.navmesh",
+  "obb_md5": "1EE5BC879BECD8BF89AD86B0E4A1AC0B",
+  "size_bytes": 184944,
+  "detour_header": {
+   "tile_count": 463,
+   "origin_xyz": [
+    -49.1279,
+    -0.0,
+    -40.6973
+   ],
+   "tile_width": 3.0,
+   "tile_height": 3.0,
+   "max_tiles": 16384,
+   "max_polys": 256,
+   "tile0_magic": "VAND",
+   "tile0_version": 7
+  }
+ },
+ {
+  "file": "D001__D001_navMesh.navmesh",
+  "source_path": "build://Environment/D001/D001_navMesh.navmesh",
+  "obb_md5": "FA0C3402DF25FB382875A5FDA3D08CA0",
+  "size_bytes": 62048,
+  "detour_header": {
+   "tile_count": 156,
+   "origin_xyz": [
+    -30.0,
+    0.0,
+    -15.1854
+   ],
+   "tile_width": 3.0,
+   "tile_height": 3.0,
+   "max_tiles": 16384,
+   "max_polys": 256,
+   "tile0_magic": "VAND",
+   "tile0_version": 7
+  }
+ },
+ {
+  "file": "D001__D001_visMesh.navmesh",
+  "source_path": "build://Environment/D001/D001_visMesh.navmesh",
+  "obb_md5": "ADF7E48444D0B5DBCD0E8BDE36AD96CE",
+  "size_bytes": 55384,
+  "detour_header": {
+   "tile_count": 140,
+   "origin_xyz": [
+    -30.0,
+    0.0,
+    -15.1854
+   ],
+   "tile_width": 3.0,
+   "tile_height": 3.0,
+   "max_tiles": 16384,
+   "max_polys": 256,
+   "tile0_magic": "VAND",
+   "tile0_version": 7
+  }
+ },
+ {
+  "file": "F002__F002_navMesh.navmesh",
+  "source_path": "build://Environment/F002/F002_navMesh.navmesh",
+  "obb_md5": "7E4A5551DE8AAA0FBAADFEBE0C6D8D64",
+  "size_bytes": 799672,
+  "detour_header": {
+   "tile_count": 1777,
+   "origin_xyz": [
+    -106.0146,
+    -0.0,
+    -64.0718
+   ],
+   "tile_width": 3.0,
+   "tile_height": 3.0,
+   "max_tiles": 16384,
+   "max_polys": 256,
+   "tile0_magic": "VAND",
+   "tile0_version": 7
+  }
+ },
+ {
+  "file": "F002__F002_visMesh.navmesh",
+  "source_path": "build://Environment/F002/F002_visMesh.navmesh",
+  "obb_md5": "46755396F55DBA8292E8672A38E10685",
+  "size_bytes": 150616,
+  "detour_header": {
+   "tile_count": 195,
+   "origin_xyz": [
+    -106.0146,
+    -0.0,
+    -64.0718
+   ],
+   "tile_width": 10.0,
+   "tile_height": 10.0,
+   "max_tiles": 16384,
+   "max_polys": 256,
+   "tile0_magic": "VAND",
+   "tile0_version": 7
+  }
+ },
+ {
+  "file": "F002__Tutorial_5v5_01.navmesh",
+  "source_path": "build://Environment/F002/Tutorial_5v5_01.navmesh",
+  "obb_md5": "F215265997EC32AC152BDFF2F461966F",
+  "size_bytes": 3076,
+  "detour_header": {
+   "tile_count": 6,
+   "origin_xyz": [
+    -21.7238,
+    -0.0,
+    -6.2766
+   ],
+   "tile_width": 10.0,
+   "tile_height": 10.0,
+   "max_tiles": 16384,
+   "max_polys": 256,
+   "tile0_magic": "VAND",
+   "tile0_version": 7
+  }
+ },
+ {
+  "file": "F002__Tutorial_5v5_02.navmesh",
+  "source_path": "build://Environment/F002/Tutorial_5v5_02.navmesh",
+  "obb_md5": "9452935C0AD2396A6706A74457418C28",
+  "size_bytes": 4584,
+  "detour_header": {
+   "tile_count": 10,
+   "origin_xyz": [
+    -21.7337,
+    -0.0,
+    -6.2766
+   ],
+   "tile_width": 10.0,
+   "tile_height": 10.0,
+   "max_tiles": 16384,
+   "max_polys": 256,
+   "tile0_magic": "VAND",
+   "tile0_version": 7
+  }
+ },
+ {
+  "file": "F002__Tutorial_5v5_02_Koshka.navmesh",
+  "source_path": "build://Environment/F002/Tutorial_5v5_02_Koshka.navmesh",
+  "obb_md5": "8491DFED76B5F74FD3DBD122309E8752",
+  "size_bytes": 3840,
+  "detour_header": {
+   "tile_count": 8,
+   "origin_xyz": [
+    -13.5205,
+    -0.0,
+    -6.2766
+   ],
+   "tile_width": 10.0,
+   "tile_height": 10.0,
+   "max_tiles": 16384,
+   "max_polys": 256,
+   "tile0_magic": "VAND",
+   "tile0_version": 7
+  }
+ },
+ {
+  "file": "F003__navMeshes__ARAL_5v5_WO_Platforms_andMidJungle.navmesh",
+  "source_path": "build://Environment/F003/navMeshes/ARAL_5v5_WO_Platforms_andMidJungle.navmesh",
+  "obb_md5": "C9191E8E4D9A3F5FA0E5C6FFC7B7E48F",
+  "size_bytes": 321668,
+  "detour_header": {
+   "tile_count": 713,
+   "origin_xyz": [
+    -89.1807,
+    -0.0,
+    -28.1956
+   ],
+   "tile_width": 3.0,
+   "tile_height": 3.0,
+   "max_tiles": 16384,
+   "max_polys": 256,
+   "tile0_magic": "VAND",
+   "tile0_version": 7
+  }
+ },
+ {
+  "file": "F003__navMeshes__ARAL_5v5_W_Platforms_andMidJungle.navmesh",
+  "source_path": "build://Environment/F003/navMeshes/ARAL_5v5_W_Platforms_andMidJungle.navmesh",
+  "obb_md5": "15BF04FF7F848E291E9377416C0ED1D9",
+  "size_bytes": 351252,
+  "detour_header": {
+   "tile_count": 792,
+   "origin_xyz": [
+    -106.0146,
+    -0.0,
+    -28.1956
+   ],
+   "tile_width": 3.0,
+   "tile_height": 3.0,
+   "max_tiles": 16384,
+   "max_polys": 256,
+   "tile0_magic": "VAND",
+   "tile0_version": 7
+  }
+ }
+]

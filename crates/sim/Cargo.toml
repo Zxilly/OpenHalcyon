@@ -15,8 +15,5 @@ serde = { version = "1", features = ["derive", "rc"] }
 serde_json.workspace = true
 sha2 = "0.10"
 
-[build-dependencies]
-sha2 = "0.10"
-
 [lints]
 workspace = true

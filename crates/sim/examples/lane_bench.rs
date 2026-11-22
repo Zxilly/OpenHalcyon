@@ -1,17 +1,15 @@
-//! cargo run --release -p halcyon-sim --example lane_bench -- [delivery-directory]
+//! cargo run --release -p halcyon-sim --example lane_bench [-- --fallback]
 use halcyon_data::GameData;
 use halcyon_sim::World;
 use std::time::Instant;
 fn main() {
-    let data = std::env::args()
-        .nth(1)
-        .map(GameData::load)
-        .transpose()
-        .expect("read delivery");
+    let fallback = std::env::args().nth(1).as_deref() == Some("--fallback");
+    let data = GameData::builtin();
     for seed in [1, 2, 3, 4] {
-        let mut w = match &data {
-            Some(data) => World::from_data(seed, 0, data).expect("resolve units"),
-            None => World::new(seed, 0),
+        let mut w = if fallback {
+            World::new(seed, 0)
+        } else {
+            World::from_data(seed, 0, data).expect("resolve units")
         };
         let mut times = Vec::new();
         let mut events = 0;

@@ -1,7 +1,7 @@
 //! Built-in deterministic full-map `polyanya::Mesh` for 3v3 Halcyon Fold and Blitz.
 //!
-//! Used automatically when native `.navmesh` assets (`HALCYON_DELIVERY` / `HALCYON_DATA_EXTRA`)
-//! are absent in unit-test environments, providing genuine lane + jungle cliff obstacle
+//! Used as a deterministic fallback when a world has not installed native `.navmesh`
+//! assets (e.g. `World::new` in headless unit tests), providing genuine lane + jungle cliff obstacle
 //! avoidance and any-angle routing across bases, lane corridors, Treants, Elder Treants,
 //! Bears, Minion Mines, Kraken, and Gold Mine.
 

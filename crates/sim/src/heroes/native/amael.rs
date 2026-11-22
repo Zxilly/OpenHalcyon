@@ -253,7 +253,6 @@ mod tests {
     use crate::World;
     use halcyon_data::EntityTemplate;
     use halcyon_data::combat_content::{Ability, AbilityVariable, DamageVariable};
-    use std::path::Path;
 
     fn synthetic_rules() -> Rules {
         let var = |name: &str, ranks: &[f32]| AbilityVariable {
@@ -621,16 +620,11 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires original delivery and supplemental combat data"]
     fn ordinary_kick_learns_costs_lunges_and_hits_only_the_visible_enemy() {
-        let data = GameData::load_with_extra(
-            std::env::var_os("HALCYON_DELIVERY").unwrap(),
-            Some(Path::new(&std::env::var_os("HALCYON_DATA_EXTRA").unwrap())),
-        )
-        .unwrap();
-        let mut w = World::from_data(9, 6, &data).unwrap();
+        let data = GameData::builtin();
+        let mut w = World::from_data(9, 6, data).unwrap();
         w.use_six_human_roster().unwrap();
-        w.select_hero(0, "Amael", &data).unwrap();
+        w.select_hero(0, "Amael", data).unwrap();
         w.use_aral_lane().unwrap();
         let start = Position {
             x: 20.01865,
@@ -708,14 +702,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires original delivery and supplemental combat data"]
     fn elbow_drop_with_delivered_data_loads_aoe_damage_and_prefers_stunned_cluster() {
-        let data = GameData::load_with_extra(
-            std::env::var_os("HALCYON_DELIVERY").unwrap(),
-            Some(Path::new(&std::env::var_os("HALCYON_DATA_EXTRA").unwrap())),
-        )
-        .unwrap();
-        let mut w = setup_amael_aral_world(31, Some(&data));
+        let data = GameData::builtin();
+        let mut w = setup_amael_aral_world(31, Some(data));
         w.entities[1].position = Position { x: 22., y: 0. };
         w.entities[3].position = Position { x: 25., y: 0. };
         w.entities.status_mut(3).stun_until = w.tick + 10;

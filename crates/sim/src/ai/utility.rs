@@ -1120,7 +1120,6 @@ mod tests {
     use halcyon_data::GameData;
     use halcyon_data::combat_content::DamageVariable;
     use std::collections::BTreeSet;
-    use std::path::Path;
 
     fn var(name: &str, base: f32) -> AbilityVariable {
         AbilityVariable {
@@ -1452,12 +1451,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires delivery and server-data supplement for all 61 heroes"]
     fn supplemental_61_heroes_277_abilities_classify_and_score_cleanly() {
-        let base = std::env::var_os("HALCYON_DELIVERY").unwrap();
-        let extra_dir = std::env::var_os("HALCYON_DATA_EXTRA").unwrap();
-        let data = GameData::load_with_extra(base, Some(Path::new(&extra_dir))).unwrap();
-        let catalog = HeroIntentCatalog::from_data(&data);
+        let data = GameData::builtin();
+        let catalog = HeroIntentCatalog::from_data(data);
         assert_eq!(catalog.len(), 61);
 
         let malene = catalog

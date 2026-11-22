@@ -1,7 +1,6 @@
 //! Client-derived combat definitions. Numeric slots with unresolved semantics retain their source names.
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
-use std::{collections::BTreeMap, io, path::Path};
+use std::{collections::BTreeMap, io};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -240,7 +239,15 @@ impl CombatContent {
             }
         }
     }
-    pub(crate) fn load(dir: &Path, hash: &mut Sha256) -> io::Result<Self> {
+    pub(crate) fn load_builtin() -> io::Result<Self> {
+        Self::from_bytes(
+            crate::assets::ABILITIES,
+            crate::assets::TALENTS_FULL,
+            crate::assets::UNITS_FULL,
+        )
+    }
+
+    pub(crate) fn from_bytes(abilities: &[u8], talents: &[u8], units: &[u8]) -> io::Result<Self> {
         fn indexed<T>(rows: Vec<T>, key: impl Fn(&T) -> &str) -> io::Result<BTreeMap<String, T>> {
             let mut index = BTreeMap::new();
             for row in rows {
@@ -256,7 +263,7 @@ impl CombatContent {
             Ok(index)
         }
         let heroes = indexed(
-            crate::read(dir, "abilities.json", hash)?,
+            crate::parse_json(abilities, "extra/abilities.json")?,
             |h: &HeroAbilities| &h.hero_id,
         )?;
         for hero in heroes.values() {
@@ -279,7 +286,7 @@ impl CombatContent {
             }
         }
         let talents = indexed(
-            crate::read(dir, "talents_full.json", hash)?,
+            crate::parse_json(talents, "extra/talents_full.json")?,
             |t: &Talent| &t.id,
         )?;
         let mut talents_by_official_id = BTreeMap::new();
@@ -326,7 +333,7 @@ impl CombatContent {
         Ok(Self {
             heroes,
             units: indexed(
-                crate::read(dir, "units_full.json", hash)?,
+                crate::parse_json(units, "extra/units_full.json")?,
                 |u: &FullUnit| &u.name,
             )?,
             talents,
@@ -415,23 +422,23 @@ impl Ability {
 }
 impl crate::GameData {
     pub fn combat_content(&self) -> &CombatContent {
-        self.extra.combat_content()
+        &self.combat
     }
     pub fn hero_abilities(&self, name: &str) -> Option<&HeroAbilities> {
-        self.extra.combat_content().hero(name)
+        self.combat.hero(name)
     }
     pub fn hero_abilities_for(&self, template: crate::EntityTemplate) -> Option<&HeroAbilities> {
-        self.extra.combat_content().hero_for(template)
+        self.combat.hero_for(template)
     }
     pub fn ability(&self, hero: &str, id: &str) -> Option<&Ability> {
-        self.extra.combat_content().ability(hero, id)
+        self.combat.ability(hero, id)
     }
     pub fn ability_for_slot(
         &self,
         template: crate::EntityTemplate,
         slot: crate::AbilitySlot,
     ) -> Option<&Ability> {
-        self.extra.combat_content().ability_for_slot(template, slot)
+        self.combat.ability_for_slot(template, slot)
     }
     pub fn ability_for_form(
         &self,
@@ -439,9 +446,7 @@ impl crate::GameData {
         slot: crate::AbilitySlot,
         form: crate::AbilityForm,
     ) -> Option<&Ability> {
-        self.extra
-            .combat_content()
-            .ability_for_form(template, slot, form)
+        self.combat.ability_for_form(template, slot, form)
     }
     pub fn ability_ranks_for_slot(
         &self,
@@ -455,36 +460,32 @@ impl crate::GameData {
             .as_deref()
     }
     pub fn full_unit(&self, name: &str) -> Option<&FullUnit> {
-        self.extra.combat_content().units.get(name)
+        self.combat.units.get(name)
     }
     pub fn talent_definition(&self, id: &str) -> Option<&Talent> {
-        self.extra.combat_content().talent(id)
+        self.combat.talent(id)
     }
     pub fn talent_by_official_id(&self, official_id: &str) -> Option<&Talent> {
-        self.extra
-            .combat_content()
-            .talent_by_official_id(official_id)
+        self.combat.talent_by_official_id(official_id)
     }
     pub fn hero_talent(&self, hero: &str, rarity: TalentRarity) -> Option<&Talent> {
-        self.extra.combat_content().hero_talent(hero, rarity)
+        self.combat.hero_talent(hero, rarity)
     }
     pub fn hero_talent_for(
         &self,
         template: crate::EntityTemplate,
         rarity: TalentRarity,
     ) -> Option<&Talent> {
-        self.extra
-            .combat_content()
-            .hero_talent_for(template, rarity)
+        self.combat.hero_talent_for(template, rarity)
     }
     pub fn hero_talents(&self, hero: &str) -> [Option<&Talent>; 3] {
-        self.extra.combat_content().hero_talents(hero)
+        self.combat.hero_talents(hero)
     }
     pub fn hero_talents_for(&self, template: crate::EntityTemplate) -> [Option<&Talent>; 3] {
-        self.extra.combat_content().hero_talents_for(template)
+        self.combat.hero_talents_for(template)
     }
     pub fn talents(&self) -> impl ExactSizeIterator<Item = &Talent> {
-        self.extra.combat_content().talents()
+        self.combat.talents()
     }
 }
 impl TalentModifier {
@@ -677,12 +678,31 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the original delivery and supplement"]
+    fn ambiguous_labels_do_not_select_an_arbitrary_rank_table() {
+        let variable = |name: &str, first| AbilityVariable {
+            name: name.into(),
+            ranks: Some(vec![first, first + 1.]),
+            ..Default::default()
+        };
+        let ability = Ability {
+            variables: vec![
+                variable("Range", 12.),
+                variable("Energy Cost", 30.),
+                variable("ENERGY COST", 45.),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            ability.variable("range").unwrap().ranks.as_deref(),
+            Some([12., 13.].as_slice())
+        );
+        assert!(ability.variable("energy cost").is_none());
+    }
+
+    #[test]
     fn shipped_full_combat_definitions_preserve_headers_modifiers_and_rank_tables() {
-        let base = std::env::var_os("HALCYON_DELIVERY").unwrap();
-        let extra = std::env::var_os("HALCYON_DATA_EXTRA").unwrap();
-        let data = crate::GameData::load_with_extra(base, Some(Path::new(&extra))).unwrap();
-        let content = data.extra.combat_content();
+        let data = crate::GameData::builtin();
+        let content = data.combat_content();
         assert_eq!(
             (
                 content.heroes().len(),

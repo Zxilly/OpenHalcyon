@@ -54,7 +54,7 @@ impl SoloLaneRewards {
 
 impl GameData {
     pub fn solo_lane_rewards(&self) -> Option<SoloLaneRewards> {
-        self.extra.solo_lane_rewards
+        self.solo_lane_rewards
     }
 }
 
