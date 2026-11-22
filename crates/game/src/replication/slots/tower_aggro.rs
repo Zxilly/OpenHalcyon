@@ -29,6 +29,7 @@ pub(crate) struct View {
     // Target identity distinguishes two successive occupants of a recycled slot.
     previous: HashMap<u32, Option<(u32, u8)>>,
     lane_paths: HashMap<u8, LanePath>,
+    pub(crate) movement: point_move::Tracker,
     spawn_visibility: HashMap<u8, aral::spawn::InitialVisibility>,
 }
 
@@ -48,6 +49,7 @@ impl View {
             self.lane_paths.remove(&slot);
             self.spawn_visibility.remove(&slot);
             self.previous.remove(&id);
+            self.movement.remove(id);
             true
         } else {
             false
@@ -168,7 +170,11 @@ impl View {
                 tick,
             },
         );
-        out.push(point_move::destination(slot, destination));
+        out.push(if followed.is_some() {
+            point_move::pursue(slot, destination)
+        } else {
+            point_move::destination(slot, destination)
+        });
         if let Some(initial) = self.spawn_visibility.remove(&slot) {
             out.extend(initial.rows());
         }
@@ -191,6 +197,12 @@ impl View {
                         EntityTemplate::Turret
                             | EntityTemplate::VainTurret
                             | EntityTemplate::OuterTurret5v5
+                            | EntityTemplate::Turret5v5
+                            | EntityTemplate::ArmoryTurret5v5
+                            | EntityTemplate::HfOuterTurret
+                            | EntityTemplate::HfMiddleTurret
+                            | EntityTemplate::HfBaseTurret
+                            | EntityTemplate::HfVainTurret
                     )
                 )
             {
@@ -492,14 +504,14 @@ mod tests {
         assert!(out.is_empty(), "hidden pursuit target");
         let t = world.tick + 4;
         view.append_lane_path(t, minion, &|_| true, &mut out);
-        assert_eq!(out, [point_move::destination(22, point)]);
+        assert_eq!(out, [point_move::pursue(22, point)]);
         out.clear();
         let minion_idx = world.entities.gameplay_index(id).unwrap();
         let recycled_id = id + 10000;
         world.entities[minion_idx].id = recycled_id;
         view.declarations(&[declaration(recycled_id, 22)]);
         view.append_lane_path(t, world.entities.view(minion_idx), &|_| true, &mut out);
-        assert_eq!(out, [point_move::destination(22, point)]);
+        assert_eq!(out, [point_move::pursue(22, point)]);
         out.clear();
         world.entities[minion_idx].id = id;
         view.append_lane_path(t, world.entities.view(minion_idx), &|_| true, &mut out);

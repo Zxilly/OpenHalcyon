@@ -2,6 +2,7 @@
 pub(crate) mod mode_variables;
 pub(crate) mod solo_bot_paths;
 pub(crate) mod spawn_common;
+pub(crate) mod spawn_stage;
 use crate::abilities::cooldowns as native_cooldown;
 use crate::modes::fold_blitz as modes_3v3_blitz;
 use crate::replication::{Batch, compact, messages, structure_effects};
@@ -172,6 +173,7 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Batc
     out.extend(players(room));
     out.push(messages::world_clock(room.world.tick));
     room.visible[team as usize].clear();
+    room.visibility_rows[team as usize].clear();
     if !initial {
         room.solo_slots.retain_living(&room.world.entities);
     }
@@ -200,10 +202,13 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Batc
             };
             let e = room.world.entities.view(idx);
             out.push(crate::room::populate_hero_spawn(room, e, message));
+            if is_hero {
+                spawn_stage::opening(&room.world, e.id, &mut out);
+            }
             if initial {
                 native_cooldown::opening(&mut out, &e, halcyon_protocol::ce::NativeMode::SoloBots);
             }
-            messages::append_inventory(&mut out, &room.world, e);
+            messages::append_hero_snapshot(&mut out, &room.world, e);
             if visible {
                 spawn_common::record_visible_declaration(&mut room.visible, team, e, &mut out);
             }
@@ -213,7 +218,9 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Batc
         out.extend(mode_variables::Opening::Solo.messages());
     } else {
         room.solo_structure_snapshot.append(&mut out);
-        messages::append_5v5_camp_markers(&mut out, &room.world, team + 1);
+        structure_effects::append_turret_reductions(&mut out, room.world.tick);
+        room.camp_markers
+            .append_opening(&mut out, &room.world, team + 1);
     }
     out.extend(room.recommended_paths(Some(team)));
     Ok(out)
@@ -247,6 +254,7 @@ pub(crate) fn initial_structures(room: &mut Room) {
     if !batch.is_empty() {
         structure_effects::append_solo(&mut batch, &mut effects);
         structure_effects::append_crystal_start(&mut batch, &effects);
+        structure_effects::append_turret_reductions(&mut batch, room.world.tick);
         if let Some((actor, _, message)) = halcyon_protocol::SoloStructure::base_shopkeeper(team) {
             batch.push(message);
             batch.extend(halcyon_protocol::SoloStructure::shopkeeper_opening_buffs(
@@ -254,7 +262,8 @@ pub(crate) fn initial_structures(room: &mut Room) {
             ));
             room.scene_views[0].shop_base_declared = true;
         }
-        messages::append_5v5_camp_markers(&mut batch, &room.world, team + 1);
+        room.camp_markers
+            .append_opening(&mut batch, &room.world, team + 1);
         room.scene_views[0].declarations(&batch);
         peer.send(transport::Delivery::Private(batch));
     }

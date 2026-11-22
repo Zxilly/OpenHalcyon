@@ -1,10 +1,9 @@
-use halcyon_protocol::{AttributeChange, HeroSpawnBody, Message, ResourceChange};
-use halcyon_sim::ProgressionEvent;
+use halcyon_protocol::{ActorResource, AttributeChange, HeroSpawnBody, Message, ResourceChange};
 use halcyon_sim::{ActorView, Event, Kind, World};
+use halcyon_sim::{ProgressionEvent, RewardSource};
 
 use super::messages::{append_combat, wire_id};
 
-const RESOURCE_XP: u8 = 8;
 const ATTRIBUTE_XP_REQUIRED: u8 = 39;
 
 pub(crate) fn set_spawn(world: &World, body: &mut HeroSpawnBody, actor: ActorView<'_>) {
@@ -39,18 +38,29 @@ pub(crate) fn append(
     previously_declared: impl Fn(u32) -> bool,
 ) -> bool {
     match *event {
-        Event::Progression(ProgressionEvent::XpGain { id, amount }) => {
+        Event::Progression(ProgressionEvent::XpGain { id, amount, reward }) => {
             if previously_declared(id) {
-                out.push(
-                    ResourceChange {
-                        actor: u32::from(wire_id(id)),
-                        value: amount,
-                        index: RESOURCE_XP,
-                        set_mode: 0,
-                        flags: [0, 0],
-                    }
-                    .message(),
+                out.push(reward_change(id, amount, ActorResource::Experience, reward));
+            }
+        }
+        Event::Progression(ProgressionEvent::Assist { id }) => {
+            if previously_declared(id) {
+                append_counters(
+                    out,
+                    world,
+                    id,
+                    &[ActorResource::Assists, ActorResource::AssistStreak],
                 );
+            }
+        }
+        Event::Progression(ProgressionEvent::CreepScore { id, ambient }) => {
+            if previously_declared(id) {
+                let resources: &[_] = if ambient {
+                    &[ActorResource::AmbientMinionKills]
+                } else {
+                    &[ActorResource::CreepScore, ActorResource::CreepScoreStreak]
+                };
+                append_counters(out, world, id, resources);
             }
         }
         Event::Progression(ProgressionEvent::Level { id, level }) => {
@@ -58,7 +68,7 @@ pub(crate) fn append(
                 return false;
             };
             if previously_declared(id) {
-                append_combat(out, event, |_| true);
+                append_combat(out, world, event, |_| true);
                 out.push(
                     AttributeChange {
                         actor: u32::from(wire_id(id)),
@@ -77,6 +87,82 @@ pub(crate) fn append(
     true
 }
 
+const COUNTER_RESOURCES: [ActorResource; 7] = [
+    ActorResource::KillStreak,
+    ActorResource::DeathStreak,
+    ActorResource::Assists,
+    ActorResource::AssistStreak,
+    ActorResource::AmbientMinionKills,
+    ActorResource::CreepScore,
+    ActorResource::CreepScoreStreak,
+];
+
+fn counter_message(
+    id: u32,
+    scores: halcyon_sim::CombatCounters,
+    resource: ActorResource,
+) -> Message {
+    let value = match resource {
+        ActorResource::KillStreak => scores.kill_streak,
+        ActorResource::DeathStreak => scores.death_streak,
+        ActorResource::Assists => scores.assists,
+        ActorResource::AssistStreak => scores.assist_streak,
+        ActorResource::AmbientMinionKills => scores.ambient_minion_kills,
+        ActorResource::CreepScore => scores.creep_score,
+        ActorResource::CreepScoreStreak => scores.creep_score_streak,
+        _ => unreachable!("combat counter resource"),
+    };
+    ResourceChange {
+        actor: u32::from(wire_id(id)),
+        value: value as f32,
+        index: resource.raw(),
+        set_mode: 1,
+        flags: [0, 0],
+    }
+    .message()
+}
+
+pub(super) fn append_counters(
+    out: &mut Vec<Message>,
+    world: &World,
+    id: u32,
+    resources: &[ActorResource],
+) {
+    if let Some(score) = world.player_score(id) {
+        out.extend(
+            resources
+                .iter()
+                .map(|&resource| counter_message(id, score.combat_counters, resource)),
+        );
+    }
+}
+
+pub(super) fn append_counter_snapshot(out: &mut Vec<Message>, world: &World, id: u32) {
+    if let Some(score) = world.player_score(id)
+        && score.combat_counters != halcyon_sim::CombatCounters::default()
+    {
+        out.extend(
+            COUNTER_RESOURCES.map(|resource| counter_message(id, score.combat_counters, resource)),
+        );
+    }
+}
+
+pub(crate) fn reward_change(
+    id: u32,
+    value: f32,
+    resource: ActorResource,
+    reward: RewardSource,
+) -> Message {
+    ResourceChange {
+        actor: u32::from(wire_id(id)),
+        value,
+        index: resource.raw(),
+        set_mode: 0,
+        flags: [u8::from(reward == RewardSource::Bounty), 0],
+    }
+    .message()
+}
+
 #[cfg(test)]
 mod tests {
     use halcyon_sim::ProgressionEvent;
@@ -86,6 +172,48 @@ mod tests {
     use halcyon_types::{MatchHost, Reservation};
     use tokio::sync::{mpsc, watch};
     use uuid::Uuid;
+
+    #[test]
+    fn combat_counter_baseline_matches_the_live_death_resource_updates() {
+        let mut world = World::new(3, 10);
+        world.use_solo_mid_lane().unwrap();
+        world
+            .entities
+            .set_position(0, halcyon_sim::Position { x: 0., y: 0. });
+        world
+            .entities
+            .set_position(1, halcyon_sim::Position { x: 1., y: 0. });
+        world.entities.set_hp(1, 0.1);
+        world.command(1, halcyon_sim::Command::Attack(2)).unwrap();
+
+        let death = (0..8)
+            .find_map(|_| {
+                world.step().into_iter().find(|event| {
+                    matches!(
+                        event,
+                        Event::Lifecycle(halcyon_sim::LifecycleEvent::Death { id: 2, killer: 1 })
+                    )
+                })
+            })
+            .expect("authoritative hero kill");
+        let mut live = Vec::new();
+        append_combat(&mut live, &world, &death, |_| true);
+        let mut baseline = Vec::new();
+        super::super::messages::append_hero_snapshot(&mut baseline, &world, world.entities.view(0));
+        let state: Vec<_> = baseline.iter().filter_map(ResourceChange::read).collect();
+
+        for update in live
+            .iter()
+            .filter_map(ResourceChange::read)
+            .filter(|packet| packet.actor == 1500)
+        {
+            assert!(state.contains(&update), "{update:?}");
+        }
+        assert_eq!(state.len(), 7);
+        assert!(state.iter().all(|packet| packet.set_mode == 1));
+        assert_eq!(state[0].resource(), ActorResource::KillStreak);
+        assert_eq!(state[0].value, 1.);
+    }
 
     const SPAWN_LEVEL_OFFSET: usize = 294;
     const SPAWN_SKILL_POINTS_OFFSET: usize = 314;
@@ -199,7 +327,11 @@ mod tests {
         });
         let target = |m: &Message| word(&m.body, 0) == 1500;
         let first = [
-            Event::Progression(ProgressionEvent::XpGain { id: 1, amount: 1.8 }),
+            Event::Progression(ProgressionEvent::XpGain {
+                id: 1,
+                amount: 1.8,
+                reward: halcyon_sim::RewardSource::Bounty,
+            }),
             Event::Progression(ProgressionEvent::Level { id: 1, level: 2 }),
         ];
         room.replicate(&first);
@@ -230,7 +362,11 @@ mod tests {
 
         room.world.entities.set_level(0, 3);
         room.replicate(&[
-            Event::Progression(ProgressionEvent::XpGain { id: 1, amount: 90. }),
+            Event::Progression(ProgressionEvent::XpGain {
+                id: 1,
+                amount: 90.,
+                reward: halcyon_sim::RewardSource::Bounty,
+            }),
             Event::Progression(ProgressionEvent::Level { id: 1, level: 3 }),
         ]);
         let Delivery::Private(out) = rx.try_recv().unwrap() else {

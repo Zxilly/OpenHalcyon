@@ -262,7 +262,11 @@ async fn bot_inventory_is_stable_across_visibility_and_reconnect() {
     let second = r.world.purchase(id, BasicItem::LightArmor).unwrap();
     let events = [
         Event::Item(ItemEvent::Purchase(second.clone())),
-        Event::Progression(ProgressionEvent::GoldAward { id, amount: 25 }),
+        Event::Progression(ProgressionEvent::GoldAward {
+            id,
+            amount: 25,
+            reward: halcyon_sim::RewardSource::Bounty,
+        }),
     ];
     r.replicate(&events);
     let batch = ally.try_recv().unwrap().into_records();
@@ -496,4 +500,16 @@ async fn finish_handler_commits_before_client_tcp_eof() {
         crate::wire_opcode::PostMatchStats,
         crate::wire_opcode::EndMatch
     ]));
+}
+#[test]
+fn truncated_guest_registration_requires_one_matching_room_seat() {
+    const PREFIX: &str = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJkIjoiM2U0NTM2ZmI2MmFlIi";
+    let player = Uuid::from_u128(99);
+    assert_eq!(
+        roster_identity(PREFIX, &[Uuid::from_u128(12), player]),
+        Some(player)
+    );
+    assert_eq!(roster_identity(PREFIX, &[Uuid::from_u128(12)]), None);
+    assert_eq!(roster_identity(PREFIX, &[player, player]), None);
+    assert_eq!(roster_identity(&PREFIX[..62], &[player]), None);
 }

@@ -298,11 +298,28 @@ mod tests {
                 Message::known(crate::Opcode::RequestPointAbility, [0; 13]),
             ),
         ] {
-            assert!(room.receive(0, socket, msg).unwrap().is_empty());
+            let rejected_attack = msg.is(crate::Opcode::RequestModifyBasicAttackTarget);
+            let out = room.receive(0, socket, msg).unwrap();
+            if rejected_attack {
+                assert_eq!(
+                    out,
+                    vec![crate::abilities::modify_basic_attack_target_message(None)]
+                );
+            } else {
+                assert!(out.is_empty());
+            }
             assert_eq!(room.world.state_digest(), before);
         }
 
-        assert!(room.receive(0, 1, point(4., 0.)).unwrap().is_empty());
+        let alternate = Message::known(crate::Opcode::Unseen03F6, point(4., 0.).body);
+        let ack = room.receive(0, 1, alternate).unwrap();
+        assert_eq!(
+            ack,
+            vec![crate::replication::slots::point_move::destination(
+                14,
+                Position { x: 4., y: 0. }
+            )]
+        );
         room.world.step();
         assert!(room.world.entities.position(0).x > hero_start.x);
         room.world
@@ -327,7 +344,7 @@ mod tests {
         );
         assert!(room.world.entities.attack_target(0).is_none());
         let before_clear = room.world.entities.position(0).x;
-        assert!(room.receive(0, 1, point(4., 0.)).unwrap().is_empty());
+        assert!(room.receive(0, 1, point(4., 0.)).unwrap()[0].is(crate::Opcode::MoveTo));
         assert!(room.receive(0, 1, attack(u32::MAX, 0)).unwrap().is_empty());
         room.world.step();
         assert!(

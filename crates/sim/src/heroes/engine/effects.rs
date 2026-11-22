@@ -700,41 +700,39 @@ impl TimedSpell for KitEffect {
                     // Pets despawn when straying too far from master.
                     return false;
                 }
-                let target_idx = if *locked_target != 0 {
+                let can_target = |j: usize| {
+                    let e = &world.entities[j];
+                    e.team != self.team
+                        && world.entities.hp(j) > 0.0
+                        && matches!(e.kind, Kind::Hero | Kind::Minion | Kind::Neutral)
+                        && world.visible_index(self.team, j)
+                        && !world.is_untargetable(j)
+                };
+                let target_idx =
                     world
                         .index(*locked_target)
-                        .filter(|&j| world.entities.hp(j) > 0.0)
-                } else {
-                    None
-                }
-                .or_else(|| {
-                    (0..world.entities.len())
-                        .filter(|&j| {
-                            let e = &world.entities[j];
-                            e.team != self.team
-                                && world.entities.hp(j) > 0.0
-                                && matches!(e.kind, Kind::Hero | Kind::Minion | Kind::Neutral)
-                        })
-                        .min_by(|&ja, &jb| {
-                            let ha = if world.entities[ja].kind == Kind::Hero {
-                                0
-                            } else {
-                                1
-                            };
-                            let hb = if world.entities[jb].kind == Kind::Hero {
-                                0
-                            } else {
-                                1
-                            };
-                            ha.cmp(&hb).then_with(|| {
-                                world
-                                    .entities
-                                    .position(ja)
-                                    .dist(self.position)
-                                    .total_cmp(&world.entities.position(jb).dist(self.position))
-                            })
-                        })
-                });
+                        .filter(|&j| can_target(j))
+                        .or_else(|| {
+                            (0..world.entities.len()).filter(|&j| can_target(j)).min_by(
+                                |&ja, &jb| {
+                                    let ha = if world.entities[ja].kind == Kind::Hero {
+                                        0
+                                    } else {
+                                        1
+                                    };
+                                    let hb = if world.entities[jb].kind == Kind::Hero {
+                                        0
+                                    } else {
+                                        1
+                                    };
+                                    ha.cmp(&hb).then_with(|| {
+                                        world.entities.position(ja).dist(self.position).total_cmp(
+                                            &world.entities.position(jb).dist(self.position),
+                                        )
+                                    })
+                                },
+                            )
+                        });
                 if let Some(tj) = target_idx {
                     *locked_target = world.entities[tj].id;
                     let tpos = world.entities.position(tj);
@@ -748,6 +746,7 @@ impl TimedSpell for KitEffect {
                         }
                     }
                 } else {
+                    *locked_target = 0;
                     self.position = self.position.advance(owner_pos, 0.3);
                 }
                 true
@@ -1703,10 +1702,16 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                 if affect_allies {
                     let allies = self.allies_in_radius(origin, 200.0, true, true);
                     for a in allies {
-                        self.set_stealth(a, dur, spd, 0.5);
+                        self.set_stealth(a, crate::StealthKind::FlickerUltimate, dur, spd, 0.7);
                     }
                 } else {
-                    self.set_stealth(self.caster, dur, spd, 0.25);
+                    self.set_stealth(
+                        self.caster,
+                        crate::StealthKind::FlickerUltimate,
+                        dur,
+                        spd,
+                        0.7,
+                    );
                 }
             }
             PrimitiveEffect::MarkStacks {

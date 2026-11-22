@@ -1964,6 +1964,28 @@ pub(crate) struct TimedBuff {
     pub until: u64,
 }
 
+/// Hero effect that currently grants stealth.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum StealthKind {
+    TakaSmokeBomb,
+    KestrelCamouflage,
+    FlickerBrush,
+    FlickerUltimate,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct StealthSource {
+    pub kind: StealthKind,
+    pub actor: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ActiveStealth {
+    pub source: StealthSource,
+    pub until: u64,
+    pub speed_bonus: f32,
+}
+
 /// Sparse boxed state on `Entity::hero_kit` (`Option<Box<HeroKitState>>`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub(crate) struct HeroKitState {
@@ -1982,6 +2004,8 @@ pub(crate) struct HeroKitState {
     pub fortified_until: u64,
     pub unstoppable_until: u64,
     pub untargetable_until: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stealth_source: Option<StealthSource>,
     pub stealth_until: u64,
     pub stealth_grace_until: u64,
     pub stealth_speed: f32,
@@ -2031,6 +2055,7 @@ impl HeroKitState {
             && self.fortified_until == 0
             && self.unstoppable_until == 0
             && self.untargetable_until == 0
+            && self.stealth_source.is_none()
             && self.stealth_until == 0
             && self.stealth_grace_until == 0
             && self.stealth_speed == 0.0

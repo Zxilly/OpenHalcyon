@@ -1,9 +1,9 @@
 use crate::Actors;
 use crate::BotDiagnostics;
-use crate::Event;
 use crate::Room;
 use crate::RoomState;
 use crate::TICK_HZ;
+use crate::{CombatEvent, Event, Kind};
 use bevy_ecs::prelude::{
     IntoScheduleConfigs, Mut, Res, ResMut, Resource, Schedule, Schedules, SystemSet, World as Ecs,
 };
@@ -73,6 +73,12 @@ impl Room<'static> {
         if self.state.winner.is_some() {
             return events;
         }
+        let human_attackers: Vec<u32> = (0..self.entities.len())
+            .filter_map(|index| self.entities.get(index).map(|actor| (index, actor)))
+            .take_while(|(_, actor)| actor.kind == Kind::Hero)
+            .filter(|(index, actor)| !actor.bot && self.entities.attack_target(*index).is_some())
+            .map(|(_, actor)| actor.id)
+            .collect();
         let StateSlot::Owned(slot) = &mut self.state else {
             unreachable!()
         };
@@ -103,7 +109,19 @@ impl Room<'static> {
         if let Err(panic) = outcome {
             std::panic::resume_unwind(panic)
         }
-        frame.events
+        let mut events = frame.events;
+        super::score::tally_combat_counters(&mut self.state.scores, &events);
+        events.extend(human_attackers.into_iter().filter_map(|actor| {
+            let idx = self.entities.gameplay_index(actor)?;
+            self.entities.attack_target(idx).is_none().then_some(
+                CombatEvent::BasicTargetChanged {
+                    actor,
+                    target: None,
+                }
+                .into(),
+            )
+        }));
+        events
     }
 }
 

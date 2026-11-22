@@ -385,6 +385,15 @@ impl FoldState {
     }
 }
 
+pub(crate) fn camp_marker_position(index: usize) -> Position {
+    let specs = camp_specs(index);
+    let n = specs.len() as f32;
+    Position {
+        x: specs.iter().map(|spec| spec.anchor.x).sum::<f32>() / n,
+        y: specs.iter().map(|spec| spec.anchor.y).sum::<f32>() / n,
+    }
+}
+
 fn camp_specs(index: usize) -> &'static [CampSpawnSpec] {
     match index {
         0 => &[CampSpawnSpec {
@@ -975,7 +984,14 @@ impl Room<'_> {
             self.state.scores[(id - 1) as usize]
                 .gold_income
                 .lane_proximity_awards += u64::from(amount);
-            events.push(ProgressionEvent::GoldAward { id, amount }.into());
+            events.push(
+                ProgressionEvent::GoldAward {
+                    id,
+                    amount,
+                    reward: crate::RewardSource::Bounty,
+                }
+                .into(),
+            );
         }
     }
 
@@ -1205,6 +1221,7 @@ impl Room<'_> {
                         ProgressionEvent::GoldAward {
                             id: killer_id,
                             amount: bounty,
+                            reward: crate::RewardSource::Bounty,
                         }
                         .into(),
                     );
@@ -1261,6 +1278,7 @@ impl Room<'_> {
                         ProgressionEvent::GoldAward {
                             id: aid,
                             amount: ambient_gold,
+                            reward: crate::RewardSource::Bounty,
                         }
                         .into(),
                     );

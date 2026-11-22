@@ -1,7 +1,7 @@
 //! Ordered simulation events emitted during a room tick.
 use crate::{
-    AbilitySlot, BasicItem, CastTarget, ImpactEffect, ItemSale, ItemTarget, KickKind, Position,
-    Purchase, VisionDevice,
+    AbilitySlot, ActorShieldState, BasicItem, CastTarget, DamageSchool, ImpactEffect, ItemSale,
+    ItemTarget, KickKind, Kind, Position, Purchase, VisionDevice,
 };
 use serde::{Deserialize, Serialize};
 
@@ -17,11 +17,21 @@ pub enum Event {
     HeroAbility(HeroAbilityEvent),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DamagePresentation {
+    pub school: DamageSchool,
+    pub source_kind: Option<Kind>,
+    pub critical: bool,
+    pub absorbed: f32,
+    pub shield_before: ActorShieldState,
+    pub shield_after: ActorShieldState,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum CombatEvent {
     BasicTargetChanged {
         actor: u32,
-        target: u32,
+        target: Option<u32>,
     },
     Attack {
         source: u32,
@@ -36,6 +46,9 @@ pub enum CombatEvent {
     Damage {
         #[serde(default)]
         effect: ImpactEffect,
+        // Presentation metadata is consumed immediately by replication.
+        #[serde(skip)]
+        presentation: Option<DamagePresentation>,
         source: u32,
         target: u32,
         amount: f32,
@@ -109,12 +122,48 @@ impl From<LifecycleEvent> for Event {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RewardSource {
+    #[default]
+    Bounty,
+    Passive,
+}
+
+impl RewardSource {
+    fn is_bounty(&self) -> bool {
+        *self == Self::Bounty
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ProgressionEvent {
-    GoldAward { id: u32, amount: u32 },
-    XpGain { id: u32, amount: f32 },
-    Level { id: u32, level: u8 },
-    Learned { source: u32, slot: AbilitySlot },
+    GoldAward {
+        id: u32,
+        amount: u32,
+        #[serde(default, skip_serializing_if = "RewardSource::is_bounty")]
+        reward: RewardSource,
+    },
+    XpGain {
+        id: u32,
+        amount: f32,
+        #[serde(default, skip_serializing_if = "RewardSource::is_bounty")]
+        reward: RewardSource,
+    },
+    Assist {
+        id: u32,
+    },
+    CreepScore {
+        id: u32,
+        ambient: bool,
+    },
+    Level {
+        id: u32,
+        level: u8,
+    },
+    Learned {
+        source: u32,
+        slot: AbilitySlot,
+    },
 }
 
 impl From<ProgressionEvent> for Event {
@@ -332,7 +381,12 @@ mod tests {
             }
             .into(),
             LifecycleEvent::Spawn { id: 3 }.into(),
-            ProgressionEvent::GoldAward { id: 2, amount: 30 }.into(),
+            ProgressionEvent::GoldAward {
+                id: 2,
+                amount: 30,
+                reward: crate::RewardSource::Bounty,
+            }
+            .into(),
             ItemEvent::ReflexExpired {
                 actor: 1,
                 effect: 42,
@@ -371,6 +425,7 @@ mod tests {
             serde_json::from_slice::<Event>(&encoded).unwrap(),
             CombatEvent::Damage {
                 effect: ImpactEffect::Standard,
+                presentation: None,
                 source: 3,
                 target: 5,
                 amount: 13.,

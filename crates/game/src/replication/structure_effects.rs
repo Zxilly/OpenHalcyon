@@ -1,12 +1,14 @@
 //! Initial structure effects observed on pristine native maps.
 
 use crate::{Batch, Message, Opcode};
-use halcyon_protocol::{BuffApplication, BuffExtras, BuffPrefix, Fields, SoloStructure};
+use halcyon_protocol::{
+    BuffApplication, BuffDefinition, BuffExtras, BuffPrefix, Fields, SoloStructure,
+};
 use halcyon_sim::LifecycleEvent;
 
 const MAP_SOURCE: u32 = u32::MAX;
-const MAP_STRUCTURE_EFFECT: u16 = 205;
-const DURATION: u16 = 0xbc00;
+const MAP_STRUCTURE_EFFECT: u16 = BuffDefinition::TurretInvulnerable.as_raw();
+const DURATION: u16 = BuffApplication::INFINITE_DURATION_BITS;
 const EXTRAS: BuffExtras = BuffExtras {
     stacks: 1,
     words: [0; 4],
@@ -35,6 +37,14 @@ impl Opening {
         })
     }
 
+    pub(crate) fn fold_blitz(slot: u8, protected: bool) -> Option<Self> {
+        let mut opening = Self::aral(slot)?;
+        if protected {
+            opening.map_instance = Some(opening.first_instance + opening.definitions.len() as u32);
+        }
+        Some(opening)
+    }
+
     pub(crate) fn solo(slot: u8) -> Option<Self> {
         let actor = SoloStructure::at_slot(slot)?.actor();
         let (first_instance, definitions): (_, &'static [u16]) = match slot {
@@ -54,6 +64,17 @@ impl Opening {
                 _ => None,
             },
         })
+    }
+
+    pub(crate) fn unlock(self) -> Option<Message> {
+        halcyon_protocol::BuffMutation {
+            target: self.actor,
+            instance: self.map_instance?,
+            change: halcyon_protocol::BuffChange::Cancel,
+            padding: &[],
+        }
+        .to_message()
+        .ok()
     }
 
     pub(crate) fn actor(self) -> u32 {
@@ -98,6 +119,73 @@ impl Opening {
 pub(crate) fn append_solo(batch: &mut Batch, visible: &mut [Opening]) {
     visible.sort_unstable_by_key(|group| std::cmp::Reverse(group.first_instance));
     batch.extend(visible.iter().flat_map(|group| group.messages()));
+}
+
+/// Observed in c65272bb chunk 0. Each lane has separate outer, middle and base
+/// instances. The middle lane's effect is permanent and the side lanes last five minutes.
+fn damage_reduction_prefix(slot: u8, actor: u32, tick: u64) -> Option<BuffPrefix> {
+    let (lane, tier) = match slot {
+        8..=13 => (slot - 8, 0),
+        24..=35 => ((slot - 24) / 2, 2 + (slot - 24) % 2),
+        _ => return None,
+    };
+    let seconds = if matches!(lane, 1 | 4) {
+        -1.
+    } else {
+        let remaining = (300 * halcyon_sim::TICK_HZ).checked_sub(tick)?;
+        if remaining == 0 {
+            return None;
+        }
+        remaining as f32 / halcyon_sim::TICK_HZ as f32
+    };
+    let instance = 6562 - 4 * u32::from(lane) + u32::from(tier);
+    let mut prefix = BuffPrefix::timed_self(
+        actor,
+        instance,
+        BuffDefinition::TurretDamageReduction5v5,
+        seconds,
+    );
+    prefix.source = MAP_SOURCE;
+    Some(prefix)
+}
+
+fn damage_reduction(slot: u8, actor: u32, tick: u64) -> Option<Message> {
+    BuffApplication {
+        prefix: damage_reduction_prefix(slot, actor, tick)?,
+        extras: None,
+        suffix: &[],
+    }
+    .to_message()
+    .ok()
+}
+
+pub(crate) fn append_turret_reductions(batch: &mut Batch, tick: u64) {
+    let declarations = batch.len();
+    for i in 0..declarations {
+        let message = &batch[i];
+        let (slot, actor, template) = match message.known_opcode() {
+            Some(Opcode::EntitySpawn) => {
+                let Ok(b) = halcyon_protocol::EntitySpawnBody::read_body(&message.body) else {
+                    continue;
+                };
+                (b.slot, b.actor, b.template)
+            }
+            Some(Opcode::HeroSpawn) => {
+                let Ok(b) = halcyon_protocol::HeroSpawnBody::read_unpadded_or_padded(&message.body)
+                else {
+                    continue;
+                };
+                (b.slot, b.actor, b.template)
+            }
+            _ => continue,
+        };
+        if SoloStructure::at_slot(slot)
+            .is_some_and(|s| s.actor() == actor && u32::from(s.template()) == template)
+            && let Some(effect) = damage_reduction(slot, actor, tick)
+        {
+            batch.push(effect);
+        }
+    }
 }
 
 fn crystal_start_prefixes() -> impl Iterator<Item = BuffPrefix> {
@@ -220,11 +308,29 @@ impl SoloSnapshot {
     }
 }
 
+fn recordable_reduction(prefix: BuffPrefix) -> bool {
+    let Some(expected) = SoloStructure::at_actor(prefix.target)
+        .and_then(|structure| damage_reduction_prefix(structure.slot(), prefix.target, 0))
+    else {
+        return false;
+    };
+    let seconds = prefix.duration();
+    prefix.definition == expected.definition
+        && prefix.source == expected.source
+        && prefix.instance == expected.instance
+        && if expected.duration() < 0.0 {
+            seconds == expected.duration()
+        } else {
+            seconds > 0.0 && seconds <= expected.duration()
+        }
+}
+
 pub(crate) fn recordable(message: &Message) -> bool {
     if message.is(Opcode::ApplyBuffCompact) {
         return matches!(message.fields(), Ok(Fields::BuffApplication(effect))
             if effect.extras.is_none() && matches!(effect.suffix, [] | [0,0,0,0,0,0])
-            && crystal_start_prefixes().any(|prefix| prefix == effect.prefix));
+            && (crystal_start_prefixes().any(|prefix| prefix == effect.prefix)
+                || recordable_reduction(effect.prefix)));
     }
     if !message.is(Opcode::ApplyBuffExtended) {
         return false;
@@ -255,7 +361,7 @@ pub(crate) fn recordable(message: &Message) -> bool {
         .target
         .checked_sub(2000)
         .and_then(|s| u8::try_from(s).ok())
-        .and_then(Opening::aral);
+        .and_then(|slot| Opening::fold_blitz(slot, true));
     aral.into_iter()
         .chain(SoloStructure::at_actor(p.target).and_then(|s| Opening::solo(s.slot())))
         .any(|group| group.actor == p.target && group.prefixes().any(|row| row == p))
@@ -372,6 +478,59 @@ mod tests {
         assert_eq!(
             format!("{:x}", digest.finalize()),
             "bf7618cbe20157483de2b0ad6978cd534ffff64514c710aa604981dbbbf3e350"
+        );
+    }
+}
+#[cfg(test)]
+mod reduction_tests {
+    use super::*;
+
+    #[test]
+    fn records_turret_reductions_and_fold_protection_with_their_authored_parameters() {
+        let frame = damage_reduction(13, 2013, 10 * halcyon_sim::TICK_HZ).unwrap();
+        assert!(recordable(&frame));
+        let Fields::BuffApplication(mut buff) = frame.fields().unwrap() else {
+            panic!("expected application");
+        };
+        buff.prefix.set_duration(301.0);
+        assert!(!recordable(&buff.to_message().unwrap()));
+        buff.prefix.set_duration(290.0);
+        buff.prefix.instance += 1;
+        assert!(!recordable(&buff.to_message().unwrap()));
+
+        let frame = Opening::fold_blitz(3, true)
+            .unwrap()
+            .messages()
+            .last()
+            .unwrap();
+        assert!(recordable(&frame));
+        let Fields::BuffApplication(mut buff) = frame.fields().unwrap() else {
+            panic!("expected application");
+        };
+        buff.prefix.source = buff.prefix.target;
+        assert!(!recordable(&buff.to_message().unwrap()));
+    }
+
+    #[test]
+    fn c65272bb_outer_lane_reduction_matches_record_and_expires() {
+        let frame = damage_reduction(13, 2013, 0).unwrap();
+        let Fields::BuffApplication(buff) = frame.fields().unwrap() else {
+            panic!()
+        };
+        assert_eq!(frame.opcode, Opcode::ApplyBuffCompact.raw());
+        assert_eq!(
+            (
+                buff.prefix.source,
+                buff.prefix.instance,
+                buff.prefix.definition,
+                buff.prefix.duration_bits
+            ),
+            (u32::MAX, 6542, 200, 0x5cb0)
+        );
+        assert!(damage_reduction(13, 2013, 300 * halcyon_sim::TICK_HZ).is_none());
+        let middle = damage_reduction(12, 2012, 400 * halcyon_sim::TICK_HZ).unwrap();
+        assert!(
+            matches!(middle.fields(), Ok(Fields::BuffApplication(b)) if b.prefix.instance==6546 && b.prefix.duration()==-1.)
         );
     }
 }

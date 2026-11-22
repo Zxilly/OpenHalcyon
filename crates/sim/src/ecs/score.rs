@@ -6,8 +6,8 @@ use crate::TICK_HZ;
 use crate::ecs::rules::Layout;
 use serde::Serialize;
 
-#[derive(Clone, Copy, Debug, Serialize)]
-pub(crate) enum DamageSchool {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum DamageSchool {
     Weapon,
     Crystal,
     True,
@@ -79,9 +79,24 @@ pub struct TeamScore {
     pub first_ghostwing_capture_seconds: Option<f64>,
 }
 
+/// Counters carried by the native actor resource stream.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CombatCounters {
+    pub kill_streak: u32,
+    pub death_streak: u32,
+    pub assists: u32,
+    pub assist_streak: u32,
+    pub ambient_minion_kills: u32,
+    pub creep_score: u32,
+    pub creep_score_streak: u32,
+}
+
 #[derive(Clone, Copy, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlayerScore {
+    // Replication counters do not participate in gameplay or settlement statistics.
+    #[serde(skip)]
+    pub combat_counters: CombatCounters,
     pub gold_income: GoldIncome,
     pub turret_deaths: u32,
     #[serde(skip_serializing_if = "is_zero")]
@@ -126,6 +141,49 @@ impl PlayerScore {
     }
 }
 
+pub(super) fn tally_combat_counters(scores: &mut [PlayerScore], events: &[Event]) {
+    fn counter(scores: &mut [PlayerScore], id: u32) -> Option<&mut CombatCounters> {
+        scores
+            .get_mut(id.checked_sub(1)? as usize)
+            .map(|score| &mut score.combat_counters)
+    }
+    for event in events {
+        match *event {
+            Event::Lifecycle(crate::LifecycleEvent::Death { id, killer }) => {
+                if let Some(victim) = counter(scores, id) {
+                    victim.death_streak += 1;
+                    victim.kill_streak = 0;
+                    victim.assist_streak = 0;
+                    victim.creep_score_streak = 0;
+                    if id != killer
+                        && let Some(attacker) = counter(scores, killer)
+                    {
+                        attacker.kill_streak += 1;
+                        attacker.death_streak = 0;
+                    }
+                }
+            }
+            Event::Progression(ProgressionEvent::Assist { id }) => {
+                if let Some(actor) = counter(scores, id) {
+                    actor.assists += 1;
+                    actor.assist_streak += 1;
+                }
+            }
+            Event::Progression(ProgressionEvent::CreepScore { id, ambient }) => {
+                if let Some(actor) = counter(scores, id) {
+                    if ambient {
+                        actor.ambient_minion_kills += 1;
+                    } else {
+                        actor.creep_score += 1;
+                        actor.creep_score_streak += 1;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 impl Room<'_> {
     pub(crate) fn native_passive_income(&mut self, events: &mut Vec<Event>) {
         let (first_second, gold, xp) = match self.layout {
@@ -155,11 +213,12 @@ impl Room<'_> {
                     ProgressionEvent::GoldAward {
                         id: hero_id,
                         amount,
+                        reward: crate::RewardSource::Passive,
                     }
                     .into(),
                 );
             }
-            self.award_xp(i, xp, events);
+            self.award_xp_from(i, xp, crate::RewardSource::Passive, events);
         }
     }
 
@@ -219,6 +278,56 @@ mod tests {
     use crate::World;
     use crate::combat::SpellEffect;
     use crate::ecs::world::base;
+    #[test]
+    fn native_resource_counters_keep_totals_and_reset_only_the_observed_streaks() {
+        use crate::LifecycleEvent;
+
+        let mut scores = [PlayerScore::default(); 10];
+        let death = |id, killer| LifecycleEvent::Death { id, killer }.into();
+        tally_combat_counters(
+            &mut scores,
+            &[
+                death(2, 1),
+                ProgressionEvent::Assist { id: 1 }.into(),
+                ProgressionEvent::CreepScore {
+                    id: 1,
+                    ambient: false,
+                }
+                .into(),
+                ProgressionEvent::CreepScore {
+                    id: 1,
+                    ambient: true,
+                }
+                .into(),
+            ],
+        );
+        assert_eq!(
+            scores[0].combat_counters,
+            CombatCounters {
+                kill_streak: 1,
+                assists: 1,
+                assist_streak: 1,
+                ambient_minion_kills: 1,
+                creep_score: 1,
+                creep_score_streak: 1,
+                ..CombatCounters::default()
+            }
+        );
+        tally_combat_counters(&mut scores, &[death(1, 2), death(12, 1), death(1, 1)]);
+        assert_eq!(
+            scores[0].combat_counters,
+            CombatCounters {
+                death_streak: 2,
+                assists: 1,
+                ambient_minion_kills: 1,
+                creep_score: 1,
+                ..CombatCounters::default()
+            }
+        );
+        assert_eq!(scores[1].combat_counters.kill_streak, 1);
+        assert_eq!(scores[1].combat_counters.death_streak, 0);
+    }
+
     #[test]
     fn actual_hp_removed_is_attributed_by_source_actor_and_target_kind() {
         let mut world = World::new(13, 6);
@@ -521,11 +630,11 @@ mod native_income_tests {
                 assert_eq!(world.entities.gold(idx), starting_gold + amount);
                 assert_eq!(world.entities.xp(idx), xp);
                 assert!(events.iter().any(
-                    |e| matches!(e, Event::Progression(ProgressionEvent::GoldAward {id,amount:n}) if *id==hero.id && *n==amount)
+                    |e| matches!(e, Event::Progression(ProgressionEvent::GoldAward {id,amount:n, .. }) if *id==hero.id && *n==amount)
                 ));
                 assert!(
                     events.iter().any(
-                        |e| matches!(e, Event::Progression(ProgressionEvent::XpGain {id,amount:n}) if *id==hero.id && *n==xp)
+                        |e| matches!(e, Event::Progression(ProgressionEvent::XpGain {id,amount:n, .. }) if *id==hero.id && *n==xp)
                     )
                 );
             }

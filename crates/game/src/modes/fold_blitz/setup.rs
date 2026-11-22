@@ -4,7 +4,7 @@
 use crate::Room;
 use halcyon_data::EntityTemplate;
 use halcyon_protocol::{EntitySpawnBody, ce::KnownQueue};
-use halcyon_sim::{Entity, Kind, World};
+use halcyon_sim::{Entity, Kind, World, map_blitz::BlitzVariant};
 
 pub(super) const FIRST_HERO_SLOT: u8 = 17;
 pub(super) const FIRST_DYNAMIC_SLOT: u8 = 52;
@@ -32,7 +32,17 @@ pub(crate) const fn non_hero_skin(template: EntityTemplate) -> Option<u32> {
         | EntityTemplate::HfMiddleTurret
         | EntityTemplate::HfOuterTurret
         | EntityTemplate::HfVainTurret => Some(EntitySpawnBody::STRUCTURE_SKIN),
-        EntityTemplate::JungleMinionGoldMiner
+        EntityTemplate::MinimapIconSpawnCamp
+        | EntityTemplate::MinimapIconBuffCamp
+        | EntityTemplate::MinimapIconBlackclaw
+        | EntityTemplate::MinimapIconGhostwing
+        | EntityTemplate::MinimapIconKraken
+        | EntityTemplate::MinimapIconGoldMiner => Some(EntitySpawnBody::EMPTY_SKIN),
+        EntityTemplate::NeutralJungleMinionDefaultBig
+        | EntityTemplate::JungleMinionTreeEnt
+        | EntityTemplate::NeutralJungleMinionDefaultSmall
+        | EntityTemplate::JungleMinionBlitzMiddleSentry
+        | EntityTemplate::JungleMinionGoldMiner
         | EntityTemplate::JungleMinionCrystalMiner
         | EntityTemplate::BlitzMiddleSentry
         | EntityTemplate::BlitzAllySentry
@@ -112,7 +122,13 @@ pub(crate) fn prepare_world(room: &mut Room) -> std::io::Result<()> {
                 .map_err(std::io::Error::other)?;
         }
     } else if is_blitz(room.known_queue) {
-        room.world.use_blitz().map_err(std::io::Error::other)?;
+        let variant = match room.known_queue {
+            Some(KnownQueue::BlitzPvpPure | KnownQueue::BlitzBotsSolo) => BlitzVariant::Standard,
+            _ => BlitzVariant::Revamp,
+        };
+        room.world
+            .use_blitz_variant(variant)
+            .map_err(std::io::Error::other)?;
         if let Some(data) = &room.data {
             room.world
                 .install_map_data(data)

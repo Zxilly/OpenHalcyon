@@ -940,17 +940,7 @@ static PROFILES: [HeroAbilityProfile; 61] = [
             .proj(DIR, 26.0, 10.0, 0.9)
             .charges(),
         SlotWireSpec::new("Ability__Kestrel__B", [10.0, 10.0, 10.0, 10.0, 8.0])
-            .zone(ZoneKind::Trap, 3.0, 12.0, false)
-            .buffs(&[
-                buff(BuffTarget::SelfCaster, BuffKind::Stealth, 4.0),
-                buff_stat(
-                    BuffTarget::SelfCaster,
-                    BuffKind::Speed,
-                    4.0,
-                    StatModKind::MoveSpeedAmplifier,
-                    0.25,
-                ),
-            ])
+            .zone(ZoneKind::Trap, 3.0, 12.0, true)
             .hit(hit_cc(CcKind::Stun, 1.2, None)),
         SlotWireSpec::new("Ability__Kestrel__C", cd3(50.0, 40.0, 30.0))
             .proj(DIR, 38.0, 200.0, 1.3)
@@ -1131,17 +1121,7 @@ static PROFILES: [HeroAbilityProfile; 61] = [
                 0.5,
                 FlyoutKind::Invulnerable,
             )]),
-        SlotWireSpec::new("Ability__Taka__B", [12.0, 12.0, 12.0, 12.0, 10.0]).buffs(&[
-            buff(BuffTarget::SelfCaster, BuffKind::Stealth, 3.2),
-            buff(BuffTarget::SelfCaster, BuffKind::HealOverTime, 3.0),
-            buff_stat(
-                BuffTarget::SelfCaster,
-                BuffKind::Speed,
-                3.2,
-                StatModKind::MoveSpeedAmplifier,
-                0.25,
-            ),
-        ]),
+        SlotWireSpec::new("Ability__Taka__B", [12.0, 12.0, 12.0, 12.0, 10.0]),
         SlotWireSpec::new("Ability__Taka__C", cd3(20.0, 17.5, 15.0))
             .motion(MotionKind::Dash, 8.0, 30.0, 0.0)
             .hit(hit_cc(CcKind::MortalWound, 3.0, None)),
@@ -1281,16 +1261,7 @@ static PROFILES: [HeroAbilityProfile; 61] = [
         SlotWireSpec::new("Ability__Flicker__B", [12.0, 11.0, 10.0, 9.0, 7.0])
             .zone(ZoneKind::GroundAoE, 4.0, 3.0, true)
             .hit(hit_cc(CcKind::Slow, 1.5, Some(FlyoutKind::Slowed))),
-        SlotWireSpec::new("Ability__Flicker__C", cd3(100.0, 80.0, 60.0)).buffs(&[
-            buff(BuffTarget::AllAllies, BuffKind::Stealth, 8.0),
-            buff_stat(
-                BuffTarget::AllAllies,
-                BuffKind::Speed,
-                8.0,
-                StatModKind::MoveSpeedAmplifier,
-                0.25,
-            ),
-        ]),
+        SlotWireSpec::new("Ability__Flicker__C", cd3(100.0, 80.0, 60.0)),
     ),
     HeroAbilityProfile::new(
         EntityTemplate::Fortress,

@@ -335,7 +335,11 @@ pub(crate) fn step_and_audit(
                 actor,
                 index: 1,
                 state: 1,
-                masks: [mask @ (0 | 15), 0],
+                masks:
+                    [
+                        mask @ (halcyon_protocol::MASK_HIDDEN | halcyon_protocol::MASK_NORMAL),
+                        0,
+                    ],
                 ..
             }) = m.fields()
         {
@@ -465,11 +469,24 @@ async fn layer1_blitz_prep_lock_041f_flicker_range_baron_slots_and_0425_target_l
         }
         .encode_padded();
         let pre_reply = room.receive(0, 0, req).unwrap();
-        assert!(
-            pre_reply
-                .iter()
-                .all(|m| !m.is(Opcode::ModifyBasicAttackTarget)),
-            "0x0425 target lock must not be accepted while Blitz prep is active"
+        assert_eq!(
+            pre_reply,
+            [crate::abilities::modify_basic_attack_target_message(None)],
+            "rejecting 0x0424 during Blitz prep must clear the client's target lock"
+        );
+        let move_request = halcyon_protocol::MovePointRequestBody {
+            x: hero_spawns[0].x + 4.,
+            y: hero_spawns[0].y,
+        }
+        .encode_padded();
+        let move_reply = room.receive(0, 0, move_request).unwrap();
+        assert_eq!(
+            move_reply,
+            [crate::replication::slots::point_move::stop(
+                1,
+                hero_spawns[0]
+            )],
+            "rejecting movement during Blitz prep must stop client prediction"
         );
     }
 
@@ -699,43 +716,57 @@ async fn layer1_aral_and_5v5_solo_damage_visual_closure_and_attack_reveal() {
     }
 
     // Attack reveal in live World + 0x042B hysteresis:
-    // attacking from Flicker stealth breaks stealth and exposes Flicker on viewer row index=1.
+    // attacking from Taka stealth breaks stealth and exposes Taka on viewer row index=1.
     let (_rooms, _id, shared, mut rx, _opening) = confirm_solo_room(
         "blitz_bots_solo",
-        Some(["Ringo", "Ardan", "Joule", "Flicker", "Celeste", "Vox"]),
+        Some(["Ringo", "Ardan", "Joule", "Sayoc", "Celeste", "Vox"]),
         Some(BotDifficulty::Medium),
     );
     let mut reveal_counters = AuditCounters::default();
-    let (victim_id, flicker_idx, attacker_id, flicker_wire) = {
+    let (victim_id, taka_idx, attacker_id, taka_wire) = {
         let mut room = shared.lock().unwrap();
         room.world.tick = map_blitz::BLITZ_PREP_TICKS;
-        let flicker_idx = room
+        let taka_idx = room
             .world
             .entities
             .iter()
-            .position(|e| e.kind == Kind::Hero && e.type_id == EntityTemplate::Flicker.as_raw())
-            .expect("Flicker hero present");
-        assert_ne!(room.world.entities[flicker_idx].team, 0);
+            .position(|e| e.kind == Kind::Hero && e.type_id == EntityTemplate::Sayoc.as_raw())
+            .expect("Taka hero present");
+        assert_ne!(room.world.entities[taka_idx].team, 0);
         let home_pos = room.world.entities.position(0);
         for seat in 0..6 {
             room.world.entities[seat].bot = false;
-            if seat != 0 && seat != flicker_idx {
+            if seat != 0 && seat != taka_idx {
                 room.world
                     .entities
                     .set_position(seat, Position { x: -80.0, y: -80.0 });
             }
         }
         room.world.entities.set_position(
-            flicker_idx,
+            taka_idx,
             Position {
                 x: home_pos.x + 1.5,
                 y: home_pos.y,
             },
         );
         let vid = room.world.entities[0].id;
-        let aid = room.world.entities[flicker_idx].id;
+        let aid = room.world.entities[taka_idx].id;
+        if room.world.entities.ability_ranks(taka_idx)[1] == 0 {
+            room.world
+                .command(aid, Command::Learn(halcyon_sim::AbilitySlot::B))
+                .unwrap();
+        }
+        room.world
+            .command(
+                aid,
+                Command::Cast {
+                    slot: halcyon_sim::AbilitySlot::B,
+                    target: halcyon_sim::CastTarget::SelfCast,
+                },
+            )
+            .unwrap();
         let awire = u32::from(wire_id(aid));
-        (vid, flicker_idx, aid, awire)
+        (vid, taka_idx, aid, awire)
     };
     for _ in 0..30 {
         let mut room = shared.lock().unwrap();
@@ -751,12 +782,12 @@ async fn layer1_aral_and_5v5_solo_damage_visual_closure_and_attack_reveal() {
     {
         let mut room = shared.lock().unwrap();
         assert!(
-            room.world.is_stealthed(flicker_idx),
-            "Flicker should stealth while stationary on open ground"
+            room.world.is_stealthed(taka_idx),
+            "Taka should be stealthed after Smoke Bomb cast"
         );
         assert!(
-            !room.world.visible_index(0, flicker_idx),
-            "stealthed Flicker must be hidden before attacking"
+            !room.world.visible_index(0, taka_idx),
+            "stealthed Taka must be hidden before attacking"
         );
         room.world
             .command(attacker_id, Command::Attack(victim_id))
@@ -782,9 +813,9 @@ async fn layer1_aral_and_5v5_solo_damage_visual_closure_and_attack_reveal() {
                     actor,
                     index: 1,
                     state: 1,
-                    masks: [15, 0],
+                    masks: [halcyon_protocol::MASK_NORMAL, 0],
                     ..
-                }) if actor == flicker_wire
+                }) if actor == taka_wire
             )
         }) {
             saw_reveal_042b = true;
@@ -794,8 +825,8 @@ async fn layer1_aral_and_5v5_solo_damage_visual_closure_and_attack_reveal() {
                 && matches!(
                     m.fields(),
                     Ok(Fields::BuffApplication(b))
-                        if b.prefix.target == flicker_wire
-                            && b.prefix.source == flicker_wire
+                        if b.prefix.target == taka_wire
+                            && b.prefix.source == taka_wire
                             && b.prefix.definition == BuffDefinition::Revealed.as_raw()
                             && b.prefix.duration_bits == halcyon_sim::ATTACK_REVEAL_DURATION_BITS
                             && b.suffix == [0; 6]
@@ -809,19 +840,19 @@ async fn layer1_aral_and_5v5_solo_damage_visual_closure_and_attack_reveal() {
         {
             saw_attack = true;
             assert!(
-                room.world.visible_index(0, flicker_idx),
-                "Flicker must become visible to team 0 on basic attack"
+                room.world.visible_index(0, taka_idx),
+                "Taka must become visible to team 0 on basic attack"
             );
             break;
         }
     }
-    assert!(saw_attack, "Flicker melee basic attack must release");
+    assert!(saw_attack, "Taka melee basic attack must release");
     assert!(
         saw_reveal_042b,
-        "stealth break + attack reveal must publish 0x042B (index=1, mask=15) for Flicker"
+        "stealth break + attack reveal must publish 0x042B (index=1, normal mask) for Taka"
     );
     assert!(
         saw_reveal_043e,
-        "stealth break + attack reveal must publish 0x043E Buff_Revealed (id=61, 0x4066) for Flicker"
+        "stealth break + attack reveal must publish 0x043E Buff_Revealed (id=61, 0x4066) for Taka"
     );
 }

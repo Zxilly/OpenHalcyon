@@ -500,13 +500,15 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
                     || ((aral || room.solo_scene())
                         && seat.world_actor_written
                         && seat.preamble.confirmed()
-                        && room.scene_views[i].knows(target)))
-                && room.world.entities.attack_target(i) == Some(target)
-                && room.visible[usize::from(room.world.entities[i].team)].contains(&target)
+                        && target.is_none_or(|id| room.scene_views[i].knows(id))))
+                && room.world.entities.attack_target(i) == target
+                && target.is_none_or(|id| {
+                    room.visible[usize::from(room.world.entities[i].team)].contains(&id)
+                })
                 && let Some(peer) = seat.gameplay_peer()
             {
                 peer.send(Delivery::Private(vec![modify_basic_attack_target_message(
-                    Some(target),
+                    target,
                 )]));
             }
             continue;

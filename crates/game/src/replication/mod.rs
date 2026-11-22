@@ -1,3 +1,4 @@
+pub(crate) mod camp_markers;
 use halcyon_sim::{CombatEvent, HeroAbilityEvent, ItemEvent, LifecycleEvent, ProgressionEvent};
 pub(crate) mod compact;
 pub(crate) mod hero_progress;
@@ -12,16 +13,16 @@ use crate::abilities::legacy::ringo;
 use crate::modes::{aral, fold_blitz};
 use crate::room::Room;
 use crate::transport;
-use halcyon_protocol::{Message, ce::KnownQueue};
-use halcyon_sim::{ActorDeltaBatch, ActorIdentity, Entity, Event};
+use halcyon_protocol::{
+    MASK_BRUSH, MASK_FULL, MASK_HIDDEN, MASK_NORMAL, MASK_TRUE_SIGHT, Message,
+    VISIBILITY_BIT_BRUSH, VISIBILITY_BIT_NORMAL, VISIBILITY_BIT_STEALTH, ce::KnownQueue,
+};
+use halcyon_sim::{ActorDeltaBatch, ActorIdentity, ActorView, Entity, Event, Kind, World};
 use messages::{snapshot, wire_id};
 use std::collections::HashSet;
 
 pub(crate) type Batch = Vec<Message>;
 
-const VISIBILITY_STATE_NORMAL: u8 = 1;
-const VISIBILITY_MASK_HIDDEN: u8 = 0;
-const VISIBILITY_MASK_VISIBLE: u8 = 15;
 const VISIBILITY_HOLD_TICKS: u64 = 10;
 
 /// Closed replication mode vocabulary derived once per tick from queue and control state.
@@ -97,18 +98,97 @@ pub(crate) fn uses_visibility_toggle(viewer_team: u8, entity: &Entity) -> bool {
         )
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct VisibilityRow {
+    state: u8,
+    mask: u8,
+}
+
+impl VisibilityRow {
+    pub(crate) fn message(self, actor_id: u32, team: u8) -> Message {
+        Message::actor_visibility(
+            u32::from(wire_id(actor_id)),
+            team + 1,
+            self.state,
+            [self.mask, 0],
+        )
+    }
+}
+
 pub(crate) fn actor_visibility_message(actor_id: u32, viewer_team: u8, visible: bool) -> Message {
-    let mask = if visible {
-        VISIBILITY_MASK_VISIBLE
+    VisibilityRow {
+        state: VISIBILITY_BIT_NORMAL,
+        mask: if visible { MASK_NORMAL } else { MASK_HIDDEN },
+    }
+    .message(actor_id, viewer_team)
+}
+
+pub(crate) fn actor_visibility_rows(
+    world: &World,
+    idx: usize,
+    actor: ActorView<'_>,
+    viewer: u8,
+    visible: bool,
+) -> (VisibilityRow, Option<VisibilityRow>) {
+    let flags = actor.visibility_state();
+    let in_brush = world.in_brush(actor.position());
+    let state = VISIBILITY_BIT_NORMAL
+        | if in_brush { VISIBILITY_BIT_BRUSH } else { 0 }
+        | if flags.stealthed {
+            VISIBILITY_BIT_STEALTH
+        } else {
+            0
+        };
+    if actor.team == viewer {
+        let enemy_mask = if world.visible_index(1 - viewer, idx) {
+            MASK_FULL
+        } else {
+            MASK_HIDDEN
+        };
+        return (
+            VisibilityRow {
+                state,
+                mask: MASK_FULL,
+            },
+            Some(VisibilityRow {
+                state,
+                mask: enemy_mask,
+            }),
+        );
+    }
+    let mask = if !visible {
+        MASK_HIDDEN
+    } else if flags.stealthed || flags.true_sight_mask & (1 << viewer) != 0 {
+        MASK_TRUE_SIGHT
+    } else if in_brush {
+        MASK_BRUSH
     } else {
-        VISIBILITY_MASK_HIDDEN
+        MASK_NORMAL
     };
-    Message::actor_visibility(
-        u32::from(wire_id(actor_id)),
-        viewer_team + 1,
-        VISIBILITY_STATE_NORMAL,
-        [mask, 0],
-    )
+    (VisibilityRow { state, mask }, None)
+}
+
+/// Special hero visibility needs explicit rows even when the actor is already declared.
+pub(crate) fn append_special_hero_visibility(
+    out: &mut Batch,
+    world: &World,
+    index: usize,
+    actor: ActorView<'_>,
+    viewer: u8,
+) -> bool {
+    if actor.kind != Kind::Hero {
+        return false;
+    }
+    let flags = actor.visibility_state();
+    if !flags.stealthed && flags.true_sight_mask == 0 && !world.in_brush(actor.position()) {
+        return false;
+    }
+    let (row, enemy_row) = actor_visibility_rows(world, index, actor, viewer, true);
+    out.push(row.message(actor.id, viewer));
+    if let Some(row) = enemy_row {
+        out.push(row.message(actor.id, 1 - viewer));
+    }
+    true
 }
 
 /// Official `0x043E ApplyBuffCompact` `Buff_Revealed` (`id=61`, `duration=0x4066 ≈ 2.2s`) frame.
@@ -235,26 +315,9 @@ impl Room {
         self.allocate_declaration_for_profile(profile, index, team, born)
     }
 
-    pub(crate) fn drain_5v5_camp_messages(&mut self) -> (Batch, [Batch; 2]) {
-        let mut obs = Vec::new();
-        let mut teams: [Batch; 2] = [Vec::new(), Vec::new()];
-        if !self.world.is_5v5_enabled() {
-            return (obs, teams);
-        }
-        for t in self.world.take_5v5_camp_transitions() {
-            let msg = Message::camp_visibility(
-                t.actor_id,
-                t.viewer_index,
-                halcyon_protocol::CampVisibilityState::from_wire(t.state as u8),
-            );
-            match t.viewer_index {
-                0 => obs.push(msg),
-                1 => teams[0].push(msg),
-                2 => teams[1].push(msg),
-                _ => {}
-            }
-        }
-        (obs, teams)
+    pub(crate) fn collect_camp_messages(&mut self) -> (Batch, [Batch; 2]) {
+        let _ = self.world.take_5v5_camp_transitions();
+        self.camp_markers.update(&self.world)
     }
 
     pub(crate) fn next_attack_parities(&mut self, events: &[Event]) -> Vec<bool> {
@@ -377,7 +440,9 @@ impl Room {
             return;
         }
         let legacy_aral = frame.profile.uses_legacy_aral();
-        let control_seats: Vec<usize> = if frame.profile.control_stream {
+        let declaration_seats: Vec<usize> = if frame.profile.control_stream
+            || matches!(frame.profile.mode, ReplicationMode::FoldBlitz)
+        {
             self.seats
                 .iter()
                 .zip(&self.world.entities)
@@ -385,8 +450,8 @@ impl Room {
                 .filter(|(_, (seat, actor))| {
                     usize::from(actor.team) == team
                         && seat.gameplay_peer().is_some()
-                        && seat.peers[1].is_none()
-                        && seat.preamble.confirmed()
+                        && (!frame.profile.control_stream
+                            || (seat.peers[1].is_none() && seat.preamble.confirmed()))
                 })
                 .map(|(i, _)| i)
                 .collect()
@@ -394,7 +459,7 @@ impl Room {
             Vec::new()
         };
         let mut out = vec![];
-        let mut per_seat_decls: Vec<(usize, Batch)> = control_seats
+        let mut per_seat_decls: Vec<(usize, Batch)> = declaration_seats
             .iter()
             .map(|&seat| (seat, Vec::new()))
             .collect();
@@ -442,8 +507,8 @@ impl Room {
             if !is_visible {
                 continue;
             }
-            if !control_seats.is_empty() {
-                let missing = control_seats
+            if !declaration_seats.is_empty() {
+                let missing = declaration_seats
                     .iter()
                     .filter(|&&seat| !self.scene_views[seat].knows(id))
                     .count();
@@ -461,19 +526,30 @@ impl Room {
                 };
                 current.insert(id);
                 let e = self.world.entities.view(idx);
-                if missing == control_seats.len() {
+                if missing == declaration_seats.len() {
                     newly_declared.insert(id);
                     out.push(message);
-                    messages::append_inventory(&mut out, &self.world, e);
+                    messages::append_hero_snapshot(&mut out, &self.world, e);
+                    fold_blitz::append_blitz_score_snapshot(&mut out, e);
                 } else {
                     for (seat, decls) in &mut per_seat_decls {
                         if !self.scene_views[*seat].knows(id) {
                             decls.push(message.clone());
-                            messages::append_inventory(decls, &self.world, e);
-                            if uses_visibility_toggle(team as u8, &e)
-                                && self.visible[team].contains(&id)
+                            messages::append_hero_snapshot(decls, &self.world, e);
+                            fold_blitz::append_blitz_score_snapshot(decls, e);
+                            let viewer = team as u8;
+                            let enemy_toggle = uses_visibility_toggle(viewer, &e);
+                            if (enemy_toggle && self.visible[team].contains(&id))
+                                || (e.kind == Kind::Hero && e.team == viewer)
                             {
-                                decls.push(actor_visibility_message(id, team as u8, true));
+                                let (row, enemy_row) =
+                                    actor_visibility_rows(&self.world, idx, e, viewer, true);
+                                if enemy_toggle || row.state != VISIBILITY_BIT_NORMAL {
+                                    decls.push(row.message(id, viewer));
+                                    if let Some(enemy_row) = enemy_row {
+                                        decls.push(enemy_row.message(id, 1 - viewer));
+                                    }
+                                }
                             }
                         }
                     }
@@ -490,7 +566,7 @@ impl Room {
                     };
                     newly_declared.insert(id);
                     out.push(message);
-                    messages::append_inventory(
+                    messages::append_hero_snapshot(
                         &mut out,
                         &self.world,
                         self.world.entities.view(idx),
@@ -500,15 +576,21 @@ impl Room {
             }
         }
         self.solo_structure_snapshot.append(&mut out);
+        if self.world.is_5v5_enabled() {
+            structure_effects::append_turret_reductions(&mut out, self.world.tick);
+        }
         for (seat, decls) in &mut per_seat_decls {
             if !decls.is_empty() {
                 self.solo_structure_snapshot.append(decls);
+                if self.world.is_5v5_enabled() {
+                    structure_effects::append_turret_reductions(decls, self.world.tick);
+                }
                 self.scene_views[*seat].declarations(decls);
             }
         }
         if !out.is_empty() {
-            if !control_seats.is_empty() {
-                for &seat in &control_seats {
+            if !declaration_seats.is_empty() {
+                for &seat in &declaration_seats {
                     self.scene_views[seat].declarations(&out);
                 }
             } else {
@@ -537,26 +619,70 @@ impl Room {
         }
         let previous = &mut self.visible[team];
         let viewer_team = team as u8;
-        for e in self.world.entities.iter_views() {
-            if !uses_visibility_toggle(viewer_team, &e) {
+        let rows = &mut self.visibility_rows[team];
+        for id in &frame.deltas.removed {
+            rows.remove(&(*id, viewer_team));
+            rows.remove(&(*id, 1 - viewer_team));
+        }
+        for (idx, e) in self.world.entities.iter_views().enumerate() {
+            let actor_id = e.id;
+            let enemy_toggle = uses_visibility_toggle(viewer_team, &e);
+            let ally_hero = e.kind == Kind::Hero && e.team == viewer_team;
+            if !enemy_toggle && !ally_hero {
                 continue;
             }
-            let was_visible = previous.contains(&e.id);
-            let now_visible = current.contains(&e.id);
-            let alive = e.lifecycle().alive;
-            if !was_visible && now_visible {
-                out.push(actor_visibility_message(e.id, viewer_team, true));
-                if !newly_declared.contains(&e.id) && !frame.was_moved(e.id) {
-                    let pos = e.position();
-                    out.push(Message::position(wire_id(e.id), pos.x, pos.y));
-                }
-            } else if was_visible
-                && !now_visible
-                && alive
-                && !frame.fallen.contains(&e.id)
-                && !frame.deltas.removed.contains(&e.id)
+            if !e.lifecycle().alive || frame.fallen.contains(&actor_id) {
+                rows.remove(&(actor_id, viewer_team));
+                rows.remove(&(actor_id, 1 - viewer_team));
+                continue;
+            }
+            let was_visible = previous.contains(&actor_id);
+            let now_visible = current.contains(&actor_id);
+            if now_visible
+                && !was_visible
+                && !newly_declared.contains(&actor_id)
+                && e.kind == Kind::Hero
             {
-                out.push(actor_visibility_message(e.id, viewer_team, false));
+                hero_progress::append_counter_snapshot(&mut out, &self.world, actor_id);
+            }
+            if !now_visible && !was_visible {
+                continue;
+            }
+            let key = (actor_id, viewer_team);
+            let flags = e.visibility_state();
+            if ally_hero
+                && !(flags.stealthed
+                    || flags.true_sight_mask != 0
+                    || self.world.in_brush(e.position())
+                    || rows.contains_key(&key))
+            {
+                continue;
+            }
+            let (row, enemy_row) =
+                actor_visibility_rows(&self.world, idx, e, viewer_team, now_visible);
+            let mut changed = rows.insert(key, row) != Some(row);
+            if let Some(enemy_row) = enemy_row {
+                let enemy_key = (actor_id, 1 - viewer_team);
+                changed |= rows.insert(enemy_key, enemy_row) != Some(enemy_row);
+            }
+            if changed || newly_declared.contains(&actor_id) {
+                out.push(row.message(actor_id, viewer_team));
+                if let Some(enemy_row) = enemy_row {
+                    out.push(enemy_row.message(actor_id, 1 - viewer_team));
+                }
+            }
+            if ally_hero && row.state == VISIBILITY_BIT_NORMAL && flags.true_sight_mask == 0 {
+                rows.remove(&key);
+                rows.remove(&(actor_id, 1 - viewer_team));
+            }
+            if enemy_toggle
+                && !was_visible
+                && now_visible
+                && !newly_declared.contains(&actor_id)
+                && !frame.was_moved(actor_id)
+            {
+                let pos = e.position();
+                out.push(Message::position(wire_id(actor_id), pos.x, pos.y));
             }
         }
         let use_delta_moved = !frame.deltas.moved.is_empty();
@@ -566,17 +692,31 @@ impl Room {
                     && let Ok(idx) = self.world.entities.binary_search_by_key(&id, |e| e.id)
                 {
                     let pos = self.world.entities.position(idx);
-                    out.push(Message::position(wire_id(id), pos.x, pos.y));
+                    if self.world.entities.walked_position(idx, self.world.tick) != Some(pos) {
+                        out.push(Message::position(wire_id(id), pos.x, pos.y));
+                    }
                 }
             }
         }
+        let shields = &mut self.actor_shields[team];
+        let known = |actor: u32| {
+            current.contains(&actor) || (frame.fallen.contains(&actor) && previous.contains(&actor))
+        };
         let mut has_attack_release = false;
         for (ev_idx, ev) in frame.events.iter().enumerate() {
+            let before = out.len();
             if legacy_aral
                 && ringo::append(&mut out, ev, |id| {
                     current.contains(&id) || frame.fallen.contains(&id) && previous.contains(&id)
                 })
             {
+                if out
+                    .get(before)
+                    .is_some_and(|m| m.is(crate::Opcode::PlayTargetAbility))
+                    && let Some(position) = npc_attack::release_position(&self.world, ev)
+                {
+                    out.insert(before + 1, position);
+                }
                 has_attack_release = true;
                 continue;
             }
@@ -596,14 +736,20 @@ impl Room {
                 )
             {
                 out.push(m);
+                out.extend(npc_attack::release_position(&self.world, ev));
                 has_attack_release = true;
                 continue;
             }
             result_frames::append_postgame(&mut out, ev, frame.postgame);
             if hero_progress::append(&self.world, &mut out, ev, |id| {
                 !newly_declared.contains(&id)
-                    && (current.contains(&id)
-                        || (frame.fallen.contains(&id) && previous.contains(&id)))
+                    && (known(id)
+                        || self.world.entities.gameplay_index(id).is_some_and(|i| {
+                            let actor = &self.world.entities[i];
+                            actor.kind == Kind::Hero
+                                && actor.team == viewer_team
+                                && !previous.contains(&id)
+                        }))
             }) {
                 continue;
             }
@@ -623,28 +769,49 @@ impl Room {
                 }
                 continue;
             }
-            if let Event::Progression(ProgressionEvent::GoldAward { id, amount }) = ev {
-                if legacy_aral && newly_declared.contains(id) {
+            if let Event::Progression(ProgressionEvent::GoldAward { id, amount, reward }) = *ev {
+                if legacy_aral && newly_declared.contains(&id) {
                     continue;
                 }
-                if current.contains(id) || frame.fallen.contains(id) && previous.contains(id) {
-                    out.push(Message::entity_stat(wire_id(*id), *amount as f32, 6));
+                if known(id)
+                    || self.world.entities.gameplay_index(id).is_some_and(|index| {
+                        let actor = &self.world.entities[index];
+                        actor.kind == Kind::Hero && actor.team == viewer_team
+                    })
+                {
+                    out.push(hero_progress::reward_change(
+                        id,
+                        amount as f32,
+                        halcyon_protocol::ActorResource::SpendableGold,
+                        reward,
+                    ));
                 }
                 continue;
             }
             if let Event::Lifecycle(LifecycleEvent::Move { id, position }) = ev {
-                if !use_delta_moved && current.contains(id) {
-                    out.push(Message::position(wire_id(*id), position.x, position.y));
+                if current.contains(id)
+                    && let Some(index) = self.world.entities.gameplay_index(*id)
+                {
+                    let walked = self.world.entities.walked_position(index, self.world.tick);
+                    let corrective_step = match walked {
+                        Some(walked) => {
+                            walked != *position
+                                && (!use_delta_moved
+                                    || self.world.entities.position(index) != *position)
+                        }
+                        None => !use_delta_moved,
+                    };
+                    if corrective_step {
+                        out.push(Message::position(wire_id(*id), position.x, position.y));
+                    }
                 }
             } else {
                 let before = out.len();
-                messages::append_combat(&mut out, ev, |actor| {
-                    current.contains(&actor)
-                        || (frame.fallen.contains(&actor) && previous.contains(&actor))
-                });
-                if legacy_aral && let Event::Lifecycle(LifecycleEvent::Death { id, .. }) = ev {
+                messages::prepare_shield_impact(&mut out, shields, ev, known);
+                messages::append_combat(&mut out, &self.world, ev, known);
+                if let Event::Lifecycle(LifecycleEvent::Death { id, .. }) = ev {
                     let death_sent = out.len() != before;
-                    if death_sent {
+                    if legacy_aral && death_sent {
                         guard_deaths.extend(self.world.aral_structure_slot(*id));
                         aral::death::witness(
                             &mut self.dead_actors,
@@ -654,29 +821,47 @@ impl Room {
                             &self.world,
                         );
                     }
-                    let known_ally = previous.contains(id)
-                        && self
-                            .world
-                            .entities
-                            .binary_search_by_key(id, |actor| actor.id)
-                            .ok()
-                            .is_some_and(|idx| {
-                                let actor = self.world.entities.view(idx);
-                                let (kind, actor_team) = self
-                                    .world
-                                    .entities
-                                    .component::<ActorIdentity>(idx)
-                                    .map_or((actor.kind, actor.team), |ident| {
-                                        (ident.kind, ident.team)
-                                    });
-                                kind == halcyon_sim::Kind::Hero && usize::from(actor_team) == team
-                            });
+                    let known_ally = self
+                        .world
+                        .entities
+                        .binary_search_by_key(id, |actor| actor.id)
+                        .ok()
+                        .is_some_and(|idx| {
+                            let actor = self.world.entities.view(idx);
+                            let (kind, actor_team) = self
+                                .world
+                                .entities
+                                .component::<ActorIdentity>(idx)
+                                .map_or((actor.kind, actor.team), |ident| (ident.kind, ident.team));
+                            kind == halcyon_sim::Kind::Hero && usize::from(actor_team) == team
+                        });
                     if death_sent || known_ally {
                         messages::append_respawn_timer(&mut out, &self.world, *id);
                     }
                 }
             }
         }
+        for id in frame
+            .deltas
+            .shield_changed
+            .iter()
+            .copied()
+            .chain(current.difference(previous).copied())
+        {
+            if !current.contains(&id) {
+                continue;
+            }
+            if let Some(index) = self.world.entities.gameplay_index(id) {
+                let shield = self.world.entities.shield_state(index);
+                let seen = shields.insert(id, shield).unwrap_or_default();
+                messages::append_shields(&mut out, id, seen, shield);
+            }
+        }
+        shields.retain(|id, shield| {
+            !frame.fallen.contains(id)
+                && !frame.deltas.removed.contains(id)
+                && *shield != halcyon_sim::ActorShieldState::default()
+        });
         for &(actor_id, instance) in frame.attack_reveals {
             if current.contains(&actor_id)
                 && let Some(msg) = attack_reveal_buff_message(actor_id, instance)
@@ -702,6 +887,7 @@ impl Room {
             }
         }
         if out.is_empty() {
+            self.replicate_movement(team, frame.profile);
             return;
         }
         let mut peers = self
@@ -731,6 +917,7 @@ impl Room {
                 peer.send(transport::Delivery::Team(batch.clone()));
             }
         }
+        self.replicate_movement(team, frame.profile);
         if !guard_deaths.is_empty() {
             for ((seat, hero), view) in self
                 .seats
@@ -758,6 +945,40 @@ impl Room {
             }
         }
     }
+
+    fn replicate_movement(&mut self, team: usize, profile: ReplicationModeProfile) {
+        let dedicated_lane_paths = profile.uses_legacy_aral() || self.solo_scene();
+        for ((seat, viewer), view) in self
+            .seats
+            .iter()
+            .zip(&self.world.entities)
+            .zip(&mut self.scene_views)
+        {
+            if usize::from(viewer.team) != team {
+                continue;
+            }
+            let Some(peer) = seat.gameplay_peer() else {
+                continue;
+            };
+            let native_lane_routes = dedicated_lane_paths
+                && seat.world_actor_written
+                && seat.preamble.confirmed()
+                && seat.peers[1].is_none();
+            let mut movement = Batch::new();
+            slots::point_move::append_movement(
+                &self.world,
+                viewer.id,
+                view,
+                &self.visible[team],
+                native_lane_routes,
+                profile.native_solo_bot_paths,
+                &mut movement,
+            );
+            if !movement.is_empty() {
+                peer.send(transport::Delivery::Private(movement));
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -768,6 +989,63 @@ mod tests {
     use halcyon_types::{MatchHost, Reservation};
     use tokio::sync::{mpsc, watch};
     use uuid::Uuid;
+
+    #[tokio::test]
+    async fn blitz_pvp_neutral_reentry_uses_visibility_without_redeclaring() {
+        let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 2, None);
+        let id = Uuid::new_v4();
+        rooms
+            .reserve(Reservation {
+                talent_levels: Vec::new(),
+                match_id: id,
+                players: (0..6).map(|_| Uuid::new_v4()).collect(),
+                teams: vec![0, 0, 0, 1, 1, 1],
+                mode: "blitz_pvp_pure".into(),
+                difficulty: None,
+            })
+            .unwrap();
+        let shared = rooms.room(id).unwrap();
+        let mut room = shared.lock().unwrap();
+        room.world.use_blitz().unwrap();
+        let home = room.world.entities.position(0);
+        let camp = &room.world.blitz_state().unwrap().objectives[0];
+        let (anchor, spawn_tick) = (camp.anchor, camp.respawn_tick.unwrap());
+        room.world.entities.set_position(0, anchor);
+        room.world.tick = spawn_tick - 1;
+        let events = room.world.step();
+        let actor = room.world.blitz_state().unwrap().objectives[0].members[0].unwrap();
+        let wire = u32::from(wire_id(actor));
+        let (tx, mut rx) = mpsc::channel(32);
+        room.seats[0].peers[1] = Some(Peer {
+            generation: 1,
+            tx,
+            stalled: watch::channel(false).0,
+        });
+
+        let drain = |rx: &mut mpsc::Receiver<Delivery>| -> Vec<Message> {
+            std::iter::from_fn(|| rx.try_recv().ok())
+                .flat_map(Delivery::into_records)
+                .collect()
+        };
+        let is_spawn = |m: &Message| {
+            m.is(crate::Opcode::EntitySpawn)
+                && halcyon_protocol::EntitySpawnBody::read_body(&m.body)
+                    .is_ok_and(|body| body.actor == wire)
+        };
+        room.replicate(&events);
+        assert!(drain(&mut rx).iter().any(is_spawn));
+        room.world.entities.set_position(0, home);
+        room.replicate(&[]);
+        let _ = drain(&mut rx);
+        assert!(!room.visible[0].contains(&actor));
+        room.world.entities.set_position(0, anchor);
+        room.replicate(&[]);
+        let entered = drain(&mut rx);
+        assert!(!entered.iter().any(is_spawn));
+        assert!(entered.iter().any(|m| {
+            m.is(crate::Opcode::ModifyVisibility) && m.body[..4] == wire.to_be_bytes()
+        }));
+    }
 
     #[tokio::test]
     async fn replication_mode_profile_and_multi_team_actor_delta_batch_survive_team0_early_exit() {
@@ -821,7 +1099,8 @@ mod tests {
                 && u32::from_be_bytes(m.body[8..12].try_into().unwrap()) == team1_wire
         }));
 
-        // Step until wave spawns (added) and command team 1 hero to move (moved).
+        // Step until the wave spawns, then directly reposition team 1's hero. The next
+        // movement delta must reach that team even though team 0 has no view.
         for _ in 0..800 {
             if room
                 .world
@@ -843,9 +1122,7 @@ mod tests {
                 y: hero.position().y,
             }
         };
-        room.world
-            .command(team1_id, Command::MoveTo(target_pos))
-            .unwrap();
+        room.world.entities.set_position(team1_seat, target_pos);
         let move_events = room.world.step();
         let move_deltas = room.world.take_actor_deltas();
         assert!(

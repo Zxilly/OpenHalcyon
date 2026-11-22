@@ -42,12 +42,7 @@ impl Room<'_> {
             {
                 return;
             }
-            // A teammate, reveal or vision device can expose a target across a brush boundary.
-            if self
-                .native_navigation
-                .as_ref()
-                .is_some_and(|map| !map.can_see(e_pos, t_tf.position) && !self.visible(e.team, t))
-            {
+            if !self.visible(e.team, t) {
                 return;
             }
             let hit_tick = self.tick + 3 + (d * TICK_HZ as f32 / 18.).ceil() as u64;
@@ -119,20 +114,11 @@ impl Room<'_> {
             if d > effective_sensor || self.solo_structure_protected(t) {
                 return;
             }
-            if d <= e.stats.sight() {
-                if !self.combat_clear(e.kind, e_pos, t.kind, t_tf.position) {
-                    return;
-                }
-                if self.native_navigation.as_ref().is_some_and(|map| {
-                    !map.can_see(e_pos, t_tf.position) && !self.visible(e.team, t)
-                }) {
-                    return;
-                }
-            } else if !self.combat_clear(e.kind, e_pos, t.kind, t_tf.position)
-                || !self.visible(e.team, t)
+            if !self.combat_clear(e.kind, e_pos, t.kind, t_tf.position) || !self.visible(e.team, t)
             {
                 return;
             }
+
             let flight_ticks =
                 3.0 + (d * TICK_HZ as f32 / 18.0) * profile.last_hit_prediction_scale;
             let hit_tick = self.tick + flight_ticks.ceil() as u64;

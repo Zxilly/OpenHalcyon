@@ -6,7 +6,7 @@ use super::{
 use crate::combat::{AbilitySlot, CastTarget};
 use crate::ecs::score::DamageSchool;
 use crate::heroes::talents::{self, ActiveTalentState, TalentSpecial, find_talent};
-use crate::{Event, Kind, Position, Room, TICK_HZ};
+use crate::{Event, Kind, Position, Room, StealthKind, StealthSource, TICK_HZ};
 
 /// Safe, ergonomic runtime execution context handed to declarative primitives and custom callbacks.
 pub(crate) struct HeroKitContext<'a, 'w> {
@@ -702,23 +702,44 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         self.room.entities.invalidate_target(actor_id, false);
     }
 
-    pub(crate) fn set_stealth(&mut self, target_idx: usize, sec: f32, speed: f32, grace_sec: f32) {
+    pub(crate) fn set_stealth(
+        &mut self,
+        target_idx: usize,
+        kind: StealthKind,
+        sec: f32,
+        speed: f32,
+        grace_sec: f32,
+    ) {
         let dur = seconds_to_ticks(sec);
         if dur == 0 || target_idx >= self.room.entities.len() {
             return;
         }
-        let until = self.tick + dur;
-        let grace = self.tick + seconds_to_ticks(grace_sec);
+        let source = StealthSource {
+            kind,
+            actor: self.caster_id(),
+        };
+        let tick = self.tick;
+        let until = tick + dur;
+        let grace = tick + seconds_to_ticks(grace_sec);
         let actor_id = self.room.entities[target_idx].id;
         {
-            let k = self.kit_or_insert_at(target_idx);
-            k.stealth_until = k.stealth_until.max(until);
-            k.stealth_grace_until = k.stealth_grace_until.max(grace);
-            k.stealth_speed = k.stealth_speed.max(speed);
+            let kit = self.kit_or_insert_at(target_idx);
+            if tick < kit.stealth_until
+                && kind == StealthKind::FlickerBrush
+                && kit.stealth_source != Some(source)
+            {
+                return;
+            }
+            if tick < kit.stealth_until && kit.stealth_source == Some(source) {
+                kit.stealth_until = kit.stealth_until.max(until);
+                return;
+            }
+            kit.stealth_source = Some(source);
+            kit.stealth_until = until;
+            kit.stealth_grace_until = grace;
+            kit.stealth_speed = speed;
         }
-        self.room
-            .entities
-            .sync_visibility_flags(target_idx, self.tick);
+        self.room.clear_attack_reveal(actor_id);
         self.room.entities.invalidate_target(actor_id, false);
     }
 
@@ -1675,6 +1696,14 @@ impl Room<'_> {
         let range_limit = range + 0.75 + extra_range.max(0.0);
         let e_pos = self.entities.position(i);
 
+        if let CastTarget::Entity(id) = target {
+            let j = self.index(id).ok_or("unknown target")?;
+            if self.entities[j].team != e.team
+                && (self.is_untargetable(j) || !self.visible_index(e.team, j))
+            {
+                return Err("invalid target");
+            }
+        }
         match (ab.targeting, target) {
             (CastTargeting::TargetEnemy, CastTarget::Entity(id)) => {
                 let j = self.index(id).ok_or("unknown target")?;
@@ -2664,23 +2693,15 @@ impl Room<'_> {
         let target_id = self.entities[target_idx].id;
 
         let tick = self.tick;
-        let mut broke_stealth = false;
+        self.break_stealth(attacker, false);
         if let Some(k) = self.entities.hero_kit_mut(attacker) {
             k.last_attack_tick = tick;
-            if tick >= k.stealth_grace_until && k.stealth_until != 0 {
-                k.stealth_until = 0;
-                broke_stealth = true;
-            }
             if k.lock_target_id == 0 || k.lock_target_id != target_id || tick >= k.lock_target_until
             {
                 k.lock_target_id = target_id;
             }
             k.lock_target_until = tick + TICK_HZ * 4;
         }
-        if broke_stealth {
-            self.entities.sync_visibility_flags(attacker, tick);
-        }
-
         // Consume empowered basic attack charge if active.
         let emp = self.entities.hero_kit_mut(attacker).and_then(|k| {
             if k.empowered_attacks > 0 && tick < k.empowered_until {
@@ -3021,6 +3042,7 @@ impl Room<'_> {
         k.sleep_unwaking = false;
         k.taunt_until = 0;
         k.taunt_target = 0;
+        k.stealth_source = None;
         k.stealth_until = 0;
         k.stealth_grace_until = 0;
         k.stealth_speed = 0.0;

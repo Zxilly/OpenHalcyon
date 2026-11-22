@@ -1,15 +1,146 @@
-use halcyon_protocol::Message;
-use halcyon_sim::{ActorView, Command, Entity, Kind, Position, World};
+use halcyon_protocol::{Message, MoveAndFaceBody, ServerMoveBody, StopActorBody};
+use halcyon_sim::{ActorView, Entity, Kind, Position, TICK_HZ, World};
+use std::collections::{HashMap, HashSet};
 
+use super::tower_aggro::View;
 use crate::modes::aral;
 use crate::replication::messages;
 use crate::transport;
 use crate::{Pick, Room};
 
+fn distance(a: Position, b: Position) -> f32 {
+    (a.x - b.x).hypot(a.y - b.y)
+}
+
+const PATH_UPDATE_DISTANCE: f32 = 0.5;
+const PATH_UPDATE_TICKS: u64 = TICK_HZ / 5;
+
+#[derive(Clone, Copy)]
+struct Path {
+    point: Position,
+    target: Option<u32>,
+    tick: u64,
+}
+
+#[derive(Default)]
+pub(crate) struct Tracker {
+    requested: Option<Path>,
+    active: HashMap<u32, Path>,
+}
+
+impl Tracker {
+    pub fn record_move_request(
+        &mut self,
+        actor: u32,
+        point: Position,
+        tick: u64,
+        joystick: bool,
+    ) -> bool {
+        if joystick
+            && self.requested.is_some_and(|last| {
+                distance(last.point, point) < PATH_UPDATE_DISTANCE
+                    && tick.saturating_sub(last.tick) < PATH_UPDATE_TICKS
+            })
+        {
+            return false;
+        }
+        let path = Path {
+            point,
+            target: None,
+            tick,
+        };
+        self.requested = joystick.then_some(path);
+        self.active.insert(actor, path);
+        true
+    }
+
+    pub fn remove(&mut self, actor: u32) {
+        self.active.remove(&actor);
+    }
+}
+
+pub(crate) fn append_movement(
+    world: &World,
+    viewer: u32,
+    view: &mut View,
+    visible: &HashSet<u32>,
+    native_lane_routes: bool,
+    native_solo_paths: bool,
+    out: &mut Vec<Message>,
+) {
+    let tick = world.tick;
+    view.movement
+        .active
+        .retain(|actor, _| visible.contains(actor));
+    for (index, actor) in world.entities.iter_views().enumerate() {
+        let id = actor.id;
+        if !visible.contains(&id) || actor.hp() <= 0. {
+            continue;
+        }
+        let Some(slot) = view.slot(id) else {
+            continue;
+        };
+        let wire = messages::wire_id(id);
+        if wire == u16::MAX {
+            continue;
+        }
+        let step = world
+            .entities
+            .movement_step(index, tick)
+            .filter(|(_, target)| target.is_none_or(|id| visible.contains(&id) && view.knows(id)));
+        if let Some((point, target)) = step {
+            let owner = viewer == id;
+            let native_route = native_lane_routes
+                && actor.kind == Kind::Minion
+                && halcyon_data::EntityTemplate::from_raw(actor.type_id)
+                    .is_some_and(|t| t.is_aral_lane_minion() || t.is_solo_lane_minion());
+            let native_bot = native_solo_paths && actor.kind == Kind::Hero && actor.bot;
+            let last = view.movement.active.get(&id);
+            if last.is_none_or(|path| {
+                path.target != target
+                    || path.point != point
+                        && (distance(path.point, point) >= PATH_UPDATE_DISTANCE
+                            || tick.saturating_sub(path.tick) >= PATH_UPDATE_TICKS)
+            }) {
+                view.movement.active.insert(
+                    id,
+                    Path {
+                        point,
+                        target,
+                        tick,
+                    },
+                );
+                if !(native_route || native_bot || owner && target.is_none()) {
+                    out.push(if target.is_some() {
+                        pursue(slot, point)
+                    } else {
+                        destination(slot, point)
+                    });
+                }
+            }
+            if !owner && tick >= TICK_HZ && tick % TICK_HZ == u64::from(id) % TICK_HZ {
+                let pos = actor.position();
+                out.push(Message::position(wire, pos.x, pos.y));
+            }
+        } else if view.movement.active.remove(&id).is_some() {
+            let pos = actor.position();
+            out.push(stop(id, pos));
+            if let Some(target) = actor.attack_target()
+                && visible.contains(&target)
+                && view.knows(target)
+            {
+                out.push(face(id, target, pos));
+            }
+            out.push(Message::position(wire, pos.x, pos.y));
+        }
+    }
+}
+
 pub(crate) fn publish_aral(room: &mut Room, origin: usize, path: &Message) {
-    let actor = room.world.entities.view(origin);
-    let visible: [bool; 2] = std::array::from_fn(|team| room.world.visible(team as u8, &actor));
-    let slot = halcyon_protocol::MoveToBody::read_body(&path.body).map_or(0, |body| body.selector);
+    let actor = room.world.entities[origin].id;
+    let visible: [bool; 2] =
+        std::array::from_fn(|team| room.world.visible_index(team as u8, origin));
+    let body = halcyon_protocol::MoveToBody::read_body(&path.body).expect("authored movement path");
     let mut shared = None;
     for (i, seat) in room.seats.iter().enumerate() {
         if i != origin
@@ -17,28 +148,55 @@ pub(crate) fn publish_aral(room: &mut Room, origin: usize, path: &Message) {
             && seat.world_actor_written
             && seat.preamble.confirmed()
             && seat.peers[1].is_none()
-            && room.scene_views[i].registered(actor.id, slot)
+            && room.scene_views[i].registered(actor, body.selector)
             && let Some(peer) = &seat.peers[0]
         {
             let batch = shared.get_or_insert_with(|| transport::TeamBatch::new(vec![path.clone()]));
             peer.send(transport::Delivery::Team(batch.clone()));
+            room.scene_views[i].movement.active.insert(
+                actor,
+                Path {
+                    point: Position {
+                        x: body.x,
+                        y: body.y,
+                    },
+                    target: None,
+                    tick: room.world.tick,
+                },
+            );
         }
     }
     room.publish_observers(std::slice::from_ref(path));
 }
 
-/// Submit the observed padded point request for the authenticated seat and
-/// acknowledge its ordered destination. Actual motion still comes from the sim.
-pub(crate) fn submit(
-    world: &mut World,
-    actor: u32,
-    slot: u8,
-    position: Position,
-    body: &[u8],
-) -> Option<Message> {
-    halcyon_protocol::MovePointRequestBody::read_padded_zero(body).ok()?;
-    world.command(actor, Command::MoveTo(position)).ok()?;
-    Some(destination(slot, position))
+const SERVER_MOVE_PRESERVE_TARGET: u8 = 1;
+const STOP_AT_POSITION: u8 = 1;
+
+pub(crate) fn pursue(slot: u8, point: Position) -> Message {
+    ServerMoveBody {
+        selector: slot,
+        values: [point.x, 0., point.y],
+        flag: SERVER_MOVE_PRESERVE_TARGET,
+    }
+    .encode()
+}
+
+pub(crate) fn stop(actor: u32, point: Position) -> Message {
+    StopActorBody {
+        actor: u32::from(messages::wire_id(actor)),
+        values: [point.x, 0., point.y],
+        flag: STOP_AT_POSITION,
+    }
+    .encode_padded()
+}
+
+pub(crate) fn face(actor: u32, target: u32, point: Position) -> Message {
+    MoveAndFaceBody {
+        actor: u32::from(messages::wire_id(actor)),
+        reference: u32::from(messages::wire_id(target)),
+        values: [point.x, 0., point.y],
+    }
+    .encode_padded()
 }
 
 /// The native path action addresses the actor by the recipient's scene slot.
@@ -76,4 +234,44 @@ pub(crate) fn full_spawn(
         body.forward[0] = heading;
     }
     body.encode()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use halcyon_protocol::Opcode;
+
+    #[test]
+    fn walking_owner_gets_a_destination_and_a_stop_without_tick_corrections() {
+        let mut world = World::new(3, 10);
+        world.entities.set_position(0, Position { x: 0., y: 0. });
+        let mut view = View::default();
+        let mut actor = messages::hero_spawn_body(Some(&world), world.entities.view(0), &[], None);
+        actor.slot = 14;
+        view.declarations(&[actor.encode()]);
+        let target = Position { x: 6., y: 0. };
+        assert!(view.movement.record_move_request(1, target, 0, true));
+        assert!(!view.movement.record_move_request(1, target, 1, true));
+        world
+            .command(1, halcyon_sim::Command::MoveTo(target))
+            .unwrap();
+        let visible = HashSet::from([1]);
+        let mut out = Vec::new();
+        for _ in 0..5 {
+            world.step();
+            append_movement(&world, 1, &mut view, &visible, false, false, &mut out);
+        }
+        assert!(world.entities.position(0).x > 0.);
+        assert!(out.is_empty());
+
+        world.command(1, halcyon_sim::Command::Stop).unwrap();
+        world.step();
+        append_movement(&world, 1, &mut view, &visible, false, false, &mut out);
+        assert_eq!(
+            out.iter()
+                .filter_map(Message::known_opcode)
+                .collect::<Vec<_>>(),
+            [Opcode::StopActor, Opcode::MoveToCorrection]
+        );
+    }
 }

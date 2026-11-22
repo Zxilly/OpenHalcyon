@@ -151,7 +151,8 @@ async fn replication_defers_unregistered_actors_until_a_slot_is_free() {
     use uuid::Uuid;
 
     let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
-    let match_id = Uuid::new_v4();
+    // The room derives its simulation seed from the match ID.
+    let match_id = Uuid::from_u128(7);
     rooms
         .reserve(Reservation {
             talent_levels: Vec::new(),
@@ -181,10 +182,14 @@ async fn replication_defers_unregistered_actors_until_a_slot_is_free() {
         .find(|e| e.team == 0 && e.kind == Kind::Minion)
         .unwrap();
     let id = minion.id;
-    let move_event = Event::Lifecycle(LifecycleEvent::Move {
-        id,
-        position: minion.position(),
-    });
+    let pos = minion.position();
+    let position = halcyon_sim::Position {
+        x: pos.x + 0.01,
+        y: pos.y,
+    };
+    let minion_idx = room.world.entities.gameplay_index(id).unwrap();
+    room.world.entities.set_position(minion_idx, position);
+    let move_event = Event::Lifecycle(LifecycleEvent::Move { id, position });
     for slot in FIRST_MINION_SLOT..ACTOR_SLOTS {
         assert_eq!(room.solo_slots.minion(1000 + u32::from(slot)), Some(slot));
     }
@@ -211,16 +216,22 @@ async fn replication_defers_unregistered_actors_until_a_slot_is_free() {
     let Delivery::Private(batch) = rx.try_recv().unwrap() else {
         panic!()
     };
-    assert_eq!(
-        batch.iter().map(|m| m.opcode).collect::<Vec<_>>(),
-        [
-            crate::wire_opcode::EntitySpawn,
-            crate::wire_opcode::MoveToCorrection
-        ]
-    );
-    assert_eq!(batch[0].body[116], FIRST_MINION_SLOT);
-    assert_eq!(batch[0].body[8..12], u32::from(wire_id(id)).to_be_bytes());
-    assert_eq!(batch[1].body[..4], u32::from(wire_id(id)).to_be_bytes());
+    let [birth, movement, effects @ ..] = batch.as_slice() else {
+        panic!("expected a declaration and correction for the released slot");
+    };
+    assert!(birth.is(crate::Opcode::EntitySpawn));
+    assert!(movement.is(crate::Opcode::MoveToCorrection));
+    // An attack on the sampled tick may also reveal a newly registered actor.
+    assert!(effects.iter().all(|message| matches!(
+        message.fields(), Ok(halcyon_protocol::Fields::BuffApplication(buff))
+            if message.is(crate::Opcode::ApplyBuffCompact)
+                && buff.prefix.definition == halcyon_protocol::BuffDefinition::Revealed.as_raw()
+                && buff.prefix.source == buff.prefix.target
+                && buff.prefix.duration_bits == halcyon_sim::ATTACK_REVEAL_DURATION_BITS
+    )));
+    assert_eq!(birth.body[116], FIRST_MINION_SLOT);
+    assert_eq!(birth.body[8..12], u32::from(wire_id(id)).to_be_bytes());
+    assert_eq!(movement.body[..4], u32::from(wire_id(id)).to_be_bytes());
 }
 
 #[test]

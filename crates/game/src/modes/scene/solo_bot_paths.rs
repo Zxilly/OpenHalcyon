@@ -94,7 +94,9 @@ impl Paths {
                     && (p.target.is_some() && target.is_none()
                         || p.target == target && p.goal == goal)
             });
-            out.push(if authoring {
+            out.push(if target.is_some() {
+                point_move::pursue(slot, waypoint)
+            } else if authoring {
                 authoritative_goal(slot, waypoint)
             } else {
                 point_move::destination(slot, waypoint)

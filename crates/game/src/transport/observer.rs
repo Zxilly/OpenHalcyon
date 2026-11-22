@@ -1,6 +1,6 @@
 use super::{acknowledge, close_clients, next_delivery, write};
 use crate::host::manager::{Rooms, Shared};
-use crate::modes::{aral, scene};
+use crate::modes::{aral, fold_blitz, scene};
 use crate::replication::{
     Batch, hero_progress,
     messages::{self, snapshot, wire_id},
@@ -666,6 +666,7 @@ impl Room {
                 )
             {
                 out.push(m);
+                out.extend(npc_attack::release_position(&self.world, ev));
                 continue;
             }
             result_frames::append_postgame(&mut out, ev, postgame);
@@ -677,6 +678,20 @@ impl Room {
                     out.push(Message::position(wire_id(id), position.x, position.y))
                 }
                 Event::Lifecycle(LifecycleEvent::Spawn { id }) => {
+                    if fold_blitz::is_managed(self.known_queue)
+                        && let Some(index) = self
+                            .world
+                            .entities
+                            .iter()
+                            .position(|a| a.id == id && a.kind != halcyon_sim::Kind::Hero)
+                    {
+                        if let Some(declaration) =
+                            fold_blitz::allocate_declaration(self, index, false)
+                        {
+                            out.push(declaration);
+                        }
+                        continue;
+                    }
                     if let Some(e) = self.world.entities.iter_views().find(|e| e.id == id) {
                         let decl = point_move::full_spawn(
                             &self.world,
@@ -686,7 +701,7 @@ impl Room {
                             aral,
                         );
                         out.push(crate::room::populate_hero_spawn(self, e, decl));
-                        messages::append_inventory(&mut out, &self.world, e);
+                        messages::append_hero_snapshot(&mut out, &self.world, e);
                     }
                 }
                 Event::Item(ItemEvent::Purchase(ref receipt)) => {
@@ -696,20 +711,51 @@ impl Room {
                     }
                     messages::append_purchase(&mut out, &self.world, receipt, !respawned);
                 }
-                Event::Progression(ProgressionEvent::GoldAward { id, amount }) => {
+                Event::Progression(ProgressionEvent::GoldAward { id, amount, reward }) => {
                     if aral && spawned(id) {
                         continue;
                     }
-                    out.push(Message::entity_stat(wire_id(id), amount as f32, 6))
+                    out.push(hero_progress::reward_change(
+                        id,
+                        amount as f32,
+                        halcyon_protocol::ActorResource::SpendableGold,
+                        reward,
+                    ));
                 }
                 _ => {
-                    messages::append_combat(&mut out, ev, |_| true);
-                    if aral && let Event::Lifecycle(LifecycleEvent::Death { id, .. }) = ev {
+                    messages::prepare_shield_impact(
+                        &mut out,
+                        &mut self.observer_shields,
+                        ev,
+                        |_| true,
+                    );
+                    messages::append_combat(&mut out, &self.world, ev, |_| true);
+                    if let Event::Lifecycle(LifecycleEvent::Death { id, .. }) = ev {
                         messages::append_respawn_timer(&mut out, &self.world, *id);
                     }
                 }
             }
         }
+        for actor in self.world.entities.iter_views() {
+            let current = actor.shield_state();
+            let previous = self
+                .observer_shields
+                .get(&actor.id)
+                .copied()
+                .unwrap_or_default();
+            if current != previous {
+                messages::append_shields(&mut out, actor.id, previous, current);
+                self.observer_shields.insert(actor.id, current);
+            }
+        }
+        self.observer_shields.retain(|&actor, shield| {
+            *shield != halcyon_sim::ActorShieldState::default()
+                && self
+                    .world
+                    .entities
+                    .gameplay_index(actor)
+                    .is_some_and(|i| self.world.entities.lifecycle(i).alive)
+        });
         if self.world.tick.is_multiple_of(20) {
             out.push(self.observer_snapshot());
         }

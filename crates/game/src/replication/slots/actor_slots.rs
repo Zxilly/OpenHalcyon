@@ -71,14 +71,13 @@ impl ActorSlots {
         }
         if matches!(entity.kind, Kind::Minion | Kind::Neutral) {
             if let Some(slot) = self.minion(entity.id) {
-                if entity.kind == Kind::Neutral {
-                    return compact::camp_unit(entity, slot);
-                }
-                return Some(compact::minion(entity, slot, fresh).unwrap_or_else(|| {
-                    let mut body = messages::hero_spawn_body(Some(world), entity, picks, data);
-                    body.slot = slot;
-                    body.encode()
-                }));
+                return Self::compact_dynamic_declaration(entity, slot, fresh).or_else(|| {
+                    (entity.kind == Kind::Minion).then(|| {
+                        let mut body = messages::hero_spawn_body(Some(world), entity, picks, data);
+                        body.slot = slot;
+                        body.encode()
+                    })
+                });
             }
             if !std::mem::replace(&mut self.reported_full, true) {
                 tracing::warn!("native Solo actor slots exhausted; deferring minion declaration");
@@ -110,6 +109,19 @@ impl ActorSlots {
             body.slot = slot;
             body.encode()
         }))
+    }
+
+    /// Build the native dynamic declaration for an existing receiver slot.
+    pub(crate) fn compact_dynamic_declaration(
+        entity: ActorView<'_>,
+        slot: u8,
+        fresh: bool,
+    ) -> Option<Message> {
+        match entity.kind {
+            Kind::Minion => compact::minion(entity, slot, fresh),
+            Kind::Neutral => compact::camp_unit(entity, slot),
+            _ => None,
+        }
     }
 
     pub(crate) fn alloc_dynamic(&mut self, id: u32) -> Option<u8> {

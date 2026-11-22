@@ -354,10 +354,26 @@ async fn all_57_playable_heroes_emit_authentic_typed_wire_packets_for_abc() {
                 );
             }
 
-            assert!(
-                caster_msgs.iter().any(|m| m.is(Opcode::PlayPfxAtLocation)),
-                "{hero_name} {slot:?} missing PlayPfxAtLocation"
-            );
+            let stealth_buff = match (EntityTemplate::from_raw(type_id), slot) {
+                (Some(EntityTemplate::Sayoc), AbilitySlot::B) => {
+                    Some(BuffDefinition::TakaSmokeBombInvisibility)
+                }
+                (Some(EntityTemplate::Flicker), AbilitySlot::C) => {
+                    Some(BuffDefinition::FlickerCStealth)
+                }
+                _ => None,
+            };
+            if let Some(definition) = stealth_buff {
+                assert!(caster_msgs.iter().any(|m| matches!(
+                    m.fields(),
+                    Ok(Fields::BuffApplication(buff)) if buff.prefix.definition == definition.as_raw()
+                )), "{hero_name} {slot:?} missing native stealth buff");
+            } else {
+                assert!(
+                    caster_msgs.iter().any(|m| m.is(Opcode::PlayPfxAtLocation)),
+                    "{hero_name} {slot:?} missing PlayPfxAtLocation"
+                );
+            }
 
             // Verify witness stream also sees cast & combat presentation!
             assert!(
@@ -647,6 +663,7 @@ async fn projectiles_delayed_blasts_and_ardan_gauntlet_ring_complete_full_lifecy
             }),
             Event::Combat(CombatEvent::Damage {
                 effect: ImpactEffect::Standard,
+                presentation: None,
                 source: gid,
                 target: eid,
                 amount: 140.0,
@@ -922,6 +939,7 @@ async fn malene_dual_form_grace_resets_recasts_and_buff_timeouts_emit_typed_fram
                 }),
                 Event::Combat(CombatEvent::Damage {
                     effect: ImpactEffect::Standard,
+                    presentation: None,
                     source: aid,
                     target: eid,
                     amount: 200.0,
@@ -1099,4 +1117,107 @@ async fn pfx_hashes_are_genuine_cff0_and_yaw_rad_matches_aim_heading() {
         assert!(halcyon_data::lookup_pfx_by_hash(pfx.effect_key).is_some());
         assert!(pfx.yaw_rad().is_finite());
     }
+}
+
+#[tokio::test]
+async fn smoke_bomb_uses_native_buff_and_both_allied_cloak_rows() {
+    let (shared, mut own, mut ally, mut enemy) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Sayoc.as_raw(),
+        EntityTemplate::Ringo.as_raw(),
+        EntityTemplate::Ringo.as_raw(),
+    );
+    let mut room = shared.lock().unwrap();
+    let id = room.world.entities[0].id;
+    let victim = room.world.entities[5].id;
+    let enemy_team = room.world.entities[5].team;
+    assert_ne!(enemy_team, room.world.entities[0].team);
+    for index in 0..10 {
+        room.world.entities[index].bot = false;
+    }
+    for index in 10..room.world.entities.len() {
+        let actor = &room.world.entities[index];
+        if actor.kind == Kind::Tower && actor.team == enemy_team {
+            room.world.entities.set_hp(index, 0.0);
+        }
+    }
+    let actor = u32::from(wire_id(id));
+    room.world
+        .command(id, halcyon_sim::Command::Learn(AbilitySlot::B))
+        .unwrap();
+    room.world
+        .command(
+            id,
+            halcyon_sim::Command::Cast {
+                slot: AbilitySlot::B,
+                target: CastTarget::SelfCast,
+            },
+        )
+        .unwrap();
+    for _ in 0..40 {
+        let events = room.world.step();
+        room.replicate(&events);
+        end_of_tick(&mut room);
+        if room.world.active_stealth(0).is_some() {
+            break;
+        }
+    }
+    assert!(!room.world.visible_index(enemy_team, 0));
+    let find_instance = |records: &[Message]| {
+        records.iter().find_map(|msg| {
+            let Ok(Fields::BuffApplication(buff)) = msg.fields() else {
+                return None;
+            };
+            (buff.prefix.target == actor
+                && buff.prefix.definition == BuffDefinition::TakaSmokeBombInvisibility.as_raw())
+            .then_some(buff.prefix.instance)
+        })
+    };
+    let own_records = drain_deliveries(&mut own);
+    let instance = find_instance(&own_records).expect("Taka compact stealth buff");
+    assert_eq!(find_instance(&drain_deliveries(&mut ally)), Some(instance));
+    assert_eq!(find_instance(&drain_deliveries(&mut enemy)), None);
+    for (index, mask) in [
+        (1, halcyon_protocol::MASK_FULL),
+        (2, halcyon_protocol::MASK_HIDDEN),
+    ] {
+        assert!(own_records.iter().any(|msg| matches!(
+            msg.fields(),
+            Ok(Fields::ActorVisibility { actor: id, index: row, state, masks, .. })
+                if id == actor && row == index && state & halcyon_protocol::VISIBILITY_BIT_STEALTH != 0
+                    && masks == [mask, 0]
+        )));
+    }
+    assert!(own_records.iter().any(|msg| {
+        AttributeChange::read(msg).is_some_and(|change| {
+            change.actor == actor
+                && change.index == NativeItemStat::MoveSpeedAmplifier as u8
+                && change.value > 0.0
+        })
+    }));
+    for _ in 0..15 {
+        room.world.step();
+    }
+    let victim_pos = room.world.entities.position(0);
+    room.world.entities.set_position(
+        5,
+        Position {
+            x: victim_pos.x + 1.0,
+            ..victim_pos
+        },
+    );
+    room.world
+        .command(id, halcyon_sim::Command::Attack(victim))
+        .unwrap();
+    for _ in 0..30 {
+        let events = room.world.step();
+        room.replicate(&events);
+        end_of_tick(&mut room);
+        if room.world.active_stealth(0).is_none() {
+            break;
+        }
+    }
+    assert!(drain_deliveries(&mut own).iter().any(|msg| {
+        msg.is(Opcode::CancelBuff)
+            && matches!(msg.fields(), Ok(Fields::BuffAction { key: id, .. }) if id == instance)
+    }));
 }

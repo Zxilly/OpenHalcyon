@@ -3,8 +3,8 @@ use crate::replication::{Batch, messages::wire_id};
 use crate::{Message, Room};
 use halcyon_data::EntityTemplate;
 use halcyon_protocol::{
-    BuffApplication, BuffChange, BuffDefinition, BuffMutation, BuffPrefix, CooldownMode,
-    ResourceChange,
+    ActorResource, BuffApplication, BuffChange, BuffDefinition, BuffMutation, BuffPrefix,
+    CooldownMode, ResourceChange,
 };
 use halcyon_sim::Kind;
 
@@ -16,17 +16,20 @@ enum AlphaCooldown {
 }
 
 fn recovery(actor: u32, instance: u32, seconds: f32, hp: f32) -> Batch {
-    let absolute_resource = |index, value| {
+    let absolute_resource = |resource: ActorResource, value| {
         ResourceChange {
             actor,
             value,
-            index,
+            index: resource.raw(),
             set_mode: 1,
             flags: [1, 0],
         }
         .message()
     };
-    let mut batch = vec![absolute_resource(0, hp), absolute_resource(3, 0.)];
+    let mut batch = vec![
+        absolute_resource(ActorResource::Hp, hp),
+        absolute_resource(ActorResource::SecondaryResource, 0.),
+    ];
     for (key, value) in [
         (AlphaCooldown::PrimeDirective, 0.),
         (AlphaCooldown::CoreCharge, 0.),

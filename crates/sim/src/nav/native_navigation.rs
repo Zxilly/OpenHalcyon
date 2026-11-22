@@ -785,7 +785,13 @@ impl Room<'_> {
                     .or_else(|| maps.halcyon_fold_placements()),
                 true,
             ),
-            Layout::Blitz { .. } => (maps.blitz(), true),
+            Layout::Blitz { .. } => {
+                let level = match self.blitz_state().expect("Blitz layout").variant {
+                    crate::map_blitz::BlitzVariant::Standard => maps.blitz_standard(),
+                    crate::map_blitz::BlitzVariant::Revamp => maps.blitz(),
+                };
+                (level, true)
+            }
             Layout::SoloMid { .. } => (maps.solo(), false),
             Layout::Validation => {
                 return Err("native map requires a native simulation layout".into());

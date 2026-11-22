@@ -952,7 +952,13 @@ fn kestrel_b_cast(
             v.dmg_cp(0, [140.0, 230.0, 320.0, 410.0, 500.0], 1.2) * ctx.talent_dmg_mult(slot),
         )
     };
-    ctx.set_stealth(ctx.caster, dur, spd, 0.7);
+    ctx.set_stealth(
+        ctx.caster,
+        crate::StealthKind::KestrelCamouflage,
+        dur,
+        spd,
+        0.7,
+    );
     let pos = ctx.caster_pos();
     ctx.spawn_effect(
         KitEffectKind::trap_zone(
@@ -2306,7 +2312,13 @@ fn taka_b_cast(
             v.var("Grace Period Duration", [0.7; 5]),
         )
     };
-    ctx.set_stealth(ctx.caster, dur, spd, grace);
+    ctx.set_stealth(
+        ctx.caster,
+        crate::StealthKind::TakaSmokeBomb,
+        dur,
+        spd,
+        grace,
+    );
     if ctx.talent_special() == TalentSpecial::TakaKakuHealInvuln {
         let heal =
             ctx.talent_mod("HEALING").unwrap_or(100.0) * ctx.talent_heal_mult(AbilitySlot::B);

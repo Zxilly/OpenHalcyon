@@ -672,8 +672,8 @@ pub(super) static CHURNWALKER: HeroKitSpec = HeroKitSpec::new(
 
 fn flicker_on_tick(ctx: &mut HeroKitContext<'_, '_>) {
     let stationary = ctx.kit().map_or(0, |k| k.stationary_ticks);
-    if u64::from(stationary) >= TICK_HZ {
-        ctx.set_stealth(ctx.caster, 1.5, 1.2, 0.2);
+    if u64::from(stationary) >= TICK_HZ && ctx.room.in_brush(ctx.caster_pos()) {
+        ctx.set_stealth(ctx.caster, crate::StealthKind::FlickerBrush, 1.5, 1.2, 0.7);
     }
 }
 

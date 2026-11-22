@@ -78,21 +78,27 @@ impl Room {
             self.solo_structure_snapshot.start();
             scene::initial_structures(self);
         }
+        let next_tick = self.world.tick + 1;
+        if next_tick.is_multiple_of(transport::recording::CHUNK_TICKS)
+            && self.replay_bytes.load(std::sync::atomic::Ordering::Relaxed) != 0
+        {
+            self.replay_keyframe = Some(transport::recording::keyframe::Snapshot::capture(
+                self, 0, next_tick,
+            ));
+        }
         let events = self.world.step();
         let actor_deltas = self.world.take_actor_deltas();
         self.practice.observe_tick(&mut self.world, &events);
         fun_modes::on_tick(self, &events);
         fold_blitz::publish_tick(self, &events);
-        let (observer_camps, team_camps) = self.drain_5v5_camp_messages();
+        let (observer_camps, team_camps) = self.collect_camp_messages();
         self.solo_structure_snapshot.observe(&events);
         if self.tracks_absences() && self.world.winner.is_none() {
             self.advance_absences();
         }
         aral::death::flush(self, self.world.tick);
         aral::death::schedule(self, &events);
-        if legacy {
-            aral::death::publish_approaches(self, &events);
-        }
+        aral::death::publish_approaches(self, &events);
         self.publish_aral_items(&events);
         self.record_combat_metrics(&events);
         abilities::publish_before_impacts(self, &events);
@@ -113,6 +119,7 @@ impl Room {
         if legacy {
             aral::announcements::publish(self, &events);
         }
+        scene::spawn_stage::publish(self);
         scene::sync_shops(self);
         if legacy || self.solo_scene() {
             self.flush_scene_views();

@@ -1306,6 +1306,7 @@ fn trigger_ironguard_contract_on_kill(
             ProgressionEvent::GoldAward {
                 id: holder_id,
                 amount: rules.ironguard_gold_share,
+                reward: crate::RewardSource::Bounty,
             }
             .into(),
         );

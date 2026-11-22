@@ -7,9 +7,7 @@ use crate::ecs::rules::Layout;
 use crate::ecs::rules::point;
 use crate::ecs::world::Physiology;
 use crate::ecs::world::Stats;
-use crate::maps::fold_3v3::{
-    FIRST_DYNAMIC_ACTOR, FIRST_STATIC_ACTOR, GOLD_MINE_POS, KRAKEN_POS, MINION_MINE_POSITIONS,
-};
+use crate::maps::fold_3v3::{FIRST_DYNAMIC_ACTOR, FIRST_STATIC_ACTOR};
 use crate::{LifecycleEvent, ObjectiveEvent, ProgressionEvent};
 use halcyon_data::EntityTemplate;
 use halcyon_data::GameData;
@@ -22,8 +20,8 @@ pub const BLITZ_TARGET_POINTS: u32 = 15;
 pub const BLITZ_START_GOLD: u32 = 6000;
 pub const BLITZ_START_LEVEL: u8 = 9;
 pub const BLITZ_WAVE_START: u64 = BLITZ_PREP_TICKS + 10 * TICK_HZ;
-pub const BLITZ_WAVE_INTERVAL: u64 = 20 * TICK_HZ;
-pub const BLITZ_OBJECTIVE_RESPAWN_TICKS: u64 = 45 * TICK_HZ;
+pub const BLITZ_WAVE_INTERVAL: u64 = 23 * TICK_HZ;
+pub const BLITZ_OBJECTIVE_RESPAWN_TICKS: u64 = 35 * TICK_HZ;
 
 const BLITZ_TOWERS: [(u8, usize, f32, f32); 5] = [
     (3, 6, 75.48, 11.96),
@@ -47,7 +45,8 @@ pub enum BlitzObjectiveKind {
     MiddleSentry,
     AllySentryLeft,
     AllySentryRight,
-    GoldMiner,
+    HealCamp,
+    NeutralCamp,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -55,9 +54,16 @@ pub struct BlitzObjective {
     pub kind: BlitzObjectiveKind,
     pub team: u8,
     pub anchor: Position,
-    pub entity_id: Option<u32>,
+    pub rotation: f32,
+    pub members: [Option<u32>; 2],
     pub respawn_tick: Option<u64>,
-    pub last_combat_tick: u64,
+    pub(crate) first_spawn_tick: Option<u64>,
+    respawn_after: u64,
+    last_combat_tick: [u64; 2],
+    positions: [Position; 2],
+    #[serde(skip)]
+    template: EntityTemplate,
+    member_count: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -73,8 +79,8 @@ pub struct BlitzTalentApplied {
 
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct BlitzUnits {
-    /// `[RangedMinion, LeadMinion, TankMinion, HfOuterTurret, HfMiddleTurret, HfBaseTurret, HfVainTurret, VainCrystalHome3v3, VainCrystalAway3v3, MiddleSentry, AllySentry, GoldMiner]`
-    pub(crate) rows: [Stats; 12],
+    /// Stock lane units, structure tiers, and both variants of Blitz jungle units.
+    pub(crate) rows: [Stats; 15],
 }
 
 fn phys(attack_speed: f32, gold_bounty: f32, xp_bounty: f32) -> Option<Physiology> {
@@ -123,24 +129,10 @@ impl Default for BlitzUnits {
                     3.0,
                     phys(1.0, 35.0, 6.0),
                 ),
-                Stats::new(
-                    EntityTemplate::HfOuterTurret,
-                    2500.0,
-                    200.0,
-                    100.0,
-                    9.0,
-                    0.0,
-                ),
-                Stats::new(
-                    EntityTemplate::HfMiddleTurret,
-                    3000.0,
-                    250.0,
-                    100.0,
-                    9.0,
-                    0.0,
-                ),
-                Stats::new(EntityTemplate::HfBaseTurret, 3500.0, 300.0, 100.0, 9.0, 0.0),
-                Stats::new(EntityTemplate::HfVainTurret, 3000.0, 300.0, 100.0, 9.0, 0.0),
+                Stats::new(EntityTemplate::Turret, 2500.0, 200.0, 100.0, 9.0, 0.0),
+                Stats::new(EntityTemplate::Turret, 3000.0, 250.0, 100.0, 9.0, 0.0),
+                Stats::new(EntityTemplate::Turret, 3500.0, 300.0, 100.0, 9.0, 0.0),
+                Stats::new(EntityTemplate::VainTurret, 3000.0, 300.0, 100.0, 9.0, 0.0),
                 Stats::new(
                     EntityTemplate::VainCrystalHome3v3,
                     10000.0,
@@ -157,45 +149,12 @@ impl Default for BlitzUnits {
                     0.0,
                     0.0,
                 ),
-                with_phys(
-                    Stats::new(
-                        EntityTemplate::BlitzMiddleSentry,
-                        3600.0,
-                        100.0,
-                        60.0,
-                        5.0,
-                        3.2,
-                    ),
-                    700.0,
-                    12.0,
-                    phys(1.65, 125.0, 15.0),
-                ),
-                with_phys(
-                    Stats::new(
-                        EntityTemplate::BlitzAllySentry,
-                        1800.0,
-                        120.0,
-                        65.0,
-                        5.0,
-                        3.2,
-                    ),
-                    350.0,
-                    15.0,
-                    phys(1.65, 125.0, 15.0),
-                ),
-                with_phys(
-                    Stats::new(
-                        EntityTemplate::JungleMinionGoldMiner,
-                        2500.0,
-                        50.0,
-                        0.0,
-                        4.0,
-                        3.2,
-                    ),
-                    250.0,
-                    12.0,
-                    phys(1.5, 300.0, 20.0),
-                ),
+                jungle_stats(EntityTemplate::JungleMinionBlitzMiddleSentry),
+                jungle_stats(EntityTemplate::BlitzMiddleSentry),
+                jungle_stats(EntityTemplate::BlitzAllySentry),
+                jungle_stats(EntityTemplate::JungleMinionTreeEnt),
+                jungle_stats(EntityTemplate::NeutralJungleMinionDefaultBig),
+                jungle_stats(EntityTemplate::NeutralJungleMinionDefaultSmall),
             ],
         }
     }
@@ -203,81 +162,289 @@ impl Default for BlitzUnits {
 
 impl BlitzUnits {
     pub fn load(&mut self, data: &GameData) {
-        const NAMES: [&str; 12] = [
+        const NAMES: [&str; 15] = [
             "RangedMinion",
             "LeadMinion",
             "TankMinion",
-            "HF_OuterTurret",
-            "HF_MiddleTurret",
-            "HF_BaseTurret",
-            "HF_VainTurret",
+            "Turret",
+            "Turret",
+            "Turret",
+            "VainTurret",
             "VainCrystal_Home_3v3",
             "VainCrystal_Away_3v3",
+            "JungleMinion_Blitz_MiddleSentry",
             "JungleMinion_BlitzRevamp_MiddleSentry",
             "JungleMinion_Blitz_AllySentry",
-            "JungleMinion_GoldMiner",
+            "JungleMinion_TreeEnt",
+            "Neutral_JungleMinion_DefaultBig",
+            "Neutral_JungleMinion_DefaultSmall",
         ];
         for (stats, name) in self.rows.iter_mut().zip(NAMES) {
             if let Some(unit) = data.unit(name) {
-                *stats = Stats::load(stats.id, unit, data);
+                let mut loaded = Stats::load(stats.id, unit, data);
+                if let Some(fallback) = stats.physiology {
+                    let mut physiology = loaded.physiology.unwrap_or(fallback);
+                    if physiology.attack_speed <= 0.0 {
+                        physiology.attack_speed = fallback.attack_speed;
+                    }
+                    loaded.physiology = Some(physiology);
+                }
+                *stats = loaded;
             }
         }
     }
 }
 
+fn jungle_stats(template: EntityTemplate) -> Stats {
+    use EntityTemplate::*;
+    let (hp, hp_growth, wp, wp_growth, armor, armor_growth, range, speed, gold, xp, sight) =
+        match template {
+            JungleMinionBlitzMiddleSentry | BlitzMiddleSentry => {
+                (3600., 700., 100., 12., 60., 5., 5., 1.65, 125., 15., 10.)
+            }
+            BlitzAllySentry => (1800., 350., 120., 15., 65., 4., 5., 1.65, 125., 15., 10.),
+            JungleMinionTreeEnt => (480., 90., 48., 8., 60., 5., 2.4, 1., 25., 28.5, 13.),
+            NeutralJungleMinionDefaultBig => (360., 65., 36., 8., 60., 5., 2.2, 1., 70., 15., 13.),
+            NeutralJungleMinionDefaultSmall => {
+                (300., 60., 28., 6., 60., 5., 1.8, 1., 20., 10., 13.)
+            }
+            _ => unreachable!("Blitz jungle template"),
+        };
+    let mut stats = with_phys(
+        Stats::new(template, hp, wp, armor, range, 3.2),
+        hp_growth,
+        wp_growth,
+        phys(speed, gold, xp),
+    );
+    stats.growth.armor = armor_growth;
+    stats.growth.shield = armor_growth;
+    stats
+        .physiology
+        .as_mut()
+        .expect("Blitz jungle physiology")
+        .sight = sight;
+    stats
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BlitzVariant {
+    #[default]
+    Standard,
+    Revamp,
+}
+
+impl BlitzVariant {
+    pub const fn prep_ticks(self) -> u64 {
+        match self {
+            Self::Standard => BLITZ_PREP_TICKS,
+            Self::Revamp => 10 * TICK_HZ,
+        }
+    }
+
+    pub const fn duration_ticks(self) -> u64 {
+        match self {
+            Self::Standard => BLITZ_DURATION_TICKS,
+            Self::Revamp => 150 * TICK_HZ,
+        }
+    }
+
+    pub const fn start_level(self) -> u8 {
+        match self {
+            Self::Standard => BLITZ_START_LEVEL,
+            Self::Revamp => 12,
+        }
+    }
+
+    const fn wave_interval(self) -> u64 {
+        match self {
+            Self::Standard => BLITZ_WAVE_INTERVAL,
+            Self::Revamp => 20 * TICK_HZ,
+        }
+    }
+
+    const fn wave_units(self) -> &'static [usize] {
+        match self {
+            Self::Standard => &[2, 2, 1, 0],
+            Self::Revamp => &[2, 2, 2, 1, 0],
+        }
+    }
+
+    const fn hero_points(self) -> u8 {
+        match self {
+            Self::Standard => 1,
+            Self::Revamp => 2,
+        }
+    }
+}
+
+fn blitz_objectives(variant: BlitzVariant) -> [BlitzObjective; 11] {
+    use crate::maps::native_camps::NEUTRAL_TEAM;
+    use BlitzObjectiveKind::*;
+    use EntityTemplate::*;
+    let revamp = variant == BlitzVariant::Revamp;
+    let sentry_start = if revamp { 25 } else { 30 };
+    let sentry_respawn = if revamp {
+        45 * TICK_HZ
+    } else {
+        BLITZ_OBJECTIVE_RESPAWN_TICKS
+    };
+    [
+        (
+            MiddleSentry,
+            NEUTRAL_TEAM,
+            if revamp {
+                BlitzMiddleSentry
+            } else {
+                JungleMinionBlitzMiddleSentry
+            },
+            if revamp { (0.2, 36.0) } else { (0., 23.6) },
+            180.,
+            None,
+        ),
+        (
+            AllySentryLeft,
+            0,
+            BlitzAllySentry,
+            if revamp {
+                (-34.45, 20.18)
+            } else {
+                (-35.19, 36.034)
+            },
+            -90.,
+            None,
+        ),
+        (
+            AllySentryRight,
+            1,
+            BlitzAllySentry,
+            if revamp {
+                (34.45, 20.05)
+            } else {
+                (35.19, 35.73)
+            },
+            -270.,
+            None,
+        ),
+        (
+            HealCamp,
+            NEUTRAL_TEAM,
+            JungleMinionTreeEnt,
+            (-40.915, 20.251),
+            118.,
+            None,
+        ),
+        (
+            HealCamp,
+            NEUTRAL_TEAM,
+            JungleMinionTreeEnt,
+            (-21.95, 24.),
+            27.,
+            None,
+        ),
+        (
+            HealCamp,
+            NEUTRAL_TEAM,
+            JungleMinionTreeEnt,
+            (40.586, 20.749),
+            -102.,
+            None,
+        ),
+        (
+            HealCamp,
+            NEUTRAL_TEAM,
+            JungleMinionTreeEnt,
+            (22.5, 23.5),
+            -15.,
+            None,
+        ),
+        (
+            NeutralCamp,
+            NEUTRAL_TEAM,
+            NeutralJungleMinionDefaultBig,
+            (-44.42, 31.91),
+            200.,
+            Some([(-1.11, 0.32), (1., -0.8)]),
+        ),
+        (
+            NeutralCamp,
+            NEUTRAL_TEAM,
+            NeutralJungleMinionDefaultSmall,
+            (-13.47, 37.67),
+            39.,
+            Some([(-0.93, 0.), (0.96, 0.)]),
+        ),
+        (
+            NeutralCamp,
+            NEUTRAL_TEAM,
+            NeutralJungleMinionDefaultBig,
+            (44.6, 31.6),
+            162.,
+            Some([(-1.11, -0.32), (1., 0.8)]),
+        ),
+        (
+            NeutralCamp,
+            NEUTRAL_TEAM,
+            NeutralJungleMinionDefaultSmall,
+            (14.85, 38.12),
+            -40.,
+            Some([(0., 0.), (-1.96, -1.38)]),
+        ),
+    ]
+    .map(|(kind, team, template, (x, y), rotation, offsets)| {
+        let anchor = Position { x, y };
+        let member_count = if offsets.is_some() { 2 } else { 1 };
+        let (sin, cos) = f32::to_radians(rotation).sin_cos();
+        let positions = offsets.unwrap_or([(0., 0.); 2]).map(|(x, y)| Position {
+            x: anchor.x + x * cos + y * sin,
+            y: anchor.y - x * sin + y * cos,
+        });
+        let (initial, respawn_after) = match kind {
+            HealCamp => (if revamp { None } else { Some(25) }, 45 * TICK_HZ),
+            NeutralCamp => (if revamp { None } else { Some(25) }, 50 * TICK_HZ),
+            _ => (Some(sentry_start), sentry_respawn),
+        };
+        let first_spawn_tick = initial.map(|seconds| seconds * TICK_HZ);
+        BlitzObjective {
+            kind,
+            team,
+            anchor,
+            rotation,
+            members: [None; 2],
+            first_spawn_tick,
+            respawn_tick: first_spawn_tick,
+            respawn_after,
+            last_combat_tick: [0; 2],
+            positions,
+            template,
+            member_count,
+        }
+    })
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct BlitzState {
     pub units: BlitzUnits,
+    pub variant: BlitzVariant,
     pub remaining_ticks: u64,
     pub team_points: [u32; 2],
+    pub player_points: [u32; 6],
     pub target_points: u32,
     pub sudden_death: bool,
-    pub objectives: [BlitzObjective; 4],
+    pub objectives: [BlitzObjective; 11],
     pub talents: [Option<BlitzTalentApplied>; 6],
 }
 
 impl BlitzState {
-    fn new(units: BlitzUnits) -> Self {
+    fn new(units: BlitzUnits, variant: BlitzVariant) -> Self {
         Self {
             units,
-            remaining_ticks: BLITZ_DURATION_TICKS,
+            variant,
+            remaining_ticks: variant.duration_ticks(),
             team_points: [0, 0],
+            player_points: [0; 6],
             target_points: BLITZ_TARGET_POINTS,
             sudden_death: false,
-            objectives: [
-                BlitzObjective {
-                    kind: BlitzObjectiveKind::MiddleSentry,
-                    team: crate::maps::native_camps::NEUTRAL_TEAM,
-                    anchor: KRAKEN_POS,
-                    entity_id: None,
-                    respawn_tick: Some(0),
-                    last_combat_tick: 0,
-                },
-                BlitzObjective {
-                    kind: BlitzObjectiveKind::AllySentryLeft,
-                    team: 0,
-                    anchor: MINION_MINE_POSITIONS[0],
-                    entity_id: None,
-                    respawn_tick: Some(0),
-                    last_combat_tick: 0,
-                },
-                BlitzObjective {
-                    kind: BlitzObjectiveKind::AllySentryRight,
-                    team: 1,
-                    anchor: MINION_MINE_POSITIONS[1],
-                    entity_id: None,
-                    respawn_tick: Some(0),
-                    last_combat_tick: 0,
-                },
-                BlitzObjective {
-                    kind: BlitzObjectiveKind::GoldMiner,
-                    team: crate::maps::native_camps::NEUTRAL_TEAM,
-                    anchor: GOLD_MINE_POS,
-                    entity_id: None,
-                    respawn_tick: Some(0),
-                    last_combat_tick: 0,
-                },
-            ],
+            objectives: blitz_objectives(variant),
             talents: [None; 6],
         }
     }
@@ -292,13 +459,21 @@ pub(crate) fn respawn_ticks(tick: u64) -> u64 {
 }
 
 impl Room<'_> {
-    /// Activate 3v3 Blitz (`Blitz_Revamp_Level`) after team assignment.
+    /// Activate Standard 3v3 Blitz after team assignment.
     pub fn use_blitz(&mut self) -> Result<(), String> {
+        self.use_blitz_variant(BlitzVariant::Standard)
+    }
+
+    pub fn use_blitz_variant(&mut self, variant: BlitzVariant) -> Result<(), String> {
         if self.tick != 0 {
             return Err("Blitz requires an unstarted world".into());
         }
-        if matches!(self.layout, Layout::Blitz { .. }) {
-            return Ok(());
+        if let Some(state) = self.blitz_state() {
+            return if state.variant == variant {
+                Ok(())
+            } else {
+                Err("Blitz variant already selected".into())
+            };
         }
         let mut starts = [Position::default(); 6];
         let mut counts = [0usize; 2];
@@ -330,12 +505,12 @@ impl Room<'_> {
             self.entities.set_position(idx, home);
             {
                 let mut prog = self.entities.progression(idx);
-                prog.level = BLITZ_START_LEVEL;
-                prog.skill_points = BLITZ_START_LEVEL;
+                prog.level = variant.start_level();
+                prog.skill_points = variant.start_level();
                 prog.gold = BLITZ_START_GOLD;
                 self.entities.set_progression(idx, prog);
             }
-            self.entities.apply_growth(idx, BLITZ_START_LEVEL - 1);
+            self.entities.apply_growth(idx, variant.start_level() - 1);
             self.state.scores[(id - 1) as usize]
                 .gold_income
                 .starting_balance = BLITZ_START_GOLD;
@@ -362,25 +537,20 @@ impl Room<'_> {
             }
         }
         self.next_id = FIRST_DYNAMIC_ACTOR;
-        let mut blitz = BlitzState::new(units);
-        for obj in &mut blitz.objectives {
-            let row = match obj.kind {
-                BlitzObjectiveKind::MiddleSentry => units.rows[9],
-                BlitzObjectiveKind::AllySentryLeft | BlitzObjectiveKind::AllySentryRight => {
-                    units.rows[10]
-                }
-                BlitzObjectiveKind::GoldMiner => units.rows[11],
-            };
-            let id = self.spawn_with_stats(obj.team, Kind::Neutral, row, obj.anchor, false);
-            obj.entity_id = Some(id);
-            obj.respawn_tick = None;
-        }
-        self.state.blitz = Some(Box::new(blitz));
+        self.state.blitz = Some(Box::new(BlitzState::new(units, variant)));
         Ok(())
     }
 
     pub fn blitz_state(&self) -> Option<&BlitzState> {
         self.state.blitz.as_deref()
+    }
+
+    pub fn blitz_spawn_rotation(&self, id: u32) -> Option<f32> {
+        self.blitz_state()?
+            .objectives
+            .iter()
+            .find(|camp| camp.members.contains(&Some(id)))
+            .map(|camp| camp.rotation)
     }
 
     pub fn blitz_structure_slot(&self, actor: u32) -> Option<u8> {
@@ -547,15 +717,13 @@ impl Room<'_> {
     }
 
     pub fn blitz_prep_active(&self) -> bool {
-        self.state.blitz.is_some() && self.state.tick < BLITZ_PREP_TICKS
+        self.blitz_prep_remaining_ticks() > 0
     }
 
     pub fn blitz_prep_remaining_ticks(&self) -> u64 {
-        if self.state.blitz.is_some() {
-            BLITZ_PREP_TICKS.saturating_sub(self.state.tick)
-        } else {
-            0
-        }
+        self.blitz_state().map_or(0, |state| {
+            state.variant.prep_ticks().saturating_sub(self.tick)
+        })
     }
 
     pub(crate) fn advance_blitz(&mut self, events: &mut Vec<Event>) {
@@ -575,10 +743,11 @@ impl Room<'_> {
         let Some(blitz) = &mut self.state.blitz else {
             return;
         };
-        if tick < BLITZ_PREP_TICKS {
+        let prep = blitz.variant.prep_ticks();
+        if tick < prep {
             return;
         }
-        if tick == BLITZ_PREP_TICKS {
+        if tick == prep {
             events.push(ObjectiveEvent::BlitzPrepEnded.into());
             return;
         }
@@ -600,18 +769,18 @@ impl Room<'_> {
     }
 
     fn spawn_blitz_wave(&mut self, events: &mut Vec<Event>) {
-        let Some(elapsed) = self.tick.checked_sub(BLITZ_WAVE_START) else {
+        let Some(blitz) = self.state.blitz.as_ref() else {
             return;
         };
-        let offset = elapsed % BLITZ_WAVE_INTERVAL;
+        let first_wave = blitz.variant.prep_ticks() + 10 * TICK_HZ;
+        let Some(elapsed) = self.tick.checked_sub(first_wave) else {
+            return;
+        };
+        let offset = elapsed % blitz.variant.wave_interval();
         if !offset.is_multiple_of(TICK_HZ) {
             return;
         }
-        // Blitz_3v3_Revamp_MinionSettings: Tank x3, Lead, Ranged.
-        let Some(&slot) = [2, 2, 2, 1, 0].get((offset / TICK_HZ) as usize) else {
-            return;
-        };
-        let Some(blitz) = self.state.blitz.as_ref() else {
+        let Some(&slot) = blitz.variant.wave_units().get((offset / TICK_HZ) as usize) else {
             return;
         };
         let stats = blitz.units.rows[slot];
@@ -625,33 +794,43 @@ impl Room<'_> {
         let Some(mut blitz) = self.state.blitz.take() else {
             return;
         };
-        for obj in &mut blitz.objectives {
-            if let Some(id) = obj.entity_id {
-                self.leash_neutral_unit(id, obj.anchor, &mut obj.last_combat_tick);
-                continue;
+        for camp in &mut blitz.objectives {
+            for (index, member) in camp.members.into_iter().enumerate() {
+                if let Some(id) = member {
+                    self.leash_neutral_unit(
+                        id,
+                        camp.positions[index],
+                        &mut camp.last_combat_tick[index],
+                    );
+                }
             }
-            if let Some(due) = obj.respawn_tick
-                && tick >= due
-            {
-                obj.respawn_tick = None;
-                let base = match obj.kind {
-                    BlitzObjectiveKind::MiddleSentry => blitz.units.rows[9],
-                    BlitzObjectiveKind::AllySentryLeft | BlitzObjectiveKind::AllySentryRight => {
-                        blitz.units.rows[10]
-                    }
-                    BlitzObjectiveKind::GoldMiner => blitz.units.rows[11],
-                };
+            if camp.respawn_tick.is_some_and(|due| tick >= due) {
+                camp.respawn_tick = None;
                 let level = (1 + tick / (60 * TICK_HZ)).min(12) as u8;
                 let extra = f32::from(level - 1);
-                let mut stats = base;
+                let mut stats = *blitz
+                    .units
+                    .rows
+                    .iter()
+                    .find(|row| row.id == camp.template.as_raw())
+                    .expect("Blitz camp unit stats");
                 stats.hp += stats.growth.hp * extra;
                 stats.weapon += stats.growth.weapon * extra;
-                let id = self.spawn_with_stats(obj.team, Kind::Neutral, stats, obj.anchor, false);
-                let spawned_idx = self.entities.len() - 1;
-                self.entities.set_level(spawned_idx, level);
-                obj.entity_id = Some(id);
-                obj.last_combat_tick = tick;
-                events.push(LifecycleEvent::Spawn { id }.into());
+                stats.armor += stats.growth.armor * extra;
+                stats.shield += stats.growth.shield * extra;
+                for index in 0..camp.member_count {
+                    let id = self.spawn_with_stats(
+                        camp.team,
+                        Kind::Neutral,
+                        stats,
+                        camp.positions[index],
+                        false,
+                    );
+                    self.entities.set_level(self.entities.len() - 1, level);
+                    camp.members[index] = Some(id);
+                    camp.last_combat_tick[index] = tick;
+                    events.push(LifecycleEvent::Spawn { id }.into());
+                }
             }
         }
         self.state.blitz = Some(blitz);
@@ -668,16 +847,18 @@ impl Room<'_> {
         if team >= 2 || points == 0 || self.state.blitz.is_none() {
             return;
         }
-        if let Some(src_idx) = self.index(source).filter(|&idx| {
+        let player = self.index(source).filter(|&idx| {
             let e = &self.entities[idx];
-            e.kind == Kind::Hero && e.team == team
-        }) {
-            let next_pts = self.entities.mode_score(src_idx) + u32::from(points);
-            self.entities.set_mode_score(src_idx, next_pts);
-        }
+            (1..=6).contains(&source) && e.kind == Kind::Hero && e.team == team
+        });
         let Some(blitz) = &mut self.state.blitz else {
             return;
         };
+        if let Some(index) = player {
+            let earned = &mut blitz.player_points[(source - 1) as usize];
+            *earned += u32::from(points);
+            self.entities.set_mode_score(index, *earned);
+        }
         blitz.team_points[usize::from(team)] += u32::from(points);
         let total = blitz.team_points[usize::from(team)];
         let target_points = blitz.target_points;
@@ -719,27 +900,38 @@ impl Room<'_> {
             .physiology
             .map_or((0, 0.0), |p| (p.gold_bounty as u32, p.xp_bounty));
         if v_kind == Kind::Hero && killer_team < 2 && killer_team != v_team {
-            self.award_blitz_points(killer_team, 1, killer_id, v_id, events);
+            let points = self
+                .blitz_state()
+                .expect("Blitz state")
+                .variant
+                .hero_points();
+            self.award_blitz_points(killer_team, points, killer_id, v_id, events);
             return false;
         }
         if v_kind == Kind::Tower && killer_team < 2 && killer_team != v_team {
             self.award_blitz_points(killer_team, 3, killer_id, v_id, events);
             return false;
         }
-        let Some(mut blitz) = self.state.blitz.take() else {
+        let tick = self.state.tick;
+        let Some(blitz) = &mut self.state.blitz else {
             return false;
         };
-        let mut matched_obj = false;
-        for obj in &mut blitz.objectives {
-            if obj.entity_id == Some(v_id) {
-                matched_obj = true;
-                obj.entity_id = None;
-                obj.respawn_tick = Some(self.state.tick + BLITZ_OBJECTIVE_RESPAWN_TICKS);
-                break;
-            }
+        let Some((camp, member)) = blitz.objectives.iter_mut().find_map(|camp| {
+            camp.members
+                .iter()
+                .position(|&id| id == Some(v_id))
+                .map(|member| (camp, member))
+        }) else {
+            return false;
+        };
+        camp.members[member] = None;
+        if camp.members.iter().all(Option::is_none) {
+            camp.respawn_tick = Some(tick + camp.respawn_after);
         }
-        self.state.blitz = Some(blitz);
-        if !matched_obj {
+        if matches!(
+            camp.kind,
+            BlitzObjectiveKind::HealCamp | BlitzObjectiveKind::NeutralCamp
+        ) {
             return false;
         }
         if killer_team < 2 && killer_team != v_team {
@@ -760,11 +952,18 @@ impl Room<'_> {
                             ProgressionEvent::GoldAward {
                                 id: hid,
                                 amount: per_hero,
+                                reward: crate::RewardSource::Bounty,
                             }
                             .into(),
                         );
                     }
                 }
+            }
+            if let Some(index) = self.index(killer_id)
+                && self.entities[index].kind == Kind::Hero
+                && self.entities[index].team == killer_team
+            {
+                self.award_xp(index, bounty.1, events);
             }
             self.award_blitz_points(killer_team, 3, killer_id, v_id, events);
         }
@@ -807,8 +1006,15 @@ mod tests {
         assert_eq!(b.remaining_ticks, BLITZ_DURATION_TICKS);
         assert_eq!(b.team_points, [0, 0]);
         assert!(!b.sudden_death);
-        assert!(b.objectives.iter().all(|o| o.entity_id.is_some()));
-        assert_eq!(w.entities.len(), 22);
+        assert_eq!(b.objectives.len(), 11);
+        assert!(b.objectives.iter().all(|camp| camp.members == [None; 2]));
+        assert_eq!(w.entities.len(), 18);
+        w.tick = 25 * TICK_HZ;
+        w.advance_blitz_objectives(&mut Vec::new());
+        assert_eq!(w.entities.len(), 30);
+        w.tick = 30 * TICK_HZ;
+        w.advance_blitz_objectives(&mut Vec::new());
+        assert_eq!(w.entities.len(), 33);
     }
 
     #[test]
@@ -827,32 +1033,109 @@ mod tests {
         let respawn = w.respawn_seconds(w.entities[1].id).unwrap();
         assert!((respawn - 10.0).abs() <= 0.1);
 
-        // Destroy 2 enemy turrets (+6 -> 9 pts) and Middle Sentry (+3 -> 12 pts) and Gold Miner (+3 -> 15 pts -> Win!).
-        let enemy_towers: Vec<u32> = w
-            .entities
-            .iter()
-            .filter(|e| e.kind == Kind::Tower && e.team == 1)
-            .take(2)
-            .map(|e| e.id)
-            .collect();
+        // Destroy 2 enemy turrets (+6 -> 9 pts) and two sentries (+6 -> 15 pts).
+        // The tower shields drop in lane order, from outer to inner.
+        let enemy_towers = [15, 14].map(|slot| FIRST_STATIC_ACTOR + slot);
         for tid in enemy_towers {
             let idx = w.index(tid).unwrap();
             w.hurt(1, 0, idx, 10_000.0, DamageSchool::True, &mut ev);
         }
         assert_eq!(w.blitz_state().unwrap().team_points, [9, 0]);
 
-        let mid_sentry = w.blitz_state().unwrap().objectives[0].entity_id.unwrap();
+        w.tick = 30 * TICK_HZ;
+        w.advance_blitz_objectives(&mut ev);
+        let mid_sentry = w.blitz_state().unwrap().objectives[0].members[0].unwrap();
         let m_idx = w.index(mid_sentry).unwrap();
         w.hurt(1, 0, m_idx, 10_000.0, DamageSchool::True, &mut ev);
         assert_eq!(w.blitz_state().unwrap().team_points, [12, 0]);
         assert!(w.winner.is_none());
 
-        let gold_miner = w.blitz_state().unwrap().objectives[3].entity_id.unwrap();
-        let g_idx = w.index(gold_miner).unwrap();
+        let ally_sentry = w.blitz_state().unwrap().objectives[2].members[0].unwrap();
+        let g_idx = w.index(ally_sentry).unwrap();
         w.hurt(1, 0, g_idx, 10_000.0, DamageSchool::True, &mut ev);
         assert_eq!(w.blitz_state().unwrap().team_points, [15, 0]);
         assert_eq!(w.winner, Some(0));
+        assert_eq!(w.blitz_state().unwrap().player_points, [15, 0, 0, 0, 0, 0]);
+        assert_eq!(w.entities.mode_score(0), 15);
         assert!(ev.contains(&Event::Lifecycle(LifecycleEvent::End { winner: 0 })));
+    }
+
+    #[test]
+    fn revamp_starts_at_twelve_with_sentry_only_and_two_points_per_hero() {
+        let mut world = World::new(21, 6);
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.use_blitz_variant(BlitzVariant::Revamp).unwrap();
+        assert_eq!(world.blitz_prep_remaining_ticks(), 10 * TICK_HZ);
+        assert_eq!(world.blitz_state().unwrap().remaining_seconds(), 150.0);
+        assert_eq!(world.entities.level(0), 12);
+
+        let mut events = Vec::new();
+        world.tick = 25 * TICK_HZ;
+        world.advance_blitz_objectives(&mut events);
+        assert_eq!(events.len(), 3);
+        let sentry = world.blitz_state().unwrap().objectives[0].members[0].unwrap();
+        assert_eq!(
+            world.entities[world.index(sentry).unwrap()].type_id,
+            EntityTemplate::BlitzMiddleSentry.as_raw()
+        );
+        assert!(
+            world.blitz_state().unwrap().objectives[3..]
+                .iter()
+                .all(|camp| camp.respawn_tick.is_none())
+        );
+
+        world.entities.set_hp(1, 1.0);
+        world.hurt(1, 0, 1, 10.0, DamageSchool::True, &mut events);
+        world.award_blitz_points(0, 3, sentry, 2, &mut events);
+        assert_eq!(world.blitz_state().unwrap().team_points, [5, 0]);
+        assert_eq!(
+            world.blitz_state().unwrap().player_points,
+            [2, 0, 0, 0, 0, 0]
+        );
+    }
+
+    #[test]
+    fn standard_camp_waits_for_both_monsters_then_scales_respawn() {
+        let mut world = blitz_world();
+        let mut events = Vec::new();
+        world.tick = 25 * TICK_HZ;
+        world.advance_blitz_objectives(&mut events);
+        let [Some(first), Some(second)] = world.blitz_state().unwrap().objectives[7].members else {
+            panic!("two monsters should spawn together");
+        };
+        let first_index = world.index(first).unwrap();
+        assert_eq!(
+            world.entities[first_index].type_id,
+            EntityTemplate::NeutralJungleMinionDefaultBig.as_raw()
+        );
+        world.hurt(1, 0, first_index, 10_000.0, DamageSchool::True, &mut events);
+        assert_eq!(
+            world.blitz_state().unwrap().objectives[7].respawn_tick,
+            None
+        );
+        let second_index = world.index(second).unwrap();
+        world.hurt(
+            1,
+            0,
+            second_index,
+            10_000.0,
+            DamageSchool::True,
+            &mut events,
+        );
+        assert_eq!(world.blitz_state().unwrap().team_points, [0, 0]);
+        let until = world.blitz_state().unwrap().objectives[7]
+            .respawn_tick
+            .unwrap();
+        assert_eq!(until, world.tick + 50 * TICK_HZ);
+        world.tick = until;
+        world.advance_blitz_objectives(&mut events);
+        let respawned = world.blitz_state().unwrap().objectives[7].members[0].unwrap();
+        let index = world.index(respawned).unwrap();
+        assert_eq!(world.entities.level(index), 2);
+        assert_eq!(world.entities.max_hp(index), 425.0);
+        assert_eq!(world.entities[index].stats.armor, 65.0);
+        assert_eq!(world.entities[index].stats.shield, 65.0);
     }
 
     #[test]

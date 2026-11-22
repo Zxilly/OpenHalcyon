@@ -134,6 +134,25 @@ pub(crate) struct Physiology {
     pub(crate) gold_bounty: f32,
     pub(crate) xp_bounty: f32,
 }
+
+fn basic_attack_collision_radius(actor: &Entity) -> f32 {
+    const HERO_RADIUS: f32 = 0.7;
+    const UNIT_RADIUS: f32 = 0.5;
+    const TOWER_RADIUS: f32 = 2.15;
+    const CRYSTAL_RADIUS: f32 = 2.5;
+    actor
+        .stats
+        .physiology
+        .map(|p| p.collision_radius)
+        .filter(|radius| *radius > 0.)
+        .unwrap_or(match actor.kind {
+            Kind::Hero => HERO_RADIUS,
+            Kind::Minion | Kind::Neutral => UNIT_RADIUS,
+            Kind::Tower | Kind::Armory => TOWER_RADIUS,
+            Kind::Crystal => CRYSTAL_RADIUS,
+        })
+}
+
 #[derive(Clone, Copy, Debug, Default, Serialize)]
 pub(crate) struct Growth {
     pub(crate) hp: f32,
@@ -511,6 +530,9 @@ impl Room<'_> {
                 ),
             )
             .expect("finite simulation entity");
+            if let Some(until) = clock.visibility_grace.filter(|&until| self.tick < until) {
+                hash.update(until.to_be_bytes());
+            }
             if nav.solo_side != 0 {
                 hash.update(nav.solo_side.to_be_bytes());
             }
@@ -873,14 +895,38 @@ impl Room<'_> {
         let reveal_slot = &mut self.entities.status_mut(attacker_idx).attack_reveal_until
             [usize::from(victim_team)];
         *reveal_slot = (*reveal_slot).max(until);
+        self.break_stealth(attacker_idx, false);
+        self.entities
+            .sync_visibility_flags(attacker_idx, self.state.tick);
+    }
+
+    pub fn active_stealth(&self, idx: usize) -> Option<crate::ActiveStealth> {
+        if !self.is_stealthed(idx) {
+            return None;
+        }
+        let kit = self.entities.hero_kit(idx)?;
+        Some(crate::ActiveStealth {
+            source: kit.stealth_source?,
+            until: kit.stealth_until,
+            speed_bonus: kit.stealth_speed,
+        })
+    }
+
+    pub(crate) fn break_stealth(&mut self, idx: usize, by_damage: bool) {
         let tick = self.state.tick;
-        if let Some(kit) = self.entities.hero_kit_mut(attacker_idx)
+        if let Some(kit) = self.entities.hero_kit_mut(idx)
             && tick < kit.stealth_until
             && tick >= kit.stealth_grace_until
+            && !(by_damage
+                && kit
+                    .stealth_source
+                    .is_some_and(|source| source.kind == crate::StealthKind::KestrelCamouflage))
         {
+            kit.stealth_source = None;
             kit.stealth_until = 0;
+            kit.stationary_ticks = 0;
+            self.entities.sync_visibility_flags(idx, tick);
         }
-        self.entities.sync_visibility_flags(attacker_idx, tick);
     }
 
     pub fn attack_revealed_this_tick(&self, idx: usize) -> bool {
@@ -1060,6 +1106,26 @@ impl Room<'_> {
         )
     }
     pub fn command(&mut self, id: u32, cmd: Command) -> Result<(), &'static str> {
+        self.human_command(id, cmd, None)
+    }
+
+    /// Apply a human attack request while the owning client is still displaying
+    /// the target during its replication visibility hold.
+    pub fn command_attack_with_visibility_hold(
+        &mut self,
+        id: u32,
+        target: u32,
+        visible_until: u64,
+    ) -> Result<(), &'static str> {
+        self.human_command(id, Command::Attack(target), Some(visible_until))
+    }
+
+    fn human_command(
+        &mut self,
+        id: u32,
+        cmd: Command,
+        visibility_grace: Option<u64>,
+    ) -> Result<(), &'static str> {
         if self.winner.is_some() {
             return Err("finished");
         }
@@ -1067,9 +1133,19 @@ impl Room<'_> {
         if self.entities[i].bot || self.entities[i].kind != Kind::Hero {
             return Err("not a human seat");
         }
-        self.order(i, cmd)
+        self.order_with_visibility_grace(i, cmd, visibility_grace)
     }
+
     pub(crate) fn order(&mut self, i: usize, cmd: Command) -> Result<(), &'static str> {
+        self.order_with_visibility_grace(i, cmd, None)
+    }
+
+    fn order_with_visibility_grace(
+        &mut self,
+        i: usize,
+        cmd: Command,
+        visibility_grace: Option<u64>,
+    ) -> Result<(), &'static str> {
         let e = &self.entities[i];
         if self.entities.hp(i) <= 0. {
             return Err("dead");
@@ -1155,6 +1231,8 @@ impl Room<'_> {
                 if t.team == e.team
                     || self.entities.hp(j) <= 0.
                     || !self.visible_index(e.team, j)
+                        && (self.is_stealthed(j)
+                            || !visibility_grace.is_some_and(|until| self.tick < until))
                     || self.is_untargetable(j)
                 {
                     return Err("invalid target");
@@ -1181,6 +1259,7 @@ impl Room<'_> {
         if self.entities.order(i) != cmd {
             self.entities.combat_clock_mut(i).winding = None;
         }
+        self.entities.combat_clock_mut(i).visibility_grace = visibility_grace;
         self.entities.set_order(i, cmd);
         Ok(())
     }
@@ -1398,13 +1477,20 @@ impl Room<'_> {
             {
                 status.motion_heading = Some((pos.y - old_pos.y).atan2(pos.x - old_pos.x));
             }
+            let followed = match e_order {
+                Command::Attack(id) => Some(id),
+                _ => None,
+            };
+            let step = LaneStep(Some((waypoint, followed)));
+            nav.reborrow()
+                .map_unchanged(|nav| &mut nav.walked)
+                .set_if_neq(Some(crate::ecs::components::WalkStep {
+                    tick: state.tick,
+                    route: step,
+                    position: pos,
+                }));
             if e.kind == Kind::Minion {
-                let followed = match e_order {
-                    Command::Attack(id) => Some(id),
-                    _ => None,
-                };
-                nav.map_unchanged(|nav| &mut nav.lane_step)
-                    .set_if_neq(LaneStep(Some((waypoint, followed))));
+                nav.map_unchanged(|nav| &mut nav.lane_step).set_if_neq(step);
             }
             tf.set_if_neq(ActorTransform { position: pos });
             if let Some(map) = &mut state.native_navigation {
@@ -1553,8 +1639,7 @@ impl Room<'_> {
                 let respawn = self.entities.respawn_tick(i);
                 let e = &self.entities[i];
                 if e.kind == Kind::Hero
-                    && matches!(self.state.layout, Layout::Aral { .. })
-                    && respawn.checked_sub(self.state.tick) == Some(6)
+                    && respawn.checked_sub(self.state.tick) == Some(TICK_HZ * 3 / 10)
                 {
                     events.push(
                         LifecycleEvent::RespawnApproach {
@@ -1925,7 +2010,12 @@ impl Room<'_> {
                     let e_clock = self.entities.combat_clock(i);
                     let e_rt = self.entities.item_runtime(i);
                     let t_rt = self.entities.item_runtime(j);
-                    if (e.kind != Kind::Neutral && !self.visible_index(e.team, j))
+                    if (e.kind != Kind::Neutral
+                        && !self.visible_index(e.team, j)
+                        && (self.is_stealthed(j)
+                            || !e_clock
+                                .visibility_grace
+                                .is_some_and(|until| self.tick < until)))
                         || t_vitals.hp <= 0.
                         || self.is_untargetable(j)
                     {
@@ -1937,15 +2027,17 @@ impl Room<'_> {
                         p.armed_until > self.tick
                             && matches!(t.kind, Kind::Hero | Kind::Minion | Kind::Neutral)
                     });
-                    if e_pos.dist(t_pos)
+                    let target_radius =
+                        if e.kind == Kind::Hero && !matches!(self.layout, Layout::Validation) {
+                            basic_attack_collision_radius(t)
+                        } else {
+                            0.
+                        };
+                    if e_pos.dist(t_pos) - target_radius
                         > e.stats.range + kit_atk.attack_range + pursuit.map_or(0., |p| p.range)
                         || !self.combat_clear(e.kind, e_pos, t.kind, t_pos)
                     {
                         self.entities.combat_clock_mut(i).winding = None;
-                        if self.entities[i].kind == Kind::Neutral && self.map_5v5.is_none() {
-                            self.entities.set_order(i, Command::Stop);
-                            continue;
-                        }
                         self.walk_diagnosed::<DIAG>(i, t_pos, events, diagnostics.as_deref_mut());
                         continue;
                     }
@@ -2186,21 +2278,31 @@ impl Room<'_> {
                         } else {
                             SpellEffect::impact
                         };
-                        self.entities.spawn_spell(impact(
-                            self.tick + travel,
+                        self.entities.spawn_spell(
+                            impact(self.tick + travel, source, team, id, damage, school)
+                                .with_critical(was_crit),
+                        );
+                    } else if impact_basic {
+                        self.basic_hit_with_critical(
                             source,
                             team,
-                            id,
+                            j,
                             damage,
-                            school,
-                        ));
-                    } else if impact_basic {
-                        self.basic_hit(source, team, j, damage, school, events);
+                            (school, was_crit),
+                            events,
+                        );
                         if self.entities[i].kind == Kind::Hero {
                             self.on_5v5_basic_hit(source, j);
                         }
                     } else {
-                        self.hurt_basic(source, team, j, damage, school, events);
+                        self.hurt_basic_with_critical(
+                            source,
+                            team,
+                            j,
+                            damage,
+                            (school, was_crit),
+                            events,
+                        );
                         if self.entities[i].kind == Kind::Hero {
                             self.on_5v5_basic_hit(source, j);
                         }
@@ -2428,6 +2530,44 @@ mod tests {
     }
 
     #[test]
+    fn native_basic_attack_reaches_the_target_collision_edge() {
+        let mut world = World::new(3, 10);
+        world.use_solo_mid_lane().unwrap();
+        world.entities[0].stats.range = 2.;
+        let origin = Position { x: 0., y: 0. };
+        world.entities.set_position(0, origin);
+        world.entities.set_position(1, Position { x: 2.22, y: 0. });
+
+        world.command(1, Command::Attack(2)).unwrap();
+        world.step();
+
+        assert_eq!(world.entities.position(0), origin);
+        assert_eq!(world.entities.combat_clock(0).winding, Some((4, 2)));
+    }
+
+    #[test]
+    fn pending_visibility_hold_expires_on_the_client_deadline() {
+        let mut world = World::new(3, 10);
+        assert!(world.command(1, Command::Attack(2)).is_err());
+
+        world.command_attack_with_visibility_hold(1, 2, 2).unwrap();
+        world.step();
+        assert_eq!(world.entities.attack_target(0), Some(2));
+
+        let events = world.step();
+        assert_eq!(world.entities.attack_target(0), None);
+        assert!(
+            events.contains(
+                &CombatEvent::BasicTargetChanged {
+                    actor: 1,
+                    target: None
+                }
+                .into()
+            )
+        );
+    }
+
+    #[test]
     fn losing_contact_cancels_attack_before_release() {
         let mut w = World::new(3, 10);
         w.entities.set_position(1, Position { x: 4., y: 0. });
@@ -2435,7 +2575,16 @@ mod tests {
         w.step();
         assert!(w.entities.combat_clock(0).winding.is_some());
         w.entities.set_position(1, base(1));
-        w.step();
+        let events = w.step();
+        assert!(
+            events.contains(
+                &CombatEvent::BasicTargetChanged {
+                    actor: 1,
+                    target: None
+                }
+                .into()
+            )
+        );
         assert_eq!(w.entities.order(0), Command::Stop);
         assert!(w.entities.combat_clock(0).winding.is_none());
         assert_eq!(w.entities.hp(1), w.entities.max_hp(1));
@@ -2512,19 +2661,29 @@ mod tests {
         w.step();
         assert!(!w.visible_index(0, 1));
 
-        // Part 2: Basic attack release breaks Flicker's stealth and grants 2.2s (44-tick) attack reveal.
+        // Part 2: Basic attack release breaks Taka's stealth and grants 2.2s (44-tick) attack reveal.
         let data = halcyon_data::GameData::builtin();
         let mut ws = World::from_data(11, 2, data).unwrap();
         ws.assign_teams(&[0, 1]).unwrap();
-        ws.select_hero(0, "Flicker", data).unwrap();
+        ws.select_hero(0, "Sayoc", data).unwrap();
         ws.select_hero(1, "Ringo", data).unwrap();
         ws.enable_builtin_hero_kits();
         ws.entities.truncate(2);
         ws.entities.set_position(0, Position { x: 0.0, y: 0.0 });
-        ws.entities.set_position(1, Position { x: 2.0, y: 0.0 });
+        ws.entities.set_position(1, Position { x: 1.0, y: 0.0 });
+        ws.command(1, Command::Learn(AbilitySlot::B)).unwrap();
+        ws.command(
+            1,
+            Command::Cast {
+                slot: AbilitySlot::B,
+                target: CastTarget::SelfCast,
+            },
+        )
+        .unwrap();
         for _ in 0..30 {
             ws.step();
         }
+        assert!(ws.is_stealthed(0));
         assert!(!ws.visible_index(1, 0));
 
         ws.command(1, Command::Attack(2)).unwrap();
@@ -2544,11 +2703,11 @@ mod tests {
                 break;
             }
         }
-        assert!(released, "Flicker basic attack should release");
+        assert!(released, "Taka basic attack should release");
         assert!(ws.attack_revealed_this_tick(0));
         assert!(ws.visible_index(1, 0));
 
-        // Even if Flicker exits sight range immediately, 2.2s (44-tick) attack reveal keeps it visible.
+        // Even if Taka exits sight range immediately, 2.2s (44-tick) attack reveal keeps it visible.
         ws.entities.set_position(0, Position { x: -30.0, y: 0.0 });
         assert!(ws.visible_index(1, 0));
         for _ in 0..(crate::combat::ATTACK_REVEAL_TICKS - 1) {

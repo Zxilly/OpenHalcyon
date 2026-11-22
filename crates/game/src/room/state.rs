@@ -190,7 +190,10 @@ pub(crate) fn populate_hero_spawn_body(
     {
         body.kills = combat.kills as f32;
         body.deaths = combat.deaths as f32;
-        body.assists = 0.0;
+        body.assists = room
+            .world
+            .player_score(entity.id)
+            .map_or(0.0, |score| score.combat_counters.assists as f32);
     }
     if room.talent_mode_enabled() {
         populate_hero_talents(room, entity, body);
@@ -349,6 +352,7 @@ pub(crate) struct Room {
     pub(crate) draft_5v5: Option<draft_5v5::Draft5v5>,
     pub(crate) practice: crate::modes::practice::PracticeState,
     pub(crate) fun_mode: crate::modes::fun_modes::FunModeState,
+    pub(crate) camp_markers: crate::replication::camp_markers::CampMarkers,
     pub(crate) scene_views: Vec<tower_aggro::View>,
     pub(crate) ringo_attacks: ringo::AttackHistory,
     pub(crate) solo_slots: actor_slots::ActorSlots,
@@ -359,11 +363,16 @@ pub(crate) struct Room {
     pub(crate) surrender: [surrender::Ballot; 2],
     pub(crate) visible: [HashSet<u32>; 2],
     pub(crate) next_visible: [HashSet<u32>; 2],
+    pub(crate) observer_shields: HashMap<u32, halcyon_sim::ActorShieldState>,
+    pub(crate) actor_shields: [HashMap<u32, halcyon_sim::ActorShieldState>; 2],
+    pub(crate) visibility_rows: [HashMap<(u32, u8), crate::replication::VisibilityRow>; 2],
     pub(crate) visibility_hold_until: [HashMap<u32, u64>; 2],
     pub(crate) attack_swing_parity: HashMap<u32, bool>,
     pub(crate) next_hero_projectile_wire_id: u32,
     pub(crate) next_attack_reveal_buff_instance: u32,
     pub(crate) replay_bytes: Arc<AtomicU64>,
+    pub(crate) replay_keyframe: Option<crate::transport::recording::keyframe::Snapshot>,
+    pub(crate) replay_effects: crate::transport::recording::keyframe::SharedEffects,
     pub(crate) observers: HashMap<Uuid, observer::Observer>,
     pub(crate) latency: TickLatency,
     pub(crate) admitted: bool,

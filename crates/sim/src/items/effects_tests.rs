@@ -1617,7 +1617,7 @@ fn ironguard_contract_ambient_regen_and_nearby_ally_kill_sustain_gold_share() {
     assert_eq!(w.entities.gold(0), gold_holder_before + 15);
     assert!(kill_events.iter().any(|e| matches!(
         e,
-        Event::Progression(ProgressionEvent::GoldAward { id, amount }) if *id == w.entities[0].id && *amount == 15
+        Event::Progression(ProgressionEvent::GoldAward { id, amount, .. }) if *id == w.entities[0].id && *amount == 15
     )));
 }
 

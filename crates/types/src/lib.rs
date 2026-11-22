@@ -5,6 +5,7 @@ pub mod difficulty;
 pub mod host;
 pub mod peer_play;
 pub mod player_actions;
+pub mod player_tag;
 pub mod skin;
 
 /// Wire opcode tag for `0x0453` (`ActionDraftCatalogEntry`) hero and skin catalog entries.

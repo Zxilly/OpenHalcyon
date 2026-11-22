@@ -12,7 +12,7 @@ pub(crate) use opening::{
 pub(crate) use setup::{
     hero_slot, is_blitz, is_managed, non_hero_skin, prepare_world, trim_to_three_per_side_roster,
 };
-pub(crate) use tick_sync::{publish_tick, talent_response};
+pub(crate) use tick_sync::{append_blitz_score_snapshot, publish_tick, talent_response};
 
 #[cfg(test)]
 #[path = "modes_3v3_blitz_tests.rs"]

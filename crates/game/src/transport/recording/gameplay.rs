@@ -1,0 +1,201 @@
+//! Structural checks for native gameplay records that can appear in every map mode.
+use halcyon_protocol::{
+    ActorBounceBody, BuffChange, CancelAbilityBody, EntitySpawnBody, Fields, ForcedMove,
+    MAX_KINDRED_BUFF_DEF_ID, MAX_PROJECTILE_DEF_IDX, Message, ModifyAbilityChargesBody,
+    ModifyCooldownBody, MoveAndFaceBody, MoveToBody, Opcode, ProjectileAction, ProjectileFire,
+    ServerMoveBody, SetMinimapSpawnPhaseBody, StaticActionLayout, StopActorBody, TeleportToBody,
+    ZoneAction,
+};
+
+fn zero(padding: &[u8]) -> bool {
+    padding.iter().all(|&b| b == 0)
+}
+
+fn projectile<const N: usize, const S: usize>(body: ProjectileFire<'_, N, S>) -> bool {
+    body.operand <= MAX_PROJECTILE_DEF_IDX
+        && body.values.into_iter().all(f32::is_finite)
+        && zero(body.padding)
+}
+
+fn entity_spawn(bytes: &[u8]) -> bool {
+    use crate::{modes::aral, replication::compact};
+    use halcyon_data::EntityTemplate;
+    let Ok((spawn, padding)) = EntitySpawnBody::read_padded(bytes) else {
+        return false;
+    };
+    let Some(template) = u16::try_from(spawn.template)
+        .ok()
+        .and_then(EntityTemplate::from_raw)
+    else {
+        return false;
+    };
+    if !zero(padding)
+        || template.is_hero()
+        || spawn.slot >= 200
+        || spawn.team_index > 2
+        || spawn.flag117 > 1
+        || spawn.flag118 > 2
+        || !spawn
+            .position
+            .into_iter()
+            .chain(spawn.forward)
+            .chain([
+                spawn.hp,
+                spawn.max_hp,
+                spawn.radius,
+                spawn.word64,
+                spawn.word84,
+            ])
+            .all(f32::is_finite)
+    {
+        return false;
+    }
+    let native = &bytes[..EntitySpawnBody::BODY_LEN];
+    if compact::recordable_structure(native)
+        || compact::recordable_minion_birth(native)
+        || compact::recordable_camp_unit(native)
+        || aral::spawn::recordable(native)
+    {
+        return true;
+    }
+    if template.is_solo_lane_minion() || template.is_aral_lane_minion() {
+        return spawn.flag117 == 0
+            && matches!(
+                (spawn.lane_index, spawn.team_index),
+                (0..=2, 1) | (3..=5, 2)
+            );
+    }
+    spawn.lane_index == EntitySpawnBody::NO_LANE_INDEX
+}
+
+/// Checks typed server messages across native game modes before adding them to a replay.
+pub(super) fn recordable(m: &Message) -> bool {
+    let Some(op) = m.known_opcode() else {
+        return false;
+    };
+    use halcyon_protocol::{
+        AttributeChange, BuyItemBody, ConsumeItemBody, HeroSpawnBody, ItemGrantBody,
+        MatchSettingsBody, PositionBody, ResourceChange, SceneSettingsBody, WorldClockBody,
+    };
+    match op {
+        Opcode::MatchSettings => {
+            MatchSettingsBody::read_padded(&m.body).is_ok_and(|(_, p)| zero(p))
+        }
+        Opcode::HeroSpawn => HeroSpawnBody::read_unpadded_or_padded(&m.body)
+            .is_ok_and(|b| b.slot < 200 && b.hp.is_finite()),
+        Opcode::ModifyActorAttribute => AttributeChange::read_with_padding(&m.body)
+            .is_ok_and(|(b, p)| b.value.is_finite() && zero(p)),
+        Opcode::ModifyActorResource => ResourceChange::read_with_padding(&m.body)
+            .is_ok_and(|(b, p)| b.index <= 15 && b.value.is_finite() && zero(p)),
+        Opcode::MoveToCorrection => {
+            matches!(m.body.len(), 12 | 14)
+                && PositionBody::read_body(&m.body).is_ok_and(|b| {
+                    b.x.is_finite() && b.y.is_finite() && zero(&m.body[PositionBody::BODY_LEN..])
+                })
+        }
+        Opcode::BuyItem => BuyItemBody::read_with_padding(&m.body).is_ok_and(|(_, p)| zero(p)),
+        Opcode::ItemGrant => ItemGrantBody::read_with_padding(&m.body).is_ok_and(|(_, p)| zero(p)),
+        Opcode::ConsumeItem => {
+            ConsumeItemBody::read_with_padding(&m.body).is_ok_and(|(_, p)| zero(p))
+        }
+        Opcode::SyncWorldClock => WorldClockBody::read_with_padding(&m.body)
+            .is_ok_and(|(b, p)| b.seconds.is_finite() && zero(p)),
+        Opcode::DraftTransitionToLoading | Opcode::SceneLoadedDismiss => {
+            matches!(m.body.len(), 0 | 1 | 6) && zero(&m.body)
+        }
+        Opcode::SceneSettings => m
+            .body
+            .get(..SceneSettingsBody::BODY_LEN)
+            .is_some_and(|prefix| {
+                SceneSettingsBody::read_body(prefix).is_ok_and(|b| b.elapsed_seconds.is_finite())
+                    && matches!(m.body.len(), 69 | 70)
+                    && zero(&m.body[SceneSettingsBody::BODY_LEN..])
+            }),
+        Opcode::EntitySpawn => entity_spawn(&m.body),
+        Opcode::ModifyVisibility => {
+            matches!(m.fields(), Ok(Fields::ActorVisibility {actor,index:0..=7,state:0..=15,masks:[0..=15,0..=15],remaining}) if actor <= u32::from(u16::MAX) && zero(remaining))
+        }
+        Opcode::MoveTo => MoveToBody::read_with_padding(&m.body)
+            .is_ok_and(|(b, p)| b.selector < 200 && b.x.is_finite() && b.y.is_finite() && zero(p)),
+        Opcode::MoveToServerAuthoritative => {
+            ServerMoveBody::read_with_padding(&m.body).is_ok_and(|(b, p)| {
+                b.selector < 200
+                    && b.flag <= 1
+                    && b.values.into_iter().all(f32::is_finite)
+                    && zero(p)
+            })
+        }
+        Opcode::MoveAndFace => MoveAndFaceBody::read_with_padding(&m.body)
+            .is_ok_and(|(b, p)| b.values.into_iter().all(f32::is_finite) && zero(p)),
+        Opcode::StopActor => StopActorBody::read_with_padding(&m.body)
+            .is_ok_and(|(b, p)| b.flag <= 1 && b.values.into_iter().all(f32::is_finite) && zero(p)),
+        Opcode::AutoActorBounce => ActorBounceBody::read_with_padding(&m.body)
+            .is_ok_and(|(b, p)| b.height.is_finite() && b.duration.is_finite() && zero(p)),
+        Opcode::AutoMoveTo => ForcedMove::read_with_padding(&m.body).is_ok_and(|(b, p)| {
+            b.speed.is_finite() && b.destination.into_iter().all(f32::is_finite) && zero(p)
+        }),
+        Opcode::TeleportTo => TeleportToBody::read_with_padding(&m.body).is_ok_and(|(b, p)| {
+            b.actor <= u32::from(u16::MAX)
+                && b.flag == 1
+                && b.position.into_iter().all(f32::is_finite)
+                && zero(p)
+        }),
+        Opcode::FireProjectile
+        | Opcode::FirePointProjectile
+        | Opcode::FireDirectedProjectile
+        | Opcode::DetonateProjectile => match m.fields() {
+            Ok(Fields::Projectile(ProjectileAction::FireTracked(b))) => projectile(b),
+            Ok(Fields::Projectile(ProjectileAction::FirePoint(b))) => projectile(b),
+            Ok(Fields::Projectile(ProjectileAction::FireDirected(b))) => projectile(b),
+            Ok(Fields::Projectile(ProjectileAction::Detonate {
+                position, padding, ..
+            })) => position.into_iter().all(f32::is_finite) && zero(padding),
+            _ => false,
+        },
+        Opcode::PlayAbility | Opcode::PlayVoiceOver => StaticActionLayout::for_opcode(m.opcode)
+            .and_then(|l| l.read(&m.body))
+            .is_some_and(|b| zero(b.padding())),
+        Opcode::PlayPfxAtLocation => m.play_pfx_at_location().is_some_and(|b| {
+            b.position.into_iter().all(f32::is_finite)
+                && b.yaw_rad().is_finite()
+                && b.padding.is_none_or(|p| zero(&p))
+        }),
+        Opcode::CreateZoneOfControl
+        | Opcode::CreateRectZoneOfControl
+        | Opcode::DestroyZoneOfControl => {
+            matches!(m.zone_action(),Some(ZoneAction::Create{suffix,..} | ZoneAction::Rectangle{suffix,..} | ZoneAction::Destroy{suffix,..}) if zero(suffix))
+        }
+        Opcode::ModifyCooldown => ModifyCooldownBody::read_with_padding(&m.body)
+            .is_ok_and(|(b, p)| b.cooldown_mode().is_some() && b.value.is_finite() && zero(p)),
+        Opcode::ModifyAbilityCharges => ModifyAbilityChargesBody::read_with_padding(&m.body)
+            .is_ok_and(|(b, p)| b.mode <= 1 && zero(p)),
+        Opcode::CancelAbility => CancelAbilityBody::read_with_padding(&m.body)
+            .is_ok_and(|(b, p)| b.is_item <= 1 && b.cancel_shared <= 1 && zero(p)),
+        Opcode::ApplyBuffCompact | Opcode::ApplyBuffExtended => {
+            matches!(m.fields(), Ok(Fields::BuffApplication(b)) if b.prefix.definition<=MAX_KINDRED_BUFF_DEF_ID && b.prefix.duration().is_finite() && zero(b.suffix)
+            && match b.prefix.definition {
+                id if id == halcyon_protocol::BuffDefinition::TurretDamageReduction5v5.as_raw() =>
+                    crate::replication::structure_effects::recordable(m),
+                id if id == halcyon_protocol::BuffDefinition::SpawnStageMatchStartShoppingDelay.as_raw() =>
+                    crate::modes::scene::spawn_stage::recordable_shopping_delay(b),
+                _ => true,
+            })
+        }
+        Opcode::CancelBuff | Opcode::TimeoutBuff | Opcode::ModifyBuffDuration => {
+            m.buff_mutation().is_some_and(|b| {
+                zero(b.padding) && !matches!(b.change,BuffChange::Duration(s) if !s.is_finite())
+            })
+        }
+        Opcode::ShowFlyoutText => m
+            .flyout()
+            .is_some_and(|b| b.text().is_some() && b.padding.is_none_or(|p| zero(&p))),
+        Opcode::SetMinimapSpawnPhase => SetMinimapSpawnPhaseBody::read_with_padding(&m.body)
+            .is_ok_and(|(b, p)| {
+                b.phase.raw() <= 3
+                    && b.duration_seconds.is_finite()
+                    && b.duration_seconds >= 0.
+                    && zero(p)
+            }),
+        _ => false,
+    }
+}

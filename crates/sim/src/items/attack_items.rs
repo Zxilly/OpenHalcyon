@@ -163,7 +163,13 @@ impl Room<'_> {
         let (actor, target) = (hero.id, next.id);
         self.entities.set_order(i, Command::Attack(target));
         self.entities.combat_clock_mut(i).winding = None;
-        events.push(CombatEvent::BasicTargetChanged { actor, target }.into());
+        events.push(
+            CombatEvent::BasicTargetChanged {
+                actor,
+                target: Some(target),
+            }
+            .into(),
+        );
     }
 
     pub(crate) fn basic_hit(
@@ -173,6 +179,18 @@ impl Room<'_> {
         target: usize,
         damage: f32,
         school: DamageSchool,
+        events: &mut Vec<Event>,
+    ) {
+        self.basic_hit_with_critical(source, team, target, damage, (school, false), events);
+    }
+
+    pub(crate) fn basic_hit_with_critical(
+        &mut self,
+        source: u32,
+        team: u8,
+        target: usize,
+        damage: f32,
+        (school, critical): (DamageSchool, bool),
         events: &mut Vec<Event>,
     ) {
         let hp = self.entities.hp(target);
@@ -196,7 +214,7 @@ impl Room<'_> {
                 )
         });
         let Some(i) = owner else {
-            self.hurt_basic(source, team, target, damage, school, events);
+            self.hurt_basic_with_critical(source, team, target, damage, (school, critical), events);
             return;
         };
         let armor = crate::items::actives::armor_with_shred(
@@ -246,7 +264,7 @@ impl Room<'_> {
         } else {
             0.
         };
-        self.hurt_basic(source, team, target, damage, school, events);
+        self.hurt_basic_with_critical(source, team, target, damage, (school, critical), events);
         let primary_weapon_loss = if matches!(school, DamageSchool::Weapon) {
             (hp - self.entities.hp(target)).max(0.)
         } else {
@@ -344,7 +362,7 @@ mod tests {
             assert_eq!(
                 events.contains(&Event::Combat(CombatEvent::BasicTargetChanged {
                     actor: 1,
-                    target: 2
+                    target: Some(2)
                 })),
                 expected
             );

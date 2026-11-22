@@ -7,7 +7,7 @@ use crate::TICK_HZ;
 use crate::ecs::rules::Layout;
 use crate::ecs::score::DamageSchool;
 use crate::ecs::world::RESPAWN;
-use crate::{CombatEvent, HeroAbilityEvent, LifecycleEvent, ProgressionEvent};
+use crate::{CombatEvent, DamagePresentation, HeroAbilityEvent, LifecycleEvent, ProgressionEvent};
 use halcyon_data::EntityTemplate;
 
 #[derive(Clone, Copy)]
@@ -19,6 +19,7 @@ struct DamageSpec {
     school: DamageSchool,
     effect: ImpactEffect,
     origin: crate::items::actives::DamageOrigin,
+    critical: bool,
 }
 
 impl Room<'_> {
@@ -39,6 +40,16 @@ impl Room<'_> {
     }
 
     pub(crate) fn award_xp(&mut self, i: usize, xp: f32, events: &mut Vec<Event>) {
+        self.award_xp_from(i, xp, crate::RewardSource::Bounty, events);
+    }
+
+    pub(crate) fn award_xp_from(
+        &mut self,
+        i: usize,
+        xp: f32,
+        reward: crate::RewardSource,
+        events: &mut Vec<Event>,
+    ) {
         let layout = &self.state.layout;
         let is_rebooting = self.entities.is_rebooting(i);
         let initial_level = self.entities.level(i);
@@ -55,7 +66,14 @@ impl Room<'_> {
         let mut prog = view.progression();
         prog.xp += xp;
         if native {
-            events.push(ProgressionEvent::XpGain { id, amount: xp }.into());
+            events.push(
+                ProgressionEvent::XpGain {
+                    id,
+                    amount: xp,
+                    reward,
+                }
+                .into(),
+            );
         }
         while prog.level < 12 {
             let need = layout
@@ -142,11 +160,13 @@ impl Room<'_> {
                 amount: n,
                 school,
                 effect: ImpactEffect::Standard,
+                critical: false,
                 origin: crate::items::actives::DamageOrigin::Ability,
             },
             events,
         );
     }
+    #[cfg(test)]
     pub(crate) fn hurt_basic(
         &mut self,
         src: u32,
@@ -154,6 +174,18 @@ impl Room<'_> {
         i: usize,
         n: f32,
         school: DamageSchool,
+        events: &mut Vec<Event>,
+    ) {
+        self.hurt_basic_with_critical(src, team, i, n, (school, false), events);
+    }
+
+    pub(crate) fn hurt_basic_with_critical(
+        &mut self,
+        src: u32,
+        team: u8,
+        i: usize,
+        n: f32,
+        (school, critical): (DamageSchool, bool),
         events: &mut Vec<Event>,
     ) {
         self.hurt_with_origin(
@@ -164,6 +196,7 @@ impl Room<'_> {
                 amount: n,
                 school,
                 effect: ImpactEffect::Standard,
+                critical,
                 origin: crate::items::actives::DamageOrigin::BasicAttack,
             },
             events,
@@ -186,6 +219,7 @@ impl Room<'_> {
                 amount: n,
                 school,
                 effect: ImpactEffect::Standard,
+                critical: false,
                 origin: crate::items::actives::DamageOrigin::ItemProc,
             },
             events,
@@ -208,6 +242,7 @@ impl Room<'_> {
                 amount: n,
                 school,
                 effect,
+                critical: false,
                 origin: crate::items::actives::DamageOrigin::Ability,
             },
             events,
@@ -246,6 +281,7 @@ impl Room<'_> {
                 amount: n,
                 school,
                 effect,
+                critical: false,
                 origin: crate::items::actives::DamageOrigin::Ability,
             },
             events,
@@ -260,6 +296,7 @@ impl Room<'_> {
             school,
             effect,
             origin,
+            critical,
         } = spec;
         let t = &self.entities[i];
         if self.entities.hp(i) <= 0.
@@ -290,6 +327,8 @@ impl Room<'_> {
             return;
         }
         ctx.amount = n;
+        self.entities.sync_shield_state(i, self.state.tick);
+        let shield_before = self.entities.shield_state(i);
         let is_outer_tower = self.is_outer_tower(i);
         let remaining = {
             let ability = self.entities.ability_runtime_mut(i);
@@ -339,12 +378,24 @@ impl Room<'_> {
             remaining
         };
         self.entities.sync_shield_state(i, self.state.tick);
+        let shield_after = self.entities.shield_state(i);
+        let absorbed = (shield_before.barrier - shield_after.barrier).max(0.0)
+            + (shield_before.fortified_health - shield_after.fortified_health).max(0.0);
+        let presentation = Some(DamagePresentation {
+            school,
+            source_kind: self.index(src).map(|idx| self.entities[idx].kind),
+            critical,
+            absorbed,
+            shield_before,
+            shield_after,
+        });
         let mut vitals = self.entities.vitals(i);
         let amount = remaining.min(vitals.hp);
         if amount <= 0. {
             crate::items::passives::on_damage_landed(self, ctx, events);
             return;
         }
+        self.break_stealth(i, true);
         let t = &self.entities[i];
         if team < 2 && team != t.team && matches!(t.kind, Kind::Tower | Kind::Crystal) {
             // Only hero basic attacks and spells can outlive their origin actor's turn.
@@ -392,6 +443,7 @@ impl Room<'_> {
             events.push(
                 CombatEvent::Damage {
                     effect,
+                    presentation,
                     source: src,
                     target: id,
                     amount,
@@ -501,6 +553,22 @@ impl Room<'_> {
                 }
             }
         };
+        let publish_native_counters = !matches!(self.state.layout, Layout::Validation);
+        if publish_native_counters
+            && enemy
+            && matches!(kind, Kind::Minion | Kind::Neutral)
+            && self
+                .index(src)
+                .is_some_and(|index| self.entities[index].kind == Kind::Hero)
+        {
+            events.push(
+                ProgressionEvent::CreepScore {
+                    id: src,
+                    ambient: false,
+                }
+                .into(),
+            );
+        }
         let dead_team = {
             let respawn_tick = self.state.tick
                 + match self.state.layout {
@@ -633,10 +701,34 @@ impl Room<'_> {
                 } else {
                     income.lane_proximity_awards += u64::from(amount);
                 }
-                events.push(ProgressionEvent::GoldAward { id: a_id, amount }.into());
+                events.push(
+                    ProgressionEvent::GoldAward {
+                        id: a_id,
+                        amount,
+                        reward: crate::RewardSource::Bounty,
+                    }
+                    .into(),
+                );
             }
             if !nearby {
                 continue;
+            }
+            if publish_native_counters && enemy && a_id != src {
+                match kind {
+                    Kind::Hero if hero_kill => {
+                        events.push(ProgressionEvent::Assist { id: a_id }.into());
+                    }
+                    Kind::Minion => {
+                        events.push(
+                            ProgressionEvent::CreepScore {
+                                id: a_id,
+                                ambient: true,
+                            }
+                            .into(),
+                        );
+                    }
+                    _ => {}
+                }
             }
             allies[count] = j;
             count += 1;
@@ -713,7 +805,8 @@ mod tests {
                 assert!(
                     events.contains(&Event::Progression(ProgressionEvent::GoldAward {
                         id: killer,
-                        amount: gold
+                        amount: gold,
+                        reward: crate::RewardSource::Bounty
                     }))
                 );
                 assert_eq!(
@@ -739,14 +832,16 @@ mod tests {
                     assert!(
                         events.contains(&Event::Progression(ProgressionEvent::XpGain {
                             id,
-                            amount: 4.8
+                            amount: 4.8,
+                            reward: crate::RewardSource::Bounty
                         }))
                     );
                 }
                 assert!(
                     events.contains(&Event::Progression(ProgressionEvent::GoldAward {
                         id: ally_id,
-                        amount: 17
+                        amount: 17,
+                        reward: crate::RewardSource::Bounty
                     }))
                 );
             }
@@ -797,7 +892,8 @@ mod tests {
             events,
             [Event::Progression(ProgressionEvent::XpGain {
                 id: 1,
-                amount: 89.
+                amount: 89.,
+                reward: crate::RewardSource::Bounty
             })]
         );
         assert_eq!(aral.entities.level(0), 4);
@@ -808,7 +904,8 @@ mod tests {
             [
                 Event::Progression(ProgressionEvent::XpGain {
                     id: 1,
-                    amount: 131.
+                    amount: 131.,
+                    reward: crate::RewardSource::Bounty
                 }),
                 Event::Progression(ProgressionEvent::Level { id: 1, level: 5 }),
                 Event::Progression(ProgressionEvent::Level { id: 1, level: 6 }),
@@ -826,7 +923,8 @@ mod tests {
             [
                 Event::Progression(ProgressionEvent::XpGain {
                     id: 1,
-                    amount: 153.
+                    amount: 153.,
+                    reward: crate::RewardSource::Bounty
                 }),
                 Event::Progression(ProgressionEvent::Level { id: 1, level: 2 }),
                 Event::Progression(ProgressionEvent::Level { id: 1, level: 3 }),
@@ -848,7 +946,8 @@ mod tests {
             events,
             [Event::Progression(ProgressionEvent::XpGain {
                 id: 1,
-                amount: 0.6
+                amount: 0.6,
+                reward: crate::RewardSource::Bounty
             })]
         );
         assert_eq!(solo.entities.xp(0), 1.6);

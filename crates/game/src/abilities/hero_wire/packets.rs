@@ -271,11 +271,15 @@ pub(super) fn attribute_delta(
 }
 
 /// Emit `0x041d` `ModifyActorResource` resource update (`index: 3` energy/kit bar).
-pub(super) fn resource_set(actor: u32, index: u8, value: f32) -> Message {
+pub(super) fn resource_set(
+    actor: u32,
+    resource: halcyon_protocol::ActorResource,
+    value: f32,
+) -> Message {
     ResourceChange {
         actor,
         value,
-        index,
+        index: resource.raw(),
         set_mode: 1,
         flags: [1, 0],
     }

@@ -51,6 +51,23 @@ pub(crate) struct ActorNavigation {
     pub solo_route_index: u8,
     pub lane_step: LaneStep,
     pub solo_side: i8,
+    #[serde(skip)]
+    pub walked: Option<WalkStep>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct WalkStep {
+    pub tick: u64,
+    pub route: LaneStep,
+    pub position: Position,
+}
+
+impl PartialEq for WalkStep {
+    fn eq(&self, other: &Self) -> bool {
+        self.tick == other.tick
+            && self.route == other.route
+            && pos_bit_eq(self.position, other.position)
+    }
 }
 
 /// Last waypoint stepped toward, with the pursued actor retained for fog filtering.
@@ -75,6 +92,7 @@ impl Eq for LaneStep {}
 pub(crate) struct ActorCombatClock {
     pub next_attack: u64,
     pub winding: Option<(u64, u32)>,
+    pub visibility_grace: Option<u64>,
 }
 
 /// Dense simulation-internal cast, ability cooldowns, and status effects.

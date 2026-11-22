@@ -65,47 +65,24 @@ impl Room {
                 out = self.set_recommended_path(i, path);
                 accepted_world_input = pending_world_input;
             }
-            Fields::Live(LiveFields::MovePoint { x, y }) | Fields::Movement { x, y }
-                if ch == 0
-                    && self.seats[i].world_actor_written
-                    && (legacy
-                        || m.is(Opcode::RequestMovePoint)
-                            && solo_scene
-                            && self.seats[i].scene_written)
-                    && (game || pending_world_input) =>
-            {
-                let actor = self.world.entities.view(i);
-                let slot = self.hero_slot(&actor);
-                if let Some(slot) = slot
-                    && let Some(ack) = point_move::submit(
-                        &mut self.world,
-                        i as u32 + 1,
-                        slot,
-                        Position { x, y },
-                        &m.body,
-                    )
-                {
+            Fields::Live(LiveFields::MovePoint { .. })
+            | Fields::Movement { .. }
+            | Fields::Outbound(halcyon_protocol::OutboundAction {
+                operands: halcyon_protocol::OutboundOperands::MoveAlternate { .. },
+                ..
+            }) if game || pending_world_input => {
+                if ch != 0 || self.seats[i].world_actor_written {
+                    let (accepted, ack) = self.receive_movement(i, &m, ch == 0);
                     if pending_world_input {
-                        accepted_world_input = true;
-                        first_point_ack = Some(ack);
-                    } else {
-                        if legacy {
+                        accepted_world_input = accepted;
+                        first_point_ack = ack;
+                    } else if let Some(ack) = ack {
+                        if legacy && ch == 0 && ack.is(Opcode::MoveTo) {
                             point_move::publish_aral(self, i, &ack);
                         }
                         out.push(ack);
                     }
                 }
-            }
-            Fields::Movement { x, y } if pending_world_input => {
-                const MOVE_JOYSTICK_PADDED_LEN: usize =
-                    (halcyon_protocol::MoveCmd::BODY_LEN + 2).next_multiple_of(8) - 2;
-                accepted_world_input = m.body.len() == MOVE_JOYSTICK_PADDED_LEN
-                    && x.is_finite()
-                    && y.is_finite()
-                    && self
-                        .world
-                        .command(i as u32 + 1, Command::MoveTo(Position { x, y }))
-                        .is_ok();
             }
             Fields::Clock(seconds) if pending_world_input => {
                 accepted_world_input = halcyon_protocol::ClockSyncBody::read_with_padding(&m.body)
@@ -113,11 +90,6 @@ impl Room {
                     && seconds.is_finite()
                     && seconds >= 0.;
                 out.push(m);
-            }
-            Fields::Movement { x, y } if game && !(legacy && ch == 0) => {
-                let _ = self
-                    .world
-                    .command(i as u32 + 1, Command::MoveTo(Position { x, y }));
             }
             Fields::Live(LiveFields::Item(halcyon_protocol::ItemAction::Reorder {
                 actor,
@@ -571,6 +543,53 @@ impl Room {
         }
     }
 
+    fn receive_movement(
+        &mut self,
+        seat: usize,
+        message: &Message,
+        require_padded: bool,
+    ) -> (bool, Option<Message>) {
+        let body = match halcyon_protocol::MovePointRequestBody::read_with_padding(&message.body) {
+            Ok((body, tail))
+                if body.x.is_finite()
+                    && body.y.is_finite()
+                    && (!require_padded || !tail.is_empty())
+                    && tail.iter().all(|&byte| byte == 0) =>
+            {
+                body
+            }
+            _ => return (false, None),
+        };
+        let point = Position {
+            x: body.x,
+            y: body.y,
+        };
+        let actor = self.world.entities[seat].id;
+        let slot = self.scene_views[seat]
+            .slot(actor)
+            .or_else(|| self.hero_slot(&self.world.entities[seat]));
+        match self.world.command(actor, Command::MoveTo(point)) {
+            Ok(()) => {
+                let ack = slot
+                    .filter(|_| {
+                        self.scene_views[seat].movement.record_move_request(
+                            actor,
+                            point,
+                            self.world.tick,
+                            message.is(Opcode::RequestMoveJoystick),
+                        )
+                    })
+                    .map(|slot| point_move::destination(slot, point));
+                (true, ack)
+            }
+            Err("blitz prep active") => (
+                false,
+                Some(point_move::stop(actor, self.world.entities.position(seat))),
+            ),
+            Err(_) => (false, None),
+        }
+    }
+
     fn handle_live_command(
         &mut self,
         i: usize,
@@ -580,22 +599,49 @@ impl Room {
         request: LiveFields<'_>,
         out: &mut Batch,
     ) {
+        let actor = self.world.entities[i].id;
         if commands::clears_attack(&request) {
             if self.world.entities.attack_target(i).is_some()
-                && self.world.command(i as u32 + 1, Command::Stop).is_ok()
-                && !legacy
+                && self.world.command(actor, Command::Stop).is_ok()
             {
                 out.push(abilities::modify_basic_attack_target_message(None));
             }
-        } else if let Some(command) = commands::from_live(request) {
-            let aral_target = legacy && ch == 0 && matches!(command, Command::Attack(_));
-            let accepted = self.world.command(i as u32 + 1, command).is_ok();
-            if accepted {
-                if aral_target {
-                    out.push(m.clone());
-                } else if !legacy && let Command::Attack(target) = command {
-                    out.push(abilities::modify_basic_attack_target_message(Some(target)));
+        } else {
+            let flag = match &request {
+                LiveFields::AttackTarget { flag, .. } => Some(*flag),
+                _ => None,
+            };
+            let Some(command) = commands::from_live(request) else {
+                return;
+            };
+            if let Command::Attack(target) = command {
+                let team = usize::from(self.world.entities[i].team);
+                let hold = self.visible[team]
+                    .contains(&target)
+                    .then(|| self.visibility_hold_until[team].get(&target).copied())
+                    .flatten();
+                let accepted = match hold {
+                    Some(until) => self
+                        .world
+                        .command_attack_with_visibility_hold(actor, target, until),
+                    None => self.world.command(actor, command),
+                };
+                match accepted {
+                    Ok(()) if legacy && ch == 0 => out.push(m.clone()),
+                    Ok(()) => out.push(abilities::modify_basic_attack_target_message(Some(target))),
+                    Err(reason) => {
+                        tracing::debug!(
+                            actor,
+                            target,
+                            ?flag,
+                            reason,
+                            "basic attack target rejected"
+                        );
+                        out.push(abilities::modify_basic_attack_target_message(None));
+                    }
                 }
+            } else {
+                let _ = self.world.command(actor, command);
             }
         }
     }

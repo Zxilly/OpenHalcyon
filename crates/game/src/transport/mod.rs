@@ -182,6 +182,27 @@ impl Drop for Connected {
         self.0.lock().unwrap().detach(self.1, self.2, self.3);
     }
 }
+fn roster_identity(value: &str, players: &[Uuid]) -> Option<Uuid> {
+    use halcyon_types::player_tag::{
+        TRUNCATED_JWT_WINDOW_BYTES, extract_truncated_jwt_tag, player_truncation_tag,
+    };
+    if let Ok(id) = Uuid::parse_str(value) {
+        return players.contains(&id).then_some(id);
+    }
+    // The client copies exactly 63 bytes from its issued token into RegisterPlayerUuid.
+    // This discriminator only selects a seat in this previously admitted room.
+    if value.len() != TRUNCATED_JWT_WINDOW_BYTES || !value.starts_with("eyJ") {
+        return None;
+    }
+    let tag = extract_truncated_jwt_tag(value)?;
+    let mut seats = players
+        .iter()
+        .copied()
+        .filter(|id| !id.is_nil() && player_truncation_tag(*id) == tag);
+    let id = seats.next()?;
+    seats.next().is_none().then_some(id)
+}
+
 async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Result<()> {
     let (mut admitted, mut handshake_stop, mut ended) = {
         let room = room.lock().unwrap();
@@ -205,7 +226,8 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
             let Fields::PlayerUuid(s) = msg.fields()? else {
                 return Err(bad("expected roster identification"));
             };
-            Uuid::parse_str(s).map_err(|_| bad("invalid roster identification"))
+            roster_identity(s, &room.lock().unwrap().players)
+                .ok_or_else(|| bad("invalid roster identification"))
         })
         .await??;
         Ok::<_, io::Error>((cipher, uuid))
@@ -354,11 +376,35 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
                         state.replay_bytes.clone(),
                         metadata,
                     )
+                    .with_effects(state.replay_effects.clone())
                 });
             }
             if let Some(recorder) = recording.as_mut() {
-                let tick = room.lock().unwrap().world.tick;
-                if !recorder.record(tick, batch.into_records()) {
+                let state = room.lock().unwrap();
+                let tick = state.world.tick;
+                if state.seats[seat].peers[ch]
+                    .as_ref()
+                    .is_some_and(|peer| peer.generation == generation)
+                {
+                    let fallback;
+                    let checkpoint = if recorder.wants_checkpoint(tick) {
+                        if let Some(snapshot) = state.replay_keyframe.as_ref().filter(|snapshot| {
+                            !recorder.is_first_sample()
+                                && snapshot.tick / recording::CHUNK_TICKS
+                                    == tick / recording::CHUNK_TICKS
+                        }) {
+                            Some(snapshot)
+                        } else {
+                            fallback = recording::keyframe::Snapshot::capture(&state, seat, tick);
+                            Some(&fallback)
+                        }
+                    } else {
+                        None
+                    };
+                    if !recorder.record_scene(tick, batch.into_records(), checkpoint) {
+                        recording = None;
+                    }
+                } else {
                     recording = None;
                 }
             }

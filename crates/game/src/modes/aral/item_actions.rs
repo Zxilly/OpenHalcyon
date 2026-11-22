@@ -1,7 +1,7 @@
 use crate::replication::slots::tower_aggro;
 use crate::replication::{Batch, messages, messages::wire_id};
 use crate::{Message, Room, transport};
-use halcyon_protocol::{ItemAction, ItemActivationMode, ResourceChange};
+use halcyon_protocol::{ActorResource, ItemAction, ItemActivationMode, ResourceChange};
 use halcyon_sim::ItemEvent;
 use halcyon_sim::{BasicItem, Event, World};
 
@@ -165,7 +165,7 @@ fn action(world: &World, event: &Event) -> Option<(u32, Batch)> {
                             ResourceChange {
                                 actor,
                                 value: barrier,
-                                index: 4,
+                                index: ActorResource::Barrier.raw(),
                                 set_mode: 0,
                                 flags: [1, 0],
                             }
@@ -291,7 +291,7 @@ fn encode_sale(world: &World, sale: &halcyon_sim::ItemSale, wire_actor: u32) -> 
         ResourceChange {
             actor: wire_actor,
             value: sale.balance as f32,
-            index: 6,
+            index: ActorResource::SpendableGold.raw(),
             set_mode: 1,
             flags: [0, 0],
         }

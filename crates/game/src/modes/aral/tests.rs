@@ -1310,12 +1310,9 @@ async fn play_six_seats(scenario: Scenario) {
         .write_all(&cipher.encode(&Message::movement(4., 0.)).unwrap())
         .await
         .unwrap();
-    until(
-        &mut clients[0],
-        &cipher,
-        crate::wire_opcode::MoveToCorrection,
-    )
-    .await;
+    let move_reply = until(&mut clients[0], &cipher, crate::wire_opcode::MoveTo).await;
+    let move_body = halcyon_protocol::MoveToBody::read_exact_or_padded(&move_reply.body).unwrap();
+    assert_eq!((move_body.x, move_body.y), (4., 0.));
     assert_eq!(rooms.detail(room_id).unwrap()["phase"], "running");
 
     clients[3].shutdown().await.unwrap();

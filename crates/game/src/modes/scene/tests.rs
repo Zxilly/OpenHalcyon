@@ -335,10 +335,23 @@ async fn solo_promotes_only_the_requesting_socket_and_reconnects_with_fog() {
         let mut compact_structures = Vec::new();
         loop {
             let m = next(&mut socket, &cipher).await;
-            assert!(
-                !m.is(crate::Opcode::ApplyBuffCompact),
-                "scene hydration reapplied a live effect"
-            );
+            if m.is(crate::Opcode::ApplyBuffCompact) {
+                let Fields::BuffApplication(effect) = m.fields().unwrap() else {
+                    panic!("expected native reconnect buff");
+                };
+                if effect.prefix.definition
+                    == halcyon_protocol::BuffDefinition::SpawnStageMatchStartSpeedBoost.as_raw()
+                {
+                    assert!(effect.prefix.duration() > 0.0 && effect.prefix.duration() <= 20.0);
+                    assert_eq!(effect.prefix.target, effect.prefix.source);
+                } else {
+                    assert_eq!(
+                        effect.prefix.definition,
+                        halcyon_protocol::BuffDefinition::TurretDamageReduction5v5.as_raw()
+                    );
+                    assert!(structure_effects::recordable(&m));
+                }
+            }
             if m.is(crate::Opcode::RequestSceneSnapshot) {
                 break;
             }
@@ -364,10 +377,16 @@ async fn solo_promotes_only_the_requesting_socket_and_reconnects_with_fog() {
                 }
             }
             if m.is(crate::Opcode::ApplyBuffExtended) {
-                assert!(structure_effects::recordable(&m));
                 let Fields::BuffApplication(effect) = m.fields().unwrap() else {
-                    panic!("expected structure state");
+                    panic!("expected native opening buff");
                 };
+                if effect.prefix.definition
+                    == halcyon_protocol::BuffDefinition::SpawnStageMatchStartShoppingDelay.as_raw()
+                {
+                    assert!(spawn_stage::recordable_shopping_delay(effect));
+                    continue;
+                }
+                assert!(structure_effects::recordable(&m), "{effect:?}");
                 restored.push((
                     effect.prefix.target,
                     effect.prefix.definition,
@@ -522,6 +541,20 @@ async fn solo_promotes_only_the_requesting_socket_and_reconnects_with_fog() {
                 assert_eq!(effect.prefix.target, 2006);
                 assert_eq!(effect.prefix.instance, instance);
                 assert_eq!(effect.prefix.definition, [205, 180][i % 2]);
+            }
+            let mut reduction_targets = std::collections::BTreeSet::new();
+            for _ in 0..9 {
+                let m = next(&mut socket, &cipher).await;
+                assert!(structure_effects::recordable(&m));
+                let Fields::BuffApplication(effect) = m.fields().unwrap() else {
+                    panic!("expected turret damage reduction");
+                };
+                assert_eq!(
+                    effect.prefix.definition,
+                    halcyon_protocol::BuffDefinition::TurretDamageReduction5v5.as_raw()
+                );
+                assert!(declared.contains(&effect.prefix.target));
+                assert!(reduction_targets.insert(effect.prefix.target));
             }
             let shop = next(&mut socket, &cipher).await;
             assert_eq!(shop.opcode, crate::wire_opcode::EntitySpawn);
@@ -680,7 +713,19 @@ async fn solo_promotes_only_the_requesting_socket_and_reconnects_with_fog() {
                         ops.push(record.message.opcode);
                     }
                     if ops.contains(&crate::wire_opcode::StartMatch) {
-                        assert_eq!(ops.first(), Some(&crate::wire_opcode::SceneSettings));
+                        let settings = ops
+                            .iter()
+                            .position(|&opcode| opcode == crate::wire_opcode::MatchSettings)
+                            .expect("every recorded opening contains match settings");
+                        assert!(
+                            ops[..settings]
+                                .iter()
+                                .all(|&opcode| opcode == crate::wire_opcode::PlayerInfo)
+                        );
+                        assert_eq!(
+                            ops.get(settings + 1),
+                            Some(&crate::wire_opcode::SceneSettings)
+                        );
                         assert!(
                             ops.contains(&crate::wire_opcode::SceneReadinessRows)
                                 && !ops.contains(&crate::wire_opcode::DraftRosterFull)
@@ -704,6 +749,7 @@ async fn first_valid_solo_move_only_starts_after_the_scene_write_and_changes_pos
     for op in [
         crate::wire_opcode::RequestMoveJoystick,
         crate::wire_opcode::RequestMovePoint,
+        crate::wire_opcode::Unseen03F6,
     ] {
         let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
         let player = Uuid::new_v4();
@@ -771,20 +817,20 @@ async fn first_valid_solo_move_only_starts_after_the_scene_write_and_changes_pos
         assert_eq!(room.phase, crate::RoomPhase::Loading);
         let before = room.world.entities.position(0);
         let out = room.receive(0, 0, target(6.)).unwrap();
-        let expected = if op == crate::wire_opcode::RequestMovePoint {
-            &[crate::wire_opcode::StartMatch, crate::wire_opcode::MoveTo][..]
-        } else {
-            &[crate::wire_opcode::StartMatch][..]
-        };
-        assert_eq!(out.iter().map(|m| m.opcode).collect::<Vec<_>>(), expected);
-        if op == crate::wire_opcode::RequestMovePoint {
-            assert_eq!(out[1].body, [14, 0x40, 0xc0, 0, 0, 0, 0, 0, 0]);
-        }
+        assert_eq!(
+            out.iter().map(|m| m.opcode).collect::<Vec<_>>(),
+            [crate::wire_opcode::StartMatch, crate::wire_opcode::MoveTo]
+        );
+        assert_eq!(out[1].body, [14, 0x40, 0xc0, 0, 0, 0, 0, 0, 0]);
         assert_eq!(room.phase, crate::RoomPhase::Running);
         room.tick();
         assert_ne!(room.world.entities.position(0), before);
         let repeated = room.receive(0, 0, target(6.)).unwrap();
-        assert_eq!(repeated, out[1..]);
+        if op == crate::wire_opcode::RequestMoveJoystick {
+            assert!(repeated.is_empty());
+        } else {
+            assert_eq!(repeated, out[1..]);
+        }
     }
 }
 #[tokio::test]

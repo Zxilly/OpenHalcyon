@@ -288,7 +288,7 @@ pub(crate) fn opening(room: &mut Room, team: Option<u8>) -> Batch {
                             halcyon_protocol::ce::NativeMode::Aral,
                         );
                     }
-                    messages::append_inventory(&mut batch, &room.world, actor);
+                    messages::append_hero_snapshot(&mut batch, &room.world, actor);
                 }
                 halcyon_sim::Kind::Minion => lane_minions.push(declaration),
                 _ => map_objects.push(declaration),

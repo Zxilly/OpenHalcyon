@@ -26,6 +26,7 @@ use crate::transport::{Delivery, TeamBatch};
 
 pub(crate) mod packets;
 pub(crate) mod profiles;
+mod stealth;
 #[cfg(test)]
 mod tests;
 
@@ -121,6 +122,7 @@ pub(crate) struct HeroWireTracker {
     projectiles: Vec<ActiveProjectile>,
     zones: Vec<ActiveZone>,
     buffs: Vec<ActiveWireBuff>,
+    stealth_buffs: BTreeMap<u32, stealth::WireStealth>,
     recasts: Vec<ActiveRecast>,
     hit_windows: Vec<ActiveHitWindow>,
 }
@@ -139,6 +141,7 @@ impl Default for HeroWireTracker {
             projectiles: Vec::new(),
             zones: Vec::new(),
             buffs: Vec::new(),
+            stealth_buffs: BTreeMap::new(),
             recasts: Vec::new(),
             hit_windows: Vec::new(),
         }
@@ -1167,8 +1170,13 @@ pub(super) fn on_cast(
         emit_motion(&mut batch, &cast_ctx, motion);
     }
 
-    // Cast signature PFX whenever no projectile/zone/motion already emitted a cast FX.
-    if parts.projectile.is_none() && parts.zone.is_none() && parts.motion.is_none() {
+    let stealth_cast = matches!(
+        (EntityTemplate::from_raw(actor.type_id), slot),
+        (Some(EntityTemplate::Sayoc), AbilitySlot::B)
+            | (Some(EntityTemplate::Flicker), AbilitySlot::C)
+    );
+    if !stealth_cast && parts.projectile.is_none() && parts.zone.is_none() && parts.motion.is_none()
+    {
         let cast_pfx = resolve_pfx_hash(
             actor.type_id,
             slot,
@@ -1178,7 +1186,11 @@ pub(super) fn on_cast(
         batch.push(packets::play_pfx(
             cast_pfx,
             caster_wire,
-            aim_pos,
+            if target == CastTarget::SelfCast {
+                cast_ctx.origin
+            } else {
+                aim_pos
+            },
             packets::GROUND_Y,
             heading_from_dir(dir),
         ));
@@ -1316,7 +1328,11 @@ pub(super) fn on_cast(
     );
 
     if slot == AbilitySlot::C || actor.energy() < actor.max_energy() {
-        batch.push(packets::resource_set(caster_wire, 3, actor.energy()));
+        batch.push(packets::resource_set(
+            caster_wire,
+            halcyon_protocol::ActorResource::SecondaryResource,
+            actor.energy(),
+        ));
     }
 
     deliver_hero_cast_batch(
@@ -1713,6 +1729,7 @@ pub(crate) fn end_of_tick(room: &mut Room) {
         }
     }
 
+    stealth::sync(room);
     for (source, batch) in per_source_batches {
         deliver_hero_batch(room, source, None, &batch);
     }

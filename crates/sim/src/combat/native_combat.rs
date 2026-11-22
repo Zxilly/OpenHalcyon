@@ -864,13 +864,15 @@ mod tests {
             assert!(
                 events.contains(&Event::Progression(ProgressionEvent::GoldAward {
                     id: 1,
-                    amount: gold
+                    amount: gold,
+                    reward: crate::RewardSource::Bounty
                 }))
             );
             assert!(
                 events.contains(&Event::Progression(ProgressionEvent::XpGain {
                     id: 1,
-                    amount: xp
+                    amount: xp,
+                    reward: crate::RewardSource::Bounty
                 }))
             );
         }

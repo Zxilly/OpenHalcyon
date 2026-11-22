@@ -834,16 +834,23 @@ mod tests {
         let hero_id = w.entities[hero_idx].id;
         w.command(hero_id, Command::Attack(turret_id)).unwrap();
 
-        for _ in 0..80 {
-            w.step();
-            if w.entities.position(hero_idx).dist(turret_pos) <= 1.5 {
-                break;
-            }
-        }
+        let reached = (0..80).any(|_| {
+            w.step().iter().any(|event| {
+                matches!(
+                    event,
+                    crate::Event::Combat(crate::CombatEvent::Attack { source, target })
+                        if *source == hero_id && *target == turret_id
+                )
+            })
+        });
         assert!(
-            w.entities.position(hero_idx).dist(turret_pos) <= 1.5,
+            reached,
             "melee hero stopped at dist={}",
             w.entities.position(hero_idx).dist(turret_pos)
+        );
+        assert!(
+            w.entities.position(hero_idx).dist(turret_pos) > 1.5,
+            "melee reach is measured from the turret's collision edge"
         );
     }
 

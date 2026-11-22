@@ -90,6 +90,10 @@ impl BuffPrefix {
         }
     }
 
+    pub fn set_duration(&mut self, seconds: f32) {
+        self.duration_bits = half::f16::from_f32(seconds).to_bits();
+    }
+
     pub fn duration(self) -> f32 {
         half::f16::from_bits(self.duration_bits).to_f32()
     }

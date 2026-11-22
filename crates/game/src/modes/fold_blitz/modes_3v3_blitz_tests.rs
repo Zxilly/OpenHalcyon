@@ -195,18 +195,17 @@ async fn blitz_room_roster_0459_talents_0440_flyouts_and_score_endmatch() {
     }
     let _talent_broadcast = game_rxs[1].try_recv().unwrap();
 
-    // Trigger 15 Blitz points via 2 enemy turrets (+6), 3 enemy hero kills (+3), and 2 sentries/miner (+6).
+    // Revamp scores two per hero and three per turret or sentry.
     {
         let mut room = shared.lock().unwrap();
-        room.world.tick = halcyon_sim::map_blitz::BLITZ_PREP_TICKS;
+        room.world.tick = 25 * halcyon_sim::TICK_HZ;
         for obj_idx in 0..5 {
             if obj_idx < 2 {
                 let tid = room
                     .world
                     .entities
                     .iter_views()
-                    .filter(|e| e.kind == Kind::Tower && e.team == 1)
-                    .nth(obj_idx)
+                    .find(|e| room.world.blitz_structure_slot(e.id) == Some(15 - obj_idx as u8))
                     .unwrap()
                     .id;
                 let i = room
@@ -241,7 +240,7 @@ async fn blitz_room_roster_0459_talents_0440_flyouts_and_score_endmatch() {
                 .unwrap()
                 .objectives
                 .iter()
-                .find_map(|o| (o.team != 0).then_some(o.entity_id).flatten())
+                .find_map(|o| (o.team != 0).then_some(o.members[0]).flatten())
                 .expect("living blitz objective");
             let idx = room
                 .world
@@ -1181,6 +1180,28 @@ async fn round4_all_041f_mode_vars_are_client_registered_across_blitz_3v3_and_ti
         live.extend(d.into_records());
     }
     assert_no_non_hero_03f3_and_valid_cff0_skins(&live);
+    let score = live
+        .iter()
+        .filter_map(halcyon_protocol::AttributeChange::read)
+        .find(|change| change.index == halcyon_protocol::AttributeChange::BLITZ_POINTS_INDEX)
+        .expect("per-player Blitz score");
+    assert_eq!(score.actor, u32::from(messages::wire_id(1)));
+    assert_eq!(score.source, u32::MAX);
+    assert_eq!(score.value, 1.0);
+    assert_eq!(score.layer, 0);
+    assert_eq!(score.set_mode, 0);
+    let snapshot = room.spawn_view(None);
+    assert!(
+        snapshot
+            .iter()
+            .filter_map(halcyon_protocol::AttributeChange::read)
+            .any(|change| {
+                change.actor == score.actor
+                    && change.index == score.index
+                    && change.value == 1.0
+                    && change.set_mode == 1
+            })
+    );
     assert!(live.iter().any(|m| {
         m.opcode == wire_opcode::ModifyGameModeVar
             && u32::from_be_bytes(m.body[..4].try_into().unwrap()) == TEAM_1_SCORE_KEY
@@ -1302,13 +1323,17 @@ async fn blitz_visibility_transitions_emit_042b_for_enemies_minions_and_neutrals
     room.seats[0].world_actor_written = true;
     while rx.try_recv().is_ok() {}
 
-    let (sentry_id, sentry_pos) = room
+    room.world.tick = 30 * halcyon_sim::TICK_HZ - 1;
+    room.tick();
+    while rx.try_recv().is_ok() {}
+
+    let sentry = room
         .world
         .entities
         .iter_views()
-        .find(|e| e.type_id == EntityTemplate::BlitzMiddleSentry.as_raw())
-        .map(|actor| (actor.id, actor.position()))
-        .expect("BlitzMiddleSentry present");
+        .find(|e| e.type_id == EntityTemplate::JungleMinionBlitzMiddleSentry.as_raw())
+        .expect("Standard middle sentry present");
+    let (sentry_id, sentry_pos) = (sentry.id, sentry.position());
     let ally_sentry_id = room
         .world
         .entities
@@ -1349,21 +1374,52 @@ async fn blitz_visibility_transitions_emit_042b_for_enemies_minions_and_neutrals
                     ]
         })
     };
-    assert!(has_vis(&enter, enemy_hero_wire, 15));
-    assert!(has_vis(&enter, sentry_wire, 15));
+    assert!(has_vis(
+        &enter,
+        enemy_hero_wire,
+        halcyon_protocol::MASK_NORMAL
+    ));
+    assert!(has_vis(&enter, sentry_wire, halcyon_protocol::MASK_NORMAL));
     assert!(enter.iter().any(|m| {
         m.is(crate::Opcode::MoveToCorrection) && m.body[..4] == enemy_hero_wire.to_be_bytes()
     }));
     assert!(enter.iter().all(|m| {
         !(m.is(crate::Opcode::HeroSpawn)
             && m.body[10..12] == (enemy_hero_wire as u16).to_be_bytes())
-            && !(m.is(crate::Opcode::EntitySpawn) && m.body[8..12] == sentry_wire.to_be_bytes())
     }));
+    let sentry_spawn = enter
+        .iter()
+        .position(|m| {
+            m.is(crate::Opcode::EntitySpawn) && m.body[8..12] == sentry_wire.to_be_bytes()
+        })
+        .expect("first sight declares the sentry");
+    let sentry_visibility = enter
+        .iter()
+        .position(|m| {
+            m.is(crate::Opcode::ModifyVisibility) && m.body[..4] == sentry_wire.to_be_bytes()
+        })
+        .expect("first sight sends sentry visibility");
+    assert!(sentry_spawn < sentry_visibility);
     for m in &enter {
         if m.is(crate::Opcode::ModifyVisibility) {
             assert!(matches!(
                 m.body.as_slice(),
-                [0, 0, _, _, 0..=7, 1, 0 | 15, 0, 0, 0, 0, 0, 0, 0]
+                [
+                    0,
+                    0,
+                    _,
+                    _,
+                    1..=2,
+                    1..=7,
+                    0 | 1 | 3 | 7 | 15,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0
+                ]
             ));
         }
     }
@@ -1427,7 +1483,7 @@ async fn blitz_visibility_transitions_emit_042b_for_enemies_minions_and_neutrals
                         minion_wire.to_be_bytes()[3],
                         1,
                         1,
-                        15,
+                        halcyon_protocol::MASK_NORMAL,
                         0,
                     ]
         })
@@ -1435,12 +1491,19 @@ async fn blitz_visibility_transitions_emit_042b_for_enemies_minions_and_neutrals
     assert!(spawn_pos < vis_pos, "0x03F2 must precede 0x042B");
 
     // Step 6: Mid-match solo_opening reconnect snapshot reveals visible enemy & neutral actors.
-    room.world.tick = 40;
     room.world.entities.set_position(0, sentry_pos);
     room.world.entities.set_position(1, sentry_pos);
     let reconnect = solo_opening(&mut room, 0).unwrap().unwrap();
-    assert!(has_vis(&reconnect, enemy_hero_wire, 15));
-    assert!(has_vis(&reconnect, sentry_wire, 15));
+    assert!(has_vis(
+        &reconnect,
+        enemy_hero_wire,
+        halcyon_protocol::MASK_NORMAL
+    ));
+    assert!(has_vis(
+        &reconnect,
+        sentry_wire,
+        halcyon_protocol::MASK_NORMAL
+    ));
 }
 
 #[tokio::test]

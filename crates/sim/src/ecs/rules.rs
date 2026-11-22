@@ -986,12 +986,13 @@ impl Room<'_> {
                     ProgressionEvent::GoldAward {
                         id: self.entities[i].id,
                         amount: bonus_gold,
+                        reward: crate::RewardSource::Passive,
                     }
                     .into(),
                 );
             }
             if bonus_xp > 0.0 {
-                self.award_xp(i, bonus_xp, &mut events);
+                self.award_xp_from(i, bonus_xp, crate::RewardSource::Passive, &mut events);
             }
         }
         events
@@ -1099,7 +1100,8 @@ mod layout_tests {
             assert!(
                 events.contains(&Event::Progression(ProgressionEvent::GoldAward {
                     id: 1,
-                    amount: 300
+                    amount: 300,
+                    reward: crate::RewardSource::Bounty
                 }))
             );
             assert_eq!(
@@ -1274,9 +1276,29 @@ impl Room<'_> {
         }
     }
 
+    /// Outer turret that protects this Fold or Blitz turret until its destruction.
+    pub fn protecting_outer_turret(&self, target: &Entity) -> Option<u32> {
+        if target.kind != Kind::Tower {
+            return None;
+        }
+        let slot = self
+            .halcyon_fold_structure_slot(target.id)
+            .or_else(|| self.blitz_structure_slot(target.id))?;
+        const OUTER_SLOT: u8 = 7;
+        let side_slot = slot % 8;
+        (side_slot < OUTER_SLOT).then(|| target.id + u32::from(OUTER_SLOT - side_slot))
+    }
+
+    pub fn turret_guard_active(&self, target: &Entity) -> bool {
+        self.protecting_outer_turret(target)
+            .and_then(|id| self.index(id))
+            .is_some_and(|i| self.entities.lifecycle(i).alive)
+    }
+
     pub(crate) fn solo_structure_protected(&self, target: &Entity) -> bool {
         match target.kind {
             Kind::Armory => self.armory_protected(target),
+            Kind::Tower => self.turret_guard_active(target),
             Kind::Crystal if matches!(self.layout, Layout::SoloMid { .. }) => {
                 self.team_scores[usize::from(1 - target.team)].armories_destroyed == 0
             }

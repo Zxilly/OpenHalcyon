@@ -374,6 +374,10 @@ impl NativeMaps {
         self.levels.get("TestingGrounds_HF")
     }
 
+    pub fn blitz_standard(&self) -> Option<&LevelLayout> {
+        self.levels.get("TestingGrounds_Blitz")
+    }
+
     pub fn blitz(&self) -> Option<&LevelLayout> {
         self.levels.get("Blitz_Revamp_Level")
     }

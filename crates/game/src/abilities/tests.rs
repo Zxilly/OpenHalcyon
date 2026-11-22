@@ -142,9 +142,12 @@ async fn learns_once_and_only_confirms_the_registered_caster_after_release() {
     for _ in 0..12 {
         room.tick();
     }
-    assert!(drain(&mut recipients[0]).is_empty());
-    assert!(drain(&mut recipients[1]).is_empty());
-    assert!(drain(&mut recipients[2]).is_empty());
+    for recipient in &mut recipients {
+        assert!(drain(recipient).iter().all(|message| matches!(
+            message.known_opcode(),
+            Some(crate::Opcode::StopActor | crate::Opcode::MoveToCorrection)
+        )));
+    }
     room.world
         .command(1, Command::MoveTo(Position { x: 9., y: 0. }))
         .unwrap();
@@ -160,8 +163,24 @@ async fn learns_once_and_only_confirms_the_registered_caster_after_release() {
     for _ in 0..12 {
         room.tick();
     }
-    let issuer = drain(&mut recipients[0]);
-    assert_eq!(issuer.len(), 4);
+    let movement = |message: &Message| {
+        matches!(
+            message.known_opcode(),
+            Some(
+                crate::Opcode::MoveTo
+                    | crate::Opcode::MoveToServerAuthoritative
+                    | crate::Opcode::StopActor
+                    | crate::Opcode::MoveToCorrection
+            )
+        )
+    };
+    let issuer_packets = drain(&mut recipients[0]);
+    let issuer_start = issuer_packets
+        .iter()
+        .position(|message| !movement(message))
+        .unwrap();
+    let issuer = &issuer_packets[issuer_start..];
+    assert_eq!(issuer.len(), 4, "{issuer_packets:?}");
     assert_eq!(
         issuer[0],
         Message::ability_point_used(1500, [12., -0.0, 0.], 3)
@@ -185,19 +204,24 @@ async fn learns_once_and_only_confirms_the_registered_caster_after_release() {
     });
     assert_eq!(buffs.map(|b| b.definition), [61, 820]);
     assert_eq!(buffs[0].instance + 1, buffs[1].instance);
-    assert_eq!(drain(&mut recipients[1]), issuer[..1]);
+    let observer = drain(&mut recipients[1]);
+    assert_eq!(observer.last(), Some(&issuer[0]));
+    assert!(observer[..observer.len() - 1].iter().all(movement));
     let teammate = drain(&mut recipients[2]);
     let stop = chakram_motion::stop(1500, stopped).unwrap();
     assert!(recordable_stop(&stop));
-    assert_eq!(
-        teammate,
-        [
-            stop,
-            issuer[0].clone(),
-            issuer[1].clone(),
-            issuer[2].clone(),
-            issuer[3].clone()
-        ]
+    let ability = [
+        stop,
+        issuer[0].clone(),
+        issuer[1].clone(),
+        issuer[2].clone(),
+        issuer[3].clone(),
+    ];
+    assert!(teammate.ends_with(&ability), "{teammate:?}");
+    assert!(
+        teammate[..teammate.len() - ability.len()]
+            .iter()
+            .all(movement)
     );
     assert!(room.receive(0, 0, cast).unwrap().is_empty());
     for _ in 0..12 {
@@ -234,7 +258,7 @@ async fn learns_once_and_only_confirms_the_registered_caster_after_release() {
     room.world.entities[0].type_id = IDRIS;
     let change = [Event::Combat(CombatEvent::BasicTargetChanged {
         actor: 1,
-        target: 2,
+        target: Some(2),
     })];
     room.visible[0].remove(&2);
     publish(&mut room, &change);
@@ -1197,7 +1221,7 @@ async fn solo_and_live_5v5_basic_target_changed_emit_modify_basic_attack_target(
 
         let event = [Event::Combat(CombatEvent::BasicTargetChanged {
             actor: hero_id,
-            target: enemy_id,
+            target: Some(enemy_id),
         })];
         if solo {
             publish(&mut room, &event);

@@ -1101,6 +1101,7 @@ impl Room<'_> {
                     damage: raw,
                     heal: 0.,
                     channel,
+                    critical: false,
                 });
             }
             Skill::Verse => unreachable!("Verse releases its paid channel separately"),
@@ -1260,6 +1261,7 @@ impl Room<'_> {
                         damage,
                         heal: 0.,
                         channel: 0,
+                        critical: false,
                     });
                 }
                 if let Some(creep) = creep_ratio {
@@ -1419,6 +1421,7 @@ impl Room<'_> {
                         damage: impact_dmg,
                         heal: 0.,
                         channel: 0,
+                        critical: false,
                     };
                     self.entities.spawn_spell(base);
                     for second in 1..=c.duration[r] as u64 {
@@ -1586,6 +1589,7 @@ impl Room<'_> {
                             .map_or(40. + 15. * r as f32, |o| o.sigil_dps.at(r, cp, 0.)),
                         heal,
                         channel: 0,
+                        critical: false,
                     });
                 }
             }
@@ -1631,6 +1635,7 @@ impl Room<'_> {
                         damage,
                         heal: 0.,
                         channel: token,
+                        critical: false,
                     });
                 }
             }
@@ -1684,6 +1689,7 @@ impl Room<'_> {
                         * dmg_mult,
                     heal: 0.,
                     channel: 0,
+                    critical: false,
                 });
                 if self.hero_kit_enabled() {
                     let mut ctx = crate::heroes::engine::HeroKitContext::new(self, events, i);
@@ -1741,8 +1747,15 @@ pub(crate) struct SpellEffect {
     damage: f32,
     heal: f32,
     channel: u64,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    critical: bool,
 }
 impl SpellEffect {
+    pub(crate) fn with_critical(mut self, critical: bool) -> Self {
+        self.critical = critical;
+        self
+    }
+
     pub(crate) fn npc_windup(due: u64, src: u32, team: u8, target: u32, damage: f32) -> Self {
         Self {
             due,
@@ -1752,6 +1765,7 @@ impl SpellEffect {
             damage,
             heal: 0.,
             channel: 0,
+            critical: false,
         }
     }
 
@@ -1796,6 +1810,7 @@ impl SpellEffect {
             damage,
             heal: 0.,
             channel: 0,
+            critical: false,
         }
     }
 }
@@ -2014,7 +2029,14 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
         }
         if let Area::BasicTarget(id, school) = self.area {
             if let Some(i) = world.index(id) {
-                world.basic_hit(self.src, self.team, i, self.damage, school, events);
+                world.basic_hit_with_critical(
+                    self.src,
+                    self.team,
+                    i,
+                    self.damage,
+                    (school, self.critical),
+                    events,
+                );
                 if world
                     .index(self.src)
                     .is_some_and(|s| world.entities[s].kind == Kind::Hero)
@@ -2041,7 +2063,14 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
                         world.on_5v5_basic_hit(self.src, i);
                     }
                 } else {
-                    world.hurt_basic(self.src, self.team, i, self.damage, school, events);
+                    world.hurt_basic_with_critical(
+                        self.src,
+                        self.team,
+                        i,
+                        self.damage,
+                        (school, self.critical),
+                        events,
+                    );
                 }
             }
             return false;

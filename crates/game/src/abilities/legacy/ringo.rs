@@ -355,7 +355,8 @@ mod tests {
             seen[facing + 2],
             Message::ability_target_used(1500, 1503, 3)
         );
-        assert!(seen[facing + 3].is(crate::Opcode::CancelBuff));
+        assert_eq!(seen[facing + 3], Message::position(1500, 0., 2.));
+        assert!(seen[facing + 4].is(crate::Opcode::CancelBuff));
     }
 
     #[test]

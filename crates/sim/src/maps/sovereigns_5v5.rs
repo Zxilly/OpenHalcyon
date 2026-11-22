@@ -877,6 +877,60 @@ impl Room<'_> {
         out
     }
 
+    pub(crate) fn minimap_camps_5v5(&self) -> Vec<super::minimap::MinimapCamp> {
+        use super::minimap::MinimapCamp;
+        use halcyon_data::EntityTemplate;
+        let Some(map) = &self.map_5v5 else {
+            return Vec::new();
+        };
+        let mut camps: Vec<_> = map
+            .camps
+            .iter()
+            .zip(40..)
+            .map(|(camp, slot)| MinimapCamp {
+                actor: camp.actor_id,
+                slot,
+                template: EntityTemplate::from_raw(camp.kind.marker_template())
+                    .expect("minimap template"),
+                position: camp.timer_pos,
+                populated: camp.is_populated(),
+                next_spawn_tick: camp.next_spawn_tick,
+                first_spawn_tick: Some(CAMP_SPAWN_TICK),
+                cached_visibility: camp.last_visibility,
+            })
+            .collect();
+        for (slot, actor, pit, position, template, first_spawn_tick) in [
+            (
+                38,
+                BLACKCLAW_PIT_MARKER,
+                &map.blackclaw,
+                BLACKCLAW_PIT_POS,
+                EntityTemplate::MinimapIconBlackclaw,
+                BLACKCLAW_SPAWN_TICK,
+            ),
+            (
+                39,
+                GHOSTWING_PIT_MARKER,
+                &map.ghostwing,
+                GHOSTWING_PIT_POS,
+                EntityTemplate::MinimapIconGhostwing,
+                GHOSTWING_SPAWN_TICK,
+            ),
+        ] {
+            camps.push(MinimapCamp {
+                actor,
+                template,
+                slot,
+                position,
+                first_spawn_tick: Some(first_spawn_tick),
+                populated: pit.entity_id.is_some(),
+                next_spawn_tick: pit.next_spawn_tick,
+                cached_visibility: [None; 3],
+            });
+        }
+        camps
+    }
+
     pub fn ghostwing_status(&self) -> Option<(Option<u32>, [u32; 2])> {
         let map = self.map_5v5.as_ref()?;
         Some((map.ghostwing.entity_id, map.ghostwing.captures))
@@ -892,9 +946,11 @@ impl Room<'_> {
     }
 
     /// Directly inspect whether `team` is in its own or enemy `spawn_stage` polygon/bounds.
-    pub(crate) fn in_spawn_stage(&self, team: u8, pos: Position) -> bool {
+    pub fn in_spawn_stage(&self, team: u8, pos: Position) -> bool {
         if let Some(nav) = &self.native_navigation {
             nav.in_spawn_stage(team, pos)
+        } else if self.map_5v5.is_none() {
+            self.layout.at_base(team, pos, true)
         } else {
             fallback_in_spawn_stage(team, pos)
         }
@@ -1319,6 +1375,7 @@ impl Room<'_> {
                         ProgressionEvent::GoldAward {
                             id: hero_id,
                             amount: 160,
+                            reward: crate::RewardSource::Bounty,
                         }
                         .into(),
                     );
@@ -1371,6 +1428,7 @@ impl Room<'_> {
                         ProgressionEvent::GoldAward {
                             id: hero_id,
                             amount: 160,
+                            reward: crate::RewardSource::Bounty,
                         }
                         .into(),
                     );
@@ -1434,6 +1492,7 @@ impl Room<'_> {
                     ProgressionEvent::GoldAward {
                         id: aid,
                         amount: share,
+                        reward: crate::RewardSource::Bounty,
                     }
                     .into(),
                 );

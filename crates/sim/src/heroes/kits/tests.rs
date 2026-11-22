@@ -500,20 +500,6 @@ fn key_hero_kits_and_recasts_and_perks_behave_as_designed() {
         assert!(w.entities.hp(enemy_idx) < hp_mid);
     }
 
-    // 5. Flicker stealth after stationary & enemy visibility lost until totem/reveal
-    {
-        let spec = kit_spec_by_hero_id("Flicker").unwrap();
-        let (mut w, _h, _, e) = prepare_hero_matchup(spec, 5);
-        let enemy_idx = w.entities.iter().position(|u| u.id == e).unwrap();
-        let enemy_team = w.entities[enemy_idx].team;
-        assert!(w.visible(enemy_team, &w.entities[0]));
-        step_ticks(&mut w, 25);
-        assert!(
-            !w.visible(enemy_team, &w.entities[0]),
-            "Flicker should stealth after standing still for 1s+"
-        );
-    }
-
     // 6. Idris Divergent Paths (WP>=120 Stamina vs CP>=120 ranged) + Shimmer Blink recast
     {
         let spec = kit_spec_by_hero_id("Idris").unwrap();
@@ -1471,8 +1457,10 @@ mod wave_a_hero_kit_gap_tests {
             )
             .unwrap();
             let eidx = wf.entities.iter().position(|e| e.id == ef).unwrap();
+            let mut talent_speed_applied = false;
             let rooted = (0..90).any(|_| {
                 step_n(&mut wf, 1);
+                talent_speed_applied |= wf.kit_bonus_stats(0).move_speed_flat > 0.0;
                 wf.entities.status(eidx).root_until > wf.tick
             });
             assert!(
@@ -1486,7 +1474,7 @@ mod wave_a_hero_kit_gap_tests {
                 wf.entities.spells::<KitEffect>().count(),
                 wf.kit_bonus_stats(0).move_speed_flat,
             );
-            assert!(wf.kit_bonus_stats(0).move_speed_flat > 0.0);
+            assert!(talent_speed_applied);
 
             let fort = kit_spec_by_hero_id("Fortress").unwrap();
             let (mut wo, ho, _ao, eo) = setup_matchup(fort, 19);
@@ -2198,4 +2186,93 @@ mod wave_a_hero_kit_gap_tests {
             );
         }
     }
+}
+
+#[test]
+fn smoke_bomb_and_camouflage_clear_attack_reveal_and_obey_damage_grace() {
+    use crate::StealthKind;
+    use crate::ecs::score::DamageSchool;
+    for (name, kind, breaks_on_damage) in [
+        ("Sayoc", StealthKind::TakaSmokeBomb, true),
+        ("Kestrel", StealthKind::KestrelCamouflage, false),
+    ] {
+        let spec = kit_spec_by_hero_id(name).unwrap();
+        let (mut world, hero, _, enemy) = prepare_hero_matchup(spec, 15);
+        let enemy_idx = world.index(enemy).unwrap();
+        let enemy_team = world.entities[enemy_idx].team;
+        for i in 0..10 {
+            world.entities[i].bot = false;
+        }
+        world.reveal_attacker_to_team(0, enemy_team);
+        assert!(world.attack_revealed_this_tick(0));
+        world.command(hero, Command::Learn(AbilitySlot::B)).unwrap();
+        world
+            .command(
+                hero,
+                Command::Cast {
+                    slot: AbilitySlot::B,
+                    target: CastTarget::SelfCast,
+                },
+            )
+            .unwrap();
+        for _ in 0..50 {
+            world.step();
+            if world.active_stealth(0).is_some() {
+                break;
+            }
+        }
+        assert_eq!(world.active_stealth(0).unwrap().source.kind, kind);
+        assert_eq!(world.entities.visibility_state(0).attack_revealed_mask, 0);
+        assert!(!world.visible_index(enemy_team, 0));
+        world.hurt(
+            enemy,
+            enemy_team,
+            0,
+            50.0,
+            DamageSchool::True,
+            &mut Vec::new(),
+        );
+        assert!(world.is_stealthed(0), "{name} lost stealth inside grace");
+        world.tick += 14;
+        world.hurt(
+            enemy,
+            enemy_team,
+            0,
+            50.0,
+            DamageSchool::True,
+            &mut Vec::new(),
+        );
+        assert_eq!(world.is_stealthed(0), !breaks_on_damage, "{name}");
+    }
+}
+
+#[test]
+fn flicker_perk_requires_brush_and_true_sight_can_reveal_it() {
+    let data = GameData::builtin();
+    let mut world = World::from_data(19, 6, data).unwrap();
+    world.use_six_human_roster().unwrap();
+    world.select_hero(0, "Flicker", data).unwrap();
+    world.use_aral_lane().unwrap();
+    world.install_map_data(data).unwrap();
+    world.enable_builtin_hero_kits();
+    let open = Position { x: -22.0, y: -1.0 };
+    let brush = Position {
+        x: -22.94,
+        y: -5.37,
+    };
+    assert!(!world.in_brush(open));
+    assert!(world.in_brush(brush));
+    world.entities.set_position(0, open);
+    step_ticks(&mut world, 25);
+    assert!(!world.is_stealthed(0));
+    world.entities.set_position(0, brush);
+    step_ticks(&mut world, 25);
+    assert_eq!(
+        world.active_stealth(0).unwrap().source.kind,
+        crate::StealthKind::FlickerBrush
+    );
+    assert!(!world.visible_index(1, 0));
+    world.apply_true_sight_reveal(0, world.tick + 20);
+    assert!(world.visible_index(1, 0));
+    assert!(world.is_stealthed(0));
 }

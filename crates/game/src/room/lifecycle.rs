@@ -225,6 +225,21 @@ impl Room {
             }
             self.scene_views[idx] = crate::replication::slots::tower_aggro::View::default();
             self.scene_views[idx].declarations(&batch);
+            for (actor_idx, actor) in self.world.entities.iter_views().enumerate() {
+                if actor.kind != halcyon_sim::Kind::Hero
+                    || !self.scene_views[idx].knows(actor.id)
+                    || !self.visible[usize::from(team)].contains(&actor.id)
+                {
+                    continue;
+                }
+                replication::append_special_hero_visibility(
+                    &mut batch,
+                    &self.world,
+                    actor_idx,
+                    actor,
+                    team,
+                );
+            }
             let ready_for_5v5 =
                 self.world.is_5v5_enabled()
                     && self.phase == RoomPhase::Loading
@@ -260,7 +275,10 @@ impl Room {
                 self.legacy_aral(),
             );
             out.push(crate::room::populate_hero_spawn(self, e, decl));
-            messages::append_inventory(&mut out, &self.world, e);
+            messages::append_hero_snapshot(&mut out, &self.world, e);
+            if e.kind == halcyon_sim::Kind::Hero {
+                scene::spawn_stage::opening(&self.world, e.id, &mut out);
+            }
             if let Some(viewer_team) = team
                 && replication::uses_visibility_toggle(viewer_team, &e)
             {
@@ -271,9 +289,16 @@ impl Room {
                 ));
             }
         }
+        if self.world.is_5v5_enabled() {
+            crate::replication::structure_effects::append_turret_reductions(
+                &mut out,
+                self.world.tick,
+            );
+        }
         out.extend(self.recommended_paths(team));
         out.extend(aral::talent_snapshot(self));
-        messages::append_5v5_camp_markers(&mut out, &self.world, team.map_or(0, |t| t + 1));
+        self.camp_markers
+            .append_opening(&mut out, &self.world, team.map_or(0, |t| t + 1));
         out
     }
 

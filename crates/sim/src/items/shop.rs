@@ -2497,7 +2497,7 @@ mod tests {
             let awards: Vec<_> = events
                 .iter()
                 .filter_map(|event| match event {
-                    Event::Progression(ProgressionEvent::GoldAward { id, amount })
+                    Event::Progression(ProgressionEvent::GoldAward { id, amount, .. })
                         if *id == e.id =>
                     {
                         Some(*amount)

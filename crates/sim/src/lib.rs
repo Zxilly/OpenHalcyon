@@ -25,16 +25,17 @@ pub use ecs::components::{
     ActorVitals,
 };
 pub use ecs::events::{
-    CombatEvent, Event, HeroAbilityEvent, ItemEvent, LifecycleEvent, ObjectiveEvent,
-    ProgressionEvent,
+    CombatEvent, DamagePresentation, Event, HeroAbilityEvent, ItemEvent, LifecycleEvent,
+    ObjectiveEvent, ProgressionEvent, RewardSource,
 };
 pub use ecs::rules::{SOLO_CRYSTAL_START_INSTANCES, WorldRules};
-pub use ecs::score::{PlayerScore, TeamScore};
+pub use ecs::score::{CombatCounters, DamageSchool, PlayerScore, TeamScore};
 pub use ecs::world::{
     Command, Entity, ImpactEffect, Kind, Position, Room, RoomState, TICK_HZ, World, rules_digest,
     rules_version,
 };
 pub use halcyon_data::RULES_VERSION;
+pub use heroes::engine::{ActiveStealth, StealthKind, StealthSource};
 pub use heroes::native::amael::KickKind;
 pub use heroes::talents::TalentStatBonus;
 pub use items::actives::ItemTarget;
@@ -42,6 +43,7 @@ pub use items::aral_inventory::{ARAL_ITEM_CAPACITY, AralInventory, AralItem, Ara
 pub use items::shop::{BasicItem, HeldItem, ItemSale, ItemStats, NativeItemStat, Purchase};
 pub use items::vision_devices::{VisionDevice, VisionDeviceKind};
 pub use maps::blitz::BlitzTalentSlot;
+pub use maps::minimap::MinimapCamp;
 pub use maps::sovereigns_5v5::{
     CampKind5v5, CampVisibilityState5v5, CampVisibilityTransition5v5, Hero5v5Status,
 };

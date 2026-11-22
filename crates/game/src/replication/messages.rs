@@ -4,13 +4,17 @@ use super::hero_progress;
 use crate::Pick;
 use halcyon_data::BotDifficulty;
 use halcyon_protocol::{
-    ActorRespawnBody, ConsumeItemBody, DraftCatalogEntryBody, DraftModeAnnouncementBody,
-    DraftRosterBody, DraftSlotBody, EntitySpawnBody, FixedAscii, HeroDeathState, HeroSpawnBody,
-    ItemGrantBody, LevelUpBody, MatchSettingsBody, Message, PlayerInfoBody, PlayerInfoPrefix,
-    RecallRank, SceneSettingsBody, WorldClockBody,
+    ActorResource, ActorRespawnBody, ConsumeItemBody, DraftCatalogEntryBody,
+    DraftModeAnnouncementBody, DraftRosterBody, DraftSlotBody, EntitySpawnBody, FixedAscii,
+    HealthImpactType, HeroDeathState, HeroSpawnBody, ItemGrantBody, LevelUpBody, MatchSettingsBody,
+    Message, PlayerInfoBody, PlayerInfoPrefix, RecallRank, ResourceChange, SceneSettingsBody,
+    WorldClockBody,
     ce::{KnownQueue, NativeMode},
 };
-use halcyon_sim::{ActorReplicatedStats, ActorView, Kind, TICK_HZ, World};
+use halcyon_sim::{
+    ActorReplicatedStats, ActorShieldState, ActorView, DamagePresentation, DamageSchool, Kind,
+    TICK_HZ, World,
+};
 use halcyon_sim::{CombatEvent, LifecycleEvent, ProgressionEvent};
 use uuid::Uuid;
 
@@ -447,7 +451,7 @@ pub(crate) fn camp_marker_spawn(
 ) -> Message {
     let mut body = EntitySpawnBody::new(
         u32::from(template_raw),
-        EntitySpawnBody::JUNGLE_MINION_SKIN,
+        EntitySpawnBody::EMPTY_SKIN,
         actor_id,
         slot,
         0,
@@ -461,33 +465,6 @@ pub(crate) fn camp_marker_spawn(
     body.visibility_required = EntitySpawnBody::VISIBILITY_ALL_REQUIRED;
     body.visibility_mask[0] = EntitySpawnBody::VISIBILITY_ACTIVE_MASK;
     body.encode()
-}
-
-pub(crate) fn append_5v5_camp_markers(out: &mut Vec<Message>, world: &World, viewer_index: u8) {
-    if !world.is_5v5_enabled() {
-        return;
-    }
-    for (idx, (actor_id, template_raw, pos)) in
-        world.camp_5v5_declarations().into_iter().enumerate()
-    {
-        let slot = if actor_id == halcyon_sim::map_5v5::BLACKCLAW_PIT_MARKER {
-            38
-        } else if actor_id == halcyon_sim::map_5v5::GHOSTWING_PIT_MARKER {
-            39
-        } else {
-            40 + u8::try_from(idx).unwrap_or(0)
-        };
-        out.push(camp_marker_spawn(actor_id, template_raw, slot, pos));
-    }
-    for (actor_id, _, _, vis) in world.camp_5v5_markers() {
-        if let Some(state) = vis.get(usize::from(viewer_index)).copied().flatten() {
-            out.push(Message::camp_visibility(
-                actor_id,
-                viewer_index,
-                halcyon_protocol::CampVisibilityState::from_wire(state as u8),
-            ));
-        }
-    }
 }
 
 pub(crate) fn world_clock(tick: u64) -> Message {
@@ -528,8 +505,21 @@ pub(crate) fn item_grant(actor: u32, item: u32, instance: u32) -> Message {
     }
     .encode()
 }
+pub(crate) fn append_hero_snapshot(out: &mut Vec<Message>, world: &World, entity: ActorView<'_>) {
+    append_inventory(out, world, entity);
+    if entity.kind == Kind::Hero {
+        hero_progress::append_counter_snapshot(out, world, entity.id);
+    }
+}
+
 pub(crate) fn append_inventory(out: &mut Vec<Message>, world: &World, entity: ActorView<'_>) {
     let actor = u32::from(wire_id(entity.id));
+    append_shields(
+        out,
+        entity.id,
+        ActorShieldState::default(),
+        entity.shield_state(),
+    );
     if let Some(slots) = &entity.aral_inventory {
         for held in slots.slots().iter().flatten() {
             out.push(item_grant(actor, held.template, held.instance));
@@ -555,11 +545,16 @@ pub(crate) fn append_purchase(
     include_item_changes: bool,
 ) {
     let actor = u32::from(wire_id(receipt.actor));
-    out.push(Message::entity_stat(
-        actor as u16,
-        -(receipt.paid as f32),
-        6,
-    ));
+    out.push(
+        ResourceChange {
+            actor,
+            value: -(receipt.paid as f32),
+            index: ActorResource::SpendableGold.raw(),
+            set_mode: 0,
+            flags: [0, 0],
+        }
+        .message(),
+    );
     // A spawn in this batch already describes the post-tick inventory.
     if !include_item_changes {
         return;
@@ -625,20 +620,11 @@ fn combat_event(event: &halcyon_sim::Event, visible: impl Fn(u32) -> bool) -> Op
             .encode_padded(),
         );
     }
-    let (target, source, operand) = match *event {
-        Event::Combat(CombatEvent::Damage {
-            source,
-            target,
-            amount,
-            ..
-        }) => (target, source, Some(-amount)),
-        Event::Combat(CombatEvent::Heal {
-            source,
-            target,
-            amount,
-            ..
-        }) => (target, source, Some(amount)),
-        Event::Lifecycle(LifecycleEvent::Death { id, killer }) => (id, killer, None),
+    let (target, source) = match *event {
+        Event::Combat(
+            CombatEvent::Damage { source, target, .. } | CombatEvent::Heal { source, target, .. },
+        ) => (target, source),
+        Event::Lifecycle(LifecycleEvent::Death { id, killer }) => (id, killer),
         _ => return None,
     };
     if !visible(target) || !visible(source) {
@@ -646,28 +632,121 @@ fn combat_event(event: &halcyon_sim::Event, visible: impl Fn(u32) -> bool) -> Op
     }
     let target = u32::from(wire_id(target));
     let source = u32::from(wire_id(source));
-    Some(match operand {
-        // This presentation tuple occurs with both signs in the local CE
-        // recording. The simulator supplies the applied health change.
-        Some(value)
-            if matches!(
-                event,
-                Event::Combat(CombatEvent::Damage {
-                    effect: halcyon_sim::ImpactEffect::ChillWinds
-                        | halcyon_sim::ImpactEffect::AmaelKick,
-                    ..
-                })
-            ) =>
-        {
-            Message::health_impact(target, source, value, 74, 1, 0)
+    const STANDARD_PRESENTATION: u16 = 5;
+    const KNOCKBACK_PRESENTATION: u16 = 74;
+    Some(match *event {
+        Event::Combat(CombatEvent::Damage {
+            amount,
+            effect,
+            presentation,
+            ..
+        }) => {
+            let knockback = matches!(
+                effect,
+                halcyon_sim::ImpactEffect::ChillWinds | halcyon_sim::ImpactEffect::AmaelKick
+            );
+            let presentation_word = if knockback {
+                KNOCKBACK_PRESENTATION
+            } else {
+                STANDARD_PRESENTATION
+            };
+            let damage_type = presentation.map_or(
+                if knockback {
+                    HealthImpactType::Weapon
+                } else {
+                    HealthImpactType::Crystal
+                },
+                health_impact_type,
+            );
+            Message::health_impact(
+                target,
+                source,
+                -(amount + presentation.map_or(0.0, |damage| damage.absorbed)),
+                presentation_word,
+                damage_type.raw(),
+                u8::from(presentation.is_some_and(|damage| damage.critical)),
+            )
         }
-        Some(value) => Message::health_impact(target, source, value, 5, 0, 0),
-        None => Message::actor_death(target, source),
+        Event::Combat(CombatEvent::Heal { amount, .. }) => Message::health_impact(
+            target,
+            source,
+            amount,
+            STANDARD_PRESENTATION,
+            HealthImpactType::Crystal.raw(),
+            0,
+        ),
+        _ => Message::actor_death(target, source),
     })
+}
+
+fn health_impact_type(damage: DamagePresentation) -> HealthImpactType {
+    match damage.source_kind {
+        Some(Kind::Tower | Kind::Armory | Kind::Crystal | Kind::Neutral) => {
+            HealthImpactType::StructureOrJungle
+        }
+        Some(Kind::Minion) => HealthImpactType::Minion,
+        _ => match damage.school {
+            DamageSchool::Crystal => HealthImpactType::Crystal,
+            DamageSchool::Weapon => HealthImpactType::Weapon,
+            DamageSchool::True => HealthImpactType::True,
+        },
+    }
+}
+
+pub(crate) fn append_shields(
+    out: &mut Vec<Message>,
+    id: u32,
+    previous: ActorShieldState,
+    current: ActorShieldState,
+) {
+    for (resource, old, new) in [
+        (ActorResource::Barrier, previous.barrier, current.barrier),
+        (
+            ActorResource::FortifiedHealth,
+            previous.fortified_health,
+            current.fortified_health,
+        ),
+    ] {
+        if old.to_bits() != new.to_bits() {
+            out.push(
+                ResourceChange {
+                    actor: u32::from(wire_id(id)),
+                    value: new,
+                    index: resource.raw(),
+                    set_mode: 1,
+                    flags: [0, 0],
+                }
+                .message(),
+            );
+        }
+    }
+}
+
+pub(crate) fn prepare_shield_impact(
+    out: &mut Vec<Message>,
+    shields: &mut std::collections::HashMap<u32, ActorShieldState>,
+    event: &halcyon_sim::Event,
+    known: impl Fn(u32) -> bool,
+) {
+    if let halcyon_sim::Event::Combat(CombatEvent::Damage {
+        source,
+        target,
+        presentation: Some(damage),
+        ..
+    }) = *event
+        && known(source)
+        && known(target)
+    {
+        let previous = shields
+            .insert(target, damage.shield_after)
+            .unwrap_or_default();
+        append_shields(out, target, previous, damage.shield_before);
+    }
 }
 
 pub(crate) fn append_combat(
     out: &mut Vec<Message>,
+    world: &World,
     event: &halcyon_sim::Event,
     visible: impl Fn(u32) -> bool,
 ) {
@@ -678,10 +757,29 @@ pub(crate) fn append_combat(
     if let halcyon_sim::Event::Lifecycle(LifecycleEvent::Death { id, killer }) = *event
         && (1..=10).contains(&id)
     {
-        out.push(hero_counter(id, 42));
-        if (1..=10).contains(&killer) {
-            out.push(hero_counter(killer, 41));
+        const KILL_COUNT_ATTRIBUTE: u8 = 41;
+        const DEATH_COUNT_ATTRIBUTE: u8 = 42;
+        out.push(hero_counter(id, DEATH_COUNT_ATTRIBUTE));
+        if (1..=10).contains(&killer) && killer != id {
+            out.push(hero_counter(killer, KILL_COUNT_ATTRIBUTE));
+            hero_progress::append_counters(
+                out,
+                world,
+                killer,
+                &[ActorResource::KillStreak, ActorResource::DeathStreak],
+            );
         }
+        hero_progress::append_counters(
+            out,
+            world,
+            id,
+            &[
+                ActorResource::DeathStreak,
+                ActorResource::KillStreak,
+                ActorResource::AssistStreak,
+                ActorResource::CreepScoreStreak,
+            ],
+        );
     }
 }
 pub(crate) fn append_respawn_timer(out: &mut Vec<Message>, world: &World, actor: u32) {
@@ -810,11 +908,12 @@ mod combat_tests {
 
     #[test]
     fn each_visible_level_gain_uses_the_single_step_wire_operand() {
+        let world = World::new(0, 10);
         let mut records = vec![];
         for level in [2, 3] {
             let event = Event::Progression(ProgressionEvent::Level { id: 4, level });
-            append_combat(&mut records, &event, |_| false);
-            append_combat(&mut records, &event, |id| id == 4);
+            append_combat(&mut records, &world, &event, |_| false);
+            append_combat(&mut records, &world, &event, |id| id == 4);
         }
         assert_eq!(records.len(), 2);
         for message in records {
@@ -833,21 +932,25 @@ mod combat_tests {
 
     #[test]
     fn respawn_uses_the_authoritative_actor_and_spawn_point_inside_vision() {
+        let world = World::new(0, 10);
         let p = halcyon_sim::Position { x: 31.25, y: -4.5 };
         let mut records = vec![];
         append_combat(
             &mut records,
+            &world,
             &Event::Lifecycle(LifecycleEvent::Spawn { id: 4 }),
             |_| true,
         );
         append_combat(
             &mut records,
+            &world,
             &Event::Lifecycle(LifecycleEvent::Respawn { id: 4, position: p }),
             |_| false,
         );
         assert!(records.is_empty());
         append_combat(
             &mut records,
+            &world,
             &Event::Lifecycle(LifecycleEvent::Respawn { id: 4, position: p }),
             |id| id == 4,
         );
@@ -864,13 +967,14 @@ mod combat_tests {
 
     #[test]
     fn visible_hero_death_adds_the_authoritative_counters_once() {
+        let world = World::new(0, 10);
         let mut out = vec![];
         let hero = Event::Lifecycle(LifecycleEvent::Death { id: 3, killer: 7 });
-        append_combat(&mut out, &hero, |id| id == 3);
+        append_combat(&mut out, &world, &hero, |id| id == 3);
         assert!(out.is_empty());
-        append_combat(&mut out, &hero, |_| true);
+        append_combat(&mut out, &world, &hero, |_| true);
         assert_eq!(
-            out.iter().map(|m| m.opcode).collect::<Vec<_>>(),
+            out.iter().take(3).map(|m| m.opcode).collect::<Vec<_>>(),
             [
                 crate::wire_opcode::ActorDeath,
                 crate::wire_opcode::ModifyActorAttribute,
@@ -881,18 +985,80 @@ mod combat_tests {
             (&out[1].body[12..15], &out[2].body[12..15]),
             (&[42, 0, 0][..], &[41, 0, 0][..])
         );
+        let counters: Vec<_> = out
+            .iter()
+            .filter_map(ResourceChange::read)
+            .map(|r| (r.resource(), r.set_mode))
+            .collect();
+        assert_eq!(
+            counters,
+            [
+                (ActorResource::KillStreak, 1),
+                (ActorResource::DeathStreak, 1),
+                (ActorResource::DeathStreak, 1),
+                (ActorResource::KillStreak, 1),
+                (ActorResource::AssistStreak, 1),
+                (ActorResource::CreepScoreStreak, 1),
+            ]
+        );
         out.clear();
         append_combat(
             &mut out,
+            &world,
             &Event::Lifecycle(LifecycleEvent::Death { id: 21, killer: 3 }),
             |_| true,
         );
         assert_eq!(out.len(), 1);
     }
     #[test]
+    fn expired_shield_resources_precede_typed_critical_health_impact() {
+        let world = World::new(0, 10);
+        let shield = ActorShieldState {
+            barrier: 50.0,
+            fortified_health: 10.0,
+        };
+        let mut cached = std::collections::HashMap::from([(4, shield)]);
+        let event = Event::Combat(CombatEvent::Damage {
+            effect: halcyon_sim::ImpactEffect::Standard,
+            presentation: Some(DamagePresentation {
+                school: DamageSchool::Weapon,
+                source_kind: Some(Kind::Hero),
+                critical: true,
+                absorbed: 0.0,
+                shield_before: ActorShieldState::default(),
+                shield_after: ActorShieldState::default(),
+            }),
+            source: 2,
+            target: 4,
+            amount: 21.5,
+            hp: 153.0,
+        });
+        let mut out = Vec::new();
+        prepare_shield_impact(&mut out, &mut cached, &event, |_| true);
+        append_combat(&mut out, &world, &event, |_| true);
+        assert_eq!(out.len(), 3);
+        assert_eq!(
+            out[..2]
+                .iter()
+                .filter_map(ResourceChange::read)
+                .map(|r| (r.resource(), r.value, r.set_mode))
+                .collect::<Vec<_>>(),
+            [
+                (ActorResource::Barrier, 0.0, 1),
+                (ActorResource::FortifiedHealth, 0.0, 1)
+            ]
+        );
+        let body = halcyon_protocol::ImpactBody::read_body(&out[2].body).unwrap();
+        assert_eq!(body.impact_type(), HealthImpactType::Weapon);
+        assert_eq!(body.flag, 1);
+        assert_eq!(body.operand, -21.5);
+    }
+
+    #[test]
     fn signed_health_and_death_require_both_visible_references() {
         let damage = Event::Combat(CombatEvent::Damage {
             effect: halcyon_sim::ImpactEffect::Standard,
+            presentation: None,
             source: 2,
             target: 4,
             amount: 7.25,
@@ -976,7 +1142,7 @@ mod mode_tests {
         assert_eq!(marker.opcode, crate::wire_opcode::EntitySpawn);
         assert_eq!(marker.body.len(), 122);
         assert_eq!(&marker.body[..4], &345u32.to_be_bytes());
-        assert_eq!(&marker.body[4..8], &0x4dd5_b7d0_u32.to_be_bytes());
+        assert_eq!(&marker.body[4..8], &0x3df6_41a9_u32.to_be_bytes());
         assert_eq!(&marker.body[8..12], &2055u32.to_be_bytes());
         assert_eq!(&marker.body[12..16], &12.5f32.to_be_bytes());
         assert_eq!(&marker.body[16..20], &0x3d75_be29_u32.to_be_bytes());

@@ -1,0 +1,556 @@
+use crate::Room;
+use crate::modes::{
+    aral, fold_blitz,
+    scene::{self, spawn_common},
+};
+use crate::replication::{self, Batch, compact, messages, slots::actor_slots::ActorSlots};
+use halcyon_protocol::{
+    BuffApplication, BuffChange, BuffExtras, BuffPrefix, CooldownMode, Fields, InitCooldownBody,
+    Message, ModifyCooldownBody, Opcode, PlayerInfoBody,
+};
+use halcyon_sim::{Kind, TICK_HZ};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, Mutex, MutexGuard},
+};
+
+/// Closed, seat-scoped scene state captured before the boundary tick advances.
+pub(crate) struct Snapshot {
+    pub(crate) tick: u64,
+    settings: Message,
+    roster: Batch,
+    actors: Batch,
+    visible: BTreeSet<u32>,
+    scene: Message,
+}
+
+impl Snapshot {
+    pub(crate) fn capture(room: &Room, seat: usize, tick: u64) -> Self {
+        let viewer = &room.world.entities[seat];
+        let view = &room.scene_views[seat];
+        let profile = replication::ReplicationModeProfile::for_room(room);
+        let native_dynamic = room.world.is_5v5_enabled()
+            || (profile.mode == replication::ReplicationMode::FiveVFive && profile.control_stream);
+        let mut settings = messages::world_settings(seat, &room.queue);
+        super::super::reconnect::populate_world_settings(&mut settings, viewer, &room.picks[seat]);
+        let roster = scene::players(room)
+            .filter_map(|message| {
+                let mut info = PlayerInfoBody::read_body(&message.body).ok()?;
+                info.redact();
+                let mut redacted = message;
+                info.write_body(&mut redacted.body).ok()?;
+                Some(redacted)
+            })
+            .collect();
+        let mut actors = Vec::new();
+        room.camp_markers
+            .append_opening(&mut actors, &room.world, viewer.team + 1);
+        let mut visible = BTreeSet::new();
+        for (index, actor) in room.world.entities.iter_views().enumerate() {
+            if actor.hp() <= 0. || !room.world.visible_index(viewer.team, index) {
+                continue;
+            }
+            let slot = view.slot(actor.id).or_else(|| {
+                (actor.id == viewer.id)
+                    .then(|| room.hero_slot(&actor))
+                    .flatten()
+            });
+            let Some(slot) = slot else { continue };
+            let wire = messages::wire_id(actor.id);
+            if wire == u16::MAX {
+                continue;
+            }
+            let declaration = if actor.kind == Kind::Hero {
+                let mut body = messages::hero_spawn_body(
+                    Some(&room.world),
+                    actor,
+                    &room.picks,
+                    room.data.as_deref(),
+                );
+                if room.solo_scene() && room.seats[seat].control_world {
+                    body.apply_solo_profile(actor.bot, actor.team, room.world.tick);
+                }
+                crate::room::populate_hero_spawn_body(room, actor, &mut body);
+                body.slot = slot;
+                Some(body.encode())
+            } else if let Some(message) = native_dynamic
+                .then(|| ActorSlots::compact_dynamic_declaration(actor, slot, false))
+                .flatten()
+            {
+                Some(message)
+            } else {
+                let skin = halcyon_data::EntityTemplate::from_raw(actor.type_id)
+                    .and_then(fold_blitz::non_hero_skin)
+                    .unwrap_or(match actor.kind {
+                        Kind::Tower | Kind::Crystal | Kind::Armory => {
+                            halcyon_protocol::EntitySpawnBody::STRUCTURE_SKIN
+                        }
+                        Kind::Minion => halcyon_protocol::EntitySpawnBody::MINION_SKIN,
+                        _ => halcyon_protocol::EntitySpawnBody::EMPTY_SKIN,
+                    });
+                (room
+                    .legacy_aral()
+                    .then(|| aral::spawn::structure(&room.world, actor))
+                    .flatten())
+                .or_else(|| compact::structure(room.world.tick, actor))
+                .filter(|message| {
+                    halcyon_protocol::EntitySpawnBody::read_body(&message.body)
+                        .is_ok_and(|body| body.slot == slot)
+                })
+                .or_else(|| {
+                    spawn_common::dynamic_entity_spawn(
+                        slot,
+                        actor,
+                        skin,
+                        0,
+                        200,
+                        room.world.blitz_spawn_rotation(actor.id),
+                    )
+                })
+            };
+            if let Some(declaration) = declaration {
+                visible.insert(u32::from(wire));
+                actors.push(declaration);
+                if actor.kind == Kind::Hero {
+                    messages::append_hero_snapshot(&mut actors, &room.world, actor);
+                    fold_blitz::append_blitz_score_snapshot(&mut actors, actor);
+                }
+                let special_visibility = replication::append_special_hero_visibility(
+                    &mut actors,
+                    &room.world,
+                    index,
+                    actor,
+                    viewer.team,
+                );
+                if !special_visibility && actor.team != viewer.team {
+                    let (row, _) = replication::actor_visibility_rows(
+                        &room.world,
+                        index,
+                        actor,
+                        viewer.team,
+                        true,
+                    );
+                    actors.push(row.message(actor.id, viewer.team));
+                }
+            }
+        }
+        Self {
+            tick,
+            settings,
+            roster,
+            actors,
+            visible,
+            scene: messages::scene_mode_at(&room.queue, 1, tick),
+        }
+    }
+
+    pub(super) fn settings(&self) -> Message {
+        self.settings.clone()
+    }
+
+    pub(super) fn covers_opening_record(&self, message: &Message) -> bool {
+        match message.known_opcode() {
+            Some(
+                Opcode::PlayerInfo
+                | Opcode::MatchSettings
+                | Opcode::SceneSettings
+                | Opcode::SceneLoadedDismiss,
+            ) => true,
+            Some(Opcode::HeroSpawn) => halcyon_protocol::HeroSpawnBody::read_body(&message.body)
+                .is_ok_and(|body| self.visible.contains(&body.actor)),
+            Some(Opcode::EntitySpawn) => {
+                halcyon_protocol::EntitySpawnBody::read_body(&message.body)
+                    .is_ok_and(|body| self.visible.contains(&body.actor))
+                    || self.actors.contains(message)
+            }
+            Some(
+                Opcode::BuyItem
+                | Opcode::ItemGrant
+                | Opcode::ModifyVisibility
+                | Opcode::CampVisibility
+                | Opcode::SetMinimapSpawnPhase,
+            ) => self.actors.contains(message),
+            _ => false,
+        }
+    }
+
+    pub(super) fn render(&self, effects: &Effects) -> Batch {
+        let mut out = self.roster.clone();
+        out.push(self.settings());
+        out.push(self.scene.clone());
+        out.push(messages::world_clock(self.tick));
+        out.extend(self.actors.iter().cloned());
+        effects.append(self.tick, &self.visible, &mut out);
+        out.push(Message::known(Opcode::SceneLoadedDismiss, [0]));
+        out
+    }
+}
+
+/// Seat-zero effect state survives a recorder reconnect, including a partial first chunk.
+#[derive(Default, Clone)]
+pub(crate) struct SharedEffects(Arc<Mutex<Effects>>);
+
+impl SharedEffects {
+    pub(super) fn lock(&self) -> MutexGuard<'_, Effects> {
+        self.0.lock().unwrap()
+    }
+}
+
+/// Maintains the remaining effects observed on the already sanitized player stream.
+#[derive(Default)]
+pub(super) struct Effects {
+    buffs: BTreeMap<(u32, u32), ActiveBuff>,
+    cooldowns: BTreeMap<(u32, u32), ActiveCooldown>,
+}
+
+struct ActiveBuff {
+    prefix: BuffPrefix,
+    extras: Option<BuffExtras>,
+    end: Option<f64>,
+    stacks: Option<u32>,
+}
+
+struct ActiveCooldown {
+    until: f64,
+    init: Option<InitCooldownBody>,
+}
+
+fn seconds(tick: u64) -> f64 {
+    tick as f64 / TICK_HZ as f64
+}
+
+impl Effects {
+    pub(super) fn observe(&mut self, tick: u64, batch: &[Message]) {
+        let now = seconds(tick);
+        self.buffs.retain(|_, b| b.end.is_none_or(|end| end > now));
+        self.cooldowns
+            .retain(|_, cd| cd.until > now || cd.init.is_some());
+
+        for message in batch {
+            if !matches!(
+                message.known_opcode(),
+                Some(
+                    Opcode::ApplyBuffCompact
+                        | Opcode::ApplyBuffExtended
+                        | Opcode::ModifyBuffDuration
+                        | Opcode::CancelBuff
+                        | Opcode::TimeoutBuff
+                        | Opcode::ModifyBuffStack
+                        | Opcode::DecrementBuffStack
+                        | Opcode::InitCooldown
+                        | Opcode::ModifyCooldown
+                        | Opcode::ActorDeath
+                        | Opcode::DestroyEntity
+                )
+            ) {
+                continue;
+            }
+            if let Ok(Fields::BuffApplication(app)) = message.fields() {
+                let duration = app.prefix.duration();
+                let end = if app.prefix.duration_bits == BuffApplication::INFINITE_DURATION_BITS {
+                    None
+                } else if duration.is_finite() && duration > 0. {
+                    Some(now + f64::from(duration))
+                } else {
+                    continue;
+                };
+                self.buffs.insert(
+                    (app.prefix.target, app.prefix.instance),
+                    ActiveBuff {
+                        prefix: app.prefix,
+                        extras: app.extras,
+                        end,
+                        stacks: None,
+                    },
+                );
+                continue;
+            }
+            if let Some(mutation) = message.buff_mutation() {
+                let key = (mutation.target, mutation.instance);
+                match mutation.change {
+                    BuffChange::Duration(duration) if duration.is_finite() && duration > 0. => {
+                        if let Some(buff) = self.buffs.get_mut(&key) {
+                            buff.end = Some(now + f64::from(duration));
+                        }
+                    }
+                    _ => {
+                        self.buffs.remove(&key);
+                    }
+                }
+                continue;
+            }
+            if let Some(stack) = message.buff_stack() {
+                if let Some(buff) = self.buffs.get_mut(&(stack.target, stack.instance)) {
+                    buff.stacks = Some(stack.count);
+                }
+                continue;
+            }
+            if message.is(Opcode::DecrementBuffStack)
+                && let Ok(delta) =
+                    halcyon_protocol::DecrementBuffStackBody::read_exact_or_padded(&message.body)
+                && let Some(buff) = self.buffs.get_mut(&(delta.target, delta.instance))
+            {
+                let initial = buff.extras.map_or(1, |extras| u32::from(extras.stacks));
+                buff.stacks = Some(buff.stacks.unwrap_or(initial).saturating_sub(delta.count));
+            }
+            if message.is(Opcode::InitCooldown)
+                && let Ok(body) = InitCooldownBody::read_exact_or_padded(&message.body)
+                && body.value.is_finite()
+                && body.value >= 0.
+            {
+                self.cooldowns.insert(
+                    (body.owner, body.key),
+                    ActiveCooldown {
+                        until: now + f64::from(body.value),
+                        init: Some(body),
+                    },
+                );
+            }
+            if message.is(Opcode::ModifyCooldown)
+                && let Ok(body) = ModifyCooldownBody::read_exact_or_padded(&message.body)
+                && let Some(mode) = body.cooldown_mode()
+                && body.value.is_finite()
+            {
+                let entry =
+                    self.cooldowns
+                        .entry((body.owner, body.key))
+                        .or_insert(ActiveCooldown {
+                            until: now,
+                            init: None,
+                        });
+                entry.until = match mode {
+                    CooldownMode::Set => now + f64::from(body.value.max(0.)),
+                    CooldownMode::Adjust => entry.until.max(now) + f64::from(body.value),
+                };
+            }
+            if let Ok(Fields::ActorDeath { victim, .. }) = message.fields() {
+                self.buffs.retain(|(target, _), _| *target != victim);
+            }
+            if message.is(Opcode::DestroyEntity)
+                && let Ok(body) =
+                    halcyon_protocol::DestroyEntityBody::read_exact_or_padded(&message.body)
+            {
+                self.buffs.retain(|(target, _), _| *target != body.actor);
+                self.cooldowns
+                    .retain(|(target, _), _| *target != body.actor);
+            }
+        }
+    }
+
+    fn append(&self, tick: u64, visible: &BTreeSet<u32>, out: &mut Batch) {
+        let now = seconds(tick);
+        for buff in self.buffs.values() {
+            if !visible.contains(&buff.prefix.target)
+                || (buff.prefix.source != u32::MAX && !visible.contains(&buff.prefix.source))
+                || buff.stacks == Some(0)
+            {
+                continue;
+            }
+            let mut prefix = buff.prefix;
+            if let Some(end) = buff.end {
+                let remaining = (end - now) as f32;
+                if remaining <= 0. {
+                    continue;
+                }
+                prefix.set_duration(remaining);
+            }
+            if let Ok(application) = (BuffApplication {
+                prefix,
+                extras: buff.extras,
+                suffix: &[],
+            })
+            .to_message()
+            {
+                out.push(application);
+                if let Some(count) = buff.stacks
+                    && let Ok(stack) = (halcyon_protocol::BuffStack {
+                        target: prefix.target,
+                        instance: prefix.instance,
+                        count,
+                        suffix: &[],
+                    })
+                    .to_message()
+                {
+                    out.push(stack);
+                }
+            }
+        }
+        for (&(owner, key), cd) in &self.cooldowns {
+            if visible.contains(&owner) {
+                let value = (cd.until - now).max(0.) as f32;
+                if let Some(mut init) = cd.init {
+                    init.value = value;
+                    out.push(init.encode());
+                } else if value > 0. {
+                    out.push(
+                        ModifyCooldownBody::from_mode(owner, key, value, CooldownMode::Set)
+                            .encode(),
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A keyframe starts with its redacted roster and ends at SceneLoadedDismiss.
+pub(crate) fn prefix_len(batch: &[Message]) -> Option<usize> {
+    let roster = batch
+        .iter()
+        .take_while(|m| m.is(Opcode::PlayerInfo))
+        .count();
+    if roster == 0
+        || !batch
+            .get(roster)
+            .is_some_and(|m| m.is(Opcode::MatchSettings))
+        || !batch
+            .get(roster + 1)
+            .is_some_and(|m| m.is(Opcode::SceneSettings))
+    {
+        return None;
+    }
+    batch
+        .iter()
+        .position(|m| m.is(Opcode::SceneLoadedDismiss))
+        .map(|n| n + 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::manager::Rooms;
+    use halcyon_protocol::{
+        EntitySpawnBody, MASK_FULL, MASK_HIDDEN, ModifyVisibilityBody, VISIBILITY_BIT_NORMAL,
+        VISIBILITY_BIT_STEALTH,
+    };
+    use halcyon_types::{MatchHost, Reservation};
+    use uuid::Uuid;
+
+    #[test]
+    fn map_sourced_effects_survive_seeking_to_a_visible_target() {
+        let mut prefix = BuffPrefix::timed_self(
+            2013,
+            6542,
+            halcyon_protocol::BuffDefinition::TurretDamageReduction5v5,
+            300.,
+        );
+        prefix.source = u32::MAX;
+        let application = BuffApplication {
+            prefix,
+            extras: None,
+            suffix: &[],
+        }
+        .to_message()
+        .unwrap();
+        let mut effects = Effects::default();
+        effects.observe(0, &[application]);
+        let mut out = Vec::new();
+        effects.append(10 * TICK_HZ, &BTreeSet::from([2013]), &mut out);
+        assert!(
+            matches!(out.as_slice(), [message] if matches!(message.fields(), Ok(Fields::BuffApplication(buff)) if buff.prefix.source == u32::MAX && buff.prefix.duration() == 290.))
+        );
+        out.clear();
+        effects.append(10 * TICK_HZ, &BTreeSet::new(), &mut out);
+        assert!(out.is_empty());
+    }
+
+    #[tokio::test]
+    async fn keyframe_keeps_own_hero_visibility_and_native_minion_and_camp_profiles() {
+        let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
+        let id = Uuid::new_v4();
+        rooms
+            .reserve(Reservation {
+                talent_levels: Vec::new(),
+                match_id: id,
+                players: vec![Uuid::new_v4()],
+                teams: vec![0],
+                mode: "solo".into(),
+                difficulty: None,
+            })
+            .unwrap();
+        let shared = rooms.room(id).unwrap();
+        let mut room = shared.lock().unwrap();
+        room.world.use_sovereigns_rise_5v5(None).unwrap();
+
+        room.world.tick = 19 * TICK_HZ - 1;
+        room.world.step();
+        room.world.tick = halcyon_sim::map_5v5::CAMP_SPAWN_TICK - 1;
+        room.world.step();
+        let hero = room.world.entities.view(0);
+        let viewer = hero.team;
+        let home = hero.position();
+        let hero_wire = u32::from(messages::wire_id(hero.id));
+        let (minion, minion_side) = room
+            .world
+            .entities
+            .iter_views()
+            .enumerate()
+            .find_map(|(i, actor)| {
+                (actor.kind == Kind::Minion && actor.team == viewer && actor.solo_side() == -1)
+                    .then_some((i, actor.solo_side()))
+            })
+            .expect("friendly side-lane minion");
+        let camp = room
+            .world
+            .entities
+            .iter()
+            .position(|actor| actor.kind == Kind::Neutral)
+            .expect("5v5 camp unit");
+        room.world.entities.set_position(camp, home);
+        let mut visibility = room.world.entities.visibility_state(0);
+        visibility.stealthed = true;
+        room.world.entities.set_visibility_state(0, visibility);
+
+        let actor_wire = |index| u32::from(messages::wire_id(room.world.entities[index].id));
+        let (minion_wire, camp_wire) = (actor_wire(minion), actor_wire(camp));
+        let declarations = [
+            EntitySpawnBody::new(0, 0, minion_wire, 52, viewer + 1).encode(),
+            EntitySpawnBody::new(0, 0, camp_wire, 53, 0).encode(),
+        ];
+        room.scene_views[0].declarations(&declarations);
+        let snapshot = Snapshot::capture(&room, 0, room.world.tick);
+        let mut rows: Vec<_> = snapshot
+            .actors
+            .iter()
+            .filter(|message| message.is(Opcode::ModifyVisibility))
+            .filter_map(|message| ModifyVisibilityBody::read_body(&message.body).ok())
+            .filter(|row| row.actor == hero_wire)
+            .collect();
+        rows.sort_unstable_by_key(|row| row.index == viewer + 1);
+        let state = VISIBILITY_BIT_NORMAL | VISIBILITY_BIT_STEALTH;
+        assert_eq!(
+            rows,
+            [
+                ModifyVisibilityBody {
+                    actor: hero_wire,
+                    index: 2 - viewer,
+                    state,
+                    masks: [MASK_HIDDEN, 0]
+                },
+                ModifyVisibilityBody {
+                    actor: hero_wire,
+                    index: viewer + 1,
+                    state,
+                    masks: [MASK_FULL, 0]
+                },
+            ]
+        );
+
+        let spawn = |wire| {
+            snapshot
+                .actors
+                .iter()
+                .filter(|message| message.is(Opcode::EntitySpawn))
+                .filter_map(|message| EntitySpawnBody::read_body(&message.body).ok())
+                .find(|body| body.actor == wire)
+                .expect("dynamic declaration in keyframe")
+        };
+        let lane = spawn(minion_wire);
+        assert_eq!(lane.lane_index, (3 * viewer as i8 + 1 + minion_side) as u8);
+        assert_eq!(lane.skin, EntitySpawnBody::MINION_SKIN);
+        assert_eq!(lane.slot, 52);
+        let camp = spawn(camp_wire);
+        assert_eq!(camp.lane_index, EntitySpawnBody::NO_LANE_INDEX);
+        assert_eq!(camp.skin, EntitySpawnBody::JUNGLE_MINION_SKIN);
+        assert_eq!(camp.slot, 53);
+    }
+}

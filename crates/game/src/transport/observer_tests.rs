@@ -522,7 +522,11 @@ async fn observer_respawn_and_purchase_emit_one_grant_and_actual_currency() {
         r.tick_observers(&[
             Event::Lifecycle(LifecycleEvent::Spawn { id: 2 }),
             Event::Item(ItemEvent::Purchase(receipt.clone())),
-            Event::Progression(ProgressionEvent::GoldAward { id: 2, amount: 17 }),
+            Event::Progression(ProgressionEvent::GoldAward {
+                id: 2,
+                amount: 17,
+                reward: halcyon_sim::RewardSource::Bounty,
+            }),
         ]);
         let batch = rx.try_recv().unwrap();
         assert_eq!(

@@ -238,6 +238,7 @@ pub(crate) fn dynamic_entity_spawn(
     skin: u32,
     first_dynamic_slot: u8,
     actor_slot_limit: u8,
+    rotation: Option<f32>,
 ) -> Option<Message> {
     if entity.kind == Kind::Hero
         || !(first_dynamic_slot..actor_slot_limit).contains(&slot)
@@ -252,16 +253,18 @@ pub(crate) fn dynamic_entity_spawn(
         return None;
     }
     let hp = entity.hp().min(entity.max_hp());
-    let forward = match entity.team {
-        0 => [1.0, 0.0, 0.0],
-        1 => [-1.0, 0.0, 0.0],
-        _ => [0.0, 0.0, 1.0],
-    };
-    let move_speed = if entity.kind == Kind::Minion {
-        3.5
-    } else {
-        3.6
-    };
+    let forward = rotation.map_or_else(
+        || match entity.team {
+            0 => [1.0, 0.0, 0.0],
+            1 => [-1.0, 0.0, 0.0],
+            _ => [0.0, 0.0, 1.0],
+        },
+        |degrees| {
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            [sin, 0.0, cos]
+        },
+    );
+    let stats = entity.replicated_stats();
     let team_index = if entity.team < 2 { entity.team + 1 } else { 0 };
     let mut body = EntitySpawnBody::new(
         u32::from(entity.type_id),
@@ -278,9 +281,9 @@ pub(crate) fn dynamic_entity_spawn(
     body.forward = forward;
     body.hp = hp;
     body.max_hp = entity.max_hp();
-    body.set_move_speed(move_speed);
-    body.set_attack_speed(1.0);
-    body.set_stat_level(1.0);
+    body.set_move_speed(stats.move_speed);
+    body.set_attack_speed(stats.attack_speed);
+    body.set_stat_level(f32::from(entity.level()));
     body.set_owner_actor(None);
     body.set_life_state(if hp > 0.0 {
         EntityLifeState::Alive

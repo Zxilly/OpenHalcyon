@@ -6,7 +6,7 @@ use crate::{Message, Seat};
 use halcyon_data::{
     EntityTemplate, TemplateRole, hero_basic_attack_profile, is_valid_hero_basic_selector,
 };
-use halcyon_sim::CombatEvent;
+use halcyon_sim::{CombatEvent, HeroAbilityEvent};
 use halcyon_sim::{Event, Kind, World};
 
 /// Native releases refer to actor IDs. The projectile record has a separate slot namespace.
@@ -71,6 +71,23 @@ pub(crate) fn release(
         u32::from(b),
         selector,
     ))
+}
+
+pub(crate) fn release_position(world: &World, event: &Event) -> Option<Message> {
+    let source = match *event {
+        Event::Combat(CombatEvent::Attack { source, .. })
+        | Event::HeroAbility(HeroAbilityEvent::DoubleDown { source, .. }) => source,
+        _ => return None,
+    };
+    let actor = world
+        .entities
+        .get_view(world.entities.gameplay_index(source)?)?;
+    let wire = wire_id(source);
+    if actor.kind != Kind::Hero || wire == u16::MAX {
+        return None;
+    }
+    let pos = actor.position();
+    Some(Message::position(wire, pos.x, pos.y))
 }
 
 pub(crate) fn actors(m: &Message) -> Option<(u32, u32)> {

@@ -359,6 +359,10 @@ impl<'a> ActorView<'a> {
         self.actors.position(self.index)
     }
 
+    pub fn replicated_stats(self) -> ActorReplicatedStats {
+        ActorReplicatedStats::from_entity_level(self.entity(), self.level())
+    }
+
     pub fn vitals(self) -> ActorVitals {
         self.actors.vitals(self.index)
     }
@@ -832,6 +836,18 @@ impl Actors<'_> {
             .get_mut::<ActorModeScore>(handle)
             .expect("live actor mode score")
             .set_if_neq(ActorModeScore { points })
+    }
+
+    /// The waypoint and pursuit target used by this actor's movement during the current tick.
+    pub fn movement_step(&self, index: usize, tick: u64) -> Option<(Position, Option<u32>)> {
+        let step = self.navigation(index).walked?;
+        (step.tick == tick).then_some(step.route.0).flatten()
+    }
+
+    /// Position reached by ordinary walking, independent of any direct placement this tick.
+    pub fn walked_position(&self, index: usize, tick: u64) -> Option<Position> {
+        let step = self.navigation(index).walked?;
+        (step.tick == tick).then_some(step.position)
     }
 
     pub fn lane_step(&self, index: usize) -> Option<(Position, Option<u32>)> {

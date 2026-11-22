@@ -980,6 +980,20 @@ pub(super) fn selector_spec(type_id: u16, selector: u8) -> Option<&'static Selec
         .find(|entry| entry.selector == selector)
 }
 
+/// Replays can begin between a hero declaration and an ability release.
+pub(crate) fn known_release_selector(opcode: Opcode, selector: u8) -> bool {
+    HERO_SLOT_PROFILES.iter().any(|hero| {
+        hero.selectors.iter().any(|entry| {
+            entry.selector == selector
+                && match opcode {
+                    Opcode::PlayPointAbility => entry.input.accepts_point(),
+                    Opcode::PlayTargetAbility => entry.input.accepts_target(),
+                    _ => false,
+                }
+        })
+    })
+}
+
 #[cfg(test)]
 pub(crate) fn is_valid_catalog_selector(type_id: u16, selector: u8) -> bool {
     selector_spec(type_id, selector).is_some()

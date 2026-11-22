@@ -401,11 +401,14 @@ pub(crate) struct ReplayPlaybackController {
     notify: Arc<Notify>,
 }
 
+use super::recording::keyframe;
+
 struct PlaybackState {
     paused: bool,
     speed: f32,
     cursor: usize,
     seek_requested: bool,
+    seek_from: Option<usize>,
     batches: Arc<Vec<TimedReplayBatch>>,
 }
 
@@ -423,6 +426,7 @@ impl ReplayPlaybackController {
                 speed,
                 cursor: 0,
                 seek_requested: false,
+                seek_from: None,
                 batches: Arc::new(batches),
             })),
             notify: Arc::new(Notify::new()),
@@ -465,6 +469,11 @@ impl ReplayPlaybackController {
                         .position(|b| b.tick >= target_tick)
                         .unwrap_or_else(|| guard.batches.len().saturating_sub(1));
                     guard.cursor = target_idx;
+                    guard.seek_from = guard.batches.get(..=target_idx).and_then(|history| {
+                        history
+                            .iter()
+                            .rposition(|batch| keyframe::prefix_len(&batch.messages).is_some())
+                    });
                     guard.seek_requested = true;
                     true
                 } else {
@@ -499,7 +508,19 @@ pub(crate) fn spawn_timed_stream(
                 }
                 if guard.paused && !seeked {
                     (true, guard.speed, None, false)
-                } else if let Some(batch) = guard.batches.get(guard.cursor).cloned() {
+                } else if let Some(mut batch) = guard.batches.get(guard.cursor).cloned() {
+                    if seeked && let Some(start) = guard.seek_from.take() {
+                        batch.messages = guard.batches[start..=guard.cursor]
+                            .iter()
+                            .flat_map(|records| records.messages.iter().cloned())
+                            .collect();
+                        batch.messages.push(
+                            WorldClockBody {
+                                seconds: batch.time,
+                            }
+                            .encode(),
+                        );
+                    }
                     guard.cursor += 1;
                     (guard.paused, guard.speed, Some(batch), seeked)
                 } else {
@@ -518,6 +539,9 @@ pub(crate) fn spawn_timed_stream(
                 break;
             };
             if !seeked && let Some(prev_time) = last_emitted_time {
+                if let Some(len) = keyframe::prefix_len(&batch.messages) {
+                    batch.messages.drain(..len);
+                }
                 let dt = f64::from((batch.time - prev_time).max(0.0));
                 if dt > 0.0 {
                     let delay = Duration::from_secs_f64(dt / f64::from(speed));
@@ -545,7 +569,7 @@ pub(crate) fn spawn_timed_stream(
                     .encode(),
                 );
             }
-            if tx.send(batch).await.is_err() {
+            if !batch.messages.is_empty() && tx.send(batch).await.is_err() {
                 break;
             }
         }
@@ -841,6 +865,62 @@ mod tests {
         let records = read_chunk_records(temp.path(), id, 0).unwrap();
         assert_eq!(records.len(), 2);
         assert!(read_chunk_records(temp.path(), id, 1).is_err());
+    }
+
+    #[tokio::test]
+    async fn seek_installs_nearest_keyframe_then_replays_its_deltas() {
+        let prefix = [
+            Message::known(Opcode::PlayerInfo, []),
+            Message::known(Opcode::MatchSettings, []),
+            Message::known(Opcode::SceneSettings, []),
+            Message::known(Opcode::SceneLoadedDismiss, [0]),
+        ];
+        let at = |tick, messages| TimedReplayBatch {
+            time: tick as f32 / halcyon_sim::TICK_HZ as f32,
+            tick,
+            messages,
+        };
+        let move1 = Message::position(1500, 2., 0.);
+        let move2 = Message::position(1500, 3., 0.);
+        let move3 = Message::position(1500, 4., 0.);
+        let batches = vec![
+            at(199, vec![Message::position(1500, 1., 0.)]),
+            at(200, prefix.iter().cloned().chain([move1.clone()]).collect()),
+            at(201, vec![move2.clone()]),
+            at(400, prefix.iter().cloned().chain([move3]).collect()),
+        ];
+        let (controller, mut rx) = spawn_timed_stream(batches, 4.).unwrap();
+        assert_eq!(rx.recv().await.unwrap().tick, 199);
+        assert_eq!(
+            rx.recv().await.unwrap().messages.as_slice(),
+            std::slice::from_ref(&move1)
+        );
+        assert_eq!(
+            rx.recv().await.unwrap().messages.as_slice(),
+            std::slice::from_ref(&move2)
+        );
+        assert!(controller.apply_control(SpectatorTimelineControl::Seek(
+            SetPlayerAsSpectatorBody::seek_tick(201),
+        )));
+        let restored = timeout(Duration::from_secs(1), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(restored.tick, 201);
+        assert!(restored.messages.starts_with(&prefix));
+        assert_eq!(
+            restored.messages[prefix.len()..prefix.len() + 2],
+            [move1, move2]
+        );
+        assert_eq!(
+            restored.messages.last(),
+            Some(
+                &WorldClockBody {
+                    seconds: 201. / 20.
+                }
+                .encode()
+            )
+        );
     }
 
     #[tokio::test]

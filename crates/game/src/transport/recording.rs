@@ -1,11 +1,12 @@
 //! First-human data-channel recording. The socket writer offers bounded batches after a successful write.
+mod gameplay;
+pub(crate) mod keyframe;
 use crate::abilities;
 use crate::abilities::legacy::{mobile_bulwark, ringo};
 use crate::host::manager::Rooms;
 use crate::modes::{aral, scene};
-use crate::replication::{Batch, compact, npc_attack, npc_projectile, structure_effects};
+use crate::replication::{Batch, npc_attack, npc_projectile, structure_effects};
 use crate::{Message, Opcode};
-use halcyon_data::EntityTemplate;
 use halcyon_protocol::{
     FixedAscii, REPLAY_FORMAT_VERSION, REPLAY_MANIFEST_FILE, ReplayChunkMetadata, ReplayManifest,
     ReplayParticipantSummary, ReplayWriter, VgrHeaderFrame,
@@ -25,7 +26,7 @@ use uuid::Uuid;
 const BATCH_LIMIT: usize = 64 * 1024;
 const MATCH_LIMIT: u64 = 128 * 1024 * 1024;
 const QUEUE_DEPTH: usize = 8;
-const CHUNK_TICKS: u64 = halcyon_sim::TICK_HZ * 10;
+pub(crate) const CHUNK_TICKS: u64 = halcyon_sim::TICK_HZ * 10;
 
 impl Rooms {
     /// Call before serving. The caller controls retention and the directory's Windows ACL.
@@ -58,6 +59,7 @@ impl Rooms {
 }
 struct Sample {
     tick: u64,
+    checkpoint: Option<(u64, Batch)>,
     records: Batch,
 }
 
@@ -78,6 +80,8 @@ struct SaveContext {
 pub(crate) struct Recorder {
     tx: mpsc::Sender<Sample>,
     budget: Arc<AtomicU64>,
+    last_chunk: Option<u64>,
+    effects: keyframe::SharedEffects,
 }
 impl Recorder {
     #[cfg_attr(not(test), allow(dead_code))]
@@ -120,14 +124,69 @@ impl Recorder {
                 tracing::warn!(room=%room_id,%error,"replay recording stopped");
             }
         });
-        Self { tx, budget }
+        Self {
+            tx,
+            budget,
+            last_chunk: None,
+            effects: keyframe::SharedEffects::default(),
+        }
     }
-    pub fn record(&mut self, tick: u64, mut batch: Batch) -> bool {
+
+    pub fn with_effects(mut self, effects: keyframe::SharedEffects) -> Self {
+        self.effects = effects;
+        self
+    }
+
+    pub fn is_first_sample(&self) -> bool {
+        self.last_chunk.is_none()
+    }
+
+    pub fn wants_checkpoint(&self, tick: u64) -> bool {
+        self.last_chunk != Some(tick / CHUNK_TICKS)
+    }
+
+    #[cfg(test)]
+    pub fn record(&mut self, tick: u64, batch: Batch) -> bool {
+        self.record_scene(tick, batch, None)
+    }
+
+    pub fn record_scene(
+        &mut self,
+        tick: u64,
+        mut batch: Batch,
+        snapshot: Option<&keyframe::Snapshot>,
+    ) -> bool {
         batch.retain_mut(sanitize);
-        if batch.is_empty() {
+        let mut effects = self.effects.lock();
+        let checkpoint = snapshot
+            .filter(|_| self.wants_checkpoint(tick))
+            .and_then(|snapshot| {
+                if tick == 0 {
+                    if !batch.iter().any(|m| m.is(Opcode::MatchSettings)) {
+                        batch.insert(0, snapshot.settings());
+                    }
+                    None
+                } else if snapshot.tick / CHUNK_TICKS == tick / CHUNK_TICKS {
+                    if batch
+                        .iter()
+                        .any(|m| m.is(Opcode::MatchSettings) || m.is(Opcode::SceneSettings))
+                    {
+                        batch.retain(|message| !snapshot.covers_opening_record(message));
+                    }
+                    Some((snapshot.tick, snapshot.render(&effects)))
+                } else {
+                    None
+                }
+            });
+        if batch.is_empty() && checkpoint.is_none() {
             return true;
         }
-        let size: usize = batch.iter().map(|m| 10 + m.body.len()).sum();
+        let size: usize = checkpoint
+            .iter()
+            .flat_map(|(_, records)| records)
+            .chain(&batch)
+            .map(|m| 10 + m.body.len())
+            .sum();
         if size > BATCH_LIMIT
             || self
                 .budget
@@ -139,17 +198,18 @@ impl Recorder {
             tracing::warn!("replay recording exceeded its byte budget");
             return false;
         }
-        if self
-            .tx
-            .try_send(Sample {
-                tick,
-                records: batch,
-            })
-            .is_err()
-        {
+        let Ok(permit) = self.tx.try_reserve() else {
+            self.budget.fetch_sub(size as u64, Ordering::Relaxed);
             tracing::warn!("replay recording queue unavailable");
             return false;
-        }
+        };
+        effects.observe(tick, &batch);
+        self.last_chunk = Some(tick / CHUNK_TICKS);
+        permit.send(Sample {
+            tick,
+            checkpoint,
+            records: batch,
+        });
         true
     }
 }
@@ -186,7 +246,7 @@ fn sanitize(m: &mut Message) -> bool {
                 return false;
             };
             info.redact();
-            let _ = info.write_body(&mut m.body);
+            return info.write_body(&mut m.body).is_ok();
         }
         Some(Opcode::DraftRosterFull) => {
             let Ok(mut roster) = halcyon_protocol::DraftRosterBody::read_body(&m.body) else {
@@ -196,7 +256,7 @@ fn sanitize(m: &mut Message) -> bool {
                 return false;
             }
             roster.redact_non_bots();
-            let _ = roster.write_body(&mut m.body);
+            return roster.write_body(&mut m.body).is_ok();
         }
         Some(
             Opcode::RequestActivateItemSelf
@@ -206,25 +266,6 @@ fn sanitize(m: &mut Message) -> bool {
         ) => return aral::item_actions::recordable(m),
         Some(Opcode::MoveToServerAuthoritative) if scene::solo_bot_paths::recordable(m) => {}
         // Audited outbound gameplay opcodes only. Unknown and control messages stay out.
-        Some(Opcode::EntitySpawn)
-            if halcyon_protocol::EntitySpawnBody::read_body(&m.body).is_ok_and(|spawn| {
-                compact::recordable_structure(&m.body)
-                    || compact::recordable_minion_birth(&m.body)
-                    || compact::recordable_camp_unit(&m.body)
-                    || (u16::try_from(spawn.template)
-                        .ok()
-                        .and_then(EntityTemplate::from_raw)
-                        .is_some_and(EntityTemplate::is_solo_lane_minion)
-                        && (52..=199).contains(&spawn.slot)
-                        && spawn.flag117 == 0
-                        && spawn.flag118 == 0
-                        && spawn.level == 1
-                        && matches!(
-                            (spawn.lane_index, spawn.team_index),
-                            (0..=2, 1) | (3..=5, 2)
-                        ))
-                    || aral::spawn::recordable(&m.body)
-            }) => {}
         Some(Opcode::ModifyVisibility)
             if matches!(
                 m.fields(),
@@ -304,35 +345,39 @@ fn sanitize(m: &mut Message) -> bool {
             | Opcode::ClearAbilityOverride,
         ) if ringo::references(m).is_some() => {}
         Some(Opcode::PlayPfxAtLocation) if abilities::recordable_chill_winds(m) => {}
-        Some(Opcode::PlayTargetAbility)
-            if halcyon_protocol::PlayTargetAbilityBody::read_exact(&m.body).is_ok_and(|body| {
-                (1500..=1505).contains(&body.actor)
-                    && body.target == u32::MAX
-                    && matches!(body.selector, 1 | 2)
-            }) => {}
         Some(Opcode::PlayTargetAbility) if npc_attack::actors(m).is_some() => {}
         Some(Opcode::PlayTargetAbility)
-            if halcyon_protocol::PlayTargetAbilityBody::read_exact(&m.body).is_ok_and(|body| {
-                (1500..=1509).contains(&body.actor)
-                    && (1500..=1509).contains(&body.target)
-                    && body.selector == 2
-            }) => {}
+            if halcyon_protocol::PlayTargetAbilityBody::read_with_padding(&m.body).is_ok_and(
+                |(body, padding)| {
+                    (1500..=1509).contains(&body.actor)
+                        && (body.target == u32::MAX || (1500..65535).contains(&body.target))
+                        && abilities::catalog::known_release_selector(
+                            Opcode::PlayTargetAbility,
+                            body.selector,
+                        )
+                        && padding.iter().all(|&byte| byte == 0)
+                },
+            ) => {}
         Some(Opcode::PlayPointAbility)
-            if halcyon_protocol::PlayPointAbilityBody::read_exact(&m.body).is_ok_and(|body| {
-                (1500..=1509).contains(&body.actor)
-                    && matches!(body.selector, 0 | 1 | 3)
-                    && body.coordinates.iter().all(|v| v.is_finite())
-                    && body.coordinates[1] == 0.0
-            }) => {}
+            if halcyon_protocol::PlayPointAbilityBody::read_with_padding(&m.body).is_ok_and(
+                |(body, padding)| {
+                    (1500..=1509).contains(&body.actor)
+                        && abilities::catalog::known_release_selector(
+                            Opcode::PlayPointAbility,
+                            body.selector,
+                        )
+                        && body.coordinates.iter().all(|v| v.is_finite())
+                        && padding.iter().all(|&byte| byte == 0)
+                },
+            ) => {}
         Some(Opcode::MoveAndFace) if ringo::recordable_face(m) => {}
         Some(Opcode::SendAggroState)
             if halcyon_protocol::TowerAggro::decode(m).is_some_and(|state| {
-                matches!(state.tower_slot, 3..=7 | 9 | 11..=15)
-                    && matches!(state.target_slot, None | Some(14..=199))
+                state.tower_slot < 200 && state.target_slot.is_none_or(|slot| slot < 200)
             }) => {}
         Some(Opcode::RequestModifyBasicAttackTarget)
-            if halcyon_protocol::RequestModifyBasicAttackTargetBody::read_padded_zero(&m.body)
-                .is_ok_and(|body| body.flag == 0) => {}
+            if halcyon_protocol::RequestModifyBasicAttackTargetBody::read_with_padding(&m.body)
+                .is_ok_and(|(body, tail)| body.flag <= 1 && tail.iter().all(|&b| b == 0)) => {}
         Some(Opcode::ModifyBasicAttackTarget)
             if halcyon_protocol::ModifyBasicAttackTargetBody::read_exact(&m.body).is_ok() => {}
         Some(Opcode::EquipTalent)
@@ -361,9 +406,8 @@ fn sanitize(m: &mut Message) -> bool {
             if matches!(
                 m.fields(),
                 Ok(halcyon_protocol::Fields::HealthImpact {
-                    remaining: [0, 0, 0, 0, 0, 0],
-                    ..
-                })
+                    operand, byte: 0..=4, flag: 0..=1, remaining, ..
+                }) if operand.is_finite() && remaining.iter().all(|&byte| byte == 0)
             ) => {}
         Some(Opcode::LevelUp)
             if halcyon_protocol::LevelUpBody::read_padded_zero(&m.body)
@@ -379,7 +423,7 @@ fn sanitize(m: &mut Message) -> bool {
             if matches!(
                 m.fields(),
                 Ok(halcyon_protocol::Fields::RespawnTimer {
-                    actor: 1500..=1505, seconds, remaining: [0, 0, 0, 0, 0, 0]
+                    actor: 1500..=1509, seconds, remaining: [0, 0, 0, 0, 0, 0]
                 }) if seconds.is_finite() && seconds > 0.0
             ) => {}
         Some(Opcode::ActorDead)
@@ -454,21 +498,7 @@ fn sanitize(m: &mut Message) -> bool {
                 m.fields(),
                 Ok(halcyon_protocol::Fields::CampVisibility { .. })
             ) => {}
-        Some(
-            crate::Opcode::MatchSettings
-            | crate::Opcode::HeroSpawn
-            | crate::Opcode::ModifyActorAttribute
-            | crate::Opcode::ModifyActorResource
-            | crate::Opcode::MoveToCorrection
-            | crate::Opcode::BuyItem
-            | crate::Opcode::ItemGrant
-            | crate::Opcode::ConsumeItem
-            | crate::Opcode::SyncWorldClock
-            | crate::Opcode::DraftTransitionToLoading
-            | crate::Opcode::SceneSettings
-            | crate::Opcode::SceneLoadedDismiss,
-        ) => {}
-        _ => return false,
+        _ => return gameplay::recordable(m),
     }
     true
 }
@@ -668,21 +698,27 @@ async fn save_with_context(
         bytes.clear();
         let mut writer = ReplayWriter::new(&mut bytes);
         let seconds = sample.tick as f32 / halcyon_sim::TICK_HZ as f32;
-        let count = sample.records.len() as u64;
+        let mut count = sample.records.len() as u64;
+        let mut first_tick = sample.tick;
+        if let Some((tick, records)) = sample.checkpoint {
+            first_tick = tick;
+            count += records.len() as u64;
+            let seconds = tick as f32 / halcyon_sim::TICK_HZ as f32;
+            for message in records {
+                writer.write_record(seconds, &message)?;
+            }
+        }
         for msg in sample.records {
             writer.write_record(seconds, &msg)?;
         }
         let active = chunk.as_mut().unwrap();
         active.file.write_all(&bytes).await?;
         active.bytes = active.bytes.saturating_add(bytes.len() as u64);
-        active.first_tick = Some(
-            active
-                .first_tick
-                .map_or(sample.tick, |t| t.min(sample.tick)),
-        );
+        active.first_tick = Some(active.first_tick.map_or(first_tick, |t| t.min(first_tick)));
         active.last_tick = active.last_tick.max(sample.tick);
         active.record_count = active.record_count.saturating_add(count);
         if let Some(tracker) = tracker.as_mut() {
+            tracker.record_batch(first_tick);
             tracker.record_batch(sample.tick);
             tracker.upsert_chunk(active.metadata(false));
             if rotated_or_opened {
@@ -734,10 +770,12 @@ mod tests {
         }
     }
     #[test]
-    fn relocation_recording_requires_a_real_aral_seat_pad_and_flag() {
+    fn relocation_recording_accepts_map_positions_and_checks_actor_flag_and_padding() {
         let mut m = Message::actor_relocation(1503, [79.66, 1.5, -0.91], 1);
         assert!(sanitize(&mut m));
-        for (offset, byte) in [(0, 1), (5, 0), (16, 0), (17, 1)] {
+        m.body[5] = 0;
+        assert!(sanitize(&mut m));
+        for (offset, byte) in [(0, 1), (16, 0), (17, 1)] {
             let mut altered = m.clone();
             altered.body[offset] = byte;
             assert!(!sanitize(&mut altered));
@@ -778,6 +816,7 @@ mod tests {
             Message::ability_learned(1501, 3),
             Message::ability_learned(1501, 4),
             Message::ability_point_used(1501, [-40.5, -0.0, 1.], 3),
+            Message::ability_point_used(1508, [3.5, 0.005_715, -1.25], 2),
             Message::known(
                 crate::Opcode::PlayTargetAbility,
                 [0, 0, 5, 220, 0, 0, 5, 221, 2],
@@ -815,7 +854,7 @@ mod tests {
         assert!(!sanitize(&mut Message::ability_point_used(
             1501,
             [0., 1., 0.],
-            0
+            u8::MAX
         )));
         assert!(!sanitize(&mut Message::ability_learned(1550, 3)));
         assert!(!sanitize(&mut Message::ability_learned(1501, 5)));
@@ -845,6 +884,7 @@ mod tests {
         for tick in [40, 200, 399, 400] {
             tx.send(Sample {
                 tick,
+                checkpoint: None,
                 records: vec![Message::position(1500, 1., 2.)],
             })
             .await
@@ -860,6 +900,168 @@ mod tests {
         assert_eq!(reader.next_record().unwrap().unwrap().time, 19.95);
         assert!(reader.next_record().unwrap().is_none());
     }
+    #[tokio::test]
+    async fn keyframes_rotate_before_deltas_and_partial_reconnect_keeps_remaining_effects() {
+        use halcyon_protocol::{
+            BuffApplication, BuffDefinition, BuffPrefix, CooldownMode, Fields, ModifyCooldownBody,
+        };
+        use halcyon_types::MatchHost;
+        let player = Uuid::new_v4();
+        let id = Uuid::new_v4();
+        let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
+        rooms
+            .reserve(halcyon_types::Reservation {
+                talent_levels: Vec::new(),
+                match_id: id,
+                players: vec![player],
+                teams: vec![0],
+                mode: "solo".into(),
+                difficulty: None,
+            })
+            .unwrap();
+        let shared = rooms.room(id).unwrap();
+        {
+            let mut room = shared.lock().unwrap();
+            let mut frames = Vec::new();
+            let tower = room
+                .world
+                .entities
+                .iter_views()
+                .find(|actor| actor.kind == halcyon_sim::Kind::Tower && actor.team == 0)
+                .unwrap();
+            frames.push(
+                halcyon_protocol::EntitySpawnBody::new(
+                    u32::from(tower.type_id),
+                    halcyon_protocol::EntitySpawnBody::STRUCTURE_SKIN,
+                    u32::from(crate::replication::messages::wire_id(tower.id)),
+                    24,
+                    1,
+                )
+                .encode(),
+            );
+            let mut hidden = crate::replication::messages::hero_spawn_body(
+                Some(&room.world),
+                room.world.entities.view(1),
+                &room.picks,
+                room.data.as_deref(),
+            );
+            hidden.slot = 19;
+            frames.push(hidden.encode());
+            room.scene_views[0].declarations(&frames);
+            assert!(!room.world.visible_index(0, 1));
+        }
+        let snapshot = |tick| keyframe::Snapshot::capture(&shared.lock().unwrap(), 0, tick);
+        let temp = tempfile::tempdir().unwrap();
+        let effects = keyframe::SharedEffects::default();
+        let (tx, rx) = mpsc::channel(QUEUE_DEPTH);
+        let mut recording = Recorder {
+            tx,
+            budget: Arc::default(),
+            last_chunk: None,
+            effects: effects.clone(),
+        };
+        let delta = Message::position(1500, 1., 2.);
+        assert!(recording.record_scene(0, vec![delta.clone()], Some(&snapshot(0))));
+        effects.lock().observe(
+            199,
+            &[
+                BuffApplication {
+                    prefix: BuffPrefix::timed_self(1500, 5000, BuffDefinition::Revealed, 4.),
+                    extras: None,
+                    suffix: &[],
+                }
+                .to_message()
+                .unwrap(),
+                ModifyCooldownBody::from_mode(1500, 42, 2., CooldownMode::Set).encode(),
+            ],
+        );
+        assert!(recording.record_scene(201, vec![delta.clone()], Some(&snapshot(200))));
+        recording
+            .tx
+            .try_send(Sample {
+                tick: 400,
+                checkpoint: None,
+                records: vec![delta.clone()],
+            })
+            .unwrap();
+        drop(recording);
+        save(temp.path().to_owned(), 0, rx).await.unwrap();
+
+        let opening = std::fs::read(temp.path().join("00000000.vgr")).unwrap();
+        let mut reader = ReplayReader::new(&opening[..]);
+        assert!(
+            reader
+                .next_record()
+                .unwrap()
+                .unwrap()
+                .message
+                .is(Opcode::MatchSettings)
+        );
+        let middle = std::fs::read(temp.path().join("00000001.vgr")).unwrap();
+        let mut reader = ReplayReader::new(&middle[..]);
+        let mut messages = Vec::new();
+        loop {
+            let record = reader.next_record().unwrap().unwrap();
+            if record.message == delta {
+                assert_eq!(record.time, 201. / 20.);
+                break;
+            }
+            assert_eq!(record.time, 10.);
+            messages.push(record.message);
+        }
+        assert_eq!(keyframe::prefix_len(&messages), Some(messages.len()));
+        assert_eq!(
+            messages
+                .iter()
+                .filter(|message| message.is(Opcode::HeroSpawn))
+                .count(),
+            1,
+            "the scene already knows the hidden hero, but its position must not enter the checkpoint"
+        );
+        assert!(messages.iter().any(|m| m.is(Opcode::EntitySpawn)));
+        assert!(
+            messages
+                .iter()
+                .any(|m| matches!(m.fields(), Ok(Fields::BuffApplication(app))
+            if (app.prefix.duration() - 3.95).abs() < 0.01))
+        );
+        assert!(messages.iter().any(|m| {
+            ModifyCooldownBody::read_exact(&m.body)
+                .is_ok_and(|cd| m.is(Opcode::ModifyCooldown) && (cd.value - 1.95).abs() < 0.001)
+        }));
+        let encoded_player = player.hyphenated().to_string();
+        assert!(
+            !middle
+                .windows(encoded_player.len())
+                .any(|bytes| bytes == encoded_player.as_bytes())
+        );
+
+        let temp = tempfile::tempdir().unwrap();
+        let (tx, rx) = mpsc::channel(QUEUE_DEPTH);
+        let mut reconnect = Recorder {
+            tx,
+            budget: Arc::default(),
+            last_chunk: None,
+            effects,
+        };
+        assert!(reconnect.record_scene(225, vec![delta], Some(&snapshot(225))));
+        drop(reconnect);
+        save(temp.path().to_owned(), 225, rx).await.unwrap();
+        let partial = std::fs::read(temp.path().join("00000001.vgr.partial")).unwrap();
+        let mut reader = ReplayReader::new(&partial[..]);
+        let start = reader.next_record().unwrap().unwrap();
+        assert_eq!(start.time, 225. / 20.);
+        assert!(start.message.is(Opcode::PlayerInfo));
+        let active = std::iter::from_fn(|| reader.next_record().unwrap()).any(|record| {
+            matches!(record.message.fields(), Ok(Fields::BuffApplication(app))
+                if (app.prefix.duration() - 2.7).abs() < 0.01)
+        });
+        assert!(
+            active,
+            "the prior socket's active buff survives a partial reconnect"
+        );
+    }
+
     #[tokio::test]
     async fn filesystem_failure_closes_only_the_recorder() {
         let temp = tempfile::tempdir().unwrap();
@@ -879,6 +1081,8 @@ mod tests {
         let mut r = Recorder {
             tx,
             budget: Arc::default(),
+            last_chunk: None,
+            effects: keyframe::SharedEffects::default(),
         };
         assert!(r.record(0, vec![Message::position(1, 0., 0.)]));
         assert!(!r.record(1, vec![Message::position(2, 0., 0.)]));
@@ -886,6 +1090,8 @@ mod tests {
         let mut r = Recorder {
             tx,
             budget: Arc::new(AtomicU64::new(MATCH_LIMIT)),
+            last_chunk: None,
+            effects: keyframe::SharedEffects::default(),
         };
         assert!(!r.record(2, vec![Message::position(3, 0., 0.)]));
     }
