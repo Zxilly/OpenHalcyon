@@ -128,6 +128,38 @@ fn pick_target(
     }
 }
 
+#[test]
+fn blackfeather_heartthrob_basic_strikes_follow_crystal_ratio_and_target_cap() {
+    use crate::ecs::score::DamageSchool;
+    use crate::heroes::engine::HeroKitContext;
+
+    let spec = kit_spec_by_hero_id("Blackfeather").unwrap();
+    let on_attack = spec.perk.on_basic_attack.unwrap();
+    for (target_kind, level, cp, expected_per_stack, cap) in [
+        (Kind::Hero, 1, 0., 5., 5),
+        (Kind::Hero, 12, 15., 12.7, 5),
+        (Kind::Minion, 1, 15., 7.7, 2),
+        (Kind::Neutral, 12, 0., 10., 2),
+    ] {
+        let (mut world, _, _, target) = prepare_hero_matchup(spec, 31);
+        let index = world.index(target).unwrap();
+        world.entities[index].kind = target_kind;
+        world.entities.set_level(0, level);
+        world.entities[0].item_stats.crystal = cp;
+        let mut events = Vec::new();
+        for hit in 1_u8..=6 {
+            let (damage, school) = on_attack(
+                &mut HeroKitContext::new(&mut world, &mut events, 0),
+                index,
+                1.,
+                false,
+            );
+            assert_eq!(school, DamageSchool::Crystal);
+            assert!((damage - f32::from(hit.min(cap)) * expected_per_stack).abs() < 0.001);
+        }
+    }
+}
+
 fn step_ticks(w: &mut World, n: usize) -> Vec<Event> {
     let mut out = Vec::new();
     for _ in 0..n {

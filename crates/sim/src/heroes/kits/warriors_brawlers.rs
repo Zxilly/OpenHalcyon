@@ -576,9 +576,19 @@ fn bf_on_basic_attack(
     _crit: bool,
 ) -> (f32, DamageSchool) {
     let dur = 4.0 + ctx.talent_mod("BONUS_DURATION").unwrap_or(0.0);
-    let stacks = ctx.add_mark(target_idx, marks::HEARTTHROB, 1, 5, dur);
+    let cap = if matches!(
+        ctx.room.entities[target_idx].kind,
+        Kind::Minion | Kind::Neutral
+    ) {
+        2
+    } else {
+        5
+    };
+    let stacks = ctx.add_mark(target_idx, marks::HEARTTHROB, 1, cap, dur);
     ctx.add_resource(10.0);
-    (f32::from(stacks) * 12.0, DamageSchool::Crystal)
+    let level = f32::from(ctx.room.entities.level(ctx.caster).saturating_sub(1));
+    let per_stack = 5.0 + 5.0 * level / 11.0 + ctx.eval_inputs().cp * 0.18;
+    (f32::from(stacks) * per_stack, DamageSchool::Crystal)
 }
 
 fn bf_a_cast(
