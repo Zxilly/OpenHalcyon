@@ -123,9 +123,19 @@ fn amael_b_cast(
             v.dmg(0, [125.0, 160.0, 195.0, 230.0, 300.0], 0.6, 0.8, 0.0) * d_mult,
         )
     };
+    const PATH_HIT_RADIUS: f32 = 3.2;
+    let origin = ctx.caster_pos();
     let goal = ctx.resolve_target_pos(target, dist);
     ctx.move_self(goal);
-    let hits = ctx.enemies_in_radius(ctx.caster_pos(), 3.2, false);
+    let landing = ctx.caster_pos();
+    let hits: Vec<_> = ctx
+        .enemies_in_radius(landing, origin.dist(landing) + PATH_HIT_RADIUS, false)
+        .into_iter()
+        .filter(|&j| {
+            crate::combat::line_distance(ctx.room.entities.position(j), origin, landing)
+                <= PATH_HIT_RADIUS
+        })
+        .collect();
     let mut hit_hero = false;
     for &j in &hits {
         if ctx.room.entities[j].kind == Kind::Hero {

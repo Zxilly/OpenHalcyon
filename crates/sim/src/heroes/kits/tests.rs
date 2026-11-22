@@ -729,6 +729,47 @@ fn live_data_validates_all_30_batch_a_heroes_and_all_189_talents() {
 }
 
 #[test]
+fn amael_lawn_mower_hits_enemies_crossed_during_the_dash() {
+    let data = GameData::builtin();
+    for (target_pos, hits) in [
+        (Position { x: 27., y: 0. }, true),
+        (Position { x: 30.5, y: 0. }, true),
+        (Position { x: 27., y: 4. }, false),
+    ] {
+        let mut world = World::from_data(77, 2, data).unwrap();
+        world.assign_teams(&[0, 1]).unwrap();
+        world.enable_builtin_hero_kits();
+        world.select_hero(0, "Amael", data).unwrap();
+        world.entities[0].bot = false;
+        world.entities[1].bot = false;
+        world.entities.set_ability_ranks(0, [0, 1, 0]);
+        world.entities.set_position(0, Position { x: 24., y: 0. });
+        world.entities.set_position(1, target_pos);
+        let source = world.entities[0].id;
+        let target = world.entities[1].id;
+        world
+            .command(
+                source,
+                Command::Cast {
+                    slot: AbilitySlot::B,
+                    target: CastTarget::Point(Position { x: 31., y: 0. }),
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            step_ticks(&mut world, 20)
+                .iter()
+                .filter(|event| matches!(event,
+                    Event::Combat(CombatEvent::Damage { source: a, target: b, .. })
+                        if *a == source && *b == target
+                ))
+                .count(),
+            usize::from(hits),
+        );
+    }
+}
+
+#[test]
 fn baron_casts_succeed_during_continuous_joystick_move_and_leap_lands_cleanly() {
     let baron = kit_spec_by_hero_id("Baron").expect("Baron spec");
     let (mut w, hid, _, _) = prepare_hero_matchup(baron, 701);
