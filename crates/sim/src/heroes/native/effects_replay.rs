@@ -1,5 +1,6 @@
 use crate::AbilitySlot;
 use crate::CastTarget;
+use crate::CombatEvent;
 use crate::Command;
 use crate::Event;
 use crate::Position;
@@ -76,7 +77,7 @@ fn overlapping_bulwark_and_fire_match_baseline() {
         let events = world.step();
         casts += events
             .iter()
-            .filter(|event| matches!(event, Event::Cast { .. }))
+            .filter(|event| matches!(event, Event::Combat(CombatEvent::Cast { .. })))
             .count();
         serde_json::to_writer(&mut trace, &events).unwrap();
         trace.update(world.state_digest().as_bytes());

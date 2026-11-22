@@ -3,6 +3,7 @@ use crate::replication::messages::wire_id;
 use crate::{Message, Room};
 use halcyon_data::EntityTemplate;
 use halcyon_protocol::{BuffApplication, BuffDefinition, BuffPrefix};
+use halcyon_sim::LifecycleEvent;
 use halcyon_sim::{Event, KickKind, Kind};
 
 fn kick_frames(source: u32, target: u32, instance: u32) -> [Message; 2] {
@@ -36,7 +37,7 @@ pub(crate) fn publish(
     };
     let just_died = events
         .iter()
-        .any(|event| matches!(event, Event::Death { id, .. } if *id == target));
+        .any(|event| matches!(event, Event::Lifecycle(LifecycleEvent::Death { id, .. }) if *id == target));
     let victim_ok = match (room.world.entities.iter().find(|e| e.id == target), kind) {
         (Some(victim), KickKind::SuperKick) => {
             victim.kind == Kind::Hero && victim.team != caster.team

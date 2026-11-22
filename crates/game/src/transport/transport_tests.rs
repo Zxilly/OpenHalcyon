@@ -1,6 +1,7 @@
 use super::*;
 use crate::{Peer, Room};
 use halcyon_sim::{Event, Position};
+use halcyon_sim::{ItemEvent, LifecycleEvent, ProgressionEvent};
 use halcyon_types::{MatchHost, Reservation};
 use std::sync::atomic::AtomicBool;
 use tokio::io::AsyncReadExt;
@@ -245,7 +246,7 @@ async fn bot_inventory_is_stable_across_visibility_and_reconnect() {
     };
     r.world.entities.set_gold(i, 2000);
     let first = r.world.purchase(id, BasicItem::WeaponBlade).unwrap();
-    r.replicate(&[Event::Purchase(first.clone())]);
+    r.replicate(&[Event::Item(ItemEvent::Purchase(first.clone()))]);
     let batch = ally.try_recv().unwrap().into_records();
     assert_eq!(
         batch.iter().map(|m| m.opcode).collect::<Vec<_>>(),
@@ -260,8 +261,8 @@ async fn bot_inventory_is_stable_across_visibility_and_reconnect() {
     r.visible[0].remove(&id);
     let second = r.world.purchase(id, BasicItem::LightArmor).unwrap();
     let events = [
-        Event::Purchase(second.clone()),
-        Event::GoldAward { id, amount: 25 },
+        Event::Item(ItemEvent::Purchase(second.clone())),
+        Event::Progression(ProgressionEvent::GoldAward { id, amount: 25 }),
     ];
     r.replicate(&events);
     let batch = ally.try_recv().unwrap().into_records();
@@ -334,7 +335,7 @@ async fn teammates_share_ciphertext_while_opponents_and_reconnects_keep_their_vi
     let (mut a, generation) = attach(&mut room, players[0]);
     let (mut b, _) = attach(&mut room, players[1]);
     let (mut other, _) = attach(&mut room, players[2]);
-    let movement = [Event::Move { id: 1, position }];
+    let movement = [Event::Lifecycle(LifecycleEvent::Move { id: 1, position })];
     room.replicate(&movement);
     let first = a.try_recv().unwrap();
     let second = b.try_recv().unwrap();

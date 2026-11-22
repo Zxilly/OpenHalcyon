@@ -1,5 +1,6 @@
 use super::shop::{BasicItem::*, Shop, mitigated, seconds_to_ticks};
 use crate::BasicItem;
+use crate::CombatEvent;
 use crate::Command;
 use crate::Entity;
 use crate::Event;
@@ -162,7 +163,7 @@ impl Room<'_> {
         let (actor, target) = (hero.id, next.id);
         self.entities.set_order(i, Command::Attack(target));
         self.entities.combat_clock_mut(i).winding = None;
-        events.push(Event::BasicTargetChanged { actor, target });
+        events.push(CombatEvent::BasicTargetChanged { actor, target }.into());
     }
 
     pub(crate) fn basic_hit(
@@ -291,6 +292,8 @@ impl Room<'_> {
 
 #[cfg(test)]
 mod tests {
+    use crate::CombatEvent;
+
     use super::*;
     use crate::World;
     fn encounter() -> World {
@@ -339,10 +342,10 @@ mod tests {
             world.basic_hit(1, 0, victim, 100000., DamageSchool::Weapon, &mut events);
             assert!(world.entities.hp(victim) <= 0.);
             assert_eq!(
-                events.contains(&Event::BasicTargetChanged {
+                events.contains(&Event::Combat(CombatEvent::BasicTargetChanged {
                     actor: 1,
                     target: 2
-                }),
+                })),
                 expected
             );
             assert_eq!(world.entities.attack_target(0) == Some(2), expected);
@@ -392,7 +395,7 @@ mod tests {
         let mut events = vec![];
         w.basic_hit(1, 0, j, 1000., DamageSchool::Weapon, &mut events);
         assert!(events.iter().any(
-            |e| matches!(e,Event::Heal{source:1,target:1,amount,..} if (*amount-10.5).abs()<0.001)
+            |e| matches!(e,Event::Combat(CombatEvent::Heal{source:1,target:1,amount,..}) if (*amount-10.5).abs()<0.001)
         ));
         let count = events.len();
         w.basic_hit(1, 0, j, 1000., DamageSchool::Weapon, &mut events);
@@ -421,16 +424,16 @@ mod tests {
                 if events.iter().any(|e| {
                     matches!(
                         e,
-                        Event::Attack {
+                        Event::Combat(CombatEvent::Attack {
                             source: 1,
                             target: 2
-                        }
+                        })
                     )
                 }) {
                     fired = true;
                     assert!(!proc);
                 }
-                proc|=events.iter().any(|e|matches!(e,Event::Damage{source:1,target:2,amount,..} if (*amount-22.5).abs()<0.001));
+                proc|=events.iter().any(|e|matches!(e,Event::Combat(CombatEvent::Damage{source:1,target:2,amount,..}) if (*amount-22.5).abs()<0.001));
                 if proc {
                     break;
                 }

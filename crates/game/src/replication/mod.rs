@@ -1,3 +1,4 @@
+use halcyon_sim::{CombatEvent, HeroAbilityEvent, ItemEvent, LifecycleEvent, ProgressionEvent};
 pub(crate) mod compact;
 pub(crate) mod hero_progress;
 pub(crate) mod messages;
@@ -154,7 +155,7 @@ impl ReplicationFrame<'_> {
         } else {
             self.events
                 .iter()
-                .any(|ev| matches!(ev, Event::Move { id: moved, .. } if *moved == id))
+                .any(|ev| matches!(ev, Event::Lifecycle(LifecycleEvent::Move { id: moved, .. }) if *moved == id))
         }
     }
 }
@@ -260,7 +261,7 @@ impl Room {
         let mut parities = Vec::with_capacity(events.len());
         for ev in events {
             let alt = match *ev {
-                Event::Attack { source, .. } => {
+                Event::Combat(CombatEvent::Attack { source, .. }) => {
                     let entry = self.attack_swing_parity.entry(source).or_insert(false);
                     let current = *entry;
                     *entry = !current;
@@ -330,7 +331,7 @@ impl Room {
         let fallen: HashSet<u32> = events
             .iter()
             .filter_map(|event| match event {
-                Event::Death { id, .. } => Some(*id),
+                Event::Lifecycle(LifecycleEvent::Death { id, .. }) => Some(*id),
                 _ => None,
             })
             .collect();
@@ -359,7 +360,7 @@ impl Room {
                 self.solo_slots.released(id);
             }
             for ev in events {
-                if let Event::Death { id, .. } = *ev {
+                if let Event::Lifecycle(LifecycleEvent::Death { id, .. }) = *ev {
                     self.solo_slots.released(id);
                 }
             }
@@ -580,8 +581,8 @@ impl Room {
                 continue;
             }
             let double_down_aral = legacy_aral
-                && matches!(*ev, Event::Attack { source, target } if frame.events.iter().any(|e| {
-                    matches!(e, Event::DoubleDown { source: s, attack_target: Some(t), .. } if *s == source && *t == target)
+                && matches!(*ev, Event::Combat(CombatEvent::Attack { source, target }) if frame.events.iter().any(|e| {
+                    matches!(e, Event::HeroAbility(HeroAbilityEvent::DoubleDown { source: s, attack_target: Some(t), .. }) if *s == source && *t == target)
                 }));
             if !double_down_aral
                 && let Some(m) = npc_attack::release(
@@ -606,7 +607,7 @@ impl Room {
             }) {
                 continue;
             }
-            if let Event::Purchase(receipt) = ev {
+            if let Event::Item(ItemEvent::Purchase(receipt)) = ev {
                 if legacy_aral && newly_declared.contains(&receipt.actor) {
                     continue;
                 }
@@ -622,7 +623,7 @@ impl Room {
                 }
                 continue;
             }
-            if let Event::GoldAward { id, amount } = ev {
+            if let Event::Progression(ProgressionEvent::GoldAward { id, amount }) = ev {
                 if legacy_aral && newly_declared.contains(id) {
                     continue;
                 }
@@ -631,7 +632,7 @@ impl Room {
                 }
                 continue;
             }
-            if let Event::Move { id, position } = ev {
+            if let Event::Lifecycle(LifecycleEvent::Move { id, position }) = ev {
                 if !use_delta_moved && current.contains(id) {
                     out.push(Message::position(wire_id(*id), position.x, position.y));
                 }
@@ -641,7 +642,7 @@ impl Room {
                     current.contains(&actor)
                         || (frame.fallen.contains(&actor) && previous.contains(&actor))
                 });
-                if legacy_aral && let Event::Death { id, .. } = ev {
+                if legacy_aral && let Event::Lifecycle(LifecycleEvent::Death { id, .. }) = ev {
                     let death_sent = out.len() != before;
                     if death_sent {
                         guard_deaths.extend(self.world.aral_structure_slot(*id));

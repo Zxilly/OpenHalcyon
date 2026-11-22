@@ -1,4 +1,6 @@
 //! Lorelai's native point and allied-hero casts. See lorelai.md for evidence and tuning.
+
+use crate::HeroAbilityEvent;
 use crate::ecs::score::DamageSchool;
 use crate::{AbilitySlot, CastTarget, Command, Event, Kind, Position, Room, TICK_HZ};
 use halcyon_data::EntityTemplate;
@@ -220,11 +222,14 @@ impl Room<'_> {
                 if !empowered && id != owner && self.entities.status(i).barrier <= 0. {
                     let instance = self.state.next_id;
                     self.state.next_id += 1;
-                    events.push(Event::WaterwallApplied {
-                        source: owner,
-                        target: id,
-                        id: instance,
-                    });
+                    events.push(
+                        HeroAbilityEvent::WaterwallApplied {
+                            source: owner,
+                            target: id,
+                            id: instance,
+                        }
+                        .into(),
+                    );
                 }
                 {
                     let s = self.entities.status_mut(i);
@@ -365,6 +370,8 @@ impl crate::combat::persistent_spells::TimedSpell for Water {
 
 #[cfg(test)]
 mod tests {
+    use crate::{CombatEvent, HeroAbilityEvent};
+
     use super::*;
     use crate::World;
     fn setup() -> World {
@@ -391,7 +398,7 @@ mod tests {
         assert!(
             w.step()
                 .iter()
-                .any(|e| matches!(e, Event::Cast { source: 1, .. }))
+                .any(|e| matches!(e, Event::Combat(CombatEvent::Cast { source: 1, .. })))
         );
     }
     #[test]
@@ -484,14 +491,14 @@ mod tests {
                 .position(|e| {
                     matches!(
                         e,
-                        Event::Cast {
+                        Event::Combat(CombatEvent::Cast {
                             slot: AbilitySlot::C,
                             ..
-                        }
+                        })
                     )
                 })
                 .unwrap();
-            let applied=events.iter().position(|e|matches!(e,Event::WaterwallApplied{source:1,target:t,id} if *t==target && *id==before));
+            let applied=events.iter().position(|e|matches!(e,Event::HeroAbility(HeroAbilityEvent::WaterwallApplied{source:1,target:t,id}) if *t==target && *id==before));
             assert_eq!(applied.is_some(), expected);
             assert!(applied.is_none_or(|i| i > release));
             assert_eq!(w.next_id, before + u32::from(expected));

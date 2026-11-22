@@ -4,6 +4,7 @@
 //! traps, segment ring arenas, dashes/blinks, knockbacks/bounces, buffs/barriers,
 //! healing pulses, CC statuses/flyouts, cooldowns, charges, recasts, and form swaps.
 
+use halcyon_sim::{CombatEvent, LifecycleEvent};
 use std::collections::{BTreeMap, BTreeSet};
 
 use halcyon_data::{
@@ -1373,7 +1374,7 @@ pub(crate) fn on_cancel(room: &mut Room, caster_id: u32) {
 pub(crate) fn on_combat_event(room: &mut Room, event: &Event) {
     let tick = room.world.tick;
     match *event {
-        Event::Move { id, position } => {
+        Event::Lifecycle(LifecycleEvent::Move { id, position }) => {
             with_tracker(room, |tracker| {
                 if let Some(prev) = tracker.last_pos.insert(id, position) {
                     let dx = position.x - prev.x;
@@ -1385,7 +1386,7 @@ pub(crate) fn on_combat_event(room: &mut Room, event: &Event) {
                 }
             });
         }
-        Event::Damage { source, target, .. } => {
+        Event::Combat(CombatEvent::Damage { source, target, .. }) => {
             let Some(src_ent) = room.world.entities.iter_views().find(|e| e.id == source) else {
                 return;
             };
@@ -1454,12 +1455,12 @@ pub(crate) fn on_combat_event(room: &mut Room, event: &Event) {
             });
             deliver_hero_batch(room, source, Some(target), &batch);
         }
-        Event::Heal {
+        Event::Combat(CombatEvent::Heal {
             source,
             target,
             amount,
             ..
-        } => {
+        }) => {
             if amount < 1.0 {
                 return;
             }
@@ -1485,7 +1486,7 @@ pub(crate) fn on_combat_event(room: &mut Room, event: &Event) {
             );
             deliver_hero_batch(room, source, Some(target), &[m]);
         }
-        Event::Death { id, .. } => {
+        Event::Lifecycle(LifecycleEvent::Death { id, .. }) => {
             let mut batch = Vec::new();
             with_tracker(room, |tracker| {
                 let mut keep_buffs = Vec::with_capacity(tracker.buffs.len());

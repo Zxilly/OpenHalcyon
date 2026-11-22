@@ -1,5 +1,6 @@
 use crate::BasicItem;
 use crate::Event;
+use crate::ItemEvent;
 use crate::Kind;
 use crate::Room;
 use crate::TICK_HZ;
@@ -81,12 +82,15 @@ impl Room<'_> {
             effect: first_effect + 1,
         });
         self.entities.sync_shield_state(i, tick);
-        self.state.pending_item_events.push(Event::ReflexActivated {
-            actor: actor_id,
-            item: instance,
-            first_effect,
-            barrier,
-        });
+        self.state.pending_item_events.push(
+            ItemEvent::ReflexActivated {
+                actor: actor_id,
+                item: instance,
+                first_effect,
+                barrier,
+            }
+            .into(),
+        );
         Ok(())
     }
 }
@@ -108,10 +112,13 @@ pub(crate) fn advance(
             status.reflex = None;
             expired = true;
             if hp > 0. && block.effect != 0 {
-                events.push(Event::ReflexExpired {
-                    actor: id,
-                    effect: block.effect,
-                });
+                events.push(
+                    ItemEvent::ReflexExpired {
+                        actor: id,
+                        effect: block.effect,
+                    }
+                    .into(),
+                );
             }
         }
     }
@@ -122,6 +129,8 @@ pub(crate) fn advance(
 
 #[cfg(test)]
 mod tests {
+    use crate::{CombatEvent, ItemEvent};
+
     use super::*;
 
     use crate::AbilitySlot;
@@ -165,7 +174,7 @@ mod tests {
                 let events = w.step();
                 if events
                     .iter()
-                    .any(|e| matches!(e, Event::Cast { source: 2, .. }))
+                    .any(|e| matches!(e, Event::Combat(CombatEvent::Cast { source: 2, .. })))
                 {
                     landed = true;
                     break;
@@ -202,15 +211,15 @@ mod tests {
         for _ in 0..31 {
             for e in world.step() {
                 match e {
-                    Event::ReflexActivated {
+                    Event::Item(ItemEvent::ReflexActivated {
                         first_effect,
                         barrier,
                         ..
-                    } => {
+                    }) => {
                         assert_eq!(barrier, 100. + f32::from(rank - 1) * (500. / 11.));
                         starts = first_effect + 1;
                     }
-                    Event::ReflexExpired { effect, .. } => ends.push(effect),
+                    Event::Item(ItemEvent::ReflexExpired { effect, .. }) => ends.push(effect),
                     _ => {}
                 }
             }

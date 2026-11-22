@@ -2,6 +2,7 @@ use super::*;
 use crate::host::manager::Rooms;
 use crate::{Message, Opcode, RoomPhase, transport::Delivery};
 use halcyon_protocol::{CampVisibilityState, Fields};
+use halcyon_sim::ObjectiveEvent;
 use halcyon_sim::{BasicItem, Command, Event, map_5v5};
 use halcyon_types::{MatchHost, Reservation};
 use std::sync::Arc;
@@ -553,11 +554,12 @@ fn postgame_statistics_048d_populates_blackclaw_and_ghostwing_captures() {
     world.command(2, Command::Attack(gw_id)).unwrap();
     let mut captured_gw = false;
     for _ in 0..600 {
-        if world
-            .step()
-            .iter()
-            .any(|e| matches!(e, Event::GhostwingCaptured { team: 0 }))
-        {
+        if world.step().iter().any(|e| {
+            matches!(
+                e,
+                Event::Objective(ObjectiveEvent::GhostwingCaptured { team: 0 })
+            )
+        }) {
             captured_gw = true;
             break;
         }
@@ -583,11 +585,12 @@ fn postgame_statistics_048d_populates_blackclaw_and_ghostwing_captures() {
     world.command(2, Command::Attack(bc_id)).unwrap();
     let mut captured_bc = false;
     for _ in 0..1200 {
-        if world
-            .step()
-            .iter()
-            .any(|e| matches!(e, Event::BlackclawCaptured { team: 0 }))
-        {
+        if world.step().iter().any(|e| {
+            matches!(
+                e,
+                Event::Objective(ObjectiveEvent::BlackclawCaptured { team: 0 })
+            )
+        }) {
             captured_bc = true;
             break;
         }

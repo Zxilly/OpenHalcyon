@@ -1,7 +1,7 @@
 use crate::AralStarter;
 use crate::BasicItem;
 use crate::Entity;
-use crate::Event;
+use crate::ItemEvent;
 use crate::Kind;
 use crate::Position;
 use crate::Room;
@@ -417,7 +417,7 @@ impl Room<'_> {
         let handle = self.entities.ecs.spawn(device).id();
         self.vision_device_ids.push(handle);
         self.pending_item_events
-            .push(Event::VisionDeployed { device, instance });
+            .push(ItemEvent::VisionDeployed { device, instance }.into());
         Ok(())
     }
     pub(crate) fn hit_device(&mut self, i: usize, id: u32) -> Result<(), &'static str> {

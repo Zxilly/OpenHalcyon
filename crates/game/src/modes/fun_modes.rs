@@ -7,6 +7,7 @@ use halcyon_data::GameData;
 use halcyon_protocol::RecommendedBuildPath;
 use halcyon_protocol::ce::{KnownQueue, NativeMode};
 use halcyon_sim::{BasicItem, Event, Kind, Position, TICK_HZ, World};
+use halcyon_sim::{ItemEvent, LifecycleEvent};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -223,7 +224,7 @@ impl TutorialState {
         }
         for ev in events {
             match ev {
-                Event::Death { id, killer } if *killer == hero.id => {
+                Event::Lifecycle(LifecycleEvent::Death { id, killer }) if *killer == hero.id => {
                     if let Some(victim) = world.entities.iter().find(|e| e.id == *id) {
                         if matches!(victim.kind, Kind::Tower | Kind::Crystal) {
                             self.complete_checkpoint(TutorialCheckpoint::DestroyObjective);
@@ -234,7 +235,7 @@ impl TutorialState {
                         self.complete_checkpoint(TutorialCheckpoint::ClearFirstWave);
                     }
                 }
-                Event::Purchase(_) => {
+                Event::Item(ItemEvent::Purchase(_)) => {
                     self.complete_checkpoint(TutorialCheckpoint::PurchaseFirstItem);
                 }
                 _ => {}

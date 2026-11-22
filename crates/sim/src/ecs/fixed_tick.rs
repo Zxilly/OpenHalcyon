@@ -256,6 +256,8 @@ fn sync_visibility_and_shield_expirations(ecs: &mut Ecs) {
 
 #[cfg(test)]
 mod tests {
+    use crate::LifecycleEvent;
+
     use super::*;
     use crate::{Command, Position, World};
 
@@ -282,7 +284,7 @@ mod tests {
             let deaths: Vec<_> = events
                 .iter()
                 .filter_map(|e| match e {
-                    Event::Death { id, killer } => Some((*id, *killer)),
+                    Event::Lifecycle(LifecycleEvent::Death { id, killer }) => Some((*id, *killer)),
                     _ => None,
                 })
                 .collect();
@@ -355,7 +357,7 @@ mod tests {
         let decisions_after: u64 = diag.heroes().values().map(|h| h.decisions).sum();
 
         assert_eq!(room.winner, Some(0));
-        assert!(events.contains(&Event::End { winner: 0 }));
+        assert!(events.contains(&Event::Lifecycle(LifecycleEvent::End { winner: 0 })));
         assert_eq!(decisions_after, decisions_before);
         // `remove_defeated_units` is gated on `contested`, so the defeated minion remains uncollected.
         assert!(room.index(defeated_minion).is_some());

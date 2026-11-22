@@ -461,6 +461,8 @@ impl ChillWinds {
 
 #[cfg(test)]
 mod tests {
+    use crate::{CombatEvent, HeroAbilityEvent, ProgressionEvent};
+
     use super::*;
     use crate::{AbilitySlot, CastTarget, Command, Event, Position, World};
     use std::num::NonZeroU8;
@@ -552,7 +554,7 @@ mod tests {
         w.command(1, Command::Attack(2)).unwrap();
         let first: Vec<_> = (0..4).flat_map(|_| w.step()).collect();
         assert!(first.iter().any(
-            |event| matches!(event,Event::Damage{source:1,target:2,amount,..} if *amount==75.)
+            |event| matches!(event,Event::Combat(CombatEvent::Damage{source:1,target:2,amount,..}) if *amount==75.)
         ));
         assert_eq!(w.entities.status(1).stun_until, 19);
         assert_eq!(
@@ -570,18 +572,18 @@ mod tests {
         let next: Vec<_> = (0..30).flat_map(|_| w.step()).collect();
         assert!(next.iter().any(|e| matches!(
             e,
-            Event::Attack {
+            Event::Combat(CombatEvent::Attack {
                 source: 1,
                 target: 2
-            }
+            })
         )));
         assert!(!next.iter().any(|e| matches!(
             e,
-            Event::Damage {
+            Event::Combat(CombatEvent::Damage {
                 source: 1,
                 amount,
                 ..
-            } if *amount==75.
+            }) if *amount==75.
         )));
     }
 
@@ -669,19 +671,21 @@ mod tests {
         w.tick = 1;
         let mut events = Vec::new();
         w.advance_cast(0, &mut events);
-        assert!(events.contains(&Event::ChillWinds {
-            source: 1,
-            position: origin,
-            heading: Some(0.)
-        }));
+        assert!(
+            events.contains(&Event::HeroAbility(HeroAbilityEvent::ChillWinds {
+                source: 1,
+                position: origin,
+                heading: Some(0.)
+            }))
+        );
         assert_eq!(w.entities.energy(0), energy - 65.);
         assert_eq!(w.entities.cooldown(0)[1], 231);
         for (id, expected) in [(2, 124.75), (minion, 62.375)] {
-            assert!(events.iter().any(|e|matches!(e,Event::Damage{target,amount,effect:crate::ImpactEffect::ChillWinds,..} if *target==id && *amount==expected)));
+            assert!(events.iter().any(|e|matches!(e,Event::Combat(CombatEvent::Damage{target,amount,effect:crate::ImpactEffect::ChillWinds,..}) if *target==id && *amount==expected)));
             assert!(
                 events
                     .iter()
-                    .any(|e| matches!(e,Event::ChillWindsRoot{target,..} if *target==id))
+                    .any(|e| matches!(e,Event::HeroAbility(HeroAbilityEvent::ChillWindsRoot{target,..}) if *target==id))
             );
         }
         w.command(2, Command::Learn(AbilitySlot::A)).unwrap();
@@ -725,11 +729,11 @@ mod tests {
         w.tick = 2;
         let mut events = Vec::new();
         w.advance_cast(0, &mut events);
-        assert!(events.contains(&Event::Cast {
+        assert!(events.contains(&Event::Combat(CombatEvent::Cast {
             source: 1,
             slot: AbilitySlot::A,
             target: CastTarget::Point(p)
-        }));
+        })));
         for (tick, hero_dmg, minion_dmg) in
             [(9, 0., 0.), (10, 80., 40.), (29, 0., 0.), (30, 120., 60.)]
         {
@@ -740,7 +744,7 @@ mod tests {
                 events
                     .iter()
                     .filter_map(|e| {
-                        if let Event::Damage { target, amount, .. } = e
+                        if let Event::Combat(CombatEvent::Damage { target, amount, .. }) = e
                             && *target == id
                         {
                             Some(*amount)
@@ -818,12 +822,12 @@ mod tests {
             let hits: Vec<_> = events
                 .iter()
                 .filter_map(|e| match e {
-                    Event::Damage {
+                    Event::Combat(CombatEvent::Damage {
                         source: 1,
                         target: id,
                         amount,
                         ..
-                    } if *id == target => Some(*amount),
+                    }) if *id == target => Some(*amount),
                     _ => None,
                 })
                 .collect();
@@ -857,11 +861,18 @@ mod tests {
                 crate::ecs::score::DamageSchool::True,
                 &mut events,
             );
-            assert!(events.contains(&Event::GoldAward {
-                id: 1,
-                amount: gold
-            }));
-            assert!(events.contains(&Event::XpGain { id: 1, amount: xp }));
+            assert!(
+                events.contains(&Event::Progression(ProgressionEvent::GoldAward {
+                    id: 1,
+                    amount: gold
+                }))
+            );
+            assert!(
+                events.contains(&Event::Progression(ProgressionEvent::XpGain {
+                    id: 1,
+                    amount: xp
+                }))
+            );
         }
     }
 
@@ -950,12 +961,12 @@ mod tests {
         let hits: Vec<_> = events
             .iter()
             .filter_map(|e| match e {
-                Event::Damage {
+                Event::Combat(CombatEvent::Damage {
                     source: 1,
                     target: 2,
                     amount,
                     ..
-                } => Some(*amount),
+                }) => Some(*amount),
                 _ => None,
             })
             .collect();

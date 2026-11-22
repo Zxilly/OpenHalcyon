@@ -1,6 +1,8 @@
 //! Initial structure effects observed on pristine native maps.
+
 use crate::{Batch, Message, Opcode};
 use halcyon_protocol::{BuffApplication, BuffExtras, BuffPrefix, Fields, SoloStructure};
+use halcyon_sim::LifecycleEvent;
 
 const MAP_SOURCE: u32 = u32::MAX;
 const MAP_STRUCTURE_EFFECT: u16 = 205;
@@ -145,7 +147,7 @@ impl SoloSnapshot {
     pub fn observe(&mut self, events: &[halcyon_sim::Event]) {
         if self.started {
             for event in events {
-                if let halcyon_sim::Event::Death { id, .. } = event
+                if let halcyon_sim::Event::Lifecycle(LifecycleEvent::Death { id, .. }) = event
                     && let Some(structure) = id.checked_add(1499).and_then(SoloStructure::at_actor)
                 {
                     self.lost_slots |= 1_u64 << structure.slot();
@@ -261,6 +263,8 @@ pub(crate) fn recordable(message: &Message) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use halcyon_sim::LifecycleEvent;
+
     use super::*;
     use sha2::{Digest, Sha256};
 
@@ -276,7 +280,10 @@ mod tests {
         current.append(&mut b);
         assert_eq!(b, declarations);
         current.start();
-        current.observe(&[halcyon_sim::Event::Death { id: 1, killer: 2 }]);
+        current.observe(&[halcyon_sim::Event::Lifecycle(LifecycleEvent::Death {
+            id: 1,
+            killer: 2,
+        })]);
         current.append(&mut b);
         let effects = &b[declarations.len()..];
         assert_eq!(effects.len(), 98);
@@ -291,10 +298,10 @@ mod tests {
         );
         for actor in [2005_u32, 2008] {
             let mut after_loss = current;
-            after_loss.observe(&[halcyon_sim::Event::Death {
+            after_loss.observe(&[halcyon_sim::Event::Lifecycle(LifecycleEvent::Death {
                 id: actor - 1499,
                 killer: 1,
-            }]);
+            })]);
             after_loss.observe(&[]);
             // Even a later declaration for a rebuilt node cannot revive its old instances.
             let mut b = declarations.clone();

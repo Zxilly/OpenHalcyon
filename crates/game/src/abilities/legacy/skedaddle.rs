@@ -4,20 +4,21 @@ use crate::{Message, Room};
 use halcyon_data::EntityTemplate;
 use halcyon_protocol::{BuffApplication, BuffPrefix, CooldownMode, Flyout, FlyoutText};
 use halcyon_sim::Event;
+use halcyon_sim::HeroAbilityEvent;
 
 const BUCKSHOT_BONANZA: u32 = 0x35421f5b;
 const SELF_CLEANSE: u16 = 806;
 const ACTIVE_SPEED: u16 = 813;
 
 pub(crate) fn publish(room: &mut Room, event: &Event) {
-    let Event::Skedaddle {
+    let Event::HeroAbility(HeroAbilityEvent::Skedaddle {
         source,
         immunity_instance,
         speed_instance,
         immunity_seconds,
         speed_seconds,
         talent_reset,
-    } = *event
+    }) = *event
     else {
         return;
     };
@@ -119,6 +120,8 @@ pub(crate) fn recordable(m: &Message) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use halcyon_sim::HeroAbilityEvent;
+
     use super::*;
 
     #[test]
@@ -191,14 +194,14 @@ mod tests {
             room.scene_views[i].declarations(std::slice::from_ref(&caster));
         }
         let enemy = usize::from(room.world.entities[2].team);
-        let event = Event::Skedaddle {
+        let event = Event::HeroAbility(HeroAbilityEvent::Skedaddle {
             source: 1,
             immunity_instance: 700,
             speed_instance: 701,
             immunity_seconds: 0.5,
             speed_seconds: 2.2,
             talent_reset: true,
-        };
+        });
         crate::abilities::publish_before_impacts(&mut room, std::slice::from_ref(&event));
         assert!(streams.iter_mut().all(|rx| rx.try_recv().is_err()));
         room.visible[enemy].insert(1);

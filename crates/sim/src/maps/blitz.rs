@@ -10,6 +10,7 @@ use crate::ecs::world::Stats;
 use crate::maps::fold_3v3::{
     FIRST_DYNAMIC_ACTOR, FIRST_STATIC_ACTOR, GOLD_MINE_POS, KRAKEN_POS, MINION_MINE_POSITIONS,
 };
+use crate::{LifecycleEvent, ObjectiveEvent, ProgressionEvent};
 use halcyon_data::EntityTemplate;
 use halcyon_data::GameData;
 use serde::Deserialize;
@@ -578,7 +579,7 @@ impl Room<'_> {
             return;
         }
         if tick == BLITZ_PREP_TICKS {
-            events.push(Event::BlitzPrepEnded);
+            events.push(ObjectiveEvent::BlitzPrepEnded.into());
             return;
         }
         if blitz.remaining_ticks == 0 {
@@ -590,10 +591,10 @@ impl Room<'_> {
             if a != b {
                 let winner = u8::from(b > a);
                 self.state.winner = Some(winner);
-                events.push(Event::End { winner });
+                events.push(LifecycleEvent::End { winner }.into());
             } else if !blitz.sudden_death {
                 blitz.sudden_death = true;
-                events.push(Event::BlitzSuddenDeath);
+                events.push(ObjectiveEvent::BlitzSuddenDeath.into());
             }
         }
     }
@@ -650,7 +651,7 @@ impl Room<'_> {
                 self.entities.set_level(spawned_idx, level);
                 obj.entity_id = Some(id);
                 obj.last_combat_tick = tick;
-                events.push(Event::Spawn { id });
+                events.push(LifecycleEvent::Spawn { id }.into());
             }
         }
         self.state.blitz = Some(blitz);
@@ -682,16 +683,19 @@ impl Room<'_> {
         let target_points = blitz.target_points;
         let sudden_death = blitz.sudden_death;
         let [a, b] = blitz.team_points;
-        events.push(Event::BlitzPoints {
-            team,
-            points,
-            source,
-            target,
-            total,
-        });
+        events.push(
+            ObjectiveEvent::BlitzPoints {
+                team,
+                points,
+                source,
+                target,
+                total,
+            }
+            .into(),
+        );
         if (total >= target_points || (sudden_death && a != b)) && self.state.winner.is_none() {
             self.state.winner = Some(team);
-            events.push(Event::End { winner: team });
+            events.push(LifecycleEvent::End { winner: team }.into());
         }
     }
 
@@ -752,10 +756,13 @@ impl Room<'_> {
                         self.state.scores[(hid - 1) as usize]
                             .gold_income
                             .lane_proximity_awards += u64::from(per_hero);
-                        events.push(Event::GoldAward {
-                            id: hid,
-                            amount: per_hero,
-                        });
+                        events.push(
+                            ProgressionEvent::GoldAward {
+                                id: hid,
+                                amount: per_hero,
+                            }
+                            .into(),
+                        );
                     }
                 }
             }
@@ -767,6 +774,8 @@ impl Room<'_> {
 
 #[cfg(test)]
 mod tests {
+    use crate::{LifecycleEvent, ObjectiveEvent};
+
     use super::*;
 
     use crate::BasicItem;
@@ -843,7 +852,7 @@ mod tests {
         w.hurt(1, 0, g_idx, 10_000.0, DamageSchool::True, &mut ev);
         assert_eq!(w.blitz_state().unwrap().team_points, [15, 0]);
         assert_eq!(w.winner, Some(0));
-        assert!(ev.contains(&Event::End { winner: 0 }));
+        assert!(ev.contains(&Event::Lifecycle(LifecycleEvent::End { winner: 0 })));
     }
 
     #[test]
@@ -858,7 +867,7 @@ mod tests {
         w.state.blitz.as_mut().unwrap().remaining_ticks = 1;
         let events = w.step();
         assert_eq!(w.winner, Some(0));
-        assert!(events.contains(&Event::End { winner: 0 }));
+        assert!(events.contains(&Event::Lifecycle(LifecycleEvent::End { winner: 0 })));
 
         // Case 2: Tied at 5:00 triggers sudden death, then next point wins.
         let mut w2 = blitz_world();
@@ -867,13 +876,13 @@ mod tests {
         let sd_events = w2.step();
         assert!(w2.winner.is_none());
         assert!(w2.blitz_state().unwrap().sudden_death);
-        assert!(sd_events.contains(&Event::BlitzSuddenDeath));
+        assert!(sd_events.contains(&Event::Objective(ObjectiveEvent::BlitzSuddenDeath)));
 
         w2.entities.set_hp(0, 1.0);
         let mut kill_ev = Vec::new();
         w2.hurt(2, 1, 0, 100.0, DamageSchool::True, &mut kill_ev);
         assert_eq!(w2.winner, Some(1));
-        assert!(kill_ev.contains(&Event::End { winner: 1 }));
+        assert!(kill_ev.contains(&Event::Lifecycle(LifecycleEvent::End { winner: 1 })));
     }
 
     #[test]
@@ -1087,7 +1096,7 @@ mod tests {
             let events = w.step();
             prep_ended_count += events
                 .iter()
-                .filter(|e| matches!(e, Event::BlitzPrepEnded))
+                .filter(|e| matches!(e, Event::Objective(ObjectiveEvent::BlitzPrepEnded)))
                 .count();
         }
         assert_eq!(prep_ended_count, 0);
@@ -1106,7 +1115,7 @@ mod tests {
         let unlock_events = w.step();
         prep_ended_count += unlock_events
             .iter()
-            .filter(|e| matches!(e, Event::BlitzPrepEnded))
+            .filter(|e| matches!(e, Event::Objective(ObjectiveEvent::BlitzPrepEnded)))
             .count();
         assert_eq!(prep_ended_count, 1);
         assert!(!w.blitz_prep_active());

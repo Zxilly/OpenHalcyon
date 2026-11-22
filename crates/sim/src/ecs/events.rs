@@ -1,0 +1,382 @@
+//! Ordered simulation events emitted during a room tick.
+use crate::{
+    AbilitySlot, BasicItem, CastTarget, ImpactEffect, ItemSale, ItemTarget, KickKind, Position,
+    Purchase, VisionDevice,
+};
+use serde::{Deserialize, Serialize};
+
+/// The domain wrapper is transparent on the wire to preserve existing replay traces.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Event {
+    Combat(CombatEvent),
+    Lifecycle(LifecycleEvent),
+    Progression(ProgressionEvent),
+    Item(ItemEvent),
+    Objective(ObjectiveEvent),
+    HeroAbility(HeroAbilityEvent),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum CombatEvent {
+    BasicTargetChanged {
+        actor: u32,
+        target: u32,
+    },
+    Attack {
+        source: u32,
+        target: u32,
+    },
+    /// A native NPC projectile has launched and now owns a pending impact.
+    NpcProjectile {
+        id: u32,
+        source: u32,
+        target: u32,
+    },
+    Damage {
+        #[serde(default)]
+        effect: ImpactEffect,
+        source: u32,
+        target: u32,
+        amount: f32,
+        hp: f32,
+    },
+    Heal {
+        source: u32,
+        target: u32,
+        amount: f32,
+        hp: f32,
+    },
+    Cast {
+        source: u32,
+        slot: AbilitySlot,
+        target: CastTarget,
+    },
+}
+
+impl From<CombatEvent> for Event {
+    fn from(event: CombatEvent) -> Self {
+        Self::Combat(event)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum LifecycleEvent {
+    Spawn {
+        id: u32,
+    },
+    Move {
+        id: u32,
+        position: Position,
+    },
+    /// Legal navigation segment taken by a native Solo bot hero.
+    SoloBotPath {
+        id: u32,
+        waypoint: Position,
+        goal: Position,
+        target: Option<u32>,
+    },
+    Death {
+        id: u32,
+        killer: u32,
+    },
+    /// Native ARAL presentation only. The hero is still dead.
+    RespawnApproach {
+        id: u32,
+        team: u8,
+        home: Position,
+    },
+    /// A previously dead hero has returned to its home position.
+    Respawn {
+        id: u32,
+        position: Position,
+    },
+    RecallComplete {
+        id: u32,
+        position: Position,
+    },
+    RecallInterrupted {
+        id: u32,
+    },
+    End {
+        winner: u8,
+    },
+}
+
+impl From<LifecycleEvent> for Event {
+    fn from(event: LifecycleEvent) -> Self {
+        Self::Lifecycle(event)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ProgressionEvent {
+    GoldAward { id: u32, amount: u32 },
+    XpGain { id: u32, amount: f32 },
+    Level { id: u32, level: u8 },
+    Learned { source: u32, slot: AbilitySlot },
+}
+
+impl From<ProgressionEvent> for Event {
+    fn from(event: ProgressionEvent) -> Self {
+        Self::Progression(event)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ItemEvent {
+    Purchase(Purchase),
+    ItemSold(ItemSale),
+    VisionDeployed {
+        device: VisionDevice,
+        instance: u32,
+    },
+    InfusionApplied {
+        actor: u32,
+        item: u32,
+        effect: u32,
+        kind: BasicItem,
+        level: u8,
+        duration_ticks: u64,
+    },
+    InfusionReplaced {
+        actor: u32,
+        effect: u32,
+    },
+    InfusionLevel {
+        actor: u32,
+        effect: u32,
+        level: u8,
+    },
+    ReflexActivated {
+        actor: u32,
+        item: u32,
+        first_effect: u32,
+        barrier: f32,
+    },
+    ReflexExpired {
+        actor: u32,
+        effect: u32,
+    },
+    FlaskActivated {
+        actor: u32,
+        instance: u32,
+    },
+    ItemActivated {
+        actor: u32,
+        instance: u32,
+        kind: BasicItem,
+        target: ItemTarget,
+        cooldown_ticks: u64,
+    },
+    ItemCooldownUpdated {
+        actor: u32,
+        key: u32,
+        remaining_seconds: f32,
+    },
+}
+
+impl From<ItemEvent> for Event {
+    fn from(event: ItemEvent) -> Self {
+        Self::Item(event)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ObjectiveEvent {
+    ObjectiveCaptured {
+        team: u8,
+        actor: u32,
+        gold: u32,
+    },
+    BlitzPoints {
+        team: u8,
+        points: u8,
+        source: u32,
+        target: u32,
+        total: u32,
+    },
+    BlitzSuddenDeath,
+    BlitzPrepEnded,
+    CampBuffApplied {
+        actor: u32,
+        source: u32,
+        template: u16,
+    },
+    GhostwingCaptured {
+        team: u8,
+    },
+    BlackclawCaptured {
+        team: u8,
+    },
+    BlackclawUnleashed {
+        id: u32,
+        team: u8,
+    },
+}
+
+impl From<ObjectiveEvent> for Event {
+    fn from(event: ObjectiveEvent) -> Self {
+        Self::Objective(event)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum HeroAbilityEvent {
+    RebootStarted {
+        actor: u32,
+        source: u32,
+        instance: u32,
+        cooldown_seconds: f32,
+    },
+    RebootRecovered {
+        actor: u32,
+        instance: u32,
+        cooldown_seconds: f32,
+        hp: f32,
+    },
+    Skedaddle {
+        source: u32,
+        immunity_instance: u32,
+        speed_instance: u32,
+        immunity_seconds: f32,
+        speed_seconds: f32,
+        talent_reset: bool,
+    },
+    AmaelLunge {
+        source: u32,
+        target: u32,
+        goal: Position,
+        speed: f32,
+    },
+    AmaelKick {
+        source: u32,
+        target: u32,
+        instance: u32,
+        kind: KickKind,
+    },
+    ChillWindsRoot {
+        source: u32,
+        target: u32,
+        instance: u32,
+    },
+    ChillWinds {
+        source: u32,
+        position: Position,
+        heading: Option<f32>,
+    },
+    /// An ARAL Ringo last hit armed the perk, or its next released basic consumed it.
+    DoubleDown {
+        source: u32,
+        instance: u32,
+        attack_target: Option<u32>,
+    },
+    MobileBulwarkStart {
+        source: u32,
+        anchor: u32,
+        position: Position,
+        heading: f32,
+    },
+    MobileBulwarkEnd {
+        source: u32,
+        anchor: u32,
+        position: Position,
+    },
+    TwisterDash {
+        source: u32,
+        goal: Position,
+        speed: f32,
+    },
+    WinterSpireProjectile {
+        source: u32,
+        id: u32,
+        point: Position,
+    },
+    ChakramLaunch {
+        source: u32,
+        id: u32,
+        origin: Position,
+        aim: Position,
+    },
+    ChakramCatch {
+        source: u32,
+        id: u32,
+        position: Position,
+    },
+    ChakramApplied {
+        source: u32,
+        id: u32,
+    },
+    WaterwallApplied {
+        source: u32,
+        target: u32,
+        id: u32,
+    },
+}
+
+impl From<HeroAbilityEvent> for Event {
+    fn from(event: HeroAbilityEvent) -> Self {
+        Self::HeroAbility(event)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn domain_events_round_trip_through_the_legacy_json_shape() {
+        let events: [Event; 6] = [
+            CombatEvent::Attack {
+                source: 1,
+                target: 2,
+            }
+            .into(),
+            LifecycleEvent::Spawn { id: 3 }.into(),
+            ProgressionEvent::GoldAward { id: 2, amount: 30 }.into(),
+            ItemEvent::ReflexExpired {
+                actor: 1,
+                effect: 42,
+            }
+            .into(),
+            ObjectiveEvent::BlitzSuddenDeath.into(),
+            HeroAbilityEvent::RebootRecovered {
+                actor: 1,
+                instance: 7,
+                cooldown_seconds: 1.,
+                hp: 40.,
+            }
+            .into(),
+        ];
+        let bytes = serde_json::to_vec(&events).unwrap();
+        let decoded: [Event; 6] = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(decoded, events);
+
+        #[derive(Serialize)]
+        enum LegacyEvent {
+            Damage {
+                source: u32,
+                target: u32,
+                amount: f32,
+                hp: f32,
+            },
+        }
+        let legacy = LegacyEvent::Damage {
+            source: 3,
+            target: 5,
+            amount: 13.,
+            hp: 2.,
+        };
+        let encoded = serde_json::to_vec(&legacy).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Event>(&encoded).unwrap(),
+            CombatEvent::Damage {
+                effect: ImpactEffect::Standard,
+                source: 3,
+                target: 5,
+                amount: 13.,
+                hp: 2.
+            }
+            .into(),
+        );
+    }
+}

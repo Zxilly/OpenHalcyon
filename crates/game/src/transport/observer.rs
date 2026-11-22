@@ -13,6 +13,7 @@ use halcyon_protocol::{
     Fields, MatchCipher, PauseCommand, SpectatorTimelineControl, WorldClockBody, parse_hello,
 };
 use halcyon_sim::Event;
+use halcyon_sim::{CombatEvent, HeroAbilityEvent, ItemEvent, LifecycleEvent, ProgressionEvent};
 use halcyon_types::{HostError, HostResult, SpectatorExit};
 use std::{
     collections::VecDeque,
@@ -649,12 +650,12 @@ impl Room {
         let spawned = |actor| {
             events
                 .iter()
-                .any(|e| matches!(e,Event::Spawn{id} if *id==actor))
+                .any(|e| matches!(e,Event::Lifecycle(LifecycleEvent::Spawn{id}) if *id==actor))
         };
         for (ev_idx, ev) in events.iter().enumerate() {
             let double_down_aral = aral
-                && matches!(*ev, Event::Attack { source, target } if events.iter().any(|e| {
-                    matches!(e, Event::DoubleDown { source: s, attack_target: Some(t), .. } if *s == source && *t == target)
+                && matches!(*ev, Event::Combat(CombatEvent::Attack { source, target }) if events.iter().any(|e| {
+                    matches!(e, Event::HeroAbility(HeroAbilityEvent::DoubleDown { source: s, attack_target: Some(t), .. }) if *s == source && *t == target)
                 }));
             if !double_down_aral
                 && let Some(m) = npc_attack::release(
@@ -672,10 +673,10 @@ impl Room {
                 continue;
             }
             match *ev {
-                Event::Move { id, position } => {
+                Event::Lifecycle(LifecycleEvent::Move { id, position }) => {
                     out.push(Message::position(wire_id(id), position.x, position.y))
                 }
-                Event::Spawn { id } => {
+                Event::Lifecycle(LifecycleEvent::Spawn { id }) => {
                     if let Some(e) = self.world.entities.iter_views().find(|e| e.id == id) {
                         let decl = point_move::full_spawn(
                             &self.world,
@@ -688,14 +689,14 @@ impl Room {
                         messages::append_inventory(&mut out, &self.world, e);
                     }
                 }
-                Event::Purchase(ref receipt) => {
+                Event::Item(ItemEvent::Purchase(ref receipt)) => {
                     let respawned = spawned(receipt.actor);
                     if aral && respawned {
                         continue;
                     }
                     messages::append_purchase(&mut out, &self.world, receipt, !respawned);
                 }
-                Event::GoldAward { id, amount } => {
+                Event::Progression(ProgressionEvent::GoldAward { id, amount }) => {
                     if aral && spawned(id) {
                         continue;
                     }
@@ -703,7 +704,7 @@ impl Room {
                 }
                 _ => {
                     messages::append_combat(&mut out, ev, |_| true);
-                    if aral && let Event::Death { id, .. } = ev {
+                    if aral && let Event::Lifecycle(LifecycleEvent::Death { id, .. }) = ev {
                         messages::append_respawn_timer(&mut out, &self.world, *id);
                     }
                 }
@@ -742,7 +743,7 @@ impl Room {
             }
             if matches!(o.scene, Some(tower_aggro::ObserverScene::Aral(_))) {
                 for ev in events {
-                    if let Event::Death { id, .. } = ev
+                    if let Event::Lifecycle(LifecycleEvent::Death { id, .. }) = ev
                         && let Some(slot) = self.world.aral_structure_slot(*id)
                     {
                         o.view.guard_death(slot, &mut batch);

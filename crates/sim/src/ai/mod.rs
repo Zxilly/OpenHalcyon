@@ -405,6 +405,8 @@ impl Room<'_> {
 
 #[cfg(test)]
 mod tests {
+    use crate::{CombatEvent, ItemEvent, LifecycleEvent};
+
     use super::*;
     use crate::BasicItem;
     use crate::Event;
@@ -527,16 +529,16 @@ mod tests {
             let mut saw_item = false;
             for _ in 0..20 {
                 for ev in w.step() {
-                    if matches!(ev, Event::Cast { source: 1, .. }) {
+                    if matches!(ev, Event::Combat(CombatEvent::Cast { source: 1, .. })) {
                         saw_cast = true;
                     }
                     if matches!(
                         ev,
-                        Event::ItemActivated {
+                        Event::Item(ItemEvent::ItemActivated {
                             actor: 1,
                             kind: BasicItem::Aegis,
                             ..
-                        }
+                        })
                     ) {
                         saw_item = true;
                     }
@@ -568,10 +570,12 @@ mod tests {
             {
                 recall_started = true;
             }
-            if events
-                .iter()
-                .any(|ev| matches!(ev, Event::RecallComplete { id: 1, .. }))
-            {
+            if events.iter().any(|ev| {
+                matches!(
+                    ev,
+                    Event::Lifecycle(LifecycleEvent::RecallComplete { id: 1, .. })
+                )
+            }) {
                 recall_completed = true;
                 break;
             }

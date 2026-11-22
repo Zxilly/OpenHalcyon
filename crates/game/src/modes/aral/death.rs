@@ -1,6 +1,8 @@
 //! Finish a witnessed death across ARAL and 5v5/3v3/Blitz after the presentation delay.
+
 use crate::replication::{Batch, messages::wire_id};
 use crate::{Message, Room, Seat, transport};
+use halcyon_sim::LifecycleEvent;
 use halcyon_sim::{Event, Kind, World};
 use tokio::sync::mpsc;
 
@@ -20,7 +22,7 @@ pub(crate) fn schedule(room: &mut Room, events: &[Event]) {
     let legacy = room.legacy_aral();
     let solo_scene = !legacy && room.solo_scene() && room.seats[0].control_world;
     for event in events {
-        let Event::Death { id, .. } = *event else {
+        let Event::Lifecycle(LifecycleEvent::Death { id, .. }) = *event else {
             continue;
         };
         let minion = match room.world.entities.binary_search_by_key(&id, |e| e.id) {
@@ -145,7 +147,7 @@ pub(crate) fn flush(room: &mut Room, now: u64) {
 
 pub(crate) fn publish_approaches(room: &mut Room, events: &[Event]) {
     for ev in events {
-        let Event::RespawnApproach { id, team, home } = *ev else {
+        let Event::Lifecycle(LifecycleEvent::RespawnApproach { id, team, home }) = *ev else {
             continue;
         };
         let height = if team == 0 { 1.3 } else { 1.5 };

@@ -195,6 +195,8 @@ impl crate::combat::persistent_spells::TimedSpell for Pulse {
 }
 #[cfg(test)]
 mod tests {
+    use crate::CombatEvent;
+
     use super::*;
     use crate::Position;
     use crate::World;
@@ -226,12 +228,12 @@ mod tests {
             let impacts: Vec<_> = events
                 .into_iter()
                 .filter_map(|e| match e {
-                    Event::Damage {
+                    Event::Combat(CombatEvent::Damage {
                         source,
                         target: 2,
                         amount,
                         ..
-                    } => Some((source, amount)),
+                    }) => Some((source, amount)),
                     _ => None,
                 })
                 .collect();
@@ -316,7 +318,7 @@ mod tests {
         w.command(1, Command::Attack(2)).unwrap();
         let more: Vec<_> = (0..14).flat_map(|_| w.step()).collect();
         assert!(more.iter().any(
-            |e| matches!(e,Event::Damage{source:1,target:2,amount,..} if (*amount-70.).abs()<0.01)
+            |e| matches!(e,Event::Combat(CombatEvent::Damage{source:1,target:2,amount,..}) if (*amount-70.).abs()<0.01)
         ));
     }
 }

@@ -6,6 +6,7 @@ use crate::ecs::world::{NAMES, Stats, base};
 #[cfg(test)]
 use crate::{AbilitySlot, BasicItem, CastTarget};
 use crate::{Command, Entity, Event, Kind, Position, Room, TICK_HZ, World};
+use crate::{LifecycleEvent, ProgressionEvent};
 use halcyon_data::{EntityTemplate, GameData};
 use serde::Serialize;
 
@@ -298,7 +299,7 @@ impl Room<'_> {
                 self.layout.wave(team, 0),
                 false,
             );
-            events.push(Event::Spawn { id });
+            events.push(LifecycleEvent::Spawn { id }.into());
         }
         if slot < 4 && !aram_mid_only {
             for team in 0..2 {
@@ -325,7 +326,7 @@ impl Room<'_> {
                     );
                     let last = self.entities.len() - 1;
                     self.entities.set_solo_side(last, side);
-                    events.push(Event::Spawn { id });
+                    events.push(LifecycleEvent::Spawn { id }.into());
                 }
             }
         }
@@ -981,10 +982,13 @@ impl Room<'_> {
             if bonus_gold > 0 {
                 let new_gold = self.entities.gold(i).saturating_add(bonus_gold);
                 self.entities.set_gold(i, new_gold);
-                events.push(Event::GoldAward {
-                    id: self.entities[i].id,
-                    amount: bonus_gold,
-                });
+                events.push(
+                    ProgressionEvent::GoldAward {
+                        id: self.entities[i].id,
+                        amount: bonus_gold,
+                    }
+                    .into(),
+                );
             }
             if bonus_xp > 0.0 {
                 self.award_xp(i, bonus_xp, &mut events);
@@ -996,6 +1000,8 @@ impl Room<'_> {
 
 #[cfg(test)]
 mod layout_tests {
+    use crate::{CombatEvent, LifecycleEvent, ProgressionEvent};
+
     use super::*;
 
     use crate::SOLO_CRYSTAL_START_INSTANCES;
@@ -1089,8 +1095,13 @@ mod layout_tests {
             assert!(!world.visible_index(0, i));
             world.tick = tick;
             world.hurt(1, 0, i, hp, score::DamageSchool::True, &mut events);
-            assert!(events.contains(&Event::Death { id, killer: 1 }));
-            assert!(events.contains(&Event::GoldAward { id: 1, amount: 300 }));
+            assert!(events.contains(&Event::Lifecycle(LifecycleEvent::Death { id, killer: 1 })));
+            assert!(
+                events.contains(&Event::Progression(ProgressionEvent::GoldAward {
+                    id: 1,
+                    amount: 300
+                }))
+            );
             assert_eq!(
                 world.team_scores()[0].first_enemy_outer_tower_kill_seconds,
                 (ty == 340).then_some(3.)
@@ -1112,7 +1123,7 @@ mod layout_tests {
             let spawns: Vec<_> = events
                 .iter()
                 .filter_map(|ev| {
-                    if let Event::Spawn { id } = ev {
+                    if let Event::Lifecycle(LifecycleEvent::Spawn { id }) = ev {
                         w.index(*id)
                             .filter(|&i| w.entities.solo_side(i) == 0)
                             .map(|_| *id)
@@ -1168,7 +1179,7 @@ mod layout_tests {
         while w.winner.is_none() && w.tick < 200_000 {
             let events = w.step();
             for event in &events {
-                if let Event::Attack { source, .. } = event
+                if let Event::Combat(CombatEvent::Attack { source, .. }) = event
                     && let Some(i) = w.index(*source)
                     && w.entities[i].kind == Kind::Tower
                 {
@@ -1183,9 +1194,11 @@ mod layout_tests {
                 let born: Vec<_> = events
                     .iter()
                     .filter_map(|ev| match ev {
-                        Event::Spawn { id } => w.index(*id).filter(|&i| {
-                            w.entities[i].kind == Kind::Minion && w.entities.solo_side(i) == 0
-                        }),
+                        Event::Lifecycle(LifecycleEvent::Spawn { id }) => {
+                            w.index(*id).filter(|&i| {
+                                w.entities[i].kind == Kind::Minion && w.entities.solo_side(i) == 0
+                            })
+                        }
                         _ => None,
                     })
                     .collect();
@@ -1308,7 +1321,7 @@ impl Room<'_> {
         let id = self.entities[i].id;
         if vitals.hp == 0. {
             self.entities.set_hp(i, vitals.max_hp);
-            events.push(Event::Spawn { id });
+            events.push(LifecycleEvent::Spawn { id }.into());
         } else {
             self.heal(id, i, vitals.max_hp, events);
         }
@@ -1317,6 +1330,8 @@ impl Room<'_> {
 
 #[cfg(test)]
 mod armory_tests {
+    use crate::{CombatEvent, LifecycleEvent};
+
     use super::*;
 
     #[test]
@@ -1355,7 +1370,10 @@ mod armory_tests {
             room.entities.set_hp(guard, 0.);
             room.hurt(source, team, node, 20., DamageSchool::True, &mut events);
             assert_eq!(room.entities.hp(node), 4330.);
-            assert!(matches!(events.as_slice(), [Event::Damage { .. }]));
+            assert!(matches!(
+                events.as_slice(),
+                [Event::Combat(CombatEvent::Damage { .. })]
+            ));
         }
     }
     #[test]
@@ -1410,7 +1428,10 @@ mod armory_tests {
                 &mut events,
             );
             assert_eq!(w.entities.hp(crystal), hp - 20.);
-            assert!(matches!(events.as_slice(), [Event::Damage { .. }]));
+            assert!(matches!(
+                events.as_slice(),
+                [Event::Combat(CombatEvent::Damage { .. })]
+            ));
             events.clear();
             let enemy = w
                 .entities
@@ -1457,7 +1478,7 @@ mod armory_tests {
         let fired = |events: &[Event]| {
             events
                 .iter()
-                .any(|event| matches!(event,Event::Attack{source,target:1} if *source == crystal))
+                .any(|event| matches!(event,Event::Combat(CombatEvent::Attack{source,target:1}) if *source == crystal))
         };
         for _ in 0..30 {
             assert!(!fired(&w.step()));
@@ -1474,12 +1495,12 @@ mod armory_tests {
                     post_events.extend(w.step());
                 }
                 assert!(post_events.iter().any(|event| {
-                    matches!(event, Event::NpcProjectile { source, target: 1, .. } if *source == crystal)
+                    matches!(event, Event::Combat(CombatEvent::NpcProjectile { source, target: 1, .. }) if *source == crystal)
                 }));
                 assert!(post_events.iter().any(|event| {
                     matches!(
                         event,
-                        Event::Damage { source, target: 1, amount, .. }
+                        Event::Combat(CombatEvent::Damage { source, target: 1, amount, .. })
                             if *source == crystal && (*amount - w.entities.max_hp(0) * 0.04).abs() < 0.01
                     )
                 }));
@@ -1548,7 +1569,10 @@ mod armory_tests {
         world.advance_armory(i, &mut events);
         assert_eq!(world.entities.hp(i), 4350.);
         assert_eq!(world.living_armories(1), 1);
-        assert_eq!(events.last(), Some(&Event::Spawn { id: 504 }));
+        assert_eq!(
+            events.last(),
+            Some(&Event::Lifecycle(LifecycleEvent::Spawn { id: 504 }))
+        );
     }
 
     #[test]
@@ -1666,6 +1690,8 @@ mod armory_tests {
 
 #[cfg(test)]
 mod phase_cost {
+    use crate::CombatEvent;
+
     use super::*;
     use std::{hint::black_box, time::Instant};
 
@@ -1755,7 +1781,7 @@ mod phase_cost {
         assert!(
             events
                 .iter()
-                .any(|e| matches!(e, Event::Damage { target, amount, .. } if *target == dummy_id && (*amount - 250.0).abs() < 0.01))
+                .any(|e| matches!(e, Event::Combat(CombatEvent::Damage { target, amount, .. }) if *target == dummy_id && (*amount - 250.0).abs() < 0.01))
         );
         w.practice_clear_dummies(&[dummy_id]);
         assert!(w.index(dummy_id).is_none());

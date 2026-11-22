@@ -11,6 +11,7 @@ use halcyon_protocol::{
     ProjectileAction, RequestPointAbilityBody, RequestTargetAbilityBody, RequestUpgradeAbilityBody,
     TeleportToBody, ZoneAction,
 };
+use halcyon_sim::CombatEvent;
 use halcyon_sim::{AbilitySlot, CastTarget, Event, ImpactEffect, Position};
 use halcyon_types::MatchHost;
 use tokio::sync::{mpsc, watch};
@@ -544,11 +545,11 @@ async fn projectiles_delayed_blasts_and_ardan_gauntlet_ring_complete_full_lifecy
         }
         catalog::publish_event(
             &mut room,
-            &Event::Cast {
+            &Event::Combat(CombatEvent::Cast {
                 source: ardan_id,
                 slot: AbilitySlot::C,
                 target: CastTarget::Point(Position { x: 14.0, y: 0.0 }),
-            },
+            }),
         );
     }
     let init0 = drain_deliveries(&mut rx0);
@@ -600,11 +601,11 @@ async fn projectiles_delayed_blasts_and_ardan_gauntlet_ring_complete_full_lifecy
         }
         catalog::publish_event(
             &mut room,
-            &Event::Cast {
+            &Event::Combat(CombatEvent::Cast {
                 source: baron_id,
                 slot: AbilitySlot::A,
                 target: CastTarget::Point(Position { x: 13.0, y: 0.0 }),
-            },
+            }),
         );
     }
     let b_cast = drain_deliveries(&mut brx0);
@@ -639,18 +640,18 @@ async fn projectiles_delayed_blasts_and_ardan_gauntlet_ring_complete_full_lifecy
             room.world.entities.set_ability_ranks(0, ranks);
         }
         let events = [
-            Event::Cast {
+            Event::Combat(CombatEvent::Cast {
                 source: gid,
                 slot: AbilitySlot::A,
                 target: CastTarget::Point(Position { x: 12.5, y: 0.0 }),
-            },
-            Event::Damage {
+            }),
+            Event::Combat(CombatEvent::Damage {
                 effect: ImpactEffect::Standard,
                 source: gid,
                 target: eid,
                 amount: 140.0,
                 hp: 2860.0,
-            },
+            }),
         ];
         crate::abilities::publish(&mut room, &events);
     }
@@ -795,11 +796,11 @@ async fn malene_dual_form_grace_resets_recasts_and_buff_timeouts_emit_typed_fram
         }
         catalog::publish_event(
             &mut room,
-            &Event::Cast {
+            &Event::Combat(CombatEvent::Cast {
                 source: gid,
                 slot: AbilitySlot::C,
                 target: CastTarget::Entity(aid),
-            },
+            }),
         );
     }
     let grace_msgs = drain_deliveries(&mut g_rx0);
@@ -828,11 +829,11 @@ async fn malene_dual_form_grace_resets_recasts_and_buff_timeouts_emit_typed_fram
         }
         catalog::publish_event(
             &mut room,
-            &Event::Cast {
+            &Event::Combat(CombatEvent::Cast {
                 source: aid,
                 slot: AbilitySlot::A,
                 target: CastTarget::Point(Position { x: 13.0, y: 0.0 }),
-            },
+            }),
         );
         let stage1 = drain_deliveries(&mut arx0);
         assert!(stage1.iter().any(|m| m.is(Opcode::FireDirectedProjectile)));
@@ -843,11 +844,11 @@ async fn malene_dual_form_grace_resets_recasts_and_buff_timeouts_emit_typed_fram
 
         catalog::publish_event(
             &mut room,
-            &Event::Cast {
+            &Event::Combat(CombatEvent::Cast {
                 source: aid,
                 slot: AbilitySlot::A,
                 target: CastTarget::Point(Position { x: 13.0, y: 0.0 }),
-            },
+            }),
         );
         let stage2 = drain_deliveries(&mut arx0);
         assert!(stage2.iter().any(|m| {
@@ -873,11 +874,11 @@ async fn malene_dual_form_grace_resets_recasts_and_buff_timeouts_emit_typed_fram
         }
         catalog::publish_event(
             &mut room,
-            &Event::Cast {
+            &Event::Combat(CombatEvent::Cast {
                 source: rid,
                 slot: AbilitySlot::B,
                 target: CastTarget::SelfCast,
-            },
+            }),
         );
     }
     let ringo_init = drain_deliveries(&mut rrx0);
@@ -914,18 +915,18 @@ async fn malene_dual_form_grace_resets_recasts_and_buff_timeouts_emit_typed_fram
         crate::abilities::publish(
             &mut room,
             &[
-                Event::Cast {
+                Event::Combat(CombatEvent::Cast {
                     source: aid,
                     slot: AbilitySlot::C,
                     target: CastTarget::Point(Position { x: 13.0, y: 0.0 }),
-                },
-                Event::Damage {
+                }),
+                Event::Combat(CombatEvent::Damage {
                     effect: ImpactEffect::Standard,
                     source: aid,
                     target: eid,
                     amount: 200.0,
                     hp: 2800.0,
-                },
+                }),
             ],
         );
     }
@@ -964,11 +965,11 @@ async fn unknown_witness_viewer_does_not_receive_projectiles_or_zones() {
             room.scene_views[1] = crate::replication::slots::tower_aggro::View::default();
             catalog::publish_event(
                 &mut room,
-                &Event::Cast {
+                &Event::Combat(CombatEvent::Cast {
                     source: cid,
                     slot,
                     target,
-                },
+                }),
             );
         }
         let caster_msgs = drain_deliveries(&mut rx0);
@@ -1012,11 +1013,11 @@ async fn pfx_hashes_are_genuine_cff0_and_yaw_rad_matches_aim_heading() {
         }
         catalog::publish_event(
             &mut room,
-            &Event::Cast {
+            &Event::Combat(CombatEvent::Cast {
                 source: cid,
                 slot: AbilitySlot::A,
                 target: CastTarget::Point(aim),
-            },
+            }),
         );
         (aim.y - origin.y).atan2(aim.x - origin.x)
     };
@@ -1045,12 +1046,12 @@ async fn pfx_hashes_are_genuine_cff0_and_yaw_rad_matches_aim_heading() {
         let ally = room.world.entities[1].id;
         crate::abilities::publish(
             &mut room,
-            &[Event::Heal {
+            &[Event::Combat(CombatEvent::Heal {
                 source: healer,
                 target: ally,
                 amount: 420.0,
                 hp: 1500.0,
-            }],
+            })],
         );
     }
     let heal_msgs = drain_deliveries(&mut rx0);
@@ -1080,11 +1081,11 @@ async fn pfx_hashes_are_genuine_cff0_and_yaw_rad_matches_aim_heading() {
         }
         catalog::publish_event(
             &mut room,
-            &Event::Cast {
+            &Event::Combat(CombatEvent::Cast {
                 source: sid,
                 slot: AbilitySlot::A,
                 target: CastTarget::Point(Position { x: 14.0, y: 2.0 }),
-            },
+            }),
         );
     }
     let silvernail_msgs = drain_deliveries(&mut srx0);

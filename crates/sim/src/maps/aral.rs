@@ -246,6 +246,8 @@ pub(crate) fn march_goal(team: u8, pos: Position, objective: Position) -> Positi
 
 #[cfg(test)]
 mod tests {
+    use crate::{CombatEvent, LifecycleEvent};
+
     use super::*;
 
     use crate::AbilitySlot;
@@ -314,7 +316,7 @@ mod tests {
         let mut rows = Vec::new();
         for _ in 0..39 * TICK_HZ {
             for ev in w.step() {
-                if let Event::Spawn { id } = ev
+                if let Event::Lifecycle(LifecycleEvent::Spawn { id }) = ev
                     && let Some(i) = w.index(id)
                 {
                     let pos = w.entities.position(i);
@@ -364,11 +366,11 @@ mod tests {
             .unwrap();
             assert!((0..5).flat_map(|_| w.step()).any(|e| matches!(
                 e,
-                Event::Cast {
+                Event::Combat(CombatEvent::Cast {
                     source: 1,
                     slot: AbilitySlot::B,
                     ..
-                }
+                })
             )));
         }
     }

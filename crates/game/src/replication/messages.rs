@@ -1,4 +1,5 @@
 //! CE server messages. Unidentified fields use zero defaults.
+
 use super::hero_progress;
 use crate::Pick;
 use halcyon_data::BotDifficulty;
@@ -10,6 +11,7 @@ use halcyon_protocol::{
     ce::{KnownQueue, NativeMode},
 };
 use halcyon_sim::{ActorReplicatedStats, ActorView, Kind, TICK_HZ, World};
+use halcyon_sim::{CombatEvent, LifecycleEvent, ProgressionEvent};
 use uuid::Uuid;
 
 pub(crate) const GUEST_HANDLE: &str = "Guest";
@@ -598,7 +600,7 @@ pub(crate) fn modifier(actor: u32, stat: halcyon_sim::NativeItemStat, value: f32
 /// may already have left the post-step visibility set.
 fn combat_event(event: &halcyon_sim::Event, visible: impl Fn(u32) -> bool) -> Option<Message> {
     use halcyon_sim::Event;
-    if let Event::Level { id, .. } = *event {
+    if let Event::Progression(ProgressionEvent::Level { id, .. }) = *event {
         if !visible(id) {
             return None;
         }
@@ -610,7 +612,7 @@ fn combat_event(event: &halcyon_sim::Event, visible: impl Fn(u32) -> bool) -> Op
             .encode_padded(),
         );
     }
-    if let Event::Respawn { id, position } = *event {
+    if let Event::Lifecycle(LifecycleEvent::Respawn { id, position }) = *event {
         if !visible(id) {
             return None;
         }
@@ -624,19 +626,19 @@ fn combat_event(event: &halcyon_sim::Event, visible: impl Fn(u32) -> bool) -> Op
         );
     }
     let (target, source, operand) = match *event {
-        Event::Damage {
+        Event::Combat(CombatEvent::Damage {
             source,
             target,
             amount,
             ..
-        } => (target, source, Some(-amount)),
-        Event::Heal {
+        }) => (target, source, Some(-amount)),
+        Event::Combat(CombatEvent::Heal {
             source,
             target,
             amount,
             ..
-        } => (target, source, Some(amount)),
-        Event::Death { id, killer } => (id, killer, None),
+        }) => (target, source, Some(amount)),
+        Event::Lifecycle(LifecycleEvent::Death { id, killer }) => (id, killer, None),
         _ => return None,
     };
     if !visible(target) || !visible(source) {
@@ -650,11 +652,11 @@ fn combat_event(event: &halcyon_sim::Event, visible: impl Fn(u32) -> bool) -> Op
         Some(value)
             if matches!(
                 event,
-                Event::Damage {
+                Event::Combat(CombatEvent::Damage {
                     effect: halcyon_sim::ImpactEffect::ChillWinds
                         | halcyon_sim::ImpactEffect::AmaelKick,
                     ..
-                }
+                })
             ) =>
         {
             Message::health_impact(target, source, value, 74, 1, 0)
@@ -673,7 +675,7 @@ pub(crate) fn append_combat(
         return;
     };
     out.push(message);
-    if let halcyon_sim::Event::Death { id, killer } = *event
+    if let halcyon_sim::Event::Lifecycle(LifecycleEvent::Death { id, killer }) = *event
         && (1..=10).contains(&id)
     {
         out.push(hero_counter(id, 42));
@@ -705,6 +707,8 @@ fn hero_counter(id: u32, stat: u8) -> Message {
 
 #[cfg(test)]
 mod combat_tests {
+    use halcyon_sim::{CombatEvent, LifecycleEvent, ProgressionEvent};
+
     use super::*;
     use halcyon_protocol::Fields;
     use halcyon_sim::Event;
@@ -808,7 +812,7 @@ mod combat_tests {
     fn each_visible_level_gain_uses_the_single_step_wire_operand() {
         let mut records = vec![];
         for level in [2, 3] {
-            let event = Event::Level { id: 4, level };
+            let event = Event::Progression(ProgressionEvent::Level { id: 4, level });
             append_combat(&mut records, &event, |_| false);
             append_combat(&mut records, &event, |id| id == 4);
         }
@@ -831,14 +835,22 @@ mod combat_tests {
     fn respawn_uses_the_authoritative_actor_and_spawn_point_inside_vision() {
         let p = halcyon_sim::Position { x: 31.25, y: -4.5 };
         let mut records = vec![];
-        append_combat(&mut records, &Event::Spawn { id: 4 }, |_| true);
-        append_combat(&mut records, &Event::Respawn { id: 4, position: p }, |_| {
-            false
-        });
+        append_combat(
+            &mut records,
+            &Event::Lifecycle(LifecycleEvent::Spawn { id: 4 }),
+            |_| true,
+        );
+        append_combat(
+            &mut records,
+            &Event::Lifecycle(LifecycleEvent::Respawn { id: 4, position: p }),
+            |_| false,
+        );
         assert!(records.is_empty());
-        append_combat(&mut records, &Event::Respawn { id: 4, position: p }, |id| {
-            id == 4
-        });
+        append_combat(
+            &mut records,
+            &Event::Lifecycle(LifecycleEvent::Respawn { id: 4, position: p }),
+            |id| id == 4,
+        );
         assert_eq!(records.len(), 1);
         assert_eq!(
             records[0].fields().unwrap(),
@@ -853,7 +865,7 @@ mod combat_tests {
     #[test]
     fn visible_hero_death_adds_the_authoritative_counters_once() {
         let mut out = vec![];
-        let hero = Event::Death { id: 3, killer: 7 };
+        let hero = Event::Lifecycle(LifecycleEvent::Death { id: 3, killer: 7 });
         append_combat(&mut out, &hero, |id| id == 3);
         assert!(out.is_empty());
         append_combat(&mut out, &hero, |_| true);
@@ -870,25 +882,29 @@ mod combat_tests {
             (&[42, 0, 0][..], &[41, 0, 0][..])
         );
         out.clear();
-        append_combat(&mut out, &Event::Death { id: 21, killer: 3 }, |_| true);
+        append_combat(
+            &mut out,
+            &Event::Lifecycle(LifecycleEvent::Death { id: 21, killer: 3 }),
+            |_| true,
+        );
         assert_eq!(out.len(), 1);
     }
     #[test]
     fn signed_health_and_death_require_both_visible_references() {
-        let damage = Event::Damage {
+        let damage = Event::Combat(CombatEvent::Damage {
             effect: halcyon_sim::ImpactEffect::Standard,
             source: 2,
             target: 4,
             amount: 7.25,
             hp: 0.,
-        };
-        let heal = Event::Heal {
+        });
+        let heal = Event::Combat(CombatEvent::Heal {
             source: 2,
             target: 4,
             amount: 3.5,
             hp: 8.,
-        };
-        let death = Event::Death { id: 4, killer: 2 };
+        });
+        let death = Event::Lifecycle(LifecycleEvent::Death { id: 4, killer: 2 });
         for (e, expected) in [(&damage, -7.25), (&heal, 3.5)] {
             assert!(combat_event(e, |id| id == 4).is_none());
             assert!(combat_event(e, |id| id == 2).is_none());

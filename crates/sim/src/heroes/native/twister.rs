@@ -1,4 +1,5 @@
 use crate::Event;
+use crate::HeroAbilityEvent;
 use crate::Kind;
 use crate::Position;
 use crate::Room;
@@ -90,11 +91,14 @@ impl crate::combat::persistent_spells::TimedSpell for Dash {
             return false;
         }
         if std::mem::take(&mut self.announce) && start != next {
-            events.push(Event::TwisterDash {
-                source: self.source,
-                goal: self.goal,
-                speed: self.step * TICK_HZ as f32,
-            });
+            events.push(
+                HeroAbilityEvent::TwisterDash {
+                    source: self.source,
+                    goal: self.goal,
+                    speed: self.step * TICK_HZ as f32,
+                }
+                .into(),
+            );
         }
         let radius = e.stats.physiology.map_or(0., |p| p.collision_radius);
         world.place_spell_actor(i, next, events);
@@ -132,6 +136,8 @@ impl crate::combat::persistent_spells::TimedSpell for Dash {
 
 #[cfg(test)]
 mod tests {
+    use crate::HeroAbilityEvent;
+
     use super::*;
     use crate::AbilitySlot;
     use crate::CastTarget;
@@ -180,7 +186,7 @@ mod tests {
             w.tick = t;
             w.advance_spell_family::<Dash>(&mut ev);
         }
-        assert_eq!(ev.iter().filter(|e| matches!(e,Event::TwisterDash{source:1,goal,speed} if *goal==p && (*speed-21.875).abs()<0.001)).count(),1);
+        assert_eq!(ev.iter().filter(|e| matches!(e,Event::HeroAbility(HeroAbilityEvent::TwisterDash{source:1,goal,speed}) if *goal==p && (*speed-21.875).abs()<0.001)).count(),1);
         assert_eq!(w.entities.position(0), p);
         assert_eq!(w.entities.energy(0), 140.);
         assert_eq!(w.entities.hp(1), 900.);

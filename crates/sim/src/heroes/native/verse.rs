@@ -1,5 +1,6 @@
 use crate::AbilitySlot;
 use crate::CastTarget;
+use crate::CombatEvent;
 use crate::Event;
 use crate::Kind;
 use crate::Position;
@@ -80,11 +81,14 @@ impl Room<'_> {
             self.entities.position(i),
             e.item_stats.shield_pierce,
         );
-        events.push(Event::Cast {
-            source,
-            slot: AbilitySlot::C,
-            target: CastTarget::SelfCast,
-        });
+        events.push(
+            CombatEvent::Cast {
+                source,
+                slot: AbilitySlot::C,
+                target: CastTarget::SelfCast,
+            }
+            .into(),
+        );
         for j in 0..self.entities.len() {
             let t = &self.entities[j];
             let t_pos = self.entities.position(j);
@@ -117,6 +121,8 @@ impl Room<'_> {
 
 #[cfg(test)]
 mod tests {
+    use crate::CombatEvent;
+
     use super::*;
 
     use crate::Command;
@@ -194,23 +200,23 @@ mod tests {
         for _ in 0..39 {
             assert!(!w.step().iter().any(|e| matches!(
                 e,
-                Event::Cast {
+                Event::Combat(CombatEvent::Cast {
                     source: 1,
                     slot: AbilitySlot::C,
                     ..
-                }
+                })
             )));
         }
         let events = w.step();
         let impacts: Vec<_> = events
             .iter()
             .filter_map(|e| match e {
-                Event::Damage {
+                Event::Combat(CombatEvent::Damage {
                     source: 1,
                     target,
                     amount,
                     ..
-                } if *amount == 820. => Some(*target),
+                }) if *amount == 820. => Some(*target),
                 _ => None,
             })
             .collect();
@@ -232,11 +238,11 @@ mod tests {
         for _ in 0..42 {
             assert!(!w.step().iter().any(|e| matches!(
                 e,
-                Event::Cast {
+                Event::Combat(CombatEvent::Cast {
                     source: 1,
                     slot: AbilitySlot::C,
                     ..
-                }
+                })
             )));
         }
         assert!(w.command(1, cast(AbilitySlot::C)).is_err());

@@ -20,6 +20,7 @@ use crate::ecs::world::Growth;
 use crate::ecs::world::Physiology;
 use crate::ecs::world::Stats;
 use crate::maps::native_camps::NEUTRAL_TEAM;
+use crate::{CombatEvent, LifecycleEvent, ObjectiveEvent, ProgressionEvent};
 use halcyon_data::EntityTemplate;
 use halcyon_data::GameData;
 use halcyon_data::NativeMaps;
@@ -941,7 +942,7 @@ impl Room<'_> {
             return;
         };
         if seat < 10 && map.heroes[seat].recall.take().is_some() {
-            events.push(Event::RecallInterrupted { id });
+            events.push(LifecycleEvent::RecallInterrupted { id }.into());
         }
     }
 
@@ -955,7 +956,7 @@ impl Room<'_> {
         };
         if seat < 10 && map.heroes[seat].recall.take().is_some() {
             self.pending_item_events
-                .push(Event::RecallInterrupted { id });
+                .push(LifecycleEvent::RecallInterrupted { id }.into());
         }
     }
 
@@ -1232,19 +1233,25 @@ impl Room<'_> {
                 match EntityTemplate::from_raw(dead_type_id) {
                     Some(EntityTemplate::WeaponTreant) => {
                         map.heroes[seat].weapon_treant_until = tick + TREANT_BUFF_DURATION_TICKS;
-                        events.push(Event::CampBuffApplied {
-                            actor: killer_id,
-                            source: dead_id,
-                            template: dead_type_id,
-                        });
+                        events.push(
+                            ObjectiveEvent::CampBuffApplied {
+                                actor: killer_id,
+                                source: dead_id,
+                                template: dead_type_id,
+                            }
+                            .into(),
+                        );
                     }
                     Some(EntityTemplate::CrystalTreant) => {
                         map.heroes[seat].crystal_treant_until = tick + TREANT_BUFF_DURATION_TICKS;
-                        events.push(Event::CampBuffApplied {
-                            actor: killer_id,
-                            source: dead_id,
-                            template: dead_type_id,
-                        });
+                        events.push(
+                            ObjectiveEvent::CampBuffApplied {
+                                actor: killer_id,
+                                source: dead_id,
+                                template: dead_type_id,
+                            }
+                            .into(),
+                        );
                     }
                     Some(EntityTemplate::HealingTreant) => {
                         let heal_hp = 120. + 15. * f32::from(dead_level);
@@ -1263,18 +1270,24 @@ impl Room<'_> {
                         }
                         self.entities.sync_shield_state(killer_idx, tick);
                         if new_hp > before {
-                            events.push(Event::Heal {
-                                source: dead_id,
-                                target: killer_id,
-                                amount: new_hp - before,
-                                hp: new_hp,
-                            });
+                            events.push(
+                                CombatEvent::Heal {
+                                    source: dead_id,
+                                    target: killer_id,
+                                    amount: new_hp - before,
+                                    hp: new_hp,
+                                }
+                                .into(),
+                            );
                         }
-                        events.push(Event::CampBuffApplied {
-                            actor: killer_id,
-                            source: dead_id,
-                            template: dead_type_id,
-                        });
+                        events.push(
+                            ObjectiveEvent::CampBuffApplied {
+                                actor: killer_id,
+                                source: dead_id,
+                                template: dead_type_id,
+                            }
+                            .into(),
+                        );
                     }
                     _ => {}
                 }
@@ -1302,10 +1315,13 @@ impl Room<'_> {
                     self.state.scores[(hero_id - 1) as usize]
                         .gold_income
                         .last_hit_bounties += 160;
-                    events.push(Event::GoldAward {
-                        id: hero_id,
-                        amount: 160,
-                    });
+                    events.push(
+                        ProgressionEvent::GoldAward {
+                            id: hero_id,
+                            amount: 160,
+                        }
+                        .into(),
+                    );
                     if self.entities.hp(i) > 0. {
                         let lvl = self.entities.level(i);
                         let barrier = 300. + 40. * f32::from(lvl.saturating_sub(1));
@@ -1325,7 +1341,7 @@ impl Room<'_> {
                     }
                 }
             }
-            events.push(Event::GhostwingCaptured { team: killer_team });
+            events.push(ObjectiveEvent::GhostwingCaptured { team: killer_team }.into());
             self.map_5v5 = Some(map);
             return true;
         }
@@ -1351,13 +1367,16 @@ impl Room<'_> {
                     self.state.scores[(hero_id - 1) as usize]
                         .gold_income
                         .last_hit_bounties += 160;
-                    events.push(Event::GoldAward {
-                        id: hero_id,
-                        amount: 160,
-                    });
+                    events.push(
+                        ProgressionEvent::GoldAward {
+                            id: hero_id,
+                            amount: 160,
+                        }
+                        .into(),
+                    );
                 }
             }
-            events.push(Event::BlackclawCaptured { team: killer_team });
+            events.push(ObjectiveEvent::BlackclawCaptured { team: killer_team }.into());
             self.map_5v5 = Some(map);
             return true;
         }
@@ -1411,10 +1430,13 @@ impl Room<'_> {
                 } else {
                     income.lane_proximity_awards += u64::from(share);
                 }
-                events.push(Event::GoldAward {
-                    id: aid,
-                    amount: share,
-                });
+                events.push(
+                    ProgressionEvent::GoldAward {
+                        id: aid,
+                        amount: share,
+                    }
+                    .into(),
+                );
             }
             if count < allies.len() {
                 allies[count] = j;
@@ -1467,7 +1489,7 @@ impl Room<'_> {
                             resetting: false,
                         },
                     );
-                    events.push(Event::Spawn { id });
+                    events.push(LifecycleEvent::Spawn { id }.into());
                 }
             }
         }
@@ -1504,7 +1526,7 @@ impl Room<'_> {
                     resetting: false,
                 },
             );
-            events.push(Event::Spawn { id });
+            events.push(LifecycleEvent::Spawn { id }.into());
         }
 
         // 3. Spawn / respawn uncaptured Blackclaw (`BossCamp_TopRight`, 15:00).
@@ -1545,7 +1567,7 @@ impl Room<'_> {
                     resetting: false,
                 },
             );
-            events.push(Event::Spawn { id });
+            events.push(LifecycleEvent::Spawn { id }.into());
         }
 
         // 4. Launch captured Blackclaw down mid lane after 15s descent delay.
@@ -1580,8 +1602,8 @@ impl Room<'_> {
             map.blackclaw.captured_team = Some(team);
             map.blackclaw.ability_a_ready_tick = 0;
             map.blackclaw.ability_b_ready_tick = 0;
-            events.push(Event::Spawn { id });
-            events.push(Event::BlackclawUnleashed { id, team });
+            events.push(LifecycleEvent::Spawn { id }.into());
+            events.push(ObjectiveEvent::BlackclawUnleashed { id, team }.into());
         }
 
         // 5. Captured Blackclaw mid-lane targeting: prioritize enemy mid structures/minions/heroes.
@@ -1669,10 +1691,13 @@ impl Room<'_> {
                 self.entities
                     .set_hp(ni, (e_hp + e_max_hp * 0.01).min(e_max_hp));
                 if next_pos != e_pos {
-                    events.push(Event::Move {
-                        id: e_id,
-                        position: next_pos,
-                    });
+                    events.push(
+                        LifecycleEvent::Move {
+                            id: e_id,
+                            position: next_pos,
+                        }
+                        .into(),
+                    );
                 }
                 if next_pos.dist(home) <= 0.35 {
                     self.entities.set_position(ni, home);
@@ -1728,7 +1753,7 @@ impl Room<'_> {
             if let Some(recall) = map.heroes[seat].recall {
                 if cc_blocked {
                     map.heroes[seat].recall = None;
-                    events.push(Event::RecallInterrupted { id });
+                    events.push(LifecycleEvent::RecallInterrupted { id }.into());
                 } else if tick >= recall.complete_at {
                     map.heroes[seat].recall = None;
                     let e_meta = &self.entities[idx];
@@ -1741,14 +1766,20 @@ impl Room<'_> {
                         nav.forget_route(id);
                     }
                     map.heroes[seat].homeguard_until = tick + HOMEGUARD_DURATION_TICKS;
-                    events.push(Event::RecallComplete {
-                        id,
-                        position: home_pos,
-                    });
-                    events.push(Event::Move {
-                        id,
-                        position: home_pos,
-                    });
+                    events.push(
+                        LifecycleEvent::RecallComplete {
+                            id,
+                            position: home_pos,
+                        }
+                        .into(),
+                    );
+                    events.push(
+                        LifecycleEvent::Move {
+                            id,
+                            position: home_pos,
+                        }
+                        .into(),
+                    );
                     continue;
                 }
             }
@@ -1816,12 +1847,15 @@ impl Room<'_> {
                     let before = v.hp;
                     v.hp = (v.hp + hp_tick).min(v.max_hp);
                     if tick.is_multiple_of(TICK_HZ) && v.hp > before {
-                        events.push(Event::Heal {
-                            source: id,
-                            target: id,
-                            amount: v.hp - before,
-                            hp: v.hp,
-                        });
+                        events.push(
+                            CombatEvent::Heal {
+                                source: id,
+                                target: id,
+                                amount: v.hp - before,
+                                hp: v.hp,
+                            }
+                            .into(),
+                        );
                     }
                     v.energy = (v.energy + v.max_energy * 0.03 / TICK_HZ as f32).min(v.max_energy);
                     self.entities.set_vitals(idx, v);
@@ -2052,10 +2086,13 @@ impl Room<'_> {
                 }
                 let raw = BLACKCLAW_STOMP_BASE + BLACKCLAW_STOMP_PER_LEVEL * lvl_bonus;
                 let primary_id = stomp_targets[0].0;
-                events.push(Event::Attack {
-                    source: boss_id,
-                    target: primary_id,
-                });
+                events.push(
+                    CombatEvent::Attack {
+                        source: boss_id,
+                        target: primary_id,
+                    }
+                    .into(),
+                );
                 for (tid, kind, shield) in stomp_targets {
                     let dmg = crate::items::shop::mitigated(raw, shield, 0.);
                     if let Some(tj) = self.index(tid) {
@@ -2125,10 +2162,13 @@ impl Room<'_> {
                 let raw =
                     BLACKCLAW_FLAME_BREATH_BASE + BLACKCLAW_FLAME_BREATH_PER_LEVEL * lvl_bonus;
                 let burn_raw = BLACKCLAW_BURN_BASE + BLACKCLAW_BURN_PER_LEVEL * lvl_bonus;
-                events.push(Event::Attack {
-                    source: boss_id,
-                    target: cone_targets[0].0,
-                });
+                events.push(
+                    CombatEvent::Attack {
+                        source: boss_id,
+                        target: cone_targets[0].0,
+                    }
+                    .into(),
+                );
                 for (tid, shield) in cone_targets {
                     let dmg = crate::items::shop::mitigated(raw, shield, 0.);
                     if let Some(tj) = self.index(tid) {
@@ -2203,10 +2243,13 @@ impl Room<'_> {
                         map.ghostwing.ability_a_ready_tick.max(tick + TICK_HZ);
                 }
                 let raw = GHOSTWING_WING_BUFFET_BASE + GHOSTWING_WING_BUFFET_PER_LEVEL * lvl_bonus;
-                events.push(Event::Attack {
-                    source: boss_id,
-                    target: buffet_targets[0].0,
-                });
+                events.push(
+                    CombatEvent::Attack {
+                        source: boss_id,
+                        target: buffet_targets[0].0,
+                    }
+                    .into(),
+                );
                 for (tid, _, tpos, shield) in buffet_targets {
                     let dmg = crate::items::shop::mitigated(raw, shield, 0.);
                     if let Some(tj) = self.index(tid) {
@@ -2228,10 +2271,13 @@ impl Room<'_> {
                                     .is_none_or(|nav| nav.can_project(pushed));
                             if can_place {
                                 self.entities.set_position(tj, pushed);
-                                events.push(Event::Move {
-                                    id: tid,
-                                    position: pushed,
-                                });
+                                events.push(
+                                    LifecycleEvent::Move {
+                                        id: tid,
+                                        position: pushed,
+                                    }
+                                    .into(),
+                                );
                             }
                             crate::items::actives::apply_slow(
                                 &mut self.entities,
@@ -2286,10 +2332,13 @@ impl Room<'_> {
                     })
                     .map(|row| row.0)
                     .unwrap_or(splash_targets[0].0);
-                events.push(Event::Attack {
-                    source: boss_id,
-                    target: primary_tid,
-                });
+                events.push(
+                    CombatEvent::Attack {
+                        source: boss_id,
+                        target: primary_tid,
+                    }
+                    .into(),
+                );
                 for (tid, _, shield) in splash_targets {
                     let raw = if tid == primary_tid {
                         primary_raw
@@ -2379,6 +2428,8 @@ impl Room<'_> {
 
 #[cfg(test)]
 mod tests {
+    use crate::{CombatEvent, LifecycleEvent, ObjectiveEvent};
+
     use super::*;
     use crate::World;
     use halcyon_data::GameData;
@@ -2854,11 +2905,10 @@ mod tests {
         for _ in 0..45 {
             gw_events.extend(world.step());
         }
-        assert!(
-            gw_events
-                .iter()
-                .any(|e| matches!(e, Event::GhostwingCaptured { team: 0, .. }))
-        );
+        assert!(gw_events.iter().any(|e| matches!(
+            e,
+            Event::Objective(ObjectiveEvent::GhostwingCaptured { team: 0, .. })
+        )));
         let (_, gw_caps) = world.ghostwing_status().unwrap();
         assert_eq!(gw_caps, [1, 0]);
         assert_eq!(world.team_scores()[0].ghostwing_captures, 1);
@@ -2905,9 +2955,10 @@ mod tests {
             bc_events.extend(world.step());
         }
         assert!(
-            bc_events
-                .iter()
-                .any(|e| matches!(e, Event::BlackclawCaptured { team: 0, .. })),
+            bc_events.iter().any(|e| matches!(
+                e,
+                Event::Objective(ObjectiveEvent::BlackclawCaptured { team: 0, .. })
+            )),
             "expected BlackclawCaptured (initial bc_hp={bc_hp}, post={:?}, hero_hp={})",
             world.index(bc_id).map(|idx| world.entities.hp(idx)),
             world.entities.hp(0)
@@ -2924,11 +2975,10 @@ mod tests {
         for _ in 0..320 {
             unleashed.extend(world.step());
         }
-        assert!(
-            unleashed
-                .iter()
-                .any(|e| matches!(e, Event::BlackclawUnleashed { team: 0, .. }))
-        );
+        assert!(unleashed.iter().any(|e| matches!(
+            e,
+            Event::Objective(ObjectiveEvent::BlackclawUnleashed { team: 0, .. })
+        )));
         let (_, cap_id, cap_counts) = world.blackclaw_status().unwrap();
         let cap_eid = cap_id.unwrap();
         let ci = world.index(cap_eid).unwrap();
@@ -3000,11 +3050,10 @@ mod tests {
         for _ in 0..RECALL_CHANNEL_TICKS + 5 {
             recall_ev.extend(world.step());
         }
-        assert!(
-            recall_ev
-                .iter()
-                .any(|e| matches!(e, Event::RecallComplete { id: 1, .. }))
-        );
+        assert!(recall_ev.iter().any(|e| matches!(
+            e,
+            Event::Lifecycle(LifecycleEvent::RecallComplete { id: 1, .. })
+        )));
         let e0 = &world.entities[0];
         let home = world.layout.home(e0.id, e0.team, e0.kind);
         assert!(world.entities.position(0).dist(home) < 0.5);
@@ -3021,22 +3070,20 @@ mod tests {
             .command(1, Command::MoveTo(Position { x: 0., y: 0. }))
             .unwrap();
         let ev_move = world.step();
-        assert!(
-            ev_move
-                .iter()
-                .any(|e| matches!(e, Event::RecallInterrupted { id: 1 }))
-        );
+        assert!(ev_move.iter().any(|e| matches!(
+            e,
+            Event::Lifecycle(LifecycleEvent::RecallInterrupted { id: 1 })
+        )));
 
         world.entities.set_position(0, away);
         world.command(1, Command::Recall).unwrap();
         world.step();
         world.entities.status_mut(0).stun_until = world.tick + 20;
         let ev_cc = world.step();
-        assert!(
-            ev_cc
-                .iter()
-                .any(|e| matches!(e, Event::RecallInterrupted { id: 1 }))
-        );
+        assert!(ev_cc.iter().any(|e| matches!(
+            e,
+            Event::Lifecycle(LifecycleEvent::RecallInterrupted { id: 1 })
+        )));
         world.entities.status_mut(0).stun_until = 0;
 
         // Spawn stage recharge heals damaged ally, Murder laser kills enemy diving enemy spawn_stage.
@@ -3179,7 +3226,7 @@ mod tests {
         );
         assert!(events.iter().any(|e| matches!(
             e,
-            Event::Damage { source, target, .. } if *source == bc_id && *target == front_hero_id
+            Event::Combat(CombatEvent::Damage { source, target, .. }) if *source == bc_id && *target == front_hero_id
         )));
 
         // Advance 1s (20 ticks) and confirm Burn DoT ticks deal follow-up damage.
@@ -3273,7 +3320,7 @@ mod tests {
         );
         assert!(dmg_events.iter().any(|e| matches!(
             e,
-            Event::Damage { source, target, .. } if *source == cap_id && *target == tower_id
+            Event::Combat(CombatEvent::Damage { source, target, .. }) if *source == cap_id && *target == tower_id
         )));
     }
 
@@ -3311,7 +3358,7 @@ mod tests {
         assert!(world.entities.hp(0) < hp_before);
         assert!(events.iter().any(|e| matches!(
             e,
-            Event::Move { id, .. } if *id == hero0_id
+            Event::Lifecycle(LifecycleEvent::Move { id, .. }) if *id == hero0_id
         )));
 
         // Pause Ghostwing during the 1s stagger so Spit doesn't fire prematurely on tick + TICK_HZ,

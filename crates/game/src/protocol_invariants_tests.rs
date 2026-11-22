@@ -16,6 +16,7 @@ use halcyon_protocol::{
     RequestModifyBasicAttackTargetBody, draft::DraftAction,
 };
 use halcyon_sim::{AbilitySlot, CastTarget, Command, Event, Kind, Position, map_blitz};
+use halcyon_sim::{CombatEvent, ObjectiveEvent};
 use halcyon_types::{BotDifficulty, MatchHost, Reservation};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -198,11 +199,11 @@ pub(crate) fn step_and_audit(
 
     // 1. Verify bot AI cast distances using pre-step positions so dashes do not skew distance.
     for ev in &events {
-        let Event::Cast {
+        let Event::Combat(CombatEvent::Cast {
             source,
             slot,
             target,
-        } = *ev
+        }) = *ev
         else {
             continue;
         };
@@ -478,7 +479,7 @@ async fn layer1_blitz_prep_lock_041f_flicker_range_baron_slots_and_0425_target_l
         assert!(
             ev.iter().all(|e| !matches!(
                 e,
-                Event::Cast { source, .. } if *source == flicker_id
+                Event::Combat(CombatEvent::Cast { source, .. }) if *source == flicker_id
             )),
             "Flicker bot must never cast cross-map or during Blitz prep"
         );
@@ -506,7 +507,8 @@ async fn layer1_blitz_prep_lock_041f_flicker_range_baron_slots_and_0425_target_l
             &mut counters,
         );
         (
-            ev.iter().any(|e| matches!(e, Event::BlitzPrepEnded)),
+            ev.iter()
+                .any(|e| matches!(e, Event::Objective(ObjectiveEvent::BlitzPrepEnded))),
             msgs.iter().any(|m| {
                 m.opcode == wire_opcode::ModifyGameModeVar
                     && u32::from_be_bytes(m.body[..4].try_into().unwrap()) == COUNTDOWN_PAUSED_KEY
@@ -803,7 +805,7 @@ async fn layer1_aral_and_5v5_solo_damage_visual_closure_and_attack_reveal() {
         }
         if ev
             .iter()
-            .any(|e| matches!(e, Event::Attack { source, .. } if *source == attacker_id))
+            .any(|e| matches!(e, Event::Combat(CombatEvent::Attack { source, .. }) if *source == attacker_id))
         {
             saw_attack = true;
             assert!(

@@ -8,6 +8,7 @@ use crate::ecs::rules::Layout;
 use crate::ecs::rules::point;
 use crate::ecs::world::Physiology;
 use crate::ecs::world::Stats;
+use crate::{CombatEvent, LifecycleEvent, ObjectiveEvent, ProgressionEvent};
 use halcyon_data::EntityTemplate;
 use halcyon_data::GameData;
 use serde::Serialize;
@@ -725,7 +726,7 @@ impl Room<'_> {
                             anchor: spec.anchor,
                             last_combat_tick: tick,
                         });
-                        events.push(Event::Spawn { id });
+                        events.push(LifecycleEvent::Spawn { id }.into());
                     }
                 }
                 continue;
@@ -764,7 +765,7 @@ impl Room<'_> {
                 self.entities.set_level(spawned_idx, level);
                 mine.entity_id = Some(id);
                 mine.last_combat_tick = tick;
-                events.push(Event::Spawn { id });
+                events.push(LifecycleEvent::Spawn { id }.into());
             }
         }
         self.state.halcyon_fold = Some(fold);
@@ -794,11 +795,14 @@ impl Room<'_> {
                     let payout = fold.gold_mine.stored_gold.round() as u32;
                     self.distribute_team_gold(owner, payout, None, events);
                     fold.gold_mine.stored_gold = GOLD_MINE_START;
-                    events.push(Event::ObjectiveCaptured {
-                        team: owner,
-                        actor: entity_id,
-                        gold: payout,
-                    });
+                    events.push(
+                        ObjectiveEvent::ObjectiveCaptured {
+                            team: owner,
+                            actor: entity_id,
+                            gold: payout,
+                        }
+                        .into(),
+                    );
                 }
             }
         } else if let Some(due) = fold.gold_mine.respawn_tick
@@ -816,7 +820,7 @@ impl Room<'_> {
             self.entities.set_level(spawned_idx, level);
             fold.gold_mine.entity_id = Some(id);
             fold.gold_mine.last_combat_tick = tick;
-            events.push(Event::Spawn { id });
+            events.push(LifecycleEvent::Spawn { id }.into());
         }
         self.state.halcyon_fold = Some(fold);
     }
@@ -834,10 +838,13 @@ impl Room<'_> {
             {
                 self.entities.set_hp(idx, 0.0);
                 self.entities.set_order(idx, Command::Stop);
-                events.push(Event::Death {
-                    id: gold_id,
-                    killer: 0,
-                });
+                events.push(
+                    LifecycleEvent::Death {
+                        id: gold_id,
+                        killer: 0,
+                    }
+                    .into(),
+                );
             }
         }
         match fold.kraken {
@@ -853,7 +860,7 @@ impl Room<'_> {
                 let spawned_idx = self.entities.len() - 1;
                 self.entities.set_level(spawned_idx, level);
                 fold.kraken = KrakenPhase::Jungle { entity_id: id };
-                events.push(Event::Spawn { id });
+                events.push(LifecycleEvent::Spawn { id }.into());
             }
             KrakenPhase::Jungle { entity_id } => {
                 let mut dummy = tick;
@@ -871,7 +878,7 @@ impl Room<'_> {
                 let spawned_idx = self.entities.len() - 1;
                 self.entities.set_level(spawned_idx, level);
                 fold.kraken = KrakenPhase::Jungle { entity_id: id };
-                events.push(Event::Spawn { id });
+                events.push(LifecycleEvent::Spawn { id }.into());
             }
             _ => {}
         }
@@ -968,7 +975,7 @@ impl Room<'_> {
             self.state.scores[(id - 1) as usize]
                 .gold_income
                 .lane_proximity_awards += u64::from(amount);
-            events.push(Event::GoldAward { id, amount });
+            events.push(ProgressionEvent::GoldAward { id, amount }.into());
         }
     }
 
@@ -1023,12 +1030,15 @@ impl Room<'_> {
                 };
                 self.state.halcyon_fold = Some(fold);
                 self.award_jungle_xp(killer_team, killer_id, victim_pos, bounty.1, events);
-                events.push(Event::Spawn { id: captured_id });
-                events.push(Event::ObjectiveCaptured {
-                    team: killer_team,
-                    actor: captured_id,
-                    gold: 0,
-                });
+                events.push(LifecycleEvent::Spawn { id: captured_id }.into());
+                events.push(
+                    ObjectiveEvent::ObjectiveCaptured {
+                        team: killer_team,
+                        actor: captured_id,
+                        gold: 0,
+                    }
+                    .into(),
+                );
                 return true;
             }
             fold.kraken = KrakenPhase::Respawning {
@@ -1051,11 +1061,14 @@ impl Room<'_> {
                 self.state.halcyon_fold = Some(fold);
                 self.distribute_team_gold(killer_team, stored, Some(killer_id), events);
                 self.award_jungle_xp(killer_team, killer_id, victim_pos, bounty.1, events);
-                events.push(Event::ObjectiveCaptured {
-                    team: killer_team,
-                    actor: victim_id,
-                    gold: stored,
-                });
+                events.push(
+                    ObjectiveEvent::ObjectiveCaptured {
+                        team: killer_team,
+                        actor: victim_id,
+                        gold: stored,
+                    }
+                    .into(),
+                );
                 stored
             } else {
                 self.state.halcyon_fold = Some(fold);
@@ -1082,11 +1095,14 @@ impl Room<'_> {
                         None,
                         events,
                     );
-                    events.push(Event::ObjectiveCaptured {
-                        team: killer_team,
-                        actor: victim_id,
-                        gold: bounty.0,
-                    });
+                    events.push(
+                        ObjectiveEvent::ObjectiveCaptured {
+                            team: killer_team,
+                            actor: victim_id,
+                            gold: bounty.0,
+                        }
+                        .into(),
+                    );
                 } else {
                     self.state.halcyon_fold = Some(fold);
                 }
@@ -1185,10 +1201,13 @@ impl Room<'_> {
                     self.state.scores[(killer_id - 1) as usize]
                         .gold_income
                         .last_hit_bounties += u64::from(bounty);
-                    events.push(Event::GoldAward {
-                        id: killer_id,
-                        amount: bounty,
-                    });
+                    events.push(
+                        ProgressionEvent::GoldAward {
+                            id: killer_id,
+                            amount: bounty,
+                        }
+                        .into(),
+                    );
                 }
                 let k_hp = self.entities.hp(k_idx);
                 let k_max_hp = self.entities.max_hp(k_idx);
@@ -1206,12 +1225,15 @@ impl Room<'_> {
                     let gained = new_hp - k_hp;
                     self.entities.set_hp(k_idx, new_hp);
                     if gained > 0.0 {
-                        events.push(Event::Heal {
-                            source: killer_id,
-                            target: killer_id,
-                            amount: gained,
-                            hp: new_hp,
-                        });
+                        events.push(
+                            CombatEvent::Heal {
+                                source: killer_id,
+                                target: killer_id,
+                                amount: gained,
+                                hp: new_hp,
+                            }
+                            .into(),
+                        );
                     }
                 }
             }
@@ -1235,10 +1257,13 @@ impl Room<'_> {
                     self.state.scores[(aid - 1) as usize]
                         .gold_income
                         .lane_proximity_awards += u64::from(ambient_gold);
-                    events.push(Event::GoldAward {
-                        id: aid,
-                        amount: ambient_gold,
-                    });
+                    events.push(
+                        ProgressionEvent::GoldAward {
+                            id: aid,
+                            amount: ambient_gold,
+                        }
+                        .into(),
+                    );
                 }
             }
         }
@@ -1248,6 +1273,8 @@ impl Room<'_> {
 
 #[cfg(test)]
 mod tests {
+    use crate::{CombatEvent, LifecycleEvent, ObjectiveEvent};
+
     use super::*;
 
     use crate::BasicItem;
@@ -1305,7 +1332,7 @@ mod tests {
         let spawned_camps: Vec<_> = events
             .iter()
             .filter_map(|e| match e {
-                Event::Spawn { id } => Some(*id),
+                Event::Lifecycle(LifecycleEvent::Spawn { id }) => Some(*id),
                 _ => None,
             })
             .collect();
@@ -1349,7 +1376,7 @@ mod tests {
         assert!(w.entities.hp(0) > 200.0, "treant kill heals killer");
         assert!(
             ev.iter()
-                .any(|e| matches!(e, Event::Heal { target: 1, .. }))
+                .any(|e| matches!(e, Event::Combat(CombatEvent::Heal { target: 1, .. })))
         );
         assert_eq!(w.entities.gold(0) - gold0_before, 80);
         assert_eq!(w.entities.gold(2) - gold2_before, 32);
@@ -1365,7 +1392,7 @@ mod tests {
         assert!(
             respawn_events
                 .iter()
-                .any(|e| matches!(e, Event::Spawn { .. }))
+                .any(|e| matches!(e, Event::Lifecycle(LifecycleEvent::Spawn { .. })))
         );
         assert_eq!(w.halcyon_fold_state().unwrap().camps[0].members.len(), 1);
     }
@@ -1423,11 +1450,11 @@ mod tests {
             if step_ev.iter().any(|e| {
                 matches!(
                     e,
-                    Event::ObjectiveCaptured {
+                    Event::Objective(ObjectiveEvent::ObjectiveCaptured {
                         team: 0,
                         gold: 400,
                         ..
-                    }
+                    })
                 )
             }) {
                 saw_cap_capture = true;
@@ -1454,7 +1481,7 @@ mod tests {
         let spawned_minions: Vec<usize> = wave_ev
             .iter()
             .filter_map(|e| match e {
-                Event::Spawn { id } => w.index(*id),
+                Event::Lifecycle(LifecycleEvent::Spawn { id }) => w.index(*id),
                 _ => None,
             })
             .filter(|&idx| w.entities[idx].kind == Kind::Minion)
@@ -1493,10 +1520,9 @@ mod tests {
         else {
             panic!("Kraken should spawn in jungle at 15:00");
         };
-        assert!(
-            ev.iter()
-                .any(|e| matches!(e, Event::Spawn { id } if *id == kraken_j))
-        );
+        assert!(ev.iter().any(
+            |e| matches!(e, Event::Lifecycle(LifecycleEvent::Spawn { id }) if *id == kraken_j)
+        ));
 
         // Capture Kraken for team 0.
         let k_idx = w.index(kraken_j).unwrap();

@@ -704,6 +704,8 @@ async fn save_with_context(
 
 #[cfg(test)]
 mod tests {
+    use halcyon_sim::HeroAbilityEvent;
+
     use super::*;
     use crate::replication::slots::actor_slots;
     use halcyon_protocol::ReplayReader;
@@ -713,11 +715,11 @@ mod tests {
         for attack_target in [None, Some(2)] {
             ringo::append(
                 &mut out,
-                &halcyon_sim::Event::DoubleDown {
+                &halcyon_sim::Event::HeroAbility(HeroAbilityEvent::DoubleDown {
                     source: 1,
                     instance: 100,
                     attack_target,
-                },
+                }),
                 |_| true,
             );
         }

@@ -3,6 +3,7 @@ use crate::CastTarget;
 use crate::Command;
 use crate::Entity;
 use crate::Event;
+use crate::HeroAbilityEvent;
 use crate::ImpactEffect;
 use crate::Kind;
 use crate::Position;
@@ -109,12 +110,15 @@ fn impact_victim(w: &mut Room<'_>, impact: Impact, j: usize, events: &mut Vec<Ev
     }
     let instance = w.next_id;
     w.next_id += 1;
-    events.push(Event::AmaelKick {
-        source: impact.source,
-        target,
-        instance,
-        kind: impact.kind,
-    });
+    events.push(
+        HeroAbilityEvent::AmaelKick {
+            source: impact.source,
+            target,
+            instance,
+            kind: impact.kind,
+        }
+        .into(),
+    );
     w.hurt_with_effect(
         impact.source,
         impact.team,
@@ -255,6 +259,8 @@ impl Flight {
 
 #[cfg(test)]
 mod tests {
+    use crate::{CombatEvent, HeroAbilityEvent};
+
     use super::*;
     use crate::BasicItem;
     use crate::World;
@@ -471,12 +477,12 @@ mod tests {
             let dmg: Vec<_> = ev
                 .iter()
                 .filter_map(|e| match *e {
-                    Event::Damage {
+                    Event::Combat(CombatEvent::Damage {
                         effect: ImpactEffect::AmaelKick,
                         target,
                         amount,
                         ..
-                    } => Some((target, amount)),
+                    }) => Some((target, amount)),
                     _ => None,
                 })
                 .collect();
@@ -589,7 +595,9 @@ mod tests {
             let kicks: Vec<(u32, KickKind)> = ev
                 .iter()
                 .filter_map(|e| match *e {
-                    Event::AmaelKick { target, kind, .. } => Some((target, kind)),
+                    Event::HeroAbility(HeroAbilityEvent::AmaelKick { target, kind, .. }) => {
+                        Some((target, kind))
+                    }
                     _ => None,
                 })
                 .collect();
@@ -708,17 +716,17 @@ mod tests {
             .position(|e| {
                 matches!(
                     e,
-                    Event::AmaelKick {
+                    Event::HeroAbility(HeroAbilityEvent::AmaelKick {
                         source: 1,
                         target: 2,
                         kind: KickKind::SuperKick,
                         ..
-                    }
+                    })
                 )
             })
             .unwrap();
         assert!(
-            matches!(ev[i+1],Event::Damage{effect:ImpactEffect::AmaelKick,source:1,target:2,amount,..} if (amount-540.).abs()<0.001)
+            matches!(ev[i+1],Event::Combat(CombatEvent::Damage{effect:ImpactEffect::AmaelKick,source:1,target:2,amount,..}) if (amount-540.).abs()<0.001)
         );
         assert_eq!(w.entities.hp(1), 1460.);
         assert_eq!(w.entities.status(1).reveal_until, 73);
@@ -741,12 +749,12 @@ mod tests {
         let hits: Vec<_> = ev
             .iter()
             .filter_map(|e| match *e {
-                Event::AmaelKick {
+                Event::HeroAbility(HeroAbilityEvent::AmaelKick {
                     source: 1,
                     target,
                     kind: KickKind::ElbowDrop,
                     ..
-                } => Some(target),
+                }) => Some(target),
                 _ => None,
             })
             .collect();

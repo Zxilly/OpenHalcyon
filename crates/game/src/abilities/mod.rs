@@ -3,6 +3,7 @@ use halcyon_sim::{
     AbilitySlot, CastTarget, Command, Event, Kind, Position, native_learn_operand,
     native_learn_request,
 };
+use halcyon_sim::{CombatEvent, HeroAbilityEvent, LifecycleEvent, ProgressionEvent};
 
 use crate::replication::{Batch, messages::wire_id};
 use crate::transport::{Delivery, TeamBatch};
@@ -365,24 +366,25 @@ pub(crate) fn publish_before_impacts(room: &mut Room, events: &[Event]) {
     for event in events {
         if matches!(
             event,
-            Event::MobileBulwarkStart { .. } | Event::MobileBulwarkEnd { .. }
+            Event::HeroAbility(HeroAbilityEvent::MobileBulwarkStart { .. })
+                | Event::HeroAbility(HeroAbilityEvent::MobileBulwarkEnd { .. })
         ) {
             mobile_bulwark::publish(room, event);
         }
-        if let Event::AmaelKick {
+        if let Event::HeroAbility(HeroAbilityEvent::AmaelKick {
             source,
             target,
             instance,
             kind,
-        } = *event
+        }) = *event
         {
             amael::publish(room, source, target, instance, kind, events);
         }
-        if let Event::TwisterDash {
+        if let Event::HeroAbility(HeroAbilityEvent::TwisterDash {
             source,
             goal,
             speed,
-        } = *event
+        }) = *event
             && let Some(i) = source.checked_sub(1)
             && let Some(actor) = room.world.entities.get_view(i as usize)
             && actor.id == source
@@ -393,12 +395,12 @@ pub(crate) fn publish_before_impacts(room: &mut Room, events: &[Event]) {
             deliver_registered(room, source, team, None, std::slice::from_ref(&message));
             room.publish_observer_actors(&[source], std::slice::from_ref(&message));
         }
-        if let Event::ChakramLaunch {
+        if let Event::HeroAbility(HeroAbilityEvent::ChakramLaunch {
             source,
             id,
             origin,
             aim,
-        } = *event
+        }) = *event
         {
             projectile::chakram(
                 room,
@@ -406,11 +408,11 @@ pub(crate) fn publish_before_impacts(room: &mut Room, events: &[Event]) {
                 projectile::Chakram::Launch { id, origin, aim },
             );
         }
-        if let Event::Cast {
+        if let Event::Combat(CombatEvent::Cast {
             source,
             slot: AbilitySlot::B,
             target: CastTarget::SelfCast,
-        } = *event
+        }) = *event
             && let Some(index) = source.checked_sub(1)
             && let Some(caster) = room.world.entities.get_view(index as usize)
             && caster.id == source
@@ -425,11 +427,11 @@ pub(crate) fn publish_before_impacts(room: &mut Room, events: &[Event]) {
             deliver_registered(room, source, enemy_team, None, &batch);
             room.publish_observer_actor(source, &batch);
         }
-        if let Event::ChillWinds {
+        if let Event::HeroAbility(HeroAbilityEvent::ChillWinds {
             source,
             position,
             heading,
-        } = *event
+        }) = *event
         {
             chill_winds::publish(room, source, position, heading);
         }
@@ -473,25 +475,25 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
     }
     for (event_index, event) in events.iter().enumerate() {
         if aral
-            && let Event::RebootRecovered {
+            && let Event::HeroAbility(HeroAbilityEvent::RebootRecovered {
                 actor,
                 instance,
                 cooldown_seconds,
                 hp,
-            } = *event
+            }) = *event
         {
             reboot::publish(room, actor, instance, cooldown_seconds, hp);
             continue;
         }
         if aral
-            && let Event::RebootStarted {
+            && let Event::HeroAbility(HeroAbilityEvent::RebootStarted {
                 actor, instance, ..
-            } = *event
+            }) = *event
         {
             reboot::start(room, actor, instance);
             continue;
         }
-        if let Event::BasicTargetChanged { actor, target } = *event {
+        if let Event::Combat(CombatEvent::BasicTargetChanged { actor, target }) = *event {
             if let Some(i) = actor.checked_sub(1).map(|n| n as usize)
                 && let Some(seat) = room.seats.get(i)
                 && (seat.peers[1].is_some()
@@ -510,32 +512,35 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
             continue;
         }
         if aral
-            && let Event::ChakramCatch {
+            && let Event::HeroAbility(HeroAbilityEvent::ChakramCatch {
                 source,
                 id,
                 position,
-            } = *event
+            }) = *event
         {
             projectile::chakram(room, source, projectile::Chakram::Catch { id, position });
             continue;
         }
-        if aral && let Event::WinterSpireProjectile { source, id, point } = *event {
+        if aral
+            && let Event::HeroAbility(HeroAbilityEvent::WinterSpireProjectile { source, id, point }) =
+                *event
+        {
             projectile::spire(room, source, id, point);
             continue;
         }
         if aral
-            && let Event::Move { id, .. } = *event
+            && let Event::Lifecycle(LifecycleEvent::Move { id, .. }) = *event
             && let Some(index) = id.checked_sub(1).map(|v| v as usize)
             && let Some(seat) = room.seats.get_mut(index)
             && room.world.entities[index].type_id == IDRIS
         {
             seat.native_abilities.walked_at = Some(room.world.tick);
         }
-        if let Event::ChillWindsRoot {
+        if let Event::HeroAbility(HeroAbilityEvent::ChillWindsRoot {
             source,
             target,
             instance,
-        } = *event
+        }) = *event
         {
             chill_winds::root(room, source, target, instance);
             continue;
@@ -543,18 +548,19 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
         if !aral
             && matches!(
                 *event,
-                Event::Damage { .. }
-                    | Event::Heal { .. }
-                    | Event::Move { .. }
-                    | Event::Death { .. }
-                    | Event::Respawn { .. }
+                Event::Combat(CombatEvent::Damage { .. })
+                    | Event::Combat(CombatEvent::Heal { .. })
+                    | Event::Lifecycle(LifecycleEvent::Move { .. })
+                    | Event::Lifecycle(LifecycleEvent::Death { .. })
+                    | Event::Lifecycle(LifecycleEvent::Respawn { .. })
             )
         {
             hero_wire::on_combat_event(room, event);
             continue;
         }
         let (source, slot) = match *event {
-            Event::Cast { source, slot, .. } | Event::Learned { source, slot } => (source, slot),
+            Event::Combat(CombatEvent::Cast { source, slot, .. })
+            | Event::Progression(ProgressionEvent::Learned { source, slot }) => (source, slot),
             _ => continue,
         };
         if !aral
@@ -586,7 +592,7 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
         if aral
             && hero == EntityTemplate::Reim.as_raw()
             && slot == AbilitySlot::B
-            && matches!(event, Event::Learned { .. })
+            && matches!(event, Event::Progression(ProgressionEvent::Learned { .. }))
         {
             witness(
                 room,
@@ -599,17 +605,19 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
         }
         if aral && hero == EntityTemplate::Reim.as_raw() && slot == AbilitySlot::A {
             let msg = match *event {
-                Event::Learned { .. } => Message::ability_learned(actor_wire, 0),
-                Event::Cast {
+                Event::Progression(ProgressionEvent::Learned { .. }) => {
+                    Message::ability_learned(actor_wire, 0)
+                }
+                Event::Combat(CombatEvent::Cast {
                     target: CastTarget::Point(p),
                     ..
-                } => Message::ability_point_used(actor_wire, [p.x, 0., p.y], 0),
+                }) => Message::ability_point_used(actor_wire, [p.x, 0., p.y], 0),
                 _ => continue,
             };
             witness(room, source, None, &msg, None);
             continue;
         }
-        let Event::Cast { target, .. } = *event else {
+        let Event::Combat(CombatEvent::Cast { target, .. }) = *event else {
             if let Some(operand) = native_learn_operand(hero, slot) {
                 witness(
                     room,
@@ -641,7 +649,8 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
         let chakram = if aral
             && hero == IDRIS
             && slot == AbilitySlot::B
-            && let Some(Event::ChakramApplied { source: caster, id }) = events.get(event_index + 1)
+            && let Some(Event::HeroAbility(HeroAbilityEvent::ChakramApplied { source: caster, id })) =
+                events.get(event_index + 1)
             && *caster == source
             && let Some(first) = id.checked_add(1499)
             && let Some(second) = first.checked_add(1)
@@ -670,12 +679,12 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
             None
         };
         let lunge = match events.get(event_index + 1) {
-            Some(Event::AmaelLunge {
+            Some(Event::HeroAbility(HeroAbilityEvent::AmaelLunge {
                 source: caster,
                 target: victim,
                 goal,
                 speed,
-            }) if aral
+            })) if aral
                 && cast == NativeCast::AmaelC
                 && *caster == source
                 && Some(*victim) == target_id =>
@@ -706,11 +715,11 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
                 && slot == AbilitySlot::C
                 && let Some(target) = target_id
                 && let Some(instance) = events.iter().find_map(|event| match *event {
-                    Event::WaterwallApplied {
+                    Event::HeroAbility(HeroAbilityEvent::WaterwallApplied {
                         source: caster,
                         target: ally,
                         id,
-                    } if caster == source && ally == target => id.checked_add(1499),
+                    }) if caster == source && ally == target => id.checked_add(1499),
                     _ => None,
                 })
             {

@@ -1,5 +1,6 @@
 use crate::AbilitySlot;
 use crate::CastTarget;
+use crate::CombatEvent;
 use crate::Command;
 use crate::Event;
 use crate::Kind;
@@ -140,11 +141,14 @@ impl Room<'_> {
         let Some(f) = self.entities.remove_spell::<Field>(|f| f.source == source) else {
             return;
         };
-        events.push(Event::Cast {
-            source: f.source,
-            slot: AbilitySlot::A,
-            target: CastTarget::SelfCast,
-        });
+        events.push(
+            CombatEvent::Cast {
+                source: f.source,
+                slot: AbilitySlot::A,
+                target: CastTarget::SelfCast,
+            }
+            .into(),
+        );
         for j in 0..self.entities.len() {
             let t = &self.entities[j];
             if self.entities.hp(j) <= 0. || !f.contains(self, self.entities.position(j)) {

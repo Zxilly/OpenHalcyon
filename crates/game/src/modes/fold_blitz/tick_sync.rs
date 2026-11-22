@@ -15,6 +15,7 @@ use halcyon_sim::{
     BlitzTalentSlot, Event, TICK_HZ, World,
     map_blitz::{BLITZ_DURATION_TICKS, BLITZ_PREP_TICKS},
 };
+use halcyon_sim::{LifecycleEvent, ObjectiveEvent};
 
 pub(crate) fn mode_var_message(key: u32, word: u32) -> Message {
     halcyon_protocol::ModifyGameModeVarBody { key, value: word }.encode_padded()
@@ -45,13 +46,13 @@ pub(crate) fn publish_tick(room: &mut Room, events: &[Event]) {
     let mut frames = Vec::new();
     for ev in events {
         match *ev {
-            Event::BlitzPoints {
+            Event::Objective(ObjectiveEvent::BlitzPoints {
                 team,
                 points,
                 source,
                 total,
                 ..
-            } => {
+            }) => {
                 let text = match points {
                     1 => Some(FlyoutText::OnePoint),
                     2 => Some(FlyoutText::TwoPoints),
@@ -71,13 +72,13 @@ pub(crate) fn publish_tick(room: &mut Room, events: &[Event]) {
                 };
                 frames.push(mode_var_message(key, total));
             }
-            Event::BlitzPrepEnded => {
+            Event::Objective(ObjectiveEvent::BlitzPrepEnded) => {
                 frames.push(mode_var_message(COUNTDOWN_PAUSED_KEY, 0));
             }
-            Event::BlitzSuddenDeath => {
+            Event::Objective(ObjectiveEvent::BlitzSuddenDeath) => {
                 frames.push(mode_var_message(COUNTDOWN_PAUSED_KEY, 1));
             }
-            Event::End { winner } => {
+            Event::Lifecycle(LifecycleEvent::End { winner }) => {
                 frames.push(
                     Flyout::new(
                         u32::from(messages::wire_id(1)),

@@ -1,5 +1,6 @@
 use super::*;
 use crate::replication::messages::wire_id;
+use halcyon_sim::ItemEvent;
 use halcyon_types::{MatchHost, Reservation};
 #[tokio::test]
 async fn remote_room_checks_exact_home_pool_and_seat_after_routing() {
@@ -296,19 +297,19 @@ async fn wire_active_item_requests_0x0448_0x0449_0x044a_drive_sim_room() {
         let evs = state.world.step();
         assert!(evs.iter().any(|e| matches!(
             e,
-            halcyon_sim::Event::ItemActivated {
+            halcyon_sim::Event::Item(ItemEvent::ItemActivated {
                 actor: 1,
                 kind: halcyon_sim::BasicItem::Crucible,
                 ..
-            }
+            })
         )));
         assert!(evs.iter().any(|e| matches!(
             e,
-            halcyon_sim::Event::ItemActivated {
+            halcyon_sim::Event::Item(ItemEvent::ItemActivated {
                 actor: 1,
                 kind: halcyon_sim::BasicItem::TeleportBoots,
                 ..
-            }
+            })
         )));
     }
 }

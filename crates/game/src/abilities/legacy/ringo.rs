@@ -1,8 +1,10 @@
 //! ARAL Ringo's Double Down basic-attack override.
+
 use crate::Message;
 use crate::modes::aral;
 use crate::replication::{Batch, messages::wire_id, slots::tower_aggro::View};
 use halcyon_sim::Event;
+use halcyon_sim::{CombatEvent, HeroAbilityEvent, LifecycleEvent};
 
 /// Last released attack per ARAL seat. Interrupted windups emit no attack event.
 #[derive(Default)]
@@ -17,8 +19,9 @@ impl AttackHistory {
         let mut changed = [None; aral::SEATS];
         for event in events {
             let (source, target) = match *event {
-                Event::Attack { source, target } => (source, Some(target)),
-                Event::Cast { source, .. } | Event::Death { id: source, .. } => (source, None),
+                Event::Combat(CombatEvent::Attack { source, target }) => (source, Some(target)),
+                Event::Combat(CombatEvent::Cast { source, .. })
+                | Event::Lifecycle(LifecycleEvent::Death { id: source, .. }) => (source, None),
                 _ => continue,
             };
             let Some(seat) = source.checked_sub(1).map(|v| v as usize) else {
@@ -91,11 +94,11 @@ pub(crate) fn recordable_face(m: &Message) -> bool {
 }
 
 pub(crate) fn append(out: &mut Batch, event: &Event, visible: impl Fn(u32) -> bool) -> bool {
-    let Event::DoubleDown {
+    let Event::HeroAbility(HeroAbilityEvent::DoubleDown {
         source,
         instance,
         attack_target,
-    } = *event
+    }) = *event
     else {
         return false;
     };
@@ -243,16 +246,18 @@ pub(crate) fn track(view: &mut View, message: &Message) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use halcyon_sim::{CombatEvent, HeroAbilityEvent, LifecycleEvent};
+
     use super::*;
     #[test]
     fn same_target_requires_displacement_and_history_does_not_survive_death() {
         let mut history = AttackHistory::default();
         let mut world = halcyon_sim::World::new(7, 6);
         world.entities[0].type_id = halcyon_data::EntityTemplate::Ringo.as_raw();
-        let shot = [Event::Attack {
+        let shot = [Event::Combat(CombatEvent::Attack {
             source: 1,
             target: 2,
-        }];
+        })];
         assert_eq!(history.observe(&shot, &world)[0], None);
         assert_eq!(history.observe(&shot, &world)[0], None);
         {
@@ -261,7 +266,10 @@ mod tests {
             world.entities.set_position(0, position);
         }
         assert_eq!(history.observe(&shot, &world)[0], Some(2));
-        history.observe(&[Event::Death { id: 1, killer: 3 }], &world);
+        history.observe(
+            &[Event::Lifecycle(LifecycleEvent::Death { id: 1, killer: 3 })],
+            &world,
+        );
         assert_eq!(history.observe(&shot, &world)[0], None);
     }
 
@@ -317,7 +325,7 @@ mod tests {
             for _ in 0..160 {
                 let events = room.world.step();
                 room.replicate(&events);
-                if events.iter().any(|ev| matches!(ev,Event::DoubleDown{source:1,attack_target,..} if (target==2 && attack_target.is_none()) || *attack_target==Some(target))) {
+                if events.iter().any(|ev| matches!(ev,Event::HeroAbility(HeroAbilityEvent::DoubleDown{source:1,attack_target,..}) if (target==2 && attack_target.is_none()) || *attack_target==Some(target))) {
                     released = true; break;
                 }
             }
@@ -353,11 +361,11 @@ mod tests {
     #[test]
     fn only_registered_visibles_are_referenced_in_release_order() {
         let mut out = Batch::new();
-        let grant = Event::DoubleDown {
+        let grant = Event::HeroAbility(HeroAbilityEvent::DoubleDown {
             source: 1,
             instance: 990,
             attack_target: None,
-        };
+        });
         append(&mut out, &grant, |_| false);
         assert!(out.is_empty());
         append(&mut out, &grant, |_| true);
@@ -378,11 +386,11 @@ mod tests {
         let instance = effect.prefix.instance;
         let mut view = View::default();
         assert!(track(&mut view, &out[0]));
-        let use_perk = Event::DoubleDown {
+        let use_perk = Event::HeroAbility(HeroAbilityEvent::DoubleDown {
             source: 1,
             instance: 990,
             attack_target: Some(6),
-        };
+        });
         out.clear();
         append(&mut out, &use_perk, |_| true);
         assert_eq!(

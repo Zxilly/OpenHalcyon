@@ -1,4 +1,6 @@
 //! End request measured in live ARAL and recorded 5v5 PvP crystal endings.
+
+use halcyon_sim::LifecycleEvent;
 pub(crate) mod statistics;
 use halcyon_protocol::{
     Message,
@@ -30,7 +32,7 @@ pub(crate) fn append_postgame(
     ev: &halcyon_sim::Event,
     crystal: Option<u32>,
 ) {
-    if let halcyon_sim::Event::Death { id, .. } = ev
+    if let halcyon_sim::Event::Lifecycle(LifecycleEvent::Death { id, .. }) = ev
         && Some(*id) == crystal
     {
         out.push(halcyon_protocol::CrystalShatteredBody.encode());

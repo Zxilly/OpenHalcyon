@@ -1,4 +1,5 @@
 use halcyon_data::{BotDifficulty, GameData};
+use halcyon_sim::LifecycleEvent;
 use halcyon_sim::{BotDiagnostics, Event, Kind, World};
 
 // Native Solo slots 14..18 and 19..23 from the 147219 opening declarations.
@@ -37,7 +38,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut first = None;
             while w.tick < 200_000 && w.winner.is_none() {
                 for event in w.step() {
-                    if let Event::Death { id, .. } = event
+                    if let Event::Lifecycle(LifecycleEvent::Death { id, .. }) = event
                         && first.is_none()
                         && let Some(e) = w
                             .entities

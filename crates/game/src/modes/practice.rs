@@ -3,6 +3,7 @@
 use crate::room::Room;
 use halcyon_data::EntityTemplate;
 use halcyon_protocol::ce::KnownQueue;
+use halcyon_sim::CombatEvent;
 use halcyon_sim::{Event, Kind, Position, TICK_HZ, World};
 use serde::{Deserialize, Serialize};
 
@@ -213,7 +214,7 @@ impl PracticeState {
 
         if !self.dummies.is_empty() {
             for ev in events {
-                if let Event::Damage { target, amount, .. } = ev
+                if let Event::Combat(CombatEvent::Damage { target, amount, .. }) = ev
                     && let Some(dummy) = self.dummies.iter_mut().find(|d| d.entity_id == *target)
                 {
                     dummy.record_damage(tick, f64::from(*amount));

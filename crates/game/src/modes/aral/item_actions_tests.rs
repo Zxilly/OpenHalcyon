@@ -1,34 +1,39 @@
 use super::*;
 use crate::Opcode;
 use crate::host::manager::Rooms;
+use halcyon_sim::ItemEvent;
 use halcyon_types::{MatchHost, Reservation};
 use uuid::Uuid;
 #[test]
 fn infusion_replacement_and_level_require_the_original_scene_instance() {
     let mut seen = tower_aggro::View::default();
     let mut late = tower_aggro::View::default();
-    let apply = |effect| Event::InfusionApplied {
-        actor: 1,
-        item: 40000,
-        effect,
-        kind: BasicItem::WeaponInfusion,
-        level: 8,
-        duration_ticks: 150 * halcyon_sim::TICK_HZ,
+    let apply = |effect| {
+        Event::Item(ItemEvent::InfusionApplied {
+            actor: 1,
+            item: 40000,
+            effect,
+            kind: BasicItem::WeaponInfusion,
+            level: 8,
+            duration_ticks: 150 * halcyon_sim::TICK_HZ,
+        })
     };
-    let level = |effect| Event::InfusionLevel {
-        actor: 1,
-        effect,
-        level: 9,
+    let level = |effect| {
+        Event::Item(ItemEvent::InfusionLevel {
+            actor: 1,
+            effect,
+            level: 9,
+        })
     };
     assert!(witnessed(&mut seen, &apply(5)));
     assert!(!witnessed(&mut late, &level(5)));
     for view in [&mut seen, &mut late] {
         assert!(witnessed(view, &apply(6)));
     }
-    let removed = Event::InfusionReplaced {
+    let removed = Event::Item(ItemEvent::InfusionReplaced {
         actor: 1,
         effect: 5,
-    };
+    });
     assert!(witnessed(&mut seen, &removed));
     assert!(!witnessed(&mut seen, &removed));
     assert!(!witnessed(&mut late, &removed));
@@ -39,12 +44,12 @@ fn infusion_replacement_and_level_require_the_original_scene_instance() {
 fn reflex_vectors_match_the_item_transaction_fixture() {
     let (_, batch) = action(
         &World::new(1, 6),
-        &Event::ReflexActivated {
+        &Event::Item(ItemEvent::ReflexActivated {
             actor: 6,
             item: 2006,
             first_effect: 0x27e2 - 1499,
             barrier: 509.09,
-        },
+        }),
     )
     .unwrap();
     for (frame, expected) in [
@@ -106,10 +111,10 @@ fn replay_allows_only_supported_witness_payloads() {
     let world = World::new(4, 1);
     let (_, mut batch) = action(
         &world,
-        &Event::FlaskActivated {
+        &Event::Item(ItemEvent::FlaskActivated {
             actor: 1,
             instance: 2000,
-        },
+        }),
     )
     .unwrap();
     assert!(batch.iter().all(recordable));
@@ -123,12 +128,12 @@ fn replay_allows_only_supported_witness_payloads() {
     };
     let (_, sale) = action(
         &world,
-        &Event::ItemSold(halcyon_sim::ItemSale {
+        &Event::Item(ItemEvent::ItemSold(halcyon_sim::ItemSale {
             actor: 1,
             sold: held,
             refund: 125,
             balance: 1400,
-        }),
+        })),
     )
     .unwrap();
     assert!(recordable(&sale[0]));
@@ -142,13 +147,13 @@ fn active_item_events_encode_0x0448_0x0449_0x044a_0x044c_and_cooldown_0x0428() {
     let world = World::new(7, 6);
     let (_, self_cast) = action(
         &world,
-        &Event::ItemActivated {
+        &Event::Item(ItemEvent::ItemActivated {
             actor: 1,
             instance: 40001,
             kind: BasicItem::Crucible,
             target: halcyon_sim::ItemTarget::SelfCast,
             cooldown_ticks: 1500,
-        },
+        }),
     )
     .unwrap();
     assert_eq!(self_cast[0].opcode, Opcode::RequestActivateItemSelf as u16);
@@ -156,13 +161,13 @@ fn active_item_events_encode_0x0448_0x0449_0x044a_0x044c_and_cooldown_0x0428() {
 
     let (_, target_cast) = action(
         &world,
-        &Event::ItemActivated {
+        &Event::Item(ItemEvent::ItemActivated {
             actor: 1,
             instance: 40002,
             kind: BasicItem::TeleportBoots,
             target: halcyon_sim::ItemTarget::Entity(3),
             cooldown_ticks: 3000,
-        },
+        }),
     )
     .unwrap();
     assert_eq!(
@@ -173,13 +178,13 @@ fn active_item_events_encode_0x0448_0x0449_0x044a_0x044c_and_cooldown_0x0428() {
 
     let (_, point_cast) = action(
         &world,
-        &Event::ItemActivated {
+        &Event::Item(ItemEvent::ItemActivated {
             actor: 1,
             instance: 40003,
             kind: BasicItem::WarTreads,
             target: halcyon_sim::ItemTarget::Point(halcyon_sim::Position { x: 10., y: 20. }),
             cooldown_ticks: 1200,
-        },
+        }),
     )
     .unwrap();
     assert_eq!(
@@ -249,7 +254,7 @@ fn all_76_item_sales_encode_0x044d_modifiers_0x044b_and_gold_0x041d() {
             refund: 100,
             balance: 5000,
         };
-        let (owner, batch) = action(&world, &Event::ItemSold(sale)).unwrap();
+        let (owner, batch) = action(&world, &Event::Item(ItemEvent::ItemSold(sale))).unwrap();
         assert_eq!(owner, 1);
         assert_eq!(batch[0].opcode, Opcode::SellItem as u16);
         assert_eq!(batch.len(), 1 + expected_mods + 2);
@@ -356,31 +361,31 @@ async fn publish_aral_items_delivers_ch1_sales_reflex_infusions_and_cooldowns() 
         )
         .unwrap();
     let events = vec![
-        Event::ItemCooldownUpdated {
+        Event::Item(ItemEvent::ItemCooldownUpdated {
             actor: ally0_id,
             key: 0xdb16_1949,
             remaining_seconds: 6.0,
-        },
-        Event::ItemSold(halcyon_sim::ItemSale {
+        }),
+        Event::Item(ItemEvent::ItemSold(halcyon_sim::ItemSale {
             actor: ally0_id,
             sold: blade,
             refund: 150,
             balance: 49_850,
-        }),
-        Event::InfusionApplied {
+        })),
+        Event::Item(ItemEvent::InfusionApplied {
             actor: ally0_id,
             item: inf.instance,
             effect: 90,
             kind: BasicItem::WeaponInfusion,
             level: 1,
             duration_ticks: 150 * halcyon_sim::TICK_HZ,
-        },
-        Event::ReflexActivated {
+        }),
+        Event::Item(ItemEvent::ReflexActivated {
             actor: seat7_id,
             item: aegis_seat7.instance,
             first_effect: 91,
             barrier: 100.0,
-        },
+        }),
     ];
     room.publish_aral_items(&events);
 

@@ -171,6 +171,8 @@ impl View {
 
 #[cfg(test)]
 mod tests {
+    use halcyon_sim::LifecycleEvent;
+
     use super::*;
     use crate::host::manager::Rooms;
     use crate::replication::{messages, structure_effects};
@@ -326,7 +328,7 @@ mod tests {
                 let events = room.world.step();
                 events
                     .iter()
-                    .any(|e| matches!(e,Event::Death{id,..} if *id==tower))
+                    .any(|e| matches!(e,Event::Lifecycle(LifecycleEvent::Death{id,..}) if *id==tower))
                     .then_some(events)
             })
             .expect("native outer tower killed by the attacking hero");

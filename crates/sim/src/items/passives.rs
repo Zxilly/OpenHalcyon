@@ -1,4 +1,5 @@
 //! Passive T2/T3 item mechanics, damage-triggered passives, and per-tick stacking/decay.
+
 use crate::BasicItem;
 use crate::Entity;
 use crate::Event;
@@ -10,6 +11,7 @@ use crate::items::actives::{
     ActiveRules, CONTRACT_ARM_WINDOW, DamageContext, DamageOrigin, PulseweaveBurst,
     STORMGUARD_COOLDOWN_KEY, SpellfireBurn, apply_slow, level_lerp, opt_frac, opt_pos, opt_ticks,
 };
+use crate::{ItemEvent, ProgressionEvent};
 use halcyon_data::items::{FullItem, ItemCatalog};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1181,11 +1183,14 @@ pub(crate) fn on_basic_hit(
             .item_runtime_or_insert(attacker_idx)
             .stormguard_ready = tick + cd;
         room.hurt_item(src_id, team, target_idx, dmg, DamageSchool::True, events);
-        events.push(Event::ItemCooldownUpdated {
-            actor: src_id,
-            key: STORMGUARD_COOLDOWN_KEY,
-            remaining_seconds: cd as f32 / TICK_HZ as f32,
-        });
+        events.push(
+            ItemEvent::ItemCooldownUpdated {
+                actor: src_id,
+                key: STORMGUARD_COOLDOWN_KEY,
+                remaining_seconds: cd as f32 / TICK_HZ as f32,
+            }
+            .into(),
+        );
     }
 
     // 8. Aftershock bonus crystal damage + lifesteal if armed & off cooldown.
@@ -1297,10 +1302,13 @@ fn trigger_ironguard_contract_on_kill(
         {
             score.gold_income.lane_proximity_awards += u64::from(rules.ironguard_gold_share);
         }
-        events.push(Event::GoldAward {
-            id: holder_id,
-            amount: rules.ironguard_gold_share,
-        });
+        events.push(
+            ProgressionEvent::GoldAward {
+                id: holder_id,
+                amount: rules.ironguard_gold_share,
+            }
+            .into(),
+        );
     }
 }
 

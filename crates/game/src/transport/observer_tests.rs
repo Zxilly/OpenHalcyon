@@ -2,6 +2,7 @@ use super::*;
 use crate::Peer;
 use crate::abilities;
 use halcyon_sim::Position;
+use halcyon_sim::{CombatEvent, HeroAbilityEvent, ItemEvent, LifecycleEvent, ProgressionEvent};
 use halcyon_types::{MatchHost, Reservation};
 
 #[tokio::test]
@@ -61,11 +62,11 @@ async fn bulwark_release_reaches_a_registered_visible_opponent_and_registered_ob
         );
         observers.push(rx);
     }
-    let cast = Event::Cast {
+    let cast = Event::Combat(CombatEvent::Cast {
         source: 1,
         slot: halcyon_sim::AbilitySlot::B,
         target: halcyon_sim::CastTarget::SelfCast,
-    };
+    });
     r.visible[1].insert(1);
     abilities::publish_before_impacts(&mut r, std::slice::from_ref(&cast));
     let expected = vec![Message::ability_target_used(1500, u32::MAX, 2)];
@@ -133,19 +134,19 @@ async fn chill_winds_observers_need_declarations_for_each_referenced_actor() {
 
     abilities::publish_before_impacts(
         &mut room,
-        &[Event::ChillWinds {
+        &[Event::HeroAbility(HeroAbilityEvent::ChillWinds {
             source: 1,
             position: Position { x: 4., y: 2. },
             heading: Some(1.),
-        }],
+        })],
     );
     abilities::publish(
         &mut room,
-        &[Event::ChillWindsRoot {
+        &[Event::HeroAbility(HeroAbilityEvent::ChillWindsRoot {
             source: 1,
             target: 2,
             instance: 700,
-        }],
+        })],
     );
 
     for index in [0, 1] {
@@ -215,15 +216,15 @@ async fn delayed_aral_lifecycle_is_timed_and_bound_to_original_world_streams() {
     room.world.entities.set_hp(1, 0.);
     room.world.entities.retain(|e| e.id != minion);
     let events = [
-        Event::Death { id: 2, killer: 1 },
-        Event::Death {
+        Event::Lifecycle(LifecycleEvent::Death { id: 2, killer: 1 }),
+        Event::Lifecycle(LifecycleEvent::Death {
             id: minion,
             killer: 1,
-        },
-        Event::Death {
+        }),
+        Event::Lifecycle(LifecycleEvent::Death {
             id: tower,
             killer: 1,
-        },
+        }),
     ];
     aral_death::schedule(&mut room, &events);
     room.tick_observers(&events);
@@ -304,11 +305,11 @@ async fn revoked_observer_receives_no_further_native_abilities() {
     shared.lock().unwrap().phase(crate::RoomPhase::Running);
     let (_, grant) = rooms.observe(id, Uuid::new_v4()).unwrap();
     let (tx, mut rx) = mpsc::channel(4);
-    let cast = Event::Cast {
+    let cast = Event::Combat(CombatEvent::Cast {
         source: 2,
         slot: halcyon_sim::AbilitySlot::B,
         target: halcyon_sim::CastTarget::Point(halcyon_sim::Position { x: 2., y: 3. }),
-    };
+    });
     {
         let mut room = shared.lock().unwrap();
         room.observers.get_mut(&grant).unwrap().live = Some(tx);
@@ -372,7 +373,7 @@ async fn aral_respawn_timer_respects_known_actors_and_authorized_observers() {
             let events = room.world.step();
             events
                 .iter()
-                .any(|event| matches!(event, Event::Death { id: 2, .. }))
+                .any(|event| matches!(event, Event::Lifecycle(LifecycleEvent::Death { id: 2, .. })))
                 .then_some(events)
         })
         .expect("hero dies from an authoritative attack");
@@ -456,9 +457,13 @@ async fn aral_respawn_timer_respects_known_actors_and_authorized_observers() {
     let mut teleported = None;
     while room.world.entities.hp(1) <= 0. {
         let events = room.world.step();
-        if let Some(Event::RespawnApproach { home, .. }) = events
-            .iter()
-            .find(|e| matches!(e, Event::RespawnApproach { id: 2, .. }))
+        if let Some(Event::Lifecycle(LifecycleEvent::RespawnApproach { home, .. })) =
+            events.iter().find(|e| {
+                matches!(
+                    e,
+                    Event::Lifecycle(LifecycleEvent::RespawnApproach { id: 2, .. })
+                )
+            })
         {
             assert!(teleported.replace(room.world.tick).is_none());
             assert_eq!(room.world.entities.hp(1), 0.);
@@ -479,7 +484,7 @@ async fn aral_respawn_timer_respects_known_actors_and_authorized_observers() {
         }
         if events
             .iter()
-            .any(|e| matches!(e, Event::Respawn { id: 2, .. }))
+            .any(|e| matches!(e, Event::Lifecycle(LifecycleEvent::Respawn { id: 2, .. })))
         {
             assert_eq!(teleported.unwrap() + 6, room.world.tick);
         }
@@ -515,9 +520,9 @@ async fn observer_respawn_and_purchase_emit_one_grant_and_actual_currency() {
             .purchase(2, halcyon_sim::BasicItem::WeaponBlade)
             .unwrap();
         r.tick_observers(&[
-            Event::Spawn { id: 2 },
-            Event::Purchase(receipt.clone()),
-            Event::GoldAward { id: 2, amount: 17 },
+            Event::Lifecycle(LifecycleEvent::Spawn { id: 2 }),
+            Event::Item(ItemEvent::Purchase(receipt.clone())),
+            Event::Progression(ProgressionEvent::GoldAward { id: 2, amount: 17 }),
         ]);
         let batch = rx.try_recv().unwrap();
         assert_eq!(

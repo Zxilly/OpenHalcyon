@@ -1,4 +1,5 @@
 use halcyon_data::{BotDifficulty, GameData, NavMesh};
+use halcyon_sim::CombatEvent;
 use halcyon_sim::{AbilitySlot, Event, World};
 use std::{hint::black_box, time::Instant};
 
@@ -107,16 +108,16 @@ fn match_run(data: &GameData, roster: Roster) {
         if roster == Roster::Effects {
             for event in events {
                 match event {
-                    Event::Cast {
+                    Event::Combat(CombatEvent::Cast {
                         source,
                         slot: AbilitySlot::A,
                         ..
-                    } if source == adagio => gifts += 1,
-                    Event::Cast {
+                    }) if source == adagio => gifts += 1,
+                    Event::Combat(CombatEvent::Cast {
                         source,
                         slot: AbilitySlot::B,
                         ..
-                    } if source == lyra => bulwarks += 1,
+                    }) if source == lyra => bulwarks += 1,
                     _ => {}
                 }
             }

@@ -2,6 +2,7 @@ use super::shop::{BasicItem::*, Shop, seconds_to_ticks};
 use crate::BasicItem;
 use crate::Entity;
 use crate::Event;
+use crate::ItemEvent;
 use crate::Room;
 use crate::TICK_HZ;
 use halcyon_data::items::{FullItem, ItemTuning};
@@ -105,11 +106,14 @@ pub(crate) fn update(
     rule.change(hero, active.kind, active.level, -1.);
     hero.item_stats.infusion = if active.until > tick {
         rule.change(hero, active.kind, hero_level, 1.);
-        events.push(Event::InfusionLevel {
-            actor: hero.id,
-            effect: active.effect,
-            level: hero_level,
-        });
+        events.push(
+            ItemEvent::InfusionLevel {
+                actor: hero.id,
+                effect: active.effect,
+                level: hero_level,
+            }
+            .into(),
+        );
         Some(Active {
             level: hero_level,
             ..active
@@ -158,25 +162,29 @@ impl Room<'_> {
                 .change(hero, old.kind, old.level, -1.);
         }
         rule.change(hero, held.kind, hero_level, 1.);
-        self.state.pending_item_events.push(Event::InfusionApplied {
-            actor: hero.id,
-            item: instance,
-            effect,
-            kind: held.kind,
-            level: hero_level,
-            duration_ticks: rule.duration,
-        });
+        self.state.pending_item_events.push(
+            ItemEvent::InfusionApplied {
+                actor: hero.id,
+                item: instance,
+                effect,
+                kind: held.kind,
+                level: hero_level,
+                duration_ticks: rule.duration,
+            }
+            .into(),
+        );
         if let Some(old) = hero
             .item_stats
             .infusion
             .filter(|old| old.until > self.state.tick)
         {
-            self.state
-                .pending_item_events
-                .push(Event::InfusionReplaced {
+            self.state.pending_item_events.push(
+                ItemEvent::InfusionReplaced {
                     actor: hero.id,
                     effect: old.effect,
-                });
+                }
+                .into(),
+            );
         }
         hero.item_stats.infusion = Some(Active {
             effect,
@@ -190,6 +198,8 @@ impl Room<'_> {
 
 #[cfg(test)]
 mod tests {
+    use crate::ItemEvent;
+
     use super::*;
     use crate::Command;
     use crate::World;
@@ -223,27 +233,27 @@ mod tests {
         assert_eq!(
             events
                 .iter()
-                .filter(|e| matches!(e, Event::InfusionApplied { .. }))
+                .filter(|e| matches!(e, Event::Item(ItemEvent::InfusionApplied { .. })))
                 .count(),
             3
         );
         assert_eq!(
             events
                 .iter()
-                .filter(|e| matches!(e, Event::InfusionReplaced { .. }))
+                .filter(|e| matches!(e, Event::Item(ItemEvent::InfusionReplaced { .. })))
                 .count(),
             2
         );
-        assert!(events.contains(&Event::InfusionLevel {
+        assert!(events.contains(&Event::Item(ItemEvent::InfusionLevel {
             actor: 1,
             effect,
             level: 12
-        }));
+        })));
         assert!(
             !world
                 .step()
                 .iter()
-                .any(|e| matches!(e, Event::InfusionLevel { .. }))
+                .any(|e| matches!(e, Event::Item(ItemEvent::InfusionLevel { .. })))
         );
         assert_eq!(world.entities[0].item_stats.crystal, 60.);
         assert_eq!(world.entities[0].stats.armor, armor + 20.);

@@ -1,6 +1,8 @@
 //! A small authored ability set. Official 4.13 deltas supply the named rank
 //! tables. Optional client tables supply Ringo cast costs, cooldowns and target ranges.
 //! Windups and skill effects remain independently modeled.
+
+use crate::{CombatEvent, HeroAbilityEvent};
 pub(crate) mod native_combat;
 pub(crate) mod native_learn;
 pub(crate) mod persistent_spells;
@@ -940,11 +942,14 @@ impl Room<'_> {
             {
                 return;
             }
-            events.push(Event::Cast {
-                source: src,
-                slot: c.slot,
-                target: c.target,
-            });
+            events.push(
+                CombatEvent::Cast {
+                    source: src,
+                    slot: c.slot,
+                    target: c.target,
+                }
+                .into(),
+            );
             if self
                 .kit_begin_or_release_cast(i, c.slot, c.target, events)
                 .unwrap_or(false)
@@ -1023,11 +1028,14 @@ impl Room<'_> {
         let bonus_hp = self.entities.bonus_hp(i);
         let weapon = e.stats.weapon;
         let cp = e.item_stats.crystal;
-        events.push(Event::Cast {
-            source: src,
-            slot: c.slot,
-            target: c.target,
-        });
+        events.push(
+            CombatEvent::Cast {
+                source: src,
+                slot: c.slot,
+                target: c.target,
+            }
+            .into(),
+        );
         let id = match c.target {
             CastTarget::SelfCast => src,
             CastTarget::Entity(t) => t,
@@ -1068,12 +1076,15 @@ impl Room<'_> {
                 status.channel_until = channel_until;
                 let step = origin.dist(goal) / 6.;
                 if step > 0. {
-                    events.push(Event::AmaelLunge {
-                        source: src,
-                        target: id,
-                        goal,
-                        speed: step * TICK_HZ as f32,
-                    });
+                    events.push(
+                        HeroAbilityEvent::AmaelLunge {
+                            source: src,
+                            target: id,
+                            goal,
+                            speed: step * TICK_HZ as f32,
+                        }
+                        .into(),
+                    );
                 }
                 self.entities.spawn_spell(SpellEffect {
                     due: self.tick + 1,
@@ -1157,11 +1168,14 @@ impl Room<'_> {
                 let radius = b.radius[r];
                 let damage = b.damage.at(r, cp, 0.) * dmg_mult;
                 let end = self.tick + (b.root_seconds[r] * TICK_HZ as f32).round() as u64;
-                events.push(Event::ChillWinds {
-                    source: src,
-                    position: origin,
-                    heading: self.entities.status(i).motion_heading,
-                });
+                events.push(
+                    HeroAbilityEvent::ChillWinds {
+                        source: src,
+                        position: origin,
+                        heading: self.entities.status(i).motion_heading,
+                    }
+                    .into(),
+                );
                 let pierce = self.entities[i].item_stats.shield_pierce;
                 for j in 0..self.entities.len() {
                     let target = &self.entities[j];
@@ -1203,11 +1217,14 @@ impl Room<'_> {
                     {
                         let instance = self.next_id;
                         self.next_id += 1;
-                        events.push(Event::ChillWindsRoot {
-                            source: src,
-                            target: self.entities[j].id,
-                            instance,
-                        });
+                        events.push(
+                            HeroAbilityEvent::ChillWindsRoot {
+                                source: src,
+                                target: self.entities[j].id,
+                                instance,
+                            }
+                            .into(),
+                        );
                     }
                 }
             }
@@ -1270,11 +1287,14 @@ impl Room<'_> {
                 if matches!(self.layout, Layout::Aral { .. }) {
                     let id = self.next_id;
                     self.next_id += 1;
-                    events.push(Event::WinterSpireProjectile {
-                        source: src,
-                        id,
-                        point,
-                    });
+                    events.push(
+                        HeroAbilityEvent::WinterSpireProjectile {
+                            source: src,
+                            id,
+                            point,
+                        }
+                        .into(),
+                    );
                 }
             }
             Skill::FishFood | Skill::Splashdown | Skill::Waterwall => {
@@ -1311,7 +1331,7 @@ impl Room<'_> {
                     let id = self.next_id;
                     // The two self-applied cast effects reserve consecutive world instances.
                     self.next_id += 3;
-                    events.push(Event::ChakramApplied { source: src, id });
+                    events.push(HeroAbilityEvent::ChakramApplied { source: src, id }.into());
                     shot.arm_native(id + 2, self.tick + 6);
                 }
                 self.entities.spawn_spell(shot);
@@ -1982,11 +2002,14 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
             world.next_id += 1;
             self.area = Area::Target(target, DamageSchool::Weapon);
             self.due = world.tick + ticks;
-            events.push(Event::NpcProjectile {
-                id,
-                source: self.src,
-                target,
-            });
+            events.push(
+                CombatEvent::NpcProjectile {
+                    id,
+                    source: self.src,
+                    target,
+                }
+                .into(),
+            );
             return true;
         }
         if let Area::BasicTarget(id, school) = self.area {
@@ -2095,6 +2118,8 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
 
 #[cfg(test)]
 mod tests {
+    use crate::CombatEvent;
+
     use super::*;
     use crate::BasicItem;
     use crate::World;
@@ -2212,11 +2237,11 @@ mod tests {
         }
         assert_eq!(
             events,
-            [Event::NpcProjectile {
+            [Event::Combat(CombatEvent::NpcProjectile {
                 id: first_id,
                 source,
                 target
-            }]
+            })]
         );
         assert!(w.index(first_id).is_none());
         assert_eq!(w.next_id, first_id + 1);
@@ -2231,7 +2256,7 @@ mod tests {
             );
         }
         assert!(
-            matches!(events.last(),Some(Event::Damage{source:a,target:b,..}) if *a==source && *b==target)
+            matches!(events.last(),Some(Event::Combat(CombatEvent::Damage{source:a,target:b,..})) if *a==source && *b==target)
         );
         w.entities
             .spawn_spell(SpellEffect::npc_windup(17, source, team, target, 42.));
@@ -2285,20 +2310,20 @@ mod tests {
             assert!(
                 events
                     .iter()
-                    .any(|e| matches!(e,Event::Attack{source:510,target:t} if *t==target))
+                    .any(|e| matches!(e,Event::Combat(CombatEvent::Attack{source:510,target:t}) if *t==target))
             );
             for n in 1..=flight + 2 {
                 let events = w.step();
                 assert_eq!(
                     events.iter().any(
-                        |e| matches!(e,Event::NpcProjectile{source:510,target:t,..} if *t==target)
+                        |e| matches!(e,Event::Combat(CombatEvent::NpcProjectile{source:510,target:t,..}) if *t==target)
                     ),
                     n == 2
                 );
                 assert_eq!(
                     events
                         .iter()
-                        .any(|e| matches!(e,Event::Damage{source:510,target:t,..} if *t==target)),
+                        .any(|e| matches!(e,Event::Combat(CombatEvent::Damage{source:510,target:t,..}) if *t==target)),
                     n == flight + 2
                 );
                 if n == 2 {
@@ -2356,7 +2381,7 @@ mod tests {
             fired += w
                 .step()
                 .iter()
-                .filter(|e| matches!(e, Event::Cast { source: 1, .. }))
+                .filter(|e| matches!(e, Event::Combat(CombatEvent::Cast { source: 1, .. })))
                 .count();
         }
         assert_eq!(fired, 1);
@@ -2385,7 +2410,7 @@ mod tests {
         for _ in 0..3 {
             if w.step()
                 .iter()
-                .any(|e| matches!(e, Event::Cast { source: 1, .. }))
+                .any(|e| matches!(e, Event::Combat(CombatEvent::Cast { source: 1, .. })))
             {
                 released = true;
                 break;

@@ -1,5 +1,7 @@
 //! Idris B for the hosted lane. Local evidence and assumptions are documented in idris.md.
+
 use crate::Event;
+use crate::HeroAbilityEvent;
 use crate::Kind;
 use crate::Position;
 use crate::Room;
@@ -79,12 +81,15 @@ impl crate::combat::persistent_spells::TimedSpell for Chakram {
                 return true;
             }
             if world.tick == due {
-                events.push(Event::ChakramLaunch {
-                    source: self.source,
-                    id,
-                    origin: self.position,
-                    aim: self.aim,
-                });
+                events.push(
+                    HeroAbilityEvent::ChakramLaunch {
+                        source: self.source,
+                        id,
+                        origin: self.position,
+                        aim: self.aim,
+                    }
+                    .into(),
+                );
             }
         }
         let goal = if self.returning {
@@ -138,11 +143,14 @@ impl crate::combat::persistent_spells::TimedSpell for Chakram {
         if next == goal {
             if self.returning {
                 if let Some((id, _)) = self.native {
-                    events.push(Event::ChakramCatch {
-                        source: self.source,
-                        id,
-                        position: goal,
-                    });
+                    events.push(
+                        HeroAbilityEvent::ChakramCatch {
+                            source: self.source,
+                            id,
+                            position: goal,
+                        }
+                        .into(),
+                    );
                 }
                 return false;
             }
@@ -155,6 +163,8 @@ impl crate::combat::persistent_spells::TimedSpell for Chakram {
 
 #[cfg(test)]
 mod tests {
+    use crate::{CombatEvent, HeroAbilityEvent};
+
     use super::*;
     use crate::AbilitySlot;
     use crate::CastTarget;
@@ -197,21 +207,21 @@ mod tests {
         for _ in 0..30 {
             for event in w.step() {
                 match event {
-                    Event::Cast {
+                    Event::Combat(CombatEvent::Cast {
                         source: 1,
                         slot: AbilitySlot::B,
                         ..
-                    } => {
+                    }) => {
                         releases += 1;
                         assert_eq!(stamina(w.entities.status(0), w.tick), 90.);
                         assert_eq!(w.entities.energy(0), 0.);
                     }
-                    Event::Damage {
+                    Event::Combat(CombatEvent::Damage {
                         source: 1,
                         target: 2,
                         amount,
                         ..
-                    } => hits.push(amount),
+                    }) => hits.push(amount),
                     _ => {}
                 }
             }
@@ -245,25 +255,25 @@ mod tests {
         for _ in 0..40 {
             for event in w.step() {
                 match event {
-                    Event::ChakramApplied { source: 1, id } => {
+                    Event::HeroAbility(HeroAbilityEvent::ChakramApplied { source: 1, id }) => {
                         assert!(release.replace((w.tick, id)).is_none());
                     }
-                    Event::ChakramLaunch {
+                    Event::HeroAbility(HeroAbilityEvent::ChakramLaunch {
                         source: 1,
                         id,
                         origin: p,
                         aim: q,
-                    } => {
+                    }) => {
                         assert_eq!((p, q), (origin, aim));
                         let (at, buff) = release.unwrap();
                         assert_eq!((w.tick, id), (at + 6, buff + 2));
                         assert!(launch.replace(id).is_none());
                     }
-                    Event::ChakramCatch {
+                    Event::HeroAbility(HeroAbilityEvent::ChakramCatch {
                         source: 1,
                         id,
                         position,
-                    } => {
+                    }) => {
                         assert_eq!(Some(id), launch);
                         assert_eq!(position, origin);
                         catches += 1;
@@ -310,11 +320,11 @@ mod tests {
                 .filter(|e| {
                     matches!(
                         e,
-                        Event::Damage {
+                        Event::Combat(CombatEvent::Damage {
                             source: 1,
                             target: 2,
                             ..
-                        }
+                        })
                     )
                 })
                 .count();
@@ -326,9 +336,9 @@ mod tests {
         let mut back = vec![];
         for _ in 0..12 {
             back.extend(w.step().into_iter().filter_map(|e| {
-                if let Event::Damage {
+                if let Event::Combat(CombatEvent::Damage {
                     source: 1, target, ..
-                } = e
+                }) = e
                 {
                     Some(target)
                 } else {

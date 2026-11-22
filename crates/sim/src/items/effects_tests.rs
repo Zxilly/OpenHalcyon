@@ -1,9 +1,11 @@
 //! Comprehensive deterministic tests covering all T2/T3 active & passive items and consumables.
+
 use crate::items::actives::{HEALING_FLASK_COOLDOWN_KEY, STORMGUARD_COOLDOWN_KEY};
 use crate::items::vision_devices::VisionDeviceKind;
 use crate::{
     AbilitySlot, BasicItem, CastTarget, Command, Event, ItemTarget, Kind, Position, TICK_HZ, World,
 };
+use crate::{CombatEvent, ItemEvent, ProgressionEvent};
 use halcyon_data::GameData;
 use halcyon_data::items::StoreSettings;
 
@@ -133,11 +135,11 @@ fn fountain_of_renewal_team_missing_hp_hot_capacitor_amp_and_range() {
     assert!((w.entities.hp(4) - max4 * 0.5).abs() < 1e-3);
     assert!(events.iter().any(|e| matches!(
         e,
-        Event::Heal {
+        Event::Combat(CombatEvent::Heal {
             source: 1,
             target: 3,
             ..
-        }
+        })
     )));
 }
 
@@ -1209,11 +1211,11 @@ fn spellsword_stormcrown_banner_bonesaw_pulseweave_tornado_lifespring_and_minion
     assert!((hp_before - w.entities.hp(1) - 125.).abs() < 1e-2);
     assert!(events.iter().any(|e| matches!(
         e,
-        Event::ItemCooldownUpdated {
+        Event::Item(ItemEvent::ItemCooldownUpdated {
             actor: 1,
             key: STORMGUARD_COOLDOWN_KEY,
             ..
-        }
+        })
     )));
     // Neutral jungle monster gets full 100% (500 true damage).
     w.tick += 6 * TICK_HZ;
@@ -1352,11 +1354,11 @@ fn state_digest_determinism_and_healing_flask_cooldown_event() {
         let evs = step_ticks(&mut w, 80);
         assert!(evs.iter().any(|e| matches!(
             e,
-            Event::ItemCooldownUpdated {
+            Event::Item(ItemEvent::ItemCooldownUpdated {
                 actor: 1,
                 key: HEALING_FLASK_COOLDOWN_KEY,
                 ..
-            }
+            })
         )));
         w.state_digest()
     }
@@ -1615,7 +1617,7 @@ fn ironguard_contract_ambient_regen_and_nearby_ally_kill_sustain_gold_share() {
     assert_eq!(w.entities.gold(0), gold_holder_before + 15);
     assert!(kill_events.iter().any(|e| matches!(
         e,
-        Event::GoldAward { id, amount } if *id == w.entities[0].id && *amount == 15
+        Event::Progression(ProgressionEvent::GoldAward { id, amount }) if *id == w.entities[0].id && *amount == 15
     )));
 }
 

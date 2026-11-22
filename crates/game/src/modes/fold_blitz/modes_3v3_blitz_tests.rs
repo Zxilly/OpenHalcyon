@@ -12,6 +12,7 @@ use halcyon_protocol::{
     BuffChange, EntitySpawnBody, Fields, LiveFields, SoloStructure, TalentSelection,
     ce::{KnownQueue, NativeMode},
 };
+use halcyon_sim::ObjectiveEvent;
 use halcyon_sim::{Command, Event, Kind, TICK_HZ};
 use halcyon_types::{MatchHost, Reservation};
 use std::num::NonZeroU8;
@@ -1144,7 +1145,10 @@ async fn round4_all_041f_mode_vars_are_client_registered_across_blitz_3v3_and_ti
     room.seats[0].world_actor_written = true;
     while rx.try_recv().is_ok() {}
 
-    publish_tick(&mut room, &[Event::BlitzPrepEnded]);
+    publish_tick(
+        &mut room,
+        &[Event::Objective(ObjectiveEvent::BlitzPrepEnded)],
+    );
     let mut unpaused_frames = Vec::new();
     while let Ok(d) = rx.try_recv() {
         unpaused_frames.extend(d.into_records());
@@ -1169,7 +1173,10 @@ async fn round4_all_041f_mode_vars_are_client_registered_across_blitz_3v3_and_ti
             live.extend(d.into_records());
         }
     }
-    publish_tick(&mut room, &[Event::BlitzSuddenDeath]);
+    publish_tick(
+        &mut room,
+        &[Event::Objective(ObjectiveEvent::BlitzSuddenDeath)],
+    );
     while let Ok(d) = rx.try_recv() {
         live.extend(d.into_records());
     }

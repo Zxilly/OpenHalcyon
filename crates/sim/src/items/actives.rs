@@ -1,4 +1,5 @@
 //! Active item mechanics, vision actives, contracts, boots, and compact per-hero item runtime state.
+
 use crate::AralStarter;
 use crate::BasicItem;
 use crate::Command;
@@ -11,6 +12,7 @@ use crate::Room;
 use crate::TICK_HZ;
 use crate::VisionDeviceKind;
 use crate::ecs::score::DamageSchool;
+use crate::{CombatEvent, ItemEvent};
 use halcyon_data::items::{FullItem, ItemActiveParameter, ItemCatalog};
 use serde::Deserialize;
 use serde::Serialize;
@@ -1346,12 +1348,15 @@ pub(crate) fn advance_active_effects(room: &mut Room<'_>, events: &mut Vec<Event
                     v.hp = (v.hp + step_heal).min(v.max_hp);
                     room.entities.set_vitals(i, v);
                     if v.hp > before {
-                        events.push(Event::Heal {
-                            source: hot.source,
-                            target: room.entities[i].id,
-                            amount: v.hp - before,
-                            hp: v.hp,
-                        });
+                        events.push(
+                            CombatEvent::Heal {
+                                source: hot.source,
+                                target: room.entities[i].id,
+                                amount: v.hp - before,
+                                hp: v.hp,
+                            }
+                            .into(),
+                        );
                     }
                 }
             }
@@ -1452,12 +1457,12 @@ pub(crate) fn advance_active_effects(room: &mut Room<'_>, events: &mut Vec<Event
                     let before = v.hp;
                     v.hp = (v.hp + step_hp).min(v.max_hp);
                     if v.hp > before {
-                        heal_ev = Some(Event::Heal {
+                        heal_ev = Some(Event::Combat(CombatEvent::Heal {
                             source: hot.source,
                             target: room.entities[i].id,
                             amount: v.hp - before,
                             hp: v.hp,
-                        });
+                        }));
                     }
                 }
                 room.entities.set_vitals(i, v);
@@ -1599,19 +1604,25 @@ impl Room<'_> {
                     effect: first_effect + 1,
                 });
                 self.entities.sync_shield_state(i, tick);
-                self.state.pending_item_events.push(Event::ReflexActivated {
-                    actor: actor_id,
-                    item: instance,
-                    first_effect,
-                    barrier: applied,
-                });
-                self.state.pending_item_events.push(Event::ItemActivated {
-                    actor: actor_id,
-                    instance,
-                    kind: BasicItem::Aegis,
-                    target,
-                    cooldown_ticks: rules.aegis_cooldown,
-                });
+                self.state.pending_item_events.push(
+                    ItemEvent::ReflexActivated {
+                        actor: actor_id,
+                        item: instance,
+                        first_effect,
+                        barrier: applied,
+                    }
+                    .into(),
+                );
+                self.state.pending_item_events.push(
+                    ItemEvent::ItemActivated {
+                        actor: actor_id,
+                        instance,
+                        kind: BasicItem::Aegis,
+                        target,
+                        cooldown_ticks: rules.aegis_cooldown,
+                    }
+                    .into(),
+                );
                 Ok(())
             }
             BasicItem::Crucible => {
@@ -1647,13 +1658,16 @@ impl Room<'_> {
                     self.entities.sync_shield_state(ally, tick);
                     on_heal_or_barrier_applied(&mut self.entities, Some(i), ally, tick, &rules);
                 }
-                self.state.pending_item_events.push(Event::ItemActivated {
-                    actor: src_id,
-                    instance,
-                    kind: BasicItem::Crucible,
-                    target,
-                    cooldown_ticks: rules.crucible_cooldown,
-                });
+                self.state.pending_item_events.push(
+                    ItemEvent::ItemActivated {
+                        actor: src_id,
+                        instance,
+                        kind: BasicItem::Crucible,
+                        target,
+                        cooldown_ticks: rules.crucible_cooldown,
+                    }
+                    .into(),
+                );
                 Ok(())
             }
             BasicItem::FountainOfRenewal => {
@@ -1686,13 +1700,16 @@ impl Room<'_> {
                     });
                     on_heal_or_barrier_applied(&mut self.entities, Some(i), ally, tick, &rules);
                 }
-                self.state.pending_item_events.push(Event::ItemActivated {
-                    actor: caster_id,
-                    instance,
-                    kind: BasicItem::FountainOfRenewal,
-                    target,
-                    cooldown_ticks: rules.fountain_cooldown,
-                });
+                self.state.pending_item_events.push(
+                    ItemEvent::ItemActivated {
+                        actor: caster_id,
+                        instance,
+                        kind: BasicItem::FountainOfRenewal,
+                        target,
+                        cooldown_ticks: rules.fountain_cooldown,
+                    }
+                    .into(),
+                );
                 Ok(())
             }
             BasicItem::AtlasPauldron => {
@@ -1707,13 +1724,16 @@ impl Room<'_> {
                 let rt = self.entities.item_runtime_or_insert(i);
                 rt.atlas_ready = tick + rules.atlas_cooldown;
                 rt.pending_atlas_tick = Some(tick + rules.atlas_delay);
-                self.state.pending_item_events.push(Event::ItemActivated {
-                    actor: src_id,
-                    instance,
-                    kind: BasicItem::AtlasPauldron,
-                    target,
-                    cooldown_ticks: rules.atlas_cooldown,
-                });
+                self.state.pending_item_events.push(
+                    ItemEvent::ItemActivated {
+                        actor: src_id,
+                        instance,
+                        kind: BasicItem::AtlasPauldron,
+                        target,
+                        cooldown_ticks: rules.atlas_cooldown,
+                    }
+                    .into(),
+                );
                 Ok(())
             }
             BasicItem::TravelBoots | BasicItem::JourneyBoots | BasicItem::HalcyonChargers => {
@@ -1742,13 +1762,16 @@ impl Room<'_> {
                 hero.item_stats.sprint_ready = tick + cd;
                 apply_sprint_buff(hero, speed, tick + dur, tick);
                 let src_id = hero.id;
-                self.state.pending_item_events.push(Event::ItemActivated {
-                    actor: src_id,
-                    instance,
-                    kind: held.kind,
-                    target,
-                    cooldown_ticks: cd,
-                });
+                self.state.pending_item_events.push(
+                    ItemEvent::ItemActivated {
+                        actor: src_id,
+                        instance,
+                        kind: held.kind,
+                        target,
+                        cooldown_ticks: cd,
+                    }
+                    .into(),
+                );
                 Ok(())
             }
             BasicItem::WarTreads => {
@@ -1771,13 +1794,16 @@ impl Room<'_> {
                         tick,
                     );
                 }
-                self.state.pending_item_events.push(Event::ItemActivated {
-                    actor: src_id,
-                    instance,
-                    kind: BasicItem::WarTreads,
-                    target,
-                    cooldown_ticks: rules.war_treads_cooldown,
-                });
+                self.state.pending_item_events.push(
+                    ItemEvent::ItemActivated {
+                        actor: src_id,
+                        instance,
+                        kind: BasicItem::WarTreads,
+                        target,
+                        cooldown_ticks: rules.war_treads_cooldown,
+                    }
+                    .into(),
+                );
                 Ok(())
             }
             BasicItem::TeleportBoots => {
@@ -1881,13 +1907,16 @@ impl Room<'_> {
                     target_id,
                     complete_tick: tick + rules.teleport_channel,
                 });
-                self.state.pending_item_events.push(Event::ItemActivated {
-                    actor: src_id,
-                    instance,
-                    kind: BasicItem::TeleportBoots,
-                    target: ItemTarget::Entity(target_id),
-                    cooldown_ticks: rules.teleport_cooldown,
-                });
+                self.state.pending_item_events.push(
+                    ItemEvent::ItemActivated {
+                        actor: src_id,
+                        instance,
+                        kind: BasicItem::TeleportBoots,
+                        target: ItemTarget::Entity(target_id),
+                        cooldown_ticks: rules.teleport_cooldown,
+                    }
+                    .into(),
+                );
                 Ok(())
             }
             BasicItem::Shiversteel => {
@@ -1935,13 +1964,16 @@ impl Room<'_> {
                         );
                     }
                 }
-                self.state.pending_item_events.push(Event::ItemActivated {
-                    actor: src_id,
-                    instance,
-                    kind: BasicItem::Shiversteel,
-                    target,
-                    cooldown_ticks: rules.shiversteel_active_cooldown,
-                });
+                self.state.pending_item_events.push(
+                    ItemEvent::ItemActivated {
+                        actor: src_id,
+                        instance,
+                        kind: BasicItem::Shiversteel,
+                        target,
+                        cooldown_ticks: rules.shiversteel_active_cooldown,
+                    }
+                    .into(),
+                );
                 Ok(())
             }
             BasicItem::Flare
@@ -2026,13 +2058,16 @@ impl Room<'_> {
                 speed_delta,
             });
         }
-        self.state.pending_item_events.push(Event::ItemActivated {
-            actor: actor_id,
-            instance: held.instance,
-            kind: held.kind,
-            target,
-            cooldown_ticks: 0,
-        });
+        self.state.pending_item_events.push(
+            ItemEvent::ItemActivated {
+                actor: actor_id,
+                instance: held.instance,
+                kind: held.kind,
+                target,
+                cooldown_ticks: 0,
+            }
+            .into(),
+        );
         Ok(())
     }
 
@@ -2083,13 +2118,16 @@ impl Room<'_> {
             shield_pierce: pierce,
             emp_duration: rules.nullwave_emp_duration,
         });
-        self.state.pending_item_events.push(Event::ItemActivated {
-            actor: actor_id,
-            instance: held.instance,
-            kind: held.kind,
-            target,
-            cooldown_ticks: rules.nullwave_cooldown,
-        });
+        self.state.pending_item_events.push(
+            ItemEvent::ItemActivated {
+                actor: actor_id,
+                instance: held.instance,
+                kind: held.kind,
+                target,
+                cooldown_ticks: rules.nullwave_cooldown,
+            }
+            .into(),
+        );
         Ok(())
     }
 
@@ -2137,20 +2175,26 @@ impl Room<'_> {
             amp,
         });
         if healed_now > 0. {
-            self.state.pending_item_events.push(Event::Heal {
-                source: actor_id,
-                target: actor_id,
-                amount: healed_now,
-                hp: post_hp,
-            });
+            self.state.pending_item_events.push(
+                CombatEvent::Heal {
+                    source: actor_id,
+                    target: actor_id,
+                    amount: healed_now,
+                    hp: post_hp,
+                }
+                .into(),
+            );
         }
-        self.state.pending_item_events.push(Event::ItemActivated {
-            actor: actor_id,
-            instance: held.instance,
-            kind: held.kind,
-            target: ItemTarget::SelfCast,
-            cooldown_ticks: rules.halcyon_potion_cooldown,
-        });
+        self.state.pending_item_events.push(
+            ItemEvent::ItemActivated {
+                actor: actor_id,
+                instance: held.instance,
+                kind: held.kind,
+                target: ItemTarget::SelfCast,
+                cooldown_ticks: rules.halcyon_potion_cooldown,
+            }
+            .into(),
+        );
         Ok(())
     }
 
@@ -2180,13 +2224,16 @@ impl Room<'_> {
         // ScoutPak deploys a ScoutCam at the targeted point using ScoutCam charges & modifiers.
         if held.kind == BasicItem::ScoutPak {
             self.deploy_device(i, held.instance, Some(point))?;
-            self.state.pending_item_events.push(Event::ItemActivated {
-                actor: self.entities[i].id,
-                instance: held.instance,
-                kind: held.kind,
-                target: ItemTarget::Point(point),
-                cooldown_ticks: 0,
-            });
+            self.state.pending_item_events.push(
+                ItemEvent::ItemActivated {
+                    actor: self.entities[i].id,
+                    instance: held.instance,
+                    kind: held.kind,
+                    target: ItemTarget::Point(point),
+                    cooldown_ticks: 0,
+                }
+                .into(),
+            );
             return Ok(());
         }
 
@@ -2256,13 +2303,16 @@ impl Room<'_> {
                 rt.flare_cast_ready = tick + cast_cd;
             }
             self.spawn_flare_device(i, held.instance, point, duration, &rules)?;
-            self.state.pending_item_events.push(Event::ItemActivated {
-                actor: self.entities[i].id,
-                instance: held.instance,
-                kind: held.kind,
-                target: ItemTarget::Point(point),
-                cooldown_ticks: cast_cd.max(recharge),
-            });
+            self.state.pending_item_events.push(
+                ItemEvent::ItemActivated {
+                    actor: self.entities[i].id,
+                    instance: held.instance,
+                    kind: held.kind,
+                    target: ItemTarget::Point(point),
+                    cooldown_ticks: cast_cd.max(recharge),
+                }
+                .into(),
+            );
             Ok(())
         } else {
             if self.vision_device_ids.len() >= 256 {
@@ -2288,13 +2338,16 @@ impl Room<'_> {
             let src_id = h.id;
             self.entities.item_runtime_or_insert(i).flare_cast_ready = tick + cast_cd;
             self.spawn_flare_device(i, held.instance, point, duration, &rules)?;
-            self.state.pending_item_events.push(Event::ItemActivated {
-                actor: src_id,
-                instance: held.instance,
-                kind: held.kind,
-                target: ItemTarget::Point(point),
-                cooldown_ticks: cast_cd,
-            });
+            self.state.pending_item_events.push(
+                ItemEvent::ItemActivated {
+                    actor: src_id,
+                    instance: held.instance,
+                    kind: held.kind,
+                    target: ItemTarget::Point(point),
+                    cooldown_ticks: cast_cd,
+                }
+                .into(),
+            );
             Ok(())
         }
     }
@@ -2339,17 +2392,23 @@ impl Room<'_> {
             crate::items::vision_devices::VisionDevice::new(id, owner, team, kind, point, tick);
         let handle = self.entities.ecs.spawn(device).id();
         self.vision_device_ids.push(handle);
-        self.pending_item_events.push(Event::VisionDeployed {
-            device,
-            instance: held.instance,
-        });
-        self.state.pending_item_events.push(Event::ItemActivated {
-            actor: owner,
-            instance: held.instance,
-            kind: held.kind,
-            target: ItemTarget::SelfCast,
-            cooldown_ticks: rules.contraption_cast_cd,
-        });
+        self.pending_item_events.push(
+            ItemEvent::VisionDeployed {
+                device,
+                instance: held.instance,
+            }
+            .into(),
+        );
+        self.state.pending_item_events.push(
+            ItemEvent::ItemActivated {
+                actor: owner,
+                instance: held.instance,
+                kind: held.kind,
+                target: ItemTarget::SelfCast,
+                cooldown_ticks: rules.contraption_cast_cd,
+            }
+            .into(),
+        );
         Ok(())
     }
 
@@ -2381,7 +2440,7 @@ impl Room<'_> {
         // Permanently reveal enemy ScoutTraps and temporarily reveal enemy heroes in Flare radius.
         self.reveal_in_flare(team, point, rules.flare_sight_radius, expires_at);
         self.pending_item_events
-            .push(Event::VisionDeployed { device, instance });
+            .push(ItemEvent::VisionDeployed { device, instance }.into());
         Ok(())
     }
 }

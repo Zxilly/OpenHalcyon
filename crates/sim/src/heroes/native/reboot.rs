@@ -2,6 +2,7 @@ use crate::AbilitySlot;
 use crate::Actors;
 use crate::Command;
 use crate::Event;
+use crate::HeroAbilityEvent;
 use crate::Kind;
 use crate::TICK_HZ;
 use halcyon_data::EntityTemplate;
@@ -77,12 +78,15 @@ pub(crate) fn on_lethal(
             instance,
         }),
     );
-    events.push(Event::RebootStarted {
-        actor: actor_id,
-        source,
-        instance,
-        cooldown_seconds,
-    });
+    events.push(
+        HeroAbilityEvent::RebootStarted {
+            actor: actor_id,
+            source,
+            instance,
+            cooldown_seconds,
+        }
+        .into(),
+    );
     true
 }
 
@@ -107,12 +111,15 @@ pub(crate) fn advance(
             let cd = actors.cooldown_mut(index);
             cd[AbilitySlot::A.idx()] = tick;
             cd[AbilitySlot::B.idx()] = tick;
-            events.push(Event::RebootRecovered {
-                actor: actor_id,
-                instance: instance + 1,
-                cooldown_seconds,
-                hp,
-            });
+            events.push(
+                HeroAbilityEvent::RebootRecovered {
+                    actor: actor_id,
+                    instance: instance + 1,
+                    cooldown_seconds,
+                    hp,
+                }
+                .into(),
+            );
             true
         }
         Some(Phase::Rebooting { .. }) => true,
@@ -126,6 +133,8 @@ pub(crate) fn advance(
 
 #[cfg(test)]
 mod tests {
+    use crate::{HeroAbilityEvent, LifecycleEvent};
+
     use super::*;
 
     use crate::World;
@@ -152,14 +161,18 @@ mod tests {
             world.hurt(4, 1, 0, 20., DamageSchool::True, &mut events);
             assert!(matches!(
                 events.last(),
-                Some(Event::RebootStarted {
+                Some(Event::HeroAbility(HeroAbilityEvent::RebootStarted {
                     actor: 1,
                     cooldown_seconds: 75.,
                     ..
-                })
+                }))
             ));
             assert_eq!(world.entities.hp(0), 2665.);
-            assert!(!events.iter().any(|e| matches!(e, Event::Death { .. })));
+            assert!(
+                !events
+                    .iter()
+                    .any(|e| matches!(e, Event::Lifecycle(LifecycleEvent::Death { .. })))
+            );
             assert!(world.command(1, Command::Attack(4)).is_err());
             if destroyed {
                 world.hurt(4, 1, 0, 3000., DamageSchool::True, &mut events);
@@ -167,7 +180,10 @@ mod tests {
                 assert_eq!(
                     events
                         .iter()
-                        .filter(|e| matches!(e, Event::Death { id: 1, .. }))
+                        .filter(|e| matches!(
+                            e,
+                            Event::Lifecycle(LifecycleEvent::Death { id: 1, .. })
+                        ))
                         .count(),
                     1
                 );
@@ -178,11 +194,11 @@ mod tests {
                 assert!(advance(&mut world.entities, 0, DURATION, &mut events));
                 assert!(matches!(
                     events.last(),
-                    Some(Event::RebootRecovered {
+                    Some(Event::HeroAbility(HeroAbilityEvent::RebootRecovered {
                         actor: 1,
                         cooldown_seconds: 75.,
                         ..
-                    })
+                    }))
                 ));
                 assert_eq!(world.entities.hp(0), hp * 0.4);
                 world.tick = DURATION + 1;

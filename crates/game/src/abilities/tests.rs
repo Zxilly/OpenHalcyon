@@ -1,4 +1,5 @@
 use crate::{Peer, host::manager::Rooms, replication::messages};
+use halcyon_sim::{CombatEvent, HeroAbilityEvent};
 use halcyon_types::{MatchHost, Reservation};
 use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
@@ -211,12 +212,12 @@ async fn learns_once_and_only_confirms_the_registered_caster_after_release() {
         while recipient.try_recv().is_ok() {}
     }
     room.world.entities[0].type_id = EntityTemplate::Alpha.as_raw();
-    let reboot = [Event::RebootStarted {
+    let reboot = [Event::HeroAbility(HeroAbilityEvent::RebootStarted {
         actor: 1,
         source: 2,
         instance: 400,
         cooldown_seconds: 85.,
-    }];
+    })];
     room.visible[0].insert(1);
     room.visible[1].remove(&1);
     publish(&mut room, &reboot);
@@ -231,10 +232,10 @@ async fn learns_once_and_only_confirms_the_registered_caster_after_release() {
     assert_eq!(recipients[0].try_recv().unwrap().into_records(), frames);
     assert!(recipients[1].try_recv().is_err());
     room.world.entities[0].type_id = IDRIS;
-    let change = [Event::BasicTargetChanged {
+    let change = [Event::Combat(CombatEvent::BasicTargetChanged {
         actor: 1,
         target: 2,
-    }];
+    })];
     room.visible[0].remove(&2);
     publish(&mut room, &change);
     assert!(drain(&mut recipients[0]).is_empty());
@@ -322,12 +323,12 @@ async fn authenticated_amael_learns_and_confirms_the_registered_enemy_kick() {
             .filter(|e| {
                 matches!(
                     e,
-                    Event::AmaelKick {
+                    Event::HeroAbility(HeroAbilityEvent::AmaelKick {
                         source: 1,
                         target: 2,
                         kind: halcyon_sim::KickKind::SuperKick,
                         ..
-                    }
+                    })
                 )
             })
             .count();
@@ -557,12 +558,12 @@ async fn amael_elbow_drop_delivers_owner_release_visible_observer_and_gates_hidd
         for _ in 0..8 {
             let ev = room.world.step();
             for e in &ev {
-                if let Event::AmaelKick {
+                if let Event::HeroAbility(HeroAbilityEvent::AmaelKick {
                     source: 1,
                     target,
                     kind: halcyon_sim::KickKind::ElbowDrop,
                     ..
-                } = *e
+                }) = *e
                 {
                     elbow_hits.push(target);
                 }
@@ -803,20 +804,20 @@ async fn witnessed_releases_require_visible_source_and_target_and_skip_replaced_
     });
     room.visible[0].extend([1, 2]);
     room.visible[1].insert(1);
-    let cast = Event::Cast {
+    let cast = Event::Combat(CombatEvent::Cast {
         source: 1,
         slot: AbilitySlot::C,
         target,
-    };
+    });
     publish(
         &mut room,
         &[
             cast.clone(),
-            Event::WaterwallApplied {
+            Event::HeroAbility(HeroAbilityEvent::WaterwallApplied {
                 source: 1,
                 target: 2,
                 id: 90,
-            },
+            }),
         ],
     );
     assert!(streams[0].try_recv().is_err());
@@ -865,18 +866,18 @@ async fn winter_spire_publishes_only_the_registered_visible_witness_form() {
         x: -3.9156992,
         y: 7.9015503,
     };
-    let event = Event::Cast {
+    let event = Event::Combat(CombatEvent::Cast {
         source: 1,
         slot: AbilitySlot::A,
         target: CastTarget::Point(p),
-    };
+    });
     let events = [
         event,
-        Event::WinterSpireProjectile {
+        Event::HeroAbility(HeroAbilityEvent::WinterSpireProjectile {
             source: 1,
             id: 800,
             point: p,
-        },
+        }),
     ];
     publish(&mut room, &events);
     assert!(rx.try_recv().is_err());
@@ -943,16 +944,16 @@ async fn chill_winds_sends_the_witnessed_pair_and_a_registered_one_second_root()
     }
     let p = Position { x: 4., y: 2. };
     let angle = Some(-2.4);
-    let start = Event::ChillWinds {
+    let start = Event::HeroAbility(HeroAbilityEvent::ChillWinds {
         source: 1,
         position: p,
         heading: angle,
-    };
-    let root = Event::ChillWindsRoot {
+    });
+    let root = Event::HeroAbility(HeroAbilityEvent::ChillWindsRoot {
         source: 1,
         target: 3,
         instance: 700,
-    };
+    });
     publish_before_impacts(&mut room, &[start]);
     publish(&mut room, std::slice::from_ref(&root));
     let batch = streams[1].try_recv().unwrap().into_records();
@@ -981,11 +982,11 @@ async fn chill_winds_sends_the_witnessed_pair_and_a_registered_one_second_root()
     );
     publish_before_impacts(
         &mut room,
-        &[Event::ChillWinds {
+        &[Event::HeroAbility(HeroAbilityEvent::ChillWinds {
             source: 1,
             position: p,
             heading: None,
-        }],
+        })],
     );
     assert_eq!(
         streams[1].try_recv().unwrap().into_records(),
@@ -1194,10 +1195,10 @@ async fn solo_and_live_5v5_basic_target_changed_emit_modify_basic_attack_target(
             .command(hero_id, halcyon_sim::Command::Attack(enemy_id))
             .unwrap();
 
-        let event = [Event::BasicTargetChanged {
+        let event = [Event::Combat(CombatEvent::BasicTargetChanged {
             actor: hero_id,
             target: enemy_id,
-        }];
+        })];
         if solo {
             publish(&mut room, &event);
             assert!(rx.try_recv().is_err());

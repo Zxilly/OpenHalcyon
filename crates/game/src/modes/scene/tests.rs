@@ -2,6 +2,7 @@ use super::*;
 use crate::host::manager::Rooms;
 use crate::replication::{compact, structure_effects};
 use crate::transport::Delivery;
+use halcyon_sim::LifecycleEvent;
 use halcyon_types::{MatchHost, Reservation};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
@@ -1201,10 +1202,10 @@ async fn solo_fog_reentry_emits_no_duplicate_declarations_or_additive_modifiers(
         r.world.entities.set_position(1, away_crystal_pos);
         // First sight of enemy hero 1501 (already declared in initial solo_opening) and away crystal 2007.
         r.world.entities.set_position(0, away_crystal_pos);
-        r.replicate(&[Event::Move {
+        r.replicate(&[Event::Lifecycle(LifecycleEvent::Move {
             id: 2,
             position: away_crystal_pos,
-        }]);
+        })]);
         (home_pos, away_crystal_pos, away_crystal_pos)
     };
     send(&mut socket, &cipher, Message::clock(11.0)).await;
@@ -1254,10 +1255,10 @@ async fn solo_fog_reentry_emits_no_duplicate_declarations_or_additive_modifiers(
         };
         r.world.entities.set_position(0, away_crystal_pos);
         r.world.entities.set_position(1, moved);
-        r.replicate(&[Event::Move {
+        r.replicate(&[Event::Lifecycle(LifecycleEvent::Move {
             id: 2,
             position: moved,
-        }]);
+        })]);
     }
     send(&mut socket, &cipher, Message::clock(22.0)).await;
     let reentry = read_until(&mut socket, &cipher, crate::wire_opcode::ClockSync).await;
@@ -1402,10 +1403,10 @@ async fn solo_5v5_destroys_dead_minions_via_040b_and_recycles_slots_past_three_m
             .set_position(index, halcyon_sim::Position { x: 80.0, y: 80.0 });
         r.tick();
         // Simulate World::step() removing a minion that died while in fog of war.
-        let fog_death = [halcyon_sim::Event::Death {
+        let fog_death = [halcyon_sim::Event::Lifecycle(LifecycleEvent::Death {
             id: minion_id,
             killer: 2,
-        }];
+        })];
         r.world.entities.retain(|e| e.id != minion_id);
         crate::modes::aral::death::schedule(&mut r, &fog_death);
         r.replicate(&fog_death);

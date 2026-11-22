@@ -1,7 +1,8 @@
+use crate::ItemEvent;
 use crate::ecs::rules::Layout;
 use crate::items::modifiers::EffectDelta;
 pub use crate::items::modifiers::NativeItemStat;
-use crate::{AralStarter, Event, Kind, Room, TICK_HZ};
+use crate::{AralStarter, Kind, Room, TICK_HZ};
 use halcyon_data::GameData;
 use halcyon_data::items::{ItemActiveParameter, ItemTuning};
 use serde::{Deserialize, Serialize};
@@ -1499,12 +1500,15 @@ impl Room<'_> {
         }
         self.entities.sync_shield_state(index, tick);
         self.pending_item_events
-            .push(Event::FlaskActivated { actor, instance });
-        self.pending_item_events.push(Event::ItemCooldownUpdated {
-            actor,
-            key: crate::items::actives::HEALING_FLASK_COOLDOWN_KEY,
-            remaining_seconds: rule.cooldown as f32 / TICK_HZ as f32,
-        });
+            .push(ItemEvent::FlaskActivated { actor, instance }.into());
+        self.pending_item_events.push(
+            ItemEvent::ItemCooldownUpdated {
+                actor,
+                key: crate::items::actives::HEALING_FLASK_COOLDOWN_KEY,
+                remaining_seconds: rule.cooldown as f32 / TICK_HZ as f32,
+            }
+            .into(),
+        );
         Ok(())
     }
     pub fn activate_sprint_boots(&mut self, actor: u32, instance: u32) -> Result<(), &'static str> {
@@ -1601,7 +1605,8 @@ impl Room<'_> {
             refund,
             balance,
         };
-        self.pending_item_events.push(Event::ItemSold(sale));
+        self.pending_item_events
+            .push(ItemEvent::ItemSold(sale).into());
         Ok(sale)
     }
 }
@@ -1653,6 +1658,9 @@ pub(crate) fn mitigated(raw: f32, defense: f32, pierce: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    use crate::Event;
+    use crate::{CombatEvent, ItemEvent, ProgressionEvent};
+
     use super::*;
     use crate::Command;
     use crate::Position;
@@ -1674,28 +1682,28 @@ mod tests {
                 .iter()
                 .filter(|ev| matches!(
                     ev,
-                    Event::FlaskActivated {
+                    Event::Item(ItemEvent::FlaskActivated {
                         actor: 1,
                         instance: 2000
-                    }
+                    })
                 ))
                 .count(),
             1
         );
         let activated = events
             .iter()
-            .position(|event| matches!(event, Event::FlaskActivated { .. }))
+            .position(|event| matches!(event, Event::Item(ItemEvent::FlaskActivated { .. })))
             .unwrap();
         let healed = events
             .iter()
             .position(|event| {
                 matches!(
                     event,
-                    Event::Heal {
+                    Event::Combat(CombatEvent::Heal {
                         source: 1,
                         target: 1,
                         ..
-                    }
+                    })
                 )
             })
             .unwrap();
@@ -1738,12 +1746,12 @@ mod tests {
         let restored: f32 = (0..101)
             .flat_map(|_| w.step())
             .filter_map(|event| match event {
-                Event::Heal {
+                Event::Combat(CombatEvent::Heal {
                     source: 1,
                     target: 1,
                     amount,
                     ..
-                } => Some(amount),
+                }) => Some(amount),
                 _ => None,
             })
             .sum();
@@ -2212,7 +2220,7 @@ mod tests {
         let expected = weapon * (100. + armor * 0.2) / (100. + armor);
         w.command(1, Command::Attack(2)).unwrap();
         assert!((0..15).flat_map(|_| w.step()).any(|event| matches!(event,
-            Event::Damage { source: 1, target: 2, amount, .. } if (amount-expected).abs()<0.001)));
+            Event::Combat(CombatEvent::Damage { source: 1, target: 2, amount, .. }) if (amount-expected).abs()<0.001)));
 
         let mut slow = World::new(9, 10);
         let mut fast = World::new(9, 10);
@@ -2281,10 +2289,10 @@ mod tests {
             while !w.step().iter().any(|v| {
                 matches!(
                     v,
-                    Event::Attack {
+                    Event::Combat(CombatEvent::Attack {
                         source: 1,
                         target: 2
-                    }
+                    })
                 )
             }) {
                 assert_eq!(w.crit_rng, seed);
@@ -2299,12 +2307,12 @@ mod tests {
             let hits: Vec<_> = (0..10)
                 .flat_map(|_| w.step())
                 .filter_map(|v| match v {
-                    Event::Damage {
+                    Event::Combat(CombatEvent::Damage {
                         source: 1,
                         target: 2,
                         amount,
                         ..
-                    } => Some(amount),
+                    }) => Some(amount),
                     _ => None,
                 })
                 .collect();
@@ -2331,7 +2339,7 @@ mod tests {
         w.entities.set_position(1, Position { x: 4., y: 0. });
         let expected = 15. * 0.6 * 100. / (100. + w.entities[1].stats.shield);
         w.command(1, Command::Attack(2)).unwrap();
-        let applied=(0..15).flat_map(|_|w.step()).any(|event| matches!(event,Event::Damage{source:1,target:2,amount,..} if (amount-expected).abs()<0.001));
+        let applied=(0..15).flat_map(|_|w.step()).any(|event| matches!(event,Event::Combat(CombatEvent::Damage{source:1,target:2,amount,..}) if (amount-expected).abs()<0.001));
         assert!(applied);
     }
 
@@ -2443,7 +2451,7 @@ mod tests {
         let receipt = (0..10)
             .flat_map(|_| world.step())
             .find_map(|event| match event {
-                Event::Purchase(receipt) => Some(receipt),
+                Event::Item(ItemEvent::Purchase(receipt)) => Some(receipt),
                 _ => None,
             })
             .unwrap();
@@ -2464,7 +2472,11 @@ mod tests {
         let before: Vec<_> = (0..10).map(|i| w.entities.gold(i)).collect();
         let mut events = vec![];
         w.hurt(1, 0, idx, 1., DamageSchool::Weapon, &mut events);
-        assert!(!events.iter().any(|e| matches!(e, Event::GoldAward { .. })));
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, Event::Progression(ProgressionEvent::GoldAward { .. })))
+        );
         w.hurt(1, 0, idx, 100000., DamageSchool::Weapon, &mut events);
         let count = events.len();
         w.hurt(1, 0, idx, 100000., DamageSchool::Weapon, &mut events);
@@ -2485,7 +2497,11 @@ mod tests {
             let awards: Vec<_> = events
                 .iter()
                 .filter_map(|event| match event {
-                    Event::GoldAward { id, amount } if *id == e.id => Some(*amount),
+                    Event::Progression(ProgressionEvent::GoldAward { id, amount })
+                        if *id == e.id =>
+                    {
+                        Some(*amount)
+                    }
                     _ => None,
                 })
                 .collect();
@@ -2495,11 +2511,10 @@ mod tests {
                 assert!(awards.is_empty());
             }
         }
-        assert!(
-            events
-                .iter()
-                .any(|e| matches!(e, Event::GoldAward { id: 3, .. }))
-        );
+        assert!(events.iter().any(|e| matches!(
+            e,
+            Event::Progression(ProgressionEvent::GoldAward { id: 3, .. })
+        )));
     }
     #[test]
     fn observed_tier_two_upgrades_consume_one_blade_or_charge_full_price() {

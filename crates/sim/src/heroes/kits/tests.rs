@@ -1,3 +1,4 @@
+use crate::CombatEvent;
 use std::collections::BTreeSet;
 use std::num::NonZeroU8;
 
@@ -707,11 +708,11 @@ fn baron_casts_succeed_during_continuous_joystick_move_and_leap_lands_cleanly() 
         for ev in w.step() {
             if matches!(
                 ev,
-                Event::Cast {
+                Event::Combat(CombatEvent::Cast {
                     source,
                     slot: AbilitySlot::A,
                     ..
-                } if source == hid
+                }) if source == hid
             ) {
                 saw_a_cast = true;
             }
@@ -751,11 +752,11 @@ fn baron_casts_succeed_during_continuous_joystick_move_and_leap_lands_cleanly() 
     let evs_b = step_ticks(&mut w, 4);
     assert!(evs_b.iter().any(|ev| matches!(
         ev,
-        Event::Cast {
+        Event::Combat(CombatEvent::Cast {
             source,
             slot: AbilitySlot::B,
             ..
-        } if *source == hid
+        }) if *source == hid
     )));
     assert!(w.entities.position(0).x > b_origin.x + 3.0);
 
@@ -781,11 +782,11 @@ fn baron_casts_succeed_during_continuous_joystick_move_and_leap_lands_cleanly() 
     let evs_c = step_ticks(&mut w, 4);
     assert!(evs_c.iter().any(|ev| matches!(
         ev,
-        Event::Cast {
+        Event::Combat(CombatEvent::Cast {
             source,
             slot: AbilitySlot::C,
             ..
-        } if *source == hid
+        }) if *source == hid
     )));
 }
 

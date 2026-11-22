@@ -7,6 +7,7 @@ use crate::replication::npc_projectile;
 use crate::transport;
 use halcyon_protocol::ce::{KnownQueue, NativeMode};
 use halcyon_sim::Event;
+use halcyon_sim::{CombatEvent, LifecycleEvent};
 use std::time::{Duration, Instant};
 
 impl Room {
@@ -149,16 +150,22 @@ impl Room {
     fn record_combat_metrics(&mut self, events: &[Event]) {
         for event in events {
             match *event {
-                Event::Death { id, killer } if (1..=10).contains(&id) => {
+                Event::Lifecycle(LifecycleEvent::Death { id, killer })
+                    if (1..=10).contains(&id) =>
+                {
                     self.combat[(id - 1) as usize].deaths += 1;
                     if (1..=10).contains(&killer) {
                         self.combat[(killer - 1) as usize].kills += 1;
                     }
                 }
-                Event::Damage { source, amount, .. } if (1..=10).contains(&source) => {
+                Event::Combat(CombatEvent::Damage { source, amount, .. })
+                    if (1..=10).contains(&source) =>
+                {
                     self.combat[(source - 1) as usize].damage += f64::from(amount);
                 }
-                Event::Heal { source, amount, .. } if (1..=10).contains(&source) => {
+                Event::Combat(CombatEvent::Heal { source, amount, .. })
+                    if (1..=10).contains(&source) =>
+                {
                     self.combat[(source - 1) as usize].healing += f64::from(amount);
                 }
                 _ => {}

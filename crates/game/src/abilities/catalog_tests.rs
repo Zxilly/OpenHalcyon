@@ -3,6 +3,7 @@ use crate::Peer;
 use crate::host::manager::Rooms;
 use crate::replication::messages;
 use halcyon_protocol::ce::KnownQueue;
+use halcyon_sim::{CombatEvent, ProgressionEvent};
 use halcyon_types::{MatchHost, Reservation};
 use std::collections::BTreeSet;
 use tokio::sync::{mpsc, watch};
@@ -286,10 +287,10 @@ async fn live_5v5_channel_1_silvernail_tripwires_emit_0422_and_0423() {
         }
         publish_event(
             &mut room,
-            &Event::Learned {
+            &Event::Progression(ProgressionEvent::Learned {
                 source: hero_id,
                 slot: AbilitySlot::A,
-            },
+            }),
         );
         assert_eq!(
             drain_deliveries(&mut rx1),
@@ -299,11 +300,11 @@ async fn live_5v5_channel_1_silvernail_tripwires_emit_0422_and_0423() {
         // Stake 1: no wire until paired with stake 2.
         publish_event(
             &mut room,
-            &Event::Cast {
+            &Event::Combat(CombatEvent::Cast {
                 source: hero_id,
                 slot: AbilitySlot::A,
                 target: CastTarget::Point(Position { x: 1.0, y: 2.0 }),
-            },
+            }),
         );
         assert!(
             drain_deliveries(&mut rx0)
@@ -315,11 +316,11 @@ async fn live_5v5_channel_1_silvernail_tripwires_emit_0422_and_0423() {
         // Stake 2 within 16u: emits 0x0422 CreateRectZoneOfControl to caster & witness.
         publish_event(
             &mut room,
-            &Event::Cast {
+            &Event::Combat(CombatEvent::Cast {
                 source: hero_id,
                 slot: AbilitySlot::A,
                 target: CastTarget::Point(Position { x: 5.0, y: 2.0 }),
-            },
+            }),
         );
         let caster_msgs = drain_deliveries(&mut rx0);
         let witness_msgs = drain_deliveries(&mut rx1);
@@ -350,21 +351,21 @@ async fn live_5v5_channel_1_silvernail_tripwires_emit_0422_and_0423() {
         // Stake 3 & 4 prune oldest wire -> 0x0423 DestroyZoneOfControl + new 0x0422.
         publish_event(
             &mut room,
-            &Event::Cast {
+            &Event::Combat(CombatEvent::Cast {
                 source: hero_id,
                 slot: AbilitySlot::A,
                 target: CastTarget::Point(Position { x: 6.0, y: -1.0 }),
-            },
+            }),
         );
         let _ = drain_deliveries(&mut rx0);
         let _ = drain_deliveries(&mut rx1);
         publish_event(
             &mut room,
-            &Event::Cast {
+            &Event::Combat(CombatEvent::Cast {
                 source: hero_id,
                 slot: AbilitySlot::A,
                 target: CastTarget::Point(Position { x: 8.0, y: -1.0 }),
-            },
+            }),
         );
         let prune_msgs = drain_deliveries(&mut rx0);
         assert!(prune_msgs.iter().any(|m| {
@@ -453,10 +454,10 @@ async fn all_61_heroes_channel_1_learn_round_trip_covers_every_cff0_slot() {
             );
             publish_event(
                 &mut room,
-                &Event::Learned {
+                &Event::Progression(ProgressionEvent::Learned {
                     source: hero_id,
                     slot,
-                },
+                }),
             );
             assert_eq!(
                 drain_deliveries(&mut rx1),
@@ -477,11 +478,11 @@ async fn all_61_heroes_channel_1_learn_round_trip_covers_every_cff0_slot() {
             };
             publish_event(
                 &mut room,
-                &Event::Cast {
+                &Event::Combat(CombatEvent::Cast {
                     source: hero_id,
                     slot,
                     target,
-                },
+                }),
             );
             let msgs = drain_deliveries(&mut rx1);
             let expected = default_cast_message(1500, profile.type_id, slot, target)

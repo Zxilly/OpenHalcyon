@@ -5,6 +5,7 @@ use halcyon_protocol::{
     BuffApplication, BuffPrefix, EntitySpawnBody, EntityStatMask, OrbitAction, OrbitPosition,
     ZoneAction,
 };
+use halcyon_sim::HeroAbilityEvent;
 use halcyon_sim::{Event, Position};
 
 const GROUND: u32 = 0x3d192e1f;
@@ -92,17 +93,17 @@ fn end(id: u32, p: Position) -> Batch {
 
 pub(crate) fn publish(room: &mut Room, event: &Event) {
     let (source, anchor, position, heading) = match *event {
-        Event::MobileBulwarkStart {
+        Event::HeroAbility(HeroAbilityEvent::MobileBulwarkStart {
             source,
             anchor,
             position,
             heading,
-        } => (source, anchor, position, Some(heading)),
-        Event::MobileBulwarkEnd {
+        }) => (source, anchor, position, Some(heading)),
+        Event::HeroAbility(HeroAbilityEvent::MobileBulwarkEnd {
             source,
             anchor,
             position,
-        } => (source, anchor, position, None),
+        }) => (source, anchor, position, None),
         _ => return,
     };
     let Some(id) = anchor
@@ -227,6 +228,8 @@ pub(crate) fn recordable(m: &Message) -> bool {
 }
 #[cfg(test)]
 mod tests {
+    use halcyon_sim::HeroAbilityEvent;
+
     use super::*;
     #[tokio::test]
     async fn orbit_lifecycle_is_scoped_to_an_enemy_with_the_declared_caster() {
@@ -266,12 +269,12 @@ mod tests {
             }
         }
         room.visible[1].insert(1);
-        let start = Event::MobileBulwarkStart {
+        let start = Event::HeroAbility(HeroAbilityEvent::MobileBulwarkStart {
             source: 1,
             anchor: 800,
             position: Position::default(),
             heading: 0.5,
-        };
+        });
         publish(&mut room, &start);
         assert_eq!(streams[1].try_recv().unwrap().into_records().len(), 6);
         assert!(
@@ -280,11 +283,11 @@ mod tests {
                 .all(|i| streams[i].try_recv().is_err())
         );
         room.visible[1].remove(&1);
-        let finish = Event::MobileBulwarkEnd {
+        let finish = Event::HeroAbility(HeroAbilityEvent::MobileBulwarkEnd {
             source: 1,
             anchor: 800,
             position: Position { x: 7., y: 3. },
-        };
+        });
         publish(&mut room, &finish);
         let cleanup = streams[1].try_recv().unwrap().into_records();
         assert_eq!(

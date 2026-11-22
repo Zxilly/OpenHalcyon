@@ -1,5 +1,6 @@
 use crate::AbilitySlot;
 use crate::Event;
+use crate::HeroAbilityEvent;
 use crate::Kind;
 use crate::Position;
 use crate::Room;
@@ -164,11 +165,14 @@ impl crate::combat::persistent_spells::TimedSpell for Field {
             if let Some(anchor) = self.anchor
                 && w.tick > anchor.start
             {
-                events.push(Event::MobileBulwarkEnd {
-                    source: self.source,
-                    anchor: anchor.id,
-                    position: w.entities.position(i),
-                });
+                events.push(
+                    HeroAbilityEvent::MobileBulwarkEnd {
+                        source: self.source,
+                        anchor: anchor.id,
+                        position: w.entities.position(i),
+                    }
+                    .into(),
+                );
             }
             return false;
         }
@@ -180,12 +184,15 @@ impl crate::combat::persistent_spells::TimedSpell for Field {
         if let Some(anchor) = self.anchor
             && w.tick == anchor.start
         {
-            events.push(Event::MobileBulwarkStart {
-                source: self.source,
-                anchor: anchor.id,
-                position: center,
-                heading: anchor.heading,
-            });
+            events.push(
+                HeroAbilityEvent::MobileBulwarkStart {
+                    source: self.source,
+                    anchor: anchor.id,
+                    position: center,
+                    heading: anchor.heading,
+                }
+                .into(),
+            );
         }
         if w.tick < self.end {
             self.sample(w, center, events);
@@ -269,6 +276,8 @@ impl Room<'_> {
 }
 #[cfg(test)]
 mod tests {
+    use crate::HeroAbilityEvent;
+
     use super::*;
     use crate::CastTarget;
     use crate::Command;
@@ -292,18 +301,20 @@ mod tests {
             w.advance_spell_family::<Field>(&mut events);
             for ev in events.drain(..) {
                 match ev {
-                    Event::MobileBulwarkStart {
+                    Event::HeroAbility(HeroAbilityEvent::MobileBulwarkStart {
                         source: 1,
                         anchor,
                         heading,
                         ..
-                    } => {
+                    }) => {
                         assert_eq!(heading, 0.3);
                         assert!(opening.replace((anchor, t)).is_none());
                     }
-                    Event::MobileBulwarkEnd {
-                        source: 1, anchor, ..
-                    } => {
+                    Event::HeroAbility(HeroAbilityEvent::MobileBulwarkEnd {
+                        source: 1,
+                        anchor,
+                        ..
+                    }) => {
                         assert!(ending.replace((anchor, t)).is_none());
                     }
                     _ => {}

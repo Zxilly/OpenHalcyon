@@ -219,6 +219,8 @@ pub(crate) fn steer(from: Position, to: Position) -> Option<Position> {
 }
 #[cfg(test)]
 mod tests {
+    use crate::LifecycleEvent;
+
     use super::*;
     use crate::{Command, Event, Kind, TICK_HZ, World};
 
@@ -231,7 +233,7 @@ mod tests {
         for _ in 1..144 * TICK_HZ {
             let events = w.step();
             for ev in events {
-                if let Event::Spawn { id } = ev {
+                if let Event::Lifecycle(LifecycleEvent::Spawn { id }) = ev {
                     let idx = w.index(id).unwrap();
                     let e = &w.entities[idx];
                     let side = w.entities.solo_side(idx);

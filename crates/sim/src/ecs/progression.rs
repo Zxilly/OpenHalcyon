@@ -7,6 +7,7 @@ use crate::TICK_HZ;
 use crate::ecs::rules::Layout;
 use crate::ecs::score::DamageSchool;
 use crate::ecs::world::RESPAWN;
+use crate::{CombatEvent, HeroAbilityEvent, LifecycleEvent, ProgressionEvent};
 use halcyon_data::EntityTemplate;
 
 #[derive(Clone, Copy)]
@@ -54,7 +55,7 @@ impl Room<'_> {
         let mut prog = view.progression();
         prog.xp += xp;
         if native {
-            events.push(Event::XpGain { id, amount: xp });
+            events.push(ProgressionEvent::XpGain { id, amount: xp }.into());
         }
         while prog.level < 12 {
             let need = layout
@@ -76,10 +77,13 @@ impl Room<'_> {
             if native && was_dead {
                 view.set_hp(0.0);
             }
-            events.push(Event::Level {
-                id,
-                level: prog.level,
-            });
+            events.push(
+                ProgressionEvent::Level {
+                    id,
+                    level: prog.level,
+                }
+                .into(),
+            );
         }
         if !native && prog.level == 12 {
             prog.xp = 0.;
@@ -103,12 +107,15 @@ impl Room<'_> {
         vitals.hp = (was + adjusted).min(vitals.max_hp);
         self.entities.set_vitals(i, vitals);
         if vitals.hp > was {
-            events.push(Event::Heal {
-                source: src,
-                target: target_id,
-                amount: vitals.hp - was,
-                hp: vitals.hp,
-            });
+            events.push(
+                CombatEvent::Heal {
+                    source: src,
+                    target: target_id,
+                    amount: vitals.hp - was,
+                    hp: vitals.hp,
+                }
+                .into(),
+            );
             crate::items::actives::on_heal_or_barrier_applied(
                 &mut self.entities,
                 src_idx,
@@ -382,13 +389,16 @@ impl Room<'_> {
             {
                 score.hit(kind, amount, school, vitals.hp == 0.);
             }
-            events.push(Event::Damage {
-                effect,
-                source: src,
-                target: id,
-                amount,
-                hp: vitals.hp,
-            });
+            events.push(
+                CombatEvent::Damage {
+                    effect,
+                    source: src,
+                    target: id,
+                    amount,
+                    hp: vitals.hp,
+                }
+                .into(),
+            );
             self.entities.set_vitals(i, vitals);
             (id, victim_team, kind, armory_respawn)
         };
@@ -505,7 +515,7 @@ impl Room<'_> {
                 self.entities.set_respawn(i, respawn_tick);
             }
             self.entities.notify_actor_defeated(i);
-            events.push(Event::Death { id, killer: src });
+            events.push(LifecycleEvent::Death { id, killer: src }.into());
             team
         };
         if kind != Kind::Hero
@@ -552,15 +562,18 @@ impl Room<'_> {
             let instance = self.state.next_id;
             self.state.next_id += 1;
             self.entities.status_mut(s as usize).double_down = Some(instance);
-            events.push(Event::DoubleDown {
-                source: src,
-                instance,
-                attack_target: None,
-            });
+            events.push(
+                HeroAbilityEvent::DoubleDown {
+                    source: src,
+                    instance,
+                    attack_target: None,
+                }
+                .into(),
+            );
         }
         if kind == Kind::Crystal {
             self.winner = Some(team);
-            events.push(Event::End { winner: team });
+            events.push(LifecycleEvent::End { winner: team }.into());
             return;
         }
         if kind == Kind::Hero && team < 2 {
@@ -620,7 +633,7 @@ impl Room<'_> {
                 } else {
                     income.lane_proximity_awards += u64::from(amount);
                 }
-                events.push(Event::GoldAward { id: a_id, amount });
+                events.push(ProgressionEvent::GoldAward { id: a_id, amount }.into());
             }
             if !nearby {
                 continue;
@@ -658,6 +671,8 @@ impl Room<'_> {
 
 #[cfg(test)]
 mod tests {
+    use crate::{LifecycleEvent, ProgressionEvent};
+
     use super::*;
     use crate::AbilitySlot;
     use crate::BasicItem;
@@ -695,10 +710,12 @@ mod tests {
                 let before = w.entities.xp(0);
                 let mut events = Vec::new();
                 w.hurt(killer, team, idx, 10000., DamageSchool::True, &mut events);
-                assert!(events.contains(&Event::GoldAward {
-                    id: killer,
-                    amount: gold
-                }));
+                assert!(
+                    events.contains(&Event::Progression(ProgressionEvent::GoldAward {
+                        id: killer,
+                        amount: gold
+                    }))
+                );
                 assert_eq!(
                     w.entities.xp(0) - before,
                     if solo { extracted } else { legacy }
@@ -719,12 +736,19 @@ mod tests {
                 let mut events = Vec::new();
                 w.hurt(killer, team, index, 10000., DamageSchool::True, &mut events);
                 for id in [killer, ally_id] {
-                    assert!(events.contains(&Event::XpGain { id, amount: 4.8 }));
+                    assert!(
+                        events.contains(&Event::Progression(ProgressionEvent::XpGain {
+                            id,
+                            amount: 4.8
+                        }))
+                    );
                 }
-                assert!(events.contains(&Event::GoldAward {
-                    id: ally_id,
-                    amount: 17
-                }));
+                assert!(
+                    events.contains(&Event::Progression(ProgressionEvent::GoldAward {
+                        id: ally_id,
+                        amount: 17
+                    }))
+                );
             }
         }
     }
@@ -736,7 +760,10 @@ mod tests {
         world.tick = 137;
         let mut events = vec![];
         world.hurt(1, 0, 1, 5000.0, DamageSchool::True, &mut events);
-        assert!(events.contains(&Event::Death { id: 2, killer: 1 }));
+        assert!(events.contains(&Event::Lifecycle(LifecycleEvent::Death {
+            id: 2,
+            killer: 1
+        })));
         let respawn = world.entities.respawn_tick(1);
         assert_eq!(
             world.respawn_seconds(2),
@@ -744,12 +771,10 @@ mod tests {
         );
         world.tick = respawn - 1;
         assert_eq!(world.respawn_seconds(2), Some(0.05));
-        assert!(
-            world
-                .step()
-                .iter()
-                .any(|event| matches!(event, Event::Respawn { id: 2, .. }))
-        );
+        assert!(world.step().iter().any(|event| matches!(
+            event,
+            Event::Lifecycle(LifecycleEvent::Respawn { id: 2, .. })
+        )));
         assert_eq!(world.respawn_seconds(2), None);
         assert_eq!(world.respawn_seconds(9999), None);
     }
@@ -768,19 +793,25 @@ mod tests {
         assert_eq!(aral.native_xp_required(4), Some(90.));
         let mut events = vec![];
         aral.award_xp(0, 89., &mut events);
-        assert_eq!(events, [Event::XpGain { id: 1, amount: 89. }]);
+        assert_eq!(
+            events,
+            [Event::Progression(ProgressionEvent::XpGain {
+                id: 1,
+                amount: 89.
+            })]
+        );
         assert_eq!(aral.entities.level(0), 4);
         events.clear();
         aral.award_xp(0, 131., &mut events);
         assert_eq!(
             events,
             [
-                Event::XpGain {
+                Event::Progression(ProgressionEvent::XpGain {
                     id: 1,
                     amount: 131.
-                },
-                Event::Level { id: 1, level: 5 },
-                Event::Level { id: 1, level: 6 },
+                }),
+                Event::Progression(ProgressionEvent::Level { id: 1, level: 5 }),
+                Event::Progression(ProgressionEvent::Level { id: 1, level: 6 }),
             ]
         );
         assert_eq!(aral.entities.xp(0), 0.);
@@ -793,12 +824,12 @@ mod tests {
         assert_eq!(
             events,
             [
-                Event::XpGain {
+                Event::Progression(ProgressionEvent::XpGain {
                     id: 1,
                     amount: 153.
-                },
-                Event::Level { id: 1, level: 2 },
-                Event::Level { id: 1, level: 3 },
+                }),
+                Event::Progression(ProgressionEvent::Level { id: 1, level: 2 }),
+                Event::Progression(ProgressionEvent::Level { id: 1, level: 3 }),
             ]
         );
         assert_eq!(solo.entities.xp(0), 1.);
@@ -813,7 +844,13 @@ mod tests {
         solo.entities.set_hp(0, 0.);
         events.clear();
         solo.award_xp(0, 0.6, &mut events);
-        assert_eq!(events, [Event::XpGain { id: 1, amount: 0.6 }]);
+        assert_eq!(
+            events,
+            [Event::Progression(ProgressionEvent::XpGain {
+                id: 1,
+                amount: 0.6
+            })]
+        );
         assert_eq!(solo.entities.xp(0), 1.6);
     }
 
@@ -908,6 +945,8 @@ mod tests {
 
 #[cfg(test)]
 mod double_down_tests {
+    use crate::HeroAbilityEvent;
+
     use super::*;
 
     use crate::Position;
@@ -934,10 +973,10 @@ mod double_down_tests {
                 .iter()
                 .filter(|e| matches!(
                     e,
-                    Event::DoubleDown {
+                    Event::HeroAbility(HeroAbilityEvent::DoubleDown {
                         attack_target: None,
                         ..
-                    }
+                    })
                 ))
                 .count(),
             1
@@ -969,7 +1008,7 @@ mod double_down_tests {
         for _ in 0..20 {
             let events = world.step();
             if events.iter().any(
-                |e| matches!(e,Event::DoubleDown{source:1,attack_target:Some(t),instance} if *t==target && *instance==armed),
+                |e| matches!(e,Event::HeroAbility(HeroAbilityEvent::DoubleDown{source:1,attack_target:Some(t),instance}) if *t==target && *instance==armed),
             ) {
                 releases += 1;
                 world.command(1, Command::Stop).unwrap();

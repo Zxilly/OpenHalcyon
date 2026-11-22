@@ -1,5 +1,6 @@
 use crate::AbilitySlot;
 use crate::Event;
+use crate::HeroAbilityEvent;
 use crate::Room;
 use crate::TICK_HZ;
 use crate::combat::Status;
@@ -98,19 +99,24 @@ impl Room<'_> {
         let immunity_instance = self.state.next_id;
         let speed_instance = immunity_instance + 1;
         self.state.next_id = speed_instance + 1;
-        events.push(Event::Skedaddle {
-            source: actor_id,
-            immunity_instance,
-            speed_instance,
-            immunity_seconds,
-            speed_seconds,
-            talent_reset,
-        });
+        events.push(
+            HeroAbilityEvent::Skedaddle {
+                source: actor_id,
+                immunity_instance,
+                speed_instance,
+                immunity_seconds,
+                speed_seconds,
+                talent_reset,
+            }
+            .into(),
+        );
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::HeroAbilityEvent;
+
     use super::*;
 
     use crate::BasicItem;
@@ -196,7 +202,7 @@ mod tests {
             assert!(!rt.status.blocks_movement_impairment(11));
             assert_eq!(speed(&rt.status, 44), 2.5);
             assert_eq!(speed(&rt.status, 45), 0.);
-            assert_eq!(events.iter().filter(|e| matches!(e, Event::Skedaddle { source: 1, talent_reset, .. } if *talent_reset == talent.is_some())).count(), 1);
+            assert_eq!(events.iter().filter(|e| matches!(e, Event::HeroAbility(HeroAbilityEvent::Skedaddle { source: 1, talent_reset, .. }) if *talent_reset == talent.is_some())).count(), 1);
             assert!(world.command(1, cast).is_err());
         }
     }

@@ -1,5 +1,6 @@
 use crate::Event;
 use crate::Kind;
+use crate::LifecycleEvent;
 use crate::Position;
 use crate::Room;
 use crate::TICK_HZ;
@@ -93,7 +94,7 @@ impl Room<'_> {
                 camp.position,
                 false,
             );
-            events.push(Event::Spawn { id });
+            events.push(LifecycleEvent::Spawn { id }.into());
         }
     }
 
@@ -119,6 +120,8 @@ impl Room<'_> {
 
 #[cfg(test)]
 mod tests {
+    use crate::{CombatEvent, LifecycleEvent};
+
     use super::*;
 
     use crate::Command;
@@ -178,7 +181,7 @@ mod tests {
         assert_eq!(world.entities.order(target), Command::Attack(1));
         assert!(
             (0..40).flat_map(|_| world.step()).any(|event| {
-                matches!(event, Event::Damage { source, target: 1, .. } if source == id)
+                matches!(event, Event::Combat(CombatEvent::Damage { source, target: 1, .. }) if source == id)
             }),
             "a nearby attacker receives the neutral's normal retaliation"
         );
@@ -190,7 +193,7 @@ mod tests {
         assert_eq!(
             events
                 .iter()
-                .filter(|e| matches!(e,Event::Death{id: dead,..} if *dead==id))
+                .filter(|e| matches!(e,Event::Lifecycle(LifecycleEvent::Death{id: dead,..}) if *dead==id))
                 .count(),
             1
         );

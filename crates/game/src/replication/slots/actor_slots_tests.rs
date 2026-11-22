@@ -1,4 +1,5 @@
 use super::*;
+use halcyon_sim::LifecycleEvent;
 
 #[test]
 fn declaration_preserves_hero_and_live_minion_indices_across_scenes() {
@@ -180,10 +181,10 @@ async fn replication_defers_unregistered_actors_until_a_slot_is_free() {
         .find(|e| e.team == 0 && e.kind == Kind::Minion)
         .unwrap();
     let id = minion.id;
-    let move_event = Event::Move {
+    let move_event = Event::Lifecycle(LifecycleEvent::Move {
         id,
         position: minion.position(),
-    };
+    });
     for slot in FIRST_MINION_SLOT..ACTOR_SLOTS {
         assert_eq!(room.solo_slots.minion(1000 + u32::from(slot)), Some(slot));
     }
@@ -312,10 +313,10 @@ async fn fog_and_disconnected_solo_deaths_recycle_minion_slots_without_exhaustio
     while rx.try_recv().is_ok() {}
     let index = room.world.entities.gameplay_index(minion).unwrap();
     room.world.entities.set_hp(index, 0.0);
-    room.replicate(&[Event::Death {
+    room.replicate(&[Event::Lifecycle(LifecycleEvent::Death {
         id: minion,
         killer: 2,
-    }]);
+    })]);
     if let Ok(batch) = rx.try_recv() {
         assert!(
             batch
@@ -335,9 +336,9 @@ async fn fog_and_disconnected_solo_deaths_recycle_minion_slots_without_exhaustio
     // (disconnected or between solo_opening and SceneConfirmed).
     assert_eq!(room.solo_slots.minion(90_002), Some(recycled));
     room.seats[0].peers[0] = None;
-    room.replicate(&[Event::Death {
+    room.replicate(&[Event::Lifecycle(LifecycleEvent::Death {
         id: 90_002,
         killer: 1,
-    }]);
+    })]);
     assert_eq!(room.solo_slots.minion(90_003), Some(recycled));
 }

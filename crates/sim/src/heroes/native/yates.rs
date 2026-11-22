@@ -1,6 +1,7 @@
 use crate::Command;
 use crate::Event;
 use crate::Kind;
+use crate::LifecycleEvent;
 use crate::Position;
 use crate::Room;
 use crate::TICK_HZ;
@@ -91,10 +92,13 @@ impl Room<'_> {
             map.forget_route(id);
             map.moved(id, point);
         }
-        events.push(Event::Move {
-            id,
-            position: point,
-        });
+        events.push(
+            LifecycleEvent::Move {
+                id,
+                position: point,
+            }
+            .into(),
+        );
     }
     pub(crate) fn launch_flail(&mut self, i: usize, r: usize, aim: Position) {
         let a = self.state.abilities.flail.as_ref().unwrap();

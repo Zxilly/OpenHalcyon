@@ -5,12 +5,12 @@ use super::components::{
 };
 use super::rules::{Layout, WorldRules};
 use super::score::{DamageSchool, PlayerScore, TeamScore};
+use crate::Event;
 use crate::combat::{AbilityBook, AbilitySlot, CastTarget, SpellEffect};
-use crate::heroes::native::amael::KickKind;
 use crate::items::actives::ItemTarget;
 use crate::items::aral_inventory::AralInventory;
-use crate::items::shop::{BasicItem, HeldItem, ItemSale, ItemStats, Purchase};
-use crate::items::vision_devices::VisionDevice;
+use crate::items::shop::{BasicItem, HeldItem, ItemStats};
+use crate::{CombatEvent, HeroAbilityEvent, ItemEvent, LifecycleEvent, ProgressionEvent};
 use bevy_ecs::change_detection::DetectChangesMut;
 use halcyon_data::{EntityTemplate, GameData, RULES_VERSION, Unit};
 use serde::{Deserialize, Serialize};
@@ -107,264 +107,6 @@ pub enum ImpactEffect {
     Standard,
     ChillWinds,
     AmaelKick,
-}
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum Event {
-    BasicTargetChanged {
-        actor: u32,
-        target: u32,
-    },
-    VisionDeployed {
-        device: VisionDevice,
-        instance: u32,
-    },
-    RebootStarted {
-        actor: u32,
-        source: u32,
-        instance: u32,
-        cooldown_seconds: f32,
-    },
-    RebootRecovered {
-        actor: u32,
-        instance: u32,
-        cooldown_seconds: f32,
-        hp: f32,
-    },
-    Skedaddle {
-        source: u32,
-        immunity_instance: u32,
-        speed_instance: u32,
-        immunity_seconds: f32,
-        speed_seconds: f32,
-        talent_reset: bool,
-    },
-    AmaelLunge {
-        source: u32,
-        target: u32,
-        goal: Position,
-        speed: f32,
-    },
-    AmaelKick {
-        source: u32,
-        target: u32,
-        instance: u32,
-        kind: KickKind,
-    },
-    ChillWindsRoot {
-        source: u32,
-        target: u32,
-        instance: u32,
-    },
-    ChillWinds {
-        source: u32,
-        position: Position,
-        heading: Option<f32>,
-    },
-    /// An ARAL Ringo last hit armed the perk, or its next released basic consumed it.
-    DoubleDown {
-        source: u32,
-        instance: u32,
-        attack_target: Option<u32>,
-    },
-    MobileBulwarkStart {
-        source: u32,
-        anchor: u32,
-        position: Position,
-        heading: f32,
-    },
-    MobileBulwarkEnd {
-        source: u32,
-        anchor: u32,
-        position: Position,
-    },
-    TwisterDash {
-        source: u32,
-        goal: Position,
-        speed: f32,
-    },
-    WinterSpireProjectile {
-        source: u32,
-        id: u32,
-        point: Position,
-    },
-    ChakramLaunch {
-        source: u32,
-        id: u32,
-        origin: Position,
-        aim: Position,
-    },
-    ChakramCatch {
-        source: u32,
-        id: u32,
-        position: Position,
-    },
-    ChakramApplied {
-        source: u32,
-        id: u32,
-    },
-    WaterwallApplied {
-        source: u32,
-        target: u32,
-        id: u32,
-    },
-    Learned {
-        source: u32,
-        slot: AbilitySlot,
-    },
-    Purchase(Purchase),
-    ItemSold(ItemSale),
-    InfusionApplied {
-        actor: u32,
-        item: u32,
-        effect: u32,
-        kind: BasicItem,
-        level: u8,
-        duration_ticks: u64,
-    },
-    InfusionReplaced {
-        actor: u32,
-        effect: u32,
-    },
-    InfusionLevel {
-        actor: u32,
-        effect: u32,
-        level: u8,
-    },
-    ReflexActivated {
-        actor: u32,
-        item: u32,
-        first_effect: u32,
-        barrier: f32,
-    },
-    ReflexExpired {
-        actor: u32,
-        effect: u32,
-    },
-    FlaskActivated {
-        actor: u32,
-        instance: u32,
-    },
-    ItemActivated {
-        actor: u32,
-        instance: u32,
-        kind: BasicItem,
-        target: ItemTarget,
-        cooldown_ticks: u64,
-    },
-    ItemCooldownUpdated {
-        actor: u32,
-        key: u32,
-        remaining_seconds: f32,
-    },
-    GoldAward {
-        id: u32,
-        amount: u32,
-    },
-    XpGain {
-        id: u32,
-        amount: f32,
-    },
-    Spawn {
-        id: u32,
-    },
-    /// Native ARAL presentation only. The hero is still dead.
-    RespawnApproach {
-        id: u32,
-        team: u8,
-        home: Position,
-    },
-    /// A previously dead hero has returned to its home position.
-    Respawn {
-        id: u32,
-        position: Position,
-    },
-    Move {
-        id: u32,
-        position: Position,
-    },
-    /// Legal navigation segment taken by a native Solo bot hero.
-    SoloBotPath {
-        id: u32,
-        waypoint: Position,
-        goal: Position,
-        target: Option<u32>,
-    },
-    Attack {
-        source: u32,
-        target: u32,
-    },
-    /// A native NPC projectile has launched and now owns a pending impact.
-    NpcProjectile {
-        id: u32,
-        source: u32,
-        target: u32,
-    },
-    Damage {
-        #[serde(default)]
-        effect: ImpactEffect,
-        source: u32,
-        target: u32,
-        amount: f32,
-        hp: f32,
-    },
-    Death {
-        id: u32,
-        killer: u32,
-    },
-    Cast {
-        source: u32,
-        slot: AbilitySlot,
-        target: CastTarget,
-    },
-    Heal {
-        source: u32,
-        target: u32,
-        amount: f32,
-        hp: f32,
-    },
-    Level {
-        id: u32,
-        level: u8,
-    },
-    ObjectiveCaptured {
-        team: u8,
-        actor: u32,
-        gold: u32,
-    },
-    BlitzPoints {
-        team: u8,
-        points: u8,
-        source: u32,
-        target: u32,
-        total: u32,
-    },
-    BlitzSuddenDeath,
-    BlitzPrepEnded,
-    RecallComplete {
-        id: u32,
-        position: Position,
-    },
-    RecallInterrupted {
-        id: u32,
-    },
-    CampBuffApplied {
-        actor: u32,
-        source: u32,
-        template: u16,
-    },
-    GhostwingCaptured {
-        team: u8,
-    },
-    BlackclawCaptured {
-        team: u8,
-    },
-    BlackclawUnleashed {
-        id: u32,
-        team: u8,
-    },
-    End {
-        winner: u8,
-    },
 }
 #[derive(Clone, Copy, Debug, Serialize)]
 pub(crate) struct Stats {
@@ -1675,20 +1417,26 @@ impl Room<'_> {
                     Layout::SoloMid { .. } | Layout::HalcyonFold { .. } | Layout::Blitz { .. }
                 )
             {
-                events.push(Event::SoloBotPath {
-                    id: e.id,
-                    waypoint,
-                    goal: p,
-                    target: match e_order {
-                        Command::Attack(id) => Some(id),
-                        _ => None,
-                    },
-                });
+                events.push(
+                    LifecycleEvent::SoloBotPath {
+                        id: e.id,
+                        waypoint,
+                        goal: p,
+                        target: match e_order {
+                            Command::Attack(id) => Some(id),
+                            _ => None,
+                        },
+                    }
+                    .into(),
+                );
             }
-            events.push(Event::Move {
-                id: e.id,
-                position: pos,
-            })
+            events.push(
+                LifecycleEvent::Move {
+                    id: e.id,
+                    position: pos,
+                }
+                .into(),
+            )
         }
     }
     pub fn team_scores(&self) -> &[TeamScore; 2] {
@@ -1714,7 +1462,7 @@ impl Room<'_> {
         self.entities.set_vitals(idx, vitals);
         self.entities.set_level(idx, level);
         self.entities[idx].stats.weapon += growth.weapon * extra;
-        events.push(Event::Spawn { id });
+        events.push(LifecycleEvent::Spawn { id }.into());
     }
     pub(crate) fn spawn_tick_waves(&mut self, events: &mut Vec<Event>) {
         if matches!(self.layout, Layout::Aral { .. }) {
@@ -1808,11 +1556,14 @@ impl Room<'_> {
                     && matches!(self.state.layout, Layout::Aral { .. })
                     && respawn.checked_sub(self.state.tick) == Some(6)
                 {
-                    events.push(Event::RespawnApproach {
-                        id: e.id,
-                        team: e.team,
-                        home: self.state.layout.home(e.id, e.team, e.kind),
-                    });
+                    events.push(
+                        LifecycleEvent::RespawnApproach {
+                            id: e.id,
+                            team: e.team,
+                            home: self.state.layout.home(e.id, e.team, e.kind),
+                        }
+                        .into(),
+                    );
                 }
                 if e.kind == Kind::Hero && respawn <= self.state.tick {
                     let home = self.state.layout.home(e.id, e.team, e.kind);
@@ -1837,8 +1588,8 @@ impl Room<'_> {
                     if let Some(map) = &mut self.state.native_navigation {
                         map.forget_route(id);
                     }
-                    events.push(Event::Spawn { id });
-                    events.push(Event::Respawn { id, position: home });
+                    events.push(LifecycleEvent::Spawn { id }.into());
+                    events.push(LifecycleEvent::Respawn { id, position: home }.into());
                     self.state.bot_brains.reset_hero(id, home);
                     if steering_active {
                         self.entities.forget_steering(id);
@@ -1864,12 +1615,15 @@ impl Room<'_> {
                 vitals.hp = (vitals.hp + flask_heal).min(vitals.max_hp);
                 vitals.energy = (vitals.energy + flask_energy).min(vitals.max_energy);
                 if vitals.hp > before {
-                    events.push(Event::Heal {
-                        source: e.id,
-                        target: e.id,
-                        amount: vitals.hp - before,
-                        hp: vitals.hp,
-                    });
+                    events.push(
+                        CombatEvent::Heal {
+                            source: e.id,
+                            target: e.id,
+                            amount: vitals.hp - before,
+                            hp: vitals.hp,
+                        }
+                        .into(),
+                    );
                 }
             }
             let levels = f32::from(level.saturating_sub(1));
@@ -2041,14 +1795,17 @@ impl Room<'_> {
                     )
                     && let Ok(receipt) = self.buy(i, item)
                 {
-                    events.push(Event::Purchase(receipt));
+                    events.push(ItemEvent::Purchase(receipt).into());
                 }
                 for slot in [AbilitySlot::C, AbilitySlot::A, AbilitySlot::B] {
                     if self.learn(i, slot).is_ok() {
-                        events.push(Event::Learned {
-                            source: self.entities[i].id,
-                            slot,
-                        });
+                        events.push(
+                            ProgressionEvent::Learned {
+                                source: self.entities[i].id,
+                                slot,
+                            }
+                            .into(),
+                        );
                         break;
                     }
                 }
@@ -2391,15 +2148,18 @@ impl Room<'_> {
                             status.double_down = None;
                         }
                     }
-                    events.push(Event::Attack { source, target: id });
+                    events.push(CombatEvent::Attack { source, target: id }.into());
                     let target_team = self.entities[j].team;
                     self.reveal_attacker_to_team(i, target_team);
                     if let Some(instance) = double_down {
-                        events.push(Event::DoubleDown {
-                            source,
-                            instance,
-                            attack_target: Some(id),
-                        });
+                        events.push(
+                            HeroAbilityEvent::DoubleDown {
+                                source,
+                                instance,
+                                attack_target: Some(id),
+                            }
+                            .into(),
+                        );
                     }
                     if crystal
                         && !self
@@ -2459,12 +2219,15 @@ impl Room<'_> {
                             if healed > 0. {
                                 vitals.hp += healed;
                                 self.entities.set_vitals(i, vitals);
-                                events.push(Event::Heal {
-                                    source,
-                                    target: source,
-                                    amount: healed,
-                                    hp: vitals.hp,
-                                });
+                                events.push(
+                                    CombatEvent::Heal {
+                                        source,
+                                        target: source,
+                                        amount: healed,
+                                        hp: vitals.hp,
+                                    }
+                                    .into(),
+                                );
                             }
                         }
                     }
@@ -2509,6 +2272,8 @@ impl Room<'_> {
 
 #[cfg(test)]
 mod tests {
+    use crate::{CombatEvent, LifecycleEvent};
+
     use super::*;
 
     #[test]
@@ -2595,26 +2360,26 @@ mod tests {
             !world
                 .step()
                 .iter()
-                .any(|e| matches!(e, Event::Respawn { .. }))
+                .any(|e| matches!(e, Event::Lifecycle(LifecycleEvent::Respawn { .. })))
         );
         let events = world.step();
         let index = events
             .iter()
-            .position(|e| *e == Event::Spawn { id: 1 })
+            .position(|e| *e == Event::Lifecycle(LifecycleEvent::Spawn { id: 1 }))
             .unwrap();
         assert_eq!(
             events[index + 1],
-            Event::Respawn {
+            Event::Lifecycle(LifecycleEvent::Respawn {
                 id: 1,
                 position: base(0)
-            }
+            })
         );
         assert_eq!(world.entities.hp(0), world.entities.max_hp(0));
         assert!(
             !world
                 .step()
                 .iter()
-                .any(|e| matches!(e, Event::Respawn { .. }))
+                .any(|e| matches!(e, Event::Lifecycle(LifecycleEvent::Respawn { .. })))
         );
     }
 
@@ -2700,7 +2465,10 @@ mod tests {
                 assert_eq!(a.state_digest(), b.state_digest());
             }
             if let Some(team) = a.winner {
-                assert_eq!(events.last(), Some(&Event::End { winner: team }));
+                assert_eq!(
+                    events.last(),
+                    Some(&Event::Lifecycle(LifecycleEvent::End { winner: team }))
+                );
                 assert!(
                     a.entities
                         .iter()
@@ -2766,10 +2534,10 @@ mod tests {
             if step_ev.iter().any(|e| {
                 matches!(
                     e,
-                    Event::Attack {
+                    Event::Combat(CombatEvent::Attack {
                         source: 1,
                         target: 2
-                    }
+                    })
                 )
             }) {
                 released = true;

@@ -6,6 +6,7 @@ use crate::{Message, Seat};
 use halcyon_data::{
     EntityTemplate, TemplateRole, hero_basic_attack_profile, is_valid_hero_basic_selector,
 };
+use halcyon_sim::CombatEvent;
 use halcyon_sim::{Event, Kind, World};
 
 /// Native releases refer to actor IDs. The projectile record has a separate slot namespace.
@@ -15,7 +16,7 @@ pub(crate) fn release(
     alt_swing: bool,
     visible: impl Fn(u32) -> bool,
 ) -> Option<Message> {
-    let Event::Attack { source, target } = *event else {
+    let Event::Combat(CombatEvent::Attack { source, target }) = *event else {
         return None;
     };
     if source == target || !visible(source) || !visible(target) {
@@ -208,6 +209,8 @@ fn can_receive(
 
 #[cfg(test)]
 mod tests {
+    use halcyon_sim::CombatEvent;
+
     use super::*;
 
     #[test]
@@ -240,7 +243,9 @@ mod tests {
         for _ in 0..70 {
             for ev in world.step() {
                 match ev {
-                    Event::Attack { source, target } if source == tid && target == hid => {
+                    Event::Combat(CombatEvent::Attack { source, target })
+                        if source == tid && target == hid =>
+                    {
                         let frame = release(&world, &ev, false, |_| true).unwrap();
                         assert_eq!(actors(&frame), Some((tid, hid)));
                         assert!(release(&world, &ev, false, |id| id == tid).is_none());
@@ -257,7 +262,9 @@ mod tests {
                         assert!(registered(&view, &frame));
                         released += 1;
                     }
-                    Event::Damage { source, target, .. } if source == tid && target == hid => {
+                    Event::Combat(CombatEvent::Damage { source, target, .. })
+                        if source == tid && target == hid =>
+                    {
                         assert!(release(&world, &ev, false, |_| true).is_none());
                         assert_eq!(released, 1);
                         hit = true;
@@ -273,10 +280,10 @@ mod tests {
         assert!(hit);
         let hero_attack = release(
             &world,
-            &Event::Attack {
+            &Event::Combat(CombatEvent::Attack {
                 source: hid,
                 target: tid,
-            },
+            }),
             false,
             |_| true,
         )
@@ -291,10 +298,10 @@ mod tests {
         assert!(
             release(
                 &world,
-                &Event::Attack {
+                &Event::Combat(CombatEvent::Attack {
                     source: tid,
                     target: tid
-                },
+                }),
                 false,
                 |_| true
             )
@@ -312,20 +319,20 @@ mod tests {
             world.entities[0].type_id = profile.template.as_raw();
             let primary = release(
                 &world,
-                &Event::Attack {
+                &Event::Combat(CombatEvent::Attack {
                     source: 1,
                     target: tid_target,
-                },
+                }),
                 false,
                 |_| true,
             )
             .expect("all 61 heroes must release 0x0415");
             let alt = release(
                 &world,
-                &Event::Attack {
+                &Event::Combat(CombatEvent::Attack {
                     source: 1,
                     target: tid_target,
-                },
+                }),
                 true,
                 |_| true,
             )
@@ -369,10 +376,10 @@ mod tests {
             world.entities[0].type_id = tpl.as_raw();
             let msg = release(
                 &world,
-                &Event::Attack {
+                &Event::Combat(CombatEvent::Attack {
                     source: 1,
                     target: tid_target,
-                },
+                }),
                 false,
                 |_| true,
             )

@@ -92,6 +92,8 @@ impl Room {
 
 #[cfg(test)]
 mod tests {
+    use halcyon_sim::CombatEvent;
+
     use super::*;
     use crate::Message;
     use crate::host::manager::Rooms;
@@ -313,7 +315,7 @@ mod tests {
             ))]
         );
         let hit = (0..70).any(|_| room.world.step().into_iter().any(|event| {
-            matches!(event, halcyon_sim::Event::Damage { source: 1, target: 2, amount, .. } if amount > 0.)
+            matches!(event, halcyon_sim::Event::Combat(CombatEvent::Damage { source: 1, target: 2, amount, .. }) if amount > 0.)
         }));
         assert!(
             hit,

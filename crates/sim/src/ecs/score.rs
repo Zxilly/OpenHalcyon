@@ -1,5 +1,6 @@
 use crate::Event;
 use crate::Kind;
+use crate::ProgressionEvent;
 use crate::Room;
 use crate::TICK_HZ;
 use crate::ecs::rules::Layout;
@@ -150,10 +151,13 @@ impl Room<'_> {
             self.entities.set_gold(i, cur_gold + amount);
             self.state.scores[i].gold_income.passive_awards += u64::from(amount);
             if amount > 0 {
-                events.push(Event::GoldAward {
-                    id: hero_id,
-                    amount,
-                });
+                events.push(
+                    ProgressionEvent::GoldAward {
+                        id: hero_id,
+                        amount,
+                    }
+                    .into(),
+                );
             }
             self.award_xp(i, xp, events);
         }
@@ -487,6 +491,8 @@ mod tests {
 
 #[cfg(test)]
 mod native_income_tests {
+    use crate::ProgressionEvent;
+
     use super::*;
     use crate::World;
     #[test]
@@ -515,11 +521,11 @@ mod native_income_tests {
                 assert_eq!(world.entities.gold(idx), starting_gold + amount);
                 assert_eq!(world.entities.xp(idx), xp);
                 assert!(events.iter().any(
-                    |e| matches!(e, Event::GoldAward {id,amount:n} if *id==hero.id && *n==amount)
+                    |e| matches!(e, Event::Progression(ProgressionEvent::GoldAward {id,amount:n}) if *id==hero.id && *n==amount)
                 ));
                 assert!(
                     events.iter().any(
-                        |e| matches!(e, Event::XpGain {id,amount:n} if *id==hero.id && *n==xp)
+                        |e| matches!(e, Event::Progression(ProgressionEvent::XpGain {id,amount:n}) if *id==hero.id && *n==xp)
                     )
                 );
             }

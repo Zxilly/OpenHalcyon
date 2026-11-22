@@ -1,5 +1,6 @@
 use halcyon_protocol::{Fields, LiveFields, Message, Opcode, ZoneAction};
 use halcyon_sim::{AbilitySlot, CastTarget, Command, Event, Position, TICK_HZ};
+use halcyon_sim::{CombatEvent, ProgressionEvent};
 
 use crate::Room;
 use crate::abilities as native_abilities;
@@ -1451,7 +1452,7 @@ pub(crate) fn receive(room: &mut Room, seat: usize, m: Message) -> Vec<Message> 
 
 pub(crate) fn publish_event(room: &mut Room, event: &Event) {
     match *event {
-        Event::Learned { source, slot } => {
+        Event::Progression(ProgressionEvent::Learned { source, slot }) => {
             let Some(hero) = room
                 .world
                 .entities
@@ -1468,11 +1469,11 @@ pub(crate) fn publish_event(room: &mut Room, event: &Event) {
             let grant = Message::ability_learned(actor_wire, u32::from(operand));
             native_abilities::witness(room, source, None, &grant, None);
         }
-        Event::Cast {
+        Event::Combat(CombatEvent::Cast {
             source,
             slot,
             target,
-        } => {
+        }) => {
             let Some(idx) = room.world.entities.iter().position(|e| e.id == source) else {
                 return;
             };

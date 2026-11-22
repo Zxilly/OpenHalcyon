@@ -1,9 +1,11 @@
 //! Tracked fire actions for native tower, crystal, minion, and ranged hero projectiles.
+
 use halcyon_data::{
     EntityTemplate, IDRIS_RANGED_PROJECTILE, TemplateRole, hero_basic_attack_profile,
     is_valid_hero_basic_projectile,
 };
 use halcyon_protocol::{ProjectileAction, ProjectileFire};
+use halcyon_sim::CombatEvent;
 use halcyon_sim::{ActorView, Entity, Event, Kind, World};
 
 use super::{Batch, slots::tower_aggro::View};
@@ -108,7 +110,7 @@ fn profile(source: &Entity, target: &Entity) -> Option<(u32, f32, u16)> {
 
 impl Shot {
     fn from_event(world: &World, event: &Event) -> Option<Self> {
-        let Event::NpcProjectile { id, source, target } = *event else {
+        let Event::Combat(CombatEvent::NpcProjectile { id, source, target }) = *event else {
             return None;
         };
         let (_, a) = entity_by_id(world, source)?;
@@ -133,7 +135,7 @@ impl Shot {
         alt_swing: bool,
         next_wire_id: &mut u32,
     ) -> Option<Self> {
-        let Event::Attack { source, target } = *event else {
+        let Event::Combat(CombatEvent::Attack { source, target }) = *event else {
             return None;
         };
         let (ai, a) = entity_by_id(world, source)?;
@@ -259,6 +261,8 @@ pub(crate) fn recordable(m: &Message) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use halcyon_sim::CombatEvent;
+
     use super::*;
     fn register(view: &mut View, id: u32, slot: u8) {
         let mut b = [0; 122];
@@ -282,11 +286,11 @@ mod tests {
             .find(|e| e.team != tower.team && e.kind == Kind::Hero)
             .unwrap();
         let (a, b) = (tower.id, target.id);
-        let event = Event::NpcProjectile {
+        let event = Event::Combat(CombatEvent::NpcProjectile {
             id: 3000,
             source: a,
             target: b,
-        };
+        });
         let shot = Shot::from_event(&world, &event).unwrap();
         let mut view = View::default();
         register(&mut view, a, 7);
@@ -310,10 +314,10 @@ mod tests {
         assert!(
             Shot::from_event(
                 &world,
-                &Event::Attack {
+                &Event::Combat(CombatEvent::Attack {
                     source: a,
                     target: b
-                }
+                })
             )
             .is_none()
         );
@@ -333,11 +337,11 @@ mod tests {
             .id;
         let shot = Shot::from_event(
             &world,
-            &Event::NpcProjectile {
+            &Event::Combat(CombatEvent::NpcProjectile {
                 id: 900,
                 source: 510,
                 target,
-            },
+            }),
         )
         .unwrap();
         let mut view = View::default();
@@ -353,11 +357,11 @@ mod tests {
         // 5v5 outer turrets also emit tracked shots (operand 113) against enemy heroes.
         let hero_shot = Shot::from_event(
             &world,
-            &Event::NpcProjectile {
+            &Event::Combat(CombatEvent::NpcProjectile {
                 id: 901,
                 source: 510,
                 target: 2,
-            },
+            }),
         )
         .unwrap();
         assert_eq!(hero_shot.operand, 113);
@@ -365,11 +369,11 @@ mod tests {
         assert!(
             Shot::from_event(
                 &world,
-                &Event::NpcProjectile {
+                &Event::Combat(CombatEvent::NpcProjectile {
                     id: 902,
                     source: 510,
                     target: 1,
-                }
+                })
             )
             .is_none()
         );
@@ -463,10 +467,10 @@ mod tests {
         world.entities[0].type_id = EntityTemplate::Baron.as_raw();
         let baron_shot = Shot::from_hero_attack(
             &world,
-            &Event::Attack {
+            &Event::Combat(CombatEvent::Attack {
                 source: 1,
                 target: 2,
-            },
+            }),
             false,
             &mut next_wire,
         )
@@ -479,20 +483,20 @@ mod tests {
         world.entities[0].type_id = EntityTemplate::Skye.as_raw();
         let skye_p = Shot::from_hero_attack(
             &world,
-            &Event::Attack {
+            &Event::Combat(CombatEvent::Attack {
                 source: 1,
                 target: 2,
-            },
+            }),
             false,
             &mut next_wire,
         )
         .unwrap();
         let skye_a = Shot::from_hero_attack(
             &world,
-            &Event::Attack {
+            &Event::Combat(CombatEvent::Attack {
                 source: 1,
                 target: 2,
-            },
+            }),
             true,
             &mut next_wire,
         )
@@ -513,10 +517,10 @@ mod tests {
         assert!(
             Shot::from_hero_attack(
                 &idris_world,
-                &Event::Attack {
+                &Event::Combat(CombatEvent::Attack {
                     source: 1,
                     target: 2,
-                },
+                }),
                 false,
                 &mut next_wire,
             )
@@ -525,10 +529,10 @@ mod tests {
         idris_world.entities[0].item_stats.crystal = 120.0;
         let idris_cp = Shot::from_hero_attack(
             &idris_world,
-            &Event::Attack {
+            &Event::Combat(CombatEvent::Attack {
                 source: 1,
                 target: 2,
-            },
+            }),
             false,
             &mut next_wire,
         )

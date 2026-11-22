@@ -1,7 +1,9 @@
 //! Per-connection projection of legal Solo bot navigation.
+
 use crate::Message;
 use crate::replication::{Batch, slots::point_move};
 use halcyon_protocol::Fields;
+use halcyon_sim::LifecycleEvent;
 use halcyon_sim::{Entity, Event, Kind, Position, World};
 use std::collections::{HashMap, HashSet};
 
@@ -41,12 +43,12 @@ impl Paths {
             }
         }
         for event in events {
-            let Event::SoloBotPath {
+            let Event::Lifecycle(LifecycleEvent::SoloBotPath {
                 id,
                 waypoint,
                 goal,
                 target,
-            } = *event
+            }) = *event
             else {
                 continue;
             };
@@ -126,6 +128,8 @@ pub(crate) fn recordable(message: &Message) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use halcyon_sim::LifecycleEvent;
+
     use super::*;
     use halcyon_protocol::{MatchCipher, Opcode};
 
@@ -137,11 +141,11 @@ mod tests {
             let events = world.step();
             events.windows(2).find_map(|pair| match pair {
                 [
-                    Event::SoloBotPath { id, waypoint, .. },
-                    Event::Move {
+                    Event::Lifecycle(LifecycleEvent::SoloBotPath { id, waypoint, .. }),
+                    Event::Lifecycle(LifecycleEvent::Move {
                         id: moved,
                         position,
-                    },
+                    }),
                 ] if id == moved && waypoint != position => Some((*id, *position)),
                 _ => None,
             })
@@ -170,11 +174,13 @@ mod tests {
             x: viewer.x + 5.,
             y: viewer.y,
         };
-        let path = |waypoint| Event::SoloBotPath {
-            id: 2,
-            waypoint,
-            goal,
-            target: None,
+        let path = |waypoint| {
+            Event::Lifecycle(LifecycleEvent::SoloBotPath {
+                id: 2,
+                waypoint,
+                goal,
+                target: None,
+            })
         };
         let visible = HashSet::from([1, 2]);
         let registry = HashMap::from([(1, 14), (2, 15)]);
@@ -314,12 +320,12 @@ mod tests {
                 &world.entities.view(0),
                 &visible,
                 &bad_registered,
-                &[Event::SoloBotPath {
+                &[Event::Lifecycle(LifecycleEvent::SoloBotPath {
                     id: 2,
                     waypoint,
                     goal: waypoint,
                     target: None,
-                }],
+                })],
                 &mut out,
             );
             assert!(out.is_empty(), "slot {bad_slot} must not emit bot path");

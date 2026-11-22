@@ -2,6 +2,7 @@ use crate::replication::messages::wire_id;
 use crate::{Room, transport};
 use halcyon_data::EntityTemplate;
 use halcyon_protocol::Message;
+use halcyon_sim::LifecycleEvent;
 use halcyon_sim::{Event, Kind, World};
 
 const NONE: u32 = u32::MAX;
@@ -19,7 +20,7 @@ impl Announcements {
         let mut out = Vec::new();
         for event in events {
             match *event {
-                Event::Spawn { id } if !self.wave_started => {
+                Event::Lifecycle(LifecycleEvent::Spawn { id }) if !self.wave_started => {
                     if world.entities.iter().any(|e| {
                         e.id == id
                             && e.kind == Kind::Minion
@@ -29,7 +30,9 @@ impl Announcements {
                         append(&mut out, FIRST_WAVE, None);
                     }
                 }
-                Event::Death { id: 1..=6, killer } if !self.hero_died => {
+                Event::Lifecycle(LifecycleEvent::Death { id: 1..=6, killer })
+                    if !self.hero_died =>
+                {
                     self.hero_died = true;
                     if (1..=6).contains(&killer) {
                         append(&mut out, FIRST_BLOOD, Some(u32::from(wire_id(killer))));
@@ -92,6 +95,8 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
 
 #[cfg(test)]
 mod tests {
+    use halcyon_sim::LifecycleEvent;
+
     use super::*;
 
     #[tokio::test]
@@ -135,7 +140,7 @@ mod tests {
             });
             readers.push(rx);
         }
-        let death = [Event::Death { id: 3, killer: 6 }];
+        let death = [Event::Lifecycle(LifecycleEvent::Death { id: 3, killer: 6 })];
         publish(&mut room, &death);
         let (transport::Delivery::Team(a), transport::Delivery::Team(b)) = (
             readers[0].try_recv().unwrap(),
@@ -169,7 +174,7 @@ mod tests {
             assert_eq!(&row.body[..4], &row.body[4..8]);
         }
         assert!(state.events(&world, &spawn).is_empty());
-        let death = Event::Death { id: 5, killer: 2 };
+        let death = Event::Lifecycle(LifecycleEvent::Death { id: 5, killer: 2 });
         let first = state.events(&world, std::slice::from_ref(&death));
         assert_eq!(first.len(), 7);
         assert!(
@@ -185,7 +190,13 @@ mod tests {
         let mut other = Announcements::default();
         assert!(
             other
-                .events(&world, &[Event::Death { id: 1, killer: 502 }, death])
+                .events(
+                    &world,
+                    &[
+                        Event::Lifecycle(LifecycleEvent::Death { id: 1, killer: 502 }),
+                        death
+                    ]
+                )
                 .is_empty()
         );
     }

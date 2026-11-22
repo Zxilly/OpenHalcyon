@@ -1,4 +1,5 @@
 use halcyon_protocol::{AttributeChange, HeroSpawnBody, Message, ResourceChange};
+use halcyon_sim::ProgressionEvent;
 use halcyon_sim::{ActorView, Event, Kind, World};
 
 use super::messages::{append_combat, wire_id};
@@ -38,7 +39,7 @@ pub(crate) fn append(
     previously_declared: impl Fn(u32) -> bool,
 ) -> bool {
     match *event {
-        Event::XpGain { id, amount } => {
+        Event::Progression(ProgressionEvent::XpGain { id, amount }) => {
             if previously_declared(id) {
                 out.push(
                     ResourceChange {
@@ -52,7 +53,7 @@ pub(crate) fn append(
                 );
             }
         }
-        Event::Level { id, level } => {
+        Event::Progression(ProgressionEvent::Level { id, level }) => {
             let Some(required) = world.native_xp_required(level) else {
                 return false;
             };
@@ -78,6 +79,8 @@ pub(crate) fn append(
 
 #[cfg(test)]
 mod tests {
+    use halcyon_sim::ProgressionEvent;
+
     use super::*;
     use crate::{Peer, host::manager::Rooms, transport::Delivery};
     use halcyon_types::{MatchHost, Reservation};
@@ -196,8 +199,8 @@ mod tests {
         });
         let target = |m: &Message| word(&m.body, 0) == 1500;
         let first = [
-            Event::XpGain { id: 1, amount: 1.8 },
-            Event::Level { id: 1, level: 2 },
+            Event::Progression(ProgressionEvent::XpGain { id: 1, amount: 1.8 }),
+            Event::Progression(ProgressionEvent::Level { id: 1, level: 2 }),
         ];
         room.replicate(&first);
         let Delivery::Private(out) = rx.try_recv().unwrap() else {
@@ -227,8 +230,8 @@ mod tests {
 
         room.world.entities.set_level(0, 3);
         room.replicate(&[
-            Event::XpGain { id: 1, amount: 90. },
-            Event::Level { id: 1, level: 3 },
+            Event::Progression(ProgressionEvent::XpGain { id: 1, amount: 90. }),
+            Event::Progression(ProgressionEvent::Level { id: 1, level: 3 }),
         ]);
         let Delivery::Private(out) = rx.try_recv().unwrap() else {
             panic!()
