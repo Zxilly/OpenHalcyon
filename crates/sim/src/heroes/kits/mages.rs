@@ -27,7 +27,9 @@ fn celeste_on_basic_attack(
     _base: f32,
     _crit: bool,
 ) -> (f32, DamageSchool) {
-    ctx.apply_reveal(target_idx, 2.0);
+    if ctx.room.entities[target_idx].kind == Kind::Hero {
+        ctx.apply_reveal(target_idx, 1.5);
+    }
     (0.0, DamageSchool::Crystal)
 }
 

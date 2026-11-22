@@ -2331,15 +2331,24 @@ mod tests {
 
     #[test]
     fn bought_crystal_power_contributes_the_published_karas_basic_ratio() {
-        let mut w = World::new(3, 10);
-        w.entities.set_position(0, base(0));
-        w.entities[0].type_id = 926;
-        w.entities.set_gold(0, 300);
-        w.purchase(1, CrystalBit).unwrap();
-        w.entities.set_position(1, Position { x: 4., y: 0. });
-        let expected = 15. * 0.6 * 100. / (100. + w.entities[1].stats.shield);
-        w.command(1, Command::Attack(2)).unwrap();
-        let applied=(0..15).flat_map(|_|w.step()).any(|event| matches!(event,Event::Combat(CombatEvent::Damage{source:1,target:2,amount,..}) if (amount-expected).abs()<0.001));
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(3, 2, data).unwrap();
+        world.assign_teams(&[0, 1]).unwrap();
+        world.select_hero(0, "Karas", data).unwrap();
+        world.entities[0].bot = false;
+        world.entities[1].bot = false;
+        world.entities.set_position(0, base(0));
+        world.entities.set_position(1, Position { x: 4., y: 0. });
+        world.entities.set_gold(0, 300);
+        world.purchase(1, CrystalBit).unwrap();
+        let expected = (70. + 15. * 0.6) * 100. / (100. + world.entities[1].stats.shield);
+
+        world.command(1, Command::Attack(2)).unwrap();
+        let applied = (0..30).flat_map(|_| world.step()).any(|event| {
+            matches!(event, Event::Combat(CombatEvent::Damage {
+                source: 1, target: 2, amount, ..
+            }) if (amount - expected).abs() < 0.001)
+        });
         assert!(applied);
     }
 

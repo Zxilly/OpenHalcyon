@@ -300,6 +300,49 @@ impl LevelScaledDamage {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+struct CrystalBasicAttacks {
+    celeste: LevelScaledDamage,
+    ishtar: LevelScaledDamage,
+    karas: LevelScaledDamage,
+    malene: LevelScaledDamage,
+    varya: LevelScaledDamage,
+}
+
+impl CrystalBasicAttacks {
+    const OFFICIAL: Self = Self {
+        celeste: LevelScaledDamage {
+            base_damage: 75.,
+            damage_per_level: 50. / 11.,
+            crystal_ratio: 0.75,
+        },
+        ishtar: LevelScaledDamage {
+            base_damage: 75.,
+            damage_per_level: 8.,
+            crystal_ratio: 0.28,
+        },
+        karas: LevelScaledDamage {
+            base_damage: 70.,
+            damage_per_level: 6.,
+            crystal_ratio: 0.6,
+        },
+        malene: LevelScaledDamage {
+            base_damage: 70.,
+            damage_per_level: 6.,
+            crystal_ratio: 0.5,
+        },
+        varya: LevelScaledDamage {
+            base_damage: 70.,
+            damage_per_level: 4.,
+            crystal_ratio: 0.25,
+        },
+    };
+
+    fn is_official(&self) -> bool {
+        *self == Self::OFFICIAL
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct AbilityBook {
     extra_casts: [ExtraCast; Skill::Waterwall as usize + 1],
@@ -345,6 +388,8 @@ pub(crate) struct AbilityBook {
     // Preserve the existing state digest schema for the canonical rules.
     #[serde(skip_serializing_if = "LevelScaledDamage::is_default_viola")]
     pub(crate) viola_basic_attack: LevelScaledDamage,
+    #[serde(skip_serializing_if = "CrystalBasicAttacks::is_official")]
+    crystal_basic_attacks: CrystalBasicAttacks,
     pub(crate) karas_basic_crystal_ratio: f32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) hero_kits: Option<crate::heroes::engine::HeroKitBook>,
@@ -402,12 +447,29 @@ impl Default for AbilityBook {
             strike_hits: 3,
             chakram_weapon_ratio: 0.8,
             viola_basic_attack: LevelScaledDamage::VIOLA,
+            crystal_basic_attacks: CrystalBasicAttacks::OFFICIAL,
             karas_basic_crystal_ratio: 0.6,
             hero_kits: None,
         }
     }
 }
 impl AbilityBook {
+    pub(crate) fn crystal_basic_attack(&self, type_id: u16) -> Option<LevelScaledDamage> {
+        let attacks = self.crystal_basic_attacks;
+        match EntityTemplate::from_raw(type_id) {
+            Some(EntityTemplate::Celeste) => Some(attacks.celeste),
+            Some(EntityTemplate::Ishtar) => Some(attacks.ishtar),
+            Some(EntityTemplate::Karas) => Some(LevelScaledDamage {
+                crystal_ratio: self.karas_basic_crystal_ratio,
+                ..attacks.karas
+            }),
+            Some(EntityTemplate::Malene) => Some(attacks.malene),
+            Some(EntityTemplate::Varya) => Some(attacks.varya),
+            Some(EntityTemplate::Viola) => Some(self.viola_basic_attack),
+            _ => None,
+        }
+    }
+
     pub(crate) fn from_data(data: &GameData) -> Result<Self, String> {
         let changes = data.official_rules["patch_413_ability_deltas"]["changes"]
             .as_array()
@@ -502,6 +564,13 @@ impl AbilityBook {
                 .transpose()
                 .map_err(|error| error.to_string())?
                 .unwrap_or(LevelScaledDamage::VIOLA),
+            crystal_basic_attacks: data
+                .official_rules
+                .get("crystal_basic_attacks")
+                .map(CrystalBasicAttacks::deserialize)
+                .transpose()
+                .map_err(|error| error.to_string())?
+                .unwrap_or(CrystalBasicAttacks::OFFICIAL),
             karas_basic_crystal_ratio: num("Karas", "basic_crystal_ratio").unwrap_or(0.6),
             gift_cd: five("Adagio", "cooldown_s")?,
             gift_hp: num("Adagio", "burst_heal_health_ratio")?,

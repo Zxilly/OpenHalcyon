@@ -67,6 +67,14 @@
     "crystal_ratio": 0.4,
     "sources": ["https://www.vainglorygame.com/news/update-4-9-hero-item-balance-changes/", "https://www.vainglorygame.com/news/update-4-11-hero-balance-changes/"]
   },
+  "crystal_basic_attacks": {
+    "note": "Damage at levels 1 and 12 and item ratios from the CE 4.13.4 hero details. Weapon ratio is 100% for listed heroes.",
+    "celeste": { "base_damage": 75, "damage_per_level": 4.545454545, "crystal_ratio": 0.75 },
+    "ishtar": { "base_damage": 75, "damage_per_level": 8, "crystal_ratio": 0.28 },
+    "karas": { "base_damage": 70, "damage_per_level": 6, "crystal_ratio": 0.6 },
+    "malene": { "base_damage": 70, "damage_per_level": 6, "crystal_ratio": 0.5 },
+    "varya": { "base_damage": 70, "damage_per_level": 4, "crystal_ratio": 0.25 }
+  },
   "patch_413_ability_deltas": {
     "url": "https://www.vainglorygame.com/news/update-413-hero-balance-changes/",
     "note": "Full rank tables were not republished. Wiki copies still show Ringo weapon 71-130; 4.13 and the client both say 74-140. Do not backfill cooldowns from those wikis.",

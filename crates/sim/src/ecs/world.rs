@@ -2068,9 +2068,11 @@ impl Room<'_> {
                     } else {
                         0.
                     };
-                    let basic_crystal = self.hero_kit_enabled()
-                        && crate::heroes::kits::kit_spec(e.type_id)
-                            .is_some_and(|s| s.perk.basic_attack_is_crystal);
+                    let crystal_basic_attack = self.abilities.crystal_basic_attack(e.type_id);
+                    let basic_crystal = crystal_basic_attack.is_some()
+                        || self.hero_kit_enabled()
+                            && crate::heroes::kits::kit_spec(e.type_id)
+                                .is_some_and(|s| s.perk.basic_attack_is_crystal);
                     let aa_dmg_mult = if self.hero_kit_enabled() {
                         crate::heroes::kits::kit_spec(e.type_id)
                             .map_or(1.0, |s| s.perk.basic_attack_damage_mult)
@@ -2152,14 +2154,9 @@ impl Room<'_> {
                         } else {
                             1.
                         };
-                        let perk_damage =
-                            if basic_crystal && e.type_id == EntityTemplate::Viola.as_raw() {
-                                self.abilities
-                                    .viola_basic_attack
-                                    .at(self.entities.level(i), e.item_stats.crystal)
-                            } else {
-                                0.
-                            };
+                        let perk_damage = crystal_basic_attack.map_or(0., |attack| {
+                            attack.at(self.entities.level(i), e.item_stats.crystal)
+                        });
                         let raw = (eff_wp * multiplier + bonus + perk_damage)
                             * buff_mult
                             * (1. + kit_atk.damage_amp);
@@ -2188,14 +2185,7 @@ impl Room<'_> {
                         .as_ref()
                         .zip(e_status.twirl_rank.filter(|_| haste));
                     let crystal = e.kind == Kind::Crystal;
-                    // Karas's 4.13 basic-attack coefficient is explicitly named in official_rules.
-                    let bonus_crystal = if e.type_id == EntityTemplate::Karas.as_raw() {
-                        crate::items::shop::mitigated(
-                            e.item_stats.crystal * self.abilities.karas_basic_crystal_ratio,
-                            eff_shield,
-                            e.item_stats.shield_pierce + kit_atk.shield_pierce,
-                        )
-                    } else if let Some((b, r)) = twirl {
+                    let bonus_crystal = if let Some((b, r)) = twirl {
                         crate::items::shop::mitigated(
                             b.damage.at(r, e.item_stats.crystal, 0.),
                             eff_shield,
@@ -2552,56 +2542,68 @@ mod tests {
     }
 
     #[test]
-    fn viola_basic_attack_scales_with_level_and_crystal_power() {
+    fn crystal_basic_attacks_scale_with_level_and_item_power() {
         let data = halcyon_data::GameData::builtin();
-        for (level, with_crystal, expected_raw) in [
-            (1, false, 70.),
-            (12, false, 130.5),
-            (1, true, 76.),
-            (12, true, 136.5),
+        for (hero, min_damage, max_damage, cp_ratio) in [
+            ("Celeste", 75., 125., 0.75),
+            ("Ishtar", 75., 163., 0.28),
+            ("Karas", 70., 136., 0.6),
+            ("Malene", 70., 136., 0.5),
+            ("Varya", 70., 114., 0.25),
+            ("Viola", 70., 130.5, 0.4),
         ] {
-            let mut world = World::from_data(132, 2, data).unwrap();
-            world.assign_teams(&[0, 1]).unwrap();
-            world.enable_builtin_hero_kits();
-            world.select_hero(0, "Viola", data).unwrap();
-            if level == 12 {
-                world.award_mode_pace(0, 10_000.);
-            }
-            assert_eq!(world.entities.level(0), level);
-            let source = world.entities[0].id;
-            let target = world.entities[1].id;
-            if with_crystal {
-                world.entities.set_gold(0, 10_000);
-                world
-                    .purchase(source, crate::BasicItem::CrystalBit)
-                    .unwrap();
-            }
-            world.entities[0].bot = false;
-            world.entities[1].bot = false;
-            world.entities[1].stats.armor = 0.;
-            world.entities[1].stats.shield = 100.;
-            world.entities.set_position(0, Position { x: 24., y: 0. });
-            world.entities.set_position(1, Position { x: 25., y: 0. });
-            world.command(source, Command::Attack(target)).unwrap();
+            for (level, base) in [(1, min_damage), (12, max_damage)] {
+                for (item, item_damage) in [
+                    (None, 0.),
+                    (Some(crate::BasicItem::CrystalBit), 15. * cp_ratio),
+                    (Some(crate::BasicItem::WeaponBlade), 10.),
+                ] {
+                    let expected_raw = base + item_damage;
+                    let mut world = World::from_data(132, 2, data).unwrap();
+                    world.assign_teams(&[0, 1]).unwrap();
+                    world.enable_builtin_hero_kits();
+                    world.select_hero(0, hero, data).unwrap();
+                    if level == 12 {
+                        world.award_mode_pace(0, 10_000.);
+                    }
+                    assert_eq!(world.entities.level(0), level);
+                    let source = world.entities[0].id;
+                    let target = world.entities[1].id;
+                    if let Some(item) = item {
+                        world.entities.set_gold(0, 10_000);
+                        world.purchase(source, item).unwrap();
+                    }
+                    world.entities[0].bot = false;
+                    world.entities[1].bot = false;
+                    world.entities[1].stats.armor = 0.;
+                    world.entities[1].stats.shield = 100.;
+                    world.entities.set_position(0, Position { x: 24., y: 0. });
+                    world.entities.set_position(1, Position { x: 25., y: 0. });
+                    world.command(source, Command::Attack(target)).unwrap();
 
-            let (amount, school) = (0..100)
-                .find_map(|_| {
-                    world.step().into_iter().find_map(|event| match event {
-                        Event::Combat(CombatEvent::Damage {
-                            source: attacker,
-                            target: victim,
-                            amount,
-                            presentation: Some(presentation),
-                            ..
-                        }) if attacker == source && victim == target => {
-                            Some((amount, presentation.school))
-                        }
-                        _ => None,
-                    })
-                })
-                .expect("Viola's first basic attack should damage the target");
-            assert_eq!(school, DamageSchool::Crystal);
-            assert!((amount - expected_raw * 0.5).abs() < 0.001, "{amount}");
+                    let (amount, school) = (0..100)
+                        .find_map(|_| {
+                            world.step().into_iter().find_map(|event| match event {
+                                Event::Combat(CombatEvent::Damage {
+                                    source: attacker,
+                                    target: victim,
+                                    amount,
+                                    presentation: Some(presentation),
+                                    ..
+                                }) if attacker == source && victim == target => {
+                                    Some((amount, presentation.school))
+                                }
+                                _ => None,
+                            })
+                        })
+                        .expect("the first basic attack should damage the target");
+                    assert_eq!(school, DamageSchool::Crystal);
+                    assert!(
+                        (amount - expected_raw * 0.5).abs() < 0.001,
+                        "{hero} level {level} with {item:?} dealt {amount}"
+                    );
+                }
+            }
         }
     }
 
