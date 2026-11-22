@@ -979,6 +979,11 @@ pub(super) fn selector_spec(type_id: u16, selector: u8) -> Option<&'static Selec
         .find(|entry| entry.selector == selector)
 }
 
+#[cfg(test)]
+pub(crate) fn is_valid_catalog_selector(type_id: u16, selector: u8) -> bool {
+    selector_spec(type_id, selector).is_some()
+}
+
 pub(super) fn primary_selector(type_id: u16, slot: AbilitySlot) -> Option<u8> {
     hero_profile(type_id)?
         .selectors

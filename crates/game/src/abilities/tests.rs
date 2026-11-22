@@ -1218,8 +1218,13 @@ fn drain(receiver: &mut mpsc::Receiver<Delivery>) -> Vec<Message> {
                 crate::wire_opcode::ModifyBasicAttackTarget
                     | crate::wire_opcode::StopActor
                     | crate::wire_opcode::PlayPointAbility
-                    | crate::wire_opcode::ApplyBuffCompact
-            ) || (release_batch && m.is(crate::Opcode::MoveToCorrection))
+            ) || (m.is(crate::Opcode::ApplyBuffCompact)
+                && matches!(
+                    m.fields(),
+                    Ok(halcyon_protocol::Fields::BuffApplication(b))
+                        if (1500..=1505).contains(&b.prefix.target)
+                ))
+                || (release_batch && m.is(crate::Opcode::MoveToCorrection))
         }));
     }
     replies

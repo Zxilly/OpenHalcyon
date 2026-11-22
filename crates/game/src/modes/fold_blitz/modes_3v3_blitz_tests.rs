@@ -190,6 +190,7 @@ async fn blitz_room_roster_0459_talents_0440_flyouts_and_score_endmatch() {
     // Trigger 15 Blitz points via 2 enemy turrets (+6), 3 enemy hero kills (+3), and 2 sentries/miner (+6).
     {
         let mut room = shared.lock().unwrap();
+        room.world.tick = halcyon_sim::map_blitz::BLITZ_PREP_TICKS;
         for obj_idx in 0..5 {
             if obj_idx < 2 {
                 let tid = room
@@ -1114,9 +1115,9 @@ async fn round4_all_041f_mode_vars_are_client_registered_across_blitz_3v3_and_ti
             )
         })
         .collect();
-    assert_eq!(open_vars.get(&COUNTDOWN_START_KEY), Some(&0));
+    assert_eq!(open_vars.get(&COUNTDOWN_START_KEY), Some(&15));
     assert_eq!(open_vars.get(&COUNTDOWN_DURATION_KEY), Some(&300));
-    assert_eq!(open_vars.get(&COUNTDOWN_PAUSED_KEY), Some(&0));
+    assert_eq!(open_vars.get(&COUNTDOWN_PAUSED_KEY), Some(&1));
     assert_eq!(open_vars.get(&TEAM_1_SCORE_KEY), Some(&0));
     assert_eq!(open_vars.get(&TEAM_2_SCORE_KEY), Some(&0));
 
@@ -1129,7 +1130,19 @@ async fn round4_all_041f_mode_vars_are_client_registered_across_blitz_3v3_and_ti
     room.seats[0].world_actor_written = true;
     while rx.try_recv().is_ok() {}
 
+    publish_tick(&mut room, &[Event::BlitzPrepEnded]);
+    let mut unpaused_frames = Vec::new();
+    while let Ok(d) = rx.try_recv() {
+        unpaused_frames.extend(d.into_records());
+    }
+    assert!(unpaused_frames.iter().any(|m| {
+        m.opcode == wire_opcode::ModifyGameModeVar
+            && u32::from_be_bytes(m.body[..4].try_into().unwrap()) == COUNTDOWN_PAUSED_KEY
+            && u32::from_be_bytes(m.body[4..8].try_into().unwrap()) == 0
+    }));
+
     // Trigger a hero kill point (+1 on Team1Score = 0x7c9ddf52) and Sudden Death (PAUSED = 1).
+    room.world.tick = halcyon_sim::map_blitz::BLITZ_PREP_TICKS;
     room.world.entities[1].hp = 1.0;
     room.world.entities[1].position = room.world.entities[0].position;
     let target_id = room.world.entities[1].id;

@@ -1,9 +1,12 @@
-//! Tracked fire actions for measured native tower and minion profiles.
-use halcyon_data::EntityTemplate;
+//! Tracked fire actions for native tower, crystal, minion, and ranged hero projectiles.
+use halcyon_data::{
+    EntityTemplate, IDRIS_RANGED_PROJECTILE, TemplateRole, hero_basic_attack_profile,
+    is_valid_hero_basic_projectile,
+};
 use halcyon_protocol::{ProjectileAction, ProjectileFire};
 use halcyon_sim::{Entity, Event, Kind, World};
 
-use super::{Batch, compact, slots::tower_aggro::View};
+use super::{Batch, slots::tower_aggro::View};
 use crate::transport::Delivery;
 use crate::{Message, Room};
 
@@ -19,68 +22,88 @@ pub(crate) struct Shot {
     operand: u16,
 }
 
+fn entity_by_id(world: &World, id: u32) -> Option<(usize, &Entity)> {
+    world
+        .entities
+        .binary_search_by_key(&id, |e| e.id)
+        .ok()
+        .map(|i| (i, &world.entities[i]))
+}
+
+fn minion_scalar(role: TemplateRole, target: &Entity) -> Option<f32> {
+    match (role, target.kind) {
+        (TemplateRole::MinionLead3v3, Kind::Hero) => Some(47.),
+        (TemplateRole::MinionLead3v3, Kind::Minion) => Some(62.),
+        (TemplateRole::MinionRanged3v3, Kind::Hero)
+        | (
+            TemplateRole::MinionRange5v5
+            | TemplateRole::MinionSiege5v5
+            | TemplateRole::MinionCaptain5v5,
+            Kind::Hero,
+        ) => Some(14.),
+        (TemplateRole::MinionRanged3v3, Kind::Minion)
+        | (
+            TemplateRole::MinionRange5v5
+            | TemplateRole::MinionSiege5v5
+            | TemplateRole::MinionCaptain5v5,
+            Kind::Minion,
+        ) => Some(46.5),
+        (
+            TemplateRole::MinionRanged3v3
+            | TemplateRole::MinionLead3v3
+            | TemplateRole::MinionRange5v5
+            | TemplateRole::MinionSiege5v5
+            | TemplateRole::MinionCaptain5v5,
+            Kind::Tower | Kind::Crystal | Kind::Armory | Kind::Neutral,
+        ) => Some(100.),
+        (
+            TemplateRole::Hero
+            | TemplateRole::Tower3v3
+            | TemplateRole::Tower5v5
+            | TemplateRole::Crystal3v3
+            | TemplateRole::Crystal5v5
+            | TemplateRole::MinionTank3v3
+            | TemplateRole::MinionMelee5v5
+            | TemplateRole::CombatNeutral
+            | TemplateRole::SceneryOrShop,
+            Kind::Hero | Kind::Minion | Kind::Tower | Kind::Crystal | Kind::Armory | Kind::Neutral,
+        ) => None,
+    }
+}
+
 fn profile(source: &Entity, target: &Entity) -> Option<(u32, f32, u16)> {
     let shooter = EntityTemplate::from_raw(source.type_id)?;
-    let victim = EntityTemplate::from_raw(target.type_id);
-    if source.kind == Kind::Tower
-        && shooter == EntityTemplate::OuterTurret5v5
-        && matches!(compact::structure_slot(source), Some(9 | 11 | 13))
-        && target.kind == Kind::Minion
-        && matches!(
-            victim,
-            Some(
-                EntityTemplate::MinionRange5v5
-                    | EntityTemplate::MinionMelee5v5
-                    | EntityTemplate::MinionSiege5v5
-            )
-        )
-    {
-        return Some((TOWER_PROFILE, 0., 113));
-    }
-    let aral_minion =
-        target.kind == Kind::Minion && victim.is_some_and(EntityTemplate::is_aral_lane_minion);
-    if source.kind == Kind::Tower
-        && matches!(shooter, EntityTemplate::Turret | EntityTemplate::VainTurret)
-        && (target.kind == Kind::Hero || aral_minion)
-    {
-        return Some((TOWER_PROFILE, 0., 112));
-    }
-    if source.kind != Kind::Minion
-        || !matches!(
-            shooter,
-            EntityTemplate::RangedMinion | EntityTemplate::LeadMinion
-        )
-        || source.level != 2
-    {
-        return None;
-    }
-    let scalar = if target.kind == Kind::Hero {
-        if shooter == EntityTemplate::RangedMinion {
-            14.
-        } else {
-            47.
-        }
-    } else if aral_minion {
-        if shooter == EntityTemplate::RangedMinion {
-            46.5
-        } else {
-            62.
-        }
-    } else if matches!(
-        (target.kind, victim),
+    let role = shooter.role();
+    match (source.kind, role) {
+        (Kind::Tower, TemplateRole::Tower3v3) => Some((TOWER_PROFILE, 0., 112)),
+        (Kind::Tower, TemplateRole::Tower5v5) => Some((TOWER_PROFILE, 0., 113)),
+        (Kind::Crystal, TemplateRole::Crystal5v5) => Some((TOWER_PROFILE, 0., 114)),
         (
-            Kind::Tower,
-            Some(EntityTemplate::Turret | EntityTemplate::VainTurret)
-        ) | (
-            Kind::Crystal,
-            Some(EntityTemplate::VainCrystalHome3v3 | EntityTemplate::VainCrystalAway3v3)
-        )
-    ) {
-        100.
-    } else {
-        return None;
-    };
-    Some((MINION_PROFILE, scalar, 79))
+            Kind::Minion,
+            TemplateRole::MinionRanged3v3
+            | TemplateRole::MinionLead3v3
+            | TemplateRole::MinionRange5v5
+            | TemplateRole::MinionSiege5v5
+            | TemplateRole::MinionCaptain5v5,
+        ) => Some((MINION_PROFILE, minion_scalar(role, target)?, 79)),
+        (
+            Kind::Hero | Kind::Minion | Kind::Tower | Kind::Crystal | Kind::Armory | Kind::Neutral,
+            TemplateRole::Hero
+            | TemplateRole::Tower3v3
+            | TemplateRole::Tower5v5
+            | TemplateRole::Crystal3v3
+            | TemplateRole::Crystal5v5
+            | TemplateRole::MinionRanged3v3
+            | TemplateRole::MinionLead3v3
+            | TemplateRole::MinionTank3v3
+            | TemplateRole::MinionRange5v5
+            | TemplateRole::MinionMelee5v5
+            | TemplateRole::MinionSiege5v5
+            | TemplateRole::MinionCaptain5v5
+            | TemplateRole::CombatNeutral
+            | TemplateRole::SceneryOrShop,
+        ) => None,
+    }
 }
 
 impl Shot {
@@ -88,15 +111,8 @@ impl Shot {
         let Event::NpcProjectile { id, source, target } = *event else {
             return None;
         };
-        let entity = |id| {
-            world
-                .entities
-                .binary_search_by_key(&id, |e| e.id)
-                .ok()
-                .map(|i| &world.entities[i])
-        };
-        let a = entity(source)?;
-        let b = entity(target)?;
+        let (_, a) = entity_by_id(world, source)?;
+        let (_, b) = entity_by_id(world, target)?;
         if a.team == b.team || a.hp <= 0. || b.hp <= 0. {
             return None;
         }
@@ -108,6 +124,43 @@ impl Shot {
             profile,
             scalar,
             operand,
+        })
+    }
+
+    fn from_hero_attack(
+        world: &World,
+        event: &Event,
+        alt_swing: bool,
+        next_wire_id: &mut u32,
+    ) -> Option<Self> {
+        let Event::Attack { source, target } = *event else {
+            return None;
+        };
+        let (ai, a) = entity_by_id(world, source)?;
+        let (_, b) = entity_by_id(world, target)?;
+        if a.kind != Kind::Hero || a.team == b.team || a.hp <= 0. || b.hp <= 0. {
+            return None;
+        }
+        let template = EntityTemplate::from_raw(a.type_id)?;
+        let proj = if template == EntityTemplate::Idris {
+            (world.entity_attack_range(ai) >= 4.0 || a.item_stats.crystal >= 100.0)
+                .then_some(IDRIS_RANGED_PROJECTILE)?
+        } else {
+            hero_basic_attack_profile(template)?.projectile?
+        };
+        let wire_id = *next_wire_id;
+        *next_wire_id = if *next_wire_id >= 60_000 {
+            30_000
+        } else {
+            *next_wire_id + 1
+        };
+        Some(Self {
+            wire_id,
+            source,
+            target,
+            profile: proj.muzzle_for_swing(alt_swing),
+            scalar: 0.0,
+            operand: proj.operand,
         })
     }
 
@@ -136,19 +189,30 @@ pub(crate) fn batch(shots: &[Shot], view: &View, visible: impl Fn(u32) -> bool) 
         .collect()
 }
 
-pub(crate) fn publish(room: &mut Room, events: &[Event]) {
-    let shots: Vec<_> = events
-        .iter()
-        .filter_map(|e| Shot::from_event(&room.world, e))
-        .collect();
+pub(crate) fn publish(room: &mut Room, events: &[Event], parities: &[bool]) {
+    let mut shots = Vec::new();
+    for (idx, e) in events.iter().enumerate() {
+        if let Some(shot) = Shot::from_event(&room.world, e) {
+            shots.push(shot);
+        } else if let Some(shot) = Shot::from_hero_attack(
+            &room.world,
+            e,
+            parities.get(idx).copied().unwrap_or(false),
+            &mut room.next_hero_projectile_wire_id,
+        ) {
+            shots.push(shot);
+        }
+    }
     if shots.is_empty() {
         return;
     }
     for (i, seat) in room.seats.iter().enumerate() {
-        if !seat.world_actor_written || !seat.preamble.confirmed() || seat.peers[1].is_some() {
+        let ready =
+            seat.peers[1].is_some() || (seat.world_actor_written && seat.preamble.confirmed());
+        if !ready {
             continue;
         }
-        let Some(peer) = &seat.peers[0] else {
+        let Some(peer) = seat.gameplay_peer() else {
             continue;
         };
         let visible = &room.visible[usize::from(room.world.entities[i].team)];
@@ -157,9 +221,7 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
             peer.send(Delivery::Private(out));
         }
     }
-    if room.legacy_aral() {
-        room.publish_observer_projectiles(&shots);
-    }
+    room.publish_observer_projectiles(&shots);
 }
 
 pub(crate) fn recordable(m: &Message) -> bool {
@@ -173,15 +235,23 @@ pub(crate) fn recordable(m: &Message) -> bool {
     }
     match (f.profile_word, f.operand) {
         (TOWER_PROFILE, 113) => {
-            matches!(a, 9 | 11 | 13) && (52..200).contains(&b) && f.values[0].to_bits() == 0
+            (2..=199).contains(&a) && (2..=199).contains(&b) && f.values[0].to_bits() == 0
+        }
+        (TOWER_PROFILE, 114) => {
+            matches!(a, 2 | 6 | 7 | 8) && (2..=199).contains(&b) && f.values[0].to_bits() == 0
         }
         (TOWER_PROFILE, 112) => {
-            matches!(a,3..=7|11..=15) && (16..200).contains(&b) && f.values[0].to_bits() == 0
+            matches!(a, 3..=7 | 11..=15 | 52..=199)
+                && (16..200).contains(&b)
+                && f.values[0].to_bits() == 0
         }
         (MINION_PROFILE, 79) => {
             (22..200).contains(&a)
-                && matches!(b,1|3..=7|9|11..=199)
+                && matches!(b, 1 | 3..=7 | 9 | 11..=199)
                 && [14., 47., 46.5, 62., 100.].contains(&f.values[0])
+        }
+        (profile_word, operand) if is_valid_hero_basic_projectile(profile_word, operand) => {
+            f.values[0].to_bits() == 0 && (1..200).contains(&b)
         }
         _ => false,
     }
@@ -280,13 +350,25 @@ mod tests {
         assert!(recordable(&m));
         register(&mut view, target + 3000, 53);
         assert!(shot.project(&view, &|_| true).is_none());
+        // 5v5 outer turrets also emit tracked shots (operand 113) against enemy heroes.
+        let hero_shot = Shot::from_event(
+            &world,
+            &Event::NpcProjectile {
+                id: 901,
+                source: 510,
+                target: 2,
+            },
+        )
+        .unwrap();
+        assert_eq!(hero_shot.operand, 113);
+        // Same-team entity cannot emit tracked shot.
         assert!(
             Shot::from_event(
                 &world,
                 &Event::NpcProjectile {
-                    id: 901,
+                    id: 902,
                     source: 510,
-                    target: 2
+                    target: 1,
                 }
             )
             .is_none()
@@ -323,10 +405,131 @@ mod tests {
                 assert_eq!(profile(&source, target), Some((MINION_PROFILE, val, 79)));
             }
         }
+        // Higher minion wave levels must still emit tracked 0x040D projectiles.
         source.level = 3;
-        assert!(profile(&source, hero).is_none());
-        source.level = 2;
+        source.type_id = 288;
+        assert_eq!(profile(&source, hero), Some((MINION_PROFILE, 47., 79)));
         source.type_id = 289;
         assert!(profile(&source, hero).is_none());
+    }
+
+    #[test]
+    fn covers_hf_towers_5v5_crystals_and_ranged_hero_projectiles() {
+        let mut world = World::new(5, 6);
+        world.use_six_human_roster().unwrap();
+        world.use_aral_lane().unwrap();
+        let mut view = View::default();
+        register(&mut view, 1, 16);
+        register(&mut view, 2, 17);
+
+        let mut crystal_5v5 = world.entities[0].clone();
+        crystal_5v5.kind = Kind::Crystal;
+        crystal_5v5.type_id = EntityTemplate::VainCrystalHome5v5.as_raw();
+        assert_eq!(
+            profile(&crystal_5v5, &world.entities[1]),
+            Some((TOWER_PROFILE, 0., 114))
+        );
+        for slot in [6u8, 7u8] {
+            let crystal_msg = ProjectileAction::FireTracked(ProjectileFire {
+                projectile: 2465,
+                profile_word: TOWER_PROFILE,
+                values: [0.0],
+                operand: 114,
+                slots: [slot, slot, 14],
+                padding: &[0; 5],
+            })
+            .message()
+            .unwrap();
+            assert!(
+                recordable(&crystal_msg),
+                "5v5 Crystal slot {slot} FireTracked must be recordable"
+            );
+        }
+
+        let mut hf_tower = world.entities[0].clone();
+        hf_tower.kind = Kind::Tower;
+        hf_tower.type_id = EntityTemplate::HfOuterTurret.as_raw();
+        assert_eq!(
+            profile(&hf_tower, &world.entities[1]),
+            Some((TOWER_PROFILE, 0., 112))
+        );
+
+        let mut next_wire = 30_000;
+        // Baron: single muzzle 0x36e8_3e16 operand 10
+        world.entities[0].type_id = EntityTemplate::Baron.as_raw();
+        let baron_shot = Shot::from_hero_attack(
+            &world,
+            &Event::Attack {
+                source: 1,
+                target: 2,
+            },
+            false,
+            &mut next_wire,
+        )
+        .unwrap();
+        assert_eq!((baron_shot.profile, baron_shot.operand), (0x36e8_3e16, 10));
+        let baron_msg = baron_shot.project(&view, &|_| true).unwrap();
+        assert!(recordable(&baron_msg));
+
+        // Skye: alternating LeftGun (0x77b4_b72a) / RightGun (0xb1ab_2985) operand 108
+        world.entities[0].type_id = EntityTemplate::Skye.as_raw();
+        let skye_p = Shot::from_hero_attack(
+            &world,
+            &Event::Attack {
+                source: 1,
+                target: 2,
+            },
+            false,
+            &mut next_wire,
+        )
+        .unwrap();
+        let skye_a = Shot::from_hero_attack(
+            &world,
+            &Event::Attack {
+                source: 1,
+                target: 2,
+            },
+            true,
+            &mut next_wire,
+        )
+        .unwrap();
+        assert_eq!((skye_p.profile, skye_p.operand), (0x77b4_b72a, 108));
+        assert_eq!((skye_a.profile, skye_a.operand), (0xb1ab_2985, 108));
+        assert!(recordable(&skye_p.project(&view, &|_| true).unwrap()));
+        assert!(recordable(&skye_a.project(&view, &|_| true).unwrap()));
+
+        // Idris: melee emits None, CP ranged (crystal >= 100 or range >= 4.0) emits operand 122
+        let data = halcyon_data::GameData::builtin();
+        let mut idris_world = World::from_data(5, 6, data).unwrap();
+        idris_world.use_six_human_roster().unwrap();
+        idris_world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        idris_world.select_hero(0, "Idris", data).unwrap();
+        idris_world.use_aral_lane().unwrap();
+        idris_world.entities[0].item_stats.crystal = 0.0;
+        assert!(
+            Shot::from_hero_attack(
+                &idris_world,
+                &Event::Attack {
+                    source: 1,
+                    target: 2,
+                },
+                false,
+                &mut next_wire,
+            )
+            .is_none()
+        );
+        idris_world.entities[0].item_stats.crystal = 120.0;
+        let idris_cp = Shot::from_hero_attack(
+            &idris_world,
+            &Event::Attack {
+                source: 1,
+                target: 2,
+            },
+            false,
+            &mut next_wire,
+        )
+        .unwrap();
+        assert_eq!(idris_cp.operand, 122);
+        assert!(recordable(&idris_cp.project(&view, &|_| true).unwrap()));
     }
 }

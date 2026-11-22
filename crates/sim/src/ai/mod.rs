@@ -80,6 +80,9 @@ impl Room<'_> {
     }
 
     pub(crate) fn decide(&self, i: usize) -> Command {
+        if self.entities[i].kind == Kind::Hero && self.blitz_prep_active() {
+            return Command::Stop;
+        }
         if !self.uses_modern_ai() || self.entities[i].kind != Kind::Hero {
             return self.decide_legacy(i);
         }
@@ -97,6 +100,9 @@ impl Room<'_> {
         use halcyon_data::BotDifficultyExt;
 
         let e = &self.entities[i];
+        if e.kind == Kind::Hero && self.blitz_prep_active() {
+            return Command::Stop;
+        }
         let profile = self.effective_bot_difficulty(i).behavior_profile();
         let home = self.layout.home(e);
         let enemy_goal = if matches!(
@@ -294,6 +300,9 @@ impl Room<'_> {
 
     fn decide_legacy(&self, i: usize) -> Command {
         let e = &self.entities[i];
+        if e.kind == Kind::Hero && self.blitz_prep_active() {
+            return Command::Stop;
+        }
         let home = self.layout.home(e);
         let enemy = if matches!(
             self.layout,
@@ -820,5 +829,99 @@ mod tests {
             "VeryEasy usage_pct should throttle Aegis: {ve_aegis_triggers}"
         );
         assert_eq!(vh_aegis_triggers, 30);
+    }
+
+    #[test]
+    fn ai_respects_cast_range_for_self_aoe_and_targeted_skills() {
+        use crate::{AbilitySlot, CastTarget};
+
+        let data = halcyon_data::GameData::builtin();
+        let mut w = World::from_data(37, 2, data).unwrap();
+        w.assign_teams(&[0, 1]).unwrap();
+        w.select_hero(0, "Flicker", data).unwrap();
+        w.select_hero(1, "Ringo", data).unwrap();
+        w.enable_builtin_hero_kits();
+        w.set_modern_ai(true);
+        w.entities[0].level = 9;
+        w.entities[0].skill_points = 9;
+        w.entities[0].energy = w.entities[0].max_energy;
+        // Learn only Flicker B (InstantSelf AoE, radius 4.0) while seat 0 is still human.
+        w.command(1, Command::Learn(AbilitySlot::B)).unwrap();
+        w.entities[0].bot = true;
+
+        w.entities[0].position = Position { x: 0.0, y: 0.0 };
+        w.entities[1].position = Position { x: 16.3, y: 0.0 };
+        w.tick = 100;
+
+        let bb = macro_bt::MacroBlackboard {
+            mode: MacroMode::LanePush,
+            focus_entity: None,
+            anchor: Position { x: 0.0, y: 0.0 },
+            mode_entered_tick: 0,
+            recall_started_tick: None,
+            retreat_committed: false,
+            last_step_tick: 0,
+        };
+
+        // Flicker B must NOT be cast when enemy is 16.3 units away.
+        let far_cmd =
+            w.hero_utility_cast_order(0, Some(&w.entities[1]), &w.evaluate_threat(0), &bb);
+        assert!(
+            !matches!(
+                far_cmd,
+                Some(Command::Cast {
+                    slot: AbilitySlot::B,
+                    ..
+                })
+            ),
+            "Flicker B must not cast at 16.3 distance: {far_cmd:?}"
+        );
+
+        // kit_castable rejects out-of-range Point and invalid Entity target for InstantSelf.
+        assert!(
+            w.kit_castable(
+                0,
+                AbilitySlot::B,
+                CastTarget::Point(Position { x: 16.3, y: 0.0 })
+            )
+            .is_err()
+        );
+        assert!(
+            w.kit_castable(0, AbilitySlot::B, CastTarget::Entity(2))
+                .is_err()
+        );
+
+        // Inside 4.0 AoE radius, Flicker B is cast with SelfCast.
+        w.entities[1].position = Position { x: 3.0, y: 0.0 };
+        let near_cmd =
+            w.hero_utility_cast_order(0, Some(&w.entities[1]), &w.evaluate_threat(0), &bb);
+        assert_eq!(
+            near_cmd,
+            Some(Command::Cast {
+                slot: AbilitySlot::B,
+                target: CastTarget::SelfCast,
+            })
+        );
+
+        // Also verify Flicker A (GroundPoint, range 8.0) rejects far Point, far Entity, and SelfCast.
+        w.entities[0].bot = false;
+        w.command(1, Command::Learn(AbilitySlot::A)).unwrap();
+        w.entities[1].position = Position { x: 16.3, y: 0.0 };
+        assert!(
+            w.kit_castable(
+                0,
+                AbilitySlot::A,
+                CastTarget::Point(Position { x: 16.3, y: 0.0 })
+            )
+            .is_err()
+        );
+        assert!(
+            w.kit_castable(0, AbilitySlot::A, CastTarget::Entity(2))
+                .is_err()
+        );
+        assert!(
+            w.kit_castable(0, AbilitySlot::A, CastTarget::SelfCast)
+                .is_err()
+        );
     }
 }

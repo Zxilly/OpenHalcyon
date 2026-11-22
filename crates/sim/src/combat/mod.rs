@@ -145,6 +145,11 @@ impl Serialize for CaptainEffects {
     }
 }
 
+/// Measured `0x043E ApplyBuffCompact` `Buff_Revealed` (`id=61`) wire duration (`f16 0x4066 ≈ 2.2s`).
+pub const ATTACK_REVEAL_DURATION_BITS: u16 = 0x4066;
+/// Official attack-reveal duration at `20 Hz`: `44` ticks (`2.2s`, matching `0x4066`).
+pub const ATTACK_REVEAL_TICKS: u64 = 44;
+
 #[derive(Clone, Default, Debug, Serialize)]
 pub(crate) struct Status {
     pub(crate) sigil_speed: f32,
@@ -190,6 +195,8 @@ pub(crate) struct Status {
     pub(crate) spell_shield_up: bool,
     pub(crate) channel: u64,
     pub(crate) channel_until: u64,
+    #[serde(skip)]
+    pub(crate) attack_reveal_until: [u64; 2],
 }
 #[derive(Clone, Debug, Serialize)]
 #[serde(bound(serialize = "[f32; N]: Serialize"))]
@@ -601,6 +608,9 @@ impl Room<'_> {
         r
     }
 
+    pub(crate) fn has_modeled_skill(&self, hero: u16, slot: AbilitySlot) -> bool {
+        self.modeled_skill(hero, slot).is_some()
+    }
     fn modeled_skill(&self, hero: u16, slot: AbilitySlot) -> Option<Skill> {
         // Outside ARAL replay lock (5v5/Blitz/SoloSide or builtin-only HeroKit worlds),
         // every hero runs directly through unified HeroKit execution.
@@ -1756,18 +1766,48 @@ impl SpellEffect {
 /// Median launch-to-impact delays by two-unit separation band, quantized to
 /// 20 Hz. The sparse outer bands reuse the last populated band.
 fn npc_flight_ticks(template: u16, victim: u16, distance: f32) -> u64 {
-    if template == EntityTemplate::OuterTurret5v5.as_raw() {
-        return match EntityTemplate::from_raw(victim) {
-            Some(EntityTemplate::MinionRange5v5 | EntityTemplate::MinionMelee5v5) => 7,
-            Some(EntityTemplate::MinionSiege5v5) => 5,
-            _ => unreachable!("only measured Solo minion targets schedule a windup"),
-        };
-    }
-    let bins = match EntityTemplate::from_raw(template) {
-        Some(EntityTemplate::RangedMinion) => [2, 6, 12, 14, 14],
-        Some(EntityTemplate::LeadMinion) => [2, 6, 10, 10, 10],
-        Some(EntityTemplate::Turret | EntityTemplate::VainTurret) => [4, 4, 6, 10, 14],
-        _ => unreachable!("only measured ARAL templates schedule a windup"),
+    use halcyon_data::TemplateRole;
+
+    let Some(tpl) = EntityTemplate::from_raw(template) else {
+        unreachable!("only measured NPC ranged templates schedule a windup");
+    };
+    let bins = match tpl.role() {
+        TemplateRole::Tower5v5 if tpl == EntityTemplate::OuterTurret5v5 => {
+            match EntityTemplate::from_raw(victim).map(EntityTemplate::role) {
+                Some(TemplateRole::MinionRange5v5 | TemplateRole::MinionMelee5v5) => return 7,
+                Some(TemplateRole::MinionSiege5v5) => return 5,
+                Some(
+                    TemplateRole::Hero
+                    | TemplateRole::Tower3v3
+                    | TemplateRole::Tower5v5
+                    | TemplateRole::Crystal3v3
+                    | TemplateRole::Crystal5v5
+                    | TemplateRole::MinionRanged3v3
+                    | TemplateRole::MinionLead3v3
+                    | TemplateRole::MinionTank3v3
+                    | TemplateRole::MinionCaptain5v5
+                    | TemplateRole::CombatNeutral
+                    | TemplateRole::SceneryOrShop,
+                )
+                | None => [4, 4, 6, 10, 14],
+            }
+        }
+        TemplateRole::Tower3v3
+        | TemplateRole::Tower5v5
+        | TemplateRole::Crystal3v3
+        | TemplateRole::Crystal5v5 => [4, 4, 6, 10, 14],
+        TemplateRole::MinionRanged3v3 => [2, 6, 12, 14, 14],
+        TemplateRole::MinionLead3v3 => [2, 6, 10, 10, 10],
+        TemplateRole::MinionRange5v5
+        | TemplateRole::MinionSiege5v5
+        | TemplateRole::MinionCaptain5v5 => [2, 6, 10, 12, 14],
+        TemplateRole::Hero
+        | TemplateRole::MinionTank3v3
+        | TemplateRole::MinionMelee5v5
+        | TemplateRole::CombatNeutral
+        | TemplateRole::SceneryOrShop => {
+            unreachable!("only measured NPC ranged templates schedule a windup")
+        }
     };
     bins[((distance / 2.) as usize).min(bins.len() - 1)]
 }
@@ -1799,30 +1839,90 @@ impl Room<'_> {
         (e.hp - incoming).max(0.)
     }
     pub(crate) fn npc_launch_delay(&self, attacker: &Entity, victim: &Entity) -> Option<u64> {
-        if matches!(self.layout, Layout::SoloMid { .. }) {
-            return (attacker.kind == Kind::Tower
-                && attacker.type_id == EntityTemplate::OuterTurret5v5.as_raw()
-                && matches!(attacker.id, 510 | 512 | 514)
-                && victim.kind == Kind::Minion
-                && matches!(
-                    EntityTemplate::from_raw(victim.type_id),
-                    Some(
-                        EntityTemplate::MinionRange5v5
-                            | EntityTemplate::MinionMelee5v5
-                            | EntityTemplate::MinionSiege5v5
+        use halcyon_data::TemplateRole;
+
+        let role = EntityTemplate::from_raw(attacker.type_id)?.role();
+        match self.layout {
+            Layout::Validation => None,
+            Layout::SoloMid { .. } => {
+                if attacker.kind == Kind::Tower
+                    && attacker.type_id == EntityTemplate::OuterTurret5v5.as_raw()
+                    && matches!(attacker.id, 510 | 512 | 514)
+                    && victim.kind == Kind::Minion
+                    && matches!(
+                        EntityTemplate::from_raw(victim.type_id),
+                        Some(
+                            EntityTemplate::MinionRange5v5
+                                | EntityTemplate::MinionMelee5v5
+                                | EntityTemplate::MinionSiege5v5
+                        )
                     )
-                ))
-            .then_some(2);
-        }
-        if !matches!(self.layout, Layout::Aral { .. }) {
-            return None;
-        }
-        match (attacker.kind, EntityTemplate::from_raw(attacker.type_id)) {
-            (Kind::Tower, Some(EntityTemplate::Turret | EntityTemplate::VainTurret)) => Some(6),
-            (Kind::Minion, Some(EntityTemplate::RangedMinion | EntityTemplate::LeadMinion)) => {
-                Some(10)
+                {
+                    return Some(2);
+                }
+                match (attacker.kind, role) {
+                    (Kind::Tower, TemplateRole::Tower5v5)
+                    | (Kind::Crystal, TemplateRole::Crystal5v5) => Some(4),
+                    (
+                        Kind::Minion,
+                        TemplateRole::MinionRange5v5
+                        | TemplateRole::MinionSiege5v5
+                        | TemplateRole::MinionCaptain5v5,
+                    ) => Some(6),
+                    (
+                        Kind::Hero
+                        | Kind::Minion
+                        | Kind::Tower
+                        | Kind::Crystal
+                        | Kind::Armory
+                        | Kind::Neutral,
+                        TemplateRole::Hero
+                        | TemplateRole::Tower3v3
+                        | TemplateRole::Tower5v5
+                        | TemplateRole::Crystal3v3
+                        | TemplateRole::Crystal5v5
+                        | TemplateRole::MinionRanged3v3
+                        | TemplateRole::MinionLead3v3
+                        | TemplateRole::MinionTank3v3
+                        | TemplateRole::MinionRange5v5
+                        | TemplateRole::MinionMelee5v5
+                        | TemplateRole::MinionSiege5v5
+                        | TemplateRole::MinionCaptain5v5
+                        | TemplateRole::CombatNeutral
+                        | TemplateRole::SceneryOrShop,
+                    ) => None,
+                }
             }
-            _ => None,
+            Layout::Aral { .. } | Layout::HalcyonFold { .. } | Layout::Blitz { .. } => {
+                match (attacker.kind, role) {
+                    (Kind::Tower, TemplateRole::Tower3v3) => Some(6),
+                    (Kind::Minion, TemplateRole::MinionRanged3v3 | TemplateRole::MinionLead3v3) => {
+                        Some(10)
+                    }
+                    (
+                        Kind::Hero
+                        | Kind::Minion
+                        | Kind::Tower
+                        | Kind::Crystal
+                        | Kind::Armory
+                        | Kind::Neutral,
+                        TemplateRole::Hero
+                        | TemplateRole::Tower3v3
+                        | TemplateRole::Tower5v5
+                        | TemplateRole::Crystal3v3
+                        | TemplateRole::Crystal5v5
+                        | TemplateRole::MinionRanged3v3
+                        | TemplateRole::MinionLead3v3
+                        | TemplateRole::MinionTank3v3
+                        | TemplateRole::MinionRange5v5
+                        | TemplateRole::MinionMelee5v5
+                        | TemplateRole::MinionSiege5v5
+                        | TemplateRole::MinionCaptain5v5
+                        | TemplateRole::CombatNeutral
+                        | TemplateRole::SceneryOrShop,
+                    ) => None,
+                }
+            }
         }
     }
 }
@@ -2158,7 +2258,10 @@ mod tests {
                 w.npc_launch_delay(&w.entities[tower], &w.entities[victim]),
                 Some(2)
             );
-            assert_eq!(w.npc_launch_delay(&w.entities[tower], &w.entities[1]), None);
+            assert_eq!(
+                w.npc_launch_delay(&w.entities[tower], &w.entities[1]),
+                Some(4)
+            );
             w.entities[tower].order = Command::Attack(target);
             w.entities.combat_clock_mut(tower).winding = Some((1, target));
             let events = w.step();
@@ -2378,5 +2481,65 @@ mod tests {
         }
         assert!(w.index(id).is_none());
         assert_eq!(w.entities[0].gold, 35);
+    }
+
+    #[test]
+    fn exhaustive_npc_launch_delay_and_flight_cover_all_map_modes() {
+        let mut blitz = World::new(7, 6);
+        blitz.use_six_human_roster().unwrap();
+        blitz.use_blitz().unwrap();
+        let blitz_victim = blitz.entities[0].clone();
+        for tpl in [
+            EntityTemplate::HfOuterTurret,
+            EntityTemplate::HfMiddleTurret,
+            EntityTemplate::HfBaseTurret,
+            EntityTemplate::HfVainTurret,
+        ] {
+            let mut tower = blitz_victim.clone();
+            tower.team = 1;
+            tower.kind = Kind::Tower;
+            tower.type_id = tpl.as_raw();
+            assert_eq!(blitz.npc_launch_delay(&tower, &blitz_victim), Some(6));
+            assert!(npc_flight_ticks(tpl.as_raw(), blitz_victim.type_id, 6.0) > 0);
+        }
+        for (tpl, expected) in [
+            (EntityTemplate::RangedMinion, Some(10)),
+            (EntityTemplate::LeadMinion, Some(10)),
+            (EntityTemplate::TankMinion, None),
+        ] {
+            let mut minion = blitz_victim.clone();
+            minion.team = 1;
+            minion.kind = Kind::Minion;
+            minion.type_id = tpl.as_raw();
+            assert_eq!(blitz.npc_launch_delay(&minion, &blitz_victim), expected);
+            if expected.is_some() {
+                assert!(npc_flight_ticks(tpl.as_raw(), blitz_victim.type_id, 4.0) > 0);
+            }
+        }
+
+        let mut solo = World::new(8, 10);
+        solo.use_solo_mid_lane().unwrap();
+        let hero_victim = solo.entities[0].clone();
+        for (kind, tpl, expected) in [
+            (Kind::Tower, EntityTemplate::Turret5v5, Some(4)),
+            (Kind::Tower, EntityTemplate::OuterTurret5v5, Some(4)),
+            (Kind::Tower, EntityTemplate::ArmoryTurret5v5, Some(4)),
+            (Kind::Crystal, EntityTemplate::VainCrystalHome5v5, Some(4)),
+            (Kind::Crystal, EntityTemplate::VainCrystalAway5v5, Some(4)),
+            (Kind::Minion, EntityTemplate::MinionRange5v5, Some(6)),
+            (Kind::Minion, EntityTemplate::MinionSiege5v5, Some(6)),
+            (Kind::Minion, EntityTemplate::MinionCaptain5v5, Some(6)),
+            (Kind::Minion, EntityTemplate::MinionMelee5v5, None),
+        ] {
+            let mut attacker = hero_victim.clone();
+            attacker.id = 999;
+            attacker.team = 1;
+            attacker.kind = kind;
+            attacker.type_id = tpl.as_raw();
+            assert_eq!(solo.npc_launch_delay(&attacker, &hero_victim), expected);
+            if expected.is_some() {
+                assert!(npc_flight_ticks(tpl.as_raw(), hero_victim.type_id, 6.0) > 0);
+            }
+        }
     }
 }

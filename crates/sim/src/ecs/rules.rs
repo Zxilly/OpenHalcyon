@@ -1405,11 +1405,21 @@ mod armory_tests {
         for _ in 0..40 {
             let events = w.step();
             if fired(&events) {
-                assert!(events.iter().any(
-                    |event| matches!(event,Event::Damage{source,target:1,amount,..}
-                    if *source == crystal && (*amount-w.entities[0].max_hp*0.04).abs()<0.01)
-                ));
                 assert_eq!(w.entities.status(0).slow_factor, 0.4);
+                let mut post_events = events;
+                for _ in 0..10 {
+                    post_events.extend(w.step());
+                }
+                assert!(post_events.iter().any(|event| {
+                    matches!(event, Event::NpcProjectile { source, target: 1, .. } if *source == crystal)
+                }));
+                assert!(post_events.iter().any(|event| {
+                    matches!(
+                        event,
+                        Event::Damage { source, target: 1, amount, .. }
+                            if *source == crystal && (*amount - w.entities[0].max_hp * 0.04).abs() < 0.01
+                    )
+                }));
                 released = true;
                 break;
             }

@@ -337,6 +337,14 @@ pub fn classify_ability(
             && !contains_ascii_ci(name, "basicattackrange")
             && !contains_ascii_ci(name, "attack_range")
             && !contains_ascii_ci(name, "outofrange")
+            && !contains_ascii_ci(name, "leash")
+            && !contains_ascii_ci(name, "vision")
+            && !contains_ascii_ci(name, "sight")
+            && !contains_ascii_ci(name, "reveal")
+            && !contains_ascii_ci(name, "tether")
+            && !contains_ascii_ci(name, "passive")
+            && !contains_ascii_ci(name, "recall")
+            && !contains_ascii_ci(name, "global")
         {
             let val = first_rank_value(v);
             if val > 1.5 && val < 60.0 {
@@ -588,10 +596,12 @@ pub struct UtilityContext {
 
 /// Evaluates a smooth response-curve utility score in `[0.0, 1.0]` for casting `ability`.
 pub fn score_classified_ability(ability: &ClassifiedAbility, ctx: &UtilityContext) -> f32 {
-    if ctx.enemy_dist > ability.estimated_range + 1.5
-        && !ability.roles.contains(AbilityRole::Heal)
-        && !ability.roles.contains(AbilityRole::Barrier)
-        && !ability.roles.contains(AbilityRole::Escape)
+    if ctx.enemy_dist > ability.estimated_range + 0.5
+        && !matches!(
+            ability.primary_role,
+            AbilityRole::Heal | AbilityRole::Barrier
+        )
+        && !(ability.primary_role == AbilityRole::Escape && ctx.macro_mode == MacroMode::Retreat)
     {
         return 0.0;
     }

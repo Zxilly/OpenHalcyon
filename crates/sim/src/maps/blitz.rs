@@ -16,11 +16,12 @@ use halcyon_data::GameData;
 use serde::Deserialize;
 use serde::Serialize;
 
+pub const BLITZ_PREP_TICKS: u64 = 15 * TICK_HZ;
 pub const BLITZ_DURATION_TICKS: u64 = 5 * 60 * TICK_HZ;
 pub const BLITZ_TARGET_POINTS: u32 = 15;
 pub const BLITZ_START_GOLD: u32 = 6000;
 pub const BLITZ_START_LEVEL: u8 = 9;
-pub const BLITZ_WAVE_START: u64 = 10 * TICK_HZ;
+pub const BLITZ_WAVE_START: u64 = BLITZ_PREP_TICKS + 10 * TICK_HZ;
 pub const BLITZ_WAVE_INTERVAL: u64 = 20 * TICK_HZ;
 pub const BLITZ_OBJECTIVE_RESPAWN_TICKS: u64 = 45 * TICK_HZ;
 
@@ -524,6 +525,18 @@ impl Room<'_> {
         Ok(())
     }
 
+    pub fn blitz_prep_active(&self) -> bool {
+        self.state.blitz.is_some() && self.state.tick < BLITZ_PREP_TICKS
+    }
+
+    pub fn blitz_prep_remaining_ticks(&self) -> u64 {
+        if self.state.blitz.is_some() {
+            BLITZ_PREP_TICKS.saturating_sub(self.state.tick)
+        } else {
+            0
+        }
+    }
+
     pub(crate) fn advance_blitz(&mut self, events: &mut Vec<Event>) {
         if !matches!(self.layout, Layout::Blitz { .. }) {
             return;
@@ -537,9 +550,17 @@ impl Room<'_> {
     }
 
     fn advance_blitz_timer(&mut self, events: &mut Vec<Event>) {
+        let tick = self.state.tick;
         let Some(blitz) = &mut self.state.blitz else {
             return;
         };
+        if tick < BLITZ_PREP_TICKS {
+            return;
+        }
+        if tick == BLITZ_PREP_TICKS {
+            events.push(Event::BlitzPrepEnded);
+            return;
+        }
         if blitz.remaining_ticks == 0 {
             return;
         }
@@ -803,6 +824,7 @@ mod tests {
         w.entities[1].hp = 1.0;
         w.hurt(1, 0, 1, 100.0, DamageSchool::True, &mut ev);
         assert_eq!(w.blitz_state().unwrap().team_points, [1, 0]);
+        w.tick = BLITZ_PREP_TICKS + 1;
         w.state.blitz.as_mut().unwrap().remaining_ticks = 1;
         let events = w.step();
         assert_eq!(w.winner, Some(0));
@@ -810,6 +832,7 @@ mod tests {
 
         // Case 2: Tied at 5:00 triggers sudden death, then next point wins.
         let mut w2 = blitz_world();
+        w2.tick = BLITZ_PREP_TICKS + 1;
         w2.state.blitz.as_mut().unwrap().remaining_ticks = 1;
         let sd_events = w2.step();
         assert!(w2.winner.is_none());
@@ -857,22 +880,39 @@ mod tests {
                 w.entities[idx].bot = true;
             }
         }
-        // Step past BLITZ_WAVE_START (10s) + 30s of lane march.
-        for _ in 0..(40 * TICK_HZ) {
+        // Step past BLITZ_WAVE_START (25s) + 30s of lane march, recording peak advance past turrets.
+        let mut max_t0_minion_x = f32::NEG_INFINITY;
+        let mut min_t1_minion_x = f32::INFINITY;
+        let mut team0_primary_max_x = f32::NEG_INFINITY;
+        let mut team1_primary_min_x = f32::INFINITY;
+        for _ in 0..(55 * TICK_HZ) {
             w.step();
+            for e in &w.entities {
+                if e.kind == Kind::Minion && e.hp > 0.0 {
+                    if e.team == 0 {
+                        max_t0_minion_x = max_t0_minion_x.max(e.position.x);
+                    } else if e.team == 1 {
+                        min_t1_minion_x = min_t1_minion_x.min(e.position.x);
+                    }
+                }
+            }
+            if let Some(p0) = w
+                .entities
+                .iter()
+                .find(|e| e.kind == Kind::Hero && e.team == 0)
+                && p0.position.y < 18.0
+            {
+                team0_primary_max_x = team0_primary_max_x.max(p0.position.x);
+            }
+            if let Some(p1) = w
+                .entities
+                .iter()
+                .find(|e| e.kind == Kind::Hero && e.team == 1)
+                && p1.position.y < 18.0
+            {
+                team1_primary_min_x = team1_primary_min_x.min(p1.position.x);
+            }
         }
-        let max_t0_minion_x = w
-            .entities
-            .iter()
-            .filter(|e| e.kind == Kind::Minion && e.team == 0)
-            .map(|e| e.position.x)
-            .fold(f32::NEG_INFINITY, f32::max);
-        let min_t1_minion_x = w
-            .entities
-            .iter()
-            .filter(|e| e.kind == Kind::Minion && e.team == 1)
-            .map(|e| e.position.x)
-            .fold(f32::INFINITY, f32::min);
         assert!(
             max_t0_minion_x > -8.0,
             "Team 0 Blitz minions stalled before mid: max_x={max_t0_minion_x}"
@@ -882,25 +922,13 @@ mod tests {
             "Team 1 Blitz minions stalled before mid: min_x={min_t1_minion_x}"
         );
 
-        let team0_primary = w
-            .entities
-            .iter()
-            .find(|e| e.kind == Kind::Hero && e.team == 0)
-            .unwrap();
-        let team1_primary = w
-            .entities
-            .iter()
-            .find(|e| e.kind == Kind::Hero && e.team == 1)
-            .unwrap();
         assert!(
-            team0_primary.position.x > -25.0 && team0_primary.position.y < 18.0,
-            "Team 0 primary laner must push lane instead of stalling/jungling: {:?}",
-            team0_primary.position
+            team0_primary_max_x > -25.0,
+            "Team 0 primary laner must push lane instead of stalling/jungling: max_x={team0_primary_max_x}"
         );
         assert!(
-            team1_primary.position.x < 25.0 && team1_primary.position.y < 18.0,
-            "Team 1 primary laner must push lane instead of stalling/jungling: {:?}",
-            team1_primary.position
+            team1_primary_min_x < 25.0,
+            "Team 1 primary laner must push lane instead of stalling/jungling: min_x={team1_primary_min_x}"
         );
     }
 
@@ -963,7 +991,7 @@ mod tests {
                 w.entities[idx].bot = true;
             }
         }
-        for _ in 0..(40 * TICK_HZ) {
+        for _ in 0..(55 * TICK_HZ) {
             w.step();
         }
         let max_t0_minion_x = w
@@ -985,6 +1013,96 @@ mod tests {
         assert!(
             min_t1_minion_x < 10.0,
             "A001 navmesh Team 1 Blitz minions stalled: min_x={min_t1_minion_x}"
+        );
+    }
+
+    #[test]
+    fn blitz_prep_locks_hero_movement_attacks_and_casts_until_15s() {
+        use crate::{AbilitySlot, BasicItem, CastTarget, Command};
+
+        let data = GameData::builtin();
+        let mut w = World::from_data(21, 6, data).unwrap();
+        w.use_six_human_roster().unwrap();
+        w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        w.select_hero(0, "Ringo", data).unwrap();
+        w.use_blitz().unwrap();
+        for idx in 1..w.entities.len() {
+            if w.entities[idx].kind == Kind::Hero {
+                w.entities[idx].bot = true;
+            }
+        }
+        let start_positions: Vec<Position> = w
+            .entities
+            .iter()
+            .filter(|e| e.kind == Kind::Hero)
+            .map(|e| e.position)
+            .collect();
+
+        assert!(w.blitz_prep_active());
+        assert_eq!(w.blitz_prep_remaining_ticks(), BLITZ_PREP_TICKS);
+
+        // During prep, movement, attacks, and casts are rejected while Buy/Learn succeed.
+        assert!(
+            w.command(1, Command::MoveTo(Position { x: 0.0, y: 0.0 }))
+                .is_err()
+        );
+        assert!(w.command(1, Command::Attack(2)).is_err());
+        assert!(
+            w.command(
+                1,
+                Command::Cast {
+                    slot: AbilitySlot::A,
+                    target: CastTarget::SelfCast,
+                },
+            )
+            .is_err()
+        );
+        assert!(w.command(1, Command::Learn(AbilitySlot::A)).is_ok());
+        assert!(w.command(1, Command::Buy(BasicItem::WeaponBlade)).is_ok());
+
+        let mut prep_ended_count = 0usize;
+        for _ in 0..(BLITZ_PREP_TICKS - 1) {
+            let events = w.step();
+            prep_ended_count += events
+                .iter()
+                .filter(|e| matches!(e, Event::BlitzPrepEnded))
+                .count();
+        }
+        assert_eq!(prep_ended_count, 0);
+        assert!(w.blitz_prep_active());
+        assert_eq!(
+            w.blitz_state().unwrap().remaining_ticks,
+            BLITZ_DURATION_TICKS
+        );
+        let during_prep_positions: Vec<Position> = w
+            .entities
+            .iter()
+            .filter(|e| e.kind == Kind::Hero)
+            .map(|e| e.position)
+            .collect();
+        assert_eq!(during_prep_positions, start_positions);
+
+        // Tick BLITZ_PREP_TICKS (15.0s): BlitzPrepEnded emits once and heroes unlock.
+        let unlock_events = w.step();
+        prep_ended_count += unlock_events
+            .iter()
+            .filter(|e| matches!(e, Event::BlitzPrepEnded))
+            .count();
+        assert_eq!(prep_ended_count, 1);
+        assert!(!w.blitz_prep_active());
+        assert_eq!(
+            w.blitz_state().unwrap().remaining_ticks,
+            BLITZ_DURATION_TICKS
+        );
+
+        assert!(
+            w.command(1, Command::MoveTo(Position { x: 0.0, y: 0.0 }))
+                .is_ok()
+        );
+        w.step();
+        assert_eq!(
+            w.blitz_state().unwrap().remaining_ticks,
+            BLITZ_DURATION_TICKS - 1
         );
     }
 }

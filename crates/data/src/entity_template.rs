@@ -316,6 +316,145 @@ impl EntityTemplate {
                 | Self::MinionCaptain5v5
         )
     }
+
+    /// Classifies every [`EntityTemplate`] into its closed combat/replication role.
+    #[must_use]
+    pub const fn role(self) -> TemplateRole {
+        match self {
+            Self::Catherine
+            | Self::Ringo
+            | Self::Adagio
+            | Self::Koshka
+            | Self::Petal
+            | Self::Glaive
+            | Self::Saw
+            | Self::Joule
+            | Self::Hero009
+            | Self::Skaarf
+            | Self::Sayoc
+            | Self::Ardan
+            | Self::Vox
+            | Self::Fortress
+            | Self::Rona
+            | Self::Baron
+            | Self::Skye
+            | Self::Reim
+            | Self::Kestrel
+            | Self::Alpha
+            | Self::Lyra
+            | Self::Idris
+            | Self::Ozo
+            | Self::Lance
+            | Self::Samuel
+            | Self::Phinn
+            | Self::Blackfeather
+            | Self::Malene
+            | Self::Celeste
+            | Self::Flicker
+            | Self::Gwen
+            | Self::Grumpjaw
+            | Self::Tony
+            | Self::Baptiste
+            | Self::Reza
+            | Self::Grace
+            | Self::Churnwalker
+            | Self::Lorelai
+            | Self::Kensei
+            | Self::Varya
+            | Self::Magnus
+            | Self::Kinetic
+            | Self::Anka
+            | Self::Silvernail
+            | Self::Hero057
+            | Self::Ylva
+            | Self::Yates
+            | Self::Inara
+            | Self::LanceBallLance
+            | Self::Sanfeng
+            | Self::Hero062
+            | Self::Leo
+            | Self::Hero999
+            | Self::Caine
+            | Self::Warhawk
+            | Self::Miho
+            | Self::Ishtar
+            | Self::Viola
+            | Self::Amael
+            | Self::Karas
+            | Self::Shin => TemplateRole::Hero,
+            Self::RangedMinion => TemplateRole::MinionRanged3v3,
+            Self::LeadMinion => TemplateRole::MinionLead3v3,
+            Self::TankMinion => TemplateRole::MinionTank3v3,
+            Self::MinionRange5v5 => TemplateRole::MinionRange5v5,
+            Self::MinionMelee5v5 => TemplateRole::MinionMelee5v5,
+            Self::MinionSiege5v5 => TemplateRole::MinionSiege5v5,
+            Self::MinionCaptain5v5 => TemplateRole::MinionCaptain5v5,
+            Self::VainCrystalHome3v3 | Self::VainCrystalAway3v3 => TemplateRole::Crystal3v3,
+            Self::VainCrystalHome5v5 | Self::VainCrystalAway5v5 => TemplateRole::Crystal5v5,
+            Self::Turret
+            | Self::VainTurret
+            | Self::HfBaseTurret
+            | Self::HfMiddleTurret
+            | Self::HfOuterTurret
+            | Self::HfVainTurret => TemplateRole::Tower3v3,
+            Self::Turret5v5 | Self::OuterTurret5v5 | Self::ArmoryTurret5v5 => {
+                TemplateRole::Tower5v5
+            }
+            Self::JungleMinionGoldMiner
+            | Self::JungleMinionCrystalMiner
+            | Self::BlitzMiddleSentry
+            | Self::BlitzAllySentry
+            | Self::KrakenJungle
+            | Self::KrakenCaptured
+            | Self::HealingTreant
+            | Self::GoldTreant
+            | Self::WeaponTreant
+            | Self::CrystalTreant
+            | Self::BigBear
+            | Self::SmallBear
+            | Self::Ghostwing
+            | Self::BlackclawUncaptured
+            | Self::BlackclawCaptured
+            | Self::HfTreant
+            | Self::HfElderTreant
+            | Self::HfBigBear
+            | Self::HfSmallBear
+            | Self::HfCrystalMiner
+            | Self::HfGoldMiner
+            | Self::HfKrakenJungle
+            | Self::HfKrakenCaptured => TemplateRole::CombatNeutral,
+            Self::VainNode
+            | Self::VisionBeacon
+            | Self::NeutralJungleMinionStore
+            | Self::JungleShopCenter
+            | Self::BlitzJungleShopCenter
+            | Self::BaseShop5v5
+            | Self::RiverShop5v5
+            | Self::MinimapIconSpawnCamp
+            | Self::MinimapIconBuffCamp
+            | Self::MinimapIconBlackclaw
+            | Self::MinimapIconGhostwing => TemplateRole::SceneryOrShop,
+        }
+    }
+}
+
+/// Closed combat and replication classification covering every [`EntityTemplate`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TemplateRole {
+    Hero,
+    Tower3v3,
+    Tower5v5,
+    Crystal3v3,
+    Crystal5v5,
+    MinionRanged3v3,
+    MinionLead3v3,
+    MinionTank3v3,
+    MinionRange5v5,
+    MinionMelee5v5,
+    MinionSiege5v5,
+    MinionCaptain5v5,
+    CombatNeutral,
+    SceneryOrShop,
 }
 
 impl TryFrom<u16> for EntityTemplate {

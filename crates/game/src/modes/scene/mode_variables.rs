@@ -35,7 +35,6 @@ const MODE_KEY: u32 = BOT_DIFFICULTY_KEY;
 pub(crate) enum Opening {
     Solo,
     HalcyonFold,
-    Blitz,
     Aral,
 }
 
@@ -44,7 +43,6 @@ impl Opening {
         let mode_word: u32 = match self {
             Self::Solo => 1,
             Self::HalcyonFold => 2,
-            Self::Blitz => 3,
             Self::Aral => 5,
         };
         KEYS.into_iter().map(move |key| {
@@ -61,10 +59,15 @@ pub(crate) fn recordable(body: &[u8]) -> bool {
     let Ok(packet) = halcyon_protocol::ModifyGameModeVarBody::read_padded_zero(body) else {
         return false;
     };
-    KEYS.contains(&packet.key)
-        && if packet.key == MODE_KEY {
-            matches!(packet.value, 1 | 5)
-        } else {
-            packet.value == 0
-        }
+    if !CLIENT_REGISTERED_KEYS.contains(&packet.key) {
+        return false;
+    }
+    match packet.key {
+        BOT_DIFFICULTY_KEY => (1..=5).contains(&packet.value),
+        COUNTDOWN_START_KEY => packet.value <= 60,
+        COUNTDOWN_DURATION_KEY => packet.value <= 3600,
+        COUNTDOWN_PAUSED_KEY | COUNTDOWN_DO_ROUNDING_KEY => packet.value <= 1,
+        TEAM_1_SCORE_KEY | TEAM_2_SCORE_KEY => packet.value <= 100,
+        _ => false,
+    }
 }

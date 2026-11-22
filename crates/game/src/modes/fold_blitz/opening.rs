@@ -218,7 +218,13 @@ fn append_opening_with_slot(
         }
     }
     if blitz {
-        batch.extend(scene::mode_variables::Opening::Blitz.messages());
+        batch.push(
+            halcyon_protocol::ModifyGameModeVarBody {
+                key: scene::mode_variables::BOT_DIFFICULTY_KEY,
+                value: 3,
+            }
+            .encode_padded(),
+        );
         batch.extend(blitz_mode_var_snapshot(&room.world));
         batch.extend(aral::talent_snapshot(room));
     } else if is_halcyon_fold(room.known_queue) {

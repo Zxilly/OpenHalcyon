@@ -153,6 +153,11 @@ impl Recorder {
         true
     }
 }
+#[cfg(test)]
+pub(crate) fn is_recordable_message(mut m: Message) -> bool {
+    sanitize(&mut m)
+}
+
 fn sanitize(m: &mut Message) -> bool {
     if mobile_bulwark::recordable(m) {
         return true;
@@ -261,9 +266,16 @@ fn sanitize(m: &mut Message) -> bool {
             if structure_effects::recordable(m) => {}
         Some(Opcode::ApplyBuffCompact)
             if matches!(m.fields(), Ok(halcyon_protocol::Fields::BuffApplication(effect))
-            if effect.prefix.source == effect.prefix.target && (1500..1506).contains(&effect.prefix.target)
-                && effect.prefix.instance > 1505 && matches!((effect.prefix.definition,effect.prefix.duration_bits),
-                    (61,0x4066)|(268|18,0x3e00)) && matches!(effect.suffix,[]|[0,0,0,0,0,0])) => {}
+            if effect.prefix.source == effect.prefix.target
+                && effect.prefix.instance > 1505
+                && effect.extras.is_none()
+                && matches!(effect.suffix, [] | [0, 0, 0, 0, 0, 0])
+                && ((effect.prefix.definition == halcyon_protocol::BuffDefinition::Revealed.as_raw()
+                    && effect.prefix.duration_bits == halcyon_sim::ATTACK_REVEAL_DURATION_BITS
+                    && (1500..65535).contains(&effect.prefix.target))
+                    || ((1500..1506).contains(&effect.prefix.target)
+                        && matches!((effect.prefix.definition, effect.prefix.duration_bits), (268 | 18, 0x3e00))))) =>
+            {}
         Some(Opcode::TimeoutBuff)
             if m.buff_mutation().is_some_and(|e| {
                 (1500..1506).contains(&e.target)
@@ -321,6 +333,8 @@ fn sanitize(m: &mut Message) -> bool {
         Some(Opcode::RequestModifyBasicAttackTarget)
             if halcyon_protocol::RequestModifyBasicAttackTargetBody::read_padded_zero(&m.body)
                 .is_ok_and(|body| body.flag == 0) => {}
+        Some(Opcode::ModifyBasicAttackTarget)
+            if halcyon_protocol::ModifyBasicAttackTargetBody::read_exact(&m.body).is_ok() => {}
         Some(Opcode::EquipTalent)
             if halcyon_protocol::EquippedTalent::read_exact(&m.body).is_ok_and(|talent| {
                 (1500..=1505).contains(&talent.actor)
@@ -782,6 +796,10 @@ mod tests {
             Message::known(crate::Opcode::EquipTalent, [0, 0, 5, 220, 255, 0]),
             Message::known(crate::Opcode::EquipTalent, [0, 0, 5, 225, 1, 1]),
             Message::known(crate::Opcode::SetRecommendedBuildPath, [0, 0, 5, 220, 254]),
+            crate::abilities::modify_basic_attack_target_message(Some(2)),
+            crate::abilities::modify_basic_attack_target_message(None),
+            crate::replication::attack_reveal_buff_message(1, 100_000).unwrap(),
+            crate::replication::attack_reveal_buff_message(500, 100_001).unwrap(),
         ] {
             assert!(sanitize(&mut m));
             m.body.push(42);

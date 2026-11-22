@@ -23,6 +23,7 @@ pub(crate) type Batch = Vec<Message>;
 const VISIBILITY_STATE_NORMAL: u8 = 1;
 const VISIBILITY_MASK_HIDDEN: u8 = 0;
 const VISIBILITY_MASK_VISIBLE: u8 = 15;
+const VISIBILITY_HOLD_TICKS: u64 = 10;
 
 /// Closed replication mode vocabulary derived once per tick from queue and control state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,6 +112,28 @@ pub(crate) fn actor_visibility_message(actor_id: u32, viewer_team: u8, visible: 
     )
 }
 
+/// Official `0x043E ApplyBuffCompact` `Buff_Revealed` (`id=61`, `duration=0x4066 ≈ 2.2s`) frame.
+pub(crate) fn attack_reveal_buff_message(actor_id: u32, instance: u32) -> Option<Message> {
+    let wire = wire_id(actor_id);
+    if wire == u16::MAX {
+        return None;
+    }
+    let actor = u32::from(wire);
+    halcyon_protocol::BuffApplication {
+        prefix: halcyon_protocol::BuffPrefix {
+            target: actor,
+            source: actor,
+            duration_bits: halcyon_sim::ATTACK_REVEAL_DURATION_BITS,
+            instance,
+            definition: halcyon_protocol::BuffDefinition::Revealed.as_raw(),
+        },
+        extras: None,
+        suffix: &[0; 6],
+    }
+    .to_message()
+    .ok()
+}
+
 fn actor_transform_pos(world: &World, idx: usize) -> Position {
     world
         .entities
@@ -122,6 +145,8 @@ struct ReplicationFrame<'a> {
     profile: ReplicationModeProfile,
     deltas: &'a ActorDeltaBatch,
     events: &'a [Event],
+    attack_parities: &'a [bool],
+    attack_reveals: &'a [(u32, u32)],
     fallen: HashSet<u32>,
     postgame: Option<u32>,
     facing_targets: [Option<u32>; aral::SEATS],
@@ -240,6 +265,42 @@ impl Room {
         (obs, teams)
     }
 
+    pub(crate) fn next_attack_parities(&mut self, events: &[Event]) -> Vec<bool> {
+        let mut parities = Vec::with_capacity(events.len());
+        for ev in events {
+            let alt = match *ev {
+                Event::Attack { source, .. } => {
+                    let entry = self.attack_swing_parity.entry(source).or_insert(false);
+                    let current = *entry;
+                    *entry = !current;
+                    current
+                }
+                _ => false,
+            };
+            parities.push(alt);
+        }
+        parities
+    }
+
+    pub(crate) fn next_attack_reveals(&mut self) -> Vec<(u32, u32)> {
+        let mut reveals = Vec::new();
+        for idx in 0..self.world.entities.len() {
+            let e = &self.world.entities[idx];
+            if e.hp > 0.0 && self.world.attack_revealed_this_tick(idx) && wire_id(e.id) != u16::MAX
+            {
+                let instance = self.next_attack_reveal_buff_instance;
+                self.next_attack_reveal_buff_instance =
+                    if self.next_attack_reveal_buff_instance >= 1_000_000 {
+                        100_000
+                    } else {
+                        self.next_attack_reveal_buff_instance + 1
+                    };
+                reveals.push((e.id, instance));
+            }
+        }
+        reveals
+    }
+
     #[cfg(test)]
     pub(crate) fn replicate(&mut self, events: &[Event]) {
         let _ = self.world.take_actor_deltas();
@@ -247,11 +308,31 @@ impl Room {
         self.replicate_with_camps(events, &empty, &[Vec::new(), Vec::new()]);
     }
 
+    #[cfg(test)]
     pub(crate) fn replicate_with_camps(
         &mut self,
         events: &[Event],
         actor_deltas: &ActorDeltaBatch,
         team_camps: &[Batch; 2],
+    ) {
+        let parities = self.next_attack_parities(events);
+        let reveals = self.next_attack_reveals();
+        self.replicate_with_camps_and_parities(
+            events,
+            actor_deltas,
+            team_camps,
+            &parities,
+            &reveals,
+        );
+    }
+
+    pub(crate) fn replicate_with_camps_and_parities(
+        &mut self,
+        events: &[Event],
+        actor_deltas: &ActorDeltaBatch,
+        team_camps: &[Batch; 2],
+        attack_parities: &[bool],
+        attack_reveals: &[(u32, u32)],
     ) {
         let fallen: HashSet<u32> = events
             .iter()
@@ -271,6 +352,8 @@ impl Room {
             profile,
             deltas: actor_deltas,
             events,
+            attack_parities,
+            attack_reveals,
             fallen,
             postgame,
             facing_targets,
@@ -327,11 +410,38 @@ impl Room {
         let mut current = std::mem::take(&mut self.next_visible[team]);
         current.clear();
         for idx in 0..self.world.entities.len() {
-            let (id, hp, is_visible) = {
+            let (id, hp, mut is_visible) = {
                 let e = &self.world.entities[idx];
                 (e.id, e.hp, e.hp > 0. && self.world.visible(team as u8, e))
             };
-            if !is_visible || hp <= 0. {
+            if hp <= 0. {
+                self.visibility_hold_until[team].remove(&id);
+                continue;
+            }
+            if is_visible {
+                self.visibility_hold_until[team].remove(&id);
+            } else if self.visible[team].contains(&id)
+                && uses_visibility_toggle(team as u8, &self.world.entities[idx])
+            {
+                let e = &self.world.entities[idx];
+                let stealthed = self.world.is_stealthed(idx);
+                let hold_eligible = !stealthed
+                    && !self.world.in_brush(e.position)
+                    && self.world.any_ally_within_sight(team as u8, e.position);
+                if hold_eligible {
+                    let until = *self.visibility_hold_until[team]
+                        .entry(id)
+                        .or_insert(self.world.tick + VISIBILITY_HOLD_TICKS);
+                    if self.world.tick < until {
+                        is_visible = true;
+                    }
+                } else {
+                    self.visibility_hold_until[team].remove(&id);
+                }
+            } else {
+                self.visibility_hold_until[team].remove(&id);
+            }
+            if !is_visible {
                 continue;
             }
             if !control_seats.is_empty() {
@@ -395,8 +505,18 @@ impl Room {
             }
         }
         if !out.is_empty() {
-            for &seat in &control_seats {
-                self.scene_views[seat].declarations(&out);
+            if !control_seats.is_empty() {
+                for &seat in &control_seats {
+                    self.scene_views[seat].declarations(&out);
+                }
+            } else {
+                for (seat, (seat_state, actor)) in
+                    self.seats.iter().zip(&self.world.entities).enumerate()
+                {
+                    if usize::from(actor.team) == team && seat_state.gameplay_peer().is_some() {
+                        self.scene_views[seat].declarations(&out);
+                    }
+                }
             }
         }
         if frame.profile.native_solo_bot_paths
@@ -453,7 +573,7 @@ impl Room {
             }
         }
         let mut has_attack_release = false;
-        for ev in frame.events {
+        for (ev_idx, ev) in frame.events.iter().enumerate() {
             if legacy_aral
                 && ringo::append(&mut out, ev, |id| {
                     current.contains(&id) || frame.fallen.contains(&id) && previous.contains(&id)
@@ -462,10 +582,20 @@ impl Room {
                 has_attack_release = true;
                 continue;
             }
-            if frame.profile.control_stream
-                && let Some(m) = npc_attack::release(&self.world, ev, |id| {
-                    current.contains(&id) || frame.fallen.contains(&id) && previous.contains(&id)
-                })
+            let double_down_aral = legacy_aral
+                && matches!(*ev, Event::Attack { source, target } if frame.events.iter().any(|e| {
+                    matches!(e, Event::DoubleDown { source: s, attack_target: Some(t), .. } if *s == source && *t == target)
+                }));
+            if !double_down_aral
+                && let Some(m) = npc_attack::release(
+                    &self.world,
+                    ev,
+                    frame.attack_parities.get(ev_idx).copied().unwrap_or(false),
+                    |id| {
+                        current.contains(&id)
+                            || frame.fallen.contains(&id) && previous.contains(&id)
+                    },
+                )
             {
                 out.push(m);
                 has_attack_release = true;
@@ -547,6 +677,13 @@ impl Room {
                         messages::append_respawn_timer(&mut out, &self.world, *id);
                     }
                 }
+            }
+        }
+        for &(actor_id, instance) in frame.attack_reveals {
+            if current.contains(&actor_id)
+                && let Some(msg) = attack_reveal_buff_message(actor_id, instance)
+            {
+                out.push(msg);
             }
         }
         *previous = current;

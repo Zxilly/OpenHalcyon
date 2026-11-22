@@ -335,6 +335,7 @@ pub enum Event {
         total: u32,
     },
     BlitzSuddenDeath,
+    BlitzPrepEnded,
     RecallComplete {
         id: u32,
         position: Position,
@@ -1083,6 +1084,69 @@ impl Room<'_> {
                         .is_none_or(|map| map.can_see(e.position, p))
             })
     }
+    pub fn in_brush(&self, p: Position) -> bool {
+        self.native_navigation
+            .as_ref()
+            .is_some_and(|nav| nav.in_brush(p))
+    }
+
+    pub fn is_stealthed(&self, idx: usize) -> bool {
+        self.entities
+            .hero_kit(idx)
+            .is_some_and(|k| self.tick < k.stealth_until)
+    }
+
+    pub fn any_ally_within_sight(&self, team: u8, pos: Position) -> bool {
+        self.entities.any_unordered(|a| {
+            a.team == team && a.hp > 0. && a.position.dist(pos) <= a.stats.sight() + 1.0
+        })
+    }
+
+    pub fn entity_attack_range(&self, idx: usize) -> f32 {
+        let e = &self.entities[idx];
+        let bonus = if self.hero_kit_enabled() || self.entities.hero_kit(idx).is_some() {
+            self.kit_bonus_stats(idx).attack_range
+        } else {
+            0.0
+        };
+        e.stats.range + bonus
+    }
+
+    pub(crate) fn reveal_attacker_to_team(&mut self, attacker_idx: usize, victim_team: u8) {
+        if victim_team >= 2 || attacker_idx >= self.entities.len() {
+            return;
+        }
+        if self.entities[attacker_idx].team == victim_team {
+            return;
+        }
+        let until = self.state.tick + crate::combat::ATTACK_REVEAL_TICKS;
+        let reveal_slot = &mut self.entities.status_mut(attacker_idx).attack_reveal_until
+            [usize::from(victim_team)];
+        *reveal_slot = (*reveal_slot).max(until);
+        let tick = self.state.tick;
+        if let Some(kit) = self.entities.hero_kit_mut(attacker_idx)
+            && tick < kit.stealth_until
+            && tick >= kit.stealth_grace_until
+        {
+            kit.stealth_until = 0;
+        }
+    }
+
+    pub fn attack_revealed_this_tick(&self, idx: usize) -> bool {
+        if idx >= self.entities.len() {
+            return false;
+        }
+        let expected_until = self.state.tick + crate::combat::ATTACK_REVEAL_TICKS;
+        let reveal = self.entities.status(idx).attack_reveal_until;
+        reveal[0] == expected_until || reveal[1] == expected_until
+    }
+
+    pub fn clear_attack_reveal(&mut self, id: u32) {
+        if let Some(idx) = self.index(id) {
+            self.entities.status_mut(idx).attack_reveal_until = [0; 2];
+        }
+    }
+
     pub fn visible(&self, team: u8, e: &Entity) -> bool {
         if e.team == team {
             return true;
@@ -1096,7 +1160,11 @@ impl Room<'_> {
         let revealed = self.device_sight(team, e.position)
             || self.sigil_sight(team, e.position)
             || self.has_5v5_true_sight(team, e)
-            || actor_idx.is_some_and(|idx| self.entities.status(idx).reveal_until > self.tick);
+            || actor_idx.is_some_and(|idx| {
+                let st = self.entities.status(idx);
+                st.reveal_until > self.tick
+                    || (team < 2 && st.attack_reveal_until[usize::from(team)] > self.tick)
+            });
         if actor_idx.is_some_and(|idx| {
             self.entities
                 .hero_kit(idx)
@@ -1134,6 +1202,15 @@ impl Room<'_> {
         }
         if self.entities.is_rebooting(i) {
             return Err("hero is rebooting");
+        }
+        if e.kind == Kind::Hero
+            && self.blitz_prep_active()
+            && matches!(
+                cmd,
+                Command::MoveTo(_) | Command::Attack(_) | Command::Cast { .. }
+            )
+        {
+            return Err("blitz prep active");
         }
         if (self.entities.status(i).stun_until > self.tick
             || self.entities.hero_kit(i).is_some_and(|k| {
@@ -1256,6 +1333,9 @@ impl Room<'_> {
     }
 
     pub(crate) fn walk(&mut self, i: usize, p: Position, events: &mut Vec<Event>) {
+        if self.entities[i].kind == Kind::Hero && self.blitz_prep_active() {
+            return;
+        }
         let kit_bonus = if self.hero_kit_enabled() || self.entities.hero_kit(i).is_some() {
             self.kit_bonus_stats(i)
         } else {
@@ -2145,6 +2225,8 @@ impl Room<'_> {
                         }
                     }
                     events.push(Event::Attack { source, target: id });
+                    let target_team = self.entities[j].team;
+                    self.reveal_attacker_to_team(i, target_team);
                     if let Some(instance) = double_down {
                         events.push(Event::DoubleDown {
                             source,
@@ -2263,14 +2345,20 @@ mod tests {
     #[test]
     fn visibility_matches_radial_check_at_the_sight_boundary_and_during_play() {
         fn baseline(world: &World, team: u8, entity: &Entity) -> bool {
+            let attack_revealed = world.index(entity.id).is_some_and(|idx| {
+                team < 2
+                    && world.entities.status(idx).attack_reveal_until[usize::from(team)]
+                        > world.tick
+            });
             entity.team == team
                 || (entity.hp > 0.
-                    && world.entities.iter().any(|ally| {
-                        ally.team == team
-                            && ally.hp > 0.
-                            && ally.position.dist(entity.position) <= SIGHT
-                            && world.layout.clear(ally.position, entity.position)
-                    }))
+                    && (attack_revealed
+                        || world.entities.iter().any(|ally| {
+                            ally.team == team
+                                && ally.hp > 0.
+                                && ally.position.dist(entity.position) <= SIGHT
+                                && world.layout.clear(ally.position, entity.position)
+                        })))
         }
         let mut world = World::new(1, 0);
         for _ in 0..2000 {
@@ -2431,5 +2519,80 @@ mod tests {
             }
         }
         panic!("crystal survived");
+    }
+
+    #[test]
+    fn attack_and_damage_reveal_attacker_across_fog_and_break_stealth() {
+        assert_eq!(crate::combat::ATTACK_REVEAL_TICKS, 44);
+        assert_eq!(crate::combat::ATTACK_REVEAL_DURATION_BITS, 0x4066);
+
+        // Part 1: Ranged/long-distance damage reveals only the attacker to victim's team for 2.2s (44 ticks).
+        let mut w = World::new(7, 2);
+        w.assign_teams(&[0, 1]).unwrap();
+        w.entities.truncate(2);
+        w.entities[0].position = Position { x: -20.0, y: 0.0 };
+        w.entities[1].position = Position { x: 20.0, y: 0.0 };
+        assert!(!w.visible(0, &w.entities[1]));
+        assert!(!w.visible(1, &w.entities[0]));
+
+        let mut ev = Vec::new();
+        w.hurt(2, 1, 0, 25.0, DamageSchool::Crystal, &mut ev);
+        assert!(w.attack_revealed_this_tick(1));
+        assert!(w.visible(0, &w.entities[1]));
+        assert!(!w.visible(1, &w.entities[0]));
+
+        for _ in 0..(crate::combat::ATTACK_REVEAL_TICKS - 1) {
+            w.step();
+            assert!(!w.attack_revealed_this_tick(1));
+        }
+        assert!(w.visible(0, &w.entities[1]));
+        w.step();
+        assert!(!w.visible(0, &w.entities[1]));
+
+        // Part 2: Basic attack release breaks Flicker's stealth and grants 2.2s (44-tick) attack reveal.
+        let data = halcyon_data::GameData::builtin();
+        let mut ws = World::from_data(11, 2, data).unwrap();
+        ws.assign_teams(&[0, 1]).unwrap();
+        ws.select_hero(0, "Flicker", data).unwrap();
+        ws.select_hero(1, "Ringo", data).unwrap();
+        ws.enable_builtin_hero_kits();
+        ws.entities.truncate(2);
+        ws.entities[0].position = Position { x: 0.0, y: 0.0 };
+        ws.entities[1].position = Position { x: 2.0, y: 0.0 };
+        for _ in 0..30 {
+            ws.step();
+        }
+        assert!(!ws.visible(1, &ws.entities[0]));
+
+        ws.command(1, Command::Attack(2)).unwrap();
+        let mut released = false;
+        for _ in 0..10 {
+            let step_ev = ws.step();
+            if step_ev.iter().any(|e| {
+                matches!(
+                    e,
+                    Event::Attack {
+                        source: 1,
+                        target: 2
+                    }
+                )
+            }) {
+                released = true;
+                break;
+            }
+        }
+        assert!(released, "Flicker basic attack should release");
+        assert!(ws.attack_revealed_this_tick(0));
+        assert!(ws.visible(1, &ws.entities[0]));
+
+        // Even if Flicker exits sight range immediately, 2.2s (44-tick) attack reveal keeps it visible.
+        ws.entities[0].position = Position { x: -30.0, y: 0.0 };
+        assert!(ws.visible(1, &ws.entities[0]));
+        for _ in 0..(crate::combat::ATTACK_REVEAL_TICKS - 1) {
+            ws.step();
+        }
+        assert!(ws.visible(1, &ws.entities[0]));
+        ws.step();
+        assert!(!ws.visible(1, &ws.entities[0]));
     }
 }

@@ -17,7 +17,7 @@ pub use ai::{
 pub use combat::native_learn::{
     known_native_learn_operand, native_learn_operand, native_learn_request,
 };
-pub use combat::{AbilitySlot, CastTarget};
+pub use combat::{ATTACK_REVEAL_DURATION_BITS, ATTACK_REVEAL_TICKS, AbilitySlot, CastTarget};
 pub use ecs::actors::Actors;
 pub use ecs::components::{
     ActorDeltaBatch, ActorIdentity, ActorLifecycle, ActorProgression, ActorReplicatedStats,

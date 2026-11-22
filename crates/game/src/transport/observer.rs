@@ -619,7 +619,19 @@ impl Room {
         }
         m
     }
+    #[cfg(test)]
     pub(crate) fn tick_observers(&mut self, events: &[Event]) {
+        let parities = vec![false; events.len()];
+        let reveals = self.next_attack_reveals();
+        self.tick_observers_with_parities(events, &parities, &reveals);
+    }
+
+    pub(crate) fn tick_observers_with_parities(
+        &mut self,
+        events: &[Event],
+        parities: &[bool],
+        attack_reveals: &[(u32, u32)],
+    ) {
         self.observers.retain(|_, o| {
             if o.live.is_none() && Instant::now() >= o.expires {
                 o.stop.send_replace(true);
@@ -639,9 +651,19 @@ impl Room {
                 .iter()
                 .any(|e| matches!(e,Event::Spawn{id} if *id==actor))
         };
-        let native = aral || self.solo_scene() && self.seats[0].control_world;
-        for ev in events {
-            if native && let Some(m) = npc_attack::release(&self.world, ev, |_| true) {
+        for (ev_idx, ev) in events.iter().enumerate() {
+            let double_down_aral = aral
+                && matches!(*ev, Event::Attack { source, target } if events.iter().any(|e| {
+                    matches!(e, Event::DoubleDown { source: s, attack_target: Some(t), .. } if *s == source && *t == target)
+                }));
+            if !double_down_aral
+                && let Some(m) = npc_attack::release(
+                    &self.world,
+                    ev,
+                    parities.get(ev_idx).copied().unwrap_or(false),
+                    |_| true,
+                )
+            {
                 out.push(m);
                 continue;
             }
@@ -710,6 +732,14 @@ impl Room {
                 npc_attack::actors(m).is_none()
                     || o.scene.is_some() && npc_attack::registered(&o.view, m)
             });
+            for &(actor_id, instance) in attack_reveals {
+                if (o.scene.is_none() || o.view.knows(actor_id))
+                    && let Some(msg) =
+                        crate::replication::attack_reveal_buff_message(actor_id, instance)
+                {
+                    batch.push(msg);
+                }
+            }
             if matches!(o.scene, Some(tower_aggro::ObserverScene::Aral(_))) {
                 for ev in events {
                     if let Event::Death { id, .. } = ev

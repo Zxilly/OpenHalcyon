@@ -111,6 +111,15 @@ impl Room<'_> {
             {
                 continue;
             }
+            let eff_range = self.ai_effective_cast_range(caster, slot, Some(classified));
+            let allow_out_of_range = matches!(
+                classified.primary_role,
+                AbilityRole::Heal | AbilityRole::Barrier
+            ) || (classified.primary_role == AbilityRole::Escape
+                && bb.mode == MacroMode::Retreat);
+            if !allow_out_of_range && eff_range < 180.0 && enemy_dist > eff_range + 0.5 {
+                continue;
+            }
             let Some(target) = self.resolve_cast_target(
                 caster,
                 classified,
@@ -203,14 +212,19 @@ impl Room<'_> {
                     .then_some(Command::Cast { slot, target: t })
             };
             if bb.mode != MacroMode::Retreat {
+                let in_range = |slot: AbilitySlot| {
+                    let r = self.ai_effective_cast_range(caster, slot, None);
+                    r >= 180.0 || distance <= r + 0.5
+                };
                 return cast(
                     enemy_entity.kind == Kind::Hero
                         && enemy_entity.hp < enemy_entity.max_hp * 0.35
-                        && distance > hero.stats.range,
+                        && distance > hero.stats.range
+                        && in_range(C),
                     C,
                     target,
                 )
-                .or_else(|| cast(enemy_entity.kind == Kind::Hero, A, target))
+                .or_else(|| cast(enemy_entity.kind == Kind::Hero && in_range(A), A, target))
                 .or_else(|| {
                     cast(
                         enemy_entity.kind == Kind::Hero && distance <= hero.stats.range,
@@ -308,6 +322,11 @@ impl Room<'_> {
             };
         }
 
+        let in_range = |slot: AbilitySlot| {
+            let r = self.ai_effective_cast_range(caster, slot, None);
+            r >= 180.0 || distance <= r + 0.5
+        };
+
         match EntityTemplate::from_raw(hero.type_id) {
             Some(EntityTemplate::Adagio) => {
                 cast(self.verse_reaches(caster, enemy.position), C, SelfCast)
@@ -316,8 +335,15 @@ impl Room<'_> {
                 .sigil_order(caster, enemy)
                 .or_else(|| cast(self.bulwark_reaches(caster, enemy.position), B, SelfCast)),
             Some(EntityTemplate::Amael) => self.amael_kick_order(caster, enemy),
-            Some(EntityTemplate::Karas) => cast(self.abilities.twister.is_some(), B, point)
-                .or_else(|| cast(self.abilities.twister.is_some(), B, fallback_point)),
+            Some(EntityTemplate::Karas) => {
+                cast(self.abilities.twister.is_some() && in_range(B), B, point).or_else(|| {
+                    cast(
+                        self.abilities.twister.is_some() && in_range(B),
+                        B,
+                        fallback_point,
+                    )
+                })
+            }
             Some(EntityTemplate::Catherine) => {
                 cast(self.pursuit_reaches(caster, enemy.position), A, SelfCast)
                     .or_else(|| {
@@ -327,15 +353,15 @@ impl Room<'_> {
                             SelfCast,
                         )
                     })
-                    .or_else(|| cast(true, C, point))
-                    .or_else(|| cast(true, C, fallback_point))
+                    .or_else(|| cast(in_range(C), C, point))
+                    .or_else(|| cast(in_range(C), C, fallback_point))
             }
             Some(EntityTemplate::Yates) => {
                 cast(self.overwhelm_reaches(caster, enemy.position), B, SelfCast)
-                    .or_else(|| cast(true, A, point))
-                    .or_else(|| cast(true, A, fallback_point))
-                    .or_else(|| cast(true, C, point))
-                    .or_else(|| cast(true, C, fallback_point))
+                    .or_else(|| cast(in_range(A), A, point))
+                    .or_else(|| cast(in_range(A), A, fallback_point))
+                    .or_else(|| cast(in_range(C), C, point))
+                    .or_else(|| cast(in_range(C), C, fallback_point))
             }
             Some(EntityTemplate::Lorelai) => self
                 .lorelai_action(caster, aim_pos)
@@ -346,13 +372,44 @@ impl Room<'_> {
                 B,
                 SelfCast,
             )
-            .or_else(|| cast(true, A, point))
-            .or_else(|| cast(true, A, fallback_point)),
+            .or_else(|| cast(in_range(A), A, point))
+            .or_else(|| cast(in_range(A), A, fallback_point)),
             Some(EntityTemplate::Idris) => {
-                cast(true, B, point).or_else(|| cast(true, B, fallback_point))
+                cast(in_range(B), B, point).or_else(|| cast(in_range(B), B, fallback_point))
             }
             _ => None,
         }
+    }
+
+    fn ai_effective_cast_range(
+        &self,
+        caster: usize,
+        slot: AbilitySlot,
+        classified: Option<&ClassifiedAbility>,
+    ) -> f32 {
+        let hero = &self.entities[caster];
+        if self.has_modeled_skill(hero.type_id, slot)
+            && let Some(range) = self.effective_cast_range(hero.id, slot)
+        {
+            return range;
+        }
+        if let Some(ab) = self.active_ability_spec(caster, slot) {
+            let resolved = if ab.targeting == crate::heroes::engine::CastTargeting::InstantSelf {
+                self.kit_instant_self_radius(caster, slot)
+            } else {
+                self.kit_effective_range(caster, slot)
+            };
+            if let Some(range) = resolved {
+                return range;
+            }
+        }
+        classified.map_or(hero.stats.range, |c| {
+            if c.targeting == TargetPattern::SelfOnly && c.estimated_radius > 0.0 {
+                c.estimated_radius
+            } else {
+                c.estimated_range
+            }
+        })
     }
 
     fn resolve_cast_target(
@@ -365,12 +422,31 @@ impl Room<'_> {
         lead_factor: f32,
     ) -> Option<CastTarget> {
         let slot = classified.slot;
+        let hero = &self.entities[caster];
+        let eff_range = self.ai_effective_cast_range(caster, slot, Some(classified));
+        let enemy_in_range =
+            |e: &Entity| eff_range >= 180.0 || hero.position.dist(e.position) <= eff_range + 0.5;
+        if self
+            .active_ability_spec(caster, slot)
+            .is_some_and(|ab| ab.targeting == crate::heroes::engine::CastTargeting::InstantSelf)
+        {
+            let defensive = matches!(
+                classified.primary_role,
+                AbilityRole::Heal | AbilityRole::Barrier | AbilityRole::Escape
+            );
+            if !defensive && !enemy.is_some_and(enemy_in_range) {
+                return None;
+            }
+            return self
+                .can_cast(caster, slot, CastTarget::SelfCast)
+                .then_some(CastTarget::SelfCast);
+        }
         match classified.targeting {
             TargetPattern::AllyHeroOrSelf => {
-                let ally_target =
-                    lowest_ally_id.map_or(CastTarget::Entity(self_id), CastTarget::Entity);
-                if self.can_cast(caster, slot, ally_target) {
-                    return Some(ally_target);
+                if let Some(ally_id) = lowest_ally_id
+                    && self.can_cast(caster, slot, CastTarget::Entity(ally_id))
+                {
+                    return Some(CastTarget::Entity(ally_id));
                 }
                 if self.can_cast(caster, slot, CastTarget::Entity(self_id)) {
                     return Some(CastTarget::Entity(self_id));
@@ -378,33 +454,27 @@ impl Room<'_> {
                 if self.can_cast(caster, slot, CastTarget::SelfCast) {
                     return Some(CastTarget::SelfCast);
                 }
-                if let Some(e) = enemy
-                    && self.can_cast(caster, slot, CastTarget::Point(e.position))
-                {
-                    return Some(CastTarget::Point(e.position));
-                }
                 None
             }
             TargetPattern::SelfOnly => {
+                let defensive = matches!(
+                    classified.primary_role,
+                    AbilityRole::Heal | AbilityRole::Barrier | AbilityRole::Escape
+                );
+                if !defensive && !enemy.is_some_and(enemy_in_range) {
+                    return None;
+                }
                 if self.can_cast(caster, slot, CastTarget::SelfCast) {
                     return Some(CastTarget::SelfCast);
-                }
-                if let Some(e) = enemy {
-                    for cand in [CastTarget::Point(e.position), CastTarget::Entity(e.id)] {
-                        if self.can_cast(caster, slot, cand) {
-                            return Some(cand);
-                        }
-                    }
                 }
                 None
             }
             TargetPattern::EnemyEntity => {
                 let e = enemy?;
-                for cand in [
-                    CastTarget::Entity(e.id),
-                    CastTarget::Point(e.position),
-                    CastTarget::SelfCast,
-                ] {
+                if !enemy_in_range(e) {
+                    return None;
+                }
+                for cand in [CastTarget::Entity(e.id), CastTarget::Point(e.position)] {
                     if self.can_cast(caster, slot, cand) {
                         return Some(cand);
                     }
@@ -413,12 +483,14 @@ impl Room<'_> {
             }
             TargetPattern::PointOrDirection => {
                 let e = enemy?;
+                if !enemy_in_range(e) {
+                    return None;
+                }
                 let led = self.predict_skillshot_position(caster, e, lead_factor);
                 for cand in [
                     CastTarget::Point(led),
                     CastTarget::Point(e.position),
                     CastTarget::Entity(e.id),
-                    CastTarget::SelfCast,
                 ] {
                     if self.can_cast(caster, slot, cand) {
                         return Some(cand);

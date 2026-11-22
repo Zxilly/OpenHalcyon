@@ -11,7 +11,10 @@ use crate::replication::{Batch, messages};
 use crate::room::{Room, Seat, authorize_talent_level};
 use crate::transport;
 use halcyon_protocol::{Flyout, FlyoutText, Message};
-use halcyon_sim::{BlitzTalentSlot, Event, TICK_HZ, World, map_blitz::BLITZ_DURATION_TICKS};
+use halcyon_sim::{
+    BlitzTalentSlot, Event, TICK_HZ, World,
+    map_blitz::{BLITZ_DURATION_TICKS, BLITZ_PREP_TICKS},
+};
 
 pub(crate) fn mode_var_message(key: u32, word: u32) -> Message {
     halcyon_protocol::ModifyGameModeVarBody { key, value: word }.encode_padded()
@@ -21,11 +24,13 @@ pub(crate) fn blitz_mode_var_snapshot(world: &World) -> Vec<Message> {
     let Some(blitz) = world.blitz_state() else {
         return Vec::new();
     };
+    let start_seconds = (BLITZ_PREP_TICKS / TICK_HZ) as u32;
     let duration_seconds = (BLITZ_DURATION_TICKS / TICK_HZ) as u32;
+    let paused = u32::from(world.blitz_prep_active() || blitz.sudden_death);
     vec![
-        mode_var_message(COUNTDOWN_START_KEY, 0),
+        mode_var_message(COUNTDOWN_START_KEY, start_seconds),
         mode_var_message(COUNTDOWN_DURATION_KEY, duration_seconds),
-        mode_var_message(COUNTDOWN_PAUSED_KEY, u32::from(blitz.sudden_death)),
+        mode_var_message(COUNTDOWN_PAUSED_KEY, paused),
         mode_var_message(COUNTDOWN_DO_ROUNDING_KEY, 0),
         mode_var_message(TEAM_1_SCORE_KEY, blitz.team_points[0]),
         mode_var_message(TEAM_2_SCORE_KEY, blitz.team_points[1]),
@@ -65,6 +70,9 @@ pub(crate) fn publish_tick(room: &mut Room, events: &[Event]) {
                     TEAM_2_SCORE_KEY
                 };
                 frames.push(mode_var_message(key, total));
+            }
+            Event::BlitzPrepEnded => {
+                frames.push(mode_var_message(COUNTDOWN_PAUSED_KEY, 0));
             }
             Event::BlitzSuddenDeath => {
                 frames.push(mode_var_message(COUNTDOWN_PAUSED_KEY, 1));

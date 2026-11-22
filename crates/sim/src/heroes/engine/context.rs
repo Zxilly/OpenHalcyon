@@ -1409,6 +1409,62 @@ impl Room<'_> {
         Some(range.max(1.5))
     }
 
+    pub(crate) fn kit_instant_self_radius(&self, i: usize, slot: AbilitySlot) -> Option<f32> {
+        use crate::heroes::engine::PrimitiveEffect;
+
+        let e = self.entities.get(i)?;
+        let ab = self.active_ability_spec(i, slot)?;
+        let eval_rank = e.ability_ranks[slot.idx()].max(1);
+        let bonus = self.kit_bonus_stats(i);
+        let inputs = EvalInputs {
+            cp: e.item_stats.crystal + bonus.crystal_flat,
+            wp: e.stats.weapon + bonus.weapon_flat,
+            bonus_wp: e.item_stats.bonus_weapon + bonus.weapon_flat,
+            bonus_hp: self.entities.bonus_hp(i),
+            alt: (e.max_energy - 200.0).max(0.0),
+            bonus_as: (e.item_stats.attack_speed + bonus.attack_speed).max(0.0),
+        };
+        let eval_f = |vs: ValueSpec| -> f32 {
+            if let Some(book) = &self.abilities.hero_kits {
+                book.eval_value(e.type_id, ab.ability_id, eval_rank, vs, inputs)
+            } else {
+                vs.eval_fallback(eval_rank, inputs)
+            }
+        };
+        let mut max_radius = 0.0_f32;
+        for eff in ab.effects {
+            let rad = match *eff {
+                PrimitiveEffect::GroundAoE { radius, .. }
+                | PrimitiveEffect::DelayedBlast { radius, .. }
+                | PrimitiveEffect::AllyHealBarrier { radius, .. } => eval_f(radius),
+                PrimitiveEffect::TrapZone { blast_radius, .. } => eval_f(blast_radius),
+                PrimitiveEffect::SegmentBarrier { radius_or_span, .. } => eval_f(radius_or_span),
+                PrimitiveEffect::DashBlink { arrival_radius, .. } => arrival_radius,
+                PrimitiveEffect::TargetedStrike { .. }
+                | PrimitiveEffect::SkillshotProjectile { .. }
+                | PrimitiveEffect::ConeWave { .. }
+                | PrimitiveEffect::LungeHook { .. }
+                | PrimitiveEffect::SelfBuff { .. }
+                | PrimitiveEffect::ChannelBeam { .. }
+                | PrimitiveEffect::SummonPet { .. }
+                | PrimitiveEffect::StealthMode { .. }
+                | PrimitiveEffect::MarkStacks { .. }
+                | PrimitiveEffect::ExecuteDamage { .. }
+                | PrimitiveEffect::CleanseImmune { .. }
+                | PrimitiveEffect::FormSwap { .. }
+                | PrimitiveEffect::AmmoPool { .. }
+                | PrimitiveEffect::RefreshCooldown { .. }
+                | PrimitiveEffect::OpenRecast { .. } => 0.0,
+            };
+            max_radius = max_radius.max(rad);
+        }
+        if max_radius > 0.0 {
+            Some(max_radius.max(1.5))
+        } else {
+            self.kit_effective_range(i, slot)
+        }
+    }
+
     pub(crate) fn project_spell_landing(&self, goal: Position) -> Option<Position> {
         if let Some(map) = &self.native_navigation {
             if map.has_ground(goal) {
@@ -1599,26 +1655,42 @@ impl Room<'_> {
                 if t.team == e.team || t.hp <= 0.0 {
                     return Err("invalid target");
                 }
-                if e.position.dist(t.position) > range_limit {
+                if range < 180.0 && e.position.dist(t.position) > range_limit {
                     return Err("cast out of range");
                 }
             }
-            (CastTargeting::TargetEnemy, _) => {
+            (CastTargeting::TargetEnemy, CastTarget::Point(_) | CastTarget::SelfCast) => {
                 return Err("target required");
             }
-            (
-                CastTargeting::TargetAlly | CastTargeting::TargetAllyOrSelf,
-                CastTarget::Entity(id),
-            ) => {
+            (CastTargeting::TargetAlly, CastTarget::Entity(id)) => {
                 let j = self.index(id).ok_or("unknown target")?;
                 let t = &self.entities[j];
                 if t.team != e.team || t.hp <= 0.0 {
                     return Err("invalid ally target");
                 }
-                if ab.targeting == CastTargeting::TargetAlly && j == i {
+                if j == i {
                     return Err("cannot target self");
                 }
-                if e.position.dist(t.position) > range_limit {
+                if range < 180.0 && e.position.dist(t.position) > range_limit {
+                    return Err("cast out of range");
+                }
+            }
+            (CastTargeting::TargetAlly, CastTarget::Point(_) | CastTarget::SelfCast) => {
+                return Err("ally target required");
+            }
+            (CastTargeting::TargetAllyOrSelf, CastTarget::Entity(id)) => {
+                let j = self.index(id).ok_or("unknown target")?;
+                let t = &self.entities[j];
+                if t.team != e.team || t.hp <= 0.0 {
+                    return Err("invalid ally target");
+                }
+                if range < 180.0 && e.position.dist(t.position) > range_limit {
+                    return Err("cast out of range");
+                }
+            }
+            (CastTargeting::TargetAllyOrSelf, CastTarget::SelfCast) => {}
+            (CastTargeting::TargetAllyOrSelf, CastTarget::Point(p)) => {
+                if range < 180.0 && e.position.dist(p) > range_limit {
                     return Err("cast out of range");
                 }
             }
@@ -1628,26 +1700,68 @@ impl Room<'_> {
                 if t.kind != Kind::Hero || t.hp <= 0.0 {
                     return Err("invalid hero target");
                 }
-                if e.position.dist(t.position) > range_limit {
+                if range < 180.0 && e.position.dist(t.position) > range_limit {
                     return Err("cast out of range");
                 }
             }
-            (CastTargeting::GroundPoint, CastTarget::Point(p))
-            | (CastTargeting::TargetLocationOrEntity, CastTarget::Point(p)) => {
+            (CastTargeting::TargetAnyHero, CastTarget::SelfCast) => {}
+            (CastTargeting::TargetAnyHero, CastTarget::Point(_)) => {
+                return Err("hero target required");
+            }
+            (
+                CastTargeting::GroundPoint | CastTargeting::TargetLocationOrEntity,
+                CastTarget::Point(p),
+            ) => {
                 if range < 180.0 && e.position.dist(p) > range_limit {
                     return Err("cast out of range");
                 }
             }
-            (CastTargeting::Directional | CastTargeting::InstantSelf, _)
-            | (
-                CastTargeting::TargetAllyOrSelf
-                | CastTargeting::TargetAnyHero
-                | CastTargeting::GroundPoint
-                | CastTargeting::TargetLocationOrEntity,
-                _,
-            ) => {}
-            (CastTargeting::TargetAlly, _) => {
-                return Err("ally target required");
+            (
+                CastTargeting::GroundPoint | CastTargeting::TargetLocationOrEntity,
+                CastTarget::Entity(id),
+            ) => {
+                let j = self.index(id).ok_or("unknown target")?;
+                let t = &self.entities[j];
+                if t.hp <= 0.0 {
+                    return Err("invalid target");
+                }
+                if range < 180.0 && e.position.dist(t.position) > range_limit {
+                    return Err("cast out of range");
+                }
+            }
+            (CastTargeting::GroundPoint, CastTarget::SelfCast) => {
+                return Err("point target required");
+            }
+            (CastTargeting::TargetLocationOrEntity, CastTarget::SelfCast) => {}
+            (CastTargeting::Directional, CastTarget::Point(_)) => {}
+            (CastTargeting::Directional, CastTarget::Entity(id)) => {
+                let j = self.index(id).ok_or("unknown target")?;
+                let t = &self.entities[j];
+                if t.hp <= 0.0 {
+                    return Err("invalid target");
+                }
+                if range < 180.0 && e.position.dist(t.position) > range_limit {
+                    return Err("cast out of range");
+                }
+            }
+            (CastTargeting::Directional, CastTarget::SelfCast) => {
+                return Err("direction target required");
+            }
+            (CastTargeting::InstantSelf, CastTarget::SelfCast) => {}
+            (CastTargeting::InstantSelf, CastTarget::Point(p)) => {
+                if range < 180.0 && e.position.dist(p) > range_limit {
+                    return Err("cast out of range");
+                }
+            }
+            (CastTargeting::InstantSelf, CastTarget::Entity(id)) => {
+                let j = self.index(id).ok_or("unknown target")?;
+                let t = &self.entities[j];
+                if t.hp <= 0.0 {
+                    return Err("invalid target");
+                }
+                if range < 180.0 && e.position.dist(t.position) > range_limit {
+                    return Err("cast out of range");
+                }
             }
         }
 

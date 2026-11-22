@@ -16,6 +16,12 @@ pub use ability_slots::{
     all_hero_ability_slots, lookup_hero_ability_slots, lookup_hero_ability_slots_by_id,
     lookup_hero_ability_slots_by_raw,
 };
+mod basic_attacks;
+pub use basic_attacks::{
+    BasicProjectileProfile, HERO_BASIC_ATTACKS, HeroBasicAttackProfile, IDRIS_RANGED_PROJECTILE,
+    fnv1a_32_const, hero_basic_attack_profile, hero_basic_attack_profile_by_raw,
+    is_valid_hero_basic_projectile, is_valid_hero_basic_selector,
+};
 mod assets;
 pub mod combat_content;
 pub use combat_content::TalentRarity;
@@ -42,7 +48,7 @@ pub mod skins;
 mod talent_buffs;
 mod unit_rewards;
 pub use difficulty::{BotDifficulty, BotDifficultyExt, bot_difficulty_rules_digest};
-pub use entity_template::EntityTemplate;
+pub use entity_template::{EntityTemplate, TemplateRole};
 pub use halcyon_types::ce::{KnownQueue, NativeMode};
 pub use halcyon_types::{RULES_VERSION, TalentLevels};
 pub use talent_buffs::{

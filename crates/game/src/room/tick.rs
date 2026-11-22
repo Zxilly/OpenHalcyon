@@ -11,15 +11,24 @@ use std::time::{Duration, Instant};
 
 impl Room {
     pub(crate) fn tick(&mut self) {
+        let _ = self.tick_inner();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tick_capturing_events(&mut self) -> Vec<Event> {
+        self.tick_inner()
+    }
+
+    fn tick_inner(&mut self) -> Vec<Event> {
         if !self.admitted {
-            return;
+            return Vec::new();
         }
         if self.phase == RoomPhase::Ending && self.reason == Some(RoomEndReason::Completed) {
             self.advance_ending();
-            return;
+            return Vec::new();
         }
         if matches!(self.phase, RoomPhase::Ending | RoomPhase::Ended) {
-            return;
+            return Vec::new();
         }
         if self.last_active.elapsed().as_secs() > 300
             && self
@@ -30,7 +39,7 @@ impl Room {
             self.reason = Some(RoomEndReason::Error);
             self.phase(RoomPhase::Ending);
             self.stop.send_replace(true);
-            return;
+            return Vec::new();
         }
         let legacy = self.legacy_aral();
         let roster_interval = if legacy {
@@ -51,7 +60,7 @@ impl Room {
 
         if legacy && matches!(self.phase, RoomPhase::HeroSelect | RoomPhase::Loading) {
             self.aral_progress();
-            return;
+            return Vec::new();
         }
         if !legacy && self.phase == RoomPhase::HeroSelect {
             self.advance_draft_5v5_timeout();
@@ -62,7 +71,7 @@ impl Room {
 
         // The world advances once the selected transport has confirmed admission.
         if self.phase != RoomPhase::Running || self.tutorial_paused {
-            return;
+            return Vec::new();
         }
         if self.world.tick == 0 && self.solo_scene() && self.seats[0].control_world {
             self.solo_structure_snapshot.start();
@@ -84,16 +93,22 @@ impl Room {
             aral::death::publish_approaches(self, &events);
         }
         self.publish_aral_items(&events);
-        self.tick_observers(&events);
+        self.record_combat_metrics(&events);
+        abilities::publish_before_impacts(self, &events);
+        let attack_parities = self.next_attack_parities(&events);
+        let attack_reveals = self.next_attack_reveals();
+        self.tick_observers_with_parities(&events, &attack_parities, &attack_reveals);
         if !observer_camps.is_empty() {
             self.publish_observers(&observer_camps);
         }
-        self.record_combat_metrics(&events);
-        abilities::publish_before_impacts(self, &events);
-        self.replicate_with_camps(&events, &actor_deltas, &team_camps);
-        if legacy || self.solo_scene() {
-            npc_projectile::publish(self, &events);
-        }
+        self.replicate_with_camps_and_parities(
+            &events,
+            &actor_deltas,
+            &team_camps,
+            &attack_parities,
+            &attack_reveals,
+        );
+        npc_projectile::publish(self, &events, &attack_parities);
         if legacy {
             aral::announcements::publish(self, &events);
         }
@@ -112,6 +127,7 @@ impl Room {
                 self.finish_world();
             }
         }
+        events
     }
 
     fn advance_ending(&mut self) {

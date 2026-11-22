@@ -8,6 +8,10 @@ mod room;
 mod transport;
 
 #[cfg(test)]
+mod hero_soak_tests;
+#[cfg(test)]
+mod protocol_invariants_tests;
+#[cfg(test)]
 mod tests;
 
 pub use host::admin_views::{

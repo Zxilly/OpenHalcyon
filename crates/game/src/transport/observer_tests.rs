@@ -377,6 +377,7 @@ async fn aral_respawn_timer_respects_known_actors_and_authorized_observers() {
 
     // The victim's side knows its own hero but the killer is now outside its fog.
     // The killer's side had visibility of both references when the victim fell.
+    room.world.clear_attack_reveal(1);
     room.visible[0].extend([1, 2]);
     room.visible[1].insert(2);
     room.replicate(&events);

@@ -291,6 +291,7 @@ async fn fog_and_disconnected_solo_deaths_recycle_minion_slots_without_exhaustio
         .find_mut(|e| e.id == minion)
         .unwrap()
         .position = Position { x: 80.0, y: 80.0 };
+    room.world.clear_attack_reveal(minion);
     room.replicate(&[]);
     while rx.try_recv().is_ok() {}
     room.world.entities.find_mut(|e| e.id == minion).unwrap().hp = 0.0;

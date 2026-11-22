@@ -371,8 +371,10 @@ impl VisOcclusion {
         if (s[0] - e[0]).hypot(s[1] - e[1]) <= 1e-4 {
             return true;
         }
-        self.collect_edge_hits(s, e).is_empty()
-            && self.contains([(s[0] + e[0]) * 0.5, (s[1] + e[1]) * 0.5])
+        self.collect_edge_hits(s, e).is_empty() && {
+            let mid = [(s[0] + e[0]) * 0.5, (s[1] + e[1]) * 0.5];
+            self.contains(mid) || self.nearest_point(mid, 0.25).is_some()
+        }
     }
 }
 
@@ -467,6 +469,10 @@ impl NativeNavigation {
     pub(crate) fn digest(&self, hash: &mut impl std::io::Write) {
         serde_json::to_writer(&mut *hash, &self.routes).expect("finite native navigation");
         serde_json::to_writer(hash, &self.unit_routes).expect("finite unit navigation");
+    }
+
+    pub(crate) fn in_brush(&self, p: Position) -> bool {
+        self.brushes.iter().any(|area| area.contains(p))
     }
 
     pub(crate) fn can_see(&self, viewer: Position, target: Position) -> bool {

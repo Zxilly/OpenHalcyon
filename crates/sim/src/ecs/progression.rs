@@ -360,7 +360,7 @@ impl Room<'_> {
                 bucket.others += f64::from(amount);
             }
         }
-        let (id, post_kind, post_order, armory_respawn) = {
+        let (id, victim_team, post_kind, post_order, armory_respawn) = {
             let t = &mut self.entities[i];
             t.hp -= amount;
             let armory_respawn = if t.kind == Kind::Armory {
@@ -390,8 +390,13 @@ impl Room<'_> {
                 amount,
                 hp: t.hp,
             });
-            (id, t.kind, t.order, armory_respawn)
+            (id, t.team, t.kind, t.order, armory_respawn)
         };
+        if let Some(src_idx) = self.index(src)
+            && src_idx != i
+        {
+            self.reveal_attacker_to_team(src_idx, victim_team);
+        }
         if let Some(respawn) = armory_respawn {
             self.entities.combat_clock_mut(i).respawn = respawn;
         }

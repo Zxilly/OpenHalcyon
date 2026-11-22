@@ -270,7 +270,10 @@ pub(crate) fn populate_hero_world_fields(
         body.death_state = HeroDeathState::Dead;
         body.respawn_seconds = world.and_then(|w| w.respawn_seconds(e.id)).unwrap_or(0.0);
     }
-    body.ability_slots = [0, 1, 2];
+    body.ability_slots = halcyon_data::lookup_hero_ability_slots_by_raw(e.type_id)
+        .map_or([0, 1, 2], |s| {
+            [u32::from(s.a), u32::from(s.b), u32::from(s.c)]
+        });
     body.ability_count = 3;
     let ranks = e.ability_ranks;
     body.ability_levels = ranks.map(u32::from);
@@ -1035,6 +1038,14 @@ mod mode_tests {
         assert_eq!(living.max_alt_hp, 0.0);
         assert_eq!(living.alt_energy, 0.0);
         assert_eq!(living.max_alt_energy, 0.0);
+
+        // Non-standard ability slots (e.g. Baron = [1, 2, 3]) reflect CE CFF0 slots.
+        let mut baron = room.world.entities[0].clone();
+        baron.type_id = halcyon_data::EntityTemplate::Baron.as_raw();
+        let mut baron_body =
+            super::hero_spawn_body(Some(&room.world), &baron, &room.picks, room.data.as_deref());
+        crate::room::populate_hero_spawn_body(&room, &baron, &mut baron_body);
+        assert_eq!(baron_body.ability_slots, [1, 2, 3]);
 
         room.world.entities[0].hp = 0.0;
         let mut dead = super::hero_spawn_body(
