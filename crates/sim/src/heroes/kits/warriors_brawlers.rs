@@ -420,7 +420,7 @@ fn baptiste_collect_soul(ctx: &mut HeroKitContext<'_, '_>) {
     let lvl = f32::from(ctx.room.entities.level(ctx.caster).saturating_sub(1));
     let cp = ctx.eval_inputs().cp;
     let heal =
-        (15.0 + 3.0 * lvl + 0.25 * cp) * ctx.talent_mod("HEAL_MODIFIER").map_or(1.0, |m| 1.0 + m);
+        (20.0 + 6.0 * lvl + 0.30 * cp) * ctx.talent_mod("HEAL_MODIFIER").map_or(1.0, |m| 1.0 + m);
     ctx.heal_unit(ctx.caster, heal);
     let stacks = ctx.add_mark(ctx.caster, marks::SOUL_FRAGMENT, 1, 4, 15.0);
     if stacks >= 4 {

@@ -507,6 +507,50 @@ fn ardan_julias_gift_heals_missing_health_with_the_damage_cap() {
 }
 
 #[test]
+fn baptiste_soul_fragment_heals_with_level_and_crystal_power() {
+    let data = GameData::builtin();
+    for (level, crystal_bit, expected_healing) in [
+        (1, false, 20.),
+        (12, false, 86.),
+        (1, true, 24.5),
+        (12, true, 90.5),
+    ] {
+        let mut world = World::from_data(77, 2, data).unwrap();
+        world.assign_teams(&[0, 1]).unwrap();
+        world.enable_builtin_hero_kits();
+        world.select_hero(0, "Baptiste", data).unwrap();
+        world.entities[0].bot = false;
+        world.entities[1].bot = false;
+        world.entities.set_level(0, level);
+        world.entities.set_hp(0, 200.);
+        let caster = world.entities[0].id;
+        let target = world.entities[1].id;
+        if crystal_bit {
+            world.entities.set_gold(0, 300);
+            world
+                .purchase(caster, crate::BasicItem::CrystalBit)
+                .unwrap();
+        }
+        world.entities.set_position(0, Position { x: 24., y: 0. });
+        world.entities.set_position(1, Position { x: 25., y: 0. });
+        world.command(caster, Command::Attack(target)).unwrap();
+        let healing = step_ticks(&mut world, 10)
+            .into_iter()
+            .find_map(|event| match event {
+                Event::Combat(CombatEvent::Heal {
+                    source,
+                    target,
+                    amount,
+                    ..
+                }) if source == caster && target == caster => Some(amount),
+                _ => None,
+            })
+            .expect("first landed basic attack should heal Baptiste");
+        assert!((healing - expected_healing).abs() < 0.001);
+    }
+}
+
+#[test]
 fn all_30_heroes_learn_cast_and_maintain_deterministic_digests() {
     for (idx, spec) in all_specs().into_iter().enumerate() {
         let seed = 100 + idx as u64;
