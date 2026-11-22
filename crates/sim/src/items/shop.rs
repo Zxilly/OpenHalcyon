@@ -3,8 +3,8 @@ use crate::ecs::rules::Layout;
 use crate::items::modifiers::EffectDelta;
 pub use crate::items::modifiers::NativeItemStat;
 use crate::{AralStarter, Kind, Room, TICK_HZ};
-use halcyon_data::GameData;
 use halcyon_data::items::{ItemActiveParameter, ItemTuning};
+use halcyon_data::{EntityTemplate, GameData};
 use serde::{Deserialize, Serialize};
 /// Base-shop purchases backed by named stats and observed component semantics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1434,6 +1434,9 @@ fn apply_item_delta(actors: &mut crate::ecs::actors::Actors<'_>, index: usize, d
     h.item_stats.bonus_weapon += delta.weapon_power;
     h.stats.weapon += delta.weapon_power;
     h.item_stats.crystal += delta.crystal_power;
+    if h.type_id == EntityTemplate::Ardan.as_raw() {
+        h.item_stats.crystal += delta.energy * 0.05 + delta.energy_regen * 0.5;
+    }
     h.stats.armor += delta.armor;
     h.stats.shield += delta.shield;
     h.item_stats.shield_pierce += delta.shield_pierce;
@@ -2327,6 +2330,20 @@ mod tests {
         };
         assert_eq!(run(3, false), run(3, true));
         assert_ne!(run(3, false), run(0, false));
+    }
+
+    #[test]
+    fn ardan_converts_bonus_energy_and_regeneration_to_crystal_power() {
+        let data = GameData::builtin();
+        let mut world = World::from_data(3, 2, data).unwrap();
+        world.select_hero(0, "Ardan", data).unwrap();
+        world.entities.set_position(0, base(0));
+        world.entities.set_gold(0, 1000);
+        let source = world.entities[0].id;
+        let battery = world.purchase(source, EnergyBattery).unwrap();
+        assert_eq!(world.entities[0].item_stats.crystal, 5.75);
+        world.sell_item(source, battery.granted.instance).unwrap();
+        assert_eq!(world.entities[0].item_stats.crystal, 0.);
     }
 
     #[test]
