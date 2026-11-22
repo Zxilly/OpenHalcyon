@@ -347,7 +347,7 @@ fn karas_on_ability_cast(
     _r: u8,
     _t: CastTarget,
 ) {
-    ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, 0.4, 3.0);
+    ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, 0.4, 5.0);
 }
 
 fn karas_on_basic_attack(

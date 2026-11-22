@@ -2897,3 +2897,33 @@ fn ishtar_blade_storm_hits_around_actual_blades_and_reduces_overlap() {
         assert!(world.kit_bonus_stats(0).move_speed_flat > 0.);
     }
 }
+
+#[test]
+fn karas_one_cast_grants_point_four_movement_speed_for_five_seconds() {
+    let spec = kit_spec_by_hero_id("Karas").unwrap();
+    let (mut world, source, _, _) = prepare_hero_matchup(spec, 233);
+    world
+        .command(source, Command::Learn(AbilitySlot::A))
+        .unwrap();
+    world
+        .command(
+            source,
+            Command::Cast {
+                slot: AbilitySlot::A,
+                target: CastTarget::Point(Position { x: 26., y: 0. }),
+            },
+        )
+        .unwrap();
+    for _ in 0..16 {
+        world.step();
+        if world.kit_bonus_stats(0).move_speed_flat > 0. {
+            break;
+        }
+    }
+    let duration = 5 * crate::TICK_HZ as usize;
+    assert_eq!(world.kit_bonus_stats(0).move_speed_flat, 0.4);
+    step_ticks(&mut world, duration - 1);
+    assert_eq!(world.kit_bonus_stats(0).move_speed_flat, 0.4);
+    step_ticks(&mut world, 1);
+    assert_eq!(world.kit_bonus_stats(0).move_speed_flat, 0.);
+}
