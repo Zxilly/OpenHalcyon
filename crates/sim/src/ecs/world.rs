@@ -2158,9 +2158,20 @@ impl Room<'_> {
                         let perk_damage = crystal_basic_attack.map_or(0., |attack| {
                             attack.at(self.entities.level(i), e.item_stats.crystal)
                         });
+                        let soul_multiplier = if e.type_id == EntityTemplate::Baptiste.as_raw()
+                            && self.kit_mark_stacks(
+                                source,
+                                crate::heroes::engine::marks::BAPTISTE_EMPOWERED,
+                            ) > 0
+                        {
+                            1.35
+                        } else {
+                            1.
+                        };
                         let raw = (eff_wp * multiplier + bonus + perk_damage)
                             * buff_mult
-                            * (1. + kit_atk.damage_amp);
+                            * (1. + kit_atk.damage_amp)
+                            * soul_multiplier;
                         let dmg = if basic_crystal {
                             crate::items::shop::mitigated(
                                 raw,

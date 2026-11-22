@@ -2746,3 +2746,82 @@ fn churnwalker_heals_from_own_hits_and_only_shares_damage_once() {
         1
     );
 }
+
+#[test]
+fn baptiste_four_real_hits_amplify_basic_and_ability_damage_separately() {
+    let spec = kit_spec_by_hero_id("Baptiste").unwrap();
+    for cast_ability in [false, true] {
+        let mut measured = Vec::new();
+        for charged in [false, true] {
+            let (mut world, source, _, target) = prepare_hero_matchup(spec, 211);
+            let victim = world.index(target).unwrap();
+            let aim = Position { x: 25., y: 0. };
+            world.entities[victim].bot = false;
+            world.entities.set_position(victim, aim);
+            world
+                .command(source, Command::Learn(AbilitySlot::A))
+                .unwrap();
+            if charged {
+                world.command(source, Command::Attack(target)).unwrap();
+                for _ in 0..200 {
+                    world.step();
+                    if world.kit_mark_stacks(source, marks::BAPTISTE_EMPOWERED) > 0 {
+                        break;
+                    }
+                }
+                assert_eq!(world.kit_mark_stacks(source, marks::BAPTISTE_EMPOWERED), 1);
+                world.command(source, Command::Stop).unwrap();
+                step_ticks(&mut world, 8);
+            }
+            if cast_ability {
+                world
+                    .command(
+                        source,
+                        Command::Cast {
+                            slot: AbilitySlot::A,
+                            target: CastTarget::Point(aim),
+                        },
+                    )
+                    .unwrap();
+            } else {
+                world.command(source, Command::Attack(target)).unwrap();
+            }
+            let school = if cast_ability {
+                crate::DamageSchool::Crystal
+            } else {
+                crate::DamageSchool::Weapon
+            };
+            let hit = (0..70)
+                .find_map(|_| {
+                    world.step().into_iter().find_map(|event| {
+                        if let Event::Combat(CombatEvent::Damage {
+                            source: actor,
+                            target: victim,
+                            amount,
+                            presentation: Some(presentation),
+                            ..
+                        }) = event
+                            && actor == source
+                            && victim == target
+                            && amount > 0.
+                            && presentation.school == school
+                        {
+                            Some(amount)
+                        } else {
+                            None
+                        }
+                    })
+                })
+                .expect("expected a damaging hit");
+            measured.push(hit);
+            if charged {
+                assert_eq!(world.kit_mark_stacks(source, marks::SOUL_FRAGMENT), 0);
+            }
+        }
+        let expected = if cast_ability { 2. } else { 1.35 };
+        assert!(
+            (measured[1] - measured[0] * expected).abs() < 0.01,
+            "{cast_ability}: {measured:?}"
+        );
+    }
+}

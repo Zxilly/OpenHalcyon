@@ -342,7 +342,12 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         let target = &self.room.entities[target_idx];
         let caster = &self.room.entities[self.caster];
         let amp = (1.0 + caster_bonus.damage_amp + target_bonus.damage_amp).max(0.1);
-        let effective_raw = raw * amp;
+        let soul_multiplier = if self.mark_stacks(self.caster, marks::BAPTISTE_EMPOWERED) > 0 {
+            2.
+        } else {
+            1.
+        };
+        let effective_raw = raw * amp * soul_multiplier;
         let mitigated = match school {
             DamageSchool::Weapon => {
                 let defense =

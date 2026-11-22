@@ -431,23 +431,17 @@ fn baptiste_collect_soul(ctx: &mut HeroKitContext<'_, '_>) {
     if stacks >= 4 {
         ctx.consume_mark(ctx.caster, marks::SOUL_FRAGMENT);
         ctx.add_mark(ctx.caster, marks::BAPTISTE_EMPOWERED, 1, 1, 4.0);
-        ctx.add_buff(ctx.caster, BuffStatKind::DamageAmp, 0.2, 4.0);
     }
 }
 
 fn baptiste_on_basic_attack(
     ctx: &mut HeroKitContext<'_, '_>,
     _target: usize,
-    base: f32,
+    _base: f32,
     _crit: bool,
 ) -> (f32, DamageSchool) {
     baptiste_collect_soul(ctx);
-    let emp = ctx.mark_stacks(ctx.caster, marks::BAPTISTE_EMPOWERED) > 0;
-    if emp {
-        (base * 0.25, DamageSchool::Weapon)
-    } else {
-        (0.0, DamageSchool::Weapon)
-    }
+    (0.0, DamageSchool::Weapon)
 }
 
 fn baptiste_on_ability_hit(ctx: &mut HeroKitContext<'_, '_>, target_idx: usize, _dmg: f32) {
