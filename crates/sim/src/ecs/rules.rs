@@ -433,12 +433,13 @@ impl Room<'_> {
 
     pub fn practice_add_levels(&mut self, actor_id: u32, levels: u8) -> Result<(u8, u8), String> {
         let idx = self.hero_index(actor_id)?;
+        let is_rebooting = self.entities.is_rebooting(idx);
         let hero = &mut self.entities[idx];
         let target = hero.level.saturating_add(levels).min(12);
         let delta = target.saturating_sub(hero.level);
         if delta > 0 {
             let was_dead = hero.hp <= 0.0;
-            let reboot_hp = hero.is_rebooting().then_some(hero.hp);
+            let reboot_hp = is_rebooting.then_some(hero.hp);
             hero.level = target;
             hero.skill_points = hero.skill_points.saturating_add(delta);
             hero.apply_growth(delta);
@@ -460,11 +461,11 @@ impl Room<'_> {
 
     pub fn practice_reset_cooldowns(&mut self, actor_id: u32) -> Result<(), String> {
         let idx = self.hero_index(actor_id)?;
+        *self.entities.cooldown_mut(idx) = [0; 3];
         let hero = &mut self.entities[idx];
-        hero.cooldown = [0; 3];
         hero.item_stats.sprint_ready = 0;
         hero.item_stats.reflex_ready = hero.item_stats.reflex_ready.map(|_| 0);
-        if let Some(rt) = hero.item_runtime.as_deref_mut() {
+        if let Some(rt) = self.entities.item_runtime_mut(idx) {
             rt.crucible_ready = 0;
             rt.fountain_ready = 0;
             rt.atlas_ready = 0;
@@ -490,7 +491,7 @@ impl Room<'_> {
             rt.warmail_ready = 0;
             rt.capacitor_lockouts.clear();
         }
-        if let Some(kit) = hero.hero_kit.as_deref_mut() {
+        if let Some(kit) = self.entities.hero_kit_mut(idx) {
             kit.recast_until = [0; 3];
             kit.charge_regen_at = [0; 3];
         }
@@ -499,7 +500,7 @@ impl Room<'_> {
 
     pub fn actor_cooldowns(&self, actor_id: u32) -> Option<[u64; 3]> {
         let idx = self.hero_index(actor_id).ok()?;
-        Some(self.entities[idx].cooldown)
+        Some(*self.entities.cooldown(idx))
     }
 
     pub fn practice_set_minions_paused(&mut self, paused: bool) {
@@ -663,43 +664,46 @@ impl Room<'_> {
         self.entities
             .retain(|e| matches!(e.kind, Kind::Hero | Kind::Tower | Kind::Crystal));
         for idx in 0..self.entities.len() {
-            let e = &mut self.entities[idx];
-            match e.kind {
+            let kind = self.entities[idx].kind;
+            match kind {
                 Kind::Hero => {
+                    let bonus_hp = self.entities.bonus_hp(idx);
+                    *self.entities.bonus_hp_mut(idx) = 0.0;
+                    self.entities.clear_item_runtime(idx);
+                    self.entities.clear_hero_kit(idx);
+                    self.entities.set_mobile_bulwark(idx, None);
+                    self.entities.set_long_shot(idx, None);
+                    self.entities.set_speed_loader(idx, None);
+                    self.entities.set_reboot(idx, None);
+                    *self.entities.ability_runtime_mut(idx) = Default::default();
+                    *self.entities.navigation_mut(idx) = Default::default();
+                    *self.entities.combat_clock_mut(idx) = Default::default();
+                    let home = self.state.layout.home(&self.entities[idx]);
+                    let e = &mut self.entities[idx];
                     let extra = f32::from(e.level.saturating_sub(1));
                     let g = e.stats.growth;
-                    e.max_hp = (e.max_hp - e.bonus_hp - g.hp * extra).max(1.0);
+                    e.max_hp = (e.max_hp - bonus_hp - g.hp * extra).max(1.0);
                     e.max_energy = (e.max_energy - g.energy * extra).max(0.0);
                     e.stats.weapon = (e.stats.weapon - g.weapon * extra).max(0.0);
                     e.stats.armor = (e.stats.armor - g.armor * extra).max(0.0);
                     e.stats.shield = (e.stats.shield - g.shield * extra).max(0.0);
-                    e.bonus_hp = 0.0;
                     e.inventory.clear();
                     e.item_stats = Default::default();
-                    e.item_runtime = None;
-                    e.hero_kit = None;
                     e.hp = e.max_hp;
                     e.energy = e.max_energy;
                     e.level = 1;
                     e.xp = 0.0;
                     e.skill_points = 1;
                     e.ability_ranks = [0; 3];
-                    e.cooldown = [0; 3];
-                    e.cast = None;
-                    e.status = Default::default();
                     e.order = Command::Stop;
-                    e.path = Default::default();
-                    e.next_attack = 0;
-                    e.winding = None;
-                    e.respawn = 0;
                     e.gold = opening_gold;
-                    e.position = self.state.layout.home(e);
+                    e.position = home;
                 }
                 Kind::Tower | Kind::Crystal => {
+                    *self.entities.combat_clock_mut(idx) = Default::default();
+                    let e = &mut self.entities[idx];
                     e.hp = e.max_hp;
                     e.order = Command::Stop;
-                    e.winding = None;
-                    e.next_attack = 0;
                 }
                 _ => {}
             }
@@ -737,7 +741,7 @@ impl Room<'_> {
             && self.entities[idx].kind == Kind::Hero
             && self.entities[idx].hp <= 0.0
         {
-            self.entities[idx].respawn = u64::MAX;
+            self.entities.combat_clock_mut(idx).respawn = u64::MAX;
         }
     }
 
@@ -745,27 +749,25 @@ impl Room<'_> {
         self.entities
             .retain(|e| matches!(e.kind, Kind::Hero | Kind::Tower | Kind::Crystal));
         for idx in 0..self.entities.len() {
-            let e = &mut self.entities[idx];
-            match e.kind {
+            let kind = self.entities[idx].kind;
+            match kind {
                 Kind::Hero => {
+                    *self.entities.ability_runtime_mut(idx) = Default::default();
+                    *self.entities.navigation_mut(idx) = Default::default();
+                    *self.entities.combat_clock_mut(idx) = Default::default();
+                    let home = self.state.layout.home(&self.entities[idx]);
+                    let e = &mut self.entities[idx];
                     e.hp = e.max_hp;
                     e.energy = e.max_energy;
-                    e.cooldown = [0; 3];
-                    e.cast = None;
-                    e.status = Default::default();
                     e.order = Command::Stop;
-                    e.path = Default::default();
-                    e.winding = None;
-                    e.next_attack = 0;
-                    e.respawn = 0;
                     e.gold = e.gold.saturating_add(round_bonus_gold);
-                    e.position = self.state.layout.home(e);
+                    e.position = home;
                 }
                 Kind::Tower | Kind::Crystal => {
+                    *self.entities.combat_clock_mut(idx) = Default::default();
+                    let e = &mut self.entities[idx];
                     e.hp = e.max_hp;
                     e.order = Command::Stop;
-                    e.winding = None;
-                    e.next_attack = 0;
                 }
                 _ => {}
             }
@@ -974,7 +976,7 @@ mod layout_tests {
         world.entities[0].position = point(1, 17.5, 0.);
         assert!(world.purchase(1, BasicItem::WeaponBlade).is_err());
         world.entities[0].hp = 0.;
-        world.entities[0].respawn = world.tick + 1;
+        world.entities.combat_clock_mut(0).respawn = world.tick + 1;
         world.step();
         assert_eq!(world.entities[0].position, home);
         assert!(world.visible(1, &world.entities[0]));
@@ -1232,8 +1234,9 @@ impl Room<'_> {
     }
 
     pub(crate) fn advance_armory(&mut self, i: usize, events: &mut Vec<Event>) {
+        let respawn = self.entities.combat_clock(i).respawn;
         let e = &mut self.entities[i];
-        if e.hp >= e.max_hp || self.state.tick < e.respawn {
+        if e.hp >= e.max_hp || self.state.tick < respawn {
             return;
         }
         if e.hp == 0. {
@@ -1280,7 +1283,10 @@ mod armory_tests {
             room.hurt(source, team, node, 20., DamageSchool::True, &mut events);
             assert!(events.is_empty());
             assert_eq!(
-                (room.entities[node].hp, room.entities[node].respawn),
+                (
+                    room.entities[node].hp,
+                    room.entities.combat_clock(node).respawn
+                ),
                 (4350., 0)
             );
             room.entities[guard].hp = 0.;
@@ -1358,7 +1364,7 @@ mod armory_tests {
                 &mut events,
             );
             assert!(events.is_empty());
-            w.tick = w.entities[node].respawn;
+            w.tick = w.entities.combat_clock(node).respawn;
             w.advance_armory(node, &mut events);
             assert_eq!(w.entities[node].hp, w.entities[node].max_hp);
             w.hurt(
@@ -1382,7 +1388,7 @@ mod armory_tests {
         for id in 504..=506 {
             let j = w.index(id).unwrap();
             w.entities[j].hp = 0.;
-            w.entities[j].respawn = REBUILD;
+            w.entities.combat_clock_mut(j).respawn = REBUILD;
         }
         w.entities[0].position = w.entities[i].position;
         let fired = |events: &[Event]| {
@@ -1394,7 +1400,7 @@ mod armory_tests {
             assert!(!fired(&w.step()));
         }
         let j = w.index(504).unwrap();
-        w.entities[j].respawn = w.tick + 1;
+        w.entities.combat_clock_mut(j).respawn = w.tick + 1;
         let mut released = false;
         for _ in 0..40 {
             let events = w.step();
@@ -1403,7 +1409,7 @@ mod armory_tests {
                     |event| matches!(event,Event::Damage{source,target:1,amount,..}
                     if *source == crystal && (*amount-w.entities[0].max_hp*0.04).abs()<0.01)
                 ));
-                assert_eq!(w.entities[0].status.slow_factor, 0.4);
+                assert_eq!(w.entities.status(0).slow_factor, 0.4);
                 released = true;
                 break;
             }
@@ -1634,9 +1640,9 @@ mod phase_cost {
         assert_eq!(w.practice_add_levels(1, 2).unwrap(), (3, 3));
         assert_eq!(w.practice_set_max_level(1).unwrap(), (12, 12));
 
-        w.entities[0].cooldown = [100, 200, 300];
+        *w.entities.cooldown_mut(0) = [100, 200, 300];
         w.practice_reset_cooldowns(1).unwrap();
-        assert_eq!(w.entities[0].cooldown, [0, 0, 0]);
+        assert_eq!(*w.entities.cooldown(0), [0, 0, 0]);
 
         w.practice_set_minions_paused(true);
         assert!(w.practice_minions_paused());

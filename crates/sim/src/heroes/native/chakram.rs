@@ -1,17 +1,17 @@
 //! Idris B for the hosted lane. Local evidence and assumptions are documented in idris.md.
-use crate::Entity;
 use crate::Event;
 use crate::Kind;
 use crate::Position;
 use crate::Room;
 use crate::TICK_HZ;
+use crate::combat::Status;
 use crate::ecs::score::DamageSchool;
 use serde::Serialize;
 
 /// Idris has zero native mana. This project's stamina pool recharges lazily at 4 units/s.
-pub(crate) fn stamina(e: &Entity, tick: u64) -> f32 {
-    let recovery = tick.saturating_sub(e.status.stamina_spent_at) as f32 * 4. / TICK_HZ as f32;
-    100. - (e.status.stamina_spent - recovery).max(0.)
+pub(crate) fn stamina(status: &Status, tick: u64) -> f32 {
+    let recovery = tick.saturating_sub(status.stamina_spent_at) as f32 * 4. / TICK_HZ as f32;
+    100. - (status.stamina_spent - recovery).max(0.)
 }
 
 #[derive(bevy_ecs::prelude::Component, Clone, Debug, Serialize)]
@@ -126,10 +126,11 @@ impl crate::combat::persistent_spells::TimedSpell for Chakram {
             let damage = crate::items::shop::mitigated(self.damage, resist, pierce);
             world.hurt(self.source, self.team, i, damage, school, events);
             if hero && let Some(refund) = self.stamina_refund {
-                let available = stamina(&world.entities[owner], world.state.tick);
-                let status = &mut world.entities[owner].status;
+                let tick = world.state.tick;
+                let available = stamina(world.entities.status(owner), tick);
+                let status = world.entities.status_mut(owner);
                 status.stamina_spent = (100. - available - refund).max(0.);
-                status.stamina_spent_at = world.state.tick;
+                status.stamina_spent_at = tick;
             }
         }
         self.position = next;
@@ -182,12 +183,12 @@ mod tests {
         w.command(1, Command::Learn(AbilitySlot::B)).unwrap();
         assert!(w.command(1, cast(Position { x: 40., y: 0. })).is_err());
         assert!(w.command(1, cast(w.entities[0].position)).is_err());
-        w.entities[0].status.stamina_spent = 99.;
+        w.entities.status_mut(0).stamina_spent = 99.;
         assert!(w.command(1, ability).is_err());
-        w.entities[0].status.stamina_spent = 0.;
+        w.entities.status_mut(0).stamina_spent = 0.;
         w.command(1, ability).unwrap();
         w.command(1, Command::Stop).unwrap();
-        assert_eq!(stamina(&w.entities[0], w.tick), 100.);
+        assert_eq!(stamina(w.entities.status(0), w.tick), 100.);
         w.command(1, ability).unwrap();
         let mut hits = vec![];
         let mut releases = 0;
@@ -200,7 +201,7 @@ mod tests {
                         ..
                     } => {
                         releases += 1;
-                        assert_eq!(stamina(&w.entities[0], w.tick), 90.);
+                        assert_eq!(stamina(w.entities.status(0), w.tick), 90.);
                         assert_eq!(w.entities[0].energy, 0.);
                     }
                     Event::Damage {
@@ -286,12 +287,12 @@ mod tests {
         }
         assert_eq!(w.entities.spells::<Chakram>().count(), 1);
         w.entities[0].hp = 0.;
-        w.entities[0].respawn = w.tick + 2;
+        w.entities.combat_clock_mut(0).respawn = w.tick + 2;
         w.step();
         assert!(w.entities.spells::<Chakram>().next().is_none());
         w.step();
         assert!(w.entities[0].hp > 0.);
-        assert_eq!(stamina(&w.entities[0], w.tick), 100.);
+        assert_eq!(stamina(w.entities.status(0), w.tick), 100.);
     }
 
     #[test]

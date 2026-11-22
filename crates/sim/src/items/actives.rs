@@ -828,15 +828,6 @@ impl Entity {
         })
     }
 
-    pub(crate) fn rt(&self) -> Option<&ItemRuntimeState> {
-        self.item_runtime.as_deref()
-    }
-
-    pub(crate) fn rt_mut(&mut self) -> &mut ItemRuntimeState {
-        self.item_runtime
-            .get_or_insert_with(|| Box::new(ItemRuntimeState::default()))
-    }
-
     pub(crate) fn item_needs_runtime(kind: BasicItem) -> bool {
         use BasicItem::*;
         matches!(
@@ -895,17 +886,22 @@ pub(crate) fn level_lerp(low: f32, high: f32, level: u8) -> f32 {
     low + f32::from(level.clamp(1, 12) - 1) * ((high - low) / 11.)
 }
 
-pub(crate) fn extra_move_speed(e: &Entity, shop: &crate::items::shop::Shop, tick: u64) -> f32 {
+pub(crate) fn extra_move_speed(
+    e: &Entity,
+    rt: Option<&ItemRuntimeState>,
+    shop: &crate::items::shop::Shop,
+    tick: u64,
+) -> f32 {
     let mut bonus = 0.;
     if e.has_travel_boots()
-        && e.rt().is_none_or(|rt| {
+        && rt.is_none_or(|rt| {
             rt.last_enemy_hero_damage_taken_tick
                 .is_none_or(|hit| tick >= hit + TRAVEL_BOOTS_COMBAT_WINDOW)
         })
     {
         bonus += shop.effect_rules.active.boot_travel_bonus;
     }
-    if let Some(rt) = e.rt() {
+    if let Some(rt) = rt {
         if tick < rt.capacitor_ms_until {
             bonus += rt.capacitor_ms_bonus;
         }
@@ -921,29 +917,27 @@ pub(crate) fn extra_move_speed(e: &Entity, shop: &crate::items::shop::Shop, tick
     bonus
 }
 
-pub(crate) fn atlas_attack_speed_multiplier(e: &Entity, tick: u64) -> f32 {
-    e.rt()
-        .filter(|rt| tick < rt.atlas_debuff_until)
+pub(crate) fn atlas_attack_speed_multiplier(rt: Option<&ItemRuntimeState>, tick: u64) -> f32 {
+    rt.filter(|rt| tick < rt.atlas_debuff_until)
         .map_or(1., |rt| (1. - rt.atlas_as_slow).clamp(0.1, 1.))
 }
 
-pub(crate) fn atlas_weapon_multiplier(e: &Entity, tick: u64) -> f32 {
-    e.rt()
-        .filter(|rt| tick < rt.atlas_debuff_until)
+pub(crate) fn atlas_weapon_multiplier(rt: Option<&ItemRuntimeState>, tick: u64) -> f32 {
+    rt.filter(|rt| tick < rt.atlas_debuff_until)
         .map_or(1., |rt| (1. - rt.atlas_wp_reduction).clamp(0.1, 1.))
 }
 
-pub(crate) fn mortal_wounds_multiplier(e: &Entity, tick: u64) -> f32 {
-    if e.rt().is_some_and(|rt| tick < rt.mortal_wounds_until) {
+pub(crate) fn mortal_wounds_multiplier(rt: Option<&ItemRuntimeState>, tick: u64) -> f32 {
+    if rt.is_some_and(|rt| tick < rt.mortal_wounds_until) {
         MORTAL_WOUNDS_MULTIPLIER
     } else {
         1.
     }
 }
 
-pub(crate) fn armor_with_shred(target: &Entity, tick: u64) -> f32 {
+pub(crate) fn armor_with_shred(target: &Entity, rt: Option<&ItemRuntimeState>, tick: u64) -> f32 {
     let base = target.stats.armor;
-    let Some(rt) = target.rt() else {
+    let Some(rt) = rt else {
         return base;
     };
     if rt.armor_shred_stacks == 0 || tick >= rt.armor_shred_until {
@@ -953,15 +947,19 @@ pub(crate) fn armor_with_shred(target: &Entity, tick: u64) -> f32 {
     (base * mult).max(0.)
 }
 
-pub(crate) fn is_item_silenced(e: &Entity, tick: u64) -> bool {
-    e.rt()
-        .is_some_and(|rt| tick < rt.nullwave_item_silenced_until)
+pub(crate) fn is_item_silenced(rt: Option<&ItemRuntimeState>, tick: u64) -> bool {
+    rt.is_some_and(|rt| tick < rt.nullwave_item_silenced_until)
 }
 
-pub(crate) fn clear_ephemeral_on_death(e: &mut Entity) {
-    let Some(rt) = e.item_runtime.as_deref_mut() else {
+pub(crate) fn clear_ephemeral_on_death(actors: &mut crate::ecs::actors::Actors<'_>, index: usize) {
+    actors.status_mut(index).spell_shield_up = false;
+    let Some((mut e, mut rt)) = actors.components_mut::<(
+        &mut Entity,
+        &mut crate::ecs::components::ItemRuntimeComponent,
+    )>(index) else {
         return;
     };
+    let rt = &mut rt.0;
     if rt.bp_applied_wp != 0. {
         e.stats.weapon = (e.stats.weapon - rt.bp_applied_wp).max(0.);
         e.item_stats.bonus_weapon = (e.item_stats.bonus_weapon - rt.bp_applied_wp).max(0.);
@@ -998,26 +996,35 @@ pub(crate) fn clear_ephemeral_on_death(e: &mut Entity) {
     rt.nullwave_pending = None;
     rt.halcyon_potion_hot = None;
     rt.minion_candy = None;
-    e.status.spell_shield_up = false;
 }
 
-pub(crate) fn cancel_teleport_channel(e: &mut Entity) {
-    if let Some(rt) = e.item_runtime.as_deref_mut() {
+pub(crate) fn cancel_teleport_channel(actors: &mut crate::ecs::actors::Actors<'_>, index: usize) {
+    if let Some(rt) = actors.item_runtime_mut(index) {
         rt.teleport_channel = None;
     }
 }
 
-pub(crate) fn apply_slow(target: &mut Entity, tick: u64, strength: f32, duration: u64) {
-    if target.hp <= 0. || target.status.blocks_movement_impairment(tick) {
+pub(crate) fn apply_slow(
+    actors: &mut crate::ecs::actors::Actors<'_>,
+    index: usize,
+    tick: u64,
+    strength: f32,
+    duration: u64,
+) {
+    if actors[index].hp <= 0. {
+        return;
+    }
+    let status = actors.status_mut(index);
+    if status.blocks_movement_impairment(tick) {
         return;
     }
     let factor = (1. - strength).clamp(0.1, 1.);
-    if target.status.slow_until > tick {
-        target.status.slow_factor = target.status.slow_factor.min(factor);
-        target.status.slow_until = target.status.slow_until.max(tick + duration);
+    if status.slow_until > tick {
+        status.slow_factor = status.slow_factor.min(factor);
+        status.slow_until = status.slow_until.max(tick + duration);
     } else {
-        target.status.slow_factor = factor;
-        target.status.slow_until = tick + duration;
+        status.slow_factor = factor;
+        status.slow_until = tick + duration;
     }
 }
 
@@ -1056,7 +1063,7 @@ pub(crate) fn on_heal_or_barrier_applied(
     }
     let target_id = entities[target_idx].id;
     let lockout_ok = {
-        let rt = entities[si].rt_mut();
+        let rt = entities.item_runtime_or_insert(si);
         match rt
             .capacitor_lockouts
             .binary_search_by_key(&target_id, |(id, _)| *id)
@@ -1077,7 +1084,7 @@ pub(crate) fn on_heal_or_barrier_applied(
         }
     };
     if lockout_ok {
-        let t_rt = entities[target_idx].rt_mut();
+        let t_rt = entities.item_runtime_or_insert(target_idx);
         t_rt.capacitor_ms_bonus = rules.capacitor_ms;
         t_rt.capacitor_ms_until = t_rt
             .capacitor_ms_until
@@ -1098,7 +1105,7 @@ pub(crate) fn adjusted_heal_amount(
     if let Some(si) = src_idx {
         amount *= capacitor_heal_amp(&entities[si], rules);
     }
-    amount *= mortal_wounds_multiplier(&entities[target_idx], tick);
+    amount *= mortal_wounds_multiplier(entities.item_runtime(target_idx), tick);
     (src_idx, amount)
 }
 
@@ -1115,15 +1122,15 @@ pub(crate) fn grant_barrier(
         return;
     }
     let amp = capacitor_barrier_amp(&entities[src_idx], rules);
-    let mw = mortal_wounds_multiplier(&entities[target_idx], tick);
+    let mw = mortal_wounds_multiplier(entities.item_runtime(target_idx), tick);
     let final_amount = base_amount * amp * mw;
-    let target = &mut entities[target_idx];
-    if target.status.barrier_until > tick {
-        target.status.barrier = target.status.barrier.max(final_amount);
-        target.status.barrier_until = target.status.barrier_until.max(tick + duration);
+    let status = entities.status_mut(target_idx);
+    if status.barrier_until > tick {
+        status.barrier = status.barrier.max(final_amount);
+        status.barrier_until = status.barrier_until.max(tick + duration);
     } else {
-        target.status.barrier = final_amount;
-        target.status.barrier_until = tick + duration;
+        status.barrier = final_amount;
+        status.barrier_until = tick + duration;
     }
     on_heal_or_barrier_applied(entities, Some(src_idx), target_idx, tick, rules);
 }
@@ -1167,7 +1174,13 @@ fn allied_hero_indices(
         .collect()
 }
 
-pub(crate) fn arm_on_ability_cast(e: &mut Entity, tick: u64, rules: &ActiveRules) {
+pub(crate) fn arm_on_ability_cast(
+    actors: &mut crate::ecs::actors::Actors<'_>,
+    index: usize,
+    tick: u64,
+    rules: &ActiveRules,
+) {
+    let e = &actors[index];
     if e.hp <= 0. || e.kind != Kind::Hero {
         return;
     }
@@ -1177,7 +1190,7 @@ pub(crate) fn arm_on_ability_cast(e: &mut Entity, tick: u64, rules: &ActiveRules
         return;
     }
     let ready = {
-        let rt = e.rt();
+        let rt = actors.item_runtime(index);
         if has_rooks {
             rt.is_none_or(|r| tick >= r.rooks_ready)
         } else {
@@ -1185,7 +1198,7 @@ pub(crate) fn arm_on_ability_cast(e: &mut Entity, tick: u64, rules: &ActiveRules
         }
     };
     if ready {
-        e.rt_mut().contract_armed_until = tick + CONTRACT_ARM_WINDOW;
+        actors.item_runtime_or_insert(index).contract_armed_until = tick + CONTRACT_ARM_WINDOW;
         let _ = rules;
     }
 }
@@ -1205,13 +1218,13 @@ pub(crate) fn trigger_contract_on_hero_basic(
     if !has_rooks && !has_protector {
         return;
     }
-    let armed = entities[attacker_idx]
-        .rt()
+    let armed = entities
+        .item_runtime(attacker_idx)
         .is_some_and(|rt| tick < rt.contract_armed_until);
     if !armed {
         return;
     }
-    let bonus_hp = entities[attacker_idx].bonus_hp.max(0.);
+    let bonus_hp = entities.bonus_hp(attacker_idx).max(0.);
     let (barrier, dur, cd, is_rooks) = if has_rooks {
         (
             rules.rooks_barrier + rules.rooks_bonus_hp_ratio * bonus_hp,
@@ -1228,7 +1241,7 @@ pub(crate) fn trigger_contract_on_hero_basic(
         )
     };
     let ready = {
-        let rt = entities[attacker_idx].rt();
+        let rt = entities.item_runtime(attacker_idx);
         if is_rooks {
             rt.is_none_or(|r| tick >= r.rooks_ready)
         } else {
@@ -1239,7 +1252,7 @@ pub(crate) fn trigger_contract_on_hero_basic(
         return;
     }
     {
-        let rt = entities[attacker_idx].rt_mut();
+        let rt = entities.item_runtime_or_insert(attacker_idx);
         rt.contract_armed_until = 0;
         if is_rooks {
             rt.rooks_ready = tick + cd;
@@ -1275,31 +1288,23 @@ pub(crate) fn trigger_slow_on_basic(
         } else {
             rules.shiversteel_slow_melee
         };
-        apply_slow(
-            &mut entities[target_idx],
-            tick,
-            slow,
-            rules.shiversteel_duration,
-        );
+        apply_slow(entities, target_idx, tick, slow, rules.shiversteel_duration);
         return;
     }
     if entities[attacker_idx].has_item(BasicItem::DragonbloodContract) {
-        let ready = entities[attacker_idx]
-            .rt()
+        let ready = entities
+            .item_runtime(attacker_idx)
             .is_none_or(|rt| tick >= rt.dragonblood_ready);
         if ready {
-            entities[attacker_idx].rt_mut().dragonblood_ready = tick + rules.dragonblood_cooldown;
+            entities
+                .item_runtime_or_insert(attacker_idx)
+                .dragonblood_ready = tick + rules.dragonblood_cooldown;
             let slow = if ranged {
                 rules.dragonblood_slow_ranged
             } else {
                 rules.dragonblood_slow_melee
             };
-            apply_slow(
-                &mut entities[target_idx],
-                tick,
-                slow,
-                rules.dragonblood_duration,
-            );
+            apply_slow(entities, target_idx, tick, slow, rules.dragonblood_duration);
         }
     }
 }
@@ -1311,10 +1316,10 @@ pub(crate) fn advance_active_effects(room: &mut Room<'_>, events: &mut Vec<Event
 
     // 1. Tick Fountain HoTs, Atlas delayed detonations, Teleport Boots channels, and Flare charges.
     for i in 0..n {
-        if room.entities[i].kind != Kind::Hero && room.entities[i].item_runtime.is_none() {
+        if room.entities[i].kind != Kind::Hero && room.entities.item_runtime(i).is_none() {
             continue;
         }
-        let Some(rt) = room.entities[i].item_runtime.as_deref_mut() else {
+        let Some(rt) = room.entities.item_runtime(i) else {
             continue;
         };
 
@@ -1322,15 +1327,15 @@ pub(crate) fn advance_active_effects(room: &mut Room<'_>, events: &mut Vec<Event
         let fountain = rt.fountain_hot;
         if let Some(hot) = fountain {
             if tick >= hot.end_tick || room.entities[i].hp <= 0. {
-                if let Some(r) = room.entities[i].item_runtime.as_deref_mut() {
+                if let Some(r) = room.entities.item_runtime_mut(i) {
                     r.fountain_hot = None;
                 }
             } else if tick >= hot.start_tick {
                 let e = &room.entities[i];
                 let missing_pct = ((e.max_hp - e.hp).max(0.) / e.max_hp.max(1.)) * 100.;
-                let mw = mortal_wounds_multiplier(e, tick);
+                let mw = mortal_wounds_multiplier(room.entities.item_runtime(i), tick);
                 let step_heal = missing_pct * hot.heal_per_pct_per_tick * hot.amp * mw;
-                if step_heal > 0. && !room.entities[i].is_rebooting() {
+                if step_heal > 0. && !room.entities.is_rebooting(i) {
                     let e = &mut room.entities[i];
                     let before = e.hp;
                     e.hp = (e.hp + step_heal).min(e.max_hp);
@@ -1347,28 +1352,29 @@ pub(crate) fn advance_active_effects(room: &mut Room<'_>, events: &mut Vec<Event
         }
 
         // Atlas Pauldron delayed AoE detonation.
-        let pending_atlas = room.entities[i]
-            .rt()
+        let pending_atlas = room
+            .entities
+            .item_runtime(i)
             .and_then(|r| r.pending_atlas_tick)
             .filter(|&due| tick >= due);
         if pending_atlas.is_some() {
-            if let Some(r) = room.entities[i].item_runtime.as_deref_mut() {
+            if let Some(r) = room.entities.item_runtime_mut(i) {
                 r.pending_atlas_tick = None;
             }
             if room.entities[i].hp > 0. {
                 let origin = room.entities[i].position;
                 let team = room.entities[i].team;
                 for j in 0..n {
-                    let victim = &mut room.entities[j];
+                    let victim = &room.entities[j];
                     if victim.kind != Kind::Hero
                         || victim.team == team
                         || victim.hp <= 0.
                         || origin.dist(victim.position) > rules.atlas_range
-                        || victim.status.blocks_debuffs(tick)
+                        || room.entities.status(j).blocks_debuffs(tick)
                     {
                         continue;
                     }
-                    let rt = victim.rt_mut();
+                    let rt = room.entities.item_runtime_or_insert(j);
                     rt.atlas_debuff_until = rt.atlas_debuff_until.max(tick + rules.atlas_duration);
                     rt.atlas_as_slow = rules.atlas_as_slow;
                     rt.atlas_wp_reduction = rules.atlas_wp_reduction;
@@ -1377,17 +1383,21 @@ pub(crate) fn advance_active_effects(room: &mut Room<'_>, events: &mut Vec<Event
         }
 
         // Teleport Boots channel interruption / completion.
-        let channel = room.entities[i].rt().and_then(|r| r.teleport_channel);
+        let channel = room
+            .entities
+            .item_runtime(i)
+            .and_then(|r| r.teleport_channel);
         if let Some(ch) = channel {
             let hero = &room.entities[i];
+            let status = room.entities.status(i);
             if hero.hp <= 0.
-                || hero.status.stun_until > tick
-                || hero.status.silence_until > tick
-                || hero.is_rebooting()
+                || status.stun_until > tick
+                || status.silence_until > tick
+                || room.entities.is_rebooting(i)
             {
-                cancel_teleport_channel(&mut room.entities[i]);
+                cancel_teleport_channel(&mut room.entities, i);
             } else if tick >= ch.complete_tick {
-                cancel_teleport_channel(&mut room.entities[i]);
+                cancel_teleport_channel(&mut room.entities, i);
                 let dest = room
                     .index(ch.target_id)
                     .filter(|&j| room.entities[j].hp > 0.)
@@ -1401,7 +1411,6 @@ pub(crate) fn advance_active_effects(room: &mut Room<'_>, events: &mut Vec<Event
                     let id = room.entities[i].id;
                     let hero = &mut room.entities[i];
                     hero.position = dest;
-                    hero.path = Default::default();
                     hero.order = Command::Stop;
                     apply_sprint_buff(
                         hero,
@@ -1409,6 +1418,7 @@ pub(crate) fn advance_active_effects(room: &mut Room<'_>, events: &mut Vec<Event
                         tick + rules.teleport_arrival_duration,
                         tick,
                     );
+                    room.entities.navigation_mut(i).path = Default::default();
                     if let Some(map) = &mut room.state.native_navigation {
                         map.forget_route(id);
                     }
@@ -1417,18 +1427,22 @@ pub(crate) fn advance_active_effects(room: &mut Room<'_>, events: &mut Vec<Event
         }
 
         // Halcyon Potion HoT health & energy tick.
-        let potion_hot = room.entities[i].rt().and_then(|r| r.halcyon_potion_hot);
+        let potion_hot = room
+            .entities
+            .item_runtime(i)
+            .and_then(|r| r.halcyon_potion_hot);
         if let Some(hot) = potion_hot {
             if tick >= hot.end_tick || room.entities[i].hp <= 0. {
-                if let Some(r) = room.entities[i].item_runtime.as_deref_mut() {
+                if let Some(r) = room.entities.item_runtime_mut(i) {
                     r.halcyon_potion_hot = None;
                 }
             } else {
-                let mw = mortal_wounds_multiplier(&room.entities[i], tick);
+                let mw = mortal_wounds_multiplier(room.entities.item_runtime(i), tick);
                 let step_hp = hot.heal_per_tick * hot.amp * mw;
+                let rebooting = room.entities.is_rebooting(i);
                 let e = &mut room.entities[i];
                 e.energy = (e.energy + hot.energy_per_tick).min(e.max_energy);
-                if step_hp > 0. && !e.is_rebooting() {
+                if step_hp > 0. && !rebooting {
                     let before = e.hp;
                     e.hp = (e.hp + step_hp).min(e.max_hp);
                     if e.hp > before {
@@ -1444,15 +1458,16 @@ pub(crate) fn advance_active_effects(room: &mut Room<'_>, events: &mut Vec<Event
         }
 
         // Nullwave Gauntlet EMP delayed explosion (crystal damage + 4s item silence).
-        let pending_nullwave = room.entities[i]
-            .rt()
+        let pending_nullwave = room
+            .entities
+            .item_runtime(i)
             .and_then(|r| r.nullwave_pending)
             .filter(|p| tick >= p.explode_tick);
         if let Some(nw) = pending_nullwave {
-            if let Some(r) = room.entities[i].item_runtime.as_deref_mut() {
+            if let Some(r) = room.entities.item_runtime_mut(i) {
                 r.nullwave_pending = None;
             }
-            if room.entities[i].hp > 0. && !room.entities[i].is_rebooting() {
+            if room.entities[i].hp > 0. && !room.entities.is_rebooting(i) {
                 let raw = nw.base_damage + room.entities[i].max_hp * nw.pct_hp_damage;
                 let dmg = crate::items::shop::mitigated(
                     raw,
@@ -1460,8 +1475,8 @@ pub(crate) fn advance_active_effects(room: &mut Room<'_>, events: &mut Vec<Event
                     nw.shield_pierce,
                 );
                 room.hurt_item(nw.source, nw.team, i, dmg, DamageSchool::Crystal, events);
-                if room.entities[i].hp > 0. && !room.entities[i].status.blocks_debuffs(tick) {
-                    let rt = room.entities[i].rt_mut();
+                if room.entities[i].hp > 0. && !room.entities.status(i).blocks_debuffs(tick) {
+                    let rt = room.entities.item_runtime_or_insert(i);
                     rt.nullwave_item_silenced_until =
                         rt.nullwave_item_silenced_until.max(tick + nw.emp_duration);
                 }
@@ -1469,8 +1484,9 @@ pub(crate) fn advance_active_effects(room: &mut Room<'_>, events: &mut Vec<Event
         }
 
         // Minion Candy expiration on empowered minions/bosses.
-        let expired_candy = room.entities[i]
-            .rt()
+        let expired_candy = room
+            .entities
+            .item_runtime(i)
             .and_then(|r| r.minion_candy)
             .filter(|b| tick >= b.until || room.entities[i].hp <= 0.);
         if let Some(buff) = expired_candy {
@@ -1479,7 +1495,7 @@ pub(crate) fn advance_active_effects(room: &mut Room<'_>, events: &mut Vec<Event
             e.stats.armor = (e.stats.armor - buff.armor_delta).max(0.);
             e.stats.shield = (e.stats.shield - buff.shield_delta).max(0.);
             e.stats.speed = (e.stats.speed - buff.speed_delta).max(0.);
-            if let Some(r) = e.item_runtime.as_deref_mut() {
+            if let Some(r) = room.entities.item_runtime_mut(i) {
                 r.minion_candy = None;
             }
         }
@@ -1507,13 +1523,14 @@ impl Room<'_> {
         target: ItemTarget,
     ) -> Result<(), &'static str> {
         let hero = &self.entities[i];
-        if hero.hp <= 0. || hero.kind != Kind::Hero || hero.is_rebooting() {
+        if hero.hp <= 0. || hero.kind != Kind::Hero || self.entities.is_rebooting(i) {
             return Err("actor cannot activate item");
         }
-        if hero.status.silence_until > self.tick || hero.status.stun_until > self.tick {
+        let status = self.entities.status(i);
+        if status.silence_until > self.tick || status.stun_until > self.tick {
             return Err("actor disabled");
         }
-        if is_item_silenced(hero, self.tick) {
+        if is_item_silenced(self.entities.item_runtime(i), self.tick) {
             return Err("items silenced");
         }
         let actor_id = hero.id;
@@ -1549,24 +1566,28 @@ impl Room<'_> {
             }
             BasicItem::ScoutTrap => self.deploy_device(i, instance, None),
             BasicItem::Aegis => {
-                let hero = &mut self.entities[i];
-                if hero.item_stats.reflex_ready.is_some_and(|end| tick < end) {
+                if self.entities[i]
+                    .item_stats
+                    .reflex_ready
+                    .is_some_and(|end| tick < end)
+                {
                     return Err("Aegis on cooldown");
                 }
-                let barrier = level_lerp(rules.reflex_low, rules.reflex_high, hero.level);
+                let barrier =
+                    level_lerp(rules.reflex_low, rules.reflex_high, self.entities[i].level);
                 let first_effect = self.next_id;
                 self.next_id = first_effect.checked_add(3).ok_or("effect instance limit")?;
-                let hero = &mut self.entities[i];
-                let amp = capacitor_barrier_amp(hero, &rules);
-                let mw = mortal_wounds_multiplier(hero, tick);
+                let amp = capacitor_barrier_amp(&self.entities[i], &rules);
+                let mw = mortal_wounds_multiplier(self.entities.item_runtime(i), tick);
                 let applied = barrier * amp * mw;
+                let hero = &mut self.entities[i];
                 hero.item_stats.reflex_ready = Some(tick + rules.aegis_cooldown);
-                hero.status.reflex = Some(crate::heroes::native::reflex::Active {
+                let actor_id = hero.id;
+                self.entities.status_mut(i).reflex = Some(crate::heroes::native::reflex::Active {
                     until: tick + rules.reflex_duration,
                     barrier: applied,
                     effect: first_effect + 1,
                 });
-                let actor_id = hero.id;
                 self.state.pending_item_events.push(Event::ReflexActivated {
                     actor: actor_id,
                     item: instance,
@@ -1583,27 +1604,29 @@ impl Room<'_> {
                 Ok(())
             }
             BasicItem::Crucible => {
-                if self.entities[i]
-                    .rt()
+                if self
+                    .entities
+                    .item_runtime(i)
                     .is_some_and(|rt| tick < rt.crucible_ready)
                 {
                     return Err("Crucible on cooldown");
                 }
                 let src_id = self.entities[i].id;
-                self.entities[i].rt_mut().crucible_ready = tick + rules.crucible_cooldown;
+                self.entities.item_runtime_or_insert(i).crucible_ready =
+                    tick + rules.crucible_cooldown;
                 let amp = capacitor_barrier_amp(&self.entities[i], &rules);
                 let allies = allied_hero_indices(&self.entities, i, rules.crucible_range);
                 for ally in allies {
-                    let mw = mortal_wounds_multiplier(&self.entities[ally], tick);
+                    let mw = mortal_wounds_multiplier(self.entities.item_runtime(ally), tick);
                     let base = level_lerp(
                         rules.reflex_low,
                         rules.reflex_high,
                         self.entities[ally].level,
                     );
                     let barrier = base * amp * mw;
-                    let target_ent = &mut self.entities[ally];
-                    let prev_effect = target_ent.status.reflex.map_or(0, |r| r.effect);
-                    target_ent.status.reflex = Some(crate::heroes::native::reflex::Active {
+                    let status = self.entities.status_mut(ally);
+                    let prev_effect = status.reflex.map_or(0, |r| r.effect);
+                    status.reflex = Some(crate::heroes::native::reflex::Active {
                         until: tick + rules.reflex_duration,
                         barrier,
                         effect: prev_effect,
@@ -1620,15 +1643,17 @@ impl Room<'_> {
                 Ok(())
             }
             BasicItem::FountainOfRenewal => {
-                if self.entities[i]
-                    .rt()
+                if self
+                    .entities
+                    .item_runtime(i)
                     .is_some_and(|rt| tick < rt.fountain_ready)
                 {
                     return Err("Fountain on cooldown");
                 }
                 let caster_id = self.entities[i].id;
                 let origin = self.entities[i].position;
-                self.entities[i].rt_mut().fountain_ready = tick + rules.fountain_cooldown;
+                self.entities.item_runtime_or_insert(i).fountain_ready =
+                    tick + rules.fountain_cooldown;
                 let amp = capacitor_heal_amp(&self.entities[i], &rules);
                 let per_pct_per_tick = rules.fountain_heal_per_pct / TICK_HZ as f32;
                 let allies = allied_hero_indices(&self.entities, i, rules.fountain_range);
@@ -1638,7 +1663,7 @@ impl Room<'_> {
                         * rules.fountain_travel_ticks as f32)
                         .round() as u64;
                     let start_tick = tick + delay;
-                    self.entities[ally].rt_mut().fountain_hot = Some(FountainHot {
+                    self.entities.item_runtime_or_insert(ally).fountain_hot = Some(FountainHot {
                         source: caster_id,
                         start_tick,
                         end_tick: start_tick + rules.fountain_heal_ticks,
@@ -1657,14 +1682,15 @@ impl Room<'_> {
                 Ok(())
             }
             BasicItem::AtlasPauldron => {
-                if self.entities[i]
-                    .rt()
+                if self
+                    .entities
+                    .item_runtime(i)
                     .is_some_and(|rt| tick < rt.atlas_ready)
                 {
                     return Err("Atlas Pauldron on cooldown");
                 }
                 let src_id = self.entities[i].id;
-                let rt = self.entities[i].rt_mut();
+                let rt = self.entities.item_runtime_or_insert(i);
                 rt.atlas_ready = tick + rules.atlas_cooldown;
                 rt.pending_atlas_tick = Some(tick + rules.atlas_delay);
                 self.state.pending_item_events.push(Event::ItemActivated {
@@ -1712,14 +1738,16 @@ impl Room<'_> {
                 Ok(())
             }
             BasicItem::WarTreads => {
-                if self.entities[i]
-                    .rt()
+                if self
+                    .entities
+                    .item_runtime(i)
                     .is_some_and(|rt| tick < rt.war_treads_ready)
                 {
                     return Err("War Treads on cooldown");
                 }
                 let src_id = self.entities[i].id;
-                self.entities[i].rt_mut().war_treads_ready = tick + rules.war_treads_cooldown;
+                self.entities.item_runtime_or_insert(i).war_treads_ready =
+                    tick + rules.war_treads_cooldown;
                 let until = tick + rules.war_treads_duration;
                 for ally in allied_hero_indices(&self.entities, i, rules.war_treads_range) {
                     apply_sprint_buff(
@@ -1739,8 +1767,9 @@ impl Room<'_> {
                 Ok(())
             }
             BasicItem::TeleportBoots => {
-                if self.entities[i]
-                    .rt()
+                if self
+                    .entities
+                    .item_runtime(i)
                     .is_some_and(|rt| tick < rt.teleport_ready)
                 {
                     return Err("Teleport Boots on cooldown");
@@ -1825,11 +1854,10 @@ impl Room<'_> {
                     );
                 }
                 let src_id = self.entities[i].id;
-                let hero = &mut self.entities[i];
-                hero.order = Command::Stop;
-                hero.path = Default::default();
-                hero.winding = None;
-                let rt = hero.rt_mut();
+                self.entities[i].order = Command::Stop;
+                self.entities.navigation_mut(i).path = Default::default();
+                self.entities.combat_clock_mut(i).winding = None;
+                let rt = self.entities.item_runtime_or_insert(i);
                 rt.teleport_ready = tick + rules.teleport_cooldown;
                 rt.teleport_channel = Some(TeleportChannel {
                     target_id,
@@ -1845,13 +1873,14 @@ impl Room<'_> {
                 Ok(())
             }
             BasicItem::Shiversteel => {
-                if self.entities[i]
-                    .rt()
+                if self
+                    .entities
+                    .item_runtime(i)
                     .is_some_and(|rt| tick < rt.shiversteel_ready)
                 {
                     return Err("Shiversteel active on cooldown");
                 }
-                let hero = &mut self.entities[i];
+                let hero = &self.entities[i];
                 let ranged = hero.stats.range >= 4.;
                 let slow = if ranged {
                     rules.shiversteel_slow_ranged
@@ -1861,9 +1890,10 @@ impl Room<'_> {
                 let origin = hero.position;
                 let team = hero.team;
                 let src_id = hero.id;
-                hero.rt_mut().shiversteel_ready = tick + rules.shiversteel_active_cooldown;
+                self.entities.item_runtime_or_insert(i).shiversteel_ready =
+                    tick + rules.shiversteel_active_cooldown;
                 for j in 0..self.entities.len() {
-                    let ent = &mut self.entities[j];
+                    let ent = &self.entities[j];
                     if j == i || ent.team == team || ent.hp <= 0. {
                         continue;
                     }
@@ -1878,7 +1908,13 @@ impl Room<'_> {
                         }
                     };
                     if hit {
-                        apply_slow(ent, tick, slow, rules.shiversteel_duration);
+                        apply_slow(
+                            &mut self.entities,
+                            j,
+                            tick,
+                            slow,
+                            rules.shiversteel_duration,
+                        );
                     }
                 }
                 self.state.pending_item_events.push(Event::ItemActivated {
@@ -1928,7 +1964,7 @@ impl Room<'_> {
         h.inventory.remove(pos);
 
         for j in 0..self.entities.len() {
-            let m = &mut self.entities[j];
+            let m = &self.entities[j];
             if m.team != team
                 || m.hp <= 0.
                 || !matches!(m.kind, Kind::Minion | Kind::Neutral)
@@ -1938,30 +1974,33 @@ impl Room<'_> {
             }
             let is_boss = m.kind == Kind::Neutral
                 || m.type_id == crate::maps::sovereigns_5v5::TEMPLATE_BLACKCLAW_CAPTURED;
+            let weapon_delta = m.stats.weapon * rules.minion_candy_dmg_amp;
             let duration = if is_boss {
                 rules.minion_candy_boss_duration
             } else {
                 rules.minion_candy_duration
             };
             let until = tick + duration;
-            if let Some(existing) = m.rt().and_then(|rt| rt.minion_candy)
+            if let Some(existing) = self.entities.item_runtime(j).and_then(|rt| rt.minion_candy)
                 && existing.until > tick
             {
-                m.rt_mut().minion_candy = Some(MinionCandyBuff {
+                self.entities.item_runtime_or_insert(j).minion_candy = Some(MinionCandyBuff {
                     until: existing.until.max(until),
                     ..existing
                 });
                 continue;
             }
-            let weapon_delta = m.stats.weapon * rules.minion_candy_dmg_amp;
             let armor_delta = rules.minion_candy_armor;
             let shield_delta = rules.minion_candy_shield;
             let speed_delta = rules.minion_candy_speed;
-            m.stats.weapon += weapon_delta;
-            m.stats.armor += armor_delta;
-            m.stats.shield += shield_delta;
-            m.stats.speed += speed_delta;
-            m.rt_mut().minion_candy = Some(MinionCandyBuff {
+            {
+                let m = &mut self.entities[j];
+                m.stats.weapon += weapon_delta;
+                m.stats.armor += armor_delta;
+                m.stats.shield += shield_delta;
+                m.stats.speed += speed_delta;
+            }
+            self.entities.item_runtime_or_insert(j).minion_candy = Some(MinionCandyBuff {
                 until,
                 weapon_delta,
                 armor_delta,
@@ -1990,8 +2029,9 @@ impl Room<'_> {
         };
         let tick = self.state.tick;
         let rules = self.state.shop.effect_rules.active;
-        if self.entities[i]
-            .rt()
+        if self
+            .entities
+            .item_runtime(i)
             .is_some_and(|rt| tick < rt.nullwave_ready)
         {
             return Err("Nullwave Gauntlet on cooldown");
@@ -2013,8 +2053,8 @@ impl Room<'_> {
         let actor_id = hero.id;
         let team = hero.team;
         let pierce = hero.item_stats.shield_pierce;
-        self.entities[i].rt_mut().nullwave_ready = tick + rules.nullwave_cooldown;
-        self.entities[ti].rt_mut().nullwave_pending = Some(NullwavePending {
+        self.entities.item_runtime_or_insert(i).nullwave_ready = tick + rules.nullwave_cooldown;
+        self.entities.item_runtime_or_insert(ti).nullwave_pending = Some(NullwavePending {
             source: actor_id,
             team,
             explode_tick,
@@ -2036,8 +2076,9 @@ impl Room<'_> {
     fn activate_halcyon_potion(&mut self, i: usize, held: HeldItem) -> Result<(), &'static str> {
         let tick = self.state.tick;
         let rules = self.state.shop.effect_rules.active;
-        if self.entities[i]
-            .rt()
+        if self
+            .entities
+            .item_runtime(i)
             .is_some_and(|rt| tick < rt.halcyon_potion_ready)
         {
             return Err("Halcyon Potion on cooldown");
@@ -2047,13 +2088,13 @@ impl Room<'_> {
             .iter()
             .position(|h| h.instance == held.instance)
             .ok_or("halcyon potion not held")?;
+        let mw = mortal_wounds_multiplier(self.entities.item_runtime(i), tick);
         let h = &mut self.entities[i];
         if let Some(aral) = &mut h.aral_inventory {
             let _ = aral.remove_held(held);
         }
         h.inventory.remove(pos);
         let amp = capacitor_heal_amp(h, &rules);
-        let mw = mortal_wounds_multiplier(h, tick);
         let burst_hp = rules.halcyon_potion_burst_heal * amp * mw;
         let before = h.hp;
         h.hp = (h.hp + burst_hp).min(h.max_hp);
@@ -2062,7 +2103,7 @@ impl Room<'_> {
         let post_hp = h.hp;
         let healed_now = post_hp - before;
         let dur = rules.halcyon_potion_hot_duration.max(1);
-        let rt = h.rt_mut();
+        let rt = self.entities.item_runtime_or_insert(i);
         rt.halcyon_potion_ready = tick + rules.halcyon_potion_cooldown;
         rt.halcyon_potion_hot = Some(HalcyonPotionHot {
             source: actor_id,
@@ -2176,7 +2217,7 @@ impl Room<'_> {
                 return Err("vision limit");
             }
             {
-                let rt = self.entities[i].rt_mut();
+                let rt = self.entities.item_runtime_or_insert(i);
                 if tick < rt.flare_cast_ready {
                     return Err("flare on cast cooldown");
                 }
@@ -2203,8 +2244,9 @@ impl Room<'_> {
             if self.vision_device_ids.len() >= 256 {
                 return Err("vision limit");
             }
-            if self.entities[i]
-                .rt()
+            if self
+                .entities
+                .item_runtime(i)
                 .is_some_and(|rt| tick < rt.flare_cast_ready)
             {
                 return Err("flare on cooldown");
@@ -2219,8 +2261,8 @@ impl Room<'_> {
                 let _ = aral.remove_held(held);
             }
             h.inventory.remove(pos);
-            h.rt_mut().flare_cast_ready = tick + cast_cd;
             let src_id = h.id;
+            self.entities.item_runtime_or_insert(i).flare_cast_ready = tick + cast_cd;
             self.spawn_flare_device(i, held.instance, point, duration, &rules)?;
             self.state.pending_item_events.push(Event::ItemActivated {
                 actor: src_id,
@@ -2246,7 +2288,7 @@ impl Room<'_> {
             return Err("vision limit");
         }
         {
-            let rt = self.entities[i].rt_mut();
+            let rt = self.entities.item_runtime_or_insert(i);
             if tick < rt.flare_cast_ready {
                 return Err("contraption on cast cooldown");
             }

@@ -42,15 +42,18 @@ impl Room<'_> {
 
     /// Time until a fallen hero's authoritative respawn tick.
     pub fn respawn_seconds(&self, id: u32) -> Option<f32> {
-        let actor = &self.entities[self.index(id)?];
-        if actor.kind != Kind::Hero || actor.hp > 0.0 || actor.respawn <= self.tick {
+        let index = self.index(id)?;
+        let actor = &self.entities[index];
+        let respawn = self.entities.combat_clock(index).respawn;
+        if actor.kind != Kind::Hero || actor.hp > 0.0 || respawn <= self.tick {
             return None;
         }
-        Some((actor.respawn - self.tick) as f32 / TICK_HZ as f32)
+        Some((respawn - self.tick) as f32 / TICK_HZ as f32)
     }
 
     pub(crate) fn award_xp(&mut self, i: usize, xp: f32, events: &mut Vec<Event>) {
         let layout = &self.state.layout;
+        let is_rebooting = self.entities.is_rebooting(i);
         let e = &mut self.entities[i];
         let native = layout.native_xp_required(e.level).is_some();
         if e.kind != Kind::Hero || (!native && e.level >= 12) || !xp.is_finite() || xp <= 0.0 {
@@ -74,7 +77,7 @@ impl Room<'_> {
             e.level += 1;
             e.skill_points += 1;
             let was_dead = e.hp <= 0.0;
-            let reboot_hp = e.is_rebooting().then_some(e.hp);
+            let reboot_hp = is_rebooting.then_some(e.hp);
             e.apply_growth(1);
             if let Some(hp) = reboot_hp {
                 e.hp = hp;
@@ -92,7 +95,7 @@ impl Room<'_> {
         }
     }
     pub(crate) fn heal(&mut self, src: u32, i: usize, n: f32, events: &mut Vec<Event>) {
-        if self.entities[i].hp <= 0. || self.entities[i].is_rebooting() || n <= 0. {
+        if self.entities[i].hp <= 0. || self.entities.is_rebooting(i) || n <= 0. {
             return;
         }
         let tick = self.state.tick;
@@ -285,38 +288,49 @@ impl Room<'_> {
         ctx.amount = n;
         let t = &self.entities[i];
         let is_outer_tower = self.is_outer_tower(t);
-        let t = &mut self.entities[i];
-        let absorbed = if t.status.barrier_until > self.state.tick {
-            n.min(t.status.barrier)
-        } else {
-            0.
+        let remaining = {
+            let ability = self.entities.ability_runtime_mut(i);
+            let absorbed = if ability.status.barrier_until > self.state.tick {
+                n.min(ability.status.barrier)
+            } else {
+                0.
+            };
+            ability.status.barrier -= absorbed;
+            let remaining = n - absorbed;
+            let flask_absorbed = if self.state.tick < ability.status.flask_until {
+                remaining.min(ability.status.flask_barrier)
+            } else {
+                0.
+            };
+            ability.status.flask_barrier -= flask_absorbed;
+            let remaining = remaining - flask_absorbed;
+            let remaining = if let Some(ref mut active) = ability.status.reflex
+                && active.until > self.state.tick
+            {
+                let absorbed = remaining.min(active.barrier);
+                active.barrier -= absorbed;
+                remaining - absorbed
+            } else {
+                remaining
+            };
+            if let Some(channel) = ability.cast.as_mut().and_then(|c| c.verse.as_mut()) {
+                let saved = channel.fortified.min(remaining * 0.5);
+                channel.fortified -= saved;
+                Ok(remaining - saved)
+            } else {
+                Err(remaining)
+            }
         };
-        t.status.barrier -= absorbed;
-        let remaining = n - absorbed;
-        let flask_absorbed = if self.state.tick < t.status.flask_until {
-            remaining.min(t.status.flask_barrier)
-        } else {
-            0.
+        let remaining = match remaining {
+            Ok(r) => r,
+            Err(r) => crate::items::passives::apply_slumbering_fortify(
+                &mut self.entities,
+                i,
+                r,
+                self.state.tick,
+            ),
         };
-        t.status.flask_barrier -= flask_absorbed;
-        let remaining = remaining - flask_absorbed;
-        let remaining = if let Some(ref mut active) = t.status.reflex
-            && active.until > self.state.tick
-        {
-            let absorbed = remaining.min(active.barrier);
-            active.barrier -= absorbed;
-            remaining - absorbed
-        } else {
-            remaining
-        };
-        let remaining = if let Some(channel) = t.cast.as_mut().and_then(|c| c.verse.as_mut()) {
-            let saved = channel.fortified.min(remaining * 0.5);
-            channel.fortified -= saved;
-            remaining - saved
-        } else {
-            crate::items::passives::apply_slumbering_fortify(t, remaining, self.state.tick)
-        };
-        let remaining = if self.hero_kit_enabled() || self.entities[i].hero_kit.is_some() {
+        let remaining = if self.hero_kit_enabled() || self.entities.hero_kit(i).is_some() {
             self.kit_modify_incoming_damage(src, i, remaining, school, events)
         } else {
             remaining
@@ -346,17 +360,21 @@ impl Room<'_> {
                 bucket.others += f64::from(amount);
             }
         }
-        let (id, post_kind, post_order) = {
+        let (id, post_kind, post_order, armory_respawn) = {
             let t = &mut self.entities[i];
             t.hp -= amount;
-            if t.kind == Kind::Armory {
-                t.respawn = self.state.tick
-                    + if t.hp == 0. {
-                        crate::ecs::rules::REBUILD
-                    } else {
-                        crate::ecs::rules::REGENERATE
-                    };
-            }
+            let armory_respawn = if t.kind == Kind::Armory {
+                Some(
+                    self.state.tick
+                        + if t.hp == 0. {
+                            crate::ecs::rules::REBUILD
+                        } else {
+                            crate::ecs::rules::REGENERATE
+                        },
+                )
+            } else {
+                None
+            };
             let id = t.id;
             if team != t.team
                 && let Some(score) = src
@@ -372,8 +390,11 @@ impl Room<'_> {
                 amount,
                 hp: t.hp,
             });
-            (id, t.kind, t.order)
+            (id, t.kind, t.order, armory_respawn)
         };
+        if let Some(respawn) = armory_respawn {
+            self.entities.combat_clock_mut(i).respawn = respawn;
+        }
         ctx.hp_loss = amount;
         crate::items::passives::on_damage_landed(self, ctx, events);
         self.on_5v5_damage(src, id, events);
@@ -387,7 +408,8 @@ impl Room<'_> {
         let tick = self.state.tick;
         if aral
             && crate::heroes::native::reboot::on_lethal(
-                &mut self.entities[i],
+                &mut self.entities,
+                i,
                 src,
                 tick,
                 &mut self.state.next_id,
@@ -396,10 +418,10 @@ impl Room<'_> {
         {
             return;
         }
-        let t = &mut self.entities[i];
-        if t.kind == Kind::Hero {
-            crate::items::actives::clear_ephemeral_on_death(t);
+        if self.entities[i].kind == Kind::Hero {
+            crate::items::actives::clear_ephemeral_on_death(&mut self.entities, i);
         }
+        let t = &self.entities[i];
         let pos = t.position;
         let kind = t.kind;
         let dead_level = t.level;
@@ -471,16 +493,23 @@ impl Room<'_> {
                     Layout::Blitz { .. } => crate::maps::blitz::respawn_ticks(self.state.tick),
                     _ => RESPAWN + (self.state.tick / 60).min(900),
                 };
-            let t = &mut self.entities[i];
-            t.order = Command::Stop;
-            t.winding = None;
-            t.cast = None;
-            t.status = Default::default();
-            events.push(Event::Death { id, killer: src });
+            let team = {
+                let t = &mut self.entities[i];
+                t.order = Command::Stop;
+                t.team
+            };
             if kind != Kind::Armory {
-                t.respawn = respawn_tick;
+                let clock = self.entities.combat_clock_mut(i);
+                clock.winding = None;
+                clock.respawn = respawn_tick;
+            } else {
+                self.entities.combat_clock_mut(i).winding = None;
             }
-            t.team
+            let ability = self.entities.ability_runtime_mut(i);
+            ability.cast = None;
+            ability.status = Default::default();
+            events.push(Event::Death { id, killer: src });
+            team
         };
         self.entities.forget_target(i);
         if kind != Kind::Hero
@@ -488,7 +517,7 @@ impl Room<'_> {
         {
             map.forget_route(id);
         }
-        if self.hero_kit_enabled() || self.entities[i].hero_kit.is_some() {
+        if self.hero_kit_enabled() || self.entities.hero_kit(i).is_some() {
             self.kit_on_death(i);
         }
         if self.handle_5v5_neutral_death(
@@ -513,19 +542,18 @@ impl Room<'_> {
         let _ = dead_team;
         if enemy
             && matches!(self.state.layout, Layout::Aral { .. })
-            && let Some(killer) = src
-                .checked_sub(1)
-                .and_then(|s| self.entities.get_mut(s as usize))
+            && let Some(s) = src.checked_sub(1)
+            && let Some(killer) = self.entities.get(s as usize)
             && killer.id == src
             && killer.kind == Kind::Hero
             && killer.type_id == EntityTemplate::Ringo.as_raw()
             && killer.hp > 0.
-            && killer.status.double_down.is_none()
             && killer.team == team
+            && self.entities.status(s as usize).double_down.is_none()
         {
             let instance = self.state.next_id;
             self.state.next_id += 1;
-            killer.status.double_down = Some(instance);
+            self.entities.status_mut(s as usize).double_down = Some(instance);
             events.push(Event::DoubleDown {
                 source: src,
                 instance,
@@ -708,7 +736,7 @@ mod tests {
         let mut events = vec![];
         world.hurt(1, 0, 1, 5000.0, DamageSchool::True, &mut events);
         assert!(events.contains(&Event::Death { id: 2, killer: 1 }));
-        let respawn = world.entities[1].respawn;
+        let respawn = world.entities.combat_clock(1).respawn;
         assert_eq!(
             world.respawn_seconds(2),
             Some((respawn - world.tick) as f32 / TICK_HZ as f32)
@@ -907,7 +935,7 @@ mod double_down_tests {
             let index = world.index(id).unwrap();
             world.hurt(1, team, index, 100000., DamageSchool::True, &mut events);
             if target_team == team {
-                assert!(world.entities[0].status.double_down.is_none());
+                assert!(world.entities.status(0).double_down.is_none());
             }
         }
         assert_eq!(
@@ -941,9 +969,9 @@ mod double_down_tests {
         world.step();
         world.command(1, Command::Stop).unwrap();
         world.step();
-        assert!(world.entities[0].status.double_down.is_some());
+        assert!(world.entities.status(0).double_down.is_some());
         world.command(1, Command::Attack(target)).unwrap();
-        let armed = world.entities[0].status.double_down.unwrap();
+        let armed = world.entities.status(0).double_down.unwrap();
         let mut releases = 0;
         for _ in 0..20 {
             let events = world.step();
@@ -955,7 +983,7 @@ mod double_down_tests {
             }
         }
         assert_eq!(releases, 1);
-        assert!(world.entities[0].status.double_down.is_none());
+        assert!(world.entities.status(0).double_down.is_none());
         assert!((original_hp - world.entities[index].hp - weapon * 1.75).abs() < 0.01);
     }
 }

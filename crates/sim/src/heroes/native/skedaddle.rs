@@ -82,23 +82,24 @@ impl Room<'_> {
             rules.speed[rank],
         );
         let tick = self.state.tick;
-        let actor = &mut self.entities[seat];
-        actor.status.clear_skedaddle_impairments();
-        actor.status.skedaddle = Some(Active {
+        let actor_id = self.entities[seat].id;
+        let talent_reset = self.entities.speed_loader(seat).is_some();
+        let rt = self.entities.ability_runtime_mut(seat);
+        rt.status.clear_skedaddle_impairments();
+        rt.status.skedaddle = Some(Active {
             immunity_until: tick + ticks(immunity_seconds),
             speed_until: tick + ticks(speed_seconds),
             speed,
         });
-        let talent_reset = actor.speed_loader.is_some();
         if talent_reset {
-            actor.cooldown[AbilitySlot::A.idx()] = tick;
+            rt.cooldown[AbilitySlot::A.idx()] = tick;
         }
 
         let immunity_instance = self.state.next_id;
         let speed_instance = immunity_instance + 1;
         self.state.next_id = speed_instance + 1;
         events.push(Event::Skedaddle {
-            source: actor.id,
+            source: actor_id,
             immunity_instance,
             speed_instance,
             immunity_seconds,
@@ -135,16 +136,16 @@ mod tests {
                 .unwrap()
                 .granted
                 .instance;
-            w.entities[0].status.root_until = 80;
+            w.entities.status_mut(0).root_until = 80;
             w.command(1, Command::ActivateReflexBlock { instance })
                 .unwrap();
-            assert_eq!(w.entities[0].status.root_until, 80);
+            assert_eq!(w.entities.status(0).root_until, 80);
             w.tick = gwen_tick;
             w.release_skedaddle(0, 0, &mut Vec::new());
-            assert_eq!(w.entities[0].status.root_until, 0);
+            assert_eq!(w.entities.status(0).root_until, 0);
             for tick in gwen_tick..=40 {
-                crate::heroes::native::reflex::advance(&mut w.entities[0], tick, &mut Vec::new());
-                let status = &w.entities[0].status;
+                crate::heroes::native::reflex::advance(&mut w.entities, 0, tick, &mut Vec::new());
+                let status = w.entities.status(0);
                 assert_eq!(status.blocks_debuffs(tick), tick < 30);
                 assert_eq!(
                     status.blocks_movement_impairment(tick),
@@ -169,11 +170,12 @@ mod tests {
             });
             let e = &mut world.entities[0];
             e.type_id = halcyon_data::EntityTemplate::Gwen.as_raw();
-            e.speed_loader = talent;
             e.energy = 300.;
-            e.status.root_until = 70;
-            e.status.slow_until = 70;
-            e.cooldown[AbilitySlot::A.idx()] = 100;
+            world.entities.set_speed_loader(0, talent);
+            let rt = world.entities.ability_runtime_mut(0);
+            rt.status.root_until = 70;
+            rt.status.slow_until = 70;
+            rt.cooldown[AbilitySlot::A.idx()] = 100;
             let cast = Command::Cast {
                 slot: AbilitySlot::B,
                 target: CastTarget::SelfCast,
@@ -184,17 +186,17 @@ mod tests {
             world.tick = 1;
             let mut events = Vec::new();
             world.advance_cast(0, &mut events);
-            let e = &world.entities[0];
-            assert_eq!(e.energy, 240.);
+            assert_eq!(world.entities[0].energy, 240.);
+            let rt = world.entities.ability_runtime(0);
             assert_eq!(
-                e.cooldown[AbilitySlot::A.idx()],
+                rt.cooldown[AbilitySlot::A.idx()],
                 if talent.is_some() { 1 } else { 100 }
             );
-            assert_eq!((e.status.root_until, e.status.slow_until), (0, 0));
-            assert!(e.status.blocks_movement_impairment(10));
-            assert!(!e.status.blocks_movement_impairment(11));
-            assert_eq!(speed(&e.status, 44), 2.5);
-            assert_eq!(speed(&e.status, 45), 0.);
+            assert_eq!((rt.status.root_until, rt.status.slow_until), (0, 0));
+            assert!(rt.status.blocks_movement_impairment(10));
+            assert!(!rt.status.blocks_movement_impairment(11));
+            assert_eq!(speed(&rt.status, 44), 2.5);
+            assert_eq!(speed(&rt.status, 45), 0.);
             assert_eq!(events.iter().filter(|e| matches!(e, Event::Skedaddle { source: 1, talent_reset, .. } if *talent_reset == talent.is_some())).count(), 1);
             assert!(world.command(1, cast).is_err());
         }
@@ -223,8 +225,8 @@ mod tests {
         world
             .set_named_talent(1, Some((named, std::num::NonZeroU8::MIN)), &data)
             .unwrap();
-        assert!(world.entities[0].speed_loader.is_some());
+        assert!(world.entities.speed_loader(0).is_some());
         world.set_named_talent(1, None, &data).unwrap();
-        assert!(world.entities[0].speed_loader.is_none());
+        assert!(world.entities.speed_loader(0).is_none());
     }
 }

@@ -512,18 +512,12 @@ fn karas_on_basic_attack(
     _base: f32,
     _crit: bool,
 ) -> (f32, DamageSchool) {
-    let shroud = ctx.room.entities[ctx.caster]
-        .hero_kit
-        .as_deref()
-        .map_or(0, |k| k.counters[1]);
+    let shroud = ctx.kit().map_or(0, |k| k.counters[1]);
     if shroud > 0 {
         let r = ctx.room.entities[ctx.caster].ability_ranks[2].max(1);
         let every_hit = ctx.talent_special() == TalentSpecial::KarasDevilsDustAoE;
         let hits = {
-            let st = ctx.room.entities[ctx.caster]
-                .hero_kit
-                .as_deref_mut()
-                .unwrap();
+            let st = ctx.kit_mut().unwrap();
             st.counters[1] -= 1;
             st.counters[2] = (st.counters[2] + 1) % 4;
             every_hit || st.counters[2] == 0
@@ -685,9 +679,7 @@ fn karas_c_cast(
         2 => 10,
         _ => 12,
     };
-    let st = ctx.room.entities[ctx.caster]
-        .hero_kit
-        .get_or_insert_with(Box::default);
+    let st = ctx.kit_or_insert();
     st.counters[1] = ammo;
     st.counters[2] = 0;
     Ok(true)
@@ -1551,19 +1543,12 @@ fn samuel_perk_attack(
     } else {
         6.0
     };
-    let ready = ctx.room.entities[ctx.caster]
-        .hero_kit
-        .as_deref()
-        .is_none_or(|k| ctx.tick >= k.timers[0]);
+    let ready = ctx.kit().is_none_or(|k| ctx.tick >= k.timers[0]);
     if ready {
         let lvl = f32::from(ctx.room.entities[ctx.caster].level);
         let cp = ctx.eval_inputs().cp;
-        {
-            let k = ctx.room.entities[ctx.caster]
-                .hero_kit
-                .get_or_insert_with(Box::default);
-            k.timers[0] = ctx.tick + seconds_to_ticks(cd_sec);
-        }
+        let tick = ctx.tick;
+        ctx.kit_or_insert().timers[0] = tick + seconds_to_ticks(cd_sec);
         let mut heal = 50.0 + lvl * 15.0 + cp * 0.25;
         if ctx.talent_special() == TalentSpecial::SamuelFrequentPerk {
             heal *= ctx.talent_mod("HEALING_MODIFIER").unwrap_or(1.5);
@@ -2154,11 +2139,10 @@ fn skye_perk_attack(
     } else {
         0.0
     };
-    let k = ctx.room.entities[ctx.caster]
-        .hero_kit
-        .get_or_insert_with(Box::default);
+    let tick = ctx.tick;
+    let k = ctx.kit_or_insert();
     k.lock_target_id = tid;
-    k.lock_target_until = ctx.tick + seconds_to_ticks(3.5 + bonus_dur);
+    k.lock_target_until = tick + seconds_to_ticks(3.5 + bonus_dur);
     ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, 1.4, 2.0);
     (0.0, DamageSchool::Weapon)
 }
@@ -2182,9 +2166,8 @@ fn skye_a_cast(
             0.0,
         ),
     ) * ctx.talent_dmg_mult(slot);
-    let locked_id = ctx.room.entities[ctx.caster]
-        .hero_kit
-        .as_ref()
+    let locked_id = ctx
+        .kit()
         .filter(|k| ctx.tick < k.lock_target_until)
         .map(|k| k.lock_target_id)
         .unwrap_or(0);
@@ -2253,9 +2236,8 @@ fn skye_b_cast(
 ) -> Result<bool, &'static str> {
     let dest = ctx.resolve_target_pos(target, 10.0);
     move_toward_or_dash(ctx, dest);
-    let lock_pos = ctx.room.entities[ctx.caster]
-        .hero_kit
-        .as_ref()
+    let lock_pos = ctx
+        .kit()
         .and_then(|k| (ctx.tick < k.lock_target_until).then_some(k.lock_target_id))
         .and_then(|id| ctx.room.index(id))
         .map(|j| ctx.room.entities[j].position)
@@ -2432,10 +2414,7 @@ fn varya_perk_attack(
     _raw_dmg: f32,
     _is_crit: bool,
 ) -> (f32, DamageSchool) {
-    let stationary = ctx.room.entities[ctx.caster]
-        .hero_kit
-        .as_ref()
-        .is_some_and(|k| k.stationary_ticks >= 6);
+    let stationary = ctx.kit().is_some_and(|k| k.stationary_ticks >= 6);
     if !stationary {
         return (0.0, DamageSchool::Weapon);
     }
@@ -2527,9 +2506,8 @@ fn varya_b_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     let is_recast = slot == AbilitySlot::B
-        && ctx.room.entities[ctx.caster]
-            .hero_kit
-            .as_ref()
+        && ctx
+            .kit()
             .is_some_and(|k| k.step_stage[1] == 1 && ctx.tick < k.recast_until[1]);
     let range = ctx.eval_var(
         "Ability__Varya__B_Move",

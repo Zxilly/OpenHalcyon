@@ -301,10 +301,11 @@ impl Room<'_> {
     /// Fast visibility check from `observer` to `target` at precomputed distance `dist`,
     /// avoiding O(allies) fallback scans when `observer` itself has direct sight.
     #[inline]
-    pub(crate) fn hero_sees(&self, observer: &Entity, target: &Entity, dist: f32) -> bool {
-        let stealthed = target
-            .hero_kit
-            .as_deref()
+    pub(crate) fn hero_sees(&self, observer: &Entity, target_idx: usize, dist: f32) -> bool {
+        let target = &self.entities[target_idx];
+        let stealthed = self
+            .entities
+            .hero_kit(target_idx)
             .is_some_and(|k| self.tick < k.stealth_until);
         if !stealthed
             && dist <= observer.stats.sight()

@@ -76,28 +76,33 @@ impl Room<'_> {
         p: PursuitAttack,
         events: &mut Vec<Event>,
     ) {
-        let e = &mut self.entities[i];
-        e.status
+        self.entities
+            .status_mut(i)
             .captain_effects
             .arm()
             .pursuit
             .as_mut()
             .unwrap()
             .armed_until = 0;
-        e.next_attack = e.next_attack.max(self.state.tick + p.lock);
+        let tick = self.state.tick;
+        let clock = self.entities.combat_clock_mut(i);
+        clock.next_attack = clock.next_attack.max(tick + p.lock);
+        let e = &self.entities[i];
         let (src, team, pierce) = (e.id, e.team, e.item_stats.shield_pierce);
-        let t = &mut self.entities[j];
+        let t = &self.entities[j];
         if t.hp <= 0. {
             return;
         }
-        if !t.status.blocks_movement_impairment(self.state.tick) {
-            t.status.stun_until = t.status.stun_until.max(self.state.tick + p.stun);
-            t.winding = None;
-            t.cast = None;
-            t.status.channel = 0;
-            t.status.channel_until = 0;
+        let shield = t.stats.shield;
+        if !self.entities.status(j).blocks_movement_impairment(tick) {
+            let rt = self.entities.ability_runtime_mut(j);
+            rt.status.stun_until = rt.status.stun_until.max(tick + p.stun);
+            rt.cast = None;
+            rt.status.channel = 0;
+            rt.status.channel_until = 0;
+            self.entities.combat_clock_mut(j).winding = None;
         }
-        let amount = crate::items::shop::mitigated(p.damage, t.stats.shield, pierce);
+        let amount = crate::items::shop::mitigated(p.damage, shield, pierce);
         self.hurt(src, team, j, amount, DamageSchool::Crystal, events);
     }
 }

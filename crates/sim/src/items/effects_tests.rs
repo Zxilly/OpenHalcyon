@@ -87,9 +87,9 @@ fn fountain_of_renewal_team_missing_hp_hot_capacitor_amp_and_range() {
     w.entities[2].hp = max2 * 0.5;
     w.entities[4].hp = max4 * 0.5;
     // Mark in-combat so Lifespring does not mask Fountain HoT.
-    w.entities[0].rt_mut().last_hero_combat_tick = Some(w.tick);
-    w.entities[2].rt_mut().last_hero_combat_tick = Some(w.tick);
-    w.entities[4].rt_mut().last_hero_combat_tick = Some(w.tick);
+    w.entities.item_runtime_or_insert(0).last_hero_combat_tick = Some(w.tick);
+    w.entities.item_runtime_or_insert(2).last_hero_combat_tick = Some(w.tick);
+    w.entities.item_runtime_or_insert(4).last_hero_combat_tick = Some(w.tick);
 
     w.command(
         1,
@@ -102,8 +102,8 @@ fn fountain_of_renewal_team_missing_hp_hot_capacitor_amp_and_range() {
 
     // Capacitor Plate should grant ally #3 (+1.5 MS for 3.0s) immediately on heal/shield application.
     assert!(
-        w.entities[2]
-            .rt()
+        w.entities
+            .item_runtime(2)
             .is_some_and(|rt| rt.capacitor_ms_bonus == 1.5)
     );
 
@@ -158,9 +158,9 @@ fn crucible_and_aegis_barriers_cc_immunity_and_distinct_cooldowns() {
         },
     )
     .unwrap();
-    assert!(w.entities[0].status.blocks_debuffs(w.tick));
-    assert!(w.entities[2].status.blocks_debuffs(w.tick));
-    assert!(!w.entities[4].status.blocks_debuffs(w.tick));
+    assert!(w.entities.status(0).blocks_debuffs(w.tick));
+    assert!(w.entities.status(2).blocks_debuffs(w.tick));
+    assert!(!w.entities.status(4).blocks_debuffs(w.tick));
     assert!(
         w.command(
             1,
@@ -173,7 +173,7 @@ fn crucible_and_aegis_barriers_cc_immunity_and_distinct_cooldowns() {
     );
 
     // Clear reflex and test Aegis 45s cooldown vs ReflexBlock 90s cooldown.
-    w.entities[0].status.reflex = None;
+    w.entities.status_mut(0).reflex = None;
     let aegis = w.purchase(1, BasicItem::Aegis).unwrap().granted;
     w.command(
         1,
@@ -183,10 +183,10 @@ fn crucible_and_aegis_barriers_cc_immunity_and_distinct_cooldowns() {
         },
     )
     .unwrap();
-    assert!(w.entities[0].status.blocks_debuffs(w.tick));
+    assert!(w.entities.status(0).blocks_debuffs(w.tick));
     assert!(
-        w.entities[0]
-            .status
+        w.entities
+            .status(0)
             .reflex
             .is_some_and(|r| r.barrier >= 100.)
     );
@@ -221,13 +221,13 @@ fn atlas_pauldron_delays_then_slows_attack_speed_and_reduces_wp_unless_blocked()
         y: p0.y,
     };
     // Give hero 4 active Reflex Block during detonation.
-    w.entities[3].status.reflex = Some(crate::heroes::native::reflex::Active {
+    w.entities.status_mut(3).reflex = Some(crate::heroes::native::reflex::Active {
         until: 40,
         barrier: 200.,
         effect: 0,
     });
     w.entities[1].stats.weapon = 100.;
-    let base_interval = w.basic_attack_interval(&w.entities[1], 0.);
+    let base_interval = w.basic_attack_interval(1, 0.);
 
     let atlas = w.purchase(1, BasicItem::AtlasPauldron).unwrap().granted;
     w.command(
@@ -240,12 +240,12 @@ fn atlas_pauldron_delays_then_slows_attack_speed_and_reduces_wp_unless_blocked()
     .unwrap();
     // Before 0.8s (16 ticks), Atlas has not detonated yet.
     step_ticks(&mut w, 15);
-    assert_eq!(w.basic_attack_interval(&w.entities[1], 0.), base_interval);
+    assert_eq!(w.basic_attack_interval(1, 0.), base_interval);
 
     // After 0.8s detonation, hero 2 is debuffed, hero 4 blocked it.
     step_ticks(&mut w, 2);
-    assert!(w.basic_attack_interval(&w.entities[1], 0.) >= base_interval * 2);
-    assert_eq!(w.basic_attack_interval(&w.entities[3], 0.), base_interval);
+    assert!(w.basic_attack_interval(1, 0.) >= base_interval * 2);
+    assert_eq!(w.basic_attack_interval(3, 0.), base_interval);
 
     // WP damage from hero 2 is reduced by 30%.
     let mut events = Vec::new();
@@ -280,7 +280,12 @@ fn boots_actives_travel_passive_journey_combat_cd_war_treads_and_teleport_boots(
     let travel = w.purchase(1, BasicItem::TravelBoots).unwrap().granted;
     assert_eq!(w.entities[0].item_stats.boot_speed, 0.3);
     assert_eq!(
-        crate::items::actives::extra_move_speed(&w.entities[0], &w.shop, w.tick),
+        crate::items::actives::extra_move_speed(
+            &w.entities[0],
+            w.entities.item_runtime(0),
+            &w.shop,
+            w.tick
+        ),
         0.5
     );
     // Enemy hero damage cancels Travel passive for 5s.
@@ -293,12 +298,22 @@ fn boots_actives_travel_passive_journey_combat_cd_war_treads_and_teleport_boots(
         &mut Vec::new(),
     );
     assert_eq!(
-        crate::items::actives::extra_move_speed(&w.entities[0], &w.shop, w.tick),
+        crate::items::actives::extra_move_speed(
+            &w.entities[0],
+            w.entities.item_runtime(0),
+            &w.shop,
+            w.tick
+        ),
         0.0
     );
     w.tick += 5 * TICK_HZ;
     assert_eq!(
-        crate::items::actives::extra_move_speed(&w.entities[0], &w.shop, w.tick),
+        crate::items::actives::extra_move_speed(
+            &w.entities[0],
+            w.entities.item_runtime(0),
+            &w.shop,
+            w.tick
+        ),
         0.5
     );
 
@@ -374,7 +389,7 @@ fn boots_actives_travel_passive_journey_combat_cd_war_treads_and_teleport_boots(
         },
     )
     .unwrap();
-    assert_eq!(w.entities[tower_idx].status.barrier, 600.);
+    assert_eq!(w.entities.status(tower_idx).barrier, 600.);
     // Move order cancels teleport channel cleanly.
     w.command(
         1,
@@ -385,8 +400,8 @@ fn boots_actives_travel_passive_journey_combat_cd_war_treads_and_teleport_boots(
     )
     .unwrap();
     assert!(
-        w.entities[0]
-            .rt()
+        w.entities
+            .item_runtime(0)
             .is_some_and(|rt| rt.teleport_channel.is_none())
     );
 
@@ -442,20 +457,21 @@ fn capacitor_plate_protector_contract_and_rooks_decree() {
         crate::ecs::score::DamageSchool::Weapon,
         &mut Vec::new(),
     );
-    assert!((w.entities[2].status.barrier - 172.5).abs() < 1e-2);
+    assert!((w.entities.status(2).barrier - 172.5).abs() < 1e-2);
     assert!(
-        w.entities[2]
-            .rt()
+        w.entities
+            .item_runtime(2)
             .is_some_and(|rt| rt.capacitor_ms_bonus == 1.5)
     );
 
     // Upgrade to Rook's Decree: grants (150 + 0.15 * bonus_hp) * 1.15 barrier on 10s cd.
     w.purchase(1, BasicItem::RooksDecree).unwrap();
     w.tick += 15 * TICK_HZ;
-    w.entities[0].cooldown = [0; 3];
+    *w.entities.cooldown_mut(0) = [0; 3];
     w.entities[0].energy = 1000.;
-    w.entities[2].status.barrier = 0.;
-    w.entities[2].status.barrier_until = 0;
+    let s2 = w.entities.status_mut(2);
+    s2.barrier = 0.;
+    s2.barrier_until = 0;
     w.command(
         1,
         Command::Cast {
@@ -465,7 +481,7 @@ fn capacitor_plate_protector_contract_and_rooks_decree() {
     )
     .unwrap();
     step_ticks(&mut w, 12);
-    let expected = (150. + 0.15 * w.entities[0].bonus_hp) * 1.15;
+    let expected = (150. + 0.15 * w.entities.bonus_hp(0)) * 1.15;
     w.basic_hit(
         1,
         0,
@@ -474,7 +490,7 @@ fn capacitor_plate_protector_contract_and_rooks_decree() {
         crate::ecs::score::DamageSchool::Weapon,
         &mut Vec::new(),
     );
-    assert!((w.entities[2].status.barrier - expected).abs() < 1e-1);
+    assert!((w.entities.status(2).barrier - expected).abs() < 1e-1);
 }
 
 #[test]
@@ -501,11 +517,11 @@ fn shiversteel_and_dragonblood_contract_slows() {
         crate::ecs::score::DamageSchool::Weapon,
         &mut Vec::new(),
     );
-    assert!((w.entities[1].status.slow_factor - 0.65).abs() < 1e-5);
+    assert!((w.entities.status(1).slow_factor - 0.65).abs() < 1e-5);
 
     // Dragonblood Contract has 6s cooldown.
     w.tick += 2 * TICK_HZ;
-    w.entities[1].status.slow_until = 0;
+    w.entities.status_mut(1).slow_until = 0;
     w.basic_hit(
         1,
         0,
@@ -514,7 +530,7 @@ fn shiversteel_and_dragonblood_contract_slows() {
         crate::ecs::score::DamageSchool::Weapon,
         &mut Vec::new(),
     );
-    assert_eq!(w.entities[1].status.slow_until, 0);
+    assert_eq!(w.entities.status(1).slow_until, 0);
 
     // Shiversteel slows on every basic hit with no cooldown + supports active slow.
     w.sell_item(1, dbc.instance).unwrap();
@@ -527,7 +543,7 @@ fn shiversteel_and_dragonblood_contract_slows() {
         crate::ecs::score::DamageSchool::Weapon,
         &mut Vec::new(),
     );
-    assert!((w.entities[1].status.slow_factor - 0.65).abs() < 1e-5);
+    assert!((w.entities.status(1).slow_factor - 0.65).abs() < 1e-5);
     w.tick += 2 * TICK_HZ;
     w.basic_hit(
         1,
@@ -537,9 +553,9 @@ fn shiversteel_and_dragonblood_contract_slows() {
         crate::ecs::score::DamageSchool::Weapon,
         &mut Vec::new(),
     );
-    assert!(w.entities[1].status.slow_until > w.tick);
+    assert!(w.entities.status(1).slow_until > w.tick);
 
-    w.entities[1].status.slow_until = 0;
+    w.entities.status_mut(1).slow_until = 0;
     w.command(
         1,
         Command::ActivateItem {
@@ -548,7 +564,7 @@ fn shiversteel_and_dragonblood_contract_slows() {
         },
     )
     .unwrap();
-    assert!(w.entities[1].status.slow_until > w.tick);
+    assert!(w.entities.status(1).slow_until > w.tick);
 }
 
 #[test]
@@ -625,7 +641,7 @@ fn vision_items_flare_flaregun_contraption_pak_tuff_superscout_and_trap_damage()
         w.vision_devices()
             .any(|v| v.kind == VisionDeviceKind::ScoutTrap && v.revealed)
     );
-    assert!(w.entities[1].status.reveal_until > w.tick);
+    assert!(w.entities.status(1).reveal_until > w.tick);
 
     // Contraption places ScoutTrap on SelfCast and Flare at range.
     let contraption = w.purchase(1, BasicItem::Contraption).unwrap().granted;
@@ -753,12 +769,12 @@ fn breaking_point_and_dragons_eye_stacking_decay_and_sale_cleanup() {
         crate::ecs::score::DamageSchool::Weapon,
         &mut Vec::new(),
     );
-    assert_eq!(w.entities[0].rt().unwrap().bp_stacks, 2);
+    assert_eq!(w.entities.item_runtime(0).unwrap().bp_stacks, 2);
     assert!((w.entities[0].stats.weapon - (base_wp + 10.)).abs() < 1e-3);
 
     // Wait 3.0s decay start + 0.4s (decays 2 stacks at 5/sec).
     step_ticks(&mut w, 68);
-    assert_eq!(w.entities[0].rt().unwrap().bp_stacks, 0);
+    assert_eq!(w.entities.item_runtime(0).unwrap().bp_stacks, 0);
     assert!((w.entities[0].stats.weapon - base_wp).abs() < 1e-3);
 
     // Re-stack then sell removes WP bonus cleanly.
@@ -770,9 +786,9 @@ fn breaking_point_and_dragons_eye_stacking_decay_and_sale_cleanup() {
         crate::ecs::score::DamageSchool::Weapon,
         &mut Vec::new(),
     );
-    assert_eq!(w.entities[0].rt().unwrap().bp_stacks, 1);
+    assert_eq!(w.entities.item_runtime(0).unwrap().bp_stacks, 1);
     w.sell_item(1, bp.instance).unwrap();
-    assert_eq!(w.entities[0].rt().unwrap().bp_stacks, 0);
+    assert_eq!(w.entities.item_runtime(0).unwrap().bp_stacks, 0);
     assert!((w.entities[0].stats.weapon - (base_wp - 50.)).abs() < 1e-3);
 
     // Dragon's Eye: +10 CP/sec up to 15 stacks, holds 5s, decays 3/sec.
@@ -789,12 +805,12 @@ fn breaking_point_and_dragons_eye_stacking_decay_and_sale_cleanup() {
             &mut Vec::new(),
         );
     }
-    assert_eq!(w.entities[0].rt().unwrap().de_stacks, 3);
+    assert_eq!(w.entities.item_runtime(0).unwrap().de_stacks, 3);
     assert!((w.entities[0].item_stats.crystal - (base_cp + 30.)).abs() < 1e-3);
 
     // After 5s hold + 1s decay => loses 3 stacks.
     step_ticks(&mut w, 6 * TICK_HZ);
-    assert_eq!(w.entities[0].rt().unwrap().de_stacks, 0);
+    assert_eq!(w.entities.item_runtime(0).unwrap().de_stacks, 0);
     assert!((w.entities[0].item_stats.crystal - base_cp).abs() < 1e-3);
 
     w.hurt(
@@ -805,7 +821,7 @@ fn breaking_point_and_dragons_eye_stacking_decay_and_sale_cleanup() {
         crate::ecs::score::DamageSchool::Crystal,
         &mut Vec::new(),
     );
-    assert_eq!(w.entities[0].rt().unwrap().de_stacks, 1);
+    assert_eq!(w.entities.item_runtime(0).unwrap().de_stacks, 1);
     w.sell_item(1, de.instance).unwrap();
     assert_eq!(w.entities[0].item_stats.crystal, 0.);
 }
@@ -829,8 +845,10 @@ fn aftershock_spellfire_frostburn_and_clockwork_ability_passives() {
     w.purchase(1, BasicItem::Clockwork).unwrap();
 
     // Put slot B & C on 20s cooldown to verify Clockwork 10% cooldown reduction (2s).
-    w.entities[0].cooldown[1] = w.tick + 20 * TICK_HZ;
-    w.entities[0].cooldown[2] = w.tick + 20 * TICK_HZ;
+    let tick = w.tick;
+    let cds = w.entities.cooldown_mut(0);
+    cds[1] = tick + 20 * TICK_HZ;
+    cds[2] = tick + 20 * TICK_HZ;
     w.command(1, Command::Learn(AbilitySlot::A)).unwrap();
     w.entities[0].hp = 1000.;
     w.command(
@@ -844,11 +862,12 @@ fn aftershock_spellfire_frostburn_and_clockwork_ability_passives() {
     step_ticks(&mut w, 12);
 
     // Aftershock should be armed; Frostburn slow & Spellfire Mortal Wounds/burn active; Clockwork refunded 2s.
-    assert!(w.entities[0].rt().unwrap().aftershock_armed_until > w.tick);
-    assert!(w.entities[1].status.slow_until > w.tick);
+    assert!(w.entities.item_runtime(0).unwrap().aftershock_armed_until > w.tick);
+    assert!(w.entities.status(1).slow_until > w.tick);
     // Ringo A applies its own stronger slow; verify Frostburn's exact 25% slow (factor 0.75) on a non-slowing ability hit.
-    w.entities[1].status.slow_until = 0;
-    w.entities[1].status.slow_factor = 1.0;
+    let s1 = w.entities.status_mut(1);
+    s1.slow_until = 0;
+    s1.slow_factor = 1.0;
     w.hurt(
         1,
         0,
@@ -857,11 +876,11 @@ fn aftershock_spellfire_frostburn_and_clockwork_ability_passives() {
         crate::ecs::score::DamageSchool::Crystal,
         &mut Vec::new(),
     );
-    assert!(w.entities[1].status.slow_until > w.tick);
-    assert!((w.entities[1].status.slow_factor - 0.75).abs() < 1e-4);
-    assert!(w.entities[1].rt().unwrap().mortal_wounds_until > w.tick);
-    assert!(w.entities[1].rt().unwrap().spellfire_burn.is_some());
-    assert!(w.entities[0].cooldown[1] <= w.tick + 18 * TICK_HZ);
+    assert!(w.entities.status(1).slow_until > w.tick);
+    assert!((w.entities.status(1).slow_factor - 0.75).abs() < 1e-4);
+    assert!(w.entities.item_runtime(1).unwrap().mortal_wounds_until > w.tick);
+    assert!(w.entities.item_runtime(1).unwrap().spellfire_burn.is_some());
+    assert!(w.entities.cooldown(0)[1] <= w.tick + 18 * TICK_HZ);
 
     // Trigger Aftershock next basic: 10% target max HP (200 crystal damage) + 25% lifesteal (50 HP).
     let hp_before = w.entities[1].hp;
@@ -894,7 +913,7 @@ fn aftershock_spellfire_frostburn_and_clockwork_ability_passives() {
         crate::ecs::score::DamageSchool::Crystal,
         &mut Vec::new(),
     );
-    assert!(w.entities[m_idx].rt().is_none());
+    assert!(w.entities.item_runtime(m_idx).is_none());
 }
 
 #[test]
@@ -916,7 +935,7 @@ fn poisoned_shiv_eve_of_harvest_serpent_mask_mortal_wounds_and_pools() {
         crate::ecs::score::DamageSchool::Weapon,
         &mut Vec::new(),
     );
-    assert!(w.entities[1].rt().is_none()); // hit 1
+    assert!(w.entities.item_runtime(1).is_none()); // hit 1
     w.basic_hit(
         1,
         0,
@@ -925,7 +944,7 @@ fn poisoned_shiv_eve_of_harvest_serpent_mask_mortal_wounds_and_pools() {
         crate::ecs::score::DamageSchool::Weapon,
         &mut Vec::new(),
     );
-    assert!(w.entities[1].rt().unwrap().mortal_wounds_until > w.tick); // hit 2
+    assert!(w.entities.item_runtime(1).unwrap().mortal_wounds_until > w.tick); // hit 2
 
     // Mortal Wounds cuts healing to 67%.
     w.entities[1].hp = 1000.;
@@ -946,7 +965,7 @@ fn poisoned_shiv_eve_of_harvest_serpent_mask_mortal_wounds_and_pools() {
         &mut Vec::new(),
     );
     assert!((w.entities[0].hp - 540.).abs() < 1e-2);
-    assert!((w.entities[0].rt().unwrap().serpent_pool - 300.).abs() < 1e-2);
+    assert!((w.entities.item_runtime(0).unwrap().serpent_pool - 300.).abs() < 1e-2);
 
     // Eve of Harvest: 15% omni + 25% pool (= 40% on crystal ability dmg vs hero).
     w.sell_item(1, mask.instance).unwrap();
@@ -961,7 +980,7 @@ fn poisoned_shiv_eve_of_harvest_serpent_mask_mortal_wounds_and_pools() {
         &mut Vec::new(),
     );
     assert!((w.entities[0].hp - 540.).abs() < 1e-2);
-    assert!((w.entities[0].rt().unwrap().eve_pool - 300.).abs() < 1e-2);
+    assert!((w.entities.item_runtime(0).unwrap().eve_pool - 300.).abs() < 1e-2);
 }
 
 #[test]
@@ -983,7 +1002,7 @@ fn slumbering_husk_seraphic_shell_metal_jacket_and_warmail() {
         crate::ecs::score::DamageSchool::Weapon,
         &mut Vec::new(),
     );
-    assert!(w.entities[0].rt().unwrap().slumbering_fortify_until > w.tick);
+    assert!(w.entities.item_runtime(0).unwrap().slumbering_fortify_until > w.tick);
     let hp_mid = w.entities[0].hp;
     w.hurt_basic(
         2,
@@ -1001,7 +1020,7 @@ fn slumbering_husk_seraphic_shell_metal_jacket_and_warmail() {
     let shroud = w.purchase(1, BasicItem::SeraphicShell).unwrap().granted;
     w.entities[0].stats.shield = 0.;
     w.entities[0].stats.armor = 0.;
-    assert!(w.entities[0].status.blocks_debuffs(w.tick));
+    assert!(w.entities.status(0).blocks_debuffs(w.tick));
     let before = w.entities[0].hp;
     w.hurt(
         2,
@@ -1024,7 +1043,7 @@ fn slumbering_husk_seraphic_shell_metal_jacket_and_warmail() {
     assert_eq!(w.entities[0].hp, before - 100.);
     // After 0.5s window (10 ticks), shield enters 35s cooldown.
     step_ticks(&mut w, 12);
-    assert!(!w.entities[0].status.blocks_debuffs(w.tick));
+    assert!(!w.entities.status(0).blocks_debuffs(w.tick));
     let hp2 = w.entities[0].hp;
     w.hurt(
         2,
@@ -1163,8 +1182,16 @@ fn spellsword_stormcrown_banner_bonesaw_pulseweave_tornado_lifespring_and_minion
             &mut Vec::new(),
         );
     }
-    assert_eq!(w.entities[1].rt().unwrap().armor_shred_stacks, 5);
-    assert!((crate::items::actives::armor_with_shred(&w.entities[1], w.tick) - 50.).abs() < 1e-3);
+    assert_eq!(w.entities.item_runtime(1).unwrap().armor_shred_stacks, 5);
+    assert!(
+        (crate::items::actives::armor_with_shred(
+            &w.entities[1],
+            w.entities.item_runtime(1),
+            w.tick
+        ) - 50.)
+            .abs()
+            < 1e-3
+    );
 
     // Tornado Trigger grants +0.1 MS for 1.2s.
     w.purchase(1, BasicItem::TornadoTrigger).unwrap();
@@ -1176,7 +1203,7 @@ fn spellsword_stormcrown_banner_bonesaw_pulseweave_tornado_lifespring_and_minion
         crate::ecs::score::DamageSchool::Weapon,
         &mut Vec::new(),
     );
-    assert!((w.entities[0].rt().unwrap().tornado_ms_bonus - 0.1).abs() < 1e-5);
+    assert!((w.entities.item_runtime(0).unwrap().tornado_ms_bonus - 0.1).abs() < 1e-5);
 
     // Lifespring heals 1.5% missing HP/sec out of combat (non-stacking with Pulseweave).
     w.purchase(1, BasicItem::Lifespring).unwrap();
@@ -1197,24 +1224,39 @@ fn spellsword_stormcrown_banner_bonesaw_pulseweave_tornado_lifespring_and_minion
         crate::ecs::score::DamageSchool::Weapon,
         &mut Vec::new(),
     );
-    assert!(w.entities[0].rt().unwrap().pulseweave_burst.is_some());
-    assert!(crate::items::actives::extra_move_speed(&w.entities[0], &w.shop, w.tick) >= 2.0);
-    w.entities[1].status.slow_until = 0;
+    assert!(
+        w.entities
+            .item_runtime(0)
+            .unwrap()
+            .pulseweave_burst
+            .is_some()
+    );
+    assert!(
+        crate::items::actives::extra_move_speed(
+            &w.entities[0],
+            w.entities.item_runtime(0),
+            &w.shop,
+            w.tick
+        ) >= 2.0
+    );
+    w.entities.status_mut(1).slow_until = 0;
     let hp_pre_pw = w.entities[1].hp;
     step_ticks(&mut w, 3 * TICK_HZ + 1);
     assert!(w.entities[1].hp < hp_pre_pw - 20.);
-    assert!(w.entities[1].status.slow_until > w.tick);
+    assert!(w.entities.status(1).slow_until > w.tick);
     w.sell_item(1, pw.instance).unwrap();
 
     // Minion's Foot guarantees crit on first basic vs enemy hero after purchase.
     w.purchase(1, BasicItem::MinionsFoot).unwrap();
-    assert!(w.entities[0].rt().unwrap().minions_foot_ready);
+    assert!(w.entities.item_runtime(0).unwrap().minions_foot_ready);
     w.entities[0].stats.range = 6.0;
     w.entities[0].order = Command::Attack(2);
-    w.entities[0].winding = Some((w.tick, 2));
-    w.entities[0].next_attack = w.tick;
+    let tick = w.tick;
+    let clock = w.entities.combat_clock_mut(0);
+    clock.winding = Some((tick, 2));
+    clock.next_attack = tick;
     let _ = w.step();
-    assert!(!w.entities[0].rt().unwrap().minions_foot_ready);
+    assert!(!w.entities.item_runtime(0).unwrap().minions_foot_ready);
 }
 
 #[test]
@@ -1254,11 +1296,9 @@ fn state_digest_determinism_and_healing_flask_cooldown_event() {
     let mut plain = World::new(0, 0);
     step_ticks(&mut plain, 40);
     assert!(
-        plain
-            .entities
-            .iter()
-            .filter(|e| e.kind != Kind::Hero)
-            .all(|e| e.rt().is_none())
+        (0..plain.entities.len())
+            .filter(|&i| plain.entities[i].kind != Kind::Hero)
+            .all(|i| plain.entities.item_runtime(i).is_none())
     );
 }
 
@@ -1412,17 +1452,19 @@ fn all_80_store_items_buy_upgrade_sell_and_clear_stale_runtime() {
         .unwrap()
         .granted;
 
-    rt_check.entities[0].rt_mut().aftershock_armed_until = rt_check.tick + 50;
-    rt_check.entities[0].rt_mut().contract_armed_until = rt_check.tick + 50;
-    rt_check.entities[0].rt_mut().pulseweave_burst = Some(crate::items::actives::PulseweaveBurst {
-        detonate_tick: rt_check.tick + 60,
+    let tick = rt_check.tick;
+    let rt = rt_check.entities.item_runtime_or_insert(0);
+    rt.aftershock_armed_until = tick + 50;
+    rt.contract_armed_until = tick + 50;
+    rt.pulseweave_burst = Some(crate::items::actives::PulseweaveBurst {
+        detonate_tick: tick + 60,
         ms_bonus: 2.0,
     });
-    rt_check.entities[0].rt_mut().teleport_channel = Some(crate::items::actives::TeleportChannel {
+    rt.teleport_channel = Some(crate::items::actives::TeleportChannel {
         target_id: 3,
-        complete_tick: rt_check.tick + 50,
+        complete_tick: tick + 50,
     });
-    rt_check.entities[0].rt_mut().pending_atlas_tick = Some(rt_check.tick + 16);
+    rt.pending_atlas_tick = Some(tick + 16);
     rt_check
         .command(
             1,
@@ -1435,7 +1477,7 @@ fn all_80_store_items_buy_upgrade_sell_and_clear_stale_runtime() {
     for held in [aftershock, contract, pulse, tp, atlas, reflex] {
         rt_check.sell_item(1, held.instance).unwrap();
     }
-    let rt = rt_check.entities[0].rt().unwrap();
+    let rt = rt_check.entities.item_runtime(0).unwrap();
     assert_eq!(rt.aftershock_armed_until, 0);
     assert_eq!(rt.contract_armed_until, 0);
     assert!(rt.pulseweave_burst.is_none());

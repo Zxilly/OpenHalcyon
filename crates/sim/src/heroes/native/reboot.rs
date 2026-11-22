@@ -1,4 +1,5 @@
 use crate::AbilitySlot;
+use crate::Actors;
 use crate::Command;
 use crate::Entity;
 use crate::Event;
@@ -24,49 +25,58 @@ pub(crate) enum Phase {
     Recharging { until: u64 },
 }
 
-impl Entity {
-    pub(crate) fn is_rebooting(&self) -> bool {
-        matches!(self.reboot, Some(Phase::Rebooting { .. }))
-    }
-}
-
 pub(crate) fn on_lethal(
-    actor: &mut Entity,
+    actors: &mut Actors<'_>,
+    index: usize,
     source: u32,
     tick: u64,
     next_id: &mut u32,
     events: &mut Vec<Event>,
 ) -> bool {
+    let actor = &actors[index];
     if actor.type_id != EntityTemplate::Alpha.as_raw() || actor.kind != Kind::Hero {
         return false;
     }
     let cooldown_seconds = cooldown(actor);
-    match actor.reboot {
+    match actors.reboot(index) {
         Some(Phase::Rebooting { .. }) => {
-            actor.reboot = Some(Phase::Recharging {
-                until: tick + cooldown_seconds as u64 * TICK_HZ,
-            });
+            actors.set_reboot(
+                index,
+                Some(Phase::Recharging {
+                    until: tick + cooldown_seconds as u64 * TICK_HZ,
+                }),
+            );
             return false;
         }
         Some(Phase::Recharging { until }) if tick < until => return false,
         _ => {}
     }
-    let level = f32::from(actor.level.clamp(1, 12) - 1);
-    let base_energy = actor.stats.energy + level * actor.stats.growth.energy;
-    actor.hp = 600. + 2000. * level / 11. + 0.65 * (actor.max_energy - base_energy).max(0.);
-    actor.cast = None;
-    actor.winding = None;
-    actor.order = Command::Stop;
-    actor.status = Default::default();
+    let actor_id = {
+        let actor = &mut actors[index];
+        let level = f32::from(actor.level.clamp(1, 12) - 1);
+        let base_energy = actor.stats.energy + level * actor.stats.growth.energy;
+        actor.hp = 600. + 2000. * level / 11. + 0.65 * (actor.max_energy - base_energy).max(0.);
+        actor.order = Command::Stop;
+        actor.id
+    };
+    {
+        let ability = actors.ability_runtime_mut(index);
+        ability.cast = None;
+        ability.status = Default::default();
+    }
+    actors.combat_clock_mut(index).winding = None;
     let instance = *next_id;
     // The reboot and its following cooldown are separate native instances.
     *next_id += 2;
-    actor.reboot = Some(Phase::Rebooting {
-        until: tick + DURATION,
-        instance,
-    });
+    actors.set_reboot(
+        index,
+        Some(Phase::Rebooting {
+            until: tick + DURATION,
+            instance,
+        }),
+    );
     events.push(Event::RebootStarted {
-        actor: actor.id,
+        actor: actor_id,
         source,
         instance,
         cooldown_seconds,
@@ -74,27 +84,40 @@ pub(crate) fn on_lethal(
     true
 }
 
-pub(crate) fn advance(actor: &mut Entity, tick: u64, events: &mut Vec<Event>) -> bool {
-    match actor.reboot {
+pub(crate) fn advance(
+    actors: &mut Actors<'_>,
+    index: usize,
+    tick: u64,
+    events: &mut Vec<Event>,
+) -> bool {
+    match actors.reboot(index) {
         Some(Phase::Rebooting { until, instance }) if tick >= until => {
-            let cooldown_seconds = cooldown(actor);
-            actor.reboot = Some(Phase::Recharging {
-                until: tick + cooldown_seconds as u64 * TICK_HZ,
-            });
-            actor.cooldown[AbilitySlot::A.idx()] = tick;
-            actor.cooldown[AbilitySlot::B.idx()] = tick;
-            actor.hp = actor.max_hp * 0.4;
+            let (actor_id, cooldown_seconds, hp) = {
+                let actor = &mut actors[index];
+                let cooldown_seconds = cooldown(actor);
+                actor.hp = actor.max_hp * 0.4;
+                (actor.id, cooldown_seconds, actor.hp)
+            };
+            actors.set_reboot(
+                index,
+                Some(Phase::Recharging {
+                    until: tick + cooldown_seconds as u64 * TICK_HZ,
+                }),
+            );
+            let cd = actors.cooldown_mut(index);
+            cd[AbilitySlot::A.idx()] = tick;
+            cd[AbilitySlot::B.idx()] = tick;
             events.push(Event::RebootRecovered {
-                actor: actor.id,
+                actor: actor_id,
                 instance: instance + 1,
                 cooldown_seconds,
-                hp: actor.hp,
+                hp,
             });
             true
         }
         Some(Phase::Rebooting { .. }) => true,
         Some(Phase::Recharging { until }) if tick >= until => {
-            actor.reboot = None;
+            actors.set_reboot(index, None);
             false
         }
         _ => false,
@@ -143,11 +166,11 @@ mod tests {
                         .count(),
                     1
                 );
-                assert!(!advance(&mut world.entities[0], DURATION, &mut events));
+                assert!(!advance(&mut world.entities, 0, DURATION, &mut events));
             } else {
-                assert!(advance(&mut world.entities[0], DURATION - 1, &mut events));
-                assert!(world.entities[0].is_rebooting());
-                assert!(advance(&mut world.entities[0], DURATION, &mut events));
+                assert!(advance(&mut world.entities, 0, DURATION - 1, &mut events));
+                assert!(world.entities.is_rebooting(0));
+                assert!(advance(&mut world.entities, 0, DURATION, &mut events));
                 assert!(matches!(
                     events.last(),
                     Some(Event::RebootRecovered {

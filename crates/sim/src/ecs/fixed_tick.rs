@@ -41,8 +41,8 @@ impl DerefMut for StateSlot<'_> {
 struct FixedTick;
 
 #[derive(Resource)]
-struct Frame {
-    state: Box<RoomState>,
+pub(crate) struct Frame {
+    pub(crate) state: Box<RoomState>,
     events: Vec<Event>,
     diagnostics: Option<BotDiagnostics>,
     after_effects: bool,
@@ -75,6 +75,9 @@ impl Room<'static> {
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 ecs.run_schedule(FixedTick)
             }));
+            if outcome.is_ok() {
+                ecs.clear_trackers();
+            }
             (
                 ecs.remove_resource::<Frame>().expect("restored tick state"),
                 outcome,
@@ -107,6 +110,9 @@ fn install(ecs: &mut Ecs) {
             advance,
             crate::ecs::actors::remove_defeated_units.run_if(contested),
             milestones.run_if(milestone_due),
+            bevy_ecs::schedule::ApplyDeferred,
+            crate::ecs::components::sync_actor_replication_components,
+            crate::ecs::components::collect_actor_replication_deltas,
         )
             .chain(),
     );
@@ -194,10 +200,11 @@ mod tests {
                 };
                 actor.stats.range = 2.;
                 actor.hp = 1.;
-                actor.next_attack = 0;
                 let target = 2 - i as u32;
                 actor.order = Command::Attack(target);
-                actor.winding = Some((1, target));
+                let clock = room.entities.combat_clock_mut(i);
+                clock.next_attack = 0;
+                clock.winding = Some((1, target));
             }
             let events = room.step();
             let deaths: Vec<_> = events

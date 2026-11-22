@@ -95,7 +95,7 @@ impl Room<'_> {
             charge: a.duration[r] * TICK_HZ as f32,
             passive: a.passive_decay[r],
             active: a.active_decay[r],
-            heal: a.heal[r] + a.hp_ratio[r] * e.bonus_hp,
+            heal: a.heal[r] + a.hp_ratio[r] * self.entities.bonus_hp(i),
             damage: a.dps.at(r, cp, 0.),
             pierce: e.item_stats.shield_pierce,
             burst: a.detonate.at(r, cp, 0.),
@@ -151,7 +151,7 @@ impl Room<'_> {
                 continue;
             }
             if t.team == f.team && t.kind == Kind::Hero {
-                let s = &mut self.entities[j].status;
+                let s = self.entities.status_mut(j);
                 s.sigil_speed = f.speed;
                 s.sigil_speed_until = self.state.tick + f.speed_ticks;
                 s.sigil_speed_duration = f.speed_ticks;
@@ -283,7 +283,7 @@ mod tests {
         assert!(!w.sigil_sight(1, point));
         assert_eq!(w.entities[0].energy, 120.);
         assert!(w.command(1, cast).is_err());
-        let cooldown = w.entities[0].cooldown[0];
+        let cooldown = w.entities.cooldown(0)[0];
         for t in 5..=24 {
             w.tick = t;
             w.advance_spell_family::<Field>(&mut events);
@@ -301,7 +301,7 @@ mod tests {
         assert_eq!(w.entities[1].hp, 833.);
         assert_eq!(w.entities[2].hp, 555.);
         assert_eq!(w.entities[mi].hp, hp - 46.);
-        assert_eq!(w.entities[0].cooldown[0], cooldown);
+        assert_eq!(w.entities.cooldown(0)[0], cooldown);
         assert_eq!(w.entities[0].energy, 120.);
         assert!(w.entities.spells::<Field>().next().is_none());
         assert!(!w.sigil_sight(0, point));

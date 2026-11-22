@@ -86,6 +86,7 @@ impl Room<'_> {
     }
     pub(crate) fn gift_of_fire(&mut self, i: usize, j: usize, r: usize, events: &mut Vec<Event>) {
         let a = self.abilities.fire.as_ref().unwrap();
+        let bonus_hp = self.entities.bonus_hp(i);
         let caster = &self.entities[i];
         let (src, team, cp, pierce) = (
             caster.id,
@@ -93,7 +94,7 @@ impl Room<'_> {
             caster.item_stats.crystal,
             caster.item_stats.shield_pierce,
         );
-        let burst = a.burst.at(r, cp, 0.) + caster.bonus_hp * a.bonus_hp[r];
+        let burst = a.burst.at(r, cp, 0.) + bonus_hp * a.bonus_hp[r];
         let pos = self.entities[j].position;
         let period = (TICK_HZ as f32 / a.hz[r]).round().max(1.) as u64;
         let heal = Pulse {
@@ -118,25 +119,33 @@ impl Room<'_> {
         let radius = a.radius[r];
         let slow = 1. - a.slow[r];
         let slow_end = self.tick + (a.slow_time[r] * TICK_HZ as f32).round() as u64;
-        self.entities[i].next_attack = self.tick;
+        self.entities.combat_clock_mut(i).next_attack = self.tick;
         self.heal(src, j, burst, events);
         self.entities.refresh_fire(heal);
         for idx in 0..self.entities.len() {
-            let t = &mut self.entities[idx];
-            if t.hp <= 0.
-                || t.status.blocks_debuffs(self.state.tick)
-                || t.team == team
-                || !matches!(t.kind, Kind::Hero | Kind::Minion | Kind::Neutral)
-                || t.position.dist(pos) > radius
-                || !self.state.layout.clear(pos, t.position)
+            let (target, hp, t_team, kind, t_pos) = {
+                let t = &self.entities[idx];
+                (t.id, t.hp, t.team, t.kind, t.position)
+            };
+            if hp <= 0.
+                || self.entities.status(idx).blocks_debuffs(self.state.tick)
+                || t_team == team
+                || !matches!(kind, Kind::Hero | Kind::Minion | Kind::Neutral)
+                || t_pos.dist(pos) > radius
+                || !self.state.layout.clear(pos, t_pos)
             {
                 continue;
             }
-            if i == j && !t.status.blocks_movement_impairment(self.state.tick) {
-                t.status.slow_factor = slow;
-                t.status.slow_until = slow_end;
+            if i == j
+                && !self
+                    .entities
+                    .status(idx)
+                    .blocks_movement_impairment(self.state.tick)
+            {
+                let status = self.entities.status_mut(idx);
+                status.slow_factor = slow;
+                status.slow_until = slow_end;
             }
-            let target = t.id;
             self.entities.refresh_fire(Pulse { target, ..burn });
         }
     }
@@ -262,7 +271,7 @@ mod tests {
         w.entities[0].energy = 500.;
         w.entities[0].skill_points = 2;
         w.entities[0].item_stats.crystal = 20.;
-        w.entities[0].next_attack = 90;
+        w.entities.combat_clock_mut(0).next_attack = 90;
         w.command(1, Command::Learn(AbilitySlot::A)).unwrap();
         w.command(1, Command::Learn(AbilitySlot::B)).unwrap();
         let gift = w.decide(0);
@@ -278,10 +287,10 @@ mod tests {
         let mut events = vec![];
         w.advance_cast(0, &mut events);
         assert_eq!(w.entities[0].hp, 846.);
-        assert_eq!(w.entities[0].next_attack, 4);
+        assert_eq!(w.entities.combat_clock(0).next_attack, 4);
         assert!(w.has_arcane_fire(2, 1));
         assert!(!w.has_arcane_fire(2, 3));
-        assert_eq!(w.entities[1].status.slow_until, 22);
+        assert_eq!(w.entities.status(1).slow_until, 22);
         assert!(!w.has_arcane_fire(4, 1));
         for t in 5..=64 {
             w.tick = t;

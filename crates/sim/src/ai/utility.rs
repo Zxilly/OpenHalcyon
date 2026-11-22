@@ -844,14 +844,16 @@ impl Room<'_> {
         let hp_ratio = (hero.hp / hero.max_hp.max(1.0)).clamp(0.0, 1.0);
         let missing_hp = 1.0 - hp_ratio;
         let ally_missing = 1.0 - threat.lowest_ally_hp_ratio;
-        let has_cc_debuff = hero.status.slow_until > self.tick
-            || hero.status.bulwark_slow_until > self.tick
-            || hero.status.water_slow_until > self.tick
-            || hero.status.root_until > self.tick
-            || hero.status.silence_until > self.tick;
-        let can_activate_item = !hero.is_rebooting()
-            && hero.status.silence_until <= self.tick
-            && hero.status.stun_until <= self.tick;
+        let hero_status = self.entities.status(caster);
+        let hero_rt = self.entities.item_runtime(caster);
+        let has_cc_debuff = hero_status.slow_until > self.tick
+            || hero_status.bulwark_slow_until > self.tick
+            || hero_status.water_slow_until > self.tick
+            || hero_status.root_until > self.tick
+            || hero_status.silence_until > self.tick;
+        let can_activate_item = !self.entities.is_rebooting(caster)
+            && hero_status.silence_until <= self.tick
+            && hero_status.stun_until <= self.tick;
 
         // 1. ARAL Healing Flask starter slot.
         if self.flask_available(caster)
@@ -885,7 +887,7 @@ impl Room<'_> {
                         .item_stats
                         .reflex_ready
                         .is_none_or(|until| self.tick >= until)
-                        && hero.status.silence_until <= self.tick;
+                        && hero_status.silence_until <= self.tick;
                     let s = if !ready || threat.nearby_enemy_heroes == 0 {
                         0.0
                     } else {
@@ -915,7 +917,7 @@ impl Room<'_> {
                 }
                 BasicItem::Crucible => {
                     let ready = can_activate_item
-                        && hero.rt().is_none_or(|rt| self.tick >= rt.crucible_ready);
+                        && hero_rt.is_none_or(|rt| self.tick >= rt.crucible_ready);
                     let s = if !ready || threat.nearby_enemy_heroes == 0 {
                         0.0
                     } else {
@@ -931,7 +933,7 @@ impl Room<'_> {
                 }
                 BasicItem::FountainOfRenewal => {
                     let ready = can_activate_item
-                        && hero.rt().is_none_or(|rt| self.tick >= rt.fountain_ready);
+                        && hero_rt.is_none_or(|rt| self.tick >= rt.fountain_ready);
                     let team_need = ally_missing.max(missing_hp);
                     let s = if !ready || (threat.nearby_enemy_heroes == 0 && team_need < 0.45) {
                         0.0
@@ -983,7 +985,7 @@ impl Room<'_> {
                 }
                 BasicItem::WarTreads => {
                     let ready = can_activate_item
-                        && hero.rt().is_none_or(|rt| self.tick >= rt.war_treads_ready);
+                        && hero_rt.is_none_or(|rt| self.tick >= rt.war_treads_ready);
                     let s = if !ready {
                         0.0
                     } else if mode == MacroMode::Retreat && threat.nearby_enemy_heroes > 0 {
@@ -1001,7 +1003,7 @@ impl Room<'_> {
                 }
                 BasicItem::AtlasPauldron => {
                     let ready =
-                        can_activate_item && hero.rt().is_none_or(|rt| self.tick >= rt.atlas_ready);
+                        can_activate_item && hero_rt.is_none_or(|rt| self.tick >= rt.atlas_ready);
                     let s = if ready && threat.enemy_heroes_in_attack_range > 0 {
                         clamp01(
                             0.55 + 0.25
@@ -1019,7 +1021,7 @@ impl Room<'_> {
                 }
                 BasicItem::Shiversteel => {
                     let ready = can_activate_item
-                        && hero.rt().is_none_or(|rt| self.tick >= rt.shiversteel_ready);
+                        && hero_rt.is_none_or(|rt| self.tick >= rt.shiversteel_ready);
                     let s = if ready
                         && threat.enemy_heroes_in_attack_range > 0
                         && mode != MacroMode::Retreat
@@ -1348,7 +1350,7 @@ mod tests {
             });
         }
         w.entities[0].hp = w.entities[0].max_hp * 0.25;
-        w.entities[0].status.slow_until = w.tick + 10;
+        w.entities.status_mut(0).slow_until = w.tick + 10;
         w.entities[1].position = w.entities[0].position;
 
         let threat = ThreatAssessment {

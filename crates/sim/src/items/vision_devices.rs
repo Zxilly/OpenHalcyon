@@ -194,9 +194,10 @@ impl Room<'_> {
             }
         }
         for idx in 0..self.entities.len() {
-            let e = &mut self.entities[idx];
+            let e = &self.entities[idx];
             if e.team != team && e.hp > 0. && e.position.dist(center) <= radius {
-                e.status.reveal_until = e.status.reveal_until.max(until);
+                let s = self.entities.status_mut(idx);
+                s.reveal_until = s.reveal_until.max(until);
             }
         }
     }
@@ -246,7 +247,7 @@ impl Room<'_> {
         {
             return Err("vision deployment unavailable");
         }
-        if crate::items::actives::is_item_silenced(&self.entities[i], self.state.tick) {
+        if crate::items::actives::is_item_silenced(self.entities.item_runtime(i), self.state.tick) {
             return Err("items silenced");
         }
         let hero = &self.entities[i];
@@ -354,7 +355,7 @@ impl Room<'_> {
                 let c = if let Some(c) = self.state.vision_charges.get_mut(i) {
                     c
                 } else {
-                    &mut self.entities[i].rt_mut().scout_cam_charges
+                    &mut self.entities.item_runtime_or_insert(i).scout_cam_charges
                 };
                 c.recharge_with_period(tick, period);
                 if c.spent >= max_charges {
@@ -373,7 +374,9 @@ impl Room<'_> {
                 let on_cd = if let Some(c) = self.state.vision_charges.get(i) {
                     c.trap_ready > tick
                 } else {
-                    self.entities[i].rt().is_some_and(|rt| rt.trap_ready > tick)
+                    self.entities
+                        .item_runtime(i)
+                        .is_some_and(|rt| rt.trap_ready > tick)
                 };
                 if on_cd {
                     return Err("trap cooldown");
@@ -392,7 +395,8 @@ impl Room<'_> {
                 if let Some(c) = self.state.vision_charges.get_mut(i) {
                     c.trap_ready = tick + vision_rules.cooldown;
                 } else {
-                    hero.rt_mut().trap_ready = tick + vision_rules.cooldown;
+                    self.entities.item_runtime_or_insert(i).trap_ready =
+                        tick + vision_rules.cooldown;
                 }
             }
             VisionDeviceKind::Flare => unreachable!(),
@@ -426,19 +430,20 @@ impl Room<'_> {
         let revealed = self.tick < v.born + self.shop.vision.stealth
             || v.revealed
             || self.sees_stealth(e.team, v.point);
+        let clock = self.entities.combat_clock(i);
         if v.kind != VisionDeviceKind::ScoutCam
             || v.team == e.team
             || !revealed
             || e.position.dist(v.point) > e.stats.range
             || !self.sees_position(e.team, v.point)
-            || e.status.stun_until > self.tick
-            || e.winding.is_some()
-            || e.next_attack > self.tick
+            || self.entities.status(i).stun_until > self.tick
+            || clock.winding.is_some()
+            || clock.next_attack > self.tick
         {
             return Err("cannot hit scout cam");
         }
-        let interval = self.basic_attack_interval(e, 0.);
-        self.entities[i].next_attack = self.tick + interval;
+        let interval = self.basic_attack_interval(i, 0.);
+        self.entities.combat_clock_mut(i).next_attack = self.tick + interval;
         let handle = self.vision_device_ids[j];
         let max_hits = 5u8.saturating_add(v.extra_hits);
         if v.hits + 1 >= max_hits {
@@ -513,7 +518,7 @@ type DetonationLog = std::sync::Arc<std::sync::Mutex<Vec<DetonatedTrap>>>;
 fn step_devices(
     In((tick, rules, detonations)): In<(u64, Rules, DetonationLog)>,
     mut devices: Query<(Handle, &mut VisionDevice)>,
-    mut actors: Query<&mut Entity>,
+    mut actors: Query<(&Entity, &mut crate::ecs::components::ActorAbilityRuntime)>,
     mut commands: Commands,
 ) {
     for (handle, mut device) in &mut devices {
@@ -538,10 +543,10 @@ fn step_devices(
                 };
                 if let Some(due) = device.detonate {
                     if tick >= due {
-                        for mut actor in &mut actors {
-                            if in_range(&actor, rules.blast) && !actor.status.blocks_debuffs(tick) {
-                                actor.status.reveal_until =
-                                    actor.status.reveal_until.max(tick + rules.reveal);
+                        for (actor, mut rt) in &mut actors {
+                            if in_range(actor, rules.blast) && !rt.status.blocks_debuffs(tick) {
+                                rt.status.reveal_until =
+                                    rt.status.reveal_until.max(tick + rules.reveal);
                             }
                         }
                         detonations.lock().unwrap().push(DetonatedTrap {
@@ -552,7 +557,9 @@ fn step_devices(
                         commands.entity(handle).despawn();
                     }
                 } else if tick >= device.born + rules.arm
-                    && actors.iter().any(|actor| in_range(actor, rules.trigger))
+                    && actors
+                        .iter()
+                        .any(|(actor, _)| in_range(actor, rules.trigger))
                 {
                     device.detonate = Some(tick + rules.detonate);
                 }
@@ -683,8 +690,8 @@ mod tests {
         w.tick = 66;
         w.advance_devices();
         assert!(w.vision_devices().len() == 0);
-        assert_eq!(w.entities[enemy].status.reveal_until, 166);
-        assert_eq!(w.entities[0].status.reveal_until, 0);
+        assert_eq!(w.entities.status(enemy).reveal_until, 166);
+        assert_eq!(w.entities.status(0).reveal_until, 0);
     }
 
     #[test]

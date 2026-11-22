@@ -91,14 +91,19 @@ impl Room<'_> {
             }
             let amount = crate::items::shop::mitigated(damage, t.stats.shield, pierce);
             if self.has_arcane_fire(t.id, source)
-                && !t.status.blocks_movement_impairment(self.state.tick)
+                && !self
+                    .entities
+                    .status(j)
+                    .blocks_movement_impairment(self.state.tick)
             {
-                let t = &mut self.entities[j];
-                t.status.stun_until = t.status.stun_until.max(stun_end);
-                t.winding = None;
-                t.cast = None;
-                t.status.channel = 0;
-                t.status.channel_until = 0;
+                let tick = self.state.tick;
+                let rt = self.entities.ability_runtime_mut(j);
+                rt.status.stun_until = rt.status.stun_until.max(stun_end);
+                rt.cast = None;
+                rt.status.channel = 0;
+                rt.status.channel_until = 0;
+                let _ = tick;
+                self.entities.combat_clock_mut(j).winding = None;
             }
             self.hurt(source, team, j, amount, DamageSchool::Crystal, events);
         }
@@ -176,7 +181,7 @@ mod tests {
         let energy = w.entities[0].energy;
         w.command(1, cast(AbilitySlot::C)).unwrap();
         assert_eq!(w.entities[0].energy, energy - 140.);
-        assert_eq!(w.entities[0].cooldown[2], 2004);
+        assert_eq!(w.entities.cooldown(0)[2], 2004);
         let mut events = vec![];
         w.hurt(2, 1, 0, 100., DamageSchool::Crystal, &mut events);
         assert_eq!(w.entities[0].hp, 4950.);
@@ -207,11 +212,11 @@ mod tests {
             })
             .collect();
         assert_eq!(impacts, [2, 4]);
-        assert_eq!(w.entities[1].status.stun_until, 76);
-        assert_eq!(w.entities[3].status.stun_until, 0);
+        assert_eq!(w.entities.status(1).stun_until, 76);
+        assert_eq!(w.entities.status(3).stun_until, 0);
         assert!(w.command(1, cast(AbilitySlot::C)).is_err());
 
-        w.entities[0].cooldown[2] = 0;
+        w.entities.cooldown_mut(0)[2] = 0;
         w.entities[0].energy = 1000.;
         w.command(1, cast(AbilitySlot::C)).unwrap();
         assert_eq!(w.entities[0].energy, 810.);

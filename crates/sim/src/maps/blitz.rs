@@ -446,24 +446,21 @@ impl Room<'_> {
             .as_mut()
             .and_then(|b| b.talents[seat].take());
         if let Some(old) = prev {
+            *self.entities.bonus_hp_mut(i) = (self.entities.bonus_hp(i) - old.hp_bonus).max(0.0);
             let h = &mut self.entities[i];
             h.stats.weapon = (h.stats.weapon - old.weapon_bonus).max(0.0);
             h.item_stats.crystal = (h.item_stats.crystal - old.crystal_bonus).max(0.0);
             h.stats.armor = (h.stats.armor - old.armor_bonus).max(0.0);
             h.stats.shield = (h.stats.shield - old.shield_bonus).max(0.0);
-            h.bonus_hp = (h.bonus_hp - old.hp_bonus).max(0.0);
             h.max_hp = (h.max_hp - old.hp_bonus).max(1.0);
             h.hp = h.hp.min(h.max_hp);
         }
         // Clear any modeled or HeroKit talent state first, then re-apply if the active slot resolves.
-        {
-            let h = &mut self.entities[i];
-            h.long_shot = None;
-            h.mobile_bulwark_bonus = None;
-            h.speed_loader = None;
-            if let Some(k) = h.hero_kit.as_deref_mut() {
-                k.talent = None;
-            }
+        self.entities.set_long_shot(i, None);
+        self.entities.set_mobile_bulwark(i, None);
+        self.entities.set_speed_loader(i, None);
+        if let Some(k) = self.entities.hero_kit_mut(i) {
+            k.talent = None;
         }
         if slot == BlitzTalentSlot::NoTalent {
             return Ok(());
@@ -511,12 +508,12 @@ impl Room<'_> {
             },
             BlitzTalentSlot::NoTalent => unreachable!(),
         };
+        *self.entities.bonus_hp_mut(i) += applied.hp_bonus;
         let h = &mut self.entities[i];
         h.stats.weapon += applied.weapon_bonus;
         h.item_stats.crystal += applied.crystal_bonus;
         h.stats.armor += applied.armor_bonus;
         h.stats.shield += applied.shield_bonus;
-        h.bonus_hp += applied.hp_bonus;
         h.max_hp += applied.hp_bonus;
         if h.hp > 0.0 {
             h.hp = (h.hp + applied.hp_bonus).min(h.max_hp);
@@ -944,16 +941,15 @@ mod tests {
         let baron_wp_before = w.entities[2].weapon_power();
         w.equip_blitz_talent(1, BlitzTalentSlot::Slot0, 5, Some(&data))
             .unwrap();
-        assert!(w.entities[0].long_shot.is_some());
+        assert!(w.entities.long_shot(0).is_some());
         w.equip_blitz_talent(2, BlitzTalentSlot::Slot1, 10, Some(&data))
             .unwrap();
-        assert!(w.entities[1].mobile_bulwark_bonus.is_some());
+        assert!(w.entities.mobile_bulwark(1).is_some());
         w.equip_blitz_talent(3, BlitzTalentSlot::Slot1, 10, Some(&data))
             .unwrap();
         assert_eq!(
-            w.entities[2]
-                .hero_kit
-                .as_deref()
+            w.entities
+                .hero_kit(2)
                 .and_then(|k| k.talent.as_ref())
                 .map(|t| (t.id.as_str(), t.level.get())),
             Some(("Talent_Baron_EndlessMortars", 10))

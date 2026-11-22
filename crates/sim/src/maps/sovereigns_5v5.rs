@@ -907,21 +907,23 @@ impl Room<'_> {
         if state.map_5v5.is_none() {
             return Err("recall requires 5v5 mode");
         }
-        let e = &mut self.entities[i];
-        if e.hp <= 0. {
+        if self.entities[i].hp <= 0. {
             return Err("dead");
         }
-        if e.status.stun_until > tick || e.status.root_until > tick || e.status.silence_until > tick
         {
-            return Err("crowd controlled");
+            let status = self.entities.status(i);
+            if status.stun_until > tick || status.root_until > tick || status.silence_until > tick {
+                return Err("crowd controlled");
+            }
         }
+        let e = &mut self.entities[i];
         let seat = usize::try_from(e.id - 1).map_err(|_| "not a hero")?;
         if seat >= 10 {
             return Err("not a hero");
         }
         e.order = Command::Stop;
-        e.winding = None;
-        e.cast = None;
+        self.entities.combat_clock_mut(i).winding = None;
+        *self.entities.cast_mut(i) = None;
         let map = state.map_5v5.as_mut().unwrap();
         map.heroes[seat].recall = Some(RecallState {
             started_tick: tick,
@@ -1146,18 +1148,15 @@ impl Room<'_> {
         if seat >= 10 || map.heroes[seat].weapon_treant_until <= self.tick {
             return;
         }
-        let target = &mut self.entities[target_idx];
-        if !target.status.blocks_movement_impairment(self.state.tick) {
-            target.status.slow_until = target
-                .status
-                .slow_until
-                .max(self.state.tick + WEAPON_TREANT_SLOW_TICKS);
-            target.status.slow_factor =
-                if target.status.slow_until > self.state.tick && target.status.slow_factor > 0. {
-                    target.status.slow_factor.min(WEAPON_TREANT_SLOW_FACTOR)
-                } else {
-                    WEAPON_TREANT_SLOW_FACTOR
-                };
+        let tick = self.state.tick;
+        let status = self.entities.status_mut(target_idx);
+        if !status.blocks_movement_impairment(tick) {
+            status.slow_until = status.slow_until.max(tick + WEAPON_TREANT_SLOW_TICKS);
+            status.slow_factor = if status.slow_until > tick && status.slow_factor > 0. {
+                status.slow_factor.min(WEAPON_TREANT_SLOW_FACTOR)
+            } else {
+                WEAPON_TREANT_SLOW_FACTOR
+            };
         }
     }
 }
@@ -1230,7 +1229,6 @@ impl Room<'_> {
                     .and_then(|s| usize::try_from(s).ok())
                 && seat < 10
             {
-                let hero = &mut self.entities[killer_idx];
                 match EntityTemplate::from_raw(dead_type_id) {
                     Some(EntityTemplate::WeaponTreant) => {
                         map.heroes[seat].weapon_treant_until = tick + TREANT_BUFF_DURATION_TICKS;
@@ -1252,18 +1250,20 @@ impl Room<'_> {
                         let heal_hp = 120. + 15. * f32::from(dead_level);
                         let restore_e = 60. + 5. * f32::from(dead_level);
                         let barrier = 150. + 25. * f32::from(dead_level);
+                        let hero = &mut self.entities[killer_idx];
                         let before = hero.hp;
                         hero.hp = (hero.hp + heal_hp).min(hero.max_hp);
                         hero.energy = (hero.energy + restore_e).min(hero.max_energy);
-                        hero.status.barrier = hero.status.barrier.max(barrier);
-                        hero.status.barrier_until =
-                            hero.status.barrier_until.max(tick + 8 * TICK_HZ);
-                        if hero.hp > before {
+                        let new_hp = hero.hp;
+                        let status = self.entities.status_mut(killer_idx);
+                        status.barrier = status.barrier.max(barrier);
+                        status.barrier_until = status.barrier_until.max(tick + 8 * TICK_HZ);
+                        if new_hp > before {
                             events.push(Event::Heal {
                                 source: dead_id,
                                 target: killer_id,
-                                amount: hero.hp - before,
-                                hp: hero.hp,
+                                amount: new_hp - before,
+                                hp: new_hp,
                             });
                         }
                         events.push(Event::CampBuffApplied {
@@ -1300,13 +1300,13 @@ impl Room<'_> {
                     });
                     if hero.hp > 0. {
                         let barrier = 300. + 40. * f32::from(hero.level.saturating_sub(1));
-                        hero.status.barrier = hero.status.barrier.max(barrier);
-                        hero.status.barrier_until = hero
-                            .status
-                            .barrier_until
-                            .max(tick + GHOSTWING_DURATION_TICKS);
+                        let hero_id = hero.id;
+                        let status = self.entities.status_mut(i);
+                        status.barrier = status.barrier.max(barrier);
+                        status.barrier_until =
+                            status.barrier_until.max(tick + GHOSTWING_DURATION_TICKS);
                         if let Some(seat) =
-                            hero.id.checked_sub(1).and_then(|s| usize::try_from(s).ok())
+                            hero_id.checked_sub(1).and_then(|s| usize::try_from(s).ok())
                             && seat < 10
                         {
                             map.heroes[seat].ghostwing_until = tick + GHOSTWING_DURATION_TICKS;
@@ -1639,9 +1639,8 @@ impl Room<'_> {
                 };
                 if out_of_leash || target_escaped {
                     now_resetting = true;
-                    let e = &mut self.entities[ni];
-                    e.order = Command::Stop;
-                    e.winding = None;
+                    self.entities[ni].order = Command::Stop;
+                    self.entities.combat_clock_mut(ni).winding = None;
                 }
             }
             if now_resetting {
@@ -1683,9 +1682,10 @@ impl Room<'_> {
                 if e.kind != Kind::Hero {
                     continue;
                 }
-                let cc = e.status.stun_until > tick
-                    || e.status.root_until > tick
-                    || e.status.silence_until > tick;
+                let status = self.entities.status(idx);
+                let cc = status.stun_until > tick
+                    || status.root_until > tick
+                    || status.silence_until > tick;
                 (e.id, e.team, e.position, e.hp, cc)
             };
             let Some(seat) = id.checked_sub(1).and_then(|s| usize::try_from(s).ok()) else {
@@ -1710,8 +1710,8 @@ impl Room<'_> {
                     let e = &mut self.entities[idx];
                     e.position = home_pos;
                     e.order = Command::Stop;
-                    e.winding = None;
-                    e.path = Default::default();
+                    self.entities.combat_clock_mut(idx).winding = None;
+                    self.entities.navigation_mut(idx).path = Default::default();
                     if let Some(nav) = &mut self.native_navigation {
                         nav.forget_route(id);
                     }
@@ -1748,9 +1748,9 @@ impl Room<'_> {
                     .iter()
                     .find(|e| e.kind == Kind::Crystal && e.team == 1 - team)
                     .map_or(0, |c| c.id);
-                let e = &mut self.entities[idx];
-                e.status.barrier = 0.;
-                e.status.barrier_until = 0;
+                let status = self.entities.status_mut(idx);
+                status.barrier = 0.;
+                status.barrier_until = 0;
                 self.map_5v5 = Some(map);
                 self.apply_damage(
                     crystal_src,
@@ -1780,22 +1780,25 @@ impl Room<'_> {
                         .last_combat_tick
                         .saturating_add(OOC_DELAY_TICKS)
             {
-                let e = &mut self.entities[idx];
-                let hp_tick = e.max_hp * 0.04 / TICK_HZ as f32;
-                let before = e.hp;
-                e.hp = (e.hp + hp_tick).min(e.max_hp);
-                if tick.is_multiple_of(TICK_HZ) && e.hp > before {
-                    events.push(Event::Heal {
-                        source: id,
-                        target: id,
-                        amount: e.hp - before,
-                        hp: e.hp,
-                    });
-                }
-                e.energy = (e.energy + e.max_energy * 0.03 / TICK_HZ as f32).min(e.max_energy);
-                let target_barrier = 300. + 40. * f32::from(e.level.saturating_sub(1));
-                e.status.barrier = e.status.barrier.max(target_barrier);
-                e.status.barrier_until = map.heroes[seat].ghostwing_until;
+                let target_barrier = {
+                    let e = &mut self.entities[idx];
+                    let hp_tick = e.max_hp * 0.04 / TICK_HZ as f32;
+                    let before = e.hp;
+                    e.hp = (e.hp + hp_tick).min(e.max_hp);
+                    if tick.is_multiple_of(TICK_HZ) && e.hp > before {
+                        events.push(Event::Heal {
+                            source: id,
+                            target: id,
+                            amount: e.hp - before,
+                            hp: e.hp,
+                        });
+                    }
+                    e.energy = (e.energy + e.max_energy * 0.03 / TICK_HZ as f32).min(e.max_energy);
+                    300. + 40. * f32::from(e.level.saturating_sub(1))
+                };
+                let status = self.entities.status_mut(idx);
+                status.barrier = status.barrier.max(target_barrier);
+                status.barrier_until = map.heroes[seat].ghostwing_until;
             }
 
             // River speed boost (`Buff_GameObjectives_River5v5Bonus`).
@@ -2018,14 +2021,15 @@ impl Room<'_> {
                     let dmg = crate::items::shop::mitigated(raw, shield, 0.);
                     if let Some(tj) = self.index(tid) {
                         if matches!(kind, Kind::Hero | Kind::Minion)
-                            && !self.entities[tj].status.blocks_debuffs(tick)
+                            && !self.entities.status(tj).blocks_debuffs(tick)
                         {
-                            self.entities[tj].status.stun_until = self.entities[tj]
+                            let ability = self.entities.ability_runtime_mut(tj);
+                            ability.status.stun_until = ability
                                 .status
                                 .stun_until
                                 .max(tick + BLACKCLAW_STOMP_STUN_TICKS);
-                            self.entities[tj].winding = None;
-                            self.entities[tj].cast = None;
+                            ability.cast = None;
+                            self.entities.combat_clock_mut(tj).winding = None;
                         }
                         self.apply_damage(
                             boss_id,
@@ -2100,7 +2104,7 @@ impl Room<'_> {
                         if self.index(tid).is_some_and(|j| {
                             self.entities[j].hp > 0.
                                 && matches!(self.entities[j].kind, Kind::Hero | Kind::Minion)
-                                && !self.entities[j].status.blocks_debuffs(tick)
+                                && !self.entities.status(j).blocks_debuffs(tick)
                         }) && let Some(map) = self.map_5v5.as_mut()
                         {
                             Self::push_boss_burn(
@@ -2167,7 +2171,7 @@ impl Room<'_> {
                 for (tid, _, tpos, shield) in buffet_targets {
                     let dmg = crate::items::shop::mitigated(raw, shield, 0.);
                     if let Some(tj) = self.index(tid) {
-                        if !self.entities[tj].status.blocks_movement_impairment(tick) {
+                        if !self.entities.status(tj).blocks_movement_impairment(tick) {
                             let d = boss_pos.dist(tpos);
                             let (dx, dy) = if d > 1e-4 {
                                 ((tpos.x - boss_pos.x) / d, (tpos.y - boss_pos.y) / d)
@@ -2191,7 +2195,8 @@ impl Room<'_> {
                                 });
                             }
                             crate::items::actives::apply_slow(
-                                &mut self.entities[tj],
+                                &mut self.entities,
+                                tj,
                                 tick,
                                 GHOSTWING_WING_BUFFET_SLOW_STRENGTH,
                                 GHOSTWING_WING_BUFFET_SLOW_TICKS,
@@ -2264,7 +2269,7 @@ impl Room<'_> {
                         );
                         if self.index(tid).is_some_and(|j| {
                             self.entities[j].hp > 0.
-                                && !self.entities[j].status.blocks_debuffs(tick)
+                                && !self.entities.status(j).blocks_debuffs(tick)
                         }) && let Some(map) = self.map_5v5.as_mut()
                         {
                             Self::push_boss_burn(
@@ -2683,7 +2688,7 @@ mod tests {
         for _ in 0..25 {
             world.step();
         }
-        assert!(world.entities[5].status.slow_until > world.tick);
+        assert!(world.entities.status(5).slow_until > world.tick);
 
         // 2. Crystal Treant -> crystal amp + energy regen.
         let cp = world
@@ -2721,13 +2726,13 @@ mod tests {
         let hi = world.index(heal_id).unwrap();
         world.entities[0].position = world.entities[hi].position;
         world.entities[0].hp = 500.;
-        world.entities[0].status.barrier = 0.;
+        world.entities.status_mut(0).barrier = 0.;
         world.command(1, Command::Attack(heal_id)).unwrap();
         for _ in 0..35 {
             world.step();
         }
         assert!(world.entities[0].hp > 700.);
-        assert!(world.entities[0].status.barrier > 50.);
+        assert!(world.entities.status(0).barrier > 50.);
 
         // 4. Gold Treant -> bonus gold burst (+40 bonus beyond unit bounty).
         let gold_id = world
@@ -2787,7 +2792,7 @@ mod tests {
                 .is_some()
         );
         assert!(
-            world.entities[1].status.barrier >= 250.,
+            world.entities.status(1).barrier >= 250.,
             "team receives Ghostwing barrier"
         );
         // Advance out-of-combat window (6s = 120 ticks) and confirm Ghostwing OOC regen ticks.
@@ -2935,14 +2940,14 @@ mod tests {
         world.entities[0].position = away;
         world.command(1, Command::Recall).unwrap();
         world.step();
-        world.entities[0].status.stun_until = world.tick + 20;
+        world.entities.status_mut(0).stun_until = world.tick + 20;
         let ev_cc = world.step();
         assert!(
             ev_cc
                 .iter()
                 .any(|e| matches!(e, Event::RecallInterrupted { id: 1 }))
         );
-        world.entities[0].status.stun_until = 0;
+        world.entities.status_mut(0).stun_until = 0;
 
         // Spawn stage recharge heals damaged ally, Murder laser kills enemy diving enemy spawn_stage.
         world.entities[0].position = home;
@@ -2957,8 +2962,12 @@ mod tests {
 
         let enemy_home = world.layout.home(&world.entities[5]);
         world.entities[0].position = enemy_home;
-        world.entities[0].status.barrier = 10_000.;
-        world.entities[0].status.barrier_until = world.tick + 200;
+        {
+            let barrier_until = world.tick + 200;
+            let status = world.entities.status_mut(0);
+            status.barrier = 10_000.;
+            status.barrier_until = barrier_until;
+        }
         for _ in 0..5 {
             world.step();
         }
@@ -3093,7 +3102,7 @@ mod tests {
         world.entities[bc_idx].order = Command::Attack(front_hero_id);
         world.step();
         assert!(
-            world.entities[0].status.stun_until > world.tick,
+            world.entities.status(0).stun_until > world.tick,
             "Blackclaw Pit Stomp must stun heroes within 4.5m"
         );
 
@@ -3184,8 +3193,8 @@ mod tests {
             "Wing Buffet must knock hero back from 3.0m (got dist {dist_after})"
         );
         assert!(
-            world.entities[0].status.slow_until > world.tick
-                && world.entities[0].status.slow_factor <= 0.65,
+            world.entities.status(0).slow_until > world.tick
+                && world.entities.status(0).slow_factor <= 0.65,
             "Wing Buffet must slow hero"
         );
         assert!(world.entities[0].hp < hp_before);

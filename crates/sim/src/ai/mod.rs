@@ -127,9 +127,9 @@ impl Room<'_> {
                     return Command::Stop;
                 }
                 if bb.recall_started_tick.is_some()
-                    && e.status.stun_until <= self.tick
-                    && e.status.root_until <= self.tick
-                    && e.status.silence_until <= self.tick
+                    && self.entities.status(i).stun_until <= self.tick
+                    && self.entities.status(i).root_until <= self.tick
+                    && self.entities.status(i).silence_until <= self.tick
                 {
                     return Command::Recall;
                 }
@@ -204,7 +204,8 @@ impl Room<'_> {
                 && !(t.kind == Kind::Hero && t.hp < t.max_hp * 0.18);
             let should_kite = profile.kite_cooldown_margin < u64::MAX
                 && t.kind == Kind::Hero
-                && e.next_attack > self.tick + profile.kite_cooldown_margin
+                && self.entities.combat_clock(i).next_attack
+                    > self.tick + profile.kite_cooldown_margin
                 && e.position.dist(t.position) < e.stats.range * profile.kite_range_ratio;
             if should_dodge_hazard || should_kite {
                 return Command::MoveTo(self.safe_kite_point(e, threat, home));
@@ -335,7 +336,7 @@ impl Room<'_> {
             }
             if e.kind == Kind::Hero
                 && t.kind == Kind::Hero
-                && e.next_attack > self.tick + 4
+                && self.entities.combat_clock(i).next_attack > self.tick + 4
                 && e.position.dist(t.position) < 4.
             {
                 return Command::MoveTo(self.retreat_step(e, home));
@@ -490,8 +491,8 @@ mod tests {
             w.entities[0].energy = 400.0;
             w.entities[0].max_energy = 400.0;
             w.entities[0].hp = w.entities[0].max_hp * 0.50;
-            w.entities[0].status.slow_until = 50;
-            w.entities[0].status.slow_factor = 0.75;
+            w.entities.status_mut(0).slow_until = 50;
+            w.entities.status_mut(0).slow_factor = 0.75;
             w.entities[0].gold = 5000;
             w.shop.enable_all_store_for_test();
             w.purchase(1, BasicItem::Aegis).unwrap();
@@ -685,7 +686,7 @@ mod tests {
             }
             w.entities[0].position = Position { x: -12.0, y: 0.0 };
             w.entities[0].stats.range = 6.0;
-            w.entities[0].next_attack = w.tick + 8;
+            w.entities.combat_clock_mut(0).next_attack = w.tick + 8;
             w.entities[1].position = Position { x: -8.5, y: 0.0 };
             w
         };
@@ -706,7 +707,7 @@ mod tests {
             }
             w.entities[0].position = Position { x: -12.0, y: 0.0 };
             w.entities[0].stats.range = 6.0;
-            w.entities[0].next_attack = 0;
+            w.entities.combat_clock_mut(0).next_attack = 0;
             w.entities[1].position = Position { x: -8.5, y: 0.0 };
             w.entities
                 .spawn_spell(crate::heroes::native::lorelai::Water::test_hazard_at(
@@ -796,7 +797,7 @@ mod tests {
             w.entities[0].gold = 5000;
             w.purchase(1, BasicItem::Aegis).unwrap();
             w.entities[0].hp = w.entities[0].max_hp * 0.25;
-            w.entities[0].status.slow_until = 200;
+            w.entities.status_mut(0).slow_until = 200;
             w.entities[0].position = Position { x: 17.0, y: 0.0 };
             w.entities[1].position = Position { x: 20.0, y: 0.0 };
             w.entities[3].position = Position { x: 20.5, y: 0.5 };

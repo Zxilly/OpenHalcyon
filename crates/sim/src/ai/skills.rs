@@ -30,7 +30,7 @@ impl Room<'_> {
         use halcyon_data::BotDifficultyExt;
 
         let hero = &self.entities[caster];
-        if hero.status.silence_until > self.tick {
+        if self.entities.status(caster).silence_until > self.tick {
             return None;
         }
         let profile = self.effective_bot_difficulty(caster).behavior_profile();
@@ -98,16 +98,16 @@ impl Room<'_> {
         let mut best_cast: Option<(f32, u8, Command)> = None;
         for classified in &kit.primary {
             let slot = classified.slot;
-            let kit_recast = hero
-                .hero_kit
-                .as_deref()
+            let kit_recast = self
+                .entities
+                .hero_kit(caster)
                 .is_some_and(|k| self.tick < k.recast_until[slot.idx()]);
             let allow_lvl1_ult = slot == AbilitySlot::C
                 && self.hero_kit_enabled()
                 && crate::heroes::kits::kit_spec(hero.type_id)
                     .is_some_and(|s| s.ult_from_level_one);
             if (hero.ability_ranks[slot.idx()] == 0 && !allow_lvl1_ult)
-                || (hero.cooldown[slot.idx()] > self.tick && !kit_recast)
+                || (self.entities.cooldown(caster)[slot.idx()] > self.tick && !kit_recast)
             {
                 continue;
             }
@@ -137,18 +137,22 @@ impl Room<'_> {
                     || classified.roles.contains(AbilityRole::Poke)
                     || classified.roles.contains(AbilityRole::Engage))
             {
-                let chaining_cooldown = hero
-                    .cooldown
+                let chaining_cooldown = self
+                    .entities
+                    .cooldown(caster)
                     .iter()
                     .enumerate()
                     .any(|(idx, &cd)| idx != slot.idx() && cd > self.tick);
-                let enemy_cc = enemy.is_some_and(|e| {
-                    e.status.stun_until > self.tick
-                        || e.status.root_until > self.tick
-                        || e.status.slow_until > self.tick
-                        || e.status.bulwark_slow_until > self.tick
-                        || e.status.water_slow_until > self.tick
-                });
+                let enemy_cc = enemy
+                    .and_then(|e| self.entities.iter().position(|u| u.id == e.id))
+                    .map(|idx| self.entities.status(idx))
+                    .is_some_and(|st| {
+                        st.stun_until > self.tick
+                            || st.root_until > self.tick
+                            || st.slow_until > self.tick
+                            || st.bulwark_slow_until > self.tick
+                            || st.water_slow_until > self.tick
+                    });
                 if chaining_cooldown || enemy_cc {
                     score = (score + profile.combo_chain_bonus).clamp(0.0, 1.25);
                 }
