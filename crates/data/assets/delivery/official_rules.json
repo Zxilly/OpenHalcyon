@@ -61,6 +61,12 @@
     },
     "hero_respawn": "No 5v5 death-timer table was published. 4.0's 0/24/60 at 0/12/24 minutes is the 3v3 timer only."
   },
+  "viola_basic_attack": {
+    "base_damage": 70,
+    "damage_per_level": 5.5,
+    "crystal_ratio": 0.4,
+    "sources": ["https://www.vainglorygame.com/news/update-4-9-hero-item-balance-changes/", "https://www.vainglorygame.com/news/update-4-11-hero-balance-changes/"]
+  },
   "patch_413_ability_deltas": {
     "url": "https://www.vainglorygame.com/news/update-413-hero-balance-changes/",
     "note": "Full rank tables were not republished. Wiki copies still show Ringo weapon 71-130; 4.13 and the client both say 74-140. Do not backfill cooldowns from those wikis.",

@@ -2152,11 +2152,17 @@ impl Room<'_> {
                         } else {
                             1.
                         };
-                        let raw = if kit_atk.damage_amp == 0. {
-                            (eff_wp * multiplier + bonus) * buff_mult
-                        } else {
-                            (eff_wp * multiplier + bonus) * buff_mult * (1. + kit_atk.damage_amp)
-                        };
+                        let perk_damage =
+                            if basic_crystal && e.type_id == EntityTemplate::Viola.as_raw() {
+                                self.abilities
+                                    .viola_basic_attack
+                                    .at(self.entities.level(i), e.item_stats.crystal)
+                            } else {
+                                0.
+                            };
+                        let raw = (eff_wp * multiplier + bonus + perk_damage)
+                            * buff_mult
+                            * (1. + kit_atk.damage_amp);
                         let dmg = if basic_crystal {
                             crate::items::shop::mitigated(
                                 raw,
@@ -2543,6 +2549,60 @@ mod tests {
 
         assert_eq!(world.entities.position(0), origin);
         assert_eq!(world.entities.combat_clock(0).winding, Some((4, 2)));
+    }
+
+    #[test]
+    fn viola_basic_attack_scales_with_level_and_crystal_power() {
+        let data = halcyon_data::GameData::builtin();
+        for (level, with_crystal, expected_raw) in [
+            (1, false, 70.),
+            (12, false, 130.5),
+            (1, true, 76.),
+            (12, true, 136.5),
+        ] {
+            let mut world = World::from_data(132, 2, data).unwrap();
+            world.assign_teams(&[0, 1]).unwrap();
+            world.enable_builtin_hero_kits();
+            world.select_hero(0, "Viola", data).unwrap();
+            if level == 12 {
+                world.award_mode_pace(0, 10_000.);
+            }
+            assert_eq!(world.entities.level(0), level);
+            let source = world.entities[0].id;
+            let target = world.entities[1].id;
+            if with_crystal {
+                world.entities.set_gold(0, 10_000);
+                world
+                    .purchase(source, crate::BasicItem::CrystalBit)
+                    .unwrap();
+            }
+            world.entities[0].bot = false;
+            world.entities[1].bot = false;
+            world.entities[1].stats.armor = 0.;
+            world.entities[1].stats.shield = 100.;
+            world.entities.set_position(0, Position { x: 24., y: 0. });
+            world.entities.set_position(1, Position { x: 25., y: 0. });
+            world.command(source, Command::Attack(target)).unwrap();
+
+            let (amount, school) = (0..100)
+                .find_map(|_| {
+                    world.step().into_iter().find_map(|event| match event {
+                        Event::Combat(CombatEvent::Damage {
+                            source: attacker,
+                            target: victim,
+                            amount,
+                            presentation: Some(presentation),
+                            ..
+                        }) if attacker == source && victim == target => {
+                            Some((amount, presentation.school))
+                        }
+                        _ => None,
+                    })
+                })
+                .expect("Viola's first basic attack should damage the target");
+            assert_eq!(school, DamageSchool::Crystal);
+            assert!((amount - expected_raw * 0.5).abs() < 0.001, "{amount}");
+        }
     }
 
     #[test]

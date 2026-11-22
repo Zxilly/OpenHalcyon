@@ -275,6 +275,31 @@ impl ExtraCast {
         })
     }
 }
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+pub(crate) struct LevelScaledDamage {
+    base_damage: f32,
+    damage_per_level: f32,
+    crystal_ratio: f32,
+}
+
+impl LevelScaledDamage {
+    const VIOLA: Self = Self {
+        base_damage: 70.,
+        damage_per_level: 5.5,
+        crystal_ratio: 0.4,
+    };
+
+    fn is_default_viola(&self) -> bool {
+        *self == Self::VIOLA
+    }
+
+    pub(crate) fn at(self, level: u8, crystal: f32) -> f32 {
+        self.base_damage
+            + self.damage_per_level * f32::from(level.saturating_sub(1))
+            + self.crystal_ratio * crystal
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct AbilityBook {
     extra_casts: [ExtraCast; Skill::Waterwall as usize + 1],
@@ -317,6 +342,9 @@ pub(crate) struct AbilityBook {
     strike_dmg: f32,
     strike_hits: u8,
     chakram_weapon_ratio: f32,
+    // Preserve the existing state digest schema for the canonical rules.
+    #[serde(skip_serializing_if = "LevelScaledDamage::is_default_viola")]
+    pub(crate) viola_basic_attack: LevelScaledDamage,
     pub(crate) karas_basic_crystal_ratio: f32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) hero_kits: Option<crate::heroes::engine::HeroKitBook>,
@@ -373,6 +401,7 @@ impl Default for AbilityBook {
             strike_dmg: 200.,
             strike_hits: 3,
             chakram_weapon_ratio: 0.8,
+            viola_basic_attack: LevelScaledDamage::VIOLA,
             karas_basic_crystal_ratio: 0.6,
             hero_kits: None,
         }
@@ -466,6 +495,13 @@ impl AbilityBook {
             twirl,
             hellfire,
             chakram_weapon_ratio: num("Idris", "B_weapon_ratio")?,
+            viola_basic_attack: data
+                .official_rules
+                .get("viola_basic_attack")
+                .map(LevelScaledDamage::deserialize)
+                .transpose()
+                .map_err(|error| error.to_string())?
+                .unwrap_or(LevelScaledDamage::VIOLA),
             karas_basic_crystal_ratio: num("Karas", "basic_crystal_ratio").unwrap_or(0.6),
             gift_cd: five("Adagio", "cooldown_s")?,
             gift_hp: num("Adagio", "burst_heal_health_ratio")?,

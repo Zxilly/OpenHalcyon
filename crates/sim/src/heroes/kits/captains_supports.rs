@@ -2012,7 +2012,9 @@ static VIOLA_VARIANTS: &[AbilityVariantSpec] = &[
 
 pub(super) static VIOLA: HeroKitSpec = HeroKitSpec::new(
     T::Viola,
-    HeroicPerkSpec::new("Perk__Viola").on_attack(viola_perk_attack),
+    HeroicPerkSpec::new("Perk__Viola")
+        .crystal_aa()
+        .on_attack(viola_perk_attack),
     slot(T::Viola, S::A, CastTargeting::TargetAllyOrSelf)
         .with_range(ValueSpec::var("Range", [11.0; 5]))
         .with_cost(ValueSpec::var(
