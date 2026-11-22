@@ -68,6 +68,49 @@ fn prepare_hero_matchup(spec: &HeroKitSpec, seed: u64) -> (World, u32, u32, u32)
     (w, hid, aid, eid)
 }
 
+#[test]
+fn baron_rocket_launcher_uses_distinct_primary_and_splash_weapon_ratios() {
+    let data = GameData::builtin();
+    let mut world = World::from_data(77, 6, data).unwrap();
+    world.assign_teams(&[0, 1, 1, 0, 0, 1]).unwrap();
+    world.enable_builtin_hero_kits();
+    world.select_hero(0, "Baron", data).unwrap();
+    for (index, x, y) in [(0, 24., 0.), (1, 25., 0.), (2, 25., 1.)] {
+        world.entities[index].bot = false;
+        world.entities.set_position(index, Position { x, y });
+    }
+    world.entities[1].stats.armor = 50.;
+    world.entities[2].stats.armor = 0.;
+    let weapon_power = world.entities[0].stats.weapon;
+    let source = world.entities[0].id;
+    let target = world.entities[1].id;
+    let nearby = world.entities[2].id;
+    world.command(source, Command::Attack(target)).unwrap();
+
+    let mut primary = Vec::new();
+    let mut splash = Vec::new();
+    for event in step_ticks(&mut world, 15) {
+        if let Event::Combat(CombatEvent::Damage {
+            source: attacker,
+            target: victim,
+            amount,
+            ..
+        }) = event
+            && attacker == source
+        {
+            if victim == target {
+                primary.push(amount);
+            } else if victim == nearby {
+                splash.push(amount);
+            }
+        }
+    }
+    assert_eq!(primary.len(), 1);
+    assert_eq!(splash.len(), 1);
+    assert!((primary[0] - weapon_power * 1.25 / 1.5).abs() < 0.001);
+    assert!((splash[0] - weapon_power * 0.9).abs() < 0.001);
+}
+
 fn pick_target(
     targeting: CastTargeting,
     enemy_id: u32,

@@ -172,12 +172,12 @@ pub(super) static ANKA: HeroKitSpec = HeroKitSpec::new(
 fn baron_on_basic_attack(
     ctx: &mut HeroKitContext<'_, '_>,
     target_idx: usize,
-    base: f32,
+    _base: f32,
     _crit: bool,
 ) -> (f32, DamageSchool) {
     ctx.reduce_slot_cd(AbilitySlot::B, 1.5);
     let tpos = ctx.room.entities.position(target_idx);
-    let splash = base * 0.3;
+    let splash = ctx.eval_inputs().wp * 0.9;
     for j in ctx.enemies_in_radius(tpos, 2.2, false) {
         if j != target_idx {
             let m = if ctx.room.entities[j].kind == Kind::Hero {
@@ -188,7 +188,7 @@ fn baron_on_basic_attack(
             ctx.deal_damage(j, splash * m, DamageSchool::Weapon, 0.0, false);
         }
     }
-    (base * 0.3, DamageSchool::Weapon)
+    (0.0, DamageSchool::Weapon)
 }
 
 fn baron_b_cast(
@@ -249,7 +249,9 @@ static BARON_C_EFFS: &[PrimitiveEffect] = &[PrimitiveEffect::delayed_blast(
 
 pub(super) static BARON: HeroKitSpec = HeroKitSpec::new(
     T::Baron,
-    HeroicPerkSpec::new("Rocket Launcher").on_attack(baron_on_basic_attack),
+    HeroicPerkSpec::new("Rocket Launcher")
+        .on_attack(baron_on_basic_attack)
+        .with_aa_mult(1.25),
     slot(T::Baron, S::A, CastTargeting::GroundPoint)
         .with_startup(ValueSpec::constant(0.2))
         .with_range(ValueSpec::var_cp("Range", [8.0; 5], 0.015))
