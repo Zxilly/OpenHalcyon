@@ -1,8 +1,39 @@
 use crate::{LobbyState, expiry_in};
-use axum::http::uri::Authority;
+use axum::{
+    http::{HeaderValue, StatusCode, header, uri::Authority},
+    response::{IntoResponse, Response},
+};
 use halcyon_platform::{LobbyPhase, PlayerProfile};
 use serde::Serialize;
 use uuid::Uuid;
+
+/// Compact JSON HTTP response guaranteed to have no trailing newline or ASCII whitespace.
+///
+/// CE 4.13.4 parses JSON responses in a `while (*cursor) parse_next` loop; any
+/// trailing `\n` or whitespace causes a null value dispatch and loops `"Unable to connect"`.
+pub(crate) struct CompactJson<T>(pub T);
+
+impl<T: Serialize> IntoResponse for CompactJson<T> {
+    fn into_response(self) -> Response {
+        match serde_json::to_vec(&self.0) {
+            Ok(bytes) => {
+                debug_assert!(
+                    !bytes.ends_with(b"\n") && !bytes.last().is_some_and(u8::is_ascii_whitespace),
+                    "compact JSON payload must not end with trailing whitespace"
+                );
+                (
+                    [(
+                        header::CONTENT_TYPE,
+                        HeaderValue::from_static("application/json"),
+                    )],
+                    bytes,
+                )
+                    .into_response()
+            }
+            Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        }
+    }
+}
 
 #[derive(Default, Serialize)]
 pub(crate) struct Empty {}
@@ -187,5 +218,25 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[tokio::test]
+    async fn compact_json_emits_no_trailing_newline_or_whitespace() {
+        let response = CompactJson(Success { success: true }).into_response();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok()),
+            Some("application/json")
+        );
+        let body = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        assert!(!body.is_empty());
+        assert!(!body.ends_with(b"\n"));
+        assert!(!body.last().is_some_and(u8::is_ascii_whitespace));
+        assert_eq!(&body[..], br#"{"success":true}"#);
     }
 }

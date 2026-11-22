@@ -1,4 +1,20 @@
 //! Compatibility layer for the Android Community Edition platform protocol.
+//!
+//! ## Transport & TLS compatibility boundary
+//!
+//! `halcyon-ce-platform` exposes transport-agnostic [`axum::Router`] instances
+//! ([`Platform::bootstrap`], [`Platform::rpc`], [`Platform::notifications`], and
+//! [`Platform::public_api_with_rate_limit`]) and configures **no** TLS listener,
+//! protocol-version floor, or cipher-suite filter internally. TLS termination is
+//! owned by the host application (`crates/server/src/application.rs`, which uses
+//! `axum-server` + `rustls` with the `ring` crypto provider and TLS 1.2 enabled).
+//!
+//! Note for strict legacy CE 4.13.4 deployments: `rustls` + `ring` offers TLS 1.3
+//! and TLS 1.2 ECDHE-AEAD cipher suites only and does not implement legacy CBC/SHA1
+//! suites (`TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA` / OpenSSL `ECDHE-RSA-AES128-SHA`).
+//! While `halcyon-ce-platform` places no restriction on TLS negotiation, clients
+//! restricted solely to `ECDHE-RSA-AES128-SHA` require an RSA leaf certificate
+//! and an OpenSSL-capable TLS terminator (`DEFAULT@SECLEVEL=2`).
 pub use halcyon_types::ce::{LobbyState, RpcMethod};
 
 mod auth;
@@ -9,7 +25,10 @@ mod rpc;
 mod social;
 mod store;
 
-pub use auth::{ProviderConfig, ProviderProduct};
+pub use auth::{
+    PLAYER_TAG_HEX_LEN, ProviderConfig, ProviderProduct, TRUNCATED_JWT_WINDOW_BYTES,
+    extract_truncated_jwt_tag, player_truncation_tag,
+};
 pub use catalog::TalentProgress;
 pub use halcyon_platform::{RateLimitConfig, RateLimitErrorBody};
 pub use match_flow::PingSite;
