@@ -1986,6 +1986,10 @@ pub struct ActiveStealth {
     pub speed_bonus: f32,
 }
 
+pub(crate) const MISTRAL_SPEED_PER_STACK: f32 = 0.4;
+
+const MISTRAL_SPEED_STACK_CAP: usize = 3;
+
 /// Sparse boxed state on `Entity::hero_kit` (`Option<Box<HeroKitState>>`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub(crate) struct HeroKitState {
@@ -2000,6 +2004,8 @@ pub(crate) struct HeroKitState {
     pub charge_regen_at: [u64; 3],
     pub marks: BTreeMap<u8, MarkInstance>,
     pub buffs: Vec<TimedBuff>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub mistral_stacks_until: Vec<u64>,
     pub fortified_health: f32,
     pub fortified_until: u64,
     pub unstoppable_until: u64,
@@ -2051,6 +2057,7 @@ impl HeroKitState {
             && self.charge_regen_at == [0; 3]
             && self.marks.is_empty()
             && self.buffs.is_empty()
+            && self.mistral_stacks_until.is_empty()
             && self.fortified_health == 0.0
             && self.fortified_until == 0
             && self.unstoppable_until == 0

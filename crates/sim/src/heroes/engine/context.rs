@@ -2011,6 +2011,13 @@ impl Room<'_> {
             }
         }
         if let Some(k) = kit {
+            b.move_speed_flat += k
+                .mistral_stacks_until
+                .iter()
+                .filter(|&&until| self.tick < until)
+                .count()
+                .min(super::MISTRAL_SPEED_STACK_CAP) as f32
+                * super::MISTRAL_SPEED_PER_STACK;
             for buff in &k.buffs {
                 if self.tick < buff.until {
                     apply_stat_to_bonus(&mut b, buff.stat, buff.amount);
@@ -2116,6 +2123,7 @@ impl Room<'_> {
             }
             if let Some(k) = self.entities.hero_kit_mut(i) {
                 k.buffs.retain(|b| b.until > tick);
+                k.mistral_stacks_until.retain(|until| tick < *until);
                 k.marks.retain(|_, m| m.until > tick);
                 if is_stopped {
                     k.stationary_ticks = k.stationary_ticks.saturating_add(1);
@@ -3040,6 +3048,7 @@ impl Room<'_> {
         k.recast_target = [0; 3];
         k.step_stage = [0; 3];
         k.buffs.retain(|b| b.until >= tick + TICK_HZ * 600);
+        k.mistral_stacks_until.clear();
         if crate::heroes::kits::kit_spec(type_id).is_some_and(|s| s.hero_id == "Ishtar")
             && let Some(m) = k.marks.get_mut(&marks::ISHTAR_INDOMITABLE)
         {

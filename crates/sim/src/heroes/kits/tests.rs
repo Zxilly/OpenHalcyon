@@ -2927,3 +2927,88 @@ fn karas_one_cast_grants_point_four_movement_speed_for_five_seconds() {
     step_ticks(&mut world, 1);
     assert_eq!(world.kit_bonus_stats(0).move_speed_flat, 0.);
 }
+
+#[test]
+fn karas_mistral_layers_expire_independently_and_allow_a_later_cast() {
+    let spec = kit_spec_by_hero_id("Karas").unwrap();
+    let (mut world, source, _, _) = prepare_hero_matchup(spec, 367);
+    for slot in [AbilitySlot::A, AbilitySlot::B, AbilitySlot::C] {
+        world.command(source, Command::Learn(slot)).unwrap();
+    }
+
+    fn cast(world: &mut World, source: u32, slot: AbilitySlot) {
+        let target = if slot == AbilitySlot::C {
+            CastTarget::SelfCast
+        } else {
+            let position = world.entities.position(0);
+            CastTarget::Point(Position {
+                x: position.x + 1.5,
+                y: position.y,
+            })
+        };
+        world
+            .command(source, Command::Cast { slot, target })
+            .unwrap();
+        step_ticks(world, 12);
+    }
+
+    fn move_one_tick(world: &mut World, source: u32) -> f32 {
+        let previous = world.entities.position(0);
+        world
+            .command(
+                source,
+                Command::MoveTo(Position {
+                    x: previous.x + 4.,
+                    y: previous.y,
+                }),
+            )
+            .unwrap();
+        step_ticks(world, 1);
+        world.command(source, Command::Stop).unwrap();
+        previous.dist(world.entities.position(0))
+    }
+
+    let baseline_step = move_one_tick(&mut world, source);
+    let bonus = |world: &mut World, expected: f32| {
+        assert!((world.kit_bonus_stats(0).move_speed_flat - expected).abs() < 0.001);
+        let moved = move_one_tick(world, source);
+        assert!((moved - baseline_step - expected / crate::TICK_HZ as f32).abs() < 0.001);
+    };
+
+    for (slot, expected) in [
+        (AbilitySlot::A, 0.4),
+        (AbilitySlot::B, 0.8),
+        (AbilitySlot::C, 1.2),
+    ] {
+        cast(&mut world, source, slot);
+        bonus(&mut world, expected);
+    }
+    let [first, second, third] = world.entities.hero_kit(0).unwrap().mistral_stacks_until[..]
+    else {
+        panic!("expected three active layers")
+    };
+    assert!(first < second && second < third);
+
+    // Reset A to exercise a fourth pulse above the movement cap in the simulator.
+    world.entities.cooldown_mut(0)[AbilitySlot::A.idx()] = 0;
+    cast(&mut world, source, AbilitySlot::A);
+    bonus(&mut world, 1.2);
+    let [a, b, c, fourth] = world.entities.hero_kit(0).unwrap().mistral_stacks_until[..] else {
+        panic!("expected four active pulses")
+    };
+    assert_eq!((a, b, c), (first, second, third));
+    assert!(third < fourth);
+
+    for (until, expected) in [(first, 1.2), (second, 0.8), (third, 0.4), (fourth, 0.)] {
+        while world.tick < until {
+            world.step();
+        }
+        bonus(&mut world, expected);
+    }
+
+    while world.tick < world.entities.cooldown(0)[AbilitySlot::A.idx()] {
+        world.step();
+    }
+    cast(&mut world, source, AbilitySlot::A);
+    bonus(&mut world, 0.4);
+}

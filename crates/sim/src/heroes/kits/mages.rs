@@ -347,7 +347,8 @@ fn karas_on_ability_cast(
     _r: u8,
     _t: CastTarget,
 ) {
-    ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, 0.4, 5.0);
+    let expires = ctx.tick + 5 * TICK_HZ;
+    ctx.kit_or_insert().mistral_stacks_until.push(expires);
 }
 
 fn karas_on_basic_attack(
