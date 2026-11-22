@@ -23,7 +23,7 @@ pub(crate) fn publish(room: &mut Room, event: &Event) {
     };
     let Some(hero) = source
         .checked_sub(1)
-        .and_then(|i| room.world.entities.get(i as usize))
+        .and_then(|i| room.world.entities.get_view(i as usize))
         .filter(|actor| actor.id == source && actor.type_id == EntityTemplate::Gwen.as_raw())
     else {
         return;
@@ -175,7 +175,7 @@ mod tests {
         let shared = rooms.room(id).unwrap();
         let mut room = shared.lock().unwrap();
         room.world.entities[0].type_id = EntityTemplate::Gwen.as_raw();
-        let mut caster = messages::spawn(&room.world.entities[0], &room.picks, None);
+        let mut caster = messages::spawn(room.world.entities.view(0), &room.picks, None);
         caster.body[745] = 16;
         let mut streams = Vec::new();
         for seat in room.seats.iter_mut().take(5) {

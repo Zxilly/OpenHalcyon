@@ -300,7 +300,7 @@ fn encode_sale(world: &World, sale: &halcyon_sim::ItemSale, wire_actor: u32) -> 
 }
 
 pub(crate) fn sell(room: &mut Room, seat: usize, actor: u32, instance: u32) -> Batch {
-    let Some(entity) = room.world.entities.get(seat) else {
+    let Some(entity) = room.world.entities.get_view(seat) else {
         return Vec::new();
     };
     let entity_id = entity.id;
@@ -463,10 +463,10 @@ impl Room {
             let Some((id, batch)) = action(&self.world, event) else {
                 continue;
             };
-            let Some(entity) = self.world.entities.iter().find(|e| e.id == id) else {
+            let Some(entity) = self.world.entities.iter_views().find(|e| e.id == id) else {
                 continue;
             };
-            if matches!(event, Event::ReflexExpired { .. }) && entity.hp <= 0. {
+            if matches!(event, Event::ReflexExpired { .. }) && entity.hp() <= 0. {
                 continue;
             }
             for (i, (seat, viewer)) in self.seats.iter().zip(&self.world.entities).enumerate() {
@@ -489,7 +489,7 @@ impl Room {
                         ))
                     || !stream_ready
                     || !self.visible[usize::from(team)].contains(&id)
-                    || !self.world.visible(team, entity)
+                    || !self.world.visible(team, &entity)
                 {
                     continue;
                 }

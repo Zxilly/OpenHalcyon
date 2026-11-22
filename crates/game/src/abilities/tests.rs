@@ -64,8 +64,10 @@ async fn learns_once_and_only_confirms_the_registered_caster_after_release() {
     }
     room.phase(crate::RoomPhase::Running);
     room.world.entities[0].type_id = IDRIS;
-    room.world.entities[0].skill_points = 2;
-    room.world.entities[0].position = Position { x: 8.0, y: 0.0 };
+    room.world.entities.set_skill_points(0, 2);
+    room.world
+        .entities
+        .set_position(0, Position { x: 8.0, y: 0.0 });
 
     let learn = Message::known(crate::Opcode::RequestUpgradeAbility, [1, 0, 0, 0, 0, 0]);
     let mut body = [0; 14];
@@ -78,7 +80,7 @@ async fn learns_once_and_only_confirms_the_registered_caster_after_release() {
     room.seats[0].world_actor_written = true;
     room.seats[1].world_actor_written = true;
     room.seats[2].world_actor_written = true;
-    let mut declared = messages::spawn(&room.world.entities[0], &[], None);
+    let mut declared = messages::spawn(room.world.entities.view(0), &[], None);
     declared.body[745] = 16;
     for view in &mut room.scene_views[..3] {
         view.declarations(std::slice::from_ref(&declared));
@@ -91,8 +93,8 @@ async fn learns_once_and_only_confirms_the_registered_caster_after_release() {
     let learned = room.receive(0, 0, learn.clone()).unwrap();
     assert_eq!(learned, [learn.clone(), Message::ability_learned(1500, 3)]);
     assert!(room.receive(0, 0, learn).unwrap().is_empty());
-    assert_eq!(room.world.entities[0].skill_points, 1);
-    assert_eq!(room.world.entities[0].ability_ranks, [0, 1, 0]);
+    assert_eq!(room.world.entities.skill_points(0), 1);
+    assert_eq!(room.world.entities.ability_ranks(0), [0, 1, 0]);
     let mut invalid = cast.clone();
     invalid.body[..4].copy_from_slice(&1000f32.to_be_bytes());
     assert!(room.receive(0, 0, invalid).unwrap().is_empty());
@@ -146,7 +148,7 @@ async fn learns_once_and_only_confirms_the_registered_caster_after_release() {
         .command(1, Command::MoveTo(Position { x: 9., y: 0. }))
         .unwrap();
     room.tick();
-    let stopped = room.world.entities[0].position;
+    let stopped = room.world.entities.position(0);
     assert!(stopped.x > 8.);
     assert_eq!(
         room.receive(0, 0, cast.clone()).unwrap().as_slice(),
@@ -202,8 +204,8 @@ async fn learns_once_and_only_confirms_the_registered_caster_after_release() {
     }
     assert!(drain(&mut recipients[0]).is_empty());
 
-    let point = room.world.entities[0].position;
-    room.world.entities[1].position = point;
+    let point = room.world.entities.position(0);
+    room.world.entities.set_position(1, point);
     room.world.command(1, Command::Attack(2)).unwrap();
     for recipient in &mut recipients {
         while recipient.try_recv().is_ok() {}
@@ -236,7 +238,7 @@ async fn learns_once_and_only_confirms_the_registered_caster_after_release() {
     room.visible[0].remove(&2);
     publish(&mut room, &change);
     assert!(drain(&mut recipients[0]).is_empty());
-    let mut target = messages::spawn(&room.world.entities[1], &[], None);
+    let mut target = messages::spawn(room.world.entities.view(1), &[], None);
     target.body[745] = 17;
     room.scene_views[0].declarations(&[target]);
     room.visible[0].insert(2);
@@ -276,12 +278,16 @@ async fn authenticated_amael_learns_and_confirms_the_registered_enemy_kick() {
     let mut room = shared.lock().unwrap();
     room.world.use_aral_lane().unwrap();
     room.world.entities[0].type_id = AMAEL;
-    room.world.entities[0].level = 6;
-    room.world.entities[0].skill_points = 1;
-    room.world.entities[0].energy = 400.;
-    room.world.entities[0].max_energy = 400.;
-    room.world.entities[0].position = Position { x: 20., y: 1. };
-    room.world.entities[1].position = Position { x: 23., y: 5. };
+    room.world.entities.set_level(0, 6);
+    room.world.entities.set_skill_points(0, 1);
+    room.world.entities.set_energy(0, 400.);
+    room.world.entities.set_max_energy(0, 400.);
+    room.world
+        .entities
+        .set_position(0, Position { x: 20., y: 1. });
+    room.world
+        .entities
+        .set_position(1, Position { x: 23., y: 5. });
     let (tx, mut rx) = mpsc::channel(32);
     room.seats[0].peers[0] = Some(Peer {
         generation: 42,
@@ -291,10 +297,10 @@ async fn authenticated_amael_learns_and_confirms_the_registered_enemy_kick() {
     let learn = Message::known(crate::Opcode::RequestUpgradeAbility, [2, 0, 0, 0, 0, 0]);
     assert!(receive(&mut room, 0, 0, learn.clone()).is_empty());
     room.seats[0].world_actor_written = true;
-    let mut hero = messages::spawn(&room.world.entities[0], &room.picks, None);
+    let mut hero = messages::spawn(room.world.entities.view(0), &room.picks, None);
     hero.body[745] = 16;
     let mut target =
-        crate::replication::messages::spawn(&room.world.entities[1], &room.picks, None);
+        crate::replication::messages::spawn(room.world.entities.view(1), &room.picks, None);
     target.body[745] = 17;
     room.scene_views[0].declarations(&[hero]);
     assert_eq!(
@@ -412,26 +418,32 @@ async fn amael_elbow_drop_delivers_owner_release_visible_observer_and_gates_hidd
         let minion_idx = room
             .world
             .entities
-            .iter()
+            .iter_views()
             .rposition(|e| e.kind == Kind::Minion && e.team == 1)
             .unwrap();
         let minion_id = room.world.entities[minion_idx].id;
 
-        room.world.entities[0].level = 6;
-        room.world.entities[0].skill_points = 1;
-        room.world.entities[0].energy = 400.;
-        room.world.entities[0].max_energy = 400.;
-        room.world.entities[0].position = Position { x: 0., y: 0. };
+        room.world.entities.set_level(0, 6);
+        room.world.entities.set_skill_points(0, 1);
+        room.world.entities.set_energy(0, 400.);
+        room.world.entities.set_max_energy(0, 400.);
+        room.world
+            .entities
+            .set_position(0, Position { x: 0., y: 0. });
 
         // Use ally Reim (seat 2) ChillWinds to root primary hero (id=2) via real simulation.
-        room.world.entities[1].max_hp = 2000.;
-        room.world.entities[1].hp = 2000.;
-        room.world.entities[1].position = Position { x: 3., y: 4. };
-        room.world.entities[2].level = 2;
-        room.world.entities[2].skill_points = 1;
-        room.world.entities[2].energy = 400.;
-        room.world.entities[2].max_energy = 400.;
-        room.world.entities[2].position = Position { x: 3., y: 3.5 };
+        room.world.entities.set_max_hp(1, 2000.);
+        room.world.entities.set_hp(1, 2000.);
+        room.world
+            .entities
+            .set_position(1, Position { x: 3., y: 4. });
+        room.world.entities.set_level(2, 2);
+        room.world.entities.set_skill_points(2, 1);
+        room.world.entities.set_energy(2, 400.);
+        room.world.entities.set_max_energy(2, 400.);
+        room.world
+            .entities
+            .set_position(2, Position { x: 3., y: 3.5 });
         room.world
             .command(3, halcyon_sim::Command::Learn(AbilitySlot::B))
             .unwrap();
@@ -447,15 +459,21 @@ async fn amael_elbow_drop_delivers_owner_release_visible_observer_and_gates_hidd
         room.world.step();
 
         // Place secondary visible hero (id=4), hidden hero (id=6), and late minion inside Elbow Drop radius at mid-lane.
-        room.world.entities[3].position = Position { x: 3.5, y: 4.5 };
-        room.world.entities[5].position = Position { x: 4., y: 4. };
+        room.world
+            .entities
+            .set_position(3, Position { x: 3.5, y: 4.5 });
+        room.world
+            .entities
+            .set_position(5, Position { x: 4., y: 4. });
         let minion_idx = room
             .world
             .entities
             .iter()
             .position(|e| e.id == minion_id)
             .unwrap();
-        room.world.entities[minion_idx].position = Position { x: 2.5, y: 3.5 };
+        room.world
+            .entities
+            .set_position(minion_idx, Position { x: 2.5, y: 3.5 });
 
         let (tx0, rx0) = mpsc::channel(32);
         room.seats[0].peers[0] = Some(Peer {
@@ -488,15 +506,18 @@ async fn amael_elbow_drop_delivers_owner_release_visible_observer_and_gates_hidd
 
         let mut decls = Vec::new();
         for (idx, slot) in [(0usize, 16u8), (1, 17), (3, 18), (5, 19)] {
-            let mut m =
-                crate::replication::messages::spawn(&room.world.entities[idx], &room.picks, None);
+            let mut m = crate::replication::messages::spawn(
+                room.world.entities.view(idx),
+                &room.picks,
+                None,
+            );
             m.body[745] = slot;
             decls.push((idx, m));
         }
         let mut minion_decl = crate::replication::messages::spawn(
             room.world
                 .entities
-                .iter()
+                .iter_views()
                 .find(|e| e.id == minion_id)
                 .unwrap(),
             &room.picks,
@@ -653,21 +674,23 @@ async fn lorelai_learns_three_selectors_and_confirms_only_released_ally_or_point
     room.phase(crate::RoomPhase::Running);
     room.seats[0].world_actor_written = true;
     room.world.entities[0].type_id = LORELAI;
-    room.world.entities[0].level = 10;
-    room.world.entities[0].max_energy = 1000.;
-    room.world.entities[0].energy = 1000.;
-    room.world.entities[0].skill_points = 3;
+    room.world.entities.set_level(0, 10);
+    room.world.entities.set_max_energy(0, 1000.);
+    room.world.entities.set_energy(0, 1000.);
+    room.world.entities.set_skill_points(0, 3);
     let ally = room
         .world
         .entities
-        .iter()
+        .iter_views()
         .skip(1)
         .find(|e| e.kind == Kind::Hero && e.team == room.world.entities[0].team)
         .unwrap()
         .id;
     let position = Position { x: 1., y: 0. };
-    room.world.entities[0].position = position;
-    room.world.entities[(ally - 1) as usize].position = position;
+    room.world.entities.set_position(0, position);
+    room.world
+        .entities
+        .set_position((ally - 1) as usize, position);
     for selector in 0..3 {
         let request = Message::known(
             crate::Opcode::RequestUpgradeAbility,
@@ -692,8 +715,8 @@ async fn lorelai_learns_three_selectors_and_confirms_only_released_ally_or_point
         if selector == 2 {
             // The native report witnessed a base veil away from the earlier pools.
             let dry = Position { x: 9., y: 1. };
-            room.world.entities[0].position = dry;
-            room.world.entities[(ally - 1) as usize].position = dry;
+            room.world.entities.set_position(0, dry);
+            room.world.entities.set_position((ally - 1) as usize, dry);
         }
         let response = room.receive(0, 0, packet.clone()).unwrap();
         if selector < 2 {
@@ -857,7 +880,7 @@ async fn winter_spire_publishes_only_the_registered_visible_witness_form() {
     ];
     publish(&mut room, &events);
     assert!(rx.try_recv().is_err());
-    let mut hero = messages::spawn(&room.world.entities[0], &room.picks, None);
+    let mut hero = messages::spawn(room.world.entities.view(0), &room.picks, None);
     hero.body[745] = 16;
     room.scene_views[1].declarations(&[hero]);
     publish(&mut room, &events);
@@ -900,10 +923,10 @@ async fn chill_winds_sends_the_witnessed_pair_and_a_registered_one_second_root()
     room.world.entities[0].type_id = EntityTemplate::Reim.as_raw();
     let mut streams = Vec::new();
     let mut caster =
-        crate::replication::messages::spawn(&room.world.entities[0], &room.picks, None);
+        crate::replication::messages::spawn(room.world.entities.view(0), &room.picks, None);
     caster.body[745] = 16;
     let mut target =
-        crate::replication::messages::spawn(&room.world.entities[2], &room.picks, None);
+        crate::replication::messages::spawn(room.world.entities.view(2), &room.picks, None);
     target.body[745] = 18;
     for i in 0..3 {
         let (tx, rx) = mpsc::channel(8);
@@ -992,12 +1015,12 @@ async fn solo_hero_bot_successful_learn_reaches_registered_world_peer() {
         tx,
         stalled: watch::channel(false).0,
     });
-    let bot = &mut room.world.entities[3];
-    assert!(bot.bot);
-    bot.type_id = IDRIS;
-    bot.skill_points = 1;
-    bot.ability_ranks = [0; 3];
-    let bot_id = bot.id;
+    let mut bot = room.world.entities.mut_view(3);
+    assert!(bot.entity().bot);
+    bot.entity_mut().type_id = IDRIS;
+    bot.set_skill_points(1);
+    bot.set_ability_ranks([0; 3]);
+    let bot_id = bot.entity().id;
     room.visible[0].insert(bot_id);
     for _ in 0..5 {
         let events = room.world.step();
@@ -1049,15 +1072,15 @@ async fn progression_only_grants_use_rank_gates_and_allow_a_later_retry() {
     }
     room.phase(crate::RoomPhase::Running);
     room.world.entities[0].type_id = IDRIS;
-    room.world.entities[0].level = 5;
-    room.world.entities[0].skill_points = 2;
+    room.world.entities.set_level(0, 5);
+    room.world.entities.set_skill_points(0, 2);
 
     let learn =
         |index| Message::known(crate::Opcode::RequestUpgradeAbility, [index, 0, 0, 0, 0, 0]);
     assert!(room.receive(0, 0, learn(2)).unwrap().is_empty());
-    assert_eq!(room.world.entities[0].skill_points, 2);
+    assert_eq!(room.world.entities.skill_points(0), 2);
     room.world.tick += 1;
-    room.world.entities[0].level = 6;
+    room.world.entities.set_level(0, 6);
     room.visible[1].insert(1);
     assert_eq!(
         room.receive(0, 0, learn(2)).unwrap(),
@@ -1065,7 +1088,7 @@ async fn progression_only_grants_use_rank_gates_and_allow_a_later_retry() {
     );
     assert!(room.receive(0, 0, learn(2)).unwrap().is_empty());
     assert!(room.receive(0, 0, learn(0)).unwrap().is_empty());
-    assert_eq!(room.world.entities[0].skill_points, 1);
+    assert_eq!(room.world.entities.skill_points(0), 1);
     assert!(witnesses[0].try_recv().is_err());
     assert_eq!(
         witnesses[1].try_recv().unwrap().into_records(),
@@ -1091,8 +1114,8 @@ async fn progression_only_grants_use_rank_gates_and_allow_a_later_retry() {
         [learn(0), Message::ability_learned(1500, 0)]
     );
     assert!(witnesses[1].try_recv().is_err());
-    assert_eq!(room.world.entities[0].skill_points, 0);
-    assert_eq!(room.world.entities[0].ability_ranks, [1, 0, 1]);
+    assert_eq!(room.world.entities.skill_points(0), 0);
+    assert_eq!(room.world.entities.ability_ranks(0), [1, 0, 1]);
 }
 
 #[tokio::test]
@@ -1160,8 +1183,12 @@ async fn solo_and_live_5v5_basic_target_changed_emit_modify_basic_attack_target(
             .unwrap();
         let enemy_id = room.world.entities[enemy_idx].id;
         room.phase(crate::RoomPhase::Running);
-        room.world.entities[0].position = Position { x: 0.0, y: 0.0 };
-        room.world.entities[enemy_idx].position = Position { x: 3.0, y: 0.0 };
+        room.world
+            .entities
+            .set_position(0, Position { x: 0.0, y: 0.0 });
+        room.world
+            .entities
+            .set_position(enemy_idx, Position { x: 3.0, y: 0.0 });
         room.visible[0].insert(enemy_id);
         room.world
             .command(hero_id, halcyon_sim::Command::Attack(enemy_id))

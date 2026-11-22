@@ -4,7 +4,7 @@ use halcyon_data::{
     is_valid_hero_basic_projectile,
 };
 use halcyon_protocol::{ProjectileAction, ProjectileFire};
-use halcyon_sim::{Entity, Event, Kind, World};
+use halcyon_sim::{ActorView, Entity, Event, Kind, World};
 
 use super::{Batch, slots::tower_aggro::View};
 use crate::transport::Delivery;
@@ -22,12 +22,12 @@ pub(crate) struct Shot {
     operand: u16,
 }
 
-fn entity_by_id(world: &World, id: u32) -> Option<(usize, &Entity)> {
+fn entity_by_id(world: &World, id: u32) -> Option<(usize, ActorView<'_>)> {
     world
         .entities
         .binary_search_by_key(&id, |e| e.id)
         .ok()
-        .map(|i| (i, &world.entities[i]))
+        .map(|i| (i, world.entities.view(i)))
 }
 
 fn minion_scalar(role: TemplateRole, target: &Entity) -> Option<f32> {
@@ -113,10 +113,10 @@ impl Shot {
         };
         let (_, a) = entity_by_id(world, source)?;
         let (_, b) = entity_by_id(world, target)?;
-        if a.team == b.team || a.hp <= 0. || b.hp <= 0. {
+        if a.team == b.team || a.hp() <= 0. || b.hp() <= 0. {
             return None;
         }
-        let (profile, scalar, operand) = profile(a, b)?;
+        let (profile, scalar, operand) = profile(&a, &b)?;
         Some(Self {
             wire_id: id.checked_add(1499)?,
             source,
@@ -138,7 +138,7 @@ impl Shot {
         };
         let (ai, a) = entity_by_id(world, source)?;
         let (_, b) = entity_by_id(world, target)?;
-        if a.kind != Kind::Hero || a.team == b.team || a.hp <= 0. || b.hp <= 0. {
+        if a.kind != Kind::Hero || a.team == b.team || a.hp() <= 0. || b.hp() <= 0. {
             return None;
         }
         let template = EntityTemplate::from_raw(a.type_id)?;
@@ -406,11 +406,15 @@ mod tests {
             }
         }
         // Higher minion wave levels must still emit tracked 0x040D projectiles.
-        source.level = 3;
-        source.type_id = 288;
-        assert_eq!(profile(&source, hero), Some((MINION_PROFILE, 47., 79)));
-        source.type_id = 289;
-        assert!(profile(&source, hero).is_none());
+        let source_idx = world.entities.gameplay_index(source.id).unwrap();
+        world.entities.set_level(source_idx, 3);
+        world.entities[source_idx].type_id = 288;
+        assert_eq!(
+            profile(&world.entities[source_idx], &world.entities[0]),
+            Some((MINION_PROFILE, 47., 79))
+        );
+        world.entities[source_idx].type_id = 289;
+        assert!(profile(&world.entities[source_idx], &world.entities[0]).is_none());
     }
 
     #[test]

@@ -19,7 +19,7 @@ use crate::replication::{Batch, messages, slots::point_move};
 use crate::{Opcode, Room, RoomPhase};
 use halcyon_data::EntityTemplate;
 use halcyon_protocol::{BuffApplication, BuffPrefix, Message, ce::KnownQueue};
-use halcyon_sim::{Entity, Kind, World};
+use halcyon_sim::{ActorView, Kind, World};
 
 /// Builds the single-channel `solo_opening` (`0x046E`) batch when a 3v3 Fold, Blitz, or ARAL
 /// solo-bots queue uses `ch == 0` solo control loading instead of opening a second stream.
@@ -49,11 +49,11 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Opti
     } else {
         out.extend(aral::spawn::scenery());
         for i in 0..room.world.entities.len() {
-            let e = &room.world.entities[i];
-            if e.hp <= 0.0 {
+            let e = room.world.entities.view(i);
+            if e.hp() <= 0.0 {
                 continue;
             }
-            let visible = room.world.visible(team, e);
+            let visible = room.world.visible(team, &e);
             let show = if initial {
                 matches!(e.kind, Kind::Hero | Kind::Crystal | Kind::Tower) || visible
             } else {
@@ -67,13 +67,13 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Opti
                 out.push(msg);
                 declared = true;
             } else if e.kind == Kind::Hero {
-                let Some(slot) = point_move::aral_slot(e) else {
+                let Some(slot) = point_move::aral_slot(&e) else {
                     continue;
                 };
                 out.push(hero_spawn(room, e, slot, true));
                 declared = true;
                 if initial {
-                    native_cooldown::opening(&mut out, e, halcyon_protocol::ce::NativeMode::Aral);
+                    native_cooldown::opening(&mut out, &e, halcyon_protocol::ce::NativeMode::Aral);
                 }
                 messages::append_inventory(&mut out, &room.world, e);
             } else if let Some(slot) = room.solo_slots.alloc_dynamic(e.id)
@@ -94,7 +94,7 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Opti
 }
 
 /// Generates a 122-byte `EntitySpawn` (`0x03F2`) frame for a Halcyon Fold or Blitz structure.
-pub(crate) fn structure_spawn(world: &World, entity: &Entity) -> Option<Message> {
+pub(crate) fn structure_spawn(world: &World, entity: ActorView<'_>) -> Option<Message> {
     three_lane_structure_spawn(world, entity, ThreeLaneStructureMode::FoldOrBlitz)
 }
 
@@ -165,13 +165,13 @@ pub(crate) fn shopkeeper_opening_buffs() -> Vec<Message> {
 
 /// Builds a compact 122-byte `EntitySpawn` (`0x03F2`) frame with verified CFF0 skin hashes for
 /// every live non-hero unit (minions, jungle camps, miners, Blitz sentries, captured Kraken).
-pub(crate) fn entity_spawn(slot: u8, entity: &Entity) -> Option<Message> {
+pub(crate) fn entity_spawn(slot: u8, entity: ActorView<'_>) -> Option<Message> {
     let template = EntityTemplate::from_raw(entity.type_id)?;
     let skin = non_hero_skin(template)?;
     dynamic_entity_spawn(slot, entity, skin, FIRST_DYNAMIC_SLOT, ACTOR_SLOT_LIMIT)
 }
 
-fn hero_spawn(room: &Room, entity: &Entity, slot: u8, solo: bool) -> Message {
+fn hero_spawn(room: &Room, entity: ActorView<'_>, slot: u8, solo: bool) -> Message {
     let mut body =
         messages::hero_spawn_body(Some(&room.world), entity, &room.picks, room.data.as_deref());
     if solo {
@@ -193,8 +193,8 @@ fn append_opening_with_slot(
     let mut declared = std::collections::HashSet::new();
     batch.extend(scenery(blitz));
     batch.extend(shopkeeper_opening_buffs());
-    for e in &room.world.entities {
-        if e.hp <= 0.0 || team.is_some_and(|side| !room.world.visible(side, e)) {
+    for e in room.world.entities.iter_views() {
+        if e.hp() <= 0.0 || team.is_some_and(|side| !room.world.visible(side, &e)) {
             continue;
         }
         if let Some(structure) = structure_spawn(&room.world, e) {
@@ -203,7 +203,7 @@ fn append_opening_with_slot(
             continue;
         }
         if e.kind == Kind::Hero {
-            if let Some(slot) = hero_slot(e) {
+            if let Some(slot) = hero_slot(&e) {
                 batch.push(hero_spawn(room, e, slot, solo));
                 declared.insert(e.id);
                 messages::append_inventory(batch, &room.world, e);
@@ -243,8 +243,8 @@ pub(crate) fn append_opening(
 ) -> std::collections::HashSet<u32> {
     let mut allocated = Vec::new();
     for i in 0..room.world.entities.len() {
-        let e = &room.world.entities[i];
-        if e.hp <= 0.0 || team.is_some_and(|side| !room.world.visible(side, e)) {
+        let e = room.world.entities.view(i);
+        if e.hp() <= 0.0 || team.is_some_and(|side| !room.world.visible(side, &e)) {
             continue;
         }
         if !matches!(e.kind, Kind::Hero | Kind::Crystal | Kind::Tower)
@@ -276,7 +276,7 @@ pub(crate) fn append_opening_snapshot(
                 if room
                     .world
                     .entities
-                    .iter()
+                    .iter_views()
                     .all(|other| room.solo_slots.assigned_dynamic(other.id) != Some(candidate))
                 {
                     return Some(candidate);
@@ -290,15 +290,15 @@ pub(crate) fn append_opening_snapshot(
 /// Allocates a single live declaration (`0x03F3` for heroes, `0x03F2` for everything else)
 /// on 3v3 Halcyon Fold and Blitz rooms. Never emits `0x03F3` for non-hero actors.
 pub(crate) fn allocate_declaration(room: &mut Room, index: usize, solo: bool) -> Option<Message> {
-    let e = &room.world.entities[index];
-    if e.hp <= 0.0 {
+    let e = room.world.entities.view(index);
+    if e.hp() <= 0.0 {
         return None;
     }
     if let Some(structure) = structure_spawn(&room.world, e) {
         return Some(structure);
     }
     if e.kind == Kind::Hero {
-        return hero_slot(e).map(|slot| hero_spawn(room, e, slot, solo));
+        return hero_slot(&e).map(|slot| hero_spawn(room, e, slot, solo));
     }
     let slot = room.solo_slots.alloc_dynamic(e.id)?;
     entity_spawn(slot, e)
@@ -307,15 +307,15 @@ pub(crate) fn allocate_declaration(room: &mut Room, index: usize, solo: bool) ->
 /// Allocates a single live declaration on `BattleRoyaleBotsSolo` (`use_aral_lane`), keeping all
 /// structures and minions on `0x03F2` and heroes on `0x03F3` slots `16..=21`.
 pub(crate) fn allocate_aral_solo_declaration(room: &mut Room, index: usize) -> Option<Message> {
-    let e = &room.world.entities[index];
-    if e.hp <= 0.0 {
+    let e = room.world.entities.view(index);
+    if e.hp() <= 0.0 {
         return None;
     }
     if let Some(structure) = aral::spawn::structure(&room.world, e) {
         return Some(structure);
     }
     if e.kind == Kind::Hero {
-        return point_move::aral_slot(e).map(|slot| hero_spawn(room, e, slot, true));
+        return point_move::aral_slot(&e).map(|slot| hero_spawn(room, e, slot, true));
     }
     let slot = room.solo_slots.alloc_dynamic(e.id)?;
     entity_spawn(slot, e)

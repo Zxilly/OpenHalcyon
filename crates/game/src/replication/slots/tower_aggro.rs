@@ -3,7 +3,7 @@ use halcyon_data::EntityTemplate;
 use std::collections::HashMap;
 
 use halcyon_protocol::{Message, TowerAggro};
-use halcyon_sim::{Kind, World};
+use halcyon_sim::{ActorView, Kind, World};
 
 use super::{actor_slots, point_move};
 use crate::modes::{aral, scene::solo_bot_paths};
@@ -134,14 +134,14 @@ impl View {
     fn append_lane_path(
         &mut self,
         tick: u64,
-        actor: &halcyon_sim::Entity,
+        actor: ActorView<'_>,
         visible: &impl Fn(u32) -> bool,
         out: &mut Batch,
     ) {
         let Some(&slot) = self.actors.get(&actor.id) else {
             return;
         };
-        if actor.hp <= 0. || !visible(actor.id) {
+        if actor.hp() <= 0. || !visible(actor.id) {
             self.spawn_visibility.remove(&slot);
             self.lane_paths.remove(&slot);
             return;
@@ -175,7 +175,7 @@ impl View {
     }
 
     pub fn append(&mut self, world: &World, visible: impl Fn(u32) -> bool, out: &mut Batch) {
-        for actor in &world.entities {
+        for actor in world.entities.iter_views() {
             if actor.kind == Kind::Minion
                 && EntityTemplate::from_raw(actor.type_id)
                     .is_some_and(|t| t.is_aral_lane_minion() || t.is_solo_lane_minion())
@@ -199,14 +199,15 @@ impl View {
             let Some(&slot) = self.actors.get(&tower.id) else {
                 continue;
             };
-            if tower.hp <= 0. || !visible(tower.id) {
+            if tower.hp() <= 0. || !visible(tower.id) {
                 self.previous.remove(&tower.id);
                 continue;
             }
             let target = tower.attack_target().and_then(|id| {
-                let target =
-                    &world.entities[world.entities.binary_search_by_key(&id, |e| e.id).ok()?];
-                if target.hp <= 0.
+                let target = world
+                    .entities
+                    .view(world.entities.binary_search_by_key(&id, |e| e.id).ok()?);
+                if target.hp() <= 0.
                     || target.team == tower.team
                     || !matches!(target.kind, Kind::Hero | Kind::Minion)
                     || !visible(id)
@@ -272,7 +273,7 @@ impl ObserverScene {
             let Ok(i) = world.entities.binary_search_by_key(&id, |e| e.id) else {
                 return false;
             };
-            let actor = &world.entities[i];
+            let actor = world.entities.view(i);
             let replacement = match self {
                 Self::Aral(slots) => slots.declaration(world, actor, picks, data, 0, fresh_spawns),
                 Self::Solo(slots) => slots.declaration_at(world, actor, picks, data, fresh_spawns),
@@ -320,24 +321,29 @@ mod tests {
         world.use_aral_lane().unwrap();
         let tower = world
             .entities
-            .iter()
+            .iter_views()
             .find(|a| world.aral_structure_slot(a.id) == Some(7))
             .unwrap();
-        let (tid, pos) = (tower.id, tower.position);
-        let hero = world
+        let (tid, pos) = (tower.id, tower.position());
+        let hero_idx = world
             .entities
-            .find_mut(|a| a.kind == Kind::Hero && a.team == 1)
+            .iter()
+            .position(|a| a.kind == Kind::Hero && a.team == 1)
             .unwrap();
+        let hero = world.entities.view(hero_idx);
         let hid = hero.id;
-        hero.position = Position {
-            x: pos.x + 1.,
-            y: pos.y,
-        };
+        world.entities.set_position(
+            hero_idx,
+            Position {
+                x: pos.x + 1.,
+                y: pos.y,
+            },
+        );
         for _ in 0..20 {
             world.step();
             if world
                 .entities
-                .iter()
+                .iter_views()
                 .find(|a| a.id == tid)
                 .unwrap()
                 .attack_target()
@@ -409,7 +415,7 @@ mod tests {
         let mut out = Vec::new();
         let id = loop {
             world.step();
-            if let Some(e) = world.entities.iter().find(|e| {
+            if let Some(e) = world.entities.iter_views().find(|e| {
                 e.kind == Kind::Minion && e.team == 0 && matches!(e.lane_step(), Some((_, None)))
             }) {
                 break e.id;
@@ -421,7 +427,7 @@ mod tests {
         };
         let current = |w: &World| {
             w.entities
-                .iter()
+                .iter_views()
                 .find(|e| e.id == id)
                 .unwrap()
                 .lane_step()
@@ -449,24 +455,34 @@ mod tests {
         view.append(&world, |_| true, &mut out);
         assert_eq!(out, [point_move::destination(22, first)]);
         out.clear();
-        let m = world.entities.iter().find(|e| e.id == id).unwrap().position;
-        let enemy = world
+        let m = world
             .entities
-            .find_mut(|e| e.team == 1 && e.kind == Kind::Hero)
+            .iter_views()
+            .find(|e| e.id == id)
+            .unwrap()
+            .position();
+        let enemy_idx = world
+            .entities
+            .iter()
+            .position(|e| e.team == 1 && e.kind == Kind::Hero)
             .unwrap();
+        let enemy = world.entities.view(enemy_idx);
         let hero = enemy.id;
-        enemy.position = Position {
-            x: m.x + 6.,
-            y: m.y,
-        };
+        world.entities.set_position(
+            enemy_idx,
+            Position {
+                x: m.x + 6.,
+                y: m.y,
+            },
+        );
         for _ in 0..16 {
             world.step();
-            if matches!(world.entities.iter().find(|e|e.id==id).unwrap().lane_step(),Some((_,Some(target))) if target==hero)
+            if matches!(world.entities.iter_views().find(|e|e.id==id).unwrap().lane_step(),Some((_,Some(target))) if target==hero)
             {
                 break;
             }
         }
-        let minion = world.entities.iter().find(|e| e.id == id).unwrap();
+        let minion = world.entities.iter_views().find(|e| e.id == id).unwrap();
         let (point, target) = minion.lane_step().expect("expected pursuit");
         assert_eq!(target, Some(hero));
         view.append(&world, |_| true, &mut out);
@@ -478,13 +494,15 @@ mod tests {
         view.append_lane_path(t, minion, &|_| true, &mut out);
         assert_eq!(out, [point_move::destination(22, point)]);
         out.clear();
-        let mut recycled = minion.clone();
-        recycled.id += 10000;
-        view.declarations(&[declaration(recycled.id, 22)]);
-        view.append_lane_path(t, &recycled, &|_| true, &mut out);
+        let minion_idx = world.entities.gameplay_index(id).unwrap();
+        let recycled_id = id + 10000;
+        world.entities[minion_idx].id = recycled_id;
+        view.declarations(&[declaration(recycled_id, 22)]);
+        view.append_lane_path(t, world.entities.view(minion_idx), &|_| true, &mut out);
         assert_eq!(out, [point_move::destination(22, point)]);
         out.clear();
-        view.append_lane_path(t, minion, &|_| true, &mut out);
+        world.entities[minion_idx].id = id;
+        view.append_lane_path(t, world.entities.view(minion_idx), &|_| true, &mut out);
         assert!(out.is_empty());
     }
 
@@ -495,7 +513,7 @@ mod tests {
         let mut scene = ObserverScene::Aral(Default::default());
         let picks: Vec<_> = world
             .entities
-            .iter()
+            .iter_views()
             .filter(|e| e.kind == Kind::Hero)
             .map(|_| Pick {
                 preferences: Default::default(),
@@ -508,7 +526,7 @@ mod tests {
         let mut batch: Vec<_> = [tower, hero]
             .iter()
             .map(|id| {
-                let e = world.entities.iter().find(|e| e.id == *id).unwrap();
+                let e = world.entities.iter_views().find(|e| e.id == *id).unwrap();
                 messages::spawn(e, &picks, None)
             })
             .collect();

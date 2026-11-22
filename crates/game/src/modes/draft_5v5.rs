@@ -368,9 +368,11 @@ impl Draft5v5 {
                 let team_b = world.entities[target].team;
                 world.entities[seat].team = team_b;
                 world.entities[target].team = team_a;
-                let pos_a = world.entities[seat].position;
-                world.entities[seat].position = world.entities[target].position;
-                world.entities[target].position = pos_a;
+                let pos_a = world.entities.position(seat);
+                world
+                    .entities
+                    .set_position(seat, world.entities.position(target));
+                world.entities.set_position(target, pos_a);
                 self.rebuild_schedule(world);
                 Ok(DraftOutcome {
                     state_changed: true,

@@ -238,9 +238,9 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
         let (mut waiting_for_scene, mut registration, aral_owner) = {
             let state = room.lock().unwrap();
             let solo = ch == 0 && state.solo_scene();
-            let actor = &state.world.entities[seat];
+            let actor = state.world.entities.view(seat);
             let slot = if (ch == 0 && state.legacy_aral()) || solo {
-                state.hero_slot(actor)
+                state.hero_slot(&actor)
             } else {
                 None
             };
@@ -305,7 +305,7 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
                     waiting_for_scene = false;
                 }
                 let dead_reconnect =
-                    opening_scene && registration.is_some() && state.world.entities[seat].hp <= 0.;
+                    opening_scene && registration.is_some() && state.world.entities.hp(seat) <= 0.;
                 if data_header || declared_actor || dead_reconnect {
                     if current_peer {
                         if ch == 0 {
@@ -329,7 +329,7 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
                 let state = room.lock().unwrap();
                 let participants = (0..state.picks.len())
                     .filter_map(|slot| {
-                        let entity = state.world.entities.get(slot)?;
+                        let entity = state.world.entities.get_view(slot)?;
                         let pick = state.picks.get(slot)?;
                         Some(halcyon_protocol::ReplayParticipantSummary {
                             slot: u8::try_from(slot).ok()?,

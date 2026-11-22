@@ -326,7 +326,7 @@ fn karas_on_basic_attack(
 ) -> (f32, DamageSchool) {
     let shroud = ctx.kit().map_or(0, |k| k.counters[1]);
     if shroud > 0 {
-        let r = ctx.room.entities[ctx.caster].ability_ranks[2].max(1);
+        let r = ctx.room.entities.ability_ranks(ctx.caster)[2].max(1);
         let every_hit = ctx.talent_special() == TalentSpecial::KarasDevilsDustAoE;
         let hits = {
             let st = ctx.kit_mut().unwrap();
@@ -337,7 +337,7 @@ fn karas_on_basic_attack(
         if hits {
             let aoe = ctx.dmg3_cp("Ability__Karas__C", r, 1, [225.0, 275.0, 325.0], 0.5)
                 * ctx.talent_dmg_mult(AbilitySlot::C);
-            let center = ctx.room.entities[target_idx].position;
+            let center = ctx.room.entities.position(target_idx);
             for j in ctx.enemies_in_radius(center, 2.5, false) {
                 ctx.deal_damage(j, aoe, DamageSchool::Crystal, 0.0, false);
             }
@@ -413,17 +413,13 @@ fn karas_b_cast(
     let dest = ctx.resolve_target_pos(target, range);
     ctx.move_self(dest);
     let caster_team = ctx.caster_team();
-    let hits: Vec<usize> = ctx
-        .room
-        .entities
-        .iter()
-        .enumerate()
-        .filter_map(|(j, e)| {
-            (e.team != caster_team
-                && e.hp > 0.0
+    let hits: Vec<usize> = (0..ctx.room.entities.len())
+        .filter(|&j| {
+            let e = &ctx.room.entities[j];
+            e.team != caster_team
+                && ctx.room.entities.hp(j) > 0.0
                 && matches!(e.kind, Kind::Hero | Kind::Neutral | Kind::Minion)
-                && crate::combat::line_distance(e.position, origin, dest) <= 2.2)
-                .then_some(j)
+                && crate::combat::line_distance(ctx.room.entities.position(j), origin, dest) <= 2.2
         })
         .collect();
     let mut heroes_hit = 0_u32;
@@ -511,7 +507,7 @@ fn magnus_perk_attack(
         ctx.consume_mark(target_idx, marks::ARCANE_MARK)
     };
     if stacks > 0 {
-        let lvl = f32::from(ctx.room.entities[ctx.caster].level);
+        let lvl = f32::from(ctx.room.entities.level(ctx.caster));
         if sp == TalentSpecial::MagnusHitReducesAllCdr {
             let cdr = ctx.talent_mod("COOLDOWN_ON_HIT").unwrap_or(0.15);
             for s in [AbilitySlot::A, AbilitySlot::B, AbilitySlot::C] {
@@ -537,7 +533,7 @@ fn magnus_perk_ability_hit(ctx: &mut HeroKitContext<'_, '_>, target_idx: usize, 
 
 fn magnus_perk_kill(ctx: &mut HeroKitContext<'_, '_>, victim_idx: usize, _k: bool, is_hero: bool) {
     if is_hero {
-        let pos = ctx.room.entities[victim_idx].position;
+        let pos = ctx.room.entities.position(victim_idx);
         let chain_dmg = 120.0 + ctx.eval_inputs().cp * 0.6;
         for j in ctx.enemies_in_radius(pos, 5.0, false) {
             if j != victim_idx {
@@ -1004,7 +1000,7 @@ fn samuel_perk_attack(
         6.0
     };
     if ctx.kit().is_none_or(|k| ctx.tick >= k.timers[0]) {
-        let lvl = f32::from(ctx.room.entities[ctx.caster].level);
+        let lvl = f32::from(ctx.room.entities.level(ctx.caster));
         let cp = ctx.eval_inputs().cp;
         ctx.kit_or_insert().timers[0] = ctx.tick + seconds_to_ticks(cd_sec);
         let mut heal = 50.0 + lvl * 15.0 + cp * 0.25;
@@ -1012,8 +1008,9 @@ fn samuel_perk_attack(
             heal *= ctx.talent_mod("HEALING_MODIFIER").unwrap_or(1.5);
         }
         ctx.heal_unit(ctx.caster, heal);
-        let e = &mut ctx.room.entities[ctx.caster];
-        e.energy = (e.energy + 45.0).min(e.max_energy);
+        let mut v = ctx.room.entities.vitals(ctx.caster);
+        v.energy = (v.energy + 45.0).min(v.max_energy);
+        ctx.room.entities.set_vitals(ctx.caster, v);
         (50.0 + lvl * 15.0 + cp * 0.6, DamageSchool::Crystal)
     } else {
         (0.0, DamageSchool::Crystal)
@@ -1162,8 +1159,8 @@ fn skaarf_perk_attack(
     _crit: bool,
 ) -> (f32, DamageSchool) {
     if ctx.mark_stacks(target_idx, marks::GOOP) > 0 {
-        let lvl = f32::from(ctx.room.entities[ctx.caster].level.max(1));
-        let bonus = ctx.room.entities[target_idx].max_hp * (0.02 + 0.0025 * lvl);
+        let lvl = f32::from(ctx.room.entities.level(ctx.caster).max(1));
+        let bonus = ctx.room.entities.max_hp(target_idx) * (0.02 + 0.0025 * lvl);
         (bonus, DamageSchool::Crystal)
     } else {
         (0.0, DamageSchool::Weapon)
@@ -1355,7 +1352,7 @@ fn skye_perk_attack(
     _crit: bool,
 ) -> (f32, DamageSchool) {
     let tid = ctx.room.entities[target_idx].id;
-    let b_rank = ctx.room.entities[ctx.caster].ability_ranks[1];
+    let b_rank = ctx.room.entities.ability_ranks(ctx.caster)[1];
     let bonus_dur = if b_rank > 0 {
         ctx.var(
             "Ability__Skye__B",
@@ -1435,7 +1432,7 @@ fn skye_b_cast(
         .kit()
         .and_then(|k| (ctx.tick < k.lock_target_until).then_some(k.lock_target_id))
         .and_then(|id| ctx.room.index(id))
-        .map(|j| ctx.room.entities[j].position)
+        .map(|j| ctx.room.entities.position(j))
         .unwrap_or(dest);
     let (dmg, aoe_r, reset_pct) = {
         let v = ctx.vars("Ability__Skye__B", rank);
@@ -1547,9 +1544,9 @@ fn varya_perk_attack(
     if !ctx.kit().is_some_and(|k| k.stationary_ticks >= 6) {
         return (0.0, DamageSchool::Weapon);
     }
-    let chain_bonus = usize::from(ctx.room.entities[ctx.caster].ability_ranks[2]);
+    let chain_bonus = usize::from(ctx.room.entities.ability_ranks(ctx.caster)[2]);
     let cp = ctx.eval_inputs().cp;
-    let tpos = ctx.room.entities[target_idx].position;
+    let tpos = ctx.room.entities.position(target_idx);
     let bounce_dmg = 20.0 + cp * 0.25;
     let targets: Vec<usize> = ctx
         .enemies_in_radius(tpos, 4.5, false)
@@ -1650,7 +1647,7 @@ fn varya_b_cast(
         ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);
     }
     if !hits.is_empty() {
-        let amt = ctx.room.entities[ctx.caster].max_hp * bar_pct * hits.len() as f32;
+        let amt = ctx.room.entities.max_hp(ctx.caster) * bar_pct * hits.len() as f32;
         ctx.grant_barrier(ctx.caster, amt, 2.0, None);
     }
     if is_recast {
@@ -1680,12 +1677,12 @@ fn varya_c_cast(
         2
     };
     let caster_team = ctx.caster_team();
-    let targets: Vec<Position> = ctx
-        .room
-        .entities
-        .iter()
-        .filter(|e| e.kind == Kind::Hero && e.team != caster_team && e.hp > 0.0)
-        .map(|e| e.position)
+    let targets: Vec<Position> = (0..ctx.room.entities.len())
+        .filter(|&j| {
+            let e = &ctx.room.entities[j];
+            e.kind == Kind::Hero && e.team != caster_team && ctx.room.entities.hp(j) > 0.0
+        })
+        .map(|j| ctx.room.entities.position(j))
         .collect();
     for pos in targets {
         for s in 0..strikes {

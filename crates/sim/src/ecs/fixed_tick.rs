@@ -5,7 +5,7 @@ use crate::Room;
 use crate::RoomState;
 use crate::TICK_HZ;
 use bevy_ecs::prelude::{
-    IntoScheduleConfigs, Mut, Res, Resource, Schedule, Schedules, SystemSet, World as Ecs,
+    IntoScheduleConfigs, Mut, Res, ResMut, Resource, Schedule, Schedules, SystemSet, World as Ecs,
 };
 use bevy_ecs::schedule::ScheduleLabel;
 use std::ops::{Deref, DerefMut};
@@ -133,7 +133,13 @@ fn install(ecs: &mut Ecs) {
             .chain(),
     );
     schedule.add_systems((
-        tick_clock_and_devices.in_set(TickPhase::TickClockAndDevices),
+        (
+            tick_clock,
+            crate::ecs::components::expire_timed_visibility,
+            advance_devices,
+        )
+            .chain()
+            .in_set(TickPhase::TickClockAndDevices),
         spell_families.in_set(TickPhase::SpellFamilies),
         (spawn_tick_waves, team_upkeep)
             .chain()
@@ -146,12 +152,13 @@ fn install(ecs: &mut Ecs) {
         (
             crate::ecs::actors::remove_defeated_units.run_if(contested),
             milestones.run_if(milestone_due),
+            sync_visibility_and_shield_expirations,
         )
             .chain()
             .in_set(TickPhase::CleanupAndMilestones),
         bevy_ecs::schedule::ApplyDeferred.in_set(TickPhase::ApplyDeferred),
         (
-            crate::ecs::components::sync_actor_replication_components,
+            crate::ecs::components::sync_derived_replicated_stats,
             crate::ecs::components::collect_actor_replication_deltas,
         )
             .chain()
@@ -186,9 +193,12 @@ fn with_room<R>(
         })
     })
 }
-fn tick_clock_and_devices(ecs: &mut Ecs) {
+fn tick_clock(mut frame: ResMut<Frame>) {
+    frame.state.tick += 1;
+}
+
+fn advance_devices(ecs: &mut Ecs) {
     with_room(ecs, |room, _, _| {
-        room.state.tick += 1;
         room.advance_devices();
         room.state.nav_budget = 6;
     });
@@ -240,6 +250,9 @@ fn milestones(ecs: &mut Ecs) {
         room.record_milestone(room.tick == 300 * TICK_HZ)
     });
 }
+fn sync_visibility_and_shield_expirations(ecs: &mut Ecs) {
+    with_room(ecs, |room, _, _| room.sync_expirations_and_map_visibility());
+}
 
 #[cfg(test)]
 mod tests {
@@ -252,15 +265,15 @@ mod tests {
             let mut room = World::new(seed, 10);
             room.entities.retain(|actor| actor.id <= 2);
             for i in 0..2 {
-                let actor = &mut room.entities[i];
-                actor.position = Position {
+                room.entities[i].stats.range = 2.;
+                let target = 2 - i as u32;
+                let mut view = room.entities.mut_view(i);
+                view.set_position(Position {
                     x: 29. + i as f32,
                     y: 0.,
-                };
-                actor.stats.range = 2.;
-                actor.hp = 1.;
-                let target = 2 - i as u32;
-                actor.order = Command::Attack(target);
+                });
+                view.set_hp(1.);
+                view.set_order(Command::Attack(target));
                 let clock = room.entities.combat_clock_mut(i);
                 clock.next_attack = 0;
                 clock.winding = Some((1, target));
@@ -314,7 +327,7 @@ mod tests {
             .position(|e| e.kind == crate::Kind::Crystal && e.team == 1)
             .unwrap();
         let crystal_id = room.entities[crystal_idx].id;
-        room.entities[crystal_idx].hp = 1.0;
+        room.entities.set_hp(crystal_idx, 1.0);
 
         let defeated_minion = room.spawn(
             0,
@@ -324,7 +337,7 @@ mod tests {
             false,
         );
         let minion_idx = room.index(defeated_minion).unwrap();
-        room.entities[minion_idx].hp = 0.0;
+        room.entities.set_hp(minion_idx, 0.0);
 
         let due_tick = room.tick + 1;
         room.entities

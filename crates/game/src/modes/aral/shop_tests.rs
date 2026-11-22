@@ -157,12 +157,12 @@ pub(super) async fn shop_sequence(
     {
         let mut room = shared.lock().unwrap();
         for _ in 0..(160 * halcyon_sim::TICK_HZ) {
-            if room.world.entities[0].gold >= 2150 {
+            if room.world.entities.gold(0) >= 2150 {
                 break;
             }
             room.world.step();
         }
-        assert!(room.world.entities[0].gold >= 2150);
+        assert!(room.world.entities.gold(0) >= 2150);
     }
     let boots = shop_request(socket, cipher, 1500, 478).await;
     let boots = boots

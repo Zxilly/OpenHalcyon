@@ -1,5 +1,4 @@
 use crate::Command;
-use crate::Entity;
 use crate::Kind;
 use crate::Position;
 use crate::Room;
@@ -26,16 +25,15 @@ pub use utility::{
 impl Room<'_> {
     pub(crate) fn update_rally(&mut self) {
         self.rally = [None; 2];
-        for e in &self.entities {
-            if e.kind != Kind::Minion || e.hp <= 0. {
+        for (i, e) in self.entities.iter().enumerate() {
+            if e.kind != Kind::Minion || self.entities.hp(i) <= 0. {
                 continue;
             }
-            let state = &mut *self.state;
-            let p = &mut state.rally[e.team as usize];
-            if p.is_none_or(|old| {
-                old.dist(state.layout.home(e)) < e.position.dist(state.layout.home(e))
-            }) {
-                *p = Some(e.position)
+            let pos = self.entities.position(i);
+            let home = self.state.layout.home(e.id, e.team, e.kind);
+            let p = &mut self.state.rally[e.team as usize];
+            if p.is_none_or(|old| old.dist(home) < pos.dist(home)) {
+                *p = Some(pos)
             }
         }
     }
@@ -49,7 +47,7 @@ impl Room<'_> {
         }
     }
 
-    fn nav_move_to(&self, actor: &Entity, goal: Position) -> Command {
+    fn nav_move_to(&self, actor_pos: Position, goal: Position) -> Command {
         if self.native_navigation.is_none()
             && matches!(
                 self.layout,
@@ -57,26 +55,27 @@ impl Room<'_> {
             )
         {
             return Command::MoveTo(
-                crate::nav::fold_mesh::next_waypoint(actor.position, goal).unwrap_or(goal),
+                crate::nav::fold_mesh::next_waypoint(actor_pos, goal).unwrap_or(goal),
             );
         }
         Command::MoveTo(goal)
     }
 
-    fn retreat_step(&self, e: &Entity, home: Position) -> Position {
+    fn retreat_step(&self, hero_idx: usize, home: Position) -> Position {
+        let pos = self.entities.position(hero_idx);
         let waypoint = if self.map_5v5.is_none() && matches!(self.layout, Layout::SoloMid { .. }) {
-            crate::maps::solo_side::steer(e.position, home).unwrap_or(e.position)
+            crate::maps::solo_side::steer(pos, home).unwrap_or(pos)
         } else if self.native_navigation.is_none()
             && matches!(
                 self.layout,
                 Layout::HalcyonFold { .. } | Layout::Blitz { .. }
             )
         {
-            crate::nav::fold_mesh::next_waypoint(e.position, home).unwrap_or(home)
+            crate::nav::fold_mesh::next_waypoint(pos, home).unwrap_or(home)
         } else {
             home
         };
-        e.position.advance(waypoint, 1.)
+        pos.advance(waypoint, 1.)
     }
 
     pub(crate) fn decide(&self, i: usize) -> Command {
@@ -100,16 +99,18 @@ impl Room<'_> {
         use halcyon_data::BotDifficultyExt;
 
         let e = &self.entities[i];
+        let e_pos = self.entities.position(i);
+        let e_vitals = self.entities.vitals(i);
         if e.kind == Kind::Hero && self.blitz_prep_active() {
             return Command::Stop;
         }
         let profile = self.effective_bot_difficulty(i).behavior_profile();
-        let home = self.layout.home(e);
+        let home = self.layout.home(e.id, e.team, e.kind);
         let enemy_goal = if matches!(
             self.layout,
             Layout::Aral { .. } | Layout::HalcyonFold { .. } | Layout::Blitz { .. }
         ) {
-            self.aral_march_goal(e)
+            self.aral_march_goal(i)
         } else {
             self.layout.objective(1 - e.team)
         };
@@ -140,57 +141,55 @@ impl Room<'_> {
                     return Command::Recall;
                 }
             }
-            if let Some(t) = self.choose_target_modern(i, bb.mode, bb.focus_entity, threat) {
-                if let Some(cast) = self.hero_utility_cast_order(i, Some(t), threat, bb) {
+            if let Some(ti) = self.choose_target_modern(i, bb.mode, bb.focus_entity, threat) {
+                if let Some(cast) = self.hero_utility_cast_order(i, Some(ti), threat, bb) {
                     return cast;
                 }
-                return Command::Attack(t.id);
+                return Command::Attack(self.entities[ti].id);
             }
             if let Some(escape_cast) = self.hero_utility_cast_order(i, None, threat, bb) {
                 return escape_cast;
             }
             if threat.in_enemy_turret_range && !threat.allied_minion_tanking_turret {
                 return Command::MoveTo(self.safe_turret_exit_point(
-                    e,
+                    i,
                     threat.nearest_turret_pos,
                     threat.nearest_turret_range,
                     home,
                 ));
             }
-            return self.nav_move_to(e, home);
+            return self.nav_move_to(e_pos, home);
         }
 
         let turret_hp_caution = (0.55 * profile.turret_caution).clamp(0.20, 0.58);
-        if let Some(t) = self.choose_target_modern(i, bb.mode, bb.focus_entity, threat) {
+        if let Some(ti) = self.choose_target_modern(i, bb.mode, bb.focus_entity, threat) {
+            let t = &self.entities[ti];
+            let t_pos = self.entities.position(ti);
+            let t_vitals = self.entities.vitals(ti);
             if t.kind == Kind::Tower
-                && !self.entities.iter().any(|a| {
+                && !self.entities.iter().enumerate().any(|(ai, a)| {
                     a.team == e.team
                         && a.kind == Kind::Minion
-                        && a.hp > 0.
-                        && a.position.dist(t.position) <= t.stats.range
+                        && self.entities.hp(ai) > 0.
+                        && self.entities.position(ai).dist(t_pos) <= t.stats.range
                 })
             {
-                return Command::MoveTo(self.safe_turret_exit_point(
-                    e,
-                    t.position,
-                    t.stats.range,
-                    home,
-                ));
+                return Command::MoveTo(self.safe_turret_exit_point(i, t_pos, t.stats.range, home));
             }
             // Avoid taking undefended enemy turret shots when injured or chasing out of range.
             if threat.in_enemy_turret_range
                 && !threat.allied_minion_tanking_turret
-                && !(t.kind == Kind::Hero && t.hp < t.max_hp * 0.22)
-                && (e.hp < e.max_hp * turret_hp_caution
-                    || e.position.dist(t.position) > e.stats.range)
+                && !(t.kind == Kind::Hero && t_vitals.hp < t_vitals.max_hp * 0.22)
+                && (e_vitals.hp < e_vitals.max_hp * turret_hp_caution
+                    || e_pos.dist(t_pos) > e.stats.range)
             {
                 let has_cast = (t.kind == Kind::Hero || bb.mode == MacroMode::ObjectiveContest)
                     && self
-                        .hero_utility_cast_order(i, Some(t), threat, bb)
+                        .hero_utility_cast_order(i, Some(ti), threat, bb)
                         .is_some();
-                if e.hp < e.max_hp * turret_hp_caution || !has_cast {
+                if e_vitals.hp < e_vitals.max_hp * turret_hp_caution || !has_cast {
                     return Command::MoveTo(self.safe_turret_exit_point(
-                        e,
+                        i,
                         threat.nearest_turret_pos,
                         threat.nearest_turret_range,
                         home,
@@ -199,7 +198,7 @@ impl Room<'_> {
             }
 
             if (t.kind == Kind::Hero || bb.mode == MacroMode::ObjectiveContest)
-                && let Some(cast) = self.hero_utility_cast_order(i, Some(t), threat, bb)
+                && let Some(cast) = self.hero_utility_cast_order(i, Some(ti), threat, bb)
             {
                 return cast;
             }
@@ -207,14 +206,14 @@ impl Room<'_> {
                 threat.hazard_repulsion.x != 0.0 || threat.hazard_repulsion.y != 0.0;
             let should_dodge_hazard = has_spatial_hazard
                 && threat.hazard_threat >= profile.hazard_dodge_threshold
-                && !(t.kind == Kind::Hero && t.hp < t.max_hp * 0.18);
+                && !(t.kind == Kind::Hero && t_vitals.hp < t_vitals.max_hp * 0.18);
             let should_kite = profile.kite_cooldown_margin < u64::MAX
                 && t.kind == Kind::Hero
                 && self.entities.combat_clock(i).next_attack
                     > self.tick + profile.kite_cooldown_margin
-                && e.position.dist(t.position) < e.stats.range * profile.kite_range_ratio;
+                && e_pos.dist(t_pos) < e.stats.range * profile.kite_range_ratio;
             if should_dodge_hazard || should_kite {
-                return Command::MoveTo(self.safe_kite_point(e, threat, home));
+                return Command::MoveTo(self.safe_kite_point(i, threat, home));
             }
             return Command::Attack(t.id);
         }
@@ -226,7 +225,7 @@ impl Room<'_> {
         if (threat.hazard_repulsion.x != 0.0 || threat.hazard_repulsion.y != 0.0)
             && threat.hazard_threat >= profile.hazard_dodge_threshold
         {
-            return Command::MoveTo(self.safe_kite_point(e, threat, home));
+            return Command::MoveTo(self.safe_kite_point(i, threat, home));
         }
 
         // If Layer 3 directed us to base defense, objective contest, teamfight, or camp farm, move to anchor.
@@ -236,40 +235,42 @@ impl Room<'_> {
                 | MacroMode::ObjectiveContest
                 | MacroMode::Teamfight
                 | MacroMode::JungleFarm
-        ) && e.position.dist(bb.anchor) > 1.0
+        ) && e_pos.dist(bb.anchor) > 1.0
             && self.is_position_walkable(bb.anchor)
         {
-            return self.nav_move_to(e, bb.anchor);
+            return self.nav_move_to(e_pos, bb.anchor);
         }
 
         if let Some((_, point, at)) = self.entities.last_seen(i)
             && self.tick.saturating_sub(at) <= 2 * TICK_HZ
-            && e.position.dist(point) > 1.
+            && e_pos.dist(point) > 1.
             && self.is_position_walkable(point)
             && !self.point_inside_undefended_enemy_turret(e.team, point)
         {
-            return self.nav_move_to(e, point);
+            return self.nav_move_to(e_pos, point);
         }
 
         if matches!(self.layout, Layout::SoloMid { .. }) {
-            let side = e.solo_side;
-            if let Some(front) = self
+            let side = self.entities.solo_side(i);
+            if let Some((fi, _)) = self
                 .entities
                 .iter()
-                .filter(|ally| {
+                .enumerate()
+                .filter(|&(ai, ally)| {
                     ally.kind == Kind::Minion
                         && ally.team == e.team
-                        && ally.hp > 0.
-                        && ally.solo_side == side
+                        && self.entities.hp(ai) > 0.
+                        && self.entities.solo_side(ai) == side
                 })
-                .max_by(|a, b| {
-                    a.position
+                .max_by(|(ai, a), (bi, b)| {
+                    self.entities
+                        .position(*ai)
                         .dist(home)
-                        .total_cmp(&b.position.dist(home))
+                        .total_cmp(&self.entities.position(*bi).dist(home))
                         .then_with(|| a.id.cmp(&b.id))
                 })
             {
-                return Command::MoveTo(front.position);
+                return Command::MoveTo(self.entities.position(fi));
             }
             return Command::MoveTo(if side == 0 {
                 enemy_goal
@@ -283,7 +284,7 @@ impl Room<'_> {
             let forward_rally = !matches!(
                 self.layout,
                 Layout::Aral { .. } | Layout::HalcyonFold { .. } | Layout::Blitz { .. }
-            ) || (dir * front.x >= dir * e.position.x - 6.0
+            ) || (dir * front.x >= dir * e_pos.x - 6.0
                 && front.dist(home) > 25.0);
             let candidate = front.advance(home, 1.5);
             if forward_rally && self.is_position_walkable(candidate) {
@@ -300,15 +301,17 @@ impl Room<'_> {
 
     fn decide_legacy(&self, i: usize) -> Command {
         let e = &self.entities[i];
+        let e_pos = self.entities.position(i);
+        let e_vitals = self.entities.vitals(i);
         if e.kind == Kind::Hero && self.blitz_prep_active() {
             return Command::Stop;
         }
-        let home = self.layout.home(e);
+        let home = self.layout.home(e.id, e.team, e.kind);
         let enemy = if matches!(
             self.layout,
             Layout::Aral { .. } | Layout::HalcyonFold { .. } | Layout::Blitz { .. }
         ) {
-            self.aral_march_goal(e)
+            self.aral_march_goal(i)
         } else {
             self.layout.objective(1 - e.team)
         };
@@ -317,62 +320,70 @@ impl Room<'_> {
         {
             return heal;
         }
-        if e.kind == Kind::Hero && e.hp < e.max_hp * 0.23 {
+        if e.kind == Kind::Hero && e_vitals.hp < e_vitals.max_hp * 0.23 {
             return Command::MoveTo(home);
         }
-        if let Some(t) = self.choose_target(e) {
+        if let Some(ti) = self.choose_target(i) {
+            let t = &self.entities[ti];
+            let t_pos = self.entities.position(ti);
             if e.kind == Kind::Hero
                 && t.kind == Kind::Tower
-                && !self.entities.iter().any(|a| {
+                && !self.entities.iter().enumerate().any(|(ai, a)| {
                     a.team == e.team
                         && a.kind == Kind::Minion
-                        && a.hp > 0.
-                        && a.position.dist(t.position) <= t.stats.range
+                        && self.entities.hp(ai) > 0.
+                        && self.entities.position(ai).dist(t_pos) <= t.stats.range
                 })
             {
-                let mut p = t.position;
+                let mut p = t_pos;
                 p.x += (if e.team == 0 { -1. } else { 1. }) * (t.stats.range + 1.);
                 if matches!(self.layout, Layout::SoloMid { .. }) && !self.layout.walkable(p) {
-                    p = self.retreat_step(e, home);
+                    p = self.retreat_step(i, home);
                 }
                 return Command::MoveTo(p);
             }
             if e.kind == Kind::Hero
                 && t.kind == Kind::Hero
-                && let Some(cast) = self.hero_combat_order_legacy(i, t)
+                && let Some(cast) = self.hero_combat_order_legacy(i, ti)
             {
                 return cast;
             }
             if e.kind == Kind::Hero
                 && t.kind == Kind::Hero
                 && self.entities.combat_clock(i).next_attack > self.tick + 4
-                && e.position.dist(t.position) < 4.
+                && e_pos.dist(t_pos) < 4.
             {
-                return Command::MoveTo(self.retreat_step(e, home));
+                return Command::MoveTo(self.retreat_step(i, home));
             }
             return Command::Attack(t.id);
         }
         if e.kind == Kind::Hero {
             if let Some((_, point, at)) = self.entities.last_seen(i)
                 && self.tick.saturating_sub(at) <= 2 * TICK_HZ
-                && e.position.dist(point) > 1.
+                && e_pos.dist(point) > 1.
             {
                 return Command::MoveTo(point);
             }
             if matches!(self.layout, Layout::SoloMid { .. }) {
-                let side = e.solo_side;
-                if let Some(front) = self
+                let side = self.entities.solo_side(i);
+                if let Some((fi, _)) = self
                     .entities
                     .iter()
-                    .filter(|ally| {
+                    .enumerate()
+                    .filter(|&(ai, ally)| {
                         ally.kind == Kind::Minion
                             && ally.team == e.team
-                            && ally.hp > 0.
-                            && ally.solo_side == side
+                            && self.entities.hp(ai) > 0.
+                            && self.entities.solo_side(ai) == side
                     })
-                    .max_by(|a, b| a.position.dist(home).total_cmp(&b.position.dist(home)))
+                    .max_by(|(ai, _), (bi, _)| {
+                        self.entities
+                            .position(*ai)
+                            .dist(home)
+                            .total_cmp(&self.entities.position(*bi).dist(home))
+                    })
                 {
-                    return Command::MoveTo(front.position);
+                    return Command::MoveTo(self.entities.position(fi));
                 }
                 return Command::MoveTo(if side == 0 {
                     enemy
@@ -496,19 +507,21 @@ mod tests {
             w.enable_builtin_hero_kits();
 
             w.entities[0].type_id = EntityTemplate::Malene.as_raw();
-            w.entities[0].ability_ranks = [1, 1, 0];
-            w.entities[0].energy = 400.0;
-            w.entities[0].max_energy = 400.0;
-            w.entities[0].hp = w.entities[0].max_hp * 0.50;
+            w.entities.set_ability_ranks(0, [1, 1, 0]);
+            let mut v0 = w.entities.vitals(0);
+            v0.energy = 400.0;
+            v0.max_energy = 400.0;
+            v0.hp = v0.max_hp * 0.50;
+            w.entities.set_vitals(0, v0);
             w.entities.status_mut(0).slow_until = 50;
             w.entities.status_mut(0).slow_factor = 0.75;
-            w.entities[0].gold = 5000;
+            w.entities.set_gold(0, 5000);
             w.shop.enable_all_store_for_test();
             w.purchase(1, BasicItem::Aegis).unwrap();
-            w.entities[0].position = Position { x: 17.0, y: 0.0 };
-            w.entities[1].position = Position { x: 20.0, y: 0.0 };
+            w.entities.set_position(0, Position { x: 17.0, y: 0.0 });
+            w.entities.set_position(1, Position { x: 20.0, y: 0.0 });
             // Place a second enemy hero close by to guarantee high teamfight threat for Aegis.
-            w.entities[3].position = Position { x: 20.5, y: 0.5 };
+            w.entities.set_position(3, Position { x: 20.5, y: 0.5 });
 
             let mut saw_cast = false;
             let mut saw_item = false;
@@ -542,9 +555,9 @@ mod tests {
         w5.use_sovereigns_rise_5v5(None).unwrap();
         w5.set_bot_difficulty(Some(BotDifficulty::VeryHard));
         assert!(w5.is_position_walkable(Position { x: 2.85, y: -29.77 }));
-        assert!(w5.is_position_reachable(w5.entities[0].position, Position { x: -2.85, y: 29.77 }));
-        w5.entities[0].position = Position { x: -2.85, y: 29.77 };
-        w5.entities[0].hp = w5.entities[0].max_hp * 0.20;
+        assert!(w5.is_position_reachable(w5.entities.position(0), Position { x: -2.85, y: 29.77 }));
+        w5.entities.set_position(0, Position { x: -2.85, y: 29.77 });
+        w5.entities.set_hp(0, w5.entities.max_hp(0) * 0.20);
         let mut recall_started = false;
         let mut recall_completed = false;
         for _ in 0..200 {
@@ -606,26 +619,24 @@ mod tests {
             w.set_bot_difficulty(Some(diff));
             for idx in 0..w.entities.len() {
                 if matches!(w.entities[idx].kind, Kind::Hero | Kind::Minion) {
-                    w.entities[idx].hp = 0.0;
+                    w.entities.set_hp(idx, 0.0);
                 }
             }
-            w.entities[0].hp = w.entities[0].max_hp;
-            w.entities[0].position = Position { x: -4.0, y: 0.0 };
+            w.entities.set_hp(0, w.entities.max_hp(0));
+            w.entities.set_position(0, Position { x: -4.0, y: 0.0 });
             w.entities[0].stats.weapon = 60.0;
             // Enemy hero at edge of range + enemy minion at 1.5x weapon HP (90 HP) with lethal focus hero choice.
-            w.entities[1].hp = w.entities[1].max_hp;
-            w.entities[1].position = Position { x: 0.0, y: 0.5 };
-            let m = crate::Entity {
-                id: 9001,
-                kind: Kind::Minion,
-                team: 1,
-                type_id: 215,
-                position: Position { x: -1.0, y: 0.0 },
-                hp: 90.0,
-                max_hp: 300.0,
-                ..w.entities[1].clone()
-            };
-            w.entities.push(m);
+            w.entities.set_hp(1, w.entities.max_hp(1));
+            w.entities.set_position(1, Position { x: 0.0, y: 0.5 });
+            w.next_id = 9001;
+            let mid = w.spawn(1, Kind::Minion, 4, Position { x: -1.0, y: 0.0 }, false);
+            assert_eq!(mid, 9001);
+            let m_idx = w.index(mid).unwrap();
+            w.entities[m_idx].type_id = 215;
+            let mut m_vitals = w.entities.vitals(m_idx);
+            m_vitals.hp = 90.0;
+            m_vitals.max_hp = 300.0;
+            w.entities.set_vitals(m_idx, m_vitals);
             w
         };
         let w_ve_lh = make_lasthit_world(BotDifficulty::VeryEasy);
@@ -643,17 +654,20 @@ mod tests {
             w.set_bot_difficulty(Some(diff));
             for idx in 2..w.entities.len() {
                 if matches!(w.entities[idx].kind, Kind::Hero | Kind::Minion) {
-                    w.entities[idx].hp = 0.0;
+                    w.entities.set_hp(idx, 0.0);
                 }
             }
             w.entities[0].type_id = EntityTemplate::Yates.as_raw();
-            w.entities[0].ability_ranks = [1, 0, 0];
-            w.entities[0].energy = 400.0;
-            w.entities[0].max_energy = 400.0;
-            w.entities[0].position = Position { x: -10.0, y: 0.0 };
-            w.entities[1].position = Position { x: -4.0, y: 0.0 };
+            w.entities.set_ability_ranks(0, [1, 0, 0]);
+            let mut v0 = w.entities.vitals(0);
+            v0.energy = 400.0;
+            v0.max_energy = 400.0;
+            w.entities.set_vitals(0, v0);
+            w.entities.set_position(0, Position { x: -10.0, y: 0.0 });
+            w.entities.set_position(1, Position { x: -4.0, y: 0.0 });
             w.entities[1].stats.speed = 4.2;
-            w.entities[1].order = Command::MoveTo(Position { x: -4.0, y: 12.0 });
+            w.entities
+                .set_order(1, Command::MoveTo(Position { x: -4.0, y: 12.0 }));
             w
         };
         let w_ve_sk = make_skillshot_world(BotDifficulty::VeryEasy);
@@ -690,13 +704,13 @@ mod tests {
             w.set_bot_difficulty(Some(diff));
             for idx in 2..w.entities.len() {
                 if matches!(w.entities[idx].kind, Kind::Hero | Kind::Minion) {
-                    w.entities[idx].hp = 0.0;
+                    w.entities.set_hp(idx, 0.0);
                 }
             }
-            w.entities[0].position = Position { x: -12.0, y: 0.0 };
+            w.entities.set_position(0, Position { x: -12.0, y: 0.0 });
             w.entities[0].stats.range = 6.0;
             w.entities.combat_clock_mut(0).next_attack = w.tick + 8;
-            w.entities[1].position = Position { x: -8.5, y: 0.0 };
+            w.entities.set_position(1, Position { x: -8.5, y: 0.0 });
             w
         };
         let w_ve_kt = make_kite_world(BotDifficulty::VeryEasy);
@@ -711,13 +725,13 @@ mod tests {
             w.set_bot_difficulty(Some(diff));
             for idx in 2..w.entities.len() {
                 if matches!(w.entities[idx].kind, Kind::Hero | Kind::Minion) {
-                    w.entities[idx].hp = 0.0;
+                    w.entities.set_hp(idx, 0.0);
                 }
             }
-            w.entities[0].position = Position { x: -12.0, y: 0.0 };
+            w.entities.set_position(0, Position { x: -12.0, y: 0.0 });
             w.entities[0].stats.range = 6.0;
             w.entities.combat_clock_mut(0).next_attack = 0;
-            w.entities[1].position = Position { x: -8.5, y: 0.0 };
+            w.entities.set_position(1, Position { x: -8.5, y: 0.0 });
             w.entities
                 .spawn_spell(crate::heroes::native::lorelai::Water::test_hazard_at(
                     1,
@@ -739,8 +753,8 @@ mod tests {
             let mut w = World::new(44, 0);
             w.use_sovereigns_rise_5v5(None).unwrap();
             w.set_bot_difficulty(Some(diff));
-            w.entities[0].position = Position { x: -2.85, y: 29.77 };
-            w.entities[0].hp = w.entities[0].max_hp * 0.28;
+            w.entities.set_position(0, Position { x: -2.85, y: 29.77 });
+            w.entities.set_hp(0, w.entities.max_hp(0) * 0.28);
             let threat = w.evaluate_threat(0);
             (w.evaluate_macro_bt_readonly(0, &threat), w.decide(0))
         };
@@ -762,8 +776,8 @@ mod tests {
             w.set_bot_difficulty(Some(diff));
             // Seat 2 (second hero on team 0) is a jungler bot, not primary laner.
             w.entities[2].bot = true;
-            w.entities[2].position = Position { x: 0.2, y: 17.5 };
-            w.entities[2].hp = w.entities[2].max_hp * 0.40;
+            w.entities.set_position(2, Position { x: 0.2, y: 17.5 });
+            w.entities.set_hp(2, w.entities.max_hp(2) * 0.40);
             w.best_objective_for(2)
         };
         assert!(make_obj_world(BotDifficulty::VeryEasy).is_none());
@@ -779,10 +793,10 @@ mod tests {
             w.set_bot_difficulty(Some(diff));
             w.enable_builtin_hero_kits();
             w.shop.enable_all_store_for_test();
-            w.entities[0].gold = 5000;
+            w.entities.set_gold(0, 5000);
             w.purchase(1, BasicItem::HalcyonChargers).unwrap();
-            w.entities[0].position = Position { x: -30.0, y: 0.0 };
-            w.entities[1].position = Position { x: -24.0, y: 0.0 };
+            w.entities.set_position(0, Position { x: -30.0, y: 0.0 });
+            w.entities.set_position(1, Position { x: -24.0, y: 0.0 });
             let threat = w.evaluate_threat(0);
             let mut activations = 0u32;
             for _ in 0..25 {
@@ -803,13 +817,13 @@ mod tests {
             w.use_solo_mid_lane().unwrap();
             w.set_bot_difficulty(Some(diff));
             w.shop.enable_all_store_for_test();
-            w.entities[0].gold = 5000;
+            w.entities.set_gold(0, 5000);
             w.purchase(1, BasicItem::Aegis).unwrap();
-            w.entities[0].hp = w.entities[0].max_hp * 0.25;
+            w.entities.set_hp(0, w.entities.max_hp(0) * 0.25);
             w.entities.status_mut(0).slow_until = 200;
-            w.entities[0].position = Position { x: 17.0, y: 0.0 };
-            w.entities[1].position = Position { x: 20.0, y: 0.0 };
-            w.entities[3].position = Position { x: 20.5, y: 0.5 };
+            w.entities.set_position(0, Position { x: 17.0, y: 0.0 });
+            w.entities.set_position(1, Position { x: 20.0, y: 0.0 });
+            w.entities.set_position(3, Position { x: 20.5, y: 0.5 });
             let threat = w.evaluate_threat(0);
             let mut triggers = 0u32;
             for _ in 0..30 {
@@ -842,15 +856,15 @@ mod tests {
         w.select_hero(1, "Ringo", data).unwrap();
         w.enable_builtin_hero_kits();
         w.set_modern_ai(true);
-        w.entities[0].level = 9;
-        w.entities[0].skill_points = 9;
-        w.entities[0].energy = w.entities[0].max_energy;
+        w.entities.set_level(0, 9);
+        w.entities.set_skill_points(0, 9);
+        w.entities.set_energy(0, w.entities.max_energy(0));
         // Learn only Flicker B (InstantSelf AoE, radius 4.0) while seat 0 is still human.
         w.command(1, Command::Learn(AbilitySlot::B)).unwrap();
         w.entities[0].bot = true;
 
-        w.entities[0].position = Position { x: 0.0, y: 0.0 };
-        w.entities[1].position = Position { x: 16.3, y: 0.0 };
+        w.entities.set_position(0, Position { x: 0.0, y: 0.0 });
+        w.entities.set_position(1, Position { x: 16.3, y: 0.0 });
         w.tick = 100;
 
         let bb = macro_bt::MacroBlackboard {
@@ -864,8 +878,7 @@ mod tests {
         };
 
         // Flicker B must NOT be cast when enemy is 16.3 units away.
-        let far_cmd =
-            w.hero_utility_cast_order(0, Some(&w.entities[1]), &w.evaluate_threat(0), &bb);
+        let far_cmd = w.hero_utility_cast_order(0, Some(1), &w.evaluate_threat(0), &bb);
         assert!(
             !matches!(
                 far_cmd,
@@ -892,9 +905,8 @@ mod tests {
         );
 
         // Inside 4.0 AoE radius, Flicker B is cast with SelfCast.
-        w.entities[1].position = Position { x: 3.0, y: 0.0 };
-        let near_cmd =
-            w.hero_utility_cast_order(0, Some(&w.entities[1]), &w.evaluate_threat(0), &bb);
+        w.entities.set_position(1, Position { x: 3.0, y: 0.0 });
+        let near_cmd = w.hero_utility_cast_order(0, Some(1), &w.evaluate_threat(0), &bb);
         assert_eq!(
             near_cmd,
             Some(Command::Cast {
@@ -906,7 +918,7 @@ mod tests {
         // Also verify Flicker A (GroundPoint, range 8.0) rejects far Point, far Entity, and SelfCast.
         w.entities[0].bot = false;
         w.command(1, Command::Learn(AbilitySlot::A)).unwrap();
-        w.entities[1].position = Position { x: 16.3, y: 0.0 };
+        w.entities.set_position(1, Position { x: 16.3, y: 0.0 });
         assert!(
             w.kit_castable(
                 0,

@@ -46,8 +46,8 @@ impl Room {
         // Every control stream has completed the same pristine ARAL opening.
         // Mark only currently visible actors to retain normal team visibility.
         for (team, visible) in self.visible.iter_mut().enumerate() {
-            visible.extend(self.world.entities.iter().filter_map(|actor| {
-                (actor.hp > 0.0 && self.world.visible(team as u8, actor)).then_some(actor.id)
+            visible.extend(self.world.entities.iter_views().filter_map(|actor| {
+                (actor.hp() > 0.0 && self.world.visible(team as u8, &actor)).then_some(actor.id)
             }));
         }
         let mut records = self.recommended_paths(None);
@@ -120,8 +120,8 @@ impl Room {
             visible.extend(
                 self.world
                     .entities
-                    .iter()
-                    .filter(|e| e.hp > 0. && self.world.visible(team, e))
+                    .iter_views()
+                    .filter(|e| e.hp() > 0. && self.world.visible(team, e))
                     .map(|e| e.id),
             );
         } else {
@@ -183,7 +183,7 @@ impl Room {
             );
             reconnect::populate_world_header(
                 &mut header,
-                &self.world.entities[idx],
+                &self.world.entities.view(idx),
                 &self.picks[idx],
             );
             header
@@ -248,8 +248,8 @@ impl Room {
             return out;
         }
         let mut out = vec![];
-        for e in &self.world.entities {
-            if e.hp <= 0. || team.is_some_and(|t| !self.world.visible(t, e)) {
+        for e in self.world.entities.iter_views() {
+            if e.hp() <= 0. || team.is_some_and(|t| !self.world.visible(t, &e)) {
                 continue;
             }
             let decl = point_move::full_spawn(
@@ -262,7 +262,7 @@ impl Room {
             out.push(crate::room::populate_hero_spawn(self, e, decl));
             messages::append_inventory(&mut out, &self.world, e);
             if let Some(viewer_team) = team
-                && replication::uses_visibility_toggle(viewer_team, e)
+                && replication::uses_visibility_toggle(viewer_team, &e)
             {
                 out.push(replication::actor_visibility_message(
                     e.id,
@@ -470,7 +470,7 @@ impl Room {
             .iter()
             .enumerate()
             .map(|(seat, id)| {
-                let actor = &self.world.entities[seat];
+                let actor = self.world.entities.view(seat);
                 let combat = &self.combat[(actor.id - 1) as usize];
                 let score = self
                     .world
@@ -494,14 +494,14 @@ impl Room {
                         dodged,
                         afk,
                         hero: &self.picks[seat].name,
-                        gold: actor.gold,
+                        gold: actor.gold(),
                         item_templates: actor
                             .inventory
                             .iter()
                             .map(|held| held.kind.template())
                             .collect(),
-                        level: actor.level,
-                        xp: actor.xp,
+                        level: actor.level(),
+                        xp: actor.xp(),
                     },
                 )
             })

@@ -113,7 +113,7 @@ pub(crate) fn publish(room: &mut Room, event: &Event) {
     };
     let Some(caster) = source
         .checked_sub(1)
-        .and_then(|i| room.world.entities.get(i as usize))
+        .and_then(|i| room.world.entities.get_view(i as usize))
         .filter(|e| e.id == source && e.type_id == halcyon_data::EntityTemplate::Lyra.as_raw())
     else {
         return;
@@ -250,7 +250,7 @@ mod tests {
         let mut room = shared.lock().unwrap();
         room.world.entities[0].type_id = halcyon_data::EntityTemplate::Lyra.as_raw();
         let mut hero =
-            crate::replication::messages::spawn(&room.world.entities[0], &room.picks, None);
+            crate::replication::messages::spawn(room.world.entities.view(0), &room.picks, None);
         hero.body[745] = 16;
         let mut streams = Vec::new();
         for i in 0..4 {

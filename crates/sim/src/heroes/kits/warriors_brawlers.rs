@@ -232,7 +232,7 @@ fn alpha_on_basic_attack(
 ) -> (f32, DamageSchool) {
     let stacks = ctx.mark_stacks(ctx.caster, marks::CORE_OVERLOAD);
     if stacks > 0 {
-        let r = ctx.room.entities[ctx.caster].ability_ranks[1].max(1);
+        let r = ctx.room.entities.ability_ranks(ctx.caster)[1].max(1);
         let heal_per = ctx.eval_var(
             "Ability__Alpha__B",
             r,
@@ -295,7 +295,7 @@ fn alpha_a_cast(
     }
     if stacks > 0 && ctx.talent_special() == TalentSpecial::AlphaPrimeTimeFortified {
         let fort_pct = ctx.talent_mod("HEALTH_FORT_PER_STACK").unwrap_or(0.15);
-        let fort = ctx.room.entities[ctx.caster].max_hp * fort_pct * f32::from(stacks);
+        let fort = ctx.room.entities.max_hp(ctx.caster) * fort_pct * f32::from(stacks);
         ctx.grant_fortified(ctx.caster, fort, 3.0);
     }
     Ok(true)
@@ -309,10 +309,12 @@ fn alpha_b_cast(
 ) -> Result<bool, &'static str> {
     let stacks = ctx.mark_stacks(ctx.caster, marks::CORE_OVERLOAD);
     let hp_cost_pct = 0.02 + 0.02 * f32::from(stacks);
-    let cur_hp = ctx.room.entities[ctx.caster].hp;
-    ctx.room.entities[ctx.caster].hp = (cur_hp - cur_hp * hp_cost_pct).max(1.0);
+    let cur_hp = ctx.room.entities.hp(ctx.caster);
+    ctx.room
+        .entities
+        .set_hp(ctx.caster, (cur_hp - cur_hp * hp_cost_pct).max(1.0));
     if let Some(j) = ctx.resolve_target_idx(target) {
-        let goal = ctx.room.entities[j].position;
+        let goal = ctx.room.entities.position(j);
         ctx.move_self(goal);
         let base_dmg = ctx.dmg(
             "Ability__Alpha__B",
@@ -348,7 +350,7 @@ fn alpha_c_cast(
     rank: u8,
     _target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let lvl = f32::from(ctx.room.entities[ctx.caster].level.saturating_sub(1)) / 11.0;
+    let lvl = f32::from(ctx.room.entities.level(ctx.caster).saturating_sub(1)) / 11.0;
     let barrier = (400.0 + 600.0 * lvl) * ctx.talent_barrier_mult(AbilitySlot::C);
     ctx.grant_barrier(ctx.caster, barrier, 3.0, None);
     let spd = if ctx.talent_special() == TalentSpecial::AlphaAccelerationMoveSpeed {
@@ -402,7 +404,7 @@ fn baptiste_collect_soul(ctx: &mut HeroKitContext<'_, '_>) {
     {
         return;
     }
-    let lvl = f32::from(ctx.room.entities[ctx.caster].level.saturating_sub(1));
+    let lvl = f32::from(ctx.room.entities.level(ctx.caster).saturating_sub(1));
     let cp = ctx.eval_inputs().cp;
     let heal =
         (15.0 + 3.0 * lvl + 0.25 * cp) * ctx.talent_mod("HEAL_MODIFIER").map_or(1.0, |m| 1.0 + m);
@@ -573,7 +575,7 @@ fn bf_a_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     if let Some(j) = ctx.resolve_target_idx(target) {
-        let dest = ctx.room.entities[j].position;
+        let dest = ctx.room.entities.position(j);
         ctx.move_self(dest);
         let apply = rank.clamp(1, 5);
         let dur = 4.0 + ctx.talent_mod("BONUS_DURATION").unwrap_or(0.0);
@@ -589,12 +591,12 @@ fn bf_a_cast(
         ctx.deal_damage(j, dmg, DamageSchool::Weapon, 0.0, true);
         if stacks >= 5 {
             let pct = if rank >= 5 { 0.25 } else { 0.15 };
-            let t = &ctx.room.entities[j];
-            let exec = (t.max_hp - t.hp).max(0.0) * pct * d_mult;
+            let tv = ctx.room.entities.vitals(j);
+            let exec = (tv.max_hp - tv.hp).max(0.0) * pct * d_mult;
             ctx.deal_damage(j, exec, DamageSchool::Weapon, 0.0, false);
         }
         ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, 2.2, 3.0);
-        if rank >= 5 && ctx.room.entities[j].hp <= 0.0 {
+        if rank >= 5 && ctx.room.entities.hp(j) <= 0.0 {
             ctx.reset_slot_cd(AbilitySlot::A);
         }
     }
@@ -699,7 +701,7 @@ fn glaive_on_basic_attack(
     );
     if crit {
         let cleave_frac = 0.5;
-        let center = ctx.room.entities[target_idx].position;
+        let center = ctx.room.entities.position(target_idx);
         for j in ctx.enemies_in_radius(center, 3.0, false) {
             if j != target_idx {
                 let m = if ctx.room.entities[j].kind == Kind::Hero {
@@ -898,18 +900,15 @@ fn grumpjaw_a_cast(
         let rad = ctx.talent_mod("RADIUS").unwrap_or(1.2) + 1.0;
         let path_dmg = dmg * ratio;
         let caster_team = ctx.caster_team();
-        let path_hits: Vec<usize> = ctx
-            .room
-            .entities
-            .iter()
-            .enumerate()
-            .filter_map(|(j, e)| {
-                (!hits.contains(&j)
+        let path_hits: Vec<usize> = (0..ctx.room.entities.len())
+            .filter(|&j| {
+                let e = &ctx.room.entities[j];
+                !hits.contains(&j)
                     && e.team != caster_team
-                    && e.hp > 0.0
+                    && ctx.room.entities.hp(j) > 0.0
                     && matches!(e.kind, Kind::Hero | Kind::Neutral | Kind::Minion)
-                    && crate::combat::line_distance(e.position, start, end) <= rad)
-                    .then_some(j)
+                    && crate::combat::line_distance(ctx.room.entities.position(j), start, end)
+                        <= rad
             })
             .collect();
         for pj in path_hits {
@@ -927,7 +926,7 @@ fn grumpjaw_b_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     if let Some(j) = ctx.resolve_target_idx(target) {
-        let dest = ctx.room.entities[j].position;
+        let dest = ctx.room.entities.position(j);
         ctx.move_self(dest);
     }
     let (dur, aspd, bonus) = {
@@ -962,17 +961,14 @@ fn grumpjaw_c_cast(
         ctx.move_self(dest);
         let end = ctx.caster_pos();
         let caster_team = ctx.caster_team();
-        let eaten: Vec<usize> = ctx
-            .room
-            .entities
-            .iter()
-            .enumerate()
-            .filter_map(|(j, e)| {
-                (e.team != caster_team
-                    && e.hp > 0.0
+        let eaten: Vec<usize> = (0..ctx.room.entities.len())
+            .filter(|&j| {
+                let e = &ctx.room.entities[j];
+                e.team != caster_team
+                    && ctx.room.entities.hp(j) > 0.0
                     && e.kind == Kind::Hero
-                    && crate::combat::line_distance(e.position, start, end) <= 2.4)
-                    .then_some(j)
+                    && crate::combat::line_distance(ctx.room.entities.position(j), start, end)
+                        <= 2.4
             })
             .collect();
         let mut first_host = None;
@@ -1128,7 +1124,7 @@ fn joule_a_cast(
     let no_stun = ctx.talent_special() == TalentSpecial::JouleLeapResetNoStun;
     let mut hit_hero = false;
     for j in ctx.enemies_in_radius(goal, 3.9, false) {
-        let d = ctx.room.entities[j].position.dist(goal);
+        let d = ctx.room.entities.position(j).dist(goal);
         if ctx.room.entities[j].kind == Kind::Hero {
             hit_hero = true;
         }
@@ -1211,13 +1207,13 @@ fn kensei_on_basic_attack(
     let stacks = ctx.add_mark(ctx.caster, marks::STANCE_COUNTER, add, 4, 8.0);
     if stacks >= 4 {
         ctx.consume_mark(ctx.caster, marks::STANCE_COUNTER);
-        let lvl = f32::from(ctx.room.entities[ctx.caster].level.saturating_sub(1));
+        let lvl = f32::from(ctx.room.entities.level(ctx.caster).saturating_sub(1));
         let bar = (60.0 + 12.0 * lvl + ctx.room.entities[ctx.caster].weapon_power() * 0.5)
             * ctx.talent_barrier_mult(AbilitySlot::A);
         ctx.grant_barrier(ctx.caster, bar, 3.0, None);
     }
-    let my_max = ctx.room.entities[ctx.caster].max_hp;
-    let tgt_max = ctx.room.entities[target_idx].max_hp;
+    let my_max = ctx.room.entities.max_hp(ctx.caster);
+    let tgt_max = ctx.room.entities.max_hp(target_idx);
     if tgt_max > my_max {
         return (base * 0.15, DamageSchool::Weapon);
     }
@@ -1367,7 +1363,7 @@ fn krul_on_basic_attack(
     _crit: bool,
 ) -> (f32, DamageSchool) {
     let stacks = ctx.add_mark(target_idx, marks::WEAKNESS, 1, 8, 4.0);
-    let ls_per = if ctx.room.entities[ctx.caster].ability_ranks[1] >= 5 {
+    let ls_per = if ctx.room.entities.ability_ranks(ctx.caster)[1] >= 5 {
         0.075
     } else {
         0.05
@@ -1388,7 +1384,7 @@ fn krul_a_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     if let Some(j) = ctx.resolve_target_idx(target) {
-        let dest = ctx.room.entities[j].position;
+        let dest = ctx.room.entities.position(j);
         ctx.move_self(dest);
         let dmg = ctx.dmg("Ability__Krul__A", rank, 0, [0.0; 5], (0.7, 1.4, 0.0))
             * ctx.talent_dmg_mult(slot);
@@ -1466,7 +1462,7 @@ fn krul_c_cast(
     let aim = ctx.resolve_target_pos(target, 12.0);
     if let Some(&j) = ctx.enemies_in_radius(aim, 2.5, true).first() {
         let dist_factor =
-            (ctx.caster_pos().dist(ctx.room.entities[j].position) / 8.0).clamp(0.5, 1.5);
+            (ctx.caster_pos().dist(ctx.room.entities.position(j)) / 8.0).clamp(0.5, 1.5);
         ctx.deal_damage(j, dmg * dist_factor, DamageSchool::Crystal, 0.0, false);
         ctx.apply_stun(j, stun * dist_factor);
         ctx.apply_slow(j, 0.45, slow_dur);
@@ -1545,7 +1541,7 @@ fn leo_a_cast(
         ctx.deal_damage(j, dmg, DamageSchool::Weapon, 0.0, false);
         if emp {
             let tid = ctx.room.entities[j].id;
-            let pos = ctx.room.entities[j].position;
+            let pos = ctx.room.entities.position(j);
             ctx.spawn_effect(
                 KitEffectKind::dot(
                     0,
@@ -1728,7 +1724,7 @@ fn ozo_b_bounce_hop(
         ctx.enemies_in_radius(pos, 5.0, false).into_iter().next()
     });
     let dest = tj
-        .map(|j| ctx.room.entities[j].position)
+        .map(|j| ctx.room.entities.position(j))
         .unwrap_or_else(|| ctx.resolve_target_pos(target, 7.0));
     move_toward_or_dash(ctx, dest);
     let mult = ctx.talent_dmg_mult(slot);
@@ -1869,7 +1865,7 @@ fn reim_perk_attack(
     _was_crit: bool,
 ) -> (f32, DamageSchool) {
     let cp = ctx.eval_inputs().cp;
-    let lvl = f32::from(ctx.room.entities[ctx.caster].level);
+    let lvl = f32::from(ctx.room.entities.level(ctx.caster));
     ctx.apply_slow(target_idx, 0.35, 2.0);
     let tick_dmg = 12.0 + lvl * 3.0 + cp * 0.3;
     spawn_single_hit_dot(
@@ -1909,7 +1905,7 @@ fn reim_c_cast(
         )
     };
     for j in ctx.enemies_in_radius(center, outer, false) {
-        let dist = ctx.room.entities[j].position.dist(center);
+        let dist = ctx.room.entities.position(j).dist(center);
         let mult = if dist <= inner { 1.0 } else { 0.5 };
         ctx.deal_damage(j, dmg * mult, DamageSchool::Crystal, 0.0, false);
         if dist <= inner {
@@ -1920,7 +1916,7 @@ fn reim_c_cast(
     if ctx.talent_special() == TalentSpecial::None
         && let Some(pct) = ctx.talent_mod("MAX_HEALTH_TO_BARRIER")
     {
-        let bar = ctx.room.entities[ctx.caster].max_hp * pct * ctx.talent_barrier_mult(slot);
+        let bar = ctx.room.entities.max_hp(ctx.caster) * pct * ctx.talent_barrier_mult(slot);
         let bdur = ctx.talent_mod("BARRIER_DURATION").unwrap_or(2.0);
         ctx.grant_barrier(ctx.caster, bar, bdur, None);
     }
@@ -1980,17 +1976,14 @@ fn reim_a_cast(
         let travel_ratio = ctx.talent_mod("IMPACT_TO_TRAVEL_DAMAGE").unwrap_or(0.35);
         let travel_dmg = impact_dmg * travel_ratio;
         let caster_team = ctx.caster_team();
-        let path_hits: Vec<usize> = ctx
-            .room
-            .entities
-            .iter()
-            .enumerate()
-            .filter_map(|(j, e)| {
-                (e.team != caster_team
-                    && e.hp > 0.0
+        let path_hits: Vec<usize> = (0..ctx.room.entities.len())
+            .filter(|&j| {
+                let e = &ctx.room.entities[j];
+                e.team != caster_team
+                    && ctx.room.entities.hp(j) > 0.0
                     && matches!(e.kind, Kind::Hero | Kind::Neutral | Kind::Minion)
-                    && crate::combat::line_distance(e.position, origin, goal) <= 1.8)
-                    .then_some(j)
+                    && crate::combat::line_distance(ctx.room.entities.position(j), origin, goal)
+                        <= 1.8
             })
             .collect();
         for pj in path_hits {
@@ -2126,7 +2119,7 @@ fn rona_b_cast(
     if let Some(j) = tj {
         move_toward_or_dash(
             ctx,
-            ctx.caster_pos().advance(ctx.room.entities[j].position, 2.5),
+            ctx.caster_pos().advance(ctx.room.entities.position(j), 2.5),
         );
         ctx.deal_damage(j, dmg, DamageSchool::Weapon, 0.0, true);
         ctx.add_resource(rage);
@@ -2258,7 +2251,7 @@ fn sanfeng_perk_cast(
     _rank: u8,
     _target: CastTarget,
 ) {
-    let lvl = f32::from(ctx.room.entities[ctx.caster].level);
+    let lvl = f32::from(ctx.room.entities.level(ctx.caster));
     ctx.grant_fortified(ctx.caster, 50.0 + lvl * 25.0, 3.0);
 }
 
@@ -2379,7 +2372,7 @@ fn sanfeng_c_cast(
         ctx.deal_damage(j, dmg * mult, DamageSchool::Weapon, 0.0, false);
         if is_hero {
             ctx.apply_stun(j, stun);
-            let epos = ctx.room.entities[j].position;
+            let epos = ctx.room.entities.position(j);
             let (dx, dy) = unit_dir(origin, epos);
             let far_side = Position {
                 x: epos.x + dx,
@@ -2745,7 +2738,7 @@ fn tony_perk_take_damage(
         } else {
             1.0
         };
-        let barrier = ctx.room.entities[ctx.caster].max_hp * 0.12 * mult;
+        let barrier = ctx.room.entities.max_hp(ctx.caster) * 0.12 * mult;
         ctx.grant_barrier(ctx.caster, barrier, 3.0, None);
         if let Some(k) = ctx.kit_mut() {
             k.counters[0] = seconds_to_ticks(10.0) as u32;
@@ -2771,7 +2764,7 @@ fn tony_perk_attack(
     if let Some(k) = ctx.kit_mut() {
         k.counters[1] = rem - 1;
     }
-    let a_rank = ctx.room.entities[ctx.caster].ability_ranks[0].max(1);
+    let a_rank = ctx.room.entities.ability_ranks(ctx.caster)[0].max(1);
     let d_mult = ctx.talent_dmg_mult(AbilitySlot::A);
     let (bonus, stun) = {
         let v = ctx.vars("Ability__Tony__A", a_rank);
@@ -2783,7 +2776,7 @@ fn tony_perk_attack(
     if rem == 1 {
         ctx.apply_stun(target_idx, stun);
         if ctx.talent_special() == TalentSpecial::TonyJawbreakerAoE {
-            let center = ctx.room.entities[target_idx].position;
+            let center = ctx.room.entities.position(target_idx);
             for j in ctx.enemies_in_radius(center, 3.0, false) {
                 if j != target_idx {
                     ctx.deal_damage(j, bonus * 0.75, DamageSchool::Weapon, 0.0, false);

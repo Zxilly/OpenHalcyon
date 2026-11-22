@@ -1,4 +1,3 @@
-use crate::Entity;
 use crate::Kind;
 use crate::Position;
 use crate::Room;
@@ -556,8 +555,8 @@ impl NativeNavigation {
         vis.segment_clear(horizontal(viewer), horizontal(target))
     }
 
-    pub(crate) fn at_fountain(&self, actor: &Entity) -> bool {
-        self.in_spawn_stage(actor.team, actor.position)
+    pub(crate) fn at_fountain(&self, team: u8, pos: Position) -> bool {
+        self.in_spawn_stage(team, pos)
     }
 
     pub(crate) fn in_spawn_stage(&self, team: u8, pos: Position) -> bool {
@@ -566,9 +565,9 @@ impl NativeNavigation {
             .is_some_and(|area| contains(area, pos))
     }
 
-    pub(crate) fn at_shop(&self, actor: &Entity) -> bool {
-        self.at_fountain(actor)
-            || self.shops[usize::from(actor.team)].is_some_and(|p| actor.position.dist(p) <= 3.)
+    pub(crate) fn at_shop(&self, team: u8, pos: Position) -> bool {
+        self.at_fountain(team, pos)
+            || self.shops[usize::from(team)].is_some_and(|p| pos.dist(p) <= 3.)
     }
 
     pub(crate) fn can_project(&self, destination: Position) -> bool {
@@ -709,18 +708,19 @@ impl NativeNavigation {
 
     pub(crate) fn next(
         &mut self,
-        actor: &Entity,
+        id: u32,
+        pos: Position,
         tick: u64,
         goal: Position,
         budget: &mut u8,
     ) -> Option<Position> {
-        let cache = self.routes.get_mut(actor.id.checked_sub(1)? as usize)?;
+        let cache = self.routes.get_mut(id.checked_sub(1)? as usize)?;
         Self::advance_cached_route(
             &self.walk,
             self.polyanya.as_deref(),
             &mut self.search,
             cache,
-            actor.position,
+            pos,
             tick,
             goal,
             budget,
@@ -729,25 +729,23 @@ impl NativeNavigation {
 
     pub(crate) fn next_unit(
         &mut self,
-        actor: &Entity,
+        id: u32,
+        pos: Position,
         tick: u64,
         goal: Position,
         budget: &mut u8,
     ) -> Option<Position> {
-        if self
-            .walk
-            .ground_segment(horizontal(actor.position), horizontal(goal))
-        {
-            self.unit_routes.remove(&actor.id);
+        if self.walk.ground_segment(horizontal(pos), horizontal(goal)) {
+            self.unit_routes.remove(&id);
             return Some(goal);
         }
-        let cache = self.unit_routes.entry(actor.id).or_default();
+        let cache = self.unit_routes.entry(id).or_default();
         Self::advance_cached_route(
             &self.walk,
             self.polyanya.as_deref(),
             &mut self.search,
             cache,
-            actor.position,
+            pos,
             tick,
             goal,
             budget,
@@ -869,21 +867,27 @@ impl Room<'_> {
                 _ => {}
             }
             for idx in 0..6 {
-                let e = &mut self.entities[idx];
-                e.position = self.state.layout.home(e);
+                let (id, team, kind) = {
+                    let e = &self.entities[idx];
+                    (e.id, e.team, e.kind)
+                };
+                let home = self.state.layout.home(id, team, kind);
+                self.entities.set_position(idx, home);
             }
         } else {
             // This asset contains only canonical turret/crystal positions. The live capture
             // remains the source for pads and the additional armories.
-            for e in self
+            for (idx, e) in self
                 .entities
                 .iter()
-                .filter(|e| matches!(e.kind, Kind::Tower | Kind::Crystal))
+                .enumerate()
+                .filter(|(_, e)| matches!(e.kind, Kind::Tower | Kind::Crystal))
             {
+                let e_pos = self.entities.position(idx);
                 if let Some(p) = level
                     .turrets_and_structures
                     .iter()
-                    .find(|p| point(p.pos).dist(e.position) < 0.1)
+                    .find(|p| point(p.pos).dist(e_pos) < 0.1)
                 {
                     replacements.push((e.id, point(p.pos)));
                 }
@@ -891,25 +895,28 @@ impl Room<'_> {
         }
         for (id, position) in replacements {
             let i = self.index(id).expect("known static entity");
-            self.entities[i].position = position;
+            self.entities.set_position(i, position);
         }
         self.native_navigation = Some(Box::new(NativeNavigation::build(
             walk, maps, level, is_aral,
         )));
+        self.sync_expirations_and_map_visibility();
         Ok(())
     }
 
-    pub(crate) fn at_item_shop(&self, actor: &Entity) -> bool {
-        self.layout.at_base(actor, true)
+    pub(crate) fn at_item_shop(&self, idx: usize) -> bool {
+        let actor = &self.entities[idx];
+        let pos = self.entities.position(idx);
+        self.layout.at_base(actor.team, pos, true)
             || self
                 .native_navigation
                 .as_ref()
-                .is_some_and(|map| map.at_shop(actor))
-            || self.at_jungle_shop(actor)
+                .is_some_and(|map| map.at_shop(actor.team, pos))
+            || self.at_jungle_shop(pos)
             || self
                 .map_5v5
                 .as_ref()
-                .is_some_and(|map| map.at_river_shop(self.tick, actor.position))
+                .is_some_and(|map| map.at_river_shop(self.tick, pos))
     }
 }
 
@@ -940,25 +947,24 @@ mod tests {
         world.use_aral_lane().unwrap();
         world.install_map_data(data).unwrap();
         for idx in 2..world.entities.len() {
-            let e = &mut world.entities[idx];
-            e.hp = 0.;
+            world.entities.set_hp(idx, 0.);
         }
         let hidden = Position {
             x: -22.94,
             y: -5.37,
         };
-        world.entities[0].position = Position { x: -22., y: 1. };
-        world.entities[1].position = hidden;
+        world.entities.set_position(0, Position { x: -22., y: 1. });
+        world.entities.set_position(1, hidden);
         let team = world.entities[0].team;
         let attack = Command::Attack(world.entities[1].id);
-        assert!(!world.visible(team, &world.entities[1]));
+        assert!(!world.visible_index(team, 1));
         assert_ne!(world.decide(0), attack);
 
-        let scout = &mut world.entities[2];
-        assert_eq!(scout.team, team);
-        scout.position = hidden;
-        scout.hp = scout.max_hp;
-        assert!(world.visible(team, &world.entities[1]));
+        assert_eq!(world.entities[2].team, team);
+        world.entities.set_position(2, hidden);
+        let scout_max_hp = world.entities.max_hp(2);
+        world.entities.set_hp(2, scout_max_hp);
+        assert!(world.visible_index(team, 1));
         assert_eq!(world.decide(0), attack);
     }
 
@@ -980,9 +986,9 @@ mod tests {
                     .native_navigation
                     .as_ref()
                     .unwrap()
-                    .at_fountain(&world.entities[0])
+                    .at_fountain(world.entities[0].team, world.entities.position(0))
             );
-            let start = world.entities[0].position;
+            let start = world.entities.position(0);
             // Move out of the home platform; direct movement crosses the edge of the mesh.
             let goal = if aral {
                 Position { x: -70., y: 14. }
@@ -992,7 +998,7 @@ mod tests {
             world.command(1, Command::MoveTo(goal)).unwrap();
             for _ in 0..150 {
                 world.step();
-                let p = world.entities[0].position;
+                let p = world.entities.position(0);
                 assert!(
                     world
                         .native_navigation
@@ -1004,7 +1010,7 @@ mod tests {
                     "{aral}: {p:?}"
                 );
             }
-            let end = world.entities[0].position;
+            let end = world.entities.position(0);
             assert!(
                 start.dist(end) > 4. && end.dist(goal) < 1.5,
                 "{aral}: {start:?} {end:?}"
@@ -1043,9 +1049,8 @@ mod tests {
                 .take(3)
                 .collect();
             for idx in 0..world.entities.len() {
-                let e = &mut world.entities[idx];
-                if e.kind == Kind::Hero && !team0.contains(&idx) {
-                    e.hp = 0.0;
+                if world.entities[idx].kind == Kind::Hero && !team0.contains(&idx) {
+                    world.entities.set_hp(idx, 0.0);
                 }
             }
             let (starts, goal) = if aral {
@@ -1071,7 +1076,7 @@ mod tests {
                 .iter()
                 .enumerate()
                 .map(|(k, &idx)| {
-                    world.entities[idx].position = starts[k];
+                    world.entities.set_position(idx, starts[k]);
                     world.entities[idx].id
                 })
                 .collect();
@@ -1083,14 +1088,14 @@ mod tests {
                 world.step();
                 let walk = &world.native_navigation.as_ref().unwrap().walk;
                 for &idx in &team0 {
-                    let p = world.entities[idx].position;
+                    let p = world.entities.position(idx);
                     assert!(walk.height_at(p.x, p.y).is_some(), "off navmesh: {p:?}");
                 }
             }
 
             let positions: Vec<Position> = team0
                 .iter()
-                .map(|&idx| world.entities[idx].position)
+                .map(|&idx| world.entities.position(idx))
                 .collect();
             for (k, p) in positions.iter().enumerate() {
                 assert!(
@@ -1277,7 +1282,7 @@ mod tests {
             let first_brush = nav.first_brush_center();
             for idx in 0..world.entities.len() {
                 if world.entities[idx].kind != Kind::Crystal {
-                    world.entities[idx].hp = 0.0;
+                    world.entities.set_hp(idx, 0.0);
                 }
             }
             let h0 = world
@@ -1290,12 +1295,14 @@ mod tests {
                 .iter()
                 .position(|e| e.kind == Kind::Hero && e.team == 1)
                 .unwrap();
-            world.entities[h0].hp = world.entities[h0].max_hp;
-            world.entities[h0].position = obs_pos;
-            world.entities[h1].hp = world.entities[h1].max_hp;
-            world.entities[h1].position = tgt_pos;
+            let h0_max = world.entities.max_hp(h0);
+            world.entities.set_hp(h0, h0_max);
+            world.entities.set_position(h0, obs_pos);
+            let h1_max = world.entities.max_hp(h1);
+            world.entities.set_hp(h1, h1_max);
+            world.entities.set_position(h1, tgt_pos);
             assert!(
-                !world.visible(0, &world.entities[h1]),
+                !world.visible_index(0, h1),
                 "{label}: wall at {obs_pos:?}->{tgt_pos:?} should block World::visible"
             );
 

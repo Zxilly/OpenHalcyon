@@ -62,16 +62,18 @@ pub(crate) struct Pulse {
 impl Room<'_> {
     pub(crate) fn adagio_heal_order(&self, i: usize) -> Option<Command> {
         self.abilities.fire.as_ref()?;
-        let hero = &self.entities[i];
-        self.entities
-            .iter()
-            .filter(|t| {
-                t.kind == Kind::Hero && t.team == hero.team && t.hp > 0. && t.hp < t.max_hp * 0.8
+        let hero_team = self.entities[i].team;
+        (0..self.entities.len())
+            .filter(|&j| {
+                let t = &self.entities[j];
+                let v = self.entities.vitals(j);
+                t.kind == Kind::Hero && t.team == hero_team && v.hp > 0. && v.hp < v.max_hp * 0.8
             })
-            .filter_map(|t| {
-                let target = CastTarget::Entity(t.id);
+            .filter_map(|j| {
+                let target = CastTarget::Entity(self.entities[j].id);
+                let v = self.entities.vitals(j);
                 self.can_cast(i, AbilitySlot::A, target)
-                    .then_some((t.hp / t.max_hp, target))
+                    .then_some((v.hp / v.max_hp, target))
             })
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map(|(_, target)| Command::Cast {
@@ -95,7 +97,7 @@ impl Room<'_> {
             caster.item_stats.shield_pierce,
         );
         let burst = a.burst.at(r, cp, 0.) + bonus_hp * a.bonus_hp[r];
-        let pos = self.entities[j].position;
+        let pos = self.entities.position(j);
         let period = (TICK_HZ as f32 / a.hz[r]).round().max(1.) as u64;
         let heal = Pulse {
             src,
@@ -125,7 +127,13 @@ impl Room<'_> {
         for idx in 0..self.entities.len() {
             let (target, hp, t_team, kind, t_pos) = {
                 let t = &self.entities[idx];
-                (t.id, t.hp, t.team, t.kind, t.position)
+                (
+                    t.id,
+                    self.entities.hp(idx),
+                    t.team,
+                    t.kind,
+                    self.entities.position(idx),
+                )
             };
             if hp <= 0.
                 || self.entities.status(idx).blocks_debuffs(self.state.tick)
@@ -166,7 +174,7 @@ impl crate::combat::persistent_spells::TimedSpell for Pulse {
         let Some(j) = world.index(self.target) else {
             return false;
         };
-        if world.entities[j].hp <= 0. {
+        if world.entities.hp(j) <= 0. {
             return false;
         }
         if world.tick >= self.next {
@@ -235,7 +243,7 @@ mod tests {
             end: 8,
             ..pulse
         });
-        world.entities[1].hp = 0.;
+        world.entities.set_hp(1, 0.);
         world.tick = 6;
         let mut events = Vec::new();
         world.advance_spell_family::<Pulse>(&mut events);
@@ -251,18 +259,22 @@ mod tests {
         w.select_hero(0, "Adagio", d).unwrap();
         w.use_aral_lane().unwrap();
         for idx in 0..w.entities.len().min(6) {
-            let e = &mut w.entities[idx];
-            e.position = Position {
-                x: idx as f32 * 2.,
-                y: 0.,
-            };
-            e.stats.shield = 0.;
-            e.hp = 2000.;
-            e.max_hp = 2000.;
+            w.entities.set_position(
+                idx,
+                Position {
+                    x: idx as f32 * 2.,
+                    y: 0.,
+                },
+            );
+            w.entities[idx].stats.shield = 0.;
+            let mut vitals = w.entities.vitals(idx);
+            vitals.hp = 2000.;
+            vitals.max_hp = 2000.;
+            w.entities.set_vitals(idx, vitals);
         }
-        w.entities[0].hp = 800.;
-        w.entities[0].energy = 500.;
-        w.entities[0].skill_points = 2;
+        w.entities.set_hp(0, 800.);
+        w.entities.set_energy(0, 500.);
+        w.entities.set_skill_points(0, 2);
         w.entities[0].item_stats.crystal = 20.;
         w.entities.combat_clock_mut(0).next_attack = 90;
         w.command(1, Command::Learn(AbilitySlot::A)).unwrap();
@@ -279,7 +291,7 @@ mod tests {
         w.tick = 4;
         let mut events = vec![];
         w.advance_cast(0, &mut events);
-        assert_eq!(w.entities[0].hp, 846.);
+        assert_eq!(w.entities.hp(0), 846.);
         assert_eq!(w.entities.combat_clock(0).next_attack, 4);
         assert!(w.has_arcane_fire(2, 1));
         assert!(!w.has_arcane_fire(2, 3));
@@ -289,8 +301,8 @@ mod tests {
             w.tick = t;
             w.advance_spell_family::<Pulse>(&mut events);
         }
-        assert_eq!(w.entities[0].hp, 882.);
-        assert_eq!(w.entities[1].hp, 1952.);
+        assert_eq!(w.entities.hp(0), 882.);
+        assert_eq!(w.entities.hp(1), 1952.);
         w.command(
             1,
             Command::Cast {

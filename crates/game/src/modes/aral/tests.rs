@@ -510,7 +510,7 @@ async fn play_six_seats(scenario: Scenario) {
         assert_eq!(
             room.world
                 .entities
-                .iter()
+                .iter_views()
                 .filter(|actor| actor.kind == Kind::Hero)
                 .count(),
             6
@@ -519,7 +519,7 @@ async fn play_six_seats(scenario: Scenario) {
             !room
                 .world
                 .entities
-                .iter()
+                .iter_views()
                 .any(|actor| (7..=10).contains(&actor.id))
         );
     }
@@ -582,7 +582,7 @@ async fn play_six_seats(scenario: Scenario) {
             .iter()
             .all(|seat| seat.world_actor_written)
     );
-    let original_home = room.lock().unwrap().world.entities[0].position;
+    let original_home = room.lock().unwrap().world.entities.position(0);
     if scenario == Scenario::Shop {
         super::shop_tests::shop_sequence(
             &mut clients,
@@ -722,8 +722,14 @@ async fn play_six_seats(scenario: Scenario) {
     // The server acknowledges the requested target only after validating the attack.
     {
         let mut state = room.lock().unwrap();
-        state.world.entities[0].position = halcyon_sim::Position { x: 1., y: 0. };
-        state.world.entities[1].position = halcyon_sim::Position { x: 4., y: 0. };
+        state
+            .world
+            .entities
+            .set_position(0, halcyon_sim::Position { x: 1., y: 0. });
+        state
+            .world
+            .entities
+            .set_position(1, halcyon_sim::Position { x: 4., y: 0. });
     }
     clients[0]
         .write_all(&cipher.encode(&point(2., 0.)).unwrap())
@@ -865,10 +871,9 @@ async fn play_six_seats(scenario: Scenario) {
         use halcyon_protocol::Opcode;
         {
             let mut room = room.lock().unwrap();
-            let far = room.world.entities[1].position;
+            let far = room.world.entities.position(1);
             for idx in 0..room.world.entities.len().min(SEATS) {
-                let e = &mut room.world.entities[idx];
-                e.position = if e.team == 0 {
+                let position = if room.world.entities[idx].team == 0 {
                     original_home
                 } else {
                     halcyon_sim::Position {
@@ -876,12 +881,17 @@ async fn play_six_seats(scenario: Scenario) {
                         y: far.y,
                     }
                 };
+                room.world.entities.set_position(idx, position);
             }
             let id = room.world.entities[0].id;
             room.world.command(id, halcyon_sim::Command::Stop).unwrap();
             room.tick();
         }
-        room.lock().unwrap().world.entities[0].gold += 500;
+        {
+            let mut state = room.lock().unwrap();
+            let gold = state.world.entities.gold(0);
+            state.world.entities.set_gold(0, gold + 500);
+        }
         let buy_infusion = Message::known(
             Opcode::BuyItem,
             [1500u32.to_be_bytes(), 493u32.to_be_bytes()].concat(),
@@ -930,7 +940,7 @@ async fn play_six_seats(scenario: Scenario) {
                 (
                     1500,
                     effect,
-                    u32::from(room.lock().unwrap().world.entities[0].level)
+                    u32::from(room.lock().unwrap().world.entities.level(0))
                 )
             );
         }
@@ -1019,7 +1029,7 @@ async fn play_six_seats(scenario: Scenario) {
                     )
                     .is_err()
             );
-            let point = state.world.entities[0].position;
+            let point = state.world.entities.position(0);
             state
                 .world
                 .command(
@@ -1109,14 +1119,17 @@ async fn play_six_seats(scenario: Scenario) {
             let tower = state
                 .world
                 .entities
-                .iter()
+                .iter_views()
                 .find(|e| state.world.aral_structure_slot(e.id) == Some(7))
                 .unwrap();
-            let (tower_id, pos) = (tower.id, tower.position);
-            state.world.entities[1].position = halcyon_sim::Position {
-                x: pos.x + 1.,
-                y: pos.y,
-            };
+            let (tower_id, pos) = (tower.id, tower.position());
+            state.world.entities.set_position(
+                1,
+                halcyon_sim::Position {
+                    x: pos.x + 1.,
+                    y: pos.y,
+                },
+            );
             u32::from(crate::replication::messages::wire_id(tower_id))
         };
         let mut shared_id = None;
@@ -1174,7 +1187,7 @@ async fn play_six_seats(scenario: Scenario) {
             let wave = state
                 .world
                 .entities
-                .iter()
+                .iter_views()
                 .find(|e| e.kind == Kind::Minion && e.team == 0)
                 .unwrap();
             (
@@ -1397,9 +1410,9 @@ async fn play_six_seats(scenario: Scenario) {
         assert!(
             room.world
                 .entities
-                .iter()
+                .iter_views()
                 .filter(|e| e.kind == Kind::Crystal)
-                .all(|e| e.hp > 0.)
+                .all(|e| e.hp() > 0.)
         );
         room.phase_start = Instant::now() - Duration::from_secs(14);
         room.tick();
@@ -1409,14 +1422,16 @@ async fn play_six_seats(scenario: Scenario) {
         assert!(*room.stop.borrow());
     } else {
         let mut room = room.lock().unwrap();
-        let crystal = room
+        let crystal_idx = room
             .world
             .entities
-            .find_mut(|e| e.kind == Kind::Crystal && e.team == 1)
+            .iter()
+            .position(|e| e.kind == Kind::Crystal && e.team == 1)
             .unwrap();
-        let (target, position) = (crystal.id, crystal.position);
-        crystal.hp = 0.1;
-        room.world.entities[0].position = position;
+        let crystal = room.world.entities.view(crystal_idx);
+        let (target, position) = (crystal.id, crystal.position());
+        room.world.entities.set_hp(crystal_idx, 0.1);
+        room.world.entities.set_position(0, position);
         room.world.tick = 15;
         room.world
             .command(1, halcyon_sim::Command::Attack(target))
@@ -1545,11 +1560,11 @@ async fn dead_hero_aral_reconnect_clears_afk_and_sets_world_actor_written() {
     // Kill hero 0 via authoritative combat while disconnected.
     {
         let mut r = room.lock().unwrap();
-        let pos = r.world.entities[0].position;
-        r.world.entities[1].position = pos;
-        r.world.entities[0].hp = 0.1;
+        let pos = r.world.entities.position(0);
+        r.world.entities.set_position(1, pos);
+        r.world.entities.set_hp(0, 0.1);
         r.world.command(2, halcyon_sim::Command::Attack(1)).unwrap();
-        while r.world.entities[0].hp > 0.0 {
+        while r.world.entities.hp(0) > 0.0 {
             r.tick();
         }
     }
@@ -1630,7 +1645,7 @@ async fn dead_hero_aral_reconnect_clears_afk_and_sets_world_actor_written() {
     // Advance simulation until hero 0 respawns; verify 0x03F3 + 0x0432 arrive on reconnect stream.
     {
         let mut r = room.lock().unwrap();
-        while r.world.entities[0].hp <= 0.0 {
+        while r.world.entities.hp(0) <= 0.0 {
             r.tick();
         }
     }

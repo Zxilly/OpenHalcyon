@@ -13,6 +13,7 @@ use crate::transport::{self, observer};
 use chrono::{DateTime, Utc};
 use halcyon_data::GameData;
 use halcyon_protocol::ce::KnownQueue;
+use halcyon_sim::ActorView;
 use halcyon_sim::World;
 use std::{
     collections::{HashMap, HashSet},
@@ -120,7 +121,7 @@ fn selection_wire_slot(selection: halcyon_protocol::TalentSelection) -> Option<u
 /// Populate `HeroSpawnBody` (`0x03F3`) talent arrays (`597..705`) when talents are active.
 pub(crate) fn populate_hero_talents(
     room: &Room,
-    entity: &halcyon_sim::Entity,
+    entity: ActorView<'_>,
     body: &mut halcyon_protocol::HeroSpawnBody,
 ) {
     use halcyon_protocol::TalentSelection;
@@ -175,7 +176,7 @@ pub(crate) fn populate_hero_talents(
 /// and active talents for one hero declaration.
 pub(crate) fn populate_hero_spawn_body(
     room: &Room,
-    entity: &halcyon_sim::Entity,
+    entity: ActorView<'_>,
     body: &mut halcyon_protocol::HeroSpawnBody,
 ) {
     if entity.kind != halcyon_sim::Kind::Hero {
@@ -199,7 +200,7 @@ pub(crate) fn populate_hero_spawn_body(
 /// Populates unified hero fields and talents on an encoded `0x03F3` hero spawn frame.
 pub(crate) fn populate_hero_spawn(
     room: &Room,
-    entity: &halcyon_sim::Entity,
+    entity: ActorView<'_>,
     decl: crate::Message,
 ) -> crate::Message {
     if entity.kind == halcyon_sim::Kind::Hero

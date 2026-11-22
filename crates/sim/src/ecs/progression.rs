@@ -1,5 +1,4 @@
 use crate::Command;
-use crate::Entity;
 use crate::Event;
 use crate::ImpactEffect;
 use crate::Kind;
@@ -9,19 +8,6 @@ use crate::ecs::rules::Layout;
 use crate::ecs::score::DamageSchool;
 use crate::ecs::world::RESPAWN;
 use halcyon_data::EntityTemplate;
-impl Entity {
-    pub(crate) fn apply_growth(&mut self, levels: u8) {
-        let g = self.stats.growth;
-        let levels = f32::from(levels);
-        self.max_hp += g.hp * levels;
-        self.hp = (self.hp + g.hp * levels).min(self.max_hp);
-        self.max_energy += g.energy * levels;
-        self.energy += g.energy * levels;
-        self.stats.weapon += g.weapon * levels;
-        self.stats.armor += g.armor * levels;
-        self.stats.shield += g.shield * levels;
-    }
-}
 
 #[derive(Clone, Copy)]
 struct DamageSpec {
@@ -44,8 +30,8 @@ impl Room<'_> {
     pub fn respawn_seconds(&self, id: u32) -> Option<f32> {
         let index = self.index(id)?;
         let actor = &self.entities[index];
-        let respawn = self.entities.combat_clock(index).respawn;
-        if actor.kind != Kind::Hero || actor.hp > 0.0 || respawn <= self.tick {
+        let respawn = self.entities.respawn_tick(index);
+        if actor.kind != Kind::Hero || self.entities.hp(index) > 0.0 || respawn <= self.tick {
             return None;
         }
         Some((respawn - self.tick) as f32 / TICK_HZ as f32)
@@ -54,48 +40,54 @@ impl Room<'_> {
     pub(crate) fn award_xp(&mut self, i: usize, xp: f32, events: &mut Vec<Event>) {
         let layout = &self.state.layout;
         let is_rebooting = self.entities.is_rebooting(i);
-        let e = &mut self.entities[i];
-        let native = layout.native_xp_required(e.level).is_some();
-        if e.kind != Kind::Hero || (!native && e.level >= 12) || !xp.is_finite() || xp <= 0.0 {
+        let initial_level = self.entities.level(i);
+        let native = layout.native_xp_required(initial_level).is_some();
+        if self.entities[i].kind != Kind::Hero
+            || (!native && initial_level >= 12)
+            || !xp.is_finite()
+            || xp <= 0.0
+        {
             return;
         }
-        e.xp += xp;
+        let mut view = self.entities.mut_view(i);
+        let id = view.entity().id;
+        let mut prog = view.progression();
+        prog.xp += xp;
         if native {
-            events.push(Event::XpGain {
-                id: e.id,
-                amount: xp,
-            });
+            events.push(Event::XpGain { id, amount: xp });
         }
-        while e.level < 12 {
+        while prog.level < 12 {
             let need = layout
-                .native_xp_required(e.level)
-                .unwrap_or_else(|| 90. + 8. * f32::from(e.level - 1));
-            if e.xp < need {
+                .native_xp_required(prog.level)
+                .unwrap_or_else(|| 90. + 8. * f32::from(prog.level - 1));
+            if prog.xp < need {
                 break;
             }
-            e.xp -= need;
-            e.level += 1;
-            e.skill_points += 1;
-            let was_dead = e.hp <= 0.0;
-            let reboot_hp = is_rebooting.then_some(e.hp);
-            e.apply_growth(1);
+            prog.xp -= need;
+            prog.level += 1;
+            prog.skill_points += 1;
+            view.set_progression(prog);
+            let was_dead = view.hp() <= 0.0;
+            let reboot_hp = is_rebooting.then_some(view.hp());
+            view.apply_growth(1);
             if let Some(hp) = reboot_hp {
-                e.hp = hp;
+                view.set_hp(hp);
             }
             if native && was_dead {
-                e.hp = 0.0;
+                view.set_hp(0.0);
             }
             events.push(Event::Level {
-                id: e.id,
-                level: e.level,
+                id,
+                level: prog.level,
             });
         }
-        if !native && e.level == 12 {
-            e.xp = 0.;
+        if !native && prog.level == 12 {
+            prog.xp = 0.;
         }
+        view.set_progression(prog);
     }
     pub(crate) fn heal(&mut self, src: u32, i: usize, n: f32, events: &mut Vec<Event>) {
-        if self.entities[i].hp <= 0. || self.entities.is_rebooting(i) || n <= 0. {
+        if self.entities.hp(i) <= 0. || self.entities.is_rebooting(i) || n <= 0. {
             return;
         }
         let tick = self.state.tick;
@@ -105,15 +97,17 @@ impl Room<'_> {
         if adjusted <= 0. {
             return;
         }
-        let e = &mut self.entities[i];
-        let was = e.hp;
-        e.hp = (was + adjusted).min(e.max_hp);
-        if e.hp > was {
+        let target_id = self.entities[i].id;
+        let mut vitals = self.entities.vitals(i);
+        let was = vitals.hp;
+        vitals.hp = (was + adjusted).min(vitals.max_hp);
+        self.entities.set_vitals(i, vitals);
+        if vitals.hp > was {
             events.push(Event::Heal {
                 source: src,
-                target: e.id,
-                amount: e.hp - was,
-                hp: e.hp,
+                target: target_id,
+                amount: vitals.hp - was,
+                hp: vitals.hp,
             });
             crate::items::actives::on_heal_or_barrier_applied(
                 &mut self.entities,
@@ -261,7 +255,10 @@ impl Room<'_> {
             origin,
         } = spec;
         let t = &self.entities[i];
-        if t.hp <= 0. || n <= 0. || self.solo_structure_protected(t) || self.is_5v5_resetting(t.id)
+        if self.entities.hp(i) <= 0.
+            || n <= 0.
+            || self.solo_structure_protected(t)
+            || self.is_5v5_resetting(t.id)
         {
             return;
         }
@@ -286,8 +283,7 @@ impl Room<'_> {
             return;
         }
         ctx.amount = n;
-        let t = &self.entities[i];
-        let is_outer_tower = self.is_outer_tower(t);
+        let is_outer_tower = self.is_outer_tower(i);
         let remaining = {
             let ability = self.entities.ability_runtime_mut(i);
             let absorbed = if ability.status.barrier_until > self.state.tick {
@@ -335,8 +331,9 @@ impl Room<'_> {
         } else {
             remaining
         };
-        let t = &mut self.entities[i];
-        let amount = remaining.min(t.hp);
+        self.entities.sync_shield_state(i, self.state.tick);
+        let mut vitals = self.entities.vitals(i);
+        let amount = remaining.min(vitals.hp);
         if amount <= 0. {
             crate::items::passives::on_damage_landed(self, ctx, events);
             return;
@@ -360,13 +357,13 @@ impl Room<'_> {
                 bucket.others += f64::from(amount);
             }
         }
-        let (id, victim_team, post_kind, post_order, armory_respawn) = {
-            let t = &mut self.entities[i];
-            t.hp -= amount;
+        let (id, victim_team, post_kind, armory_respawn) = {
+            let t = &self.entities[i];
+            vitals.hp -= amount;
             let armory_respawn = if t.kind == Kind::Armory {
                 Some(
                     self.state.tick
-                        + if t.hp == 0. {
+                        + if vitals.hp == 0. {
                             crate::ecs::rules::REBUILD
                         } else {
                             crate::ecs::rules::REGENERATE
@@ -376,36 +373,40 @@ impl Room<'_> {
                 None
             };
             let id = t.id;
-            if team != t.team
+            let victim_team = t.team;
+            let kind = t.kind;
+            if team != victim_team
                 && let Some(score) = src
                     .checked_sub(1)
                     .and_then(|seat| self.state.scores.get_mut(seat as usize))
             {
-                score.hit(t.kind, amount, school, t.hp == 0.);
+                score.hit(kind, amount, school, vitals.hp == 0.);
             }
             events.push(Event::Damage {
                 effect,
                 source: src,
                 target: id,
                 amount,
-                hp: t.hp,
+                hp: vitals.hp,
             });
-            (id, t.team, t.kind, t.order, armory_respawn)
+            self.entities.set_vitals(i, vitals);
+            (id, victim_team, kind, armory_respawn)
         };
+        let post_order = self.entities.order(i);
         if let Some(src_idx) = self.index(src)
             && src_idx != i
         {
             self.reveal_attacker_to_team(src_idx, victim_team);
         }
         if let Some(respawn) = armory_respawn {
-            self.entities.combat_clock_mut(i).respawn = respawn;
+            self.entities.set_respawn(i, respawn);
         }
         ctx.hp_loss = amount;
         crate::items::passives::on_damage_landed(self, ctx, events);
         self.on_5v5_damage(src, id, events);
-        if self.entities[i].hp > 0. {
+        if self.entities.hp(i) > 0. {
             if post_kind == Kind::Neutral && team < 2 && post_order == Command::Stop {
-                self.entities[i].order = Command::Attack(src);
+                self.entities.set_order(i, Command::Attack(src));
             }
             return;
         }
@@ -425,11 +426,12 @@ impl Room<'_> {
         }
         if self.entities[i].kind == Kind::Hero {
             crate::items::actives::clear_ephemeral_on_death(&mut self.entities, i);
+            self.entities.sync_shield_state(i, self.state.tick);
         }
+        let pos = self.entities.position(i);
+        let dead_level = self.entities.level(i);
         let t = &self.entities[i];
-        let pos = t.position;
         let kind = t.kind;
-        let dead_level = t.level;
         let dead_type_id = t.type_id;
         let enemy = t.team != team;
         if enemy && team < 2 {
@@ -500,7 +502,7 @@ impl Room<'_> {
                 };
             let team = self.entities[i].team;
             if kind != Kind::Armory {
-                self.entities.combat_clock_mut(i).respawn = respawn_tick;
+                self.entities.set_respawn(i, respawn_tick);
             }
             self.entities.notify_actor_defeated(i);
             events.push(Event::Death { id, killer: src });
@@ -513,6 +515,8 @@ impl Room<'_> {
         }
         if self.hero_kit_enabled() || self.entities.hero_kit(i).is_some() {
             self.kit_on_death(i);
+            self.entities.sync_shield_state(i, self.state.tick);
+            self.entities.sync_visibility_flags(i, self.state.tick);
         }
         if self.handle_5v5_neutral_death(
             crate::maps::sovereigns_5v5::NeutralDeath5v5 {
@@ -541,7 +545,7 @@ impl Room<'_> {
             && killer.id == src
             && killer.kind == Kind::Hero
             && killer.type_id == EntityTemplate::Ringo.as_raw()
-            && killer.hp > 0.
+            && self.entities.hp(s as usize) > 0.
             && killer.team == team
             && self.entities.status(s as usize).double_down.is_none()
         {
@@ -586,13 +590,17 @@ impl Room<'_> {
         let mut allies = [0usize; 10];
         let mut count = 0;
         for j in 0..self.entities.len().min(10) {
-            let a = &mut self.entities[j];
-            if a.team != team || a.kind != Kind::Hero {
+            let a_id = self.entities[j].id;
+            let a_team = self.entities[j].team;
+            let a_kind = self.entities[j].kind;
+            if a_team != team || a_kind != Kind::Hero {
                 continue;
             }
+            let a_hp = self.entities.hp(j);
+            let a_pos = self.entities.position(j);
             let nearby =
-                a.hp > 0. && (a.id == src || kind != Kind::Neutral && a.position.dist(pos) <= 10.);
-            let amount = if a.id == src {
+                a_hp > 0. && (a_id == src || kind != Kind::Neutral && a_pos.dist(pos) <= 10.);
+            let amount = if a_id == src {
                 bounty
             } else if nearby && kind == Kind::Minion {
                 if hero_kill {
@@ -604,14 +612,15 @@ impl Room<'_> {
                 0
             };
             if amount > 0 {
-                a.gold += amount;
-                let income = &mut self.state.scores[(a.id - 1) as usize].gold_income;
-                if a.id == src {
+                let gold = self.entities.gold(j) + amount;
+                self.entities.set_gold(j, gold);
+                let income = &mut self.state.scores[(a_id - 1) as usize].gold_income;
+                if a_id == src {
                     income.last_hit_bounties += u64::from(amount);
                 } else {
                     income.lane_proximity_awards += u64::from(amount);
                 }
-                events.push(Event::GoldAward { id: a.id, amount });
+                events.push(Event::GoldAward { id: a_id, amount });
             }
             if !nearby {
                 continue;
@@ -634,12 +643,12 @@ impl Room<'_> {
             if let Some(kj) = killer_idx
                 && kj != i
                 && self.entities[kj].kind == Kind::Hero
-                && self.entities[kj].hp > 0.
+                && self.entities.hp(kj) > 0.
             {
                 self.kit_on_kill_assist(kj, i, true, events);
             }
             for &aj in &allies[..count] {
-                if Some(aj) != killer_idx && aj != i && self.entities[aj].hp > 0. {
+                if Some(aj) != killer_idx && aj != i && self.entities.hp(aj) > 0. {
                     self.kit_on_kill_assist(aj, i, false, events);
                 }
             }
@@ -667,10 +676,11 @@ mod tests {
             let pos = Position::default();
             // Keep exactly one allied recipient within sharing distance.
             for idx in 0..10 {
-                let e = &mut w.entities[idx];
-                e.position.x = 50.;
+                let mut p = w.entities.position(idx);
+                p.x = 50.;
+                w.entities.set_position(idx, p);
             }
-            w.entities[0].position = pos;
+            w.entities.set_position(0, pos);
             let killer = w.entities[0].id;
             let team = w.entities[0].team;
             for (t, gold, extracted, legacy) in [
@@ -682,7 +692,7 @@ mod tests {
                 let id = w.spawn(1 - team, Kind::Minion, 0, pos, false);
                 let idx = w.index(id).unwrap();
                 w.entities[idx].type_id = t.as_raw();
-                let before = w.entities[0].xp;
+                let before = w.entities.xp(0);
                 let mut events = Vec::new();
                 w.hurt(killer, team, idx, 10000., DamageSchool::True, &mut events);
                 assert!(events.contains(&Event::GoldAward {
@@ -690,7 +700,7 @@ mod tests {
                     amount: gold
                 }));
                 assert_eq!(
-                    w.entities[0].xp - before,
+                    w.entities.xp(0) - before,
                     if solo { extracted } else { legacy }
                 );
             }
@@ -701,7 +711,7 @@ mod tests {
                     .take(10)
                     .position(|a| a.team == team && a.id != killer)
                     .unwrap();
-                w.entities[ally].position = pos;
+                w.entities.set_position(ally, pos);
                 let ally_id = w.entities[ally].id;
                 let id = w.spawn(1 - team, Kind::Minion, 0, pos, false);
                 let index = w.index(id).unwrap();
@@ -727,7 +737,7 @@ mod tests {
         let mut events = vec![];
         world.hurt(1, 0, 1, 5000.0, DamageSchool::True, &mut events);
         assert!(events.contains(&Event::Death { id: 2, killer: 1 }));
-        let respawn = world.entities.combat_clock(1).respawn;
+        let respawn = world.entities.respawn_tick(1);
         assert_eq!(
             world.respawn_seconds(2),
             Some((respawn - world.tick) as f32 / TICK_HZ as f32)
@@ -750,18 +760,16 @@ mod tests {
         aral.use_six_human_roster().unwrap();
         aral.assign_teams(&[]).unwrap();
         aral.use_aral_lane().unwrap();
-        let original = &aral.entities[0];
-        assert_eq!(
-            (original.level, original.skill_points, original.xp),
-            (4, 4, 0.)
-        );
-        assert!((original.max_hp - (703. + 3. * 127.64)).abs() < 0.001);
-        assert_eq!(original.max_energy, 163. + 3. * 23.);
+        let prog = aral.entities.progression(0);
+        let vitals = aral.entities.vitals(0);
+        assert_eq!((prog.level, prog.skill_points, prog.xp), (4, 4, 0.));
+        assert!((vitals.max_hp - (703. + 3. * 127.64)).abs() < 0.001);
+        assert_eq!(vitals.max_energy, 163. + 3. * 23.);
         assert_eq!(aral.native_xp_required(4), Some(90.));
         let mut events = vec![];
         aral.award_xp(0, 89., &mut events);
         assert_eq!(events, [Event::XpGain { id: 1, amount: 89. }]);
-        assert_eq!(aral.entities[0].level, 4);
+        assert_eq!(aral.entities.level(0), 4);
         events.clear();
         aral.award_xp(0, 131., &mut events);
         assert_eq!(
@@ -775,7 +783,7 @@ mod tests {
                 Event::Level { id: 1, level: 6 },
             ]
         );
-        assert_eq!(aral.entities[0].xp, 0.);
+        assert_eq!(aral.entities.xp(0), 0.);
         assert_eq!(aral.native_xp_required(6), Some(140.));
 
         let mut solo = World::new(9, 1);
@@ -793,20 +801,20 @@ mod tests {
                 Event::Level { id: 1, level: 3 },
             ]
         );
-        assert_eq!(solo.entities[0].xp, 1.);
+        assert_eq!(solo.entities.xp(0), 1.);
         assert_eq!(solo.native_xp_required(3), Some(100.));
-        solo.entities[0].hp = 0.;
+        solo.entities.set_hp(0, 0.);
         events.clear();
         solo.award_xp(0, 100., &mut events);
-        assert_eq!(solo.entities[0].hp, 0.);
-        assert_eq!(solo.entities[0].level, 4);
-        assert_eq!(solo.entities[0].xp, 1.);
-        solo.entities[0].level = 12;
-        solo.entities[0].hp = 0.;
+        assert_eq!(solo.entities.hp(0), 0.);
+        assert_eq!(solo.entities.level(0), 4);
+        assert_eq!(solo.entities.xp(0), 1.);
+        solo.entities.set_level(0, 12);
+        solo.entities.set_hp(0, 0.);
         events.clear();
         solo.award_xp(0, 0.6, &mut events);
         assert_eq!(events, [Event::XpGain { id: 1, amount: 0.6 }]);
-        assert_eq!(solo.entities[0].xp, 1.6);
+        assert_eq!(solo.entities.xp(0), 1.6);
     }
 
     #[test]
@@ -845,10 +853,12 @@ mod tests {
         aral.use_aral_lane().unwrap();
         for _ in 0..2 {
             aral.select_hero(0, "Lorelai", &data).unwrap();
+            let prog = aral.entities.progression(0);
+            let vitals = aral.entities.vitals(0);
             let hero = &aral.entities[0];
-            assert_eq!((hero.level, hero.skill_points, hero.xp), (4, 4, 0.));
+            assert_eq!((prog.level, prog.skill_points, prog.xp), (4, 4, 0.));
             assert_eq!(
-                (hero.hp, hero.max_hp, hero.energy, hero.max_energy),
+                (vitals.hp, vitals.max_hp, vitals.energy, vitals.max_energy),
                 (1060., 1060., 450., 450.)
             );
             assert_eq!(
@@ -863,18 +873,18 @@ mod tests {
         let mut w = World::new(1, 1);
         let mut events = Vec::new();
         w.award_xp(0, 90., &mut events);
-        assert_eq!(w.entities[0].level, 2);
+        assert_eq!(w.entities.level(0), 2);
         assert_eq!(w.entities[0].stats.weapon, 80.);
-        assert!((w.entities[0].max_hp - 830.64).abs() < 0.01);
+        assert!((w.entities.max_hp(0) - 830.64).abs() < 0.01);
         w.command(1, Command::Learn(AbilitySlot::A)).unwrap();
         assert!(w.command(1, Command::Learn(AbilitySlot::A)).is_err());
         w.command(1, Command::Learn(AbilitySlot::B)).unwrap();
-        w.entities[0].gold = 300;
-        w.entities[0].position = Position { x: 10., y: 0. };
+        w.entities.set_gold(0, 300);
+        w.entities.set_position(0, Position { x: 10., y: 0. });
         assert!(w.command(1, Command::Buy(BasicItem::WeaponBlade)).is_err());
-        w.entities[0].position = base(0);
+        w.entities.set_position(0, base(0));
         w.command(1, Command::Buy(BasicItem::WeaponBlade)).unwrap();
-        assert_eq!(w.entities[0].gold, 0);
+        assert_eq!(w.entities.gold(0), 0);
         assert_eq!(w.entities[0].stats.weapon, 90.);
         assert!(w.command(1, Command::Buy(BasicItem::WeaponBlade)).is_err());
     }
@@ -888,8 +898,8 @@ mod tests {
             w.entities.iter().take(10).filter(|h| h.team == 1).count(),
             5
         );
-        for h in w.entities.iter().take(10) {
-            assert_eq!(h.position.x, base(h.team).x)
+        for (idx, h) in w.entities.iter().take(10).enumerate() {
+            assert_eq!(w.entities.position(idx).x, base(h.team).x)
         }
         w.step();
         assert!(w.assign_teams(&[]).is_err());
@@ -939,13 +949,15 @@ mod double_down_tests {
             .unwrap()
             .id;
         let index = world.index(target).unwrap();
-        world.entities[0].position = pos;
+        world.entities.set_position(0, pos);
         world.entities[0].stats.range = 6.;
         world.entities[0].item_stats.crit_damage = 0.25;
-        world.entities[index].position = Position { x: 4., y: 2. };
+        world
+            .entities
+            .set_position(index, Position { x: 4., y: 2. });
         world.entities[index].stats.armor = 0.;
         let weapon = world.entities[0].stats.weapon;
-        let original_hp = world.entities[index].hp;
+        let original_hp = world.entities.hp(index);
         world.command(1, Command::Attack(target)).unwrap();
         world.step();
         world.command(1, Command::Stop).unwrap();
@@ -965,6 +977,6 @@ mod double_down_tests {
         }
         assert_eq!(releases, 1);
         assert!(world.entities.status(0).double_down.is_none());
-        assert!((original_hp - world.entities[index].hp - weapon * 1.75).abs() < 0.01);
+        assert!((original_hp - world.entities.hp(index) - weapon * 1.75).abs() < 0.01);
     }
 }

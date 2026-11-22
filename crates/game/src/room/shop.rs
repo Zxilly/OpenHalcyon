@@ -140,9 +140,7 @@ impl Room {
         for (j, seat) in self.seats.iter().enumerate() {
             if j != i
                 && self.visible[self.world.entities[j].team as usize].contains(&actor_id)
-                && self
-                    .world
-                    .visible(self.world.entities[j].team, &self.world.entities[i])
+                && self.world.visible_index(self.world.entities[j].team, i)
                 && let Some(peer) = seat.gameplay_peer()
             {
                 let batch = shared.get_or_insert_with(|| transport::TeamBatch::new(ack.clone()));

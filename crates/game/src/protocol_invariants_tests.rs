@@ -180,14 +180,14 @@ pub(crate) fn step_and_audit(
     let pre_pos: HashMap<u32, Position> = room
         .world
         .entities
-        .iter()
-        .filter(|e| e.hp > 0.0 || e.kind == Kind::Hero)
-        .map(|e| (e.id, e.position))
+        .iter_views()
+        .filter(|e| e.hp() > 0.0 || e.kind == Kind::Hero)
+        .map(|e| (e.id, e.position()))
         .collect();
     let pre_bot: HashMap<u32, bool> = room
         .world
         .entities
-        .iter()
+        .iter_views()
         .filter(|e| e.kind == Kind::Hero)
         .map(|e| (e.id, e.bot))
         .collect();
@@ -222,7 +222,7 @@ pub(crate) fn step_and_audit(
         let type_id = room
             .world
             .entities
-            .iter()
+            .iter_views()
             .find(|e| e.id == source)
             .map_or(0, |e| e.type_id);
         match target {
@@ -270,7 +270,7 @@ pub(crate) fn step_and_audit(
                 body.target
             );
             let actor_id = body.actor - 1499;
-            if let Some(actor) = room.world.entities.iter().find(|e| e.id == actor_id) {
+            if let Some(actor) = room.world.entities.iter_views().find(|e| e.id == actor_id) {
                 if actor.kind == Kind::Hero {
                     let valid_basic =
                         hero_basic_attack_profile_by_raw(actor.type_id).is_some_and(|p| {
@@ -348,7 +348,7 @@ pub(crate) fn step_and_audit(
                     .ok()
                     .is_some_and(|idx| {
                         room.world.is_stealthed(idx)
-                            || room.world.in_brush(room.world.entities[idx].position)
+                            || room.world.in_brush(room.world.entities.position(idx))
                     });
                 if !is_stealthed_or_brush {
                     let q = counters.visibility_toggles.entry(actor).or_default();
@@ -413,9 +413,9 @@ async fn layer1_blitz_prep_lock_041f_flicker_range_baron_slots_and_0425_target_l
         let spawns: Vec<Position> = room
             .world
             .entities
-            .iter()
+            .iter_views()
             .take(6)
-            .map(|e| e.position)
+            .map(|e| e.position())
             .collect();
         (
             spawns,
@@ -487,7 +487,7 @@ async fn layer1_blitz_prep_lock_041f_flicker_range_baron_slots_and_0425_target_l
         let room = shared.lock().unwrap();
         for (idx, spawn) in hero_spawns.iter().enumerate() {
             assert!(
-                dist_2d(room.world.entities[idx].position, *spawn) <= 0.01,
+                dist_2d(room.world.entities.position(idx), *spawn) <= 0.01,
                 "hero {idx} moved during Blitz prep lock"
             );
         }
@@ -523,11 +523,15 @@ async fn layer1_blitz_prep_lock_041f_flicker_range_baron_slots_and_0425_target_l
     // Verify 0x0424 RequestModifyBasicAttackTarget -> recordable 0x0425 on a visible enemy after prep ends.
     {
         let mut room = shared.lock().unwrap();
-        let saved_enemy_pos = room.world.entities[3].position;
-        room.world.entities[3].position = Position {
-            x: room.world.entities[0].position.x + 3.0,
-            y: room.world.entities[0].position.y,
-        };
+        let saved_enemy_pos = room.world.entities.position(3);
+        let home = room.world.entities.position(0);
+        room.world.entities.set_position(
+            3,
+            Position {
+                x: home.x + 3.0,
+                y: home.y,
+            },
+        );
         let req = RequestModifyBasicAttackTargetBody {
             target: enemy_wire,
             flag: 0,
@@ -544,7 +548,7 @@ async fn layer1_blitz_prep_lock_041f_flicker_range_baron_slots_and_0425_target_l
             recording::is_recordable_message(lock_msg.clone()),
             "emitted 0x0425 must pass replay recorder validation"
         );
-        room.world.entities[3].position = saved_enemy_pos;
+        room.world.entities.set_position(3, saved_enemy_pos);
         let _ = room.world.command(1, Command::Stop);
     }
 
@@ -670,9 +674,11 @@ async fn layer1_aral_and_5v5_solo_damage_visual_closure_and_attack_reveal() {
             }
             if mode == "5v5_bots_solo" {
                 let _ = room.world.use_solo_mid_lane();
-                room.world.entities[0].position = Position { x: 0.0, y: 0.0 };
-                room.world.entities[0].hp = 50_000.0;
-                room.world.entities[0].max_hp = 50_000.0;
+                room.world
+                    .entities
+                    .set_position(0, Position { x: 0.0, y: 0.0 });
+                room.world.entities.set_hp(0, 50_000.0);
+                room.world.entities.set_max_hp(0, 50_000.0);
             }
         }
         let ticks = if mode == "5v5_bots_solo" { 1300 } else { 1050 };
@@ -708,17 +714,22 @@ async fn layer1_aral_and_5v5_solo_damage_visual_closure_and_attack_reveal() {
             .position(|e| e.kind == Kind::Hero && e.type_id == EntityTemplate::Flicker.as_raw())
             .expect("Flicker hero present");
         assert_ne!(room.world.entities[flicker_idx].team, 0);
-        let home_pos = room.world.entities[0].position;
+        let home_pos = room.world.entities.position(0);
         for seat in 0..6 {
             room.world.entities[seat].bot = false;
             if seat != 0 && seat != flicker_idx {
-                room.world.entities[seat].position = Position { x: -80.0, y: -80.0 };
+                room.world
+                    .entities
+                    .set_position(seat, Position { x: -80.0, y: -80.0 });
             }
         }
-        room.world.entities[flicker_idx].position = Position {
-            x: home_pos.x + 1.5,
-            y: home_pos.y,
-        };
+        room.world.entities.set_position(
+            flicker_idx,
+            Position {
+                x: home_pos.x + 1.5,
+                y: home_pos.y,
+            },
+        );
         let vid = room.world.entities[0].id;
         let aid = room.world.entities[flicker_idx].id;
         let awire = u32::from(wire_id(aid));
@@ -742,7 +753,7 @@ async fn layer1_aral_and_5v5_solo_damage_visual_closure_and_attack_reveal() {
             "Flicker should stealth while stationary on open ground"
         );
         assert!(
-            !room.world.visible(0, &room.world.entities[flicker_idx]),
+            !room.world.visible_index(0, flicker_idx),
             "stealthed Flicker must be hidden before attacking"
         );
         room.world
@@ -796,7 +807,7 @@ async fn layer1_aral_and_5v5_solo_damage_visual_closure_and_attack_reveal() {
         {
             saw_attack = true;
             assert!(
-                room.world.visible(0, &room.world.entities[flicker_idx]),
+                room.world.visible_index(0, flicker_idx),
                 "Flicker must become visible to team 0 on basic attack"
             );
             break;

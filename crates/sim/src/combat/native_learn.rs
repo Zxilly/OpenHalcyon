@@ -36,10 +36,10 @@ mod tests {
             let hero = template.as_raw();
             let mut w = World::new(1, 1);
             w.entities[0].type_id = hero;
-            w.entities[0].level = 5;
-            w.entities[0].skill_points = 10;
+            w.entities.set_level(0, 5);
+            w.entities.set_skill_points(0, 10);
             assert!(w.command(1, Command::Learn(AbilitySlot::C)).is_err());
-            w.entities[0].level = 6;
+            w.entities.set_level(0, 6);
             for (index, slot) in [AbilitySlot::A, AbilitySlot::B, AbilitySlot::C]
                 .into_iter()
                 .enumerate()
@@ -48,20 +48,20 @@ mod tests {
                     native_learn_request(hero, index as u8),
                     expected[index].map(|operand| (slot, operand))
                 );
-                let before = w.entities[0].skill_points;
+                let before = w.entities.skill_points(0);
                 assert_eq!(
                     w.command(1, Command::Learn(slot)).is_ok(),
                     expected[index].is_some()
                 );
                 let learned = u8::from(expected[index].is_some());
-                assert_eq!(w.entities[0].skill_points, before - learned);
-                assert_eq!(w.entities[0].ability_ranks[index], learned);
+                assert_eq!(w.entities.skill_points(0), before - learned);
+                assert_eq!(w.entities.ability_ranks(0)[index], learned);
             }
             assert!(w.command(1, Command::Learn(AbilitySlot::C)).is_err());
         }
         let mut w = World::new(1, 1);
         w.entities[0].type_id = 273;
-        w.entities[0].level = 6;
+        w.entities.set_level(0, 6);
         w.command(1, Command::Learn(AbilitySlot::C)).unwrap();
         assert!(w.command(1, Command::Learn(AbilitySlot::A)).is_err());
         assert!(
@@ -80,29 +80,28 @@ mod tests {
     fn projection_only_basic_skill_has_the_same_rank_limits() {
         let mut w = World::new(2, 1);
         w.entities[0].type_id = 254;
-        w.entities[0].skill_points = 6;
+        w.entities.set_skill_points(0, 6);
         for level in [1, 3, 5, 7, 9] {
-            w.entities[0].level = level;
+            w.entities.set_level(0, level);
             assert!(w.command(1, Command::Learn(AbilitySlot::A)).is_ok());
             assert!(w.command(1, Command::Learn(AbilitySlot::A)).is_err());
         }
-        w.entities[0].level = 12;
+        w.entities.set_level(0, 12);
         assert!(w.command(1, Command::Learn(AbilitySlot::A)).is_err());
-        assert_eq!(w.entities[0].ability_ranks, [5, 0, 0]);
-        assert_eq!(w.entities[0].skill_points, 1);
+        assert_eq!(w.entities.ability_ranks(0), [5, 0, 0]);
+        assert_eq!(w.entities.skill_points(0), 1);
     }
 
     #[test]
     fn bots_only_spend_points_on_playable_combat() {
         let mut w = World::new(1, 1);
-        let bot = &mut w.entities[1];
-        bot.type_id = 273;
-        bot.level = 6;
-        bot.skill_points = 2;
+        w.entities[1].type_id = 273;
+        w.entities.set_level(1, 6);
+        w.entities.set_skill_points(1, 2);
         for _ in 0..6 {
             w.step();
         }
-        assert_eq!(w.entities[1].ability_ranks, [0, 1, 0]);
-        assert_eq!(w.entities[1].skill_points, 1);
+        assert_eq!(w.entities.ability_ranks(1), [0, 1, 0]);
+        assert_eq!(w.entities.skill_points(1), 1);
     }
 }

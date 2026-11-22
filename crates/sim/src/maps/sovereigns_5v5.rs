@@ -9,7 +9,6 @@
 //!   river flow speed boost, and River Shops.
 
 use crate::Command;
-use crate::Entity;
 use crate::Event;
 use crate::ImpactEffect;
 use crate::Kind;
@@ -798,18 +797,20 @@ impl Room<'_> {
     /// `6532` left river, `6533` right river) if `id` is an alive hero currently
     /// eligible to buy at an unlocked 5v5 item shop.
     pub fn shop_5v5_keeper_for_actor(&self, id: u32) -> Option<u32> {
-        let hero = self.index(id).map(|i| &self.entities[i])?;
-        if hero.kind != Kind::Hero || hero.hp <= 0. || self.winner.is_some() {
+        let hero_idx = self.index(id)?;
+        let hero = &self.entities[hero_idx];
+        if hero.kind != Kind::Hero || self.entities.hp(hero_idx) <= 0. || self.winner.is_some() {
             return None;
         }
+        let hero_pos = self.entities.position(hero_idx);
         if self
             .map_5v5
             .as_ref()
-            .is_some_and(|map| map.at_river_shop(self.tick, hero.position))
+            .is_some_and(|map| map.at_river_shop(self.tick, hero_pos))
         {
-            return Some(if hero.position.x < 0. { 6532 } else { 6533 });
+            return Some(if hero_pos.x < 0. { 6532 } else { 6533 });
         }
-        if self.at_item_shop(hero) {
+        if self.at_item_shop(hero_idx) {
             return Some(if hero.team == 0 { 6530 } else { 6531 });
         }
         None
@@ -819,7 +820,8 @@ impl Room<'_> {
         let map = self.map_5v5.as_ref()?;
         let idx = usize::try_from(id.checked_sub(1)?).ok()?;
         let buffs = map.heroes.get(idx)?;
-        let entity = self.entities.iter().find(|e| e.id == id)?;
+        let (e_idx, entity) = self.entities.iter().enumerate().find(|(_, e)| e.id == id)?;
+        let pos = self.entities.position(e_idx);
         Some(Hero5v5Status {
             weapon_treant_active: buffs.weapon_treant_until > self.tick,
             crystal_treant_active: buffs.crystal_treant_until > self.tick,
@@ -828,8 +830,8 @@ impl Room<'_> {
                 && self.tick >= buffs.last_combat_tick.saturating_add(COMBAT_LOCKOUT_TICKS),
             river_bonus_speed: buffs.river_bonus_speed,
             recalling_until: buffs.recall.map(|r| r.complete_at),
-            in_own_spawn_stage: self.in_spawn_stage(entity.team, entity.position),
-            in_enemy_spawn_stage: self.in_spawn_stage(1 - entity.team, entity.position),
+            in_own_spawn_stage: self.in_spawn_stage(entity.team, pos),
+            in_enemy_spawn_stage: self.in_spawn_stage(1 - entity.team, pos),
         })
     }
 
@@ -907,7 +909,7 @@ impl Room<'_> {
         if state.map_5v5.is_none() {
             return Err("recall requires 5v5 mode");
         }
-        if self.entities[i].hp <= 0. {
+        if self.entities.hp(i) <= 0. {
             return Err("dead");
         }
         {
@@ -916,14 +918,13 @@ impl Room<'_> {
                 return Err("crowd controlled");
             }
         }
-        let e = &mut self.entities[i];
-        let seat = usize::try_from(e.id - 1).map_err(|_| "not a hero")?;
+        let seat = usize::try_from(self.entities[i].id - 1).map_err(|_| "not a hero")?;
         if seat >= 10 {
             return Err("not a hero");
         }
-        e.order = Command::Stop;
+        self.entities.set_order(i, Command::Stop);
         self.entities.combat_clock_mut(i).winding = None;
-        *self.entities.cast_mut(i) = None;
+        self.entities.take_cast(i, tick);
         let map = state.map_5v5.as_mut().unwrap();
         map.heroes[seat].recall = Some(RecallState {
             started_tick: tick,
@@ -1026,22 +1027,22 @@ impl Room<'_> {
     }
 
     /// True-sight check for turrets (`10.5m`) and globally visible captured Blackclaw.
-    pub(crate) fn has_5v5_true_sight(&self, team: u8, target: &Entity) -> bool {
+    pub(crate) fn has_5v5_true_sight_at(&self, team: u8, pos: Position, target_id: u32) -> bool {
         if self.map_5v5.is_none() {
             return false;
         }
         if self
             .map_5v5
             .as_ref()
-            .is_some_and(|m| m.blackclaw.captured_id == Some(target.id))
+            .is_some_and(|m| m.blackclaw.captured_id == Some(target_id))
         {
             return true;
         }
-        self.entities.any_unordered(|e| {
+        self.entities.any_unordered(|(e, tf, vitals)| {
             e.team == team
-                && e.hp > 0.
+                && vitals.hp > 0.
                 && e.kind == Kind::Tower
-                && e.position.dist(target.position) <= TURRET_TRUE_SIGHT_RADIUS
+                && tf.position.dist(pos) <= TURRET_TRUE_SIGHT_RADIUS
         })
     }
 
@@ -1088,18 +1089,17 @@ impl Room<'_> {
         let bc_weapon = self.entities[bc_idx].stats.weapon;
         let Some(center) = self
             .index(primary_target_id)
-            .map(|ti| self.entities[ti].position)
+            .map(|ti| self.entities.position(ti))
         else {
             return;
         };
         if bc_weapon <= 0. {
             return;
         }
-        let targets: Vec<(u32, Kind, f32)> = self
-            .entities
-            .iter()
-            .filter(|e| {
-                e.hp > 0.
+        let targets: Vec<(u32, Kind, f32)> = (0..self.entities.len())
+            .filter_map(|j| {
+                let e = &self.entities[j];
+                (self.entities.hp(j) > 0.
                     && e.team < 2
                     && e.team != bc_team
                     && !self.solo_structure_protected(e)
@@ -1107,9 +1107,9 @@ impl Room<'_> {
                         e.kind,
                         Kind::Hero | Kind::Minion | Kind::Tower | Kind::Armory | Kind::Crystal
                     )
-                    && e.position.dist(center) <= BLACKCLAW_CLEAVE_RADIUS
+                    && self.entities.position(j).dist(center) <= BLACKCLAW_CLEAVE_RADIUS)
+                    .then_some((e.id, e.kind, e.stats.armor))
             })
-            .map(|e| (e.id, e.kind, e.stats.armor))
             .collect();
         for (tid, kind, armor) in targets {
             let is_structure = matches!(kind, Kind::Tower | Kind::Armory | Kind::Crystal);
@@ -1223,7 +1223,7 @@ impl Room<'_> {
             // Apply specific Treant buffs to killer hero.
             if let Some(killer_idx) = self.index(killer_id)
                 && self.entities[killer_idx].kind == Kind::Hero
-                && self.entities[killer_idx].hp > 0.
+                && self.entities.hp(killer_idx) > 0.
                 && let Some(seat) = killer_id
                     .checked_sub(1)
                     .and_then(|s| usize::try_from(s).ok())
@@ -1250,14 +1250,18 @@ impl Room<'_> {
                         let heal_hp = 120. + 15. * f32::from(dead_level);
                         let restore_e = 60. + 5. * f32::from(dead_level);
                         let barrier = 150. + 25. * f32::from(dead_level);
-                        let hero = &mut self.entities[killer_idx];
-                        let before = hero.hp;
-                        hero.hp = (hero.hp + heal_hp).min(hero.max_hp);
-                        hero.energy = (hero.energy + restore_e).min(hero.max_energy);
-                        let new_hp = hero.hp;
-                        let status = self.entities.status_mut(killer_idx);
-                        status.barrier = status.barrier.max(barrier);
-                        status.barrier_until = status.barrier_until.max(tick + 8 * TICK_HZ);
+                        let mut v = self.entities.vitals(killer_idx);
+                        let before = v.hp;
+                        v.hp = (v.hp + heal_hp).min(v.max_hp);
+                        v.energy = (v.energy + restore_e).min(v.max_energy);
+                        let new_hp = v.hp;
+                        self.entities.set_vitals(killer_idx, v);
+                        {
+                            let status = self.entities.status_mut(killer_idx);
+                            status.barrier = status.barrier.max(barrier);
+                            status.barrier_until = status.barrier_until.max(tick + 8 * TICK_HZ);
+                        }
+                        self.entities.sync_shield_state(killer_idx, tick);
                         if new_hp > before {
                             events.push(Event::Heal {
                                 source: dead_id,
@@ -1288,23 +1292,30 @@ impl Room<'_> {
             ts.first_ghostwing_capture_seconds
                 .get_or_insert(tick as f64 / TICK_HZ as f64);
             for i in 0..self.entities.len().min(10) {
-                let hero = &mut self.entities[i];
-                if hero.kind == Kind::Hero && hero.team == killer_team {
-                    hero.gold += 160;
-                    self.state.scores[(hero.id - 1) as usize]
+                let (hero_id, hero_kind, hero_team) = {
+                    let hero = &self.entities[i];
+                    (hero.id, hero.kind, hero.team)
+                };
+                if hero_kind == Kind::Hero && hero_team == killer_team {
+                    let cur_gold = self.entities.gold(i);
+                    self.entities.set_gold(i, cur_gold + 160);
+                    self.state.scores[(hero_id - 1) as usize]
                         .gold_income
                         .last_hit_bounties += 160;
                     events.push(Event::GoldAward {
-                        id: hero.id,
+                        id: hero_id,
                         amount: 160,
                     });
-                    if hero.hp > 0. {
-                        let barrier = 300. + 40. * f32::from(hero.level.saturating_sub(1));
-                        let hero_id = hero.id;
-                        let status = self.entities.status_mut(i);
-                        status.barrier = status.barrier.max(barrier);
-                        status.barrier_until =
-                            status.barrier_until.max(tick + GHOSTWING_DURATION_TICKS);
+                    if self.entities.hp(i) > 0. {
+                        let lvl = self.entities.level(i);
+                        let barrier = 300. + 40. * f32::from(lvl.saturating_sub(1));
+                        {
+                            let status = self.entities.status_mut(i);
+                            status.barrier = status.barrier.max(barrier);
+                            status.barrier_until =
+                                status.barrier_until.max(tick + GHOSTWING_DURATION_TICKS);
+                        }
+                        self.entities.sync_shield_state(i, tick);
                         if let Some(seat) =
                             hero_id.checked_sub(1).and_then(|s| usize::try_from(s).ok())
                             && seat < 10
@@ -1330,14 +1341,18 @@ impl Room<'_> {
             ts.first_blackclaw_capture_seconds
                 .get_or_insert(tick as f64 / TICK_HZ as f64);
             for i in 0..self.entities.len().min(10) {
-                let hero = &mut self.entities[i];
-                if hero.kind == Kind::Hero && hero.team == killer_team {
-                    hero.gold += 160;
-                    self.state.scores[(hero.id - 1) as usize]
+                let (hero_id, hero_kind, hero_team) = {
+                    let hero = &self.entities[i];
+                    (hero.id, hero.kind, hero.team)
+                };
+                if hero_kind == Kind::Hero && hero_team == killer_team {
+                    let cur_gold = self.entities.gold(i);
+                    self.entities.set_gold(i, cur_gold + 160);
+                    self.state.scores[(hero_id - 1) as usize]
                         .gold_income
                         .last_hit_bounties += 160;
                     events.push(Event::GoldAward {
-                        id: hero.id,
+                        id: hero_id,
                         amount: 160,
                     });
                 }
@@ -1371,29 +1386,33 @@ impl Room<'_> {
         let mut allies = [0usize; 5];
         let mut count = 0usize;
         for j in 0..self.entities.len().min(10) {
-            let a = &mut self.entities[j];
-            if a.team != killer_team || a.kind != Kind::Hero || a.hp <= 0. {
+            let (aid, a_team, a_kind) = {
+                let a = &self.entities[j];
+                (a.id, a.team, a.kind)
+            };
+            if a_team != killer_team || a_kind != Kind::Hero || self.entities.hp(j) <= 0. {
                 continue;
             }
-            let near = a.id == killer_id || a.position.dist(pos) <= TEAM_SHARE_RADIUS;
+            let near = aid == killer_id || self.entities.position(j).dist(pos) <= TEAM_SHARE_RADIUS;
             if !near {
                 continue;
             }
-            let share = if a.id == killer_id {
+            let share = if aid == killer_id {
                 bounty + extra_gold
             } else {
                 (bounty * 3 / 10) + (extra_gold / 2)
             };
             if share > 0 {
-                a.gold += share;
-                let income = &mut self.state.scores[(a.id - 1) as usize].gold_income;
-                if a.id == killer_id {
+                let cur_gold = self.entities.gold(j);
+                self.entities.set_gold(j, cur_gold + share);
+                let income = &mut self.state.scores[(aid - 1) as usize].gold_income;
+                if aid == killer_id {
                     income.last_hit_bounties += u64::from(share);
                 } else {
                     income.lane_proximity_awards += u64::from(share);
                 }
                 events.push(Event::GoldAward {
-                    id: a.id,
+                    id: aid,
                     amount: share,
                 });
             }
@@ -1431,10 +1450,12 @@ impl Room<'_> {
                     let (scaled, max_hp) = scaled_unit_stats(base, camp_level);
                     let pos = map.camps[idx].spawns[u_i.min(1)];
                     let id = self.spawn_with_stats(NEUTRAL_TEAM, Kind::Neutral, scaled, pos, false);
-                    let ent = self.entities.last_mut().unwrap();
-                    ent.level = camp_level;
-                    ent.max_hp = max_hp;
-                    ent.hp = max_hp;
+                    let spawned_idx = self.entities.len() - 1;
+                    self.entities.set_level(spawned_idx, camp_level);
+                    let mut v = self.entities.vitals(spawned_idx);
+                    v.max_hp = max_hp;
+                    v.hp = max_hp;
+                    self.entities.set_vitals(spawned_idx, v);
                     map.camps[idx].alive_ids.push(id);
                     map.neutral_homes.insert(
                         id,
@@ -1464,10 +1485,12 @@ impl Room<'_> {
                 GHOSTWING_PIT_POS,
                 false,
             );
-            let ent = self.entities.last_mut().unwrap();
-            ent.level = level;
-            ent.max_hp = max_hp;
-            ent.hp = max_hp;
+            let spawned_idx = self.entities.len() - 1;
+            self.entities.set_level(spawned_idx, level);
+            let mut v = self.entities.vitals(spawned_idx);
+            v.max_hp = max_hp;
+            v.hp = max_hp;
+            self.entities.set_vitals(spawned_idx, v);
             map.ghostwing.entity_id = Some(id);
             map.ghostwing.ability_a_ready_tick = 0;
             map.ghostwing.ability_b_ready_tick = 0;
@@ -1503,10 +1526,12 @@ impl Room<'_> {
                 BLACKCLAW_PIT_POS,
                 false,
             );
-            let ent = self.entities.last_mut().unwrap();
-            ent.level = level;
-            ent.max_hp = max_hp;
-            ent.hp = max_hp;
+            let spawned_idx = self.entities.len() - 1;
+            self.entities.set_level(spawned_idx, level);
+            let mut v = self.entities.vitals(spawned_idx);
+            v.max_hp = max_hp;
+            v.hp = max_hp;
+            self.entities.set_vitals(spawned_idx, v);
             map.blackclaw.entity_id = Some(id);
             map.blackclaw.ability_a_ready_tick = 0;
             map.blackclaw.ability_b_ready_tick = 0;
@@ -1544,11 +1569,13 @@ impl Room<'_> {
             let pos = Position { x: 0.0, y: 0.0 };
             let goal = self.layout.objective(1 - team);
             let id = self.spawn_with_stats(team, Kind::Minion, scaled, pos, false);
-            let ent = self.entities.last_mut().unwrap();
-            ent.level = effective_level;
-            ent.max_hp = max_hp;
-            ent.hp = max_hp;
-            ent.order = Command::MoveTo(goal);
+            let spawned_idx = self.entities.len() - 1;
+            self.entities.set_level(spawned_idx, effective_level);
+            let mut v = self.entities.vitals(spawned_idx);
+            v.max_hp = max_hp;
+            v.hp = max_hp;
+            self.entities.set_vitals(spawned_idx, v);
+            self.entities.set_order(spawned_idx, Command::MoveTo(goal));
             map.blackclaw.captured_id = Some(id);
             map.blackclaw.captured_team = Some(team);
             map.blackclaw.ability_a_ready_tick = 0;
@@ -1561,31 +1588,28 @@ impl Room<'_> {
         if let (Some(bc_id), Some(bc_team)) =
             (map.blackclaw.captured_id, map.blackclaw.captured_team)
             && let Some(bc_idx) = self.index(bc_id)
-            && self.entities[bc_idx].hp > 0.
+            && self.entities.hp(bc_idx) > 0.
         {
-            let bc_pos = self.entities[bc_idx].position;
+            let bc_pos = self.entities.position(bc_idx);
             let bc_range = self.entities[bc_idx].stats.range;
             let goal = self.layout.objective(1 - bc_team);
             let mut best_target: Option<(u8, f32, u32)> = None;
-            for other in self.entities.iter() {
-                if other.team == bc_team || other.hp <= 0. || other.team >= 2 {
+            for (j, other) in self.entities.iter().enumerate() {
+                if other.team == bc_team || self.entities.hp(j) <= 0. || other.team >= 2 {
                     continue;
                 }
                 if self.solo_structure_protected(other) {
                     continue;
                 }
-                let d = bc_pos.dist(other.position);
+                let other_pos = self.entities.position(j);
+                let d = bc_pos.dist(other_pos);
                 if d > bc_range + 4.0 {
                     continue;
                 }
                 let prio = match other.kind {
-                    Kind::Tower | Kind::Armory | Kind::Crystal
-                        if other.position.y.abs() <= 14.0 =>
-                    {
-                        0
-                    }
-                    Kind::Minion if other.position.y.abs() <= 12.0 => 1,
-                    Kind::Hero if other.position.y.abs() <= 12.0 => 2,
+                    Kind::Tower | Kind::Armory | Kind::Crystal if other_pos.y.abs() <= 14.0 => 0,
+                    Kind::Minion if other_pos.y.abs() <= 12.0 => 1,
+                    Kind::Hero if other_pos.y.abs() <= 12.0 => 2,
                     _ => continue,
                 };
                 let candidate = (prio, d, other.id);
@@ -1594,9 +1618,9 @@ impl Room<'_> {
                 }
             }
             if let Some((_, _, target_id)) = best_target {
-                self.entities[bc_idx].order = Command::Attack(target_id);
+                self.entities.set_order(bc_idx, Command::Attack(target_id));
             } else {
-                self.entities[bc_idx].order = Command::MoveTo(goal);
+                self.entities.set_order(bc_idx, Command::MoveTo(goal));
             }
         }
 
@@ -1606,17 +1630,11 @@ impl Room<'_> {
             let Some(ni) = self.index(nid) else {
                 continue;
             };
-            let (e_hp, e_pos, e_order, e_range, e_speed, e_max_hp) = {
-                let e = &self.entities[ni];
-                (
-                    e.hp,
-                    e.position,
-                    e.order,
-                    e.stats.range,
-                    e.stats.speed,
-                    e.max_hp,
-                )
-            };
+            let v = self.entities.vitals(ni);
+            let e_pos = self.entities.position(ni);
+            let e_order = self.entities.order(ni);
+            let e = &self.entities[ni];
+            let (e_hp, e_range, e_speed, e_max_hp) = (v.hp, e.stats.range, e.stats.speed, v.max_hp);
             if e_hp <= 0. {
                 continue;
             }
@@ -1632,33 +1650,34 @@ impl Room<'_> {
                 let out_of_leash = e_pos.dist(home) > leash_radius;
                 let target_escaped = match e_order {
                     Command::Attack(tid) => self.index(tid).is_none_or(|tj| {
-                        let tgt = &self.entities[tj];
-                        tgt.hp <= 0. || tgt.position.dist(home) > leash_radius + e_range + 1.5
+                        self.entities.hp(tj) <= 0.
+                            || self.entities.position(tj).dist(home) > leash_radius + e_range + 1.5
                     }),
                     _ => false,
                 };
                 if out_of_leash || target_escaped {
                     now_resetting = true;
-                    self.entities[ni].order = Command::Stop;
+                    self.entities.set_order(ni, Command::Stop);
                     self.entities.combat_clock_mut(ni).winding = None;
                 }
             }
             if now_resetting {
                 let speed = (e_speed.max(3.5) * 1.8) / TICK_HZ as f32;
                 let next_pos = e_pos.advance(home, speed);
-                let e = &mut self.entities[ni];
-                e.position = next_pos;
-                e.hp = (e_hp + e_max_hp * 0.01).min(e_max_hp);
+                let e_id = self.entities[ni].id;
+                self.entities.set_position(ni, next_pos);
+                self.entities
+                    .set_hp(ni, (e_hp + e_max_hp * 0.01).min(e_max_hp));
                 if next_pos != e_pos {
                     events.push(Event::Move {
-                        id: e.id,
+                        id: e_id,
                         position: next_pos,
                     });
                 }
                 if next_pos.dist(home) <= 0.35 {
-                    e.position = home;
-                    e.hp = e_max_hp;
-                    e.order = Command::Stop;
+                    self.entities.set_position(ni, home);
+                    self.entities.set_hp(ni, e_max_hp);
+                    self.entities.set_order(ni, Command::Stop);
                     now_resetting = false;
                     if map.ghostwing.entity_id == Some(nid) {
                         map.ghostwing.ability_a_ready_tick = 0;
@@ -1686,7 +1705,13 @@ impl Room<'_> {
                 let cc = status.stun_until > tick
                     || status.root_until > tick
                     || status.silence_until > tick;
-                (e.id, e.team, e.position, e.hp, cc)
+                (
+                    e.id,
+                    e.team,
+                    self.entities.position(idx),
+                    self.entities.hp(idx),
+                    cc,
+                )
             };
             let Some(seat) = id.checked_sub(1).and_then(|s| usize::try_from(s).ok()) else {
                 continue;
@@ -1706,10 +1731,10 @@ impl Room<'_> {
                     events.push(Event::RecallInterrupted { id });
                 } else if tick >= recall.complete_at {
                     map.heroes[seat].recall = None;
-                    let home_pos = self.layout.home(&self.entities[idx]);
-                    let e = &mut self.entities[idx];
-                    e.position = home_pos;
-                    e.order = Command::Stop;
+                    let e_meta = &self.entities[idx];
+                    let home_pos = self.layout.home(e_meta.id, e_meta.team, e_meta.kind);
+                    self.entities.set_position(idx, home_pos);
+                    self.entities.set_order(idx, Command::Stop);
                     self.entities.combat_clock_mut(idx).winding = None;
                     self.entities.navigation_mut(idx).path = Default::default();
                     if let Some(nav) = &mut self.native_navigation {
@@ -1728,18 +1753,19 @@ impl Room<'_> {
                 }
             }
 
-            let cur_pos = self.entities[idx].position;
+            let cur_pos = self.entities.position(idx);
             let in_own = self.in_spawn_stage(team, cur_pos);
             let in_enemy = self.in_spawn_stage(1 - team, cur_pos);
             if in_own {
                 // Buff_SpawnStage_Recharge + Homeguard refresh.
                 map.heroes[seat].homeguard_until = tick + HOMEGUARD_DURATION_TICKS;
-                let e = &mut self.entities[idx];
-                let heal_amt = e.max_hp * 0.003;
-                if e.hp < e.max_hp {
-                    e.hp = (e.hp + heal_amt).min(e.max_hp);
+                let mut v = self.entities.vitals(idx);
+                let heal_amt = v.max_hp * 0.003;
+                if v.hp < v.max_hp {
+                    v.hp = (v.hp + heal_amt).min(v.max_hp);
                 }
-                e.energy = (e.energy + 1.5).min(e.max_energy);
+                v.energy = (v.energy + 1.5).min(v.max_energy);
+                self.entities.set_vitals(idx, v);
             }
             if in_enemy {
                 // Buff_SpawnStage_Murder laser: bypasses shields/barriers to kill divers.
@@ -1748,9 +1774,12 @@ impl Room<'_> {
                     .iter()
                     .find(|e| e.kind == Kind::Crystal && e.team == 1 - team)
                     .map_or(0, |c| c.id);
-                let status = self.entities.status_mut(idx);
-                status.barrier = 0.;
-                status.barrier_until = 0;
+                {
+                    let status = self.entities.status_mut(idx);
+                    status.barrier = 0.;
+                    status.barrier_until = 0;
+                }
+                self.entities.sync_shield_state(idx, tick);
                 self.map_5v5 = Some(map);
                 self.apply_damage(
                     crystal_src,
@@ -1761,16 +1790,17 @@ impl Room<'_> {
                     events,
                 );
                 map = self.map_5v5.take().unwrap();
-                if self.entities[idx].hp <= 0. {
+                if self.entities.hp(idx) <= 0. {
                     continue;
                 }
             }
 
             // Crystal Treant mana regen.
             if map.heroes[seat].crystal_treant_until > tick {
-                let e = &mut self.entities[idx];
-                e.energy =
-                    (e.energy + CRYSTAL_TREANT_ENERGY_PER_SEC / TICK_HZ as f32).min(e.max_energy);
+                let mut v = self.entities.vitals(idx);
+                v.energy =
+                    (v.energy + CRYSTAL_TREANT_ENERGY_PER_SEC / TICK_HZ as f32).min(v.max_energy);
+                self.entities.set_vitals(idx, v);
             }
 
             // Ghostwing out-of-combat HP/energy regen + regenerating barrier.
@@ -1781,24 +1811,29 @@ impl Room<'_> {
                         .saturating_add(OOC_DELAY_TICKS)
             {
                 let target_barrier = {
-                    let e = &mut self.entities[idx];
-                    let hp_tick = e.max_hp * 0.04 / TICK_HZ as f32;
-                    let before = e.hp;
-                    e.hp = (e.hp + hp_tick).min(e.max_hp);
-                    if tick.is_multiple_of(TICK_HZ) && e.hp > before {
+                    let mut v = self.entities.vitals(idx);
+                    let hp_tick = v.max_hp * 0.04 / TICK_HZ as f32;
+                    let before = v.hp;
+                    v.hp = (v.hp + hp_tick).min(v.max_hp);
+                    if tick.is_multiple_of(TICK_HZ) && v.hp > before {
                         events.push(Event::Heal {
                             source: id,
                             target: id,
-                            amount: e.hp - before,
-                            hp: e.hp,
+                            amount: v.hp - before,
+                            hp: v.hp,
                         });
                     }
-                    e.energy = (e.energy + e.max_energy * 0.03 / TICK_HZ as f32).min(e.max_energy);
-                    300. + 40. * f32::from(e.level.saturating_sub(1))
+                    v.energy = (v.energy + v.max_energy * 0.03 / TICK_HZ as f32).min(v.max_energy);
+                    self.entities.set_vitals(idx, v);
+                    let lvl = self.entities.level(idx);
+                    300. + 40. * f32::from(lvl.saturating_sub(1))
                 };
-                let status = self.entities.status_mut(idx);
-                status.barrier = status.barrier.max(target_barrier);
-                status.barrier_until = map.heroes[seat].ghostwing_until;
+                {
+                    let status = self.entities.status_mut(idx);
+                    status.barrier = status.barrier.max(target_barrier);
+                    status.barrier_until = map.heroes[seat].ghostwing_until;
+                }
+                self.entities.sync_shield_state(idx, tick);
             }
 
             // River speed boost (`Buff_GameObjectives_River5v5Bonus`).
@@ -1808,7 +1843,7 @@ impl Room<'_> {
                     .saturating_add(COMBAT_LOCKOUT_TICKS)
                 && let Some(flow) = river_outward_flow(cur_pos)
             {
-                match self.entities[idx].order {
+                match self.entities.order(idx) {
                     Command::MoveTo(goal) => {
                         let d = cur_pos.dist(goal);
                         if d > 0.05 {
@@ -1916,19 +1951,24 @@ impl Room<'_> {
             return None;
         }
         let bi = self.index(boss_id)?;
-        let boss = &self.entities[bi];
-        if boss.hp <= 0. {
+        let boss_team = self.entities[bi].team;
+        if self.entities.hp(bi) <= 0. {
             return None;
         }
-        let Command::Attack(primary_id) = boss.order else {
+        let Command::Attack(primary_id) = self.entities.order(bi) else {
             return None;
         };
         let ti = self.index(primary_id)?;
-        let target = &self.entities[ti];
-        if target.hp <= 0. || target.team == boss.team || target.team >= 2 {
+        let target_team = self.entities[ti].team;
+        if self.entities.hp(ti) <= 0. || target_team == boss_team || target_team >= 2 {
             return None;
         }
-        Some((boss.position, boss.team, boss.level, target.position))
+        Some((
+            self.entities.position(bi),
+            boss_team,
+            self.entities.level(bi),
+            self.entities.position(ti),
+        ))
     }
 
     fn push_boss_burn(map: &mut Map5v5State, dot: BossBurnDot) {
@@ -1990,20 +2030,19 @@ impl Room<'_> {
 
         // Pit Stomp AoE knock-up/stun & crystal damage.
         if tick >= b_ready {
-            let stomp_targets: Vec<(u32, Kind, f32)> = self
-                .entities
-                .iter()
-                .filter(|e| {
-                    e.hp > 0.
+            let stomp_targets: Vec<(u32, Kind, f32)> = (0..self.entities.len())
+                .filter_map(|j| {
+                    let e = &self.entities[j];
+                    (self.entities.hp(j) > 0.
                         && e.team < 2
                         && e.team != boss_team
                         && !self.solo_structure_protected(e)
                         && (matches!(e.kind, Kind::Hero | Kind::Minion)
                             || (include_structures
                                 && matches!(e.kind, Kind::Tower | Kind::Armory | Kind::Crystal)))
-                        && e.position.dist(boss_pos) <= BLACKCLAW_STOMP_RADIUS
+                        && self.entities.position(j).dist(boss_pos) <= BLACKCLAW_STOMP_RADIUS)
+                        .then_some((e.id, e.kind, e.stats.shield))
                 })
-                .map(|e| (e.id, e.kind, e.stats.shield))
                 .collect();
             if !stomp_targets.is_empty() {
                 if let Some(map) = self.map_5v5.as_mut() {
@@ -2028,7 +2067,7 @@ impl Room<'_> {
                                 .status
                                 .stun_until
                                 .max(tick + BLACKCLAW_STOMP_STUN_TICKS);
-                            ability.cast = None;
+                            self.entities.take_cast(tj, tick);
                             self.entities.combat_clock_mut(tj).winding = None;
                         }
                         self.apply_damage(
@@ -2050,11 +2089,10 @@ impl Room<'_> {
             let d = boss_pos.dist(primary_pos).max(1e-4);
             let fwd_x = (primary_pos.x - boss_pos.x) / d;
             let fwd_y = (primary_pos.y - boss_pos.y) / d;
-            let cone_targets: Vec<(u32, f32)> = self
-                .entities
-                .iter()
-                .filter(|e| {
-                    if e.hp <= 0.
+            let cone_targets: Vec<(u32, f32)> = (0..self.entities.len())
+                .filter_map(|j| {
+                    let e = &self.entities[j];
+                    if self.entities.hp(j) <= 0.
                         || e.team >= 2
                         || e.team == boss_team
                         || self.solo_structure_protected(e)
@@ -2062,20 +2100,21 @@ impl Room<'_> {
                             || (include_structures
                                 && matches!(e.kind, Kind::Tower | Kind::Armory | Kind::Crystal)))
                     {
-                        return false;
+                        return None;
                     }
-                    let dist = e.position.dist(boss_pos);
+                    let pos = self.entities.position(j);
+                    let dist = pos.dist(boss_pos);
                     if dist > BLACKCLAW_FLAME_BREATH_RANGE {
-                        return false;
+                        return None;
                     }
                     if dist <= 1.2 {
-                        return true;
+                        return Some((e.id, e.stats.shield));
                     }
-                    let dx = (e.position.x - boss_pos.x) / dist;
-                    let dy = (e.position.y - boss_pos.y) / dist;
-                    dx * fwd_x + dy * fwd_y >= BLACKCLAW_FLAME_BREATH_COS
+                    let dx = (pos.x - boss_pos.x) / dist;
+                    let dy = (pos.y - boss_pos.y) / dist;
+                    (dx * fwd_x + dy * fwd_y >= BLACKCLAW_FLAME_BREATH_COS)
+                        .then_some((e.id, e.stats.shield))
                 })
-                .map(|e| (e.id, e.stats.shield))
                 .collect();
             if !cone_targets.is_empty() {
                 if let Some(map) = self.map_5v5.as_mut() {
@@ -2102,7 +2141,7 @@ impl Room<'_> {
                             events,
                         );
                         if self.index(tid).is_some_and(|j| {
-                            self.entities[j].hp > 0.
+                            self.entities.hp(j) > 0.
                                 && matches!(self.entities[j].kind, Kind::Hero | Kind::Minion)
                                 && !self.entities.status(j).blocks_debuffs(tick)
                         }) && let Some(map) = self.map_5v5.as_mut()
@@ -2145,17 +2184,17 @@ impl Room<'_> {
 
         // Wing Buffet AoE knockback + 40% slow.
         if tick >= b_ready {
-            let buffet_targets: Vec<(u32, Kind, Position, f32)> = self
-                .entities
-                .iter()
-                .filter(|e| {
-                    e.hp > 0.
+            let buffet_targets: Vec<(u32, Kind, Position, f32)> = (0..self.entities.len())
+                .filter_map(|j| {
+                    let e = &self.entities[j];
+                    let pos = self.entities.position(j);
+                    (self.entities.hp(j) > 0.
                         && e.team < 2
                         && e.team != boss_team
                         && matches!(e.kind, Kind::Hero | Kind::Minion)
-                        && e.position.dist(boss_pos) <= GHOSTWING_WING_BUFFET_RADIUS
+                        && pos.dist(boss_pos) <= GHOSTWING_WING_BUFFET_RADIUS)
+                        .then_some((e.id, e.kind, pos, e.stats.shield))
                 })
-                .map(|e| (e.id, e.kind, e.position, e.stats.shield))
                 .collect();
             if buffet_targets.iter().any(|(_, k, _, _)| *k == Kind::Hero) {
                 if let Some(map) = self.map_5v5.as_mut() {
@@ -2188,7 +2227,7 @@ impl Room<'_> {
                                     .as_ref()
                                     .is_none_or(|nav| nav.can_project(pushed));
                             if can_place {
-                                self.entities[tj].position = pushed;
+                                self.entities.set_position(tj, pushed);
                                 events.push(Event::Move {
                                     id: tid,
                                     position: pushed,
@@ -2218,17 +2257,17 @@ impl Room<'_> {
 
         // Targeted Venomous / Crystal Spit burst + splash + DoT.
         if tick >= a_ready && boss_pos.dist(primary_pos) <= GHOSTWING_SPIT_RANGE {
-            let splash_targets: Vec<(u32, Position, f32)> = self
-                .entities
-                .iter()
-                .filter(|e| {
-                    e.hp > 0.
+            let splash_targets: Vec<(u32, Position, f32)> = (0..self.entities.len())
+                .filter_map(|j| {
+                    let e = &self.entities[j];
+                    let pos = self.entities.position(j);
+                    (self.entities.hp(j) > 0.
                         && e.team < 2
                         && e.team != boss_team
                         && matches!(e.kind, Kind::Hero | Kind::Minion)
-                        && e.position.dist(primary_pos) <= GHOSTWING_SPIT_SPLASH_RADIUS
+                        && pos.dist(primary_pos) <= GHOSTWING_SPIT_SPLASH_RADIUS)
+                        .then_some((e.id, pos, e.stats.shield))
                 })
-                .map(|e| (e.id, e.position, e.stats.shield))
                 .collect();
             if !splash_targets.is_empty() {
                 if let Some(map) = self.map_5v5.as_mut() {
@@ -2268,7 +2307,7 @@ impl Room<'_> {
                             events,
                         );
                         if self.index(tid).is_some_and(|j| {
-                            self.entities[j].hp > 0.
+                            self.entities.hp(j) > 0.
                                 && !self.entities.status(j).blocks_debuffs(tick)
                         }) && let Some(map) = self.map_5v5.as_mut()
                         {
@@ -2318,7 +2357,7 @@ impl Room<'_> {
             let Some(tj) = self.index(dot.target) else {
                 continue;
             };
-            if self.entities[tj].hp <= 0. {
+            if self.entities.hp(tj) <= 0. {
                 if let Some(map) = self.map_5v5.as_mut() {
                     map.boss_burns.retain(|b| b.target != dot.target);
                 }
@@ -2408,7 +2447,8 @@ mod tests {
             world
                 .entities
                 .iter()
-                .filter(|e| e.kind == Kind::Neutral && e.hp > 0.)
+                .enumerate()
+                .filter(|&(i, e)| e.kind == Kind::Neutral && world.entities.hp(i) > 0.)
                 .count()
                 >= 12
         );
@@ -2423,19 +2463,25 @@ mod tests {
         let weapon_unit = world
             .entities
             .iter()
-            .find(|e| {
+            .enumerate()
+            .find(|&(i, e)| {
                 e.kind == Kind::Neutral
-                    && e.hp > 0.
+                    && world.entities.hp(i) > 0.
                     && e.type_id == EntityTemplate::WeaponTreant.as_raw()
-                    && e.position.x < 0.
+                    && world.entities.position(i).x < 0.
             })
             .unwrap()
+            .1
             .id;
         let wi = world.index(weapon_unit).unwrap();
-        let camp_pos = world.entities[wi].position;
-        world.entities[0].position = camp_pos;
-        world.entities[0].max_hp = 5000.;
-        world.entities[0].hp = 5000.;
+        let camp_pos = world.entities.position(wi);
+        world.entities.set_position(0, camp_pos);
+        {
+            let mut v = world.entities.vitals(0);
+            v.max_hp = 5000.;
+            v.hp = 5000.;
+            world.entities.set_vitals(0, v);
+        }
         world.entities[0].stats.weapon = 5000.;
         world.step();
         transitions.extend(world.take_5v5_camp_transitions());
@@ -2469,7 +2515,7 @@ mod tests {
             clear_transitions.extend(world.take_5v5_camp_transitions());
             if world
                 .index(weapon_unit)
-                .is_none_or(|idx| world.entities[idx].hp <= 0.)
+                .is_none_or(|idx| world.entities.hp(idx) <= 0.)
             {
                 break;
             }
@@ -2477,7 +2523,7 @@ mod tests {
         assert!(
             world
                 .index(weapon_unit)
-                .is_none_or(|idx| world.entities[idx].hp <= 0.)
+                .is_none_or(|idx| world.entities.hp(idx) <= 0.)
         );
         world.step();
         clear_transitions.extend(world.take_5v5_camp_transitions());
@@ -2503,8 +2549,8 @@ mod tests {
         );
 
         // Enemy hero walks into sight -> viewer_index 2 learns EmptyVisible.
-        world.entities[0].position = Position { x: -50., y: 0. };
-        world.entities[5].position = camp_pos;
+        world.entities.set_position(0, Position { x: -50., y: 0. });
+        world.entities.set_position(5, camp_pos);
         world.step();
         let scout_transitions = world.take_5v5_camp_transitions();
         assert!(scout_transitions.iter().any(|t| {
@@ -2512,7 +2558,7 @@ mod tests {
                 && t.viewer_index == 2
                 && t.state == CampVisibilityState5v5::EmptyVisible
         }));
-        world.entities[5].position = Position { x: 50., y: 0. };
+        world.entities.set_position(5, Position { x: 50., y: 0. });
 
         // Step past buff camp respawn (125s = 2500 ticks) and confirm Weapon Treant respawns.
         for _ in 0..2550 {
@@ -2524,11 +2570,11 @@ mod tests {
                 && t.viewer_index == 0
                 && t.state == CampVisibilityState5v5::PopulatedVisible
         }));
-        assert!(world.entities.iter().any(|e| {
+        assert!(world.entities.iter().enumerate().any(|(i, e)| {
             e.kind == Kind::Neutral
-                && e.hp > 0.
+                && world.entities.hp(i) > 0.
                 && e.type_id == EntityTemplate::WeaponTreant.as_raw()
-                && e.position.dist(camp_pos) < 3.0
+                && world.entities.position(i).dist(camp_pos) < 3.0
         }));
 
         // Two-monster camp emits EmptyVisible ONLY after BOTH units die (never on partial kill).
@@ -2540,11 +2586,16 @@ mod tests {
         let duo_units: Vec<u32> = world
             .entities
             .iter()
-            .filter(|e| e.kind == Kind::Neutral && e.hp > 0. && e.position.dist(duo_actor.2) < 6.0)
-            .map(|e| e.id)
+            .enumerate()
+            .filter(|&(i, e)| {
+                e.kind == Kind::Neutral
+                    && world.entities.hp(i) > 0.
+                    && world.entities.position(i).dist(duo_actor.2) < 6.0
+            })
+            .map(|(_, e)| e.id)
             .collect();
         assert_eq!(duo_units.len(), 2);
-        world.entities[0].position = duo_actor.2;
+        world.entities.set_position(0, duo_actor.2);
         world.entities[0].stats.weapon = 2000.;
         world.command(1, Command::Attack(duo_units[0])).unwrap();
         for _ in 0..40 {
@@ -2578,75 +2629,92 @@ mod tests {
         let target = world
             .entities
             .iter()
-            .find(|e| {
+            .enumerate()
+            .find(|&(i, e)| {
                 e.kind == Kind::Neutral
-                    && e.hp > 0.
+                    && world.entities.hp(i) > 0.
                     && e.type_id == EntityTemplate::BigBear.as_raw()
-                    && e.position.x < 0.
+                    && world.entities.position(i).x < 0.
             })
             .unwrap();
-        let bear_id = target.id;
-        let home = target.position;
+        let bear_id = target.1.id;
+        let home = world.entities.position(target.0);
 
         // Poke bear from near leash edge so it pursues, then kite beyond leash_radius -> resets & heals.
-        world.entities[0].position = Position {
-            x: home.x + 4.5,
-            y: home.y,
-        };
+        world.entities.set_position(
+            0,
+            Position {
+                x: home.x + 4.5,
+                y: home.y,
+            },
+        );
         world.entities[0].stats.weapon = 80.;
         world.command(1, Command::Attack(bear_id)).unwrap();
         for _ in 0..30 {
             world.step();
         }
         world.command(1, Command::Stop).unwrap();
-        world.entities[0].position = Position {
-            x: home.x + 20.0,
-            y: home.y + 20.0,
-        };
+        world.entities.set_position(
+            0,
+            Position {
+                x: home.x + 20.0,
+                y: home.y + 20.0,
+            },
+        );
         for _ in 0..90 {
             world.step();
         }
         let bi = world.index(bear_id).unwrap();
-        let bear = &world.entities[bi];
-        assert!(bear.position.dist(home) < 1.0, "bear must leash back home");
+        let bear_pos = world.entities.position(bi);
+        let bear_v = world.entities.vitals(bi);
+        assert!(bear_pos.dist(home) < 1.0, "bear must leash back home");
         let resetting = world.is_5v5_resetting(bear_id);
         assert!(
-            (bear.hp - bear.max_hp).abs() < 1.0,
+            (bear_v.hp - bear_v.max_hp).abs() < 1.0,
             "resetting bear heals to full (hp={}, max={}, resetting={resetting}, dist={})",
-            bear.hp,
-            bear.max_hp,
-            bear.position.dist(home)
+            bear_v.hp,
+            bear_v.max_hp,
+            bear_pos.dist(home)
         );
 
         // Nearby teammate shares camp bounty and XP cleanly.
         let other_bear = world
             .entities
             .iter()
-            .find(|e| e.kind == Kind::Neutral && e.hp > 0. && e.id != bear_id && e.position.x < 0.)
+            .enumerate()
+            .find(|&(i, e)| {
+                e.kind == Kind::Neutral
+                    && world.entities.hp(i) > 0.
+                    && e.id != bear_id
+                    && world.entities.position(i).x < 0.
+            })
             .unwrap();
-        let other_id = other_bear.id;
-        let other_pos = other_bear.position;
-        world.entities[0].position = other_pos;
-        world.entities[1].position = Position {
-            x: other_pos.x + 2.0,
-            y: other_pos.y,
-        };
-        world.entities[0].gold = 0;
-        world.entities[1].gold = 0;
-        world.entities[0].xp = 0.;
-        world.entities[1].xp = 0.;
+        let other_id = other_bear.1.id;
+        let other_pos = world.entities.position(other_bear.0);
+        world.entities.set_position(0, other_pos);
+        world.entities.set_position(
+            1,
+            Position {
+                x: other_pos.x + 2.0,
+                y: other_pos.y,
+            },
+        );
+        world.entities.set_gold(0, 0);
+        world.entities.set_gold(1, 0);
+        world.entities.set_xp(0, 0.);
+        world.entities.set_xp(1, 0.);
         world.entities[0].stats.weapon = 3000.;
         world.command(1, Command::Attack(other_id)).unwrap();
         for _ in 0..40 {
             world.step();
         }
-        assert!(world.entities[0].gold > 0);
+        assert!(world.entities.gold(0) > 0);
         assert!(
-            world.entities[1].gold > 0,
+            world.entities.gold(1) > 0,
             "nearby ally must receive shared camp gold"
         );
         assert!(
-            world.entities[1].xp > 0.,
+            world.entities.xp(1) > 0.,
             "nearby ally must receive shared camp XP"
         );
     }
@@ -2658,7 +2726,11 @@ mod tests {
             world.step();
         }
         world.entities[0].stats.weapon = 5000.;
-        world.entities[0].max_hp = 2000.;
+        {
+            let mut v = world.entities.vitals(0);
+            v.max_hp = 2000.;
+            world.entities.set_vitals(0, v);
+        }
 
         // 1. Weapon Treant -> weapon_amp = +15% & slow on basic attack.
         let wp = world
@@ -2668,15 +2740,16 @@ mod tests {
             .unwrap()
             .id;
         let wpi = world.index(wp).unwrap();
-        world.entities[0].position = world.entities[wpi].position;
+        let wp_pos = world.entities.position(wpi);
+        world.entities.set_position(0, wp_pos);
         world.command(1, Command::Attack(wp)).unwrap();
         for _ in 0..35 {
             world.step();
         }
         let st = world.hero_5v5_status(1).unwrap();
         assert!(st.weapon_treant_active);
-        world.entities[5].position = Position { x: 0.0, y: 0.0 };
-        world.entities[0].position = Position { x: -1.5, y: 0.0 };
+        world.entities.set_position(5, Position { x: 0.0, y: 0.0 });
+        world.entities.set_position(0, Position { x: -1.5, y: 0.0 });
         world.entities[0].stats.weapon = 100.;
         world.command(1, Command::Attack(6)).unwrap();
         for _ in 0..25 {
@@ -2695,18 +2768,19 @@ mod tests {
             .id;
         let cpi = world.index(cp).unwrap();
         world.entities[0].stats.weapon = 5000.;
-        world.entities[0].energy = 10.;
-        world.entities[0].position = world.entities[cpi].position;
+        world.entities.set_energy(0, 10.);
+        let cp_pos = world.entities.position(cpi);
+        world.entities.set_position(0, cp_pos);
         world.command(1, Command::Attack(cp)).unwrap();
         for _ in 0..35 {
             world.step();
         }
         assert!(world.hero_5v5_status(1).unwrap().crystal_treant_active);
-        let e_before = world.entities[0].energy;
+        let e_before = world.entities.energy(0);
         for _ in 0..20 {
             world.step();
         }
-        assert!(world.entities[0].energy > e_before + 5.);
+        assert!(world.entities.energy(0) > e_before + 5.);
 
         // 3. Healing Treant -> instant heal burst + barrier.
         let heal_id = world
@@ -2718,14 +2792,16 @@ mod tests {
             .unwrap()
             .id;
         let hi = world.index(heal_id).unwrap();
-        world.entities[0].position = world.entities[hi].position;
-        world.entities[0].hp = 500.;
+        let heal_pos = world.entities.position(hi);
+        world.entities.set_position(0, heal_pos);
+        world.entities.set_hp(0, 500.);
         world.entities.status_mut(0).barrier = 0.;
+        world.entities.sync_shield_state(0, world.tick);
         world.command(1, Command::Attack(heal_id)).unwrap();
         for _ in 0..35 {
             world.step();
         }
-        assert!(world.entities[0].hp > 700.);
+        assert!(world.entities.hp(0) > 700.);
         assert!(world.entities.status(0).barrier > 50.);
 
         // 4. Gold Treant -> bonus gold burst (+40 bonus beyond unit bounty).
@@ -2736,17 +2812,18 @@ mod tests {
             .unwrap()
             .id;
         let gi = world.index(gold_id).unwrap();
-        world.entities[0].position = world.entities[gi].position;
+        let gold_pos = world.entities.position(gi);
+        world.entities.set_position(0, gold_pos);
         let bounty = world.entities[gi]
             .stats
             .physiology
             .map_or(0, |p| p.gold_bounty as u32);
-        let gold_before = world.entities[0].gold;
+        let gold_before = world.entities.gold(0);
         world.command(1, Command::Attack(gold_id)).unwrap();
         for _ in 0..35 {
             world.step();
         }
-        assert!(world.entities[0].gold >= gold_before + bounty + 40);
+        assert!(world.entities.gold(0) >= gold_before + bounty + 40);
     }
 
     #[test]
@@ -2763,9 +2840,14 @@ mod tests {
             .0
             .expect("Ghostwing spawned at 9:00");
         let gwi = world.index(gw_id).unwrap();
-        world.entities[0].position = world.entities[gwi].position;
-        world.entities[0].max_hp = 5000.;
-        world.entities[0].hp = 3000.;
+        let gw_pos = world.entities.position(gwi);
+        world.entities.set_position(0, gw_pos);
+        {
+            let mut v = world.entities.vitals(0);
+            v.max_hp = 5000.;
+            v.hp = 3000.;
+            world.entities.set_vitals(0, v);
+        }
         world.entities[0].stats.weapon = 8000.;
         world.command(1, Command::Attack(gw_id)).unwrap();
         let mut gw_events = Vec::new();
@@ -2790,13 +2872,13 @@ mod tests {
             "team receives Ghostwing barrier"
         );
         // Advance out-of-combat window (6s = 120 ticks) and confirm Ghostwing OOC regen ticks.
-        let hp_low = world.entities[1].max_hp * 0.5;
-        world.entities[1].hp = hp_low;
+        let hp_low = world.entities.max_hp(1) * 0.5;
+        world.entities.set_hp(1, hp_low);
         for _ in 0..150 {
             world.step();
         }
         assert!(
-            world.entities[1].hp > hp_low,
+            world.entities.hp(1) > hp_low,
             "Ghostwing OOC regen must restore ally HP"
         );
 
@@ -2807,11 +2889,16 @@ mod tests {
         let (bc_wild, _, _) = world.blackclaw_status().unwrap();
         let bc_id = bc_wild.expect("Blackclaw spawned at 15:00");
         let bci = world.index(bc_id).unwrap();
-        let bc_hp = world.entities[bci].hp;
-        world.entities[0].hp = 5000.;
-        world.entities[0].max_hp = 5000.;
+        let bc_hp = world.entities.hp(bci);
+        {
+            let mut v = world.entities.vitals(0);
+            v.hp = 5000.;
+            v.max_hp = 5000.;
+            world.entities.set_vitals(0, v);
+        }
         world.entities[0].stats.weapon = 50_000.;
-        world.entities[0].position = world.entities[bci].position;
+        let bc_pos = world.entities.position(bci);
+        world.entities.set_position(0, bc_pos);
         world.command(1, Command::Attack(bc_id)).unwrap();
         let mut bc_events = Vec::new();
         for _ in 0..50 {
@@ -2822,8 +2909,8 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, Event::BlackclawCaptured { team: 0, .. })),
             "expected BlackclawCaptured (initial bc_hp={bc_hp}, post={:?}, hero_hp={})",
-            world.index(bc_id).map(|idx| world.entities[idx].hp),
-            world.entities[0].hp
+            world.index(bc_id).map(|idx| world.entities.hp(idx)),
+            world.entities.hp(0)
         );
         assert_eq!(world.team_scores()[0].blackclaw_captures, 1);
         assert!(
@@ -2847,15 +2934,22 @@ mod tests {
         let ci = world.index(cap_eid).unwrap();
         assert_eq!(cap_counts, [1, 0]);
         assert_eq!(world.entities[ci].team, 0);
-        let first_bc_hp = world.entities[ci].max_hp;
+        let first_bc_hp = world.entities.max_hp(ci);
         // Enemy hero (id 6) kills captured Blackclaw through combat -> wait 240s respawn -> 2nd capture scales HP.
-        let bc_pos = world.entities[ci].position;
-        world.entities[5].position = Position {
-            x: bc_pos.x + 2.0,
-            y: bc_pos.y,
-        };
-        world.entities[5].hp = 5000.;
-        world.entities[5].max_hp = 5000.;
+        let bc_pos = world.entities.position(ci);
+        world.entities.set_position(
+            5,
+            Position {
+                x: bc_pos.x + 2.0,
+                y: bc_pos.y,
+            },
+        );
+        {
+            let mut v = world.entities.vitals(5);
+            v.hp = 5000.;
+            v.max_hp = 5000.;
+            world.entities.set_vitals(5, v);
+        }
         world.entities[5].stats.weapon = 50_000.;
         world.command(6, Command::Attack(cap_eid)).unwrap();
         for _ in 0..50 {
@@ -2869,7 +2963,7 @@ mod tests {
             "captured Blackclaw defeated"
         );
         world.command(6, Command::Stop).unwrap();
-        world.entities[5].position = Position { x: 105., y: 0. };
+        world.entities.set_position(5, Position { x: 105., y: 0. });
         for _ in 0..BOSS_RESPAWN_TICKS + 40 {
             world.step();
         }
@@ -2879,7 +2973,8 @@ mod tests {
             .0
             .expect("second Blackclaw respawn");
         let b2i = world.index(bc2_id).unwrap();
-        world.entities[0].position = world.entities[b2i].position;
+        let b2_pos = world.entities.position(b2i);
+        world.entities.set_position(0, b2_pos);
         world.command(1, Command::Attack(bc2_id)).unwrap();
         for _ in 0..400 {
             world.step();
@@ -2887,7 +2982,7 @@ mod tests {
         let (_, cap2_id, cap2_counts) = world.blackclaw_status().unwrap();
         assert_eq!(cap2_counts, [2, 0]);
         let c2i = world.index(cap2_id.unwrap()).unwrap();
-        let second_bc_hp = world.entities[c2i].max_hp;
+        let second_bc_hp = world.entities.max_hp(c2i);
         assert!(
             second_bc_hp > first_bc_hp,
             "second Blackclaw capture must scale HP"
@@ -2899,7 +2994,7 @@ mod tests {
         let (mut world, _) = setup_5v5_world();
         // Move hero 1 out to mid lane -> Recall finishes in 160 ticks & grants Homeguard.
         let away = Position { x: -5.0, y: 0.0 };
-        world.entities[0].position = away;
+        world.entities.set_position(0, away);
         world.command(1, Command::Recall).unwrap();
         let mut recall_ev = Vec::new();
         for _ in 0..RECALL_CHANNEL_TICKS + 5 {
@@ -2910,15 +3005,16 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, Event::RecallComplete { id: 1, .. }))
         );
-        let home = world.layout.home(&world.entities[0]);
-        assert!(world.entities[0].position.dist(home) < 0.5);
+        let e0 = &world.entities[0];
+        let home = world.layout.home(e0.id, e0.team, e0.kind);
+        assert!(world.entities.position(0).dist(home) < 0.5);
         assert!(
             world.move_speed_5v5_bonus(1) > 0.5,
             "Homeguard must boost speed"
         );
 
         // Recall interruption by MoveTo and by stun CC.
-        world.entities[0].position = away;
+        world.entities.set_position(0, away);
         world.command(1, Command::Recall).unwrap();
         world.step();
         world
@@ -2931,7 +3027,7 @@ mod tests {
                 .any(|e| matches!(e, Event::RecallInterrupted { id: 1 }))
         );
 
-        world.entities[0].position = away;
+        world.entities.set_position(0, away);
         world.command(1, Command::Recall).unwrap();
         world.step();
         world.entities.status_mut(0).stun_until = world.tick + 20;
@@ -2944,29 +3040,32 @@ mod tests {
         world.entities.status_mut(0).stun_until = 0;
 
         // Spawn stage recharge heals damaged ally, Murder laser kills enemy diving enemy spawn_stage.
-        world.entities[0].position = home;
-        world.entities[0].hp = 100.;
+        world.entities.set_position(0, home);
+        world.entities.set_hp(0, 100.);
         for _ in 0..10 {
             world.step();
         }
         assert!(
-            world.entities[0].hp > 110.,
+            world.entities.hp(0) > 110.,
             "Buff_SpawnStage_Recharge must heal"
         );
 
-        let enemy_home = world.layout.home(&world.entities[5]);
-        world.entities[0].position = enemy_home;
+        let e5 = &world.entities[5];
+        let enemy_home = world.layout.home(e5.id, e5.team, e5.kind);
+        world.entities.set_position(0, enemy_home);
         {
             let barrier_until = world.tick + 200;
             let status = world.entities.status_mut(0);
             status.barrier = 10_000.;
             status.barrier_until = barrier_until;
         }
+        world.entities.sync_shield_state(0, world.tick);
         for _ in 0..5 {
             world.step();
         }
         assert_eq!(
-            world.entities[0].hp, 0.,
+            world.entities.hp(0),
+            0.,
             "Buff_SpawnStage_Murder laser kills divers bypassing barrier"
         );
 
@@ -2976,24 +3075,27 @@ mod tests {
             .as_ref()
             .and_then(|nav| nav.first_brush_center())
         {
-            world.entities[5].position = brush_pos;
-            world.entities[1].position = Position {
-                x: brush_pos.x + 8.0,
-                y: brush_pos.y,
-            };
+            world.entities.set_position(5, brush_pos);
+            world.entities.set_position(
+                1,
+                Position {
+                    x: brush_pos.x + 8.0,
+                    y: brush_pos.y,
+                },
+            );
             assert!(
-                !world.visible(0, &world.entities[5]),
+                !world.visible_index(0, 5),
                 "hero inside 5v5 brush hidden from team outside"
             );
-            world.entities[1].position = brush_pos;
+            world.entities.set_position(1, brush_pos);
             assert!(
-                world.visible(0, &world.entities[5]),
+                world.visible_index(0, 5),
                 "ally entering the same brush reveals hidden enemy"
             );
         }
 
         // River speed boost activates out of combat along river axis and zeroes in combat.
-        world.entities[2].position = Position { x: 0.0, y: 10.0 };
+        world.entities.set_position(2, Position { x: 0.0, y: 10.0 });
         world
             .command(3, Command::MoveTo(Position { x: 0.0, y: 30.0 }))
             .unwrap();
@@ -3004,13 +3106,13 @@ mod tests {
 
         // River shop unlocks at 4:00 (4800 ticks).
         world.command(3, Command::Stop).unwrap();
-        world.entities[2].position = RIVER_SHOP_LEFT;
-        assert!(!world.at_item_shop(&world.entities[2]));
+        world.entities.set_position(2, RIVER_SHOP_LEFT);
+        assert!(!world.at_item_shop(2));
         while world.tick < RIVER_SHOP_SPAWN_TICK {
             world.step();
         }
-        world.entities[2].position = RIVER_SHOP_LEFT;
-        assert!(world.at_item_shop(&world.entities[2]));
+        world.entities.set_position(2, RIVER_SHOP_LEFT);
+        assert!(world.at_item_shop(2));
     }
 
     #[test]
@@ -3020,7 +3122,7 @@ mod tests {
             let mut log = Vec::new();
             for t in 0..800 {
                 if t == CAMP_SPAWN_TICK + 20 {
-                    world.entities[0].position = Position { x: -28., y: 20. };
+                    world.entities.set_position(0, Position { x: -28., y: 20. });
                     world.command(1, Command::Recall).unwrap();
                 }
                 world.step();
@@ -3041,7 +3143,7 @@ mod tests {
         }
         let bc_id = world.blackclaw_status().unwrap().0.unwrap();
         let bc_idx = world.index(bc_id).unwrap();
-        world.entities[bc_idx].position = BLACKCLAW_PIT_POS;
+        world.entities.set_position(bc_idx, BLACKCLAW_PIT_POS);
 
         // Place target hero 0 in front of Blackclaw at +5.0m (outside stomp 4.5m, inside Flame Breath 8.0m cone),
         // and hero 2 behind Blackclaw (-6.0m) so Flame Breath cone ignores rear targets.
@@ -3054,22 +3156,25 @@ mod tests {
             y: BLACKCLAW_PIT_POS.y,
         };
         let front_hero_id = world.entities[0].id;
-        world.entities[0].position = front_pos;
-        world.entities[2].position = rear_pos;
-        let hp_front_before = world.entities[0].hp;
-        let hp_rear_before = world.entities[2].hp;
+        world.entities.set_position(0, front_pos);
+        world.entities.set_position(2, rear_pos);
+        let hp_front_before = world.entities.hp(0);
+        let hp_rear_before = world.entities.hp(2);
 
         // Aggro Blackclaw with hero 0.
-        world.entities[bc_idx].order = Command::Attack(front_hero_id);
+        world
+            .entities
+            .set_order(bc_idx, Command::Attack(front_hero_id));
         let events = world.step();
 
         // Flame Breath fires (since front_hero is at 5.0m > stomp radius 4.5m), hitting front but not rear!
         assert!(
-            world.entities[0].hp < hp_front_before,
+            world.entities.hp(0) < hp_front_before,
             "Flame Breath must deal crystal damage to hero in frontal cone"
         );
         assert_eq!(
-            world.entities[2].hp, hp_rear_before,
+            world.entities.hp(2),
+            hp_rear_before,
             "Flame Breath cone must not hit hero behind Blackclaw"
         );
         assert!(events.iter().any(|e| matches!(
@@ -3078,22 +3183,27 @@ mod tests {
         )));
 
         // Advance 1s (20 ticks) and confirm Burn DoT ticks deal follow-up damage.
-        let hp_after_breath = world.entities[0].hp;
+        let hp_after_breath = world.entities.hp(0);
         for _ in 0..TICK_HZ {
             world.step();
         }
         assert!(
-            world.entities[0].hp < hp_after_breath,
+            world.entities.hp(0) < hp_after_breath,
             "Flame Breath Burn DoT must deal periodic damage after 1s"
         );
 
         // Move hero 0 inside Pit Stomp 4.5m radius; after stagger, Pit Stomp stuns hero 0.
         let bc_idx = world.index(bc_id).unwrap();
-        world.entities[0].position = Position {
-            x: BLACKCLAW_PIT_POS.x + 3.0,
-            y: BLACKCLAW_PIT_POS.y,
-        };
-        world.entities[bc_idx].order = Command::Attack(front_hero_id);
+        world.entities.set_position(
+            0,
+            Position {
+                x: BLACKCLAW_PIT_POS.x + 3.0,
+                y: BLACKCLAW_PIT_POS.y,
+            },
+        );
+        world
+            .entities
+            .set_order(bc_idx, Command::Attack(front_hero_id));
         world.step();
         assert!(
             world.entities.status(0).stun_until > world.tick,
@@ -3102,7 +3212,7 @@ mod tests {
 
         // Slay Blackclaw by Team 0 -> after descent delay, captured Blackclaw turret-cleaves adjacent enemies.
         let mut kill_events = Vec::new();
-        let bc_hp = world.entities[bc_idx].hp;
+        let bc_hp = world.entities.hp(bc_idx);
         world.hurt(
             front_hero_id,
             0,
@@ -3127,21 +3237,27 @@ mod tests {
             })
             .unwrap();
         let tower_id = world.entities[tower_idx].id;
-        let tower_pos = world.entities[tower_idx].position;
+        let tower_pos = world.entities.position(tower_idx);
         let enemy_hero_idx = world
             .entities
             .iter()
             .position(|e| e.kind == Kind::Hero && e.team == 1)
             .unwrap();
-        world.entities[enemy_hero_idx].position = Position {
-            x: tower_pos.x,
-            y: tower_pos.y + 3.0,
-        };
-        let enemy_hp_before = world.entities[enemy_hero_idx].hp;
-        world.entities[cap_idx].position = Position {
-            x: tower_pos.x - 2.0,
-            y: tower_pos.y,
-        };
+        world.entities.set_position(
+            enemy_hero_idx,
+            Position {
+                x: tower_pos.x,
+                y: tower_pos.y + 3.0,
+            },
+        );
+        let enemy_hp_before = world.entities.hp(enemy_hero_idx);
+        world.entities.set_position(
+            cap_idx,
+            Position {
+                x: tower_pos.x - 2.0,
+                y: tower_pos.y,
+            },
+        );
         let mut dmg_events = Vec::new();
         world.hurt(
             cap_id,
@@ -3152,7 +3268,7 @@ mod tests {
             &mut dmg_events,
         );
         assert!(
-            world.entities[enemy_hero_idx].hp < enemy_hp_before,
+            world.entities.hp(enemy_hero_idx) < enemy_hp_before,
             "Captured Blackclaw attacking turret must cleave nearby enemy within 4.5m"
         );
         assert!(dmg_events.iter().any(|e| matches!(
@@ -3169,19 +3285,20 @@ mod tests {
         }
         let gw_id = world.ghostwing_status().unwrap().0.unwrap();
         let gw_idx = world.index(gw_id).unwrap();
-        world.entities[gw_idx].position = GHOSTWING_PIT_POS;
+        world.entities.set_position(gw_idx, GHOSTWING_PIT_POS);
 
         // Place hero 0 inside Wing Buffet 5.0m radius (at 3.0m east of Ghostwing pit center).
         let start_pos = Position {
             x: GHOSTWING_PIT_POS.x + 3.0,
             y: GHOSTWING_PIT_POS.y,
         };
-        world.entities[0].position = start_pos;
-        let hp_before = world.entities[0].hp;
-        world.entities[gw_idx].order = Command::Attack(world.entities[0].id);
+        world.entities.set_position(0, start_pos);
+        let hp_before = world.entities.hp(0);
+        let hero0_id = world.entities[0].id;
+        world.entities.set_order(gw_idx, Command::Attack(hero0_id));
 
         let events = world.step();
-        let dist_after = world.entities[0].position.dist(GHOSTWING_PIT_POS);
+        let dist_after = world.entities.position(0).dist(GHOSTWING_PIT_POS);
         assert!(
             dist_after > 4.5,
             "Wing Buffet must knock hero back from 3.0m (got dist {dist_after})"
@@ -3191,16 +3308,16 @@ mod tests {
                 && world.entities.status(0).slow_factor <= 0.65,
             "Wing Buffet must slow hero"
         );
-        assert!(world.entities[0].hp < hp_before);
+        assert!(world.entities.hp(0) < hp_before);
         assert!(events.iter().any(|e| matches!(
             e,
-            Event::Move { id, .. } if *id == world.entities[0].id
+            Event::Move { id, .. } if *id == hero0_id
         )));
 
         // Pause Ghostwing during the 1s stagger so Spit doesn't fire prematurely on tick + TICK_HZ,
         // then move hero 0 to 7.0m (outside Wing Buffet, inside Spit 9.5m) and hero 2 within 2.5m splash.
         let gw_idx = world.index(gw_id).unwrap();
-        world.entities[gw_idx].order = Command::Stop;
+        world.entities.set_order(gw_idx, Command::Stop);
         for _ in 0..TICK_HZ {
             world.step();
         }
@@ -3209,27 +3326,31 @@ mod tests {
             x: GHOSTWING_PIT_POS.x + 7.0,
             y: GHOSTWING_PIT_POS.y,
         };
-        world.entities[0].position = spit_pos;
-        world.entities[2].position = Position {
-            x: spit_pos.x,
-            y: spit_pos.y + 1.5,
-        };
-        let hp0_before_spit = world.entities[0].hp;
-        let hp2_before_spit = world.entities[2].hp;
-        world.entities[gw_idx].order = Command::Attack(world.entities[0].id);
+        world.entities.set_position(0, spit_pos);
+        world.entities.set_position(
+            2,
+            Position {
+                x: spit_pos.x,
+                y: spit_pos.y + 1.5,
+            },
+        );
+        let hp0_before_spit = world.entities.hp(0);
+        let hp2_before_spit = world.entities.hp(2);
+        let hero0_id = world.entities[0].id;
+        world.entities.set_order(gw_idx, Command::Attack(hero0_id));
         world.step();
-        assert!(world.entities[0].hp < hp0_before_spit);
+        assert!(world.entities.hp(0) < hp0_before_spit);
         assert!(
-            world.entities[2].hp < hp2_before_spit,
+            world.entities.hp(2) < hp2_before_spit,
             "Ghostwing Venomous Spit must splash nearby units within 2.5m"
         );
 
-        let hp0_after_spit = world.entities[0].hp;
+        let hp0_after_spit = world.entities.hp(0);
         for _ in 0..TICK_HZ {
             world.step();
         }
         assert!(
-            world.entities[0].hp < hp0_after_spit,
+            world.entities.hp(0) < hp0_after_spit,
             "Ghostwing Venomous Spit must apply follow-up venom DoT"
         );
     }

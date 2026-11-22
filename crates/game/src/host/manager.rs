@@ -370,22 +370,24 @@ impl Rooms {
             let tower_pos = r
                 .world
                 .entities
-                .iter()
+                .iter_views()
                 .rev()
-                .find(|e| e.kind == halcyon_sim::Kind::Tower && e.team != victim_team && e.hp > 0.0)
+                .find(|e| {
+                    e.kind == halcyon_sim::Kind::Tower && e.team != victim_team && e.hp() > 0.0
+                })
                 .expect("living opposing tower")
-                .position;
-            r.world.entities[seat].position = tower_pos;
-            r.world.entities[seat].hp = 0.1;
+                .position();
+            r.world.entities.set_position(seat, tower_pos);
+            r.world.entities.set_hp(seat, 0.1);
             for _ in 0..60 {
-                if r.world.entities[seat].hp <= 0.0 {
+                if r.world.entities.hp(seat) <= 0.0 {
                     return;
                 }
                 r.tick();
             }
             panic!(
                 "defeat_hero did not kill seat {seat} (hp={})",
-                r.world.entities[seat].hp
+                r.world.entities.hp(seat)
             );
         }
     }
@@ -402,7 +404,7 @@ impl Rooms {
     #[doc(hidden)]
     pub fn is_hero_alive(&self, id: Uuid, seat: usize) -> bool {
         self.room(id)
-            .is_some_and(|room| room.lock().unwrap().world.entities[seat].hp > 0.0)
+            .is_some_and(|room| room.lock().unwrap().world.entities.hp(seat) > 0.0)
     }
 
     #[cfg(feature = "test-hooks")]
@@ -416,21 +418,22 @@ impl Rooms {
             let armory_info = r
                 .world
                 .entities
-                .iter()
+                .iter_views()
                 .find(|e| {
-                    e.kind == halcyon_sim::Kind::Armory && e.team != attacker_team && e.hp > 0.0
+                    e.kind == halcyon_sim::Kind::Armory && e.team != attacker_team && e.hp() > 0.0
                 })
-                .map(|e| (e.id, e.position, e.max_hp));
+                .map(|e| (e.id, e.position(), e.max_hp()));
             if let Some((armory_id, armory_pos, _)) = armory_info {
                 for i in 0..r.world.entities.len() {
                     if r.world.entities[i].kind == halcyon_sim::Kind::Tower
                         && r.world.entities[i].team != attacker_team
                     {
-                        r.world.entities[i].hp = 0.0;
+                        r.world.entities.set_hp(i, 0.0);
                     }
                 }
-                r.world.entities[attacker_seat].hp = r.world.entities[attacker_seat].max_hp;
-                r.world.entities[attacker_seat].position = armory_pos;
+                let attacker_max_hp = r.world.entities.max_hp(attacker_seat);
+                r.world.entities.set_hp(attacker_seat, attacker_max_hp);
+                r.world.entities.set_position(attacker_seat, armory_pos);
                 r.world
                     .command(attacker_id, Command::Attack(armory_id))
                     .unwrap();
@@ -443,18 +446,20 @@ impl Rooms {
             for _ in 0..80 {
                 {
                     let mut r = room.lock().unwrap();
-                    let armory = r.world.entities.iter().find(|e| e.id == armory_id);
-                    if armory.is_none_or(|e| e.hp <= 0.0) {
+                    let armory = r.world.entities.iter_views().find(|e| e.id == armory_id);
+                    if armory.is_none_or(|e| e.hp() <= 0.0) {
                         breached = true;
                         break;
                     }
                     // After the first real hit sets `armory.respawn`, lower HP to 0.1 so the
                     // next attack finishes the breach without `advance_armory` healing it first.
-                    if !damaged && armory.is_some_and(|e| e.hp < max_hp) {
+                    if !damaged && armory.is_some_and(|e| e.hp() < max_hp) {
                         damaged = true;
-                        r.world.entities.find_mut(|e| e.id == armory_id).unwrap().hp = 0.1;
+                        let index = r.world.entities.gameplay_index(armory_id).unwrap();
+                        r.world.entities.set_hp(index, 0.1);
                     }
-                    r.world.entities[attacker_seat].hp = r.world.entities[attacker_seat].max_hp;
+                    let max_hp = r.world.entities.max_hp(attacker_seat);
+                    r.world.entities.set_hp(attacker_seat, max_hp);
                     r.tick();
                 }
                 tokio::task::yield_now().await;
@@ -470,15 +475,18 @@ impl Rooms {
                 .unwrap();
         }
         let mut r = room.lock().unwrap();
-        let crystal = r
+        let crystal_idx = r
             .world
             .entities
-            .find_mut(|e| e.kind == halcyon_sim::Kind::Crystal && e.team != attacker_team)?;
-        crystal.hp = 0.1;
+            .iter()
+            .position(|e| e.kind == halcyon_sim::Kind::Crystal && e.team != attacker_team)?;
+        let crystal = r.world.entities.view(crystal_idx);
         let wire_crystal = u32::from(wire_id(crystal.id));
-        let pos = crystal.position;
-        r.world.entities[attacker_seat].hp = r.world.entities[attacker_seat].max_hp;
-        r.world.entities[attacker_seat].position = pos;
+        let pos = crystal.position();
+        r.world.entities.set_hp(crystal_idx, 0.1);
+        let max_hp = r.world.entities.max_hp(attacker_seat);
+        r.world.entities.set_hp(attacker_seat, max_hp);
+        r.world.entities.set_position(attacker_seat, pos);
         Some(wire_crystal)
     }
 

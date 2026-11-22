@@ -26,8 +26,9 @@ use crate::{Kind, Position, TICK_HZ};
 
 fn adagio_on_ability_hit(ctx: &mut HeroKitContext<'_, '_>, target_idx: usize, dmg: f32) {
     if ctx.mark_stacks(target_idx, marks::ARCANE_FIRE) > 0 {
-        let e = &mut ctx.room.entities[ctx.caster];
-        e.energy = (e.energy + dmg * 0.35).min(e.max_energy);
+        let mut v = ctx.room.entities.vitals(ctx.caster);
+        v.energy = (v.energy + dmg * 0.35).min(v.max_energy);
+        ctx.room.entities.set_vitals(ctx.caster, v);
     }
 }
 
@@ -59,7 +60,7 @@ fn adagio_a_cast(
         )
     };
     ctx.heal_unit(tj, burst);
-    let tpos = ctx.room.entities[tj].position;
+    let tpos = ctx.room.entities.position(tj);
     // Apply 3s HoT via instant half-tick heal pulse.
     ctx.heal_unit(tj, hot_per_sec * 1.5);
     if ctx.talent_special() == TalentSpecial::AdagioGiftFortified {
@@ -72,7 +73,7 @@ fn adagio_a_cast(
             ctx.apply_slow(ej, slow, slow_dur);
         }
         let eid = ctx.room.entities[ej].id;
-        let epos = ctx.room.entities[ej].position;
+        let epos = ctx.room.entities.position(ej);
         ctx.spawn_effect(
             KitEffectKind::dot(
                 slot.idx() as u8,
@@ -118,7 +119,7 @@ fn adagio_b_cast(
             v.var_cp("BurnBonusDamage", [5.0, 15.0, 25.0, 35.0, 55.0], 0.6),
         )
     };
-    let tpos = ctx.room.entities[tj].position;
+    let tpos = ctx.room.entities.position(tj);
     let any_burning = ctx
         .enemies_in_radius(tpos, 9.0, false)
         .into_iter()
@@ -168,7 +169,7 @@ fn adagio_c_cast(
         let ratio = ctx.talent_mod("HEAL_MAX_HEALTH_RATIO").unwrap_or(0.65);
         let heal_mult = ctx.talent_heal_mult(slot);
         for aj in ctx.allies_in_radius(origin, rad, true, true) {
-            let amt = ctx.room.entities[aj].max_hp * ratio * heal_mult;
+            let amt = ctx.room.entities.max_hp(aj) * ratio * heal_mult;
             ctx.heal_unit(aj, amt);
         }
     }
@@ -209,8 +210,8 @@ fn ardan_on_take_damage(
     dmg: f32,
     _school: DamageSchool,
 ) -> f32 {
-    let e = &ctx.room.entities[ctx.caster];
-    let missing = (e.max_hp - e.hp).max(0.0);
+    let v = ctx.room.entities.vitals(ctx.caster);
+    let missing = (v.max_hp - v.hp).max(0.0);
     let heal = (missing * 0.15).min(dmg * 0.5);
     if heal > 0.0 {
         ctx.heal_unit(ctx.caster, heal);
@@ -243,7 +244,7 @@ fn ardan_a_cast(
     } else {
         1.0
     };
-    let ally_pos = ctx.room.entities[ally_idx].position;
+    let ally_pos = ctx.room.entities.position(ally_idx);
     if !is_self {
         ctx.move_self(ally_pos);
     }
@@ -279,7 +280,7 @@ fn ardan_b_cast(
 ) -> Result<bool, &'static str> {
     ctx.spend_resource(100.0);
     if let Some(j) = ctx.resolve_target_idx(target) {
-        let dest = ctx.room.entities[j].position;
+        let dest = ctx.room.entities.position(j);
         ctx.move_self(dest);
         let mut dmg = ctx.dmg(
             "Ability__Ardan__B",
@@ -467,7 +468,7 @@ fn catherine_c_cast(
     let (ax, ay) = unit_dir(origin, aim);
     let cos_thresh = 45.0_f32.to_radians().cos();
     for j in ctx.enemies_in_radius(origin, range, false) {
-        let tpos = ctx.room.entities[j].position;
+        let tpos = ctx.room.entities.position(j);
         let (tx, ty) = unit_dir(origin, tpos);
         if origin.dist(tpos) > 0.6 && (ax * tx + ay * ty) < cos_thresh {
             continue;
@@ -551,7 +552,7 @@ fn churnwalker_a_cast(
         );
         ctx.reset_slot_cd(AbilitySlot::A);
         if ctx.talent_special() == TalentSpecial::ChurnwalkerGrapplePull {
-            let pull_pos = ctx.room.entities[j].position;
+            let pull_pos = ctx.room.entities.position(j);
             ctx.move_self(pull_pos);
         }
     }
@@ -576,7 +577,7 @@ fn churnwalker_b_cast(
     let origin = ctx.caster_pos();
     let targets: Vec<usize> = (0..ctx.room.entities.len())
         .filter(|&j| {
-            ctx.room.entities[j].hp > 0.0
+            ctx.room.entities.hp(j) > 0.0
                 && ctx
                     .kit_of(j)
                     .and_then(|k| k.marks.get(&marks::CHURNWALKER_TETHER))
@@ -629,7 +630,7 @@ fn churnwalker_c_cast(
     };
     let targets: Vec<usize> = (0..ctx.room.entities.len())
         .filter(|&j| {
-            ctx.room.entities[j].hp > 0.0
+            ctx.room.entities.hp(j) > 0.0
                 && ctx
                     .kit_of(j)
                     .and_then(|k| k.marks.get(&marks::CHURNWALKER_TETHER))
@@ -793,8 +794,8 @@ fn fortress_on_basic_attack(
         if stacks >= 6 {
             ctx.consume_mark(target_idx, marks::FORTRESS_MARK);
             ctx.consume_mark(target_idx, marks::LAW_OF_THE_CLAW);
-            let max_hp = ctx.room.entities[target_idx].max_hp;
-            let r = ctx.room.entities[ctx.caster].ability_ranks[1].max(1);
+            let max_hp = ctx.room.entities.max_hp(target_idx);
+            let r = ctx.room.entities.ability_ranks(ctx.caster)[1].max(1);
             let burst = max_hp * if r >= 5 { 0.20 } else { 0.10 };
             ctx.apply_mortal_wound(target_idx, 5.0);
             if r >= 5 {
@@ -856,7 +857,7 @@ fn fortress_maybe_spawn_flank_wolf(ctx: &mut HeroKitContext<'_, '_>, slot: Abili
     if ctx.talent_special() != TalentSpecial::FortressSpawnWolvesOnAb {
         return;
     }
-    let rank_c = ctx.room.entities[ctx.caster].ability_ranks[2].max(1);
+    let rank_c = ctx.room.entities.ability_ranks(ctx.caster)[2].max(1);
     let bleed_scale = ctx.talent_mod("BLEED_DAMAGE").unwrap_or(0.6);
     let wolf_dmg = ctx.var3(
         "Ability__Fortress__C",
@@ -946,7 +947,7 @@ fn grace_on_basic_attack(
     };
     if slam {
         let bonus = ctx.room.entities[ctx.caster].weapon_power() * 0.3;
-        let center = ctx.room.entities[target_idx].position;
+        let center = ctx.room.entities.position(target_idx);
         for j in ctx.enemies_in_radius(center, 2.8, false) {
             ctx.apply_slow(j, 0.35, 1.2);
         }
@@ -965,7 +966,7 @@ fn grace_a_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     if let Some(j) = ctx.resolve_target_idx(target) {
-        let dest = ctx.room.entities[j].position;
+        let dest = ctx.room.entities.position(j);
         ctx.move_self(dest);
         let dmg = ctx.eval_var(
             "Ability__Grace__A",
@@ -1009,7 +1010,7 @@ fn grace_c_cast(
     if ctx.talent_special() == TalentSpecial::GraceUnitedFrontSelfHeal && ally != ctx.caster {
         ctx.heal_unit(ctx.caster, heal * 0.75);
     }
-    if ctx.room.entities[ctx.caster].ability_ranks[0] >= 5 {
+    if ctx.room.entities.ability_ranks(ctx.caster)[0] >= 5 {
         ctx.reset_slot_cd(AbilitySlot::A);
     }
     Ok(true)
@@ -1116,7 +1117,7 @@ fn lance_b_cast(
     ctx.add_buff(ctx.caster, BuffStatKind::DamageReduction, dr, 2.0);
     if ctx.talent_special() == TalentSpecial::LanceWallGrantsAllyBarrier {
         let pct = ctx.talent_mod("MAX_HEALTH_TO_BARRIER").unwrap_or(0.15);
-        let bar = ctx.room.entities[ctx.caster].max_hp * pct;
+        let bar = ctx.room.entities.max_hp(ctx.caster) * pct;
         for aj in ctx.allies_in_radius(ctx.caster_pos(), 8.0, true, true) {
             ctx.grant_barrier(aj, bar, 2.0, None);
         }
@@ -1216,7 +1217,7 @@ fn lorelai_consume_pool_near(ctx: &mut HeroKitContext<'_, '_>, pos: Position) ->
 fn lorelai_perk_tick(ctx: &mut HeroKitContext<'_, '_>) {
     if has_nearby_active_zone(ctx, ctx.caster_pos(), LORELAI_POOL_ZONE, 0.5) {
         ctx.add_mark(ctx.caster, marks::WATER_POOL_BUFF, 1, 1, 0.6);
-        let bonus_cp = 10.0 + f32::from(ctx.room.entities[ctx.caster].level) * 2.5;
+        let bonus_cp = 10.0 + f32::from(ctx.room.entities.level(ctx.caster)) * 2.5;
         ctx.add_buff(ctx.caster, BuffStatKind::CrystalPowerFlat, bonus_cp, 0.5);
     }
 }
@@ -1228,12 +1229,12 @@ fn lorelai_perk_attack(
     _was_crit: bool,
 ) -> (f32, DamageSchool) {
     let pos = ctx.caster_pos();
-    let tpos = ctx.room.entities[target_idx].position;
+    let tpos = ctx.room.entities.position(target_idx);
     let in_pool = has_nearby_active_zone(ctx, pos, LORELAI_POOL_ZONE, 0.5)
         || has_nearby_active_zone(ctx, tpos, LORELAI_POOL_ZONE, 0.5);
     if in_pool {
         let cp = ctx.eval_inputs().cp;
-        let bonus = 15.0 + f32::from(ctx.room.entities[ctx.caster].level) * 3.0 + cp * 0.4;
+        let bonus = 15.0 + f32::from(ctx.room.entities.level(ctx.caster)) * 3.0 + cp * 0.4;
         (bonus, DamageSchool::Crystal)
     } else {
         (0.0, DamageSchool::Crystal)
@@ -1337,7 +1338,7 @@ fn lorelai_c_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     let tj = ctx.resolve_target_idx(target).unwrap_or(ctx.caster);
-    let empowered = lorelai_consume_pool_near(ctx, ctx.room.entities[tj].position);
+    let empowered = lorelai_consume_pool_near(ctx, ctx.room.entities.position(tj));
     let bonus_hp = ctx.room.entities.bonus_hp(ctx.caster);
     let b_mult = ctx.talent_barrier_mult(slot);
     let (hp_ratio, base_bar, dur) = {
@@ -1417,7 +1418,7 @@ fn lyra_perk_attack(
 ) -> (f32, DamageSchool) {
     let inputs = ctx.eval_inputs();
     let cp = inputs.cp;
-    let lvl = f32::from(ctx.room.entities[ctx.caster].level);
+    let lvl = f32::from(ctx.room.entities.level(ctx.caster));
     let twin = ctx.talent_special() == TalentSpecial::LyraTwinMissilesNoSlow;
     let heavy = {
         let st = ctx.kit_or_insert();
@@ -1580,7 +1581,7 @@ fn lyra_b_cast(
         let pct = ctx.talent_mod("MAX_HEALTH_TO_BARRIER").unwrap_or(0.1);
         for a in ctx.allies_in_radius(origin, rad, true, true) {
             ctx.cleanse_cc(a);
-            let amt = ctx.room.entities[a].max_hp * pct * ctx.talent_barrier_mult(slot);
+            let amt = ctx.room.entities.max_hp(a) * pct * ctx.talent_barrier_mult(slot);
             ctx.grant_barrier(a, amt, b_dur, None);
         }
     }
@@ -1705,7 +1706,7 @@ fn phinn_b_cast(
     let d_mult = ctx.talent_dmg_mult(slot);
     let b_mult = ctx.talent_barrier_mult(slot);
     let e = &ctx.room.entities[ctx.caster];
-    let hp_scale = e.max_hp * 0.05;
+    let hp_scale = ctx.room.entities.max_hp(ctx.caster) * 0.05;
     let res_scale = (e.stats.armor + e.stats.shield) * 0.18;
     let (rad, dmg, fort, dur) = {
         let v = ctx.vars("Ability__Phinn__B", rank);
@@ -1752,10 +1753,10 @@ fn phinn_c_cast(
     for j in ctx.enemies_in_radius(lerp_pos(origin, anchor, 0.5), 7.5, false) {
         pulled_any = true;
         ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);
-        let dist = ctx.room.entities[j].position.dist(origin);
+        let dist = ctx.room.entities.position(j).dist(origin);
         ctx.pull_toward(j, origin, (dist - 1.5).max(0.0));
     }
-    if !pulled_any && ctx.room.entities[ctx.caster].ability_ranks[2] >= 3 {
+    if !pulled_any && ctx.room.entities.ability_ranks(ctx.caster)[2] >= 3 {
         ctx.reduce_slot_cd(AbilitySlot::C, 10.0);
     }
     Ok(true)
@@ -1839,7 +1840,7 @@ fn viola_a_cast(
         .filter(|&j| ctx.room.entities[j].team == ctx.caster_team())
         .unwrap_or(ctx.caster);
     let mult = ctx.talent_barrier_mult(slot);
-    let max_hp = ctx.room.entities[ctx.caster].max_hp;
+    let max_hp = ctx.room.entities.max_hp(ctx.caster);
     let cp = ctx.eval_inputs().cp;
     let (base, ratio, dur) = {
         let v = ctx.vars("Ability__Viola__A", rank);
@@ -2051,7 +2052,7 @@ fn yates_perk_attack(
     if next != 0 {
         return (0.0, DamageSchool::Weapon);
     }
-    let lvl = f32::from(ctx.room.entities[ctx.caster].level.max(1));
+    let lvl = f32::from(ctx.room.entities.level(ctx.caster).max(1));
     let mult = if ctx.talent_special() == TalentSpecial::YatesFlailHeavyThirdHit {
         ctx.talent_mod("DAMAGE_MODIFIER").unwrap_or(1.2)
     } else {
@@ -2059,7 +2060,7 @@ fn yates_perk_attack(
     };
     let inputs = ctx.eval_inputs();
     let cleave = (25.0 + 6.0 * lvl + inputs.cp * 0.5 + inputs.wp * 0.25) * mult;
-    let tpos = ctx.room.entities[target_idx].position;
+    let tpos = ctx.room.entities.position(target_idx);
     for j in ctx.enemies_in_radius(tpos, 3.2, false) {
         if j != target_idx {
             ctx.deal_damage(j, cleave * 0.75, DamageSchool::Crystal, 0.0, false);
@@ -2126,7 +2127,7 @@ fn yates_c_cast(
     let dest = ctx.resolve_target_pos(target, 180.0);
     let d_mult = ctx.talent_dmg_mult(slot);
     let b_mult = ctx.talent_barrier_mult(slot);
-    let max_hp = ctx.room.entities[ctx.caster].max_hp;
+    let max_hp = ctx.room.entities.max_hp(ctx.caster);
     let (dmg, rad, slow, bar) = {
         let v = ctx.vars("Ability__Yates__C", rank);
         let bbase = v.var_cp(
@@ -2263,7 +2264,7 @@ fn hero057_b_cast(
         return Err("requires allied hero");
     };
     let host_id = ctx.room.entities[hj].id;
-    let host_pos = ctx.room.entities[hj].position;
+    let host_pos = ctx.room.entities.position(hj);
     ctx.spawn_effect(
         KitEffectKind::attachment(
             slot.idx() as u8,

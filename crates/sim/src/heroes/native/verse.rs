@@ -60,12 +60,12 @@ fn ticks(seconds: f32) -> u64 {
 
 impl Room<'_> {
     pub(crate) fn verse_reaches(&self, i: usize, p: Position) -> bool {
-        let e = &self.entities[i];
+        let pos = self.entities.position(i);
         self.abilities
             .verse
             .as_ref()
-            .zip(e.ability_ranks[2].checked_sub(1))
-            .is_some_and(|(rules, rank)| e.position.dist(p) <= rules.radius[usize::from(rank)])
+            .zip(self.entities.ability_ranks(i)[2].checked_sub(1))
+            .is_some_and(|(rules, rank)| pos.dist(p) <= rules.radius[usize::from(rank)])
     }
 
     pub(crate) fn release_verse(&mut self, i: usize, rank: usize, events: &mut Vec<Event>) {
@@ -74,7 +74,12 @@ impl Room<'_> {
         let damage = rules.damage.at(rank, e.item_stats.crystal, e.stats.weapon);
         let radius = rules.radius[rank];
         let stun_end = self.tick + ticks(rules.stun[rank]);
-        let (source, team, origin, pierce) = (e.id, e.team, e.position, e.item_stats.shield_pierce);
+        let (source, team, origin, pierce) = (
+            e.id,
+            e.team,
+            self.entities.position(i),
+            e.item_stats.shield_pierce,
+        );
         events.push(Event::Cast {
             source,
             slot: AbilitySlot::C,
@@ -82,10 +87,11 @@ impl Room<'_> {
         });
         for j in 0..self.entities.len() {
             let t = &self.entities[j];
-            if t.hp <= 0.
+            let t_pos = self.entities.position(j);
+            if self.entities.hp(j) <= 0.
                 || t.team == team
                 || !matches!(t.kind, Kind::Hero | Kind::Minion | Kind::Neutral)
-                || t.position.dist(origin) > radius
+                || t_pos.dist(origin) > radius
             {
                 continue;
             }
@@ -99,10 +105,9 @@ impl Room<'_> {
                 let tick = self.state.tick;
                 let rt = self.entities.ability_runtime_mut(j);
                 rt.status.stun_until = rt.status.stun_until.max(stun_end);
-                rt.cast = None;
                 rt.status.channel = 0;
                 rt.status.channel_until = 0;
-                let _ = tick;
+                self.entities.take_cast(j, tick);
                 self.entities.combat_clock_mut(j).winding = None;
             }
             self.hurt(source, team, j, amount, DamageSchool::Crystal, events);
@@ -138,16 +143,19 @@ mod tests {
         w.select_hero(0, "Adagio", data).unwrap();
         w.use_aral_lane().unwrap();
         for (i, x) in [0., 1., -1., 9., -12., 9.01].into_iter().enumerate() {
-            let e = &mut w.entities[i];
-            e.position = Position { x, y: 0. };
-            e.hp = 5000.;
-            e.max_hp = 5000.;
-            e.stats.shield = 0.;
+            w.entities.set_position(i, Position { x, y: 0. });
+            let mut vitals = w.entities.vitals(i);
+            vitals.hp = 5000.;
+            vitals.max_hp = 5000.;
+            w.entities.set_vitals(i, vitals);
+            w.entities[i].stats.shield = 0.;
         }
-        w.entities[0].level = 12;
-        w.entities[0].skill_points = 5;
-        w.entities[0].energy = 1000.;
-        w.entities[0].max_energy = 1000.;
+        w.entities.set_level(0, 12);
+        w.entities.set_skill_points(0, 5);
+        let mut v0 = w.entities.vitals(0);
+        v0.energy = 1000.;
+        v0.max_energy = 1000.;
+        w.entities.set_vitals(0, v0);
         w.entities[0].item_stats.crystal = 20.;
         let cast = |slot| Command::Cast {
             slot,
@@ -171,15 +179,17 @@ mod tests {
         }
         assert!(w.has_arcane_fire(2, 1));
         assert_eq!(w.decide(0), cast(AbilitySlot::C));
-        let energy = w.entities[0].energy;
+        let energy = w.entities.energy(0);
         w.command(1, cast(AbilitySlot::C)).unwrap();
-        assert_eq!(w.entities[0].energy, energy - 140.);
+        assert_eq!(w.entities.shield_state(0).fortified_health, 300.);
+        assert_eq!(w.entities.energy(0), energy - 140.);
         assert_eq!(w.entities.cooldown(0)[2], 2004);
         let mut events = vec![];
         w.hurt(2, 1, 0, 100., DamageSchool::Crystal, &mut events);
-        assert_eq!(w.entities[0].hp, 4950.);
+        assert_eq!(w.entities.hp(0), 4950.);
+        assert_eq!(w.entities.shield_state(0).fortified_health, 250.);
         w.hurt(2, 1, 0, 550., DamageSchool::Crystal, &mut events);
-        assert_eq!(w.entities[0].hp, 4650.);
+        assert_eq!(w.entities.hp(0), 4650.);
         w.command(1, Command::Learn(AbilitySlot::C)).unwrap();
         for _ in 0..39 {
             assert!(!w.step().iter().any(|e| matches!(
@@ -210,13 +220,15 @@ mod tests {
         assert!(w.command(1, cast(AbilitySlot::C)).is_err());
 
         w.entities.cooldown_mut(0)[2] = 0;
-        w.entities[0].energy = 1000.;
+        w.entities.set_energy(0, 1000.);
         w.command(1, cast(AbilitySlot::C)).unwrap();
-        assert_eq!(w.entities[0].energy, 810.);
+        assert_eq!(w.entities.energy(0), 810.);
+        assert_eq!(w.entities.shield_state(0).fortified_health, 550.);
         w.command(1, Command::Stop).unwrap();
-        let hp = w.entities[0].hp;
+        assert_eq!(w.entities.shield_state(0).fortified_health, 0.);
+        let hp = w.entities.hp(0);
         w.hurt(2, 1, 0, 100., DamageSchool::Crystal, &mut vec![]);
-        assert_eq!(w.entities[0].hp, hp - 100.);
+        assert_eq!(w.entities.hp(0), hp - 100.);
         for _ in 0..42 {
             assert!(!w.step().iter().any(|e| matches!(
                 e,

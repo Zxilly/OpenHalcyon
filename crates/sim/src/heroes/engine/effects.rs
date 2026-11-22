@@ -34,7 +34,7 @@ impl TimedSpell for KitEffect {
             return false;
         };
         let tick = world.tick;
-        let owner_alive = world.entities[owner_idx].hp > 0.;
+        let owner_alive = world.entities.hp(owner_idx) > 0.;
         if !owner_alive
             && !matches!(
                 self.kind,
@@ -71,7 +71,7 @@ impl TimedSpell for KitEffect {
                 let mut ctx = HeroKitContext::new(world, events, owner_idx);
                 let hits = ctx.enemies_in_radius(center, *radius, false);
                 for j in hits {
-                    let dist = ctx.room.entities[j].position.dist(center);
+                    let dist = ctx.room.entities.position(j).dist(center);
                     let mut raw = *damage;
                     if *inner_radius > 0.0 && dist > *inner_radius {
                         raw *= *outer_mult;
@@ -101,8 +101,7 @@ impl TimedSpell for KitEffect {
                     }
                     if *reveal_ticks > 0 {
                         let until = tick + *reveal_ticks;
-                        let s = ctx.room.entities.status_mut(j);
-                        s.reveal_until = s.reveal_until.max(until);
+                        ctx.room.apply_true_sight_reveal(j, until);
                     }
                     if let Some((m, add, dur_ticks)) = applies_mark {
                         ctx.add_mark_ticks(j, *m, *add, 10, *dur_ticks);
@@ -135,7 +134,7 @@ impl TimedSpell for KitEffect {
                 hit_actors,
             } => {
                 if *returning {
-                    self.goal = world.entities[owner_idx].position;
+                    self.goal = world.entities.position(owner_idx);
                 }
                 let prev = self.position;
                 let next = prev.advance(self.goal, *speed_per_tick);
@@ -151,9 +150,10 @@ impl TimedSpell for KitEffect {
                         .and_then(|t| crate::heroes::talents::find_talent(&t.id))
                         .is_some_and(|s| s.special == TalentSpecial::KestrelUltPierces);
                 let mut hit_targets = Vec::new();
-                for (j, e) in world.entities.iter().enumerate() {
+                for j in 0..world.entities.len() {
+                    let e = &world.entities[j];
                     if e.team == self.team
-                        || e.hp <= 0.0
+                        || world.entities.hp(j) <= 0.0
                         || !(matches!(e.kind, Kind::Hero | Kind::Minion | Kind::Neutral)
                             || (owner_kestrel_pierce_turrets && e.kind == Kind::Tower))
                     {
@@ -162,7 +162,9 @@ impl TimedSpell for KitEffect {
                     if hit_actors.contains(&e.id) {
                         continue;
                     }
-                    if point_to_segment_dist(e.position, prev, next) <= *radius + 0.55 {
+                    if point_to_segment_dist(world.entities.position(j), prev, next)
+                        <= *radius + 0.55
+                    {
                         hit_targets.push(j);
                     }
                 }
@@ -219,7 +221,7 @@ impl TimedSpell for KitEffect {
                             ctx.reset_slot_cd(slot);
                         }
                         if *splash_damage > 0.0 {
-                            let splash_pos = ctx.room.entities[j].position;
+                            let splash_pos = ctx.room.entities.position(j);
                             let splash_hits =
                                 ctx.enemies_in_radius(splash_pos, *splash_radius, false);
                             for sj in splash_hits {
@@ -273,7 +275,7 @@ impl TimedSpell for KitEffect {
                 applies_mark,
             } => {
                 if *follow_caster {
-                    self.position = world.entities[owner_idx].position;
+                    self.position = world.entities.position(owner_idx);
                 } else if *drift_dx != 0.0 || *drift_dy != 0.0 {
                     self.position = clamp_map_pos(Position {
                         x: self.position.x + *drift_dx,
@@ -376,11 +378,12 @@ impl TimedSpell for KitEffect {
                     return true;
                 }
                 let center = self.position;
-                let triggered = world.entities.iter().any(|e| {
+                let triggered = (0..world.entities.len()).any(|j| {
+                    let e = &world.entities[j];
                     e.team != self.team
-                        && e.hp > 0.0
+                        && world.entities.hp(j) > 0.0
                         && e.kind == Kind::Hero
-                        && e.position.dist(center) <= *trigger_radius
+                        && world.entities.position(j).dist(center) <= *trigger_radius
                 });
                 if !triggered {
                     return true;
@@ -407,8 +410,7 @@ impl TimedSpell for KitEffect {
                         ctx.apply_slow_ticks(e, *slow_pct, TICK_HZ * 2);
                     }
                     if *reveals {
-                        let s = ctx.room.entities.status_mut(e);
-                        s.reveal_until = s.reveal_until.max(tick + TICK_HZ * 3);
+                        ctx.room.apply_true_sight_reveal(e, tick + TICK_HZ * 3);
                     }
                 }
                 false
@@ -432,7 +434,7 @@ impl TimedSpell for KitEffect {
                     return false;
                 }
                 if *is_ring_arena
-                    && world.entities[owner_idx].position.dist(self.position) > *radius + 0.5
+                    && world.entities.position(owner_idx).dist(self.position) > *radius + 0.5
                 {
                     // Ardan leaves Gauntlet perimeter -> barrier immediately collapses.
                     return false;
@@ -448,18 +450,21 @@ impl TimedSpell for KitEffect {
                 let slot = slot_from_idx(*ability_slot);
                 let mut ctx = HeroKitContext::new(world, events, owner_idx);
                 let mut crossed = Vec::new();
-                for (j, e) in ctx.room.entities.iter().enumerate() {
-                    if e.team == self.team || e.hp <= 0.0 || e.kind != Kind::Hero {
+                for j in 0..ctx.room.entities.len() {
+                    let e = &ctx.room.entities[j];
+                    if e.team == self.team || ctx.room.entities.hp(j) <= 0.0 || e.kind != Kind::Hero
+                    {
                         continue;
                     }
                     if struck_recently.iter().any(|(id, _)| *id == e.id) {
                         continue;
                     }
+                    let pos = ctx.room.entities.position(j);
                     let hit = if ring {
-                        let d = e.position.dist(start_pos);
+                        let d = pos.dist(start_pos);
                         (d - rad).abs() <= 0.9
                     } else {
-                        point_to_segment_dist(e.position, start_pos, end_p) <= 0.9
+                        point_to_segment_dist(pos, start_pos, end_p) <= 0.9
                     };
                     if hit {
                         crossed.push(j);
@@ -515,10 +520,10 @@ impl TimedSpell for KitEffect {
                     x: start.x + (self.goal.x - start.x) * frac,
                     y: start.y + (self.goal.y - start.y) * frac,
                 };
-                if world.spell_motion_clear(world.entities[owner_idx].position, target_pos) {
+                if world.spell_motion_clear(world.entities.position(owner_idx), target_pos) {
                     world.place_spell_actor(owner_idx, target_pos, events);
                 }
-                let cur_pos = world.entities[owner_idx].position;
+                let cur_pos = world.entities.position(owner_idx);
                 let slot = slot_from_idx(*ability_slot);
                 let mut ctx = HeroKitContext::new(world, events, owner_idx);
                 if *invuln {
@@ -595,13 +600,13 @@ impl TimedSpell for KitEffect {
                 }
                 let slot = slot_from_idx(*ability_slot);
                 if *lock_caster {
-                    world.entities[owner_idx].order = crate::Command::Stop;
+                    world.entities.set_order(owner_idx, crate::Command::Stop);
                 }
                 if tick < *next_tick {
                     return true;
                 }
                 *next_tick = tick + (*ticks_interval).max(1);
-                let origin = world.entities[owner_idx].position;
+                let origin = world.entities.position(owner_idx);
                 let end_pt = origin.advance(self.goal, *range);
                 let mut ctx = HeroKitContext::new(world, events, owner_idx);
                 let dmg_mult = ctx.talent_dmg_mult(slot);
@@ -633,13 +638,12 @@ impl TimedSpell for KitEffect {
                 }
 
                 if *global_all_heroes {
-                    let targets: Vec<usize> = ctx
-                        .room
-                        .entities
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(j, e)| {
-                            (e.team != self.team && e.hp > 0.0 && e.kind == Kind::Hero).then_some(j)
+                    let targets: Vec<usize> = (0..ctx.room.entities.len())
+                        .filter(|&j| {
+                            let e = &ctx.room.entities[j];
+                            e.team != self.team
+                                && ctx.room.entities.hp(j) > 0.0
+                                && e.kind == Kind::Hero
                         })
                         .collect();
                     for j in targets {
@@ -649,11 +653,14 @@ impl TimedSpell for KitEffect {
                 }
 
                 let mut hits = Vec::new();
-                for (j, e) in ctx.room.entities.iter().enumerate() {
-                    if e.team == self.team || e.hp <= 0.0 {
+                for j in 0..ctx.room.entities.len() {
+                    let e = &ctx.room.entities[j];
+                    if e.team == self.team || ctx.room.entities.hp(j) <= 0.0 {
                         continue;
                     }
-                    if point_to_segment_dist(e.position, origin, end_pt) <= *width {
+                    if point_to_segment_dist(ctx.room.entities.position(j), origin, end_pt)
+                        <= *width
+                    {
                         hits.push(j);
                     }
                 }
@@ -688,7 +695,7 @@ impl TimedSpell for KitEffect {
                 if tick >= *end_tick || *hit_ticks_remaining == 0 {
                     return false;
                 }
-                let owner_pos = world.entities[owner_idx].position;
+                let owner_pos = world.entities.position(owner_idx);
                 if self.position.dist(owner_pos) > 22.0 {
                     // Pets despawn when straying too far from master.
                     return false;
@@ -696,34 +703,41 @@ impl TimedSpell for KitEffect {
                 let target_idx = if *locked_target != 0 {
                     world
                         .index(*locked_target)
-                        .filter(|&j| world.entities[j].hp > 0.0)
+                        .filter(|&j| world.entities.hp(j) > 0.0)
                 } else {
                     None
                 }
                 .or_else(|| {
-                    world
-                        .entities
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, e)| {
+                    (0..world.entities.len())
+                        .filter(|&j| {
+                            let e = &world.entities[j];
                             e.team != self.team
-                                && e.hp > 0.0
+                                && world.entities.hp(j) > 0.0
                                 && matches!(e.kind, Kind::Hero | Kind::Minion | Kind::Neutral)
                         })
-                        .min_by(|(_, a), (_, b)| {
-                            let ha = if a.kind == Kind::Hero { 0 } else { 1 };
-                            let hb = if b.kind == Kind::Hero { 0 } else { 1 };
+                        .min_by(|&ja, &jb| {
+                            let ha = if world.entities[ja].kind == Kind::Hero {
+                                0
+                            } else {
+                                1
+                            };
+                            let hb = if world.entities[jb].kind == Kind::Hero {
+                                0
+                            } else {
+                                1
+                            };
                             ha.cmp(&hb).then_with(|| {
-                                a.position
+                                world
+                                    .entities
+                                    .position(ja)
                                     .dist(self.position)
-                                    .total_cmp(&b.position.dist(self.position))
+                                    .total_cmp(&world.entities.position(jb).dist(self.position))
                             })
                         })
-                        .map(|(j, _)| j)
                 });
                 if let Some(tj) = target_idx {
                     *locked_target = world.entities[tj].id;
-                    let tpos = world.entities[tj].position;
+                    let tpos = world.entities.position(tj);
                     self.position = self.position.advance(tpos, 0.35);
                     if self.position.dist(tpos) <= 2.2 && tick >= *next_attack {
                         *next_attack = tick + (*attack_interval).max(4);
@@ -756,13 +770,13 @@ impl TimedSpell for KitEffect {
                 let Some(tj) = world.index(*target_id) else {
                     return false;
                 };
-                if world.entities[tj].hp <= 0.0 {
+                if world.entities.hp(tj) <= 0.0 {
                     return false;
                 }
                 if *anchor_follows_caster {
-                    *anchor_pos = world.entities[owner_idx].position;
+                    *anchor_pos = world.entities.position(owner_idx);
                 }
-                let dist = world.entities[tj].position.dist(*anchor_pos);
+                let dist = world.entities.position(tj).dist(*anchor_pos);
                 if dist > *break_range {
                     let mut ctx = HeroKitContext::new(world, events, owner_idx);
                     if *break_damage > 0.0 {
@@ -775,7 +789,7 @@ impl TimedSpell for KitEffect {
                 }
                 if *dps_pct_hp > 0.0 && tick >= *next_tick {
                     *next_tick = tick + TICK_HZ / 2;
-                    let max_hp = world.entities[tj].max_hp;
+                    let max_hp = world.entities.max_hp(tj);
                     let dmg = max_hp * *dps_pct_hp * 0.5;
                     let mut ctx = HeroKitContext::new(world, events, owner_idx);
                     ctx.deal_damage(tj, dmg, DamageSchool::Crystal, 0.0, false);
@@ -796,17 +810,17 @@ impl TimedSpell for KitEffect {
                 let Some(hj) = world.index(*host_id) else {
                     return false;
                 };
-                if world.entities[hj].hp <= 0.0 {
+                if world.entities.hp(hj) <= 0.0 {
                     return false;
                 }
                 if *is_devour {
-                    let belly_pos = world.entities[owner_idx].position;
+                    let belly_pos = world.entities.position(owner_idx);
                     world.place_spell_actor(hj, belly_pos, events);
                     let mut ctx = HeroKitContext::new(world, events, owner_idx);
                     ctx.apply_stun_ticks(hj, 2);
                     ctx.apply_silence_ticks(hj, 2);
                 } else {
-                    let host_pos = world.entities[hj].position;
+                    let host_pos = world.entities.position(hj);
                     world.place_spell_actor(owner_idx, host_pos, events);
                     let mut ctx = HeroKitContext::new(world, events, owner_idx);
                     ctx.set_untargetable(owner_idx, 0.15);
@@ -818,7 +832,7 @@ impl TimedSpell for KitEffect {
                 }
                 if tick >= *end_tick {
                     if *end_damage > 0.0 {
-                        let center = world.entities[owner_idx].position;
+                        let center = world.entities.position(owner_idx);
                         let mut ctx = HeroKitContext::new(world, events, owner_idx);
                         for j in ctx.enemies_in_radius(center, (*end_radius).max(1.5), false) {
                             ctx.deal_damage(j, *end_damage, *school, 0.0, false);
@@ -846,7 +860,7 @@ impl TimedSpell for KitEffect {
                 }
                 *next_tick = tick + (*ticks_interval).max(1);
                 if let Some(tj) = world.index(*target_id)
-                    && world.entities[tj].hp > 0.0
+                    && world.entities.hp(tj) > 0.0
                 {
                     let m = if world.entities[tj].kind == Kind::Hero {
                         1.0
@@ -911,13 +925,11 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                     {
                         raw += self.eval_var(ability_id, rank, extra) * dmg_mult;
                     }
+                    let tv = self.room.entities.vitals(tj);
                     let actual_raw = match school {
-                        DamageKind::PercentMaxHp => self.room.entities[tj].max_hp * raw,
-                        DamageKind::PercentMissingHp => {
-                            (self.room.entities[tj].max_hp - self.room.entities[tj].hp).max(0.0)
-                                * raw
-                        }
-                        DamageKind::PercentCurrentHp => self.room.entities[tj].hp * raw,
+                        DamageKind::PercentMaxHp => tv.max_hp * raw,
+                        DamageKind::PercentMissingHp => (tv.max_hp - tv.hp).max(0.0) * raw,
+                        DamageKind::PercentCurrentHp => tv.hp * raw,
                         _ => raw,
                     };
                     self.deal_damage(tj, actual_raw, school.school(), 0.0, triggers_basic_effects);
@@ -1143,7 +1155,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                 let slow_p = self.eval_var(ability_id, rank, slow_pct);
                 let slow_s = self.eval_var(ability_id, rank, slow_seconds);
                 for j in hits {
-                    let tpos = self.room.entities[j].position;
+                    let tpos = self.room.entities.position(j);
                     let (tx, ty) = dir_between(origin, tpos);
                     if origin.dist(tpos) > 0.6 && (ax * tx + ay * ty) < cos_thresh {
                         continue;
@@ -1301,7 +1313,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                     let tether_dur = self.eval_var(ability_id, rank, tether_duration);
                     if tether_dur > 0.0 {
                         let host_id = self.room.entities[tj].id;
-                        let anchor = self.room.entities[tj].position;
+                        let anchor = self.room.entities.position(tj);
                         self.spawn_effect(
                             KitEffectKind::Tether {
                                 ability_slot: slot.idx() as u8,
@@ -1325,7 +1337,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                     if dev_sec > 0.0 || suppress_untargetable {
                         let host_id = self.room.entities[tj].id;
                         let is_enemy = self.room.entities[tj].team != self.caster_team();
-                        let pos = self.room.entities[tj].position;
+                        let pos = self.room.entities.position(tj);
                         self.spawn_effect(
                             KitEffectKind::Attachment {
                                 ability_slot: slot.idx() as u8,
@@ -1748,16 +1760,17 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
             } => {
                 if let Some(tj) = self.resolve_target_idx(target) {
                     let thr = self.eval_var(ability_id, rank, threshold_instant_kill_pct);
-                    let e = &self.room.entities[tj];
-                    if thr > 0.0 && e.max_hp > 0.0 && (e.hp / e.max_hp) <= thr {
-                        let kill_dmg = e.hp + 9999.0;
+                    let tv = self.room.entities.vitals(tj);
+                    let target_kind = self.room.entities[tj].kind;
+                    if thr > 0.0 && tv.max_hp > 0.0 && (tv.hp / tv.max_hp) <= thr {
+                        let kill_dmg = tv.hp + 9999.0;
                         self.deal_damage(tj, kill_dmg, DamageSchool::True, 1.0, false);
                     } else {
                         let pct = self.eval_var(ability_id, rank, missing_hp_pct);
                         if pct > 0.0 {
-                            let missing = (e.max_hp - e.hp).max(0.0);
+                            let missing = (tv.max_hp - tv.hp).max(0.0);
                             let mut dmg = missing * pct * dmg_mult;
-                            if e.kind != Kind::Hero && nonhero_cap > 0.0 {
+                            if target_kind != Kind::Hero && nonhero_cap > 0.0 {
                                 dmg = dmg.min(nonhero_cap);
                             }
                             self.deal_damage(tj, dmg, school.school(), 0.0, false);

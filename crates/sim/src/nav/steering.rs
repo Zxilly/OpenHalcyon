@@ -131,10 +131,17 @@ impl SteeringState {
 
         for &handle in order {
             let actor = ecs.get::<Entity>(handle).expect("live actor handle");
-            if actor.hp <= 0.0 {
+            let vitals = ecs
+                .get::<crate::ecs::components::ActorVitals>(handle)
+                .expect("live actor vitals");
+            if vitals.hp <= 0.0 {
                 continue;
             }
-            let pos = Vec2::new(actor.position.x, actor.position.y);
+            let actor_pos = ecs
+                .get::<crate::ecs::components::ActorTransform>(handle)
+                .expect("live actor transform")
+                .position;
+            let pos = Vec2::new(actor_pos.x, actor_pos.y);
             match actor.kind {
                 Kind::Tower | Kind::Armory => {
                     self.obstacles.push(ObstacleEntry {
@@ -157,12 +164,12 @@ impl SteeringState {
                         .ok()
                         .and_then(|idx| {
                             let rec = self.velocities[idx];
-                            (rec.last_pos == actor.position)
-                                .then_some(Vec2::new(rec.vel[0], rec.vel[1]))
+                            (rec.last_pos == actor_pos).then_some(Vec2::new(rec.vel[0], rec.vel[1]))
                         })
                         .unwrap_or(Vec2::ZERO);
 
-                    let mobile = is_likely_mobile(handle, actor, ecs, order, gameplay_ids, tick);
+                    let mobile =
+                        is_likely_mobile(handle, actor, actor_pos, ecs, order, gameplay_ids, tick);
                     let responsibility = if !mobile {
                         0.0
                     } else if actor.kind == Kind::Hero {
@@ -183,7 +190,7 @@ impl SteeringState {
                     // the committed velocity only for actors that actually move this tick.
                     self.next_velocities.push(VelocityRecord {
                         id: actor.id,
-                        last_pos: actor.position,
+                        last_pos: actor_pos,
                         vel: [0.0, 0.0],
                     });
                 }
@@ -432,6 +439,7 @@ pub(crate) fn agent_responsibility(actor: &Entity) -> f32 {
 fn is_likely_mobile(
     handle: Handle,
     actor: &Entity,
+    actor_pos: Position,
     ecs: &Ecs,
     order: &[Handle],
     gameplay_ids: &[u32],
@@ -443,6 +451,9 @@ fn is_likely_mobile(
     let clock = ecs
         .get::<crate::ecs::components::ActorCombatClock>(handle)
         .expect("live actor combat clock");
+    let ord = ecs
+        .get::<crate::ecs::components::ActorOrder>(handle)
+        .expect("live actor order");
     if actor.stats.speed <= 0.0
         || ability.status.stun_until > tick
         || ability.status.root_until > tick
@@ -452,14 +463,21 @@ fn is_likely_mobile(
     {
         return false;
     }
-    match actor.order {
-        Command::MoveTo(goal) => actor.position.dist(goal) > 1e-4,
+    match ord.0 {
+        Command::MoveTo(goal) => actor_pos.dist(goal) > 1e-4,
         Command::Attack(target_id) => {
             if let Ok(idx) = gameplay_ids.binary_search(&target_id)
                 && let Some(target) = ecs.get::<Entity>(order[idx])
                 && target.id == target_id
             {
-                return target.hp > 0.0 && actor.position.dist(target.position) > actor.stats.range;
+                let target_vitals = ecs
+                    .get::<crate::ecs::components::ActorVitals>(order[idx])
+                    .expect("live target vitals");
+                let target_tf = ecs
+                    .get::<crate::ecs::components::ActorTransform>(order[idx])
+                    .expect("live target transform");
+                return target_vitals.hp > 0.0
+                    && actor_pos.dist(target_tf.position) > actor.stats.range;
             }
             false
         }
@@ -633,9 +651,8 @@ mod tests {
             .take(4)
             .collect();
         for idx in 0..w.entities.len() {
-            let e = &mut w.entities[idx];
-            if e.kind == Kind::Hero && !team0_heroes.contains(&idx) {
-                e.hp = 0.0;
+            if w.entities[idx].kind == Kind::Hero && !team0_heroes.contains(&idx) {
+                w.entities.set_hp(idx, 0.0);
             }
         }
 
@@ -651,7 +668,7 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(k, &idx)| {
-                w.entities[idx].position = starts[k];
+                w.entities.set_position(idx, starts[k]);
                 w.entities[idx].id
             })
             .collect();
@@ -664,7 +681,7 @@ mod tests {
         for _ in 0..260 {
             w.step();
             for &idx in &team0_heroes {
-                let p = w.entities[idx].position;
+                let p = w.entities.position(idx);
                 min_turret_dist = min_turret_dist.min(p.dist(turret_pos));
                 assert!(w.state.layout.walkable(p), "stepped off ground: {p:?}");
             }
@@ -677,7 +694,7 @@ mod tests {
             "heroes clipped turret center: {min_turret_dist}"
         );
         for &idx in &team0_heroes {
-            let p = w.entities[idx].position;
+            let p = w.entities.position(idx);
             assert!(
                 p.x > -43.0,
                 "hero {} failed to advance: {p:?}",
@@ -686,9 +703,10 @@ mod tests {
         }
         for a in 0..team0_heroes.len() {
             for b in (a + 1)..team0_heroes.len() {
-                let d = w.entities[team0_heroes[a]]
-                    .position
-                    .dist(w.entities[team0_heroes[b]].position);
+                let d = w
+                    .entities
+                    .position(team0_heroes[a])
+                    .dist(w.entities.position(team0_heroes[b]));
                 assert!(d > 0.45, "heroes stacked at distance {d}");
             }
         }
@@ -710,13 +728,13 @@ mod tests {
             .unwrap();
         for idx in 0..w.entities.len() {
             if idx != a && idx != b && w.entities[idx].kind == Kind::Hero {
-                w.entities[idx].hp = 0.0;
+                w.entities.set_hp(idx, 0.0);
             }
         }
         let left = Position { x: -8.0, y: 0.0 };
         let right = Position { x: 8.0, y: 0.0 };
-        w.entities[a].position = left;
-        w.entities[b].position = right;
+        w.entities.set_position(a, left);
+        w.entities.set_position(b, right);
         let id_a = w.entities[a].id;
         let id_b = w.entities[b].id;
         w.command(id_a, Command::MoveTo(right)).unwrap();
@@ -726,16 +744,16 @@ mod tests {
         let mut min_pair_dist = f32::INFINITY;
         for _ in 0..180 {
             w.step();
-            let pa = w.entities[a].position;
-            let pb = w.entities[b].position;
+            let pa = w.entities.position(a);
+            let pb = w.entities.position(b);
             max_lateral = max_lateral.max(pa.y.abs()).max(pb.y.abs());
             min_pair_dist = min_pair_dist.min(pa.dist(pb));
         }
 
         assert!(max_lateral > 0.2, "no lateral ORCA sidestep: {max_lateral}");
         assert!(min_pair_dist > 0.4, "head-on overlap: {min_pair_dist}");
-        assert!(w.entities[a].position.dist(right) < 1.5);
-        assert!(w.entities[b].position.dist(left) < 1.5);
+        assert!(w.entities.position(a).dist(right) < 1.5);
+        assert!(w.entities.position(b).dist(left) < 1.5);
     }
 
     #[test]
@@ -744,11 +762,11 @@ mod tests {
             let mut w = World::new(3, 10);
             w.set_steering(true);
             for idx in 2..w.entities.len() {
-                w.entities[idx].hp = 0.0;
+                w.entities.set_hp(idx, 0.0);
             }
             let same = Position { x: 0.0, y: 0.0 };
-            w.entities[0].position = same;
-            w.entities[1].position = same;
+            w.entities.set_position(0, same);
+            w.entities.set_position(1, same);
             let id0 = w.entities[0].id;
             let id1 = w.entities[1].id;
             let goal = Position { x: 8.0, y: 0.0 };
@@ -759,8 +777,8 @@ mod tests {
             }
             (
                 w.state_digest(),
-                w.entities[0].position,
-                w.entities[1].position,
+                w.entities.position(0),
+                w.entities.position(1),
             )
         };
 
@@ -793,33 +811,39 @@ mod tests {
         let turret_idx = w
             .entities
             .iter()
-            .position(|e| e.kind == Kind::Tower && e.team == 1 && e.position.y == 0.0)
+            .enumerate()
+            .position(|(i, e)| {
+                e.kind == Kind::Tower && e.team == 1 && w.entities.position(i).y == 0.0
+            })
             .unwrap();
         let turret_id = w.entities[turret_idx].id;
-        let turret_pos = w.entities[turret_idx].position;
+        let turret_pos = w.entities.position(turret_idx);
 
         // Simulate Phinn-sized melee hero (`collision_radius = 0.95`, melee `range = 1.5`).
         w.entities[hero_idx].stats.range = 1.5;
         if let Some(p) = &mut w.entities[hero_idx].stats.physiology {
             p.collision_radius = 0.95;
         }
-        w.entities[hero_idx].position = Position {
-            x: turret_pos.x - 5.0,
-            y: 0.0,
-        };
+        w.entities.set_position(
+            hero_idx,
+            Position {
+                x: turret_pos.x - 5.0,
+                y: 0.0,
+            },
+        );
         let hero_id = w.entities[hero_idx].id;
         w.command(hero_id, Command::Attack(turret_id)).unwrap();
 
         for _ in 0..80 {
             w.step();
-            if w.entities[hero_idx].position.dist(turret_pos) <= 1.5 {
+            if w.entities.position(hero_idx).dist(turret_pos) <= 1.5 {
                 break;
             }
         }
         assert!(
-            w.entities[hero_idx].position.dist(turret_pos) <= 1.5,
+            w.entities.position(hero_idx).dist(turret_pos) <= 1.5,
             "melee hero stopped at dist={}",
-            w.entities[hero_idx].position.dist(turret_pos)
+            w.entities.position(hero_idx).dist(turret_pos)
         );
     }
 

@@ -59,7 +59,7 @@ impl Rooms {
         {
             return no;
         }
-        let hero = &room.world.entities[seat];
+        let hero = room.world.entities.view(seat);
         let actor = hero.id;
         let ActionCall::Execute(r) = call else {
             let items = if let Some(slots) = &hero.aral_inventory {
@@ -82,8 +82,8 @@ impl Rooms {
                     .collect()
             };
             return ActionReply::Context(ActionContext {
-                x: hero.position.x,
-                z: hero.position.y,
+                x: hero.position().x,
+                z: hero.position().y,
                 next_sequence: room.seats[seat].action_receipts.next(),
                 items,
                 visible_enemy_cams: room.world.visible_enemy_cams(actor),

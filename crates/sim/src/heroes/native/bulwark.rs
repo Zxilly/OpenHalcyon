@@ -78,25 +78,26 @@ impl Field {
         let center = self
             .anchor
             .and_then(|a| w.index(a.id))
-            .map_or(self.origin, |idx| w.entities[idx].position);
+            .map_or(self.origin, |idx| w.entities.position(idx));
         (self.team, center, self.radius)
     }
 
     fn sample(&mut self, w: &mut Room<'_>, center: Position, events: &mut Vec<Event>) {
         for j in 0..w.entities.len() {
             let t = &w.entities[j];
-            if t.hp <= 0.
+            let t_pos = w.entities.position(j);
+            if w.entities.hp(j) <= 0.
                 || self.team == t.team
                 || !matches!(t.kind, Kind::Hero | Kind::Minion | Kind::Neutral)
             {
                 continue;
             }
-            let inside = t.position.dist(center) <= self.radius;
+            let inside = t_pos.dist(center) <= self.radius;
             if !inside && !self.targets.contains_key(&t.id) {
                 continue;
             }
             let state = self.targets.entry(t.id).or_default();
-            if !w.layout.clear(center, t.position) {
+            if !w.layout.clear(center, t_pos) {
                 state.inside = false;
                 continue;
             }
@@ -159,20 +160,20 @@ impl crate::combat::persistent_spells::TimedSpell for Field {
             } else {
                 0
             };
-        if w.entities[i].hp <= 0. || w.tick >= visual_end {
+        if w.entities.hp(i) <= 0. || w.tick >= visual_end {
             if let Some(anchor) = self.anchor
                 && w.tick > anchor.start
             {
                 events.push(Event::MobileBulwarkEnd {
                     source: self.source,
                     anchor: anchor.id,
-                    position: w.entities[i].position,
+                    position: w.entities.position(i),
                 });
             }
             return false;
         }
         let center = if self.mobile {
-            w.entities[i].position
+            w.entities.position(i)
         } else {
             self.origin
         };
@@ -194,21 +195,21 @@ impl crate::combat::persistent_spells::TimedSpell for Field {
 }
 impl Room<'_> {
     pub(crate) fn bulwark_reaches(&self, i: usize, p: Position) -> bool {
-        let e = &self.entities[i];
-        let Some(r) = e.ability_ranks[AbilitySlot::B as usize].checked_sub(1) else {
+        let Some(r) = self.entities.ability_ranks(i)[AbilitySlot::B as usize].checked_sub(1) else {
             return false;
         };
+        let pos = self.entities.position(i);
         self.abilities
             .bulwark
             .as_ref()
-            .is_some_and(|b| e.position.dist(p) <= b.radius[usize::from(r)])
+            .is_some_and(|b| pos.dist(p) <= b.radius[usize::from(r)])
     }
     pub(crate) fn create_bulwark(&mut self, i: usize, r: usize, events: &mut Vec<Event>) {
         let a = self.abilities.bulwark.as_ref().unwrap();
         let bonus = self.entities.mobile_bulwark(i);
         let heading = self.entities.status(i).motion_heading;
         let e = &self.entities[i];
-        let pos = e.position;
+        let pos = self.entities.position(i);
         let mut field = Field {
             origin: pos,
             mobile: bonus.is_some(),
@@ -246,16 +247,20 @@ impl Room<'_> {
             return false;
         }
         let e = &self.entities[i];
+        let e_pos = self.entities.position(i);
         self.entities.spells::<Field>().any(|f| {
             if f.team == e.team || self.tick >= f.end {
                 return false;
             }
             self.index(f.source).is_some_and(|s| {
-                let c = &self.entities[s];
-                c.hp > 0.
+                self.entities.hp(s) > 0.
                     && crate::combat::line_distance(
-                        if f.mobile { c.position } else { f.origin },
-                        e.position,
+                        if f.mobile {
+                            self.entities.position(s)
+                        } else {
+                            f.origin
+                        },
+                        e_pos,
                         destination,
                     ) <= f.radius
             })
@@ -318,18 +323,17 @@ mod tests {
         w.select_hero(1, "Yates", d).unwrap();
         w.use_aral_lane().unwrap();
         for idx in 0..w.entities.len().min(6) {
-            let e = &mut w.entities[idx];
-            e.position = Position { x: 25., y: 0. };
-            e.energy = 500.;
-            e.skill_points = 3;
-            e.level = 6;
-            e.stats.shield = 0.;
+            w.entities.set_position(idx, Position { x: 25., y: 0. });
+            w.entities.set_energy(idx, 500.);
+            w.entities.set_skill_points(idx, 3);
+            w.entities.set_level(idx, 6);
+            w.entities[idx].stats.shield = 0.;
         }
-        w.entities[0].position = Position::default();
+        w.entities.set_position(0, Position::default());
         w.entities[0].item_stats.crystal = 40.;
-        w.entities[1].position.x = 5.5;
-        w.entities[2].position.x = 1.;
-        w.entities[3].position.x = 5.51;
+        w.entities.set_position(1, Position { x: 5.5, y: 0. });
+        w.entities.set_position(2, Position { x: 1., y: 0. });
+        w.entities.set_position(3, Position { x: 5.51, y: 0. });
         w.command(1, Command::Learn(AbilitySlot::B)).unwrap();
         w.command(2, Command::Learn(AbilitySlot::C)).unwrap();
         let cmd = Command::Cast {
@@ -343,36 +347,36 @@ mod tests {
         assert_eq!(w.decide(0), cmd);
         w.command(1, cmd).unwrap();
         let mut out = Vec::new();
-        let hp = w.entities[1].hp;
-        let ally = w.entities[2].hp;
-        let outside = w.entities[3].hp;
+        let hp = w.entities.hp(1);
+        let ally = w.entities.hp(2);
+        let outside = w.entities.hp(3);
         w.tick = 7;
         w.advance_cast(0, &mut out);
-        assert_eq!(w.entities[1].hp, hp);
-        assert_eq!(w.entities[0].energy, 500.);
+        assert_eq!(w.entities.hp(1), hp);
+        assert_eq!(w.entities.energy(0), 500.);
         w.tick = 8;
         w.advance_cast(0, &mut out);
-        assert_eq!(w.entities[0].energy, 440.);
-        assert_eq!(w.entities[1].hp, hp - 92.);
-        assert_eq!(w.entities[2].hp, ally);
-        assert_eq!(w.entities[3].hp, outside);
+        assert_eq!(w.entities.energy(0), 440.);
+        assert_eq!(w.entities.hp(1), hp - 92.);
+        assert_eq!(w.entities.hp(2), ally);
+        assert_eq!(w.entities.hp(3), outside);
         assert_eq!(w.entities.status(1).bulwark_slow_factor, 0.7);
         assert_eq!(w.entities.status(1).bulwark_slow_until, 38);
         assert!(w.command(2, leap).is_err());
-        w.entities[1].position.x = 8.;
+        w.entities.set_position(1, Position { x: 8., y: 0. });
         w.tick = 9;
         w.advance_spell_family::<Field>(&mut out);
-        assert_eq!(w.entities[1].hp, hp - 92.);
+        assert_eq!(w.entities.hp(1), hp - 92.);
         assert!(w.command(2, leap).is_err());
-        w.entities[0].position.x = 3.;
+        w.entities.set_position(0, Position { x: 3., y: 0. });
         w.tick = 57;
         w.advance_spell_family::<Field>(&mut out);
-        assert_eq!(w.entities[3].hp, outside);
-        w.entities[1].position.x = 5.5;
+        assert_eq!(w.entities.hp(3), outside);
+        w.entities.set_position(1, Position { x: 5.5, y: 0. });
         w.tick = 58;
         w.advance_spell_family::<Field>(&mut out);
-        assert_eq!(w.entities[1].hp, hp - 184.);
-        assert_eq!(w.entities[3].hp, outside);
+        assert_eq!(w.entities.hp(1), hp - 184.);
+        assert_eq!(w.entities.hp(3), outside);
         w.tick = 68;
         w.advance_spell_family::<Field>(&mut out);
         assert!(w.entities.spells::<Field>().next().is_none());
@@ -388,16 +392,16 @@ mod tests {
         )
         .unwrap();
         w.entities.cooldown_mut(0)[1] = 0;
-        w.entities[0].position = Position::default();
-        w.entities[3].position.x = 12.;
+        w.entities.set_position(0, Position::default());
+        w.entities.set_position(3, Position { x: 12., y: 0. });
         w.command(1, cmd).unwrap();
         w.tick = 76;
         w.advance_cast(0, &mut out);
         assert_eq!(w.entities.spells::<Field>().next().unwrap().end, 236);
-        w.entities[0].position.x = 12.;
+        w.entities.set_position(0, Position { x: 12., y: 0. });
         w.tick = 77;
         w.advance_spell_family::<Field>(&mut out);
-        assert_eq!(w.entities[3].hp, outside - 92.);
+        assert_eq!(w.entities.hp(3), outside - 92.);
         w.set_named_talent(1, None, d).unwrap();
         assert!(w.entities.mobile_bulwark(0).is_none());
     }

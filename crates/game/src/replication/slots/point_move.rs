@@ -1,5 +1,5 @@
 use halcyon_protocol::Message;
-use halcyon_sim::{Command, Entity, Kind, Position, World};
+use halcyon_sim::{ActorView, Command, Entity, Kind, Position, World};
 
 use crate::modes::aral;
 use crate::replication::messages;
@@ -7,8 +7,8 @@ use crate::transport;
 use crate::{Pick, Room};
 
 pub(crate) fn publish_aral(room: &mut Room, origin: usize, path: &Message) {
-    let actor = &room.world.entities[origin];
-    let visible: [bool; 2] = std::array::from_fn(|team| room.world.visible(team as u8, actor));
+    let actor = room.world.entities.view(origin);
+    let visible: [bool; 2] = std::array::from_fn(|team| room.world.visible(team as u8, &actor));
     let slot = halcyon_protocol::MoveToBody::read_body(&path.body).map_or(0, |body| body.selector);
     let mut shared = None;
     for (i, seat) in room.seats.iter().enumerate() {
@@ -59,13 +59,13 @@ pub(crate) fn aral_slot(actor: &Entity) -> Option<u8> {
 /// ARAL heroes use actor-order registration, independent of team assignment.
 pub(crate) fn full_spawn(
     world: &World,
-    actor: &Entity,
+    actor: ActorView<'_>,
     picks: &[Pick],
     data: Option<&halcyon_data::GameData>,
     legacy_aral: bool,
 ) -> Message {
     let mut body = messages::hero_spawn_body(Some(world), actor, picks, data);
-    if legacy_aral && let Some(slot) = aral_slot(actor) {
+    if legacy_aral && let Some(slot) = aral_slot(&actor) {
         body.slot = slot;
         let (height, heading) = if actor.team == 0 {
             (1.297_397_4_f32, 1.0_f32)

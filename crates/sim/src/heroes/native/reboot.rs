@@ -1,7 +1,6 @@
 use crate::AbilitySlot;
 use crate::Actors;
 use crate::Command;
-use crate::Entity;
 use crate::Event;
 use crate::Kind;
 use crate::TICK_HZ;
@@ -11,8 +10,8 @@ use serde::Serialize;
 const DURATION: u64 = 7 * TICK_HZ / 2;
 
 // Alpha's native perk parameters are separate from her A/B/C ability tables.
-fn cooldown(actor: &Entity) -> f32 {
-    match actor.ability_ranks[AbilitySlot::C.idx()] {
+fn cooldown(actors: &Actors<'_>, index: usize) -> f32 {
+    match actors.ability_ranks(index)[AbilitySlot::C.idx()] {
         0 | 1 => 85.,
         2 => 75.,
         _ => 65.,
@@ -37,7 +36,7 @@ pub(crate) fn on_lethal(
     if actor.type_id != EntityTemplate::Alpha.as_raw() || actor.kind != Kind::Hero {
         return false;
     }
-    let cooldown_seconds = cooldown(actor);
+    let cooldown_seconds = cooldown(actors, index);
     match actors.reboot(index) {
         Some(Phase::Rebooting { .. }) => {
             actors.set_reboot(
@@ -52,12 +51,15 @@ pub(crate) fn on_lethal(
         _ => {}
     }
     let actor_id = {
-        let actor = &mut actors[index];
-        let level = f32::from(actor.level.clamp(1, 12) - 1);
+        let level = f32::from(actors.level(index).clamp(1, 12) - 1);
+        let max_energy = actors.max_energy(index);
+        let actor = &actors[index];
         let base_energy = actor.stats.energy + level * actor.stats.growth.energy;
-        actor.hp = 600. + 2000. * level / 11. + 0.65 * (actor.max_energy - base_energy).max(0.);
-        actor.order = Command::Stop;
-        actor.id
+        let id = actor.id;
+        let hp = 600. + 2000. * level / 11. + 0.65 * (max_energy - base_energy).max(0.);
+        actors.set_hp(index, hp);
+        actors.set_order(index, Command::Stop);
+        id
     };
     {
         let ability = actors.ability_runtime_mut(index);
@@ -92,12 +94,10 @@ pub(crate) fn advance(
 ) -> bool {
     match actors.reboot(index) {
         Some(Phase::Rebooting { until, instance }) if tick >= until => {
-            let (actor_id, cooldown_seconds, hp) = {
-                let actor = &mut actors[index];
-                let cooldown_seconds = cooldown(actor);
-                actor.hp = actor.max_hp * 0.4;
-                (actor.id, cooldown_seconds, actor.hp)
-            };
+            let cooldown_seconds = cooldown(actors, index);
+            let hp = actors.max_hp(index) * 0.4;
+            let actor_id = actors[index].id;
+            actors.set_hp(index, hp);
             actors.set_reboot(
                 index,
                 Some(Phase::Recharging {
@@ -136,13 +136,18 @@ mod tests {
             let mut world = World::new(42, 6);
             world.use_six_human_roster().unwrap();
             world.use_aral_lane().unwrap();
-            let alpha = &mut world.entities[0];
-            alpha.type_id = EntityTemplate::Alpha.as_raw();
-            alpha.level = 12;
-            alpha.max_energy = alpha.stats.energy + 11. * alpha.stats.growth.energy + 100.;
-            alpha.hp = 1.;
-            alpha.ability_ranks[2] = 2;
-            let hp = alpha.max_hp;
+            world.entities[0].type_id = EntityTemplate::Alpha.as_raw();
+            world.entities.set_level(0, 12);
+            let max_energy =
+                world.entities[0].stats.energy + 11. * world.entities[0].stats.growth.energy + 100.;
+            let mut vitals = world.entities.vitals(0);
+            vitals.max_energy = max_energy;
+            vitals.hp = 1.;
+            world.entities.set_vitals(0, vitals);
+            let mut ranks = world.entities.ability_ranks(0);
+            ranks[2] = 2;
+            world.entities.set_ability_ranks(0, ranks);
+            let hp = vitals.max_hp;
             let mut events = Vec::new();
             world.hurt(4, 1, 0, 20., DamageSchool::True, &mut events);
             assert!(matches!(
@@ -153,12 +158,12 @@ mod tests {
                     ..
                 })
             ));
-            assert_eq!(world.entities[0].hp, 2665.);
+            assert_eq!(world.entities.hp(0), 2665.);
             assert!(!events.iter().any(|e| matches!(e, Event::Death { .. })));
             assert!(world.command(1, Command::Attack(4)).is_err());
             if destroyed {
                 world.hurt(4, 1, 0, 3000., DamageSchool::True, &mut events);
-                assert_eq!(world.entities[0].hp, 0.);
+                assert_eq!(world.entities.hp(0), 0.);
                 assert_eq!(
                     events
                         .iter()
@@ -179,10 +184,10 @@ mod tests {
                         ..
                     })
                 ));
-                assert_eq!(world.entities[0].hp, hp * 0.4);
+                assert_eq!(world.entities.hp(0), hp * 0.4);
                 world.tick = DURATION + 1;
                 world.hurt(4, 1, 0, hp, DamageSchool::True, &mut events);
-                assert_eq!(world.entities[0].hp, 0.);
+                assert_eq!(world.entities.hp(0), 0.);
             }
         }
     }

@@ -514,8 +514,8 @@ pub(crate) fn sync_after_inventory_change(
     let has_serpent = e.has_item(BasicItem::SerpentMask);
     let has_eve = e.has_item(BasicItem::EveOfHarvest);
     let has_seraphic = e.has_item(BasicItem::SeraphicShell);
-    let level = e.level;
-    let alive = e.hp > 0.;
+    let level = actors.level(index);
+    let alive = actors.hp(index) > 0.;
 
     if let Some(rt) = actors.item_runtime_mut(index) {
         if !has_aftershock {
@@ -598,7 +598,7 @@ pub(crate) fn on_ability_cast(
 ) {
     crate::items::actives::arm_on_ability_cast(actors, index, tick, active);
     let e = &actors[index];
-    if e.hp > 0.
+    if actors.hp(index) > 0.
         && e.kind == Kind::Hero
         && e.has_item(BasicItem::Aftershock)
         && actors
@@ -757,7 +757,7 @@ pub(crate) fn on_damage_landed(room: &mut Room<'_>, ctx: DamageContext, events: 
         && room.entities[si].team != target_team
         && target_kind == Kind::Hero
     {
-        let target_alive = room.entities[target_idx].hp > 0.;
+        let target_alive = room.entities.hp(target_idx) > 0.;
         if (hp_loss > 0. && room.entities.item_runtime(target_idx).is_some())
             || room.entities[target_idx].has_item(BasicItem::Lifespring)
             || room.entities[target_idx].has_item(BasicItem::FountainOfRenewal)
@@ -765,51 +765,59 @@ pub(crate) fn on_damage_landed(room: &mut Room<'_>, ctx: DamageContext, events: 
             || room.entities[target_idx].has_travel_boots()
             || room.entities[target_idx].has_item(BasicItem::SlumberingHusk)
         {
-            let target_max_hp = room.entities[target_idx].max_hp;
-            let target_hp = room.entities[target_idx].hp;
+            let target_vitals = room.entities.vitals(target_idx);
+            let target_max_hp = target_vitals.max_hp;
+            let target_hp = target_vitals.hp;
             let has_husk = room.entities[target_idx].has_item(BasicItem::SlumberingHusk);
             let has_pw = room.entities[target_idx].has_item(BasicItem::Pulseweave);
-            let rt = room.entities.item_runtime_or_insert(target_idx);
-            rt.last_hero_combat_tick = Some(tick);
-            rt.last_enemy_hero_damage_taken_tick = Some(tick);
+            let mut updated_fortify = false;
+            {
+                let rt = room.entities.item_runtime_or_insert(target_idx);
+                rt.last_hero_combat_tick = Some(tick);
+                rt.last_enemy_hero_damage_taken_tick = Some(tick);
 
-            // Slumbering Husk burst detection.
-            if has_husk && hp_loss > 0. {
-                let cutoff = tick.saturating_sub(rules.husk_burst_window);
-                rt.slumbering_window_hits.retain(|&(t, _)| t >= cutoff);
-                if let Some(last) = rt
-                    .slumbering_window_hits
-                    .last_mut()
-                    .filter(|(t, _)| *t == tick)
-                {
-                    last.1 += hp_loss;
-                } else {
-                    rt.slumbering_window_hits.push((tick, hp_loss));
+                // Slumbering Husk burst detection.
+                if has_husk && hp_loss > 0. {
+                    let cutoff = tick.saturating_sub(rules.husk_burst_window);
+                    rt.slumbering_window_hits.retain(|&(t, _)| t >= cutoff);
+                    if let Some(last) = rt
+                        .slumbering_window_hits
+                        .last_mut()
+                        .filter(|(t, _)| *t == tick)
+                    {
+                        last.1 += hp_loss;
+                    } else {
+                        rt.slumbering_window_hits.push((tick, hp_loss));
+                    }
+                    let burst: f32 = rt.slumbering_window_hits.iter().map(|&(_, d)| d).sum();
+                    if target_alive
+                        && burst >= target_max_hp * rules.husk_threshold
+                        && tick >= rt.slumbering_ready
+                    {
+                        rt.slumbering_fortify_until = tick + rules.husk_fortify_duration;
+                        rt.slumbering_fortified = target_hp;
+                        rt.slumbering_ready = tick + rules.husk_lockout;
+                        rt.slumbering_window_hits.clear();
+                        updated_fortify = true;
+                    }
                 }
-                let burst: f32 = rt.slumbering_window_hits.iter().map(|&(_, d)| d).sum();
-                if target_alive
-                    && burst >= target_max_hp * rules.husk_threshold
-                    && tick >= rt.slumbering_ready
+
+                // Pulseweave speed + delayed burst trigger.
+                if has_pw
+                    && hp_loss > 0.
+                    && target_alive
+                    && tick >= rt.pulseweave_ready
+                    && rt.pulseweave_burst.is_none()
                 {
-                    rt.slumbering_fortify_until = tick + rules.husk_fortify_duration;
-                    rt.slumbering_fortified = target_hp;
-                    rt.slumbering_ready = tick + rules.husk_lockout;
-                    rt.slumbering_window_hits.clear();
+                    rt.pulseweave_ready = tick + rules.pulseweave_cooldown;
+                    rt.pulseweave_burst = Some(PulseweaveBurst {
+                        detonate_tick: tick + rules.pulseweave_trigger_time,
+                        ms_bonus: rules.pulseweave_ms,
+                    });
                 }
             }
-
-            // Pulseweave speed + delayed burst trigger.
-            if has_pw
-                && hp_loss > 0.
-                && target_alive
-                && tick >= rt.pulseweave_ready
-                && rt.pulseweave_burst.is_none()
-            {
-                rt.pulseweave_ready = tick + rules.pulseweave_cooldown;
-                rt.pulseweave_burst = Some(PulseweaveBurst {
-                    detonate_tick: tick + rules.pulseweave_trigger_time,
-                    ms_bonus: rules.pulseweave_ms,
-                });
+            if updated_fortify {
+                room.entities.sync_shield_state(target_idx, tick);
             }
         }
 
@@ -824,9 +832,9 @@ pub(crate) fn on_damage_landed(room: &mut Room<'_>, ctx: DamageContext, events: 
                 .is_none_or(|rt| tick >= rt.warmail_ready)
         {
             let target_id = room.entities[target_idx].id;
-            let target_level = room.entities[target_idx].level;
+            let target_level = room.entities.level(target_idx);
             let target_pierce = room.entities[target_idx].item_stats.shield_pierce;
-            let attacker_max_hp = room.entities[si].max_hp;
+            let attacker_max_hp = room.entities.max_hp(si);
             let attacker_shield = room.entities[si].stats.shield;
             let slice = level_lerp(
                 rules.warmail_slice_low,
@@ -838,7 +846,7 @@ pub(crate) fn on_damage_landed(room: &mut Room<'_>, ctx: DamageContext, events: 
             room.entities
                 .item_runtime_or_insert(target_idx)
                 .warmail_ready = tick + rules.warmail_cooldown;
-            let before = room.entities[si].hp;
+            let before = room.entities.hp(si);
             room.hurt_item(
                 target_id,
                 target_team,
@@ -847,8 +855,8 @@ pub(crate) fn on_damage_landed(room: &mut Room<'_>, ctx: DamageContext, events: 
                 DamageSchool::Crystal,
                 events,
             );
-            let dealt = (before - room.entities[si].hp).max(0.);
-            if dealt > 0. && room.entities[target_idx].hp > 0. {
+            let dealt = (before - room.entities.hp(si)).max(0.);
+            if dealt > 0. && room.entities.hp(target_idx) > 0. {
                 room.heal(target_id, target_idx, dealt * rules.warmail_vamp, events);
             }
         }
@@ -985,7 +993,7 @@ pub(crate) fn on_damage_landed(room: &mut Room<'_>, ctx: DamageContext, events: 
             let total_raw = level_lerp(
                 rules.spellfire_base,
                 rules.spellfire_max,
-                room.entities[si].level,
+                room.entities.level(si),
             ) + rules.spellfire_ratio * room.entities[si].item_stats.crystal;
             let num_ticks = ((rules.spellfire_duration as f32 / TICK_HZ as f32)
                 * rules.spellfire_tps)
@@ -1020,7 +1028,7 @@ pub(crate) fn on_damage_landed(room: &mut Room<'_>, ctx: DamageContext, events: 
                 let cap = level_lerp(
                     rules.eve_cap_min,
                     rules.eve_cap_max,
-                    room.entities[si].level,
+                    room.entities.level(si),
                 );
                 let rt = room.entities.item_runtime_or_insert(si);
                 if !rt.eve_initialized {
@@ -1039,7 +1047,7 @@ pub(crate) fn on_damage_landed(room: &mut Room<'_>, ctx: DamageContext, events: 
 
     // Ironguard Contract: nearby ally lane/jungle kill sustain + gold share.
     if matches!(target_kind, Kind::Minion | Kind::Neutral)
-        && room.entities[target_idx].hp <= 0.
+        && room.entities.hp(target_idx) <= 0.
         && hp_loss > 0.
     {
         trigger_ironguard_contract_on_kill(room, si, target_idx, &rules, events);
@@ -1069,8 +1077,9 @@ pub(crate) fn on_basic_hit(
         } else {
             rules.spellsword_non_hero_energy
         };
-        let atk = &mut room.entities[attacker_idx];
-        atk.energy = (atk.energy + gain).min(atk.max_energy);
+        let mut v = room.entities.vitals(attacker_idx);
+        v.energy = (v.energy + gain).min(v.max_energy);
+        room.entities.set_vitals(attacker_idx, v);
     }
 
     // 2. Tornado Trigger short MS boost on basic attacks.
@@ -1081,7 +1090,7 @@ pub(crate) fn on_basic_hit(
     }
 
     // 3. Poisoned Shiv Mortal Wounds every `Hits_To_Proc` basic hits on living Hero/Neutral.
-    if room.entities[target_idx].hp > 0.
+    if room.entities.hp(target_idx) > 0.
         && matches!(victim_kind, Kind::Hero | Kind::Neutral)
         && room.entities[attacker_idx].has_item(BasicItem::PoisonedShiv)
     {
@@ -1104,7 +1113,7 @@ pub(crate) fn on_basic_hit(
     }
 
     // 4. Shiversteel / Dragonblood Contract slow.
-    if room.entities[target_idx].hp > 0. {
+    if room.entities.hp(target_idx) > 0. {
         crate::items::actives::trigger_slow_on_basic(
             &mut room.entities,
             attacker_idx,
@@ -1124,7 +1133,7 @@ pub(crate) fn on_basic_hit(
     );
 
     // 6. Bonesaw armor shred stack.
-    if room.entities[target_idx].hp > 0.
+    if room.entities.hp(target_idx) > 0.
         && matches!(victim_kind, Kind::Hero | Kind::Neutral | Kind::Minion)
         && room.entities[attacker_idx].has_item(BasicItem::Bonesaw)
     {
@@ -1142,13 +1151,13 @@ pub(crate) fn on_basic_hit(
     let has_crown = room.entities[attacker_idx].has_item(BasicItem::Stormcrown);
     let has_banner = room.entities[attacker_idx].has_item(BasicItem::StormguardBanner);
     if (has_crown || has_banner)
-        && room.entities[target_idx].hp > 0.
+        && room.entities.hp(target_idx) > 0.
         && room
             .entities
             .item_runtime(attacker_idx)
             .is_none_or(|rt| tick >= rt.stormguard_ready)
     {
-        let level = f32::from(room.entities[attacker_idx].level.clamp(1, 12) - 1);
+        let level = f32::from(room.entities.level(attacker_idx).clamp(1, 12) - 1);
         let (base, per_lvl, cd) = if has_crown {
             (
                 rules.stormcrown_base,
@@ -1180,14 +1189,14 @@ pub(crate) fn on_basic_hit(
     }
 
     // 8. Aftershock bonus crystal damage + lifesteal if armed & off cooldown.
-    if room.entities[target_idx].hp > 0.
+    if room.entities.hp(target_idx) > 0.
         && room.entities[attacker_idx].has_item(BasicItem::Aftershock)
         && room
             .entities
             .item_runtime(attacker_idx)
             .is_some_and(|rt| tick < rt.aftershock_armed_until && tick >= rt.aftershock_ready)
     {
-        let target_max_hp = room.entities[target_idx].max_hp;
+        let target_max_hp = room.entities.max_hp(target_idx);
         let mut raw = target_max_hp * rules.aftershock_pct_max_hp;
         if victim_kind != Kind::Hero {
             raw = raw.min(rules.aftershock_non_hero_cap);
@@ -1200,7 +1209,7 @@ pub(crate) fn on_basic_hit(
             rt.aftershock_armed_until = 0;
             rt.aftershock_ready = tick + rules.aftershock_cooldown;
         }
-        let before = room.entities[target_idx].hp;
+        let before = room.entities.hp(target_idx);
         room.hurt_item(
             src_id,
             team,
@@ -1209,7 +1218,7 @@ pub(crate) fn on_basic_hit(
             DamageSchool::Crystal,
             events,
         );
-        let dealt = (before - room.entities[target_idx].hp).max(0.);
+        let dealt = (before - room.entities.hp(target_idx)).max(0.);
         if dealt > 0. {
             room.heal(src_id, attacker_idx, dealt * rules.aftershock_vamp, events);
         }
@@ -1223,7 +1232,7 @@ pub(crate) fn on_basic_hit(
         let cap = level_lerp(
             rules.serpent_cap_min,
             rules.serpent_cap_max,
-            room.entities[attacker_idx].level,
+            room.entities.level(attacker_idx),
         );
         let rt = room.entities.item_runtime_or_insert(attacker_idx);
         if !rt.serpent_initialized {
@@ -1247,37 +1256,40 @@ fn trigger_ironguard_contract_on_kill(
     let killer = &room.entities[killer_idx];
     let victim = &room.entities[victim_idx];
     if killer.kind != Kind::Hero
-        || killer.hp <= 0.
+        || room.entities.hp(killer_idx) <= 0.
         || victim.team == killer.team
         || !matches!(victim.kind, Kind::Minion | Kind::Neutral)
-        || victim.hp > 0.
+        || room.entities.hp(victim_idx) > 0.
     {
         return;
     }
     let killer_team = killer.team;
     let killer_id = killer.id;
-    let kill_pos = victim.position;
-    let killer_pos = killer.position;
-    let holder_idx = room.entities.iter().position(|e| {
+    let kill_pos = room.entities.position(victim_idx);
+    let killer_pos = room.entities.position(killer_idx);
+    let holder_idx = room.entities.iter().enumerate().position(|(ei, e)| {
         e.kind == Kind::Hero
             && e.team == killer_team
             && e.id != killer_id
-            && e.hp > 0.
+            && room.entities.hp(ei) > 0.
             && e.has_item(BasicItem::IronguardContract)
-            && (e.position.dist(kill_pos) <= rules.ironguard_range
-                || e.position.dist(killer_pos) <= rules.ironguard_range)
+            && (room.entities.position(ei).dist(kill_pos) <= rules.ironguard_range
+                || room.entities.position(ei).dist(killer_pos) <= rules.ironguard_range)
     });
     let Some(hj) = holder_idx else {
         return;
     };
     let holder_id = room.entities[hj].id;
     for recipient_idx in [hj, killer_idx] {
-        let recipient = &mut room.entities[recipient_idx];
-        recipient.energy = (recipient.energy + rules.ironguard_energy).min(recipient.max_energy);
+        let mut v = room.entities.vitals(recipient_idx);
+        v.energy = (v.energy + rules.ironguard_energy).min(v.max_energy);
+        room.entities.set_vitals(recipient_idx, v);
         room.heal(holder_id, recipient_idx, rules.ironguard_heal, events);
     }
     if rules.ironguard_gold_share > 0 {
-        room.entities[hj].gold += rules.ironguard_gold_share;
+        let cur_gold = room.entities.gold(hj);
+        room.entities
+            .set_gold(hj, cur_gold + rules.ironguard_gold_share);
         if let Some(seat) = holder_id
             .checked_sub(1)
             .and_then(|s| usize::try_from(s).ok())
@@ -1310,7 +1322,7 @@ pub(crate) fn advance_passives(room: &mut Room<'_>, events: &mut Vec<Event>) {
             .and_then(|rt| rt.spellfire_burn)
             .filter(|b| tick >= b.next_tick);
         if let Some(mut burn) = burn_due {
-            if room.entities[i].hp <= 0. || burn.remaining == 0 {
+            if room.entities.hp(i) <= 0. || burn.remaining == 0 {
                 if let Some(rt) = room.entities.item_runtime_mut(i) {
                     rt.spellfire_burn = None;
                 }
@@ -1353,7 +1365,7 @@ pub(crate) fn advance_passives(room: &mut Room<'_>, events: &mut Vec<Event>) {
             continue;
         }
 
-        let alive = room.entities[i].hp > 0. && !room.entities.is_rebooting(i);
+        let alive = room.entities.hp(i) > 0. && !room.entities.is_rebooting(i);
 
         // SeraphicShell (Celestial Shroud) state transitions.
         if room.entities[i].has_item(BasicItem::SeraphicShell) {
@@ -1373,7 +1385,7 @@ pub(crate) fn advance_passives(room: &mut Room<'_>, events: &mut Vec<Event>) {
             let cap = level_lerp(
                 rules.serpent_cap_min,
                 rules.serpent_cap_max,
-                room.entities[i].level,
+                room.entities.level(i),
             );
             let rate = cap / (rules.serpent_recharge_ticks.max(1) as f32);
             let rt = room.entities.item_runtime_or_insert(i);
@@ -1385,7 +1397,7 @@ pub(crate) fn advance_passives(room: &mut Room<'_>, events: &mut Vec<Event>) {
             }
         }
         if room.entities[i].has_item(BasicItem::EveOfHarvest) {
-            let cap = level_lerp(rules.eve_cap_min, rules.eve_cap_max, room.entities[i].level);
+            let cap = level_lerp(rules.eve_cap_min, rules.eve_cap_max, room.entities.level(i));
             let rate = cap / (rules.eve_recharge_ticks.max(1) as f32);
             let rt = room.entities.item_runtime_or_insert(i);
             if !rt.eve_initialized {
@@ -1457,10 +1469,11 @@ pub(crate) fn advance_passives(room: &mut Room<'_>, events: &mut Vec<Event>) {
 
         // Ironguard Contract ambient health & energy regen.
         if room.entities[i].has_item(BasicItem::IronguardContract) {
-            let e = &mut room.entities[i];
-            e.energy = (e.energy + rules.ironguard_energy_regen * dt).min(e.max_energy);
-            if e.hp < e.max_hp {
-                let id = e.id;
+            let mut v = room.entities.vitals(i);
+            v.energy = (v.energy + rules.ironguard_energy_regen * dt).min(v.max_energy);
+            room.entities.set_vitals(i, v);
+            if v.hp < v.max_hp {
+                let id = room.entities[i].id;
                 room.heal(id, i, rules.ironguard_hp_regen * dt, events);
             }
         }
@@ -1469,13 +1482,14 @@ pub(crate) fn advance_passives(room: &mut Room<'_>, events: &mut Vec<Event>) {
         let has_lifespring = room.entities[i].has_item(BasicItem::Lifespring)
             || room.entities[i].has_item(BasicItem::FountainOfRenewal)
             || room.entities[i].has_item(BasicItem::Pulseweave);
-        if has_lifespring && room.entities[i].hp < room.entities[i].max_hp {
+        let cur_v = room.entities.vitals(i);
+        if has_lifespring && cur_v.hp < cur_v.max_hp {
             let ooc = room.entities.item_runtime(i).is_none_or(|rt| {
                 rt.last_hero_combat_tick
                     .is_none_or(|hit| tick >= hit + rules.lifespring_ooc_ticks)
             });
             if ooc {
-                let missing = (room.entities[i].max_hp - room.entities[i].hp).max(0.);
+                let missing = (cur_v.max_hp - cur_v.hp).max(0.);
                 let amount = missing * rules.lifespring_heal_pct * dt;
                 if amount > 0. {
                     let id = room.entities[i].id;
@@ -1492,7 +1506,7 @@ pub(crate) fn advance_passives(room: &mut Room<'_>, events: &mut Vec<Event>) {
                 .and_then(|rt| rt.pulseweave_burst)
                 .filter(|b| tick >= b.detonate_tick);
             let bonus_hp = room.entities.bonus_hp(i).max(0.);
-            let origin = room.entities[i].position;
+            let origin = room.entities.position(i);
             let team = room.entities[i].team;
             let src_id = room.entities[i].id;
             let pierce = room.entities[i].item_stats.shield_pierce;
@@ -1507,9 +1521,9 @@ pub(crate) fn advance_passives(room: &mut Room<'_>, events: &mut Vec<Event>) {
                 for j in 0..n {
                     let victim = &room.entities[j];
                     if victim.team == team
-                        || victim.hp <= 0.
+                        || room.entities.hp(j) <= 0.
                         || !matches!(victim.kind, Kind::Hero | Kind::Neutral | Kind::Minion)
-                        || origin.dist(victim.position) > rules.pulseweave_radius
+                        || origin.dist(room.entities.position(j)) > rules.pulseweave_radius
                     {
                         continue;
                     }
@@ -1523,7 +1537,7 @@ pub(crate) fn advance_passives(room: &mut Room<'_>, events: &mut Vec<Event>) {
                         DamageSchool::Crystal,
                         events,
                     );
-                    if room.entities[j].hp > 0. {
+                    if room.entities.hp(j) > 0. {
                         apply_slow(
                             &mut room.entities,
                             j,
@@ -1538,11 +1552,12 @@ pub(crate) fn advance_passives(room: &mut Room<'_>, events: &mut Vec<Event>) {
                     && rt.pulseweave_burst.is_none()
                     && tick >= rt.pulseweave_next_burn_tick
             }) {
-                let has_enemy_in_range = room.entities.iter().any(|e| {
+                let has_enemy_in_range = (0..room.entities.len()).any(|j| {
+                    let e = &room.entities[j];
                     e.team != team
-                        && e.hp > 0.
+                        && room.entities.hp(j) > 0.
                         && matches!(e.kind, Kind::Hero | Kind::Neutral | Kind::Minion)
-                        && origin.dist(e.position) <= rules.pulseweave_radius
+                        && origin.dist(room.entities.position(j)) <= rules.pulseweave_radius
                 });
                 if has_enemy_in_range {
                     room.entities
@@ -1554,9 +1569,9 @@ pub(crate) fn advance_passives(room: &mut Room<'_>, events: &mut Vec<Event>) {
                     for j in 0..n {
                         let victim = &room.entities[j];
                         if victim.team == team
-                            || victim.hp <= 0.
+                            || room.entities.hp(j) <= 0.
                             || !matches!(victim.kind, Kind::Hero | Kind::Neutral | Kind::Minion)
-                            || origin.dist(victim.position) > rules.pulseweave_radius
+                            || origin.dist(room.entities.position(j)) > rules.pulseweave_radius
                         {
                             continue;
                         }

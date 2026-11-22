@@ -319,7 +319,7 @@ fn target_point(
         CastTarget::Point(p) => (p, None, None),
         CastTarget::Entity(tid) => {
             if let Some(tidx) = entities.iter().position(|e| e.id == tid) {
-                (entities[tidx].position, Some(tid), Some(tidx))
+                (entities.position(tidx), Some(tid), Some(tidx))
             } else {
                 (caster_pos, Some(tid), None)
             }
@@ -857,8 +857,8 @@ fn emit_buffs(
                 }
             }
             BuffTarget::AllAllies => {
-                for e in entities.iter() {
-                    if e.kind == Kind::Hero && e.team == ctx.caster_team && e.hp > 0.0 {
+                for e in entities.iter_views() {
+                    if e.kind == Kind::Hero && e.team == ctx.caster_team && e.hp() > 0.0 {
                         recipients.push((e.id, u32::from(wire_id(e.id))));
                     }
                 }
@@ -1038,13 +1038,13 @@ pub(super) fn on_cast(
     target: CastTarget,
     role: Option<CatalogSlotRole>,
 ) {
-    let Some(actor) = room.world.entities.get(idx).cloned() else {
+    let Some(actor) = room.world.entities.get_view(idx) else {
         return;
     };
     let Some(profile) = hero_wire_profile(actor.type_id) else {
         return;
     };
-    let rank = actor.ability_ranks[sim_slot_idx(slot)];
+    let rank = actor.ability_ranks()[sim_slot_idx(slot)];
     if rank == 0 && !(actor.type_id == 281 && slot == AbilitySlot::C) {
         return;
     }
@@ -1094,7 +1094,7 @@ pub(super) fn on_cast(
 
     let (aim_pos, tid, tidx) = target_point(
         entities,
-        actor.position,
+        actor.position(),
         actor.team,
         source,
         range,
@@ -1102,9 +1102,9 @@ pub(super) fn on_cast(
         tracker,
     );
     let target_id_for_delivery = tid;
-    let dir = unit_dir_or_default(actor.position, aim_pos, actor.team, tracker, source);
+    let dir = unit_dir_or_default(actor.position(), aim_pos, actor.team, tracker, source);
     tracker.last_dir.insert(source, dir);
-    tracker.last_pos.insert(source, actor.position);
+    tracker.last_pos.insert(source, actor.position());
 
     let parts = resolve_cast_parts(slot_spec, recast_active);
     let cast_ctx = CastEmitCtx {
@@ -1113,7 +1113,7 @@ pub(super) fn on_cast(
         caster_type_id: actor.type_id,
         caster_team: actor.team,
         slot,
-        origin: actor.position,
+        origin: actor.position(),
         aim: aim_pos,
         dir,
         target_id: tid,
@@ -1199,10 +1199,10 @@ pub(super) fn on_cast(
         if let (Some(enemy_id), Some(enemy_idx)) = (tid, tidx)
             && entities[enemy_idx].team != actor.team
         {
-            let enemy_pos = entities[enemy_idx].position;
+            let enemy_pos = entities.position(enemy_idx);
             let hit_ctx = HitContext {
                 caster_wire,
-                caster_pos: actor.position,
+                caster_pos: actor.position(),
                 victim_id: enemy_id,
                 victim_wire: u32::from(wire_id(enemy_id)),
                 victim_pos: enemy_pos,
@@ -1314,8 +1314,8 @@ pub(super) fn on_cast(
         new_form,
     );
 
-    if slot == AbilitySlot::C || actor.energy < actor.max_energy {
-        batch.push(packets::resource_set(caster_wire, 3, actor.energy));
+    if slot == AbilitySlot::C || actor.energy() < actor.max_energy() {
+        batch.push(packets::resource_set(caster_wire, 3, actor.energy()));
     }
 
     deliver_hero_cast_batch(
@@ -1386,16 +1386,18 @@ pub(crate) fn on_combat_event(room: &mut Room, event: &Event) {
             });
         }
         Event::Damage { source, target, .. } => {
-            let Some(src_ent) = room.world.entities.iter().find(|e| e.id == source).cloned() else {
+            let Some(src_ent) = room.world.entities.iter_views().find(|e| e.id == source) else {
                 return;
             };
-            let Some(tgt_ent) = room.world.entities.iter().find(|e| e.id == target).cloned() else {
+            let Some(tgt_ent) = room.world.entities.iter_views().find(|e| e.id == target) else {
                 return;
             };
             if src_ent.team == tgt_ent.team {
                 return;
             }
             let target_wire = u32::from(wire_id(target));
+            let source_pos = src_ent.position();
+            let target_pos = tgt_ent.position();
             let mut batch = Vec::new();
             with_tracker(room, |tracker| {
                 for proj in &mut tracker.projectiles {
@@ -1407,7 +1409,7 @@ pub(crate) fn on_combat_event(room: &mut Room, event: &Event) {
                         batch.push(packets::play_pfx(
                             proj.hit_pfx_key,
                             proj.caster_wire,
-                            tgt_ent.position,
+                            target_pos,
                             packets::LAUNCH_Y,
                             proj.heading_rad,
                         ));
@@ -1415,7 +1417,7 @@ pub(crate) fn on_combat_event(room: &mut Room, event: &Event) {
                             proj.detonated = true;
                             if let Some(m) = packets::detonate_projectile(
                                 proj.id,
-                                tgt_ent.position,
+                                target_pos,
                                 packets::LAUNCH_Y,
                                 1,
                             ) {
@@ -1426,8 +1428,7 @@ pub(crate) fn on_combat_event(room: &mut Room, event: &Event) {
                     }
                 }
                 let mut windows = std::mem::take(&mut tracker.hit_windows);
-                let impact_heading =
-                    heading_between(src_ent.position, tgt_ent.position, (1.0, 0.0));
+                let impact_heading = heading_between(source_pos, target_pos, (1.0, 0.0));
                 for win in &mut windows {
                     if win.caster_id == source
                         && win.expires_tick >= tick
@@ -1436,10 +1437,10 @@ pub(crate) fn on_combat_event(room: &mut Room, event: &Event) {
                         win.hit_targets.insert(target);
                         let hit_ctx = HitContext {
                             caster_wire: win.caster_wire,
-                            caster_pos: src_ent.position,
+                            caster_pos: source_pos,
                             victim_id: target,
                             victim_wire: target_wire,
-                            victim_pos: tgt_ent.position,
+                            victim_pos: target_pos,
                             hit_pfx_key: win.hit_pfx_key,
                             heal_pfx_key: win.heal_pfx_key,
                             heading_rad: impact_heading,
@@ -1462,23 +1463,23 @@ pub(crate) fn on_combat_event(room: &mut Room, event: &Event) {
             if amount < 1.0 {
                 return;
             }
-            let Some(tgt_ent) = room.world.entities.iter().find(|e| e.id == target) else {
+            let Some(tgt_ent) = room.world.entities.iter_views().find(|e| e.id == target) else {
                 return;
             };
             let heading_rad = room
                 .world
                 .entities
-                .iter()
+                .iter_views()
                 .find(|e| e.id == source)
                 .map_or(0.0, |src| {
-                    heading_between(src.position, tgt_ent.position, (1.0, 0.0))
+                    heading_between(src.position(), tgt_ent.position(), (1.0, 0.0))
                 });
             let src_wire = u32::from(wire_id(source));
             let heal_pfx = archetype_pfx(PfxArchetype::HealPulse).hash;
             let m = packets::play_pfx(
                 heal_pfx,
                 src_wire,
-                tgt_ent.position,
+                tgt_ent.position(),
                 packets::LAUNCH_Y,
                 heading_rad,
             );
@@ -1539,15 +1540,15 @@ pub(crate) fn end_of_tick(room: &mut Room) {
         return;
     }
     let tick = room.world.tick;
-    let entities: Vec<_> = room.world.entities.iter().cloned().collect();
+    let entities = &room.world.entities;
     let forms: Vec<(u32, u8)> = entities
-        .iter()
+        .iter_views()
         .filter(|e| e.kind == Kind::Hero && e.type_id == 281)
         .map(|e| (e.id, room.world.kit_form(e.id)))
         .collect();
 
     let mut ammo_snapshots: Vec<(u32, u8, u8, u8)> = Vec::new();
-    for e in &entities {
+    for e in entities.iter_views() {
         if e.kind != Kind::Hero {
             continue;
         }
@@ -1569,7 +1570,9 @@ pub(crate) fn end_of_tick(room: &mut Room) {
     }
 
     let mut per_source_batches: BTreeMap<u32, Vec<Message>> = BTreeMap::new();
-    with_tracker(room, |tracker| {
+    let tracker = &mut room.seats[0].native_abilities.kit_wire;
+    tracker.maybe_reset_for_tick(tick);
+    {
         // 1. Projectiles reaching end of flight or return to caster.
         let mut keep_proj = Vec::with_capacity(tracker.projectiles.len());
         for p in tracker.projectiles.drain(..) {
@@ -1577,9 +1580,9 @@ pub(crate) fn end_of_tick(room: &mut Room) {
                 if !p.detonated {
                     let end_pos = if p.returning {
                         entities
-                            .iter()
+                            .iter_views()
                             .find(|e| e.id == p.caster_id)
-                            .map_or(p.origin, |e| e.position)
+                            .map_or(p.origin, |e| e.position())
                     } else {
                         Position {
                             x: p.origin.x + p.dir.0 * p.range,
@@ -1707,7 +1710,7 @@ pub(crate) fn end_of_tick(room: &mut Room) {
                 tracker.last_ammo.insert((actor_id, slot_idx), ammo);
             }
         }
-    });
+    }
 
     for (source, batch) in per_source_batches {
         deliver_hero_batch(room, source, None, &batch);

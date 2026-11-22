@@ -126,7 +126,7 @@ fn authoritative_indices(
 
 pub(crate) fn reorder(room: &mut Room, seat: usize, channel: usize, actor: u32, slots: [u8; 2]) {
     let session = &room.seats[seat];
-    let entity = &room.world.entities[seat];
+    let entity = room.world.entities.view(seat);
     if !room.legacy_aral()
         || room.phase != crate::RoomPhase::Running
         || channel != 0
@@ -161,7 +161,7 @@ pub(crate) fn reorder(room: &mut Room, seat: usize, channel: usize, actor: u32, 
         if other != seat
             && session.world_actor_written
             && room.visible[usize::from(team)].contains(&entity_id)
-            && room.world.visible(team, &room.world.entities[seat])
+            && room.world.visible_index(team, seat)
             && let Some(peer) = session.gameplay_peer()
         {
             let batch = shared.get_or_insert_with(|| {
@@ -233,8 +233,12 @@ mod tests {
         ] {
             room.world.purchase(1, item).unwrap();
         }
-        let mut own_view = vec![messages::spawn(&room.world.entities[0], &room.picks, None)];
-        messages::append_inventory(&mut own_view, &room.world, &room.world.entities[0]);
+        let mut own_view = vec![messages::spawn(
+            room.world.entities.view(0),
+            &room.picks,
+            None,
+        )];
+        messages::append_inventory(&mut own_view, &room.world, room.world.entities.view(0));
         record_delivery(&mut room.seats[0].aral_reorder_view, 1500, &own_view);
         let request = |actor, slots| {
             ItemAction::Reorder { actor, slots }
@@ -273,7 +277,7 @@ mod tests {
 
         // A sparse authoritative inventory must not be compacted or replayed on attach.
         use halcyon_sim::BasicItem::*;
-        room.world.entities[0].gold = 20_000;
+        room.world.entities.set_gold(0, 20_000);
         for item in [
             CrystalBit,
             SwiftShooter,

@@ -32,16 +32,22 @@ fn overlapping_bulwark_and_fire_match_baseline() {
     let data = GameData::builtin();
     let mut world = field_replay_world(data);
     for seat in 0..world.entities.len().min(6) {
-        let actor = &mut world.entities[seat];
-        actor.position = Position {
-            x: seat as f32 * 0.6,
-            y: 0.,
-        };
-        actor.max_hp = 4000.;
-        actor.hp = 2000.;
-        actor.energy = 500.;
-        actor.skill_points = 3;
-        actor.level = 6;
+        world.entities.set_position(
+            seat,
+            Position {
+                x: seat as f32 * 0.6,
+                y: 0.,
+            },
+        );
+        let mut vitals = world.entities.vitals(seat);
+        vitals.max_hp = 4000.;
+        vitals.hp = 2000.;
+        vitals.energy = 500.;
+        world.entities.set_vitals(seat, vitals);
+        let mut prog = world.entities.progression(seat);
+        prog.skill_points = 3;
+        prog.level = 6;
+        world.entities.set_progression(seat, prog);
     }
     for actor in 1..=4 {
         let (slot, target) = if actor % 2 == 1 {
@@ -58,7 +64,14 @@ fn overlapping_bulwark_and_fire_match_baseline() {
     let mut casts = 0;
     for tick in 1..=150 {
         if tick == 20 || tick == 60 {
-            world.entities[1].position.x = if tick == 20 { 9. } else { 1. };
+            let y = world.entities.position(1).y;
+            world.entities.set_position(
+                1,
+                Position {
+                    x: if tick == 20 { 9. } else { 1. },
+                    y,
+                },
+            );
         }
         let events = world.step();
         casts += events

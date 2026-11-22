@@ -1,4 +1,3 @@
-use crate::Entity;
 use crate::Event;
 use crate::Kind;
 use crate::Position;
@@ -98,16 +97,24 @@ impl Room<'_> {
         };
         self.entities.retain(|actor| actor.kind == Kind::Hero);
         for idx in 0..self.entities.len() {
-            let hero = &mut self.entities[idx];
-            hero.position = self.state.layout.home(hero);
-            hero.level = 4;
-            hero.skill_points = 4;
-            hero.apply_growth(3);
-            hero.gold = 2000;
-            hero.aral_inventory = Some(Box::new(crate::AralInventory::starting()));
-            self.state.scores[(hero.id - 1) as usize]
+            let (id, team, kind) = {
+                let hero = &self.entities[idx];
+                (hero.id, hero.team, hero.kind)
+            };
+            let home = self.state.layout.home(id, team, kind);
+            self.entities.set_position(idx, home);
+            {
+                let mut prog = self.entities.progression(idx);
+                prog.level = 4;
+                prog.skill_points = 4;
+                prog.gold = 2000;
+                self.entities.set_progression(idx, prog);
+            }
+            self.entities.apply_growth(idx, 3);
+            self.entities[idx].aral_inventory = Some(Box::new(crate::AralInventory::starting()));
+            self.state.scores[(id - 1) as usize]
                 .gold_income
-                .starting_balance = hero.gold;
+                .starting_balance = 2000;
         }
         for team in 0..2 {
             let first = FIRST_STATIC_ACTOR + u32::from(team) * 8;
@@ -142,13 +149,15 @@ impl Room<'_> {
         (slot < 16 && matches!(kind, Kind::Crystal | Kind::Tower)).then_some(slot as u8)
     }
 
-    pub(crate) fn is_outer_tower(&self, actor: &Entity) -> bool {
+    pub(crate) fn is_outer_tower(&self, actor_idx: usize) -> bool {
+        let actor = &self.entities[actor_idx];
+        let pos = self.entities.position(actor_idx);
         actor.kind == Kind::Tower
             && match self.layout {
                 Layout::SoloMid { .. } => actor.type_id == EntityTemplate::OuterTurret5v5.as_raw(),
-                Layout::Aral { .. } => actor.position == point(actor.team, 17.06, 1.93),
-                Layout::HalcyonFold { .. } => self.is_halcyon_fold_outer_tower(actor),
-                Layout::Blitz { .. } => self.is_blitz_outer_tower(actor),
+                Layout::Aral { .. } => pos == point(actor.team, 17.06, 1.93),
+                Layout::HalcyonFold { .. } => self.is_halcyon_fold_outer_tower(actor_idx),
+                Layout::Blitz { .. } => self.is_blitz_outer_tower(actor_idx),
                 Layout::Validation => true,
             }
     }
@@ -174,18 +183,20 @@ impl Room<'_> {
         }
     }
 
-    pub(crate) fn aral_march_goal(&self, actor: &Entity) -> Position {
-        let goal = march_goal(actor, self.layout.objective(1 - actor.team));
-        if actor.position.y > 11.0
+    pub(crate) fn aral_march_goal(&self, idx: usize) -> Position {
+        let team = self.entities[idx].team;
+        let pos = self.entities.position(idx);
+        let goal = march_goal(team, pos, self.layout.objective(1 - team));
+        if pos.y > 11.0
             && matches!(
                 self.layout,
                 crate::ecs::rules::Layout::HalcyonFold { .. }
                     | crate::ecs::rules::Layout::Blitz { .. }
             )
             && self.native_navigation.is_none()
-            && !crate::nav::fold_mesh::segment_clear(actor.position, goal)
+            && !crate::nav::fold_mesh::segment_clear(pos, goal)
         {
-            return crate::nav::fold_mesh::next_waypoint(actor.position, goal).unwrap_or(goal);
+            return crate::nav::fold_mesh::next_waypoint(pos, goal).unwrap_or(goal);
         }
         goal
     }
@@ -219,11 +230,11 @@ const LANE_WAYPOINTS: [(f32, f32); 15] = [
     (71.28, 12.93),
 ];
 
-pub(crate) fn march_goal(actor: &Entity, objective: Position) -> Position {
+pub(crate) fn march_goal(team: u8, pos: Position, objective: Position) -> Position {
     // Route along the navmesh-verified lane corridor clear of turret obstacles.
-    let direction = if actor.team == 0 { 1. } else { -1. };
+    let direction = if team == 0 { 1. } else { -1. };
     for &(x, z) in &LANE_WAYPOINTS {
-        if direction * actor.position.x < x - 1.0 {
+        if direction * pos.x < x - 1.0 {
             return Position {
                 x: direction * x,
                 y: z,
@@ -271,21 +282,20 @@ mod tests {
         }
         assert_eq!(w.next_id, FIRST_DYNAMIC_ACTOR);
         for team in [0, 1] {
-            let positions: Vec<_> = w
-                .entities
-                .iter()
-                .take(6)
-                .filter(|e| e.team == team)
-                .map(|e| (e.position.x, e.position.y))
+            let positions: Vec<_> = (0..6)
+                .filter(|&i| w.entities[i].team == team)
+                .map(|i| {
+                    let pos = w.entities.position(i);
+                    (pos.x, pos.y)
+                })
                 .collect();
             assert_eq!(positions, PADS[usize::from(team)]);
-            let mut slots: Vec<_> = w
-                .entities
-                .iter()
-                .filter(|e| e.team == team)
-                .filter_map(|e| {
+            let mut slots: Vec<_> = (0..w.entities.len())
+                .filter(|&i| w.entities[i].team == team)
+                .filter_map(|i| {
+                    let e = &w.entities[i];
                     w.aral_structure_slot(e.id)
-                        .map(|slot| (slot - team * 8, e.type_id, e.hp as u32))
+                        .map(|slot| (slot - team * 8, e.type_id, w.entities.hp(i) as u32))
                 })
                 .collect();
             slots.sort();
@@ -307,10 +317,11 @@ mod tests {
                 if let Event::Spawn { id } = ev
                     && let Some(i) = w.index(id)
                 {
+                    let pos = w.entities.position(i);
                     let e = &w.entities[i];
                     assert!(id >= 517);
                     if e.kind == Kind::Minion && e.team == 0 {
-                        assert!(e.position.dist(point(0, 71.28, 12.93)) < 0.2);
+                        assert!(pos.dist(point(0, 71.28, 12.93)) < 0.2);
                         rows.push((w.tick / TICK_HZ, e.type_id));
                     }
                 }
@@ -340,7 +351,7 @@ mod tests {
         ] {
             let mut w = lane();
             w.entities[0].type_id = 273;
-            w.entities[0].position = Position { x: px, y: pz };
+            w.entities.set_position(0, Position { x: px, y: pz });
             w.command(1, Command::Learn(AbilitySlot::B)).unwrap();
             let target = CastTarget::Point(Position { x, y: z });
             w.command(
@@ -369,7 +380,7 @@ mod tests {
             if w.tick.is_multiple_of(4) {
                 for i in 0..6 {
                     let order = w.decide(i);
-                    if w.entities[i].hp > 0. && w.entities[i].order != order {
+                    if w.entities.hp(i) > 0. && w.entities.order(i) != order {
                         let _ = w.command(w.entities[i].id, order);
                     }
                 }
@@ -388,11 +399,11 @@ mod tests {
                 .crystals,
             1
         );
-        assert!(
-            w.entities
-                .iter()
-                .any(|e| e.kind == Kind::Crystal && e.team != winner && e.hp == 0.)
-        );
+        assert!((0..w.entities.len()).any(|i| {
+            w.entities[i].kind == Kind::Crystal
+                && w.entities[i].team != winner
+                && w.entities.hp(i) == 0.
+        }));
     }
 
     #[test]
@@ -413,8 +424,8 @@ mod tests {
             assert!(!route.is_empty());
             assert!(route.last().unwrap().dist(goal) < 2.0);
         }
-        w.entities[0].position = gold_mine;
-        let march = w.aral_march_goal(&w.entities[0]);
+        w.entities.set_position(0, gold_mine);
+        let march = w.aral_march_goal(0);
         assert!(crate::nav::fold_mesh::has_ground(march));
     }
 }

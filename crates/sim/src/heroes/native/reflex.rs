@@ -53,7 +53,7 @@ impl Status {
 impl Room<'_> {
     pub(crate) fn activate_reflex(&mut self, i: usize, instance: u32) -> Result<(), &'static str> {
         let h = &self.entities[i];
-        if h.hp <= 0.
+        if self.entities.hp(i) <= 0.
             || self.entities.status(i).silence_until > self.tick
             || h.kind != Kind::Hero
             || h.item_stats.reflex_ready.is_some_and(|end| self.tick < end)
@@ -65,8 +65,8 @@ impl Room<'_> {
             return Err("Reflex Block unavailable");
         }
         let rule = self.shop.reflex.ok_or("Reflex Block tuning unavailable")?;
-        let barrier =
-            rule.low + f32::from(h.level.clamp(1, 12) - 1) * ((rule.high - rule.low) / 11.);
+        let lvl = self.entities.level(i);
+        let barrier = rule.low + f32::from(lvl.clamp(1, 12) - 1) * ((rule.high - rule.low) / 11.);
         let first_effect = self.next_id;
         self.next_id = first_effect.checked_add(3).ok_or("effect instance limit")?;
         let tick = self.tick;
@@ -80,6 +80,7 @@ impl Room<'_> {
             barrier,
             effect: first_effect + 1,
         });
+        self.entities.sync_shield_state(i, tick);
         self.state.pending_item_events.push(Event::ReflexActivated {
             actor: actor_id,
             item: instance,
@@ -96,21 +97,26 @@ pub(crate) fn advance(
     tick: u64,
     events: &mut Vec<Event>,
 ) {
-    let (id, hp) = {
-        let hero = &actors[index];
-        (hero.id, hero.hp)
-    };
-    let status = actors.status_mut(index);
-    if let Some(block) = status.reflex
-        && (hp <= 0. || tick >= block.until)
+    let id = actors[index].id;
+    let hp = actors.hp(index);
+    let mut expired = false;
     {
-        status.reflex = None;
-        if hp > 0. && block.effect != 0 {
-            events.push(Event::ReflexExpired {
-                actor: id,
-                effect: block.effect,
-            });
+        let status = actors.status_mut(index);
+        if let Some(block) = status.reflex
+            && (hp <= 0. || tick >= block.until)
+        {
+            status.reflex = None;
+            expired = true;
+            if hp > 0. && block.effect != 0 {
+                events.push(Event::ReflexExpired {
+                    actor: id,
+                    effect: block.effect,
+                });
+            }
         }
+    }
+    if expired {
+        actors.sync_shield_state(index, tick);
     }
 }
 
@@ -141,11 +147,11 @@ mod tests {
                 .unwrap();
             }
             w.entities.status_mut(0).slow_until = 2;
-            let hp = w.entities[0].hp;
-            let point = w.entities[0].position;
-            w.entities[1].position = point;
+            let hp = w.entities.hp(0);
+            let point = w.entities.position(0);
+            w.entities.set_position(1, point);
             w.entities[1].type_id = EntityTemplate::Ringo.as_raw();
-            w.entities[1].ability_ranks = [1, 0, 0];
+            w.entities.set_ability_ranks(1, [1, 0, 0]);
             w.command(
                 2,
                 Command::Cast {
@@ -166,7 +172,7 @@ mod tests {
                 }
             }
             assert!(landed);
-            (hp - w.entities[0].hp, w.entities.status(0).slow_until)
+            (hp - w.entities.hp(0), w.entities.status(0).slow_until)
         }
         let (damage, until) = achilles(false);
         assert!(damage > 0. && until > 2);
@@ -183,13 +189,13 @@ mod tests {
             instance: bought.instance,
         };
         assert!(world.command(2, activate).is_err());
-        let rank = world.entities[0].level;
+        let rank = world.entities.level(0);
         world.command(1, activate).unwrap();
         assert!(world.command(1, activate).is_err());
-        let hp = world.entities[0].hp;
+        let hp = world.entities.hp(0);
         let mut events = Vec::new();
         world.hurt(2, 1, 0, 20., DamageSchool::True, &mut events);
-        assert_eq!(world.entities[0].hp, hp);
+        assert_eq!(world.entities.hp(0), hp);
         assert!(world.entities.status(0).blocks_debuffs(29));
         assert!(!world.entities.status(0).blocks_debuffs(30));
         let (mut starts, mut ends) = (0, Vec::new());

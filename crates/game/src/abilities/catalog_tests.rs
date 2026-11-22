@@ -255,12 +255,16 @@ async fn live_5v5_channel_1_silvernail_tripwires_emit_0422_and_0423() {
             });
         }
         room.world.entities[0].type_id = SILVERNAIL_TYPE_ID;
-        room.world.entities[0].level = 2;
-        room.world.entities[0].skill_points = 1;
-        room.world.entities[0].position = Position { x: 0.0, y: 0.0 };
-        room.world.entities[1].position = Position { x: 3.0, y: 0.0 };
-        let caster_decl = messages::spawn(&room.world.entities[0], &room.picks, None);
-        let enemy_decl = messages::spawn(&room.world.entities[1], &room.picks, None);
+        room.world.entities.set_level(0, 2);
+        room.world.entities.set_skill_points(0, 1);
+        room.world
+            .entities
+            .set_position(0, Position { x: 0.0, y: 0.0 });
+        room.world
+            .entities
+            .set_position(1, Position { x: 3.0, y: 0.0 });
+        let caster_decl = messages::spawn(room.world.entities.view(0), &room.picks, None);
+        let enemy_decl = messages::spawn(room.world.entities.view(1), &room.picks, None);
         for seat in &mut room.scene_views {
             seat.declarations(&[caster_decl.clone(), enemy_decl.clone()]);
         }
@@ -275,7 +279,11 @@ async fn live_5v5_channel_1_silvernail_tripwires_emit_0422_and_0423() {
             learn_request(SILVERNAIL_TYPE_ID, 0),
             Some((AbilitySlot::A, 2))
         );
-        room.world.entities[0].ability_ranks[0] = 1;
+        {
+            let mut ranks = room.world.entities.ability_ranks(0);
+            ranks[0] = 1;
+            room.world.entities.set_ability_ranks(0, ranks);
+        }
         publish_event(
             &mut room,
             &Event::Learned {
@@ -410,9 +418,9 @@ async fn all_61_heroes_channel_1_learn_round_trip_covers_every_cff0_slot() {
             });
         }
         room.world.entities[0].type_id = profile.type_id;
-        room.world.entities[0].level = 6;
-        room.world.entities[0].skill_points = 3;
-        let mut caster_decl = messages::spawn(&room.world.entities[0], &room.picks, None);
+        room.world.entities.set_level(0, 6);
+        room.world.entities.set_skill_points(0, 3);
+        let mut caster_decl = messages::spawn(room.world.entities.view(0), &room.picks, None);
         caster_decl.body[745] = 1;
         for seat in &mut room.scene_views {
             seat.declarations(std::slice::from_ref(&caster_decl));
@@ -525,14 +533,18 @@ async fn live_5v5_channel_1_learns_and_casts_non_standard_cff0_heroes() {
                 });
             }
             room.world.entities[0].type_id = type_id;
-            room.world.entities[0].level = 6;
-            room.world.entities[0].skill_points = 1;
-            room.world.entities[0].energy = 1000.0;
-            room.world.entities[0].max_energy = 1000.0;
-            room.world.entities[0].position = Position { x: 0.0, y: 0.0 };
-            room.world.entities[1].position = Position { x: 3.0, y: 0.0 };
-            let caster_decl = messages::spawn(&room.world.entities[0], &room.picks, None);
-            let enemy_decl = messages::spawn(&room.world.entities[1], &room.picks, None);
+            room.world.entities.set_level(0, 6);
+            room.world.entities.set_skill_points(0, 1);
+            room.world.entities.set_energy(0, 1000.0);
+            room.world.entities.set_max_energy(0, 1000.0);
+            room.world
+                .entities
+                .set_position(0, Position { x: 0.0, y: 0.0 });
+            room.world
+                .entities
+                .set_position(1, Position { x: 3.0, y: 0.0 });
+            let caster_decl = messages::spawn(room.world.entities.view(0), &room.picks, None);
+            let enemy_decl = messages::spawn(room.world.entities.view(1), &room.picks, None);
             for seat in &mut room.scene_views {
                 seat.declarations(&[caster_decl.clone(), enemy_decl.clone()]);
             }
@@ -635,12 +647,16 @@ async fn baron_out_of_range_0412_clamps_and_0411_0413_quick_cast_emit_valid_repl
         }
         room.world.enable_builtin_hero_kits();
         room.world.entities[0].type_id = 261; // Baron (selectors 1, 2, 3)
-        room.world.entities[0].level = 9;
-        room.world.entities[0].skill_points = 9;
-        room.world.entities[0].energy = 1000.0;
-        room.world.entities[0].max_energy = 1000.0;
-        room.world.entities[0].position = Position { x: 20.0, y: 0.0 };
-        room.world.entities[1].position = Position { x: 25.0, y: 0.0 };
+        room.world.entities.set_level(0, 9);
+        room.world.entities.set_skill_points(0, 9);
+        room.world.entities.set_energy(0, 1000.0);
+        room.world.entities.set_max_energy(0, 1000.0);
+        room.world
+            .entities
+            .set_position(0, Position { x: 20.0, y: 0.0 });
+        room.world
+            .entities
+            .set_position(1, Position { x: 25.0, y: 0.0 });
         let hero_id = room.world.entities[0].id;
         let enemy_id = room.world.entities[1].id;
         room.visible[0].insert(enemy_id);

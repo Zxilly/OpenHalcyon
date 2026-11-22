@@ -129,11 +129,11 @@ async fn natural_crystal_death_is_written_before_player_and_observer_eof() {
         let crystal = r
             .world
             .entities
-            .iter()
+            .iter_views()
             .find(|e| e.kind == halcyon_sim::Kind::Crystal && e.team == 1)
             .unwrap();
-        let (id, pos) = (crystal.id, crystal.position);
-        r.world.entities[0].position = pos;
+        let (id, pos) = (crystal.id, crystal.position());
+        r.world.entities.set_position(0, pos);
         r.seats[0].locked = true;
         r.phase(crate::RoomPhase::Running);
         id
@@ -145,7 +145,8 @@ async fn natural_crystal_death_is_written_before_player_and_observer_eof() {
     let revoked_view = identified(&withdrawn.address, withdrawn.spectator_id, &cipher).await;
     {
         let mut r = room.lock().unwrap();
-        r.world.entities.find_mut(|e| e.id == target).unwrap().hp = 0.1;
+        let index = r.world.entities.gameplay_index(target).unwrap();
+        r.world.entities.set_hp(index, 0.1);
         r.world.tick = 15;
         r.world
             .command(1, halcyon_sim::Command::Attack(target))
@@ -242,7 +243,7 @@ async fn bot_inventory_is_stable_across_visibility_and_reconnect() {
             })
             .collect::<Vec<_>>()
     };
-    r.world.entities[i].gold = 2000;
+    r.world.entities.set_gold(i, 2000);
     let first = r.world.purchase(id, BasicItem::WeaponBlade).unwrap();
     r.replicate(&[Event::Purchase(first.clone())]);
     let batch = ally.try_recv().unwrap().into_records();
@@ -313,13 +314,14 @@ async fn teammates_share_ciphertext_while_opponents_and_reconnects_keep_their_vi
     room.phase(crate::RoomPhase::Running);
     room.world.tick = 1;
     for idx in 0..room.world.entities.len() {
-        let entity = &mut room.world.entities[idx];
-        entity.position = Position {
-            x: if entity.team == 0 { -80. } else { 80. },
-            y: 0.,
+        let x = if room.world.entities[idx].team == 0 {
+            -80.
+        } else {
+            80.
         };
+        room.world.entities.set_position(idx, Position { x, y: 0. });
     }
-    let position = room.world.entities[0].position;
+    let position = room.world.entities.position(0);
     for seat in &mut room.seats {
         seat.locked = true;
     }
@@ -460,11 +462,11 @@ async fn finish_handler_commits_before_client_tcp_eof() {
         let crystal = r
             .world
             .entities
-            .iter()
+            .iter_views()
             .find(|e| e.kind == halcyon_sim::Kind::Crystal && e.team == 1)
             .unwrap();
-        let (cid, pos) = (crystal.id, crystal.position);
-        r.world.entities[0].position = pos;
+        let (cid, pos) = (crystal.id, crystal.position());
+        r.world.entities.set_position(0, pos);
         r.seats[0].locked = true;
         r.phase(crate::RoomPhase::Running);
         cid
@@ -472,7 +474,8 @@ async fn finish_handler_commits_before_client_tcp_eof() {
     let data = identified(&hosted.address, player, &cipher).await;
     {
         let mut r = room.lock().unwrap();
-        r.world.entities.find_mut(|e| e.id == target).unwrap().hp = 0.1;
+        let index = r.world.entities.gameplay_index(target).unwrap();
+        r.world.entities.set_hp(index, 0.1);
         r.world.tick = 15;
         r.world
             .command(1, halcyon_sim::Command::Attack(target))

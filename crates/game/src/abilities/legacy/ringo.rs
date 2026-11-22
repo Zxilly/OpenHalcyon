@@ -28,7 +28,7 @@ impl AttackHistory {
                 if world.entities[seat].type_id != halcyon_data::EntityTemplate::Ringo.as_raw() {
                     continue;
                 }
-                let attack = target.map(|id| (id, world.entities[seat].position));
+                let attack = target.map(|id| (id, world.entities.position(seat)));
                 if previous.is_some() && *previous != attack {
                     changed[seat] = target;
                 }
@@ -60,16 +60,16 @@ pub(crate) fn face_attack_target(
         return;
     };
     let seat = (source - 1) as usize;
-    let actor = &world.entities[seat];
+    let actor = world.entities.view(seat);
     if changed[seat] != Some(target)
         || view.ringo_effects[seat].is_none()
         || actor.type_id != halcyon_data::EntityTemplate::Ringo.as_raw()
-        || !observed_ground(actor.position.x, actor.position.y)
+        || !observed_ground(actor.position().x, actor.position().y)
     {
         return;
     }
     let caster = wire_id(source);
-    let position = actor.position;
+    let position = actor.position();
     batch.push(
         halcyon_protocol::Fields::MoveAndFace {
             actor: u32::from(caster),
@@ -255,7 +255,11 @@ mod tests {
         }];
         assert_eq!(history.observe(&shot, &world)[0], None);
         assert_eq!(history.observe(&shot, &world)[0], None);
-        world.entities[0].position.x += 1.;
+        {
+            let mut position = world.entities.position(0);
+            position.x += 1.;
+            world.entities.set_position(0, position);
+        }
         assert_eq!(history.observe(&shot, &world)[0], Some(2));
         history.observe(&[Event::Death { id: 1, killer: 3 }], &world);
         assert_eq!(history.observe(&shot, &world)[0], None);
@@ -301,10 +305,12 @@ mod tests {
         );
         seat.preamble.confirm_world_input();
         for (seat, x) in [0., 1., -1., 2.].into_iter().enumerate() {
-            room.world.entities[seat].position = Position { x, y: 2. };
+            room.world
+                .entities
+                .set_position(seat, Position { x, y: 2. });
         }
         room.world.entities[0].type_id = halcyon_data::EntityTemplate::Ringo.as_raw();
-        room.world.entities[1].hp = 0.1;
+        room.world.entities.set_hp(1, 0.1);
         for target in [2, 4] {
             room.world.command(1, Command::Attack(target)).unwrap();
             let mut released = false;

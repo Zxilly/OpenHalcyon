@@ -676,7 +676,7 @@ impl Room {
                     out.push(Message::position(wire_id(id), position.x, position.y))
                 }
                 Event::Spawn { id } => {
-                    if let Some(e) = self.world.entities.iter().find(|e| e.id == id) {
+                    if let Some(e) = self.world.entities.iter_views().find(|e| e.id == id) {
                         let decl = point_move::full_spawn(
                             &self.world,
                             e,

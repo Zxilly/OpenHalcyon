@@ -41,19 +41,22 @@ fn room(hero: &str) -> World {
     w.select_hero(0, hero, data).unwrap();
     w.use_aral_lane().unwrap();
     for i in 0..w.entities.len().min(6) {
-        let e = &mut w.entities[i];
-        e.position = Position {
-            x: i as f32 * 2.,
-            y: 0.,
-        };
-        e.hp = 2500.;
-        e.max_hp = 2500.;
-        e.stats.shield = 0.;
+        w.entities.set_position(
+            i,
+            Position {
+                x: i as f32 * 2.,
+                y: 0.,
+            },
+        );
+        let mut vitals = w.entities.vitals(i);
+        vitals.hp = 2500.;
+        vitals.max_hp = 2500.;
+        w.entities.set_vitals(i, vitals);
+        w.entities[i].stats.shield = 0.;
     }
-    let e = &mut w.entities[0];
-    e.level = 6;
-    e.skill_points = 3;
-    e.energy = 900.;
+    w.entities.set_level(0, 6);
+    w.entities.set_skill_points(0, 3);
+    w.entities.set_energy(0, 900.);
     w
 }
 fn cast(
@@ -72,10 +75,10 @@ fn cast(
 fn wolf_maw_hits_the_first_body_once_pulls_over_time_and_cannot_reach_an_ally() {
     let mut w = room("Yates");
     let mut out = vec![];
-    w.entities[1].position.x = 5.;
-    w.entities[3].position.x = 3.;
-    w.entities[2].position.x = 1.;
-    let hp = w.entities[3].hp;
+    w.entities.set_position(1, Position { x: 5., y: 0. });
+    w.entities.set_position(3, Position { x: 3., y: 0. });
+    w.entities.set_position(2, Position { x: 1., y: 0. });
+    let hp = w.entities.hp(3);
     cast(
         &mut w,
         AbilitySlot::A,
@@ -83,15 +86,15 @@ fn wolf_maw_hits_the_first_body_once_pulls_over_time_and_cannot_reach_an_ally() 
         1,
         &mut out,
     );
-    assert_eq!(w.entities[0].energy, 820.);
+    assert_eq!(w.entities.energy(0), 820.);
     for _ in 0..10 {
         w.tick += 1;
         w.advance_flail(0, &mut out);
     }
-    assert_eq!(w.entities[3].hp, hp - 165.);
-    assert!((w.entities[3].position.x - 1.2).abs() < 0.001);
-    assert_eq!(w.entities[1].hp, hp);
-    assert_eq!(w.entities[2].hp, hp);
+    assert_eq!(w.entities.hp(3), hp - 165.);
+    assert!((w.entities.position(3).x - 1.2).abs() < 0.001);
+    assert_eq!(w.entities.hp(1), hp);
+    assert_eq!(w.entities.hp(2), hp);
     assert!(w.entities.status(0).captain_effects.read().flail.is_none());
 }
 #[test]
@@ -100,9 +103,9 @@ fn iron_mandate_channels_can_cancel_and_only_affects_the_landing_circle() {
     let mut out = vec![];
     w.entities[0].item_stats.crystal = 40.;
     let p = Position { x: 12., y: 0. };
-    w.entities[1].position.x = 18.;
-    w.entities[3].position.x = 18.1;
-    w.entities[2].position = p;
+    w.entities.set_position(1, Position { x: 18., y: 0. });
+    w.entities.set_position(3, Position { x: 18.1, y: 0. });
+    w.entities.set_position(2, p);
     w.command(1, Command::Learn(AbilitySlot::C)).unwrap();
     let c = Command::Cast {
         slot: AbilitySlot::C,
@@ -110,20 +113,20 @@ fn iron_mandate_channels_can_cancel_and_only_affects_the_landing_circle() {
     };
     w.command(1, c).unwrap();
     w.command(1, Command::Stop).unwrap();
-    assert_eq!(w.entities[0].energy, 900.);
+    assert_eq!(w.entities.energy(0), 900.);
     w.command(1, c).unwrap();
     w.tick = 19;
     w.advance_cast(0, &mut out);
-    assert_eq!(w.entities[0].position, Position::default());
+    assert_eq!(w.entities.position(0), Position::default());
     w.tick = 20;
     w.advance_cast(0, &mut out);
-    assert_eq!(w.entities[0].position, p);
-    assert_eq!(w.entities[0].energy, 800.);
+    assert_eq!(w.entities.position(0), p);
+    assert_eq!(w.entities.energy(0), 800.);
     assert_eq!(w.entities.status(2).barrier, 300.);
     assert_eq!(w.entities.status(1).slow_until, 80);
     assert_eq!(w.entities.status(1).slow_factor, 0.7);
-    assert!(w.entities[1].hp < 2500.);
-    assert_eq!(w.entities[3].hp, 2500.);
+    assert!(w.entities.hp(1) < 2500.);
+    assert_eq!(w.entities.hp(3), 2500.);
 }
 #[test]
 fn stormguard_caps_the_burst_shares_only_the_excess_and_pulses() {
@@ -132,24 +135,24 @@ fn stormguard_caps_the_burst_shares_only_the_excess_and_pulses() {
     cast(&mut w, AbilitySlot::B, CastTarget::SelfCast, 1, &mut out);
     let cap = 2500. * 0.075;
     w.hurt(2, 1, 0, cap + 300., DamageSchool::Weapon, &mut out);
-    assert_eq!(w.entities[0].hp, 2500. - cap);
+    assert_eq!(w.entities.hp(0), 2500. - cap);
     for j in [1, 3, 5] {
-        assert_eq!(w.entities[j].hp, 2400.)
+        assert_eq!(w.entities.hp(j), 2400.)
     }
     w.tick = 21;
     w.advance_stormguard(0, &mut out);
-    assert_eq!(w.entities[1].hp, 2355.);
-    assert_eq!(w.entities[3].hp, 2400.);
+    assert_eq!(w.entities.hp(1), 2355.);
+    assert_eq!(w.entities.hp(3), 2400.);
     w.tick = 78;
     w.hurt(2, 1, 0, cap + 300., DamageSchool::Weapon, &mut out);
-    assert_eq!(w.entities[0].hp, 2500. - cap - cap - 300.);
+    assert_eq!(w.entities.hp(0), 2500. - cap - cap - 300.);
 }
 #[test]
 fn blast_tremor_hits_only_the_forward_sector_and_silence_permits_basic_actions() {
     let mut w = room("Catherine");
     let mut out = vec![];
-    w.entities[3].position = Position { x: 0., y: 4. };
-    w.entities[5].position = Position { x: 11.1, y: 0. };
+    w.entities.set_position(3, Position { x: 0., y: 4. });
+    w.entities.set_position(5, Position { x: 11.1, y: 0. });
     cast(
         &mut w,
         AbilitySlot::C,
@@ -157,11 +160,11 @@ fn blast_tremor_hits_only_the_forward_sector_and_silence_permits_basic_actions()
         20,
         &mut out,
     );
-    assert_eq!(w.entities[1].hp, 2100.);
+    assert_eq!(w.entities.hp(1), 2100.);
     assert_eq!(w.entities.status(1).silence_until, 50);
-    assert_eq!(w.entities[3].hp, 2500.);
-    assert_eq!(w.entities[5].hp, 2500.);
-    assert_eq!(w.entities[2].hp, 2500.);
+    assert_eq!(w.entities.hp(3), 2500.);
+    assert_eq!(w.entities.hp(5), 2500.);
+    assert_eq!(w.entities.hp(2), 2500.);
     assert_eq!(w.entities.status(0).reveal_until, 80);
     assert!(
         w.command(
@@ -180,15 +183,15 @@ fn iron_mandate_checks_landing_ground_and_releases_overdue_overwhelm_after_landi
     let mut w = room("Yates");
     let mut out = vec![];
     w.layout = Layout::Validation;
-    w.entities[0].position = Position { x: 16., y: 3. };
-    w.entities[1].position = Position { x: 25., y: 3. };
+    w.entities.set_position(0, Position { x: 16., y: 3. });
+    w.entities.set_position(1, Position { x: 25., y: 3. });
     w.command(1, Command::Learn(AbilitySlot::A)).unwrap();
     assert!(
         w.command(
             1,
             Command::Cast {
                 slot: AbilitySlot::A,
-                target: CastTarget::Point(w.entities[1].position)
+                target: CastTarget::Point(w.entities.position(1))
             }
         )
         .is_err()
@@ -206,7 +209,7 @@ fn iron_mandate_checks_landing_ground_and_releases_overdue_overwhelm_after_landi
         )
         .is_err()
     );
-    let landing = w.entities[1].position;
+    let landing = w.entities.position(1);
     w.command(
         1,
         Command::Cast {
@@ -219,7 +222,7 @@ fn iron_mandate_checks_landing_ground_and_releases_overdue_overwhelm_after_landi
         w.step();
     }
     assert_eq!(w.entities.status(1).stun_until, 0);
-    assert_eq!(w.entities[0].position.x, 16.);
+    assert_eq!(w.entities.position(0).x, 16.);
     assert!(
         w.entities
             .status(0)
@@ -229,7 +232,7 @@ fn iron_mandate_checks_landing_ground_and_releases_overdue_overwhelm_after_landi
             .is_some()
     );
     w.step();
-    assert_eq!(w.entities[0].position, landing);
+    assert_eq!(w.entities.position(0), landing);
     assert_eq!(w.entities.status(1).stun_until, 58);
     assert!(
         w.entities
@@ -257,7 +260,7 @@ fn captain_bots_choose_each_learned_slot_through_the_common_command_path() {
         let expected = if self_cast {
             CastTarget::SelfCast
         } else {
-            CastTarget::Point(w.entities[1].position)
+            CastTarget::Point(w.entities.position(1))
         };
         assert_eq!(
             action,

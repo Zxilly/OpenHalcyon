@@ -12,9 +12,7 @@ use crate::modes::{aral, fold_blitz};
 use crate::room::Room;
 use crate::transport;
 use halcyon_protocol::{Message, ce::KnownQueue};
-use halcyon_sim::{
-    ActorDeltaBatch, ActorIdentity, ActorLifecycle, ActorTransform, Entity, Event, Position, World,
-};
+use halcyon_sim::{ActorDeltaBatch, ActorIdentity, Entity, Event};
 use messages::{snapshot, wire_id};
 use std::collections::HashSet;
 
@@ -134,13 +132,6 @@ pub(crate) fn attack_reveal_buff_message(actor_id: u32, instance: u32) -> Option
     .ok()
 }
 
-fn actor_transform_pos(world: &World, idx: usize) -> Position {
-    world
-        .entities
-        .component::<ActorTransform>(idx)
-        .map_or(world.entities[idx].position, |t| t.position)
-}
-
 struct ReplicationFrame<'a> {
     profile: ReplicationModeProfile,
     deltas: &'a ActorDeltaBatch,
@@ -183,7 +174,7 @@ impl Room {
             }
             ReplicationMode::AralSolo => fold_blitz::allocate_aral_solo_declaration(self, index),
             ReplicationMode::AralLegacy => {
-                let e = &self.world.entities[index];
+                let e = self.world.entities.view(index);
                 self.aral_slots
                     .declaration(
                         &self.world,
@@ -196,7 +187,7 @@ impl Room {
                     .map(|msg| crate::room::populate_hero_spawn(self, e, msg))
             }
             ReplicationMode::FiveVFive => {
-                let e = &self.world.entities[index];
+                let e = self.world.entities.view(index);
                 let decl = if profile.control_stream {
                     self.solo_slots.declaration_at(
                         &self.world,
@@ -285,8 +276,10 @@ impl Room {
     pub(crate) fn next_attack_reveals(&mut self) -> Vec<(u32, u32)> {
         let mut reveals = Vec::new();
         for idx in 0..self.world.entities.len() {
-            let e = &self.world.entities[idx];
-            if e.hp > 0.0 && self.world.attack_revealed_this_tick(idx) && wire_id(e.id) != u16::MAX
+            let e = self.world.entities.view(idx);
+            if e.hp() > 0.0
+                && self.world.attack_revealed_this_tick(idx)
+                && wire_id(e.id) != u16::MAX
             {
                 let instance = self.next_attack_reveal_buff_instance;
                 self.next_attack_reveal_buff_instance =
@@ -411,8 +404,12 @@ impl Room {
         current.clear();
         for idx in 0..self.world.entities.len() {
             let (id, hp, mut is_visible) = {
-                let e = &self.world.entities[idx];
-                (e.id, e.hp, e.hp > 0. && self.world.visible(team as u8, e))
+                let e = self.world.entities.view(idx);
+                (
+                    e.id,
+                    e.hp(),
+                    e.hp() > 0. && self.world.visible(team as u8, &e),
+                )
             };
             if hp <= 0. {
                 self.visibility_hold_until[team].remove(&id);
@@ -421,13 +418,13 @@ impl Room {
             if is_visible {
                 self.visibility_hold_until[team].remove(&id);
             } else if self.visible[team].contains(&id)
-                && uses_visibility_toggle(team as u8, &self.world.entities[idx])
+                && uses_visibility_toggle(team as u8, &self.world.entities.view(idx))
             {
-                let e = &self.world.entities[idx];
+                let e = self.world.entities.view(idx);
                 let stealthed = self.world.is_stealthed(idx);
                 let hold_eligible = !stealthed
-                    && !self.world.in_brush(e.position)
-                    && self.world.any_ally_within_sight(team as u8, e.position);
+                    && !self.world.in_brush(e.position())
+                    && self.world.any_ally_within_sight(team as u8, e.position());
                 if hold_eligible {
                     let until = *self.visibility_hold_until[team]
                         .entry(id)
@@ -462,7 +459,7 @@ impl Room {
                     continue;
                 };
                 current.insert(id);
-                let e = &self.world.entities[idx];
+                let e = self.world.entities.view(idx);
                 if missing == control_seats.len() {
                     newly_declared.insert(id);
                     out.push(message);
@@ -472,7 +469,7 @@ impl Room {
                         if !self.scene_views[*seat].knows(id) {
                             decls.push(message.clone());
                             messages::append_inventory(decls, &self.world, e);
-                            if uses_visibility_toggle(team as u8, e)
+                            if uses_visibility_toggle(team as u8, &e)
                                 && self.visible[team].contains(&id)
                             {
                                 decls.push(actor_visibility_message(id, team as u8, true));
@@ -492,7 +489,11 @@ impl Room {
                     };
                     newly_declared.insert(id);
                     out.push(message);
-                    messages::append_inventory(&mut out, &self.world, &self.world.entities[idx]);
+                    messages::append_inventory(
+                        &mut out,
+                        &self.world,
+                        self.world.entities.view(idx),
+                    );
                 }
                 current.insert(id);
             }
@@ -527,7 +528,7 @@ impl Room {
         {
             self.scene_views[0].append_solo_bot_paths(
                 &self.world,
-                &self.world.entities[0],
+                &self.world.entities.view(0),
                 &current,
                 frame.events,
                 &mut out,
@@ -535,21 +536,17 @@ impl Room {
         }
         let previous = &mut self.visible[team];
         let viewer_team = team as u8;
-        for (idx, e) in self.world.entities.iter().enumerate() {
-            if !uses_visibility_toggle(viewer_team, e) {
+        for e in self.world.entities.iter_views() {
+            if !uses_visibility_toggle(viewer_team, &e) {
                 continue;
             }
             let was_visible = previous.contains(&e.id);
             let now_visible = current.contains(&e.id);
-            let alive = self
-                .world
-                .entities
-                .component::<ActorLifecycle>(idx)
-                .map_or(e.hp > 0.0, |life| life.alive && e.hp > 0.0);
+            let alive = e.lifecycle().alive;
             if !was_visible && now_visible {
                 out.push(actor_visibility_message(e.id, viewer_team, true));
                 if !newly_declared.contains(&e.id) && !frame.was_moved(e.id) {
-                    let pos = actor_transform_pos(&self.world, idx);
+                    let pos = e.position();
                     out.push(Message::position(wire_id(e.id), pos.x, pos.y));
                 }
             } else if was_visible
@@ -567,7 +564,7 @@ impl Room {
                 if current.contains(&id)
                     && let Ok(idx) = self.world.entities.binary_search_by_key(&id, |e| e.id)
                 {
-                    let pos = actor_transform_pos(&self.world, idx);
+                    let pos = self.world.entities.position(idx);
                     out.push(Message::position(wire_id(id), pos.x, pos.y));
                 }
             }
@@ -663,7 +660,7 @@ impl Room {
                             .binary_search_by_key(id, |actor| actor.id)
                             .ok()
                             .is_some_and(|idx| {
-                                let actor = &self.world.entities[idx];
+                                let actor = self.world.entities.view(idx);
                                 let (kind, actor_team) = self
                                     .world
                                     .entities
@@ -828,7 +825,7 @@ mod tests {
             if room
                 .world
                 .entities
-                .iter()
+                .iter_views()
                 .any(|e| e.kind == Kind::Minion && e.team == 0)
             {
                 break;
@@ -839,10 +836,10 @@ mod tests {
             while rx1.try_recv().is_ok() {}
         }
         let target_pos = {
-            let hero = &room.world.entities[team1_seat];
+            let hero = room.world.entities.view(team1_seat);
             Position {
-                x: hero.position.x + 2.0,
-                y: hero.position.y,
+                x: hero.position().x + 2.0,
+                y: hero.position().y,
             }
         };
         room.world
@@ -874,8 +871,9 @@ mod tests {
             .position(|e| e.kind == Kind::Minion && e.team == 0)
             .unwrap();
         let minion_id = room.world.entities[minion_idx].id;
-        room.world.entities[minion_idx].position = room.world.entities[team1_seat].position;
-        room.world.entities[minion_idx].hp = 1.0;
+        let position = room.world.entities.position(team1_seat);
+        room.world.entities.set_position(minion_idx, position);
+        room.world.entities.set_hp(minion_idx, 1.0);
         let reveal_ev = room.world.step();
         let reveal_deltas = room.world.take_actor_deltas();
         room.replicate_with_camps(&reveal_ev, &reveal_deltas, &[Vec::new(), Vec::new()]);

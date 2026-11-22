@@ -71,7 +71,7 @@ impl crate::combat::persistent_spells::TimedSpell for Chakram {
         let Some(owner) = world.index(self.source) else {
             return false;
         };
-        if world.winner.is_some() || world.entities[owner].hp <= 0. {
+        if world.winner.is_some() || world.entities.hp(owner) <= 0. {
             return false;
         }
         if let Some((id, due)) = self.native {
@@ -88,7 +88,7 @@ impl crate::combat::persistent_spells::TimedSpell for Chakram {
             }
         }
         let goal = if self.returning {
-            world.entities[owner].position
+            world.entities.position(owner)
         } else {
             self.aim
         };
@@ -98,13 +98,14 @@ impl crate::combat::persistent_spells::TimedSpell for Chakram {
         }
         for i in 0..world.entities.len() {
             let target = &world.entities[i];
-            if target.hp <= 0.
+            let t_pos = world.entities.position(i);
+            if world.entities.hp(i) <= 0.
                 || target.team == self.team
                 || !matches!(target.kind, Kind::Hero | Kind::Minion)
                 || self.hit.contains(&target.id)
-                || crate::combat::line_distance(target.position, self.position, next)
+                || crate::combat::line_distance(t_pos, self.position, next)
                     > 0.75 + target.stats.physiology.map_or(0., |p| p.collision_radius)
-                || !world.layout.clear(self.position, target.position)
+                || !world.layout.clear(self.position, t_pos)
             {
                 continue;
             }
@@ -161,12 +162,13 @@ mod tests {
     use crate::World;
     fn setup() -> World {
         let mut w = World::new(8, 10);
-        let actor = &mut w.entities[0];
-        actor.type_id = 273;
-        actor.position = Position { x: 28., y: 0. };
-        actor.energy = 0.;
-        actor.max_energy = 0.;
-        w.entities[1].position = Position { x: 31., y: 0. };
+        w.entities[0].type_id = 273;
+        w.entities.set_position(0, Position { x: 28., y: 0. });
+        let mut vitals = w.entities.vitals(0);
+        vitals.energy = 0.;
+        vitals.max_energy = 0.;
+        w.entities.set_vitals(0, vitals);
+        w.entities.set_position(1, Position { x: 31., y: 0. });
         w
     }
     fn cast(p: Position) -> Command {
@@ -182,7 +184,7 @@ mod tests {
         assert!(w.command(1, ability).is_err());
         w.command(1, Command::Learn(AbilitySlot::B)).unwrap();
         assert!(w.command(1, cast(Position { x: 40., y: 0. })).is_err());
-        assert!(w.command(1, cast(w.entities[0].position)).is_err());
+        assert!(w.command(1, cast(w.entities.position(0))).is_err());
         w.entities.status_mut(0).stamina_spent = 99.;
         assert!(w.command(1, ability).is_err());
         w.entities.status_mut(0).stamina_spent = 0.;
@@ -202,7 +204,7 @@ mod tests {
                     } => {
                         releases += 1;
                         assert_eq!(stamina(w.entities.status(0), w.tick), 90.);
-                        assert_eq!(w.entities[0].energy, 0.);
+                        assert_eq!(w.entities.energy(0), 0.);
                     }
                     Event::Damage {
                         source: 1,
@@ -234,7 +236,7 @@ mod tests {
             x: -40.8939,
             y: 1.4944,
         };
-        w.entities[0].position = origin;
+        w.entities.set_position(0, origin);
         w.command(1, Command::Learn(AbilitySlot::B)).unwrap();
         w.command(1, cast(aim)).unwrap();
         let mut release = None;
@@ -277,21 +279,21 @@ mod tests {
     fn bot_aims_at_visible_enemy_and_wall_or_owner_death_ends_flight() {
         let mut w = setup();
         w.command(1, Command::Learn(AbilitySlot::B)).unwrap();
-        assert_eq!(w.decide(0), cast(w.entities[1].position));
-        w.entities[0].position = Position { x: 17., y: 3. };
+        assert_eq!(w.decide(0), cast(w.entities.position(1)));
+        w.entities.set_position(0, Position { x: 17., y: 3. });
         assert!(w.command(1, cast(Position { x: 24., y: 3. })).is_err());
-        w.entities[0].position = Position { x: 28., y: 0. };
+        w.entities.set_position(0, Position { x: 28., y: 0. });
         w.command(1, cast(Position { x: 35., y: 0. })).unwrap();
         for _ in 0..4 {
             w.step();
         }
         assert_eq!(w.entities.spells::<Chakram>().count(), 1);
-        w.entities[0].hp = 0.;
-        w.entities.combat_clock_mut(0).respawn = w.tick + 2;
+        w.entities.set_hp(0, 0.);
+        w.entities.set_respawn(0, w.tick + 2);
         w.step();
         assert!(w.entities.spells::<Chakram>().next().is_none());
         w.step();
-        assert!(w.entities[0].hp > 0.);
+        assert!(w.entities.hp(0) > 0.);
         assert_eq!(stamina(w.entities.status(0), w.tick), 100.);
     }
 
@@ -319,8 +321,8 @@ mod tests {
         }
         assert_eq!(outbound, 1);
         assert!(w.entities.spells::<Chakram>().next().unwrap().returning);
-        w.entities[0].position = Position { x: 28., y: -4. };
-        w.entities[3].position = Position { x: 31.5, y: -2. };
+        w.entities.set_position(0, Position { x: 28., y: -4. });
+        w.entities.set_position(3, Position { x: 31.5, y: -2. });
         let mut back = vec![];
         for _ in 0..12 {
             back.extend(w.step().into_iter().filter_map(|e| {

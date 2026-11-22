@@ -134,21 +134,22 @@ impl Room<'_> {
         if !matches!(self.layout, Layout::Aral { .. })
             || hero.bot
             || hero.type_id != EntityTemplate::Idris.as_raw()
-            || hero.attack_target() != Some(self.entities[victim].id)
+            || self.entities.attack_target(i) != Some(self.entities[victim].id)
             || !EntityTemplate::from_raw(self.entities[victim].type_id)
                 .is_some_and(EntityTemplate::is_aral_lane_minion)
         {
             return;
         }
+        let hero_pos = self.entities.position(i);
         // The original priority between competing targets is unknown.
-        let mut candidates = self.entities.iter().filter(|other| {
-            other.hp > 0.
+        let mut candidates = self.entities.iter().enumerate().filter(|&(oi, other)| {
+            self.entities.hp(oi) > 0.
                 && other.team != hero.team
-                && hero.position.dist(other.position) <= hero.stats.range
-                && self.visible(hero.team, other)
-                && self.combat_clear(hero, other)
+                && hero_pos.dist(self.entities.position(oi)) <= hero.stats.range
+                && self.visible_index(hero.team, oi)
+                && self.combat_clear(hero.kind, hero_pos, other.kind, self.entities.position(oi))
         });
-        let Some(next) = candidates.next() else {
+        let Some((_, next)) = candidates.next() else {
             return;
         };
         if candidates.next().is_some()
@@ -159,7 +160,7 @@ impl Room<'_> {
             return;
         }
         let (actor, target) = (hero.id, next.id);
-        self.entities[i].order = Command::Attack(target);
+        self.entities.set_order(i, Command::Attack(target));
         self.entities.combat_clock_mut(i).winding = None;
         events.push(Event::BasicTargetChanged { actor, target });
     }
@@ -173,16 +174,16 @@ impl Room<'_> {
         school: DamageSchool,
         events: &mut Vec<Event>,
     ) {
-        let victim = &self.entities[target];
-        if victim.hp <= 0. {
+        let hp = self.entities.hp(target);
+        if hp <= 0. {
             return;
         }
-        let hp = victim.hp;
+        let victim = &self.entities[target];
         let kind = victim.kind;
         let living_mob_or_hero = matches!(kind, Kind::Hero | Kind::Neutral | Kind::Minion);
         let owner = self.index(source).filter(|&i| {
             self.entities[i].kind == Kind::Hero
-                && self.entities[i].hp > 0.
+                && self.entities.hp(i) > 0.
                 && matches!(
                     kind,
                     Kind::Hero
@@ -246,15 +247,15 @@ impl Room<'_> {
         };
         self.hurt_basic(source, team, target, damage, school, events);
         let primary_weapon_loss = if matches!(school, DamageSchool::Weapon) {
-            (hp - self.entities[target].hp).max(0.)
+            (hp - self.entities.hp(target)).max(0.)
         } else {
             0.
         };
         let serpent_extra =
             crate::items::passives::on_basic_hit(self, i, target, primary_weapon_loss, events);
         let mut weapon_loss = primary_weapon_loss;
-        if bonus_weapon > 0. && self.entities[target].hp > 0. {
-            let before = self.entities[target].hp;
+        if bonus_weapon > 0. && self.entities.hp(target) > 0. {
+            let before = self.entities.hp(target);
             self.hurt_item(
                 source,
                 team,
@@ -263,18 +264,18 @@ impl Room<'_> {
                 DamageSchool::Weapon,
                 events,
             );
-            weapon_loss += (before - self.entities[target].hp).max(0.);
+            weapon_loss += (before - self.entities.hp(target)).max(0.);
         }
-        if crystal > 0. && self.entities[target].hp > 0. {
+        if crystal > 0. && self.entities.hp(target) > 0. {
             self.hurt_item(source, team, target, crystal, DamageSchool::Crystal, events);
         }
-        if self.entities[target].hp <= 0. && kind == Kind::Minion {
+        if self.entities.hp(target) <= 0. && kind == Kind::Minion {
             self.retarget_idris_after_last_hit(i, target, events);
         }
         let restoration = if living_mob_or_hero {
             weapon_loss * vamp
                 + serpent_extra
-                + if self.entities[target].hp <= 0. {
+                + if self.entities.hp(target) <= 0. {
                     heal
                 } else {
                     0.
@@ -295,9 +296,13 @@ mod tests {
     fn encounter() -> World {
         let mut w = World::new(3, 2);
         w.use_catalog_store(halcyon_data::items::StoreSettings::Five);
-        w.entities[0].gold = 25000;
-        w.entities[1].hp = 5000.;
-        w.entities[1].max_hp = 5000.;
+        w.entities.set_gold(0, 25000);
+        {
+            let mut v = w.entities.vitals(1);
+            v.hp = 5000.;
+            v.max_hp = 5000.;
+            w.entities.set_vitals(1, v);
+        }
         w.entities[1].stats.armor = 0.;
         w.entities[1].stats.shield = 0.;
         w
@@ -320,19 +325,19 @@ mod tests {
                 .position(|e| e.kind == Kind::Minion && e.team == 1)
                 .unwrap();
             let id = world.entities[victim].id;
-            let point = world.entities[0].position;
+            let point = world.entities.position(0);
             world.entities[0].type_id = EntityTemplate::Idris.as_raw();
-            world.entities[victim].position = point;
-            world.entities[1].position = point;
+            world.entities.set_position(victim, point);
+            world.entities.set_position(1, point);
             if extra {
-                world.entities[3].position = point;
+                world.entities.set_position(3, point);
             }
             if current {
                 world.command(1, Command::Attack(id)).unwrap();
             }
             let mut events = Vec::new();
             world.basic_hit(1, 0, victim, 100000., DamageSchool::Weapon, &mut events);
-            assert!(world.entities[victim].hp <= 0.);
+            assert!(world.entities.hp(victim) <= 0.);
             assert_eq!(
                 events.contains(&Event::BasicTargetChanged {
                     actor: 1,
@@ -340,7 +345,7 @@ mod tests {
                 }),
                 expected
             );
-            assert_eq!(world.entities[0].attack_target() == Some(2), expected);
+            assert_eq!(world.entities.attack_target(0) == Some(2), expected);
         }
     }
 
@@ -351,23 +356,24 @@ mod tests {
         w.purchase(1, AlternatingCurrent).unwrap();
         w.purchase(1, BarbedNeedle).unwrap();
         w.purchase(1, BookOfEulogies).unwrap();
-        w.entities[0].hp = 100.;
+        w.entities.set_hp(0, 100.);
         let mut events = vec![];
         w.basic_hit(1, 0, 1, 10., DamageSchool::Weapon, &mut events);
-        assert_eq!(w.entities[1].hp, 5000. - 165.);
-        assert!((w.entities[0].hp - 116.5).abs() < 0.001);
+        assert_eq!(w.entities.hp(1), 5000. - 165.);
+        assert!((w.entities.hp(0) - 116.5).abs() < 0.001);
         assert_eq!(w.entities[0].item_stats.armor_pierce, 0.3);
         w.basic_hit(1, 0, 1, 10., DamageSchool::Weapon, &mut events);
-        assert_eq!(w.entities[1].hp, 4835. - 32.5);
-        assert!((w.entities[0].hp - 117.5).abs() < 0.001);
+        assert_eq!(w.entities.hp(1), 4835. - 32.5);
+        assert!((w.entities.hp(0) - 117.5).abs() < 0.001);
         w.tick = 6 * TICK_HZ;
         let barrier_until = w.tick + 20;
         let s = w.entities.status_mut(1);
         s.barrier_until = barrier_until;
         s.barrier = 500.;
+        w.entities.sync_shield_state(1, w.tick);
         w.basic_hit(1, 0, 1, 10., DamageSchool::Weapon, &mut events);
-        assert_eq!(w.entities[1].hp, 4802.5);
-        assert_eq!(w.entities[0].hp, 117.5);
+        assert_eq!(w.entities.hp(1), 4802.5);
+        assert_eq!(w.entities.hp(0), 117.5);
     }
 
     #[test]
@@ -378,10 +384,10 @@ mod tests {
         w.sell_item(1, bow.instance).unwrap();
         assert_eq!(w.entities[0].item_stats.armor_pierce, 0.);
         let monster =
-            w.spawn_with_stats(1, Kind::Minion, w.stats[4], w.entities[0].position, false);
+            w.spawn_with_stats(1, Kind::Minion, w.stats[4], w.entities.position(0), false);
         let j = w.index(monster).unwrap();
-        w.entities[j].hp = 5.;
-        w.entities[0].hp = 100.;
+        w.entities.set_hp(j, 5.);
+        w.entities.set_hp(0, 100.);
         w.entities[0].stats.range = 6.;
         let mut events = vec![];
         w.basic_hit(1, 0, j, 1000., DamageSchool::Weapon, &mut events);
@@ -400,9 +406,10 @@ mod tests {
             w.purchase(1, AlternatingCurrent).unwrap();
             w.entities[0].bot = bot;
             w.entities[0].stats.range = 6.;
-            w.entities[1].position = w.entities[0].position;
-            w.entities[1].position.x += 3.;
-            w.entities[0].order = Command::Attack(2);
+            let mut pos = w.entities.position(0);
+            pos.x += 3.;
+            w.entities.set_position(1, pos);
+            w.entities.set_order(0, Command::Attack(2));
             w.entities[0].item_stats.attack_passives.alternate = true;
             let clock = w.entities.combat_clock_mut(0);
             clock.winding = Some((0, 2));

@@ -1,7 +1,6 @@
 use crate::AbilitySlot;
 use crate::CastTarget;
 use crate::Command;
-use crate::Entity;
 use crate::Event;
 use crate::Kind;
 use crate::Position;
@@ -116,18 +115,19 @@ impl Room<'_> {
                     .is_none_or(|map| map.can_see(f.center, p))
         })
     }
-    pub(crate) fn sigil_order(&self, i: usize, enemy: &Entity) -> Option<Command> {
+    pub(crate) fn sigil_order(&self, i: usize, enemy_idx: usize) -> Option<Command> {
         let e = &self.entities[i];
         self.abilities.sigil.as_ref()?;
+        let enemy_pos = self.entities.position(enemy_idx);
+        let enemy_hp = self.entities.hp(enemy_idx);
         let target = if let Some(f) = self.entities.spells::<Field>().find(|f| f.source == e.id) {
-            if !f.contains(self, enemy.position)
-                || enemy.hp > f.burst && f.charge > 3. * TICK_HZ as f32
+            if !f.contains(self, enemy_pos) || enemy_hp > f.burst && f.charge > 3. * TICK_HZ as f32
             {
                 return None;
             }
             CastTarget::SelfCast
         } else {
-            CastTarget::Point(enemy.position)
+            CastTarget::Point(enemy_pos)
         };
         self.can_cast(i, AbilitySlot::A, target)
             .then_some(Command::Cast {
@@ -147,7 +147,7 @@ impl Room<'_> {
         });
         for j in 0..self.entities.len() {
             let t = &self.entities[j];
-            if t.hp <= 0. || !f.contains(self, t.position) {
+            if self.entities.hp(j) <= 0. || !f.contains(self, self.entities.position(j)) {
                 continue;
             }
             if t.team == f.team && t.kind == Kind::Hero {
@@ -188,11 +188,15 @@ impl crate::combat::persistent_spells::TimedSpell for Field {
         let mut count = 0;
         for j in 0..world.entities.len() {
             let t = &world.entities[j];
-            if t.kind != Kind::Hero || t.hp <= 0. || !self.contains(world, t.position) {
+            let tv = world.entities.vitals(j);
+            if t.kind != Kind::Hero
+                || tv.hp <= 0.
+                || !self.contains(world, world.entities.position(j))
+            {
                 continue;
             }
             if self.team == t.team {
-                if t.hp >= t.max_hp {
+                if tv.hp >= tv.max_hp {
                     continue;
                 }
                 count += 1;
@@ -240,23 +244,27 @@ mod tests {
         w.select_hero(0, "Lyra", d).unwrap();
         w.use_aral_lane().unwrap();
         for idx in 0..w.entities.len().min(6) {
-            let t = &mut w.entities[idx];
-            t.position = Position {
-                x: 35. + idx as f32,
-                y: 0.,
-            };
-            t.hp = 1000.;
-            t.max_hp = 1000.;
-            t.stats.shield = 0.;
+            w.entities.set_position(
+                idx,
+                Position {
+                    x: 35. + idx as f32,
+                    y: 0.,
+                },
+            );
+            let mut vitals = w.entities.vitals(idx);
+            vitals.hp = 1000.;
+            vitals.max_hp = 1000.;
+            w.entities.set_vitals(idx, vitals);
+            w.entities[idx].stats.shield = 0.;
         }
-        w.entities[0].position = Position::default();
-        w.entities[0].skill_points = 1;
-        w.entities[0].energy = 200.;
+        w.entities.set_position(0, Position::default());
+        w.entities.set_skill_points(0, 1);
+        w.entities.set_energy(0, 200.);
         w.entities[0].item_stats.crystal = 20.;
-        w.entities[1].position = Position { x: 9., y: 0. };
-        w.entities[2].position = Position { x: 8., y: 0. };
-        w.entities[2].hp = 500.;
-        let point = w.entities[1].position;
+        w.entities.set_position(1, Position { x: 9., y: 0. });
+        w.entities.set_position(2, Position { x: 8., y: 0. });
+        w.entities.set_hp(2, 500.);
+        let point = w.entities.position(1);
         let cast = Command::Cast {
             slot: AbilitySlot::A,
             target: CastTarget::Point(point),
@@ -274,28 +282,28 @@ mod tests {
         w.advance_cast(0, &mut events);
         assert!(w.sigil_sight(0, point));
         assert!(!w.sigil_sight(1, point));
-        assert_eq!(w.entities[0].energy, 120.);
+        assert_eq!(w.entities.energy(0), 120.);
         assert!(w.command(1, cast).is_err());
         let cooldown = w.entities.cooldown(0)[0];
         for t in 5..=24 {
             w.tick = t;
             w.advance_spell_family::<Field>(&mut events);
         }
-        assert_eq!(w.entities[1].hp, 925.);
-        assert_eq!(w.entities[2].hp, 525.);
+        assert_eq!(w.entities.hp(1), 925.);
+        assert_eq!(w.entities.hp(2), 525.);
         assert_eq!(w.entities.spells::<Field>().next().unwrap().charge, 80.);
         let minion = w.spawn(1, Kind::Minion, 4, point, false);
         let mi = w.index(minion).unwrap();
         w.entities[mi].stats.shield = 0.;
-        let hp = w.entities[mi].hp;
+        let hp = w.entities.hp(mi);
         w.command(1, again).unwrap();
         w.tick = 25;
         w.advance_cast(0, &mut events);
-        assert_eq!(w.entities[1].hp, 833.);
-        assert_eq!(w.entities[2].hp, 555.);
-        assert_eq!(w.entities[mi].hp, hp - 46.);
+        assert_eq!(w.entities.hp(1), 833.);
+        assert_eq!(w.entities.hp(2), 555.);
+        assert_eq!(w.entities.hp(mi), hp - 46.);
         assert_eq!(w.entities.cooldown(0)[0], cooldown);
-        assert_eq!(w.entities[0].energy, 120.);
+        assert_eq!(w.entities.energy(0), 120.);
         assert!(w.entities.spells::<Field>().next().is_none());
         assert!(!w.sigil_sight(0, point));
         assert!(w.command(1, again).is_err());

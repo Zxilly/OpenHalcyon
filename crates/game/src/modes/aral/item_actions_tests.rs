@@ -72,7 +72,7 @@ fn authoritative_cam_and_trap_choose_distinct_witness_prefixes() {
     world.use_six_human_roster().unwrap();
     world.use_aral_lane().unwrap();
     let trap = world.purchase(1, BasicItem::ScoutTrap).unwrap().granted;
-    let here = world.entities[0].position;
+    let here = world.entities.position(0);
     for (command, expected) in [
         (
             Command::DeployVisionTotem {
@@ -315,7 +315,7 @@ async fn publish_aral_items_delivers_ch1_sales_reflex_infusions_and_cooldowns() 
         visible.insert(seat7_id);
     }
     for seat_idx in [0usize, 1, 6] {
-        room.world.entities[seat_idx].gold = 50_000;
+        room.world.entities.set_gold(seat_idx, 50_000);
     }
     let inf = room
         .world

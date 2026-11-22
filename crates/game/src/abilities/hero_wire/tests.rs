@@ -68,19 +68,24 @@ fn setup_5v5_room_with_two_peers(
         room.world.entities[5].type_id = enemy_type_id;
 
         for idx in 0..room.world.entities.len() {
-            let e = &mut room.world.entities[idx];
-            if e.kind == Kind::Hero {
-                e.level = 12;
-                e.skill_points = 12;
-                e.hp = 3000.0;
-                e.max_hp = 3000.0;
-                e.energy = 2000.0;
-                e.max_energy = 2000.0;
+            if room.world.entities[idx].kind == Kind::Hero {
+                room.world.entities.set_level(idx, 12);
+                room.world.entities.set_skill_points(idx, 12);
+                room.world.entities.set_hp(idx, 3000.0);
+                room.world.entities.set_max_hp(idx, 3000.0);
+                room.world.entities.set_energy(idx, 2000.0);
+                room.world.entities.set_max_energy(idx, 2000.0);
             }
         }
-        room.world.entities[0].position = Position { x: 10.0, y: 0.0 };
-        room.world.entities[1].position = Position { x: 12.0, y: 0.0 };
-        room.world.entities[5].position = Position { x: 13.0, y: 0.0 };
+        room.world
+            .entities
+            .set_position(0, Position { x: 10.0, y: 0.0 });
+        room.world
+            .entities
+            .set_position(1, Position { x: 12.0, y: 0.0 });
+        room.world
+            .entities
+            .set_position(5, Position { x: 13.0, y: 0.0 });
 
         let caster_id = room.world.entities[0].id;
         let ally_id = room.world.entities[1].id;
@@ -92,7 +97,7 @@ fn setup_5v5_room_with_two_peers(
         }
         let mut decls = Vec::with_capacity(3);
         for idx in [0usize, 1, 5] {
-            let raw = messages::spawn(&room.world.entities[idx], &room.picks, None);
+            let raw = messages::spawn(room.world.entities.view(idx), &room.picks, None);
             let mut body = halcyon_protocol::HeroSpawnBody::read_body(&raw.body).unwrap();
             body.slot = 16 + idx as u8;
             decls.push(body.encode());
@@ -198,8 +203,8 @@ async fn all_57_playable_heroes_emit_authentic_typed_wire_packets_for_abc() {
                 u32::from(wire_id(room.world.entities[1].id)),
                 room.world.entities[5].id,
                 u32::from(wire_id(room.world.entities[5].id)),
-                room.world.entities[0].position,
-                room.world.entities[5].position,
+                room.world.entities.position(0),
+                room.world.entities.position(5),
             )
         };
 
@@ -250,8 +255,10 @@ async fn all_57_playable_heroes_emit_authentic_typed_wire_packets_for_abc() {
                 }
                 for _ in 0..25 {
                     let mut room = shared.lock().unwrap();
-                    room.world.entities[5].hp = 3000.0;
-                    room.world.entities[5].position = Position { x: 13.0, y: 0.0 };
+                    room.world.entities.set_hp(5, 3000.0);
+                    room.world
+                        .entities
+                        .set_position(5, Position { x: 13.0, y: 0.0 });
                     room.tick();
                 }
                 let _ = drain_deliveries(&mut rx0);
@@ -279,11 +286,15 @@ async fn all_57_playable_heroes_emit_authentic_typed_wire_packets_for_abc() {
             }
             {
                 let mut room = shared.lock().unwrap();
-                room.world.entities[0].hp = 3000.0;
-                room.world.entities[0].energy = 2000.0;
-                room.world.entities[0].position = Position { x: 10.0, y: 0.0 };
-                room.world.entities[5].hp = 3000.0;
-                room.world.entities[5].position = Position { x: 13.0, y: 0.0 };
+                room.world.entities.set_hp(0, 3000.0);
+                room.world.entities.set_energy(0, 2000.0);
+                room.world
+                    .entities
+                    .set_position(0, Position { x: 10.0, y: 0.0 });
+                room.world.entities.set_hp(5, 3000.0);
+                room.world
+                    .entities
+                    .set_position(5, Position { x: 13.0, y: 0.0 });
                 let (req, _) = cast_request_for_slot(
                     type_id, slot, enemy_wire, ally_wire, caster_pos, enemy_pos,
                 );
@@ -526,7 +537,11 @@ async fn projectiles_delayed_blasts_and_ardan_gauntlet_ring_complete_full_lifecy
     {
         let mut room = shared.lock().unwrap();
         let ardan_id = room.world.entities[0].id;
-        room.world.entities[0].ability_ranks[2] = 1;
+        {
+            let mut ranks = room.world.entities.ability_ranks(0);
+            ranks[2] = 1;
+            room.world.entities.set_ability_ranks(0, ranks);
+        }
         catalog::publish_event(
             &mut room,
             &Event::Cast {
@@ -578,7 +593,11 @@ async fn projectiles_delayed_blasts_and_ardan_gauntlet_ring_complete_full_lifecy
     {
         let mut room = baron_shared.lock().unwrap();
         let baron_id = room.world.entities[0].id;
-        room.world.entities[0].ability_ranks[0] = 5;
+        {
+            let mut ranks = room.world.entities.ability_ranks(0);
+            ranks[0] = 5;
+            room.world.entities.set_ability_ranks(0, ranks);
+        }
         catalog::publish_event(
             &mut room,
             &Event::Cast {
@@ -614,7 +633,11 @@ async fn projectiles_delayed_blasts_and_ardan_gauntlet_ring_complete_full_lifecy
         let mut room = glaive_shared.lock().unwrap();
         let gid = room.world.entities[0].id;
         let eid = room.world.entities[5].id;
-        room.world.entities[0].ability_ranks[0] = 5;
+        {
+            let mut ranks = room.world.entities.ability_ranks(0);
+            ranks[0] = 5;
+            room.world.entities.set_ability_ranks(0, ranks);
+        }
         let events = [
             Event::Cast {
                 source: gid,
@@ -765,7 +788,11 @@ async fn malene_dual_form_grace_resets_recasts_and_buff_timeouts_emit_typed_fram
         let mut room = grace_room.lock().unwrap();
         let gid = room.world.entities[0].id;
         let aid = room.world.entities[1].id;
-        room.world.entities[0].ability_ranks[2] = 1;
+        {
+            let mut ranks = room.world.entities.ability_ranks(0);
+            ranks[2] = 1;
+            room.world.entities.set_ability_ranks(0, ranks);
+        }
         catalog::publish_event(
             &mut room,
             &Event::Cast {
@@ -794,7 +821,11 @@ async fn malene_dual_form_grace_resets_recasts_and_buff_timeouts_emit_typed_fram
     {
         let mut room = anka_room.lock().unwrap();
         let aid = room.world.entities[0].id;
-        room.world.entities[0].ability_ranks[0] = 5;
+        {
+            let mut ranks = room.world.entities.ability_ranks(0);
+            ranks[0] = 5;
+            room.world.entities.set_ability_ranks(0, ranks);
+        }
         catalog::publish_event(
             &mut room,
             &Event::Cast {
@@ -835,7 +866,11 @@ async fn malene_dual_form_grace_resets_recasts_and_buff_timeouts_emit_typed_fram
     {
         let mut room = ringo_room.lock().unwrap();
         let rid = room.world.entities[0].id;
-        room.world.entities[0].ability_ranks[1] = 1;
+        {
+            let mut ranks = room.world.entities.ability_ranks(0);
+            ranks[1] = 1;
+            room.world.entities.set_ability_ranks(0, ranks);
+        }
         catalog::publish_event(
             &mut room,
             &Event::Cast {
@@ -871,7 +906,11 @@ async fn malene_dual_form_grace_resets_recasts_and_buff_timeouts_emit_typed_fram
         let mut room = amael_room.lock().unwrap();
         let aid = room.world.entities[0].id;
         let eid = room.world.entities[5].id;
-        room.world.entities[0].ability_ranks[2] = 1;
+        {
+            let mut ranks = room.world.entities.ability_ranks(0);
+            ranks[2] = 1;
+            room.world.entities.set_ability_ranks(0, ranks);
+        }
         crate::abilities::publish(
             &mut room,
             &[
@@ -916,7 +955,11 @@ async fn unknown_witness_viewer_does_not_receive_projectiles_or_zones() {
         {
             let mut room = shared.lock().unwrap();
             let cid = room.world.entities[0].id;
-            room.world.entities[0].ability_ranks[0] = 1;
+            {
+                let mut ranks = room.world.entities.ability_ranks(0);
+                ranks[0] = 1;
+                room.world.entities.set_ability_ranks(0, ranks);
+            }
             // Wipe witness seat 1's scene view so it does not know caster 1500.
             room.scene_views[1] = crate::replication::slots::tower_aggro::View::default();
             catalog::publish_event(
@@ -956,13 +999,17 @@ async fn pfx_hashes_are_genuine_cff0_and_yaw_rad_matches_aim_heading() {
     let (shared, mut rx0, _rx1, _rx5) = setup_5v5_room_with_two_peers(243, 244, 257);
     let expected_yaw = {
         let mut room = shared.lock().unwrap();
-        let origin = room.world.entities[0].position;
+        let origin = room.world.entities.position(0);
         let aim = Position {
             x: origin.x + 3.0,
             y: origin.y + 4.0,
         };
         let cid = room.world.entities[0].id;
-        room.world.entities[0].ability_ranks[0] = 1;
+        {
+            let mut ranks = room.world.entities.ability_ranks(0);
+            ranks[0] = 1;
+            room.world.entities.set_ability_ranks(0, ranks);
+        }
         catalog::publish_event(
             &mut room,
             &Event::Cast {
@@ -1026,7 +1073,11 @@ async fn pfx_hashes_are_genuine_cff0_and_yaw_rad_matches_aim_heading() {
     {
         let mut room = s_room.lock().unwrap();
         let sid = room.world.entities[0].id;
-        room.world.entities[0].ability_ranks[0] = 1;
+        {
+            let mut ranks = room.world.entities.ability_ranks(0);
+            ranks[0] = 1;
+            room.world.entities.set_ability_ranks(0, ranks);
+        }
         catalog::publish_event(
             &mut room,
             &Event::Cast {

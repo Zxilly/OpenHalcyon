@@ -65,7 +65,7 @@ pub(crate) fn submit(room: &mut Room, seat: usize, message: LiveFields<'_>) -> B
     {
         return Vec::new();
     }
-    let sender = &room.world.entities[seat];
+    let sender = room.world.entities.view(seat);
     let actor = u32::from(wire_id(sender.id));
     let team = sender.team;
     let (message, target, everyone) = match message {
@@ -122,15 +122,17 @@ fn check_ping(
     let actor = room
         .world
         .entities
-        .iter()
+        .iter_views()
         .find(|e| u32::from(wire_id(e.id)) == target)?;
-    if actor.hp <= 0. || !room.scene_views[seat].knows(actor.id) || !room.world.visible(team, actor)
+    if actor.hp() <= 0.
+        || !room.scene_views[seat].knows(actor.id)
+        || !room.world.visible(team, &actor)
     {
         return None;
     }
     // A forged position never controls the location of a targeted ping.
-    ping.position[0] = actor.position.x;
-    ping.position[2] = actor.position.y;
+    ping.position[0] = actor.position().x;
+    ping.position[2] = actor.position().y;
     Some((ping, Some(actor.id)))
 }
 
@@ -175,7 +177,7 @@ mod tests {
         let shared = rooms.room(id).unwrap();
         let mut room = shared.lock().unwrap();
         let mut streams = Vec::new();
-        let mut sender_spawn = messages::spawn(&room.world.entities[0], &room.picks, None);
+        let mut sender_spawn = messages::spawn(room.world.entities.view(0), &room.picks, None);
         sender_spawn.body[745] = 16;
         for i in 0..3 {
             let (tx, rx) = mpsc::channel(8);
@@ -184,7 +186,7 @@ mod tests {
                 generation: 1,
                 stalled: watch::channel(false).0,
             });
-            let mut own_spawn = messages::spawn(&room.world.entities[i], &room.picks, None);
+            let mut own_spawn = messages::spawn(room.world.entities.view(i), &room.picks, None);
             own_spawn.body[745] = 16 + i as u8;
             room.scene_views[i].declarations(std::slice::from_ref(&sender_spawn));
             room.scene_views[i].declarations(std::slice::from_ref(&own_spawn));
@@ -229,11 +231,11 @@ mod tests {
         assert!(room.receive(0, 0, ping.message()).unwrap().is_empty());
         assert!(streams.iter_mut().all(|stream| stream.try_recv().is_err()));
         room.seats[0].last_hud = None;
-        let mut teammate = messages::spawn(&room.world.entities[1], &room.picks, None);
+        let mut teammate = messages::spawn(room.world.entities.view(1), &room.picks, None);
         teammate.body[745] = 17;
         room.scene_views[0].declarations(&[teammate]);
         ping.target = Some(1501);
-        let authoritative = room.world.entities[1].position;
+        let authoritative = room.world.entities.position(1);
         let mut canonical = ping;
         canonical.position[0] = authoritative.x;
         canonical.position[2] = authoritative.y;

@@ -82,24 +82,36 @@ impl Shop {
         }]
     }
 }
-pub(crate) fn update(hero: &mut Entity, tick: u64, shop: &Shop, events: &mut Vec<Event>) {
+pub(crate) fn needs_update(hero: &Entity, level: u8, tick: u64) -> bool {
+    hero.item_stats
+        .infusion
+        .is_some_and(|active| active.until <= tick || active.level != level)
+}
+
+pub(crate) fn update(
+    hero: &mut Entity,
+    hero_level: u8,
+    tick: u64,
+    shop: &Shop,
+    events: &mut Vec<Event>,
+) {
     let Some(active) = hero.item_stats.infusion else {
         return;
     };
-    if active.until > tick && active.level == hero.level {
+    if active.until > tick && active.level == hero_level {
         return;
     }
     let rule = shop.infusion(active.kind).expect("active rule");
     rule.change(hero, active.kind, active.level, -1.);
     hero.item_stats.infusion = if active.until > tick {
-        rule.change(hero, active.kind, hero.level, 1.);
+        rule.change(hero, active.kind, hero_level, 1.);
         events.push(Event::InfusionLevel {
             actor: hero.id,
             effect: active.effect,
-            level: hero.level,
+            level: hero_level,
         });
         Some(Active {
-            level: hero.level,
+            level: hero_level,
             ..active
         })
     } else {
@@ -118,6 +130,7 @@ impl Room<'_> {
         ) {
             return Err("items silenced");
         }
+        let hero_level = self.entities.level(index);
         let hero = &mut self.entities[index];
         let pos = hero
             .inventory
@@ -144,13 +157,13 @@ impl Room<'_> {
                 .expect("active rule")
                 .change(hero, old.kind, old.level, -1.);
         }
-        rule.change(hero, held.kind, hero.level, 1.);
+        rule.change(hero, held.kind, hero_level, 1.);
         self.state.pending_item_events.push(Event::InfusionApplied {
             actor: hero.id,
             item: instance,
             effect,
             kind: held.kind,
-            level: hero.level,
+            level: hero_level,
             duration_ticks: rule.duration,
         });
         if let Some(old) = hero
@@ -168,7 +181,7 @@ impl Room<'_> {
         hero.item_stats.infusion = Some(Active {
             effect,
             kind: held.kind,
-            level: hero.level,
+            level: hero_level,
             until: self.state.tick.saturating_add(rule.duration),
         });
         Ok(())
@@ -183,7 +196,7 @@ mod tests {
     #[test]
     fn purchase_consume_refresh_replace_level_and_expire() {
         let mut world = World::new(4, 2);
-        world.entities[0].gold = 5000;
+        world.entities.set_gold(0, 5000);
         let base = world.entities[0].stats.weapon;
         let armor = world.entities[0].stats.armor;
         let buy = |world: &mut World, item| world.purchase(1, item).unwrap().granted.instance;
@@ -205,7 +218,7 @@ mod tests {
         assert_eq!(world.entities[0].item_stats.crystal, 30.);
         assert_eq!(world.entities[0].stats.armor, armor + 10.);
         let effect = world.entities[0].item_stats.infusion.unwrap().effect;
-        world.entities[0].level = 12;
+        world.entities.set_level(0, 12);
         let events = world.step();
         assert_eq!(
             events

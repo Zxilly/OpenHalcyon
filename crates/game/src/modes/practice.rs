@@ -200,9 +200,9 @@ impl PracticeState {
         if !self.initialized {
             self.opening_gold = world
                 .entities
-                .iter()
+                .iter_views()
                 .find(|e| e.kind == Kind::Hero)
-                .map_or(DEFAULT_OPENING_GOLD, |e| e.gold);
+                .map_or(DEFAULT_OPENING_GOLD, |e| e.gold());
             self.initialized = true;
         }
     }
@@ -240,7 +240,7 @@ impl PracticeState {
 fn clear_all_hero_cooldowns(world: &mut World) {
     let hero_ids: Vec<u32> = world
         .entities
-        .iter()
+        .iter_views()
         .filter(|e| e.kind == Kind::Hero)
         .map(|e| e.id)
         .collect();
@@ -263,7 +263,7 @@ pub(crate) fn execute(
     let actor_id = room
         .world
         .entities
-        .get(seat)
+        .get_view(seat)
         .filter(|e| e.kind == Kind::Hero)
         .map(|e| e.id)
         .ok_or("missing hero entity for seat")?;
@@ -353,7 +353,7 @@ pub(crate) fn execute(
         }
     }
 
-    let hero = &room.world.entities[seat];
+    let hero = room.world.entities.view(seat);
     let tick = room.world.tick;
     let dummies = room
         .practice
@@ -363,9 +363,9 @@ pub(crate) fn execute(
         .collect();
 
     Ok(PracticeOutcome {
-        gold: hero.gold,
-        level: hero.level,
-        skill_points: hero.skill_points,
+        gold: hero.gold(),
+        level: hero.level(),
+        skill_points: hero.skill_points(),
         zero_cooldowns: room.practice.zero_cooldowns,
         minions_paused: room.practice.minions_paused,
         spawned_ids,
@@ -473,7 +473,7 @@ mod tests {
         assert_eq!(room.world.actor_cooldowns(actor_id).unwrap(), [0, 0, 0]);
 
         // Spawn targetable dummy in attack range, attack it, verify live DPS snapshot & cleanup.
-        let hero_pos = room.world.entities[0].position;
+        let hero_pos = room.world.entities.position(0);
         let dummy_res = execute(
             room,
             0,
@@ -498,7 +498,7 @@ mod tests {
 
         execute(&mut r, 0, PracticeCommand::ClearDummies).unwrap();
         assert!(r.practice.dummies.is_empty());
-        assert!(!r.world.entities.iter().any(|e| e.id == dummy_id));
+        assert!(!r.world.entities.iter_views().any(|e| e.id == dummy_id));
 
         // Minion wave toggle & immediate wave spawn.
         let min_out = execute(&mut r, 0, PracticeCommand::ToggleMinions).unwrap();
@@ -517,7 +517,7 @@ mod tests {
             assert!(
                 r.world
                     .entities
-                    .iter()
+                    .iter_views()
                     .any(|e| e.id == boss_out.spawned_ids[0])
             );
         }
@@ -547,11 +547,11 @@ mod tests {
             assert_eq!(err, "practice sandbox commands require a practice queue");
 
             // Wire RequestLevelLogicEvent(1) must NOT grant practice gold in non-practice rooms.
-            let before_gold = r.world.entities[0].gold;
+            let before_gold = r.world.entities.gold(0);
             let body = 1u32.to_be_bytes().to_vec();
             let msg = halcyon_protocol::Message::known(Opcode::RequestLevelLogicEvent, body);
             let _ = r.receive(0, 1, msg);
-            assert_eq!(r.world.entities[0].gold, before_gold);
+            assert_eq!(r.world.entities.gold(0), before_gold);
         }
     }
 
@@ -569,9 +569,9 @@ mod tests {
         };
 
         send_logic(&mut r, PracticeLogicEvent::AddGold);
-        assert_eq!(r.world.entities[0].gold, 1000);
+        assert_eq!(r.world.entities.gold(0), 1000);
         send_logic(&mut r, PracticeLogicEvent::MaxLevel);
-        assert_eq!(r.world.entities[0].level, 12);
+        assert_eq!(r.world.entities.level(0), 12);
         send_logic(&mut r, PracticeLogicEvent::ToggleZeroCooldowns);
         assert!(r.practice.zero_cooldowns);
         send_logic(&mut r, PracticeLogicEvent::SpawnDummy);
@@ -582,7 +582,7 @@ mod tests {
         send_logic(&mut r, PracticeLogicEvent::SpawnBlackclaw);
         send_logic(&mut r, PracticeLogicEvent::SpawnKraken);
         send_logic(&mut r, PracticeLogicEvent::ResetMatch);
-        assert_eq!(r.world.entities[0].level, 1);
+        assert_eq!(r.world.entities.level(0), 1);
     }
 
     #[tokio::test]

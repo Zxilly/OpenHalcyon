@@ -195,9 +195,11 @@ impl Room<'_> {
         }
         for idx in 0..self.entities.len() {
             let e = &self.entities[idx];
-            if e.team != team && e.hp > 0. && e.position.dist(center) <= radius {
-                let s = self.entities.status_mut(idx);
-                s.reveal_until = s.reveal_until.max(until);
+            if e.team != team
+                && self.entities.hp(idx) > 0.
+                && self.entities.position(idx).dist(center) <= radius
+            {
+                self.apply_true_sight_reveal(idx, until);
             }
         }
     }
@@ -243,13 +245,14 @@ impl Room<'_> {
     ) -> Result<(), &'static str> {
         if self.vision_device_ids.len() >= 256
             || self.entities[i].kind != Kind::Hero
-            || self.entities[i].hp <= 0.
+            || self.entities.hp(i) <= 0.
         {
             return Err("vision deployment unavailable");
         }
         if crate::items::actives::is_item_silenced(self.entities.item_runtime(i), self.state.tick) {
             return Err("items silenced");
         }
+        let hero_pos = self.entities.position(i);
         let hero = &self.entities[i];
         let active_rules = self.shop.effect_rules.active;
         let (kind, point) = if let Some(p) = point {
@@ -303,17 +306,17 @@ impl Room<'_> {
                 self.layout.walkable(p)
             };
             if !walkable
-                || hero.position.dist(p) > self.shop.vision.reach
+                || hero_pos.dist(p) > self.shop.vision.reach
                 || self
                     .native_navigation
                     .as_ref()
-                    .is_some_and(|nav| !nav.can_see(hero.position, p))
+                    .is_some_and(|nav| !nav.can_see(hero_pos, p))
             {
                 return Err("outside placement range");
             }
             (VisionDeviceKind::ScoutCam, p)
         } else {
-            (VisionDeviceKind::ScoutTrap, hero.position)
+            (VisionDeviceKind::ScoutTrap, hero_pos)
         };
         let bonus_charges = if hero.has_item(BasicItem::SuperScout2000) {
             active_rules.super_scout_bonus_charges
@@ -419,6 +422,7 @@ impl Room<'_> {
     }
     pub(crate) fn hit_device(&mut self, i: usize, id: u32) -> Result<(), &'static str> {
         let e = &self.entities[i];
+        let e_pos = self.entities.position(i);
         let Some((j, v)) = self
             .vision_devices()
             .copied()
@@ -434,7 +438,7 @@ impl Room<'_> {
         if v.kind != VisionDeviceKind::ScoutCam
             || v.team == e.team
             || !revealed
-            || e.position.dist(v.point) > e.stats.range
+            || e_pos.dist(v.point) > e.stats.range
             || !self.sees_position(e.team, v.point)
             || self.entities.status(i).stun_until > self.tick
             || clock.winding.is_some()
@@ -473,21 +477,27 @@ impl Room<'_> {
             .vision_device_ids
             .retain(|id| ecs.get::<VisionDevice>(*id).is_some());
         let detonated = std::mem::take(&mut *detonations.lock().unwrap());
+        if !detonated.is_empty() {
+            let tick = self.tick;
+            for j in 0..self.entities.len() {
+                self.entities.sync_visibility_flags(j, tick);
+            }
+        }
         let blast = self.shop.vision.blast;
         let rules = self.shop.effect_rules.active;
         let mut trap_events = Vec::new();
         for trap in detonated {
             let level = self
                 .index(trap.owner)
-                .map_or(1, |idx| self.entities[idx].level);
+                .map_or(1, |idx| self.entities.level(idx));
             let raw = rules.trap_damage_base
                 + rules.trap_damage_per_level * f32::from(level.saturating_sub(1));
             for j in 0..self.entities.len() {
                 let target = &self.entities[j];
                 if target.kind != Kind::Hero
-                    || target.hp <= 0.
+                    || self.entities.hp(j) <= 0.
                     || target.team == trap.team
-                    || target.position.dist(trap.point) > blast
+                    || self.entities.position(j).dist(trap.point) > blast
                 {
                     continue;
                 }
@@ -518,7 +528,12 @@ type DetonationLog = std::sync::Arc<std::sync::Mutex<Vec<DetonatedTrap>>>;
 fn step_devices(
     In((tick, rules, detonations)): In<(u64, Rules, DetonationLog)>,
     mut devices: Query<(Handle, &mut VisionDevice)>,
-    mut actors: Query<(&Entity, &mut crate::ecs::components::ActorAbilityRuntime)>,
+    mut actors: Query<(
+        &Entity,
+        &crate::ecs::components::ActorTransform,
+        &crate::ecs::components::ActorVitals,
+        &mut crate::ecs::components::ActorAbilityRuntime,
+    )>,
     mut commands: Commands,
 ) {
     for (handle, mut device) in &mut devices {
@@ -535,16 +550,21 @@ fn step_devices(
                 }
             }
             VisionDeviceKind::ScoutTrap => {
-                let in_range = |actor: &Entity, radius| {
+                let in_range = |actor: &Entity,
+                                tf: &crate::ecs::components::ActorTransform,
+                                vitals: &crate::ecs::components::ActorVitals,
+                                radius| {
                     actor.kind == Kind::Hero
-                        && actor.hp > 0.
+                        && vitals.hp > 0.
                         && actor.team != device.team
-                        && actor.position.dist(device.point) <= radius
+                        && tf.position.dist(device.point) <= radius
                 };
                 if let Some(due) = device.detonate {
                     if tick >= due {
-                        for (actor, mut rt) in &mut actors {
-                            if in_range(actor, rules.blast) && !rt.status.blocks_debuffs(tick) {
+                        for (actor, tf, vitals, mut rt) in &mut actors {
+                            if in_range(actor, tf, vitals, rules.blast)
+                                && !rt.status.blocks_debuffs(tick)
+                            {
                                 rt.status.reveal_until =
                                     rt.status.reveal_until.max(tick + rules.reveal);
                             }
@@ -559,7 +579,7 @@ fn step_devices(
                 } else if tick >= device.born + rules.arm
                     && actors
                         .iter()
-                        .any(|(actor, _)| in_range(actor, rules.trigger))
+                        .any(|(actor, tf, vitals, _)| in_range(actor, tf, vitals, rules.trigger))
                 {
                     device.detonate = Some(tick + rules.detonate);
                 }
@@ -583,7 +603,7 @@ mod tests {
     fn totem_owns_charges_and_lifetime_and_grants_only_team_vision() {
         let mut w = aral();
         let p = Position { x: 0., y: 10. };
-        w.entities[0].position = p;
+        w.entities.set_position(0, p);
         let deploy = Command::DeployVisionTotem {
             instance: 2001,
             point: p,
@@ -615,13 +635,13 @@ mod tests {
             w.vision_devices().next().unwrap().id,
             w.vision_devices().nth(1).unwrap().id
         );
-        w.entities[0].position = Position { x: -88., y: 10. };
+        w.entities.set_position(0, Position { x: -88., y: 10. });
         assert!(w.device_sight(0, p));
         assert!(!w.device_sight(1, p));
         w.tick = 150 * TICK_HZ;
         w.advance_devices();
         assert!(!w.device_sight(0, p));
-        w.entities[0].position = p;
+        w.entities.set_position(0, p);
         assert!(w.command(1, deploy).is_err());
         w.tick = 180 * TICK_HZ;
         w.command(1, deploy).unwrap();
@@ -630,7 +650,7 @@ mod tests {
     #[test]
     fn visible_camera_takes_five_enemy_hits_and_rejects_hits_after_stealth() {
         let mut w = aral();
-        let point = w.entities[0].position;
+        let point = w.entities.position(0);
         let deploy = Command::DeployVisionTotem {
             instance: 2001,
             point,
@@ -646,7 +666,7 @@ mod tests {
             .collect();
         for &enemy in &enemies {
             let i = w.index(enemy).unwrap();
-            w.entities[i].position = point;
+            w.entities.set_position(i, point);
             w.command(enemy, Command::HitScoutCam { device }).unwrap();
             assert!(w.command(enemy, Command::HitScoutCam { device }).is_err());
         }
@@ -674,13 +694,13 @@ mod tests {
         w.command(1, deploy).unwrap();
         assert!(w.command(1, deploy).is_err());
         assert!(w.entities[0].inventory.is_empty());
-        let p = w.entities[0].position;
+        let p = w.entities.position(0);
         let enemy = w
             .entities
             .iter()
             .position(|e| e.kind == Kind::Hero && e.team == 1)
             .unwrap();
-        w.entities[enemy].position = p;
+        w.entities.set_position(enemy, p);
         w.tick = 39;
         w.advance_devices();
         assert_eq!(w.vision_devices().next().unwrap().detonate, None);
@@ -701,12 +721,12 @@ mod tests {
         w.use_sovereigns_rise_5v5(None).unwrap();
         w.use_catalog_store(halcyon_data::items::StoreSettings::Five);
         for seat in 0..10 {
-            w.entities[seat].gold = 10_000;
+            w.entities.set_gold(seat, 10_000);
         }
 
         // Seat 8 (index 8 >= 6) deploys native VisionTotem (2001) at pit/river within reach.
         let p8 = Position { x: 2.0, y: 20.0 };
-        w.entities[8].position = p8;
+        w.entities.set_position(8, p8);
         let deploy_p8 = Position { x: 6.0, y: 20.0 };
         w.command(
             w.entities[8].id,
@@ -753,7 +773,7 @@ mod tests {
         // Seat 9 buys ScoutPak at base, granting +1 max charge and activating ScoutCam directly.
         let id9 = w.entities[9].id;
         let pak = w.purchase(id9, BasicItem::ScoutPak).unwrap().granted;
-        w.entities[9].position = Position { x: -10.0, y: 20.0 };
+        w.entities.set_position(9, Position { x: -10.0, y: 20.0 });
         for offset in [1.0, 2.0, 3.0] {
             let pt = Position {
                 x: -10.0 + offset,

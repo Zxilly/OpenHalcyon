@@ -851,7 +851,8 @@ impl Room<'_> {
             };
             clamp01(raw * mult)
         };
-        let hp_ratio = (hero.hp / hero.max_hp.max(1.0)).clamp(0.0, 1.0);
+        let hero_vitals = self.entities.vitals(caster);
+        let hp_ratio = (hero_vitals.hp / hero_vitals.max_hp.max(1.0)).clamp(0.0, 1.0);
         let missing_hp = 1.0 - hp_ratio;
         let ally_missing = 1.0 - threat.lowest_ally_hp_ratio;
         let hero_status = self.entities.status(caster);
@@ -1341,7 +1342,7 @@ mod tests {
             cooldown: 3000,
         });
         w.entities[0].bot = true;
-        w.entities[0].gold = 10_000;
+        w.entities.set_gold(0, 10_000);
         w.purchase(1, BasicItem::ReflexBlock).unwrap();
         w.purchase(1, BasicItem::SprintBoots).unwrap();
         for (offset, kind) in [
@@ -1358,9 +1359,9 @@ mod tests {
                 instance: 50_000 + offset as u32,
             });
         }
-        w.entities[0].hp = w.entities[0].max_hp * 0.25;
+        w.entities.set_hp(0, w.entities.max_hp(0) * 0.25);
         w.entities.status_mut(0).slow_until = w.tick + 10;
-        w.entities[1].position = w.entities[0].position;
+        w.entities.set_position(1, w.entities.position(0));
 
         let threat = ThreatAssessment {
             nearby_enemy_heroes: 2,

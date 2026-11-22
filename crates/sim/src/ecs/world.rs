@@ -1,5 +1,8 @@
 use super::actors::Actors;
-use super::components::ActorDeltaBatch;
+use super::components::{
+    ActorDeltaBatch, ActorIdentity, ActorNavigation, ActorProgression, ActorTransform,
+    ActorVisibilityState, ActorVitals, LaneStep,
+};
 use super::rules::{Layout, WorldRules};
 use super::score::{DamageSchool, PlayerScore, TeamScore};
 use crate::combat::{AbilityBook, AbilitySlot, CastTarget, SpellEffect};
@@ -8,6 +11,7 @@ use crate::items::actives::ItemTarget;
 use crate::items::aral_inventory::AralInventory;
 use crate::items::shop::{BasicItem, HeldItem, ItemSale, ItemStats, Purchase};
 use crate::items::vision_devices::VisionDevice;
+use bevy_ecs::change_detection::DetectChangesMut;
 use halcyon_data::{EntityTemplate, GameData, RULES_VERSION, Unit};
 use serde::{Deserialize, Serialize};
 
@@ -505,32 +509,13 @@ pub struct Entity {
     pub team: u8,
     pub kind: Kind,
     pub type_id: u16,
-    pub position: Position,
-    pub hp: f32,
-    pub max_hp: f32,
-    pub gold: u32,
     pub bot: bool,
-    pub energy: f32,
-    pub max_energy: f32,
-    pub level: u8,
-    pub xp: f32,
-    pub skill_points: u8,
     pub inventory: Vec<HeldItem>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub aral_inventory: Option<Box<AralInventory>>,
     pub item_stats: ItemStats,
-    pub ability_ranks: [u8; 3],
-    // Last waypoint actually stepped toward by this lane minion. A pursued
-    // actor is retained so network projections can filter its position by sight.
-    #[serde(skip)]
-    pub(crate) lane_step: Option<(Position, Option<u32>)>,
-    /// Solo side-lane assignment (-1, 0 mid, +1).
-    #[serde(skip)]
-    pub solo_side: i8,
     #[serde(skip)]
     pub(crate) stats: Stats,
-    #[serde(skip)]
-    pub(crate) order: Command,
 }
 /// An owned room at the host boundary. Fixed-tick systems borrow the same actors and state.
 pub type World = Room<'static>;
@@ -584,18 +569,9 @@ pub struct RoomState {
     pub(crate) team_scores: [TeamScore; 2],
     pub(crate) rally: [Option<Position>; 2],
     pub(crate) actor_deltas: ActorDeltaBatch,
+    pub(crate) true_sight_active: bool,
 }
 impl Entity {
-    pub fn lane_step(&self) -> Option<(Position, Option<u32>)> {
-        self.lane_step
-    }
-    pub fn attack_target(&self) -> Option<u32> {
-        match self.order {
-            Command::Attack(target) if self.hp > 0. => Some(target),
-            _ => None,
-        }
-    }
-
     pub fn weapon_power(&self) -> f32 {
         self.stats.weapon
     }
@@ -744,6 +720,11 @@ impl Room<'_> {
             let clock = self.entities.combat_clock(i);
             let ability = self.entities.ability_runtime(i);
             let bonus_hp = self.entities.bonus_hp(i);
+            let position = self.entities.position(i);
+            let vitals = self.entities.vitals(i);
+            let prog = self.entities.progression(i);
+            let order = self.entities.order(i);
+            let lifecycle = self.entities.lifecycle(i);
             let digest = EntityDigest {
                 mobile_bulwark_bonus: self.entities.mobile_bulwark(i),
                 long_shot: self.entities.long_shot(i),
@@ -754,31 +735,31 @@ impl Room<'_> {
                 team: e.team,
                 kind: e.kind,
                 type_id: e.type_id,
-                position: e.position,
-                hp: e.hp,
-                max_hp: e.max_hp,
-                gold: e.gold,
+                position,
+                hp: vitals.hp,
+                max_hp: vitals.max_hp,
+                gold: prog.gold,
                 bot: e.bot,
-                energy: e.energy,
-                max_energy: e.max_energy,
-                level: e.level,
-                xp: e.xp,
-                skill_points: e.skill_points,
+                energy: vitals.energy,
+                max_energy: vitals.max_energy,
+                level: prog.level,
+                xp: prog.xp,
+                skill_points: prog.skill_points,
                 inventory: &e.inventory,
                 aral_inventory: e.aral_inventory.as_deref(),
                 item_stats: e.item_stats,
                 item_runtime: self.entities.item_runtime(i),
-                ability_ranks: e.ability_ranks,
+                ability_ranks: prog.ability_ranks,
             };
             serde_json::to_writer(
                 &mut hash,
                 &(
                     digest,
                     e.stats,
-                    e.order,
+                    order,
                     clock.next_attack,
                     clock.winding,
-                    clock.respawn,
+                    lifecycle.respawn_tick,
                     ability.cast,
                     ability.cooldown,
                     &ability.status,
@@ -788,8 +769,8 @@ impl Room<'_> {
                 ),
             )
             .expect("finite simulation entity");
-            if e.solo_side != 0 {
-                hash.update(e.solo_side.to_be_bytes());
+            if nav.solo_side != 0 {
+                hash.update(nav.solo_side.to_be_bytes());
             }
             if nav.solo_route_index != 0 {
                 hash.update([nav.solo_route_index]);
@@ -816,6 +797,7 @@ impl Room<'_> {
 
     pub(crate) fn basic_attack_interval(&self, index: usize, extra_attack_speed: f32) -> u64 {
         let e = &self.entities[index];
+        let level = self.entities.level(index);
         let status = self.entities.status(index);
         let rt = self.entities.item_runtime(index);
         let haste = status.haste_until > self.tick;
@@ -829,7 +811,7 @@ impl Room<'_> {
             .physiology
             .filter(|p| p.attack_speed > 0.)
             .map_or(1., |p| {
-                p.attack_speed + f32::from(e.level.saturating_sub(1)) * p.attack_speed_growth
+                p.attack_speed + f32::from(level.saturating_sub(1)) * p.attack_speed_growth
             });
         let eff = if self.hero_kit_enabled() {
             crate::heroes::kits::kit_spec(e.type_id).map_or(1.0, |s| s.perk.attack_speed_efficiency)
@@ -910,9 +892,11 @@ impl Room<'_> {
             counts[selected as usize] += 1;
         }
         for (idx, team) in teams.into_iter().take(heroes).enumerate() {
-            let e = &mut self.entities[idx];
-            e.team = team;
-            e.position.x = base(team).x;
+            let mut view = self.entities.mut_view(idx);
+            view.entity_mut().team = team;
+            let mut pos = view.position();
+            pos.x = base(team).x;
+            view.set_position(pos);
         }
         Ok(())
     }
@@ -942,15 +926,25 @@ impl Room<'_> {
         self.entities.clear_item_runtime(seat);
         self.entities.status_mut(seat).spell_shield_up = false;
         self.entities.clear_hero_kit(seat);
-        let hero = self.entities.get_mut(seat).expect("hero seat");
-        hero.stats = Stats::load(id, unit, data);
-        hero.energy = unit.energy;
-        hero.max_energy = unit.energy;
-        hero.type_id = id;
-        hero.max_hp = unit.hp;
-        hero.hp = unit.hp;
-        hero.apply_growth(hero.level - 1);
-        let hero_id = hero.id;
+        let tick = self.state.tick;
+        self.entities.sync_shield_state(seat, tick);
+        self.entities.sync_visibility_flags(seat, tick);
+        let level = self.entities.level(seat);
+        let hero_id = {
+            let mut view = self.entities.mut_view(seat);
+            let hero = view.entity_mut();
+            hero.stats = Stats::load(id, unit, data);
+            hero.type_id = id;
+            let hero_id = hero.id;
+            view.set_vitals(ActorVitals {
+                hp: unit.hp,
+                max_hp: unit.hp,
+                energy: unit.energy,
+                max_energy: unit.energy,
+            });
+            view.apply_growth(level - 1);
+            hero_id
+        };
         self.state.bot_brains.remove(hero_id);
         Ok(())
     }
@@ -992,6 +986,7 @@ impl Room<'_> {
                 team_scores: Default::default(),
                 rally: [None; 2],
                 actor_deltas: ActorDeltaBatch::default(),
+                true_sight_active: false,
             }),
         };
         for seat in 0..10 {
@@ -1042,30 +1037,39 @@ impl Room<'_> {
         if kind == Kind::Hero {
             self.scores[(id - 1) as usize].gold_income.starting_balance = starting_gold;
         }
-        self.entities.push(Entity {
-            id,
-            team,
-            kind,
-            type_id: s.id,
-            position,
-            hp: s.hp,
-            max_hp: s.hp,
-            gold: starting_gold,
-            bot,
-            inventory: Vec::new(),
-            aral_inventory: None,
-            item_stats: ItemStats::default(),
-            ability_ranks: [0; 3],
-            energy: s.energy,
-            max_energy: s.energy,
-            level: 1,
-            xp: 0.,
-            skill_points: u8::from(kind == Kind::Hero),
-            lane_step: None,
-            solo_side: 0,
-            stats: s,
-            order: Command::Stop,
-        });
+        let in_brush = self.in_brush(position);
+        self.entities.spawn_actor(
+            Entity {
+                id,
+                team,
+                kind,
+                type_id: s.id,
+                bot,
+                inventory: Vec::new(),
+                aral_inventory: None,
+                item_stats: ItemStats::default(),
+                stats: s,
+            },
+            ActorTransform { position },
+            ActorVitals {
+                hp: s.hp,
+                max_hp: s.hp,
+                energy: s.energy,
+                max_energy: s.energy,
+            },
+            ActorProgression {
+                gold: starting_gold,
+                level: 1,
+                xp: 0.,
+                skill_points: u8::from(kind == Kind::Hero),
+                ability_ranks: [0; 3],
+            },
+            ActorNavigation::default(),
+            ActorVisibilityState {
+                in_brush,
+                ..Default::default()
+            },
+        );
         id
     }
     pub(crate) fn index(&self, id: u32) -> Option<usize> {
@@ -1073,15 +1077,15 @@ impl Room<'_> {
     }
     pub fn sees_position(&self, team: u8, p: Position) -> bool {
         (self.device_sight(team, p) || self.sigil_sight(team, p))
-            || self.entities.any_unordered(|e| {
+            || self.entities.any_unordered(|(e, tf, vitals)| {
                 e.team == team
-                    && e.hp > 0.
-                    && e.position.dist(p) <= e.stats.sight()
-                    && (self.map_5v5.is_some() || self.layout.clear(e.position, p))
+                    && vitals.hp > 0.
+                    && tf.position.dist(p) <= e.stats.sight()
+                    && (self.map_5v5.is_some() || self.layout.clear(tf.position, p))
                     && self
                         .native_navigation
                         .as_ref()
-                        .is_none_or(|map| map.can_see(e.position, p))
+                        .is_none_or(|map| map.can_see(tf.position, p))
             })
     }
     pub fn in_brush(&self, p: Position) -> bool {
@@ -1092,13 +1096,17 @@ impl Room<'_> {
 
     pub fn is_stealthed(&self, idx: usize) -> bool {
         self.entities
-            .hero_kit(idx)
-            .is_some_and(|k| self.tick < k.stealth_until)
+            .component::<ActorVisibilityState>(idx)
+            .is_some_and(|state| state.stealthed)
+    }
+
+    pub(crate) fn is_untargetable(&self, idx: usize) -> bool {
+        self.entities.visibility_state(idx).untargetable
     }
 
     pub fn any_ally_within_sight(&self, team: u8, pos: Position) -> bool {
-        self.entities.any_unordered(|a| {
-            a.team == team && a.hp > 0. && a.position.dist(pos) <= a.stats.sight() + 1.0
+        self.entities.any_unordered(|(a, tf, vitals)| {
+            a.team == team && vitals.hp > 0. && tf.position.dist(pos) <= a.stats.sight() + 1.0
         })
     }
 
@@ -1130,6 +1138,7 @@ impl Room<'_> {
         {
             kit.stealth_until = 0;
         }
+        self.entities.sync_visibility_flags(attacker_idx, tick);
     }
 
     pub fn attack_revealed_this_tick(&self, idx: usize) -> bool {
@@ -1144,46 +1153,169 @@ impl Room<'_> {
     pub fn clear_attack_reveal(&mut self, id: u32) {
         if let Some(idx) = self.index(id) {
             self.entities.status_mut(idx).attack_reveal_until = [0; 2];
+            self.entities.sync_visibility_flags(idx, self.state.tick);
         }
+    }
+
+    pub(crate) fn apply_true_sight_reveal(&mut self, idx: usize, until: u64) {
+        if idx >= self.entities.len() {
+            return;
+        }
+        {
+            let status = self.entities.status_mut(idx);
+            status.reveal_until = status.reveal_until.max(until);
+        }
+        let mask = self.compute_true_sight_mask(idx);
+        let mut vis = self.entities.visibility_state(idx);
+        vis.true_sight_mask = mask;
+        self.entities.set_visibility_state(idx, vis);
+    }
+
+    pub(crate) fn compute_true_sight_mask(&self, idx: usize) -> u8 {
+        let e = &self.entities[idx];
+        if self.entities.hp(idx) <= 0.0 {
+            return 0;
+        }
+        let pos = self.entities.position(idx);
+        let tick = self.state.tick;
+        let reveal_active = self.entities.status(idx).reveal_until > tick;
+        let mut mask = 0u8;
+        for team in 0..2u8 {
+            if e.team != team
+                && (reveal_active
+                    || self.device_sight(team, pos)
+                    || self.sigil_sight(team, pos)
+                    || self.has_5v5_true_sight_at(team, pos, e.id))
+            {
+                mask |= 1 << team;
+            }
+        }
+        mask
+    }
+
+    pub(crate) fn sync_expirations_and_map_visibility(&mut self) {
+        let tick = self.state.tick;
+        let has_nav = self.state.native_navigation.is_some();
+        let has_devices = !self.state.vision_device_ids.is_empty();
+        let has_sigils = self
+            .entities
+            .spells::<crate::heroes::native::sigil::Field>()
+            .next()
+            .is_some();
+        let has_5v5 = self.state.map_5v5.is_some();
+        let any_true_sight_sources = has_devices || has_sigils || has_5v5;
+        let check_true_sight = any_true_sight_sources || self.state.true_sight_active;
+        self.state.true_sight_active = any_true_sight_sources;
+
+        let n = self.entities.len();
+        for i in 0..n {
+            let mut vis = self.entities.visibility_state(i);
+            let mut vis_dirty = false;
+
+            if has_nav {
+                let in_brush = self.in_brush(self.entities.position(i));
+                if vis.in_brush != in_brush {
+                    vis.in_brush = in_brush;
+                    vis_dirty = true;
+                }
+            }
+
+            if check_true_sight || self.entities.status(i).reveal_until > 0 {
+                let computed_ts = self.compute_true_sight_mask(i);
+                if vis.true_sight_mask != computed_ts {
+                    vis.true_sight_mask = computed_ts;
+                    vis_dirty = true;
+                }
+            }
+
+            if vis_dirty {
+                self.entities.set_visibility_state(i, vis);
+            }
+
+            let shield = self.entities.shield_state(i);
+            if shield.barrier.to_bits() != 0 || shield.fortified_health.to_bits() != 0 {
+                let ability = self.entities.ability_runtime(i);
+                let kit = self.entities.hero_kit(i);
+                let rt = self.entities.item_runtime(i);
+                let has_expiry = (ability.status.barrier_until > 0
+                    && tick >= ability.status.barrier_until)
+                    || (ability.status.flask_until > 0 && tick >= ability.status.flask_until)
+                    || ability.status.reflex.is_some_and(|r| tick >= r.until)
+                    || rt.is_some_and(|r| {
+                        r.slumbering_fortify_until > 0 && tick >= r.slumbering_fortify_until
+                    })
+                    || kit.is_some_and(|k| k.fortified_until > 0 && tick >= k.fortified_until);
+                if has_expiry {
+                    self.entities.sync_shield_state(i, tick);
+                }
+            }
+        }
+    }
+
+    fn visible_raw(
+        &self,
+        team: u8,
+        actor: ActorIdentity,
+        pos: Position,
+        hp: f32,
+        actor_idx: Option<usize>,
+    ) -> bool {
+        if actor.team == team {
+            return true;
+        }
+        if hp <= 0. {
+            return false;
+        }
+        let revealed = self.device_sight(team, pos)
+            || self.sigil_sight(team, pos)
+            || self.has_5v5_true_sight_at(team, pos, actor.id)
+            || actor_idx.is_some_and(|idx| {
+                self.entities.status(idx).reveal_until > self.tick
+                    || (team < 2
+                        && self.entities.visibility_state(idx).attack_revealed_mask & (1 << team)
+                            != 0)
+            });
+        if actor_idx.is_some_and(|idx| self.is_stealthed(idx)) {
+            return revealed;
+        }
+        revealed
+            || self.entities.any_unordered(|(a, a_tf, a_vitals)| {
+                a.team == team
+                    && a_vitals.hp > 0.
+                    && (a_tf.position.x - pos.x).abs() <= a.stats.sight()
+                    && a_tf.position.dist(pos) <= a.stats.sight()
+                    && (self.map_5v5.is_some()
+                        || self.combat_clear(a.kind, a_tf.position, actor.kind, pos))
+                    && self
+                        .native_navigation
+                        .as_ref()
+                        .is_none_or(|map| map.can_see(a_tf.position, pos))
+            })
+    }
+
+    pub fn visible_index(&self, team: u8, idx: usize) -> bool {
+        let e = &self.entities[idx];
+        let pos = self.entities.position(idx);
+        let hp = self.entities.hp(idx);
+        self.visible_raw(team, ActorIdentity::from_entity(e), pos, hp, Some(idx))
     }
 
     pub fn visible(&self, team: u8, e: &Entity) -> bool {
         if e.team == team {
             return true;
         }
-        if e.hp <= 0. {
+        let Some(idx) = self.index(e.id) else {
             return false;
-        }
-        let actor_idx = self
-            .index(e.id)
-            .filter(|&idx| self.entities[idx].team == e.team);
-        let revealed = self.device_sight(team, e.position)
-            || self.sigil_sight(team, e.position)
-            || self.has_5v5_true_sight(team, e)
-            || actor_idx.is_some_and(|idx| {
-                let st = self.entities.status(idx);
-                st.reveal_until > self.tick
-                    || (team < 2 && st.attack_reveal_until[usize::from(team)] > self.tick)
-            });
-        if actor_idx.is_some_and(|idx| {
-            self.entities
-                .hero_kit(idx)
-                .is_some_and(|k| self.tick < k.stealth_until)
-        }) {
-            return revealed;
-        }
-        revealed
-            || self.entities.any_unordered(|a| {
-                a.team == team
-                    && a.hp > 0.
-                    && (a.position.x - e.position.x).abs() <= a.stats.sight()
-                    && a.position.dist(e.position) <= a.stats.sight()
-                    && (self.map_5v5.is_some() || self.combat_clear(a, e))
-                    && self
-                        .native_navigation
-                        .as_ref()
-                        .is_none_or(|map| map.can_see(a.position, e.position))
-            })
+        };
+        let pos = self.entities.position(idx);
+        let hp = self.entities.hp(idx);
+        self.visible_raw(
+            team,
+            ActorIdentity::from_entity(e),
+            pos,
+            hp,
+            (self.entities[idx].team == e.team).then_some(idx),
+        )
     }
     pub fn command(&mut self, id: u32, cmd: Command) -> Result<(), &'static str> {
         if self.winner.is_some() {
@@ -1197,7 +1329,7 @@ impl Room<'_> {
     }
     pub(crate) fn order(&mut self, i: usize, cmd: Command) -> Result<(), &'static str> {
         let e = &self.entities[i];
-        if e.hp <= 0. {
+        if self.entities.hp(i) <= 0. {
             return Err("dead");
         }
         if self.entities.is_rebooting(i) {
@@ -1279,12 +1411,9 @@ impl Room<'_> {
                 let j = self.index(id).ok_or("unknown target")?;
                 let t = &self.entities[j];
                 if t.team == e.team
-                    || t.hp <= 0.
-                    || !self.visible(e.team, t)
-                    || self
-                        .entities
-                        .hero_kit(j)
-                        .is_some_and(|k| self.tick < k.untargetable_until)
+                    || self.entities.hp(j) <= 0.
+                    || !self.visible_index(e.team, j)
+                    || self.is_untargetable(j)
                 {
                     return Err("invalid target");
                 }
@@ -1301,16 +1430,16 @@ impl Room<'_> {
                 .cast(i)
                 .is_some_and(|c| c.hero_kit_rank.is_some() || c.release <= self.tick);
         if !keep_kit_cast {
-            let runtime = self.entities.ability_runtime_mut(i);
-            runtime.cast = None;
-            runtime.status.channel = 0;
-            runtime.status.channel_until = 0;
+            self.entities.take_cast(i, self.state.tick);
+            let status = self.entities.status_mut(i);
+            status.channel = 0;
+            status.channel_until = 0;
         }
         crate::items::actives::cancel_teleport_channel(&mut self.entities, i);
-        if self.entities[i].order != cmd {
+        if self.entities.order(i) != cmd {
             self.entities.combat_clock_mut(i).winding = None;
         }
-        self.entities[i].order = cmd;
+        self.entities.set_order(i, cmd);
         Ok(())
     }
     #[inline]
@@ -1322,11 +1451,15 @@ impl Room<'_> {
         diagnostics: Option<&mut crate::ai::BotDiagnostics>,
     ) {
         if DIAG && self.entities[i].kind == Kind::Hero && self.entities[i].bot {
-            let before = self.entities[i].position;
+            let before = self.entities.position(i);
             self.walk(i, goal, events);
-            diagnostics
-                .unwrap()
-                .walk(&self.entities[i], self.tick, before, goal);
+            diagnostics.unwrap().walk(
+                &self.entities[i],
+                self.entities.position(i),
+                self.tick,
+                before,
+                goal,
+            );
         } else {
             self.walk(i, goal, events);
         }
@@ -1354,7 +1487,9 @@ impl Room<'_> {
             self.entities.prepare_steering_if_needed(self.state.tick);
         }
         let state = &mut *self.state;
-        let (e, nav, ability, steering) = self.entities.get_mut_with_steering(i);
+        let (e, mut tf, ord, mut nav, ability, steering) = self.entities.get_mut_with_steering(i);
+        let e_pos = tf.position;
+        let e_order = ord.0;
         let status = &mut ability.status;
         if e.stats.speed <= 0. || status.root_until > state.tick {
             return;
@@ -1362,51 +1497,51 @@ impl Room<'_> {
         let next = if e.kind == Kind::Hero
             && let Some(map) = &mut state.native_navigation
         {
-            map.next(e, state.tick, p, &mut state.nav_budget)
+            map.next(e.id, e_pos, state.tick, p, &mut state.nav_budget)
         } else {
             match &state.layout {
-                Layout::Validation => nav.path.next(e.position, p, &mut state.nav_budget),
+                Layout::Validation => nav.path.next(e_pos, p, &mut state.nav_budget),
                 Layout::SoloMid { .. }
                     if e.kind == Kind::Minion
-                        && e.order == Command::MoveTo(p)
+                        && e_order == Command::MoveTo(p)
                         && p == state.layout.objective(1 - e.team) =>
                 {
-                    if e.solo_side == 0 {
-                        Some(crate::nav::solo_route::march(e, nav, p))
+                    if nav.solo_side == 0 {
+                        Some(crate::nav::solo_route::march(e.team, e_pos, &mut nav, p))
                     } else {
-                        let marker = crate::maps::solo_side::march(e, nav, p);
-                        crate::maps::solo_side::steer(e.position, marker)
+                        let marker = crate::maps::solo_side::march(e.team, e_pos, &mut nav, p);
+                        crate::maps::solo_side::steer(e_pos, marker)
                     }
                 }
                 Layout::SoloMid { .. } if state.map_5v5.is_some() => {
                     if e.kind == Kind::Minion
-                        && e.order == Command::MoveTo(p)
+                        && e_order == Command::MoveTo(p)
                         && p == state.layout.objective(1 - e.team)
                     {
-                        if e.solo_side == 0 {
-                            Some(crate::nav::solo_route::march(e, nav, p))
+                        if nav.solo_side == 0 {
+                            Some(crate::nav::solo_route::march(e.team, e_pos, &mut nav, p))
                         } else {
-                            let marker = crate::maps::solo_side::march(e, nav, p);
-                            crate::maps::solo_side::steer(e.position, marker)
+                            let marker = crate::maps::solo_side::march(e.team, e_pos, &mut nav, p);
+                            crate::maps::solo_side::steer(e_pos, marker)
                         }
                     } else {
                         Some(p)
                     }
                 }
-                Layout::SoloMid { .. } => crate::maps::solo_side::steer(e.position, p),
+                Layout::SoloMid { .. } => crate::maps::solo_side::steer(e_pos, p),
                 Layout::Aral { .. } | Layout::HalcyonFold { .. } | Layout::Blitz { .. } => {
                     let goal = if e.kind == Kind::Minion
-                        && e.order == Command::MoveTo(p)
+                        && e_order == Command::MoveTo(p)
                         && p == state.layout.objective(1 - e.team)
                     {
-                        crate::maps::aral::march_goal(e, p)
+                        crate::maps::aral::march_goal(e.team, e_pos, p)
                     } else {
                         p
                     };
                     if let Some(map) = &mut state.native_navigation {
-                        map.next_unit(e, state.tick, goal, &mut state.nav_budget)
+                        map.next_unit(e.id, e_pos, state.tick, goal, &mut state.nav_budget)
                     } else {
-                        state.layout.clear(e.position, goal).then_some(goal)
+                        state.layout.clear(e_pos, goal).then_some(goal)
                     }
                 }
             }
@@ -1468,7 +1603,7 @@ impl Room<'_> {
             * (1. + e.item_stats.move_speed_amp + kit_bonus.move_speed_pct)
             * pace;
         let step_dist = move_speed / TICK_HZ as f32;
-        let old_pos = e.position;
+        let old_pos = e_pos;
         let mut ground_ok = |pt: Position| -> bool {
             if let Some(map) = &state.native_navigation {
                 map.has_ground(pt)
@@ -1487,7 +1622,7 @@ impl Room<'_> {
                     speed: move_speed,
                     radius: crate::nav::steering::agent_radius(e),
                     responsibility: crate::nav::steering::agent_responsibility(e),
-                    attack_target: match e.order {
+                    attack_target: match e_order {
                         Command::Attack(id) => Some(id),
                         _ => None,
                     },
@@ -1522,13 +1657,14 @@ impl Room<'_> {
                 status.motion_heading = Some((pos.y - old_pos.y).atan2(pos.x - old_pos.x));
             }
             if e.kind == Kind::Minion {
-                let followed = match e.order {
+                let followed = match e_order {
                     Command::Attack(id) => Some(id),
                     _ => None,
                 };
-                e.lane_step = Some((waypoint, followed));
+                nav.map_unchanged(|nav| &mut nav.lane_step)
+                    .set_if_neq(LaneStep(Some((waypoint, followed))));
             }
-            e.position = pos;
+            tf.set_if_neq(ActorTransform { position: pos });
             if let Some(map) = &mut state.native_navigation {
                 map.moved(e.id, pos);
             }
@@ -1543,7 +1679,7 @@ impl Room<'_> {
                     id: e.id,
                     waypoint,
                     goal: p,
-                    target: match e.order {
+                    target: match e_order {
                         Command::Attack(id) => Some(id),
                         _ => None,
                     },
@@ -1567,14 +1703,17 @@ impl Room<'_> {
         events: &mut Vec<Event>,
     ) {
         let id = self.spawn_with_stats(team, Kind::Minion, stats, position, false);
-        let minion = self.entities.last_mut().unwrap();
+        let idx = self.entities.len() - 1;
         let level =
             (2 + self.state.tick.saturating_sub(120 * TICK_HZ) / (120 * TICK_HZ)).min(12) as u8;
         let extra = f32::from(level - 1);
-        minion.level = level;
-        minion.max_hp += minion.stats.growth.hp * extra;
-        minion.hp = minion.max_hp;
-        minion.stats.weapon += minion.stats.growth.weapon * extra;
+        let growth = self.entities[idx].stats.growth;
+        let mut vitals = self.entities.vitals(idx);
+        vitals.max_hp += growth.hp * extra;
+        vitals.hp = vitals.max_hp;
+        self.entities.set_vitals(idx, vitals);
+        self.entities.set_level(idx, level);
+        self.entities[idx].stats.weapon += growth.weapon * extra;
         events.push(Event::Spawn { id });
     }
     pub(crate) fn spawn_tick_waves(&mut self, events: &mut Vec<Event>) {
@@ -1628,12 +1767,20 @@ impl Room<'_> {
         for offset in 0..n {
             let i = (first + offset) % n;
             if self.entities[i].kind == Kind::Hero {
-                crate::items::infusions::update(
-                    &mut self.entities[i],
+                let hero_level = self.entities.level(i);
+                if crate::items::infusions::needs_update(
+                    &self.entities[i],
+                    hero_level,
                     self.state.tick,
-                    &self.state.shop,
-                    events,
-                );
+                ) {
+                    crate::items::infusions::update(
+                        &mut self.entities[i],
+                        hero_level,
+                        self.state.tick,
+                        &self.state.shop,
+                        events,
+                    );
+                }
                 crate::heroes::native::reflex::advance(
                     &mut self.entities,
                     i,
@@ -1649,13 +1796,13 @@ impl Room<'_> {
                     continue;
                 }
             }
-            self.entities[i].lane_step = None;
+            self.entities.set_lane_step(i, None);
             if self.entities[i].kind == Kind::Armory {
                 self.advance_armory(i, events);
                 continue;
             }
-            if self.entities[i].hp <= 0. {
-                let respawn = self.entities.combat_clock(i).respawn;
+            if self.entities.hp(i) <= 0. {
+                let respawn = self.entities.respawn_tick(i);
                 let e = &self.entities[i];
                 if e.kind == Kind::Hero
                     && matches!(self.state.layout, Layout::Aral { .. })
@@ -1664,20 +1811,28 @@ impl Room<'_> {
                     events.push(Event::RespawnApproach {
                         id: e.id,
                         team: e.team,
-                        home: self.state.layout.home(e),
+                        home: self.state.layout.home(e.id, e.team, e.kind),
                     });
                 }
                 if e.kind == Kind::Hero && respawn <= self.state.tick {
-                    let home = self.state.layout.home(e);
-                    let id = {
-                        let e = &mut self.entities[i];
-                        e.hp = e.max_hp;
-                        e.energy = e.max_energy;
-                        e.position = home;
-                        e.id
-                    };
+                    let home = self.state.layout.home(e.id, e.team, e.kind);
+                    let id = e.id;
+                    {
+                        let mut view = self.entities.mut_view(i);
+                        let max_hp = view.max_hp();
+                        let max_energy = view.max_energy();
+                        view.set_hp(max_hp);
+                        view.set_energy(max_energy);
+                        view.set_position(home);
+                    }
                     self.entities.ability_runtime_mut(i).status = Default::default();
                     crate::items::actives::clear_ephemeral_on_death(&mut self.entities, i);
+                    self.entities.sync_shield_state(i, self.state.tick);
+                    self.entities.sync_visibility_flags(i, self.state.tick);
+                    let in_brush = self.in_brush(home);
+                    let mut vis = self.entities.visibility_state(i);
+                    vis.in_brush = in_brush;
+                    self.entities.set_visibility_state(i, vis);
                     self.entities.navigation_mut(i).path = Default::default();
                     if let Some(map) = &mut self.state.native_navigation {
                         map.forget_route(id);
@@ -1699,49 +1854,55 @@ impl Room<'_> {
                     s.flask_energy_per_tick,
                 )
             };
-            let e = &mut self.entities[i];
+            let mut vitals = self.entities.vitals(i);
+            let e_pos = self.entities.position(i);
+            let level = self.entities.level(i);
+            let e = &self.entities[i];
+            let is_hero = e.kind == Kind::Hero;
             if flask_until >= self.state.tick && flask_until != 0 {
-                let before = e.hp;
-                e.hp = (e.hp + flask_heal).min(e.max_hp);
-                e.energy = (e.energy + flask_energy).min(e.max_energy);
-                if e.hp > before {
+                let before = vitals.hp;
+                vitals.hp = (vitals.hp + flask_heal).min(vitals.max_hp);
+                vitals.energy = (vitals.energy + flask_energy).min(vitals.max_energy);
+                if vitals.hp > before {
                     events.push(Event::Heal {
                         source: e.id,
                         target: e.id,
-                        amount: e.hp - before,
-                        hp: e.hp,
+                        amount: vitals.hp - before,
+                        hp: vitals.hp,
                     });
                 }
             }
-            let levels = f32::from(e.level.saturating_sub(1));
+            let levels = f32::from(level.saturating_sub(1));
             if let Some(p) = e.stats.physiology
                 && matches!(e.kind, Kind::Hero | Kind::Minion)
             {
                 let regen = p.hp_regen + levels * p.hp_regen_growth;
-                e.hp = (e.hp + regen / TICK_HZ as f32).min(e.max_hp);
+                vitals.hp = (vitals.hp + regen / TICK_HZ as f32).min(vitals.max_hp);
             }
-            let fountain = e.kind == Kind::Hero
+            let fountain = is_hero
                 && self.state.native_navigation.as_ref().map_or_else(
-                    || self.state.layout.at_base(e, false),
-                    |map| map.at_fountain(e),
+                    || self.state.layout.at_base(e.team, e_pos, false),
+                    |map| map.at_fountain(e.team, e_pos),
                 );
             if fountain {
-                e.hp = (e.hp + e.max_hp * 0.003).min(e.max_hp);
+                vitals.hp = (vitals.hp + vitals.max_hp * 0.003).min(vitals.max_hp);
             }
-            if e.kind == Kind::Hero {
-                e.energy = (e.energy
+            if is_hero {
+                vitals.energy = (vitals.energy
                     + e.item_stats.energy_regen / TICK_HZ as f32
                     + e.stats.physiology.map_or(0.1, |p| {
                         (p.energy_regen + levels * p.energy_regen_growth) / TICK_HZ as f32
                     })
                     + if fountain { 1.1 } else { 0. })
-                .min(e.max_energy);
-                if self.tick >= 35 * TICK_HZ
-                    && self.tick.is_multiple_of(TICK_HZ)
-                    && matches!(self.layout, Layout::Validation)
-                {
-                    self.award_xp(i, 0.45, events);
-                }
+                .min(vitals.max_energy);
+            }
+            self.entities.set_vitals(i, vitals);
+            if is_hero
+                && self.tick >= 35 * TICK_HZ
+                && self.tick.is_multiple_of(TICK_HZ)
+                && matches!(self.layout, Layout::Validation)
+            {
+                self.award_xp(i, 0.45, events);
             }
             if self
                 .entities
@@ -1793,11 +1954,11 @@ impl Room<'_> {
                 .hero_kit(i)
                 .and_then(|k| (self.tick < k.fear_until).then_some(k.fear_source))
             {
-                let hpos = hero.position;
-                let hteam = hero.team;
+                let hpos = self.entities.position(i);
+                let hteam = self.entities[i].team;
                 let away = self
                     .index(fear_src)
-                    .map(|fi| self.entities[fi].position)
+                    .map(|fi| self.entities.position(fi))
                     .filter(|p| *p != hpos)
                     .map_or_else(
                         || base(hteam),
@@ -1813,19 +1974,21 @@ impl Room<'_> {
                 (self.tick < k.taunt_until && k.taunt_target != 0).then_some(k.taunt_target)
             });
             if let Some(tt) = taunted {
-                *self.entities.cast_mut(i) = None;
-                self.entities[i].order = Command::Attack(tt);
+                self.entities.take_cast(i, self.state.tick);
+                self.entities.set_order(i, Command::Attack(tt));
             }
             let hero = &self.entities[i];
+            let hero_vitals = self.entities.vitals(i);
             if taunted.is_none()
                 && hero.bot
-                && hero.hp < hero.max_hp * 0.14
+                && hero_vitals.hp < hero_vitals.max_hp * 0.14
                 && (self.entities.cast(i).is_some()
                     || self.entities.combat_clock(i).winding.is_some()
                     || self.entities.status(i).channel_until >= self.tick)
             {
-                *self.entities.cast_mut(i) = None;
-                let _ = self.order(i, Command::MoveTo(self.layout.home(&self.entities[i])));
+                let home = self.layout.home(hero.id, hero.team, hero.kind);
+                self.entities.take_cast(i, self.state.tick);
+                let _ = self.order(i, Command::MoveTo(home));
             }
             if self.entities.status(i).channel_until >= self.tick {
                 continue;
@@ -1837,13 +2000,14 @@ impl Room<'_> {
                     && self
                         .active_ability_spec(i, c.slot)
                         .is_some_and(|ab| ab.castable_during_movement)
-                    && let Command::MoveTo(p) = self.entities[i].order
+                    && let Command::MoveTo(p) = self.entities.order(i)
                 {
                     self.walk_diagnosed::<DIAG>(i, p, events, diagnostics.as_deref_mut());
                 }
                 continue;
             }
             let e = &self.entities[i];
+            let e_vitals = self.entities.vitals(i);
             let automated = taunted.is_none()
                 && e.kind != Kind::Neutral
                 && self.entities.combat_clock(i).winding.is_none()
@@ -1855,7 +2019,7 @@ impl Room<'_> {
                 && !modern_hero_bot
                 && e.bot
                 && e.kind == Kind::Hero
-                && e.hp < 0.3 * e.max_hp
+                && e_vitals.hp < 0.3 * e_vitals.max_hp
                 && self.flask_available(i)
             {
                 let id = e.id;
@@ -1866,12 +2030,13 @@ impl Room<'_> {
                 }
             }
             let e = &self.entities[i];
+            let gold = self.entities.gold(i);
             if automated && e.bot && offset.is_multiple_of(5) {
                 if e.inventory.len() < 6
-                    && self.at_item_shop(e)
+                    && self.at_item_shop(i)
                     && let Some(item) = self.shop.bot_item(
                         e.inventory.len(),
-                        e.gold,
+                        gold,
                         matches!(self.layout, Layout::SoloMid { .. }),
                     )
                     && let Ok(receipt) = self.buy(i, item)
@@ -1893,7 +2058,10 @@ impl Room<'_> {
                 && self.entities[i].kind == Kind::Hero
                 && self.entities[i].bot
                 && self.tick >= self.entities[i].item_stats.sprint_ready
-                && matches!(self.entities[i].order,Command::MoveTo(goal) if self.entities[i].position.dist(goal)>8.)
+                && matches!(
+                    self.entities.order(i),
+                    Command::MoveTo(goal) if self.entities.position(i).dist(goal) > 8.
+                )
                 && let Some(boot) = self.entities[i]
                     .inventory
                     .iter()
@@ -1913,7 +2081,7 @@ impl Room<'_> {
                     let bb = self.step_bot_macro_bt(i, &threat);
                     let cmd = self.decide_with_context(i, &bb, &threat);
                     let move_goal_dist = match cmd {
-                        Command::MoveTo(goal) => self.entities[i].position.dist(goal),
+                        Command::MoveTo(goal) => self.entities.position(i).dist(goal),
                         _ => 0.0,
                     };
                     let quiet_recall = matches!(cmd, Command::Recall)
@@ -1943,7 +2111,7 @@ impl Room<'_> {
                     && let Some(j) = self.index(id)
                     && self.entities[j].team != self.entities[i].team
                 {
-                    let position = self.entities[j].position;
+                    let position = self.entities.position(j);
                     self.entities.remember_target(i, id, position, self.tick);
                 }
                 if DIAG && let Some(elapsed) = elapsed {
@@ -1954,7 +2122,7 @@ impl Room<'_> {
                     );
                 }
             }
-            match self.entities[i].order {
+            match self.entities.order(i) {
                 Command::Stop
                 | Command::Recall
                 | Command::Buy(_)
@@ -1975,7 +2143,7 @@ impl Room<'_> {
                 Command::Attack(id) => {
                     let Some(j) = self.index(id) else {
                         self.entities.combat_clock_mut(i).winding = None;
-                        self.entities[i].order = Command::Stop;
+                        self.entities.set_order(i, Command::Stop);
                         continue;
                     };
                     let kit_active = self.hero_kit_enabled()
@@ -1993,18 +2161,18 @@ impl Room<'_> {
                     };
                     let e = &self.entities[i];
                     let t = &self.entities[j];
+                    let e_pos = self.entities.position(i);
+                    let t_pos = self.entities.position(j);
+                    let t_vitals = self.entities.vitals(j);
                     let e_status = self.entities.status(i);
                     let e_clock = self.entities.combat_clock(i);
                     let e_rt = self.entities.item_runtime(i);
                     let t_rt = self.entities.item_runtime(j);
-                    if (e.kind != Kind::Neutral && !self.visible(e.team, t))
-                        || t.hp <= 0.
-                        || self
-                            .entities
-                            .hero_kit(j)
-                            .is_some_and(|k| self.tick < k.untargetable_until)
+                    if (e.kind != Kind::Neutral && !self.visible_index(e.team, j))
+                        || t_vitals.hp <= 0.
+                        || self.is_untargetable(j)
                     {
-                        self.entities[i].order = Command::Stop;
+                        self.entities.set_order(i, Command::Stop);
                         self.entities.combat_clock_mut(i).winding = None;
                         continue;
                     }
@@ -2012,17 +2180,16 @@ impl Room<'_> {
                         p.armed_until > self.tick
                             && matches!(t.kind, Kind::Hero | Kind::Minion | Kind::Neutral)
                     });
-                    if e.position.dist(t.position)
+                    if e_pos.dist(t_pos)
                         > e.stats.range + kit_atk.attack_range + pursuit.map_or(0., |p| p.range)
-                        || !self.combat_clear(e, t)
+                        || !self.combat_clear(e.kind, e_pos, t.kind, t_pos)
                     {
-                        let p = t.position;
                         self.entities.combat_clock_mut(i).winding = None;
                         if self.entities[i].kind == Kind::Neutral && self.map_5v5.is_none() {
-                            self.entities[i].order = Command::Stop;
+                            self.entities.set_order(i, Command::Stop);
                             continue;
                         }
-                        self.walk_diagnosed::<DIAG>(i, p, events, diagnostics.as_deref_mut());
+                        self.walk_diagnosed::<DIAG>(i, t_pos, events, diagnostics.as_deref_mut());
                         continue;
                     }
                     if self.tick < e_clock.next_attack {
@@ -2039,7 +2206,7 @@ impl Room<'_> {
                         && matches!(self.layout, Layout::SoloMid { .. })
                         && self.living_armories(e.team) == 0
                     {
-                        self.entities[i].order = Command::Stop;
+                        self.entities.set_order(i, Command::Stop);
                         self.entities.combat_clock_mut(i).winding = None;
                         continue;
                     }
@@ -2097,7 +2264,7 @@ impl Room<'_> {
                             false,
                         )
                     } else if e.kind == Kind::Crystal {
-                        (t.max_hp * 0.04, false)
+                        (t_vitals.max_hp * 0.04, false)
                     } else {
                         let multiplier = if e.kind == Kind::Hero
                             && matches!(t.kind, Kind::Hero | Kind::Minion)
@@ -2206,7 +2373,7 @@ impl Room<'_> {
                     let impact_basic = item_attack || t_rt.is_some();
                     let npc_launch = self.npc_launch_delay(e, t);
                     let ranged = e.kind == Kind::Hero && e.stats.range >= 4.;
-                    let travel = (e.position.dist(t.position) * TICK_HZ as f32 / 18.).ceil() as u64;
+                    let travel = (e_pos.dist(t_pos) * TICK_HZ as f32 / 18.).ceil() as u64;
                     let interval = self.basic_attack_interval(i, kit_atk.attack_speed);
                     {
                         let next_attack = self.tick + interval;
@@ -2285,16 +2452,18 @@ impl Room<'_> {
                         && damage > 0.
                         && matches!(target_kind, Kind::Hero | Kind::Minion | Kind::Neutral)
                     {
-                        let a = &mut self.entities[i];
-                        if a.hp > 0. {
-                            let healed = (damage * kit_atk.lifesteal).min(a.max_hp - a.hp);
+                        let mut vitals = self.entities.vitals(i);
+                        if vitals.hp > 0. {
+                            let healed =
+                                (damage * kit_atk.lifesteal).min(vitals.max_hp - vitals.hp);
                             if healed > 0. {
-                                a.hp += healed;
+                                vitals.hp += healed;
+                                self.entities.set_vitals(i, vitals);
                                 events.push(Event::Heal {
                                     source,
                                     target: source,
                                     amount: healed,
-                                    hp: a.hp,
+                                    hp: vitals.hp,
                                 });
                             }
                         }
@@ -2344,39 +2513,58 @@ mod tests {
 
     #[test]
     fn visibility_matches_radial_check_at_the_sight_boundary_and_during_play() {
-        fn baseline(world: &World, team: u8, entity: &Entity) -> bool {
-            let attack_revealed = world.index(entity.id).is_some_and(|idx| {
+        fn baseline(
+            world: &World,
+            team: u8,
+            entity_id: u32,
+            entity_team: u8,
+            entity_pos: Position,
+            entity_hp: f32,
+        ) -> bool {
+            let attack_revealed = world.index(entity_id).is_some_and(|idx| {
                 team < 2
                     && world.entities.status(idx).attack_reveal_until[usize::from(team)]
                         > world.tick
             });
-            entity.team == team
-                || (entity.hp > 0.
+            entity_team == team
+                || (entity_hp > 0.
                     && (attack_revealed
-                        || world.entities.iter().any(|ally| {
+                        || world.entities.iter().enumerate().any(|(ai, ally)| {
+                            let ally_pos = world.entities.position(ai);
+                            let ally_hp = world.entities.hp(ai);
                             ally.team == team
-                                && ally.hp > 0.
-                                && ally.position.dist(entity.position) <= SIGHT
-                                && world.layout.clear(ally.position, entity.position)
+                                && ally_hp > 0.
+                                && ally_pos.dist(entity_pos) <= SIGHT
+                                && world.layout.clear(ally_pos, entity_pos)
                         })))
         }
         let mut world = World::new(1, 0);
         for _ in 0..2000 {
             world.step();
             if world.tick.is_multiple_of(50) {
-                for entity in &world.entities {
+                for (idx, entity) in world.entities.iter().enumerate() {
+                    let pos = world.entities.position(idx);
+                    let hp = world.entities.hp(idx);
                     for team in 0..2 {
-                        assert_eq!(world.visible(team, entity), baseline(&world, team, entity));
+                        assert_eq!(
+                            world.visible_index(team, idx),
+                            baseline(&world, team, entity.id, entity.team, pos, hp)
+                        );
                     }
                 }
             }
         }
         let mut world = World::new(1, 0);
         world.entities.truncate(1);
-        world.entities[0].position = Position { x: 0., y: 0. };
+        world.entities.set_position(0, Position { x: 0., y: 0. });
         let team = world.entities[0].team;
-        let mut enemy = world.entities[0].clone();
-        enemy.team = 1 - team;
+        let enemy_id = world.entities[0].id;
+        let enemy_team = 1 - team;
+        let enemy = ActorIdentity {
+            team: enemy_team,
+            ..ActorIdentity::from_entity(&world.entities[0])
+        };
+        let enemy_hp = world.entities.hp(0);
         for x in [
             0.,
             SIGHT.next_down(),
@@ -2388,8 +2576,11 @@ mod tests {
             f32::NAN,
         ] {
             for y in [0., 0.001, SIGHT, SIGHT.next_up()] {
-                enemy.position = Position { x, y };
-                assert_eq!(world.visible(team, &enemy), baseline(&world, team, &enemy));
+                let pos = Position { x, y };
+                assert_eq!(
+                    world.visible_raw(team, enemy, pos, enemy_hp, None),
+                    baseline(&world, team, enemy_id, enemy_team, pos, enemy_hp)
+                );
             }
         }
     }
@@ -2397,9 +2588,9 @@ mod tests {
     #[test]
     fn only_the_hero_return_tick_emits_a_respawn_with_the_home_position() {
         let mut world = World::new(0, 1);
-        world.entities[0].hp = 0.;
-        world.entities.combat_clock_mut(0).respawn = 2;
-        world.entities[0].position = Position { x: 30., y: 4. };
+        world.entities.set_hp(0, 0.);
+        world.entities.set_respawn(0, 2);
+        world.entities.set_position(0, Position { x: 30., y: 4. });
         assert!(
             !world
                 .step()
@@ -2418,7 +2609,7 @@ mod tests {
                 position: base(0)
             }
         );
-        assert_eq!(world.entities[0].hp, world.entities[0].max_hp);
+        assert_eq!(world.entities.hp(0), world.entities.max_hp(0));
         assert!(
             !world
                 .step()
@@ -2443,13 +2634,13 @@ mod tests {
             world.set_bot_difficulty(difficulty);
             replay.set_bot_difficulty(difficulty);
             // The first bot has entity id 2 and decides on its fixed, phased tick.
-            let initial = world.entities[1].position;
+            let initial = world.entities.position(1);
             for tick in 1..=first_decision {
                 assert_eq!(world.step(), replay.step());
                 assert_eq!(world.state_digest(), replay.state_digest());
-                let moved = world.entities[1].position.dist(initial) > 0.;
+                let moved = world.entities.position(1).dist(initial) > 0.;
                 assert_eq!(moved, tick == first_decision);
-                assert_eq!(world.entities[0].order, Command::Stop);
+                assert_eq!(world.entities.order(0), Command::Stop);
                 let structure = &world.entities[10];
                 assert_eq!(world.decision_interval(structure), 5);
             }
@@ -2468,32 +2659,33 @@ mod tests {
         w.command(1, Command::MoveTo(Position { x: 6., y: 0. }))
             .unwrap();
         w.step();
-        assert!(w.entities[0].position.x > 0.);
+        assert!(w.entities.position(0).x > 0.);
     }
 
     #[test]
     fn losing_contact_cancels_attack_before_release() {
         let mut w = World::new(3, 10);
-        w.entities[1].position = Position { x: 4., y: 0. };
+        w.entities.set_position(1, Position { x: 4., y: 0. });
         w.command(1, Command::Attack(2)).unwrap();
         w.step();
         assert!(w.entities.combat_clock(0).winding.is_some());
-        w.entities[1].position = base(1);
+        w.entities.set_position(1, base(1));
         w.step();
-        assert_eq!(w.entities[0].order, Command::Stop);
+        assert_eq!(w.entities.order(0), Command::Stop);
         assert!(w.entities.combat_clock(0).winding.is_none());
-        assert_eq!(w.entities[1].hp, w.entities[1].max_hp);
+        assert_eq!(w.entities.hp(1), w.entities.max_hp(1));
     }
 
     #[test]
     fn ringo_last_hits_and_waits_for_wave_before_tower() {
         let mut w = World::new(0, 0);
-        w.entities[0].position = Position { x: 35., y: 0. };
+        w.entities.set_position(0, Position { x: 35., y: 0. });
         assert!(matches!(w.decide(0),Command::MoveTo(p) if p.x < 48.-9.));
         let id = w.spawn(1, Kind::Minion, 4, Position { x: 38., y: 0. }, false);
-        w.entities.last_mut().unwrap().hp = 10.;
+        let last = w.entities.len() - 1;
+        w.entities.set_hp(last, 10.);
         assert_eq!(w.decide(0), Command::Attack(id));
-        w.entities[0].hp = 50.;
+        w.entities.set_hp(0, 50.);
         assert_eq!(w.decide(0), Command::MoveTo(base(0)));
     }
 
@@ -2512,7 +2704,10 @@ mod tests {
                 assert!(
                     a.entities
                         .iter()
-                        .any(|e| e.kind == Kind::Crystal && e.team != team && e.hp == 0.)
+                        .enumerate()
+                        .any(|(i, e)| e.kind == Kind::Crystal
+                            && e.team != team
+                            && a.entities.hp(i) == 0.)
                 );
                 assert!(a.step().is_empty());
                 return;
@@ -2530,24 +2725,24 @@ mod tests {
         let mut w = World::new(7, 2);
         w.assign_teams(&[0, 1]).unwrap();
         w.entities.truncate(2);
-        w.entities[0].position = Position { x: -20.0, y: 0.0 };
-        w.entities[1].position = Position { x: 20.0, y: 0.0 };
-        assert!(!w.visible(0, &w.entities[1]));
-        assert!(!w.visible(1, &w.entities[0]));
+        w.entities.set_position(0, Position { x: -20.0, y: 0.0 });
+        w.entities.set_position(1, Position { x: 20.0, y: 0.0 });
+        assert!(!w.visible_index(0, 1));
+        assert!(!w.visible_index(1, 0));
 
         let mut ev = Vec::new();
         w.hurt(2, 1, 0, 25.0, DamageSchool::Crystal, &mut ev);
         assert!(w.attack_revealed_this_tick(1));
-        assert!(w.visible(0, &w.entities[1]));
-        assert!(!w.visible(1, &w.entities[0]));
+        assert!(w.visible_index(0, 1));
+        assert!(!w.visible_index(1, 0));
 
         for _ in 0..(crate::combat::ATTACK_REVEAL_TICKS - 1) {
             w.step();
             assert!(!w.attack_revealed_this_tick(1));
         }
-        assert!(w.visible(0, &w.entities[1]));
+        assert!(w.visible_index(0, 1));
         w.step();
-        assert!(!w.visible(0, &w.entities[1]));
+        assert!(!w.visible_index(0, 1));
 
         // Part 2: Basic attack release breaks Flicker's stealth and grants 2.2s (44-tick) attack reveal.
         let data = halcyon_data::GameData::builtin();
@@ -2557,12 +2752,12 @@ mod tests {
         ws.select_hero(1, "Ringo", data).unwrap();
         ws.enable_builtin_hero_kits();
         ws.entities.truncate(2);
-        ws.entities[0].position = Position { x: 0.0, y: 0.0 };
-        ws.entities[1].position = Position { x: 2.0, y: 0.0 };
+        ws.entities.set_position(0, Position { x: 0.0, y: 0.0 });
+        ws.entities.set_position(1, Position { x: 2.0, y: 0.0 });
         for _ in 0..30 {
             ws.step();
         }
-        assert!(!ws.visible(1, &ws.entities[0]));
+        assert!(!ws.visible_index(1, 0));
 
         ws.command(1, Command::Attack(2)).unwrap();
         let mut released = false;
@@ -2583,16 +2778,16 @@ mod tests {
         }
         assert!(released, "Flicker basic attack should release");
         assert!(ws.attack_revealed_this_tick(0));
-        assert!(ws.visible(1, &ws.entities[0]));
+        assert!(ws.visible_index(1, 0));
 
         // Even if Flicker exits sight range immediately, 2.2s (44-tick) attack reveal keeps it visible.
-        ws.entities[0].position = Position { x: -30.0, y: 0.0 };
-        assert!(ws.visible(1, &ws.entities[0]));
+        ws.entities.set_position(0, Position { x: -30.0, y: 0.0 });
+        assert!(ws.visible_index(1, 0));
         for _ in 0..(crate::combat::ATTACK_REVEAL_TICKS - 1) {
             ws.step();
         }
-        assert!(ws.visible(1, &ws.entities[0]));
+        assert!(ws.visible_index(1, 0));
         ws.step();
-        assert!(!ws.visible(1, &ws.entities[0]));
+        assert!(!ws.visible_index(1, 0));
     }
 }

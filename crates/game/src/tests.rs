@@ -160,19 +160,19 @@ async fn ranked_three_per_side_from_platform_to_each_draft_seat() {
     let heroes: Vec<_> = room
         .world
         .entities
-        .iter()
+        .iter_views()
         .filter(|e| e.kind == halcyon_sim::Kind::Hero)
         .collect();
     assert_eq!(heroes.len(), 6);
-    assert!(heroes.iter().all(|e| !e.bot && e.gold == 0));
+    assert!(heroes.iter().all(|e| !e.bot && e.gold() == 0));
     assert_eq!(heroes.iter().filter(|e| e.team == 0).count(), 3);
     assert!(
         heroes
             .iter()
             .filter(|e| e.team == 0)
-            .all(|e| e.position.x == heroes[0].position.x)
+            .all(|e| e.position().x == heroes[0].position().x)
     );
-    assert_ne!(heroes[0].position.x, heroes[1].position.x);
+    assert_ne!(heroes[0].position().x, heroes[1].position().x);
     drop(heroes);
     for (seat, guest) in guests.iter().enumerate() {
         let (tx, _rx) = mpsc::channel(16);
@@ -255,7 +255,7 @@ async fn shop_uses_authenticated_seat_and_authoritative_gold() {
     let shared = rooms.room(id).unwrap();
     let mut room = shared.lock().unwrap();
     room.phase(crate::RoomPhase::Running);
-    room.world.entities[0].gold = 300;
+    room.world.entities.set_gold(0, 300);
     let buy = |actor: u32| {
         Message::known(
             crate::Opcode::BuyItem,
@@ -264,7 +264,7 @@ async fn shop_uses_authenticated_seat_and_authoritative_gold() {
     };
     assert!(room.receive(0, 1, buy(1501)).unwrap().is_empty());
     assert!(room.receive(0, 0, buy(1500)).unwrap().is_empty());
-    assert_eq!(room.world.entities[0].gold, 300);
+    assert_eq!(room.world.entities.gold(0), 300);
     let ack = room.receive(0, 1, buy(1500)).unwrap();
     assert_eq!(
         ack.iter().map(|m| m.opcode).collect::<Vec<_>>(),
@@ -275,7 +275,7 @@ async fn shop_uses_authenticated_seat_and_authoritative_gold() {
             crate::wire_opcode::ModifyActorAttribute
         ]
     );
-    assert_eq!(room.world.entities[0].gold, 0);
+    assert_eq!(room.world.entities.gold(0), 0);
     assert!(matches!(
         ack[1].fields().unwrap(),
         Fields::EntityStat {
@@ -293,7 +293,7 @@ async fn shop_uses_authenticated_seat_and_authoritative_gold() {
         }
     ));
     assert!(room.receive(0, 1, buy(1500)).unwrap().is_empty());
-    room.world.entities[0].gold = 850;
+    room.world.entities.set_gold(0, 850);
     let upgrade = Message::known(
         crate::Opcode::BuyItem,
         [1500u32.to_be_bytes(), 505u32.to_be_bytes()].concat(),
@@ -312,7 +312,7 @@ async fn shop_uses_authenticated_seat_and_authoritative_gold() {
     );
     assert_eq!(&upgraded[3].body[4..8], &ack[2].body[8..12]);
     assert_eq!(room.world.entities[0].inventory.len(), 1);
-    room.world.entities[0].gold = 300;
+    room.world.entities.set_gold(0, 300);
     let request = |template: u32| {
         Message::known(
             Opcode::BuyItem,
@@ -330,5 +330,5 @@ async fn shop_uses_authenticated_seat_and_authoritative_gold() {
             ..
         })
     )));
-    assert_eq!(room.world.entities[0].gold, 0);
+    assert_eq!(room.world.entities.gold(0), 0);
 }

@@ -80,8 +80,8 @@ async fn player_actions_bind_identity_inventory_visibility_and_retries() {
             .world
             .purchase(actor, halcyon_sim::BasicItem::ScoutTrap)
             .unwrap();
-        assert_eq!(state.world.entities[0].gold, 1950);
-        (state.world.entities[0].position, purchase.granted.instance)
+        assert_eq!(state.world.entities.gold(0), 1950);
+        (state.world.entities.position(0), purchase.granted.instance)
     };
     assert!(matches!(
         rooms.room_action(room, Uuid::new_v4(), None, ActionCall::Inspect),
@@ -112,7 +112,7 @@ async fn player_actions_bind_identity_inventory_visibility_and_retries() {
     assert_eq!(inspect(caller).next_sequence, 1);
     assert_eq!(execute(sale), ActionDecision::Applied);
     assert_eq!(execute(sale), ActionDecision::Applied);
-    assert_eq!(shared.lock().unwrap().world.entities[0].gold, 1975);
+    assert_eq!(shared.lock().unwrap().world.entities.gold(0), 1975);
     assert_eq!(
         execute(ActionRequest {
             action: PlayerAction::DeployScoutTrap { instance },
@@ -159,7 +159,7 @@ async fn player_actions_bind_identity_inventory_visibility_and_retries() {
     );
     {
         let mut state = shared.lock().unwrap();
-        state.world.entities[1].position = pos;
+        state.world.entities.set_position(1, pos);
     }
     assert_eq!(inspect(players[1]).visible_enemy_cams, [device]);
     assert_eq!(
@@ -181,8 +181,8 @@ async fn player_actions_bind_identity_inventory_visibility_and_retries() {
     assert_eq!(execute(sale), ActionDecision::Stale);
     {
         let mut state = shared.lock().unwrap();
-        state.world.entities[0].gold = 20_000;
-        state.world.entities[0].position = pos;
+        state.world.entities.set_gold(0, 20_000);
+        state.world.entities.set_position(0, pos);
     }
     let crucible = shared
         .lock()
@@ -231,8 +231,8 @@ async fn wire_active_item_requests_0x0448_0x0449_0x044a_drive_sim_room() {
         state
             .world
             .use_catalog_store(halcyon_data::items::StoreSettings::Five);
-        state.world.entities[0].gold = 50_000;
-        let p0 = state.world.entities[0].position;
+        state.world.entities.set_gold(0, 50_000);
+        let p0 = state.world.entities.position(0);
         let crucible = state
             .world
             .purchase(1, halcyon_sim::BasicItem::Crucible)

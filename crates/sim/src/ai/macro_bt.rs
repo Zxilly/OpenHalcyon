@@ -301,23 +301,23 @@ impl Room<'_> {
     /// Fast visibility check from `observer` to `target` at precomputed distance `dist`,
     /// avoiding O(allies) fallback scans when `observer` itself has direct sight.
     #[inline]
-    pub(crate) fn hero_sees(&self, observer: &Entity, target_idx: usize, dist: f32) -> bool {
+    pub(crate) fn hero_sees(&self, observer_idx: usize, target_idx: usize, dist: f32) -> bool {
+        let observer = &self.entities[observer_idx];
         let target = &self.entities[target_idx];
-        let stealthed = self
-            .entities
-            .hero_kit(target_idx)
-            .is_some_and(|k| self.tick < k.stealth_until);
-        if !stealthed
+        let obs_pos = self.entities.position(observer_idx);
+        let tgt_pos = self.entities.position(target_idx);
+        if !self.is_stealthed(target_idx)
             && dist <= observer.stats.sight()
-            && (self.map_5v5.is_some() || self.combat_clear(observer, target))
+            && (self.map_5v5.is_some()
+                || self.combat_clear(observer.kind, obs_pos, target.kind, tgt_pos))
             && self
                 .native_navigation
                 .as_ref()
-                .is_none_or(|map| map.can_see(observer.position, target.position))
+                .is_none_or(|map| map.can_see(obs_pos, tgt_pos))
         {
             return true;
         }
-        self.visible(observer.team, target)
+        self.visible_index(observer.team, target_idx)
     }
 
     /// Enables or disables modern Layer 1-4 AI explicitly (defaults to `true` on native/live layouts
@@ -373,7 +373,10 @@ impl Room<'_> {
     pub fn count_active_objectives(&self) -> usize {
         self.entities
             .iter()
-            .filter(|e| e.hp > 0.0 && Self::classify_objective(e.type_id).is_some())
+            .enumerate()
+            .filter(|&(i, e)| {
+                self.entities.hp(i) > 0.0 && Self::classify_objective(e.type_id).is_some()
+            })
             .count()
     }
 
@@ -386,8 +389,8 @@ impl Room<'_> {
         }
         let mut living = 0usize;
         let mut lowest_id = u32::MAX;
-        for h in &self.entities {
-            if h.kind == Kind::Hero && h.team == hero.team && h.hp > 0.0 {
+        for (idx, h) in self.entities.iter().enumerate() {
+            if h.kind == Kind::Hero && h.team == hero.team && self.entities.hp(idx) > 0.0 {
                 living += 1;
                 lowest_id = lowest_id.min(h.id);
             }
@@ -401,12 +404,14 @@ impl Room<'_> {
         use halcyon_data::BotDifficultyExt;
 
         let hero = &self.entities[hero_idx];
+        let hero_pos = self.entities.position(hero_idx);
+        let hero_vitals = self.entities.vitals(hero_idx);
         let profile = self.effective_bot_difficulty(hero_idx).behavior_profile();
         let primary_laner = self.is_primary_3v3_laner(hero);
-        let hp_ratio = (hero.hp / hero.max_hp.max(1.0)).clamp(0.0, 1.0);
+        let hp_ratio = (hero_vitals.hp / hero_vitals.max_hp.max(1.0)).clamp(0.0, 1.0);
         let enemy_crystal_pos = self.layout.objective(1 - hero.team);
         // Never abandon an active crystal finish to walk across the map for an objective.
-        if hero.position.dist(enemy_crystal_pos) <= 18.0 {
+        if hero_pos.dist(enemy_crystal_pos) <= 18.0 {
             return None;
         }
 
@@ -414,37 +419,40 @@ impl Room<'_> {
         let boss_limit = 55.0 * profile.objective_search_radius_scale.max(1.0);
 
         let mut best: Option<(f32, u32, ObjectiveInfo)> = None;
-        for e in &self.entities {
-            if e.hp <= 0.0 || e.team == hero.team {
+        for (ei, e) in self.entities.iter().enumerate() {
+            let e_vitals = self.entities.vitals(ei);
+            if e_vitals.hp <= 0.0 || e.team == hero.team {
                 continue;
             }
             let Some(kind) = Self::classify_objective(e.type_id) else {
                 continue;
             };
-            let dist = hero.position.dist(e.position);
+            let e_pos = self.entities.position(ei);
+            let dist = hero_pos.dist(e_pos);
             let is_captured_enemy_boss = e.team == 1 - hero.team
                 && matches!(kind, ObjectiveKind::Blackclaw | ObjectiveKind::Kraken);
             if (!is_captured_enemy_boss && dist > scan_limit) || dist > boss_limit {
                 continue;
             }
-            if !self.is_position_reachable(hero.position, e.position) {
+            if !self.is_position_reachable(hero_pos, e_pos) {
                 continue;
             }
-            let visible_or_global_boss = self.visible(hero.team, e) || is_captured_enemy_boss;
+            let visible_or_global_boss =
+                self.visible_index(hero.team, ei) || is_captured_enemy_boss;
             if !visible_or_global_boss && dist > 32.0 * profile.objective_search_radius_scale {
                 continue;
             }
 
             let mut allies = 0_u8;
             let mut enemies = 0_u8;
-            for h in &self.entities {
-                if h.kind != Kind::Hero || h.hp <= 0.0 || h.id == hero.id {
+            for (hi, h) in self.entities.iter().enumerate() {
+                if h.kind != Kind::Hero || self.entities.hp(hi) <= 0.0 || h.id == hero.id {
                     continue;
                 }
-                if h.position.dist(e.position) <= 14.0 {
+                if self.entities.position(hi).dist(e_pos) <= 14.0 {
                     if h.team == hero.team {
                         allies = allies.saturating_add(1);
-                    } else if self.visible(hero.team, h) {
+                    } else if self.visible_index(hero.team, hi) {
                         enemies = enemies.saturating_add(1);
                     }
                 }
@@ -468,7 +476,7 @@ impl Room<'_> {
                 if profile.objective_eagerness < 0.35 && dist > 12.0 && allies == 0 {
                     continue;
                 }
-                let max_range = if allies > 0 || self.visible(hero.team, e) {
+                let max_range = if allies > 0 || self.visible_index(hero.team, ei) {
                     42.0 * profile.objective_search_radius_scale
                 } else {
                     26.0 * profile.objective_search_radius_scale
@@ -501,10 +509,10 @@ impl Room<'_> {
             let info = ObjectiveInfo {
                 entity_id: e.id,
                 kind,
-                position: e.position,
+                position: e_pos,
                 team: e.team,
-                hp: e.hp,
-                max_hp: e.max_hp,
+                hp: e_vitals.hp,
+                max_hp: e_vitals.max_hp,
                 contesting_allies: allies,
                 contesting_enemies: enemies,
             };
@@ -523,24 +531,30 @@ impl Room<'_> {
         best.map(|(_, _, info)| info)
     }
 
-    fn find_base_defense_threat(&self, hero: &Entity, home: Position) -> Option<(u32, Position)> {
+    fn find_base_defense_threat(&self, hero_idx: usize, home: Position) -> Option<(u32, Position)> {
+        let hero = &self.entities[hero_idx];
+        let hero_pos = self.entities.position(hero_idx);
         let home_crystal_pos = self
             .entities
             .iter()
-            .find(|e| e.kind == Kind::Crystal && e.team == hero.team && e.hp > 0.0)
-            .map_or(home, |e| e.position);
+            .enumerate()
+            .find(|&(i, e)| {
+                e.kind == Kind::Crystal && e.team == hero.team && self.entities.hp(i) > 0.0
+            })
+            .map_or(home, |(i, _)| self.entities.position(i));
 
         let mut best: Option<(u8, f32, u32, Position)> = None;
-        for enemy in &self.entities {
-            if enemy.hp <= 0.0 || enemy.team != 1 - hero.team {
+        for (ei, enemy) in self.entities.iter().enumerate() {
+            if self.entities.hp(ei) <= 0.0 || enemy.team != 1 - hero.team {
                 continue;
             }
             let is_enemy_boss = Self::classify_objective(enemy.type_id).is_some();
             if !matches!(enemy.kind, Kind::Hero | Kind::Minion) && !is_enemy_boss {
                 continue;
             }
-            let dist_crystal = enemy.position.dist(home_crystal_pos);
-            let dist_hero = hero.position.dist(enemy.position);
+            let enemy_pos = self.entities.position(ei);
+            let dist_crystal = enemy_pos.dist(home_crystal_pos);
+            let dist_hero = hero_pos.dist(enemy_pos);
             if dist_crystal > 24.0 {
                 continue;
             }
@@ -550,18 +564,19 @@ impl Room<'_> {
                 continue;
             }
             let near_inner_defense = dist_crystal <= 18.0
-                || self.entities.iter().any(|s| {
+                || self.entities.iter().enumerate().any(|(si, s)| {
+                    let s_pos = self.entities.position(si);
                     s.team == hero.team
-                        && s.hp > 0.0
+                        && self.entities.hp(si) > 0.0
                         && matches!(s.kind, Kind::Armory | Kind::Crystal | Kind::Tower)
-                        && s.position.dist(home_crystal_pos) <= 26.0
-                        && enemy.position.dist(s.position) <= 12.0
+                        && s_pos.dist(home_crystal_pos) <= 26.0
+                        && enemy_pos.dist(s_pos) <= 12.0
                 });
             if !near_inner_defense {
                 continue;
             }
-            if !self.visible(hero.team, enemy)
-                || !self.is_position_reachable(hero.position, enemy.position)
+            if !self.visible_index(hero.team, ei)
+                || !self.is_position_reachable(hero_pos, enemy_pos)
             {
                 continue;
             }
@@ -579,7 +594,7 @@ impl Room<'_> {
                     == std::cmp::Ordering::Less
             });
             if better {
-                best = Some((tier, dist_crystal, enemy.id, enemy.position));
+                best = Some((tier, dist_crystal, enemy.id, enemy_pos));
             }
         }
         best.map(|(_, _, id, pos)| (id, pos))
@@ -587,40 +602,44 @@ impl Room<'_> {
 
     fn find_teamfight_target(
         &self,
-        hero: &Entity,
+        hero_idx: usize,
         threat: &ThreatAssessment,
     ) -> Option<(u32, Position)> {
+        let hero = &self.entities[hero_idx];
+        let hero_pos = self.entities.position(hero_idx);
         let early_side_laner = matches!(self.layout, Layout::SoloMid { .. })
-            && hero.solo_side != 0
+            && self.entities.solo_side(hero_idx) != 0
             && self.tick < 240 * TICK_HZ;
         let assist_radius = if early_side_laner { 16.0 } else { 24.0 };
 
         let mut best: Option<(f32, u32, Position)> = None;
-        for enemy in &self.entities {
-            if enemy.kind != Kind::Hero || enemy.team == hero.team || enemy.hp <= 0.0 {
+        for (ei, enemy) in self.entities.iter().enumerate() {
+            let enemy_vitals = self.entities.vitals(ei);
+            if enemy.kind != Kind::Hero || enemy.team == hero.team || enemy_vitals.hp <= 0.0 {
                 continue;
             }
-            let d = hero.position.dist(enemy.position);
+            let enemy_pos = self.entities.position(ei);
+            let d = hero_pos.dist(enemy_pos);
             if d > assist_radius {
                 continue;
             }
             if matches!(self.layout, Layout::SoloMid { .. })
                 && self.native_navigation.is_none()
-                && (hero.position.y - enemy.position.y).abs() > 14.0
+                && (hero_pos.y - enemy_pos.y).abs() > 14.0
             {
                 continue;
             }
-            if !self.visible(hero.team, enemy)
-                || !self.is_position_reachable(hero.position, enemy.position)
+            if !self.visible_index(hero.team, ei)
+                || !self.is_position_reachable(hero_pos, enemy_pos)
             {
                 continue;
             }
-            let ally_engaged = self.entities.iter().any(|ally| {
+            let ally_engaged = self.entities.iter().enumerate().any(|(ai, ally)| {
                 ally.kind == Kind::Hero
                     && ally.team == hero.team
-                    && ally.hp > 0.0
+                    && self.entities.hp(ai) > 0.0
                     && ally.id != hero.id
-                    && ally.position.dist(enemy.position) <= 13.0
+                    && self.entities.position(ai).dist(enemy_pos) <= 13.0
             });
             let multi_enemy = threat.nearby_enemy_heroes >= 2;
             let ally_injured =
@@ -628,7 +647,7 @@ impl Room<'_> {
             if !(ally_engaged || multi_enemy || ally_injured) {
                 continue;
             }
-            let enemy_hp_ratio = (enemy.hp / enemy.max_hp.max(1.0)).clamp(0.0, 1.0);
+            let enemy_hp_ratio = (enemy_vitals.hp / enemy_vitals.max_hp.max(1.0)).clamp(0.0, 1.0);
             let score =
                 (1.0 - enemy_hp_ratio) * 40.0 + if ally_engaged { 25.0 } else { 0.0 } - d * 1.1;
             let better = best.is_none_or(|(bs, bid, _)| {
@@ -639,7 +658,7 @@ impl Room<'_> {
                     == std::cmp::Ordering::Less
             });
             if better {
-                best = Some((score, enemy.id, enemy.position));
+                best = Some((score, enemy.id, enemy_pos));
             }
         }
         best.map(|(_, id, pos)| (id, pos))
@@ -647,48 +666,52 @@ impl Room<'_> {
 
     fn find_jungle_camp(
         &self,
-        hero: &Entity,
+        hero_idx: usize,
         threat: &ThreatAssessment,
     ) -> Option<(u32, Position)> {
+        let hero = &self.entities[hero_idx];
+        let hero_pos = self.entities.position(hero_idx);
         if threat.nearby_enemy_heroes > 0 || threat.in_enemy_turret_range {
             return None;
         }
-        if hero.position.y < 16.0 && self.is_primary_3v3_laner(hero) {
+        if hero_pos.y < 16.0 && self.is_primary_3v3_laner(hero) {
             return None;
         }
         let mut best: Option<(f32, u32, Position)> = None;
-        for camp in &self.entities {
-            if camp.kind != Kind::Neutral || camp.hp <= 0.0 {
+        for (ci, camp) in self.entities.iter().enumerate() {
+            let camp_vitals = self.entities.vitals(ci);
+            if camp.kind != Kind::Neutral || camp_vitals.hp <= 0.0 {
                 continue;
             }
             if Self::classify_objective(camp.type_id).is_some() {
                 continue;
             }
-            let d = hero.position.dist(camp.position);
+            let camp_pos = self.entities.position(ci);
+            let d = hero_pos.dist(camp_pos);
             if d > 22.0 {
                 continue;
             }
-            if !self.is_position_reachable(hero.position, camp.position) {
+            if !self.is_position_reachable(hero_pos, camp_pos) {
                 continue;
             }
-            if !self.visible(hero.team, camp) && d > 16.0 {
+            if !self.visible_index(hero.team, ci) && d > 16.0 {
                 continue;
             }
             // Don't leave an active close minion wave right next to us to farm a far camp.
             if d > 10.0
-                && self.entities.iter().any(|m| {
+                && self.entities.iter().enumerate().any(|(mi, m)| {
                     m.team != hero.team
                         && m.kind == Kind::Minion
-                        && m.hp > 0.0
-                        && m.position.dist(hero.position) <= 10.0
+                        && self.entities.hp(mi) > 0.0
+                        && self.entities.position(mi).dist(hero_pos) <= 10.0
                 })
             {
                 continue;
             }
-            let hp_ratio = (camp.hp / camp.max_hp.max(1.0)).clamp(0.0, 1.0);
+            let hp_ratio = (camp_vitals.hp / camp_vitals.max_hp.max(1.0)).clamp(0.0, 1.0);
             let rank = d + hp_ratio * 3.0;
             if best.is_none_or(|(bd, bid, _)| (rank, camp.id) < (bd, bid)) {
-                best = Some((rank, camp.id, camp.position));
+                best = Some((rank, camp.id, camp_pos));
             }
         }
         best.map(|(_, id, pos)| (id, pos))
@@ -698,42 +721,46 @@ impl Room<'_> {
         use halcyon_data::BotDifficultyExt;
 
         let hero = &self.entities[hero_idx];
+        let hero_pos = self.entities.position(hero_idx);
+        let hero_vitals = self.entities.vitals(hero_idx);
         let profile = self.effective_bot_difficulty(hero_idx).behavior_profile();
-        let home = self.layout.home(hero);
+        let home = self.layout.home(hero.id, hero.team, hero.kind);
         let lane_goal = if matches!(
             self.layout,
             Layout::Aral { .. } | Layout::HalcyonFold { .. } | Layout::Blitz { .. }
         ) {
-            self.aral_march_goal(hero)
+            self.aral_march_goal(hero_idx)
         } else {
             self.layout.objective(1 - hero.team)
         };
-        let hp_ratio = (hero.hp / hero.max_hp.max(1.0)).clamp(0.0, 1.0);
+        let hp_ratio = (hero_vitals.hp / hero_vitals.max_hp.max(1.0)).clamp(0.0, 1.0);
         let at_fountain = self.native_navigation.as_ref().map_or_else(
-            || self.layout.at_base(hero, true),
-            |map| map.at_fountain(hero),
+            || self.layout.at_base(hero.team, hero_pos, true),
+            |map| map.at_fountain(hero.team, hero_pos),
         );
         let finishable_duel = !threat.in_enemy_turret_range
-            && self.entities.iter().any(|eh| {
+            && self.entities.iter().enumerate().any(|(ei, eh)| {
+                let eh_vitals = self.entities.vitals(ei);
                 eh.kind == Kind::Hero
                     && eh.team != hero.team
-                    && eh.hp > 0.0
-                    && self.visible(hero.team, eh)
-                    && eh.position.dist(hero.position) <= hero.stats.range + 2.5
-                    && (eh.hp / eh.max_hp.max(1.0)) < hp_ratio * 0.65
-                    && (eh.hp / eh.max_hp.max(1.0)) < 0.22
+                    && eh_vitals.hp > 0.0
+                    && self.visible_index(hero.team, ei)
+                    && self.entities.position(ei).dist(hero_pos) <= hero.stats.range + 2.5
+                    && (eh_vitals.hp / eh_vitals.max_hp.max(1.0)) < hp_ratio * 0.65
+                    && (eh_vitals.hp / eh_vitals.max_hp.max(1.0)) < 0.22
             });
-        let finishing_enemy_crystal = self.entities.iter().any(|c| {
+        let finishing_enemy_crystal = self.entities.iter().enumerate().any(|(ci, c)| {
+            let c_vitals = self.entities.vitals(ci);
             c.kind == Kind::Crystal
                 && c.team != hero.team
-                && c.hp > 0.0
-                && c.hp < c.max_hp * 0.25
-                && hero.position.dist(c.position) <= 16.0
+                && c_vitals.hp > 0.0
+                && c_vitals.hp < c_vitals.max_hp * 0.25
+                && hero_pos.dist(self.entities.position(ci)) <= 16.0
         });
 
         MacroContext {
             tick: self.tick,
-            hero_pos: hero.position,
+            hero_pos,
             home,
             lane_goal,
             hp_ratio,
@@ -750,10 +777,10 @@ impl Room<'_> {
             bush_concealed: threat.bush_concealed,
             finishable_duel,
             finishing_enemy_crystal,
-            base_threat: self.find_base_defense_threat(hero, home),
+            base_threat: self.find_base_defense_threat(hero_idx, home),
             objective: self.best_objective_for(hero_idx),
-            teamfight_target: self.find_teamfight_target(hero, threat),
-            jungle_camp: self.find_jungle_camp(hero, threat),
+            teamfight_target: self.find_teamfight_target(hero_idx, threat),
+            jungle_camp: self.find_jungle_camp(hero_idx, threat),
         }
     }
 
@@ -858,9 +885,9 @@ mod tests {
         let h2 = w.index(3).unwrap();
 
         // Place everyone in mid corridor (walkable in SoloMid).
-        w.entities[h0].position = Position { x: -10.0, y: 0.0 };
-        w.entities[h2].position = Position { x: -60.0, y: 0.0 };
-        w.entities[h1].position = Position { x: 60.0, y: 0.0 };
+        w.entities.set_position(h0, Position { x: -10.0, y: 0.0 });
+        w.entities.set_position(h2, Position { x: -60.0, y: 0.0 });
+        w.entities.set_position(h1, Position { x: 60.0, y: 0.0 });
 
         let eval = |world: &mut World| {
             let idx = world.index(1).unwrap();
@@ -884,10 +911,10 @@ mod tests {
 
         // 3. Move ally + enemy hero into skirmish range -> Teamfight preempts JungleFarm
         let h2 = w.index(3).unwrap();
-        w.entities[h2].position = Position { x: -5.0, y: 0.0 };
-        w.entities[h2].hp = w.entities[h2].max_hp * 0.5;
+        w.entities.set_position(h2, Position { x: -5.0, y: 0.0 });
+        w.entities.set_hp(h2, w.entities.max_hp(h2) * 0.5);
         let h1 = w.index(2).unwrap();
-        w.entities[h1].position = Position { x: -2.0, y: 0.0 };
+        w.entities.set_position(h1, Position { x: -2.0, y: 0.0 });
         assert_eq!(eval(&mut w), MacroMode::Teamfight);
 
         // 4. Spawn mode-agnostic Objective (Blackclaw, Ghostwing, Kraken, GoldMine, MinionMine, Sentry)
@@ -921,23 +948,24 @@ mod tests {
 
         // 5. Threaten home crystal (-75, 0) -> BaseDefense preempts Objective/Teamfight
         let h0 = w.index(1).unwrap();
-        w.entities[h0].position = Position { x: -50.0, y: 0.0 };
+        w.entities.set_position(h0, Position { x: -50.0, y: 0.0 });
         let h1 = w.index(2).unwrap();
-        w.entities[h1].position = Position { x: -64.0, y: 0.0 };
+        w.entities.set_position(h1, Position { x: -64.0, y: 0.0 });
         assert_eq!(eval(&mut w), MacroMode::BaseDefense);
 
         // 6. Drop HP < 23% -> Retreat preempts BaseDefense, and recall/hysteresis persists
         let h0 = w.index(1).unwrap();
-        w.entities[h0].hp = w.entities[h0].max_hp * 0.18;
+        w.entities.set_hp(h0, w.entities.max_hp(h0) * 0.18);
         assert_eq!(eval(&mut w), MacroMode::Retreat);
         // Hysteresis keeps Retreat active at 38% HP while still outside fountain.
-        w.entities[h0].hp = w.entities[h0].max_hp * 0.38;
+        w.entities.set_hp(h0, w.entities.max_hp(h0) * 0.38);
         assert_eq!(eval(&mut w), MacroMode::Retreat);
 
         // Clean up camp and verify reset on respawn.
         w.entities.retain(|e| e.id != camp_id);
         let h0 = w.index(1).unwrap();
-        let home = w.layout.home(&w.entities[h0]);
+        let e0 = &w.entities[h0];
+        let home = w.layout.home(e0.id, e0.team, e0.kind);
         w.state.bot_brains.reset_hero(1, home);
         assert_eq!(w.bot_macro_mode(1), Some(MacroMode::LanePush));
     }

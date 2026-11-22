@@ -897,15 +897,16 @@ mod tests {
             world.step();
         }
         let mut routes_seen = std::collections::BTreeSet::new();
-        for entity in world
-            .entities
-            .iter()
-            .filter(|e| e.kind == halcyon_sim::Kind::Minion)
-        {
-            let mut damaged = entity.clone();
-            damaged.hp -= 10.0;
+        for index in 0..world.entities.len() {
+            if world.entities[index].kind != halcyon_sim::Kind::Minion {
+                continue;
+            }
+            world
+                .entities
+                .set_hp(index, world.entities.hp(index) - 10.0);
+            let damaged = world.entities.view(index);
             let mut message = slots
-                .declaration_at(&world, &damaged, &[], None, false)
+                .declaration_at(&world, damaged, &[], None, false)
                 .unwrap();
             assert_eq!(message.body[117], 0);
             routes_seen.insert((message.body[120], message.body[121]));
@@ -925,16 +926,11 @@ mod tests {
         let mut bad = slots
             .declaration_at(
                 &world,
-                &{
-                    let mut m = world
-                        .entities
-                        .iter()
-                        .find(|e| e.kind == halcyon_sim::Kind::Minion && e.team == 0)
-                        .unwrap()
-                        .clone();
-                    m.hp -= 10.0;
-                    m
-                },
+                world
+                    .entities
+                    .iter_views()
+                    .find(|e| e.kind == halcyon_sim::Kind::Minion && e.team == 0)
+                    .unwrap(),
                 &[],
                 None,
                 false,

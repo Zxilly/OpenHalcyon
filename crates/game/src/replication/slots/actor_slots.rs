@@ -1,5 +1,5 @@
 use halcyon_protocol::{EntitySpawnBody, Message};
-use halcyon_sim::{Entity, Kind, World};
+use halcyon_sim::{ActorView, Entity, Kind, World};
 
 use crate::Pick;
 use crate::replication::{compact, messages};
@@ -21,7 +21,10 @@ impl ActorSlots {
     pub fn from_roster(entities: &halcyon_sim::Actors<'_>) -> Self {
         let mut heroes = [None; 10];
         let mut next_slot = [14, 19];
-        for hero in entities.iter().filter(|entity| entity.kind == Kind::Hero) {
+        for hero in entities
+            .iter_views()
+            .filter(|entity| entity.kind == Kind::Hero)
+        {
             let team = usize::from(hero.team);
             if (1..=10).contains(&hero.id) && team < 2 && next_slot[team] < [19, 24][team] {
                 heroes[(hero.id - 1) as usize] = Some(next_slot[team]);
@@ -48,7 +51,7 @@ impl ActorSlots {
     pub fn declaration(
         &mut self,
         world: &World,
-        entity: &Entity,
+        entity: ActorView<'_>,
         picks: &[Pick],
         data: Option<&halcyon_data::GameData>,
     ) -> Option<Message> {
@@ -58,7 +61,7 @@ impl ActorSlots {
     pub fn declaration_at(
         &mut self,
         world: &World,
-        entity: &Entity,
+        entity: ActorView<'_>,
         picks: &[Pick],
         data: Option<&halcyon_data::GameData>,
         fresh: bool,
@@ -82,7 +85,7 @@ impl ActorSlots {
             }
             return None;
         }
-        let slot = self.fixed(entity)?;
+        let slot = self.fixed(&entity)?;
         Some(compact::structure(world.tick, entity).unwrap_or_else(|| {
             let mut body = messages::hero_spawn_body(Some(world), entity, picks, data);
             if entity.kind == Kind::Tower {
@@ -170,7 +173,7 @@ impl ActorSlots {
     /// A new scene gets a fresh client table. Preserve indices of living actors.
     pub fn retain_living(&mut self, entities: &halcyon_sim::Actors<'_>) {
         for (slot, awaiting) in self.minions.iter_mut().zip(&mut self.awaiting_destroy) {
-            if slot.is_some_and(|id| !entities.iter().any(|e| e.id == id && e.hp > 0.0)) {
+            if slot.is_some_and(|id| !entities.iter_views().any(|e| e.id == id && e.hp() > 0.0)) {
                 *slot = None;
                 *awaiting = false;
             }

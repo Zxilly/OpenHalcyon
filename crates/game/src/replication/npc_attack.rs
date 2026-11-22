@@ -217,19 +217,24 @@ mod tests {
         world.use_aral_lane().unwrap();
         let tower = world
             .entities
-            .iter()
+            .iter_views()
             .find(|e| world.aral_structure_slot(e.id) == Some(7))
             .unwrap();
-        let (tid, pos, team) = (tower.id, tower.position, tower.team);
-        let hero = world
+        let (tid, pos, team) = (tower.id, tower.position(), tower.team);
+        let hero_idx = world
             .entities
-            .find_mut(|e| e.kind == Kind::Hero && e.team != team)
+            .iter()
+            .position(|e| e.kind == Kind::Hero && e.team != team)
             .unwrap();
+        let hero = world.entities.view(hero_idx);
         let hid = hero.id;
-        hero.position = halcyon_sim::Position {
-            x: pos.x + 1.,
-            y: pos.y,
-        };
+        world.entities.set_position(
+            hero_idx,
+            halcyon_sim::Position {
+                x: pos.x + 1.,
+                y: pos.y,
+            },
+        );
         let mut released = 0;
         let mut hit = false;
         for _ in 0..70 {
@@ -276,7 +281,7 @@ mod tests {
             |_| true,
         )
         .expect("hero basic attack must emit 0x0415");
-        let hero_entity = world.entities.iter().find(|e| e.id == hid).unwrap();
+        let hero_entity = world.entities.iter_views().find(|e| e.id == hid).unwrap();
         let expected_selector = halcyon_data::hero_basic_attack_profile_by_raw(hero_entity.type_id)
             .unwrap()
             .default_selector;

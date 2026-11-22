@@ -82,24 +82,24 @@ impl Room<'_> {
             .map_or_else(|| self.layout.clear(a, b), |m| m.ground_segment(a, b))
     }
     pub(crate) fn place_spell_actor(&mut self, i: usize, point: Position, events: &mut Vec<Event>) {
-        let e = &mut self.entities[i];
-        if e.position == point {
+        if self.entities.position(i) == point {
             return;
         }
-        e.position = point;
+        let id = self.entities[i].id;
+        self.entities.set_position(i, point);
         if let Some(map) = &mut self.state.native_navigation {
-            map.forget_route(e.id);
-            map.moved(e.id, point);
+            map.forget_route(id);
+            map.moved(id, point);
         }
         events.push(Event::Move {
-            id: e.id,
+            id,
             position: point,
         });
     }
     pub(crate) fn launch_flail(&mut self, i: usize, r: usize, aim: Position) {
         let a = self.state.abilities.flail.as_ref().unwrap();
-        let e = &mut self.entities[i];
-        let start = e.position;
+        let start = self.entities.position(i);
+        let crystal = self.entities[i].item_stats.crystal;
         let distance = start.dist(aim);
         let scale = a.range[r] / distance;
         let end = Position {
@@ -112,7 +112,7 @@ impl Room<'_> {
             speed: a.speed[r],
             pull: a.pull[r],
             offset: a.offset[r].abs(),
-            damage: a.damage.at(r, e.item_stats.crystal, 0.),
+            damage: a.damage.at(r, crystal, 0.),
             hooked: None,
         });
     }
@@ -127,12 +127,16 @@ impl Room<'_> {
             return;
         };
         let e = &self.entities[i];
-        let (team, src, origin, pierce) = (e.team, e.id, e.position, e.item_stats.shield_pierce);
+        let (team, src, origin, pierce) = (
+            e.team,
+            e.id,
+            self.entities.position(i),
+            e.item_stats.shield_pierce,
+        );
         if let Some(id) = s.hooked {
             let Some(j) = self.index(id) else { return };
-            let t = &self.entities[j];
-            let start = t.position;
-            if t.hp <= 0. {
+            let start = self.entities.position(j);
+            if self.entities.hp(j) <= 0. {
                 return;
             }
             let remaining = (start.dist(origin) - s.offset).max(0.);
@@ -157,19 +161,18 @@ impl Room<'_> {
         }
         let dx = (next.x - s.position.x) / segment;
         let dy = (next.y - s.position.y) / segment;
-        let hit = self
-            .entities
-            .iter()
-            .enumerate()
-            .filter_map(|(j, t)| {
+        let hit = (0..self.entities.len())
+            .filter_map(|j| {
+                let t = &self.entities[j];
                 if t.team == team
-                    || t.hp <= 0.
+                    || self.entities.hp(j) <= 0.
                     || !matches!(t.kind, Kind::Hero | Kind::Minion | Kind::Neutral)
                 {
                     return None;
                 }
-                let x = t.position.x - s.position.x;
-                let y = t.position.y - s.position.y;
+                let t_pos = self.entities.position(j);
+                let x = t_pos.x - s.position.x;
+                let y = t_pos.y - s.position.y;
                 let along = x * dx + y * dy;
                 let side = x * dy - y * dx;
                 let radius = t.stats.physiology.map_or(0., |p| p.collision_radius);
@@ -180,7 +183,7 @@ impl Room<'_> {
                 let enter = (along - chord).max(0.);
                 (along + chord >= 0.
                     && enter <= segment
-                    && self.spell_motion_clear(s.position, t.position))
+                    && self.spell_motion_clear(s.position, t_pos))
                 .then_some((j, enter))
             })
             .min_by(|a, b| a.1.total_cmp(&b.1));
@@ -189,8 +192,8 @@ impl Room<'_> {
             let actual =
                 crate::items::shop::mitigated(s.damage, self.entities[j].stats.shield, pierce);
             self.hurt(src, team, j, actual, DamageSchool::Crystal, events);
-            if self.entities[j].hp > 0. && !self.entities.status(j).blocks_debuffs(self.tick) {
-                self.entities[j].order = Command::Stop;
+            if self.entities.hp(j) > 0. && !self.entities.status(j).blocks_debuffs(self.tick) {
+                self.entities.set_order(j, Command::Stop);
                 self.entities.combat_clock_mut(j).winding = None;
                 self.entities.status_mut(i).captain_effects.arm().flail = Some(s);
             }
@@ -230,7 +233,10 @@ impl Room<'_> {
         self.place_spell_actor(i, pos, events);
         for j in 0..self.entities.len() {
             let t = &self.entities[j];
-            if t.hp <= 0. || t.position.dist(pos) > rad || !self.spell_motion_clear(pos, t.position)
+            let t_pos = self.entities.position(j);
+            if self.entities.hp(j) <= 0.
+                || t_pos.dist(pos) > rad
+                || !self.spell_motion_clear(pos, t_pos)
             {
                 continue;
             }
@@ -238,14 +244,17 @@ impl Room<'_> {
             if t_team == team {
                 if t_kind == Kind::Hero {
                     let tick = self.state.tick;
-                    let status = self.entities.status_mut(j);
-                    let previous = if status.barrier_until > tick {
-                        status.barrier
-                    } else {
-                        0.
-                    };
-                    status.barrier = barrier.max(previous);
-                    status.barrier_until = status.barrier_until.max(barrier_end);
+                    {
+                        let status = self.entities.status_mut(j);
+                        let previous = if status.barrier_until > tick {
+                            status.barrier
+                        } else {
+                            0.
+                        };
+                        status.barrier = barrier.max(previous);
+                        status.barrier_until = status.barrier_until.max(barrier_end);
+                    }
+                    self.entities.sync_shield_state(j, tick);
                 }
             } else if matches!(t_kind, Kind::Hero | Kind::Minion | Kind::Neutral) {
                 let tick = self.state.tick;

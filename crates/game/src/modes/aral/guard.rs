@@ -60,11 +60,11 @@ pub(crate) fn restore(world: &World, team: Option<u8>, slot: u8) -> Option<Messa
     for &guard in guards {
         let id = sim_id(guard + 8 * (slot / 8));
         let index = world.entities.binary_search_by_key(&id, |e| e.id).ok()?;
-        let e = &world.entities[index];
-        if team.is_some_and(|side| !world.visible(side, e)) {
+        let e = world.entities.view(index);
+        if team.is_some_and(|side| !world.visible(side, &e)) {
             return None;
         }
-        count += u16::from(e.hp > 0.);
+        count += u16::from(e.hp() > 0.);
     }
     application(slot, count)
 }
@@ -229,7 +229,7 @@ mod tests {
         for (slot, count) in [(3, 1), (4, 0)] {
             let id = sim_id(slot);
             let i = world.entities.binary_search_by_key(&id, |e| e.id).unwrap();
-            world.entities[i].hp = 0.;
+            world.entities.set_hp(i, 0.);
             let expected = application(1, count);
             assert_eq!(restore(&world, Some(0), 1), expected);
             assert_eq!(restore(&world, None, 1), expected);
@@ -263,7 +263,7 @@ mod tests {
         }
         let first = world
             .entities
-            .iter()
+            .iter_views()
             .filter(|e| e.kind == halcyon_sim::Kind::Minion)
             .map(|e| u32::from(messages::wire_id(e.id)))
             .min()
@@ -317,8 +317,9 @@ mod tests {
             .entities
             .binary_search_by_key(&tower, |e| e.id)
             .unwrap();
-        room.world.entities[0].position = room.world.entities[idx].position;
-        room.world.entities[idx].hp = 0.1;
+        let position = room.world.entities.position(idx);
+        room.world.entities.set_position(0, position);
+        room.world.entities.set_hp(idx, 0.1);
         room.world.command(1, Command::Attack(tower)).unwrap();
         let events = (0..60)
             .find_map(|_| {

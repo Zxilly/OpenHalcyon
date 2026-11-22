@@ -54,7 +54,7 @@ struct PendingCast {
 }
 
 pub(crate) fn receive(room: &mut Room, seat: usize, channel: usize, m: Message) -> Batch {
-    let actor = &room.world.entities[seat];
+    let actor = room.world.entities.view(seat);
     let connection = &room.seats[seat];
     let Some(peer) = connection.peers[channel].as_ref() else {
         return Vec::new();
@@ -77,7 +77,7 @@ pub(crate) fn receive(room: &mut Room, seat: usize, channel: usize, m: Message) 
     let generation = peer.generation;
     let id = actor.id;
     let hero = actor.type_id;
-    let position = actor.position;
+    let position = actor.position();
     let aral = room.legacy_aral();
     let state = &mut room.seats[seat].native_abilities;
     match m.known_opcode() {
@@ -192,12 +192,12 @@ pub(crate) fn receive(room: &mut Room, seat: usize, channel: usize, m: Message) 
             {
                 return Vec::new();
             }
-            if !room.world.entities.iter().any(|e| {
+            if !room.world.entities.iter_views().any(|e| {
                 e.id == target_id
                     && e.id != id
                     && (e.team == actor.team) == (hero == LORELAI)
                     && e.kind == Kind::Hero
-                    && e.hp > 0.0
+                    && e.hp() > 0.0
             }) {
                 return Vec::new();
             }
@@ -281,7 +281,7 @@ pub(crate) fn witness(
 ) {
     let needs_spire_registration = source
         .checked_sub(1)
-        .and_then(|seat| room.world.entities.get(seat as usize))
+        .and_then(|seat| room.world.entities.get_view(seat as usize))
         .is_some_and(|e| e.id == source && e.type_id == EntityTemplate::Reim.as_raw());
     let mut shared = None;
     for (index, (seat, actor)) in room.seats.iter().zip(&room.world.entities).enumerate() {
@@ -316,7 +316,7 @@ pub(crate) fn deliver_registered(
 ) {
     let mut shared = None;
     for (index, seat) in room.seats.iter().enumerate() {
-        let viewer = &room.world.entities[index];
+        let viewer = room.world.entities.view(index);
         let visible = &room.visible[usize::from(team)];
         if viewer.id != source
             && viewer.team == team
@@ -384,7 +384,7 @@ pub(crate) fn publish_before_impacts(room: &mut Room, events: &[Event]) {
             speed,
         } = *event
             && let Some(i) = source.checked_sub(1)
-            && let Some(actor) = room.world.entities.get(i as usize)
+            && let Some(actor) = room.world.entities.get_view(i as usize)
             && actor.id == source
             && actor.type_id == EntityTemplate::Karas.as_raw()
         {
@@ -412,7 +412,7 @@ pub(crate) fn publish_before_impacts(room: &mut Room, events: &[Event]) {
             target: CastTarget::SelfCast,
         } = *event
             && let Some(index) = source.checked_sub(1)
-            && let Some(caster) = room.world.entities.get(index as usize)
+            && let Some(caster) = room.world.entities.get_view(index as usize)
             && caster.id == source
             && caster.type_id == EntityTemplate::Lyra.as_raw()
         {
@@ -499,7 +499,7 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
                         && seat.world_actor_written
                         && seat.preamble.confirmed()
                         && room.scene_views[i].knows(target)))
-                && room.world.entities[i].attack_target() == Some(target)
+                && room.world.entities.attack_target(i) == Some(target)
                 && room.visible[usize::from(room.world.entities[i].team)].contains(&target)
                 && let Some(peer) = seat.gameplay_peer()
             {
@@ -575,7 +575,7 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
         let Some(actor) = room
             .world
             .entities
-            .get(index)
+            .get_view(index)
             .filter(|e| e.id == source && e.kind == Kind::Hero)
         else {
             continue;
@@ -662,7 +662,7 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
                 .expect("fixed Chakram effect pair")
             });
             Some([
-                Message::position(wire_id(source), actor.position.x, actor.position.y),
+                Message::position(wire_id(source), actor.position().x, actor.position().y),
                 first,
                 second,
             ])
@@ -685,7 +685,7 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
             _ => None,
         };
         let team = actor.team;
-        let position = actor.position;
+        let position = actor.position();
         let mut stop = None;
         if let Some(seat) = room.seats.get_mut(index)
             && let Some(pending) = seat.native_abilities.cast.take()

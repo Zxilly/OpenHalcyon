@@ -104,8 +104,8 @@ pub(crate) fn flush(room: &mut Room, now: u64) {
             && room
                 .world
                 .entities
-                .iter()
-                .any(|e| e.id == death.id && e.hp > 0.)
+                .iter_views()
+                .any(|e| e.id == death.id && e.hp() > 0.)
         {
             continue;
         }

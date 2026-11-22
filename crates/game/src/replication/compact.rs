@@ -1,6 +1,6 @@
 use halcyon_data::EntityTemplate;
 use halcyon_protocol::{EntitySpawnBody, EntityStatMask, Message};
-use halcyon_sim::{Entity, Kind};
+use halcyon_sim::{ActorView, Entity, Kind};
 
 use super::messages::wire_id;
 
@@ -27,25 +27,25 @@ pub(crate) fn structure_slot(e: &Entity) -> Option<u8> {
 
 /// All 26 Solo structures (crystals, turrets, and armories) retain their compact
 /// `0x03F2` snapshot profile across opening and mid-game visibility/rejoin.
-pub(crate) fn structure(tick: u64, e: &Entity) -> Option<Message> {
+pub(crate) fn structure(tick: u64, e: ActorView<'_>) -> Option<Message> {
     if !(1..=u32::from(u16::MAX) - 1500).contains(&e.id)
-        || !e.hp.is_finite()
-        || !e.max_hp.is_finite()
-        || e.hp <= 0.
-        || e.hp > e.max_hp
-        || tick == 0 && e.hp != e.max_hp
+        || !e.hp().is_finite()
+        || !e.max_hp().is_finite()
+        || e.hp() <= 0.
+        || e.hp() > e.max_hp()
+        || tick == 0 && e.hp() != e.max_hp()
     {
         return None;
     }
-    let profile = halcyon_protocol::SoloStructure::at_slot(structure_slot(e)?)?;
+    let profile = halcyon_protocol::SoloStructure::at_slot(structure_slot(&e)?)?;
     let mut body = profile.spawn_body(u32::from(wire_id(e.id)));
-    if body.position[0].to_bits() != e.position.x.to_bits()
-        || body.position[2].to_bits() != e.position.y.to_bits()
+    if body.position[0].to_bits() != e.position().x.to_bits()
+        || body.position[2].to_bits() != e.position().y.to_bits()
     {
         return None;
     }
-    body.hp = e.hp;
-    body.max_hp = e.max_hp;
+    body.hp = e.hp();
+    body.max_hp = e.max_hp();
     Some(body.encode())
 }
 
@@ -98,7 +98,7 @@ fn pristine_minion_body(
     body
 }
 
-pub(super) fn camp_unit(entity: &Entity, slot: u8) -> Option<Message> {
+pub(super) fn camp_unit(entity: ActorView<'_>, slot: u8) -> Option<Message> {
     let template = EntityTemplate::from_raw(entity.type_id)?;
     if entity.kind != Kind::Neutral || !template.is_solo_camp_unit() {
         return None;
@@ -111,13 +111,13 @@ pub(super) fn camp_unit(entity: &Entity, slot: u8) -> Option<Message> {
         0,
     );
     body.position = [
-        entity.position.x,
+        entity.position().x,
         f32::from_bits(EntitySpawnBody::GROUND_HEIGHT_BITS),
-        entity.position.y,
+        entity.position().y,
     ];
     body.forward = [0.0, 0.0, 1.0];
-    body.hp = entity.hp;
-    body.max_hp = entity.max_hp;
+    body.hp = entity.hp();
+    body.max_hp = entity.max_hp();
     body.radius = 3.6;
     body.word64 = 1.0;
     body.word84 = 1.0;
@@ -190,17 +190,17 @@ pub(crate) fn recordable_minion_birth(b: &[u8]) -> bool {
 }
 
 /// Subsequent visibility entries and reconnects carry current numeric state.
-pub(super) fn minion(entity: &Entity, slot: u8, fresh: bool) -> Option<Message> {
+pub(super) fn minion(entity: ActorView<'_>, slot: u8, fresh: bool) -> Option<Message> {
     if entity.kind != Kind::Minion
         || entity.team > 1
         || !(52..200).contains(&slot)
         || !(1..=u32::from(u16::MAX) - 1500).contains(&entity.id)
-        || !entity.position.x.is_finite()
-        || !entity.position.y.is_finite()
-        || !entity.hp.is_finite()
-        || !entity.max_hp.is_finite()
-        || entity.hp <= 0.0
-        || entity.hp > entity.max_hp
+        || !entity.position().x.is_finite()
+        || !entity.position().y.is_finite()
+        || !entity.hp().is_finite()
+        || !entity.max_hp().is_finite()
+        || entity.hp() <= 0.0
+        || entity.hp() > entity.max_hp()
     {
         return None;
     }
@@ -211,14 +211,14 @@ pub(super) fn minion(entity: &Entity, slot: u8, fresh: bool) -> Option<Message> 
         EntityTemplate::MinionCaptain5v5 => 950.,
         _ => return None,
     };
-    if fresh && entity.level == 1 && entity.hp == default_hp && entity.max_hp == default_hp {
+    if fresh && entity.level() == 1 && entity.hp() == default_hp && entity.max_hp() == default_hp {
         return Some(
             pristine_minion_body(
                 u32::from(entity.type_id),
                 u32::from(wire_id(entity.id)),
                 slot,
                 entity.team,
-                entity.solo_side,
+                entity.solo_side(),
             )
             .encode(),
         );
@@ -232,17 +232,17 @@ pub(super) fn minion(entity: &Entity, slot: u8, fresh: bool) -> Option<Message> 
         entity.team + 1,
     );
     body.position = [
-        entity.position.x,
+        entity.position().x,
         f32::from_bits(EntitySpawnBody::GROUND_HEIGHT_BITS),
-        entity.position.y,
+        entity.position().y,
     ];
     body.forward = [forward_x, 0.0, 0.0];
-    body.hp = entity.hp;
-    body.max_hp = entity.max_hp;
+    body.hp = entity.hp();
+    body.max_hp = entity.max_hp();
     body.radius = 3.5;
     body.word64 = 1.0;
     body.word84 = 1.0;
-    body.lane_index = (3 * entity.team as i8 + 1 + entity.solo_side) as u8;
+    body.lane_index = (3 * entity.team as i8 + 1 + entity.solo_side()) as u8;
     body.set_team_visibility(0, EntitySpawnBody::VISIBILITY_ACTIVE_MASK);
     Some(body.encode())
 }
@@ -274,16 +274,16 @@ mod tests {
             .iter()
             .position(|e| e.kind == Kind::Neutral)
             .unwrap();
-        world.entities[i].hp -= 20.;
-        let e = &world.entities[i];
+        world.entities.set_hp(i, world.entities.hp(i) - (20.));
+        let e = world.entities.view(i);
         let mut slots =
             crate::replication::slots::actor_slots::ActorSlots::from_roster(&world.entities);
         let frame = slots.declaration(&world, e, &[], Some(data)).unwrap();
         let body = &frame.body;
         assert!(recordable_camp_unit(body));
         assert_eq!(word(body, 8), u32::from(wire_id(e.id)));
-        assert_eq!(word(body, 36), e.hp.to_bits());
-        assert_eq!(word(body, 40), e.max_hp.to_bits());
+        assert_eq!(word(body, 36), e.hp().to_bits());
+        assert_eq!(word(body, 40), e.max_hp().to_bits());
         assert_eq!(&body[117..], &[0, 0, 1, 255, 0]);
         assert_eq!(
             slots.declaration(&world, e, &[], Some(data)).unwrap().body,
@@ -296,7 +296,7 @@ mod tests {
         let mut world = World::new(0, 1);
         world.use_solo_mid_lane().unwrap();
         let mut slots = Vec::new();
-        for entity in &world.entities {
+        for entity in world.entities.iter_views() {
             let Some(message) = structure(world.tick, entity) else {
                 assert!(matches!(entity.kind, Kind::Hero | Kind::Minion));
                 continue;
@@ -316,8 +316,8 @@ mod tests {
                 }
             );
             assert_eq!(word(b, 8), u32::from(wire_id(entity.id)));
-            assert_eq!(word(b, 12), entity.position.x.to_bits());
-            assert_eq!(word(b, 20), entity.position.y.to_bits());
+            assert_eq!(word(b, 12), entity.position().x.to_bits());
+            assert_eq!(word(b, 20), entity.position().y.to_bits());
             assert_eq!(
                 word(b, 24),
                 word(
@@ -328,8 +328,8 @@ mod tests {
                     24
                 )
             );
-            assert_eq!(word(b, 36), entity.hp.to_bits());
-            assert_eq!(word(b, 40), entity.max_hp.to_bits());
+            assert_eq!(word(b, 36), entity.hp().to_bits());
+            assert_eq!(word(b, 40), entity.max_hp().to_bits());
             assert_eq!(b[117..122], [0, 0, 1, 255, entity.team + 1]);
             assert!(recordable_structure(b));
             slots.push(b[116]);
@@ -360,37 +360,39 @@ mod tests {
     fn later_crystal_and_tower_use_compact_current_health_snapshot() {
         let mut world = World::new(0, 1);
         world.use_solo_mid_lane().unwrap();
-        let mut crystal = world
+        let crystal_idx = world
             .entities
             .iter()
-            .find(|e| e.type_id == 295)
-            .unwrap()
-            .clone();
-        crystal.hp -= 375.0;
-        let resumed = structure(1800, &crystal).unwrap();
-        assert_eq!(word(&resumed.body, 36), crystal.hp.to_bits());
-        assert_eq!(word(&resumed.body, 40), crystal.max_hp.to_bits());
+            .position(|e| e.type_id == 295)
+            .unwrap();
+        world
+            .entities
+            .set_hp(crystal_idx, world.entities.hp(crystal_idx) - 375.0);
+        let crystal = world.entities.view(crystal_idx);
+        let resumed = structure(1800, crystal).unwrap();
+        assert_eq!(word(&resumed.body, 36), crystal.hp().to_bits());
+        assert_eq!(word(&resumed.body, 40), crystal.max_hp().to_bits());
         assert!(recordable_structure(&resumed.body));
-        let mut tower = world
+        let tower_idx = world.entities.gameplay_index(2011 - 1499).unwrap();
+        world
             .entities
-            .iter()
-            .find(|e| e.id == 2011 - 1499)
-            .unwrap()
-            .clone();
-        tower.hp -= 412.5;
-        let late_tower = structure(1800, &tower).unwrap();
+            .set_hp(tower_idx, world.entities.hp(tower_idx) - 412.5);
+        let tower = world.entities.view(tower_idx);
+        let late_tower = structure(1800, tower).unwrap();
         assert_eq!(late_tower.opcode, crate::wire_opcode::EntitySpawn);
         assert_eq!(word(&late_tower.body, 0), 340);
         assert_eq!(word(&late_tower.body, 8), 2011);
-        assert_eq!(word(&late_tower.body, 36), tower.hp.to_bits());
-        assert_eq!(word(&late_tower.body, 40), tower.max_hp.to_bits());
+        assert_eq!(word(&late_tower.body, 36), tower.hp().to_bits());
+        assert_eq!(word(&late_tower.body, 40), tower.max_hp().to_bits());
         assert_eq!(late_tower.body[116], 11);
         assert!(recordable_structure(&late_tower.body));
-        crystal.hp = crystal.max_hp;
-        crystal.team = 1;
-        assert!(structure(0, &crystal).is_none());
-        crystal.team = 0;
-        crystal.id = u32::MAX;
-        assert!(structure(0, &crystal).is_none());
+        world
+            .entities
+            .set_hp(crystal_idx, world.entities.max_hp(crystal_idx));
+        world.entities[crystal_idx].team = 1;
+        assert!(structure(0, world.entities.view(crystal_idx)).is_none());
+        world.entities[crystal_idx].team = 0;
+        world.entities[crystal_idx].id = u32::MAX;
+        assert!(structure(0, world.entities.view(crystal_idx)).is_none());
     }
 }

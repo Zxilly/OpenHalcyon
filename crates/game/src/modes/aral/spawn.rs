@@ -1,6 +1,6 @@
 use halcyon_data::EntityTemplate;
 use halcyon_protocol::{EntitySpawnBody, EntityStatMask, Message};
-use halcyon_sim::{Entity, Kind, World};
+use halcyon_sim::{ActorView, Kind, World};
 
 use crate::Pick;
 use crate::modes::fold_blitz;
@@ -10,7 +10,7 @@ use crate::modes::scene::spawn_common::{
 use crate::replication::{messages, messages::wire_id, slots::point_move};
 
 /// One actual ARAL tower or crystal, registered at its observed map slot.
-pub(crate) fn structure(world: &World, entity: &Entity) -> Option<Message> {
+pub(crate) fn structure(world: &World, entity: ActorView<'_>) -> Option<Message> {
     three_lane_structure_spawn(world, entity, ThreeLaneStructureMode::Aral)
 }
 
@@ -53,7 +53,7 @@ impl WaveSlots {
     pub fn declaration(
         &mut self,
         world: &World,
-        entity: &Entity,
+        entity: ActorView<'_>,
         picks: &[Pick],
         data: Option<&halcyon_data::GameData>,
         team: u8,
@@ -73,8 +73,8 @@ impl WaveSlots {
             .is_some_and(EntityTemplate::is_aral_lane_minion);
         if fresh_wave
             && native_minion
-            && (2..=4).contains(&entity.level)
-            && entity.hp == entity.max_hp
+            && (2..=4).contains(&entity.level())
+            && entity.hp() == entity.max_hp()
         {
             Some(pristine_minion(entity, slot))
         } else {
@@ -118,13 +118,13 @@ impl WaveSlots {
     }
 }
 
-fn pristine_minion(entity: &Entity, slot: u8) -> Message {
+fn pristine_minion(entity: ActorView<'_>, slot: u8) -> Message {
     let mut body = base(entity, EntitySpawnBody::MINION_SKIN, slot);
-    body.position = [entity.position.x, 0.0, entity.position.y];
+    body.position = [entity.position().x, 0.0, entity.position().y];
     body.forward = [0.0, 0.0, 1.0];
     body.visibility_mask[1 + usize::from(entity.team)] = EntitySpawnBody::VISIBILITY_PRISTINE_MASK;
     body.set_stat_mask(EntityStatMask::Pristine);
-    body.level = entity.level;
+    body.level = entity.level();
     body.lane_index = entity.team;
     body.encode()
 }
@@ -246,18 +246,18 @@ fn is_recordable(spawn: &EntitySpawnBody) -> bool {
     }
 }
 
-fn sane(entity: &Entity) -> bool {
+fn sane(entity: ActorView<'_>) -> bool {
     (1..=u32::from(u16::MAX) - 1500).contains(&entity.id)
         && entity.team < 2
-        && entity.position.x.is_finite()
-        && entity.position.y.is_finite()
-        && entity.hp.is_finite()
-        && entity.max_hp.is_finite()
-        && entity.hp > 0.0
-        && entity.hp <= entity.max_hp
+        && entity.position().x.is_finite()
+        && entity.position().y.is_finite()
+        && entity.hp().is_finite()
+        && entity.max_hp().is_finite()
+        && entity.hp() > 0.0
+        && entity.hp() <= entity.max_hp()
 }
 
-fn base(entity: &Entity, skin: u32, slot: u8) -> EntitySpawnBody {
+fn base(entity: ActorView<'_>, skin: u32, slot: u8) -> EntitySpawnBody {
     EntitySpawnBody {
         template: u32::from(entity.type_id),
         skin,
@@ -312,13 +312,19 @@ mod tests {
         for _ in 0..15 * halcyon_sim::TICK_HZ {
             world.step();
         }
-        let mut wave = world.entities.iter().filter(|e| e.kind == Kind::Minion);
-        let first = wave.next().unwrap().clone();
-        let second = wave.next().unwrap().clone();
+        let mut wave = world
+            .entities
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.kind == Kind::Minion);
+        let first_idx = wave.next().unwrap().0;
+        let second_idx = wave.next().unwrap().0;
+        let first = world.entities.view(first_idx);
+        let second = world.entities.view(second_idx);
         assert_eq!(first.type_id, 289);
         assert_eq!(second.type_id, 289);
         let mut slots = WaveSlots::default();
-        for entity in [&first, &second] {
+        for entity in [first, second] {
             let fresh = slots
                 .declaration(&world, entity, &[], None, 0, true)
                 .unwrap();
@@ -345,38 +351,45 @@ mod tests {
             assert_eq!(fresh.body[117], 1);
             assert_eq!(fresh.body[119], 2);
             assert_eq!(fresh.body[120], entity.team);
-            assert_eq!(fresh.body[12..16], entity.position.x.to_be_bytes());
-            assert_eq!(fresh.body[20..24], entity.position.y.to_be_bytes());
+            assert_eq!(fresh.body[12..16], entity.position().x.to_be_bytes());
+            assert_eq!(fresh.body[20..24], entity.position().y.to_be_bytes());
         }
-        let mut damaged = first.clone();
-        damaged.hp -= 14.0;
+        let first_id = first.id;
+        world
+            .entities
+            .set_hp(first_idx, world.entities.hp(first_idx) - 14.0);
+        let damaged = world.entities.view(first_idx);
         let restored = slots
-            .declaration(&world, &damaged, &[], None, 1, false)
+            .declaration(&world, damaged, &[], None, 1, false)
             .unwrap();
         assert_eq!(restored.opcode, crate::wire_opcode::HeroSpawn);
         assert!(InitialVisibility::read(&restored).is_none());
         assert_eq!(restored.body[745], 22);
-        assert_eq!(restored.body[42..46], damaged.hp.to_be_bytes());
-        assert_eq!(restored.body[46..50], damaged.max_hp.to_be_bytes());
+        assert_eq!(restored.body[42..46], damaged.hp().to_be_bytes());
+        assert_eq!(restored.body[46..50], damaged.max_hp().to_be_bytes());
 
-        let mut custom = first.clone();
-        custom.type_id = u16::MAX;
+        let type_id = world.entities[first_idx].type_id;
+        world.entities[first_idx].type_id = u16::MAX;
+        let custom = world.entities.view(first_idx);
         let custom_actor = slots
-            .declaration(&world, &custom, &[], None, 0, true)
+            .declaration(&world, custom, &[], None, 0, true)
             .unwrap();
         assert!(custom_actor.is(crate::Opcode::HeroSpawn));
         assert_eq!(&custom_actor.body[2..4], &custom.type_id.to_be_bytes());
-        slots.destroy_sent(first.id, 0);
-        let mut later = first.clone();
-        later.id += 100;
+        slots.destroy_sent(first_id, 0);
+        world.entities[first_idx].type_id = type_id;
+        world.entities[first_idx].id += 100;
+        world
+            .entities
+            .set_hp(first_idx, world.entities.max_hp(first_idx));
         let before_other_team = slots
-            .declaration(&world, &later, &[], None, 0, true)
+            .declaration(&world, world.entities.view(first_idx), &[], None, 0, true)
             .unwrap();
         assert_eq!(before_other_team.body[116], 24);
-        slots.destroy_sent(first.id, 1);
-        later.id += 1;
+        slots.destroy_sent(first_id, 1);
+        world.entities[first_idx].id += 1;
         let after_both_teams = slots
-            .declaration(&world, &later, &[], None, 0, true)
+            .declaration(&world, world.entities.view(first_idx), &[], None, 0, true)
             .unwrap();
         assert_eq!(after_both_teams.body[116], 22);
     }

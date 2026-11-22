@@ -168,9 +168,8 @@ mod tests {
                 cost: [60.; 5],
                 cooldown: [19.; 5],
             });
-            let e = &mut world.entities[0];
-            e.type_id = halcyon_data::EntityTemplate::Gwen.as_raw();
-            e.energy = 300.;
+            world.entities[0].type_id = halcyon_data::EntityTemplate::Gwen.as_raw();
+            world.entities.set_energy(0, 300.);
             world.entities.set_speed_loader(0, talent);
             let rt = world.entities.ability_runtime_mut(0);
             rt.status.root_until = 70;
@@ -186,7 +185,7 @@ mod tests {
             world.tick = 1;
             let mut events = Vec::new();
             world.advance_cast(0, &mut events);
-            assert_eq!(world.entities[0].energy, 240.);
+            assert_eq!(world.entities.energy(0), 240.);
             let rt = world.entities.ability_runtime(0);
             assert_eq!(
                 rt.cooldown[AbilitySlot::A.idx()],

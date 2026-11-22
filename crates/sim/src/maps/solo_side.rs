@@ -1,4 +1,3 @@
-use crate::Entity;
 use crate::Position;
 
 // Absolute X,Z of the west-side route. The east opens with the same reflected
@@ -56,17 +55,18 @@ pub(crate) fn anchor(team: u8, side: i8) -> Position {
 }
 
 pub(crate) fn march(
-    actor: &Entity,
+    team: u8,
+    position: Position,
     nav: &mut crate::ecs::components::ActorNavigation,
     fallback: Position,
 ) -> Position {
     let mut i = usize::from(nav.solo_route_index).max(1);
     while i <= LAST {
-        let goal = point(i, actor.team, actor.solo_side);
-        let prev = point(i - 1, actor.team, actor.solo_side);
+        let goal = point(i, team, nav.solo_side);
+        let prev = point(i - 1, team, nav.solo_side);
         let dx = goal.x - prev.x;
         let dy = goal.y - prev.y;
-        if (goal.x - actor.position.x) * dx + (goal.y - actor.position.y) * dy > 0.001 {
+        if (goal.x - position.x) * dx + (goal.y - position.y) * dy > 0.001 {
             nav.solo_route_index = i as u8;
             return goal;
         }
@@ -232,11 +232,13 @@ mod tests {
             let events = w.step();
             for ev in events {
                 if let Event::Spawn { id } = ev {
-                    let e = &w.entities[w.index(id).unwrap()];
-                    if e.kind != Kind::Minion || e.solo_side == 0 {
+                    let idx = w.index(id).unwrap();
+                    let e = &w.entities[idx];
+                    let side = w.entities.solo_side(idx);
+                    if e.kind != Kind::Minion || side == 0 {
                         continue;
                     }
-                    let n = &mut count[e.team as usize][usize::from(e.solo_side > 0)];
+                    let n = &mut count[e.team as usize][usize::from(side > 0)];
                     let side_slot = *n % 4;
                     assert_eq!(
                         w.tick,
@@ -258,11 +260,12 @@ mod tests {
                 if points.len() >= 8 {
                     continue;
                 }
-                let e = &w.entities[w.index(*id).unwrap()];
-                if let Some((p, None)) = e.lane_step()
+                let idx = w.index(*id).unwrap();
+                let e = &w.entities[idx];
+                if let Some((p, None)) = w.entities.lane_step(idx)
                     && points.last() != Some(&p)
                 {
-                    let expected = point(points.len() + 1, e.team, e.solo_side);
+                    let expected = point(points.len() + 1, e.team, w.entities.solo_side(idx));
                     assert_eq!(
                         (p.x.to_be_bytes(), p.y.to_be_bytes()),
                         (expected.x.to_be_bytes(), expected.y.to_be_bytes())
@@ -284,10 +287,11 @@ mod tests {
             x: -1.5873325,
             y: 52.13896,
         };
-        world.entities[i].position = before;
+        world.entities.set_position(i, before);
         world.entities.combat_clock_mut(i).next_attack = 10;
-        world.entities[1].position = Position { x: 0., y: 53. };
-        let home = world.layout.home(&world.entities[i]);
+        world.entities.set_position(1, Position { x: 0., y: 53. });
+        let ei = &world.entities[i];
+        let home = world.layout.home(ei.id, ei.team, ei.kind);
         assert!(!walkable(before.advance(home, 1.)));
         let order = world.decide(i);
         let Command::MoveTo(goal) = order else {
@@ -304,16 +308,13 @@ mod tests {
         let to = Position { x: 73.44, y: 11.31 };
         let mut world = World::new(8, 10);
         world.use_solo_mid_lane().unwrap();
-        world.entities[0].position = from;
+        world.entities.set_position(0, from);
         world.command(1, Command::MoveTo(to)).unwrap();
         for _ in 0..200 {
             world.walk(0, to, &mut Vec::new());
-            assert!(
-                walkable(world.entities[0].position),
-                "{:?}",
-                world.entities[0].position
-            );
-            if world.entities[0].position == to {
+            let p = world.entities.position(0);
+            assert!(walkable(p), "{p:?}");
+            if p == to {
                 return;
             }
         }
@@ -342,25 +343,25 @@ mod tests {
     fn hero_can_select_either_flank_without_crossing_the_interior() {
         let mut w = World::new(8, 10);
         w.use_solo_mid_lane().unwrap();
-        let home = w.entities[0].position;
+        let home = w.entities.position(0);
         let interior = Position { x: -35., y: 23. };
         assert!(!walkable(interior));
         assert!(w.command(1, Command::MoveTo(interior)).is_err());
         for side in [-1, 1] {
             let destination = point(18, 0, side);
             assert!(!clear(home, destination));
-            w.entities[0].position = home;
+            w.entities.set_position(0, home);
             w.command(1, Command::MoveTo(destination)).unwrap();
             for _ in 0..1200 {
-                let old = w.entities[0].position;
+                let old = w.entities.position(0);
                 w.walk(0, destination, &mut Vec::new());
-                let new = w.entities[0].position;
+                let new = w.entities.position(0);
                 assert!(clear(old, new));
                 if new == destination {
                     break;
                 }
             }
-            assert_eq!(w.entities[0].position, destination);
+            assert_eq!(w.entities.position(0), destination);
         }
     }
 }

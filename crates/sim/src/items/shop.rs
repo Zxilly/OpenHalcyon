@@ -1336,10 +1336,10 @@ impl Room<'_> {
     }
     fn try_buy_at(&mut self, i: usize, item: BasicItem) -> Result<Option<Purchase>, &'static str> {
         let h = &self.entities[i];
-        if self.winner.is_some() || h.hp <= 0. {
+        if self.winner.is_some() || self.entities.hp(i) <= 0. {
             return Err("shop closed");
         }
-        if h.kind != Kind::Hero || !self.at_item_shop(h) {
+        if h.kind != Kind::Hero || !self.at_item_shop(i) {
             return Err("outside base shop");
         }
         let offer = &self.shop.offers[item as usize];
@@ -1358,7 +1358,8 @@ impl Room<'_> {
         }
         let price =
             self.shop.cost(item) - consumed.iter().map(|h| self.shop.cost(h.kind)).sum::<u64>();
-        if h.inventory.len() - consumed.len() >= 6 || u64::from(h.gold) < price {
+        let gold = self.entities.gold(i);
+        if h.inventory.len() - consumed.len() >= 6 || u64::from(gold) < price {
             return Ok(None);
         }
         let granted = HeldItem {
@@ -1396,8 +1397,9 @@ impl Room<'_> {
             delta.add(stat, value);
         }
         apply_item_delta(&mut self.entities, i, delta);
+        let new_gold = self.entities.gold(i) - price as u32;
+        self.entities.set_gold(i, new_gold);
         let h = &mut self.entities[i];
-        h.gold -= price as u32;
         h.inventory.push(granted);
         crate::items::attack_items::refresh(h, &self.state.shop);
         h.item_stats.boot_speed = self.state.shop.boot_speed(&h.inventory);
@@ -1420,11 +1422,13 @@ impl Room<'_> {
 
 fn apply_item_delta(actors: &mut crate::ecs::actors::Actors<'_>, index: usize, delta: EffectDelta) {
     *actors.bonus_hp_mut(index) += delta.health;
+    let mut v = actors.vitals(index);
+    v.max_hp += delta.health;
+    v.hp = (v.hp + delta.health).clamp(0., v.max_hp);
+    v.max_energy += delta.energy;
+    v.energy = (v.energy + delta.energy).clamp(0., v.max_energy);
+    actors.set_vitals(index, v);
     let h = &mut actors[index];
-    h.max_hp += delta.health;
-    h.hp = (h.hp + delta.health).clamp(0., h.max_hp);
-    h.max_energy += delta.energy;
-    h.energy = (h.energy + delta.energy).clamp(0., h.max_energy);
     h.item_stats.energy_regen += delta.energy_regen;
     h.item_stats.bonus_weapon += delta.weapon_power;
     h.stats.weapon += delta.weapon_power;
@@ -1474,22 +1478,26 @@ impl Room<'_> {
         let tick = self.state.tick;
         let is_silenced =
             crate::items::actives::is_item_silenced(self.entities.item_runtime(index), tick);
+        let hp = self.entities.hp(index);
+        let max_energy = self.entities.max_energy(index);
         let h = &mut self.entities[index];
         if self.state.winner.is_some()
             || h.kind != Kind::Hero
-            || h.hp <= 0.
+            || hp <= 0.
             || is_silenced
             || tick < h.item_stats.flask_ready
         {
             return Err("cannot activate flask");
         }
         h.item_stats.flask_ready = tick.saturating_add(rule.cooldown);
-        let max_energy = h.max_energy;
-        let status = self.entities.status_mut(index);
-        status.flask_until = tick.saturating_add(rule.duration);
-        status.flask_barrier = rule.barrier;
-        status.flask_heal_per_tick = rule.heal / rule.duration as f32;
-        status.flask_energy_per_tick = max_energy * rule.energy_fraction / rule.duration as f32;
+        {
+            let status = self.entities.status_mut(index);
+            status.flask_until = tick.saturating_add(rule.duration);
+            status.flask_barrier = rule.barrier;
+            status.flask_heal_per_tick = rule.heal / rule.duration as f32;
+            status.flask_energy_per_tick = max_energy * rule.energy_fraction / rule.duration as f32;
+        }
+        self.entities.sync_shield_state(index, tick);
         self.pending_item_events
             .push(Event::FlaskActivated { actor, instance });
         self.pending_item_events.push(Event::ItemCooldownUpdated {
@@ -1505,10 +1513,11 @@ impl Room<'_> {
         let tick = self.state.tick;
         let is_silenced =
             crate::items::actives::is_item_silenced(self.entities.item_runtime(index), tick);
+        let hp = self.entities.hp(index);
         let h = &mut self.entities[index];
         if self.state.winner.is_some()
             || h.kind != Kind::Hero
-            || h.hp <= 0.
+            || hp <= 0.
             || is_silenced
             || tick < h.item_stats.sprint_ready
             || !h
@@ -1543,7 +1552,11 @@ impl Room<'_> {
     pub fn sell_item(&mut self, actor: u32, instance: u32) -> Result<ItemSale, &'static str> {
         let index = self.index(actor).ok_or("unknown actor")?;
         let h = &self.entities[index];
-        if self.winner.is_some() || h.hp <= 0. || h.kind != Kind::Hero || !self.at_item_shop(h) {
+        if self.winner.is_some()
+            || self.entities.hp(index) <= 0.
+            || h.kind != Kind::Hero
+            || !self.at_item_shop(index)
+        {
             return Err("outside base shop");
         }
         let offset = h
@@ -1557,7 +1570,11 @@ impl Room<'_> {
             .refund
             .or_else(|| (!self.shop.catalog_loaded).then(|| sold.kind.default_refund()))
             .ok_or("sale price unavailable")?;
-        let balance = h.gold.checked_add(refund).ok_or("gold limit")?;
+        let balance = self
+            .entities
+            .gold(index)
+            .checked_add(refund)
+            .ok_or("gold limit")?;
         let mut delta = EffectDelta::default();
         for &(stat, value) in &offer.bonuses {
             delta.add(stat, -value);
@@ -1569,7 +1586,7 @@ impl Room<'_> {
         h.inventory.remove(offset);
         crate::items::attack_items::refresh(h, &self.state.shop);
         h.item_stats.boot_speed = self.state.shop.boot_speed(&h.inventory);
-        h.gold = balance;
+        self.entities.set_gold(index, balance);
         crate::items::passives::sync_after_inventory_change(
             &mut self.entities,
             index,
@@ -1649,7 +1666,8 @@ mod tests {
         w.use_aral_lane().unwrap();
         w.entities.truncate(1);
         w.entities[0].bot = true;
-        w.entities[0].hp = 0.1 * w.entities[0].max_hp;
+        let tenth = 0.1 * w.entities.max_hp(0);
+        w.entities.set_hp(0, tenth);
         let events = (0..100).flat_map(|_| w.step()).collect::<Vec<_>>();
         assert_eq!(
             events
@@ -1696,11 +1714,14 @@ mod tests {
             energy_fraction: 0.3,
         });
         w.entities.truncate(1);
-        let e = &mut w.entities[0];
-        e.position = Position { x: 60., y: 20. };
-        e.max_hp = 1000.;
-        e.hp = 50.;
-        e.energy = 0.;
+        w.entities.set_position(0, Position { x: 60., y: 20. });
+        {
+            let mut v = w.entities.vitals(0);
+            v.max_hp = 1000.;
+            v.hp = 50.;
+            v.energy = 0.;
+            w.entities.set_vitals(0, v);
+        }
         assert!(
             w.command(1, Command::ActivateHealingFlask { instance: 2001 })
                 .is_err()
@@ -1713,7 +1734,7 @@ mod tests {
         );
         let mut events = Vec::new();
         w.hurt(2, 1, 0, 125., DamageSchool::Weapon, &mut events);
-        assert_eq!(w.entities[0].hp, 40.);
+        assert_eq!(w.entities.hp(0), 40.);
         let restored: f32 = (0..101)
             .flat_map(|_| w.step())
             .filter_map(|event| match event {
@@ -1727,14 +1748,14 @@ mod tests {
             })
             .sum();
         assert_eq!(restored, 200.);
-        assert!(w.entities[0].energy >= 0.3 * w.entities[0].max_energy);
+        assert!(w.entities.energy(0) >= 0.3 * w.entities.max_energy(0));
         assert!(w.entities[0].item_stats.flask_ready > w.tick);
     }
 
     #[test]
     fn sprint_checks_held_instance_and_uses_server_cooldown_across_resale() {
         let mut w = World::new(5, 1);
-        w.entities[0].gold = 2000;
+        w.entities.set_gold(0, 2000);
         w.shop.sprint = Some(SprintRule {
             speed: 2.,
             duration: 40,
@@ -1779,7 +1800,7 @@ mod tests {
         let receipt = w.purchase(1, Hourglass).unwrap();
         let held = receipt.granted;
         assert!(w.sell_item(2, held.instance).is_err());
-        let balance = w.entities[0].gold;
+        let balance = w.entities.gold(0);
         let sale = w.sell_item(1, held.instance).unwrap();
         assert_eq!(
             (sale.balance, sale.sold, sale.refund),
@@ -1797,7 +1818,7 @@ mod tests {
                 .all(|s| s.instance != held.instance)
         );
         assert!(w.sell_item(1, held.instance).is_err());
-        assert_eq!(w.entities[0].gold, balance + 125);
+        assert_eq!(w.entities.gold(0), balance + 125);
     }
 
     #[test]
@@ -1937,7 +1958,7 @@ mod tests {
     fn upgraded_components_remove_their_loaded_attack_speed_exactly_once() {
         let mut world = World::new(37, 1);
         let actor = world.entities[0].id;
-        world.entities[0].gold = 10_000;
+        world.entities.set_gold(0, 10_000);
         std::sync::Arc::make_mut(&mut world.shop.offers)[SwiftShooter as usize].bonuses =
             vec![(AttackSpeed, 0.125)];
         std::sync::Arc::make_mut(&mut world.shop.offers)[BlazingSalvo as usize].bonuses =
@@ -1964,13 +1985,13 @@ mod tests {
         let mut world = World::new(1, 1);
         world.use_solo_mid_lane().unwrap();
         world.shop.set_standard_5v5(&names);
-        world.entities[0].gold = 20_000;
+        world.entities.set_gold(0, 20_000);
         let id = world.entities[0].id;
         let blade = world.purchase(id, WeaponBlade).unwrap();
-        let balance = world.entities[0].gold;
+        let balance = world.entities.gold(0);
         assert_eq!(world.try_purchase(id, HeavySteel), Err("item unavailable"));
         assert_eq!(world.entities[0].inventory, [blade.granted]);
-        assert_eq!(world.entities[0].gold, balance);
+        assert_eq!(world.entities.gold(0), balance);
         world.shop.set_standard_5v5(&Default::default());
         assert_eq!(world.try_purchase(id, WeaponBlade), Err("item unavailable"));
         for aral in [false, true] {
@@ -1993,7 +2014,7 @@ mod tests {
     fn expanded_catalog_trades_owned_components_and_enforces_store_membership() {
         use halcyon_data::items::StoreSettings;
         let mut world = World::new(1, 1);
-        world.entities[0].gold = 10_000;
+        world.entities.set_gold(0, 10_000);
         world.use_catalog_store(StoreSettings::Five);
         assert_eq!(world.purchase(1, ScoutTrap), Err("item unavailable"));
         let scout = world.purchase(1, FlareLoader).unwrap();
@@ -2138,8 +2159,8 @@ mod tests {
         ];
         for &(template, debit, parts) in profiles {
             let mut w = World::new(7, 6);
-            w.entities[0].position = base(0);
-            w.entities[0].gold = 10_000;
+            w.entities.set_position(0, base(0));
+            w.entities.set_gold(0, 10_000);
             // Buy finished branches first so acquiring one never consumes
             // a separately held leaf from the captured pre-purchase inventory.
             let mut order: Vec<_> = parts
@@ -2156,23 +2177,23 @@ mod tests {
             let owned: Vec<_> = held.into_iter().map(|(_, item)| item).collect();
             let item = BasicItem::from_template(template).unwrap();
             let original_inventory = w.entities[0].inventory.clone();
-            w.entities[0].gold = debit - 1;
+            w.entities.set_gold(0, debit - 1);
             assert!(w.purchase(1, item).is_err(), "template {template}");
             assert_eq!(w.entities[0].inventory, original_inventory);
-            w.entities[0].gold = debit;
+            w.entities.set_gold(0, debit);
             let result = w.purchase(1, item).unwrap();
             assert_eq!(result.paid, debit, "template {template}");
             assert_eq!(result.consumed, owned, "template {template}");
             assert_eq!(w.entities[0].inventory, [result.granted]);
-            assert_eq!(w.entities[0].gold, 0);
+            assert_eq!(w.entities.gold(0), 0);
         }
     }
 
     #[test]
     fn penetration_bypasses_only_its_damage_school_and_speed_amp_changes_distance() {
         let mut w = World::new(3, 10);
-        w.entities[0].position = base(0);
-        w.entities[0].gold = 10_000;
+        w.entities.set_position(0, base(0));
+        w.entities.set_gold(0, 10_000);
         let shard = w.purchase(1, PiercingShard).unwrap();
         let myth = w.purchase(1, BrokenMyth).unwrap();
         assert_eq!(myth.consumed, [shard.granted]);
@@ -2185,7 +2206,7 @@ mod tests {
         assert_eq!(mitigated(100., 100., 0.2), 60.);
         assert_eq!(mitigated(100., 100., 0.45), 72.5);
 
-        w.entities[1].position = Position { x: 4., y: 0. };
+        w.entities.set_position(1, Position { x: 4., y: 0. });
         let weapon = w.entities[0].weapon_power();
         let armor = w.entities[1].armor();
         let expected = weapon * (100. + armor * 0.2) / (100. + armor);
@@ -2195,9 +2216,9 @@ mod tests {
 
         let mut slow = World::new(9, 10);
         let mut fast = World::new(9, 10);
-        fast.entities[0].gold = 2000;
+        fast.entities.set_gold(0, 2000);
         fast.purchase(1, Pulseweave).unwrap();
-        let origin = slow.entities[0].position;
+        let origin = slow.entities.position(0);
         let dest = Position {
             x: origin.x + 5.,
             y: origin.y,
@@ -2206,15 +2227,15 @@ mod tests {
             world.command(1, Command::MoveTo(dest)).unwrap();
             world.step();
         }
-        let ordinary = origin.dist(slow.entities[0].position);
+        let ordinary = origin.dist(slow.entities.position(0));
         assert!(ordinary > 0.);
-        assert!((origin.dist(fast.entities[0].position) - ordinary * 1.08).abs() < 0.00001);
+        assert!((origin.dist(fast.entities.position(0)) - ordinary * 1.08).abs() < 0.00001);
     }
 
     #[test]
     fn crit_recipes_credit_components_and_replace_their_modifiers() {
         let mut w = World::new(7, 10);
-        w.entities[0].gold = 20_000;
+        w.entities.set_gold(0, 20_000);
         let foot = w.purchase(1, MinionsFoot).unwrap();
         let lucky = w.purchase(1, LuckyStrike).unwrap();
         assert_eq!((foot.paid, lucky.paid), (300, 600));
@@ -2239,11 +2260,11 @@ mod tests {
     fn critical_roll_is_seeded_and_only_drawn_on_a_released_hero_weapon_attack() {
         let run = |seed: u64, retire: bool| {
             let mut w = World::new(seed, 10);
-            w.entities[0].gold = 2900;
+            w.entities.set_gold(0, 2900);
             w.purchase(1, TyrantsMonocle).unwrap();
             let pos = Position { x: 0., y: 0. };
-            w.entities[0].position = pos;
-            w.entities[1].position = Position { x: 4., y: 0. };
+            w.entities.set_position(0, pos);
+            w.entities.set_position(1, Position { x: 4., y: 0. });
             w.entities[0].stats.range = 6.;
             w.entities[1].stats.armor = 0.;
             w.command(1, Command::Attack(2)).unwrap();
@@ -2272,8 +2293,8 @@ mod tests {
             assert_eq!(w.crit_rng, expected_state);
             w.command(1, Command::Stop).unwrap();
             if retire {
-                w.entities[1].hp = 0.;
-                w.entities.combat_clock_mut(1).respawn = u64::MAX;
+                w.entities.set_hp(1, 0.);
+                w.entities.set_respawn(1, u64::MAX);
             }
             let hits: Vec<_> = (0..10)
                 .flat_map(|_| w.step())
@@ -2303,11 +2324,11 @@ mod tests {
     #[test]
     fn bought_crystal_power_contributes_the_published_karas_basic_ratio() {
         let mut w = World::new(3, 10);
-        w.entities[0].position = base(0);
+        w.entities.set_position(0, base(0));
         w.entities[0].type_id = 926;
-        w.entities[0].gold = 300;
+        w.entities.set_gold(0, 300);
         w.purchase(1, CrystalBit).unwrap();
-        w.entities[1].position = Position { x: 4., y: 0. };
+        w.entities.set_position(1, Position { x: 4., y: 0. });
         let expected = 15. * 0.6 * 100. / (100. + w.entities[1].stats.shield);
         w.command(1, Command::Attack(2)).unwrap();
         let applied=(0..15).flat_map(|_|w.step()).any(|event| matches!(event,Event::Damage{source:1,target:2,amount,..} if (amount-expected).abs()<0.001));
@@ -2332,21 +2353,21 @@ mod tests {
             [300, 300, 300, 400]
         );
         assert_eq!(salvo.consumed, [swift.granted]);
-        assert_eq!(world.entities[0].gold, 700);
+        assert_eq!(world.entities.gold(0), 700);
         let inventory = world.entities[0].inventory.clone();
         let next = world.next_item;
         assert!(world.purchase(1, AlternatingCurrent).is_err());
         assert_eq!(world.entities[0].inventory, inventory);
         assert_eq!(world.next_item, next);
-        assert_eq!(world.entities[0].gold, 700);
-        world.entities[1].hp = 0.;
-        world.entities.combat_clock_mut(1).respawn = u64::MAX;
-        let before = world.entities[1].gold;
-        while world.entities[0].gold < 2150 {
+        assert_eq!(world.entities.gold(0), 700);
+        world.entities.set_hp(1, 0.);
+        world.entities.set_respawn(1, u64::MAX);
+        let before = world.entities.gold(1);
+        while world.entities.gold(0) < 2150 {
             world.step();
         }
-        assert_eq!(world.entities[0].gold, 2155);
-        assert_eq!(world.entities[1].gold - before, 1455);
+        assert_eq!(world.entities.gold(0), 2155);
+        assert_eq!(world.entities.gold(1) - before, 1455);
         assert_eq!(
             world.player_score(1).unwrap().gold_income.passive_awards,
             1455
@@ -2357,23 +2378,23 @@ mod tests {
         assert_eq!(world.entities[0].item_stats.crystal, 45.);
         assert_eq!(world.entities[0].item_stats.attack_speed, 0.4);
         assert_eq!(world.acquisition_value(AlternatingCurrent), 2800);
-        let hp = world.entities[0].max_hp;
+        let hp = world.entities.max_hp(0);
         let travel = world.purchase(1, TravelBoots).unwrap();
         assert_eq!(travel.paid, 350);
         assert_eq!(travel.consumed, [boots.granted]);
-        assert_eq!(world.entities[0].max_hp, hp + 100.);
+        assert_eq!(world.entities.max_hp(0), hp + 100.);
         assert_eq!(
             world.entities[0].inventory,
             [current.granted, travel.granted]
         );
-        assert_eq!(world.entities[0].gold, 5);
+        assert_eq!(world.entities.gold(0), 5);
     }
 
     #[test]
     fn direct_and_partial_recipes_apply_measured_modifiers_and_shop_constraints() {
         let mut w = World::new(4, 1);
-        w.entities[0].position = base(0);
-        w.entities[0].gold = 20000;
+        w.entities.set_position(0, base(0));
+        w.entities.set_gold(0, 20000);
         let banner = w.purchase(1, StormguardBanner).unwrap();
         assert_eq!(banner.paid, 600);
         assert_eq!(w.entities.bonus_hp(0), 150.);
@@ -2395,19 +2416,19 @@ mod tests {
         assert_eq!(current.paid, 2200);
         assert_eq!(current.consumed, [swift.granted, bit.granted]);
         assert_eq!(w.entities[0].inventory.len(), 5);
-        w.entities[0].position = base(1);
-        let before = w.entities[0].gold;
+        w.entities.set_position(0, base(1));
+        let before = w.entities.gold(0);
         assert!(w.purchase(1, SprintBoots).is_err());
-        assert_eq!(w.entities[0].gold, before);
+        assert_eq!(w.entities.gold(0), before);
     }
 
     #[test]
     fn bot_receipt_and_exact_component_instances_survive_duplicate_templates() {
         let mut world = World::new(4, 1);
         for idx in 0..10 {
-            let e = &mut world.entities[idx];
-            e.position = base(e.team);
-            e.gold = 3000;
+            let team = world.entities[idx].team;
+            world.entities.set_position(idx, base(team));
+            world.entities.set_gold(idx, 3000);
         }
         let blade = BasicItem::WeaponBlade;
         let first = world.purchase(1, blade).unwrap();
@@ -2438,9 +2459,9 @@ mod tests {
         let pos = base(0);
         let target = w.spawn(1, Kind::Minion, 0, pos, false);
         let idx = w.index(target).unwrap();
-        w.entities[0].position = pos;
-        w.entities[2].position = pos;
-        let before: Vec<_> = w.entities.iter().take(10).map(|e| e.gold).collect();
+        w.entities.set_position(0, pos);
+        w.entities.set_position(2, pos);
+        let before: Vec<_> = (0..10).map(|i| w.entities.gold(i)).collect();
         let mut events = vec![];
         w.hurt(1, 0, idx, 1., DamageSchool::Weapon, &mut events);
         assert!(!events.iter().any(|e| matches!(e, Event::GoldAward { .. })));
@@ -2448,8 +2469,8 @@ mod tests {
         let count = events.len();
         w.hurt(1, 0, idx, 100000., DamageSchool::Weapon, &mut events);
         assert_eq!(count, events.len());
-        for (e, old) in w.entities.iter().take(10).zip(before) {
-            let delta = e.gold - old;
+        for (i, (e, old)) in w.entities.iter().take(10).zip(before).enumerate() {
+            let delta = w.entities.gold(i) - old;
             let income = w.player_score(e.id).unwrap().gold_income;
             assert_eq!(income.starting_balance, old);
             assert_eq!(income.passive_awards, 0);
@@ -2487,33 +2508,35 @@ mod tests {
             (BasicItem::SixSins, 350, 25.),
         ] {
             let mut w = World::new(4, 1);
-            w.entities[0].position = base(0);
+            w.entities.set_position(0, base(0));
             let start = w.entities[0].stats.weapon;
-            w.entities[0].gold = upgrade + 300;
+            w.entities.set_gold(0, upgrade + 300);
             w.command(1, Command::Buy(item)).unwrap();
-            assert_eq!(w.entities[0].gold, 0);
+            assert_eq!(w.entities.gold(0), 0);
             assert_eq!(w.entities[0].stats.weapon, start + bonus);
-            let h = &mut w.entities[0];
-            h.inventory = (0..5)
-                .map(|instance| HeldItem {
-                    kind: BasicItem::LightArmor,
-                    instance,
-                })
-                .collect();
-            h.stats.weapon = start;
-            h.gold = 300;
+            {
+                let h = &mut w.entities[0];
+                h.inventory = (0..5)
+                    .map(|instance| HeldItem {
+                        kind: BasicItem::LightArmor,
+                        instance,
+                    })
+                    .collect();
+                h.stats.weapon = start;
+            }
+            w.entities.set_gold(0, 300);
             w.command(1, Command::Buy(BasicItem::WeaponBlade)).unwrap();
-            w.entities[0].gold = upgrade - 1;
+            w.entities.set_gold(0, upgrade - 1);
             assert!(w.command(1, Command::Buy(item)).is_err());
             assert_eq!(
                 w.entities[0].inventory.last().map(|held| held.kind),
                 Some(BasicItem::WeaponBlade)
             );
-            w.entities[0].gold = upgrade;
+            w.entities.set_gold(0, upgrade);
             w.command(1, Command::Buy(item)).unwrap();
             assert_eq!(w.entities[0].inventory.len(), 6);
             assert_eq!(w.entities[0].inventory.last().map(|v| v.kind), Some(item));
-            assert_eq!(w.entities[0].gold, 0);
+            assert_eq!(w.entities.gold(0), 0);
             assert_eq!(w.entities[0].stats.weapon, start + bonus);
         }
     }

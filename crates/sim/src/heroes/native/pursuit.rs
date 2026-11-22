@@ -60,12 +60,13 @@ impl Pursuit {
 impl Room<'_> {
     pub(crate) fn pursuit_reaches(&self, i: usize, target: Position) -> bool {
         let e = &self.entities[i];
-        let Some(r) = e.ability_ranks[AbilitySlot::A as usize].checked_sub(1) else {
+        let Some(r) = self.entities.ability_ranks(i)[AbilitySlot::A as usize].checked_sub(1) else {
             return false;
         };
+        let pos = self.entities.position(i);
         self.abilities.pursuit.as_ref().is_some_and(|a| {
             let r = usize::from(r);
-            e.position.dist(target)
+            pos.dist(target)
                 <= e.stats.range + a.range[r] + a.duration[r] * (e.stats.speed + a.speed[r])
         })
     }
@@ -90,16 +91,16 @@ impl Room<'_> {
         let e = &self.entities[i];
         let (src, team, pierce) = (e.id, e.team, e.item_stats.shield_pierce);
         let t = &self.entities[j];
-        if t.hp <= 0. {
+        if self.entities.hp(j) <= 0. {
             return;
         }
         let shield = t.stats.shield;
         if !self.entities.status(j).blocks_movement_impairment(tick) {
             let rt = self.entities.ability_runtime_mut(j);
             rt.status.stun_until = rt.status.stun_until.max(tick + p.stun);
-            rt.cast = None;
             rt.status.channel = 0;
             rt.status.channel_until = 0;
+            self.entities.take_cast(j, tick);
             self.entities.combat_clock_mut(j).winding = None;
         }
         let amount = crate::items::shop::mitigated(p.damage, shield, pierce);

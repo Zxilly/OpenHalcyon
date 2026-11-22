@@ -9,7 +9,7 @@ use crate::replication::{
 };
 use halcyon_data::EntityTemplate;
 use halcyon_protocol::{EntityLifeState, EntitySpawnBody, Message};
-use halcyon_sim::{Entity, Kind, World};
+use halcyon_sim::{ActorView, Kind, World};
 
 const SCENERY_ACTOR_BASE: u32 = 2000;
 const JUNGLE_SHOP_SLOT: u8 = 16;
@@ -34,14 +34,14 @@ pub(crate) enum SceneryVariant {
     Aral,
 }
 
-fn sane_three_lane_entity(entity: &Entity, check_team_and_cap: bool) -> bool {
+fn sane_three_lane_entity(entity: ActorView<'_>, check_team_and_cap: bool) -> bool {
     (1..=u32::from(u16::MAX) - 1500).contains(&entity.id)
-        && (!check_team_and_cap || (entity.team < 2 && entity.hp <= entity.max_hp))
-        && entity.position.x.is_finite()
-        && entity.position.y.is_finite()
-        && entity.hp.is_finite()
-        && entity.max_hp.is_finite()
-        && entity.hp > 0.0
+        && (!check_team_and_cap || (entity.team < 2 && entity.hp() <= entity.max_hp()))
+        && entity.position().x.is_finite()
+        && entity.position().y.is_finite()
+        && entity.hp().is_finite()
+        && entity.max_hp().is_finite()
+        && entity.hp() > 0.0
 }
 
 fn structure_orientation(
@@ -92,7 +92,7 @@ fn structure_orientation(
 /// Builds a compact `0x03F2` structure spawn message shared across Halcyon Fold, Blitz, and ARAL.
 pub(crate) fn three_lane_structure_spawn(
     world: &World,
-    entity: &Entity,
+    entity: ActorView<'_>,
     mode: ThreeLaneStructureMode,
 ) -> Option<Message> {
     let strict_aral = mode == ThreeLaneStructureMode::Aral;
@@ -115,10 +115,10 @@ pub(crate) fn three_lane_structure_spawn(
         slot,
         entity.team + 1,
     );
-    body.position = [entity.position.x, height, entity.position.y];
+    body.position = [entity.position().x, height, entity.position().y];
     body.forward = forward;
-    body.hp = entity.hp;
-    body.max_hp = entity.max_hp;
+    body.hp = entity.hp();
+    body.max_hp = entity.max_hp();
     if entity.kind == Kind::Tower {
         body.set_attack_speed(1.0);
     }
@@ -234,7 +234,7 @@ pub(crate) fn three_lane_scenery(
 /// Builds a compact `0x03F2` spawn frame for dynamic lane minions, jungle camps, or neutrals.
 pub(crate) fn dynamic_entity_spawn(
     slot: u8,
-    entity: &Entity,
+    entity: ActorView<'_>,
     skin: u32,
     first_dynamic_slot: u8,
     actor_slot_limit: u8,
@@ -242,16 +242,16 @@ pub(crate) fn dynamic_entity_spawn(
     if entity.kind == Kind::Hero
         || !(first_dynamic_slot..actor_slot_limit).contains(&slot)
         || !(1..=u32::from(u16::MAX) - 1500).contains(&entity.id)
-        || !entity.position.x.is_finite()
-        || !entity.position.y.is_finite()
-        || !entity.hp.is_finite()
-        || !entity.max_hp.is_finite()
-        || entity.hp <= 0.0
-        || entity.max_hp <= 0.0
+        || !entity.position().x.is_finite()
+        || !entity.position().y.is_finite()
+        || !entity.hp().is_finite()
+        || !entity.max_hp().is_finite()
+        || entity.hp() <= 0.0
+        || entity.max_hp() <= 0.0
     {
         return None;
     }
-    let hp = entity.hp.min(entity.max_hp);
+    let hp = entity.hp().min(entity.max_hp());
     let forward = match entity.team {
         0 => [1.0, 0.0, 0.0],
         1 => [-1.0, 0.0, 0.0],
@@ -271,13 +271,13 @@ pub(crate) fn dynamic_entity_spawn(
         team_index,
     );
     body.position = [
-        entity.position.x,
+        entity.position().x,
         f32::from_bits(EntitySpawnBody::GROUND_HEIGHT_BITS),
-        entity.position.y,
+        entity.position().y,
     ];
     body.forward = forward;
     body.hp = hp;
-    body.max_hp = entity.max_hp;
+    body.max_hp = entity.max_hp();
     body.set_move_speed(move_speed);
     body.set_attack_speed(1.0);
     body.set_stat_level(1.0);
@@ -300,11 +300,11 @@ pub(crate) fn dynamic_entity_spawn(
 pub(crate) fn record_visible_declaration(
     visible: &mut [HashSet<u32>; 2],
     team: u8,
-    entity: &Entity,
+    entity: ActorView<'_>,
     out: &mut Batch,
 ) {
     visible[usize::from(team)].insert(entity.id);
-    if uses_visibility_toggle(team, entity) {
+    if uses_visibility_toggle(team, &entity) {
         out.push(actor_visibility_message(entity.id, team, true));
     }
 }
@@ -317,10 +317,10 @@ pub(crate) fn sync_opening_visibility(
     declared: Option<&HashSet<u32>>,
     out: &mut Batch,
 ) {
-    for entity in &room.world.entities {
-        if entity.hp <= 0.0
+    for entity in room.world.entities.iter_views() {
+        if entity.hp() <= 0.0
             || declared.is_some_and(|set| !set.contains(&entity.id))
-            || !room.world.visible(team, entity)
+            || !room.world.visible(team, &entity)
         {
             continue;
         }

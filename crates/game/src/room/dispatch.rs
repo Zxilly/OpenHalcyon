@@ -74,8 +74,8 @@ impl Room {
                             && self.seats[i].scene_written)
                     && (game || pending_world_input) =>
             {
-                let actor = &self.world.entities[i];
-                let slot = self.hero_slot(actor);
+                let actor = self.world.entities.view(i);
+                let slot = self.hero_slot(&actor);
                 if let Some(slot) = slot
                     && let Some(ack) = point_move::submit(
                         &mut self.world,
@@ -509,7 +509,7 @@ impl Room {
 
     fn handle_item_activation(&mut self, i: usize, instance: u32) -> bool {
         use halcyon_sim::{AralStarter, BasicItem, ItemTarget};
-        let hero = &self.world.entities[i];
+        let hero = self.world.entities.view(i);
         let command = if instance == AralStarter::HealingFlask.grant().instance {
             Command::ActivateHealingFlask { instance }
         } else {
@@ -581,7 +581,7 @@ impl Room {
         out: &mut Batch,
     ) {
         if commands::clears_attack(&request) {
-            if self.world.entities[i].attack_target().is_some()
+            if self.world.entities.attack_target(i).is_some()
                 && self.world.command(i as u32 + 1, Command::Stop).is_ok()
                 && !legacy
             {
@@ -723,7 +723,7 @@ impl Room {
         let Some(actor_id) = self
             .world
             .entities
-            .get(i)
+            .get_view(i)
             .filter(|e| e.kind == Kind::Hero && !e.bot)
             .map(|e| e.id)
         else {
@@ -742,7 +742,7 @@ impl Room {
                 let effective = if let fun_modes::FunModeState::Bravery(ref bravery) = self.fun_mode
                     && halcyon_sim::BasicItem::from_template(target_or_slot).is_none()
                     && let Some(loadout) = bravery.loadouts.get(i)
-                    && let Some(actor_ent) = self.world.entities.get(i)
+                    && let Some(actor_ent) = self.world.entities.get_view(i)
                 {
                     match loadout
                         .target_items
@@ -784,12 +784,13 @@ impl Room {
                 let Some(slot_idx) = slot_idx else {
                     return Vec::new();
                 };
-                let hero = &mut self.world.entities[i];
-                if hero.ability_ranks[slot_idx] == 0 {
+                let mut progression = self.world.entities.progression(i);
+                if progression.ability_ranks[slot_idx] == 0 {
                     return Vec::new();
                 }
-                hero.ability_ranks[slot_idx] -= 1;
-                hero.skill_points = hero.skill_points.saturating_add(1);
+                progression.ability_ranks[slot_idx] -= 1;
+                progression.skill_points = progression.skill_points.saturating_add(1);
+                self.world.entities.set_progression(i, progression);
                 let out = vec![m.clone()];
                 self.publish_observers(&out);
                 out
@@ -882,9 +883,7 @@ impl Room {
                 for (j, other) in self.seats.iter().enumerate() {
                     if j != i
                         && (self.world.entities[j].team == sender_team
-                            || self
-                                .world
-                                .visible(self.world.entities[j].team, &self.world.entities[i]))
+                            || self.world.visible_index(self.world.entities[j].team, i))
                         && let Some(peer) = other.gameplay_peer()
                     {
                         peer.send(crate::transport::Delivery::Team(shared.clone()));

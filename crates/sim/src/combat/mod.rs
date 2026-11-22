@@ -643,18 +643,19 @@ impl Room<'_> {
     }
     pub(crate) fn can_learn(&self, i: usize, slot: AbilitySlot) -> bool {
         let e = &self.entities[i];
+        let prog = self.entities.progression(i);
         if self.modeled_skill(e.type_id, slot).is_some()
             || (!e.bot && native_learn::native_learn_operand(e.type_id, slot).is_some())
         {
-            let rank = e.ability_ranks[slot.idx()];
+            let rank = prog.ability_ranks[slot.idx()];
             let needed = if slot == AbilitySlot::C {
                 6 + 3 * rank
             } else {
                 1 + 2 * rank
             };
-            return e.skill_points > 0
+            return prog.skill_points > 0
                 && rank < if slot == AbilitySlot::C { 3 } else { 5 }
-                && e.level >= needed;
+                && prog.level >= needed;
         }
         self.kit_can_learn(i, slot)
     }
@@ -662,12 +663,14 @@ impl Room<'_> {
         if !self.can_learn(i, slot) {
             return Err("rank unavailable");
         }
-        self.entities[i].skill_points -= 1;
-        self.entities[i].ability_ranks[slot.idx()] += 1;
+        let mut prog = self.entities.progression(i);
+        prog.skill_points -= 1;
+        prog.ability_ranks[slot.idx()] += 1;
+        self.entities.set_progression(i, prog);
         Ok(())
     }
     pub(crate) fn chill_winds_radius(&self, i: usize) -> Option<f32> {
-        let rank = self.entities[i].ability_ranks[AbilitySlot::B.idx()].checked_sub(1)?;
+        let rank = self.entities.ability_ranks(i)[AbilitySlot::B.idx()].checked_sub(1)?;
         self.abilities
             .chill_winds
             .as_ref()?
@@ -680,7 +683,7 @@ impl Room<'_> {
         let i = self.index(actor)?;
         let e = &self.entities[i];
         if let Some(skill) = self.modeled_skill(e.type_id, slot) {
-            let rank = usize::from(e.ability_ranks[slot.idx()].checked_sub(1)?);
+            let rank = usize::from(self.entities.ability_ranks(i)[slot.idx()].checked_sub(1)?);
             let r = self.apply_kit_talent_to_skill_rules(i, skill, slot, self.rules(skill, rank));
             return Some(r.range);
         }
@@ -701,13 +704,16 @@ impl Room<'_> {
         target: CastTarget,
     ) -> Result<(Skill, usize, Rules), &'static str> {
         let e = &self.entities[i];
+        let e_pos = self.entities.position(i);
+        let e_energy = self.entities.energy(i);
+        let e_ranks = self.entities.ability_ranks(i);
         if self.entities.status(i).silence_until > self.tick {
             return Err("silenced");
         }
         let s = self
             .modeled_skill(e.type_id, slot)
             .ok_or("ability unavailable")?;
-        let rank = e.ability_ranks[slot.idx()]
+        let rank = e_ranks[slot.idx()]
             .checked_sub(1)
             .ok_or("ability not learned")? as usize;
         if s == Skill::Sigil
@@ -741,7 +747,7 @@ impl Room<'_> {
         let resource = if s == Skill::Chakram {
             crate::heroes::native::chakram::stamina(self.entities.status(i), self.tick)
         } else {
-            e.energy
+            e_energy
         };
         if self.entities.cooldown(i)[slot.idx()] > self.tick || resource < r.cost {
             return Err("ability not ready");
@@ -759,7 +765,7 @@ impl Room<'_> {
                 | Skill::Gift
                 | Skill::Agent,
                 CastTarget::SelfCast,
-            ) => e.position,
+            ) => e_pos,
             (
                 Skill::Achilles
                 | Skill::Hellfire
@@ -771,26 +777,28 @@ impl Room<'_> {
             ) => {
                 let ti = self.index(id).ok_or("unknown target")?;
                 let t = &self.entities[ti];
+                let t_pos = self.entities.position(ti);
+                let t_hp = self.entities.hp(ti);
                 let t_status = self.entities.status(ti);
                 let elbow_drop = t_status.stun_until > self.tick || t_status.root_until > self.tick;
                 if s == Skill::SuperKick
                     && (t.kind != Kind::Hero
                         || (!elbow_drop && t_status.blocks_movement_impairment(self.tick))
-                        || self.bulwark_blocks_leap(i, t.position)
-                        || !self.spell_motion_clear(e.position, t.position))
+                        || self.bulwark_blocks_leap(i, t_pos)
+                        || !self.spell_motion_clear(e_pos, t_pos))
                 {
                     return Err("unsupported kick target");
                 }
                 let ally = matches!(s, Skill::Gift | Skill::Agent | Skill::Waterwall);
-                if t.hp <= 0.
+                if t_hp <= 0.
                     || (matches!(s, Skill::Waterwall | Skill::Agent) && t.kind != Kind::Hero)
                     || (t.team == e.team) != ally
                     || !matches!(t.kind, Kind::Hero | Kind::Minion)
-                    || !self.visible(e.team, t)
+                    || !self.visible_index(e.team, ti)
                 {
                     return Err("invalid cast target");
                 }
-                t.position
+                t_pos
             }
             (
                 Skill::BlastTremor
@@ -821,9 +829,9 @@ impl Room<'_> {
             return Err("bulwark blocks leap");
         }
         if (matches!(s, Skill::BlastTremor | Skill::WolfMaw | Skill::Chakram)
-            && e.position.dist(point) < 0.001)
-            || point.dist(e.position) > r.range
-            || (s != Skill::IronMandate && !self.layout.clear(e.position, point))
+            && e_pos.dist(point) < 0.001)
+            || point.dist(e_pos) > r.range
+            || (s != Skill::IronMandate && !self.layout.clear(e_pos, point))
         {
             return Err("cast out of range");
         }
@@ -846,7 +854,7 @@ impl Room<'_> {
                 .is_some_and(|ab| ab.castable_during_movement);
             let tick = self.state.tick;
             if !castable_during_move {
-                self.entities[i].order = Command::Stop;
+                self.entities.set_order(i, Command::Stop);
             }
             self.entities.combat_clock_mut(i).winding = None;
             let rt = self.entities.ability_runtime_mut(i);
@@ -865,7 +873,7 @@ impl Room<'_> {
         let fortification =
             (skill == Skill::Verse).then(|| self.abilities.verse.as_ref().unwrap().fortified[rank]);
         let tick = self.state.tick;
-        self.entities[i].order = Command::Stop;
+        self.entities.set_order(i, Command::Stop);
         self.entities.combat_clock_mut(i).winding = None;
         let rt = self.entities.ability_runtime_mut(i);
         rt.status.channel = 0;
@@ -873,9 +881,10 @@ impl Room<'_> {
         crate::items::actives::cancel_teleport_channel(&mut self.entities, i);
         // Verse grants protection immediately. A cancelled channel has already used its cast.
         if fortification.is_some() {
-            let e = &mut self.entities[i];
-            e.energy -= rules.cost;
-            let cd = tick + (rules.cooldown as f32 / (1. + e.item_stats.cooldown)).ceil() as u64;
+            let energy = self.entities.energy(i) - rules.cost;
+            self.entities.set_energy(i, energy);
+            let cooldown_stat = self.entities[i].item_stats.cooldown;
+            let cd = tick + (rules.cooldown as f32 / (1. + cooldown_stat)).ceil() as u64;
             self.entities.cooldown_mut(i)[slot.idx()] = cd;
             crate::items::passives::on_ability_cast(
                 &mut self.entities,
@@ -885,7 +894,7 @@ impl Room<'_> {
                 &self.state.shop.effect_rules.passive,
             );
         }
-        let hp = self.entities[i].hp;
+        let hp = self.entities.hp(i);
         *self.entities.cast_mut(i) = Some(Cast {
             verse: fortification.map(|v| crate::heroes::native::verse::Channel {
                 rank,
@@ -896,6 +905,9 @@ impl Room<'_> {
             release: tick + rules.windup,
             hero_kit_rank: None,
         });
+        if fortification.is_some() {
+            self.entities.sync_shield_state(i, tick);
+        }
         Ok(())
     }
     /// Cancel only the still-pending windup selected by its issuing player.
@@ -903,13 +915,12 @@ impl Room<'_> {
         let Some(i) = self.index(actor) else {
             return false;
         };
-        if self.entities[i].hp > 0.
-            && self
-                .entities
-                .cast(i)
-                .is_some_and(|c| c.slot == slot && c.target == target)
+        if self.entities.hp(i) > 0.
+            && let Some(c) = self.entities.cast(i)
+            && c.slot == slot
+            && c.target == target
         {
-            *self.entities.cast_mut(i) = None;
+            self.entities.take_cast(i, self.state.tick);
             return true;
         }
         false
@@ -920,7 +931,7 @@ impl Room<'_> {
         if self.tick < c.release {
             return;
         }
-        *self.entities.cast_mut(i) = None;
+        self.entities.take_cast(i, self.state.tick);
         if c.hero_kit_rank.is_some() {
             let src = self.entities[i].id;
             if self
@@ -960,7 +971,7 @@ impl Room<'_> {
                     let heal_mult = ctx.talent_heal_mult(AbilitySlot::C);
                     let origin = ctx.caster_pos();
                     for aj in ctx.allies_in_radius(origin, 9.0, true, true) {
-                        let amt = ctx.room.entities[aj].max_hp * ratio * heal_mult;
+                        let amt = ctx.room.entities.max_hp(aj) * ratio * heal_mult;
                         ctx.heal_unit(aj, amt);
                     }
                 }
@@ -992,7 +1003,8 @@ impl Room<'_> {
             status.stamina_spent = 100. - available + rule.cost;
             status.stamina_spent_at = tick;
         } else {
-            self.entities[i].energy -= rule.cost;
+            let energy = self.entities.energy(i) - rule.cost;
+            self.entities.set_energy(i, energy);
         }
         let item_cd = self.entities[i].item_stats.cooldown;
         self.entities.cooldown_mut(i)[c.slot.idx()] =
@@ -1004,10 +1016,10 @@ impl Room<'_> {
             &self.state.shop.effect_rules.active,
             &self.state.shop.effect_rules.passive,
         );
+        let origin = self.entities.position(i);
         let e = &self.entities[i];
         let src = e.id;
         let team = e.team;
-        let origin = e.position;
         let bonus_hp = self.entities.bonus_hp(i);
         let weapon = e.stats.weapon;
         let cp = e.item_stats.crystal;
@@ -1029,7 +1041,7 @@ impl Room<'_> {
         match s {
             Skill::SuperKick => {
                 let target_idx = aimed.unwrap();
-                let victim = self.entities[target_idx].position;
+                let victim = self.entities.position(target_idx);
                 let target_status = self.entities.status(target_idx);
                 let kind = if target_status.stun_until > self.tick
                     || target_status.root_until > self.tick
@@ -1100,7 +1112,7 @@ impl Room<'_> {
                         );
                         let cos_thresh = 45.0_f32.to_radians().cos();
                         for ej in ctx.enemies_in_radius(origin, rule.range, false) {
-                            let ep = ctx.room.entities[ej].position;
+                            let ep = ctx.room.entities.position(ej);
                             let d = origin.dist(ep).max(1e-4);
                             if d > 0.6
                                 && ((ep.x - origin.x) * ax + (ep.y - origin.y) * ay) / d
@@ -1153,11 +1165,12 @@ impl Room<'_> {
                 let pierce = self.entities[i].item_stats.shield_pierce;
                 for j in 0..self.entities.len() {
                     let target = &self.entities[j];
+                    let target_pos = self.entities.position(j);
                     if !matches!(target.kind, Kind::Hero | Kind::Minion)
                         || target.team == team
-                        || target.hp <= 0.
-                        || target.position.dist(origin) > radius
-                        || !self.state.layout.clear(origin, target.position)
+                        || self.entities.hp(j) <= 0.
+                        || target_pos.dist(origin) > radius
+                        || !self.state.layout.clear(origin, target_pos)
                     {
                         continue;
                     }
@@ -1186,7 +1199,7 @@ impl Room<'_> {
                     if rooted
                         && matches!(self.layout, Layout::Aral { .. })
                         && end - self.tick == TICK_HZ
-                        && self.entities[j].hp > 0.
+                        && self.entities.hp(j) > 0.
                     {
                         let instance = self.next_id;
                         self.next_id += 1;
@@ -1243,9 +1256,10 @@ impl Room<'_> {
                         .enumerate()
                         .filter_map(|(j, e)| {
                             (e.team != caster_team
-                                && e.hp > 0.0
+                                && ctx.room.entities.hp(j) > 0.0
                                 && matches!(e.kind, Kind::Hero | Kind::Neutral | Kind::Minion)
-                                && line_distance(e.position, origin, point) <= 1.8)
+                                && line_distance(ctx.room.entities.position(j), origin, point)
+                                    <= 1.8)
                                 .then_some(j)
                         })
                         .collect();
@@ -1372,7 +1386,7 @@ impl Room<'_> {
                 let state = &mut *self.state;
                 let j = aimed.unwrap();
                 let travel =
-                    (origin.dist(self.entities[j].position) * TICK_HZ as f32 / 12.).ceil() as u64;
+                    (origin.dist(self.entities.position(j)) * TICK_HZ as f32 / 12.).ceil() as u64;
                 if let Some(c) = &state.abilities.ringo_c {
                     let cp = self.entities[i].item_stats.crystal;
                     let impact = state.tick + travel;
@@ -1396,7 +1410,7 @@ impl Room<'_> {
                         });
                     }
                     if let Some(br) = bounce_range {
-                        let tpos = self.entities[j].position;
+                        let tpos = self.entities.position(j);
                         if let Some(next_j) = self
                             .entities
                             .iter()
@@ -1404,9 +1418,9 @@ impl Room<'_> {
                             .filter_map(|(k, e)| {
                                 (k != j
                                     && e.team != team
-                                    && e.hp > 0.
+                                    && self.entities.hp(k) > 0.
                                     && matches!(e.kind, Kind::Hero | Kind::Neutral | Kind::Minion)
-                                    && e.position.dist(tpos) <= br)
+                                    && self.entities.position(k).dist(tpos) <= br)
                                     .then_some(k)
                             })
                             .next()
@@ -1454,10 +1468,10 @@ impl Room<'_> {
                     None
                 };
                 let tj = aimed.unwrap();
-                let hp_before = self.entities[tj].hp;
+                let hp_before = self.entities.hp(tj);
                 self.gift_of_fire(i, tj, r, events);
                 if let Some(ratio) = fort_info {
-                    let burst = (self.entities[tj].hp - hp_before).max(40.0 + 20.0 * r as f32);
+                    let burst = (self.entities.hp(tj) - hp_before).max(40.0 + 20.0 * r as f32);
                     crate::heroes::engine::HeroKitContext::new(self, events, i).grant_fortified(
                         tj,
                         burst * ratio,
@@ -1614,11 +1628,13 @@ impl Room<'_> {
                             .room
                             .entities
                             .iter()
-                            .filter(|e| {
+                            .enumerate()
+                            .filter(|&(j, e)| {
                                 e.team != caster_team
-                                    && e.hp > 0.0
+                                    && ctx.room.entities.hp(j) > 0.0
                                     && e.kind == Kind::Hero
-                                    && line_distance(e.position, origin, point) <= 2.2
+                                    && line_distance(ctx.room.entities.position(j), origin, point)
+                                        <= 2.2
                             })
                             .count();
                         if heroes_hit > 0 {
@@ -1826,18 +1842,19 @@ pub(crate) fn line_distance(p: Position, a: Position, b: Position) -> f32 {
     })
 }
 impl Room<'_> {
-    pub(crate) fn predicted_hp(&self, e: &Entity, at: u64) -> f32 {
+    pub(crate) fn predicted_hp_for(&self, target_id: u32, hp: f32, at: u64) -> f32 {
         let incoming: f32 = self
             .entities
             .spells::<SpellEffect>()
             .filter(|v| {
                 v.due <= at
-                    && matches!(v.area,Area::Target(id, _) | Area::BasicTarget(id,_) if id==e.id)
+                    && matches!(v.area, Area::Target(id, _) | Area::BasicTarget(id, _) if id == target_id)
             })
             .map(|v| v.damage)
             .sum();
-        (e.hp - incoming).max(0.)
+        (hp - incoming).max(0.)
     }
+
     pub(crate) fn npc_launch_delay(&self, attacker: &Entity, victim: &Entity) -> Option<u64> {
         use halcyon_data::TemplateRole;
 
@@ -1943,7 +1960,7 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
         }
         if self.channel > 0
             && !world.index(self.src).is_some_and(|i| {
-                world.entities.status(i).channel == self.channel && world.entities[i].hp > 0.
+                world.entities.status(i).channel == self.channel && world.entities.hp(i) > 0.
             })
         {
             return false;
@@ -1956,10 +1973,10 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
                 return false;
             };
             let (source, victim) = (&world.entities[a], &world.entities[b]);
-            if source.hp <= 0. || victim.hp <= 0. {
+            if world.entities.hp(a) <= 0. || world.entities.hp(b) <= 0. {
                 return false;
             }
-            let distance = source.position.dist(victim.position);
+            let distance = world.entities.position(a).dist(world.entities.position(b));
             let ticks = npc_flight_ticks(source.type_id, victim.type_id, distance);
             let id = world.next_id;
             world.next_id += 1;
@@ -2008,14 +2025,10 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
         }
         let mut shield_ignoring = false;
         if let Area::Hellfire(id, radius, impact) = self.area {
-            let Some(target) = world
-                .index(id)
-                .map(|i| &world.entities[i])
-                .filter(|t| t.hp > 0.)
-            else {
+            let Some(target_idx) = world.index(id).filter(|&i| world.entities.hp(i) > 0.) else {
                 return false;
             };
-            self.area = Area::Circle(target.position, radius);
+            self.area = Area::Circle(world.entities.position(target_idx), radius);
             shield_ignoring = impact;
         }
         let pierce = world
@@ -2023,13 +2036,14 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
             .map_or(0., |i| world.entities[i].item_stats.shield_pierce);
         for i in 0..world.entities.len() {
             let e = &world.entities[i];
-            if e.hp <= 0. || !matches!(e.kind, Kind::Hero | Kind::Minion) {
+            if world.entities.hp(i) <= 0. || !matches!(e.kind, Kind::Hero | Kind::Minion) {
                 continue;
             }
+            let e_pos = world.entities.position(i);
             let hit = match self.area {
-                Area::Circle(p, r) | Area::WinterSpire(p, r) => p.dist(e.position) <= r,
-                Area::Suppression { from, to, .. } => line_distance(e.position, from, to) <= 1.4,
-                Area::Line(a, b, r) => line_distance(e.position, a, b) <= r,
+                Area::Circle(p, r) | Area::WinterSpire(p, r) => p.dist(e_pos) <= r,
+                Area::Suppression { from, to, .. } => line_distance(e_pos, from, to) <= 1.4,
+                Area::Line(a, b, r) => line_distance(e_pos, a, b) <= r,
                 Area::Kick(_)
                 | Area::BasicTarget(..)
                 | Area::ItemTarget(..)
@@ -2087,8 +2101,8 @@ mod tests {
     use crate::ecs::world::base;
     fn duel() -> World {
         let mut w = World::new(1, 10);
-        w.entities[0].position = Position { x: 26., y: 0. };
-        w.entities[1].position = Position { x: 29., y: 0. };
+        w.entities.set_position(0, Position { x: 26., y: 0. });
+        w.entities.set_position(1, Position { x: 29., y: 0. });
         w
     }
     #[test]
@@ -2101,24 +2115,24 @@ mod tests {
         };
         let actor = w.entities[0].id;
         let target = w.entities[1].id;
-        w.entities[0].level = 3;
-        w.entities[0].skill_points = 2;
+        w.entities.set_level(0, 3);
+        w.entities.set_skill_points(0, 2);
         w.command(actor, Command::Learn(AbilitySlot::A)).unwrap();
         w.command(actor, Command::Learn(AbilitySlot::A)).unwrap();
         let cast = Command::Cast {
             slot: AbilitySlot::A,
             target: CastTarget::Entity(target),
         };
-        w.entities[0].energy = 44.;
+        w.entities.set_energy(0, 44.);
         assert_eq!(w.command(actor, cast), Err("ability not ready"));
-        w.entities[0].energy = 90.;
-        w.entities[1].position.x = 34.01;
+        w.entities.set_energy(0, 90.);
+        w.entities.set_position(1, Position { x: 34.01, y: 0. });
         assert_eq!(w.command(actor, cast), Err("cast out of range"));
-        w.entities[1].position.x = 34.;
+        w.entities.set_position(1, Position { x: 34., y: 0. });
         w.command(actor, cast).unwrap();
         w.tick = 4;
         w.advance_cast(0, &mut Vec::new());
-        assert_eq!(w.entities[0].energy, 45.);
+        assert_eq!(w.entities.energy(0), 45.);
         let deadline = 4 + 170;
         assert_eq!(w.entities.cooldown(0)[0], deadline);
         w.tick = deadline - 1;
@@ -2179,11 +2193,14 @@ mod tests {
         let source = w.entities[tower].id;
         let target = w.entities[victim].id;
         let team = w.entities[tower].team;
-        let origin = w.entities[tower].position;
-        w.entities[victim].position = Position {
-            x: origin.x + 7.,
-            y: origin.y,
-        };
+        let origin = w.entities.position(tower);
+        w.entities.set_position(
+            victim,
+            Position {
+                x: origin.x + 7.,
+                y: origin.y,
+            },
+        );
         let first_id = w.next_id;
         let mut events = Vec::new();
         w.entities
@@ -2203,13 +2220,13 @@ mod tests {
         );
         assert!(w.index(first_id).is_none());
         assert_eq!(w.next_id, first_id + 1);
-        w.entities[tower].hp = 0.;
-        let hp = w.entities[victim].hp;
+        w.entities.set_hp(tower, 0.);
+        let hp = w.entities.hp(victim);
         for tick in 7..=16 {
             w.tick = tick;
             w.advance_spell_family::<SpellEffect>(&mut events);
             assert_eq!(
-                w.entities[victim].hp,
+                w.entities.hp(victim),
                 if tick == 16 { hp - 42. } else { hp }
             );
         }
@@ -2223,12 +2240,12 @@ mod tests {
         assert!(w.entities.spells::<SpellEffect>().next().is_none());
         assert_eq!(w.next_id, first_id + 1);
 
-        w.entities[tower].hp = 10.;
+        w.entities.set_hp(tower, 10.);
         w.entities
             .spawn_spell(SpellEffect::npc_windup(18, source, team, target, 42.));
         w.tick = 18;
         w.advance_spell_family::<SpellEffect>(&mut events);
-        w.entities[victim].hp = 0.;
+        w.entities.set_hp(victim, 0.);
         let before = events.len();
         w.tick = 28;
         w.advance_spell_family::<SpellEffect>(&mut events);
@@ -2242,7 +2259,7 @@ mod tests {
             let mut w = World::new(12, 10);
             w.use_solo_mid_lane().unwrap();
             let tower = w.index(510).unwrap();
-            let p = w.entities[tower].position;
+            let p = w.entities.position(tower);
             let target = w.spawn(
                 1,
                 Kind::Minion,
@@ -2262,7 +2279,7 @@ mod tests {
                 w.npc_launch_delay(&w.entities[tower], &w.entities[1]),
                 Some(4)
             );
-            w.entities[tower].order = Command::Attack(target);
+            w.entities.set_order(tower, Command::Attack(target));
             w.entities.combat_clock_mut(tower).winding = Some((1, target));
             let events = w.step();
             assert!(
@@ -2285,7 +2302,7 @@ mod tests {
                     n == flight + 2
                 );
                 if n == 2 {
-                    w.entities[tower].hp = 0.;
+                    w.entities.set_hp(tower, 0.);
                 }
             }
         }
@@ -2331,8 +2348,8 @@ mod tests {
         for _ in 0..5 {
             w.step();
         }
-        assert_eq!(w.entities[0].energy, w.entities[0].max_energy);
-        assert_eq!(w.entities[1].hp, 703.);
+        assert_eq!(w.entities.energy(0), w.entities.max_energy(0));
+        assert_eq!(w.entities.hp(1), 703.);
         w.command(1, cast).unwrap();
         let mut fired = 0;
         for _ in 0..5 {
@@ -2343,21 +2360,21 @@ mod tests {
                 .count();
         }
         assert_eq!(fired, 1);
-        assert!(w.entities[1].hp < 703.);
-        assert!(w.entities[0].energy < 145.);
+        assert!(w.entities.hp(1) < 703.);
+        assert!(w.entities.energy(0) < 145.);
         assert!(w.command(1, cast).is_err());
     }
     #[test]
     fn native_lorelai_cooldown_uses_release_tick_and_equipped_reduction() {
         let mut w = World::new(0, 10);
         w.entities[0].type_id = 409;
-        w.entities[0].gold = 250;
+        w.entities.set_gold(0, 250);
         w.purchase(1, BasicItem::Hourglass).unwrap();
         let slot = AbilitySlot::B;
         w.command(1, Command::Learn(slot)).unwrap();
         let cast = Command::Cast {
             slot,
-            target: CastTarget::Point(w.entities[0].position),
+            target: CastTarget::Point(w.entities.position(0)),
         };
         w.command(1, cast).unwrap();
         w.command(1, Command::Stop).unwrap();
@@ -2395,11 +2412,11 @@ mod tests {
             },
         )
         .unwrap();
-        w.entities[1].position = base(1);
+        w.entities.set_position(1, base(1));
         for _ in 0..8 {
             w.step();
         }
-        assert_eq!(w.entities[0].energy, w.entities[0].max_energy);
+        assert_eq!(w.entities.energy(0), w.entities.max_energy(0));
         assert!(
             w.command(
                 1,
@@ -2427,21 +2444,21 @@ mod tests {
         for _ in 0..8 {
             w.step();
         }
-        let hp = w.entities[1].hp;
+        let hp = w.entities.hp(1);
         assert!((hp - (703. - 70. / 1.2)).abs() < 0.01);
         w.command(1, Command::MoveTo(Position { x: 24., y: 0. }))
             .unwrap();
         for _ in 0..40 {
             w.step();
         }
-        assert_eq!(w.entities[1].hp, hp);
+        assert_eq!(w.entities.hp(1), hp);
     }
     #[test]
     fn lyra_sigil_applies_heal_and_shielded_damage_only_inside_zone() {
         let mut w = duel();
         w.entities[0].type_id = 269;
-        w.entities[2].position = Position { x: 27.5, y: 0. };
-        w.entities[2].hp = 100.;
+        w.entities.set_position(2, Position { x: 27.5, y: 0. });
+        w.entities.set_hp(2, 100.);
         w.command(1, Command::Learn(AbilitySlot::A)).unwrap();
         w.command(
             1,
@@ -2454,33 +2471,37 @@ mod tests {
         for _ in 0..8 {
             w.step();
         }
-        assert_eq!(w.entities[2].hp, 125.);
-        let enemy = w.entities[1].hp;
-        w.entities[1].position = Position { x: 33., y: 0. };
+        assert_eq!(w.entities.hp(2), 125.);
+        let enemy = w.entities.hp(1);
+        w.entities.set_position(1, Position { x: 33., y: 0. });
         for _ in 0..40 {
             w.step();
         }
-        assert_eq!(w.entities[2].hp, 175.);
-        assert_eq!(w.entities[1].hp, enemy);
+        assert_eq!(w.entities.hp(2), 175.);
+        assert_eq!(w.entities.hp(1), enemy);
     }
     #[test]
     fn attack_projectile_survives_attacker_stop_and_is_counted_for_last_hits() {
         let mut w = duel();
         let id = w.spawn(1, Kind::Minion, 4, Position { x: 30., y: 0. }, false);
-        w.entities.last_mut().unwrap().hp = 10.;
+        let last = w.entities.len() - 1;
+        w.entities.set_hp(last, 10.);
         w.command(1, Command::Attack(id)).unwrap();
         for _ in 0..4 {
             w.step();
         }
         let target = w.index(id).unwrap();
-        assert_eq!(w.entities[target].hp, 10.);
-        assert_eq!(w.predicted_hp(&w.entities[target], w.tick + 10), 0.);
+        assert_eq!(w.entities.hp(target), 10.);
+        assert_eq!(
+            w.predicted_hp_for(id, w.entities.hp(target), w.tick + 10),
+            0.
+        );
         w.command(1, Command::Stop).unwrap();
         for _ in 0..8 {
             w.step();
         }
         assert!(w.index(id).is_none());
-        assert_eq!(w.entities[0].gold, 35);
+        assert_eq!(w.entities.gold(0), 35);
     }
 
     #[test]

@@ -1,13 +1,18 @@
 use super::actors::{ActorHandleRegistry, ActorMetadata};
 use super::fixed_tick::Frame;
-use crate::{Entity, Kind, Position};
+use crate::{CastTarget, Command, Entity, ItemTarget, Kind, Position};
 use bevy_ecs::change_detection::DetectChangesMut;
 use bevy_ecs::entity::Entity as Handle;
 use bevy_ecs::lifecycle::{HookContext, RemovedComponents};
-use bevy_ecs::prelude::{Added, Changed, Component, Query, Res, ResMut};
+use bevy_ecs::prelude::{Added, Changed, Component, Or, Query, Res, ResMut};
 use bevy_ecs::world::DeferredWorld;
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU8;
+
+#[inline]
+pub(crate) fn pos_bit_eq(a: Position, b: Position) -> bool {
+    a.x.to_bits() == b.x.to_bits() && a.y.to_bits() == b.y.to_bits()
+}
 
 /// Sparse hero kit runtime state attached only to actors with active kit mechanics or talents.
 #[derive(Component, Debug, Clone, Serialize)]
@@ -39,19 +44,37 @@ pub(crate) struct SpeedLoaderComponent(pub NonZeroU8);
 #[component(storage = "SparseSet")]
 pub(crate) struct RebootComponent(pub crate::heroes::native::reboot::Phase);
 
-/// Dense simulation-internal pathfinding and solo lane route progression state.
+/// Dense simulation-internal pathfinding, lane step, and solo side-lane progression state.
 #[derive(Component, Debug, Clone, Default, Serialize)]
 pub(crate) struct ActorNavigation {
     pub path: crate::nav::grid::Path,
     pub solo_route_index: u8,
+    pub lane_step: LaneStep,
+    pub solo_side: i8,
 }
 
-/// Dense simulation-internal attack cadence and respawn timer state.
+/// Last waypoint stepped toward, with the pursued actor retained for fog filtering.
+#[derive(Debug, Clone, Copy, Default, Serialize)]
+#[serde(transparent)]
+pub(crate) struct LaneStep(pub Option<(Position, Option<u32>)>);
+
+impl PartialEq for LaneStep {
+    fn eq(&self, other: &Self) -> bool {
+        match (self.0, other.0) {
+            (None, None) => true,
+            (Some((a, a_target)), Some((b, b_target))) => pos_bit_eq(a, b) && a_target == b_target,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for LaneStep {}
+
+/// Dense simulation-internal basic attack cadence and windup timer state.
 #[derive(Component, Debug, Clone, Copy, Default, Serialize)]
 pub(crate) struct ActorCombatClock {
     pub next_attack: u64,
     pub winding: Option<(u64, u32)>,
-    pub respawn: u64,
 }
 
 /// Dense simulation-internal cast, ability cooldowns, and status effects.
@@ -106,47 +129,27 @@ impl ActorIdentity {
     }
 }
 
-/// Replicated world position component synced with bit-exact float equality.
-#[derive(Component, Debug, Clone, Copy, Serialize, Deserialize)]
+/// Authoritative world position component synced with bit-exact float equality.
+#[derive(Component, Debug, Clone, Copy, Default, Serialize, Deserialize)]
 pub struct ActorTransform {
     pub position: Position,
 }
 
-impl ActorTransform {
-    pub(crate) fn from_entity(e: &Entity) -> Self {
-        Self {
-            position: e.position,
-        }
-    }
-}
-
 impl PartialEq for ActorTransform {
     fn eq(&self, other: &Self) -> bool {
-        self.position.x.to_bits() == other.position.x.to_bits()
-            && self.position.y.to_bits() == other.position.y.to_bits()
+        pos_bit_eq(self.position, other.position)
     }
 }
 
 impl Eq for ActorTransform {}
 
-/// Replicated health and energy pools synced with bit-exact float equality.
-#[derive(Component, Debug, Clone, Copy, Serialize, Deserialize)]
+/// Authoritative health and energy pools synced with bit-exact float equality.
+#[derive(Component, Debug, Clone, Copy, Default, Serialize, Deserialize)]
 pub struct ActorVitals {
     pub hp: f32,
     pub max_hp: f32,
     pub energy: f32,
     pub max_energy: f32,
-}
-
-impl ActorVitals {
-    pub(crate) fn from_entity(e: &Entity) -> Self {
-        Self {
-            hp: e.hp,
-            max_hp: e.max_hp,
-            energy: e.energy,
-            max_energy: e.max_energy,
-        }
-    }
 }
 
 impl PartialEq for ActorVitals {
@@ -160,7 +163,7 @@ impl PartialEq for ActorVitals {
 
 impl Eq for ActorVitals {}
 
-/// Replicated economy, leveling, and skill point progression synced with bit-exact float equality.
+/// Authoritative economy, leveling, and skill point progression synced with bit-exact float equality.
 #[derive(Component, Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct ActorProgression {
     pub gold: u32,
@@ -170,14 +173,14 @@ pub struct ActorProgression {
     pub ability_ranks: [u8; 3],
 }
 
-impl ActorProgression {
-    pub(crate) fn from_entity(e: &Entity) -> Self {
+impl Default for ActorProgression {
+    fn default() -> Self {
         Self {
-            gold: e.gold,
-            level: e.level,
-            xp: e.xp,
-            skill_points: e.skill_points,
-            ability_ranks: e.ability_ranks,
+            gold: 0,
+            level: 1,
+            xp: 0.0,
+            skill_points: 0,
+            ability_ranks: [0; 3],
         }
     }
 }
@@ -194,6 +197,73 @@ impl PartialEq for ActorProgression {
 
 impl Eq for ActorProgression {}
 
+/// Authoritative per-actor command component synced with bit-exact equality.
+#[derive(Component, Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct ActorOrder(pub Command);
+
+impl Default for ActorOrder {
+    fn default() -> Self {
+        Self(Command::Stop)
+    }
+}
+
+impl PartialEq for ActorOrder {
+    fn eq(&self, other: &Self) -> bool {
+        match (self.0, other.0) {
+            (Command::MoveTo(a), Command::MoveTo(b)) => pos_bit_eq(a, b),
+            (
+                Command::DeployVisionTotem {
+                    instance: ia,
+                    point: pa,
+                },
+                Command::DeployVisionTotem {
+                    instance: ib,
+                    point: pb,
+                },
+            ) => ia == ib && pos_bit_eq(pa, pb),
+            (
+                Command::Cast {
+                    slot: sa,
+                    target: CastTarget::Point(pa),
+                },
+                Command::Cast {
+                    slot: sb,
+                    target: CastTarget::Point(pb),
+                },
+            ) => sa == sb && pos_bit_eq(pa, pb),
+            (
+                Command::ActivateItem {
+                    instance: ia,
+                    target: ItemTarget::Point(pa),
+                },
+                Command::ActivateItem {
+                    instance: ib,
+                    target: ItemTarget::Point(pb),
+                },
+            ) => ia == ib && pos_bit_eq(pa, pb),
+            (a, b) => a == b,
+        }
+    }
+}
+
+impl Eq for ActorOrder {}
+
+/// Derived active basic-attack target synced with `ActorOrder` and `ActorVitals`.
+#[derive(Component, Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActorAttackTarget {
+    pub target: Option<u32>,
+}
+
+impl ActorAttackTarget {
+    pub(crate) fn derive(order: Command, hp: f32) -> Self {
+        let target = match order {
+            Command::Attack(target) if hp > 0.0 => Some(target),
+            _ => None,
+        };
+        Self { target }
+    }
+}
+
 /// Replicated combat and mobility stats synced with bit-exact float equality.
 #[derive(Component, Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct ActorReplicatedStats {
@@ -205,13 +275,13 @@ pub struct ActorReplicatedStats {
 }
 
 impl ActorReplicatedStats {
-    pub(crate) fn from_entity(e: &Entity) -> Self {
+    pub(crate) fn from_entity_level(e: &Entity, level: u8) -> Self {
         let base_attack_speed = e
             .stats
             .physiology
             .filter(|p| p.attack_speed > 0.)
             .map_or(1., |p| {
-                p.attack_speed + f32::from(e.level.saturating_sub(1)) * p.attack_speed_growth
+                p.attack_speed + f32::from(level.saturating_sub(1)) * p.attack_speed_growth
             });
         Self {
             weapon_power: e.stats.weapon,
@@ -236,7 +306,7 @@ impl PartialEq for ActorReplicatedStats {
 
 impl Eq for ActorReplicatedStats {}
 
-/// Replicated alive/respawn lifecycle component attached on every actor spawn.
+/// Authoritative alive/respawn lifecycle component attached on every actor spawn.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActorLifecycle {
     pub alive: bool,
@@ -244,12 +314,44 @@ pub struct ActorLifecycle {
 }
 
 impl ActorLifecycle {
-    pub(crate) fn from_entity(e: &Entity, respawn_tick: u64) -> Self {
+    pub(crate) fn from_vitals(hp: f32, respawn_tick: u64) -> Self {
         Self {
-            alive: e.hp > 0.,
+            alive: hp > 0.,
             respawn_tick,
         }
     }
+}
+
+/// Authoritative brush, stealth, untargetable, attack-reveal, and true-sight state.
+#[derive(Component, Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActorVisibilityState {
+    pub in_brush: bool,
+    pub stealthed: bool,
+    pub untargetable: bool,
+    pub attack_revealed_mask: u8,
+    pub true_sight_mask: u8,
+}
+
+/// Authoritative shield barrier and fortified health state synced with bit-exact float equality.
+#[derive(Component, Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct ActorShieldState {
+    pub barrier: f32,
+    pub fortified_health: f32,
+}
+
+impl PartialEq for ActorShieldState {
+    fn eq(&self, other: &Self) -> bool {
+        self.barrier.to_bits() == other.barrier.to_bits()
+            && self.fortified_health.to_bits() == other.fortified_health.to_bits()
+    }
+}
+
+impl Eq for ActorShieldState {}
+
+/// Authoritative mode/player point score attached on spawn and updated on scoring events.
+#[derive(Component, Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActorModeScore {
+    pub points: u32,
 }
 
 /// Reactive per-tick gameplay entity ID deltas collected at the end of `FixedTick`.
@@ -262,6 +364,14 @@ pub struct ActorDeltaBatch {
     pub progression_changed: Vec<u32>,
     pub stats_changed: Vec<u32>,
     pub lifecycle_changed: Vec<u32>,
+    #[serde(default)]
+    pub attack_target_changed: Vec<u32>,
+    #[serde(default)]
+    pub visibility_changed: Vec<u32>,
+    #[serde(default)]
+    pub shield_changed: Vec<u32>,
+    #[serde(default)]
+    pub mode_score_changed: Vec<u32>,
 }
 
 impl ActorDeltaBatch {
@@ -274,6 +384,10 @@ impl ActorDeltaBatch {
         self.progression_changed.clear();
         self.stats_changed.clear();
         self.lifecycle_changed.clear();
+        self.attack_target_changed.clear();
+        self.visibility_changed.clear();
+        self.shield_changed.clear();
+        self.mode_score_changed.clear();
     }
 
     /// Returns `true` when no actor was added, removed, or changed in this tick.
@@ -285,36 +399,58 @@ impl ActorDeltaBatch {
             && self.progression_changed.is_empty()
             && self.stats_changed.is_empty()
             && self.lifecycle_changed.is_empty()
+            && self.attack_target_changed.is_empty()
+            && self.visibility_changed.is_empty()
+            && self.shield_changed.is_empty()
+            && self.mode_score_changed.is_empty()
     }
 }
 
-/// Syncs fine-grained replication components from live actor state via bit-exact `set_if_neq`.
-#[allow(clippy::type_complexity)]
-pub(crate) fn sync_actor_replication_components(
-    mut registry: ResMut<ActorHandleRegistry>,
-    mut query: Query<(
-        Handle,
-        &Entity,
-        &ActorCombatClock,
-        &mut ActorIdentity,
-        &mut ActorTransform,
-        &mut ActorVitals,
-        &mut ActorProgression,
-        &mut ActorReplicatedStats,
-        &mut ActorLifecycle,
+pub(crate) fn expire_timed_visibility(
+    frame: Res<Frame>,
+    mut actors: Query<(
+        &mut ActorVisibilityState,
+        &ActorAbilityRuntime,
+        Option<&HeroKitComponent>,
     )>,
 ) {
-    for (handle, entity, clock, mut id, mut tf, mut vitals, mut prog, mut stats, mut life) in
-        &mut query
-    {
+    let tick = frame.state.tick;
+    for (mut visibility, ability, kit) in &mut actors {
+        let mut state = *visibility;
+        if let Some(kit) = kit {
+            state.stealthed &= kit.0.stealth_until == 0 || tick < kit.0.stealth_until;
+            state.untargetable &= kit.0.untargetable_until == 0 || tick < kit.0.untargetable_until;
+        }
+        for (team, until) in ability.status.attack_reveal_until.into_iter().enumerate() {
+            if until != 0 && tick >= until {
+                state.attack_revealed_mask &= !(1 << team);
+            }
+        }
+        visibility.set_if_neq(state);
+    }
+}
+
+/// Updates derived `ActorReplicatedStats` (and `ActorIdentity` / `ActorHandleRegistry` on `Entity`
+/// edits) only for actors whose `Entity` or `ActorProgression` mutated this tick.
+#[allow(clippy::type_complexity)]
+pub(crate) fn sync_derived_replicated_stats(
+    mut registry: ResMut<ActorHandleRegistry>,
+    mut query: Query<
+        (
+            Handle,
+            &Entity,
+            &ActorProgression,
+            &mut ActorIdentity,
+            &mut ActorReplicatedStats,
+        ),
+        Or<(Changed<Entity>, Changed<ActorProgression>)>,
+    >,
+) {
+    for (handle, entity, prog, mut id, mut stats) in &mut query {
         if id.set_if_neq(ActorIdentity::from_entity(entity)) {
             registry.sync_live_id(handle, entity.id);
         }
-        tf.set_if_neq(ActorTransform::from_entity(entity));
-        vitals.set_if_neq(ActorVitals::from_entity(entity));
-        prog.set_if_neq(ActorProgression::from_entity(entity));
-        stats.set_if_neq(ActorReplicatedStats::from_entity(entity));
-        life.set_if_neq(ActorLifecycle::from_entity(entity, clock.respawn));
+        stats.set_if_neq(ActorReplicatedStats::from_entity_level(entity, prog.level));
     }
 }
 
@@ -330,6 +466,10 @@ pub(crate) fn collect_actor_replication_deltas(
     progression: Query<(), Changed<ActorProgression>>,
     stats: Query<(), Changed<ActorReplicatedStats>>,
     lifecycle: Query<(), Changed<ActorLifecycle>>,
+    attack_target: Query<(), Changed<ActorAttackTarget>>,
+    visibility: Query<(), Changed<ActorVisibilityState>>,
+    shield: Query<(), Changed<ActorShieldState>>,
+    mode_score: Query<(), Changed<ActorModeScore>>,
     identities: Query<&ActorIdentity>,
     mut removed: RemovedComponents<ActorIdentity>,
 ) {
@@ -358,6 +498,18 @@ pub(crate) fn collect_actor_replication_deltas(
         if lifecycle.contains(handle) {
             batch.lifecycle_changed.push(id);
         }
+        if attack_target.contains(handle) {
+            batch.attack_target_changed.push(id);
+        }
+        if visibility.contains(handle) {
+            batch.visibility_changed.push(id);
+        }
+        if shield.contains(handle) {
+            batch.shield_changed.push(id);
+        }
+        if mode_score.contains(handle) {
+            batch.mode_score_changed.push(id);
+        }
     }
     for handle in removed.read() {
         if let Some(id) = registry.take_removed(handle) {
@@ -376,8 +528,10 @@ mod tests {
         world.entities.retain(|actor| actor.id <= 2);
         world.first_wave = u64::MAX;
         // Park both human heroes away from bases and combat so HP/energy/position stay idle.
-        world.entities[0].position = Position { x: 40.0, y: 0.0 };
-        world.entities[1].position = Position { x: 100.0, y: 0.0 };
+        world.entities.set_position(0, Position { x: 40.0, y: 0.0 });
+        world
+            .entities
+            .set_position(1, Position { x: 100.0, y: 0.0 });
         world
     }
 
@@ -419,7 +573,9 @@ mod tests {
         let _ = world.take_actor_deltas();
 
         // 1. Transform-only mutation.
-        world.entities[0].position.x += 0.5;
+        let mut position = world.entities.position(0);
+        position.x += 0.5;
+        world.entities.set_position(0, position);
         world.step();
         let moved_only = world.take_actor_deltas();
         assert_eq!(
@@ -431,8 +587,10 @@ mod tests {
         );
 
         // 2. Vitals-only mutation (keep energy == max_energy so passive regen stays settled).
-        world.entities[0].max_energy += 50.0;
-        world.entities[0].energy = world.entities[0].max_energy;
+        let mut vitals = world.entities.vitals(0);
+        vitals.max_energy += 50.0;
+        vitals.energy = vitals.max_energy;
+        world.entities.set_vitals(0, vitals);
         world.step();
         let vitals_only = world.take_actor_deltas();
         assert_eq!(
@@ -444,7 +602,7 @@ mod tests {
         );
 
         // 3. Progression-only mutation.
-        world.entities[0].gold += 250;
+        world.entities.set_gold(0, world.entities.gold(0) + 250);
         world.step();
         let prog_only = world.take_actor_deltas();
         assert_eq!(
@@ -468,7 +626,7 @@ mod tests {
         );
 
         // 5. Lifecycle-only mutation.
-        world.entities.combat_clock_mut(1).respawn = world.tick + 120;
+        world.entities.set_respawn(1, world.tick + 120);
         world.step();
         let life_only = world.take_actor_deltas();
         assert_eq!(
@@ -479,7 +637,60 @@ mod tests {
             }
         );
 
-        // 6. Next untouched tick is silent again.
+        // Suppress combat actions so assigning a target does not also move the hero.
+        world.entities.status_mut(0).stun_until = world.tick + 10;
+        assert!(world.entities.set_order(0, Command::Attack(2)));
+        assert!(!world.entities.set_order(0, Command::Attack(2)));
+        world.step();
+        assert_eq!(
+            world.take_actor_deltas(),
+            ActorDeltaBatch {
+                attack_target_changed: vec![1],
+                ..ActorDeltaBatch::default()
+            }
+        );
+
+        let visibility = ActorVisibilityState {
+            in_brush: true,
+            ..ActorVisibilityState::default()
+        };
+        assert!(world.entities.set_visibility_state(1, visibility));
+        assert!(!world.entities.set_visibility_state(1, visibility));
+        world.step();
+        assert_eq!(
+            world.take_actor_deltas(),
+            ActorDeltaBatch {
+                visibility_changed: vec![2],
+                ..ActorDeltaBatch::default()
+            }
+        );
+
+        let shield = ActorShieldState {
+            barrier: -0.0,
+            fortified_health: 0.0,
+        };
+        assert!(world.entities.set_shield_state(0, shield));
+        assert!(!world.entities.set_shield_state(0, shield));
+        world.step();
+        assert_eq!(
+            world.take_actor_deltas(),
+            ActorDeltaBatch {
+                shield_changed: vec![1],
+                ..ActorDeltaBatch::default()
+            }
+        );
+
+        assert!(world.entities.set_mode_score(1, 3));
+        assert!(!world.entities.set_mode_score(1, 3));
+        world.step();
+        assert_eq!(
+            world.take_actor_deltas(),
+            ActorDeltaBatch {
+                mode_score_changed: vec![2],
+                ..ActorDeltaBatch::default()
+            }
+        );
+
         world.step();
         assert!(world.take_actor_deltas().is_empty());
     }
@@ -495,12 +706,13 @@ mod tests {
         assert_ne!(pos_zero, neg_zero);
 
         let mut world = idle_two_hero_room();
-        world.entities[0].position = Position { x: 0.0, y: 0.0 };
+        world.entities.set_position(0, Position { x: 0.0, y: 0.0 });
         world.step();
         let _ = world.take_actor_deltas();
 
         // Changing +0.0 to -0.0 must be detected despite IEEE PartialEq(+0.0 == -0.0).
-        world.entities[0].position.x = -0.0;
+        assert!(world.entities.set_position(0, neg_zero.position));
+        assert!(!world.entities.set_position(0, neg_zero.position));
         world.step();
         assert_eq!(world.take_actor_deltas().moved, vec![1]);
 
@@ -519,9 +731,9 @@ mod tests {
 
         // Kill m1 and m2 cleanly; Commands::despawn in remove_defeated_units must flush before collection.
         let i1 = world.entities.iter().position(|e| e.id == m1).unwrap();
-        world.entities[i1].hp = 0.0;
+        world.entities.set_hp(i1, 0.0);
         let i2 = world.entities.iter().position(|e| e.id == m2).unwrap();
-        world.entities[i2].hp = 0.0;
+        world.entities.set_hp(i2, 0.0);
         world.step();
         let batch_defeated = world.take_actor_deltas();
         assert_eq!(batch_defeated.removed, vec![m1, m2]);

@@ -205,17 +205,17 @@ impl TutorialState {
 
     pub(crate) fn observe_tick(&mut self, world: &World, events: &[Event], paused: bool) {
         self.paused = paused;
-        let Some(hero) = world.entities.iter().find(|e| e.kind == Kind::Hero) else {
+        let Some(hero) = world.entities.iter_views().find(|e| e.kind == Kind::Hero) else {
             return;
         };
         if !self.origin_captured {
-            self.origin = hero.position;
+            self.origin = hero.position();
             self.origin_captured = true;
         }
-        if distance(hero.position, self.origin) >= 2.0 {
+        if distance(hero.position(), self.origin) >= 2.0 {
             self.complete_checkpoint(TutorialCheckpoint::MoveToLane);
         }
-        if hero.ability_ranks.iter().any(|&r| r > 0) {
+        if hero.ability_ranks().iter().any(|&r| r > 0) {
             self.complete_checkpoint(TutorialCheckpoint::LearnAbility);
         }
         if !hero.inventory.is_empty() {
@@ -288,9 +288,9 @@ impl OnslaughtState {
 
         let hero_snapshot: Vec<(u32, u8, Position, f32)> = world
             .entities
-            .iter()
+            .iter_views()
             .filter(|e| e.kind == Kind::Hero)
-            .map(|e| (e.id, e.team, e.position, e.hp))
+            .map(|e| (e.id, e.team, e.position(), e.hp()))
             .collect();
 
         for &(id, _, pos, hp) in &hero_snapshot {
@@ -303,8 +303,8 @@ impl OnslaughtState {
         }
 
         let mut living = [0usize; 2];
-        for e in world.entities.iter().filter(|e| e.kind == Kind::Hero) {
-            if e.hp > 0.0 && usize::from(e.team) < 2 {
+        for e in world.entities.iter_views().filter(|e| e.kind == Kind::Hero) {
+            if e.hp() > 0.0 && usize::from(e.team) < 2 {
                 living[usize::from(e.team)] += 1;
             }
         }
@@ -506,7 +506,7 @@ impl AramState {
             .filter(|&s| {
                 room.world
                     .entities
-                    .get(s)
+                    .get_view(s)
                     .is_some_and(|e| usize::from(e.team) == team)
             })
             .map(|s| room.picks[s].name.clone())
@@ -574,7 +574,7 @@ impl AramState {
     pub(crate) fn can_shop(room: &Room, seat: usize) -> bool {
         room.world
             .entities
-            .get(seat)
+            .get_view(seat)
             .filter(|e| e.kind == Kind::Hero)
             .is_some_and(|e| room.world.hero_at_fountain_or_dead(e.id))
     }
@@ -953,10 +953,11 @@ mod tests {
         // Place team 1 outside the storm ring and verify they take true damage & wipe for round win 1.
         for round in 1..=3u8 {
             for idx in 0..r.world.entities.len() {
-                let e = &mut r.world.entities[idx];
-                if e.kind == Kind::Hero && e.team == 1 {
-                    e.position = Position { x: 200.0, y: 200.0 };
-                    e.hp = 35.0;
+                if r.world.entities[idx].kind == Kind::Hero && r.world.entities[idx].team == 1 {
+                    r.world
+                        .entities
+                        .set_position(idx, Position { x: 200.0, y: 200.0 });
+                    r.world.entities.set_hp(idx, 35.0);
                 }
             }
             r.tick();
@@ -971,9 +972,9 @@ mod tests {
                 assert!(
                     r.world
                         .entities
-                        .iter()
+                        .iter_views()
                         .filter(|e| e.kind == Kind::Hero)
-                        .all(|e| e.hp > 0.0)
+                        .all(|e| e.hp() > 0.0)
                 );
                 assert!(r.world.winner.is_none());
             } else {
@@ -994,18 +995,18 @@ mod tests {
         assert_eq!(
             r.world
                 .entities
-                .iter()
+                .iter_views()
                 .filter(|e| e.kind == Kind::Hero)
                 .count(),
             10
         );
-        let g0 = r.world.entities[0].gold;
-        let xp0 = r.world.entities[0].xp;
+        let g0 = r.world.entities.gold(0);
+        let xp0 = r.world.entities.xp(0);
         for _ in 0..TICK_HZ {
             r.tick();
         }
-        assert!(r.world.entities[0].gold > g0);
-        assert!(r.world.entities[0].xp > xp0 || r.world.entities[0].level > 1);
+        assert!(r.world.entities.gold(0) > g0);
+        assert!(r.world.entities.xp(0) > xp0 || r.world.entities.level(0) > 1);
     }
 
     #[tokio::test]
@@ -1077,13 +1078,15 @@ mod tests {
             0,
             BasicItem::WeaponBlade.template()
         ));
-        r.world.entities[0].position = Position { x: 0.0, y: 0.0 };
+        r.world
+            .entities
+            .set_position(0, Position { x: 0.0, y: 0.0 });
         assert!(!allows_shop_purchase(
             &r,
             0,
             BasicItem::WeaponBlade.template()
         ));
-        r.world.entities[0].hp = 0.0;
+        r.world.entities.set_hp(0, 0.0);
         assert!(allows_shop_purchase(
             &r,
             0,
@@ -1117,7 +1120,7 @@ mod tests {
         };
 
         r.phase = RoomPhase::Running;
-        r.world.entities[0].gold = 10_000;
+        r.world.entities.set_gold(0, 10_000);
         assert!(allows_shop_purchase(&r, 0, allowed_item.template()));
         assert!(!allows_shop_purchase(&r, 0, forbidden_item.template()));
 

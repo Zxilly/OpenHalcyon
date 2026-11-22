@@ -1,4 +1,3 @@
-use crate::Entity;
 use crate::Event;
 use crate::Kind;
 use crate::Position;
@@ -322,13 +321,21 @@ impl Room<'_> {
         self.entities.retain(|actor| actor.kind == Kind::Hero);
         let units = BlitzUnits::default();
         for idx in 0..self.entities.len() {
-            let hero = &mut self.entities[idx];
-            hero.position = self.state.layout.home(hero);
-            hero.level = BLITZ_START_LEVEL;
-            hero.skill_points = BLITZ_START_LEVEL;
-            hero.apply_growth(BLITZ_START_LEVEL - 1);
-            hero.gold = BLITZ_START_GOLD;
-            self.state.scores[(hero.id - 1) as usize]
+            let (id, team, kind) = {
+                let hero = &self.entities[idx];
+                (hero.id, hero.team, hero.kind)
+            };
+            let home = self.state.layout.home(id, team, kind);
+            self.entities.set_position(idx, home);
+            {
+                let mut prog = self.entities.progression(idx);
+                prog.level = BLITZ_START_LEVEL;
+                prog.skill_points = BLITZ_START_LEVEL;
+                prog.gold = BLITZ_START_GOLD;
+                self.entities.set_progression(idx, prog);
+            }
+            self.entities.apply_growth(idx, BLITZ_START_LEVEL - 1);
+            self.state.scores[(id - 1) as usize]
                 .gold_income
                 .starting_balance = BLITZ_START_GOLD;
         }
@@ -384,10 +391,11 @@ impl Room<'_> {
         (slot < 16 && matches!(kind, Kind::Crystal | Kind::Tower)).then_some(slot as u8)
     }
 
-    pub(crate) fn is_blitz_outer_tower(&self, actor: &Entity) -> bool {
+    pub(crate) fn is_blitz_outer_tower(&self, actor_idx: usize) -> bool {
+        let actor = &self.entities[actor_idx];
         actor.kind == Kind::Tower
             && matches!(self.layout, Layout::Blitz { .. })
-            && actor.position == point(actor.team, 17.06, 1.93)
+            && self.entities.position(actor_idx) == point(actor.team, 17.06, 1.93)
     }
 
     pub(crate) fn install_blitz_units(&mut self, data: &GameData) {
@@ -409,11 +417,15 @@ impl Room<'_> {
                     7 => units.rows[3],
                     _ => continue,
                 };
-                let target = &mut self.entities[entity];
-                target.type_id = replacement.id;
-                target.stats = replacement;
-                target.max_hp = replacement.hp;
-                target.hp = replacement.hp;
+                {
+                    let target = &mut self.entities[entity];
+                    target.type_id = replacement.id;
+                    target.stats = replacement;
+                }
+                let mut vitals = self.entities.vitals(entity);
+                vitals.max_hp = replacement.hp;
+                vitals.hp = replacement.hp;
+                self.entities.set_vitals(entity, vitals);
             }
         }
     }
@@ -448,13 +460,17 @@ impl Room<'_> {
             .and_then(|b| b.talents[seat].take());
         if let Some(old) = prev {
             *self.entities.bonus_hp_mut(i) = (self.entities.bonus_hp(i) - old.hp_bonus).max(0.0);
-            let h = &mut self.entities[i];
-            h.stats.weapon = (h.stats.weapon - old.weapon_bonus).max(0.0);
-            h.item_stats.crystal = (h.item_stats.crystal - old.crystal_bonus).max(0.0);
-            h.stats.armor = (h.stats.armor - old.armor_bonus).max(0.0);
-            h.stats.shield = (h.stats.shield - old.shield_bonus).max(0.0);
-            h.max_hp = (h.max_hp - old.hp_bonus).max(1.0);
-            h.hp = h.hp.min(h.max_hp);
+            {
+                let h = &mut self.entities[i];
+                h.stats.weapon = (h.stats.weapon - old.weapon_bonus).max(0.0);
+                h.item_stats.crystal = (h.item_stats.crystal - old.crystal_bonus).max(0.0);
+                h.stats.armor = (h.stats.armor - old.armor_bonus).max(0.0);
+                h.stats.shield = (h.stats.shield - old.shield_bonus).max(0.0);
+            }
+            let mut vitals = self.entities.vitals(i);
+            vitals.max_hp = (vitals.max_hp - old.hp_bonus).max(1.0);
+            vitals.hp = vitals.hp.min(vitals.max_hp);
+            self.entities.set_vitals(i, vitals);
         }
         // Clear any modeled or HeroKit talent state first, then re-apply if the active slot resolves.
         self.entities.set_long_shot(i, None);
@@ -510,15 +526,19 @@ impl Room<'_> {
             BlitzTalentSlot::NoTalent => unreachable!(),
         };
         *self.entities.bonus_hp_mut(i) += applied.hp_bonus;
-        let h = &mut self.entities[i];
-        h.stats.weapon += applied.weapon_bonus;
-        h.item_stats.crystal += applied.crystal_bonus;
-        h.stats.armor += applied.armor_bonus;
-        h.stats.shield += applied.shield_bonus;
-        h.max_hp += applied.hp_bonus;
-        if h.hp > 0.0 {
-            h.hp = (h.hp + applied.hp_bonus).min(h.max_hp);
+        {
+            let h = &mut self.entities[i];
+            h.stats.weapon += applied.weapon_bonus;
+            h.item_stats.crystal += applied.crystal_bonus;
+            h.stats.armor += applied.armor_bonus;
+            h.stats.shield += applied.shield_bonus;
         }
+        let mut vitals = self.entities.vitals(i);
+        vitals.max_hp += applied.hp_bonus;
+        if vitals.hp > 0.0 {
+            vitals.hp = (vitals.hp + applied.hp_bonus).min(vitals.max_hp);
+        }
+        self.entities.set_vitals(i, vitals);
         if let Some(blitz) = &mut self.state.blitz {
             blitz.talents[seat] = Some(applied);
         }
@@ -626,7 +646,8 @@ impl Room<'_> {
                 stats.hp += stats.growth.hp * extra;
                 stats.weapon += stats.growth.weapon * extra;
                 let id = self.spawn_with_stats(obj.team, Kind::Neutral, stats, obj.anchor, false);
-                self.entities.last_mut().unwrap().level = level;
+                let spawned_idx = self.entities.len() - 1;
+                self.entities.set_level(spawned_idx, level);
                 obj.entity_id = Some(id);
                 obj.last_combat_tick = tick;
                 events.push(Event::Spawn { id });
@@ -643,8 +664,15 @@ impl Room<'_> {
         target: u32,
         events: &mut Vec<Event>,
     ) {
-        if team >= 2 || points == 0 {
+        if team >= 2 || points == 0 || self.state.blitz.is_none() {
             return;
+        }
+        if let Some(src_idx) = self.index(source).filter(|&idx| {
+            let e = &self.entities[idx];
+            e.kind == Kind::Hero && e.team == team
+        }) {
+            let next_pts = self.entities.mode_score(src_idx) + u32::from(points);
+            self.entities.set_mode_score(src_idx, next_pts);
         }
         let Some(blitz) = &mut self.state.blitz else {
             return;
@@ -718,7 +746,8 @@ impl Room<'_> {
                     if self.entities[seat].kind == Kind::Hero
                         && self.entities[seat].team == killer_team
                     {
-                        self.entities[seat].gold += per_hero;
+                        let cur_gold = self.entities.gold(seat);
+                        self.entities.set_gold(seat, cur_gold + per_hero);
                         let hid = self.entities[seat].id;
                         self.state.scores[(hid - 1) as usize]
                             .gold_income
@@ -759,10 +788,11 @@ mod tests {
             w.entities.iter().filter(|e| e.kind == Kind::Hero).count(),
             6
         );
-        for h in w.entities.iter().take(6) {
-            assert_eq!(h.level, BLITZ_START_LEVEL);
-            assert_eq!(h.gold, BLITZ_START_GOLD);
-            assert_eq!(h.skill_points, BLITZ_START_LEVEL);
+        for i in 0..6 {
+            let p = w.entities.progression(i);
+            assert_eq!(p.level, BLITZ_START_LEVEL);
+            assert_eq!(p.gold, BLITZ_START_GOLD);
+            assert_eq!(p.skill_points, BLITZ_START_LEVEL);
         }
         let b = w.blitz_state().unwrap();
         assert_eq!(b.remaining_ticks, BLITZ_DURATION_TICKS);
@@ -778,7 +808,7 @@ mod tests {
         let mut ev = Vec::new();
         // 3 hero kills on team 1 (+3 pts for team 0).
         for hero_idx in [1, 3, 5] {
-            w.entities[hero_idx].hp = 1.0;
+            w.entities.set_hp(hero_idx, 1.0);
             w.hurt(1, 0, hero_idx, 50.0, DamageSchool::True, &mut ev);
         }
         assert_eq!(w.blitz_state().unwrap().team_points, [3, 0]);
@@ -821,7 +851,7 @@ mod tests {
         // Case 1: Higher score at 5:00 wins immediately.
         let mut w = blitz_world();
         let mut ev = Vec::new();
-        w.entities[1].hp = 1.0;
+        w.entities.set_hp(1, 1.0);
         w.hurt(1, 0, 1, 100.0, DamageSchool::True, &mut ev);
         assert_eq!(w.blitz_state().unwrap().team_points, [1, 0]);
         w.tick = BLITZ_PREP_TICKS + 1;
@@ -839,7 +869,7 @@ mod tests {
         assert!(w2.blitz_state().unwrap().sudden_death);
         assert!(sd_events.contains(&Event::BlitzSuddenDeath));
 
-        w2.entities[0].hp = 1.0;
+        w2.entities.set_hp(0, 1.0);
         let mut kill_ev = Vec::new();
         w2.hurt(2, 1, 0, 100.0, DamageSchool::True, &mut kill_ev);
         assert_eq!(w2.winner, Some(1));
@@ -851,14 +881,14 @@ mod tests {
         let mut a = blitz_world();
         let mut b = blitz_world();
         let base_weapon = a.entities[0].weapon_power();
-        let base_hp = a.entities[0].max_hp;
+        let base_hp = a.entities.max_hp(0);
 
         a.equip_blitz_talent(1, BlitzTalentSlot::Slot0, 10, None)
             .unwrap();
         b.equip_blitz_talent(1, BlitzTalentSlot::Slot0, 10, None)
             .unwrap();
         assert!(a.entities[0].weapon_power() > base_weapon);
-        assert!(a.entities[0].max_hp > base_hp);
+        assert!(a.entities.max_hp(0) > base_hp);
         assert_eq!(a.state_digest(), b.state_digest());
 
         // Switching to Slot1 and unequipping reverts exact stats without leaking modifiers.
@@ -868,7 +898,7 @@ mod tests {
         a.equip_blitz_talent(1, BlitzTalentSlot::NoTalent, 0, None)
             .unwrap();
         assert!((a.entities[0].weapon_power() - base_weapon).abs() < 0.001);
-        assert!((a.entities[0].max_hp - base_hp).abs() < 0.001);
+        assert!((a.entities.max_hp(0) - base_hp).abs() < 0.001);
     }
 
     #[test]
@@ -887,30 +917,28 @@ mod tests {
         let mut team1_primary_min_x = f32::INFINITY;
         for _ in 0..(55 * TICK_HZ) {
             w.step();
-            for e in &w.entities {
-                if e.kind == Kind::Minion && e.hp > 0.0 {
+            for i in 0..w.entities.len() {
+                let e = &w.entities[i];
+                if e.kind == Kind::Minion && w.entities.hp(i) > 0.0 {
+                    let pos = w.entities.position(i);
                     if e.team == 0 {
-                        max_t0_minion_x = max_t0_minion_x.max(e.position.x);
+                        max_t0_minion_x = max_t0_minion_x.max(pos.x);
                     } else if e.team == 1 {
-                        min_t1_minion_x = min_t1_minion_x.min(e.position.x);
+                        min_t1_minion_x = min_t1_minion_x.min(pos.x);
                     }
                 }
             }
-            if let Some(p0) = w
-                .entities
-                .iter()
-                .find(|e| e.kind == Kind::Hero && e.team == 0)
-                && p0.position.y < 18.0
+            if let Some(p0_idx) = (0..w.entities.len())
+                .find(|&i| w.entities[i].kind == Kind::Hero && w.entities[i].team == 0)
+                && w.entities.position(p0_idx).y < 18.0
             {
-                team0_primary_max_x = team0_primary_max_x.max(p0.position.x);
+                team0_primary_max_x = team0_primary_max_x.max(w.entities.position(p0_idx).x);
             }
-            if let Some(p1) = w
-                .entities
-                .iter()
-                .find(|e| e.kind == Kind::Hero && e.team == 1)
-                && p1.position.y < 18.0
+            if let Some(p1_idx) = (0..w.entities.len())
+                .find(|&i| w.entities[i].kind == Kind::Hero && w.entities[i].team == 1)
+                && w.entities.position(p1_idx).y < 18.0
             {
-                team1_primary_min_x = team1_primary_min_x.min(p1.position.x);
+                team1_primary_min_x = team1_primary_min_x.min(w.entities.position(p1_idx).x);
             }
         }
         assert!(
@@ -951,8 +979,8 @@ mod tests {
         w.install_map_data(data).unwrap();
         assert!(matches!(w.layout, Layout::Blitz { .. }));
         assert!(w.native_navigation.is_some());
-        assert_eq!(w.entities[0].level, BLITZ_START_LEVEL);
-        assert_eq!(w.entities[0].gold, BLITZ_START_GOLD);
+        assert_eq!(w.entities.level(0), BLITZ_START_LEVEL);
+        assert_eq!(w.entities.gold(0), BLITZ_START_GOLD);
 
         // Infusions are disallowed in ItemStore_Blitz_3v3_Revamp.
         assert_eq!(
@@ -994,17 +1022,13 @@ mod tests {
         for _ in 0..(55 * TICK_HZ) {
             w.step();
         }
-        let max_t0_minion_x = w
-            .entities
-            .iter()
-            .filter(|e| e.kind == Kind::Minion && e.team == 0)
-            .map(|e| e.position.x)
+        let max_t0_minion_x = (0..w.entities.len())
+            .filter(|&i| w.entities[i].kind == Kind::Minion && w.entities[i].team == 0)
+            .map(|i| w.entities.position(i).x)
             .fold(f32::NEG_INFINITY, f32::max);
-        let min_t1_minion_x = w
-            .entities
-            .iter()
-            .filter(|e| e.kind == Kind::Minion && e.team == 1)
-            .map(|e| e.position.x)
+        let min_t1_minion_x = (0..w.entities.len())
+            .filter(|&i| w.entities[i].kind == Kind::Minion && w.entities[i].team == 1)
+            .map(|i| w.entities.position(i).x)
             .fold(f32::INFINITY, f32::min);
         assert!(
             max_t0_minion_x > -10.0,
@@ -1031,11 +1055,9 @@ mod tests {
                 w.entities[idx].bot = true;
             }
         }
-        let start_positions: Vec<Position> = w
-            .entities
-            .iter()
-            .filter(|e| e.kind == Kind::Hero)
-            .map(|e| e.position)
+        let start_positions: Vec<Position> = (0..w.entities.len())
+            .filter(|&i| w.entities[i].kind == Kind::Hero)
+            .map(|i| w.entities.position(i))
             .collect();
 
         assert!(w.blitz_prep_active());
@@ -1074,11 +1096,9 @@ mod tests {
             w.blitz_state().unwrap().remaining_ticks,
             BLITZ_DURATION_TICKS
         );
-        let during_prep_positions: Vec<Position> = w
-            .entities
-            .iter()
-            .filter(|e| e.kind == Kind::Hero)
-            .map(|e| e.position)
+        let during_prep_positions: Vec<Position> = (0..w.entities.len())
+            .filter(|&i| w.entities[i].kind == Kind::Hero)
+            .map(|i| w.entities.position(i))
             .collect();
         assert_eq!(during_prep_positions, start_positions);
 

@@ -61,10 +61,17 @@ impl BotDiagnostics {
         }
     }
 
-    pub(crate) fn walk(&mut self, actor: &Entity, tick: u64, before: Position, goal: Position) {
+    pub(crate) fn walk(
+        &mut self,
+        actor: &Entity,
+        current_pos: Position,
+        tick: u64,
+        before: Position,
+        goal: Position,
+    ) {
         let hero = self.hero(actor);
         hero.walk_attempt_ticks += 1;
-        if before.dist(goal) <= 0.1 || before.dist(actor.position) >= 0.001 {
+        if before.dist(goal) <= 0.1 || before.dist(current_pos) >= 0.001 {
             hero.last_stalled_tick = None;
             return;
         }
@@ -95,7 +102,7 @@ mod tests {
     fn reports_only_sustained_stalls_and_counts_rejected_orders_by_reason() {
         let world = World::new(0, 0);
         let actor = &world.entities[0];
-        let before = actor.position;
+        let before = world.entities.position(0);
         let goal = Position {
             x: before.x + 1.,
             y: before.y,
@@ -104,13 +111,13 @@ mod tests {
         diagnostics.decision(actor, Duration::from_nanos(10), Ok(()));
         diagnostics.decision(actor, Duration::from_nanos(30), Err("invalid target"));
         for tick in 1..TICK_HZ {
-            diagnostics.walk(actor, tick, before, goal);
+            diagnostics.walk(actor, before, tick, before, goal);
         }
         assert_eq!(diagnostics.heroes()[&actor.id].stalled_walk_ticks, 0);
         for tick in TICK_HZ + 1..=2 * TICK_HZ + 1 {
-            diagnostics.walk(actor, tick, before, goal);
+            diagnostics.walk(actor, before, tick, before, goal);
         }
-        diagnostics.walk(actor, 2 * TICK_HZ + 2, before, before);
+        diagnostics.walk(actor, before, 2 * TICK_HZ + 2, before, before);
         let row = &diagnostics.heroes()[&actor.id];
         assert_eq!(row.decisions, 2);
         assert_eq!(row.decision_time, Duration::from_nanos(40));

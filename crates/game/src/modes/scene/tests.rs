@@ -459,15 +459,15 @@ async fn solo_promotes_only_the_requesting_socket_and_reconnects_with_fog() {
                 let room = shared.lock().unwrap();
                 room.world
                     .entities
-                    .iter()
+                    .iter_views()
                     .filter(|e| e.team == 0 && compact::structure_slot(e).is_some())
                     .map(|e| {
                         (
-                            compact::structure_slot(e).unwrap(),
+                            compact::structure_slot(&e).unwrap(),
                             u32::from(e.type_id),
                             u32::from(messages::wire_id(e.id)),
-                            e.hp,
-                            e.max_hp,
+                            e.hp(),
+                            e.max_hp(),
                         )
                     })
                     .collect()
@@ -598,11 +598,8 @@ async fn solo_promotes_only_the_requesting_socket_and_reconnects_with_fog() {
             .unwrap();
             {
                 let mut room = shared.lock().unwrap();
-                room.world
-                    .entities
-                    .find_mut(|e| e.id == 2060 - 1499)
-                    .unwrap()
-                    .hp = 3800.;
+                let index = room.world.entities.gameplay_index(2060 - 1499).unwrap();
+                room.world.entities.set_hp(index, 3800.);
             }
             socket = login(&hosted.address, player, &cipher).await;
             for _ in 0..10 {
@@ -628,11 +625,11 @@ async fn solo_promotes_only_the_requesting_socket_and_reconnects_with_fog() {
         let away = room
             .world
             .entities
-            .iter()
+            .iter_views()
             .find(|e| e.id == 2007 - 1499)
             .unwrap()
-            .position;
-        room.world.entities[0].position = away;
+            .position();
+        room.world.entities.set_position(0, away);
         room.replicate(&[]);
         room.replicate(&[]);
     }
@@ -771,7 +768,7 @@ async fn first_valid_solo_move_only_starts_after_the_scene_write_and_changes_pos
         assert!(room.receive(0, 0, target(f32::NAN)).unwrap().is_empty());
         assert!(room.receive(0, 0, target(10000.)).unwrap().is_empty());
         assert_eq!(room.phase, crate::RoomPhase::Loading);
-        let before = room.world.entities[0].position;
+        let before = room.world.entities.position(0);
         let out = room.receive(0, 0, target(6.)).unwrap();
         let expected = if op == crate::wire_opcode::RequestMovePoint {
             &[crate::wire_opcode::StartMatch, crate::wire_opcode::MoveTo][..]
@@ -784,7 +781,7 @@ async fn first_valid_solo_move_only_starts_after_the_scene_write_and_changes_pos
         }
         assert_eq!(room.phase, crate::RoomPhase::Running);
         room.tick();
-        assert_ne!(room.world.entities[0].position, before);
+        assert_ne!(room.world.entities.position(0), before);
         let repeated = room.receive(0, 0, target(6.)).unwrap();
         assert_eq!(repeated, out[1..]);
     }
@@ -1015,13 +1012,13 @@ async fn dead_hero_solo_reconnect_sets_world_actor_written_and_respawns() {
         let tower_pos = room
             .world
             .entities
-            .iter()
+            .iter_views()
             .find(|e| e.kind == halcyon_sim::Kind::Tower && e.team == 1)
             .unwrap()
-            .position;
-        room.world.entities[0].position = tower_pos;
-        room.world.entities[0].hp = 0.1;
-        while room.world.entities[0].hp > 0.0 {
+            .position();
+        room.world.entities.set_position(0, tower_pos);
+        room.world.entities.set_hp(0, 0.1);
+        while room.world.entities.hp(0) > 0.0 {
             room.tick();
         }
     }
@@ -1082,7 +1079,7 @@ async fn dead_hero_solo_reconnect_sets_world_actor_written_and_respawns() {
     let mut saw_respawn = false;
     timeout(Duration::from_secs(4), async {
         while !(saw_spawn && saw_respawn) {
-            if shared.lock().unwrap().world.entities[0].hp <= 0.0 {
+            if shared.lock().unwrap().world.entities.hp(0) <= 0.0 {
                 shared.lock().unwrap().tick();
             }
             while let Ok(Ok(body)) = timeout(
@@ -1191,19 +1188,19 @@ async fn solo_fog_reentry_emits_no_duplicate_declarations_or_additive_modifiers(
 
     let (home_pos, away_crystal_pos, enemy_pos) = {
         let mut r = shared.lock().unwrap();
-        let home_pos = r.world.entities[0].position;
+        let home_pos = r.world.entities.position(0);
         let away_crystal_pos = r
             .world
             .entities
-            .iter()
+            .iter_views()
             .find(|e| e.id == 2007 - 1499)
             .unwrap()
-            .position;
-        r.world.entities[1].gold = 600;
+            .position();
+        r.world.entities.set_gold(1, 600);
         r.world.purchase(2, BasicItem::WeaponBlade).unwrap();
-        r.world.entities[1].position = away_crystal_pos;
+        r.world.entities.set_position(1, away_crystal_pos);
         // First sight of enemy hero 1501 (already declared in initial solo_opening) and away crystal 2007.
-        r.world.entities[0].position = away_crystal_pos;
+        r.world.entities.set_position(0, away_crystal_pos);
         r.replicate(&[Event::Move {
             id: 2,
             position: away_crystal_pos,
@@ -1246,7 +1243,7 @@ async fn solo_fog_reentry_emits_no_duplicate_declarations_or_additive_modifiers(
     // Return to fog, then re-enter vision of both 1501 and 2007.
     {
         let mut r = shared.lock().unwrap();
-        r.world.entities[0].position = home_pos;
+        r.world.entities.set_position(0, home_pos);
         r.replicate(&[]);
         assert!(!r.visible[0].contains(&2));
         assert!(!r.visible[0].contains(&(2007 - 1499)));
@@ -1255,8 +1252,8 @@ async fn solo_fog_reentry_emits_no_duplicate_declarations_or_additive_modifiers(
             x: enemy_pos.x + 1.0,
             y: enemy_pos.y,
         };
-        r.world.entities[0].position = away_crystal_pos;
-        r.world.entities[1].position = moved;
+        r.world.entities.set_position(0, away_crystal_pos);
+        r.world.entities.set_position(1, moved);
         r.replicate(&[Event::Move {
             id: 2,
             position: moved,
@@ -1335,9 +1332,11 @@ async fn solo_5v5_destroys_dead_minions_via_040b_and_recycles_slots_past_three_m
         r.world.use_solo_mid_lane().unwrap();
         // Position human hero in mid lane so wave clashes are continuously visible,
         // and fast-forward past opening crystal grace to accumulate 3.5+ minutes of waves.
-        r.world.entities[0].position = halcyon_sim::Position { x: 0.0, y: 0.0 };
-        r.world.entities[0].hp = 50_000.0;
-        r.world.entities[0].max_hp = 50_000.0;
+        r.world
+            .entities
+            .set_position(0, halcyon_sim::Position { x: 0.0, y: 0.0 });
+        r.world.entities.set_hp(0, 50_000.0);
+        r.world.entities.set_max_hp(0, 50_000.0);
     }
     let mut live_slots: std::collections::BTreeMap<u8, u32> = std::collections::BTreeMap::new();
     let mut live_actors: std::collections::BTreeMap<u32, u8> = std::collections::BTreeMap::new();
@@ -1388,23 +1387,19 @@ async fn solo_5v5_destroys_dead_minions_via_040b_and_recycles_slots_past_three_m
         let minion_id = r
             .world
             .entities
-            .iter()
+            .iter_views()
             .find(|e| e.kind == halcyon_sim::Kind::Minion && e.team == 1)
             .map(|e| e.id)
             .unwrap();
         let home_pos = halcyon_sim::Position { x: 0.0, y: 0.0 };
-        r.world.entities[0].position = home_pos;
-        r.world
-            .entities
-            .find_mut(|e| e.id == minion_id)
-            .unwrap()
-            .position = home_pos;
+        r.world.entities.set_position(0, home_pos);
+        let index = r.world.entities.gameplay_index(minion_id).unwrap();
+        r.world.entities.set_position(index, home_pos);
         r.tick();
+        let index = r.world.entities.gameplay_index(minion_id).unwrap();
         r.world
             .entities
-            .find_mut(|e| e.id == minion_id)
-            .unwrap()
-            .position = halcyon_sim::Position { x: 80.0, y: 80.0 };
+            .set_position(index, halcyon_sim::Position { x: 80.0, y: 80.0 });
         r.tick();
         // Simulate World::step() removing a minion that died while in fog of war.
         let fog_death = [halcyon_sim::Event::Death {
@@ -1486,7 +1481,9 @@ async fn solo_and_5v5_shops_grant_store_access_buff_174_and_cancel_on_exit() {
     // Walk outside shop -> expect CancelBuff (0x0445) for the active Buff 174 instance.
     {
         let mut r = shared.lock().unwrap();
-        r.world.entities[0].position = halcyon_sim::Position { x: 0.0, y: 0.0 };
+        r.world
+            .entities
+            .set_position(0, halcyon_sim::Position { x: 0.0, y: 0.0 });
     }
     shared.lock().unwrap().tick();
     let exit_msgs = drain_all(&mut rx);
@@ -1507,7 +1504,9 @@ async fn solo_and_5v5_shops_grant_store_access_buff_174_and_cancel_on_exit() {
     {
         let mut r = shared.lock().unwrap();
         r.world.tick = halcyon_sim::map_5v5::RIVER_SHOP_SPAWN_TICK;
-        r.world.entities[0].position = halcyon_sim::Position { x: -16.3, y: -33.6 };
+        r.world
+            .entities
+            .set_position(0, halcyon_sim::Position { x: -16.3, y: -33.6 });
     }
     shared.lock().unwrap().tick();
     let river_msgs = drain_all(&mut rx);
@@ -1553,26 +1552,26 @@ async fn enemy_turrets_2011_and_2012_spawn_compact_03f2_after_tick_zero() {
         let mut r = shared.lock().unwrap();
         r.world.tick = 1800;
         for (wire, hp) in [(2011u32, 2438.125f32), (2012u32, 2750.0f32)] {
-            let e = r.world.entities.find_mut(|e| e.id == wire - 1499).unwrap();
-            e.hp = hp;
+            let idx = r.world.entities.gameplay_index(wire - 1499).unwrap();
+            r.world.entities.set_hp(idx, hp);
         }
         let pos_2012 = r
             .world
             .entities
-            .iter()
+            .iter_views()
             .find(|e| e.id == 2012 - 1499)
             .unwrap()
-            .position;
-        r.world.entities[0].position = pos_2012;
+            .position();
+        r.world.entities.set_position(0, pos_2012);
         r.tick();
         let pos_2011 = r
             .world
             .entities
-            .iter()
+            .iter_views()
             .find(|e| e.id == 2011 - 1499)
             .unwrap()
-            .position;
-        r.world.entities[0].position = pos_2011;
+            .position();
+        r.world.entities.set_position(0, pos_2011);
         r.tick();
     }
 
@@ -1687,8 +1686,8 @@ async fn five_v_five_bots_solo_initializes_full_map_5v5_camps_and_042c_visibilit
     let camp_neutrals = r
         .world
         .entities
-        .iter()
-        .filter(|e| e.kind == halcyon_sim::Kind::Neutral && e.hp > 0.)
+        .iter_views()
+        .filter(|e| e.kind == halcyon_sim::Kind::Neutral && e.hp() > 0.)
         .count();
     assert_eq!(camp_neutrals, 18);
 }
@@ -1779,7 +1778,9 @@ async fn unified_sync_shops_parity_across_5v5_fold_and_blitz() {
         assert_eq!(room.scene_views[0].shop_base_declared, expects_base_decl);
 
         // Moving away from shop cancels Buff 174 uniformly across modes.
-        room.world.entities[0].position = halcyon_sim::Position { x: 0.0, y: 0.0 };
+        room.world
+            .entities
+            .set_position(0, halcyon_sim::Position { x: 0.0, y: 0.0 });
         super::sync_shops(&mut room);
         let left: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
             .flat_map(crate::transport::Delivery::into_records)

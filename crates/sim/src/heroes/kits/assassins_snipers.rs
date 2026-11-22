@@ -33,8 +33,8 @@ fn anka_on_basic_attack(
     let ready_at = ctx.kit().map_or(0, |k| k.timers[0]);
     if ctx.tick >= ready_at {
         ctx.kit_or_insert().timers[0] = ctx.tick + seconds_to_ticks(6.0);
-        let t = &ctx.room.entities[target_idx];
-        return ((t.max_hp - t.hp).max(0.0) * 0.12, DamageSchool::Crystal);
+        let tv = ctx.room.entities.vitals(target_idx);
+        return ((tv.max_hp - tv.hp).max(0.0) * 0.12, DamageSchool::Crystal);
     }
     (0.0, DamageSchool::Weapon)
 }
@@ -62,7 +62,7 @@ fn anka_a_recast(
         .index(tid)
         .or_else(|| ctx.resolve_target_idx(target))
     {
-        let dest = ctx.room.entities[j].position;
+        let dest = ctx.room.entities.position(j);
         ctx.move_self(dest);
         let dmg = ctx.vars("Ability__Anka__A2", rank).var_cp(
             "Damage",
@@ -176,7 +176,7 @@ fn baron_on_basic_attack(
     _crit: bool,
 ) -> (f32, DamageSchool) {
     ctx.reduce_slot_cd(AbilitySlot::B, 1.5);
-    let tpos = ctx.room.entities[target_idx].position;
+    let tpos = ctx.room.entities.position(target_idx);
     let splash = base * 0.3;
     for j in ctx.enemies_in_radius(tpos, 2.2, false) {
         if j != target_idx {
@@ -415,9 +415,9 @@ fn caine_c_cast(
     let aim = ctx.resolve_target_pos(target, 10.0);
     for j in ctx.enemies_in_radius(aim, 3.0, false) {
         ctx.deal_damage(j, dmg + blast, DamageSchool::Weapon, 0.0, false);
-        let t = &ctx.room.entities[j];
-        if t.hp > 0.0 && t.max_hp > 0.0 && (t.hp / t.max_hp) <= exec_thr {
-            ctx.deal_damage(j, t.hp + 9999.0, DamageSchool::True, 1.0, false);
+        let tv = ctx.room.entities.vitals(j);
+        if tv.hp > 0.0 && tv.max_hp > 0.0 && (tv.hp / tv.max_hp) <= exec_thr {
+            ctx.deal_damage(j, tv.hp + 9999.0, DamageSchool::True, 1.0, false);
         }
     }
     Ok(true)
@@ -445,7 +445,7 @@ pub(super) static CAINE: HeroKitSpec = HeroKitSpec::new(
 // ============================================================================
 
 fn gwen_on_tick(ctx: &mut HeroKitContext<'_, '_>) {
-    if ctx.room.entities[ctx.caster].ability_ranks[1] > 0 {
+    if ctx.room.entities.ability_ranks(ctx.caster)[1] > 0 {
         let last_dmg = ctx.kit().map_or(0, |k| k.last_damaged_tick);
         if last_dmg == 0 || ctx.tick >= last_dmg + TICK_HZ * 5 {
             ctx.add_buff_ticks(ctx.caster, BuffStatKind::MoveSpeedFlat, 0.6, 3);
@@ -467,7 +467,7 @@ fn gwen_on_basic_attack(
                 .attack_speed
                 .max(0.0);
         ctx.kit_or_insert().timers[0] = ctx.tick + seconds_to_ticks(1.6 / aspd);
-        let lvl = f32::from(ctx.room.entities[ctx.caster].level.saturating_sub(1));
+        let lvl = f32::from(ctx.room.entities.level(ctx.caster).saturating_sub(1));
         let bonus = 25.0 + 8.0 * lvl + ctx.room.entities[ctx.caster].item_stats.bonus_weapon * 0.35;
         return (bonus, DamageSchool::Weapon);
     }
@@ -651,7 +651,7 @@ fn idris_c_cast(
     let sweep = v.dmg3(0, [150.0, 250.0, 350.0], 0.0, 1.25, 0.0);
     ctx.cleanse_cc(ctx.caster);
     ctx.set_untargetable(ctx.caster, window);
-    let host_pos = ctx.room.entities[tj].position;
+    let host_pos = ctx.room.entities.position(tj);
     ctx.spawn_effect(
         KitEffectKind::attachment(
             2,
@@ -667,9 +667,9 @@ fn idris_c_cast(
     ctx.open_recast(AbilitySlot::C, 1, host_id, window);
     if ctx.talent_special() == TalentSpecial::IdrisShimmerHeal {
         let pct = ctx.talent_mod("HEAL_PERCENT_MAX_HEALTH").unwrap_or(0.4);
-        ctx.heal_unit(ctx.caster, ctx.room.entities[ctx.caster].max_hp * pct);
+        ctx.heal_unit(ctx.caster, ctx.room.entities.max_hp(ctx.caster) * pct);
         if !is_enemy {
-            ctx.heal_unit(tj, ctx.room.entities[tj].max_hp * pct);
+            ctx.heal_unit(tj, ctx.room.entities.max_hp(tj) * pct);
         }
     }
     Ok(true)
@@ -919,7 +919,7 @@ fn kestrel_a_cast(
         if ctx.room.entities[j].kind == Kind::Hero {
             ctx.reduce_slot_cd(AbilitySlot::B, 1.5);
         }
-        let p = ctx.room.entities[j].position;
+        let p = ctx.room.entities.position(j);
         for sj in ctx.enemies_in_radius(p, 3.0, false) {
             ctx.deal_damage(sj, splash_dmg, DamageSchool::Crystal, 0.0, false);
         }
@@ -1170,7 +1170,7 @@ fn koshka_a_cast(
 ) -> Result<bool, &'static str> {
     ctx.reset_attack_cd();
     if let Some(j) = ctx.resolve_target_idx(target) {
-        let dest = ctx.room.entities[j].position;
+        let dest = ctx.room.entities.position(j);
         ctx.move_self(dest);
         let dmg = ctx.dmg(
             "Ability__Koshka__A",
@@ -1209,7 +1209,7 @@ fn koshka_b_cast(
     if hero_hits > 0 {
         let max_hp_bar = ctx
             .talent_mod("MAX_HEALTH_TO_BARRIER")
-            .map_or(0.0, |p| ctx.room.entities[ctx.caster].max_hp * p);
+            .map_or(0.0, |p| ctx.room.entities.max_hp(ctx.caster) * p);
         ctx.grant_barrier(
             ctx.caster,
             per_hit * f32::from(hero_hits) + max_hp_bar,
@@ -1228,7 +1228,7 @@ fn koshka_c_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     let tj = ctx.resolve_target_idx(target).ok_or("target required")?;
-    let dest = ctx.room.entities[tj].position;
+    let dest = ctx.room.entities.position(tj);
     ctx.move_self(dest);
     let tid = ctx.room.entities[tj].id;
     let total_dmg = ctx.dmg3_cp("Ability__Koshka__C", rank, 0, [350.0, 575.0, 800.0], 1.2)
@@ -1286,13 +1286,13 @@ pub(super) static KOSHKA: HeroKitSpec = HeroKitSpec::new(
 // ============================================================================
 
 fn miho_apply_keen_eye(ctx: &mut HeroKitContext<'_, '_>, target_idx: usize, stacks: u8) {
-    if target_idx >= ctx.room.entities.len() || ctx.room.entities[target_idx].hp <= 0.0 {
+    if target_idx >= ctx.room.entities.len() || ctx.room.entities.hp(target_idx) <= 0.0 {
         return;
     }
     let total = ctx.add_mark(target_idx, marks::KEEN_EYE, stacks, 3, 5.0);
     if total >= 3 {
         ctx.consume_mark(target_idx, marks::KEEN_EYE);
-        let lvl = f32::from(ctx.room.entities[ctx.caster].level);
+        let lvl = f32::from(ctx.room.entities.level(ctx.caster));
         if ctx.talent_special() != TalentSpecial::MihoTrueBurstNoUnguarded {
             ctx.apply_stun(target_idx, 0.6);
             ctx.add_mark(target_idx, marks::UNGUARDED, 1, 1, 2.5);
@@ -1305,7 +1305,7 @@ fn miho_apply_keen_eye(ctx: &mut HeroKitContext<'_, '_>, target_idx: usize, stac
             false,
         );
         ctx.grant_barrier(ctx.caster, 70.0 + lvl * 15.0, 2.5, None);
-        if ctx.room.entities[ctx.caster].ability_ranks[0] >= 5 {
+        if ctx.room.entities.ability_ranks(ctx.caster)[0] >= 5 {
             ctx.reset_slot_cd(AbilitySlot::A);
         }
     }
@@ -1419,7 +1419,7 @@ fn miho_c_cast(
     if ctx.talent_special() == TalentSpecial::MihoUltHealsAllies {
         let pct = ctx.talent_mod("HEAL_PERCENT_MAX_HEALTH").unwrap_or(0.2);
         for a in ctx.allies_in_radius(origin, 8.0, true, true) {
-            let amt = ctx.room.entities[a].max_hp * pct * ctx.talent_heal_mult(slot);
+            let amt = ctx.room.entities.max_hp(a) * pct * ctx.talent_heal_mult(slot);
             ctx.heal_unit(a, amt);
         }
     }
@@ -1466,7 +1466,7 @@ fn reza_perk_attack(
 ) -> (f32, DamageSchool) {
     let mut bonus = 0.0;
     if ctx.consume_mark(target_idx, marks::FIRESTARTER) > 0 {
-        let lvl = f32::from(ctx.room.entities[ctx.caster].level);
+        let lvl = f32::from(ctx.room.entities.level(ctx.caster));
         bonus += 40.0 + lvl * 8.0 + ctx.eval_inputs().cp * 0.7;
     }
     if ctx.kit().is_some_and(|k| ctx.tick < k.timers[1]) {
@@ -1502,7 +1502,7 @@ fn reza_b_cast(
     }
     ctx.empower_next_attacks(1, emp, true, 0.0, 0.0, 0.0, 0.0, emp_dur);
     if ctx.talent_special() == TalentSpecial::RezaDashBarrier {
-        let b = ctx.room.entities[ctx.caster].max_hp
+        let b = ctx.room.entities.max_hp(ctx.caster)
             * ctx.talent_mod("BARRIER_MODIFIER").unwrap_or(0.08)
             * ctx.talent_barrier_mult(slot);
         ctx.grant_barrier(ctx.caster, b, 2.5, None);
@@ -1612,7 +1612,7 @@ fn ringo_perk_attack(
         if b_active {
             let search_r = ctx.talent_mod("SEARCH_RANGE").unwrap_or(4.0);
             let mult = ctx.talent_mod("DAMAGE_MODIFIER").unwrap_or(0.875);
-            let tpos = ctx.room.entities[target_idx].position;
+            let tpos = ctx.room.entities.position(target_idx);
             if let Some(sec) = ctx
                 .enemies_in_radius(tpos, search_r, false)
                 .into_iter()
@@ -1640,7 +1640,7 @@ fn ringo_c_cast(
     let burn_tick = v.dmg3_cp(1, [55.0, 90.0, 125.0], 0.4) * mult;
     let splash_r = v.var3("ImpactSplashRadius", [3.5; 3]);
     let burn_dur = v.var3("Burn_Duration", [4.0; 3]);
-    let pos = ctx.room.entities[tj].position;
+    let pos = ctx.room.entities.position(tj);
     ctx.deal_damage(tj, impact, DamageSchool::Crystal, 0.0, false);
     spawn_single_hit_dot(
         ctx,
@@ -1756,7 +1756,7 @@ fn saw_perk_attack(
     if ctx.talent_special() == TalentSpecial::SawPiercingBasics {
         let dmg_mod = ctx.talent_mod("DAMAGE_MODIFIER").unwrap_or(0.9);
         let origin = ctx.caster_pos();
-        let (dx, dy) = unit_dir(origin, ctx.room.entities[target_idx].position);
+        let (dx, dy) = unit_dir(origin, ctx.room.entities.position(target_idx));
         let pierce_range = ctx.room.entities[ctx.caster].stats.range
             + ctx.room.kit_bonus_stats(ctx.caster).attack_range
             + 2.0;
@@ -1765,18 +1765,15 @@ fn saw_perk_attack(
             y: origin.y + dy * pierce_range,
         });
         let caster_team = ctx.caster_team();
-        let pierced: Vec<usize> = ctx
-            .room
-            .entities
-            .iter()
-            .enumerate()
-            .filter_map(|(j, e)| {
-                (j != target_idx
+        let pierced: Vec<usize> = (0..ctx.room.entities.len())
+            .filter(|&j| {
+                let e = &ctx.room.entities[j];
+                j != target_idx
                     && e.team != caster_team
-                    && e.hp > 0.0
+                    && ctx.room.entities.hp(j) > 0.0
                     && matches!(e.kind, Kind::Hero | Kind::Neutral | Kind::Minion)
-                    && crate::combat::line_distance(e.position, origin, ray_end) <= 1.2)
-                    .then_some(j)
+                    && crate::combat::line_distance(ctx.room.entities.position(j), origin, ray_end)
+                        <= 1.2
             })
             .collect();
         for pj in pierced {
@@ -1789,7 +1786,7 @@ fn saw_perk_attack(
         if let Some(k) = ctx.kit_mut() {
             k.counters[2] -= 1;
         }
-        let rank_c = ctx.room.entities[ctx.caster].ability_ranks[2].max(1);
+        let rank_c = ctx.room.entities.ability_ranks(ctx.caster)[2].max(1);
         bonus += ctx.dmg3(
             "Ability__SAW__C",
             rank_c,
@@ -1798,7 +1795,7 @@ fn saw_perk_attack(
             (1.5, 1.0, 0.0),
         ) * ctx.talent_dmg_mult(AbilitySlot::C);
         school = DamageSchool::Crystal;
-        let tpos = ctx.room.entities[target_idx].position;
+        let tpos = ctx.room.entities.position(target_idx);
         for oj in ctx.enemies_in_radius(tpos, 3.0, false) {
             if oj != target_idx {
                 ctx.deal_damage(oj, bonus * 0.6, DamageSchool::Crystal, 0.0, false);
@@ -1939,7 +1936,7 @@ fn silvernail_perk_attack(
     if ctx.consume_mark(ctx.caster, marks::DOUBLE_SHOT_READY) > 0 {
         let cd_sec = (3.5 / (1.0 + ctx.eval_inputs().bonus_as.max(0.0))).max(1.1);
         ctx.kit_or_insert().counters[0] = seconds_to_ticks(cd_sec) as u32;
-        let c_rank = ctx.room.entities[ctx.caster].ability_ranks[2];
+        let c_rank = ctx.room.entities.ability_ranks(ctx.caster)[2];
         let c_mult = if c_rank > 0 {
             ctx.var3(
                 "Ability__Silvernail__C",
@@ -2144,14 +2141,11 @@ fn silvernail_c_cast(
     let kb_dist = v.var3("MINIMUM_KNOCKBACK", [2.2; 3]).max(3.5);
 
     let caster_team = ctx.caster_team();
-    let best_target = ctx
-        .room
-        .entities
-        .iter()
-        .enumerate()
-        .filter(|(_, e)| e.team != caster_team && e.hp > 0.0)
-        .filter_map(|(j, e)| {
-            let (vx, vy) = (e.position.x - origin.x, e.position.y - origin.y);
+    let best_target = (0..ctx.room.entities.len())
+        .filter(|&j| ctx.room.entities[j].team != caster_team && ctx.room.entities.hp(j) > 0.0)
+        .filter_map(|j| {
+            let pos = ctx.room.entities.position(j);
+            let (vx, vy) = (pos.x - origin.x, pos.y - origin.y);
             let proj = vx * dx + vy * dy;
             ((0.0..=range).contains(&proj) && (vx * dy - vy * dx).abs() <= 1.2).then_some((j, proj))
         })
@@ -2161,7 +2155,7 @@ fn silvernail_c_cast(
     if let Some(j) = best_target {
         ctx.deal_damage(j, dmg, DamageSchool::Weapon, 0.0, false);
         let hit_wall = ctx.knockback(j, origin, kb_dist, stun);
-        let new_pos = ctx.room.entities[j].position;
+        let new_pos = ctx.room.entities.position(j);
         let owner_id = ctx.caster_id();
         let hit_tripwire = ctx.room.entities.spells::<KitEffect>().any(|eff| {
             eff.owner_id == owner_id
@@ -2279,7 +2273,7 @@ fn taka_a_cast(
     };
     ctx.set_untargetable(ctx.caster, dodge);
     if let Some(j) = ctx.resolve_target_idx(target) {
-        let tpos = ctx.room.entities[j].position;
+        let tpos = ctx.room.entities.position(j);
         if tpos.dist(ctx.caster_pos()) <= range + 1.5 {
             let (dx, dy) = unit_dir(ctx.caster_pos(), tpos);
             ctx.move_self(clamp_pos(Position {
@@ -2338,7 +2332,7 @@ fn taka_c_cast(
     let dot_tick = ctx.dmg3_cp("Ability__Taka__C_DoT", rank, 0, [30.0, 35.0, 40.0], 0.85)
         * ctx.talent_dmg_mult(slot);
     if let Some(j) = ctx.resolve_target_idx(target) {
-        let tpos = ctx.room.entities[j].position;
+        let tpos = ctx.room.entities.position(j);
         ctx.move_self(tpos);
         ctx.deal_damage(j, burst, DamageSchool::Crystal, 0.0, true);
         ctx.apply_mortal_wound(j, wound);
@@ -2392,7 +2386,7 @@ fn vox_resonance_bounce(ctx: &mut HeroKitContext<'_, '_>, target_idx: usize) {
     if ctx.mark_stacks(target_idx, marks::RESONANCE) == 0 {
         return;
     }
-    let b_rank = ctx.room.entities[ctx.caster].ability_ranks[1];
+    let b_rank = ctx.room.entities.ability_ranks(ctx.caster)[1];
     let bonus = if b_rank > 0 {
         ctx.var(
             "Ability__Vox__B",
@@ -2414,7 +2408,7 @@ fn vox_resonance_bounce(ctx: &mut HeroKitContext<'_, '_>, target_idx: usize) {
     } else {
         2
     };
-    let tpos = ctx.room.entities[target_idx].position;
+    let tpos = ctx.room.entities.position(target_idx);
     let others: Vec<usize> = ctx
         .enemies_in_radius(tpos, 5.5, false)
         .into_iter()
@@ -2436,7 +2430,7 @@ fn vox_perk_attack(
     if ctx.talent_special() == TalentSpecial::VoxBasicAttackBarrier {
         let ratio = ctx.talent_mod("MAX_HEALTH_TO_BARRIER").unwrap_or(0.05);
         let dur = ctx.talent_mod("BARRIER_DURATION").unwrap_or(4.0);
-        let bar = ctx.room.entities[ctx.caster].max_hp * ratio;
+        let bar = ctx.room.entities.max_hp(ctx.caster) * ratio;
         ctx.grant_barrier(ctx.caster, bar, dur, Some((bar * 2.0, 2)));
     }
     (10.0 + ctx.eval_inputs().cp * 0.25, DamageSchool::Crystal)
@@ -2466,10 +2460,11 @@ fn vox_a_cast(
             let ra = ctx.mark_stacks(a, marks::RESONANCE) > 0;
             let rb = ctx.mark_stacks(b, marks::RESONANCE) > 0;
             rb.cmp(&ra).then_with(|| {
-                ctx.room.entities[a]
-                    .position
+                ctx.room
+                    .entities
+                    .position(a)
                     .dist(dest)
-                    .total_cmp(&ctx.room.entities[b].position.dist(dest))
+                    .total_cmp(&ctx.room.entities.position(b).dist(dest))
             })
         });
     if let Some(j) = nearest {
@@ -2595,7 +2590,7 @@ fn ylva_a_cast(
         * ctx.talent_dmg_mult(slot);
     let stun = v.var("StunDuration", [1.0; 5]);
     if let Some(j) = ctx.resolve_target_idx(target) {
-        let dest = ctx.room.entities[j].position;
+        let dest = ctx.room.entities.position(j);
         ctx.move_self(dest);
         ctx.deal_damage(
             j,
@@ -2630,7 +2625,7 @@ fn ylva_b_cast(
     let origin = ctx.caster_pos();
     let dest = ctx.resolve_target_pos(target, range);
     if ctx.talent_special() == TalentSpecial::YlvaDropMineOnB {
-        let c_rank = ctx.room.entities[ctx.caster].ability_ranks[2].max(1);
+        let c_rank = ctx.room.entities.ability_ranks(ctx.caster)[2].max(1);
         let c_dmg = ctx.dmg3_cp("Ability__Ylva__C", c_rank, 0, [300.0, 450.0, 600.0], 1.5);
         ctx.spawn_effect(
             KitEffectKind::trap_zone(

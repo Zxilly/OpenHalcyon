@@ -59,7 +59,13 @@ async fn casual_3v3_full_room_lifecycle_draft_opening_jungle_shop_and_victory() 
         let room = shared.lock().unwrap();
         assert_eq!(room.phase, crate::RoomPhase::Loading);
         assert!(room.world.halcyon_fold_state().is_some());
-        assert!(room.world.entities.iter().take(6).all(|e| e.gold == 600));
+        assert!(
+            room.world
+                .entities
+                .iter_views()
+                .take(6)
+                .all(|e| e.gold() == 600)
+        );
     }
     // Attach game connections (channel 1) for all 6 seats.
     for (seat, &p) in players.iter().enumerate() {
@@ -103,8 +109,9 @@ async fn casual_3v3_full_room_lifecycle_draft_opening_jungle_shop_and_victory() 
             .position(|e| e.kind == Kind::Crystal && e.team == 1)
             .unwrap();
         let cid = room.world.entities[crystal_idx].id;
-        room.world.entities[crystal_idx].hp = 1.0;
-        room.world.entities[0].position = room.world.entities[crystal_idx].position;
+        room.world.entities.set_hp(crystal_idx, 1.0);
+        let position = room.world.entities.position(crystal_idx);
+        room.world.entities.set_position(0, position);
         room.world.command(1, Command::Attack(cid)).unwrap();
         for _ in 0..20 {
             room.tick();
@@ -196,7 +203,7 @@ async fn blitz_room_roster_0459_talents_0440_flyouts_and_score_endmatch() {
                 let tid = room
                     .world
                     .entities
-                    .iter()
+                    .iter_views()
                     .filter(|e| e.kind == Kind::Tower && e.team == 1)
                     .nth(obj_idx)
                     .unwrap()
@@ -207,19 +214,21 @@ async fn blitz_room_roster_0459_talents_0440_flyouts_and_score_endmatch() {
                     .iter()
                     .position(|e| e.id == tid)
                     .unwrap();
-                room.world.entities[i].hp = 1.0;
-                room.world.entities[0].position = room.world.entities[i].position;
+                room.world.entities.set_hp(i, 1.0);
+                let position = room.world.entities.position(i);
+                room.world.entities.set_position(0, position);
                 room.world.command(1, Command::Attack(tid)).unwrap();
             } else {
                 let hero_idx = [1, 3, 5][obj_idx - 2];
-                room.world.entities[hero_idx].hp = 1.0;
-                room.world.entities[hero_idx].position = room.world.entities[0].position;
+                room.world.entities.set_hp(hero_idx, 1.0);
+                let position = room.world.entities.position(0);
+                room.world.entities.set_position(hero_idx, position);
                 let hid = room.world.entities[hero_idx].id;
                 room.world.command(1, Command::Attack(hid)).unwrap();
             }
             for _ in 0..20 {
                 room.tick();
-                if room.world.entities[0].attack_target().is_none() {
+                if room.world.entities.attack_target(0).is_none() {
                     break;
                 }
             }
@@ -239,8 +248,9 @@ async fn blitz_room_roster_0459_talents_0440_flyouts_and_score_endmatch() {
                 .iter()
                 .position(|e| e.id == target_id)
                 .unwrap();
-            room.world.entities[idx].hp = 1.0;
-            room.world.entities[0].position = room.world.entities[idx].position;
+            room.world.entities.set_hp(idx, 1.0);
+            let position = room.world.entities.position(idx);
+            room.world.entities.set_position(0, position);
             room.world.command(1, Command::Attack(target_id)).unwrap();
             for _ in 0..20 {
                 room.tick();
@@ -553,7 +563,7 @@ async fn missing_solo_practice_and_blitz_aliases_reserve_backfill_bots_and_enter
         assert_eq!(
             room.world
                 .entities
-                .iter()
+                .iter_views()
                 .filter(|e| e.kind == Kind::Hero)
                 .count(),
             total_heroes
@@ -561,7 +571,7 @@ async fn missing_solo_practice_and_blitz_aliases_reserve_backfill_bots_and_enter
         assert_eq!(
             room.world
                 .entities
-                .iter()
+                .iter_views()
                 .filter(|e| e.kind == Kind::Hero && e.bot)
                 .count(),
             total_heroes - 1
@@ -602,7 +612,7 @@ async fn missing_solo_practice_and_blitz_aliases_reserve_backfill_bots_and_enter
                 .unwrap();
             assert!(ack.len() >= 3);
             assert!(ack.iter().any(|m| m.is(crate::Opcode::ApplyBuffExtended)));
-            assert_eq!(room.world.entities[0].gold, 6000);
+            assert_eq!(room.world.entities.gold(0), 6000);
         }
         assert_eq!(KnownQueue::parse(mode).unwrap().asset(), asset);
     }
@@ -803,7 +813,7 @@ async fn round3_cff0_skins_zero_non_hero_03f3_and_shopkeeper_buffs_across_ticks(
                 assert!(buff_pairs.contains(&(2016, def)));
             }
         }
-        let expected_slot = room.hero_slot(&room.world.entities[0]).unwrap();
+        let expected_slot = room.hero_slot(&room.world.entities.view(0)).unwrap();
         assert!(room.scene_views[0].registered(room.world.entities[0].id, expected_slot));
         room.receive(
             0,
@@ -833,7 +843,7 @@ async fn round3_cff0_skins_zero_non_hero_03f3_and_shopkeeper_buffs_across_ticks(
             let k_id = room
                 .world
                 .entities
-                .iter()
+                .iter_views()
                 .find(|e| e.type_id == EntityTemplate::HfKrakenJungle.as_raw())
                 .map(|e| e.id)
                 .expect("15:00 Kraken spawned");
@@ -843,9 +853,9 @@ async fn round3_cff0_skins_zero_non_hero_03f3_and_shopkeeper_buffs_across_ticks(
                 .iter()
                 .position(|e| e.id == k_id)
                 .unwrap();
-            room.world.entities[ki].hp = 1.0;
-            let h_pos = room.world.entities[ki].position;
-            room.world.entities[0].position = h_pos;
+            room.world.entities.set_hp(ki, 1.0);
+            let h_pos = room.world.entities.position(ki);
+            room.world.entities.set_position(0, h_pos);
             room.world.command(1, Command::Attack(k_id)).unwrap();
             for _ in 0..10 {
                 room.tick();
@@ -952,7 +962,9 @@ async fn round3_shop_3v3_and_blitz_emit_173_174_with_mode_store_and_cancel_on_le
         let base_instance = base_174_instance.expect("missing Base Buff 174");
 
         // 2) Move outside shop range -> BuffMutation Cancel (0x0445) on active instance.
-        room.world.entities[0].position = halcyon_sim::Position { x: 0.0, y: 0.0 };
+        room.world
+            .entities
+            .set_position(0, halcyon_sim::Position { x: 0.0, y: 0.0 });
         room.tick();
         let left_shop: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
             .flat_map(transport::Delivery::into_records)
@@ -971,7 +983,9 @@ async fn round3_shop_3v3_and_blitz_emit_173_174_with_mode_store_and_cancel_on_le
         );
 
         // 3) Move to Jungle Shop (0.2, 42.0): 3v3 denies before 4:00, both grant after unlock.
-        room.world.entities[0].position = halcyon_sim::map_3v3::JUNGLE_SHOP_POS;
+        room.world
+            .entities
+            .set_position(0, halcyon_sim::map_3v3::JUNGLE_SHOP_POS);
         if jungle_ready_tick > 0 {
             room.tick();
             let before_unlock: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
@@ -1143,8 +1157,9 @@ async fn round4_all_041f_mode_vars_are_client_registered_across_blitz_3v3_and_ti
 
     // Trigger a hero kill point (+1 on Team1Score = 0x7c9ddf52) and Sudden Death (PAUSED = 1).
     room.world.tick = halcyon_sim::map_blitz::BLITZ_PREP_TICKS;
-    room.world.entities[1].hp = 1.0;
-    room.world.entities[1].position = room.world.entities[0].position;
+    room.world.entities.set_hp(1, 1.0);
+    let position = room.world.entities.position(0);
+    room.world.entities.set_position(1, position);
     let target_id = room.world.entities[1].id;
     room.world.command(1, Command::Attack(target_id)).unwrap();
     let mut live = Vec::new();
@@ -1280,17 +1295,17 @@ async fn blitz_visibility_transitions_emit_042b_for_enemies_minions_and_neutrals
     room.seats[0].world_actor_written = true;
     while rx.try_recv().is_ok() {}
 
-    let middle_sentry = room
+    let (sentry_id, sentry_pos) = room
         .world
         .entities
-        .iter()
+        .iter_views()
         .find(|e| e.type_id == EntityTemplate::BlitzMiddleSentry.as_raw())
-        .expect("BlitzMiddleSentry present")
-        .clone();
+        .map(|actor| (actor.id, actor.position()))
+        .expect("BlitzMiddleSentry present");
     let ally_sentry_id = room
         .world
         .entities
-        .iter()
+        .iter_views()
         .find(|e| e.type_id == EntityTemplate::BlitzAllySentry.as_raw() && e.team == 0)
         .expect("team 0 AllySentry present")
         .id;
@@ -1299,15 +1314,15 @@ async fn blitz_visibility_transitions_emit_042b_for_enemies_minions_and_neutrals
 
     // Step 2: Enemy hero 2 and MiddleSentry start in fog; own AllySentry is visible.
     assert!(!room.visible[0].contains(&enemy_hero_id));
-    assert!(!room.visible[0].contains(&middle_sentry.id));
+    assert!(!room.visible[0].contains(&sentry_id));
     assert!(room.visible[0].contains(&ally_sentry_id));
 
     // Step 3: Move stationary enemy hero 2 and human hero 0 next to MiddleSentry, replicate(&[]).
-    let home_pos = room.world.entities[0].position;
-    let sentry_wire = u32::from(messages::wire_id(middle_sentry.id));
+    let home_pos = room.world.entities.position(0);
+    let sentry_wire = u32::from(messages::wire_id(sentry_id));
     let enemy_hero_wire = u32::from(messages::wire_id(enemy_hero_id));
-    room.world.entities[0].position = middle_sentry.position;
-    room.world.entities[1].position = middle_sentry.position;
+    room.world.entities.set_position(0, sentry_pos);
+    room.world.entities.set_position(1, sentry_pos);
     room.replicate(&[]);
 
     let enter = rx.try_recv().unwrap().into_records();
@@ -1347,7 +1362,7 @@ async fn blitz_visibility_transitions_emit_042b_for_enemies_minions_and_neutrals
     }
 
     // Step 4: Return hero 0 to home fountain (enemy hero & MiddleSentry leave vision).
-    room.world.entities[0].position = home_pos;
+    room.world.entities.set_position(0, home_pos);
     room.replicate(&[]);
     let leave = rx.try_recv().unwrap().into_records();
     assert!(has_vis(&leave, enemy_hero_wire, 0));
@@ -1357,7 +1372,7 @@ async fn blitz_visibility_transitions_emit_042b_for_enemies_minions_and_neutrals
             || room
                 .world
                 .entities
-                .iter()
+                .iter_views()
                 .find(|e| u32::from(messages::wire_id(e.id)).to_be_bytes() == m.body[..4])
                 .is_some_and(|e| !matches!(e.kind, Kind::Tower | Kind::Crystal))
     }));
@@ -1366,28 +1381,25 @@ async fn blitz_visibility_transitions_emit_042b_for_enemies_minions_and_neutrals
     while !room
         .world
         .entities
-        .iter()
+        .iter_views()
         .any(|e| e.kind == Kind::Minion && e.team == 1)
     {
         room.world.step();
     }
-    room.world.entities[0].position = home_pos;
+    room.world.entities.set_position(0, home_pos);
     room.replicate(&[]);
     while rx.try_recv().is_ok() {}
 
     let enemy_minion_id = room
         .world
         .entities
-        .iter()
+        .iter_views()
         .find(|e| e.kind == Kind::Minion && e.team == 1 && !room.visible[0].contains(&e.id))
         .expect("unseen enemy minion present")
         .id;
     let minion_wire = u32::from(messages::wire_id(enemy_minion_id));
-    room.world
-        .entities
-        .find_mut(|e| e.id == enemy_minion_id)
-        .unwrap()
-        .position = home_pos;
+    let index = room.world.entities.gameplay_index(enemy_minion_id).unwrap();
+    room.world.entities.set_position(index, home_pos);
     room.replicate(&[]);
     let minion_enter = rx.try_recv().unwrap().into_records();
     let spawn_pos = minion_enter
@@ -1417,8 +1429,8 @@ async fn blitz_visibility_transitions_emit_042b_for_enemies_minions_and_neutrals
 
     // Step 6: Mid-match solo_opening reconnect snapshot reveals visible enemy & neutral actors.
     room.world.tick = 40;
-    room.world.entities[0].position = middle_sentry.position;
-    room.world.entities[1].position = middle_sentry.position;
+    room.world.entities.set_position(0, sentry_pos);
+    room.world.entities.set_position(1, sentry_pos);
     let reconnect = solo_opening(&mut room, 0).unwrap().unwrap();
     assert!(has_vis(&reconnect, enemy_hero_wire, 15));
     assert!(has_vis(&reconnect, sentry_wire, 15));

@@ -38,19 +38,25 @@ fn prepare_hero_matchup(spec: &HeroKitSpec, seed: u64) -> (World, u32, u32, u32)
         (ally_idx, Position { x: 25.5, y: 0.5 }),
         (enemy_idx, Position { x: 26.5, y: 0.0 }),
     ] {
-        let e = &mut w.entities[idx];
-        e.position = pos;
-        e.hp = 4000.0;
-        e.max_hp = 4000.0;
-        e.energy = 2000.0;
-        e.max_energy = 2000.0;
+        w.entities.set_position(idx, pos);
+        w.entities.set_vitals(
+            idx,
+            crate::ActorVitals {
+                hp: 4000.0,
+                max_hp: 4000.0,
+                energy: 2000.0,
+                max_energy: 2000.0,
+            },
+        );
     }
 
+    w.entities[hero_idx].type_id = spec.type_id;
+    let mut prog = w.entities.progression(hero_idx);
+    prog.level = 12;
+    prog.skill_points = 12;
+    prog.ability_ranks = [0; 3];
+    w.entities.set_progression(hero_idx, prog);
     let hero = &mut w.entities[hero_idx];
-    hero.type_id = spec.type_id;
-    hero.level = 12;
-    hero.skill_points = 12;
-    hero.ability_ranks = [0; 3];
     hero.item_stats.crystal = 150.0;
     hero.item_stats.bonus_weapon = 120.0;
     *w.entities.bonus_hp_mut(hero_idx) = 400.0;
@@ -321,11 +327,13 @@ fn all_30_heroes_learn_cast_and_maintain_deterministic_digests() {
                 .unwrap_or_else(|e| panic!("{} learn {:?} failed: {e}", spec.hero_id, slot));
             w2.command(h2, Command::Learn(slot)).unwrap();
         }
-        assert_eq!(w1.entities[0].ability_ranks, [1, 1, 1]);
+        assert_eq!(w1.entities.ability_ranks(0), [1, 1, 1]);
         assert_eq!(w1.state_digest(), w2.state_digest());
 
         // Pre-seed Churnwalker tether or Alpha reboot readiness where C has a gate.
-        let enemy_pos = w1.entities[w1.entities.iter().position(|e| e.id == e1).unwrap()].position;
+        let enemy_pos = w1
+            .entities
+            .position(w1.entities.iter().position(|e| e.id == e1).unwrap());
         for (w, h, a, e) in [(&mut w1, h1, a1, e1), (&mut w2, h2, a2, e2)] {
             for (slot, ab) in [
                 (AbilitySlot::A, &spec.a),
@@ -403,7 +411,8 @@ fn key_hero_kits_and_recasts_and_perks_behave_as_designed() {
 
         let enemy_idx = w.entities.iter().position(|u| u.id == e).unwrap();
         let center = Position { x: 30.0, y: 0.0 };
-        w.entities[enemy_idx].position = Position { x: 34.4, y: 0.0 };
+        w.entities
+            .set_position(enemy_idx, Position { x: 34.4, y: 0.0 });
         w.command(
             h,
             Command::Cast {
@@ -414,7 +423,7 @@ fn key_hero_kits_and_recasts_and_perks_behave_as_designed() {
         .unwrap();
         step_ticks(&mut w, 25);
         assert!(
-            w.entities.status(enemy_idx).stun_until > w.tick || w.entities[enemy_idx].hp < 4000.0
+            w.entities.status(enemy_idx).stun_until > w.tick || w.entities.hp(enemy_idx) < 4000.0
         );
     }
 
@@ -463,8 +472,8 @@ fn key_hero_kits_and_recasts_and_perks_behave_as_designed() {
         let (mut w, h, _, e) = prepare_hero_matchup(spec, 4);
         w.command(h, Command::Learn(AbilitySlot::A)).unwrap();
         let enemy_idx = w.entities.iter().position(|u| u.id == e).unwrap();
-        let target_pos = w.entities[enemy_idx].position;
-        let hp_before = w.entities[enemy_idx].hp;
+        let target_pos = w.entities.position(enemy_idx);
+        let hp_before = w.entities.hp(enemy_idx);
         w.command(
             h,
             Command::Cast {
@@ -474,7 +483,7 @@ fn key_hero_kits_and_recasts_and_perks_behave_as_designed() {
         )
         .unwrap();
         step_ticks(&mut w, 18);
-        let hp_mid = w.entities[enemy_idx].hp;
+        let hp_mid = w.entities.hp(enemy_idx);
         assert!(hp_mid < hp_before);
         step_ticks(&mut w, 40);
         // Second A on existing star detonates supernova for extra burst!
@@ -487,7 +496,7 @@ fn key_hero_kits_and_recasts_and_perks_behave_as_designed() {
         )
         .unwrap();
         step_ticks(&mut w, 16);
-        assert!(w.entities[enemy_idx].hp < hp_mid);
+        assert!(w.entities.hp(enemy_idx) < hp_mid);
     }
 
     // 5. Flicker stealth after stationary & enemy visibility lost until totem/reveal
@@ -530,7 +539,7 @@ fn key_hero_kits_and_recasts_and_perks_behave_as_designed() {
         .unwrap();
         step_ticks(&mut w, 6);
         let enemy_idx = w.entities.iter().position(|u| u.id == e).unwrap();
-        assert!(w.entities[enemy_idx].hp < 4000.0);
+        assert!(w.entities.hp(enemy_idx) < 4000.0);
     }
 
     // 7. Kensei 3-step Lotus Strike + Joule Big Red Button ChannelBeam
@@ -559,12 +568,12 @@ fn key_hero_kits_and_recasts_and_perks_behave_as_designed() {
             jh,
             Command::Cast {
                 slot: AbilitySlot::C,
-                target: CastTarget::Point(jw.entities[j_enemy_idx].position),
+                target: CastTarget::Point(jw.entities.position(j_enemy_idx)),
             },
         )
         .unwrap();
         step_ticks(&mut jw, 25);
-        assert!(jw.entities[j_enemy_idx].hp < 4000.0);
+        assert!(jw.entities.hp(j_enemy_idx) < 4000.0);
     }
 
     // 8. Krul Shadows Empower Me + Weakness stacks + Lance cleave
@@ -670,12 +679,12 @@ fn baron_casts_succeed_during_continuous_joystick_move_and_leap_lands_cleanly() 
     let (mut w, hid, _, _) = prepare_hero_matchup(baron, 701);
     w.command(hid, Command::Learn(AbilitySlot::A)).unwrap();
     w.command(hid, Command::Learn(AbilitySlot::B)).unwrap();
-    w.entities[0].level = 9;
-    w.entities[0].skill_points = 9;
+    w.entities.set_level(0, 9);
+    w.entities.set_skill_points(0, 9);
     w.command(hid, Command::Learn(AbilitySlot::C)).unwrap();
 
     // 1. Cast Baron A (0.2s windup, castable_during_movement = true) while issuing Joystick MoveTo every tick.
-    let start_pos = w.entities[0].position;
+    let start_pos = w.entities.position(0);
     let aim = Position {
         x: start_pos.x + 5.0,
         y: start_pos.y,
@@ -713,12 +722,12 @@ fn baron_casts_succeed_during_continuous_joystick_move_and_leap_lands_cleanly() 
         "continuous Joystick MoveTo must not cancel Baron A windup"
     );
     assert!(
-        w.entities[0].position.x < start_pos.x - 0.5,
+        w.entities.position(0).x < start_pos.x - 0.5,
         "Baron A must allow moving during and after windup"
     );
 
     // 2. Cast Baron B (Jump Jets) + Baron C while moving continuously.
-    let b_origin = w.entities[0].position;
+    let b_origin = w.entities.position(0);
     let b_goal = Position {
         x: b_origin.x + 6.0,
         y: b_origin.y + 1.0,
@@ -748,7 +757,7 @@ fn baron_casts_succeed_during_continuous_joystick_move_and_leap_lands_cleanly() 
             ..
         } if *source == hid
     )));
-    assert!(w.entities[0].position.x > b_origin.x + 3.0);
+    assert!(w.entities.position(0).x > b_origin.x + 3.0);
 
     w.command(
         hid,
@@ -814,19 +823,25 @@ mod batch_b_tests {
             (ally_idx, Position { x: 25.5, y: 0.5 }),
             (enemy_idx, Position { x: 26.5, y: 0.0 }),
         ] {
-            let e = &mut w.entities[idx];
-            e.position = pos;
-            e.hp = 4000.0;
-            e.max_hp = 4000.0;
-            e.energy = 2000.0;
-            e.max_energy = 2000.0;
+            w.entities.set_position(idx, pos);
+            w.entities.set_vitals(
+                idx,
+                crate::ActorVitals {
+                    hp: 4000.0,
+                    max_hp: 4000.0,
+                    energy: 2000.0,
+                    max_energy: 2000.0,
+                },
+            );
         }
 
+        w.entities[hero_idx].type_id = spec.type_id;
+        let mut prog = w.entities.progression(hero_idx);
+        prog.level = 12;
+        prog.skill_points = 12;
+        prog.ability_ranks = [0; 3];
+        w.entities.set_progression(hero_idx, prog);
         let hero = &mut w.entities[hero_idx];
-        hero.type_id = spec.type_id;
-        hero.level = 12;
-        hero.skill_points = 12;
-        hero.ability_ranks = [0; 3];
         hero.item_stats.crystal = 150.0;
         hero.item_stats.bonus_weapon = 120.0;
         *w.entities.bonus_hp_mut(hero_idx) = 400.0;
@@ -912,12 +927,12 @@ mod batch_b_tests {
                     k.musical_note_count = 3;
                 }
 
-                let enemy_pos = w
-                    .entities
-                    .iter()
-                    .find(|e| e.id == eid)
-                    .expect("enemy entity")
-                    .position;
+                let enemy_pos = w.entities.position(
+                    w.entities
+                        .iter()
+                        .position(|e| e.id == eid)
+                        .expect("enemy entity"),
+                );
                 w.command(hid, Command::Attack(eid)).ok();
                 step_ticks(&mut w, 6);
 
@@ -979,7 +994,7 @@ mod batch_b_tests {
             .iter()
             .position(|e| e.id == eid)
             .expect("enemy entity");
-        let eid_pos = w.entities[enemy_idx].position;
+        let eid_pos = w.entities.position(enemy_idx);
         w.command(
             hid,
             Command::Cast {
@@ -1010,7 +1025,7 @@ mod batch_b_tests {
             .any(|eff| matches!(eff.kind, KitEffectKind::SegmentBarrier { .. }));
         assert!(has_barrier, "Silvernail A should spawn SegmentBarrier");
 
-        let before_hp = w.entities[enemy_idx].hp;
+        let before_hp = w.entities.hp(enemy_idx);
         w.command(
             hid,
             Command::Cast {
@@ -1020,7 +1035,7 @@ mod batch_b_tests {
         )
         .unwrap();
         step_ticks(&mut w, 10);
-        assert!(w.entities[enemy_idx].hp < before_hp);
+        assert!(w.entities.hp(enemy_idx) < before_hp);
     }
 
     #[test]
@@ -1061,12 +1076,12 @@ mod batch_b_tests {
             ctx.add_mark(0, marks::HEAT, 4, 4, 10.0);
         }
         assert_eq!(w.kit_mark_stacks(hid, marks::HEAT), 4);
-        let epos = w
-            .entities
-            .iter()
-            .find(|e| e.id == eid)
-            .expect("enemy entity")
-            .position;
+        let epos = w.entities.position(
+            w.entities
+                .iter()
+                .position(|e| e.id == eid)
+                .expect("enemy entity"),
+        );
         w.command(
             hid,
             Command::Cast {
@@ -1098,12 +1113,12 @@ mod batch_b_tests {
                 .spells::<KitEffect>()
                 .any(|eff| matches!(eff.kind, KitEffectKind::Attachment { .. }))
         );
-        let epos = w
-            .entities
-            .iter()
-            .find(|e| e.id == eid)
-            .expect("enemy entity")
-            .position;
+        let epos = w.entities.position(
+            w.entities
+                .iter()
+                .position(|e| e.id == eid)
+                .expect("enemy entity"),
+        );
         w.command(
             hid,
             Command::Cast {
@@ -1165,15 +1180,17 @@ mod wave_a_hero_kit_gap_tests {
             }
         }
         w.entities[0].type_id = spec.type_id;
-        w.entities[0].level = 12;
-        w.entities[0].skill_points = 12;
-        w.entities[0].ability_ranks = [0; 3];
+        let mut prog = w.entities.progression(0);
+        prog.level = 12;
+        prog.skill_points = 12;
+        prog.ability_ranks = [0; 3];
+        w.entities.set_progression(0, prog);
 
         let hid = w.entities[0].id;
         if !items.is_empty() {
             w.shop.enable_all_store_for_test();
             w.use_catalog_store(StoreSettings::Five);
-            w.entities[0].gold = 50_000;
+            w.entities.set_gold(0, 50_000);
             for &it in items {
                 w.purchase(hid, it).unwrap();
             }
@@ -1200,13 +1217,17 @@ mod wave_a_hero_kit_gap_tests {
             (ally_idx, Position { x: 25.2, y: 0.4 }),
             (enemy_idx, Position { x: 26.2, y: 0.0 }),
         ] {
-            let e = &mut w.entities[idx];
-            e.position = pos;
-            e.hp = 4000.0;
-            e.max_hp = 4000.0;
-            e.energy = 2000.0;
-            e.max_energy = 2000.0;
-            e.level = 12;
+            w.entities.set_position(idx, pos);
+            w.entities.set_vitals(
+                idx,
+                crate::ActorVitals {
+                    hp: 4000.0,
+                    max_hp: 4000.0,
+                    energy: 2000.0,
+                    max_energy: 2000.0,
+                },
+            );
+            w.entities.set_level(idx, 12);
         }
 
         let aid = w.entities[ally_idx].id;
@@ -1292,7 +1313,7 @@ mod wave_a_hero_kit_gap_tests {
             learn_all_round_robin(&mut wc, hc);
             equip_special(&mut wc, 0, TalentSpecial::AdagioHealingVerseAllies);
             let aidx = wc.entities.iter().position(|e| e.id == ac).unwrap();
-            wc.entities[aidx].hp = 2000.0;
+            wc.entities.set_hp(aidx, 2000.0);
             wc.command(
                 hc,
                 Command::Cast {
@@ -1302,7 +1323,7 @@ mod wave_a_hero_kit_gap_tests {
             )
             .unwrap();
             step_n(&mut wc, 40);
-            assert!(wc.entities[aidx].hp > 2000.0);
+            assert!(wc.entities.hp(aidx) > 2000.0);
         }
 
         // 2. Catherine C shockwave knockback+stun + A basic CDR + Advancing Guard CP boost.
@@ -1312,12 +1333,12 @@ mod wave_a_hero_kit_gap_tests {
             learn_all_round_robin(&mut w, hid);
             equip_special(&mut w, 0, TalentSpecial::CatherineShockwaveKnockbackStun);
             let eidx = w.entities.iter().position(|e| e.id == eid).unwrap();
-            let start_x = w.entities[eidx].position.x;
+            let start_x = w.entities.position(eidx).x;
             w.command(
                 hid,
                 Command::Cast {
                     slot: AbilitySlot::C,
-                    target: CastTarget::Point(w.entities[eidx].position),
+                    target: CastTarget::Point(w.entities.position(eidx)),
                 },
             )
             .unwrap();
@@ -1329,13 +1350,13 @@ mod wave_a_hero_kit_gap_tests {
                 stunned,
                 "Catherine C shockwave should stun hit hero (tick={}, hp={}, pos={:?}, stun_until={}, cast={:?}, talent={:?})",
                 w.tick,
-                w.entities[eidx].hp,
-                w.entities[eidx].position,
+                w.entities.hp(eidx),
+                w.entities.position(eidx),
                 w.entities.status(eidx).stun_until,
                 w.entities.cast(0),
                 w.entities.hero_kit(0).and_then(|k| k.talent.as_ref()),
             );
-            assert!(w.entities[eidx].position.x > start_x);
+            assert!(w.entities.position(eidx).x > start_x);
 
             let (mut wa, ha, _aa, ea) = setup_matchup(spec, 14);
             learn_all_round_robin(&mut wa, ha);
@@ -1380,7 +1401,9 @@ mod wave_a_hero_kit_gap_tests {
             let (mut w, hid, _aid, eid) = setup_matchup(spec, 16);
             learn_all_round_robin(&mut w, hid);
             equip_special(&mut w, 0, TalentSpecial::CelesteFourCollapses);
-            let epos = w.entities.iter().find(|e| e.id == eid).unwrap().position;
+            let epos = w
+                .entities
+                .position(w.entities.iter().position(|e| e.id == eid).unwrap());
             w.command(
                 hid,
                 Command::Cast {
@@ -1405,7 +1428,7 @@ mod wave_a_hero_kit_gap_tests {
             learn_all_round_robin(&mut wc, hc);
             equip_special(&mut wc, 0, TalentSpecial::CelesteChainSupernova);
             let eidx = wc.entities.iter().position(|e| e.id == ec).unwrap();
-            let epos = wc.entities[eidx].position;
+            let epos = wc.entities.position(eidx);
             wc.command(
                 hc,
                 Command::Cast {
@@ -1415,7 +1438,7 @@ mod wave_a_hero_kit_gap_tests {
             )
             .unwrap();
             step_n(&mut wc, 8);
-            let hp_after_first = wc.entities[eidx].hp;
+            let hp_after_first = wc.entities.hp(eidx);
             wc.entities.cooldown_mut(0)[0] = 0;
             wc.command(
                 hc,
@@ -1429,7 +1452,7 @@ mod wave_a_hero_kit_gap_tests {
             )
             .unwrap();
             step_n(&mut wc, 8);
-            assert!(wc.entities[eidx].hp < hp_after_first);
+            assert!(wc.entities.hp(eidx) < hp_after_first);
         }
 
         // 4. Flicker B root + speed, Fortress A spawns wolves + wolf crit chance, Glaive A punt stun.
@@ -1455,7 +1478,7 @@ mod wave_a_hero_kit_gap_tests {
                 rooted,
                 "FlickerDustRootAndSpeed should root enemy (tick={}, hp={}, root_until={}, slow_until={}, cast={:?}, zones={}, ms={})",
                 wf.tick,
-                wf.entities[eidx].hp,
+                wf.entities.hp(eidx),
                 wf.entities.status(eidx).root_until,
                 wf.entities.status(eidx).slow_until,
                 wf.entities.cast(0),
@@ -1492,7 +1515,7 @@ mod wave_a_hero_kit_gap_tests {
             learn_all_round_robin(&mut wg, hg);
             equip_special(&mut wg, 0, TalentSpecial::GlaiveAfterburnPuntStun);
             let eidx = wg.entities.iter().position(|e| e.id == eg).unwrap();
-            let epos = wg.entities[eidx].position;
+            let epos = wg.entities.position(eidx);
             wg.command(
                 hg,
                 Command::Cast {
@@ -1516,12 +1539,15 @@ mod wave_a_hero_kit_gap_tests {
             let hteam = wg.entities[0].team;
             let mut moved_enemies = 0usize;
             for idx in 0..wg.entities.len() {
-                let e = &mut wg.entities[idx];
+                let e = &wg.entities[idx];
                 if e.kind == Kind::Hero && e.team != hteam {
-                    e.position = Position {
-                        x: 26.0 + (moved_enemies as f32) * 0.4,
-                        y: 0.0,
-                    };
+                    wg.entities.set_position(
+                        idx,
+                        Position {
+                            x: 26.0 + (moved_enemies as f32) * 0.4,
+                            y: 0.0,
+                        },
+                    );
                     moved_enemies += 1;
                     if moved_enemies >= 2 {
                         break;
@@ -1555,7 +1581,9 @@ mod wave_a_hero_kit_gap_tests {
             let (mut wgw, hgw, _agw, egw) = setup_matchup(gwen, 22);
             learn_all_round_robin(&mut wgw, hgw);
             equip_special(&mut wgw, 0, TalentSpecial::GwenThreeCards);
-            let epos = wgw.entities.iter().find(|e| e.id == egw).unwrap().position;
+            let epos = wgw
+                .entities
+                .position(wgw.entities.iter().position(|e| e.id == egw).unwrap());
             wgw.command(
                 hgw,
                 Command::Cast {
@@ -1583,7 +1611,9 @@ mod wave_a_hero_kit_gap_tests {
             let (mut wi, hi, _ai, ei) = setup_matchup(idris, 23);
             learn_all_round_robin(&mut wi, hi);
             equip_special(&mut wi, 0, TalentSpecial::IdrisTripleChakram);
-            let epos = wi.entities.iter().find(|e| e.id == ei).unwrap().position;
+            let epos = wi
+                .entities
+                .position(wi.entities.iter().position(|e| e.id == ei).unwrap());
             wi.command(
                 hi,
                 Command::Cast {
@@ -1609,7 +1639,9 @@ mod wave_a_hero_kit_gap_tests {
             learn_all_round_robin(&mut wis, his);
             equip_special(&mut wis, 0, TalentSpecial::IshtarBladeAttackSpeedStacks);
             let base_as = wis.kit_bonus_stats(0).attack_speed;
-            let epos = wis.entities.iter().find(|e| e.id == eis).unwrap().position;
+            let epos = wis
+                .entities
+                .position(wis.entities.iter().position(|e| e.id == eis).unwrap());
             wis.command(
                 his,
                 Command::Cast {
@@ -1628,7 +1660,9 @@ mod wave_a_hero_kit_gap_tests {
             let (mut wk, hk, _ak, ek) = setup_matchup(karas, 25);
             learn_all_round_robin(&mut wk, hk);
             equip_special(&mut wk, 0, TalentSpecial::KarasDoubleGust);
-            let epos = wk.entities.iter().find(|e| e.id == ek).unwrap().position;
+            let epos = wk
+                .entities
+                .position(wk.entities.iter().position(|e| e.id == ek).unwrap());
             wk.command(
                 hk,
                 Command::Cast {
@@ -1652,8 +1686,10 @@ mod wave_a_hero_kit_gap_tests {
             let (mut wkh, hkh, _akh, ekh) = setup_matchup(karas, 26);
             learn_all_round_robin(&mut wkh, hkh);
             equip_special(&mut wkh, 0, TalentSpecial::KarasTwisterHeal);
-            wkh.entities[0].hp = 2000.0;
-            let epos = wkh.entities.iter().find(|e| e.id == ekh).unwrap().position;
+            wkh.entities.set_hp(0, 2000.0);
+            let epos = wkh
+                .entities
+                .position(wkh.entities.iter().position(|e| e.id == ekh).unwrap());
             wkh.command(
                 hkh,
                 Command::Cast {
@@ -1663,7 +1699,7 @@ mod wave_a_hero_kit_gap_tests {
             )
             .unwrap();
             step_n(&mut wkh, 20);
-            assert!(wkh.entities[0].hp > 2000.0);
+            assert!(wkh.entities.hp(0) > 2000.0);
 
             let (mut wkd, hkd, _akd, ekd) = setup_matchup(karas, 27);
             learn_all_round_robin(&mut wkd, hkd);
@@ -1674,9 +1710,12 @@ mod wave_a_hero_kit_gap_tests {
                 .iter()
                 .position(|e| e.kind == Kind::Hero && e.team != hteam && e.id != ekd)
                 .unwrap();
-            wkd.entities[secondary_idx].position = Position { x: 26.8, y: 0.4 };
-            wkd.entities[secondary_idx].hp = 4000.0;
-            wkd.entities[secondary_idx].max_hp = 4000.0;
+            wkd.entities
+                .set_position(secondary_idx, Position { x: 26.8, y: 0.4 });
+            let mut sv = wkd.entities.vitals(secondary_idx);
+            sv.hp = 4000.0;
+            sv.max_hp = 4000.0;
+            wkd.entities.set_vitals(secondary_idx, sv);
             wkd.command(
                 hkd,
                 Command::Cast {
@@ -1688,7 +1727,7 @@ mod wave_a_hero_kit_gap_tests {
             step_n(&mut wkd, 5);
             wkd.command(hkd, Command::Attack(ekd)).unwrap();
             step_n(&mut wkd, 30);
-            assert!(wkd.entities[secondary_idx].hp < 4000.0);
+            assert!(wkd.entities.hp(secondary_idx) < 4000.0);
 
             let leo = kit_spec_by_hero_id("Leo").unwrap();
             let (mut wl, hl, _al, _el) = setup_matchup(leo, 28);
@@ -1712,7 +1751,7 @@ mod wave_a_hero_kit_gap_tests {
             equip_special(&mut wm, 0, TalentSpecial::MaleneShadowAFear);
             wm.entities.hero_kit_or_insert(0).form = 1;
             let eidx = wm.entities.iter().position(|e| e.id == em).unwrap();
-            let epos = wm.entities[eidx].position;
+            let epos = wm.entities.position(eidx);
             wm.command(
                 hm,
                 Command::Cast {
@@ -1743,7 +1782,8 @@ mod wave_a_hero_kit_gap_tests {
             let (mut wp0, hp0, _ap0, ep0) = setup_matchup(petal, 31);
             learn_all_round_robin(&mut wp0, hp0);
             let eidx0 = wp0.entities.iter().position(|e| e.id == ep0).unwrap();
-            wp0.entities[eidx0].position = Position { x: 25.8, y: 0.0 };
+            wp0.entities
+                .set_position(eidx0, Position { x: 25.8, y: 0.0 });
             wp0.command(
                 hp0,
                 Command::Cast {
@@ -1753,15 +1793,17 @@ mod wave_a_hero_kit_gap_tests {
             )
             .unwrap();
             step_n(&mut wp0, 35);
-            let moved_base = wp0.entities[eidx0]
-                .position
+            let moved_base = wp0
+                .entities
+                .position(eidx0)
                 .dist(Position { x: 25.8, y: 0.0 });
 
             let (mut wp1, hp1, _ap1, ep1) = setup_matchup(petal, 31);
             learn_all_round_robin(&mut wp1, hp1);
             equip_special(&mut wp1, 0, TalentSpecial::PetalSeedHeavyNoKnockback);
             let eidx1 = wp1.entities.iter().position(|e| e.id == ep1).unwrap();
-            wp1.entities[eidx1].position = Position { x: 25.8, y: 0.0 };
+            wp1.entities
+                .set_position(eidx1, Position { x: 25.8, y: 0.0 });
             wp1.command(
                 hp1,
                 Command::Cast {
@@ -1771,8 +1813,9 @@ mod wave_a_hero_kit_gap_tests {
             )
             .unwrap();
             step_n(&mut wp1, 35);
-            let moved_heavy = wp1.entities[eidx1]
-                .position
+            let moved_heavy = wp1
+                .entities
+                .position(eidx1)
                 .dist(Position { x: 25.8, y: 0.0 });
             assert!(moved_base > 0.2 && moved_heavy < 0.05);
 
@@ -1781,7 +1824,7 @@ mod wave_a_hero_kit_gap_tests {
             learn_all_round_robin(&mut wr, hr);
             equip_special(&mut wr, 0, TalentSpecial::ReimSpirePathDamage);
             let eidx = wr.entities.iter().position(|e| e.id == er).unwrap();
-            let epos = wr.entities[eidx].position;
+            let epos = wr.entities.position(eidx);
             wr.command(
                 hr,
                 Command::Cast {
@@ -1791,7 +1834,7 @@ mod wave_a_hero_kit_gap_tests {
             )
             .unwrap();
             step_n(&mut wr, 20);
-            assert!(wr.entities[eidx].hp < 4000.0);
+            assert!(wr.entities.hp(eidx) < 4000.0);
 
             let ringo = kit_spec_by_hero_id("Ringo").unwrap();
             let (mut wri, hri, _ari, eri) = setup_matchup(ringo, 33);
@@ -1803,9 +1846,12 @@ mod wave_a_hero_kit_gap_tests {
                 .iter()
                 .position(|e| e.kind == Kind::Hero && e.team != hteam && e.id != eri)
                 .unwrap();
-            wri.entities[second_idx].position = Position { x: 26.8, y: 0.6 };
-            wri.entities[second_idx].hp = 4000.0;
-            wri.entities[second_idx].max_hp = 4000.0;
+            wri.entities
+                .set_position(second_idx, Position { x: 26.8, y: 0.6 });
+            let mut rv = wri.entities.vitals(second_idx);
+            rv.hp = 4000.0;
+            rv.max_hp = 4000.0;
+            wri.entities.set_vitals(second_idx, rv);
             wri.command(
                 hri,
                 Command::Cast {
@@ -1817,7 +1863,7 @@ mod wave_a_hero_kit_gap_tests {
             step_n(&mut wri, 10);
             wri.command(hri, Command::Attack(eri)).unwrap();
             step_n(&mut wri, 25);
-            assert!(wri.entities[second_idx].hp < 4000.0);
+            assert!(wri.entities.hp(second_idx) < 4000.0);
 
             let rona = kit_spec_by_hero_id("Hero016").unwrap();
             let (mut wro, _hro, _aro, _ero) = setup_matchup(rona, 34);
@@ -1845,7 +1891,7 @@ mod wave_a_hero_kit_gap_tests {
             )
             .unwrap();
             step_n(&mut wsf, 25);
-            assert!(wsf.entities[eidx].position.x < wsf.entities[0].position.x);
+            assert!(wsf.entities.position(eidx).x < wsf.entities.position(0).x);
 
             let ylva = kit_spec_by_hero_id("Ylva").unwrap();
             let (mut wy, hy, _ay, _ey) = setup_matchup(ylva, 37);
@@ -1925,7 +1971,7 @@ mod wave_a_hero_kit_gap_tests {
         )
         .unwrap();
         step_n(&mut w0, 6);
-        let no_item_dmg = 4000.0 - w0.entities[eidx0].hp;
+        let no_item_dmg = 4000.0 - w0.entities.hp(eidx0);
         assert!(no_item_dmg > 10.0 && no_item_dmg < 1000.0);
 
         let (mut w1, hk1, _ak1, ek1) = setup_matchup_with_items(
@@ -1942,7 +1988,7 @@ mod wave_a_hero_kit_gap_tests {
         let eidx1 = w1.entities.iter().position(|e| e.id == ek1).unwrap();
         w1.entities[eidx1].stats.armor = 0.0;
         w1.entities[eidx1].stats.shield = 0.0;
-        w1.entities[0].energy = 1000.0;
+        w1.entities.set_energy(0, 1000.0);
         w1.command(
             hk1,
             Command::Cast {
@@ -1952,7 +1998,7 @@ mod wave_a_hero_kit_gap_tests {
         )
         .unwrap();
         step_n(&mut w1, 6);
-        let item_dmg = 4000.0 - w1.entities[eidx1].hp;
+        let item_dmg = 4000.0 - w1.entities.hp(eidx1);
         assert!(
             item_dmg > no_item_dmg + 120.0,
             "TensionBow basic proc should add real damage: base={no_item_dmg}, with_items={item_dmg}"
@@ -1966,7 +2012,7 @@ mod wave_a_hero_kit_gap_tests {
             setup_matchup_with_items(rona, 102, &[BasicItem::Aftershock, BasicItem::Bonesaw]);
         learn_all_round_robin(&mut wr, hr);
         let er_idx = wr.entities.iter().position(|e| e.id == er).unwrap();
-        let epos = wr.entities[er_idx].position;
+        let epos = wr.entities.position(er_idx);
         wr.command(
             hr,
             Command::Cast {
@@ -1976,7 +2022,7 @@ mod wave_a_hero_kit_gap_tests {
         )
         .unwrap();
         step_n(&mut wr, 6);
-        let hp_before_b = wr.entities[er_idx].hp;
+        let hp_before_b = wr.entities.hp(er_idx);
         wr.command(
             hr,
             Command::Cast {
@@ -1986,7 +2032,7 @@ mod wave_a_hero_kit_gap_tests {
         )
         .unwrap();
         step_n(&mut wr, 6);
-        assert!(wr.entities[er_idx].hp < hp_before_b);
+        assert!(wr.entities.hp(er_idx) < hp_before_b);
         assert!(wr.entities.item_runtime(er_idx).unwrap().armor_shred_stacks >= 1);
         assert!(wr.entities.item_runtime(0).unwrap().aftershock_armed_until <= wr.tick);
 
@@ -2057,7 +2103,9 @@ mod wave_a_hero_kit_gap_tests {
                         k.resource = spec.resource_max;
                         k.resource_initialized = true;
                     }
-                    let epos = w.entities.iter().find(|u| u.id == e).unwrap().position;
+                    let epos = w
+                        .entities
+                        .position(w.entities.iter().position(|u| u.id == e).unwrap());
                     let target = pick_cast_target(ab.targeting, h, e, a, epos);
                     w.command(h, Command::Cast { slot, target })
                         .unwrap_or_else(|err| {
@@ -2099,7 +2147,9 @@ mod wave_a_hero_kit_gap_tests {
                 ] {
                     if spec.hero_id == "Viola" && slot == AbilitySlot::C {
                         w.entities.cooldown_mut(0)[0] = 0;
-                        let epos = w.entities.iter().find(|u| u.id == e).unwrap().position;
+                        let epos = w
+                            .entities
+                            .position(w.entities.iter().position(|u| u.id == e).unwrap());
                         w.command(
                             h,
                             Command::Cast {
@@ -2123,7 +2173,9 @@ mod wave_a_hero_kit_gap_tests {
                         k.resource = spec.resource_max;
                         k.resource_initialized = true;
                     }
-                    let epos = w.entities.iter().find(|u| u.id == e).unwrap().position;
+                    let epos = w
+                        .entities
+                        .position(w.entities.iter().position(|u| u.id == e).unwrap());
                     let target = pick_cast_target(ab.targeting, h, e, a, epos);
                     w.command(h, Command::Cast { slot, target })
                         .unwrap_or_else(|err| panic!("{} {slot:?} failed: {err}", spec.hero_id));

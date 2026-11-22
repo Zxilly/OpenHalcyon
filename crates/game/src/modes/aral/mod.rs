@@ -34,7 +34,7 @@ pub(crate) fn talent_response(
     {
         return Vec::new();
     }
-    let hero = &room.world.entities[seat];
+    let hero = room.world.entities.view(seat);
     let Some(level) = authorize_talent_level(room, seat, hero.type_id, selection) else {
         return Vec::new();
     };
@@ -68,7 +68,7 @@ pub(crate) fn talent_response(
             // Older content packages can still serve the numeric equip response.
             let _ = room.world.set_named_talent(actor, talent, data);
         }
-        let hero = &room.world.entities[seat];
+        let hero = room.world.entities.view(seat);
         if hero.type_id == halcyon_data::EntityTemplate::Gwen.as_raw()
             && let Some(data) = room.data.as_deref()
         {
@@ -81,7 +81,7 @@ pub(crate) fn talent_response(
             let _ = room.world.set_named_talent(actor, talent, data);
         }
     }
-    let hero = &room.world.entities[seat];
+    let hero = room.world.entities.view(seat);
     let equipped = EquippedTalent {
         actor: u32::from(messages::wire_id(hero.id)),
         selection,
@@ -266,8 +266,8 @@ pub(crate) fn opening(room: &mut Room, team: Option<u8>) -> Batch {
     batch.push(messages::world_clock(room.world.tick));
     let mut map_objects: Vec<_> = spawn::scenery().collect();
     let mut lane_minions = Vec::new();
-    for actor in &room.world.entities {
-        if actor.hp <= 0.0 || team.is_some_and(|side| !room.world.visible(side, actor)) {
+    for actor in room.world.entities.iter_views() {
+        if actor.hp() <= 0.0 || team.is_some_and(|side| !room.world.visible(side, &actor)) {
             continue;
         }
         if let Some(declaration) = room.aral_slots.declaration(
@@ -284,7 +284,7 @@ pub(crate) fn opening(room: &mut Room, team: Option<u8>) -> Batch {
                     if room.world.tick == 0 && team.is_none() {
                         native_cooldown::opening(
                             &mut batch,
-                            actor,
+                            &actor,
                             halcyon_protocol::ce::NativeMode::Aral,
                         );
                     }

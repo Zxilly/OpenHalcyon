@@ -1011,7 +1011,7 @@ pub(crate) fn apply_slow(
     strength: f32,
     duration: u64,
 ) {
-    if actors[index].hp <= 0. {
+    if actors.hp(index) <= 0. {
         return;
     }
     let status = actors.status_mut(index);
@@ -1056,7 +1056,7 @@ pub(crate) fn on_heal_or_barrier_applied(
     };
     if si == target_idx
         || entities[target_idx].kind != Kind::Hero
-        || entities[target_idx].hp <= 0.
+        || entities.hp(target_idx) <= 0.
         || !entities[si].has_item(BasicItem::CapacitorPlate)
     {
         return;
@@ -1118,20 +1118,23 @@ pub(crate) fn grant_barrier(
     tick: u64,
     rules: &ActiveRules,
 ) {
-    if entities[target_idx].hp <= 0. || base_amount <= 0. {
+    if entities.hp(target_idx) <= 0. || base_amount <= 0. {
         return;
     }
     let amp = capacitor_barrier_amp(&entities[src_idx], rules);
     let mw = mortal_wounds_multiplier(entities.item_runtime(target_idx), tick);
     let final_amount = base_amount * amp * mw;
-    let status = entities.status_mut(target_idx);
-    if status.barrier_until > tick {
-        status.barrier = status.barrier.max(final_amount);
-        status.barrier_until = status.barrier_until.max(tick + duration);
-    } else {
-        status.barrier = final_amount;
-        status.barrier_until = tick + duration;
+    {
+        let status = entities.status_mut(target_idx);
+        if status.barrier_until > tick {
+            status.barrier = status.barrier.max(final_amount);
+            status.barrier_until = status.barrier_until.max(tick + duration);
+        } else {
+            status.barrier = final_amount;
+            status.barrier_until = tick + duration;
+        }
     }
+    entities.sync_shield_state(target_idx, tick);
     on_heal_or_barrier_applied(entities, Some(src_idx), target_idx, tick, rules);
 }
 
@@ -1162,13 +1165,16 @@ fn allied_hero_indices(
     caster_idx: usize,
     range: f32,
 ) -> Vec<usize> {
-    let origin = entities[caster_idx].position;
+    let origin = entities.position(caster_idx);
     let team = entities[caster_idx].team;
     entities
         .iter()
         .enumerate()
-        .filter(|&(_, e)| {
-            e.kind == Kind::Hero && e.team == team && e.hp > 0. && origin.dist(e.position) <= range
+        .filter(|&(idx, e)| {
+            e.kind == Kind::Hero
+                && e.team == team
+                && entities.hp(idx) > 0.
+                && origin.dist(entities.position(idx)) <= range
         })
         .map(|(idx, _)| idx)
         .collect()
@@ -1181,7 +1187,7 @@ pub(crate) fn arm_on_ability_cast(
     rules: &ActiveRules,
 ) {
     let e = &actors[index];
-    if e.hp <= 0. || e.kind != Kind::Hero {
+    if actors.hp(index) <= 0. || e.kind != Kind::Hero {
         return;
     }
     let has_rooks = e.has_item(BasicItem::RooksDecree);
@@ -1273,7 +1279,7 @@ pub(crate) fn trigger_slow_on_basic(
     rules: &ActiveRules,
 ) {
     if attacker_idx == target_idx
-        || entities[target_idx].hp <= 0.
+        || entities.hp(target_idx) <= 0.
         || !matches!(
             entities[target_idx].kind,
             Kind::Hero | Kind::Neutral | Kind::Minion
@@ -1326,25 +1332,25 @@ pub(crate) fn advance_active_effects(room: &mut Room<'_>, events: &mut Vec<Event
         // Fountain HoT tick.
         let fountain = rt.fountain_hot;
         if let Some(hot) = fountain {
-            if tick >= hot.end_tick || room.entities[i].hp <= 0. {
+            if tick >= hot.end_tick || room.entities.hp(i) <= 0. {
                 if let Some(r) = room.entities.item_runtime_mut(i) {
                     r.fountain_hot = None;
                 }
             } else if tick >= hot.start_tick {
-                let e = &room.entities[i];
-                let missing_pct = ((e.max_hp - e.hp).max(0.) / e.max_hp.max(1.)) * 100.;
+                let mut v = room.entities.vitals(i);
+                let missing_pct = ((v.max_hp - v.hp).max(0.) / v.max_hp.max(1.)) * 100.;
                 let mw = mortal_wounds_multiplier(room.entities.item_runtime(i), tick);
                 let step_heal = missing_pct * hot.heal_per_pct_per_tick * hot.amp * mw;
                 if step_heal > 0. && !room.entities.is_rebooting(i) {
-                    let e = &mut room.entities[i];
-                    let before = e.hp;
-                    e.hp = (e.hp + step_heal).min(e.max_hp);
-                    if e.hp > before {
+                    let before = v.hp;
+                    v.hp = (v.hp + step_heal).min(v.max_hp);
+                    room.entities.set_vitals(i, v);
+                    if v.hp > before {
                         events.push(Event::Heal {
                             source: hot.source,
-                            target: e.id,
-                            amount: e.hp - before,
-                            hp: e.hp,
+                            target: room.entities[i].id,
+                            amount: v.hp - before,
+                            hp: v.hp,
                         });
                     }
                 }
@@ -1361,15 +1367,15 @@ pub(crate) fn advance_active_effects(room: &mut Room<'_>, events: &mut Vec<Event
             if let Some(r) = room.entities.item_runtime_mut(i) {
                 r.pending_atlas_tick = None;
             }
-            if room.entities[i].hp > 0. {
-                let origin = room.entities[i].position;
+            if room.entities.hp(i) > 0. {
+                let origin = room.entities.position(i);
                 let team = room.entities[i].team;
                 for j in 0..n {
                     let victim = &room.entities[j];
                     if victim.kind != Kind::Hero
                         || victim.team == team
-                        || victim.hp <= 0.
-                        || origin.dist(victim.position) > rules.atlas_range
+                        || room.entities.hp(j) <= 0.
+                        || origin.dist(room.entities.position(j)) > rules.atlas_range
                         || room.entities.status(j).blocks_debuffs(tick)
                     {
                         continue;
@@ -1388,9 +1394,8 @@ pub(crate) fn advance_active_effects(room: &mut Room<'_>, events: &mut Vec<Event
             .item_runtime(i)
             .and_then(|r| r.teleport_channel);
         if let Some(ch) = channel {
-            let hero = &room.entities[i];
             let status = room.entities.status(i);
-            if hero.hp <= 0.
+            if room.entities.hp(i) <= 0.
                 || status.stun_until > tick
                 || status.silence_until > tick
                 || room.entities.is_rebooting(i)
@@ -1398,22 +1403,22 @@ pub(crate) fn advance_active_effects(room: &mut Room<'_>, events: &mut Vec<Event
                 cancel_teleport_channel(&mut room.entities, i);
             } else if tick >= ch.complete_tick {
                 cancel_teleport_channel(&mut room.entities, i);
+                let my_team = room.entities[i].team;
                 let dest = room
                     .index(ch.target_id)
-                    .filter(|&j| room.entities[j].hp > 0.)
-                    .map(|j| room.entities[j].position)
+                    .filter(|&j| room.entities.hp(j) > 0.)
+                    .map(|j| room.entities.position(j))
                     .or_else(|| {
                         room.vision_devices()
-                            .find(|v| v.id == ch.target_id && v.team == room.entities[i].team)
+                            .find(|v| v.id == ch.target_id && v.team == my_team)
                             .map(|v| v.point)
                     });
                 if let Some(dest) = dest {
                     let id = room.entities[i].id;
-                    let hero = &mut room.entities[i];
-                    hero.position = dest;
-                    hero.order = Command::Stop;
+                    room.entities.set_position(i, dest);
+                    room.entities.set_order(i, Command::Stop);
                     apply_sprint_buff(
-                        hero,
+                        &mut room.entities[i],
                         rules.teleport_arrival_speed,
                         tick + rules.teleport_arrival_duration,
                         tick,
@@ -1432,7 +1437,7 @@ pub(crate) fn advance_active_effects(room: &mut Room<'_>, events: &mut Vec<Event
             .item_runtime(i)
             .and_then(|r| r.halcyon_potion_hot);
         if let Some(hot) = potion_hot {
-            if tick >= hot.end_tick || room.entities[i].hp <= 0. {
+            if tick >= hot.end_tick || room.entities.hp(i) <= 0. {
                 if let Some(r) = room.entities.item_runtime_mut(i) {
                     r.halcyon_potion_hot = None;
                 }
@@ -1440,19 +1445,24 @@ pub(crate) fn advance_active_effects(room: &mut Room<'_>, events: &mut Vec<Event
                 let mw = mortal_wounds_multiplier(room.entities.item_runtime(i), tick);
                 let step_hp = hot.heal_per_tick * hot.amp * mw;
                 let rebooting = room.entities.is_rebooting(i);
-                let e = &mut room.entities[i];
-                e.energy = (e.energy + hot.energy_per_tick).min(e.max_energy);
+                let mut v = room.entities.vitals(i);
+                v.energy = (v.energy + hot.energy_per_tick).min(v.max_energy);
+                let mut heal_ev = None;
                 if step_hp > 0. && !rebooting {
-                    let before = e.hp;
-                    e.hp = (e.hp + step_hp).min(e.max_hp);
-                    if e.hp > before {
-                        events.push(Event::Heal {
+                    let before = v.hp;
+                    v.hp = (v.hp + step_hp).min(v.max_hp);
+                    if v.hp > before {
+                        heal_ev = Some(Event::Heal {
                             source: hot.source,
-                            target: e.id,
-                            amount: e.hp - before,
-                            hp: e.hp,
+                            target: room.entities[i].id,
+                            amount: v.hp - before,
+                            hp: v.hp,
                         });
                     }
+                }
+                room.entities.set_vitals(i, v);
+                if let Some(ev) = heal_ev {
+                    events.push(ev);
                 }
             }
         }
@@ -1467,15 +1477,15 @@ pub(crate) fn advance_active_effects(room: &mut Room<'_>, events: &mut Vec<Event
             if let Some(r) = room.entities.item_runtime_mut(i) {
                 r.nullwave_pending = None;
             }
-            if room.entities[i].hp > 0. && !room.entities.is_rebooting(i) {
-                let raw = nw.base_damage + room.entities[i].max_hp * nw.pct_hp_damage;
+            if room.entities.hp(i) > 0. && !room.entities.is_rebooting(i) {
+                let raw = nw.base_damage + room.entities.max_hp(i) * nw.pct_hp_damage;
                 let dmg = crate::items::shop::mitigated(
                     raw,
                     room.entities[i].stats.shield,
                     nw.shield_pierce,
                 );
                 room.hurt_item(nw.source, nw.team, i, dmg, DamageSchool::Crystal, events);
-                if room.entities[i].hp > 0. && !room.entities.status(i).blocks_debuffs(tick) {
+                if room.entities.hp(i) > 0. && !room.entities.status(i).blocks_debuffs(tick) {
                     let rt = room.entities.item_runtime_or_insert(i);
                     rt.nullwave_item_silenced_until =
                         rt.nullwave_item_silenced_until.max(tick + nw.emp_duration);
@@ -1488,7 +1498,7 @@ pub(crate) fn advance_active_effects(room: &mut Room<'_>, events: &mut Vec<Event
             .entities
             .item_runtime(i)
             .and_then(|r| r.minion_candy)
-            .filter(|b| tick >= b.until || room.entities[i].hp <= 0.);
+            .filter(|b| tick >= b.until || room.entities.hp(i) <= 0.);
         if let Some(buff) = expired_candy {
             let e = &mut room.entities[i];
             e.stats.weapon = (e.stats.weapon - buff.weapon_delta).max(0.);
@@ -1523,7 +1533,7 @@ impl Room<'_> {
         target: ItemTarget,
     ) -> Result<(), &'static str> {
         let hero = &self.entities[i];
-        if hero.hp <= 0. || hero.kind != Kind::Hero || self.entities.is_rebooting(i) {
+        if self.entities.hp(i) <= 0. || hero.kind != Kind::Hero || self.entities.is_rebooting(i) {
             return Err("actor cannot activate item");
         }
         let status = self.entities.status(i);
@@ -1541,10 +1551,10 @@ impl Room<'_> {
         if instance == AralStarter::VisionTotem.grant().instance {
             let point = match target {
                 ItemTarget::Point(p) => p,
-                ItemTarget::SelfCast => hero.position,
+                ItemTarget::SelfCast => self.entities.position(i),
                 ItemTarget::Entity(id) => self
                     .index(id)
-                    .map(|j| self.entities[j].position)
+                    .map(|j| self.entities.position(j))
                     .ok_or("invalid totem target")?,
             };
             return self.deploy_device(i, instance, Some(point));
@@ -1574,7 +1584,7 @@ impl Room<'_> {
                     return Err("Aegis on cooldown");
                 }
                 let barrier =
-                    level_lerp(rules.reflex_low, rules.reflex_high, self.entities[i].level);
+                    level_lerp(rules.reflex_low, rules.reflex_high, self.entities.level(i));
                 let first_effect = self.next_id;
                 self.next_id = first_effect.checked_add(3).ok_or("effect instance limit")?;
                 let amp = capacitor_barrier_amp(&self.entities[i], &rules);
@@ -1588,6 +1598,7 @@ impl Room<'_> {
                     barrier: applied,
                     effect: first_effect + 1,
                 });
+                self.entities.sync_shield_state(i, tick);
                 self.state.pending_item_events.push(Event::ReflexActivated {
                     actor: actor_id,
                     item: instance,
@@ -1621,16 +1632,19 @@ impl Room<'_> {
                     let base = level_lerp(
                         rules.reflex_low,
                         rules.reflex_high,
-                        self.entities[ally].level,
+                        self.entities.level(ally),
                     );
                     let barrier = base * amp * mw;
-                    let status = self.entities.status_mut(ally);
-                    let prev_effect = status.reflex.map_or(0, |r| r.effect);
-                    status.reflex = Some(crate::heroes::native::reflex::Active {
-                        until: tick + rules.reflex_duration,
-                        barrier,
-                        effect: prev_effect,
-                    });
+                    {
+                        let status = self.entities.status_mut(ally);
+                        let prev_effect = status.reflex.map_or(0, |r| r.effect);
+                        status.reflex = Some(crate::heroes::native::reflex::Active {
+                            until: tick + rules.reflex_duration,
+                            barrier,
+                            effect: prev_effect,
+                        });
+                    }
+                    self.entities.sync_shield_state(ally, tick);
                     on_heal_or_barrier_applied(&mut self.entities, Some(i), ally, tick, &rules);
                 }
                 self.state.pending_item_events.push(Event::ItemActivated {
@@ -1651,14 +1665,14 @@ impl Room<'_> {
                     return Err("Fountain on cooldown");
                 }
                 let caster_id = self.entities[i].id;
-                let origin = self.entities[i].position;
+                let origin = self.entities.position(i);
                 self.entities.item_runtime_or_insert(i).fountain_ready =
                     tick + rules.fountain_cooldown;
                 let amp = capacitor_heal_amp(&self.entities[i], &rules);
                 let per_pct_per_tick = rules.fountain_heal_per_pct / TICK_HZ as f32;
                 let allies = allied_hero_indices(&self.entities, i, rules.fountain_range);
                 for ally in allies {
-                    let dist = origin.dist(self.entities[ally].position);
+                    let dist = origin.dist(self.entities.position(ally));
                     let delay = ((dist / rules.fountain_range.max(1.)).clamp(0., 1.)
                         * rules.fountain_travel_ticks as f32)
                         .round() as u64;
@@ -1774,20 +1788,22 @@ impl Room<'_> {
                 {
                     return Err("Teleport Boots on cooldown");
                 }
-                let origin = self.entities[i].position;
+                let origin = self.entities.position(i);
                 let team = self.entities[i].team;
-                let valid_actor = |e: &Entity| {
+                let valid_actor = |idx: usize, e: &Entity| {
                     e.team == team
-                        && e.hp > 0.
+                        && self.entities.hp(idx) > 0.
                         && matches!(
                             e.kind,
                             Kind::Tower | Kind::Armory | Kind::Crystal | Kind::Minion
                         )
-                        && origin.dist(e.position) <= rules.teleport_range
+                        && origin.dist(self.entities.position(idx)) <= rules.teleport_range
                 };
                 let (target_id, entity_idx) = match target {
                     ItemTarget::Entity(id) => {
-                        if let Some(j) = self.index(id).filter(|&j| valid_actor(&self.entities[j]))
+                        if let Some(j) = self
+                            .index(id)
+                            .filter(|&j| valid_actor(j, &self.entities[j]))
                         {
                             (id, Some(j))
                         } else if self.vision_devices().any(|v| {
@@ -1806,13 +1822,15 @@ impl Room<'_> {
                             .entities
                             .iter()
                             .enumerate()
-                            .filter(|&(_, e)| valid_actor(e) && p.dist(e.position) <= 10.)
-                            .min_by(|(_, a), (_, b)| {
-                                p.dist(a.position)
-                                    .total_cmp(&p.dist(b.position))
+                            .filter(|&(j, e)| {
+                                valid_actor(j, e) && p.dist(self.entities.position(j)) <= 10.
+                            })
+                            .min_by(|&(ja, a), &(jb, b)| {
+                                p.dist(self.entities.position(ja))
+                                    .total_cmp(&p.dist(self.entities.position(jb)))
                                     .then_with(|| a.id.cmp(&b.id))
                             })
-                            .map(|(j, e)| (p.dist(e.position), e.id, Some(j)));
+                            .map(|(j, e)| (p.dist(self.entities.position(j)), e.id, Some(j)));
                         let best_cam = self
                             .vision_devices()
                             .filter(|v| {
@@ -1854,7 +1872,7 @@ impl Room<'_> {
                     );
                 }
                 let src_id = self.entities[i].id;
-                self.entities[i].order = Command::Stop;
+                self.entities.set_order(i, Command::Stop);
                 self.entities.navigation_mut(i).path = Default::default();
                 self.entities.combat_clock_mut(i).winding = None;
                 let rt = self.entities.item_runtime_or_insert(i);
@@ -1880,6 +1898,7 @@ impl Room<'_> {
                 {
                     return Err("Shiversteel active on cooldown");
                 }
+                let origin = self.entities.position(i);
                 let hero = &self.entities[i];
                 let ranged = hero.stats.range >= 4.;
                 let slow = if ranged {
@@ -1887,24 +1906,23 @@ impl Room<'_> {
                 } else {
                     rules.shiversteel_slow_melee
                 };
-                let origin = hero.position;
                 let team = hero.team;
                 let src_id = hero.id;
                 self.entities.item_runtime_or_insert(i).shiversteel_ready =
                     tick + rules.shiversteel_active_cooldown;
                 for j in 0..self.entities.len() {
                     let ent = &self.entities[j];
-                    if j == i || ent.team == team || ent.hp <= 0. {
+                    if j == i || ent.team == team || self.entities.hp(j) <= 0. {
                         continue;
                     }
+                    let ent_pos = self.entities.position(j);
                     let hit = match target {
                         ItemTarget::Entity(id) => {
-                            ent.id == id
-                                && origin.dist(ent.position) <= rules.shiversteel_active_range
+                            ent.id == id && origin.dist(ent_pos) <= rules.shiversteel_active_range
                         }
                         _ => {
                             ent.kind == Kind::Hero
-                                && origin.dist(ent.position) <= rules.shiversteel_active_range
+                                && origin.dist(ent_pos) <= rules.shiversteel_active_range
                         }
                     };
                     if hit {
@@ -1948,7 +1966,7 @@ impl Room<'_> {
     ) -> Result<(), &'static str> {
         let tick = self.state.tick;
         let rules = self.state.shop.effect_rules.active;
-        let hero_pos = self.entities[i].position;
+        let hero_pos = self.entities.position(i);
         let team = self.entities[i].team;
         let actor_id = self.entities[i].id;
 
@@ -1966,9 +1984,9 @@ impl Room<'_> {
         for j in 0..self.entities.len() {
             let m = &self.entities[j];
             if m.team != team
-                || m.hp <= 0.
+                || self.entities.hp(j) <= 0.
                 || !matches!(m.kind, Kind::Minion | Kind::Neutral)
-                || hero_pos.dist(m.position) > rules.minion_candy_range
+                || hero_pos.dist(self.entities.position(j)) > rules.minion_candy_range
             {
                 continue;
             }
@@ -2037,17 +2055,19 @@ impl Room<'_> {
             return Err("Nullwave Gauntlet on cooldown");
         }
         let ti = self.index(target_id).ok_or("unknown nullwave target")?;
+        let hero_pos = self.entities.position(i);
+        let victim_pos = self.entities.position(ti);
         let hero = &self.entities[i];
         let victim = &self.entities[ti];
         if victim.kind != Kind::Hero
             || victim.team == hero.team
-            || victim.hp <= 0.
-            || hero.position.dist(victim.position) > rules.nullwave_range
-            || !self.visible(hero.team, victim)
+            || self.entities.hp(ti) <= 0.
+            || hero_pos.dist(victim_pos) > rules.nullwave_range
+            || !self.visible_index(hero.team, ti)
         {
             return Err("invalid nullwave target");
         }
-        let dist = hero.position.dist(victim.position);
+        let dist = hero_pos.dist(victim_pos);
         let travel_ticks = ((dist / 16.0) * TICK_HZ as f32).round().max(1.0) as u64;
         let explode_tick = tick + travel_ticks + rules.nullwave_emp_countdown;
         let actor_id = hero.id;
@@ -2089,18 +2109,22 @@ impl Room<'_> {
             .position(|h| h.instance == held.instance)
             .ok_or("halcyon potion not held")?;
         let mw = mortal_wounds_multiplier(self.entities.item_runtime(i), tick);
-        let h = &mut self.entities[i];
-        if let Some(aral) = &mut h.aral_inventory {
-            let _ = aral.remove_held(held);
-        }
-        h.inventory.remove(pos);
-        let amp = capacitor_heal_amp(h, &rules);
+        let amp = {
+            let h = &mut self.entities[i];
+            if let Some(aral) = &mut h.aral_inventory {
+                let _ = aral.remove_held(held);
+            }
+            h.inventory.remove(pos);
+            capacitor_heal_amp(h, &rules)
+        };
         let burst_hp = rules.halcyon_potion_burst_heal * amp * mw;
-        let before = h.hp;
-        h.hp = (h.hp + burst_hp).min(h.max_hp);
-        h.energy = (h.energy + rules.halcyon_potion_burst_energy).min(h.max_energy);
-        let actor_id = h.id;
-        let post_hp = h.hp;
+        let mut vitals = self.entities.vitals(i);
+        let before = vitals.hp;
+        vitals.hp = (vitals.hp + burst_hp).min(vitals.max_hp);
+        vitals.energy = (vitals.energy + rules.halcyon_potion_burst_energy).min(vitals.max_energy);
+        let post_hp = vitals.hp;
+        self.entities.set_vitals(i, vitals);
+        let actor_id = self.entities[i].id;
         let healed_now = post_hp - before;
         let dur = rules.halcyon_potion_hot_duration.max(1);
         let rt = self.entities.item_runtime_or_insert(i);
@@ -2138,7 +2162,7 @@ impl Room<'_> {
     ) -> Result<(), &'static str> {
         let tick = self.state.tick;
         let rules = self.state.shop.effect_rules.active;
-        let hero_pos = self.entities[i].position;
+        let hero_pos = self.entities.position(i);
         let point = match target {
             ItemTarget::Point(p) => {
                 if !p.x.is_finite() || !p.y.is_finite() {
@@ -2149,7 +2173,7 @@ impl Room<'_> {
             ItemTarget::SelfCast => hero_pos,
             ItemTarget::Entity(id) => self
                 .index(id)
-                .map(|j| self.entities[j].position)
+                .map(|j| self.entities.position(j))
                 .ok_or("unknown flare target")?,
         };
 

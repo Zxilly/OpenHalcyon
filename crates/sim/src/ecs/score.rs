@@ -144,13 +144,14 @@ impl Room<'_> {
             .take_while(|e| e.kind == Kind::Hero)
             .count();
         for i in 0..count {
-            let hero = &mut self.entities[i];
-            let amount = gold.min(u32::MAX - hero.gold);
-            hero.gold += amount;
+            let hero_id = self.entities[i].id;
+            let cur_gold = self.entities.gold(i);
+            let amount = gold.min(u32::MAX - cur_gold);
+            self.entities.set_gold(i, cur_gold + amount);
             self.state.scores[i].gold_income.passive_awards += u64::from(amount);
             if amount > 0 {
                 events.push(Event::GoldAward {
-                    id: hero.id,
+                    id: hero_id,
                     amount,
                 });
             }
@@ -166,17 +167,22 @@ impl Room<'_> {
 
     pub(crate) fn record_milestone(&mut self, five: bool) {
         let mut totals = [(0u32, 0u64, 0u32); 2];
-        for hero in self.entities.iter().take_while(|e| e.kind == Kind::Hero) {
+        for (idx, hero) in self
+            .entities
+            .iter()
+            .enumerate()
+            .take_while(|(_, e)| e.kind == Kind::Hero)
+        {
             let equipment: u64 = hero
                 .inventory
                 .iter()
                 .map(|i| self.acquisition_value(i.kind))
                 .sum();
-            let worth = u64::from(hero.gold) + equipment;
+            let worth = u64::from(self.entities.gold(idx)) + equipment;
             let (count, net_worth, levels) = &mut totals[usize::from(hero.team)];
             *count += 1;
             *net_worth += worth;
-            *levels += u32::from(hero.level);
+            *levels += u32::from(self.entities.level(idx));
             if five {
                 let score = &mut self.state.scores[(hero.id - 1) as usize];
                 score.lane_last_hits_at_five = Some(score.lane_last_hits);
@@ -217,7 +223,7 @@ mod tests {
         let mut events = Vec::new();
         let attacker = world.entities[2].id;
         let victim = 4;
-        world.entities[victim].hp = 30.;
+        world.entities.set_hp(victim, 30.);
         for (amount, school) in [
             (10., DamageSchool::Weapon),
             (11., DamageSchool::Crystal),
@@ -265,8 +271,8 @@ mod tests {
             if seats == 6 {
                 w.use_six_human_roster().unwrap();
             }
-            w.entities[0].gold = 1001;
-            w.entities[0].level = 3;
+            w.entities.set_gold(0, 1001);
+            w.entities.set_level(0, 3);
             w.purchase(1, BasicItem::SixSins).unwrap();
             let other_tower = w
                 .entities
@@ -349,8 +355,8 @@ mod tests {
             .position(|e| e.kind == Kind::Crystal && e.team == 1)
             .unwrap();
         let mut events = vec![];
-        w.entities[tower].hp = 12.;
-        w.entities[crystal].hp = 10.;
+        w.entities.set_hp(tower, 12.);
+        w.entities.set_hp(crystal, 10.);
         w.tick = 121;
         w.hurt(minion, 0, tower, 5., DamageSchool::Weapon, &mut events);
         assert!(
@@ -362,7 +368,7 @@ mod tests {
         w.tick = 140;
         let second = w.spawn(1, Kind::Tower, 1, base(1), false);
         let index = w.index(second).unwrap();
-        w.entities[index].hp = 1.;
+        w.entities.set_hp(index, 1.);
         w.hurt(minion, 0, index, 20., DamageSchool::Weapon, &mut events);
         w.hurt(1, 0, crystal, 2., DamageSchool::Weapon, &mut events);
         w.hurt(minion, 0, crystal, 35., DamageSchool::Weapon, &mut events);
@@ -427,7 +433,7 @@ mod tests {
     fn five_minute_snapshot_includes_boundary_impacts_and_upgrade_component_once() {
         let mut world = World::new(0, 10);
         for actor in [1, 3] {
-            world.entities[(actor - 1) as usize].gold = 2000;
+            world.entities.set_gold((actor - 1) as usize, 2000);
         }
         world.purchase(1, BasicItem::WeaponBlade).unwrap();
         world.purchase(1, BasicItem::HeavySteel).unwrap();
@@ -452,16 +458,17 @@ mod tests {
         );
         world.step();
         let worth = world.player_score(1).unwrap().net_worth_at_five;
-        assert_eq!(worth, Some(1150 + u64::from(world.entities[0].gold)));
+        assert_eq!(worth, Some(1150 + u64::from(world.entities.gold(0))));
         assert_eq!(
             world.player_score(3).unwrap().net_worth_at_five,
-            Some(1150 + u64::from(world.entities[2].gold))
+            Some(1150 + u64::from(world.entities.gold(2)))
         );
         assert_eq!(
             world.player_score(1).unwrap().lane_last_hits_at_five,
             Some(1)
         );
-        world.entities[0].gold += 99;
+        let g0 = world.entities.gold(0);
+        world.entities.set_gold(0, g0 + 99);
         world.step();
         assert_eq!(world.player_score(1).unwrap().net_worth_at_five, worth);
         let mut early = World::new(0, 10);
@@ -496,17 +503,17 @@ mod native_income_tests {
                 world.use_solo_mid_lane().unwrap();
             }
             let count = if aral { 6 } else { 10 };
-            world.entities[0].hp = 0.;
-            world.entities.combat_clock_mut(0).respawn = u64::MAX;
+            world.entities.set_hp(0, 0.);
+            world.entities.set_respawn(0, u64::MAX);
             let mut events = Vec::new();
             world.tick = (first - 1) * TICK_HZ;
             world.native_passive_income(&mut events);
             assert!(events.is_empty());
             world.tick += TICK_HZ;
             world.native_passive_income(&mut events);
-            for hero in world.entities.iter().take(count) {
-                assert_eq!(hero.gold, starting_gold + amount);
-                assert_eq!(hero.xp, xp);
+            for (idx, hero) in world.entities.iter().take(count).enumerate() {
+                assert_eq!(world.entities.gold(idx), starting_gold + amount);
+                assert_eq!(world.entities.xp(idx), xp);
                 assert!(events.iter().any(
                     |e| matches!(e, Event::GoldAward {id,amount:n} if *id==hero.id && *n==amount)
                 ));

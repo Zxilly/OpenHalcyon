@@ -9,7 +9,7 @@ use halcyon_protocol::{
     RecallRank, SceneSettingsBody, WorldClockBody,
     ce::{KnownQueue, NativeMode},
 };
-use halcyon_sim::{ActorReplicatedStats, Entity, Kind, TICK_HZ, World};
+use halcyon_sim::{ActorReplicatedStats, ActorView, Kind, TICK_HZ, World};
 use uuid::Uuid;
 
 pub(crate) const GUEST_HANDLE: &str = "Guest";
@@ -187,7 +187,7 @@ pub(crate) fn draft_slot_entry(
     };
     let Some((e, pick)) = world
         .entities
-        .get(idx)
+        .get_view(idx)
         .filter(|e| e.kind == Kind::Hero)
         .zip(picks.get(idx))
     else {
@@ -254,7 +254,7 @@ pub(crate) fn snapshot(world: &World, players: &[Uuid], picks: &[Pick]) -> Messa
 /// and secondary resource defaults when `world` context is available.
 pub(crate) fn populate_hero_world_fields(
     world: Option<&World>,
-    e: &Entity,
+    e: ActorView<'_>,
     body: &mut HeroSpawnBody,
 ) {
     if e.kind != Kind::Hero {
@@ -263,7 +263,7 @@ pub(crate) fn populate_hero_world_fields(
     body.set_crit_damage_base(0.5);
     body.set_owner(None);
     body.nav_layer = 0;
-    if e.hp > 0.0 {
+    if e.hp() > 0.0 {
         body.death_state = HeroDeathState::Alive;
         body.respawn_seconds = -1.0;
     } else {
@@ -275,7 +275,7 @@ pub(crate) fn populate_hero_world_fields(
             [u32::from(s.a), u32::from(s.b), u32::from(s.c)]
         });
     body.ability_count = 3;
-    let ranks = e.ability_ranks;
+    let ranks = e.ability_ranks();
     body.ability_levels = ranks.map(u32::from);
     if let Some(w) = world {
         if let Some(score) = w.player_score(e.id) {
@@ -303,7 +303,7 @@ pub(crate) fn populate_hero_world_fields(
 /// Builds a typed `HeroSpawnBody` (`0x03F3`) using optional ECS/world state and hero unit data.
 pub(crate) fn hero_spawn_body(
     world: Option<&World>,
-    e: &Entity,
+    e: ActorView<'_>,
     picks: &[Pick],
     data: Option<&halcyon_data::GameData>,
 ) -> HeroSpawnBody {
@@ -319,9 +319,9 @@ pub(crate) fn hero_spawn_body(
         u32::from(e.team) + 1,
         0,
     );
-    body.position = [e.position.x, 0.0, e.position.y];
-    body.hp = e.hp;
-    body.max_hp = e.max_hp;
+    body.position = [e.position().x, 0.0, e.position().y];
+    body.hp = e.hp();
+    body.max_hp = e.max_hp();
     let unit = data.and_then(|d| hero.and_then(|p| d.unit(&p.name)));
     let ecs_stats = world.and_then(|w| {
         w.entities
@@ -341,8 +341,8 @@ pub(crate) fn hero_spawn_body(
         body.attack_speed = stats.attack_speed;
     }
     if hero.is_some() {
-        body.energy = e.energy;
-        body.max_energy = e.max_energy;
+        body.energy = e.energy();
+        body.max_energy = e.max_energy();
         body.armor = e.armor();
         body.shield = e.shield();
         body.weapon_power = e.weapon_power();
@@ -352,17 +352,21 @@ pub(crate) fn hero_spawn_body(
 }
 
 #[cfg(test)]
-pub(crate) fn spawn(e: &Entity, picks: &[Pick], data: Option<&halcyon_data::GameData>) -> Message {
+pub(crate) fn spawn(
+    e: ActorView<'_>,
+    picks: &[Pick],
+    data: Option<&halcyon_data::GameData>,
+) -> Message {
     hero_spawn_body(None, e, picks, data).encode()
 }
 
 /// Android Solo full declarations keep these selectors for the hero's lifetime.
 #[cfg(test)]
-pub(crate) fn solo_hero_profile(message: &mut Message, entity: &Entity, tick: u64) {
+pub(crate) fn solo_hero_profile(message: &mut Message, entity: ActorView<'_>, tick: u64) {
     let mut body =
         HeroSpawnBody::read_body(&message.body).expect("solo_hero_profile expects 750B HeroSpawn");
     body.apply_solo_profile(entity.bot, entity.team, tick);
-    if entity.hp <= 0.0 {
+    if entity.hp() <= 0.0 {
         body.death_state = HeroDeathState::Dead;
     }
     body.write_body(&mut message.body)
@@ -377,7 +381,7 @@ pub(crate) fn player_info_prefix(
     i: usize,
     full: bool,
 ) -> PlayerInfoPrefix {
-    let e = &world.entities[i];
+    let e = world.entities.view(i);
     let p = &picks[i];
     let bot = i >= players.len();
     let name = if bot && full {
@@ -522,7 +526,7 @@ pub(crate) fn item_grant(actor: u32, item: u32, instance: u32) -> Message {
     }
     .encode()
 }
-pub(crate) fn append_inventory(out: &mut Vec<Message>, world: &World, entity: &Entity) {
+pub(crate) fn append_inventory(out: &mut Vec<Message>, world: &World, entity: ActorView<'_>) {
     let actor = u32::from(wire_id(entity.id));
     if let Some(slots) = &entity.aral_inventory {
         for held in slots.slots().iter().flatten() {
@@ -710,7 +714,7 @@ mod combat_tests {
         use halcyon_sim::BasicItem;
 
         let mut world = World::new(7, 10);
-        world.entities[0].gold = 10_000;
+        world.entities.set_gold(0, 10_000);
         let mut expected = Vec::new();
         for item in [
             BasicItem::Bonesaw,
@@ -728,7 +732,7 @@ mod combat_tests {
             );
         }
         let mut snapshot = Vec::new();
-        append_inventory(&mut snapshot, &world, &world.entities[0]);
+        append_inventory(&mut snapshot, &world, world.entities.view(0));
         let restored: Vec<_> = snapshot
             .iter()
             .filter_map(AttributeChange::read)
@@ -756,7 +760,7 @@ mod combat_tests {
         use halcyon_protocol::AttributeChange;
         use halcyon_sim::BasicItem::*;
         let mut world = World::new(12, 10);
-        world.entities[0].gold = 2900;
+        world.entities.set_gold(0, 2900);
         for item in [SixSins, MinionsFoot, LuckyStrike] {
             world.purchase(1, item).unwrap();
         }
@@ -796,7 +800,7 @@ mod combat_tests {
             ]
         );
         frames.clear();
-        append_inventory(&mut frames, &world, &world.entities[0]);
+        append_inventory(&mut frames, &world, world.entities.view(0));
         assert_eq!(modifiers(&frames), [(30, 0.35, 1, 0), (31, 0.15, 1, 0)]);
     }
 
@@ -969,8 +973,8 @@ mod mode_tests {
         assert_eq!(&marker.body[116..122], &[40, 0, 0, 1, 255, 0]);
 
         let world = halcyon_sim::World::new(1, 10);
-        let mut msg = super::spawn(&world.entities[0], &[], None);
-        super::solo_hero_profile(&mut msg, &world.entities[0], 0);
+        let mut msg = super::spawn(world.entities.view(0), &[], None);
+        super::solo_hero_profile(&mut msg, world.entities.view(0), 0);
         assert_eq!(msg.body.len(), 750);
         assert_eq!(&msg.body[22..26], &0x3d75_be29_u32.to_be_bytes());
         assert_eq!(&msg.body[34..38], &(-0.0_f32).to_be_bytes());
@@ -1012,15 +1016,15 @@ mod mode_tests {
         room.combat[0].kills = 3;
         room.combat[0].deaths = 1;
         room.world.tick = 120;
-        room.world.entities[0].ability_ranks = [2, 1, 0];
+        room.world.entities.set_ability_ranks(0, [2, 1, 0]);
 
         let mut living = super::hero_spawn_body(
             Some(&room.world),
-            &room.world.entities[0],
+            room.world.entities.view(0),
             &room.picks,
             room.data.as_deref(),
         );
-        crate::room::populate_hero_spawn_body(&room, &room.world.entities[0], &mut living);
+        crate::room::populate_hero_spawn_body(&room, room.world.entities.view(0), &mut living);
         assert_eq!(living.kills, 3.0);
         assert_eq!(living.deaths, 1.0);
         assert_eq!(living.assists, 0.0);
@@ -1040,21 +1044,23 @@ mod mode_tests {
         assert_eq!(living.max_alt_energy, 0.0);
 
         // Non-standard ability slots (e.g. Baron = [1, 2, 3]) reflect CE CFF0 slots.
-        let mut baron = room.world.entities[0].clone();
-        baron.type_id = halcyon_data::EntityTemplate::Baron.as_raw();
+        let type_id = room.world.entities[0].type_id;
+        room.world.entities[0].type_id = halcyon_data::EntityTemplate::Baron.as_raw();
+        let baron = room.world.entities.view(0);
         let mut baron_body =
-            super::hero_spawn_body(Some(&room.world), &baron, &room.picks, room.data.as_deref());
-        crate::room::populate_hero_spawn_body(&room, &baron, &mut baron_body);
+            super::hero_spawn_body(Some(&room.world), baron, &room.picks, room.data.as_deref());
+        crate::room::populate_hero_spawn_body(&room, baron, &mut baron_body);
         assert_eq!(baron_body.ability_slots, [1, 2, 3]);
 
-        room.world.entities[0].hp = 0.0;
+        room.world.entities[0].type_id = type_id;
+        room.world.entities.set_hp(0, 0.0);
         let mut dead = super::hero_spawn_body(
             Some(&room.world),
-            &room.world.entities[0],
+            room.world.entities.view(0),
             &room.picks,
             room.data.as_deref(),
         );
-        crate::room::populate_hero_spawn_body(&room, &room.world.entities[0], &mut dead);
+        crate::room::populate_hero_spawn_body(&room, room.world.entities.view(0), &mut dead);
         assert_eq!(dead.death_state, HeroDeathState::Dead);
         assert!(dead.respawn_seconds >= 0.0);
 

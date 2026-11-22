@@ -56,7 +56,7 @@ impl Paths {
             else {
                 continue;
             };
-            let actor = &world.entities[index];
+            let actor = world.entities.view(index);
             let last = &mut self.0[index];
             let Some(&slot) = registered.get(&id).filter(|&&s| (14..=23).contains(&s)) else {
                 *last = None;
@@ -66,7 +66,7 @@ impl Paths {
                 || actor.id == viewer.id
                 || actor.kind != Kind::Hero
                 || !actor.bot
-                || actor.hp <= 0.
+                || actor.hp() <= 0.
                 || !visible.contains(&id)
                 || target.is_some_and(|t| !visible.contains(&t) || !registered.contains_key(&t))
             {
@@ -83,7 +83,7 @@ impl Paths {
                 }
                 continue;
             }
-            if near(actor.position, waypoint) || !world.sees_position(viewer.team, waypoint) {
+            if near(actor.position(), waypoint) || !world.sees_position(viewer.team, waypoint) {
                 *last = None;
                 continue;
             }
@@ -147,17 +147,17 @@ mod tests {
             })
         });
         let (id, position) = observed.expect("a moving Solo bot must expose its current route");
-        let actor = &world.entities[id as usize - 1];
+        let actor = world.entities.view(id as usize - 1);
         assert!(actor.bot && actor.kind == Kind::Hero);
-        assert_eq!(actor.position, position);
+        assert_eq!(actor.position(), position);
     }
 
     #[test]
     fn solo_replan_replaces_only_a_registered_visible_old_route() {
         let mut world = World::new(71, 1);
         world.use_solo_mid_lane().unwrap();
-        let viewer = world.entities[0].position;
-        world.entities[1].position = viewer;
+        let viewer = world.entities.position(0);
+        world.entities.set_position(1, viewer);
         let one = Position {
             x: viewer.x + 2.,
             y: viewer.y,
@@ -183,7 +183,7 @@ mod tests {
         world.tick = 1;
         projection.append(
             &world,
-            &world.entities[0],
+            &world.entities.view(0),
             &visible,
             &HashMap::new(),
             &[path(one)],
@@ -192,7 +192,7 @@ mod tests {
         assert!(out.is_empty());
         projection.append(
             &world,
-            &world.entities[0],
+            &world.entities.view(0),
             &visible,
             &registry,
             &[path(one)],
@@ -203,7 +203,7 @@ mod tests {
         world.tick = 2;
         projection.append(
             &world,
-            &world.entities[0],
+            &world.entities.view(0),
             &visible,
             &registry,
             &[path(two)],
@@ -221,7 +221,7 @@ mod tests {
         world.tick = 3;
         projection.append(
             &world,
-            &world.entities[0],
+            &world.entities.view(0),
             &visible,
             &registry,
             &[path(two)],
@@ -230,7 +230,7 @@ mod tests {
         assert!(out.is_empty());
         projection.append(
             &world,
-            &world.entities[0],
+            &world.entities.view(0),
             &HashSet::from([1]),
             &registry,
             &[path(one)],
@@ -240,7 +240,7 @@ mod tests {
         world.tick = 4;
         projection.append(
             &world,
-            &world.entities[0],
+            &world.entities.view(0),
             &visible,
             &registry,
             &[path(one)],
@@ -257,7 +257,7 @@ mod tests {
         let mut slots =
             crate::replication::slots::actor_slots::ActorSlots::from_roster(&world.entities);
         let mut registered = HashMap::new();
-        for actor in world.entities.iter().take(10) {
+        for actor in world.entities.iter_views().take(10) {
             let spawn = slots.declaration(&world, actor, &[], None).unwrap();
             registered.insert(actor.id, spawn.body[745]);
         }
@@ -266,12 +266,15 @@ mod tests {
 
         // Place every bot within the viewer's sight so real SoloBotPath steps cover all nine.
         let origin = Position { x: 0.0, y: 0.0 };
-        world.entities[0].position = origin;
+        world.entities.set_position(0, origin);
         for i in 1..10 {
-            world.entities[i].position = Position {
-                x: (i as f32) * 0.5,
-                y: 0.0,
-            };
+            world.entities.set_position(
+                i,
+                Position {
+                    x: (i as f32) * 0.5,
+                    y: 0.0,
+                },
+            );
         }
         let visible: HashSet<u32> = (1..=10).collect();
         let mut projection = Paths::default();
@@ -281,7 +284,7 @@ mod tests {
             let mut out = Vec::new();
             projection.append(
                 &world,
-                &world.entities[0],
+                &world.entities.view(0),
                 &visible,
                 &registered,
                 &events,
@@ -308,7 +311,7 @@ mod tests {
             };
             bad_projection.append(
                 &world,
-                &world.entities[0],
+                &world.entities.view(0),
                 &visible,
                 &bad_registered,
                 &[Event::SoloBotPath {

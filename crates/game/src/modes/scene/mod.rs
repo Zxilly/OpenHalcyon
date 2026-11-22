@@ -144,7 +144,7 @@ pub(crate) fn solo_table(room: &Room) -> Message {
     for (row, actor) in table
         .rows
         .iter_mut()
-        .zip(room.world.entities.iter().take(room.picks.len()))
+        .zip(room.world.entities.iter_views().take(room.picks.len()))
     {
         *row = halcyon_protocol::SceneReadinessRow {
             reference: u32::from(messages::wire_id(actor.id)),
@@ -177,10 +177,10 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Batc
     }
     for idx in 0..room.world.entities.len() {
         let (e_hp, visible, is_hero) = {
-            let e = &room.world.entities[idx];
+            let e = room.world.entities.view(idx);
             (
-                e.hp,
-                room.world.visible(team, e),
+                e.hp(),
+                room.world.visible(team, &e),
                 e.kind == halcyon_sim::Kind::Hero,
             )
         };
@@ -192,16 +192,16 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Batc
         if (initial && is_hero) || (!initial && visible) {
             let Some(message) = room.solo_slots.declaration(
                 &room.world,
-                &room.world.entities[idx],
+                room.world.entities.view(idx),
                 &room.picks,
                 room.data.as_deref(),
             ) else {
                 continue;
             };
-            let e = &room.world.entities[idx];
+            let e = room.world.entities.view(idx);
             out.push(crate::room::populate_hero_spawn(room, e, message));
             if initial {
-                native_cooldown::opening(&mut out, e, halcyon_protocol::ce::NativeMode::SoloBots);
+                native_cooldown::opening(&mut out, &e, halcyon_protocol::ce::NativeMode::SoloBots);
             }
             messages::append_inventory(&mut out, &room.world, e);
             if visible {
@@ -229,9 +229,9 @@ pub(crate) fn initial_structures(room: &mut Room) {
     let known = &mut room.visible[usize::from(team)];
     let mut batch = Vec::new();
     let mut effects = Vec::new();
-    for entity in &room.world.entities {
+    for entity in room.world.entities.iter_views() {
         if !known.contains(&entity.id)
-            && room.world.visible(team, entity)
+            && room.world.visible(team, &entity)
             && let Some(message) = compact::structure(room.world.tick, entity)
         {
             known.insert(entity.id);
@@ -313,7 +313,7 @@ pub(crate) fn sync_shops(room: &mut Room) {
         let Some((actor_id, team)) = room
             .world
             .entities
-            .get(seat_idx)
+            .get_view(seat_idx)
             .filter(|e| e.kind == halcyon_sim::Kind::Hero)
             .map(|e| (e.id, e.team))
         else {

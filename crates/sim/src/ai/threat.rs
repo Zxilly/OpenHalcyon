@@ -1,6 +1,5 @@
 //! Deterministic, zero-allocation Layer 4 threat & influence map evaluation.
 
-use crate::Entity;
 use crate::Kind;
 use crate::Position;
 use crate::Room;
@@ -113,7 +112,7 @@ impl Room<'_> {
 
     /// Evaluates deterministic threat & influence around hero `hero_idx` at its live position.
     pub fn evaluate_threat(&self, hero_idx: usize) -> ThreatAssessment {
-        let probe = self.entities[hero_idx].position;
+        let probe = self.entities.position(hero_idx);
         self.evaluate_threat_at(hero_idx, probe)
     }
 
@@ -123,12 +122,14 @@ impl Room<'_> {
         use halcyon_data::BotDifficultyExt;
 
         let hero = &self.entities[hero_idx];
+        let hero_pos = self.entities.position(hero_idx);
         let profile = self.effective_bot_difficulty(hero_idx).behavior_profile();
         let mut out = ThreatAssessment {
             probe,
             ..ThreatAssessment::default()
         };
-        let hero_max_hp = hero.max_hp.max(1.0);
+        let hero_vitals = self.entities.vitals(hero_idx);
+        let hero_max_hp = hero_vitals.max_hp.max(1.0);
         let enemy_team = 1 - hero.team;
 
         // 1. Scan actors in deterministic ActorMetadata order (ties broken by entity.id).
@@ -140,10 +141,12 @@ impl Room<'_> {
         let mut threat_weight_sum = 0.0_f32;
 
         for (actor_idx, actor) in self.entities.iter().enumerate() {
-            if actor.hp <= 0.0 {
+            let actor_vitals = self.entities.vitals(actor_idx);
+            if actor_vitals.hp <= 0.0 {
                 continue;
             }
-            let d = probe.dist(actor.position);
+            let actor_pos = self.entities.position(actor_idx);
+            let d = probe.dist(actor_pos);
             if actor.team == hero.team {
                 match actor.kind {
                     Kind::Minion if d <= 7.5 => {
@@ -154,7 +157,8 @@ impl Room<'_> {
                     }
                     Kind::Hero if actor.id != hero.id && d <= 12.0 => {
                         out.nearby_allied_heroes = out.nearby_allied_heroes.saturating_add(1);
-                        let ratio = (actor.hp / actor.max_hp.max(1.0)).clamp(0.0, 1.0);
+                        let ratio =
+                            (actor_vitals.hp / actor_vitals.max_hp.max(1.0)).clamp(0.0, 1.0);
                         let better = lowest_ally_rank
                             .is_none_or(|(best_r, best_id)| (ratio, actor.id) < (best_r, best_id));
                         if better {
@@ -170,22 +174,22 @@ impl Room<'_> {
 
             if actor.kind == Kind::Tower {
                 let range = actor.stats.range.max(1.0);
-                let visible_or_near = d <= range + 4.5 || self.visible(hero.team, actor);
+                let visible_or_near = d <= range + 4.5 || self.visible_index(hero.team, actor_idx);
                 if visible_or_near {
                     let rank = (d, actor.id);
                     if nearest_turret_rank.is_none_or(|best| rank < best) {
                         nearest_turret_rank = Some(rank);
                         out.nearest_turret_id = Some(actor.id);
-                        out.nearest_turret_pos = actor.position;
+                        out.nearest_turret_pos = actor_pos;
                         out.nearest_turret_range = range;
                     }
                     if d <= range + 0.5 {
                         out.in_enemy_turret_range = true;
-                        let tanked = self.entities.iter().any(|ally| {
+                        let tanked = self.entities.iter().enumerate().any(|(ai, ally)| {
                             ally.team == hero.team
                                 && ally.kind == Kind::Minion
-                                && ally.hp > 0.0
-                                && ally.position.dist(actor.position) <= range
+                                && self.entities.hp(ai) > 0.0
+                                && self.entities.position(ai).dist(actor_pos) <= range
                         });
                         if tanked {
                             out.allied_minion_tanking_turret = true;
@@ -196,12 +200,12 @@ impl Room<'_> {
                                 .min(1.5 * profile.turret_caution))
                             .clamp(0.0, 2.0);
                         }
-                        if self.entities.iter().any(|eh| {
+                        if self.entities.iter().enumerate().any(|(ei, eh)| {
                             eh.team != hero.team
                                 && eh.kind == Kind::Hero
-                                && eh.hp > 0.0
-                                && self.visible(hero.team, eh)
-                                && eh.position.dist(actor.position) <= range + 1.0
+                                && self.entities.hp(ei) > 0.0
+                                && self.visible_index(hero.team, ei)
+                                && self.entities.position(ei).dist(actor_pos) <= range + 1.0
                         }) {
                             out.enemy_hero_under_turret = true;
                         }
@@ -213,7 +217,7 @@ impl Room<'_> {
             if actor.kind == Kind::Hero {
                 let eff_range = actor.stats.range.max(2.0);
                 let threat_horizon = eff_range + 5.0;
-                if d <= threat_horizon && self.hero_sees(hero, actor_idx, d) {
+                if d <= threat_horizon && self.hero_sees(hero_idx, actor_idx, d) {
                     out.nearby_enemy_heroes = out.nearby_enemy_heroes.saturating_add(1);
                     if d <= eff_range + 0.75 {
                         out.enemy_heroes_in_attack_range =
@@ -221,14 +225,15 @@ impl Room<'_> {
                     }
                     let offensive_power = actor.stats.weapon
                         + 0.55 * actor.item_stats.crystal
-                        + 18.0 * f32::from(actor.level);
+                        + 18.0 * f32::from(self.entities.level(actor_idx));
                     let proximity = ((threat_horizon - d) / threat_horizon).clamp(0.12, 1.0);
-                    let hp_factor = (actor.hp / actor.max_hp.max(1.0)).clamp(0.25, 1.0);
+                    let hp_factor =
+                        (actor_vitals.hp / actor_vitals.max_hp.max(1.0)).clamp(0.25, 1.0);
                     let single_threat =
                         (offensive_power / (hero_max_hp * 0.48)) * proximity * hp_factor;
                     out.hero_burst_threat += single_threat;
-                    weighted_threat_x += actor.position.x * single_threat;
-                    weighted_threat_y += actor.position.y * single_threat;
+                    weighted_threat_x += actor_pos.x * single_threat;
+                    weighted_threat_y += actor_pos.y * single_threat;
                     threat_weight_sum += single_threat;
                     // Higher threat sorts first; lower actor.id breaks exact ties.
                     let rank = (-single_threat, actor.id);
@@ -298,7 +303,7 @@ impl Room<'_> {
 
         // Active status impairments on the hero itself increase immediate danger.
         let hero_status = self.entities.status(hero_idx);
-        if probe == hero.position {
+        if probe == hero_pos {
             if hero_status.root_until > self.tick || hero_status.silence_until > self.tick {
                 out.hazard_threat += 0.30;
             }
@@ -311,11 +316,12 @@ impl Room<'_> {
         }
 
         // 3. Bush safety & fog ambush risk.
-        out.bush_concealed = if self.native_navigation.is_some() || hero.hp < hero_max_hp * 0.35 {
-            !self.sees_position(enemy_team, probe)
-        } else {
-            out.nearby_enemy_heroes == 0 && !out.in_enemy_turret_range
-        };
+        out.bush_concealed =
+            if self.native_navigation.is_some() || hero_vitals.hp < hero_max_hp * 0.35 {
+                !self.sees_position(enemy_team, probe)
+            } else {
+                out.nearby_enemy_heroes == 0 && !out.in_enemy_turret_range
+            };
         if let Some((_, last_pos, at)) = self.entities.last_seen(hero_idx)
             && self.tick.saturating_sub(at) <= 3 * TICK_HZ
             && !self.sees_position(hero.team, last_pos)
@@ -363,36 +369,40 @@ impl Room<'_> {
     /// Computes a deterministic, walkable retreat waypoint outside an enemy turret's range.
     pub(crate) fn safe_turret_exit_point(
         &self,
-        hero: &Entity,
+        hero_idx: usize,
         turret_pos: Position,
         turret_range: f32,
         home: Position,
     ) -> Position {
+        let hero = &self.entities[hero_idx];
+        let hero_pos = self.entities.position(hero_idx);
         let mut preferred = turret_pos;
         preferred.x += (if hero.team == 0 { -1.0 } else { 1.0 }) * (turret_range + 1.0);
         if self.is_position_walkable(preferred)
-            && (self.map_5v5.is_some() || self.layout.clear(hero.position, preferred))
-            && hero.position.dist(preferred) > 0.05
+            && (self.map_5v5.is_some() || self.layout.clear(hero_pos, preferred))
+            && hero_pos.dist(preferred) > 0.05
         {
             return preferred;
         }
         let radial = turret_pos.advance(home, turret_range + 1.25);
         if self.is_position_walkable(radial)
-            && (self.map_5v5.is_some() || self.layout.clear(hero.position, radial))
-            && hero.position.dist(radial) > 0.05
+            && (self.map_5v5.is_some() || self.layout.clear(hero_pos, radial))
+            && hero_pos.dist(radial) > 0.05
         {
             return radial;
         }
-        self.retreat_step(hero, home)
+        self.retreat_step(hero_idx, home)
     }
 
     /// Computes a deterministic, walkable kite step away from threats/hazards toward `home`.
     pub(crate) fn safe_kite_point(
         &self,
-        hero: &Entity,
+        hero_idx: usize,
         threat: &ThreatAssessment,
         home: Position,
     ) -> Position {
+        let hero = &self.entities[hero_idx];
+        let hero_pos = self.entities.position(hero_idx);
         if threat.hazard_threat > 0.0
             && (threat.hazard_repulsion.x != 0.0 || threat.hazard_repulsion.y != 0.0)
         {
@@ -401,32 +411,33 @@ impl Room<'_> {
             let mag = rx.hypot(ry);
             if mag > 0.01 {
                 let candidate = Position {
-                    x: hero.position.x + (rx / mag) * 1.5,
-                    y: hero.position.y + (ry / mag) * 1.5,
+                    x: hero_pos.x + (rx / mag) * 1.5,
+                    y: hero_pos.y + (ry / mag) * 1.5,
                 };
                 if self.is_position_walkable(candidate)
-                    && (self.map_5v5.is_some() || self.layout.clear(hero.position, candidate))
+                    && (self.map_5v5.is_some() || self.layout.clear(hero_pos, candidate))
                     && !self.point_inside_undefended_enemy_turret(hero.team, candidate)
                 {
                     return candidate;
                 }
             }
         }
-        self.retreat_step(hero, home)
+        self.retreat_step(hero_idx, home)
     }
 
     /// Returns `true` if `point` lies inside an enemy turret's range with no allied minion cover.
     pub(crate) fn point_inside_undefended_enemy_turret(&self, team: u8, point: Position) -> bool {
-        self.entities.iter().any(|t| {
+        self.entities.iter().enumerate().any(|(ti, t)| {
+            let t_pos = self.entities.position(ti);
             t.team != team
                 && t.kind == Kind::Tower
-                && t.hp > 0.0
-                && point.dist(t.position) <= t.stats.range + 0.5
-                && !self.entities.iter().any(|ally| {
+                && self.entities.hp(ti) > 0.0
+                && point.dist(t_pos) <= t.stats.range + 0.5
+                && !self.entities.iter().enumerate().any(|(ai, ally)| {
                     ally.team == team
                         && ally.kind == Kind::Minion
-                        && ally.hp > 0.0
-                        && ally.position.dist(t.position) <= t.stats.range
+                        && self.entities.hp(ai) > 0.0
+                        && self.entities.position(ai).dist(t_pos) <= t.stats.range
                 })
         })
     }
@@ -444,7 +455,7 @@ mod tests {
         let mut w = World::new(3, 0);
         w.set_modern_ai(true);
         // Team 0 hero inside Team 1 outer turret at (48, 0), range 9.0, no allied minions.
-        w.entities[0].position = Position { x: 43.0, y: 0.0 };
+        w.entities.set_position(0, Position { x: 43.0, y: 0.0 });
         let threat = w.evaluate_threat(0);
         assert!(threat.in_enemy_turret_range);
         assert!(!threat.allied_minion_tanking_turret);
@@ -472,15 +483,15 @@ mod tests {
         w.entities.truncate(4);
         // Hero 0 at (20, 0); two identical enemy heroes (id=2 and id=4) at exact equal distance.
         w.entities[0].team = 0;
-        w.entities[0].position = Position { x: 20.0, y: 0.0 };
+        w.entities.set_position(0, Position { x: 20.0, y: 0.0 });
         w.entities[1].team = 1;
         w.entities[1].id = 4;
-        w.entities[1].position = Position { x: 24.0, y: 0.0 };
+        w.entities.set_position(1, Position { x: 24.0, y: 0.0 });
         w.entities[2].team = 1;
         w.entities[2].id = 2;
-        w.entities[2].position = Position { x: 24.0, y: 0.0 };
+        w.entities.set_position(2, Position { x: 24.0, y: 0.0 });
         w.entities[3].team = 0;
-        w.entities[3].hp = 0.0;
+        w.entities.set_hp(3, 0.0);
         w.entities.sort_unstable_by_key(|e| e.id);
 
         let idx0 = w.index(1).unwrap();
@@ -488,13 +499,19 @@ mod tests {
         assert_eq!(threat.nearby_enemy_heroes, 2);
         assert_eq!(threat.strongest_threat_id, Some(2));
 
-        // Deploy a hostile visible ScoutTrap right next to hero 0 and verify repulsion/hazard.
+        // Deploy a hostile water hazard next to hero 0 and verify repulsion.
         w.entities[idx0].team = 0;
-        let mut enemy_trap_owner = w.entities[0].clone();
-        enemy_trap_owner.id = 99;
-        enemy_trap_owner.team = 1;
-        enemy_trap_owner.position = Position { x: 21.0, y: 1.0 };
-        w.entities.push(enemy_trap_owner);
+        let mut enemy = w.entities[0].clone();
+        enemy.id = 99;
+        enemy.team = 1;
+        let enemy_idx = w.entities.len();
+        let vitals = w.entities.vitals(0);
+        let progression = w.entities.progression(0);
+        w.entities.push(enemy);
+        w.entities.set_vitals(enemy_idx, vitals);
+        w.entities.set_progression(enemy_idx, progression);
+        w.entities
+            .set_position(enemy_idx, Position { x: 21.0, y: 1.0 });
         w.entities
             .spawn_spell(crate::heroes::native::lorelai::Water::test_hazard_at(
                 1,
@@ -513,19 +530,22 @@ mod tests {
         w.use_aral_lane().unwrap();
         w.install_map_data(data).unwrap();
         for idx in 2..w.entities.len() {
-            w.entities[idx].hp = 0.0;
+            w.entities.set_hp(idx, 0.0);
         }
         // Place hero 0 inside ARAL brush (-22.94, -5.37) while enemy is outside at (-22.0, 1.0).
-        w.entities[0].position = Position {
-            x: -22.94,
-            y: -5.37,
-        };
-        w.entities[1].position = Position { x: -22.0, y: 1.0 };
+        w.entities.set_position(
+            0,
+            Position {
+                x: -22.94,
+                y: -5.37,
+            },
+        );
+        w.entities.set_position(1, Position { x: -22.0, y: 1.0 });
         let concealed = w.evaluate_threat(0);
         assert!(concealed.bush_concealed);
 
         // Step outside brush into enemy sight -> bush_concealed flips false.
-        w.entities[0].position = Position { x: -22.0, y: -1.0 };
+        w.entities.set_position(0, Position { x: -22.0, y: -1.0 });
         let exposed = w.evaluate_threat(0);
         assert!(!exposed.bush_concealed);
         assert!(exposed.total_threat > concealed.total_threat);

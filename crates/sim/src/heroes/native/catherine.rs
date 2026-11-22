@@ -88,7 +88,7 @@ impl Room<'_> {
         let bonus_hp = self.entities.bonus_hp(i);
         let (max_hp, crystal) = {
             let e = &self.entities[i];
-            (e.max_hp, e.item_stats.crystal)
+            (self.entities.max_hp(i), e.item_stats.crystal)
         };
         self.entities.status_mut(i).captain_effects.arm().stormguard = Some(Bubble {
             until: self.state.tick + ticks(a.duration[r]),
@@ -121,25 +121,26 @@ impl Room<'_> {
             .unwrap()
             .next_pulse += TICK_HZ;
         let e = &self.entities[i];
-        let (src, team, pos, pierce) = (e.id, e.team, e.position, e.item_stats.shield_pierce);
+        let (src, team, pos, pierce, caster_kind) = (
+            e.id,
+            e.team,
+            self.entities.position(i),
+            e.item_stats.shield_pierce,
+            e.kind,
+        );
         for j in 0..self.entities.len() {
             let target = &self.entities[j];
+            let target_pos = self.entities.position(j);
             if target.team == team
-                || target.hp <= 0.
+                || self.entities.hp(j) <= 0.
                 || !matches!(target.kind, Kind::Hero | Kind::Minion | Kind::Neutral)
-                || target.position.dist(pos) > b.radius
-                || !self.combat_clear(&self.entities[i], target)
+                || target_pos.dist(pos) > b.radius
+                || !self.combat_clear(caster_kind, pos, target.kind, target_pos)
             {
                 continue;
             }
-            self.hurt(
-                src,
-                team,
-                j,
-                crate::items::shop::mitigated(b.damage, target.stats.shield, pierce),
-                DamageSchool::Crystal,
-                events,
-            );
+            let amount = crate::items::shop::mitigated(b.damage, target.stats.shield, pierce);
+            self.hurt(src, team, j, amount, DamageSchool::Crystal, events);
         }
     }
     pub(crate) fn stormguard_reflection(
@@ -147,7 +148,7 @@ impl Room<'_> {
         i: usize,
         amount: f32,
     ) -> (f32, Option<Reflection>) {
-        let hp = self.entities[i].hp;
+        let hp = self.entities.hp(i);
         let tick = self.state.tick;
         let Some(b) = self
             .entities
@@ -172,19 +173,23 @@ impl Room<'_> {
     }
     pub(crate) fn reflect_stormguard(&mut self, i: usize, r: Reflection, events: &mut Vec<Event>) {
         let e = &self.entities[i];
-        let (src, team, pierce) = (e.id, e.team, e.item_stats.shield_pierce);
-        let mut victims: Vec<_> = self
-            .entities
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| {
+        let (src, team, pos, caster_kind, pierce) = (
+            e.id,
+            e.team,
+            self.entities.position(i),
+            e.kind,
+            e.item_stats.shield_pierce,
+        );
+        let mut victims: Vec<_> = (0..self.entities.len())
+            .filter(|&j| {
+                let t = &self.entities[j];
                 t.team != team
-                    && t.hp > 0.
+                    && self.entities.hp(j) > 0.
                     && matches!(t.kind, Kind::Hero | Kind::Minion | Kind::Neutral)
-                    && self.combat_clear(e, t)
+                    && self.combat_clear(caster_kind, pos, t.kind, self.entities.position(j))
             })
-            .filter_map(|(j, t)| {
-                let d = t.position.dist(e.position);
+            .filter_map(|j| {
+                let d = self.entities.position(j).dist(pos);
                 (d <= r.range).then_some((j, d))
             })
             .collect();
@@ -214,7 +219,13 @@ impl Room<'_> {
     ) {
         let a = self.state.abilities.tremor.as_ref().unwrap();
         let e = &self.entities[i];
-        let (src, team, pos, pierce) = (e.id, e.team, e.position, e.item_stats.shield_pierce);
+        let (src, team, pos, caster_kind, pierce) = (
+            e.id,
+            e.team,
+            self.entities.position(i),
+            e.kind,
+            e.item_stats.shield_pierce,
+        );
         let damage = a.damage.at(r, e.item_stats.crystal, 0.);
         let range = a.range[r];
         let silence = self.state.tick + ticks(a.silence[r]);
@@ -224,19 +235,23 @@ impl Room<'_> {
             status.reveal_until = tick + ticks(a.reveal[r]);
             status.channel_until = tick + ticks(a.post[r]).saturating_sub(1);
         }
+        let mut visibility = self.entities.visibility_state(i);
+        visibility.true_sight_mask = self.compute_true_sight_mask(i);
+        self.entities.set_visibility_state(i, visibility);
         let len = pos.dist(point);
         let (dx, dy) = ((point.x - pos.x) / len, (point.y - pos.y) / len);
         for j in 0..self.entities.len() {
             let t = &self.entities[j];
-            let d = pos.dist(t.position);
+            let t_pos = self.entities.position(j);
+            let d = pos.dist(t_pos);
             // The localized description specifies a cone. Its 90-degree opening is a host rule.
             if t.team == team
-                || t.hp <= 0.
+                || self.entities.hp(j) <= 0.
                 || !matches!(t.kind, Kind::Hero | Kind::Minion | Kind::Neutral)
                 || d > range
-                || (t.position.x - pos.x) * dx + (t.position.y - pos.y) * dy
+                || (t_pos.x - pos.x) * dx + (t_pos.y - pos.y) * dy
                     < d * std::f32::consts::FRAC_1_SQRT_2
-                || !self.combat_clear(&self.entities[i], t)
+                || !self.combat_clear(caster_kind, pos, t.kind, t_pos)
             {
                 continue;
             }
@@ -244,9 +259,9 @@ impl Room<'_> {
             let ability = self.entities.ability_runtime_mut(j);
             if !ability.status.blocks_debuffs(tick) {
                 ability.status.silence_until = ability.status.silence_until.max(silence);
-                ability.cast = None;
                 ability.status.channel = 0;
                 ability.status.channel_until = 0;
+                self.entities.take_cast(j, tick);
             }
             let applied = crate::items::shop::mitigated(damage, shield, pierce);
             self.hurt(src, team, j, applied, DamageSchool::Crystal, events);

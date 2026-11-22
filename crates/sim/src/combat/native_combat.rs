@@ -472,8 +472,8 @@ mod tests {
         w.use_six_human_roster().unwrap();
         w.select_hero(0, hero, data).unwrap();
         w.use_aral_lane().unwrap();
-        w.entities[0].position = Position { x: 0., y: 0. };
-        w.entities[1].position = Position { x: 10., y: 0. };
+        w.entities.set_position(0, Position { x: 0., y: 0. });
+        w.entities.set_position(1, Position { x: 10., y: 0. });
         w
     }
     #[test]
@@ -511,21 +511,25 @@ mod tests {
     fn catherine_pursuit_resets_the_basic_and_empowers_exactly_one_melee_hit() {
         let data = original();
         let mut w = room(data, "Catherine");
-        w.entities[0].skill_points = 1;
+        w.entities.set_skill_points(0, 1);
         w.entities[0].item_stats.crystal = 40.;
         w.command(1, Command::Learn(AbilitySlot::A)).unwrap();
-        w.entities[1].position = Position {
-            x: w.entities[0].stats.range + 0.8,
-            y: 0.,
-        };
+        let range = w.entities[0].stats.range;
+        w.entities.set_position(
+            1,
+            Position {
+                x: range + 0.8,
+                y: 0.,
+            },
+        );
         w.entities[1].stats.shield = 0.;
-        w.entities[0].energy = 29.;
+        w.entities.set_energy(0, 29.);
         let cast = Command::Cast {
             slot: AbilitySlot::A,
             target: CastTarget::SelfCast,
         };
         assert!(w.command(1, cast).is_err());
-        w.entities[0].energy = 100.;
+        w.entities.set_energy(0, 100.);
         assert!(
             w.command(
                 1,
@@ -541,10 +545,10 @@ mod tests {
         w.command(1, cast).unwrap();
         w.tick = 1;
         w.advance_cast(0, &mut Vec::new());
-        assert_eq!(w.entities[0].energy, 70.);
+        assert_eq!(w.entities.energy(0), 70.);
         assert_eq!(w.entities.cooldown(0)[0], 321);
         assert_eq!(w.entities.combat_clock(0).next_attack, 1);
-        let origin = w.entities[0].position;
+        let origin = w.entities.position(0);
         w.command(1, Command::Attack(2)).unwrap();
         let first: Vec<_> = (0..4).flat_map(|_| w.step()).collect();
         assert!(first.iter().any(
@@ -561,8 +565,8 @@ mod tests {
                 .armed_until,
             0
         );
-        assert_eq!(w.entities[0].position, origin);
-        w.entities[1].position = origin;
+        assert_eq!(w.entities.position(0), origin);
+        w.entities.set_position(1, origin);
         let next: Vec<_> = (0..30).flat_map(|_| w.step()).collect();
         assert!(next.iter().any(|e| matches!(
             e,
@@ -585,17 +589,17 @@ mod tests {
     fn yates_overwhelm_checks_energy_then_hits_at_the_moving_caster_after_charge() {
         let data = original();
         let mut w = room(data, "Yates");
-        w.entities[0].position = Position::default();
-        w.entities[1].position = Position { x: 3.5, y: 0. };
-        w.entities[0].energy = 59.;
-        w.entities[0].skill_points = 1;
+        w.entities.set_position(0, Position::default());
+        w.entities.set_position(1, Position { x: 3.5, y: 0. });
+        w.entities.set_energy(0, 59.);
+        w.entities.set_skill_points(0, 1);
         w.command(1, Command::Learn(AbilitySlot::B)).unwrap();
         let cast = Command::Cast {
             slot: AbilitySlot::B,
             target: CastTarget::SelfCast,
         };
         assert!(w.command(1, cast).is_err());
-        w.entities[0].energy = 100.;
+        w.entities.set_energy(0, 100.);
         w.entities[0].item_stats.crystal = 40.;
         assert!(
             w.command(
@@ -612,27 +616,27 @@ mod tests {
         let mut events = Vec::new();
         w.tick = 1;
         w.advance_cast(0, &mut events);
-        assert_eq!(w.entities[0].energy, 40.);
+        assert_eq!(w.entities.energy(0), 40.);
         assert_eq!(w.entities.cooldown(0)[1], 321);
-        w.entities[0].energy = 100.;
+        w.entities.set_energy(0, 100.);
         assert!(w.command(1, cast).is_err());
-        let old_hp = w.entities[1].hp;
+        let old_hp = w.entities.hp(1);
         w.entities[1].stats.shield = 0.;
-        w.entities[0].position = Position { x: 10., y: 0. };
-        w.entities[1].position = Position { x: 13.5, y: 0. };
-        w.entities[2].position = w.entities[0].position;
-        w.entities[3].position = Position { x: 13.51, y: 0. };
+        w.entities.set_position(0, Position { x: 10., y: 0. });
+        w.entities.set_position(1, Position { x: 13.5, y: 0. });
+        w.entities.set_position(2, w.entities.position(0));
+        w.entities.set_position(3, Position { x: 13.51, y: 0. });
         w.tick = 30;
         w.advance_overwhelm(0, &mut events);
-        assert_eq!(w.entities[1].hp, old_hp);
+        assert_eq!(w.entities.hp(1), old_hp);
         w.tick = 31;
         w.advance_overwhelm(0, &mut events);
-        assert_eq!(w.entities[1].hp, old_hp - 110.);
+        assert_eq!(w.entities.hp(1), old_hp - 110.);
         assert_eq!(w.entities.status(1).stun_until, 47);
         assert_eq!(w.entities.status(2).stun_until, 0);
         assert_eq!(w.entities.status(3).stun_until, 0);
         w.advance_overwhelm(0, &mut events);
-        assert_eq!(w.entities[1].hp, old_hp - 110.);
+        assert_eq!(w.entities.hp(1), old_hp - 110.);
     }
 
     #[test]
@@ -641,14 +645,14 @@ mod tests {
         let mut w = room(data, "Reim");
         w.select_hero(1, "Ringo", data).unwrap();
         let victim_pos = Position { x: 3., y: 0. };
-        w.entities[1].position = victim_pos;
+        w.entities.set_position(1, victim_pos);
         w.entities[1].stats.shield = 0.;
         w.entities[0].item_stats.crystal = 41.25;
-        w.entities[0].level = 4;
-        w.entities[0].skill_points = 3;
-        w.entities[0].position = Position::default();
+        w.entities.set_level(0, 4);
+        w.entities.set_skill_points(0, 3);
+        w.entities.set_position(0, Position::default());
         w.walk(0, Position { x: 1., y: 0. }, &mut Vec::new());
-        let origin = w.entities[0].position;
+        let origin = w.entities.position(0);
         for _ in 0..2 {
             w.command(1, Command::Learn(AbilitySlot::B)).unwrap();
         }
@@ -660,7 +664,7 @@ mod tests {
             target: CastTarget::SelfCast,
         };
         assert_eq!(w.decide(0), cast);
-        let energy = w.entities[0].energy;
+        let energy = w.entities.energy(0);
         w.command(1, cast).unwrap();
         w.tick = 1;
         let mut events = Vec::new();
@@ -670,7 +674,7 @@ mod tests {
             position: origin,
             heading: Some(0.)
         }));
-        assert_eq!(w.entities[0].energy, energy - 65.);
+        assert_eq!(w.entities.energy(0), energy - 65.);
         assert_eq!(w.entities.cooldown(0)[1], 231);
         for (id, expected) in [(2, 124.75), (minion, 62.375)] {
             assert!(events.iter().any(|e|matches!(e,Event::Damage{target,amount,effect:crate::ImpactEffect::ChillWinds,..} if *target==id && *amount==expected)));
@@ -691,10 +695,10 @@ mod tests {
         .unwrap();
         w.tick = 20;
         w.walk(1, Position { x: 5., y: 0. }, &mut events);
-        assert_eq!(w.entities[1].position, victim_pos);
+        assert_eq!(w.entities.position(1), victim_pos);
         w.tick = 21;
         w.walk(1, Position { x: 5., y: 0. }, &mut events);
-        assert_ne!(w.entities[1].position, victim_pos);
+        assert_ne!(w.entities.position(1), victim_pos);
     }
 
     #[test]
@@ -703,7 +707,7 @@ mod tests {
         let mut w = room(data, "Reim");
         w.command(1, Command::Learn(AbilitySlot::A)).unwrap();
         let p = Position { x: 4., y: 0. };
-        w.entities[1].position = p;
+        w.entities.set_position(1, p);
         w.entities[1].stats.shield = 0.;
         let minion = w.spawn(1, crate::Kind::Minion, 4, p, false);
         let mi = w.index(minion).unwrap();
@@ -754,10 +758,10 @@ mod tests {
     fn waterwall_reads_rank_crystal_and_bonus_hp_without_unlearned_splash() {
         let data = original();
         let mut w = room(data, "Lorelai");
-        w.entities[0].level = 6;
+        w.entities.set_level(0, 6);
         *w.entities.bonus_hp_mut(0) = 200.;
         w.entities[0].item_stats.crystal = 25.;
-        w.entities[2].position = w.entities[0].position;
+        w.entities.set_position(2, w.entities.position(0));
         w.command(1, Command::Learn(AbilitySlot::C)).unwrap();
         w.command(
             1,
@@ -782,15 +786,19 @@ mod tests {
     fn hellfire_impact_pierces_shield_and_four_burns_follow_the_target() {
         let data = original();
         let mut w = room(data, "Ringo");
-        w.entities[0].level = 6;
+        w.entities.set_level(0, 6);
         w.command(1, Command::Learn(AbilitySlot::C)).unwrap();
         w.entities[1].stats.shield = 100.;
-        w.entities[1].max_hp = 3000.;
-        w.entities[1].hp = 3000.;
-        w.entities[3].position = w.entities[1].position;
+        let mut v1 = w.entities.vitals(1);
+        v1.max_hp = 3000.;
+        v1.hp = 3000.;
+        w.entities.set_vitals(1, v1);
+        w.entities.set_position(3, w.entities.position(1));
         w.entities[3].stats.shield = 100.;
-        w.entities[3].max_hp = 3000.;
-        w.entities[3].hp = 3000.;
+        let mut v3 = w.entities.vitals(3);
+        v3.max_hp = 3000.;
+        v3.hp = 3000.;
+        w.entities.set_vitals(3, v3);
         w.command(
             1,
             Command::Cast {
@@ -873,11 +881,11 @@ mod tests {
             .unwrap();
         w.entities[0].item_stats.crystal = 20.;
         w.entities[1].stats.shield = 0.;
-        let hp = w.entities[1].hp;
+        let hp = w.entities.hp(1);
         w.command(1, cast).unwrap();
         w.tick = 4;
         w.advance_cast(0, &mut Vec::new());
-        assert!((hp - w.entities[1].hp - (80. + 1.25 * 20.) * 1.09).abs() < 0.001);
+        assert!((hp - w.entities.hp(1) - (80. + 1.25 * 20.) * 1.09).abs() < 0.001);
         assert_eq!(
             w.entities.cooldown(0)[0],
             4 + (180_f32 * 1.29).ceil() as u64
@@ -885,22 +893,24 @@ mod tests {
         w.set_named_talent(1, None, data).unwrap();
         w.tick = 500;
         assert_eq!(w.command(1, cast), Err("cast out of range"));
-        w.entities[1].position.x = 17.5;
-        assert!(w.visible(0, &w.entities[1]));
-        w.entities[1].position.x = 18.5;
-        assert!(!w.visible(0, &w.entities[1]));
-        w.entities[0].hp = 100.;
-        w.entities[0].energy = 100.;
+        w.entities.set_position(1, Position { x: 17.5, y: 0. });
+        assert!(w.visible_index(0, 1));
+        w.entities.set_position(1, Position { x: 18.5, y: 0. });
+        assert!(!w.visible_index(0, 1));
+        w.entities.set_hp(0, 100.);
+        w.entities.set_energy(0, 100.);
         w.step();
-        assert!((w.entities[0].hp - 100. - (3.15 + 3. * 0.23) / 20.).abs() < 0.001);
-        assert!((w.entities[0].energy - 100. - (2.2 + 3. * 0.15) / 20.).abs() < 0.001);
+        assert!((w.entities.hp(0) - 100. - (3.15 + 3. * 0.23) / 20.).abs() < 0.001);
+        assert!((w.entities.energy(0) - 100. - (2.2 + 3. * 0.15) / 20.).abs() < 0.001);
     }
 
     #[test]
     fn supplemented_chakram_refunds_each_hero_impact_and_debits_stamina_at_release() {
         let data = original();
         let mut w = room(data, "Idris");
-        w.entities[0].position = w.layout.home(&w.entities[0]);
+        let e0 = &w.entities[0];
+        let home = w.layout.home(e0.id, e0.team, e0.kind);
+        w.entities.set_position(0, home);
         let grant = w
             .purchase(1, crate::BasicItem::WeaponInfusion)
             .unwrap()
@@ -912,8 +922,8 @@ mod tests {
             },
         )
         .unwrap();
-        w.entities[0].position = Position::default();
-        w.entities[1].position.x = 3.;
+        w.entities.set_position(0, Position::default());
+        w.entities.set_position(1, Position { x: 3., y: 0. });
         w.entities[1].stats.shield = 0.;
         w.entities[0].item_stats.crystal = 25.;
         w.command(1, Command::Learn(AbilitySlot::B)).unwrap();

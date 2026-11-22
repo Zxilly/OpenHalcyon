@@ -11,13 +11,15 @@ fn sim_room(seed: u64) -> World {
     let mut w = World::new(seed, 6);
     w.use_six_human_roster().ok();
     for idx in 0..w.entities.len() {
-        let e = &mut w.entities[idx];
-        if e.kind == Kind::Hero {
-            e.gold = 50_000;
-            e.max_hp = 2000.;
-            e.hp = 2000.;
-            e.max_energy = 1000.;
-            e.energy = 1000.;
+        if w.entities[idx].kind == Kind::Hero {
+            w.entities.set_gold(idx, 50_000);
+            let mut v = w.entities.vitals(idx);
+            v.max_hp = 2000.;
+            v.hp = 2000.;
+            v.max_energy = 1000.;
+            v.energy = 1000.;
+            w.entities.set_vitals(idx, v);
+            let e = &mut w.entities[idx];
             e.stats.armor = 0.;
             e.stats.shield = 0.;
         }
@@ -35,9 +37,8 @@ fn aral_room(seed: u64) -> World {
     w.use_aral_lane().unwrap();
     enable_all_store(&mut w);
     for idx in 0..w.entities.len() {
-        let e = &mut w.entities[idx];
-        if e.kind == Kind::Hero {
-            e.gold = 50_000;
+        if w.entities[idx].kind == Kind::Hero {
+            w.entities.set_gold(idx, 50_000);
         }
     }
     w
@@ -45,9 +46,9 @@ fn aral_room(seed: u64) -> World {
 
 fn park_away_other_heroes(w: &mut World, active_ids: &[u32]) {
     for idx in 0..w.entities.len() {
-        let e = &mut w.entities[idx];
+        let e = &w.entities[idx];
         if e.kind == Kind::Hero && !active_ids.contains(&e.id) {
-            e.position = Position { x: 950., y: 950. };
+            w.entities.set_position(idx, Position { x: 950., y: 950. });
         }
     }
 }
@@ -66,26 +67,32 @@ fn fountain_of_renewal_team_missing_hp_hot_capacitor_amp_and_range() {
     enable_all_store(&mut w);
     park_away_other_heroes(&mut w, &[1, 3, 5]);
     // Put heroes 1, 3, 5 (all Team 0 -> even indices 0, 2, 4 in Validation)
-    let caster_pos = w.entities[0].position;
-    w.entities[2].position = Position {
-        x: caster_pos.x + 6.,
-        y: caster_pos.y,
-    };
-    w.entities[4].position = Position {
-        x: caster_pos.x + 25.,
-        y: caster_pos.y,
-    };
+    let caster_pos = w.entities.position(0);
+    w.entities.set_position(
+        2,
+        Position {
+            x: caster_pos.x + 6.,
+            y: caster_pos.y,
+        },
+    );
+    w.entities.set_position(
+        4,
+        Position {
+            x: caster_pos.x + 25.,
+            y: caster_pos.y,
+        },
+    );
 
     let fountain = w.purchase(1, BasicItem::FountainOfRenewal).unwrap().granted;
     w.purchase(1, BasicItem::CapacitorPlate).unwrap();
 
     // Missing 50% HP on caster (id=1, max 2400+450? update based on current max_hp).
-    let max0 = w.entities[0].max_hp;
-    let max2 = w.entities[2].max_hp;
-    let max4 = w.entities[4].max_hp;
-    w.entities[0].hp = max0 * 0.5;
-    w.entities[2].hp = max2 * 0.5;
-    w.entities[4].hp = max4 * 0.5;
+    let max0 = w.entities.max_hp(0);
+    let max2 = w.entities.max_hp(2);
+    let max4 = w.entities.max_hp(4);
+    w.entities.set_hp(0, max0 * 0.5);
+    w.entities.set_hp(2, max2 * 0.5);
+    w.entities.set_hp(4, max4 * 0.5);
     // Mark in-combat so Lifespring does not mask Fountain HoT.
     w.entities.item_runtime_or_insert(0).last_hero_combat_tick = Some(w.tick);
     w.entities.item_runtime_or_insert(2).last_hero_combat_tick = Some(w.tick);
@@ -120,10 +127,10 @@ fn fountain_of_renewal_team_missing_hp_hot_capacitor_amp_and_range() {
     );
 
     let events = step_ticks(&mut w, 75);
-    assert!(w.entities[0].hp > max0 * 0.65);
-    assert!(w.entities[2].hp > max2 * 0.65);
+    assert!(w.entities.hp(0) > max0 * 0.65);
+    assert!(w.entities.hp(2) > max2 * 0.65);
     // Hero 5 was out of 12m range and stayed at 50%.
-    assert!((w.entities[4].hp - max4 * 0.5).abs() < 1e-3);
+    assert!((w.entities.hp(4) - max4 * 0.5).abs() < 1e-3);
     assert!(events.iter().any(|e| matches!(
         e,
         Event::Heal {
@@ -139,15 +146,21 @@ fn crucible_and_aegis_barriers_cc_immunity_and_distinct_cooldowns() {
     let mut w = sim_room(2);
     enable_all_store(&mut w);
     park_away_other_heroes(&mut w, &[1, 3, 5]);
-    let p0 = w.entities[0].position;
-    w.entities[2].position = Position {
-        x: p0.x + 8.,
-        y: p0.y,
-    };
-    w.entities[4].position = Position {
-        x: p0.x + 20.,
-        y: p0.y,
-    };
+    let p0 = w.entities.position(0);
+    w.entities.set_position(
+        2,
+        Position {
+            x: p0.x + 8.,
+            y: p0.y,
+        },
+    );
+    w.entities.set_position(
+        4,
+        Position {
+            x: p0.x + 20.,
+            y: p0.y,
+        },
+    );
 
     let crucible = w.purchase(1, BasicItem::Crucible).unwrap().granted;
     w.command(
@@ -211,21 +224,28 @@ fn atlas_pauldron_delays_then_slows_attack_speed_and_reduces_wp_unless_blocked()
     let mut w = sim_room(3);
     enable_all_store(&mut w);
     park_away_other_heroes(&mut w, &[1, 2, 4]);
-    let p0 = w.entities[0].position;
-    w.entities[1].position = Position {
-        x: p0.x + 3.0,
-        y: p0.y,
-    };
-    w.entities[3].position = Position {
-        x: p0.x + 3.0,
-        y: p0.y,
-    };
+    let p0 = w.entities.position(0);
+    w.entities.set_position(
+        1,
+        Position {
+            x: p0.x + 3.0,
+            y: p0.y,
+        },
+    );
+    w.entities.set_position(
+        3,
+        Position {
+            x: p0.x + 3.0,
+            y: p0.y,
+        },
+    );
     // Give hero 4 active Reflex Block during detonation.
     w.entities.status_mut(3).reflex = Some(crate::heroes::native::reflex::Active {
         until: 40,
         barrier: 200.,
         effect: 0,
     });
+    w.entities.sync_shield_state(3, w.tick);
     w.entities[1].stats.weapon = 100.;
     let base_interval = w.basic_attack_interval(1, 0.);
 
@@ -249,7 +269,7 @@ fn atlas_pauldron_delays_then_slows_attack_speed_and_reduces_wp_unless_blocked()
 
     // WP damage from hero 2 is reduced by 30%.
     let mut events = Vec::new();
-    let hp_before = w.entities[0].hp;
+    let hp_before = w.entities.hp(0);
     w.hurt_basic(
         2,
         1,
@@ -258,7 +278,7 @@ fn atlas_pauldron_delays_then_slows_attack_speed_and_reduces_wp_unless_blocked()
         crate::ecs::score::DamageSchool::Weapon,
         &mut events,
     );
-    assert!((hp_before - w.entities[0].hp - 70.).abs() < 1e-3);
+    assert!((hp_before - w.entities.hp(0) - 70.).abs() < 1e-3);
 }
 
 #[test]
@@ -266,15 +286,21 @@ fn boots_actives_travel_passive_journey_combat_cd_war_treads_and_teleport_boots(
     let mut w = sim_room(4);
     enable_all_store(&mut w);
     park_away_other_heroes(&mut w, &[1, 2, 3, 5]);
-    let p0 = w.entities[0].position;
-    w.entities[2].position = Position {
-        x: p0.x + 5.,
-        y: p0.y,
-    };
-    w.entities[4].position = Position {
-        x: p0.x + 20.,
-        y: p0.y,
-    };
+    let p0 = w.entities.position(0);
+    w.entities.set_position(
+        2,
+        Position {
+            x: p0.x + 5.,
+            y: p0.y,
+        },
+    );
+    w.entities.set_position(
+        4,
+        Position {
+            x: p0.x + 20.,
+            y: p0.y,
+        },
+    );
 
     // Travel Boots: +0.3 base + +0.5 out-of-combat Travel passive.
     let travel = w.purchase(1, BasicItem::TravelBoots).unwrap().granted;
@@ -344,7 +370,7 @@ fn boots_actives_travel_passive_journey_combat_cd_war_treads_and_teleport_boots(
     )
     .unwrap();
     assert_eq!(w.entities[0].item_stats.sprint_ready, w.tick + 60 * TICK_HZ);
-    w.entities[1].position = p0;
+    w.entities.set_position(1, p0);
     w.hurt(
         1,
         0,
@@ -379,8 +405,8 @@ fn boots_actives_travel_passive_journey_combat_cd_war_treads_and_teleport_boots(
         .position(|e| e.team == 0 && e.kind == Kind::Tower)
         .unwrap();
     let tower_id = w.entities[tower_idx].id;
-    let tower_pos = w.entities[tower_idx].position;
-    w.entities[0].position = Position { x: p0.x, y: p0.y };
+    let tower_pos = w.entities.position(tower_idx);
+    w.entities.set_position(0, Position { x: p0.x, y: p0.y });
     w.command(
         1,
         Command::ActivateItem {
@@ -416,7 +442,7 @@ fn boots_actives_travel_passive_journey_combat_cd_war_treads_and_teleport_boots(
     )
     .unwrap();
     step_ticks(&mut w, 50);
-    assert_eq!(w.entities[0].position, tower_pos);
+    assert_eq!(w.entities.position(0), tower_pos);
     assert!(w.entities[0].item_stats.sprint_until > w.tick);
 }
 
@@ -425,19 +451,25 @@ fn capacitor_plate_protector_contract_and_rooks_decree() {
     let mut w = sim_room(5);
     enable_all_store(&mut w);
     park_away_other_heroes(&mut w, &[1, 2, 3]);
-    let p0 = w.entities[0].position;
-    w.entities[1].position = Position {
-        x: p0.x + 1.5,
-        y: p0.y,
-    };
-    w.entities[2].position = Position {
-        x: p0.x + 4.0,
-        y: p0.y,
-    };
+    let p0 = w.entities.position(0);
+    w.entities.set_position(
+        1,
+        Position {
+            x: p0.x + 1.5,
+            y: p0.y,
+        },
+    );
+    w.entities.set_position(
+        2,
+        Position {
+            x: p0.x + 4.0,
+            y: p0.y,
+        },
+    );
 
     w.purchase(1, BasicItem::ProtectorContract).unwrap();
     w.purchase(1, BasicItem::CapacitorPlate).unwrap();
-    w.entities[0].energy = 1000.;
+    w.entities.set_energy(0, 1000.);
     w.command(1, Command::Learn(AbilitySlot::A)).unwrap();
     w.command(
         1,
@@ -468,10 +500,13 @@ fn capacitor_plate_protector_contract_and_rooks_decree() {
     w.purchase(1, BasicItem::RooksDecree).unwrap();
     w.tick += 15 * TICK_HZ;
     *w.entities.cooldown_mut(0) = [0; 3];
-    w.entities[0].energy = 1000.;
-    let s2 = w.entities.status_mut(2);
-    s2.barrier = 0.;
-    s2.barrier_until = 0;
+    w.entities.set_energy(0, 1000.);
+    {
+        let s2 = w.entities.status_mut(2);
+        s2.barrier = 0.;
+        s2.barrier_until = 0;
+    }
+    w.entities.sync_shield_state(2, w.tick);
     w.command(
         1,
         Command::Cast {
@@ -498,11 +533,14 @@ fn shiversteel_and_dragonblood_contract_slows() {
     let mut w = sim_room(6);
     enable_all_store(&mut w);
     park_away_other_heroes(&mut w, &[1, 2]);
-    let p0 = w.entities[0].position;
-    w.entities[1].position = Position {
-        x: p0.x + 2.0,
-        y: p0.y,
-    };
+    let p0 = w.entities.position(0);
+    w.entities.set_position(
+        1,
+        Position {
+            x: p0.x + 2.0,
+            y: p0.y,
+        },
+    );
     w.entities[0].stats.range = 2.0; // Melee
 
     let dbc = w
@@ -570,12 +608,12 @@ fn shiversteel_and_dragonblood_contract_slows() {
 #[test]
 fn vision_items_flare_flaregun_contraption_pak_tuff_superscout_and_trap_damage() {
     let mut w = aral_room(7);
-    let p0 = w.entities[0].position;
+    let p0 = w.entities.position(0);
     let flare_spot = Position {
         x: p0.x + 5.,
         y: p0.y,
     };
-    w.entities[1].position = flare_spot;
+    w.entities.set_position(1, flare_spot);
 
     // ScoutPak (+1 max charge, -30s cooldown) + ScoutTuff (+1 hit, +30s lifespan) + SuperScout2000.
     let pak = w.purchase(1, BasicItem::ScoutPak).unwrap().granted;
@@ -599,7 +637,7 @@ fn vision_items_flare_flaregun_contraption_pak_tuff_superscout_and_trap_damage()
     let enemy_ids = [2u32, 4, 6];
     for &eid in &enemy_ids {
         let idx = w.index(eid).unwrap();
-        w.entities[idx].position = p0;
+        w.entities.set_position(idx, p0);
     }
     for hit in 0..8 {
         if hit == 3 || hit == 6 {
@@ -613,11 +651,13 @@ fn vision_items_flare_flaregun_contraption_pak_tuff_superscout_and_trap_damage()
         }
     }
     assert!(!w.vision_devices().any(|v| v.id == cam_id));
-    w.entities[1].position = w.layout.home(&w.entities[1]);
+    let e1 = &w.entities[1];
+    let e1_home = w.layout.home(e1.id, e1.team, e1.kind);
+    w.entities.set_position(1, e1_home);
 
     // Enemy buys ScoutTrap at base, walks to flare_spot, places it, and Hero 1 fires SuperScout2000 Flare.
     let trap = w.purchase(2, BasicItem::ScoutTrap).unwrap().granted;
-    w.entities[1].position = flare_spot;
+    w.entities.set_position(1, flare_spot);
     w.command(
         2,
         Command::DeployScoutTrap {
@@ -686,7 +726,7 @@ fn vision_items_flare_flaregun_contraption_pak_tuff_superscout_and_trap_damage()
     // Consumable Flare, FlareLoader, Flaregun, and ScoutTuff.
     let mut non_aral = sim_room(8);
     enable_all_store(&mut non_aral);
-    let np0 = non_aral.entities[0].position;
+    let np0 = non_aral.entities.position(0);
     let fl = non_aral.purchase(1, BasicItem::Flare).unwrap().granted;
     non_aral
         .command(
@@ -754,8 +794,12 @@ fn breaking_point_and_dragons_eye_stacking_decay_and_sale_cleanup() {
     let mut w = sim_room(9);
     enable_all_store(&mut w);
     park_away_other_heroes(&mut w, &[1, 2]);
-    w.entities[1].max_hp = 20_000.;
-    w.entities[1].hp = 20_000.;
+    {
+        let mut v = w.entities.vitals(1);
+        v.max_hp = 20_000.;
+        v.hp = 20_000.;
+        w.entities.set_vitals(1, v);
+    }
     w.entities[0].stats.range = 2.0; // Melee: 100 + 5*k per stack
 
     let bp = w.purchase(1, BasicItem::BreakingPoint).unwrap().granted;
@@ -831,13 +875,20 @@ fn aftershock_spellfire_frostburn_and_clockwork_ability_passives() {
     let mut w = sim_room(10);
     enable_all_store(&mut w);
     park_away_other_heroes(&mut w, &[1, 2]);
-    let p0 = w.entities[0].position;
-    w.entities[1].position = Position {
-        x: p0.x + 2.,
-        y: p0.y,
-    };
-    w.entities[1].max_hp = 2000.;
-    w.entities[1].hp = 2000.;
+    let p0 = w.entities.position(0);
+    w.entities.set_position(
+        1,
+        Position {
+            x: p0.x + 2.,
+            y: p0.y,
+        },
+    );
+    {
+        let mut v = w.entities.vitals(1);
+        v.max_hp = 2000.;
+        v.hp = 2000.;
+        w.entities.set_vitals(1, v);
+    }
 
     w.purchase(1, BasicItem::Aftershock).unwrap();
     w.purchase(1, BasicItem::Spellfire).unwrap();
@@ -850,7 +901,7 @@ fn aftershock_spellfire_frostburn_and_clockwork_ability_passives() {
     cds[1] = tick + 20 * TICK_HZ;
     cds[2] = tick + 20 * TICK_HZ;
     w.command(1, Command::Learn(AbilitySlot::A)).unwrap();
-    w.entities[0].hp = 1000.;
+    w.entities.set_hp(0, 1000.);
     w.command(
         1,
         Command::Cast {
@@ -883,8 +934,8 @@ fn aftershock_spellfire_frostburn_and_clockwork_ability_passives() {
     assert!(w.entities.cooldown(0)[1] <= w.tick + 18 * TICK_HZ);
 
     // Trigger Aftershock next basic: 10% target max HP (200 crystal damage) + 25% lifesteal (50 HP).
-    let hp_before = w.entities[1].hp;
-    let atk_before = w.entities[0].hp;
+    let hp_before = w.entities.hp(1);
+    let atk_before = w.entities.hp(0);
     w.basic_hit(
         1,
         0,
@@ -893,14 +944,14 @@ fn aftershock_spellfire_frostburn_and_clockwork_ability_passives() {
         crate::ecs::score::DamageSchool::Weapon,
         &mut Vec::new(),
     );
-    let delta_target = hp_before - w.entities[1].hp;
+    let delta_target = hp_before - w.entities.hp(1);
     assert!((delta_target - 200.).abs() < 1.0);
-    assert!(w.entities[0].hp > atk_before + 45.);
+    assert!(w.entities.hp(0) > atk_before + 45.);
 
     // Spellfire burn ticks over 3s.
-    let pre_burn = w.entities[1].hp;
+    let pre_burn = w.entities.hp(1);
     step_ticks(&mut w, 3 * TICK_HZ + 5);
-    assert!(w.entities[1].hp < pre_burn - 50.);
+    assert!(w.entities.hp(1) < pre_burn - 50.);
 
     // Verify Spellfire ignores lane minions.
     let minion = w.spawn_with_stats(1, Kind::Minion, w.stats[4], p0, false);
@@ -921,9 +972,13 @@ fn poisoned_shiv_eve_of_harvest_serpent_mask_mortal_wounds_and_pools() {
     let mut w = sim_room(11);
     enable_all_store(&mut w);
     park_away_other_heroes(&mut w, &[1, 2]);
-    w.entities[1].max_hp = 5000.;
-    w.entities[1].hp = 5000.;
-    w.entities[0].hp = 500.;
+    {
+        let mut v = w.entities.vitals(1);
+        v.max_hp = 5000.;
+        v.hp = 5000.;
+        w.entities.set_vitals(1, v);
+    }
+    w.entities.set_hp(0, 500.);
 
     // Poisoned Shiv: every 2nd hit (per items_full.json Hits_To_Proc=2.0) applies Mortal Wounds.
     let shiv = w.purchase(1, BasicItem::PoisonedShiv).unwrap().granted;
@@ -947,15 +1002,15 @@ fn poisoned_shiv_eve_of_harvest_serpent_mask_mortal_wounds_and_pools() {
     assert!(w.entities.item_runtime(1).unwrap().mortal_wounds_until > w.tick); // hit 2
 
     // Mortal Wounds cuts healing to 67%.
-    w.entities[1].hp = 1000.;
+    w.entities.set_hp(1, 1000.);
     w.heal(2, 1, 100., &mut Vec::new());
-    assert!((w.entities[1].hp - 1067.).abs() < 1e-2);
+    assert!((w.entities.hp(1) - 1067.).abs() < 1e-2);
 
     // Serpent Mask: 15% base + 25% pool (= 40% on first 400 HP dmg vs hero at lvl 1).
     w.tick += 5 * TICK_HZ;
     w.sell_item(1, shiv.instance).unwrap();
     let mask = w.purchase(1, BasicItem::SerpentMask).unwrap().granted;
-    w.entities[0].hp = 500.;
+    w.entities.set_hp(0, 500.);
     w.basic_hit(
         1,
         0,
@@ -964,13 +1019,13 @@ fn poisoned_shiv_eve_of_harvest_serpent_mask_mortal_wounds_and_pools() {
         crate::ecs::score::DamageSchool::Weapon,
         &mut Vec::new(),
     );
-    assert!((w.entities[0].hp - 540.).abs() < 1e-2);
+    assert!((w.entities.hp(0) - 540.).abs() < 1e-2);
     assert!((w.entities.item_runtime(0).unwrap().serpent_pool - 300.).abs() < 1e-2);
 
     // Eve of Harvest: 15% omni + 25% pool (= 40% on crystal ability dmg vs hero).
     w.sell_item(1, mask.instance).unwrap();
     w.purchase(1, BasicItem::EveOfHarvest).unwrap();
-    w.entities[0].hp = 500.;
+    w.entities.set_hp(0, 500.);
     w.hurt(
         1,
         0,
@@ -979,7 +1034,7 @@ fn poisoned_shiv_eve_of_harvest_serpent_mask_mortal_wounds_and_pools() {
         crate::ecs::score::DamageSchool::Crystal,
         &mut Vec::new(),
     );
-    assert!((w.entities[0].hp - 540.).abs() < 1e-2);
+    assert!((w.entities.hp(0) - 540.).abs() < 1e-2);
     assert!((w.entities.item_runtime(0).unwrap().eve_pool - 300.).abs() < 1e-2);
 }
 
@@ -993,7 +1048,7 @@ fn slumbering_husk_seraphic_shell_metal_jacket_and_warmail() {
     let husk = w.purchase(1, BasicItem::SlumberingHusk).unwrap().granted;
     w.entities[0].stats.armor = 0.;
     w.entities[0].stats.shield = 0.;
-    let max_hp = w.entities[0].max_hp;
+    let max_hp = w.entities.max_hp(0);
     w.hurt_basic(
         2,
         1,
@@ -1003,7 +1058,7 @@ fn slumbering_husk_seraphic_shell_metal_jacket_and_warmail() {
         &mut Vec::new(),
     );
     assert!(w.entities.item_runtime(0).unwrap().slumbering_fortify_until > w.tick);
-    let hp_mid = w.entities[0].hp;
+    let hp_mid = w.entities.hp(0);
     w.hurt_basic(
         2,
         1,
@@ -1012,7 +1067,7 @@ fn slumbering_husk_seraphic_shell_metal_jacket_and_warmail() {
         crate::ecs::score::DamageSchool::Weapon,
         &mut Vec::new(),
     );
-    assert!((hp_mid - w.entities[0].hp - 50.).abs() < 1e-3);
+    assert!((hp_mid - w.entities.hp(0) - 50.).abs() < 1e-3);
     w.tick += 4 * TICK_HZ; // Wait for Slumbering Husk fortify window (3s) to expire.
     w.sell_item(1, husk.instance).unwrap();
 
@@ -1021,7 +1076,7 @@ fn slumbering_husk_seraphic_shell_metal_jacket_and_warmail() {
     w.entities[0].stats.shield = 0.;
     w.entities[0].stats.armor = 0.;
     assert!(w.entities.status(0).blocks_debuffs(w.tick));
-    let before = w.entities[0].hp;
+    let before = w.entities.hp(0);
     w.hurt(
         2,
         1,
@@ -1030,7 +1085,7 @@ fn slumbering_husk_seraphic_shell_metal_jacket_and_warmail() {
         crate::ecs::score::DamageSchool::Crystal,
         &mut Vec::new(),
     );
-    assert_eq!(w.entities[0].hp, before); // Blocked!
+    assert_eq!(w.entities.hp(0), before); // Blocked!
     // Basic attack is NOT blocked by Celestial Shroud.
     w.hurt_basic(
         2,
@@ -1040,11 +1095,11 @@ fn slumbering_husk_seraphic_shell_metal_jacket_and_warmail() {
         crate::ecs::score::DamageSchool::Weapon,
         &mut Vec::new(),
     );
-    assert_eq!(w.entities[0].hp, before - 100.);
+    assert_eq!(w.entities.hp(0), before - 100.);
     // After 0.5s window (10 ticks), shield enters 35s cooldown.
     step_ticks(&mut w, 12);
     assert!(!w.entities.status(0).blocks_debuffs(w.tick));
-    let hp2 = w.entities[0].hp;
+    let hp2 = w.entities.hp(0);
     w.hurt(
         2,
         1,
@@ -1053,14 +1108,14 @@ fn slumbering_husk_seraphic_shell_metal_jacket_and_warmail() {
         crate::ecs::score::DamageSchool::Crystal,
         &mut Vec::new(),
     );
-    assert_eq!(w.entities[0].hp, hp2 - 200.);
+    assert_eq!(w.entities.hp(0), hp2 - 200.);
     w.sell_item(1, shroud.instance).unwrap();
 
     // Metal Jacket reduces BasicAttack by 15% and leaves abilities full damage.
     let jacket = w.purchase(1, BasicItem::MetalJacket).unwrap().granted;
     w.entities[0].stats.armor = 0.;
     w.entities[0].stats.shield = 0.;
-    let hp3 = w.entities[0].hp;
+    let hp3 = w.entities.hp(0);
     w.hurt_basic(
         2,
         1,
@@ -1069,8 +1124,8 @@ fn slumbering_husk_seraphic_shell_metal_jacket_and_warmail() {
         crate::ecs::score::DamageSchool::Weapon,
         &mut Vec::new(),
     );
-    assert!((hp3 - w.entities[0].hp - 85.).abs() < 1e-3);
-    let hp4 = w.entities[0].hp;
+    assert!((hp3 - w.entities.hp(0) - 85.).abs() < 1e-3);
+    let hp4 = w.entities.hp(0);
     w.hurt(
         2,
         1,
@@ -1079,7 +1134,7 @@ fn slumbering_husk_seraphic_shell_metal_jacket_and_warmail() {
         crate::ecs::score::DamageSchool::Crystal,
         &mut Vec::new(),
     );
-    assert!((hp4 - w.entities[0].hp - 100.).abs() < 1e-3);
+    assert!((hp4 - w.entities.hp(0) - 100.).abs() < 1e-3);
     w.sell_item(1, jacket.instance).unwrap();
 
     // Warmail grants Armor + Shield cleanly.
@@ -1095,18 +1150,25 @@ fn spellsword_stormcrown_banner_bonesaw_pulseweave_tornado_lifespring_and_minion
     let mut w = sim_room(13);
     enable_all_store(&mut w);
     park_away_other_heroes(&mut w, &[1, 2]);
-    let p0 = w.entities[0].position;
-    w.entities[1].position = Position {
-        x: p0.x + 1.5,
-        y: p0.y,
-    };
-    w.entities[1].max_hp = 5000.;
-    w.entities[1].hp = 5000.;
+    let p0 = w.entities.position(0);
+    w.entities.set_position(
+        1,
+        Position {
+            x: p0.x + 1.5,
+            y: p0.y,
+        },
+    );
+    {
+        let mut v = w.entities.vitals(1);
+        v.max_hp = 5000.;
+        v.hp = 5000.;
+        w.entities.set_vitals(1, v);
+    }
     w.entities[1].stats.armor = 100.;
 
     // Spellsword: +12 energy vs hero, +4 vs minion.
     let ss = w.purchase(1, BasicItem::Spellsword).unwrap().granted;
-    w.entities[0].energy = 100.;
+    w.entities.set_energy(0, 100.);
     w.basic_hit(
         1,
         0,
@@ -1115,7 +1177,7 @@ fn spellsword_stormcrown_banner_bonesaw_pulseweave_tornado_lifespring_and_minion
         crate::ecs::score::DamageSchool::Weapon,
         &mut Vec::new(),
     );
-    assert_eq!(w.entities[0].energy, 112.);
+    assert_eq!(w.entities.energy(0), 112.);
     let minion = w.spawn_with_stats(1, Kind::Minion, w.stats[4], p0, false);
     let m_idx = w.index(minion).unwrap();
     w.basic_hit(
@@ -1126,7 +1188,7 @@ fn spellsword_stormcrown_banner_bonesaw_pulseweave_tornado_lifespring_and_minion
         crate::ecs::score::DamageSchool::Weapon,
         &mut Vec::new(),
     );
-    assert_eq!(w.entities[0].energy, 116.);
+    assert_eq!(w.entities.energy(0), 116.);
     w.sell_item(1, ss.instance).unwrap();
 
     // StormguardBanner + Stormcrown (non-stacking, Stormcrown wins, 25% vs hero, 100% vs Neutral, cooldown key 0xdb161949).
@@ -1134,7 +1196,7 @@ fn spellsword_stormcrown_banner_bonesaw_pulseweave_tornado_lifespring_and_minion
     w.purchase(1, BasicItem::Stormcrown).unwrap(); // consumes banner or upgrades
     let _ = banner;
     let mut events = Vec::new();
-    let hp_before = w.entities[1].hp;
+    let hp_before = w.entities.hp(1);
     w.basic_hit(
         1,
         0,
@@ -1144,7 +1206,7 @@ fn spellsword_stormcrown_banner_bonesaw_pulseweave_tornado_lifespring_and_minion
         &mut events,
     );
     // Level 1 Stormcrown vs Hero: 500 * 0.25 = 125 true damage.
-    assert!((hp_before - w.entities[1].hp - 125.).abs() < 1e-2);
+    assert!((hp_before - w.entities.hp(1) - 125.).abs() < 1e-2);
     assert!(events.iter().any(|e| matches!(
         e,
         Event::ItemCooldownUpdated {
@@ -1157,8 +1219,12 @@ fn spellsword_stormcrown_banner_bonesaw_pulseweave_tornado_lifespring_and_minion
     w.tick += 6 * TICK_HZ;
     let neutral = w.spawn_with_stats(2, Kind::Neutral, w.stats[5], p0, false);
     let n_idx = w.index(neutral).unwrap();
-    w.entities[n_idx].max_hp = 3000.;
-    w.entities[n_idx].hp = 3000.;
+    {
+        let mut v = w.entities.vitals(n_idx);
+        v.max_hp = 3000.;
+        v.hp = 3000.;
+        w.entities.set_vitals(n_idx, v);
+    }
     w.basic_hit(
         1,
         0,
@@ -1167,7 +1233,7 @@ fn spellsword_stormcrown_banner_bonesaw_pulseweave_tornado_lifespring_and_minion
         crate::ecs::score::DamageSchool::Weapon,
         &mut Vec::new(),
     );
-    assert!((3000. - w.entities[n_idx].hp - 500.).abs() < 1e-2);
+    assert!((3000. - w.entities.hp(n_idx) - 500.).abs() < 1e-2);
 
     // Bonesaw shreds 10% armor/stack up to 5 stacks.
     w.purchase(1, BasicItem::Bonesaw).unwrap();
@@ -1209,11 +1275,11 @@ fn spellsword_stormcrown_banner_bonesaw_pulseweave_tornado_lifespring_and_minion
     w.purchase(1, BasicItem::Lifespring).unwrap();
     let pw = w.purchase(1, BasicItem::Pulseweave).unwrap().granted;
     w.tick += 10 * TICK_HZ;
-    let max0 = w.entities[0].max_hp;
-    w.entities[0].hp = max0 * 0.5;
-    let pre_regen = w.entities[0].hp;
+    let max0 = w.entities.max_hp(0);
+    w.entities.set_hp(0, max0 * 0.5);
+    let pre_regen = w.entities.hp(0);
     step_ticks(&mut w, TICK_HZ);
-    assert!(w.entities[0].hp > pre_regen);
+    assert!(w.entities.hp(0) > pre_regen);
 
     // Pulseweave burst on enemy hero hit: +2.0 MS for 3s then AoE burst + slow.
     w.hurt(
@@ -1240,9 +1306,9 @@ fn spellsword_stormcrown_banner_bonesaw_pulseweave_tornado_lifespring_and_minion
         ) >= 2.0
     );
     w.entities.status_mut(1).slow_until = 0;
-    let hp_pre_pw = w.entities[1].hp;
+    let hp_pre_pw = w.entities.hp(1);
     step_ticks(&mut w, 3 * TICK_HZ + 1);
-    assert!(w.entities[1].hp < hp_pre_pw - 20.);
+    assert!(w.entities.hp(1) < hp_pre_pw - 20.);
     assert!(w.entities.status(1).slow_until > w.tick);
     w.sell_item(1, pw.instance).unwrap();
 
@@ -1250,7 +1316,7 @@ fn spellsword_stormcrown_banner_bonesaw_pulseweave_tornado_lifespring_and_minion
     w.purchase(1, BasicItem::MinionsFoot).unwrap();
     assert!(w.entities.item_runtime(0).unwrap().minions_foot_ready);
     w.entities[0].stats.range = 6.0;
-    w.entities[0].order = Command::Attack(2);
+    w.entities.set_order(0, Command::Attack(2));
     let tick = w.tick;
     let clock = w.entities.combat_clock_mut(0);
     clock.winding = Some((tick, 2));
@@ -1263,11 +1329,14 @@ fn spellsword_stormcrown_banner_bonesaw_pulseweave_tornado_lifespring_and_minion
 fn state_digest_determinism_and_healing_flask_cooldown_event() {
     fn run_match(seed: u64) -> String {
         let mut w = aral_room(seed);
-        let p0 = w.entities[0].position;
-        w.entities[1].position = Position {
-            x: p0.x + 2.,
-            y: p0.y,
-        };
+        let p0 = w.entities.position(0);
+        w.entities.set_position(
+            1,
+            Position {
+                x: p0.x + 2.,
+                y: p0.y,
+            },
+        );
         let aegis = w.purchase(1, BasicItem::Aegis).unwrap().granted;
         w.purchase(1, BasicItem::Spellfire).unwrap();
         w.command(
@@ -1319,7 +1388,7 @@ fn catalog_loaded_rules_match_all_80_store_items_and_items_full() {
     // Every one of the 80 ordinary store items in catalog can be purchased & sold cleanly.
     w.shop.enable_all_store_for_test();
     for kind in crate::items::shop::Shop::all_kinds() {
-        w.entities[0].gold = 50_000;
+        w.entities.set_gold(0, 50_000);
         let resolved = BasicItem::from_template(kind.template()).unwrap();
         assert_eq!(resolved, kind);
         let receipt = w.purchase(1, resolved).unwrap();
@@ -1348,7 +1417,7 @@ fn catalog_loaded_rules_match_all_80_store_items_and_items_full() {
         let mut count = 0usize;
         for kind in crate::items::shop::Shop::all_kinds() {
             store_world.entities[0].inventory.clear();
-            store_world.entities[0].gold = 50_000;
+            store_world.entities.set_gold(0, 50_000);
             if let Ok(Some(receipt)) = store_world.try_purchase(1, kind) {
                 let sale = store_world.sell_item(1, receipt.granted.instance).unwrap();
                 assert!(sale.refund > 0);
@@ -1379,7 +1448,7 @@ fn all_80_store_items_buy_upgrade_sell_and_clear_stale_runtime() {
     for kind in crate::items::shop::Shop::all_kinds() {
         let tmpl = kind.template();
         assert_eq!(BasicItem::from_template(tmpl), Some(kind));
-        w.entities[0].gold = 50_000;
+        w.entities.set_gold(0, 50_000);
         let receipt = w.try_purchase(1, kind).unwrap().unwrap();
         assert_eq!(receipt.granted.kind, kind);
         assert_eq!(w.entities[0].inventory, [receipt.granted]);
@@ -1394,7 +1463,7 @@ fn all_80_store_items_buy_upgrade_sell_and_clear_stale_runtime() {
     let mut modes = World::new(23, 6);
     modes.use_six_human_roster().unwrap();
     modes.use_aral_lane().unwrap();
-    modes.entities[0].gold = 50_000;
+    modes.entities.set_gold(0, 50_000);
     assert!(modes.try_purchase(1, BasicItem::FlareLoader).is_err());
     assert!(modes.try_purchase(1, BasicItem::Stormcrown).is_ok());
 
@@ -1486,21 +1555,32 @@ fn ironguard_contract_ambient_regen_and_nearby_ally_kill_sustain_gold_share() {
     w.purchase(1, BasicItem::IronguardContract).unwrap();
 
     // Hero 1 (holder) and Hero 3 (allied killer) start injured with spent energy at same position.
-    let spot = w.entities[0].position;
-    w.entities[2].position = Position {
-        x: spot.x + 3.0,
-        y: spot.y,
-    };
-    w.entities[0].hp = 1000.;
-    w.entities[0].energy = 200.;
-    w.entities[2].hp = 1000.;
-    w.entities[2].energy = 200.;
-    let gold_holder_before = w.entities[0].gold;
+    let spot = w.entities.position(0);
+    w.entities.set_position(
+        2,
+        Position {
+            x: spot.x + 3.0,
+            y: spot.y,
+        },
+    );
+    {
+        let mut v = w.entities.vitals(0);
+        v.hp = 1000.;
+        v.energy = 200.;
+        w.entities.set_vitals(0, v);
+    }
+    {
+        let mut v = w.entities.vitals(2);
+        v.hp = 1000.;
+        v.energy = 200.;
+        w.entities.set_vitals(2, v);
+    }
+    let gold_holder_before = w.entities.gold(0);
 
     // 1 second of ambient regen increases Hero 1 HP & energy cleanly.
     step_ticks(&mut w, TICK_HZ);
-    assert!(w.entities[0].hp > 1000.);
-    assert!(w.entities[0].energy > 200.);
+    assert!(w.entities.hp(0) > 1000.);
+    assert!(w.entities.energy(0) > 200.);
 
     // Ally (Hero 3) kills an enemy jungle monster within 14m -> both gain 75 HP + 10 energy + holder gets 15g share.
     let neutral_id = w.spawn(
@@ -1514,11 +1594,11 @@ fn ironguard_contract_ambient_regen_and_nearby_ally_kill_sustain_gold_share() {
         false,
     );
     let neutral_idx = w.index(neutral_id).unwrap();
-    w.entities[neutral_idx].hp = 50.0;
-    let hp1_before = w.entities[0].hp;
-    let en1_before = w.entities[0].energy;
-    let hp3_before = w.entities[2].hp;
-    let en3_before = w.entities[2].energy;
+    w.entities.set_hp(neutral_idx, 50.0);
+    let hp1_before = w.entities.hp(0);
+    let en1_before = w.entities.energy(0);
+    let hp3_before = w.entities.hp(2);
+    let en3_before = w.entities.energy(2);
     let mut kill_events = Vec::new();
     w.hurt(
         w.entities[2].id,
@@ -1528,11 +1608,11 @@ fn ironguard_contract_ambient_regen_and_nearby_ally_kill_sustain_gold_share() {
         crate::ecs::score::DamageSchool::Weapon,
         &mut kill_events,
     );
-    assert!((w.entities[0].hp - (hp1_before + 75.0)).abs() < 1e-2);
-    assert!((w.entities[0].energy - (en1_before + 10.0)).abs() < 1e-2);
-    assert!((w.entities[2].hp - (hp3_before + 75.0)).abs() < 1e-2);
-    assert!((w.entities[2].energy - (en3_before + 10.0)).abs() < 1e-2);
-    assert_eq!(w.entities[0].gold, gold_holder_before + 15);
+    assert!((w.entities.hp(0) - (hp1_before + 75.0)).abs() < 1e-2);
+    assert!((w.entities.energy(0) - (en1_before + 10.0)).abs() < 1e-2);
+    assert!((w.entities.hp(2) - (hp3_before + 75.0)).abs() < 1e-2);
+    assert!((w.entities.energy(2) - (en3_before + 10.0)).abs() < 1e-2);
+    assert_eq!(w.entities.gold(0), gold_holder_before + 15);
     assert!(kill_events.iter().any(|e| matches!(
         e,
         Event::GoldAward { id, amount } if *id == w.entities[0].id && *amount == 15
@@ -1543,7 +1623,7 @@ fn ironguard_contract_ambient_regen_and_nearby_ally_kill_sustain_gold_share() {
 fn minion_candy_consumes_and_empowers_nearby_allied_minions_and_expires() {
     let mut w = sim_room(42);
     let candy = w.purchase(1, BasicItem::MinionCandy).unwrap().granted;
-    let p0 = w.entities[0].position;
+    let p0 = w.entities.position(0);
     let mid = w.spawn(
         0,
         Kind::Minion,
@@ -1602,16 +1682,16 @@ fn nullwave_gauntlet_silences_enemy_active_items_for_4s_and_deals_crystal_damage
     let mut w = sim_room(43);
     park_away_other_heroes(&mut w, &[1, 2]);
     let gaun = w.purchase(1, BasicItem::NullwaveGauntlet).unwrap().granted;
-    assert_eq!(w.entities[0].max_hp, 2400.0);
+    assert_eq!(w.entities.max_hp(0), 2400.0);
     assert!((w.entities[0].item_stats.cooldown - 0.15).abs() < 1e-5);
     assert!((w.entities[0].item_stats.energy_regen - 1.0).abs() < 1e-5);
 
     // Enemy hero 2 buys Crucible so they have an active item to be silenced.
     let enemy_crucible = w.purchase(2, BasicItem::Crucible).unwrap().granted;
     // Place both heroes in mid lane away from Team 0's base tower at x=12.
-    w.entities[0].position = Position { x: 25.0, y: 0.0 };
-    w.entities[1].position = Position { x: 33.0, y: 0.0 };
-    let hp_before = w.entities[1].hp;
+    w.entities.set_position(0, Position { x: 25.0, y: 0.0 });
+    w.entities.set_position(1, Position { x: 33.0, y: 0.0 });
+    let hp_before = w.entities.hp(1);
 
     w.command(
         1,
@@ -1635,14 +1715,14 @@ fn nullwave_gauntlet_silences_enemy_active_items_for_4s_and_deals_crystal_damage
 
     // Before EMP countdown finishes (~1.5s), item not yet silenced and damage not yet applied.
     step_ticks(&mut w, 10);
-    assert_eq!(w.entities[1].hp, hp_before);
+    assert_eq!(w.entities.hp(1), hp_before);
 
     // After projectile + 1.0s countdown (total <= 35 ticks), EMP explodes: deals crystal damage & 4s item silence.
     step_ticks(&mut w, 30);
     assert!(
-        w.entities[1].hp < hp_before - 200.0,
+        w.entities.hp(1) < hp_before - 200.0,
         "Nullwave EMP must deal 50 + 15% max HP crystal damage (remaining hp: {})",
-        w.entities[1].hp
+        w.entities.hp(1)
     );
     assert!(
         w.command(
@@ -1672,8 +1752,12 @@ fn nullwave_gauntlet_silences_enemy_active_items_for_4s_and_deals_crystal_damage
 fn halcyon_potion_consumes_grants_burst_and_hot_health_and_energy() {
     let mut w = sim_room(44);
     let potion = w.purchase(1, BasicItem::HalcyonPotion).unwrap().granted;
-    w.entities[0].hp = 1000.0;
-    w.entities[0].energy = 200.0;
+    {
+        let mut v = w.entities.vitals(0);
+        v.hp = 1000.0;
+        v.energy = 200.0;
+        w.entities.set_vitals(0, v);
+    }
 
     w.command(
         1,
@@ -1684,20 +1768,20 @@ fn halcyon_potion_consumes_grants_burst_and_hot_health_and_energy() {
     )
     .unwrap();
     assert!(w.entities[0].inventory.is_empty());
-    assert!((w.entities[0].hp - 1080.0).abs() < 1e-2);
-    assert!((w.entities[0].energy - 235.0).abs() < 1e-2);
+    assert!((w.entities.hp(0) - 1080.0).abs() < 1e-2);
+    assert!((w.entities.energy(0) - 235.0).abs() < 1e-2);
 
     // Over 8 seconds, HoT restores additional ~160 HP and ~80 Energy (+ base regen).
     step_ticks(&mut w, 8 * TICK_HZ);
     assert!(
-        w.entities[0].hp >= 1239.0,
+        w.entities.hp(0) >= 1239.0,
         "expected burst+HoT >= 240 HP (got {})",
-        w.entities[0].hp - 1000.0
+        w.entities.hp(0) - 1000.0
     );
     assert!(
-        w.entities[0].energy >= 314.0,
+        w.entities.energy(0) >= 314.0,
         "expected burst+HoT >= 115 Energy (got {})",
-        w.entities[0].energy - 200.0
+        w.entities.energy(0) - 200.0
     );
 }
 
@@ -1706,13 +1790,16 @@ fn warmail_passive_retaliates_on_cooldown_and_heals_holder() {
     let mut w = sim_room(45);
     park_away_other_heroes(&mut w, &[1, 2]);
     w.purchase(1, BasicItem::Warmail).unwrap();
-    w.entities[0].hp = 1500.0;
-    let p0 = w.entities[0].position;
-    w.entities[1].position = Position {
-        x: p0.x + 2.0,
-        y: p0.y,
-    };
-    let attacker_hp_before = w.entities[1].hp;
+    w.entities.set_hp(0, 1500.0);
+    let p0 = w.entities.position(0);
+    w.entities.set_position(
+        1,
+        Position {
+            x: p0.x + 2.0,
+            y: p0.y,
+        },
+    );
+    let attacker_hp_before = w.entities.hp(1);
     let mut events = Vec::new();
     w.hurt(
         2,
@@ -1723,11 +1810,11 @@ fn warmail_passive_retaliates_on_cooldown_and_heals_holder() {
         &mut events,
     );
     // Warmail deals 12% of attacker max_hp (240 <= 300 max) crystal damage & heals holder by 50% (120 HP).
-    assert!((w.entities[1].hp - (attacker_hp_before - 240.0)).abs() < 1e-2);
-    assert!((w.entities[0].hp - (1500.0 - 100.0 + 120.0)).abs() < 1e-2);
+    assert!((w.entities.hp(1) - (attacker_hp_before - 240.0)).abs() < 1e-2);
+    assert!((w.entities.hp(0) - (1500.0 - 100.0 + 120.0)).abs() < 1e-2);
 
     // Immediate follow-up hit within 1.5s cooldown does not trigger Warmail again.
-    let attacker_hp_mid = w.entities[1].hp;
+    let attacker_hp_mid = w.entities.hp(1);
     w.hurt(
         2,
         1,
@@ -1736,7 +1823,7 @@ fn warmail_passive_retaliates_on_cooldown_and_heals_holder() {
         crate::ecs::score::DamageSchool::Weapon,
         &mut events,
     );
-    assert_eq!(w.entities[1].hp, attacker_hp_mid);
+    assert_eq!(w.entities.hp(1), attacker_hp_mid);
 
     // After 1.5s (30 ticks), Warmail retaliation triggers again.
     w.tick += 3 * TICK_HZ / 2;
@@ -1748,5 +1835,5 @@ fn warmail_passive_retaliates_on_cooldown_and_heals_holder() {
         crate::ecs::score::DamageSchool::Weapon,
         &mut events,
     );
-    assert!(w.entities[1].hp < attacker_hp_mid - 200.0);
+    assert!(w.entities.hp(1) < attacker_hp_mid - 200.0);
 }

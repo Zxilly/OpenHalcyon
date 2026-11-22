@@ -102,7 +102,7 @@ mod tests {
                 world.use_six_human_roster().unwrap();
                 world.assign_teams(&[1, 1, 1, 0, 0, 0]).unwrap();
             }
-            world.entities[0].gold = 1000;
+            world.entities.set_gold(0, 1000);
             world.purchase(1, BasicItem::SixSins).unwrap();
             let msg = snapshot(&world).unwrap();
             let Fields::MatchStatistics(report) = msg.fields().unwrap() else {
@@ -134,7 +134,7 @@ mod tests {
         let mut world = World::new(17, 6);
         world.use_six_human_roster().unwrap();
         world.use_aral_lane().unwrap();
-        let point = world.entities[0].position;
+        let point = world.entities.position(0);
         let totem = halcyon_sim::AralStarter::VisionTotem.grant();
         let deploy = halcyon_sim::Command::DeployVisionTotem {
             instance: totem.instance,
@@ -157,7 +157,7 @@ mod tests {
                 2,
                 halcyon_sim::Command::DeployVisionTotem {
                     instance: totem.instance,
-                    point: world.entities[1].position,
+                    point: world.entities.position(1),
                 },
             )
             .unwrap();

@@ -11,15 +11,15 @@ use uuid::Uuid;
 fn arm_hero_for_fast_clear(world: &mut World) {
     for seat in 0..2 {
         let id = world.entities[seat].id;
-        world.entities[seat].gold = 50_000;
+        world.entities.set_gold(seat, 50_000);
         for _ in 0..4 {
             world.purchase(id, BasicItem::Sorrowblade).unwrap();
         }
         for _ in 0..2 {
             world.purchase(id, BasicItem::TyrantsMonocle).unwrap();
         }
-        world.entities[seat].max_hp = 50_000.;
-        world.entities[seat].hp = 50_000.;
+        world.entities.set_max_hp(seat, 50_000.);
+        world.entities.set_hp(seat, 50_000.);
     }
 }
 
@@ -184,12 +184,12 @@ async fn casual_5v5_ten_human_lifecycle_and_live_042c_camp_visibility() {
         let u = r
             .world
             .entities
-            .iter()
+            .iter_views()
             .find(|e| {
                 e.kind == halcyon_sim::Kind::Neutral
-                    && e.hp > 0.
+                    && e.hp() > 0.
                     && e.type_id == EntityTemplate::WeaponTreant.as_raw()
-                    && e.position.x < 0.
+                    && e.position().x < 0.
             })
             .unwrap();
         let actor = r
@@ -198,16 +198,17 @@ async fn casual_5v5_ten_human_lifecycle_and_live_042c_camp_visibility() {
             .into_iter()
             .find(|(_, k, p, _)| {
                 *k == halcyon_sim::CampKind5v5::WeaponTreant
-                    && ((p.x - u.position.x).powi(2) + (p.y - u.position.y).powi(2)).sqrt() < 5.0
+                    && ((p.x - u.position().x).powi(2) + (p.y - u.position().y).powi(2)).sqrt()
+                        < 5.0
             })
             .unwrap()
             .0;
-        (u.id, u.position, actor)
+        (u.id, u.position(), actor)
     };
     {
         let mut r = shared.lock().unwrap();
         arm_hero_for_fast_clear(&mut r.world);
-        r.world.entities[0].position = wp_pos;
+        r.world.entities.set_position(0, wp_pos);
         r.world.command(1, Command::Attack(wp_id)).unwrap();
     }
     for _ in 0..100 {
@@ -540,14 +541,14 @@ fn postgame_statistics_048d_populates_blackclaw_and_ghostwing_captures() {
     let gw_id = world.ghostwing_status().unwrap().0.unwrap();
     let gw_pos = world
         .entities
-        .iter()
+        .iter_views()
         .find(|e| e.id == gw_id)
         .unwrap()
-        .position;
-    world.entities[0].position = gw_pos;
-    world.entities[1].position = gw_pos;
-    world.entities[0].hp = 50_000.;
-    world.entities[1].hp = 50_000.;
+        .position();
+    world.entities.set_position(0, gw_pos);
+    world.entities.set_position(1, gw_pos);
+    world.entities.set_hp(0, 50_000.);
+    world.entities.set_hp(1, 50_000.);
     world.command(1, Command::Attack(gw_id)).unwrap();
     world.command(2, Command::Attack(gw_id)).unwrap();
     let mut captured_gw = false;
@@ -570,14 +571,14 @@ fn postgame_statistics_048d_populates_blackclaw_and_ghostwing_captures() {
     let bc_id = world.blackclaw_status().unwrap().0.unwrap();
     let bc_pos = world
         .entities
-        .iter()
+        .iter_views()
         .find(|e| e.id == bc_id)
         .unwrap()
-        .position;
-    world.entities[0].position = bc_pos;
-    world.entities[1].position = bc_pos;
-    world.entities[0].hp = 50_000.;
-    world.entities[1].hp = 50_000.;
+        .position();
+    world.entities.set_position(0, bc_pos);
+    world.entities.set_position(1, bc_pos);
+    world.entities.set_hp(0, 50_000.);
+    world.entities.set_hp(1, 50_000.);
     world.command(1, Command::Attack(bc_id)).unwrap();
     world.command(2, Command::Attack(bc_id)).unwrap();
     let mut captured_bc = false;
@@ -1185,28 +1186,32 @@ async fn wire_quick_buy_downgrade_ability_play_vo_and_pause_tutorial() {
     // DowngradeAbility (0x043B): refund 1 rank in Practice.
     {
         let mut r = shared.lock().unwrap();
-        r.world.entities[0].ability_ranks[0] = 2;
-        r.world.entities[0].skill_points = 0;
+        {
+            let mut ranks = r.world.entities.ability_ranks(0);
+            ranks[0] = 2;
+            r.world.entities.set_ability_ranks(0, ranks);
+        }
+        r.world.entities.set_skill_points(0, 0);
         let wire_actor = u32::from(crate::replication::messages::wire_id(
             r.world.entities[0].id,
         ));
         let dg = static_2words(Opcode::DowngradeAbility, wire_actor, 0);
         let ack = r.receive(0, 1, dg.clone()).unwrap();
         assert_eq!(ack.len(), 1);
-        assert_eq!(r.world.entities[0].ability_ranks[0], 1);
-        assert_eq!(r.world.entities[0].skill_points, 1);
+        assert_eq!(r.world.entities.ability_ranks(0)[0], 1);
+        assert_eq!(r.world.entities.skill_points(0), 1);
         r.receive(0, 1, dg.clone()).unwrap();
-        assert_eq!(r.world.entities[0].ability_ranks[0], 0);
-        assert_eq!(r.world.entities[0].skill_points, 2);
+        assert_eq!(r.world.entities.ability_ranks(0)[0], 0);
+        assert_eq!(r.world.entities.skill_points(0), 2);
         // Reject when already rank 0.
         assert!(r.receive(0, 1, dg).unwrap().is_empty());
-        assert_eq!(r.world.entities[0].skill_points, 2);
+        assert_eq!(r.world.entities.skill_points(0), 2);
     }
 
     // QuickBuyItem (0x0437): with 400g requesting Sorrowblade (3100g total), buys affordable WeaponBlade (300g).
     {
         let mut r = shared.lock().unwrap();
-        r.world.entities[0].gold = 400;
+        r.world.entities.set_gold(0, 400);
         r.world.entities[0].inventory.clear();
         let qb = static_1word(Opcode::QuickBuyItem, BasicItem::Sorrowblade.template());
         let ack = r.receive(0, 1, qb).unwrap();
@@ -1216,7 +1221,7 @@ async fn wire_quick_buy_downgrade_ability_play_vo_and_pause_tutorial() {
             r.world.entities[0].inventory[0].kind,
             BasicItem::WeaponBlade
         );
-        assert_eq!(r.world.entities[0].gold, 100);
+        assert_eq!(r.world.entities.gold(0), 100);
     }
 
     // 2. Casual 5v5 room: DowngradeAbility & PauseTutorial rejected; PlayVoiceOver rebroadcasts to ally + observer.
@@ -1254,7 +1259,11 @@ async fn wire_quick_buy_downgrade_ability_play_vo_and_pause_tutorial() {
     {
         let mut r = pvp.lock().unwrap();
         r.observers.get_mut(&pvp_obs).unwrap().live = Some(pvp_obs_tx);
-        r.world.entities[0].ability_ranks[0] = 2;
+        {
+            let mut ranks = r.world.entities.ability_ranks(0);
+            ranks[0] = 2;
+            r.world.entities.set_ability_ranks(0, ranks);
+        }
         let wire_actor = u32::from(crate::replication::messages::wire_id(
             r.world.entities[0].id,
         ));
@@ -1263,7 +1272,7 @@ async fn wire_quick_buy_downgrade_ability_play_vo_and_pause_tutorial() {
                 .unwrap()
                 .is_empty()
         );
-        assert_eq!(r.world.entities[0].ability_ranks[0], 2);
+        assert_eq!(r.world.entities.ability_ranks(0)[0], 2);
         assert!(
             r.receive(0, 1, static_1word(Opcode::PauseTutorial, 1))
                 .unwrap()

@@ -18,8 +18,10 @@ pub(crate) fn aral_lost_crystal(legacy_aral: bool, world: &World) -> Option<u32>
     }
     world
         .entities
-        .iter()
-        .find(|entity| entity.kind == Kind::Crystal && entity.team == 1 - winner && entity.hp <= 0.)
+        .iter_views()
+        .find(|entity| {
+            entity.kind == Kind::Crystal && entity.team == 1 - winner && entity.hp() <= 0.
+        })
         .map(|crystal| crystal.id)
 }
 
@@ -56,8 +58,8 @@ pub(crate) fn crystal_end(queue: &str, world: &World) -> Option<Message> {
     if winner > 1
         || !world
             .entities
-            .iter()
-            .any(|e| e.kind == Kind::Crystal && e.team == 1 - winner && e.hp <= 0.)
+            .iter_views()
+            .any(|e| e.kind == Kind::Crystal && e.team == 1 - winner && e.hp() <= 0.)
     {
         return None;
     }
@@ -100,11 +102,12 @@ mod tests {
             assert!(crystal_end("aral", &w).is_none());
             w.winner = Some(winner);
             assert!(crystal_end("casual_aral", &w).is_none());
-            let crystal = w
+            let crystal_idx = w
                 .entities
-                .find_mut(|e| e.kind == Kind::Crystal && e.team == 1 - winner)
+                .iter()
+                .position(|e| e.kind == Kind::Crystal && e.team == 1 - winner)
                 .unwrap();
-            crystal.hp = 0.;
+            w.entities.set_hp(crystal_idx, 0.);
             assert!(crystal_end("5v5_bots_solo", &w).is_some());
             assert!(crystal_end("5v5_practice", &w).is_none());
             assert!(crystal_end("5v5_pvp_casual", &w).is_some());

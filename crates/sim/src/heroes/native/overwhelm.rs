@@ -50,14 +50,14 @@ impl Overwhelm {
 }
 impl Room<'_> {
     pub(crate) fn overwhelm_reaches(&self, i: usize, point: Position) -> bool {
-        let e = &self.entities[i];
-        let Some(r) = e.ability_ranks[AbilitySlot::B as usize].checked_sub(1) else {
+        let Some(r) = self.entities.ability_ranks(i)[AbilitySlot::B as usize].checked_sub(1) else {
             return false;
         };
+        let pos = self.entities.position(i);
         self.abilities
             .overwhelm
             .as_ref()
-            .is_some_and(|rules| e.position.dist(point) <= rules.radius[usize::from(r)])
+            .is_some_and(|rules| pos.dist(point) <= rules.radius[usize::from(r)])
     }
     pub(crate) fn advance_overwhelm(&mut self, i: usize, events: &mut Vec<Event>) {
         let source = &self.entities[i];
@@ -70,17 +70,18 @@ impl Room<'_> {
         let (team, src, pos, pierce) = (
             source.team,
             source.id,
-            source.position,
+            self.entities.position(i),
             source.item_stats.shield_pierce,
         );
         self.entities.status_mut(i).captain_effects.arm().overwhelm = None;
         for j in 0..self.entities.len() {
             let e = &self.entities[j];
+            let e_pos = self.entities.position(j);
             if e.team == team
-                || e.hp <= 0.
+                || self.entities.hp(j) <= 0.
                 || !matches!(e.kind, Kind::Hero | Kind::Minion | Kind::Neutral)
-                || e.position.dist(pos) > charge.radius
-                || !self.state.layout.clear(pos, e.position)
+                || e_pos.dist(pos) > charge.radius
+                || !self.state.layout.clear(pos, e_pos)
             {
                 continue;
             }
@@ -89,9 +90,9 @@ impl Room<'_> {
             if !self.entities.status(j).blocks_movement_impairment(tick) {
                 let rt = self.entities.ability_runtime_mut(j);
                 rt.status.stun_until = rt.status.stun_until.max(tick + charge.stun_ticks);
-                rt.cast = None;
                 rt.status.channel = 0;
                 rt.status.channel_until = 0;
+                self.entities.take_cast(j, tick);
                 self.entities.combat_clock_mut(j).winding = None;
             }
             let damage = crate::items::shop::mitigated(charge.damage, shield, pierce);

@@ -21,7 +21,7 @@ async fn bulwark_release_reaches_a_registered_visible_opponent_and_registered_ob
     let shared = rooms.room(id).unwrap();
     let mut r = shared.lock().unwrap();
     r.world.entities[0].type_id = halcyon_data::EntityTemplate::Lyra.as_raw();
-    let mut caster = messages::spawn(&r.world.entities[0], &r.picks, None);
+    let mut caster = messages::spawn(r.world.entities.view(0), &r.picks, None);
     caster.body[745] = 16;
     let mut seats = Vec::new();
     for i in 0..4 {
@@ -95,9 +95,9 @@ async fn chill_winds_observers_need_declarations_for_each_referenced_actor() {
     let shared = rooms.room(id).unwrap();
     let mut room = shared.lock().unwrap();
     room.world.entities[0].type_id = halcyon_data::EntityTemplate::Reim.as_raw();
-    let mut caster = messages::spawn(&room.world.entities[0], &room.picks, None);
+    let mut caster = messages::spawn(room.world.entities.view(0), &room.picks, None);
     caster.body[745] = 16;
-    let mut target = messages::spawn(&room.world.entities[1], &room.picks, None);
+    let mut target = messages::spawn(room.world.entities.view(1), &room.picks, None);
     target.body[745] = 19;
 
     let mut viewers = Vec::new();
@@ -200,19 +200,19 @@ async fn delayed_aral_lifecycle_is_timed_and_bound_to_original_world_streams() {
     let minion = room
         .world
         .entities
-        .iter()
+        .iter_views()
         .find(|e| e.kind == Kind::Minion && e.team == 0)
         .unwrap()
         .id;
     let tower = room
         .world
         .entities
-        .iter()
+        .iter_views()
         .find(|e| e.kind == Kind::Tower)
         .unwrap()
         .id;
     room.visible[0].extend([1, 2, minion, tower]);
-    room.world.entities[1].hp = 0.;
+    room.world.entities.set_hp(1, 0.);
     room.world.entities.retain(|e| e.id != minion);
     let events = [
         Event::Death { id: 2, killer: 1 },
@@ -359,9 +359,13 @@ async fn aral_respawn_timer_respects_known_actors_and_authorized_observers() {
         });
         streams.push(rx);
     }
-    room.world.entities[0].position = Position { x: 0., y: 0. };
-    room.world.entities[1].position = Position { x: 3., y: 0. };
-    room.world.entities[1].hp = 0.1;
+    room.world
+        .entities
+        .set_position(0, Position { x: 0., y: 0. });
+    room.world
+        .entities
+        .set_position(1, Position { x: 3., y: 0. });
+    room.world.entities.set_hp(1, 0.1);
     room.world.command(1, Command::Attack(2)).unwrap();
     let events = (0..40)
         .find_map(|_| {
@@ -450,15 +454,15 @@ async fn aral_respawn_timer_respects_known_actors_and_authorized_observers() {
         while stream.try_recv().is_ok() {}
     }
     let mut teleported = None;
-    while room.world.entities[1].hp <= 0. {
+    while room.world.entities.hp(1) <= 0. {
         let events = room.world.step();
         if let Some(Event::RespawnApproach { home, .. }) = events
             .iter()
             .find(|e| matches!(e, Event::RespawnApproach { id: 2, .. }))
         {
             assert!(teleported.replace(room.world.tick).is_none());
-            assert_eq!(room.world.entities[1].hp, 0.);
-            assert_ne!(room.world.entities[1].position, *home);
+            assert_eq!(room.world.entities.hp(1), 0.);
+            assert_ne!(room.world.entities.position(1), *home);
             let expected = vec![
                 Message::actor_relocation(1501, [home.x, 1.5, home.y], 1),
                 Message::position(1501, home.x, home.y),
@@ -467,7 +471,7 @@ async fn aral_respawn_timer_respects_known_actors_and_authorized_observers() {
             assert_eq!(streams[1].try_recv().unwrap().into_records(), expected);
             assert!(streams[0].try_recv().is_err());
             assert_eq!(observer.try_recv().unwrap(), expected);
-            room.world.entities[0].position = *home;
+            room.world.entities.set_position(0, *home);
             room.scene_views[1] = Default::default();
             crate::modes::aral::death::publish_approaches(&mut room, &events);
             assert_eq!(streams[0].try_recv().unwrap().into_records(), expected);
@@ -505,7 +509,7 @@ async fn observer_respawn_and_purchase_emit_one_grant_and_actual_currency() {
         let mut r = shared.lock().unwrap();
         r.world.tick = 1;
         r.observers.get_mut(&grant).unwrap().live = Some(tx);
-        r.world.entities[1].gold = 300;
+        r.world.entities.set_gold(1, 300);
         let receipt = r
             .world
             .purchase(2, halcyon_sim::BasicItem::WeaponBlade)
@@ -766,7 +770,7 @@ async fn spectator_pause_speed_and_seek_are_isolated_from_live_simulation() {
     .expect("resumed spectator should catch up through buffered post-pause frames");
 
     // Gameplay/mutation packets on spectator socket are rejected without touching live World!
-    let pos_before = shared.lock().unwrap().world.entities[0].position;
+    let pos_before = shared.lock().unwrap().world.entities.position(0);
     wr.write_all(&cipher.encode(&Message::movement(88.0, 77.0)).unwrap())
         .await
         .unwrap();
@@ -777,6 +781,6 @@ async fn spectator_pause_speed_and_seek_are_isolated_from_live_simulation() {
     .await
     .unwrap();
     let r = shared.lock().unwrap();
-    assert_eq!(r.world.entities[0].position, pos_before);
+    assert_eq!(r.world.entities.position(0), pos_before);
     assert!(!r.tutorial_paused);
 }

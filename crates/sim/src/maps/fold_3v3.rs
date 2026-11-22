@@ -1,5 +1,4 @@
 use crate::Command;
-use crate::Entity;
 use crate::Event;
 use crate::Kind;
 use crate::Position;
@@ -518,12 +517,16 @@ impl Room<'_> {
         self.entities.retain(|actor| actor.kind == Kind::Hero);
         let units = FoldUnits::default();
         for idx in 0..self.entities.len() {
-            let hero = &mut self.entities[idx];
-            hero.position = self.state.layout.home(hero);
-            hero.gold = 600;
-            self.state.scores[(hero.id - 1) as usize]
+            let (id, team, kind) = {
+                let hero = &self.entities[idx];
+                (hero.id, hero.team, hero.kind)
+            };
+            let home = self.state.layout.home(id, team, kind);
+            self.entities.set_position(idx, home);
+            self.entities.set_gold(idx, 600);
+            self.state.scores[(id - 1) as usize]
                 .gold_income
-                .starting_balance = hero.gold;
+                .starting_balance = 600;
         }
         for team in 0..2 {
             let first = FIRST_STATIC_ACTOR + u32::from(team) * 8;
@@ -564,20 +567,21 @@ impl Room<'_> {
         (slot < 16 && matches!(kind, Kind::Crystal | Kind::Tower)).then_some(slot as u8)
     }
 
-    pub(crate) fn is_halcyon_fold_outer_tower(&self, actor: &Entity) -> bool {
+    pub(crate) fn is_halcyon_fold_outer_tower(&self, actor_idx: usize) -> bool {
+        let actor = &self.entities[actor_idx];
         actor.kind == Kind::Tower
             && matches!(self.layout, Layout::HalcyonFold { .. })
-            && actor.position == point(actor.team, 17.06, 1.93)
+            && self.entities.position(actor_idx) == point(actor.team, 17.06, 1.93)
     }
 
-    pub(crate) fn at_jungle_shop(&self, actor: &Entity) -> bool {
+    pub(crate) fn at_jungle_shop(&self, pos: Position) -> bool {
         let unlocked = self
             .state
             .halcyon_fold
             .as_ref()
             .is_some_and(|fold| fold.jungle_shop_unlocked(self.state.tick))
             || self.state.blitz.is_some();
-        unlocked && actor.position.dist(JUNGLE_SHOP_POS) <= JUNGLE_SHOP_RADIUS
+        unlocked && pos.dist(JUNGLE_SHOP_POS) <= JUNGLE_SHOP_RADIUS
     }
 
     /// Computes a full-map polyanya route across 3v3 Halcyon Fold / Blitz lane and jungle geometry,
@@ -610,14 +614,15 @@ impl Room<'_> {
         ) {
             return None;
         }
-        let hero = self.index(id).map(|i| &self.entities[i])?;
-        if hero.kind != Kind::Hero || hero.hp <= 0. || self.winner.is_some() {
+        let hero_idx = self.index(id)?;
+        let hero = &self.entities[hero_idx];
+        if hero.kind != Kind::Hero || self.entities.hp(hero_idx) <= 0. || self.winner.is_some() {
             return None;
         }
-        if self.at_jungle_shop(hero) {
+        if self.at_jungle_shop(self.entities.position(hero_idx)) {
             return Some(2016);
         }
-        if self.at_item_shop(hero) {
+        if self.at_item_shop(hero_idx) {
             return Some(if hero.team == 0 { 2000 } else { 2008 });
         }
         None
@@ -644,11 +649,15 @@ impl Room<'_> {
                 7 => units.rows[8],
                 _ => continue,
             };
-            let target = &mut self.entities[entity];
-            target.type_id = replacement.id;
-            target.stats = replacement;
-            target.max_hp = replacement.hp;
-            target.hp = replacement.hp;
+            {
+                let target = &mut self.entities[entity];
+                target.type_id = replacement.id;
+                target.stats = replacement;
+            }
+            let mut vitals = self.entities.vitals(entity);
+            vitals.max_hp = replacement.hp;
+            vitals.hp = replacement.hp;
+            self.entities.set_vitals(entity, vitals);
         }
     }
 
@@ -708,7 +717,8 @@ impl Room<'_> {
                             spec.anchor,
                             false,
                         );
-                        self.entities.last_mut().unwrap().level = level;
+                        let spawned_idx = self.entities.len() - 1;
+                        self.entities.set_level(spawned_idx, level);
                         slot.members.push(CampMember {
                             entity_id: id,
                             unit: spec.unit,
@@ -750,7 +760,8 @@ impl Room<'_> {
                     .owner
                     .unwrap_or(crate::maps::native_camps::NEUTRAL_TEAM);
                 let id = self.spawn_with_stats(team, Kind::Neutral, stats, mine.anchor, false);
-                self.entities.last_mut().unwrap().level = level;
+                let spawned_idx = self.entities.len() - 1;
+                self.entities.set_level(spawned_idx, level);
                 mine.entity_id = Some(id);
                 mine.last_combat_tick = tick;
                 events.push(Event::Spawn { id });
@@ -801,7 +812,8 @@ impl Room<'_> {
                 .owner
                 .unwrap_or(crate::maps::native_camps::NEUTRAL_TEAM);
             let id = self.spawn_with_stats(team, Kind::Neutral, stats, GOLD_MINE_POS, false);
-            self.entities.last_mut().unwrap().level = level;
+            let spawned_idx = self.entities.len() - 1;
+            self.entities.set_level(spawned_idx, level);
             fold.gold_mine.entity_id = Some(id);
             fold.gold_mine.last_combat_tick = tick;
             events.push(Event::Spawn { id });
@@ -820,8 +832,8 @@ impl Room<'_> {
             if let Some(gold_id) = fold.gold_mine.entity_id.take()
                 && let Some(idx) = self.index(gold_id)
             {
-                self.entities[idx].hp = 0.0;
-                self.entities[idx].order = Command::Stop;
+                self.entities.set_hp(idx, 0.0);
+                self.entities.set_order(idx, Command::Stop);
                 events.push(Event::Death {
                     id: gold_id,
                     killer: 0,
@@ -838,7 +850,8 @@ impl Room<'_> {
                     KRAKEN_POS,
                     false,
                 );
-                self.entities.last_mut().unwrap().level = level;
+                let spawned_idx = self.entities.len() - 1;
+                self.entities.set_level(spawned_idx, level);
                 fold.kraken = KrakenPhase::Jungle { entity_id: id };
                 events.push(Event::Spawn { id });
             }
@@ -855,7 +868,8 @@ impl Room<'_> {
                     KRAKEN_POS,
                     false,
                 );
-                self.entities.last_mut().unwrap().level = level;
+                let spawned_idx = self.entities.len() - 1;
+                self.entities.set_level(spawned_idx, level);
                 fold.kraken = KrakenPhase::Jungle { entity_id: id };
                 events.push(Event::Spawn { id });
             }
@@ -874,42 +888,45 @@ impl Room<'_> {
             return;
         };
         let tick = self.state.tick;
-        let actor = &self.entities[idx];
-        if actor.hp <= 0.0 {
+        let actor_pos = self.entities.position(idx);
+        let actor_hp = self.entities.hp(idx);
+        let actor_max_hp = self.entities.max_hp(idx);
+        let actor_order = self.entities.order(idx);
+        let actor_range = self.entities[idx].stats.range;
+        let actor_speed = self.entities[idx].stats.speed;
+        if actor_hp <= 0.0 {
             return;
         }
-        if actor.order != Command::Stop {
+        if actor_order != Command::Stop {
             *last_combat_tick = tick;
         }
-        let target_too_far = match actor.order {
+        let target_too_far = match actor_order {
             Command::Attack(target) => self.index(target).is_none_or(|j| {
-                let t = &self.entities[j];
-                t.hp <= 0.0 || t.position.dist(anchor) > CAMP_LEASH_RADIUS + actor.stats.range
+                self.entities.hp(j) <= 0.0
+                    || self.entities.position(j).dist(anchor) > CAMP_LEASH_RADIUS + actor_range
             }),
             _ => false,
         };
-        if actor.position.dist(anchor) > CAMP_LEASH_RADIUS || target_too_far {
-            let step = actor.stats.speed / TICK_HZ as f32;
-            let next = actor.position.advance(anchor, step);
+        if actor_pos.dist(anchor) > CAMP_LEASH_RADIUS || target_too_far {
+            let step = actor_speed / TICK_HZ as f32;
+            let next = actor_pos.advance(anchor, step);
             self.entities.combat_clock_mut(idx).winding = None;
-            let e = &mut self.entities[idx];
-            e.order = Command::Stop;
-            e.position = next;
-            e.hp = (e.hp + e.max_hp * 0.02).min(e.max_hp);
+            self.entities.set_order(idx, Command::Stop);
+            self.entities.set_position(idx, next);
+            self.entities
+                .set_hp(idx, (actor_hp + actor_max_hp * 0.02).min(actor_max_hp));
             return;
         }
-        if actor.order == Command::Stop {
-            if actor.position.dist(anchor) > 0.1 {
-                let step = actor.stats.speed / TICK_HZ as f32;
-                let next = actor.position.advance(anchor, step);
-                self.entities[idx].position = next;
+        if actor_order == Command::Stop {
+            if actor_pos.dist(anchor) > 0.1 {
+                let step = actor_speed / TICK_HZ as f32;
+                let next = actor_pos.advance(anchor, step);
+                self.entities.set_position(idx, next);
             }
-            if tick.saturating_sub(*last_combat_tick) >= 3 * TICK_HZ
-                && self.entities[idx].hp < self.entities[idx].max_hp
-            {
-                let heal = self.entities[idx].max_hp * 0.005;
-                let e = &mut self.entities[idx];
-                e.hp = (e.hp + heal).min(e.max_hp);
+            if tick.saturating_sub(*last_combat_tick) >= 3 * TICK_HZ && actor_hp < actor_max_hp {
+                let heal = actor_max_hp * 0.005;
+                self.entities
+                    .set_hp(idx, (actor_hp + heal).min(actor_max_hp));
             }
         }
     }
@@ -945,9 +962,9 @@ impl Room<'_> {
             if amount == 0 {
                 continue;
             }
-            let hero = &mut self.entities[seat];
-            hero.gold += amount;
-            let id = hero.id;
+            let cur_gold = self.entities.gold(seat);
+            self.entities.set_gold(seat, cur_gold + amount);
+            let id = self.entities[seat].id;
             self.state.scores[(id - 1) as usize]
                 .gold_income
                 .lane_proximity_awards += u64::from(amount);
@@ -969,7 +986,7 @@ impl Room<'_> {
         }
         let victim = &self.entities[victim_idx];
         let victim_id = victim.id;
-        let victim_pos = victim.position;
+        let victim_pos = self.entities.position(victim_idx);
         let bounty = victim
             .stats
             .physiology
@@ -998,7 +1015,8 @@ impl Room<'_> {
                 let _ = &mut stats;
                 let captured_id =
                     self.spawn_with_stats(killer_team, Kind::Minion, stats, KRAKEN_POS, false);
-                self.entities.last_mut().unwrap().level = level;
+                let spawned_idx = self.entities.len() - 1;
+                self.entities.set_level(spawned_idx, level);
                 fold.kraken = KrakenPhase::Captured {
                     entity_id: captured_id,
                     team: killer_team,
@@ -1122,8 +1140,8 @@ impl Room<'_> {
             let a = &self.entities[j];
             if a.team == team
                 && a.kind == Kind::Hero
-                && a.hp > 0.0
-                && (a.id == killer_id || a.position.dist(pos) <= 10.0)
+                && self.entities.hp(j) > 0.0
+                && (a.id == killer_id || self.entities.position(j).dist(pos) <= 10.0)
             {
                 allies[count] = j;
                 count += 1;
@@ -1156,37 +1174,43 @@ impl Room<'_> {
             return;
         }
         if let Some(k_idx) = self.index(killer_id) {
-            let killer = &mut self.entities[k_idx];
-            if killer.kind == Kind::Hero && killer.team == killer_team {
+            let (killer_kind, killer_team_val) = {
+                let killer = &self.entities[k_idx];
+                (killer.kind, killer.team)
+            };
+            if killer_kind == Kind::Hero && killer_team_val == killer_team {
                 if bounty > 0 {
-                    killer.gold += bounty;
-                    self.state.scores[(killer.id - 1) as usize]
+                    let cur_gold = self.entities.gold(k_idx);
+                    self.entities.set_gold(k_idx, cur_gold + bounty);
+                    self.state.scores[(killer_id - 1) as usize]
                         .gold_income
                         .last_hit_bounties += u64::from(bounty);
                     events.push(Event::GoldAward {
-                        id: killer.id,
+                        id: killer_id,
                         amount: bounty,
                     });
                 }
+                let k_hp = self.entities.hp(k_idx);
+                let k_max_hp = self.entities.max_hp(k_idx);
                 if let Some(unit) = treant
                     && matches!(unit, CampUnitKind::Treant | CampUnitKind::ElderTreant)
-                    && killer.hp > 0.0
+                    && k_hp > 0.0
                 {
                     let (flat, ratio) = if unit == CampUnitKind::ElderTreant {
                         (180.0, 0.20)
                     } else {
                         (120.0, 0.15)
                     };
-                    let heal = flat + (killer.max_hp - killer.hp).max(0.0) * ratio;
-                    let before = killer.hp;
-                    killer.hp = (killer.hp + heal).min(killer.max_hp);
-                    let gained = killer.hp - before;
+                    let heal = flat + (k_max_hp - k_hp).max(0.0) * ratio;
+                    let new_hp = (k_hp + heal).min(k_max_hp);
+                    let gained = new_hp - k_hp;
+                    self.entities.set_hp(k_idx, new_hp);
                     if gained > 0.0 {
                         events.push(Event::Heal {
-                            source: killer.id,
-                            target: killer.id,
+                            source: killer_id,
+                            target: killer_id,
                             amount: gained,
-                            hp: killer.hp,
+                            hp: new_hp,
                         });
                     }
                 }
@@ -1196,15 +1220,18 @@ impl Room<'_> {
         let ambient_gold = (bounty * 2) / 5;
         if ambient_gold > 0 {
             for j in 0..self.entities.len().min(6) {
-                let a = &mut self.entities[j];
-                if a.kind == Kind::Hero
-                    && a.team == killer_team
-                    && a.hp > 0.0
-                    && a.id != killer_id
-                    && a.position.dist(pos) <= 10.0
+                let (aid, a_kind, a_team) = {
+                    let a = &self.entities[j];
+                    (a.id, a.kind, a.team)
+                };
+                if a_kind == Kind::Hero
+                    && a_team == killer_team
+                    && self.entities.hp(j) > 0.0
+                    && aid != killer_id
+                    && self.entities.position(j).dist(pos) <= 10.0
                 {
-                    a.gold += ambient_gold;
-                    let aid = a.id;
+                    let cur_gold = self.entities.gold(j);
+                    self.entities.set_gold(j, cur_gold + ambient_gold);
                     self.state.scores[(aid - 1) as usize]
                         .gold_income
                         .lane_proximity_awards += u64::from(ambient_gold);
@@ -1239,12 +1266,10 @@ mod tests {
         let mut w = fold_world();
         w.use_halcyon_fold().unwrap();
         assert_eq!(w.entities.len(), 18);
-        let heroes: Vec<_> = w.entities.iter().take(6).collect();
-        assert!(
-            heroes
-                .iter()
-                .all(|h| h.kind == Kind::Hero && h.gold == 600 && h.level == 1)
-        );
+        assert!((0..6).all(|i| {
+            let p = w.entities.progression(i);
+            w.entities[i].kind == Kind::Hero && p.gold == 600 && p.level == 1
+        }));
         let mut slots: Vec<_> = w
             .entities
             .iter()
@@ -1260,8 +1285,8 @@ mod tests {
     fn jungle_shop_unlocks_at_4_minutes_and_allows_purchase() {
         let mut w = fold_world();
         w.use_catalog_store(halcyon_data::items::StoreSettings::HalcyonFold);
-        w.entities[0].position = JUNGLE_SHOP_POS;
-        w.entities[0].gold = 1000;
+        w.entities.set_position(0, JUNGLE_SHOP_POS);
+        w.entities.set_gold(0, 1000);
         assert_eq!(
             w.purchase(1, BasicItem::WeaponBlade),
             Err("outside base shop")
@@ -1269,7 +1294,7 @@ mod tests {
         w.tick = JUNGLE_SHOP_UNLOCK_TICK;
         assert!(w.halcyon_fold_state().unwrap().jungle_shop_unlocked(w.tick));
         assert!(w.purchase(1, BasicItem::WeaponBlade).is_ok());
-        assert_eq!(w.entities[0].gold, 700);
+        assert_eq!(w.entities.gold(0), 700);
     }
 
     #[test]
@@ -1287,43 +1312,49 @@ mod tests {
         assert_eq!(spawned_camps.len(), 12);
         let treant_id = w.halcyon_fold_state().unwrap().camps[0].members[0].entity_id;
         let t_idx = w.index(treant_id).unwrap();
-        let anchor = w.entities[t_idx].position;
+        let anchor = w.entities.position(t_idx);
 
         // Displace treant beyond leash radius and verify it drops aggro and pulls back.
-        w.entities[t_idx].position = Position {
-            x: anchor.x + CAMP_LEASH_RADIUS + 2.0,
-            y: anchor.y,
-        };
-        w.entities[t_idx].order = Command::Attack(1);
+        w.entities.set_position(
+            t_idx,
+            Position {
+                x: anchor.x + CAMP_LEASH_RADIUS + 2.0,
+                y: anchor.y,
+            },
+        );
+        w.entities.set_order(t_idx, Command::Attack(1));
         w.step();
         let t_idx = w.index(treant_id).unwrap();
-        assert_eq!(w.entities[t_idx].order, Command::Stop);
-        assert!(w.entities[t_idx].position.dist(anchor) < CAMP_LEASH_RADIUS + 2.0);
+        assert_eq!(w.entities.order(t_idx), Command::Stop);
+        assert!(w.entities.position(t_idx).dist(anchor) < CAMP_LEASH_RADIUS + 2.0);
 
         // Place hero 1 (team 0) as killer & hero 3 (team 0) nearby for ambient XP/gold.
-        let t_pos = w.entities[t_idx].position;
-        w.entities[0].position = t_pos;
-        w.entities[0].hp = 200.0;
-        w.entities[2].position = Position {
-            x: t_pos.x + 3.0,
-            y: t_pos.y,
-        };
-        let gold0_before = w.entities[0].gold;
-        let gold2_before = w.entities[2].gold;
-        let xp0_before = w.entities[0].xp;
-        let xp2_before = w.entities[2].xp;
+        let t_pos = w.entities.position(t_idx);
+        w.entities.set_position(0, t_pos);
+        w.entities.set_hp(0, 200.0);
+        w.entities.set_position(
+            2,
+            Position {
+                x: t_pos.x + 3.0,
+                y: t_pos.y,
+            },
+        );
+        let gold0_before = w.entities.gold(0);
+        let gold2_before = w.entities.gold(2);
+        let xp0_before = w.entities.xp(0);
+        let xp2_before = w.entities.xp(2);
 
         let mut ev = Vec::new();
         w.hurt(1, 0, t_idx, 5000.0, DamageSchool::True, &mut ev);
-        assert!(w.entities[0].hp > 200.0, "treant kill heals killer");
+        assert!(w.entities.hp(0) > 200.0, "treant kill heals killer");
         assert!(
             ev.iter()
                 .any(|e| matches!(e, Event::Heal { target: 1, .. }))
         );
-        assert_eq!(w.entities[0].gold - gold0_before, 80);
-        assert_eq!(w.entities[2].gold - gold2_before, 32);
-        assert!(w.entities[0].xp > xp0_before);
-        assert!(w.entities[2].xp > xp2_before);
+        assert_eq!(w.entities.gold(0) - gold0_before, 80);
+        assert_eq!(w.entities.gold(2) - gold2_before, 32);
+        assert!(w.entities.xp(0) > xp0_before);
+        assert!(w.entities.xp(2) > xp2_before);
         assert!(w.halcyon_fold_state().unwrap().camps[0].members.is_empty());
 
         let respawn_at = w.halcyon_fold_state().unwrap().camps[0]
@@ -1357,11 +1388,11 @@ mod tests {
         }
         assert!((w.halcyon_fold_state().unwrap().gold_mine.stored_gold - 100.0).abs() < 0.01);
 
-        let g_before: u32 = [0, 2, 4].iter().map(|&i| w.entities[i].gold).sum();
+        let g_before: u32 = [0, 2, 4].iter().map(|&i| w.entities.gold(i)).sum();
         let gm_idx = w.index(gm_id).unwrap();
         let mut ev = Vec::new();
         w.hurt(1, 0, gm_idx, 9000.0, DamageSchool::True, &mut ev);
-        let g_after: u32 = [0, 2, 4].iter().map(|&i| w.entities[i].gold).sum();
+        let g_after: u32 = [0, 2, 4].iter().map(|&i| w.entities.gold(i)).sum();
         assert_eq!(
             g_after - g_before,
             100,
@@ -1385,7 +1416,7 @@ mod tests {
                 .entity_id
                 .is_some()
         );
-        let g_cap_before: u32 = [0, 2, 4].iter().map(|&i| w.entities[i].gold).sum();
+        let g_cap_before: u32 = [0, 2, 4].iter().map(|&i| w.entities.gold(i)).sum();
         let mut saw_cap_capture = false;
         for _ in 0..(142 * TICK_HZ) {
             let step_ev = w.step();
@@ -1404,7 +1435,7 @@ mod tests {
             }
         }
         assert!(saw_cap_capture);
-        let g_cap_after: u32 = [0, 2, 4].iter().map(|&i| w.entities[i].gold).sum();
+        let g_cap_after: u32 = [0, 2, 4].iter().map(|&i| w.entities.gold(i)).sum();
         assert!(g_cap_after - g_cap_before >= 400);
 
         // Capture both Minion Mines for team 0 and compare team 0 vs team 1 wave minion stats.
@@ -1420,18 +1451,24 @@ mod tests {
         let elapsed_since_start = (w.tick - MINION_WAVE_START) % MINION_WAVE_INTERVAL;
         w.tick += MINION_WAVE_INTERVAL - elapsed_since_start - 1;
         let wave_ev = w.step();
-        let spawned_minions: Vec<_> = wave_ev
+        let spawned_minions: Vec<usize> = wave_ev
             .iter()
             .filter_map(|e| match e {
-                Event::Spawn { id } => w.index(*id).map(|idx| &w.entities[idx]),
+                Event::Spawn { id } => w.index(*id),
                 _ => None,
             })
-            .filter(|e| e.kind == Kind::Minion)
+            .filter(|&idx| w.entities[idx].kind == Kind::Minion)
             .collect();
-        let t0 = spawned_minions.iter().find(|e| e.team == 0).unwrap();
-        let t1 = spawned_minions.iter().find(|e| e.team == 1).unwrap();
-        assert!(t0.max_hp > t1.max_hp * 1.35);
-        assert!(t0.weapon_power() > t1.weapon_power() * 1.35);
+        let t0 = *spawned_minions
+            .iter()
+            .find(|&&i| w.entities[i].team == 0)
+            .unwrap();
+        let t1 = *spawned_minions
+            .iter()
+            .find(|&&i| w.entities[i].team == 1)
+            .unwrap();
+        assert!(w.entities.max_hp(t0) > w.entities.max_hp(t1) * 1.35);
+        assert!(w.entities[t0].weapon_power() > w.entities[t1].weapon_power() * 1.35);
     }
 
     #[test]
@@ -1521,34 +1558,40 @@ mod tests {
             for e in 0..room.entities.len() {
                 if room.entities[e].team == 1 && room.entities[e].kind == Kind::Tower {
                     if room.entities[e].id == outer_turret_id {
-                        room.entities[e].hp = 200.0;
+                        room.entities.set_hp(e, 200.0);
                     } else {
-                        room.entities[e].hp = 0.0;
+                        room.entities.set_hp(e, 0.0);
                     }
                 }
                 if room.entities[e].team == 1 && room.entities[e].kind == Kind::Crystal {
-                    room.entities[e].hp = 300.0;
+                    room.entities.set_hp(e, 300.0);
                 }
             }
         }
         // Position Kraken at mid-outer turret to break outer turret first, then crystal.
-        w.entities[cap_idx].position = Position { x: 16.0, y: 1.93 };
-        replay.entities[r_cap_idx].position = Position { x: 16.0, y: 1.93 };
+        w.entities
+            .set_position(cap_idx, Position { x: 16.0, y: 1.93 });
+        replay
+            .entities
+            .set_position(r_cap_idx, Position { x: 16.0, y: 1.93 });
         for _ in 0..40 {
             let a = w.step();
             let b = replay.step();
             assert_eq!(a, b);
             assert_eq!(w.state_digest(), replay.state_digest());
-            if w.entities[w.index(outer_turret_id).unwrap()].hp <= 0.0 {
+            if w.entities.hp(w.index(outer_turret_id).unwrap()) <= 0.0 {
                 break;
             }
         }
-        assert!(w.entities[w.index(outer_turret_id).unwrap()].hp <= 0.0);
+        assert!(w.entities.hp(w.index(outer_turret_id).unwrap()) <= 0.0);
 
         let cap_idx = w.index(kraken_cap).unwrap();
         let r_cap_idx = replay.index(r_kraken_cap).unwrap();
-        w.entities[cap_idx].position = Position { x: 74.5, y: 19.9 };
-        replay.entities[r_cap_idx].position = Position { x: 74.5, y: 19.9 };
+        w.entities
+            .set_position(cap_idx, Position { x: 74.5, y: 19.9 });
+        replay
+            .entities
+            .set_position(r_cap_idx, Position { x: 74.5, y: 19.9 });
         for _ in 0..40 {
             let a = w.step();
             let b = replay.step();
@@ -1581,10 +1624,10 @@ mod tests {
 
         // Move to A001 Jungle Shop after 4:00 unlock and buy WeaponBlade from Standard_3v3 store.
         w.tick = JUNGLE_SHOP_UNLOCK_TICK;
-        w.entities[0].position = JUNGLE_SHOP_POS;
-        w.entities[0].gold = 600;
+        w.entities.set_position(0, JUNGLE_SHOP_POS);
+        w.entities.set_gold(0, 600);
         w.purchase(1, BasicItem::WeaponBlade).unwrap();
-        assert_eq!(w.entities[0].gold, 300);
+        assert_eq!(w.entities.gold(0), 300);
 
         // Teleport Boots are 5v5-only, unavailable in ItemStore_Standard_3v3.
         assert_eq!(

@@ -18,10 +18,11 @@ pub use combat::native_learn::{
     known_native_learn_operand, native_learn_operand, native_learn_request,
 };
 pub use combat::{ATTACK_REVEAL_DURATION_BITS, ATTACK_REVEAL_TICKS, AbilitySlot, CastTarget};
-pub use ecs::actors::Actors;
+pub use ecs::actors::{ActorView, Actors, MutView};
 pub use ecs::components::{
-    ActorDeltaBatch, ActorIdentity, ActorLifecycle, ActorProgression, ActorReplicatedStats,
-    ActorTransform, ActorVitals,
+    ActorAttackTarget, ActorDeltaBatch, ActorIdentity, ActorLifecycle, ActorModeScore, ActorOrder,
+    ActorProgression, ActorReplicatedStats, ActorShieldState, ActorTransform, ActorVisibilityState,
+    ActorVitals,
 };
 pub use ecs::rules::{SOLO_CRYSTAL_START_INSTANCES, WorldRules};
 pub use ecs::score::{PlayerScore, TeamScore};

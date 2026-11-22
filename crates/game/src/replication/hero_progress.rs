@@ -1,16 +1,16 @@
 use halcyon_protocol::{AttributeChange, HeroSpawnBody, Message, ResourceChange};
-use halcyon_sim::{Entity, Event, Kind, World};
+use halcyon_sim::{ActorView, Event, Kind, World};
 
 use super::messages::{append_combat, wire_id};
 
 const RESOURCE_XP: u8 = 8;
 const ATTRIBUTE_XP_REQUIRED: u8 = 39;
 
-pub(crate) fn set_spawn(world: &World, body: &mut HeroSpawnBody, actor: &Entity) {
+pub(crate) fn set_spawn(world: &World, body: &mut HeroSpawnBody, actor: ActorView<'_>) {
     if actor.kind != Kind::Hero {
         return;
     }
-    let Some(required) = world.native_xp_required(actor.level) else {
+    let Some(required) = world.native_xp_required(actor.level()) else {
         return;
     };
     if let Some(score) = world.player_score(actor.id) {
@@ -19,12 +19,12 @@ pub(crate) fn set_spawn(world: &World, body: &mut HeroSpawnBody, actor: &Entity)
             + income.passive_awards
             + income.last_hit_bounties
             + income.lane_proximity_awards;
-        body.set_gold(actor.gold as f32, worth as f32)
+        body.set_gold(actor.gold() as f32, worth as f32)
             .expect("native full hero baseline");
     }
-    body.level = f32::from(actor.level);
-    body.skill_points = f32::from(actor.skill_points);
-    body.xp = actor.xp;
+    body.level = f32::from(actor.level());
+    body.skill_points = f32::from(actor.skill_points());
+    body.xp = actor.xp();
     body.xp_required = required;
     body.alt_stat_mask = 0;
     body.active_flag = HeroSpawnBody::ACTIVE_FLAG;
@@ -104,7 +104,7 @@ mod tests {
             } else {
                 world.use_solo_mid_lane().unwrap();
             }
-            let hero = &world.entities[0];
+            let hero = world.entities.view(0);
             let mut spawn = HeroSpawnBody::default();
             set_spawn(&world, &mut spawn, hero);
             let message = spawn.encode();
@@ -119,10 +119,10 @@ mod tests {
             assert_eq!(word(&message.body, 326), 0);
             assert_eq!(word(&message.body, 705), 1);
 
-            let mut spent = hero.clone();
-            spent.skill_points = 0;
+            world.entities.set_skill_points(0, 0);
+            let spent = world.entities.view(0);
             let mut spent_spawn = HeroSpawnBody::default();
-            set_spawn(&world, &mut spent_spawn, &spent);
+            set_spawn(&world, &mut spent_spawn, spent);
             let spent_message = spent_spawn.encode();
             assert_eq!(
                 word(&spent_message.body, SPAWN_SKILL_POINTS_OFFSET),
@@ -137,11 +137,11 @@ mod tests {
         let mut world = World::new(11, 1);
         world.use_solo_mid_lane().unwrap();
         let hero_id = world.entities[0].id;
-        assert_eq!(world.entities[0].level, 1);
-        assert_eq!(world.entities[0].skill_points, 1);
+        assert_eq!(world.entities.level(0), 1);
+        assert_eq!(world.entities.skill_points(0), 1);
 
         let mut spawn_body = HeroSpawnBody::default();
-        set_spawn(&world, &mut spawn_body, &world.entities[0]);
+        set_spawn(&world, &mut spawn_body, world.entities.view(0));
         let spawn = spawn_body.encode();
         assert_eq!(
             word(&spawn.body, SPAWN_SKILL_POINTS_OFFSET),
@@ -156,10 +156,10 @@ mod tests {
             )
             .unwrap();
         let _ = world.step();
-        assert_eq!(world.entities[0].skill_points, 0);
+        assert_eq!(world.entities.skill_points(0), 0);
 
         let mut after_body = HeroSpawnBody::default();
-        set_spawn(&world, &mut after_body, &world.entities[0]);
+        set_spawn(&world, &mut after_body, world.entities.view(0));
         let after_learn = after_body.encode();
         assert_eq!(
             word(&after_learn.body, SPAWN_SKILL_POINTS_OFFSET),
@@ -185,8 +185,8 @@ mod tests {
         let shared = rooms.room(id).unwrap();
         let mut room = shared.lock().unwrap();
         room.world.use_solo_mid_lane().unwrap();
-        room.world.entities[0].level = 2;
-        room.world.entities[0].xp = 0.18;
+        room.world.entities.set_level(0, 2);
+        room.world.entities.set_xp(0, 0.18);
         room.seats[0].control_world = true;
         let (tx, mut rx) = mpsc::channel(8);
         room.seats[0].peers[1] = Some(Peer {
@@ -225,7 +225,7 @@ mod tests {
                 | crate::wire_opcode::ModifyActorAttribute
         ) && target(m)));
 
-        room.world.entities[0].level = 3;
+        room.world.entities.set_level(0, 3);
         room.replicate(&[
             Event::XpGain { id: 1, amount: 90. },
             Event::Level { id: 1, level: 3 },

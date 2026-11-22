@@ -61,7 +61,11 @@ pub(crate) fn populate_world_header(batch: &mut [Message], entity: &Entity, pick
 pub(crate) fn solo_rejoin_batch(room: &Room, seat: usize) -> Batch {
     let mut records: Batch = scene::players(room).collect();
     let mut settings = messages::world_settings(seat, &room.queue);
-    populate_world_settings(&mut settings, &room.world.entities[seat], &room.picks[seat]);
+    populate_world_settings(
+        &mut settings,
+        &room.world.entities.view(seat),
+        &room.picks[seat],
+    );
     records.push(settings);
     records.push(Message::known(
         Opcode::DraftTransitionToLoading,

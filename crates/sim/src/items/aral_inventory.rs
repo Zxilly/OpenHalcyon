@@ -143,7 +143,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [457, 526]
         );
-        world.entities[0].gold = 20_000;
+        world.entities.set_gold(0, 20_000);
         let crystal = world.purchase(1, CrystalBit).unwrap().granted;
         let swift = world.purchase(1, SwiftShooter).unwrap().granted;
         let boots = world.purchase(1, SprintBoots).unwrap().granted;

@@ -44,10 +44,11 @@ impl Room<'_> {
         let state = &mut *self.state;
         let rules = state.abilities.twister.as_ref().unwrap();
         let e = &self.entities[i];
-        let goal = e.position.advance(point, rules.distance[r]);
+        let pos = self.entities.position(i);
+        let goal = pos.advance(point, rules.distance[r]);
         let aral = matches!(state.layout, Layout::Aral { .. });
         let distance = if aral {
-            e.position.dist(goal)
+            pos.dist(goal)
         } else {
             rules.distance[r]
         };
@@ -80,10 +81,10 @@ impl crate::combat::persistent_spells::TimedSpell for Dash {
         };
         let e = &world.entities[i];
         let s = world.entities.status(i);
-        if e.hp <= 0. || s.stun_until > world.tick || s.root_until > world.tick {
+        if world.entities.hp(i) <= 0. || s.stun_until > world.tick || s.root_until > world.tick {
             return false;
         }
-        let start = e.position;
+        let start = world.entities.position(i);
         let next = start.advance(self.goal, self.step);
         if !world.spell_motion_clear(start, next) || world.bulwark_blocks_leap(i, next) {
             return false;
@@ -99,16 +100,17 @@ impl crate::combat::persistent_spells::TimedSpell for Dash {
         world.place_spell_actor(i, next, events);
         for j in 0..world.entities.len() {
             let target = &world.entities[j];
-            if target.hp <= 0.
+            let target_pos = world.entities.position(j);
+            if world.entities.hp(j) <= 0.
                 || target.team == self.team
                 || !matches!(target.kind, Kind::Hero | Kind::Minion | Kind::Neutral)
                 || self.hit.contains(&target.id)
             {
                 continue;
             }
-            if crate::combat::line_distance(target.position, start, next)
+            if crate::combat::line_distance(target_pos, start, next)
                 > radius + target.stats.physiology.map_or(0., |p| p.collision_radius)
-                || !world.spell_motion_clear(next, target.position)
+                || !world.spell_motion_clear(next, target_pos)
             {
                 continue;
             }
@@ -143,28 +145,32 @@ mod tests {
         w.select_hero(0, "Karas", data).unwrap();
         w.use_aral_lane().unwrap();
         for idx in 0..w.entities.len().min(6) {
-            let e = &mut w.entities[idx];
-            e.position = Position {
-                x: 25. + idx as f32,
-                y: 0.,
-            };
-            e.hp = 1000.;
-            e.max_hp = 1000.;
-            e.stats.shield = 0.;
+            w.entities.set_position(
+                idx,
+                Position {
+                    x: 25. + idx as f32,
+                    y: 0.,
+                },
+            );
+            let mut vitals = w.entities.vitals(idx);
+            vitals.hp = 1000.;
+            vitals.max_hp = 1000.;
+            w.entities.set_vitals(idx, vitals);
+            w.entities[idx].stats.shield = 0.;
         }
-        w.entities[0].position = Position::default();
-        w.entities[1].position = Position { x: 2., y: 0. };
-        w.entities[3].position = Position { x: 7., y: 0. };
-        w.entities[5].position = Position { x: 7., y: 1.95 };
-        w.entities[0].energy = 200.;
-        w.entities[0].skill_points = 1;
+        w.entities.set_position(0, Position::default());
+        w.entities.set_position(1, Position { x: 2., y: 0. });
+        w.entities.set_position(3, Position { x: 7., y: 0. });
+        w.entities.set_position(5, Position { x: 7., y: 1.95 });
+        w.entities.set_energy(0, 200.);
+        w.entities.set_skill_points(0, 1);
         w.command(1, Command::Learn(AbilitySlot::B)).unwrap();
         let p = Position { x: 7., y: 0. };
         let cmd = |p| Command::Cast {
             slot: AbilitySlot::B,
             target: CastTarget::Point(p),
         };
-        assert_eq!(w.decide(0), cmd(w.entities[1].position));
+        assert_eq!(w.decide(0), cmd(w.entities.position(1)));
         assert!(w.command(1, cmd(Position { x: 7.1, y: 0. })).is_err());
         w.command(1, cmd(p)).unwrap();
         let mut ev = Vec::new();
@@ -175,11 +181,11 @@ mod tests {
             w.advance_spell_family::<Dash>(&mut ev);
         }
         assert_eq!(ev.iter().filter(|e| matches!(e,Event::TwisterDash{source:1,goal,speed} if *goal==p && (*speed-21.875).abs()<0.001)).count(),1);
-        assert_eq!(w.entities[0].position, p);
-        assert_eq!(w.entities[0].energy, 140.);
-        assert_eq!(w.entities[1].hp, 900.);
-        assert_eq!(w.entities[3].hp, 900.);
-        assert_eq!(w.entities[5].hp, 1000.);
+        assert_eq!(w.entities.position(0), p);
+        assert_eq!(w.entities.energy(0), 140.);
+        assert_eq!(w.entities.hp(1), 900.);
+        assert_eq!(w.entities.hp(3), 900.);
+        assert_eq!(w.entities.hp(5), 1000.);
         assert!(w.entities.spells::<Dash>().next().is_none());
     }
 }

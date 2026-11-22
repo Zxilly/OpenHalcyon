@@ -1,5 +1,4 @@
 //! Repeated directed destinations on Solo's two mid lanes before units diverge in combat.
-use crate::Entity;
 use crate::Position;
 
 // Distance from origin and absolute Z. Team zero travels from negative X.
@@ -40,14 +39,19 @@ fn waypoint(team: u8, index: usize) -> Option<Position> {
 
 use crate::ecs::components::ActorNavigation;
 
-pub(crate) fn march(actor: &Entity, nav: &mut ActorNavigation, fallback: Position) -> Position {
+pub(crate) fn march(
+    team: u8,
+    position: Position,
+    nav: &mut ActorNavigation,
+    fallback: Position,
+) -> Position {
     // Each marker is retired once. Pursuit can advance a unit past several
     // markers; resuming its march must never take it back to a retired one.
-    while let Some(goal) = waypoint(actor.team, usize::from(nav.solo_route_index)) {
-        let ahead = if actor.team == 0 {
-            goal.x > actor.position.x
+    while let Some(goal) = waypoint(team, usize::from(nav.solo_route_index)) {
+        let ahead = if team == 0 {
+            goal.x > position.x
         } else {
-            goal.x < actor.position.x
+            goal.x < position.x
         };
         if ahead {
             return goal;
@@ -80,7 +84,7 @@ mod tests {
                 }
                 if let Some((p, None)) = first[team]
                     .and_then(|id| w.index(id))
-                    .and_then(|i| w.entities[i].lane_step())
+                    .and_then(|i| w.entities.lane_step(i))
                 {
                     let b = (p.x.to_bits(), p.y.to_bits());
                     if observed[team].last() != Some(&b) {
@@ -114,38 +118,36 @@ mod tests {
         let i = w.index(first[0].unwrap()).unwrap();
         let enemy = w.entities[1].id;
         let close = Position { x: -55., y: 1. };
-        w.entities[1].position = close;
+        w.entities.set_position(1, close);
         assert_eq!(w.decide(i), Command::Attack(enemy));
-        w.entities[i].order = Command::Attack(enemy);
+        w.entities.set_order(i, Command::Attack(enemy));
         let budget = w.nav_budget;
         w.walk(i, close, &mut Vec::new());
         assert_eq!(w.nav_budget, budget);
-        assert_eq!(w.entities[i].lane_step(), Some((close, Some(enemy))));
+        assert_eq!(w.entities.lane_step(i), Some((close, Some(enemy))));
         let fallback = w.layout.objective(1);
-        w.entities[i].position = Position { x: 0., y: 0. };
+        w.entities.set_position(i, Position { x: 0., y: 0. });
         {
-            let (actor, nav) = w
-                .entities
-                .components_mut::<(&Entity, &mut ActorNavigation)>(i)
-                .unwrap();
-            assert_eq!(march(actor, nav.into_inner(), fallback), fallback);
+            let team = w.entities[i].team;
+            let pos = w.entities.position(i);
+            let nav = w.entities.navigation_mut(i);
+            assert_eq!(march(team, pos, nav, fallback), fallback);
         }
-        w.entities[i].position = Position { x: -70., y: 0. };
+        w.entities.set_position(i, Position { x: -70., y: 0. });
         {
-            let (actor, nav) = w
-                .entities
-                .components_mut::<(&Entity, &mut ActorNavigation)>(i)
-                .unwrap();
-            assert_eq!(march(actor, nav.into_inner(), fallback), fallback);
+            let team = w.entities[i].team;
+            let pos = w.entities.position(i);
+            let nav = w.entities.navigation_mut(i);
+            assert_eq!(march(team, pos, nav, fallback), fallback);
         }
         assert_eq!(w.entities.navigation(i).solo_route_index, 16);
         let away = w.index(first[1].unwrap()).unwrap();
-        w.entities[away].position = Position { x: -7., y: 0. };
+        w.entities.set_position(away, Position { x: -7., y: 0. });
         let away_goal = w.layout.objective(0);
-        w.entities[away].order = Command::MoveTo(away_goal);
+        w.entities.set_order(away, Command::MoveTo(away_goal));
         w.walk(away, away_goal, &mut Vec::new());
         assert_eq!(w.entities.navigation(away).solo_route_index, 19);
-        assert_eq!(w.entities[away].lane_step(), Some((away_goal, None)));
+        assert_eq!(w.entities.lane_step(away), Some((away_goal, None)));
         assert_eq!(w.nav_budget, budget);
     }
 }

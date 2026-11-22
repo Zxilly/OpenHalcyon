@@ -4,7 +4,7 @@ use super::*;
 fn declaration_preserves_hero_and_live_minion_indices_across_scenes() {
     let mut world = halcyon_sim::World::new(7, 1);
     let mut slots = ActorSlots::from_roster(&world.entities);
-    for entity in world.entities.iter().take(10) {
+    for entity in world.entities.iter_views().take(10) {
         let hero = slots.declaration(&world, entity, &[], None).unwrap();
         assert_eq!(hero.opcode, crate::wire_opcode::HeroSpawn);
         let expected = [14, 19, 15, 20, 16, 21, 17, 22, 18, 23];
@@ -15,7 +15,7 @@ fn declaration_preserves_hero_and_live_minion_indices_across_scenes() {
     }
     let indices: Vec<_> = world
         .entities
-        .iter()
+        .iter_views()
         .filter(|entity| entity.kind == Kind::Minion)
         .map(|entity| {
             let spawn = slots.declaration(&world, entity, &[], None).unwrap();
@@ -26,8 +26,8 @@ fn declaration_preserves_hero_and_live_minion_indices_across_scenes() {
             assert_eq!(spawn.body[117], 0);
             assert_eq!(spawn.body[120], [1, 4][entity.team as usize]);
             assert_eq!(spawn.body[121], entity.team + 1);
-            assert_eq!(spawn.body[36..40], entity.hp.to_be_bytes());
-            assert_eq!(spawn.body[40..44], entity.max_hp.to_be_bytes());
+            assert_eq!(spawn.body[36..40], entity.hp().to_be_bytes());
+            assert_eq!(spawn.body[40..44], entity.max_hp().to_be_bytes());
             (entity.id, spawn.body[116])
         })
         .collect();
@@ -35,16 +35,19 @@ fn declaration_preserves_hero_and_live_minion_indices_across_scenes() {
     let [(dead, released), (living, stable), ..] = indices.as_slice() else {
         panic!()
     };
-    world.entities.find_mut(|e| e.id == *dead).unwrap().hp = 0.0;
+    world
+        .entities
+        .set_hp(world.entities.gameplay_index(*dead).unwrap(), 0.0);
     let index = world.entities.iter().position(|e| e.id == *living).unwrap();
-    let living = &mut world.entities[index];
-    living.hp -= 25.0;
-    let living = living.clone();
+    world
+        .entities
+        .set_hp(index, world.entities.hp(index) - 25.0);
+    let living = world.entities.view(index);
     slots.retain_living(&world.entities);
-    let snapshot = slots.declaration(&world, &living, &[], None).unwrap();
+    let snapshot = slots.declaration(&world, living, &[], None).unwrap();
     assert_eq!(snapshot.body[116], *stable);
-    assert_eq!(snapshot.body[36..40], living.hp.to_be_bytes());
-    assert_eq!(snapshot.body[40..44], living.max_hp.to_be_bytes());
+    assert_eq!(snapshot.body[36..40], living.hp().to_be_bytes());
+    assert_eq!(snapshot.body[40..44], living.max_hp().to_be_bytes());
     assert_eq!(slots.minion(4000), Some(*released));
 }
 
@@ -56,27 +59,37 @@ fn solo_birth_uses_route_defaults_and_rejoin_keeps_slot_with_current_health() {
     for _ in 0..19 * halcyon_sim::TICK_HZ {
         world.step();
     }
-    for e in world.entities.iter().filter(|e| e.kind == Kind::Minion) {
+    for index in 0..world.entities.len() {
+        let e = world.entities.view(index);
+        if e.kind != Kind::Minion {
+            continue;
+        }
         let birth = slots.declaration_at(&world, e, &[], None, true).unwrap();
         let b = &birth.body;
         assert!(compact::recordable_minion_birth(b));
         assert_eq!(
             b[12..16],
-            ((if e.solo_side == 0 { 70f32 } else { 75f32 }) * (if e.team == 0 { -1. } else { 1. }))
-                .to_be_bytes()
+            ((if e.solo_side() == 0 { 70f32 } else { 75f32 })
+                * (if e.team == 0 { -1. } else { 1. }))
+            .to_be_bytes()
         );
         assert_eq!(b[16..20], 0x3d75_be29u32.to_be_bytes());
         assert_eq!(b[24..36], [0, 0, 0, 0, 0, 0, 0, 0, 0x3f, 0x80, 0, 0]);
         assert_eq!(b[36..88], [0; 52]);
         assert_eq!(
             [b[117], b[119], b[120], b[121]],
-            [1, 1, (3 * e.team as i8 + 1 + e.solo_side) as u8, e.team + 1]
+            [
+                1,
+                1,
+                (3 * e.team as i8 + 1 + e.solo_side()) as u8,
+                e.team + 1
+            ]
         );
-        let mut live = e.clone();
-        live.hp -= 17.;
+        world.entities.set_hp(index, e.hp() - 17.);
+        let live = world.entities.view(index);
         for fresh in [false, true] {
             let snapshot = slots
-                .declaration_at(&world, &live, &[], None, fresh)
+                .declaration_at(&world, live, &[], None, fresh)
                 .unwrap();
             assert_eq!(snapshot.body[116], b[116]);
             assert_eq!(snapshot.body[117], 0);
@@ -84,11 +97,13 @@ fn solo_birth_uses_route_defaults_and_rejoin_keeps_slot_with_current_health() {
             assert_eq!(snapshot.body[40..44], 575f32.to_be_bytes());
             assert!(!compact::recordable_minion_birth(&snapshot.body));
         }
-        live.hp = live.max_hp + 100.;
-        live.max_hp = live.hp;
+        let hp = live.max_hp() + 100.;
+        world.entities.set_hp(index, hp);
+        world.entities.set_max_hp(index, hp);
+        let live = world.entities.view(index);
         assert_eq!(
             slots
-                .declaration_at(&world, &live, &[], None, true)
+                .declaration_at(&world, live, &[], None, true)
                 .unwrap()
                 .body[117],
             0
@@ -100,7 +115,7 @@ fn solo_birth_uses_route_defaults_and_rejoin_keeps_slot_with_current_health() {
 fn solo_hero_declarations_keep_identity_separate_from_initial_team_flags() {
     let world = halcyon_sim::World::new(7, 1);
     let mut slots = ActorSlots::from_roster(&world.entities);
-    for actor in world.entities.iter().filter(|e| e.kind == Kind::Hero) {
+    for actor in world.entities.iter_views().filter(|e| e.kind == Kind::Hero) {
         let first = slots.declaration(&world, actor, &[], None).unwrap();
         let mut later = World::new(0, 1);
         later.tick = 90;
@@ -161,13 +176,13 @@ async fn replication_defers_unregistered_actors_until_a_slot_is_free() {
     let minion = room
         .world
         .entities
-        .iter()
+        .iter_views()
         .find(|e| e.team == 0 && e.kind == Kind::Minion)
         .unwrap();
     let id = minion.id;
     let move_event = Event::Move {
         id,
-        position: minion.position,
+        position: minion.position(),
     };
     for slot in FIRST_MINION_SLOT..ACTOR_SLOTS {
         assert_eq!(room.solo_slots.minion(1000 + u32::from(slot)), Some(slot));
@@ -183,7 +198,12 @@ async fn replication_defers_unregistered_actors_until_a_slot_is_free() {
     );
     assert!(batch.iter().all(|m| !m.is(crate::Opcode::MoveToCorrection)));
     assert!(!room.visible[0].contains(&id));
-    assert!(room.world.entities.iter().any(|e| e.id == id && e.hp > 0.0));
+    assert!(
+        room.world
+            .entities
+            .iter_views()
+            .any(|e| e.id == id && e.hp() > 0.0)
+    );
 
     room.solo_slots.released(1052);
     room.replicate(&[move_event]);
@@ -264,18 +284,15 @@ async fn fog_and_disconnected_solo_deaths_recycle_minion_slots_without_exhaustio
     let minion = room
         .world
         .entities
-        .iter()
+        .iter_views()
         .find(|e| e.kind == Kind::Minion && e.team == 1)
         .unwrap()
         .id;
-    let home_pos = room.world.entities[0].position;
+    let home_pos = room.world.entities.position(0);
     // Move enemy minion into vision so `replicate` allocates a slot for it, then saturate
     // every remaining free slot in `solo_slots`.
-    room.world
-        .entities
-        .find_mut(|e| e.id == minion)
-        .unwrap()
-        .position = home_pos;
+    let index = room.world.entities.gameplay_index(minion).unwrap();
+    room.world.entities.set_position(index, home_pos);
     room.replicate(&[]);
     let _ = rx.try_recv().unwrap();
     let mut dummy = 50_000_u32;
@@ -286,15 +303,15 @@ async fn fog_and_disconnected_solo_deaths_recycle_minion_slots_without_exhaustio
     assert_eq!(room.solo_slots.minion(90_001), None);
 
     // Move the enemy minion into fog and kill it there (no 0x0430 emitted).
+    let index = room.world.entities.gameplay_index(minion).unwrap();
     room.world
         .entities
-        .find_mut(|e| e.id == minion)
-        .unwrap()
-        .position = Position { x: 80.0, y: 80.0 };
+        .set_position(index, Position { x: 80.0, y: 80.0 });
     room.world.clear_attack_reveal(minion);
     room.replicate(&[]);
     while rx.try_recv().is_ok() {}
-    room.world.entities.find_mut(|e| e.id == minion).unwrap().hp = 0.0;
+    let index = room.world.entities.gameplay_index(minion).unwrap();
+    room.world.entities.set_hp(index, 0.0);
     room.replicate(&[Event::Death {
         id: minion,
         killer: 2,

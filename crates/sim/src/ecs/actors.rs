@@ -1,12 +1,13 @@
 use super::components::{
-    ActorAbilityRuntime, ActorBonusHp, ActorCombatClock, ActorIdentity, ActorLifecycle,
-    ActorNavigation, ActorProgression, ActorReplicatedStats, ActorTransform, ActorVitals,
-    HeroKitComponent, ItemRuntimeComponent, LongShotComponent, MobileBulwarkComponent,
+    ActorAbilityRuntime, ActorAttackTarget, ActorBonusHp, ActorCombatClock, ActorIdentity,
+    ActorLifecycle, ActorModeScore, ActorNavigation, ActorOrder, ActorProgression,
+    ActorReplicatedStats, ActorShieldState, ActorTransform, ActorVisibilityState, ActorVitals,
+    HeroKitComponent, ItemRuntimeComponent, LaneStep, LongShotComponent, MobileBulwarkComponent,
     RebootComponent, SpeedLoaderComponent,
 };
-use crate::Entity;
-use crate::Position;
+use crate::{Command, Entity, Kind, Position};
 use bevy_ecs::{
+    change_detection::{DetectChangesMut, Mut},
     component::{Component, Mutable},
     entity::Entity as Handle,
     query::{ReleaseStateQueryData, SingleEntityQueryData},
@@ -97,24 +98,42 @@ pub(crate) struct TargetInvalidated {
     pub clear_last_seen: bool,
 }
 
+type DefeatedActorState = (
+    &'static Entity,
+    &'static mut ActorOrder,
+    &'static mut ActorAttackTarget,
+    &'static mut ActorCombatClock,
+    &'static mut ActorAbilityRuntime,
+    &'static mut ActorVisibilityState,
+    &'static mut ActorShieldState,
+);
+
 fn reset_defeated_actor_state(
     handle: Handle,
     expected_id: Option<u32>,
-    actors: &mut bevy_ecs::prelude::Query<(
-        &mut Entity,
-        &mut ActorCombatClock,
-        &mut ActorAbilityRuntime,
-    )>,
+    actors: &mut bevy_ecs::prelude::Query<DefeatedActorState>,
     last_seen: &bevy_ecs::prelude::Query<(), bevy_ecs::prelude::With<LastSeenTarget>>,
     commands: &mut bevy_ecs::prelude::Commands,
 ) {
-    if let Ok((mut entity, mut clock, mut ability)) = actors.get_mut(handle) {
+    if let Ok((entity, mut order, mut attack_target, mut clock, mut ability, mut vis, mut shield)) =
+        actors.get_mut(handle)
+    {
         if expected_id.is_none_or(|id| entity.id == id) {
-            entity.order = crate::Command::Stop;
+            order.set_if_neq(ActorOrder(Command::Stop));
+            attack_target.set_if_neq(ActorAttackTarget { target: None });
         }
         clock.winding = None;
         ability.cast = None;
         ability.status = Default::default();
+        if expected_id.is_some() {
+            let mut next_vis = *vis;
+            next_vis.stealthed = false;
+            next_vis.untargetable = false;
+            next_vis.attack_revealed_mask = 0;
+            next_vis.true_sight_mask = 0;
+            vis.set_if_neq(next_vis);
+            shield.set_if_neq(ActorShieldState::default());
+        }
     }
     if last_seen.contains(handle) {
         commands.queue(move |world: &mut World| {
@@ -127,11 +146,7 @@ fn reset_defeated_actor_state(
 
 fn on_actor_defeated(
     event: bevy_ecs::observer::On<ActorDefeated>,
-    mut actors: bevy_ecs::prelude::Query<(
-        &mut Entity,
-        &mut ActorCombatClock,
-        &mut ActorAbilityRuntime,
-    )>,
+    mut actors: bevy_ecs::prelude::Query<DefeatedActorState>,
     last_seen: bevy_ecs::prelude::Query<(), bevy_ecs::prelude::With<LastSeenTarget>>,
     mut commands: bevy_ecs::prelude::Commands,
 ) {
@@ -146,11 +161,7 @@ fn on_actor_defeated(
 
 fn on_remove_actor_identity(
     event: bevy_ecs::observer::On<bevy_ecs::lifecycle::Remove<ActorIdentity>>,
-    mut actors: bevy_ecs::prelude::Query<(
-        &mut Entity,
-        &mut ActorCombatClock,
-        &mut ActorAbilityRuntime,
-    )>,
+    mut actors: bevy_ecs::prelude::Query<DefeatedActorState>,
     last_seen: bevy_ecs::prelude::Query<(), bevy_ecs::prelude::With<LastSeenTarget>>,
     mut commands: bevy_ecs::prelude::Commands,
 ) {
@@ -159,14 +170,20 @@ fn on_remove_actor_identity(
 
 fn on_target_invalidated(
     event: bevy_ecs::observer::On<TargetInvalidated>,
-    mut attackers: bevy_ecs::prelude::Query<(&mut Entity, &mut ActorCombatClock)>,
+    mut attackers: bevy_ecs::prelude::Query<(
+        &mut ActorOrder,
+        &mut ActorAttackTarget,
+        &ActorVitals,
+        &mut ActorCombatClock,
+    )>,
     last_seen: bevy_ecs::prelude::Query<(Handle, &LastSeenTarget)>,
     mut commands: bevy_ecs::prelude::Commands,
 ) {
     let target_id = event.target_id;
-    for (mut attacker, mut clock) in attackers.iter_mut() {
-        if attacker.order == crate::Command::Attack(target_id) {
-            attacker.order = crate::Command::Stop;
+    for (mut order, mut attack_target, vitals, mut clock) in attackers.iter_mut() {
+        if order.0 == Command::Attack(target_id) {
+            order.set_if_neq(ActorOrder(Command::Stop));
+            attack_target.set_if_neq(ActorAttackTarget::derive(Command::Stop, vitals.hp));
         }
         if clock.winding.is_some_and(|(_, target)| target == target_id) {
             clock.winding = None;
@@ -185,11 +202,17 @@ fn on_target_invalidated(
     }
 }
 
+pub(crate) type ActorScanTuple = (
+    &'static Entity,
+    &'static ActorTransform,
+    &'static ActorVitals,
+);
+
 #[derive(Default, bevy_ecs::resource::Resource)]
 pub(crate) struct ActorMetadata {
     order: Vec<Handle>,
     gameplay_ids: Vec<u32>,
-    scan: Option<(usize, bevy_ecs::query::QueryState<&'static Entity>)>,
+    scan: Option<(usize, bevy_ecs::query::QueryState<ActorScanTuple>)>,
     pub(crate) spell_jobs: Vec<Handle>,
     pub(crate) steering: crate::nav::steering::SteeringState,
     pruned_epoch: u64,
@@ -319,6 +342,108 @@ impl DoubleEndedIterator for ActorIter<'_> {
     }
 }
 impl ExactSizeIterator for ActorIter<'_> {}
+
+/// A read-only view of an actor and its authoritative gameplay components.
+#[derive(Clone, Copy)]
+pub struct ActorView<'a> {
+    actors: &'a Actors<'a>,
+    index: usize,
+}
+
+impl<'a> ActorView<'a> {
+    pub fn entity(self) -> &'a Entity {
+        &self.actors[self.index]
+    }
+
+    pub fn position(self) -> Position {
+        self.actors.position(self.index)
+    }
+
+    pub fn vitals(self) -> ActorVitals {
+        self.actors.vitals(self.index)
+    }
+
+    pub fn hp(self) -> f32 {
+        self.vitals().hp
+    }
+
+    pub fn max_hp(self) -> f32 {
+        self.vitals().max_hp
+    }
+
+    pub fn energy(self) -> f32 {
+        self.vitals().energy
+    }
+
+    pub fn max_energy(self) -> f32 {
+        self.vitals().max_energy
+    }
+
+    pub fn progression(self) -> ActorProgression {
+        self.actors.progression(self.index)
+    }
+
+    pub fn gold(self) -> u32 {
+        self.progression().gold
+    }
+
+    pub fn level(self) -> u8 {
+        self.progression().level
+    }
+
+    pub fn xp(self) -> f32 {
+        self.progression().xp
+    }
+
+    pub fn skill_points(self) -> u8 {
+        self.progression().skill_points
+    }
+
+    pub fn ability_ranks(self) -> [u8; 3] {
+        self.progression().ability_ranks
+    }
+
+    pub fn lifecycle(self) -> ActorLifecycle {
+        self.actors.lifecycle(self.index)
+    }
+
+    pub fn order(self) -> Command {
+        self.actors.order(self.index)
+    }
+
+    pub fn attack_target(self) -> Option<u32> {
+        self.actors.attack_target(self.index)
+    }
+
+    pub fn visibility_state(self) -> ActorVisibilityState {
+        self.actors.visibility_state(self.index)
+    }
+
+    pub fn shield_state(self) -> ActorShieldState {
+        self.actors.shield_state(self.index)
+    }
+
+    pub fn mode_score(self) -> u32 {
+        self.actors.mode_score(self.index)
+    }
+
+    pub fn lane_step(self) -> Option<(Position, Option<u32>)> {
+        self.actors.lane_step(self.index)
+    }
+
+    pub fn solo_side(self) -> i8 {
+        self.actors.solo_side(self.index)
+    }
+}
+
+impl std::ops::Deref for ActorView<'_> {
+    type Target = Entity;
+
+    fn deref(&self) -> &Entity {
+        self.entity()
+    }
+}
+
 impl<'a> IntoIterator for &'a Actors<'_> {
     type Item = &'a Entity;
     type IntoIter = ActorIter<'a>;
@@ -372,24 +497,35 @@ impl Actors<'_> {
         }
     }
 
+    #[allow(clippy::type_complexity)]
     pub(crate) fn get_mut_with_steering(
         &mut self,
         i: usize,
     ) -> (
-        &mut Entity,
-        &mut ActorNavigation,
+        &Entity,
+        Mut<'_, ActorTransform>,
+        &ActorOrder,
+        Mut<'_, ActorNavigation>,
         &mut ActorAbilityRuntime,
         &mut crate::nav::steering::SteeringState,
     ) {
         let handle = self.meta.order[i];
-        let (entity, navigation, ability) = self
+        let (entity, transform, order, navigation, ability) = self
             .ecs
             .entity_mut(handle)
-            .into_components_mut::<(&mut Entity, &mut ActorNavigation, &mut ActorAbilityRuntime)>()
+            .into_components_mut::<(
+                &Entity,
+                &mut ActorTransform,
+                &ActorOrder,
+                &mut ActorNavigation,
+                &mut ActorAbilityRuntime,
+            )>()
             .expect("live actor components");
         (
-            entity.into_inner(),
-            navigation.into_inner(),
+            entity,
+            transform,
+            order,
+            navigation,
             ability.into_inner(),
             &mut self.meta.steering,
         )
@@ -401,7 +537,7 @@ impl Actors<'_> {
     }
 
     /// Mutably borrow component `T` on the actor at `index`, if present.
-    pub fn component_mut<T: Component<Mutability = Mutable>>(
+    fn component_mut<T: Component<Mutability = Mutable>>(
         &mut self,
         index: usize,
     ) -> Option<&mut T> {
@@ -411,14 +547,14 @@ impl Actors<'_> {
     }
 
     /// Insert or replace component `T` on the actor at `index`.
-    pub fn insert_component<T: Component>(&mut self, index: usize, component: T) {
+    fn insert_component<T: Component>(&mut self, index: usize, component: T) {
         if let Some(&actor) = self.meta.order.get(index) {
             self.ecs.entity_mut(actor).insert(component);
         }
     }
 
     /// Remove component `T` from the actor at `index`, returning its value if present.
-    pub fn remove_component<T: Component>(&mut self, index: usize) -> Option<T> {
+    fn remove_component<T: Component>(&mut self, index: usize) -> Option<T> {
         let actor = *self.meta.order.get(index)?;
         self.ecs.entity_mut(actor).take::<T>()
     }
@@ -429,26 +565,372 @@ impl Actors<'_> {
     }
 
     /// Borrow or lazily insert default component `T` on the actor at `index`.
-    pub fn get_or_insert_component<T: Component<Mutability = Mutable> + Default>(
-        &mut self,
-        index: usize,
-    ) -> &mut T {
-        let actor = self.meta.order[index];
-        if self.ecs.get::<T>(actor).is_none() {
-            self.ecs.entity_mut(actor).insert(T::default());
-        }
-        self.ecs
-            .get_mut::<T>(actor)
-            .expect("inserted component")
-            .into_inner()
-    }
-
     pub(crate) fn components_mut<Q: ReleaseStateQueryData + SingleEntityQueryData>(
         &mut self,
         index: usize,
     ) -> Option<Q::Item<'_, 'static>> {
         let handle = *self.meta.order.get(index)?;
         self.ecs.entity_mut(handle).into_components_mut::<Q>().ok()
+    }
+
+    /// Borrow a multi-component mutable view of the actor at `index` using bit-exact `set_if_neq`.
+    pub fn mut_view(&mut self, index: usize) -> MutView<'_> {
+        let handle = self.meta.order[index];
+        let (entity, transform, vitals, progression, order, attack_target, lifecycle, navigation) =
+            self.ecs
+                .entity_mut(handle)
+                .into_components_mut::<(
+                    &mut Entity,
+                    &mut ActorTransform,
+                    &mut ActorVitals,
+                    &mut ActorProgression,
+                    &mut ActorOrder,
+                    &mut ActorAttackTarget,
+                    &mut ActorLifecycle,
+                    &mut ActorNavigation,
+                )>()
+                .expect("live actor components");
+        MutView {
+            entity,
+            transform,
+            vitals,
+            progression,
+            order,
+            attack_target,
+            lifecycle,
+            navigation,
+        }
+    }
+
+    pub fn position(&self, index: usize) -> Position {
+        self.component::<ActorTransform>(index)
+            .expect("live actor transform")
+            .position
+    }
+
+    pub fn set_position(&mut self, index: usize, position: Position) -> bool {
+        let handle = self.meta.order[index];
+        self.ecs
+            .get_mut::<ActorTransform>(handle)
+            .expect("live actor transform")
+            .set_if_neq(ActorTransform { position })
+    }
+
+    pub fn vitals(&self, index: usize) -> ActorVitals {
+        *self
+            .component::<ActorVitals>(index)
+            .expect("live actor vitals")
+    }
+
+    pub fn set_vitals(&mut self, index: usize, vitals: ActorVitals) -> bool {
+        let handle = self.meta.order[index];
+        let (mut cur_vitals, mut life, order, mut attack_target) = self
+            .ecs
+            .entity_mut(handle)
+            .into_components_mut::<(
+                &mut ActorVitals,
+                &mut ActorLifecycle,
+                &ActorOrder,
+                &mut ActorAttackTarget,
+            )>()
+            .expect("live actor vitals");
+        let changed = cur_vitals.set_if_neq(vitals);
+        let respawn_tick = life.respawn_tick;
+        life.set_if_neq(ActorLifecycle::from_vitals(vitals.hp, respawn_tick));
+        attack_target.set_if_neq(ActorAttackTarget::derive(order.0, vitals.hp));
+        changed
+    }
+
+    pub fn hp(&self, index: usize) -> f32 {
+        self.vitals(index).hp
+    }
+
+    pub fn set_hp(&mut self, index: usize, hp: f32) -> bool {
+        let mut vitals = self.vitals(index);
+        vitals.hp = hp;
+        self.set_vitals(index, vitals)
+    }
+
+    pub fn max_hp(&self, index: usize) -> f32 {
+        self.vitals(index).max_hp
+    }
+
+    pub fn set_max_hp(&mut self, index: usize, max_hp: f32) -> bool {
+        let mut vitals = self.vitals(index);
+        vitals.max_hp = max_hp;
+        self.set_vitals(index, vitals)
+    }
+
+    pub fn energy(&self, index: usize) -> f32 {
+        self.vitals(index).energy
+    }
+
+    pub fn set_energy(&mut self, index: usize, energy: f32) -> bool {
+        let mut vitals = self.vitals(index);
+        vitals.energy = energy;
+        self.set_vitals(index, vitals)
+    }
+
+    pub fn max_energy(&self, index: usize) -> f32 {
+        self.vitals(index).max_energy
+    }
+
+    pub fn set_max_energy(&mut self, index: usize, max_energy: f32) -> bool {
+        let mut vitals = self.vitals(index);
+        vitals.max_energy = max_energy;
+        self.set_vitals(index, vitals)
+    }
+
+    pub fn progression(&self, index: usize) -> ActorProgression {
+        *self
+            .component::<ActorProgression>(index)
+            .expect("live actor progression")
+    }
+
+    pub fn set_progression(&mut self, index: usize, progression: ActorProgression) -> bool {
+        let handle = self.meta.order[index];
+        self.ecs
+            .get_mut::<ActorProgression>(handle)
+            .expect("live actor progression")
+            .set_if_neq(progression)
+    }
+
+    pub fn gold(&self, index: usize) -> u32 {
+        self.progression(index).gold
+    }
+
+    pub fn set_gold(&mut self, index: usize, gold: u32) -> bool {
+        let mut prog = self.progression(index);
+        prog.gold = gold;
+        self.set_progression(index, prog)
+    }
+
+    pub fn level(&self, index: usize) -> u8 {
+        self.progression(index).level
+    }
+
+    pub fn set_level(&mut self, index: usize, level: u8) -> bool {
+        let mut prog = self.progression(index);
+        prog.level = level;
+        self.set_progression(index, prog)
+    }
+
+    pub fn xp(&self, index: usize) -> f32 {
+        self.progression(index).xp
+    }
+
+    pub fn set_xp(&mut self, index: usize, xp: f32) -> bool {
+        let mut prog = self.progression(index);
+        prog.xp = xp;
+        self.set_progression(index, prog)
+    }
+
+    pub fn skill_points(&self, index: usize) -> u8 {
+        self.progression(index).skill_points
+    }
+
+    pub fn set_skill_points(&mut self, index: usize, skill_points: u8) -> bool {
+        let mut prog = self.progression(index);
+        prog.skill_points = skill_points;
+        self.set_progression(index, prog)
+    }
+
+    pub fn ability_ranks(&self, index: usize) -> [u8; 3] {
+        self.progression(index).ability_ranks
+    }
+
+    pub fn set_ability_ranks(&mut self, index: usize, ability_ranks: [u8; 3]) -> bool {
+        let mut prog = self.progression(index);
+        prog.ability_ranks = ability_ranks;
+        self.set_progression(index, prog)
+    }
+
+    pub fn lifecycle(&self, index: usize) -> ActorLifecycle {
+        *self
+            .component::<ActorLifecycle>(index)
+            .expect("live actor lifecycle")
+    }
+
+    pub fn respawn_tick(&self, index: usize) -> u64 {
+        self.lifecycle(index).respawn_tick
+    }
+
+    pub fn set_respawn(&mut self, index: usize, respawn_tick: u64) -> bool {
+        let handle = self.meta.order[index];
+        let mut life = self
+            .ecs
+            .get_mut::<ActorLifecycle>(handle)
+            .expect("live actor lifecycle");
+        let alive = life.alive;
+        life.set_if_neq(ActorLifecycle {
+            alive,
+            respawn_tick,
+        })
+    }
+
+    pub fn order(&self, index: usize) -> Command {
+        self.component::<ActorOrder>(index)
+            .expect("live actor order")
+            .0
+    }
+
+    pub fn set_order(&mut self, index: usize, order: Command) -> bool {
+        let handle = self.meta.order[index];
+        let (mut cur_order, mut attack_target, vitals) = self
+            .ecs
+            .entity_mut(handle)
+            .into_components_mut::<(&mut ActorOrder, &mut ActorAttackTarget, &ActorVitals)>()
+            .expect("live actor order");
+        let changed = cur_order.set_if_neq(ActorOrder(order));
+        attack_target.set_if_neq(ActorAttackTarget::derive(order, vitals.hp));
+        changed
+    }
+
+    pub fn attack_target(&self, index: usize) -> Option<u32> {
+        self.component::<ActorAttackTarget>(index)
+            .expect("live actor attack target")
+            .target
+    }
+
+    pub fn visibility_state(&self, index: usize) -> ActorVisibilityState {
+        *self
+            .component::<ActorVisibilityState>(index)
+            .expect("live actor visibility state")
+    }
+
+    pub fn set_visibility_state(&mut self, index: usize, state: ActorVisibilityState) -> bool {
+        let handle = self.meta.order[index];
+        self.ecs
+            .get_mut::<ActorVisibilityState>(handle)
+            .expect("live actor visibility state")
+            .set_if_neq(state)
+    }
+
+    pub fn shield_state(&self, index: usize) -> ActorShieldState {
+        *self
+            .component::<ActorShieldState>(index)
+            .expect("live actor shield state")
+    }
+
+    pub fn set_shield_state(&mut self, index: usize, state: ActorShieldState) -> bool {
+        let handle = self.meta.order[index];
+        self.ecs
+            .get_mut::<ActorShieldState>(handle)
+            .expect("live actor shield state")
+            .set_if_neq(state)
+    }
+
+    pub fn mode_score(&self, index: usize) -> u32 {
+        self.component::<ActorModeScore>(index)
+            .expect("live actor mode score")
+            .points
+    }
+
+    pub fn set_mode_score(&mut self, index: usize, points: u32) -> bool {
+        let handle = self.meta.order[index];
+        self.ecs
+            .get_mut::<ActorModeScore>(handle)
+            .expect("live actor mode score")
+            .set_if_neq(ActorModeScore { points })
+    }
+
+    pub fn lane_step(&self, index: usize) -> Option<(Position, Option<u32>)> {
+        self.navigation(index).lane_step.0
+    }
+
+    pub fn set_lane_step(
+        &mut self,
+        index: usize,
+        lane_step: Option<(Position, Option<u32>)>,
+    ) -> bool {
+        self.ecs
+            .get_mut::<ActorNavigation>(self.meta.order[index])
+            .expect("live actor navigation")
+            .map_unchanged(|nav| &mut nav.lane_step)
+            .set_if_neq(LaneStep(lane_step))
+    }
+
+    pub fn solo_side(&self, index: usize) -> i8 {
+        self.navigation(index).solo_side
+    }
+
+    pub fn set_solo_side(&mut self, index: usize, solo_side: i8) -> bool {
+        self.ecs
+            .get_mut::<ActorNavigation>(self.meta.order[index])
+            .expect("live actor navigation")
+            .map_unchanged(|nav| &mut nav.solo_side)
+            .set_if_neq(solo_side)
+    }
+
+    pub(crate) fn apply_growth(&mut self, index: usize, levels: u8) {
+        self.mut_view(index).apply_growth(levels);
+    }
+
+    pub(crate) fn sync_shield_state(&mut self, index: usize, tick: u64) -> bool {
+        let handle = self.meta.order[index];
+        let ability = self
+            .ecs
+            .get::<ActorAbilityRuntime>(handle)
+            .expect("live actor ability runtime");
+        let kit = self.ecs.get::<HeroKitComponent>(handle);
+        let rt = self.ecs.get::<ItemRuntimeComponent>(handle);
+        let mut barrier = 0.0_f32;
+        if ability.status.barrier_until > tick {
+            barrier += ability.status.barrier;
+        }
+        if tick < ability.status.flask_until {
+            barrier += ability.status.flask_barrier;
+        }
+        if let Some(reflex) = ability.status.reflex
+            && tick < reflex.until
+        {
+            barrier += reflex.barrier;
+        }
+        let mut fortified_health = 0.0_f32;
+        if let Some(verse) = ability.cast.as_ref().and_then(|c| c.verse.as_ref()) {
+            fortified_health += verse.fortified;
+        }
+        if let Some(rt) = rt
+            && tick < rt.0.slumbering_fortify_until
+        {
+            fortified_health += rt.0.slumbering_fortified;
+        }
+        if let Some(kit) = kit
+            && tick < kit.0.fortified_until
+        {
+            fortified_health += kit.0.fortified_health;
+        }
+        self.set_shield_state(
+            index,
+            ActorShieldState {
+                barrier,
+                fortified_health,
+            },
+        )
+    }
+
+    pub(crate) fn sync_visibility_flags(&mut self, index: usize, tick: u64) -> bool {
+        let handle = self.meta.order[index];
+        let ability = self
+            .ecs
+            .get::<ActorAbilityRuntime>(handle)
+            .expect("live actor ability runtime");
+        let kit = self.ecs.get::<HeroKitComponent>(handle);
+        let cur = self.visibility_state(index);
+        let stealthed = kit.is_some_and(|k| tick < k.0.stealth_until);
+        let untargetable = kit.is_some_and(|k| tick < k.0.untargetable_until);
+        let attack_revealed_mask = (u8::from(ability.status.attack_reveal_until[0] > tick))
+            | (u8::from(ability.status.attack_reveal_until[1] > tick) << 1);
+        self.set_visibility_state(
+            index,
+            ActorVisibilityState {
+                in_brush: cur.in_brush,
+                stealthed,
+                untargetable,
+                attack_revealed_mask,
+                true_sight_mask: cur.true_sight_mask,
+            },
+        )
     }
 
     pub(crate) fn navigation(&self, index: usize) -> &ActorNavigation {
@@ -498,6 +980,15 @@ impl Actors<'_> {
 
     pub(crate) fn cast_mut(&mut self, index: usize) -> &mut Option<crate::combat::Cast> {
         &mut self.ability_runtime_mut(index).cast
+    }
+
+    pub(crate) fn take_cast(&mut self, index: usize, tick: u64) -> Option<crate::combat::Cast> {
+        let cast = self.cast(index)?;
+        *self.cast_mut(index) = None;
+        if cast.verse.is_some() {
+            self.sync_shield_state(index, tick);
+        }
+        Some(cast)
     }
 
     pub(crate) fn bonus_hp(&self, index: usize) -> f32 {
@@ -660,9 +1151,269 @@ impl Actors<'_> {
     }
 }
 
+/// Multi-component mutable view of a single actor that applies all updates via `set_if_neq`.
+pub struct MutView<'w> {
+    entity: Mut<'w, Entity>,
+    transform: Mut<'w, ActorTransform>,
+    vitals: Mut<'w, ActorVitals>,
+    progression: Mut<'w, ActorProgression>,
+    order: Mut<'w, ActorOrder>,
+    attack_target: Mut<'w, ActorAttackTarget>,
+    lifecycle: Mut<'w, ActorLifecycle>,
+    navigation: Mut<'w, ActorNavigation>,
+}
+
+impl MutView<'_> {
+    pub fn entity(&self) -> &Entity {
+        &self.entity
+    }
+
+    pub fn entity_mut(&mut self) -> &mut Entity {
+        &mut self.entity
+    }
+
+    pub fn position(&self) -> Position {
+        self.transform.position
+    }
+
+    pub fn set_position(&mut self, position: Position) -> bool {
+        self.transform.set_if_neq(ActorTransform { position })
+    }
+
+    pub fn vitals(&self) -> ActorVitals {
+        *self.vitals
+    }
+
+    pub fn set_vitals(&mut self, vitals: ActorVitals) -> bool {
+        let changed = self.vitals.set_if_neq(vitals);
+        let respawn_tick = self.lifecycle.respawn_tick;
+        self.lifecycle
+            .set_if_neq(ActorLifecycle::from_vitals(vitals.hp, respawn_tick));
+        let ord = self.order.0;
+        self.attack_target
+            .set_if_neq(ActorAttackTarget::derive(ord, vitals.hp));
+        changed
+    }
+
+    pub fn hp(&self) -> f32 {
+        self.vitals.hp
+    }
+
+    pub fn set_hp(&mut self, hp: f32) -> bool {
+        let mut vitals = *self.vitals;
+        vitals.hp = hp;
+        self.set_vitals(vitals)
+    }
+
+    pub fn max_hp(&self) -> f32 {
+        self.vitals.max_hp
+    }
+
+    pub fn set_max_hp(&mut self, max_hp: f32) -> bool {
+        let mut vitals = *self.vitals;
+        vitals.max_hp = max_hp;
+        self.set_vitals(vitals)
+    }
+
+    pub fn energy(&self) -> f32 {
+        self.vitals.energy
+    }
+
+    pub fn set_energy(&mut self, energy: f32) -> bool {
+        let mut vitals = *self.vitals;
+        vitals.energy = energy;
+        self.set_vitals(vitals)
+    }
+
+    pub fn max_energy(&self) -> f32 {
+        self.vitals.max_energy
+    }
+
+    pub fn set_max_energy(&mut self, max_energy: f32) -> bool {
+        let mut vitals = *self.vitals;
+        vitals.max_energy = max_energy;
+        self.set_vitals(vitals)
+    }
+
+    pub fn progression(&self) -> ActorProgression {
+        *self.progression
+    }
+
+    pub fn set_progression(&mut self, progression: ActorProgression) -> bool {
+        self.progression.set_if_neq(progression)
+    }
+
+    pub fn gold(&self) -> u32 {
+        self.progression.gold
+    }
+
+    pub fn set_gold(&mut self, gold: u32) -> bool {
+        let mut prog = *self.progression;
+        prog.gold = gold;
+        self.progression.set_if_neq(prog)
+    }
+
+    pub fn level(&self) -> u8 {
+        self.progression.level
+    }
+
+    pub fn set_level(&mut self, level: u8) -> bool {
+        let mut prog = *self.progression;
+        prog.level = level;
+        self.progression.set_if_neq(prog)
+    }
+
+    pub fn xp(&self) -> f32 {
+        self.progression.xp
+    }
+
+    pub fn set_xp(&mut self, xp: f32) -> bool {
+        let mut prog = *self.progression;
+        prog.xp = xp;
+        self.progression.set_if_neq(prog)
+    }
+
+    pub fn skill_points(&self) -> u8 {
+        self.progression.skill_points
+    }
+
+    pub fn set_skill_points(&mut self, skill_points: u8) -> bool {
+        let mut prog = *self.progression;
+        prog.skill_points = skill_points;
+        self.progression.set_if_neq(prog)
+    }
+
+    pub fn ability_ranks(&self) -> [u8; 3] {
+        self.progression.ability_ranks
+    }
+
+    pub fn set_ability_ranks(&mut self, ability_ranks: [u8; 3]) -> bool {
+        let mut prog = *self.progression;
+        prog.ability_ranks = ability_ranks;
+        self.progression.set_if_neq(prog)
+    }
+
+    pub fn order(&self) -> Command {
+        self.order.0
+    }
+
+    pub fn set_order(&mut self, order: Command) -> bool {
+        let changed = self.order.set_if_neq(ActorOrder(order));
+        let hp = self.vitals.hp;
+        self.attack_target
+            .set_if_neq(ActorAttackTarget::derive(order, hp));
+        changed
+    }
+
+    pub fn attack_target(&self) -> Option<u32> {
+        self.attack_target.target
+    }
+
+    pub fn lifecycle(&self) -> ActorLifecycle {
+        *self.lifecycle
+    }
+
+    pub fn set_respawn(&mut self, respawn_tick: u64) -> bool {
+        let alive = self.lifecycle.alive;
+        self.lifecycle.set_if_neq(ActorLifecycle {
+            alive,
+            respawn_tick,
+        })
+    }
+
+    pub fn lane_step(&self) -> Option<(Position, Option<u32>)> {
+        self.navigation.lane_step.0
+    }
+
+    pub fn set_lane_step(&mut self, lane_step: Option<(Position, Option<u32>)>) -> bool {
+        self.navigation
+            .reborrow()
+            .map_unchanged(|nav| &mut nav.lane_step)
+            .set_if_neq(LaneStep(lane_step))
+    }
+
+    pub fn solo_side(&self) -> i8 {
+        self.navigation.solo_side
+    }
+
+    pub fn set_solo_side(&mut self, solo_side: i8) -> bool {
+        self.navigation
+            .reborrow()
+            .map_unchanged(|nav| &mut nav.solo_side)
+            .set_if_neq(solo_side)
+    }
+
+    pub(crate) fn apply_growth(&mut self, levels: u8) {
+        self.apply_growth_with_hp_override(levels, None);
+    }
+
+    pub(crate) fn apply_growth_with_hp_override(&mut self, levels: u8, hp_override: Option<f32>) {
+        let g = self.entity.stats.growth;
+        let factor = f32::from(levels);
+        let mut vitals = *self.vitals;
+        vitals.max_hp += g.hp * factor;
+        vitals.hp = hp_override.unwrap_or_else(|| (vitals.hp + g.hp * factor).min(vitals.max_hp));
+        vitals.max_energy += g.energy * factor;
+        vitals.energy += g.energy * factor;
+        self.set_vitals(vitals);
+        if g.weapon != 0.0 || g.armor != 0.0 || g.shield != 0.0 {
+            let stats = &mut self.entity.stats;
+            stats.weapon += g.weapon * factor;
+            stats.armor += g.armor * factor;
+            stats.shield += g.shield * factor;
+        }
+    }
+}
+
 impl serde::Serialize for Actors<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_seq(self.iter())
+        #[derive(serde::Serialize)]
+        struct ActorSnapshot<'a> {
+            id: u32,
+            team: u8,
+            kind: Kind,
+            type_id: u16,
+            position: Position,
+            hp: f32,
+            max_hp: f32,
+            gold: u32,
+            bot: bool,
+            energy: f32,
+            max_energy: f32,
+            level: u8,
+            xp: f32,
+            skill_points: u8,
+            inventory: &'a [crate::HeldItem],
+            #[serde(skip_serializing_if = "Option::is_none")]
+            aral_inventory: Option<&'a crate::AralInventory>,
+            item_stats: crate::ItemStats,
+            ability_ranks: [u8; 3],
+        }
+        serializer.collect_seq((0..self.len()).map(|i| {
+            let e = &self[i];
+            let v = self.vitals(i);
+            let p = self.progression(i);
+            ActorSnapshot {
+                id: e.id,
+                team: e.team,
+                kind: e.kind,
+                type_id: e.type_id,
+                position: self.position(i),
+                hp: v.hp,
+                max_hp: v.max_hp,
+                gold: p.gold,
+                bot: e.bot,
+                energy: v.energy,
+                max_energy: v.max_energy,
+                level: p.level,
+                xp: p.xp,
+                skill_points: p.skill_points,
+                inventory: &e.inventory,
+                aral_inventory: e.aral_inventory.as_deref(),
+                item_stats: e.item_stats,
+                ability_ranks: p.ability_ranks,
+            }
+        }))
     }
 }
 impl Index<usize> for Actors<'_> {
@@ -680,22 +1431,44 @@ impl Actors<'_> {
     /// Only order-independent consumers may traverse Bevy tables directly.
     /// A new archetype with actors can appear during an exclusive system. Until
     /// the query has observed that generation the ordered handles remain exact.
-    pub(crate) fn any_unordered<'w>(&'w self, predicate: impl FnMut(&'w Entity) -> bool) -> bool {
+    pub(crate) fn any_unordered<'w>(
+        &'w self,
+        mut predicate: impl FnMut((&'w Entity, &'w ActorTransform, &'w ActorVitals)) -> bool,
+    ) -> bool {
         if let Some((seen, query)) = &self.meta.scan
             && *seen == self.ecs.archetypes().len()
         {
             query.iter_manual(&self.ecs).any(predicate)
         } else {
-            self.iter().any(predicate)
+            self.meta.order.iter().any(|&h| {
+                let e = self.ecs.get::<Entity>(h).expect("live actor handle");
+                let tf = self
+                    .ecs
+                    .get::<ActorTransform>(h)
+                    .expect("live actor transform");
+                let v = self.ecs.get::<ActorVitals>(h).expect("live actor vitals");
+                predicate((e, tf, v))
+            })
         }
     }
-    pub(crate) fn for_each_unordered<'w>(&'w self, visit: impl FnMut(&'w Entity)) {
+    pub(crate) fn for_each_unordered<'w>(
+        &'w self,
+        mut visit: impl FnMut((&'w Entity, &'w ActorTransform, &'w ActorVitals)),
+    ) {
         if let Some((seen, query)) = &self.meta.scan
             && *seen == self.ecs.archetypes().len()
         {
             query.iter_manual(&self.ecs).for_each(visit);
         } else {
-            self.iter().for_each(visit);
+            for &h in &self.meta.order {
+                let e = self.ecs.get::<Entity>(h).expect("live actor handle");
+                let tf = self
+                    .ecs
+                    .get::<ActorTransform>(h)
+                    .expect("live actor transform");
+                let v = self.ecs.get::<ActorVitals>(h).expect("live actor vitals");
+                visit((e, tf, v));
+            }
         }
     }
     pub fn iter(&self) -> ActorIter<'_> {
@@ -704,6 +1477,24 @@ impl Actors<'_> {
             handles: self.meta.order.iter(),
         }
     }
+    pub fn view(&self, i: usize) -> ActorView<'_> {
+        self.get_view(i).expect("actor index out of bounds")
+    }
+
+    pub fn get_view(&self, i: usize) -> Option<ActorView<'_>> {
+        (i < self.len()).then_some(ActorView {
+            actors: self,
+            index: i,
+        })
+    }
+
+    pub fn iter_views(&self) -> impl DoubleEndedIterator<Item = ActorView<'_>> + ExactSizeIterator {
+        (0..self.len()).map(|index| ActorView {
+            actors: self,
+            index,
+        })
+    }
+
     pub fn len(&self) -> usize {
         self.meta.order.len()
     }
@@ -726,18 +1517,49 @@ impl Actors<'_> {
         self.get_mut(self.len().checked_sub(1)?)
     }
     pub fn push(&mut self, e: Entity) {
+        let vitals = ActorVitals {
+            hp: e.stats.hp,
+            max_hp: e.stats.hp,
+            energy: e.stats.energy,
+            max_energy: e.stats.energy,
+        };
+        let progression = ActorProgression {
+            gold: 0,
+            level: 1,
+            xp: 0.0,
+            skill_points: u8::from(e.kind == Kind::Hero),
+            ability_ranks: [0; 3],
+        };
+        self.spawn_actor(
+            e,
+            ActorTransform::default(),
+            vitals,
+            progression,
+            ActorNavigation::default(),
+            ActorVisibilityState::default(),
+        );
+    }
+
+    pub(crate) fn spawn_actor(
+        &mut self,
+        e: Entity,
+        transform: ActorTransform,
+        vitals: ActorVitals,
+        progression: ActorProgression,
+        navigation: ActorNavigation,
+        visibility: ActorVisibilityState,
+    ) -> usize {
         let gameplay_id = e.id;
         let identity = ActorIdentity::from_entity(&e);
-        let transform = ActorTransform::from_entity(&e);
-        let vitals = ActorVitals::from_entity(&e);
-        let progression = ActorProgression::from_entity(&e);
-        let stats = ActorReplicatedStats::from_entity(&e);
-        let lifecycle = ActorLifecycle::from_entity(&e, 0);
+        let stats = ActorReplicatedStats::from_entity_level(&e, progression.level);
+        let lifecycle = ActorLifecycle::from_vitals(vitals.hp, 0);
+        let order = ActorOrder::default();
+        let attack_target = ActorAttackTarget::derive(order.0, vitals.hp);
         let handle = self
             .ecs
             .spawn((
                 e,
-                ActorNavigation::default(),
+                navigation,
                 ActorCombatClock::default(),
                 ActorAbilityRuntime::default(),
                 ActorBonusHp::default(),
@@ -745,14 +1567,23 @@ impl Actors<'_> {
                 transform,
                 vitals,
                 progression,
-                stats,
-                lifecycle,
+                (
+                    order,
+                    attack_target,
+                    stats,
+                    lifecycle,
+                    visibility,
+                    ActorShieldState::default(),
+                    ActorModeScore::default(),
+                ),
             ))
             .id();
         self.meta.gameplay_ids.push(gameplay_id);
         self.meta.order.push(handle);
         self.refresh_scan();
+        self.meta.order.len() - 1
     }
+
     fn refresh_scan(&mut self) {
         let generation = self.ecs.archetypes().len();
         match &mut self.meta.scan {
@@ -760,11 +1591,11 @@ impl Actors<'_> {
                 query.update_archetypes(&self.ecs);
                 *seen = generation;
             }
-            None => self.meta.scan = Some((generation, self.ecs.query::<&Entity>())),
+            None => self.meta.scan = Some((generation, self.ecs.query::<ActorScanTuple>())),
             _ => {}
         }
     }
-    pub(crate) fn gameplay_index(&self, id: u32) -> Option<usize> {
+    pub fn gameplay_index(&self, id: u32) -> Option<usize> {
         // Actor IDs are public: a caller can change one without a structural edit.
         // Recheck the live record before accepting an indexed hit. Preserve the
         // sorted search's last duplicate if an adjacent record acquired this ID.
@@ -830,12 +1661,12 @@ impl Actors<'_> {
 /// Dead heroes and buildings remain addressable. Minions and neutral units
 /// leave the ordered index before their ECS entities are despawned.
 pub(crate) fn remove_defeated_units(
-    actors: bevy_ecs::prelude::Query<&Entity>,
+    actors: bevy_ecs::prelude::Query<(&Entity, &ActorVitals)>,
     mut meta: bevy_ecs::prelude::ResMut<ActorMetadata>,
     mut commands: bevy_ecs::prelude::Commands,
 ) {
-    let survives = |actor: &Entity| {
-        !matches!(actor.kind, crate::Kind::Minion | crate::Kind::Neutral) || actor.hp > 0.
+    let survives = |(actor, vitals): (&Entity, &ActorVitals)| {
+        !matches!(actor.kind, Kind::Minion | Kind::Neutral) || vitals.hp > 0.
     };
     if actors.iter().all(survives) {
         return;
@@ -847,9 +1678,9 @@ pub(crate) fn remove_defeated_units(
     } = &mut *meta;
     gameplay_ids.clear();
     order.retain(|&id| {
-        let actor = actors.get(id).expect("live actor handle");
-        if survives(actor) {
-            gameplay_ids.push(actor.id);
+        let pair = actors.get(id).expect("live actor handle");
+        if survives(pair) {
+            gameplay_ids.push(pair.0.id);
             true
         } else {
             commands.entity(id).despawn();
@@ -871,7 +1702,7 @@ mod tests {
         let mut world = crate::World::new(2, 10);
         let actors = &mut world.entities;
         actors.truncate(1);
-        actors[0].hp = 0.;
+        actors.set_hp(0, 0.);
         let hero = actors[0].id;
         for (id, kind, hp) in [
             (hero + 1, crate::Kind::Minion, 0.),
@@ -879,8 +1710,9 @@ mod tests {
             (hero + 3, crate::Kind::Minion, 1.),
         ] {
             let mut unit = actors[0].clone();
-            (unit.id, unit.kind, unit.hp) = (id, kind, hp);
+            (unit.id, unit.kind) = (id, kind);
             actors.push(unit);
+            actors.set_hp(actors.len() - 1, hp);
         }
         let removed = [actors.meta.order[1], actors.meta.order[2]];
         actors.with_scoped_schedule(|ecs| ecs.run_system_once(remove_defeated_units).unwrap());
@@ -924,23 +1756,27 @@ mod tests {
         let actor_id = room.entities[1].id;
         fn compare(actors: &Actors<'_>) {
             let mut actual = Vec::new();
-            actors.any_unordered(|a| {
-                actual.push((a.id, a.hp.to_bits()));
+            actors.any_unordered(|(actor, _, vitals)| {
+                actual.push((actor.id, vitals.hp.to_bits()));
                 false
             });
             actual.sort_unstable_by_key(|a| a.0);
-            let mut expected: Vec<_> = actors.iter().map(|a| (a.id, a.hp.to_bits())).collect();
+            let mut expected: Vec<_> = actors
+                .iter()
+                .enumerate()
+                .map(|(i, actor)| (actor.id, actors.hp(i).to_bits()))
+                .collect();
             expected.sort_unstable_by_key(|a| a.0);
             assert_eq!(actual, expected);
         }
         compare(&room.entities);
         room.entities.ecs.entity_mut(handle).insert(Marker);
-        room.entities[1].hp = 37.;
+        room.entities.set_hp(1, 37.);
         compare(&room.entities);
         let mut next = room.entities[1].clone();
         next.id = u32::MAX;
         room.entities.push(next);
-        room.entities[1].hp = 0.;
+        room.entities.set_hp(1, 0.);
         compare(&room.entities);
         room.entities.retain(|e| e.id != actor_id);
         compare(&room.entities);
@@ -955,19 +1791,19 @@ mod tests {
             assert_eq!(q.iter(ecs).count(), ids.len());
             ecs.entity_mut(old).insert(Marker);
             ecs.run_system_cached(
-                |mut q: Query<&mut Entity, bevy_ecs::prelude::With<Marker>>| {
+                |mut q: Query<&mut ActorVitals, bevy_ecs::prelude::With<Marker>>| {
                     q.single_mut().unwrap().hp = 37.;
                 },
             )
             .unwrap();
             Actors::scope(ecs, |mut actors| {
-                assert_eq!(actors[1].hp, 37.);
-                actors[1].hp = 38.;
+                assert_eq!(actors.hp(1), 37.);
+                actors.set_hp(1, 38.);
                 assert_eq!(actors.iter().map(|e| e.id).collect::<Vec<_>>(), ids);
                 actors.retain(|e| e.id != ids[0]);
             });
         });
-        assert_eq!(room.entities[0].hp, 38.);
+        assert_eq!(room.entities.hp(0), 38.);
         assert_eq!(room.entities.meta.order[0], old);
         assert_eq!(
             room.entities.iter().map(|e| e.id).collect::<Vec<_>>(),
@@ -984,7 +1820,7 @@ mod tests {
         let mut world = World::new(3, 0);
         world.entities.truncate(2);
         let visible_point = Position { x: 6., y: 0. };
-        world.entities[1].position = visible_point;
+        world.entities.set_position(1, visible_point);
         world.tick = 3;
         world.step();
         let observer = world.entities.meta.order[0];
@@ -999,7 +1835,7 @@ mod tests {
         let snapshot = serde_json::to_value(&world.entities).unwrap();
         assert!(snapshot[0].get("last_seen").is_none());
 
-        world.entities[1].position = base(1);
+        world.entities.set_position(1, base(1));
         assert!(!world.visible(0, &world.entities[1]));
         assert_eq!(world.decide(0), Command::MoveTo(visible_point));
         world.tick += 2 * TICK_HZ + 1;
@@ -1007,7 +1843,7 @@ mod tests {
         // Expiration only affects decisions. Checkpoints retain the last observation.
         assert_eq!(world.entities.last_seen(0), sighting);
 
-        let hp = world.entities[0].hp;
+        let hp = world.entities.hp(0);
         world.apply_damage(
             2,
             1,
@@ -1065,34 +1901,34 @@ mod tests {
         let target_b = world.entities[1].id;
         let seen_pos = Position { x: 12.0, y: 0.0 };
 
-        world.entities[0].order = Command::Attack(target_a);
+        world.entities.set_order(0, Command::Attack(target_a));
         world.entities.combat_clock_mut(0).winding = Some((10, target_a));
         world.entities.remember_target(0, target_a, seen_pos, 1);
 
-        world.entities[1].order = Command::Attack(target_b);
+        world.entities.set_order(1, Command::Attack(target_b));
         world.entities.combat_clock_mut(1).winding = Some((10, target_b));
         world.entities.remember_target(1, target_b, seen_pos, 1);
 
         // `clear_last_seen = false` drops attack locks and winding while keeping sighting memory.
         world.entities.invalidate_target(target_a, false);
-        assert_eq!(world.entities[0].order, Command::Stop);
+        assert_eq!(world.entities.order(0), Command::Stop);
         assert_eq!(world.entities.combat_clock(0).winding, None);
         assert_eq!(world.entities.last_seen(0), Some((target_a, seen_pos, 1)));
-        assert_eq!(world.entities[1].order, Command::Attack(target_b));
+        assert_eq!(world.entities.order(1), Command::Attack(target_b));
         assert_eq!(world.entities.combat_clock(1).winding, Some((10, target_b)));
 
         // Re-arm attacker 0 and trigger `clear_last_seen = true` -> removes `LastSeenTarget` too.
-        world.entities[0].order = Command::Attack(target_a);
+        world.entities.set_order(0, Command::Attack(target_a));
         world.entities.combat_clock_mut(0).winding = Some((12, target_a));
         world.entities.invalidate_target(target_a, true);
-        assert_eq!(world.entities[0].order, Command::Stop);
+        assert_eq!(world.entities.order(0), Command::Stop);
         assert_eq!(world.entities.combat_clock(0).winding, None);
         assert_eq!(world.entities.last_seen(0), None);
         let handle0 = world.entities.meta.order()[0];
         assert!(world.entities.ecs.get::<LastSeenTarget>(handle0).is_none());
 
         // Unrelated target locks remain untouched.
-        assert_eq!(world.entities[1].order, Command::Attack(target_b));
+        assert_eq!(world.entities.order(1), Command::Attack(target_b));
         assert_eq!(world.entities.combat_clock(1).winding, Some((10, target_b)));
         assert_eq!(world.entities.last_seen(1), Some((target_b, seen_pos, 1)));
     }
@@ -1109,11 +1945,11 @@ mod tests {
         world.enable_builtin_hero_kits();
         world.entities.truncate(2);
 
-        world.entities[0].position = Position { x: 20.0, y: 0.0 };
-        world.entities[1].position = Position { x: 22.5, y: 0.0 };
-        world.entities[0].skill_points = 3;
-        world.entities[0].energy = 500.0;
-        world.entities[0].max_energy = 500.0;
+        world.entities.set_position(0, Position { x: 20.0, y: 0.0 });
+        world.entities.set_position(1, Position { x: 22.5, y: 0.0 });
+        world.entities.set_skill_points(0, 3);
+        world.entities.set_energy(0, 500.0);
+        world.entities.set_max_energy(0, 500.0);
 
         let taka_id = world.entities[0].id;
         world
@@ -1126,7 +1962,7 @@ mod tests {
         // Attacker locks onto Taka and starts windup.
         world.command(2, Command::Attack(taka_id)).unwrap();
         world.entities.combat_clock_mut(1).winding = Some((world.tick + 10, taka_id));
-        assert_eq!(world.entities[1].order, Command::Attack(taka_id));
+        assert_eq!(world.entities.order(1), Command::Attack(taka_id));
 
         // Taka casts Kaiten (A) -> `set_untargetable` fires `TargetInvalidated`, clearing lock & windup.
         world
@@ -1139,14 +1975,14 @@ mod tests {
             )
             .unwrap();
         world.step();
-        assert_eq!(world.entities[1].order, Command::Stop);
+        assert_eq!(world.entities.order(1), Command::Stop);
         assert_eq!(world.entities.combat_clock(1).winding, None);
 
         // Wait until Kaiten untargetable expires, re-lock, and cast Kaku (B) -> `set_stealth` clears lock.
         for _ in 0..20 {
             world.step();
         }
-        world.entities[1].position = Position { x: 22.5, y: 0.0 };
+        world.entities.set_position(1, Position { x: 22.5, y: 0.0 });
         world.command(2, Command::Attack(taka_id)).unwrap();
         world.entities.combat_clock_mut(1).winding = Some((world.tick + 10, taka_id));
         world
@@ -1160,7 +1996,7 @@ mod tests {
             .unwrap();
         world.step();
         assert!(world.is_stealthed(0));
-        assert_eq!(world.entities[1].order, Command::Stop);
+        assert_eq!(world.entities.order(1), Command::Stop);
         assert_eq!(world.entities.combat_clock(1).winding, None);
     }
 
@@ -1172,17 +2008,17 @@ mod tests {
         let mut world = World::new(3, 4);
         world.entities.truncate(2);
         let pos = Position { x: 10.0, y: 0.0 };
-        world.entities[0].order = Command::Attack(2);
+        world.entities.set_order(0, Command::Attack(2));
         world.entities.combat_clock_mut(0).winding = Some((10, 2));
         world.entities.status_mut(0).slow_until = 99;
         world.entities.remember_target(0, 2, pos, 1);
 
         // Keep an opposing attacker targeting actor 0; ActorDefeated must preserve lazy attacker timing.
-        world.entities[1].order = Command::Attack(1);
+        world.entities.set_order(1, Command::Attack(1));
         world.entities.combat_clock_mut(1).winding = Some((10, 1));
         world.entities.remember_target(1, 1, pos, 1);
 
-        let hp = world.entities[0].hp;
+        let hp = world.entities.hp(0);
         world.apply_damage(
             2,
             1,
@@ -1191,11 +2027,11 @@ mod tests {
             (DamageSchool::Weapon, ImpactEffect::Standard),
             &mut Vec::new(),
         );
-        assert_eq!(world.entities[0].order, Command::Stop);
+        assert_eq!(world.entities.order(0), Command::Stop);
         assert_eq!(world.entities.combat_clock(0).winding, None);
         assert_eq!(world.entities.status(0).slow_until, 0);
         assert_eq!(world.entities.last_seen(0), None);
-        assert_eq!(world.entities[1].order, Command::Attack(1));
+        assert_eq!(world.entities.order(1), Command::Attack(1));
         assert_eq!(world.entities.combat_clock(1).winding, Some((10, 1)));
         assert_eq!(world.entities.last_seen(1), Some((1, pos, 1)));
 
@@ -1207,7 +2043,7 @@ mod tests {
             .entity_mut(handle1)
             .remove::<ActorIdentity>();
         world.entities.ecs.flush();
-        assert_eq!(world.entities[1].order, Command::Stop);
+        assert_eq!(world.entities.order(1), Command::Stop);
         assert_eq!(world.entities.combat_clock(1).winding, None);
         assert_eq!(world.entities.last_seen(1), None);
     }

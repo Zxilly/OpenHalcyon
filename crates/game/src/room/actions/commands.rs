@@ -46,7 +46,7 @@ impl Room {
     }
 
     pub(crate) fn set_recommended_path(&mut self, i: usize, path: RecommendedBuildPath) -> Batch {
-        let actor = &self.world.entities[i];
+        let actor = self.world.entities.view(i);
         let response = vec![
             path.announcement(),
             path.applied_to(wire_id(actor.id).into()),
@@ -78,8 +78,8 @@ impl Room {
             let hero_pos = self
                 .world
                 .entities
-                .get(seat)
-                .map_or_else(Position::default, |e| e.position);
+                .get_view(seat)
+                .map_or_else(Position::default, |e| e.position());
             if let Some(logic) = PracticeLogicEvent::from_word(event_id) {
                 let _ = self.apply_practice_command(seat, logic.into_command(hero_pos));
             }
@@ -277,7 +277,7 @@ mod tests {
             .unwrap();
         let shared = rooms.room(id).unwrap();
         let mut room = shared.lock().unwrap();
-        let hero_start = room.world.entities[0].position;
+        let hero_start = room.world.entities.position(0);
         room.phase(crate::RoomPhase::Running);
 
         let before = room.world.state_digest();
@@ -302,8 +302,10 @@ mod tests {
 
         assert!(room.receive(0, 1, point(4., 0.)).unwrap().is_empty());
         room.world.step();
-        assert!(room.world.entities[0].position.x > hero_start.x);
-        room.world.entities[1].position = Position { x: 3., y: 0. };
+        assert!(room.world.entities.position(0).x > hero_start.x);
+        room.world
+            .entities
+            .set_position(1, Position { x: 3., y: 0. });
         assert_eq!(
             room.receive(0, 1, attack(1501, 0)).unwrap(),
             vec![crate::abilities::modify_basic_attack_target_message(Some(
@@ -321,13 +323,13 @@ mod tests {
             room.receive(0, 1, attack(u32::MAX, 0)).unwrap(),
             vec![crate::abilities::modify_basic_attack_target_message(None)]
         );
-        assert!(room.world.entities[0].attack_target().is_none());
-        let before_clear = room.world.entities[0].position.x;
+        assert!(room.world.entities.attack_target(0).is_none());
+        let before_clear = room.world.entities.position(0).x;
         assert!(room.receive(0, 1, point(4., 0.)).unwrap().is_empty());
         assert!(room.receive(0, 1, attack(u32::MAX, 0)).unwrap().is_empty());
         room.world.step();
         assert!(
-            room.world.entities[0].position.x > before_clear,
+            room.world.entities.position(0).x > before_clear,
             "u32::MAX basic-target clear must not cancel active movement"
         );
     }

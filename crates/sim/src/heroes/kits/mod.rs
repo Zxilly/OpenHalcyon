@@ -92,7 +92,7 @@ pub(super) fn spawn_single_hit_dot(
     if target_idx >= ctx.room.entities.len() || tick_dmg <= 0.0 || dur_sec <= 0.0 {
         return;
     }
-    let pos = ctx.room.entities[target_idx].position;
+    let pos = ctx.room.entities.position(target_idx);
     let target_id = ctx.room.entities[target_idx].id;
     ctx.spawn_effect(
         KitEffectKind::DoT {

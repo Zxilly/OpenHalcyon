@@ -165,19 +165,19 @@ fn handle_silvernail_stake_event(
     actor_wire: u32,
     target: CastTarget,
 ) {
-    let caster_pos = room.world.entities[idx].position;
+    let caster_pos = room.world.entities.position(idx);
     let stake_pos = match target {
         CastTarget::Point(p) => p,
         CastTarget::Entity(id) => room
             .world
             .entities
-            .iter()
+            .iter_views()
             .find(|e| e.id == id)
-            .map(|e| e.position)
+            .map(|e| e.position())
             .unwrap_or(caster_pos),
         CastTarget::SelfCast => caster_pos,
     };
-    let rank_idx = usize::from(room.world.entities[idx].ability_ranks[0].saturating_sub(1)).min(4);
+    let rank_idx = usize::from(room.world.entities.ability_ranks(idx)[0].saturating_sub(1)).min(4);
     let dur_ticks = (SILVERNAIL_TRIPWIRE_DURATIONS[rank_idx] * TICK_HZ as f32).round() as u64;
     let tick = room.world.tick;
     let expires_at = tick + dur_ticks.max(1);
@@ -1364,12 +1364,12 @@ pub(crate) fn receive(room: &mut Room, seat: usize, m: Message) -> Vec<Message> 
             let actors: Vec<ActorTeamRef> = room
                 .world
                 .entities
-                .iter()
+                .iter_views()
                 .map(|e| ActorTeamRef {
                     id: e.id,
                     team: e.team,
-                    pos: e.position,
-                    alive: e.hp > 0.0,
+                    pos: e.position(),
+                    alive: e.hp() > 0.0,
                 })
                 .collect();
             let Some(intent) = decode_cast_intent(hero, id, team, &actors, &m) else {
@@ -1391,7 +1391,7 @@ pub(crate) fn receive(room: &mut Room, seat: usize, m: Message) -> Vec<Message> 
                         && let Some(range) = room.world.effective_cast_range(id, slot)
                         && range < 180.0
                     {
-                        let origin = room.world.entities[seat].position;
+                        let origin = room.world.entities.position(seat);
                         if dist_2d(origin, p) > range {
                             let clamped = clamp_point_to_range(origin, p, (range - 0.1).max(0.5));
                             target = CastTarget::Point(clamped);
@@ -1455,7 +1455,7 @@ pub(crate) fn publish_event(room: &mut Room, event: &Event) {
             let Some(hero) = room
                 .world
                 .entities
-                .iter()
+                .iter_views()
                 .find(|e| e.id == source)
                 .map(|e| e.type_id)
             else {

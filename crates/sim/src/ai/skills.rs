@@ -9,7 +9,6 @@ use super::utility::{
 use crate::AbilitySlot;
 use crate::CastTarget;
 use crate::Command;
-use crate::Entity;
 use crate::Kind;
 use crate::Position;
 use crate::Room;
@@ -21,7 +20,7 @@ impl Room<'_> {
     pub(crate) fn hero_utility_cast_order(
         &self,
         caster: usize,
-        enemy: Option<&Entity>,
+        enemy: Option<usize>,
         threat: &ThreatAssessment,
         bb: &MacroBlackboard,
     ) -> Option<Command> {
@@ -30,6 +29,9 @@ impl Room<'_> {
         use halcyon_data::BotDifficultyExt;
 
         let hero = &self.entities[caster];
+        let hero_pos = self.entities.position(caster);
+        let hero_vitals = self.entities.vitals(caster);
+        let hero_ranks = self.entities.ability_ranks(caster);
         if self.entities.status(caster).silence_until > self.tick {
             return None;
         }
@@ -41,10 +43,10 @@ impl Room<'_> {
         {
             return Some(heal);
         }
-        if let Some(enemy_entity) = enemy {
+        if let Some(enemy_idx) = enemy {
             if let Some(specific) = self.modeled_hero_specific_cast(
                 caster,
-                enemy_entity,
+                enemy_idx,
                 bb.mode,
                 profile.skillshot_lead_factor,
             ) {
@@ -52,7 +54,7 @@ impl Room<'_> {
             }
         } else if bb.mode == MacroMode::Retreat
             && hero.type_id == EntityTemplate::Lorelai.as_raw()
-            && hero.hp < 0.45 * hero.max_hp
+            && hero_vitals.hp < 0.45 * hero_vitals.max_hp
             && self.can_cast(caster, C, CastTarget::Entity(hero.id))
         {
             return Some(Command::Cast {
@@ -63,21 +65,26 @@ impl Room<'_> {
 
         // 2. Data-driven 61-hero utility scoring across all primary slots [A, B, C].
         let kit = self.classified_kit_for(hero.type_id, hero.stats.range);
-        let hero_hp_ratio = (hero.hp / hero.max_hp.max(1.0)).clamp(0.0, 1.0);
-        let hero_energy_ratio = if hero.max_energy > 0.0 {
-            (hero.energy / hero.max_energy).clamp(0.0, 1.0)
+        let hero_hp_ratio = (hero_vitals.hp / hero_vitals.max_hp.max(1.0)).clamp(0.0, 1.0);
+        let hero_energy_ratio = if hero_vitals.max_energy > 0.0 {
+            (hero_vitals.energy / hero_vitals.max_energy).clamp(0.0, 1.0)
         } else {
             1.0
         };
         let (lowest_ally_id, lowest_ally_hp_ratio, lowest_ally_dist) =
             self.lowest_ally_snapshot(caster);
         let (enemy_kind, enemy_dist, enemy_hp_ratio, enemy_cluster_count) = match enemy {
-            Some(e) => (
-                e.kind,
-                hero.position.dist(e.position),
-                (e.hp / e.max_hp.max(1.0)).clamp(0.0, 1.0),
-                self.count_enemies_near(hero.team, e.position, 4.0),
-            ),
+            Some(ei) => {
+                let e = &self.entities[ei];
+                let e_pos = self.entities.position(ei);
+                let e_vitals = self.entities.vitals(ei);
+                (
+                    e.kind,
+                    hero_pos.dist(e_pos),
+                    (e_vitals.hp / e_vitals.max_hp.max(1.0)).clamp(0.0, 1.0),
+                    self.count_enemies_near(hero.team, e_pos, 4.0),
+                )
+            }
             None => (Kind::Minion, f32::INFINITY, 1.0, 0),
         };
 
@@ -106,7 +113,7 @@ impl Room<'_> {
                 && self.hero_kit_enabled()
                 && crate::heroes::kits::kit_spec(hero.type_id)
                     .is_some_and(|s| s.ult_from_level_one);
-            if (hero.ability_ranks[slot.idx()] == 0 && !allow_lvl1_ult)
+            if (hero_ranks[slot.idx()] == 0 && !allow_lvl1_ult)
                 || (self.entities.cooldown(caster)[slot.idx()] > self.tick && !kit_recast)
             {
                 continue;
@@ -153,7 +160,6 @@ impl Room<'_> {
                     .enumerate()
                     .any(|(idx, &cd)| idx != slot.idx() && cd > self.tick);
                 let enemy_cc = enemy
-                    .and_then(|e| self.entities.iter().position(|u| u.id == e.id))
                     .map(|idx| self.entities.status(idx))
                     .is_some_and(|st| {
                         st.stun_until > self.tick
@@ -204,8 +210,10 @@ impl Room<'_> {
         }
 
         // 3. Preserve generic modeled fallback casts for heroes without supplemental GameData.
-        if let Some(enemy_entity) = enemy {
-            let distance = hero.position.dist(enemy_entity.position);
+        if let Some(ei) = enemy {
+            let enemy_entity = &self.entities[ei];
+            let enemy_vitals = self.entities.vitals(ei);
+            let distance = hero_pos.dist(self.entities.position(ei));
             let target = CastTarget::Entity(enemy_entity.id);
             let cast = |eligible, slot, t| {
                 (eligible && self.can_cast(caster, slot, t))
@@ -218,7 +226,7 @@ impl Room<'_> {
                 };
                 return cast(
                     enemy_entity.kind == Kind::Hero
-                        && enemy_entity.hp < enemy_entity.max_hp * 0.35
+                        && enemy_vitals.hp < enemy_vitals.max_hp * 0.35
                         && distance > hero.stats.range
                         && in_range(C),
                     C,
@@ -240,13 +248,17 @@ impl Room<'_> {
     fn predict_skillshot_position(
         &self,
         caster: usize,
-        target: &Entity,
+        target_idx: usize,
         lead_factor: f32,
     ) -> Position {
+        let target = &self.entities[target_idx];
+        let target_pos = self.entities.position(target_idx);
+        let target_order = self.entities.order(target_idx);
         if lead_factor <= 0.01 || target.stats.speed <= 0.0 {
-            return target.position;
+            return target_pos;
         }
         let hero = &self.entities[caster];
+        let hero_pos = self.entities.position(caster);
         let [vx, vy] = self
             .entities
             .meta
@@ -254,9 +266,9 @@ impl Room<'_> {
             .velocity_of(target.id)
             .filter(|v| v[0] * v[0] + v[1] * v[1] > 0.01)
             .unwrap_or_else(|| {
-                if let Command::MoveTo(dest) = target.order {
-                    let dx = dest.x - target.position.x;
-                    let dy = dest.y - target.position.y;
+                if let Command::MoveTo(dest) = target_order {
+                    let dx = dest.x - target_pos.x;
+                    let dy = dest.y - target_pos.y;
                     let d = dx.hypot(dy);
                     if d > 0.05 {
                         return [(dx / d) * target.stats.speed, (dy / d) * target.stats.speed];
@@ -265,20 +277,20 @@ impl Room<'_> {
                 [0.0, 0.0]
             });
         if vx == 0.0 && vy == 0.0 {
-            return target.position;
+            return target_pos;
         }
-        let dist = hero.position.dist(target.position);
+        let dist = hero_pos.dist(target_pos);
         let lead_time = (dist / 16.0).clamp(0.05, 0.65) * lead_factor;
         let predicted = Position {
-            x: target.position.x + vx * lead_time,
-            y: target.position.y + vy * lead_time,
+            x: target_pos.x + vx * lead_time,
+            y: target_pos.y + vy * lead_time,
         };
         if self.is_position_walkable(predicted)
-            && hero.position.dist(predicted) <= hero.stats.range + 12.0
+            && hero_pos.dist(predicted) <= hero.stats.range + 12.0
         {
             predicted
         } else {
-            target.position
+            target_pos
         }
     }
 
@@ -286,21 +298,24 @@ impl Room<'_> {
     fn modeled_hero_specific_cast(
         &self,
         caster: usize,
-        enemy: &Entity,
+        enemy_idx: usize,
         mode: MacroMode,
         lead_factor: f32,
     ) -> Option<Command> {
         use AbilitySlot::{A, B, C};
         use CastTarget::SelfCast;
 
+        let enemy = &self.entities[enemy_idx];
+        let enemy_pos = self.entities.position(enemy_idx);
         if enemy.kind != Kind::Hero && !matches!(mode, MacroMode::ObjectiveContest) {
             return None;
         }
         let hero = &self.entities[caster];
-        let distance = hero.position.dist(enemy.position);
-        let aim_pos = self.predict_skillshot_position(caster, enemy, lead_factor);
+        let hero_pos = self.entities.position(caster);
+        let distance = hero_pos.dist(enemy_pos);
+        let aim_pos = self.predict_skillshot_position(caster, enemy_idx, lead_factor);
         let point = CastTarget::Point(aim_pos);
-        let fallback_point = CastTarget::Point(enemy.position);
+        let fallback_point = CastTarget::Point(enemy_pos);
         let cast = |eligible, slot, target| {
             (eligible && self.can_cast(caster, slot, target))
                 .then_some(Command::Cast { slot, target })
@@ -317,7 +332,7 @@ impl Room<'_> {
                 Some(EntityTemplate::Gwen) => cast(true, B, SelfCast),
                 Some(EntityTemplate::Lorelai) => self
                     .lorelai_action(caster, aim_pos)
-                    .or_else(|| self.lorelai_action(caster, enemy.position)),
+                    .or_else(|| self.lorelai_action(caster, enemy_pos)),
                 _ => None,
             };
         }
@@ -329,12 +344,12 @@ impl Room<'_> {
 
         match EntityTemplate::from_raw(hero.type_id) {
             Some(EntityTemplate::Adagio) => {
-                cast(self.verse_reaches(caster, enemy.position), C, SelfCast)
+                cast(self.verse_reaches(caster, enemy_pos), C, SelfCast)
             }
             Some(EntityTemplate::Lyra) => self
-                .sigil_order(caster, enemy)
-                .or_else(|| cast(self.bulwark_reaches(caster, enemy.position), B, SelfCast)),
-            Some(EntityTemplate::Amael) => self.amael_kick_order(caster, enemy),
+                .sigil_order(caster, enemy_idx)
+                .or_else(|| cast(self.bulwark_reaches(caster, enemy_pos), B, SelfCast)),
+            Some(EntityTemplate::Amael) => self.amael_kick_order(caster, enemy_idx),
             Some(EntityTemplate::Karas) => {
                 cast(self.abilities.twister.is_some() && in_range(B), B, point).or_else(|| {
                     cast(
@@ -345,7 +360,7 @@ impl Room<'_> {
                 })
             }
             Some(EntityTemplate::Catherine) => {
-                cast(self.pursuit_reaches(caster, enemy.position), A, SelfCast)
+                cast(self.pursuit_reaches(caster, enemy_pos), A, SelfCast)
                     .or_else(|| {
                         cast(
                             distance <= enemy.stats.range.max(hero.stats.range) + 1.0,
@@ -357,7 +372,7 @@ impl Room<'_> {
                     .or_else(|| cast(in_range(C), C, fallback_point))
             }
             Some(EntityTemplate::Yates) => {
-                cast(self.overwhelm_reaches(caster, enemy.position), B, SelfCast)
+                cast(self.overwhelm_reaches(caster, enemy_pos), B, SelfCast)
                     .or_else(|| cast(in_range(A), A, point))
                     .or_else(|| cast(in_range(A), A, fallback_point))
                     .or_else(|| cast(in_range(C), C, point))
@@ -365,7 +380,7 @@ impl Room<'_> {
             }
             Some(EntityTemplate::Lorelai) => self
                 .lorelai_action(caster, aim_pos)
-                .or_else(|| self.lorelai_action(caster, enemy.position)),
+                .or_else(|| self.lorelai_action(caster, enemy_pos)),
             Some(EntityTemplate::Reim) => cast(
                 self.chill_winds_radius(caster)
                     .is_some_and(|radius| distance <= radius),
@@ -416,16 +431,17 @@ impl Room<'_> {
         &self,
         caster: usize,
         classified: &ClassifiedAbility,
-        enemy: Option<&Entity>,
+        enemy: Option<usize>,
         lowest_ally_id: Option<u32>,
         self_id: u32,
         lead_factor: f32,
     ) -> Option<CastTarget> {
         let slot = classified.slot;
-        let hero = &self.entities[caster];
+        let hero_pos = self.entities.position(caster);
         let eff_range = self.ai_effective_cast_range(caster, slot, Some(classified));
-        let enemy_in_range =
-            |e: &Entity| eff_range >= 180.0 || hero.position.dist(e.position) <= eff_range + 0.5;
+        let enemy_in_range = |ei: usize| {
+            eff_range >= 180.0 || hero_pos.dist(self.entities.position(ei)) <= eff_range + 0.5
+        };
         if self
             .active_ability_spec(caster, slot)
             .is_some_and(|ab| ab.targeting == crate::heroes::engine::CastTargeting::InstantSelf)
@@ -470,11 +486,13 @@ impl Room<'_> {
                 None
             }
             TargetPattern::EnemyEntity => {
-                let e = enemy?;
-                if !enemy_in_range(e) {
+                let ei = enemy?;
+                if !enemy_in_range(ei) {
                     return None;
                 }
-                for cand in [CastTarget::Entity(e.id), CastTarget::Point(e.position)] {
+                let eid = self.entities[ei].id;
+                let epos = self.entities.position(ei);
+                for cand in [CastTarget::Entity(eid), CastTarget::Point(epos)] {
                     if self.can_cast(caster, slot, cand) {
                         return Some(cand);
                     }
@@ -482,15 +500,17 @@ impl Room<'_> {
                 None
             }
             TargetPattern::PointOrDirection => {
-                let e = enemy?;
-                if !enemy_in_range(e) {
+                let ei = enemy?;
+                if !enemy_in_range(ei) {
                     return None;
                 }
-                let led = self.predict_skillshot_position(caster, e, lead_factor);
+                let eid = self.entities[ei].id;
+                let epos = self.entities.position(ei);
+                let led = self.predict_skillshot_position(caster, ei, lead_factor);
                 for cand in [
                     CastTarget::Point(led),
-                    CastTarget::Point(e.position),
-                    CastTarget::Entity(e.id),
+                    CastTarget::Point(epos),
+                    CastTarget::Entity(eid),
                 ] {
                     if self.can_cast(caster, slot, cand) {
                         return Some(cand);
@@ -503,13 +523,15 @@ impl Room<'_> {
 
     fn lowest_ally_snapshot(&self, caster: usize) -> (Option<u32>, f32, f32) {
         let hero = &self.entities[caster];
+        let hero_pos = self.entities.position(caster);
         let mut best: Option<(f32, u32, f32)> = None;
-        for ally in &self.entities {
-            if ally.kind != Kind::Hero || ally.team != hero.team || ally.hp <= 0.0 {
+        for (ai, ally) in self.entities.iter().enumerate() {
+            let ally_vitals = self.entities.vitals(ai);
+            if ally.kind != Kind::Hero || ally.team != hero.team || ally_vitals.hp <= 0.0 {
                 continue;
             }
-            let ratio = (ally.hp / ally.max_hp.max(1.0)).clamp(0.0, 1.0);
-            let dist = hero.position.dist(ally.position);
+            let ratio = (ally_vitals.hp / ally_vitals.max_hp.max(1.0)).clamp(0.0, 1.0);
+            let dist = hero_pos.dist(self.entities.position(ai));
             let better = best.is_none_or(|(br, bid, _)| {
                 ratio.total_cmp(&br).then_with(|| ally.id.cmp(&bid)) == std::cmp::Ordering::Less
             });
@@ -525,12 +547,12 @@ impl Room<'_> {
 
     fn count_enemies_near(&self, my_team: u8, center: Position, radius: f32) -> u8 {
         let mut count = 0_u8;
-        for e in &self.entities {
+        for (idx, e) in self.entities.iter().enumerate() {
             if e.kind == Kind::Hero
                 && e.team != my_team
-                && e.hp > 0.0
-                && self.visible(my_team, e)
-                && center.dist(e.position) <= radius
+                && self.entities.hp(idx) > 0.0
+                && self.visible_index(my_team, idx)
+                && center.dist(self.entities.position(idx)) <= radius
             {
                 count = count.saturating_add(1);
             }
@@ -542,13 +564,17 @@ impl Room<'_> {
     pub(crate) fn hero_combat_order_legacy(
         &self,
         caster: usize,
-        enemy: &Entity,
+        enemy_idx: usize,
     ) -> Option<Command> {
         use AbilitySlot::{A, B, C};
         use CastTarget::SelfCast;
         let hero = &self.entities[caster];
-        let distance = hero.position.dist(enemy.position);
-        let point = CastTarget::Point(enemy.position);
+        let hero_pos = self.entities.position(caster);
+        let enemy = &self.entities[enemy_idx];
+        let enemy_pos = self.entities.position(enemy_idx);
+        let enemy_vitals = self.entities.vitals(enemy_idx);
+        let distance = hero_pos.dist(enemy_pos);
+        let point = CastTarget::Point(enemy_pos);
         let target = CastTarget::Entity(enemy.id);
         let cast = |eligible, slot, target| {
             (eligible && self.can_cast(caster, slot, target))
@@ -556,15 +582,15 @@ impl Room<'_> {
         };
         let specific = match EntityTemplate::from_raw(hero.type_id) {
             Some(EntityTemplate::Adagio) => {
-                cast(self.verse_reaches(caster, enemy.position), C, SelfCast)
+                cast(self.verse_reaches(caster, enemy_pos), C, SelfCast)
             }
             Some(EntityTemplate::Lyra) => self
-                .sigil_order(caster, enemy)
-                .or_else(|| cast(self.bulwark_reaches(caster, enemy.position), B, SelfCast)),
-            Some(EntityTemplate::Amael) => self.amael_kick_order(caster, enemy),
+                .sigil_order(caster, enemy_idx)
+                .or_else(|| cast(self.bulwark_reaches(caster, enemy_pos), B, SelfCast)),
+            Some(EntityTemplate::Amael) => self.amael_kick_order(caster, enemy_idx),
             Some(EntityTemplate::Karas) => cast(self.abilities.twister.is_some(), B, point),
             Some(EntityTemplate::Catherine) => {
-                cast(self.pursuit_reaches(caster, enemy.position), A, SelfCast)
+                cast(self.pursuit_reaches(caster, enemy_pos), A, SelfCast)
                     .or_else(|| {
                         cast(
                             distance <= enemy.stats.range.max(hero.stats.range) + 1.,
@@ -575,11 +601,11 @@ impl Room<'_> {
                     .or_else(|| cast(true, C, point))
             }
             Some(EntityTemplate::Yates) => {
-                cast(self.overwhelm_reaches(caster, enemy.position), B, SelfCast)
+                cast(self.overwhelm_reaches(caster, enemy_pos), B, SelfCast)
                     .or_else(|| cast(true, A, point))
                     .or_else(|| cast(true, C, point))
             }
-            Some(EntityTemplate::Lorelai) => self.lorelai_action(caster, enemy.position),
+            Some(EntityTemplate::Lorelai) => self.lorelai_action(caster, enemy_pos),
             Some(EntityTemplate::Reim) => cast(
                 self.chill_winds_radius(caster)
                     .is_some_and(|radius| distance <= radius),
@@ -593,7 +619,7 @@ impl Room<'_> {
         specific
             .or_else(|| {
                 cast(
-                    enemy.hp < enemy.max_hp * 0.35 && distance > hero.stats.range,
+                    enemy_vitals.hp < enemy_vitals.max_hp * 0.35 && distance > hero.stats.range,
                     C,
                     target,
                 )

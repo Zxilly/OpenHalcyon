@@ -97,8 +97,8 @@ async fn kick_requires_both_visible_declarations_on_the_same_world_stream() {
         });
         streams.push(rx);
     }
-    let mut caster = messages::spawn(&room.world.entities[0], &[], None);
-    let mut victim = messages::spawn(&room.world.entities[1], &[], None);
+    let mut caster = messages::spawn(room.world.entities.view(0), &[], None);
+    let mut victim = messages::spawn(room.world.entities.view(1), &[], None);
     caster.body[745] = 16;
     victim.body[745] = 17;
     for view in &mut room.scene_views[..3] {
@@ -123,7 +123,7 @@ async fn kick_requires_both_visible_declarations_on_the_same_world_stream() {
     let minion = room
         .world
         .entities
-        .iter()
+        .iter_views()
         .find(|e| e.kind == Kind::Minion && e.team == 1)
         .unwrap()
         .id;
@@ -159,7 +159,7 @@ async fn elbow_drop_delivers_per_victim_only_when_visible_and_known() {
         let mut team1_minions = room
             .world
             .entities
-            .iter()
+            .iter_views()
             .filter(|e| e.kind == Kind::Minion && e.team == 1)
             .map(|e| e.id);
         (team1_minions.next().unwrap(), team1_minions.next().unwrap())
@@ -178,7 +178,7 @@ async fn elbow_drop_delivers_per_victim_only_when_visible_and_known() {
         }
         room.world
             .entities
-            .iter()
+            .iter_views()
             .rev()
             .find(|e| {
                 e.kind == Kind::Minion
@@ -204,14 +204,14 @@ async fn elbow_drop_delivers_per_victim_only_when_visible_and_known() {
             });
             streams.push(rx);
         }
-        let mut caster = messages::spawn(&room.world.entities[0], &[], None);
+        let mut caster = messages::spawn(room.world.entities.view(0), &[], None);
         caster.body[745] = 16;
-        let mut primary = messages::spawn(&room.world.entities[1], &[], None);
+        let mut primary = messages::spawn(room.world.entities.view(1), &[], None);
         primary.body[745] = 17;
         let mut m_vis = messages::spawn(
             room.world
                 .entities
-                .iter()
+                .iter_views()
                 .find(|e| e.id == minion_visible)
                 .unwrap(),
             &[],

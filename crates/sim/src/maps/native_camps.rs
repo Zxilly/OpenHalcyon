@@ -1,4 +1,3 @@
-use crate::Entity;
 use crate::Event;
 use crate::Kind;
 use crate::Position;
@@ -99,16 +98,22 @@ impl Room<'_> {
     }
 
     /// A close neutral interaction uses the walk mesh, independently of brushes.
-    pub(crate) fn combat_clear(&self, source: &Entity, target: &Entity) -> bool {
+    pub(crate) fn combat_clear(
+        &self,
+        source_kind: Kind,
+        source_pos: Position,
+        target_kind: Kind,
+        target_pos: Position,
+    ) -> bool {
         if self.map_5v5.is_some() {
             return true;
         }
-        if (source.kind == Kind::Neutral || target.kind == Kind::Neutral)
+        if (source_kind == Kind::Neutral || target_kind == Kind::Neutral)
             && let Some(map) = &self.native_navigation
         {
-            return map.ground_segment(source.position, target.position);
+            return map.ground_segment(source_pos, target_pos);
         }
-        self.layout.clear(source.position, target.position)
+        self.layout.clear(source_pos, target_pos)
     }
 }
 
@@ -139,46 +144,49 @@ mod tests {
         let units = world
             .entities
             .iter()
-            .filter(|e| e.kind == Kind::Neutral)
+            .enumerate()
+            .filter(|(_, e)| e.kind == Kind::Neutral)
             .collect::<Vec<_>>();
         assert_eq!(units.len(), 18);
         assert_eq!(
             units
                 .iter()
-                .filter(|e| e.type_id == EntityTemplate::BigBear.as_raw())
+                .filter(|(_, e)| e.type_id == EntityTemplate::BigBear.as_raw())
                 .count(),
             4
         );
-        assert!(
-            units
-                .iter()
-                .all(|e| e.team == NEUTRAL_TEAM && e.hp == e.max_hp)
-        );
-        let gold = units
+        assert!(units.iter().all(|&(idx, e)| {
+            let vitals = world.entities.vitals(idx);
+            e.team == NEUTRAL_TEAM && vitals.hp == vitals.max_hp
+        }));
+        let &(gold_idx, gold) = units
             .iter()
-            .find(|e| e.type_id == EntityTemplate::GoldTreant.as_raw() && e.position.x < 0.)
+            .find(|&&(idx, e)| {
+                e.type_id == EntityTemplate::GoldTreant.as_raw()
+                    && world.entities.position(idx).x < 0.
+            })
             .unwrap();
-        let (id, position) = (gold.id, gold.position);
+        let (id, position) = (gold.id, world.entities.position(gold_idx));
         assert!((position.x + 34.21).abs() < 0.001 && (position.y - 14.71).abs() < 0.001);
         let target = world.index(id).unwrap();
-        world.entities[0].position = position;
-        assert!(world.visible(0, &world.entities[target]));
+        world.entities.set_position(0, position);
+        assert!(world.visible_index(0, target));
         world.command(1, Command::Attack(id)).unwrap();
-        let player_gold = world.entities[0].gold;
+        let player_gold = world.entities.gold(0);
         events.clear();
         world.hurt(1, 0, target, 1., DamageSchool::True, &mut events);
-        assert_eq!(world.entities[target].order, Command::Attack(1));
+        assert_eq!(world.entities.order(target), Command::Attack(1));
         assert!(
             (0..40).flat_map(|_| world.step()).any(|event| {
                 matches!(event, Event::Damage { source, target: 1, .. } if source == id)
             }),
             "a nearby attacker receives the neutral's normal retaliation"
         );
-        let xp = world.entities[0].xp;
+        let xp = world.entities.xp(0);
         world.hurt(1, 0, target, 2000., DamageSchool::True, &mut events);
         world.hurt(1, 0, target, 2000., DamageSchool::True, &mut events);
-        assert_eq!(world.entities[0].gold - player_gold, 220);
-        assert_eq!(world.entities[0].xp, xp + 40.);
+        assert_eq!(world.entities.gold(0) - player_gold, 220);
+        assert_eq!(world.entities.xp(0), xp + 40.);
         assert_eq!(
             events
                 .iter()
