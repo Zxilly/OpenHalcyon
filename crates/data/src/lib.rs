@@ -1,6 +1,15 @@
 //! Read the separately supplied 4.13.4 delivery. Unknown fields retain their original names and values.
 mod ability_parameter;
 pub use ability_parameter::{AbilityParameter, DamageOperand, ModeledTalent, TalentParameter};
+pub mod ability_profiles;
+pub use ability_profiles::{
+    BuffKind, BuffTarget, BuffWireSpec, CcKind, FlyoutKind, HeroAbilityPfx, HeroAbilityProfile,
+    HitEffectSpec, HydratedAbilityCatalog, HydratedSlotParams, MotionKind, MotionWireSpec,
+    NON_PLAYABLE_HERO_TEMPLATES, ProjectileKind, ProjectileWireSpec, RecastWireSpec, SlotWireSpec,
+    StatModKind, ZoneKind, ZoneWireSpec, all_hero_ability_profiles, hero_ability_profile,
+    hero_ability_profile_by_id, hero_ability_profile_by_template, hero_projectile_def_idx,
+    playable_hero_ability_profiles, resolve_slot_pfx,
+};
 mod ability_slots;
 pub use ability_slots::{
     AbilityEntryKind, AbilityForm, AbilitySetEntry, AbilitySlot, HeroAbilitySlots,

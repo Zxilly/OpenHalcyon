@@ -161,7 +161,7 @@ fn all_57_playable_heroes_and_61_templates_have_complete_wire_profiles() {
         let slots = lookup_hero_ability_slots_by_raw(catalog_spec.type_id)
             .unwrap_or_else(|| panic!("missing CFF0 slots for {}", catalog_spec.hero_id));
         for slot in ALL_SLOTS {
-            let spec = wire_profile.slot(slot, 0);
+            let spec = wire_profile.slot(data_slot(slot), 0);
             assert_eq!(
                 spec.ability_id,
                 slots.ability_id(data_slot(slot)),
@@ -182,7 +182,7 @@ fn all_57_playable_heroes_and_61_templates_have_complete_wire_profiles() {
 #[tokio::test]
 async fn all_57_playable_heroes_emit_authentic_typed_wire_packets_for_abc() {
     let playable_ids: Vec<u16> = profiles::playable_wire_profiles()
-        .map(|p| p.type_id)
+        .map(|p| p.type_id())
         .collect();
     assert_eq!(playable_ids.len(), 57);
 
@@ -324,7 +324,7 @@ async fn all_57_playable_heroes_emit_authentic_typed_wire_packets_for_abc() {
             );
 
             // 2. Non-bare cast: must emit rich combat wire packets (PFX/Proj/Zone/Dash/Buff/Cooldown).
-            let slot_spec = wire_profile.slot(slot, 0);
+            let slot_spec = wire_profile.slot(data_slot(slot), 0);
             let cd_key = fnv1a_32(slot_spec.ability_id);
             let cd_expected = slot_spec.recast.is_none_or(|r| !r.cd_on_recast);
             if cd_expected {
@@ -465,6 +465,24 @@ async fn all_57_playable_heroes_emit_authentic_typed_wire_packets_for_abc() {
                         assert!(
                             op_idx <= MAX_PROJECTILE_DEF_IDX,
                             "{hero_name} {slot:?} emitted out-of-bounds projectile def {op_idx}"
+                        );
+                    }
+                    Some(Opcode::PlayPfxAtLocation) => {
+                        let pfx = m
+                            .play_pfx_at_location()
+                            .expect("valid 0x0419 PlayPfxAtLocation");
+                        assert_ne!(
+                            pfx.effect_key, 0,
+                            "{hero_name} {slot:?} 0x0419 zero PFX key"
+                        );
+                        assert!(
+                            halcyon_data::lookup_pfx_by_hash(pfx.effect_key).is_some(),
+                            "{hero_name} {slot:?} 0x0419 unknown PFX key 0x{:08x}",
+                            pfx.effect_key
+                        );
+                        assert!(
+                            pfx.yaw_rad().is_finite(),
+                            "{hero_name} {slot:?} 0x0419 non-finite yaw_rad"
                         );
                     }
                     Some(Opcode::OverrideAbility) => {
@@ -929,5 +947,104 @@ async fn unknown_witness_viewer_does_not_receive_projectiles_or_zones() {
             )),
             "unknown witness view for {type_id} received unsafe projectile/zone packet"
         );
+    }
+}
+
+#[tokio::test]
+async fn pfx_hashes_are_genuine_cff0_and_yaw_rad_matches_aim_heading() {
+    // 1. Directional cast (Ringo 243 slot A) carries authentic CFF0 hash and aim heading in yaw_rad.
+    let (shared, mut rx0, _rx1, _rx5) = setup_5v5_room_with_two_peers(243, 244, 257);
+    let expected_yaw = {
+        let mut room = shared.lock().unwrap();
+        let origin = room.world.entities[0].position;
+        let aim = Position {
+            x: origin.x + 3.0,
+            y: origin.y + 4.0,
+        };
+        let cid = room.world.entities[0].id;
+        room.world.entities[0].ability_ranks[0] = 1;
+        catalog::publish_event(
+            &mut room,
+            &Event::Cast {
+                source: cid,
+                slot: AbilitySlot::A,
+                target: CastTarget::Point(aim),
+            },
+        );
+        (aim.y - origin.y).atan2(aim.x - origin.x)
+    };
+    let msgs = drain_deliveries(&mut rx0);
+    let pfx_frames: Vec<_> = msgs
+        .iter()
+        .filter_map(|m| m.play_pfx_at_location())
+        .collect();
+    assert!(!pfx_frames.is_empty(), "Ringo A must emit 0x0419");
+    for pfx in pfx_frames {
+        assert_ne!(pfx.effect_key, 0);
+        assert_ne!(pfx.effect_key, fnv1a_32("Ability__Ringo__A"));
+        assert_ne!(pfx.effect_key, fnv1a_32("Ability__Ringo__A__Hit"));
+        assert!(halcyon_data::lookup_pfx_by_hash(pfx.effect_key).is_some());
+        assert!(
+            (pfx.yaw_rad() - expected_yaw).abs() < 1e-4,
+            "expected yaw_rad ~{expected_yaw}, got {}",
+            pfx.yaw_rad()
+        );
+    }
+
+    // 2. Event::Heal uses verified HealPulse CFF0 hash and finite heading yaw_rad (not HP amount).
+    {
+        let mut room = shared.lock().unwrap();
+        let healer = room.world.entities[0].id;
+        let ally = room.world.entities[1].id;
+        crate::abilities::publish(
+            &mut room,
+            &[Event::Heal {
+                source: healer,
+                target: ally,
+                amount: 420.0,
+                hp: 1500.0,
+            }],
+        );
+    }
+    let heal_msgs = drain_deliveries(&mut rx0);
+    let heal_pfx = heal_msgs
+        .iter()
+        .filter_map(|m| m.play_pfx_at_location())
+        .collect::<Vec<_>>();
+    assert!(!heal_pfx.is_empty(), "Heal event must emit 0x0419");
+    for pfx in heal_pfx {
+        assert_ne!(pfx.effect_key, fnv1a_32("PFX__HeroKit__HealPulse"));
+        assert_eq!(pfx.effect_key, archetype_pfx(PfxArchetype::HealPulse).hash);
+        assert!(halcyon_data::lookup_pfx_by_hash(pfx.effect_key).is_some());
+        assert!(pfx.yaw_rad().is_finite());
+        assert!(pfx.yaw_rad().abs() <= std::f32::consts::PI + 1e-4);
+    }
+
+    // 3. Silvernail (trap cast) emits authentic CFF0 hash rather than synthetic __Stake.
+    let (s_room, mut srx0, _srx1, _srx5) =
+        setup_5v5_room_with_two_peers(EntityTemplate::Silvernail.as_raw(), 244, 243);
+    {
+        let mut room = s_room.lock().unwrap();
+        let sid = room.world.entities[0].id;
+        room.world.entities[0].ability_ranks[0] = 1;
+        catalog::publish_event(
+            &mut room,
+            &Event::Cast {
+                source: sid,
+                slot: AbilitySlot::A,
+                target: CastTarget::Point(Position { x: 14.0, y: 2.0 }),
+            },
+        );
+    }
+    let silvernail_msgs = drain_deliveries(&mut srx0);
+    let s_pfx: Vec<_> = silvernail_msgs
+        .iter()
+        .filter_map(|m| m.play_pfx_at_location())
+        .collect();
+    assert!(!s_pfx.is_empty(), "Silvernail A must emit 0x0419");
+    for pfx in s_pfx {
+        assert_ne!(pfx.effect_key, fnv1a_32("Ability__Silvernail__A__Stake"));
+        assert!(halcyon_data::lookup_pfx_by_hash(pfx.effect_key).is_some());
+        assert!(pfx.yaw_rad().is_finite());
     }
 }

@@ -98,6 +98,152 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         }
     }
 
+    /// Returns a lightweight evaluator bound to `(ability_id, rank)` for concise formula lookups.
+    pub(crate) fn vars(&self, ability_id: &'static str, rank: u8) -> AbilityVars<'_, 'a, 'w> {
+        AbilityVars {
+            ctx: self,
+            ability_id,
+            rank,
+        }
+    }
+
+    pub(crate) fn var(
+        &self,
+        ability_id: &str,
+        rank: u8,
+        name: &'static str,
+        ranks: [f32; 5],
+    ) -> f32 {
+        self.eval_var(ability_id, rank, ValueSpec::var(name, ranks))
+    }
+
+    pub(crate) fn var3(
+        &self,
+        ability_id: &str,
+        rank: u8,
+        name: &'static str,
+        ranks: [f32; 3],
+    ) -> f32 {
+        self.eval_var(ability_id, rank, ValueSpec::var3(name, ranks))
+    }
+
+    pub(crate) fn dmg(
+        &self,
+        ability_id: &str,
+        rank: u8,
+        idx: u8,
+        ranks: [f32; 5],
+        scales: (f32, f32, f32),
+    ) -> f32 {
+        self.eval_var(
+            ability_id,
+            rank,
+            ValueSpec::dmg(idx, ranks, scales.0, scales.1, scales.2),
+        )
+    }
+
+    pub(crate) fn dmg3(
+        &self,
+        ability_id: &str,
+        rank: u8,
+        idx: u8,
+        ranks: [f32; 3],
+        scales: (f32, f32, f32),
+    ) -> f32 {
+        self.eval_var(
+            ability_id,
+            rank,
+            ValueSpec::dmg3(idx, ranks, scales.0, scales.1, scales.2),
+        )
+    }
+
+    pub(crate) fn dmg_cp(
+        &self,
+        ability_id: &str,
+        rank: u8,
+        idx: u8,
+        ranks: [f32; 5],
+        cp: f32,
+    ) -> f32 {
+        self.dmg(ability_id, rank, idx, ranks, (cp, 0.0, 0.0))
+    }
+
+    pub(crate) fn dmg3_cp(
+        &self,
+        ability_id: &str,
+        rank: u8,
+        idx: u8,
+        ranks: [f32; 3],
+        cp: f32,
+    ) -> f32 {
+        self.dmg3(ability_id, rank, idx, ranks, (cp, 0.0, 0.0))
+    }
+
+    pub(crate) fn dmg_wp(
+        &self,
+        ability_id: &str,
+        rank: u8,
+        idx: u8,
+        ranks: [f32; 5],
+        wp: f32,
+    ) -> f32 {
+        self.dmg(ability_id, rank, idx, ranks, (0.0, wp, 0.0))
+    }
+
+    pub(crate) fn dmg3_wp(
+        &self,
+        ability_id: &str,
+        rank: u8,
+        idx: u8,
+        ranks: [f32; 3],
+        wp: f32,
+    ) -> f32 {
+        self.dmg3(ability_id, rank, idx, ranks, (0.0, wp, 0.0))
+    }
+
+    pub(crate) fn var_cp(
+        &self,
+        ability_id: &str,
+        rank: u8,
+        name: &'static str,
+        ranks: [f32; 5],
+        cp: f32,
+    ) -> f32 {
+        self.eval_var(
+            ability_id,
+            rank,
+            ValueSpec::var_scaled(name, ranks, cp, 0.0, 0.0, 0.0),
+        )
+    }
+
+    pub(crate) fn var3_cp(
+        &self,
+        ability_id: &str,
+        rank: u8,
+        name: &'static str,
+        ranks: [f32; 3],
+        cp: f32,
+    ) -> f32 {
+        self.eval_var(ability_id, rank, ValueSpec::var3_scaled(name, ranks, cp))
+    }
+
+    /// Returns `(origin, unit_dir, full_range_endpoint)` for a skillshot or ray toward `target`.
+    #[allow(dead_code)]
+    pub(crate) fn aim_ray(
+        &self,
+        target: CastTarget,
+        range: f32,
+    ) -> (Position, (f32, f32), Position) {
+        let origin = self.caster_pos();
+        let aim = self.resolve_target_pos(target, range);
+        let (dx, dy) = dir_between(origin, aim);
+        let end = clamp_map_pos(Position {
+            x: origin.x + dx * range,
+            y: origin.y + dy * range,
+        });
+        (origin, (dx, dy), end)
+    }
+
     pub(crate) fn resolve_target_idx(&self, target: CastTarget) -> Option<usize> {
         match target {
             CastTarget::SelfCast => Some(self.caster),
@@ -844,6 +990,94 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         });
     }
 
+    /// Moves `actor_idx` to `dest` if `spell_motion_clear` succeeds, returning whether moved.
+    pub(crate) fn move_actor(&mut self, actor_idx: usize, dest: Position) -> bool {
+        let origin = self.room.entities[actor_idx].position;
+        if self.room.spell_motion_clear(origin, dest) {
+            self.room.place_spell_actor(actor_idx, dest, self.events);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Moves the caster to `dest` if `spell_motion_clear` succeeds, returning whether moved.
+    pub(crate) fn move_self(&mut self, dest: Position) -> bool {
+        self.move_actor(self.caster, dest)
+    }
+
+    /// Collects ECS handles of active [`KitEffect`]s owned by the caster matching `pred`.
+    pub(crate) fn owned_effect_handles(
+        &mut self,
+        mut pred: impl FnMut(&KitEffect) -> bool,
+    ) -> Vec<bevy_ecs::entity::Entity> {
+        let owner_id = self.caster_id();
+        self.room
+            .entities
+            .ecs
+            .query::<(bevy_ecs::entity::Entity, &KitEffect)>()
+            .iter(&self.room.entities.ecs)
+            .filter_map(|(eh, eff)| (eff.owner_id == owner_id && pred(eff)).then_some(eh))
+            .collect()
+    }
+
+    /// Despawns active [`KitEffect`]s owned by the caster matching `pred`, returning removed count.
+    pub(crate) fn remove_owned_effects(&mut self, pred: impl FnMut(&KitEffect) -> bool) -> usize {
+        let handles = self.owned_effect_handles(pred);
+        let removed = handles.len();
+        for eh in handles {
+            self.room.entities.remove_spell_handle::<KitEffect>(eh);
+        }
+        removed
+    }
+
+    /// Finds and despawns the first active [`KitEffect`] owned by the caster matching `pred`.
+    #[allow(dead_code)]
+    pub(crate) fn pop_owned_effect(
+        &mut self,
+        mut pred: impl FnMut(&KitEffect) -> bool,
+    ) -> Option<KitEffect> {
+        let owner_id = self.caster_id();
+        let found = self
+            .room
+            .entities
+            .ecs
+            .query::<(bevy_ecs::entity::Entity, &KitEffect)>()
+            .iter(&self.room.entities.ecs)
+            .find(|&(_, eff)| eff.owner_id == owner_id && pred(eff))
+            .map(|(eh, eff)| (eh, eff.clone()));
+        if let Some((eh, eff)) = found {
+            self.room.entities.remove_spell_handle::<KitEffect>(eh);
+            Some(eff)
+        } else {
+            None
+        }
+    }
+
+    /// Finds and despawns all active [`KitEffect`]s owned by the caster matching `pred`.
+    #[allow(dead_code)]
+    pub(crate) fn pop_all_owned_effects(
+        &mut self,
+        mut pred: impl FnMut(&KitEffect) -> bool,
+    ) -> Vec<KitEffect> {
+        let owner_id = self.caster_id();
+        let found: Vec<_> = self
+            .room
+            .entities
+            .ecs
+            .query::<(bevy_ecs::entity::Entity, &KitEffect)>()
+            .iter(&self.room.entities.ecs)
+            .filter(|&(_, eff)| eff.owner_id == owner_id && pred(eff))
+            .map(|(eh, eff)| (eh, eff.clone()))
+            .collect();
+        let mut out = Vec::with_capacity(found.len());
+        for (eh, eff) in found {
+            self.room.entities.remove_spell_handle::<KitEffect>(eh);
+            out.push(eff);
+        }
+        out
+    }
+
     pub(crate) fn enemies_in_radius(
         &self,
         center: Position,
@@ -891,6 +1125,83 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                 (valid_kind && e.position.dist(center) <= radius).then_some(j)
             })
             .collect()
+    }
+}
+
+/// Scoped ability variable evaluator bound to one `(ability_id, rank)` pair.
+#[allow(dead_code)]
+pub(crate) struct AbilityVars<'ctx, 'a, 'w> {
+    ctx: &'ctx HeroKitContext<'a, 'w>,
+    ability_id: &'static str,
+    rank: u8,
+}
+
+#[allow(dead_code)]
+impl AbilityVars<'_, '_, '_> {
+    pub(crate) fn var(&self, name: &'static str, ranks: [f32; 5]) -> f32 {
+        self.ctx.var(self.ability_id, self.rank, name, ranks)
+    }
+
+    pub(crate) fn var3(&self, name: &'static str, ranks: [f32; 3]) -> f32 {
+        self.ctx.var3(self.ability_id, self.rank, name, ranks)
+    }
+
+    pub(crate) fn var_cp(&self, name: &'static str, ranks: [f32; 5], cp: f32) -> f32 {
+        self.var_scaled(name, ranks, cp, 0.0, 0.0, 0.0)
+    }
+
+    pub(crate) fn var3_cp(&self, name: &'static str, ranks: [f32; 3], cp: f32) -> f32 {
+        self.ctx.eval_var(
+            self.ability_id,
+            self.rank,
+            ValueSpec::var3_scaled(name, ranks, cp),
+        )
+    }
+
+    pub(crate) fn var_wp(&self, name: &'static str, ranks: [f32; 5], wp: f32) -> f32 {
+        self.var_scaled(name, ranks, 0.0, wp, 0.0, 0.0)
+    }
+
+    pub(crate) fn var_scaled(
+        &self,
+        name: &'static str,
+        ranks: [f32; 5],
+        cp: f32,
+        wp: f32,
+        bwp: f32,
+        bhp: f32,
+    ) -> f32 {
+        self.ctx.eval_var(
+            self.ability_id,
+            self.rank,
+            ValueSpec::var_scaled(name, ranks, cp, wp, bwp, bhp),
+        )
+    }
+
+    pub(crate) fn dmg(&self, idx: u8, ranks: [f32; 5], cp: f32, wp: f32, bwp: f32) -> f32 {
+        self.ctx
+            .dmg(self.ability_id, self.rank, idx, ranks, (cp, wp, bwp))
+    }
+
+    pub(crate) fn dmg3(&self, idx: u8, ranks: [f32; 3], cp: f32, wp: f32, bwp: f32) -> f32 {
+        self.ctx
+            .dmg3(self.ability_id, self.rank, idx, ranks, (cp, wp, bwp))
+    }
+
+    pub(crate) fn dmg_cp(&self, idx: u8, ranks: [f32; 5], cp: f32) -> f32 {
+        self.dmg(idx, ranks, cp, 0.0, 0.0)
+    }
+
+    pub(crate) fn dmg3_cp(&self, idx: u8, ranks: [f32; 3], cp: f32) -> f32 {
+        self.dmg3(idx, ranks, cp, 0.0, 0.0)
+    }
+
+    pub(crate) fn dmg_wp(&self, idx: u8, ranks: [f32; 5], wp: f32) -> f32 {
+        self.dmg(idx, ranks, 0.0, wp, 0.0)
+    }
+
+    pub(crate) fn dmg3_wp(&self, idx: u8, ranks: [f32; 3], wp: f32) -> f32 {
+        self.dmg3(idx, ranks, 0.0, wp, 0.0)
     }
 }
 
@@ -2170,6 +2481,28 @@ impl Room<'_> {
             .and_then(|k| k.marks.get(&mark))
             .filter(|m| self.tick < m.until)
             .map_or(0, |m| m.stacks)
+    }
+
+    /// Returns `GameData`-hydrated wire cooldowns for `(type_id, slot, form)`, falling back
+    /// to compiled [`halcyon_data::ability_profiles`] defaults when supplement data is absent.
+    pub fn kit_wire_cooldowns(&self, type_id: u16, slot: AbilitySlot, form: u8) -> [f32; 5] {
+        let data_slot = match slot {
+            AbilitySlot::A => halcyon_data::AbilitySlot::A,
+            AbilitySlot::B => halcyon_data::AbilitySlot::B,
+            AbilitySlot::C => halcyon_data::AbilitySlot::C,
+        };
+        let data_form = if form == 0 {
+            halcyon_data::AbilityForm::Primary
+        } else {
+            halcyon_data::AbilityForm::Alternate
+        };
+        if let Some(book) = &self.abilities.hero_kits
+            && !book.hydrated.is_empty()
+        {
+            return book.hydrated.slot_cooldowns(type_id, data_slot, data_form);
+        }
+        halcyon_data::hero_ability_profile(type_id)
+            .map_or([8.0; 5], |p| p.slot(data_slot, form).cooldowns)
     }
 
     /// Hook called when hero `attacker` releases a basic attack hitting `target_idx`.

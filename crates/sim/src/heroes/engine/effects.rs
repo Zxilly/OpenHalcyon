@@ -1205,9 +1205,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                 };
                 let dur = self.eval_var(ability_id, rank, duration);
                 if instant_blink || dur <= 0.05 {
-                    if self.room.spell_motion_clear(origin, goal) {
-                        self.room.place_spell_actor(self.caster, goal, self.events);
-                    }
+                    self.move_self(goal);
                     let arr_dmg = self.eval_var(ability_id, rank, arrival_damage) * dmg_mult;
                     let stun = self.eval_var(ability_id, rank, stun_seconds);
                     let slow_p = self.eval_var(ability_id, rank, slow_pct);
@@ -1504,24 +1502,12 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
             } => {
                 let owner_id = self.caster_id();
                 if replace_existing {
-                    let to_remove: Vec<_> = self
-                        .room
-                        .entities
-                        .ecs
-                        .query::<(bevy_ecs::entity::Entity, &KitEffect)>()
-                        .iter(&self.room.entities.ecs)
-                        .filter_map(|(eh, eff)| {
-                            (eff.owner_id == owner_id
-                                && matches!(
-                                    eff.kind,
-                                    KitEffectKind::SummonPet { pet_kind: pk, .. } if pk == pet_kind
-                                ))
-                            .then_some(eh)
-                        })
-                        .collect();
-                    for eh in to_remove {
-                        self.room.entities.remove_spell_handle::<KitEffect>(eh);
-                    }
+                    self.remove_owned_effects(|eff| {
+                        matches!(
+                            eff.kind,
+                            KitEffectKind::SummonPet { pet_kind: pk, .. } if pk == pet_kind
+                        )
+                    });
                 }
                 let active_count = self
                     .room
@@ -1595,19 +1581,8 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                 max_traps,
                 reveals_enemies,
             } => {
-                let owner_id = self.caster_id();
-                let mut existing: Vec<_> = self
-                    .room
-                    .entities
-                    .ecs
-                    .query::<(bevy_ecs::entity::Entity, &KitEffect)>()
-                    .iter(&self.room.entities.ecs)
-                    .filter_map(|(eh, eff)| {
-                        (eff.owner_id == owner_id
-                            && matches!(eff.kind, KitEffectKind::TrapZone { .. }))
-                        .then_some(eh)
-                    })
-                    .collect();
+                let mut existing = self
+                    .owned_effect_handles(|eff| matches!(eff.kind, KitEffectKind::TrapZone { .. }));
                 while existing.len() >= usize::from(max_traps.max(1)) {
                     let oldest = existing.remove(0);
                     self.room.entities.remove_spell_handle::<KitEffect>(oldest);

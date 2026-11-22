@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use halcyon_data::GameData;
+use halcyon_data::{GameData, HydratedAbilityCatalog};
 use serde::Serialize;
 
 use crate::heroes::talents::{LoadedTalent, load_talents_from_data};
@@ -130,6 +130,30 @@ impl ValueSpec {
             0.0,
             0.0,
         )
+    }
+
+    pub(crate) const fn var_cp(var_name: &'static str, ranks: [f32; 5], cp_ratio: f32) -> Self {
+        Self::var_scaled(var_name, ranks, cp_ratio, 0.0, 0.0, 0.0)
+    }
+
+    pub(crate) const fn var_wp(var_name: &'static str, ranks: [f32; 5], wp_ratio: f32) -> Self {
+        Self::var_scaled(var_name, ranks, 0.0, wp_ratio, 0.0, 0.0)
+    }
+
+    pub(crate) const fn dmg_cp(dmg_index: u8, ranks: [f32; 5], cp_ratio: f32) -> Self {
+        Self::dmg(dmg_index, ranks, cp_ratio, 0.0, 0.0)
+    }
+
+    pub(crate) const fn dmg3_cp(dmg_index: u8, r: [f32; 3], cp_ratio: f32) -> Self {
+        Self::dmg3(dmg_index, r, cp_ratio, 0.0, 0.0)
+    }
+
+    pub(crate) const fn dmg_wp(dmg_index: u8, ranks: [f32; 5], wp_ratio: f32) -> Self {
+        Self::dmg(dmg_index, ranks, 0.0, wp_ratio, 0.0)
+    }
+
+    pub(crate) const fn dmg3_wp(dmg_index: u8, r: [f32; 3], wp_ratio: f32) -> Self {
+        Self::dmg3(dmg_index, r, 0.0, wp_ratio, 0.0)
     }
 
     pub(crate) const fn with_wp(mut self, wp_ratio: f32) -> Self {
@@ -296,6 +320,7 @@ pub(crate) struct HeroKitBook {
     pub heroes: BTreeMap<String, LoadedHero>,
     pub by_type_id: BTreeMap<u16, String>,
     pub talents: BTreeMap<String, LoadedTalent>,
+    pub hydrated: HydratedAbilityCatalog,
 }
 
 impl HeroKitBook {
@@ -381,6 +406,7 @@ impl HeroKitBook {
             );
         }
         book.talents = load_talents_from_data(data);
+        book.hydrated = HydratedAbilityCatalog::from_game_data(data);
         Ok(Some(book))
     }
 

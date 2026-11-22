@@ -7,7 +7,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use halcyon_data::{
-    AbilityForm, AbilitySlot as DataAbilitySlot, EntityTemplate, lookup_hero_ability_slots_by_raw,
+    AbilityForm, AbilitySlot as DataAbilitySlot, EntityTemplate, PfxArchetype, PfxRole,
+    archetype_pfx, hero_ability_pfx, hero_projectile_def_idx, lookup_hero_ability_slots_by_raw,
+    resolve_slot_pfx,
 };
 use halcyon_protocol::{BuffDefinition, CooldownMode, ForcedMoveMode, Message};
 use halcyon_sim::{
@@ -48,6 +50,7 @@ struct ActiveProjectile {
     caster_wire: u32,
     origin: Position,
     dir: (f32, f32),
+    heading_rad: f32,
     range: f32,
     end_tick: u64,
     piercing: bool,
@@ -64,6 +67,7 @@ struct ActiveZone {
     caster_wire: u32,
     slot: AbilitySlot,
     pos: Position,
+    heading_rad: f32,
     end_tick: u64,
     delayed_blast: bool,
     linked_projectile: Option<u32>,
@@ -98,7 +102,7 @@ struct ActiveHitWindow {
     caster_wire: u32,
     hit: HitEffectSpec,
     hit_pfx_key: u32,
-    def_prefix: String,
+    heal_pfx_key: u32,
     expires_tick: u64,
     hit_targets: BTreeSet<u32>,
 }
@@ -179,18 +183,103 @@ fn seconds_to_ticks(sec: f32) -> u64 {
     ((sec.max(0.05)) * TICK_HZ as f32).round().max(1.0) as u64
 }
 
-fn ability_id_for_hero_slot(type_id: u16, slot: AbilitySlot, form: u8) -> &'static str {
+fn ability_id_for_hero_slot(type_id: u16, slot: DataAbilitySlot, form: u8) -> &'static str {
     if let Some(slots) = lookup_hero_ability_slots_by_raw(type_id) {
         if form != 0
-            && let Some(id) = slots.ability_id_for_form(data_slot(slot), AbilityForm::Alternate)
+            && let Some(id) = slots.ability_id_for_form(slot, AbilityForm::Alternate)
         {
             return id;
         }
-        return slots.ability_id(data_slot(slot));
+        return slots.ability_id(slot);
     }
     hero_wire_profile(type_id)
         .map(|p| p.slot(slot, form).ability_id)
         .unwrap_or("")
+}
+
+fn heading_from_dir(dir: (f32, f32)) -> f32 {
+    let rad = dir.1.atan2(dir.0);
+    if rad.is_finite() { rad } else { 0.0 }
+}
+
+fn heading_between(from: Position, to: Position, fallback: (f32, f32)) -> f32 {
+    let dx = to.x - from.x;
+    let dy = to.y - from.y;
+    if dx.hypot(dy) > 1e-4 {
+        heading_from_dir((dx, dy))
+    } else {
+        heading_from_dir(fallback)
+    }
+}
+
+fn hit_fallback_archetype(hit: HitEffectSpec) -> PfxArchetype {
+    if hit.heal_pulse {
+        PfxArchetype::HealPulse
+    } else if matches!(
+        hit.cc,
+        Some((
+            CcKind::Stun
+                | CcKind::Root
+                | CcKind::Silence
+                | CcKind::Fear
+                | CcKind::Sleep
+                | CcKind::Taunt,
+            _,
+        ))
+    ) {
+        PfxArchetype::CrowdControl
+    } else {
+        PfxArchetype::StandardImpact
+    }
+}
+
+fn resolve_pfx_hash(type_id: u16, slot: AbilitySlot, role: PfxRole, fallback: PfxArchetype) -> u32 {
+    EntityTemplate::from_raw(type_id)
+        .map_or_else(
+            || archetype_pfx(fallback),
+            |tpl| resolve_slot_pfx(tpl, data_slot(slot), role, fallback),
+        )
+        .hash
+}
+
+fn resolve_zone_pfx_hashes(type_id: u16, slot: AbilitySlot, kind: ZoneKind) -> (u32, u32) {
+    let slot_idx = data_slot(slot).ordinal() as u8;
+    let tpl = EntityTemplate::from_raw(type_id);
+    let cast_hash = match kind {
+        ZoneKind::Trap => {
+            tpl.and_then(|t| {
+                hero_ability_pfx(t, slot_idx, PfxRole::Trap)
+                    .or_else(|| hero_ability_pfx(t, slot_idx, PfxRole::Zone))
+            })
+            .unwrap_or_else(|| archetype_pfx(PfxArchetype::TrapTrigger))
+            .hash
+        }
+        ZoneKind::ChannelZone => {
+            tpl.and_then(|t| {
+                hero_ability_pfx(t, slot_idx, PfxRole::Channel)
+                    .or_else(|| hero_ability_pfx(t, slot_idx, PfxRole::Zone))
+            })
+            .unwrap_or_else(|| archetype_pfx(PfxArchetype::GroundZone))
+            .hash
+        }
+        ZoneKind::GroundAoE | ZoneKind::DelayedBlast | ZoneKind::RingArena | ZoneKind::Tether => {
+            tpl.and_then(|t| {
+                hero_ability_pfx(t, slot_idx, PfxRole::Zone)
+                    .or_else(|| hero_ability_pfx(t, slot_idx, PfxRole::Cast))
+            })
+            .unwrap_or_else(|| archetype_pfx(PfxArchetype::GroundZone))
+            .hash
+        }
+    };
+    let impact_fallback = match kind {
+        ZoneKind::Trap => PfxArchetype::TrapTrigger,
+        ZoneKind::DelayedBlast | ZoneKind::RingArena => PfxArchetype::AoEBlast,
+        ZoneKind::GroundAoE | ZoneKind::Tether | ZoneKind::ChannelZone => {
+            PfxArchetype::StandardImpact
+        }
+    };
+    let impact_hash = resolve_pfx_hash(type_id, slot, PfxRole::Impact, impact_fallback);
+    (cast_hash, impact_hash)
 }
 
 fn rank_cooldown(cooldowns: &[f32; 5], rank: u8) -> f32 {
@@ -249,122 +338,6 @@ fn target_point(
             )
         }
     }
-}
-
-/// Map `(hero_type_id, ability_slot)` to an authentic client `0..=237` projectile factory index.
-fn hero_projectile_def_idx(type_id: u16, slot: AbilitySlot) -> u16 {
-    let idx = match EntityTemplate::from_raw(type_id) {
-        Some(EntityTemplate::Adagio) => 0,
-        Some(EntityTemplate::Alpha) => 4,
-        Some(EntityTemplate::Amael) => 214,
-        Some(EntityTemplate::Anka) => match slot {
-            AbilitySlot::A => 174,
-            AbilitySlot::B => 175,
-            AbilitySlot::C => 176,
-        },
-        Some(EntityTemplate::Baptiste) => match slot {
-            AbilitySlot::C => 6,
-            _ => 5,
-        },
-        Some(EntityTemplate::Baron) => match slot {
-            AbilitySlot::A => 13,
-            _ => 8,
-        },
-        Some(EntityTemplate::Caine) => match slot {
-            AbilitySlot::C => 195,
-            _ => 194,
-        },
-        Some(EntityTemplate::Catherine) => 15,
-        Some(EntityTemplate::Celeste) => match slot {
-            AbilitySlot::C => 19,
-            _ => 16,
-        },
-        Some(EntityTemplate::Churnwalker) => 20,
-        Some(EntityTemplate::Grumpjaw) => 23,
-        Some(EntityTemplate::Gwen) => 28,
-        Some(EntityTemplate::Idris) => match slot {
-            AbilitySlot::A => 124,
-            AbilitySlot::B => 125,
-            AbilitySlot::C => 126,
-        },
-        Some(EntityTemplate::Ishtar) => match slot {
-            AbilitySlot::A => 205,
-            _ => 202,
-        },
-        Some(EntityTemplate::Karas) => match slot {
-            AbilitySlot::C => 227,
-            _ => 226,
-        },
-        Some(EntityTemplate::Kestrel) => 52,
-        Some(EntityTemplate::Kinetic) => match slot {
-            AbilitySlot::C => 147,
-            _ => 145,
-        },
-        Some(EntityTemplate::Hero009) => 53,
-        Some(EntityTemplate::Lorelai) => 127,
-        Some(EntityTemplate::Lyra) => match slot {
-            AbilitySlot::A => 64,
-            _ => 62,
-        },
-        Some(EntityTemplate::Magnus) => match slot {
-            AbilitySlot::B => 140,
-            _ => 135,
-        },
-        Some(EntityTemplate::Malene) => match slot {
-            AbilitySlot::A | AbilitySlot::B => 75,
-            AbilitySlot::C => 77,
-        },
-        Some(EntityTemplate::Miho) => 211,
-        Some(EntityTemplate::Petal) => 83,
-        Some(EntityTemplate::Phinn) => 85,
-        Some(EntityTemplate::Reim) => 86,
-        Some(EntityTemplate::Reza) => 87,
-        Some(EntityTemplate::Ringo) => match slot {
-            AbilitySlot::A => 93,
-            AbilitySlot::B => 91,
-            AbilitySlot::C => 94,
-        },
-        Some(EntityTemplate::Saw) => 101,
-        Some(EntityTemplate::Samuel) => match slot {
-            AbilitySlot::C => 100,
-            _ => 98,
-        },
-        Some(EntityTemplate::Hero057) => 184,
-        Some(EntityTemplate::Shin) => 230,
-        Some(EntityTemplate::Silvernail) => match slot {
-            AbilitySlot::C => 183,
-            _ => 180,
-        },
-        Some(EntityTemplate::Skaarf) => match slot {
-            AbilitySlot::B => 107,
-            _ => 104,
-        },
-        Some(EntityTemplate::Skye) => match slot {
-            AbilitySlot::A => 110,
-            AbilitySlot::B => 111,
-            AbilitySlot::C => 217,
-        },
-        Some(EntityTemplate::Varya) => 132,
-        Some(EntityTemplate::Viola) => match slot {
-            AbilitySlot::B => 210,
-            _ => 207,
-        },
-        Some(EntityTemplate::Vox) => match slot {
-            AbilitySlot::B => 117,
-            AbilitySlot::C => 120,
-            AbilitySlot::A => 119,
-        },
-        Some(EntityTemplate::Warhawk) => match slot {
-            AbilitySlot::B => 200,
-            AbilitySlot::C => 201,
-            AbilitySlot::A => 199,
-        },
-        Some(EntityTemplate::Yates) => 185,
-        Some(EntityTemplate::Ylva) => 192,
-        _ => 14,
-    };
-    debug_assert!(idx <= halcyon_protocol::MAX_PROJECTILE_DEF_IDX);
-    idx
 }
 
 #[derive(Clone, Copy)]
@@ -591,14 +564,15 @@ struct CastEmitCtx<'a> {
     tick: u64,
 }
 
-struct HitContext<'a> {
+struct HitContext {
     caster_wire: u32,
     caster_pos: Position,
     victim_id: u32,
     victim_wire: u32,
     victim_pos: Position,
     hit_pfx_key: u32,
-    def_prefix: &'a str,
+    heal_pfx_key: u32,
+    heading_rad: f32,
     tick: u64,
 }
 
@@ -629,9 +603,22 @@ fn emit_projectile(
 ) -> Option<(u32, PendingProjectileFire)> {
     let proj_id = tracker.alloc_projectile();
     let profile_word = fnv1a_32(ctx.ability_id);
-    let operand = hero_projectile_def_idx(ctx.caster_type_id, ctx.slot);
-    let cast_pfx = packets::pfx_key(ctx.ability_id);
-    let hit_pfx_key = fnv1a_32(&format!("{}__Hit", ctx.ability_id));
+    let operand = hero_projectile_def_idx(ctx.caster_type_id, data_slot(ctx.slot));
+    let slot_idx = data_slot(ctx.slot).ordinal() as u8;
+    let cast_pfx = EntityTemplate::from_raw(ctx.caster_type_id)
+        .and_then(|tpl| {
+            hero_ability_pfx(tpl, slot_idx, PfxRole::Projectile)
+                .or_else(|| hero_ability_pfx(tpl, slot_idx, PfxRole::Cast))
+        })
+        .unwrap_or_else(|| archetype_pfx(PfxArchetype::ProjectileLaunch))
+        .hash;
+    let hit_pfx_key = resolve_pfx_hash(
+        ctx.caster_type_id,
+        ctx.slot,
+        PfxRole::Impact,
+        PfxArchetype::StandardImpact,
+    );
+    let heading_rad = heading_from_dir(ctx.dir);
     let flight_dist = match proj.kind {
         ProjectileKind::Directed {
             returning: true, ..
@@ -662,7 +649,7 @@ fn emit_projectile(
         ctx.caster_wire,
         ctx.origin,
         packets::LAUNCH_Y,
-        proj.range,
+        heading_rad,
     ));
     tracker.projectiles.push(ActiveProjectile {
         id: proj_id,
@@ -670,6 +657,7 @@ fn emit_projectile(
         caster_wire: ctx.caster_wire,
         origin: ctx.origin,
         dir: ctx.dir,
+        heading_rad,
         range: proj.range,
         end_tick: ctx.tick + flight_ticks,
         piercing,
@@ -693,20 +681,20 @@ fn emit_zone(
     } else {
         ctx.aim
     };
-    let cast_pfx_key = fnv1a_32(&format!("{}__Zone", ctx.ability_id));
-    let impact_pfx_key = fnv1a_32(&format!("{}__Impact", ctx.ability_id));
+    let (cast_pfx_key, impact_pfx_key) =
+        resolve_zone_pfx_hashes(ctx.caster_type_id, ctx.slot, zone.kind);
     let dur_ticks = seconds_to_ticks(zone.seconds);
     let zone_id = tracker.alloc_zone();
-    let facing_rad = ctx.dir.1.atan2(ctx.dir.0);
+    let heading_rad = heading_from_dir(ctx.dir);
 
     batch.push(packets::play_pfx(
         cast_pfx_key,
         ctx.caster_wire,
         pos,
         packets::GROUND_Y,
-        zone.radius,
+        heading_rad,
     ));
-    if let Some(m) = packets::zone_create(zone_id, ctx.caster_wire, zone.radius, facing_rad) {
+    if let Some(m) = packets::zone_create(zone_id, ctx.caster_wire, zone.radius, heading_rad) {
         batch.push(m);
     }
     tracker.zones.push(ActiveZone {
@@ -715,6 +703,7 @@ fn emit_zone(
         caster_wire: ctx.caster_wire,
         slot: ctx.slot,
         pos,
+        heading_rad,
         end_tick: ctx.tick + dur_ticks,
         delayed_blast: zone.kind == ZoneKind::DelayedBlast,
         linked_projectile,
@@ -744,6 +733,7 @@ fn emit_zone(
                     caster_wire: ctx.caster_wire,
                     slot: ctx.slot,
                     pos,
+                    heading_rad,
                     end_tick: ctx.tick + dur_ticks,
                     delayed_blast: false,
                     linked_projectile: None,
@@ -755,15 +745,10 @@ fn emit_zone(
     }
 }
 
-fn emit_motion(
-    batch: &mut Vec<Message>,
-    caster_wire: u32,
-    caster_pos: Position,
-    aim: Position,
-    dir: (f32, f32),
-    ability_id: &str,
-    motion: MotionWireSpec,
-) {
+fn emit_motion(batch: &mut Vec<Message>, ctx: &CastEmitCtx<'_>, motion: MotionWireSpec) {
+    let caster_pos = ctx.origin;
+    let aim = ctx.aim;
+    let dir = ctx.dir;
     let dest = match motion.kind {
         MotionKind::BackwardHop => Position {
             x: caster_pos.x - dir.0 * motion.range.min(5.0),
@@ -781,28 +766,40 @@ fn emit_motion(
             }
         }
     };
-    let departure_pfx = fnv1a_32(&format!("{ability_id}__Move"));
+    let heading_rad = heading_between(caster_pos, dest, dir);
+    let departure_pfx = resolve_pfx_hash(
+        ctx.caster_type_id,
+        ctx.slot,
+        PfxRole::Cast,
+        PfxArchetype::DashTrail,
+    );
     batch.push(packets::play_pfx(
         departure_pfx,
-        caster_wire,
+        ctx.caster_wire,
         caster_pos,
         packets::GROUND_Y,
-        motion.range,
+        heading_rad,
     ));
     match motion.kind {
         MotionKind::Blink => {
-            batch.push(packets::teleport_to(caster_wire, dest));
+            let arrival_pfx = resolve_pfx_hash(
+                ctx.caster_type_id,
+                ctx.slot,
+                PfxRole::Impact,
+                PfxArchetype::DashTrail,
+            );
+            batch.push(packets::teleport_to(ctx.caster_wire, dest));
             batch.push(packets::play_pfx(
-                fnv1a_32(&format!("{ability_id}__Arrive")),
-                caster_wire,
+                arrival_pfx,
+                ctx.caster_wire,
                 dest,
                 packets::GROUND_Y,
-                1.0,
+                heading_rad,
             ));
         }
         MotionKind::Dash | MotionKind::BackwardHop => {
             batch.push(packets::forced_move(
-                caster_wire,
+                ctx.caster_wire,
                 dest,
                 motion.speed,
                 ForcedMoveMode::Dash,
@@ -810,7 +807,7 @@ fn emit_motion(
             if motion.bounce_height > 0.0 {
                 let dur = (motion.range / motion.speed.max(1.0)).clamp(0.25, 1.0);
                 batch.push(packets::actor_bounce(
-                    caster_wire,
+                    ctx.caster_wire,
                     motion.bounce_height,
                     dur,
                 ));
@@ -884,13 +881,14 @@ fn emit_buffs(
             {
                 batch.push(m);
                 let stat_undo = b.stat.map(|(stat, delta)| {
+                    let native_stat = profiles::to_native_stat(stat);
                     batch.push(packets::attribute_delta(
                         recv_wire,
                         ctx.caster_wire,
-                        stat,
+                        native_stat,
                         delta,
                     ));
-                    (recv_wire, stat, -delta)
+                    (recv_wire, native_stat, -delta)
                 });
                 tracker.buffs.push(ActiveWireBuff {
                     target_id: recv_id,
@@ -901,7 +899,8 @@ fn emit_buffs(
                 });
             }
             if let Some(fly) = b.flyout
-                && let Some(m) = packets::flyout(recv_wire, fly, ctx.caster_wire)
+                && let Some(m) =
+                    packets::flyout(recv_wire, profiles::to_flyout(fly), ctx.caster_wire)
             {
                 batch.push(m);
             }
@@ -926,7 +925,7 @@ const fn cc_kind_definition(cc: CcKind) -> BuffDefinition {
 fn apply_hit_effects(
     batch: &mut Vec<Message>,
     tracker: &mut HeroWireTracker,
-    ctx: &HitContext<'_>,
+    ctx: &HitContext,
     hit: HitEffectSpec,
 ) {
     batch.push(packets::play_pfx(
@@ -934,7 +933,7 @@ fn apply_hit_effects(
         ctx.caster_wire,
         ctx.victim_pos,
         packets::LAUNCH_Y,
-        1.0,
+        ctx.heading_rad,
     ));
     if let Some((cc, secs)) = hit.cc {
         let def = cc_kind_definition(cc);
@@ -952,7 +951,7 @@ fn apply_hit_effects(
         }
     }
     if let Some(fly) = hit.flyout
-        && let Some(m) = packets::flyout(ctx.victim_wire, fly, ctx.caster_wire)
+        && let Some(m) = packets::flyout(ctx.victim_wire, profiles::to_flyout(fly), ctx.caster_wire)
     {
         batch.push(m);
     }
@@ -993,11 +992,11 @@ fn apply_hit_effects(
     }
     if hit.heal_pulse {
         batch.push(packets::play_pfx(
-            fnv1a_32(&format!("{}__Heal", ctx.def_prefix)),
+            ctx.heal_pfx_key,
             ctx.caster_wire,
             ctx.caster_pos,
             packets::LAUNCH_Y,
-            1.0,
+            ctx.heading_rad,
         ));
     }
 }
@@ -1065,9 +1064,14 @@ pub(super) fn on_cast(
     } else {
         new_form
     };
-    let slot_spec = profile.slot(slot, cast_form);
-    let ability_id = ability_id_for_hero_slot(actor.type_id, slot, cast_form);
-    let cd_seconds = rank_cooldown(&slot_spec.cooldowns, rank);
+    let slot_spec = profile.slot(data_slot(slot), cast_form);
+    let ability_id = ability_id_for_hero_slot(actor.type_id, data_slot(slot), cast_form);
+    let cd_seconds = rank_cooldown(
+        &room
+            .world
+            .kit_wire_cooldowns(actor.type_id, slot, cast_form),
+        rank,
+    );
     let caster_wire = u32::from(wire_id(source));
     let ammo_now = slot_spec
         .has_charges
@@ -1143,35 +1147,39 @@ pub(super) fn on_cast(
         }
         emit_zone(&mut batch, tracker, &cast_ctx, zone, linked_proj);
     } else if slot_spec.ability_id == "Ability__Silvernail__A" {
+        let stake_pfx = resolve_pfx_hash(
+            actor.type_id,
+            slot,
+            PfxRole::Trap,
+            PfxArchetype::TrapTrigger,
+        );
         batch.push(packets::play_pfx(
-            fnv1a_32("Ability__Silvernail__A__Stake"),
+            stake_pfx,
             caster_wire,
             aim_pos,
             packets::GROUND_Y,
-            1.0,
+            heading_from_dir(dir),
         ));
     }
 
     if let Some(motion) = parts.motion {
-        emit_motion(
-            &mut batch,
-            caster_wire,
-            actor.position,
-            aim_pos,
-            dir,
-            ability_id,
-            motion,
-        );
+        emit_motion(&mut batch, &cast_ctx, motion);
     }
 
     // Cast signature PFX whenever no projectile/zone/motion already emitted a cast FX.
     if parts.projectile.is_none() && parts.zone.is_none() && parts.motion.is_none() {
+        let cast_pfx = resolve_pfx_hash(
+            actor.type_id,
+            slot,
+            PfxRole::Cast,
+            PfxArchetype::StandardImpact,
+        );
         batch.push(packets::play_pfx(
-            fnv1a_32(ability_id),
+            cast_pfx,
             caster_wire,
             aim_pos,
             packets::GROUND_Y,
-            1.0,
+            heading_from_dir(dir),
         ));
     }
 
@@ -1179,7 +1187,15 @@ pub(super) fn on_cast(
 
     let mut hit_targets = BTreeSet::new();
     if let Some(hit) = parts.hit {
-        let hit_pfx_key = fnv1a_32(&format!("{ability_id}__Hit"));
+        let hit_pfx_key = resolve_pfx_hash(
+            actor.type_id,
+            slot,
+            PfxRole::Impact,
+            hit_fallback_archetype(hit),
+        );
+        let heal_pfx_key =
+            resolve_pfx_hash(actor.type_id, slot, PfxRole::Buff, PfxArchetype::HealPulse);
+        let heading_rad = heading_from_dir(dir);
         if let (Some(enemy_id), Some(enemy_idx)) = (tid, tidx)
             && entities[enemy_idx].team != actor.team
         {
@@ -1191,7 +1207,8 @@ pub(super) fn on_cast(
                 victim_wire: u32::from(wire_id(enemy_id)),
                 victim_pos: enemy_pos,
                 hit_pfx_key,
-                def_prefix: ability_id,
+                heal_pfx_key,
+                heading_rad,
                 tick,
             };
             apply_hit_effects(&mut batch, tracker, &hit_ctx, hit);
@@ -1208,7 +1225,7 @@ pub(super) fn on_cast(
             caster_wire,
             hit,
             hit_pfx_key,
-            def_prefix: ability_id.to_string(),
+            heal_pfx_key,
             expires_tick: tick + win_ticks,
             hit_targets,
         });
@@ -1392,7 +1409,7 @@ pub(crate) fn on_combat_event(room: &mut Room, event: &Event) {
                             proj.caster_wire,
                             tgt_ent.position,
                             packets::LAUNCH_Y,
-                            1.0,
+                            proj.heading_rad,
                         ));
                         if !proj.piercing {
                             proj.detonated = true;
@@ -1409,6 +1426,8 @@ pub(crate) fn on_combat_event(room: &mut Room, event: &Event) {
                     }
                 }
                 let mut windows = std::mem::take(&mut tracker.hit_windows);
+                let impact_heading =
+                    heading_between(src_ent.position, tgt_ent.position, (1.0, 0.0));
                 for win in &mut windows {
                     if win.caster_id == source
                         && win.expires_tick >= tick
@@ -1422,7 +1441,8 @@ pub(crate) fn on_combat_event(room: &mut Room, event: &Event) {
                             victim_wire: target_wire,
                             victim_pos: tgt_ent.position,
                             hit_pfx_key: win.hit_pfx_key,
-                            def_prefix: &win.def_prefix,
+                            heal_pfx_key: win.heal_pfx_key,
+                            heading_rad: impact_heading,
                             tick,
                         };
                         apply_hit_effects(&mut batch, tracker, &hit_ctx, win.hit);
@@ -1445,13 +1465,22 @@ pub(crate) fn on_combat_event(room: &mut Room, event: &Event) {
             let Some(tgt_ent) = room.world.entities.iter().find(|e| e.id == target) else {
                 return;
             };
+            let heading_rad = room
+                .world
+                .entities
+                .iter()
+                .find(|e| e.id == source)
+                .map_or(0.0, |src| {
+                    heading_between(src.position, tgt_ent.position, (1.0, 0.0))
+                });
             let src_wire = u32::from(wire_id(source));
+            let heal_pfx = archetype_pfx(PfxArchetype::HealPulse).hash;
             let m = packets::play_pfx(
-                fnv1a_32("PFX__HeroKit__HealPulse"),
+                heal_pfx,
                 src_wire,
                 tgt_ent.position,
                 packets::LAUNCH_Y,
-                amount,
+                heading_rad,
             );
             deliver_hero_batch(room, source, Some(target), &[m]);
         }
@@ -1526,7 +1555,7 @@ pub(crate) fn end_of_tick(room: &mut Room) {
             continue;
         };
         for slot in ALL_SLOTS {
-            if profile.slot(slot, 0).has_charges
+            if profile.slot(data_slot(slot), 0).has_charges
                 && let Some(sel) = catalog::primary_selector(e.type_id, slot)
             {
                 ammo_snapshots.push((
@@ -1584,7 +1613,7 @@ pub(crate) fn end_of_tick(room: &mut Room) {
                         z.caster_wire,
                         z.pos,
                         packets::GROUND_Y,
-                        1.0,
+                        z.heading_rad,
                     ));
                     if let Some(proj_id) = z.linked_projectile {
                         if let Some(m) =

@@ -4,7 +4,6 @@
 //! no manual byte slicing or endian packing is performed here.
 
 use crate::Message;
-use crate::abilities::cooldowns::fnv1a_32;
 use halcyon_protocol::{
     ActorBounceBody, AttributeChange, BuffApplication, BuffChange, BuffDefinition, BuffMutation,
     BuffPrefix, ClearAbilityOverrideBody, CooldownMode, Flyout, FlyoutText, ForcedMove,
@@ -24,11 +23,6 @@ pub(super) fn duration_bits(seconds: f32) -> u16 {
         return INFINITE_DURATION_BITS;
     }
     BuffPrefix::timed_self(0, 0, BuffDefinition::WeaponInfusion, seconds).duration_bits
-}
-
-/// Deterministic FNV-1a PFX effect key for a hero slot/stage.
-pub(super) const fn pfx_key(label: &str) -> u32 {
-    fnv1a_32(label)
 }
 
 /// Emit `0x040f` `FireDirectedProjectile` with unit direction + speed.
@@ -135,21 +129,23 @@ pub(super) fn detonate_projectile(
     .message()
 }
 
-/// Emit `0x0419` `PlayPfxAtLocation`.
+/// Emit `0x0419` `PlayPfxAtLocation` with an authentic CFF0 `effect_key` and Y-axis rotation `yaw_rad`.
 pub(super) fn play_pfx(
     effect_key: u32,
     actor: u32,
     pos: Position,
     height: f32,
-    param: f32,
+    yaw_rad: f32,
 ) -> Message {
+    let heading = if yaw_rad.is_finite() { yaw_rad } else { 0.0 };
     PlayPfxAtLocation {
         effect_key,
         actor,
         position: [pos.x, height, pos.y],
-        unknown_word: param.to_bits(),
+        unknown_word: 0,
         padding: None,
     }
+    .with_yaw_rad(heading)
     .to_message()
 }
 
