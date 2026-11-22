@@ -434,7 +434,7 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
                 });
             }
             if let Some(recorder) = recording.as_mut() {
-                let state = room.lock().unwrap();
+                let mut state = room.lock().unwrap();
                 let tick = state.world.tick;
                 if state.seats[seat].peers[ch]
                     .as_ref()
@@ -455,7 +455,19 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
                     } else {
                         None
                     };
-                    if !recorder.record_scene(tick, batch.into_records(), checkpoint) {
+                    if let Err(reason) =
+                        recorder.record_scene(tick, batch.into_records(), checkpoint)
+                    {
+                        tracing::warn!(room=%state.id, generation, tick, ?reason, "replay recorder stopped");
+                        state.event(
+                            EventKind::Protocol,
+                            "Replay recorder stopped",
+                            EventDetail::ReplayStopped {
+                                generation,
+                                tick,
+                                reason,
+                            },
+                        );
                         recording = None;
                     }
                 } else {

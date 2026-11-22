@@ -3,6 +3,7 @@ mod gameplay;
 pub(crate) mod keyframe;
 use crate::abilities;
 use crate::abilities::legacy::{mobile_bulwark, ringo};
+use crate::host::admin_views::ReplayStopReason;
 use crate::host::manager::Rooms;
 use crate::modes::{aral, scene};
 use crate::replication::{Batch, npc_attack, npc_projectile, structure_effects};
@@ -14,10 +15,11 @@ use halcyon_protocol::{
 use std::{
     collections::BTreeMap,
     io,
+    mem::size_of,
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
 };
 use tokio::{fs, io::AsyncWriteExt, sync::mpsc};
@@ -25,7 +27,12 @@ use uuid::Uuid;
 
 const BATCH_LIMIT: usize = 64 * 1024;
 const MATCH_LIMIT: u64 = 128 * 1024 * 1024;
-const QUEUE_DEPTH: usize = 8;
+// Keep the former eight maximum-sized samples' byte allowance while letting
+// small board, health and movement updates share it during a short disk stall.
+const QUEUE_BYTE_LIMIT: usize = 8 * BATCH_LIMIT;
+const RECORD_HEADER_BYTES: usize = 10;
+const QUEUE_DEPTH: usize =
+    QUEUE_BYTE_LIMIT / (size_of::<Sample>() + size_of::<Message>() + RECORD_HEADER_BYTES);
 pub(crate) const CHUNK_TICKS: u64 = halcyon_sim::TICK_HZ * 10;
 
 impl Rooms {
@@ -61,6 +68,18 @@ struct Sample {
     tick: u64,
     checkpoint: Option<(u64, Batch)>,
     records: Batch,
+    _queued_bytes: Option<QueueReservation>,
+}
+
+struct QueueReservation {
+    used: Arc<AtomicUsize>,
+    bytes: usize,
+}
+
+impl Drop for QueueReservation {
+    fn drop(&mut self) {
+        self.used.fetch_sub(self.bytes, Ordering::Relaxed);
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -80,6 +99,7 @@ struct SaveContext {
 pub(crate) struct Recorder {
     tx: mpsc::Sender<Sample>,
     budget: Arc<AtomicU64>,
+    queued_bytes: Arc<AtomicUsize>,
     last_chunk: Option<u64>,
     effects: keyframe::SharedEffects,
 }
@@ -127,6 +147,7 @@ impl Recorder {
         Self {
             tx,
             budget,
+            queued_bytes: Arc::default(),
             last_chunk: None,
             effects: keyframe::SharedEffects::default(),
         }
@@ -147,7 +168,7 @@ impl Recorder {
 
     #[cfg(test)]
     pub fn record(&mut self, tick: u64, batch: Batch) -> bool {
-        self.record_scene(tick, batch, None)
+        self.record_scene(tick, batch, None).is_ok()
     }
 
     pub fn record_scene(
@@ -155,7 +176,7 @@ impl Recorder {
         tick: u64,
         mut batch: Batch,
         snapshot: Option<&keyframe::Snapshot>,
-    ) -> bool {
+    ) -> Result<(), ReplayStopReason> {
         batch.retain_mut(sanitize);
         let mut effects = self.effects.lock();
         let checkpoint = snapshot
@@ -179,38 +200,57 @@ impl Recorder {
                 }
             });
         if batch.is_empty() && checkpoint.is_none() {
-            return true;
+            return Ok(());
         }
-        let size: usize = checkpoint
+        let records = checkpoint
             .iter()
             .flat_map(|(_, records)| records)
-            .chain(&batch)
-            .map(|m| 10 + m.body.len())
+            .chain(&batch);
+        let size: usize = records
+            .clone()
+            .map(|m| RECORD_HEADER_BYTES + m.body.len())
             .sum();
-        if size > BATCH_LIMIT
-            || self
-                .budget
-                .try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
-                    used.checked_add(size as u64).filter(|n| *n <= MATCH_LIMIT)
-                })
-                .is_err()
-        {
-            tracing::warn!("replay recording exceeded its byte budget");
-            return false;
+        if size > BATCH_LIMIT {
+            return Err(ReplayStopReason::BatchByteLimit);
         }
-        let Ok(permit) = self.tx.try_reserve() else {
-            self.budget.fetch_sub(size as u64, Ordering::Relaxed);
-            tracing::warn!("replay recording queue unavailable");
-            return false;
+        let permit = self.tx.try_reserve().map_err(|error| match error {
+            mpsc::error::TrySendError::Full(()) => ReplayStopReason::QueueCapacity,
+            mpsc::error::TrySendError::Closed(()) => ReplayStopReason::WriterClosed,
+        })?;
+        let in_memory = size
+            + size_of::<Sample>()
+            + records
+                .map(|m| m.body.capacity() - m.body.len())
+                .sum::<usize>()
+            + size_of::<Message>()
+                * (batch.capacity()
+                    + checkpoint
+                        .as_ref()
+                        .map_or(0, |(_, messages)| messages.capacity()));
+        self.queued_bytes
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+                used.checked_add(in_memory)
+                    .filter(|n| *n <= QUEUE_BYTE_LIMIT)
+            })
+            .map_err(|_| ReplayStopReason::QueueCapacity)?;
+        let reservation = QueueReservation {
+            used: self.queued_bytes.clone(),
+            bytes: in_memory,
         };
+        self.budget
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+                used.checked_add(size as u64).filter(|n| *n <= MATCH_LIMIT)
+            })
+            .map_err(|_| ReplayStopReason::MatchByteLimit)?;
         effects.observe(tick, &batch);
         self.last_chunk = Some(tick / CHUNK_TICKS);
         permit.send(Sample {
             tick,
             checkpoint,
             records: batch,
+            _queued_bytes: Some(reservation),
         });
-        true
+        Ok(())
     }
 }
 #[cfg(test)]
@@ -888,6 +928,7 @@ mod tests {
                 tick,
                 checkpoint: None,
                 records: vec![Message::position(1500, 1., 2.)],
+                _queued_bytes: None,
             })
             .await
             .unwrap();
@@ -976,11 +1017,16 @@ mod tests {
         let mut recording = Recorder {
             tx,
             budget: Arc::default(),
+            queued_bytes: Arc::default(),
             last_chunk: None,
             effects: effects.clone(),
         };
         let delta = Message::position(1500, 1., 2.);
-        assert!(recording.record_scene(0, vec![delta.clone()], Some(&snapshot(0))));
+        assert!(
+            recording
+                .record_scene(0, vec![delta.clone()], Some(&snapshot(0)))
+                .is_ok()
+        );
         effects.lock().observe(
             199,
             &[
@@ -994,13 +1040,18 @@ mod tests {
                 ModifyCooldownBody::from_mode(1500, 42, 2., CooldownMode::Set).encode(),
             ],
         );
-        assert!(recording.record_scene(201, vec![delta.clone()], Some(&snapshot(200))));
+        assert!(
+            recording
+                .record_scene(201, vec![delta.clone()], Some(&snapshot(200)))
+                .is_ok()
+        );
         recording
             .tx
             .try_send(Sample {
                 tick: 400,
                 checkpoint: None,
                 records: vec![delta.clone()],
+                _queued_bytes: None,
             })
             .unwrap();
         drop(recording);
@@ -1060,10 +1111,15 @@ mod tests {
         let mut reconnect = Recorder {
             tx,
             budget: Arc::default(),
+            queued_bytes: Arc::default(),
             last_chunk: None,
             effects,
         };
-        assert!(reconnect.record_scene(225, vec![delta], Some(&snapshot(225))));
+        assert!(
+            reconnect
+                .record_scene(225, vec![delta], Some(&snapshot(225)))
+                .is_ok()
+        );
         drop(reconnect);
         save(temp.path().to_owned(), 225, rx).await.unwrap();
         let partial = std::fs::read(temp.path().join("00000001.vgr.partial")).unwrap();
@@ -1090,7 +1146,10 @@ mod tests {
         tokio::time::timeout(std::time::Duration::from_secs(3), recorder.tx.closed())
             .await
             .unwrap();
-        assert!(!recorder.record(0, vec![Message::position(1, 0., 0.)]));
+        assert_eq!(
+            recorder.record_scene(0, vec![Message::position(1, 0., 0.)], None),
+            Err(ReplayStopReason::WriterClosed)
+        );
         assert_eq!(std::fs::read(file).unwrap(), b"existing");
     }
 
@@ -1100,19 +1159,104 @@ mod tests {
         let mut r = Recorder {
             tx,
             budget: Arc::default(),
+            queued_bytes: Arc::default(),
             last_chunk: None,
             effects: keyframe::SharedEffects::default(),
         };
         assert!(r.record(0, vec![Message::position(1, 0., 0.)]));
-        assert!(!r.record(1, vec![Message::position(2, 0., 0.)]));
+        assert_eq!(
+            r.record_scene(1, vec![Message::position(2, 0., 0.)], None),
+            Err(ReplayStopReason::QueueCapacity)
+        );
         let (tx, _rx) = mpsc::channel(1);
         let mut r = Recorder {
             tx,
             budget: Arc::new(AtomicU64::new(MATCH_LIMIT)),
+            queued_bytes: Arc::default(),
             last_chunk: None,
             effects: keyframe::SharedEffects::default(),
         };
-        assert!(!r.record(2, vec![Message::position(3, 0., 0.)]));
+        assert_eq!(
+            r.record_scene(2, vec![Message::position(3, 0., 0.)], None),
+            Err(ReplayStopReason::MatchByteLimit)
+        );
+        assert_eq!(r.queued_bytes.load(Ordering::Relaxed), 0);
+        r.queued_bytes.store(QUEUE_BYTE_LIMIT, Ordering::Relaxed);
+        assert_eq!(
+            r.record_scene(3, vec![Message::position(3, 0., 0.)], None),
+            Err(ReplayStopReason::QueueCapacity)
+        );
+        assert_eq!(
+            r.record_scene(4, vec![Message::position(3, 0., 0.); 4096], None),
+            Err(ReplayStopReason::BatchByteLimit)
+        );
+    }
+
+    #[tokio::test]
+    async fn bounded_byte_queue_records_a_delivery_burst_and_terminal_frame() {
+        let (tx, _stalled_rx) = mpsc::channel(8);
+        let mut old_queue = Recorder {
+            tx,
+            budget: Arc::default(),
+            queued_bytes: Arc::default(),
+            last_chunk: None,
+            effects: keyframe::SharedEffects::default(),
+        };
+        for sequence in 0..8 {
+            old_queue
+                .record_scene(
+                    2384,
+                    vec![Message::position(1500, sequence as f32, 0.)],
+                    None,
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            old_queue.record_scene(2384, vec![Message::position(1500, 8., 0.)], None),
+            Err(ReplayStopReason::QueueCapacity)
+        );
+
+        let temp = tempfile::tempdir().unwrap();
+        let (tx, rx) = mpsc::channel(QUEUE_DEPTH);
+        let queued_bytes = Arc::new(AtomicUsize::new(0));
+        let mut recorder = Recorder {
+            tx,
+            budget: Arc::default(),
+            queued_bytes: queued_bytes.clone(),
+            last_chunk: None,
+            effects: keyframe::SharedEffects::default(),
+        };
+        // Feed the burst before polling the disk receiver. The old eight-item
+        // channel stopped here even though these messages use a few KiB.
+        for sequence in 0..16 {
+            let movement = Message::position(1500, sequence as f32, 0.);
+            recorder.record_scene(2384, vec![movement], None).unwrap();
+        }
+        let terminal = halcyon_protocol::EndMatchBody {
+            team_word: 2,
+            reason: halcyon_protocol::EndMatchReason::ScoreOrTimeLimit,
+        }
+        .encode_padded();
+        recorder
+            .record_scene(6300, vec![terminal.clone()], None)
+            .unwrap();
+        assert!(queued_bytes.load(Ordering::Relaxed) < QUEUE_BYTE_LIMIT);
+        drop(recorder);
+        save(temp.path().to_owned(), 0, rx).await.unwrap();
+        assert_eq!(queued_bytes.load(Ordering::Relaxed), 0);
+
+        let chunk = std::fs::read(temp.path().join("00000011.vgr")).unwrap();
+        let mut reader = ReplayReader::new(chunk.as_slice());
+        for sequence in 0..16 {
+            let record = reader.next_record().unwrap().unwrap();
+            assert_eq!(record.message, Message::position(1500, sequence as f32, 0.));
+        }
+        assert!(reader.next_record().unwrap().is_none());
+        let chunk = std::fs::read(temp.path().join("00000031.vgr.partial")).unwrap();
+        let mut reader = ReplayReader::new(chunk.as_slice());
+        let record = reader.next_record().unwrap().unwrap();
+        assert_eq!(record.time, 315.);
+        assert_eq!(record.message, terminal);
     }
 
     #[test]

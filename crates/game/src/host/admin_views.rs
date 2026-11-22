@@ -143,6 +143,20 @@ pub(crate) enum EventDetail {
         message_count: usize,
         wire_bytes: usize,
     },
+    ReplayStopped {
+        generation: u64,
+        tick: u64,
+        reason: ReplayStopReason,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ReplayStopReason {
+    BatchByteLimit,
+    MatchByteLimit,
+    QueueCapacity,
+    WriterClosed,
 }
 
 #[derive(Clone, Copy, Serialize)]
