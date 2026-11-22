@@ -1494,11 +1494,12 @@ impl Room<'_> {
             return Err("cannot activate flask");
         }
         h.item_stats.flask_ready = tick.saturating_add(rule.cooldown);
+        let recovery = self.entities.recovery_multiplier(index);
         {
             let status = self.entities.status_mut(index);
             status.flask_until = tick.saturating_add(rule.duration);
-            status.flask_barrier = rule.barrier;
-            status.flask_heal_per_tick = rule.heal / rule.duration as f32;
+            status.flask_barrier = rule.barrier * recovery;
+            status.flask_heal_per_tick = rule.heal * recovery / rule.duration as f32;
             status.flask_energy_per_tick = max_energy * rule.energy_fraction / rule.duration as f32;
         }
         self.entities.sync_shield_state(index, tick);

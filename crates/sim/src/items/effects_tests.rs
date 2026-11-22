@@ -64,6 +64,97 @@ fn step_ticks(w: &mut World, ticks: u64) -> Vec<Event> {
 }
 
 #[test]
+fn ozo_amplifies_an_ally_equipped_fountain_and_crucible_but_excludes_passive_regeneration() {
+    let data = GameData::builtin();
+    let mut world = World::from_data(137, 2, data).unwrap();
+    world.assign_teams(&[0, 0]).unwrap();
+    world.enable_builtin_hero_kits();
+    world.select_hero(0, "Ozo", data).unwrap();
+    world.select_hero(1, "Baptiste", data).unwrap();
+    let ozo = world.entities[0].id;
+    let ally = world.entities[1].id;
+    enable_all_store(&mut world);
+    for index in 0..2 {
+        world.entities.set_gold(index, 50_000);
+    }
+    world.purchase(ozo, BasicItem::Lifespring).unwrap();
+    let fountain = world
+        .purchase(ally, BasicItem::FountainOfRenewal)
+        .unwrap()
+        .granted;
+    let crucible = world.purchase(ally, BasicItem::Crucible).unwrap().granted;
+
+    for index in 0..2 {
+        world.entities.set_level(index, 12);
+        world
+            .entities
+            .set_position(index, Position { x: 25., y: 0. });
+        let mut stats = world.entities[index].stats.physiology.unwrap();
+        stats.hp_regen = 20.;
+        stats.hp_regen_growth = 0.;
+        world.entities[index].stats.physiology = Some(stats);
+        let mut vitals = world.entities.vitals(index);
+        vitals.max_hp = 4000.;
+        vitals.hp = 2000.;
+        world.entities.set_vitals(index, vitals);
+    }
+
+    let lifespring = world.shop.effect_rules.passive.lifespring_heal_pct;
+    let events = world.step();
+    let expected_regen = 1. + 1999. * lifespring / TICK_HZ as f32;
+    for index in 0..2 {
+        assert!((world.entities.hp(index) - 2000. - expected_regen).abs() < 0.001);
+    }
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, Event::Combat(CombatEvent::Heal { .. })))
+            .count(),
+        2
+    );
+
+    let tick = world.tick;
+    for index in 0..2 {
+        world
+            .entities
+            .item_runtime_or_insert(index)
+            .last_hero_combat_tick = Some(tick);
+    }
+    for instance in [crucible.instance, fountain.instance] {
+        world
+            .command(
+                ally,
+                Command::ActivateItem {
+                    instance,
+                    target: ItemTarget::SelfCast,
+                },
+            )
+            .unwrap();
+    }
+    let ally_barrier = world.entities.shield_state(1).barrier;
+    assert!(ally_barrier > 0.);
+    assert!((world.entities.shield_state(0).barrier - ally_barrier * 1.30).abs() < 0.001);
+
+    let healed = world.step();
+    let received = |recipient| {
+        healed
+            .iter()
+            .find_map(|event| match event {
+                Event::Combat(CombatEvent::Heal {
+                    source,
+                    target,
+                    amount,
+                    ..
+                }) if *source == ally && *target == recipient => Some(*amount),
+                _ => None,
+            })
+            .unwrap()
+    };
+    assert!(received(ally) > 0.);
+    assert!((received(ozo) - received(ally) * 1.30).abs() < 0.001);
+}
+
+#[test]
 fn fountain_of_renewal_team_missing_hp_hot_capacitor_amp_and_range() {
     let mut w = sim_room(1);
     enable_all_store(&mut w);

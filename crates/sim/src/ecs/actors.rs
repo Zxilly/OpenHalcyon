@@ -882,6 +882,10 @@ impl Actors<'_> {
         self.mut_view(index).apply_growth(levels);
     }
 
+    pub(crate) fn recovery_multiplier(&self, index: usize) -> f32 {
+        crate::heroes::kits::recovery_received_multiplier(self[index].type_id, self.level(index))
+    }
+
     pub(crate) fn sync_shield_state(&mut self, index: usize, tick: u64) -> bool {
         let handle = self.meta.order[index];
         let ability = self

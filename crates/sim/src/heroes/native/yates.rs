@@ -248,6 +248,7 @@ impl Room<'_> {
             if t_team == team {
                 if t_kind == Kind::Hero {
                     let tick = self.state.tick;
+                    let barrier = barrier * self.entities.recovery_multiplier(j);
                     {
                         let status = self.entities.status_mut(j);
                         let previous = if status.barrier_until > tick {

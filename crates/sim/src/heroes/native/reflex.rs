@@ -67,7 +67,8 @@ impl Room<'_> {
         }
         let rule = self.shop.reflex.ok_or("Reflex Block tuning unavailable")?;
         let lvl = self.entities.level(i);
-        let barrier = rule.low + f32::from(lvl.clamp(1, 12) - 1) * ((rule.high - rule.low) / 11.);
+        let barrier = (rule.low + f32::from(lvl.clamp(1, 12) - 1) * ((rule.high - rule.low) / 11.))
+            * self.entities.recovery_multiplier(i);
         let first_effect = self.next_id;
         self.next_id = first_effect.checked_add(3).ok_or("effect instance limit")?;
         let tick = self.tick;

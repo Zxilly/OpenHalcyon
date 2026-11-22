@@ -2653,7 +2653,7 @@ fn ozo_recovery_amplifies_external_and_ability_healing_once() {
     use crate::heroes::engine::context::HeroKitContext;
 
     let data = GameData::builtin();
-    for (hero, level, expected) in [("Ozo", 1, 110.), ("Ozo", 12, 126.5), ("Baptiste", 1, 100.)] {
+    for (hero, level, expected) in [("Ozo", 1, 117.), ("Ozo", 12, 130.), ("Baptiste", 1, 100.)] {
         let mut world = crate::World::from_data(137, 2, data).unwrap();
         world.assign_teams(&[0, 0]).unwrap();
         world.enable_builtin_hero_kits();

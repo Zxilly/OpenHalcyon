@@ -1482,8 +1482,7 @@ pub(crate) fn advance_passives(room: &mut Room<'_>, events: &mut Vec<Event>) {
             v.energy = (v.energy + rules.ironguard_energy_regen * dt).min(v.max_energy);
             room.entities.set_vitals(i, v);
             if v.hp < v.max_hp {
-                let id = room.entities[i].id;
-                room.heal(id, i, rules.ironguard_hp_regen * dt, events);
+                room.heal_regeneration(i, rules.ironguard_hp_regen * dt, events);
             }
         }
 
@@ -1501,8 +1500,7 @@ pub(crate) fn advance_passives(room: &mut Room<'_>, events: &mut Vec<Event>) {
                 let missing = (cur_v.max_hp - cur_v.hp).max(0.);
                 let amount = missing * rules.lifespring_heal_pct * dt;
                 if amount > 0. {
-                    let id = room.entities[i].id;
-                    room.heal(id, i, amount, events);
+                    room.heal_regeneration(i, amount, events);
                 }
             }
         }

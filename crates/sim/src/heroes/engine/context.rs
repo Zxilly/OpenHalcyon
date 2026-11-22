@@ -2387,8 +2387,7 @@ impl Room<'_> {
             }
             let vitals_i = self.entities.vitals(i);
             if regen_hp > 0.0 && vitals_i.hp < vitals_i.max_hp {
-                let id = self.entities[i].id;
-                self.heal(id, i, regen_hp, events);
+                self.heal_regeneration(i, regen_hp, events);
             }
 
             // Heroic perk per-tick callback.

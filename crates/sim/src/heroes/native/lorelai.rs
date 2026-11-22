@@ -232,6 +232,7 @@ impl Room<'_> {
                     );
                 }
                 {
+                    let strength = strength * self.entities.recovery_multiplier(i);
                     let s = self.entities.status_mut(i);
                     s.barrier = s.barrier.max(strength);
                     s.barrier_until = tick + duration;

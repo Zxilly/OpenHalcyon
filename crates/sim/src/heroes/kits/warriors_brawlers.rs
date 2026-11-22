@@ -1840,7 +1840,7 @@ static OZO_VARIANTS: &[AbilityVariantSpec] = &[
 
 pub(super) static OZO: HeroKitSpec = HeroKitSpec::new(
     T::Ozo,
-    HeroicPerkSpec::new("Perk__Ozo").with_heal_received(1.10, 0.015),
+    HeroicPerkSpec::new("Perk__Ozo").with_heal_received(1.17, 0.13 / 11.0),
     slot(T::Ozo, S::A, CastTargeting::TargetEnemy)
         .with_startup(ValueSpec::constant(0.15))
         .with_range(ValueSpec::constant(4.5))

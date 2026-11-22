@@ -128,6 +128,14 @@ impl Room<'_> {
         view.set_progression(prog);
     }
     pub(crate) fn heal(&mut self, src: u32, i: usize, n: f32, events: &mut Vec<Event>) {
+        self.apply_heal(src, i, n * self.entities.recovery_multiplier(i), events);
+    }
+
+    pub(crate) fn heal_regeneration(&mut self, i: usize, n: f32, events: &mut Vec<Event>) {
+        self.apply_heal(self.entities[i].id, i, n, events);
+    }
+
+    fn apply_heal(&mut self, src: u32, i: usize, n: f32, events: &mut Vec<Event>) {
         if self.entities.hp(i) <= 0. || self.entities.is_rebooting(i) || n <= 0. {
             return;
         }

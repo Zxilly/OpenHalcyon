@@ -1103,10 +1103,7 @@ pub(crate) fn adjusted_heal_amount(
     rules: &ActiveRules,
 ) -> (Option<usize>, f32) {
     let src_idx = entities.iter().position(|e| e.id == src);
-    let mut amount = n * crate::heroes::kits::recovery_received_multiplier(
-        entities[target_idx].type_id,
-        entities.level(target_idx),
-    );
+    let mut amount = n;
     if let Some(si) = src_idx {
         amount *= capacitor_heal_amp(&entities[si], rules);
     }
@@ -1128,13 +1125,7 @@ pub(crate) fn grant_barrier(
     }
     let amp = capacitor_barrier_amp(&entities[src_idx], rules);
     let mw = mortal_wounds_multiplier(entities.item_runtime(target_idx), tick);
-    let final_amount = base_amount
-        * amp
-        * mw
-        * crate::heroes::kits::recovery_received_multiplier(
-            entities[target_idx].type_id,
-            entities.level(target_idx),
-        );
+    let final_amount = base_amount * amp * mw * entities.recovery_multiplier(target_idx);
     {
         let status = entities.status_mut(target_idx);
         if status.barrier_until > tick {
@@ -1351,7 +1342,11 @@ pub(crate) fn advance_active_effects(room: &mut Room<'_>, events: &mut Vec<Event
                 let mut v = room.entities.vitals(i);
                 let missing_pct = ((v.max_hp - v.hp).max(0.) / v.max_hp.max(1.)) * 100.;
                 let mw = mortal_wounds_multiplier(room.entities.item_runtime(i), tick);
-                let step_heal = missing_pct * hot.heal_per_pct_per_tick * hot.amp * mw;
+                let step_heal = missing_pct
+                    * hot.heal_per_pct_per_tick
+                    * hot.amp
+                    * mw
+                    * room.entities.recovery_multiplier(i);
                 if step_heal > 0. && !room.entities.is_rebooting(i) {
                     let before = v.hp;
                     v.hp = (v.hp + step_heal).min(v.max_hp);
@@ -1457,7 +1452,8 @@ pub(crate) fn advance_active_effects(room: &mut Room<'_>, events: &mut Vec<Event
                 }
             } else {
                 let mw = mortal_wounds_multiplier(room.entities.item_runtime(i), tick);
-                let step_hp = hot.heal_per_tick * hot.amp * mw;
+                let step_hp =
+                    hot.heal_per_tick * hot.amp * mw * room.entities.recovery_multiplier(i);
                 let rebooting = room.entities.is_rebooting(i);
                 let mut v = room.entities.vitals(i);
                 v.energy = (v.energy + hot.energy_per_tick).min(v.max_energy);
@@ -1654,7 +1650,7 @@ impl Room<'_> {
                         rules.reflex_high,
                         self.entities.level(ally),
                     );
-                    let barrier = base * amp * mw;
+                    let barrier = base * amp * mw * self.entities.recovery_multiplier(ally);
                     {
                         let status = self.entities.status_mut(ally);
                         let prev_effect = status.reflex.map_or(0, |r| r.effect);
@@ -2164,7 +2160,8 @@ impl Room<'_> {
             h.inventory.remove(pos);
             capacitor_heal_amp(h, &rules)
         };
-        let burst_hp = rules.halcyon_potion_burst_heal * amp * mw;
+        let burst_hp =
+            rules.halcyon_potion_burst_heal * amp * mw * self.entities.recovery_multiplier(i);
         let mut vitals = self.entities.vitals(i);
         let before = vitals.hp;
         vitals.hp = (vitals.hp + burst_hp).min(vitals.max_hp);
