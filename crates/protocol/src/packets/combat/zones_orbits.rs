@@ -219,7 +219,7 @@ pub struct TowerAggro {
     pub target_slot: Option<u8>,
 }
 
-/// Raw 8-byte `0x0417` (`Opcode::SendAggroState`) wire prefix.
+/// Raw 8-byte `0x048C` (`Opcode::SendAggroState`) wire prefix.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BinRead, BinWrite)]
 #[brw(big)]
 pub struct SendAggroStateBody {

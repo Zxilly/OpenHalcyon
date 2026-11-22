@@ -9,12 +9,12 @@ use crate::{
     ClearAbilityOverrideBody, ClockSyncBody, ConfirmSceneOwnerBody, ConsumeItemBody, DeathBody,
     DestroyEntityBody, DraftRoster, DraftRosterBody, EndMatchBody, EntitySpawnBody, EntityStatMask,
     FixedAscii, GrantAbilityBody, HeroSpawnBody, ImpactBody, InitCooldownBody, ItemGrantBody,
-    LevelUpBody, LiveFields, MatchSettingsBody, MatchStatistics, ModifyAbilityChargesBody,
-    ModifyCooldownBody, MoveAndFaceBody, MoveCmd, MoveToBody, Opcode, OutboundAction,
-    OverrideAbilityBody, PlayTargetAbilityBody, PlayerInfoBody, PlayerLoadedSceneBody,
-    PositionBody, ProjectileAction, ResourceChange, RespawnTimerBody, SceneReadinessRowsBody,
-    SendAggroStateBody, ServerMoveBody, StartMatchBody, StaticAction, StopActorBody,
-    TeleportToBody, VisibilityBody, ZoneAction,
+    LevelUpBody, LiveFields, MatchSettingsBody, MatchStatistics, MinimapSpawnPhase,
+    ModifyAbilityChargesBody, ModifyCooldownBody, MoveAndFaceBody, MoveCmd, MoveToBody, Opcode,
+    OutboundAction, OverrideAbilityBody, PlayTargetAbilityBody, PlayerInfoBody,
+    PlayerLoadedSceneBody, PositionBody, ProjectileAction, ResourceChange, RespawnTimerBody,
+    SceneReadinessRowsBody, SendAggroStateBody, ServerMoveBody, SetMinimapSpawnPhaseBody,
+    StartMatchBody, StaticAction, StopActorBody, TeleportToBody, VisibilityBody, ZoneAction,
 };
 use binrw::BinRead;
 use std::io;
@@ -126,6 +126,16 @@ impl Message {
                     actor,
                     index,
                     state,
+                }
+            }
+            Some(Opcode::SetMinimapSpawnPhase)
+                if let Ok((body, remaining)) = SetMinimapSpawnPhaseBody::read_with_padding(b) =>
+            {
+                Fields::MinimapSpawnPhase {
+                    actor: body.actor,
+                    duration_seconds: body.duration_seconds,
+                    phase: body.phase,
+                    remaining,
                 }
             }
             Some(Opcode::CancelAbility)
@@ -668,6 +678,12 @@ pub enum Fields<'a> {
         index: u8,
         state: CampVisibilityState,
     },
+    MinimapSpawnPhase {
+        actor: u32,
+        duration_seconds: f32,
+        phase: MinimapSpawnPhase,
+        remaining: &'a [u8],
+    },
     AbilityCancellation {
         actor: u32,
         reference: u32,
@@ -970,7 +986,6 @@ mod tests {
             (crate::wire_opcode::PlayPfxAtLocation, 6, false, 0),
             (crate::wire_opcode::ModifyGameModeVar, 2, false, 0),
             (crate::wire_opcode::ModifyBuffStack, 3, false, 0),
-            (crate::wire_opcode::SetMinimapSpawnPhase, 2, false, 1),
         ] {
             let words: Vec<_> = (0..n).map(|j| 0xa0123400u32 + j).collect();
             let mut b: Vec<_> = words.iter().flat_map(|w| w.to_be_bytes()).collect();

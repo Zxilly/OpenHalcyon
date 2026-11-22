@@ -47,10 +47,28 @@ pub enum BuffDefinition {
     Revealed = 61,
     RevealToBestowersTeam = 62,
     Rooted = 97,
+    ShopCanShopIcon = 173,
+    ShopAllowStorePurchase = 174,
+    TurretShredsMinions = 194,
+    TurretBackdoorBarrier = 198,
+    TurretBackdoorBarrier5v5 = 199,
+    TurretDamageReduction5v5 = 200,
+    TurretHitReactKraken = 204,
+    TurretInvulnerable = 205,
+    SpawnStageRecharge = 251,
+    SpawnStageMurder = 252,
+    SpawnStageMidMatchSpeedBoost = 253,
+    SpawnStageMatchStartSpeedBoost = 254,
+    SpawnStageMatchStartShoppingDelay = 255,
+    SpawnStageRechargeAndAlwaysSpeedBoost = 256,
     WeaponInfusion = 283,
     CrystalInfusion = 284,
+    TakaSmokeBombInvisibility = 507,
+    KestrelStealth = 676,
     Rebooting = 683,
     RebootCooldown = 684,
+    FlickerBrushStealth = 793,
+    FlickerCStealth = 800,
     Sleep = 1332,
 }
 
@@ -102,21 +120,42 @@ pub struct BuffApplication<'a> {
 }
 
 impl<'a> BuffApplication<'a> {
+    /// IEEE-754 binary16 `-1.0` (`0xBC00`), representing an infinite/untimed buff duration.
+    pub const INFINITE_DURATION_BITS: u16 = 0xbc00;
+
     /// Constructs an extended `0x043F` talent buff application carrying the `*KindredBuffs*`
     /// definition index (`0..=1380`) and the authoritative `level` in `words[2]`.
     pub const fn talent_extended(actor: u32, instance: u32, definition: u16, level: u8) -> Self {
-        const INFINITE_DURATION_BITS: u16 = 0xbc00;
         Self {
             prefix: BuffPrefix {
                 target: actor,
                 source: actor,
-                duration_bits: INFINITE_DURATION_BITS,
+                duration_bits: Self::INFINITE_DURATION_BITS,
                 instance,
                 definition,
             },
             extras: Some(BuffExtras {
                 stacks: 1,
                 words: [0, 0, level as u32, 0],
+            }),
+            suffix: &[],
+        }
+    }
+
+    /// Constructs an extended `0x043F` `Buff_SpawnStage_MatchStart_ShoppingDelay` (`def=255`)
+    /// application that locks the hero in SpawnStage until match clock reaches `delay_seconds`.
+    pub const fn shopping_delay(actor: u32, instance: u32, delay_seconds: f32) -> Self {
+        Self {
+            prefix: BuffPrefix {
+                target: actor,
+                source: actor,
+                duration_bits: Self::INFINITE_DURATION_BITS,
+                instance,
+                definition: BuffDefinition::SpawnStageMatchStartShoppingDelay.as_raw(),
+            },
+            extras: Some(BuffExtras {
+                stacks: 1,
+                words: [delay_seconds.to_bits(), 0, 0, 0],
             }),
             suffix: &[],
         }
@@ -502,5 +541,72 @@ mod tests {
             DecrementBuffStackBody::read_exact_or_padded(&dec.encode().body).ok(),
             Some(dec)
         );
+    }
+
+    #[test]
+    fn shopping_delay_matches_official_c65272bb_wire_bytes() {
+        // Verified `c65272bb.0.vgr` t=2.00s `0x043F` body (38B Blowfish-aligned):
+        // tgt=1523 (0x05F3), src=1523, dur=0xBC00 (-1.0), inst=2170 (0x087A),
+        // def=255 (0x00FF), stacks=1, words=[10.0f32 (0x4120_0000), 0, 0, 0], pad=[0; 4].
+        let expected_padded: [u8; 38] = [
+            0x00, 0x00, 0x05, 0xf3, // target = 1523
+            0x00, 0x00, 0x05, 0xf3, // source = 1523
+            0xbc, 0x00, // duration_bits = f16(-1.0)
+            0x00, 0x00, 0x08, 0x7a, // instance = 2170
+            0x00, 0xff, // definition = SpawnStageMatchStartShoppingDelay (255)
+            0x00, 0x01, // stacks = 1
+            0x41, 0x20, 0x00, 0x00, // words[0] = 10.0f32
+            0x00, 0x00, 0x00, 0x00, // words[1] = 0
+            0x00, 0x00, 0x00, 0x00, // words[2] = 0
+            0x00, 0x00, 0x00, 0x00, // words[3] = 0
+            0x00, 0x00, 0x00, 0x00, // 4B zero alignment suffix
+        ];
+
+        let app = BuffApplication::shopping_delay(1523, 2170, 10.0);
+        let msg = app.to_message().unwrap();
+        assert_eq!(msg.opcode, Opcode::ApplyBuffExtended.raw());
+        assert_eq!(msg.body, expected_padded[..34]);
+
+        let cipher = crate::MatchCipher::new("c65272bb-shopping-delay");
+        let wire = cipher.encode(&msg).unwrap();
+        let decrypted = cipher.decode(&wire[2..]).unwrap();
+        assert_eq!(decrypted.opcode, Opcode::ApplyBuffExtended.raw());
+        assert_eq!(decrypted.body, expected_padded);
+
+        let Fields::BuffApplication(decoded) = decrypted.fields().unwrap() else {
+            panic!("expected BuffApplication fields");
+        };
+        assert_eq!(decoded.prefix, app.prefix);
+        assert_eq!(decoded.extras, app.extras);
+        assert_eq!(decoded.suffix, &[0u8; 4]);
+        assert_eq!(decoded.prefix.duration(), -1.0);
+        assert_eq!(decoded.to_message().unwrap().body, expected_padded);
+    }
+
+    #[test]
+    fn named_buff_definitions_match_kindred_buffs_indices() {
+        for (def, expected) in [
+            (BuffDefinition::ShopCanShopIcon, 173),
+            (BuffDefinition::ShopAllowStorePurchase, 174),
+            (BuffDefinition::TurretShredsMinions, 194),
+            (BuffDefinition::TurretBackdoorBarrier, 198),
+            (BuffDefinition::TurretBackdoorBarrier5v5, 199),
+            (BuffDefinition::TurretDamageReduction5v5, 200),
+            (BuffDefinition::TurretHitReactKraken, 204),
+            (BuffDefinition::TurretInvulnerable, 205),
+            (BuffDefinition::SpawnStageRecharge, 251),
+            (BuffDefinition::SpawnStageMurder, 252),
+            (BuffDefinition::SpawnStageMidMatchSpeedBoost, 253),
+            (BuffDefinition::SpawnStageMatchStartSpeedBoost, 254),
+            (BuffDefinition::SpawnStageMatchStartShoppingDelay, 255),
+            (BuffDefinition::SpawnStageRechargeAndAlwaysSpeedBoost, 256),
+            (BuffDefinition::TakaSmokeBombInvisibility, 507),
+            (BuffDefinition::KestrelStealth, 676),
+            (BuffDefinition::FlickerBrushStealth, 793),
+            (BuffDefinition::FlickerCStealth, 800),
+        ] {
+            assert_eq!(def.as_raw(), expected);
+            assert!(def.as_raw() <= MAX_KINDRED_BUFF_DEF_ID);
+        }
     }
 }

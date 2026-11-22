@@ -278,6 +278,8 @@ impl EntitySpawnBody {
     pub const JUNGLE_MINION_SKIN: u32 = 0x4dd5_b7d0;
     /// Verified skin hash for 5v5 shopkeepers (`329`/`330`).
     pub const SHOPKEEPER_SKIN: u32 = 0xb535_88b5;
+    /// Verified empty skin hash (`jhash2("")`, used by `MinimapIconActor_*`).
+    pub const EMPTY_SKIN: u32 = 0x3df6_41a9;
     /// Measured ground terrain Y coordinate bits (`0x3d75_be29`).
     pub const GROUND_HEIGHT_BITS: u32 = 0x3d75_be29;
     /// All eight viewer indices marked required (`[1; 8]`).
@@ -698,5 +700,11 @@ mod tests {
         assert_eq!(rt.stat_level(), 6.0);
         assert_eq!(rt.owner_actor(), Some(1500));
         assert_eq!(rt.life_state(), EntityLifeState::Dead);
+    }
+
+    #[test]
+    fn empty_skin_matches_empty_string_jhash2() {
+        assert_eq!(EntitySpawnBody::EMPTY_SKIN, 0x3df6_41a9);
+        assert_eq!(EntitySpawnBody::EMPTY_SKIN, crate::skin_hash(""));
     }
 }

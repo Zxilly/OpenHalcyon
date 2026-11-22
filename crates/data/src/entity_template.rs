@@ -65,8 +65,12 @@ entity_templates! {
     VisionBeacon = 298,
     Turret = 300,
     VainTurret = 301,
+    NeutralJungleMinionDefaultBig = 303,
+    JungleMinionTreeEnt = 304,
+    NeutralJungleMinionDefaultSmall = 308,
     JungleMinionGoldMiner = 309,
     JungleMinionCrystalMiner = 310,
+    JungleMinionBlitzMiddleSentry = 311,
     BlitzMiddleSentry = 312,
     BlitzAllySentry = 313,
     NeutralJungleMinionStore = 314,
@@ -96,6 +100,8 @@ entity_templates! {
     MinimapIconBuffCamp = 350,
     MinimapIconBlackclaw = 351,
     MinimapIconGhostwing = 352,
+    MinimapIconKraken = 353,
+    MinimapIconGoldMiner = 354,
     HfTreant = 357,
     HfElderTreant = 358,
     HfBigBear = 359,
@@ -400,8 +406,12 @@ impl EntityTemplate {
             Self::Turret5v5 | Self::OuterTurret5v5 | Self::ArmoryTurret5v5 => {
                 TemplateRole::Tower5v5
             }
-            Self::JungleMinionGoldMiner
+            Self::NeutralJungleMinionDefaultBig
+            | Self::JungleMinionTreeEnt
+            | Self::NeutralJungleMinionDefaultSmall
+            | Self::JungleMinionGoldMiner
             | Self::JungleMinionCrystalMiner
+            | Self::JungleMinionBlitzMiddleSentry
             | Self::BlitzMiddleSentry
             | Self::BlitzAllySentry
             | Self::KrakenJungle
@@ -433,7 +443,9 @@ impl EntityTemplate {
             | Self::MinimapIconSpawnCamp
             | Self::MinimapIconBuffCamp
             | Self::MinimapIconBlackclaw
-            | Self::MinimapIconGhostwing => TemplateRole::SceneryOrShop,
+            | Self::MinimapIconGhostwing
+            | Self::MinimapIconKraken
+            | Self::MinimapIconGoldMiner => TemplateRole::SceneryOrShop,
         }
     }
 }
@@ -467,7 +479,7 @@ impl TryFrom<u16> for EntityTemplate {
 
 #[cfg(test)]
 mod tests {
-    use super::EntityTemplate;
+    use super::{EntityTemplate, TemplateRole};
 
     #[test]
     fn known_and_custom_ids_preserve_the_original_word() {
@@ -479,5 +491,51 @@ mod tests {
         }
         assert_eq!(EntityTemplate::from_raw(243), Some(EntityTemplate::Ringo));
         assert_eq!(EntityTemplate::from_raw(65535), None);
+    }
+
+    #[test]
+    fn blitz_jungle_and_minimap_icon_templates_resolve_with_expected_roles() {
+        for (raw, expected, role) in [
+            (
+                303,
+                EntityTemplate::NeutralJungleMinionDefaultBig,
+                TemplateRole::CombatNeutral,
+            ),
+            (
+                304,
+                EntityTemplate::JungleMinionTreeEnt,
+                TemplateRole::CombatNeutral,
+            ),
+            (
+                308,
+                EntityTemplate::NeutralJungleMinionDefaultSmall,
+                TemplateRole::CombatNeutral,
+            ),
+            (
+                311,
+                EntityTemplate::JungleMinionBlitzMiddleSentry,
+                TemplateRole::CombatNeutral,
+            ),
+            (
+                312,
+                EntityTemplate::BlitzMiddleSentry,
+                TemplateRole::CombatNeutral,
+            ),
+            (
+                353,
+                EntityTemplate::MinimapIconKraken,
+                TemplateRole::SceneryOrShop,
+            ),
+            (
+                354,
+                EntityTemplate::MinimapIconGoldMiner,
+                TemplateRole::SceneryOrShop,
+            ),
+        ] {
+            assert_eq!(EntityTemplate::from_raw(raw), Some(expected));
+            assert_eq!(expected.as_raw(), raw);
+            assert_eq!(expected.role(), role);
+            assert!(!expected.is_hero());
+        }
     }
 }

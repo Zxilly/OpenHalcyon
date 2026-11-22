@@ -14,6 +14,170 @@ pub struct DeathBody {
 }
 fixed_prefix!(DeathBody, 8);
 
+/// Closed lossless `0x041D` (`ModifyActorResource`) resource index (`StatBlock.resources[0..16]`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActorResource {
+    /// Current HP (`0`, `+0x308`).
+    Hp,
+    /// Alternate / reboot HP (`1`, `+0x30c`).
+    AlternateHp,
+    /// Current energy (`2`, `+0x310`).
+    Energy,
+    /// Secondary hero resource bar (`3`, `+0x314`).
+    SecondaryResource,
+    /// Barrier shield (`4`, `+0x318`).
+    Barrier,
+    /// Fortified health (`5`, `+0x31c`).
+    FortifiedHealth,
+    /// Spendable gold (`6`, `+0x320`; positive deltas also increment [`Self::CumulativeGold`] on client).
+    SpendableGold,
+    /// Cumulative earned gold (`7`, `+0x324`).
+    CumulativeGold,
+    /// Experience (`8`, `+0x328`).
+    Experience,
+    /// Kill streak since last death (`9`, `+0x32c`).
+    KillStreak,
+    /// Death streak since last kill (`10`, `+0x330`).
+    DeathStreak,
+    /// Total assists (`11`, `+0x334`).
+    Assists,
+    /// Assist streak since last death (`12`, `+0x338`).
+    AssistStreak,
+    /// Ambient / shared minion kills (`13`, `+0x33c`).
+    AmbientMinionKills,
+    /// Total creep score (`14`, `+0x340`).
+    CreepScore,
+    /// Creep score streak since last death (`15`, `+0x344`).
+    CreepScoreStreak,
+    /// Unobserved resource index byte preserved losslessly.
+    Unknown(u8),
+}
+
+impl ActorResource {
+    #[must_use]
+    pub const fn from_raw(raw: u8) -> Self {
+        match raw {
+            0 => Self::Hp,
+            1 => Self::AlternateHp,
+            2 => Self::Energy,
+            3 => Self::SecondaryResource,
+            4 => Self::Barrier,
+            5 => Self::FortifiedHealth,
+            6 => Self::SpendableGold,
+            7 => Self::CumulativeGold,
+            8 => Self::Experience,
+            9 => Self::KillStreak,
+            10 => Self::DeathStreak,
+            11 => Self::Assists,
+            12 => Self::AssistStreak,
+            13 => Self::AmbientMinionKills,
+            14 => Self::CreepScore,
+            15 => Self::CreepScoreStreak,
+            other => Self::Unknown(other),
+        }
+    }
+
+    #[must_use]
+    pub const fn from_wire(raw: u8) -> Self {
+        Self::from_raw(raw)
+    }
+
+    #[must_use]
+    pub const fn raw(self) -> u8 {
+        match self {
+            Self::Hp => 0,
+            Self::AlternateHp => 1,
+            Self::Energy => 2,
+            Self::SecondaryResource => 3,
+            Self::Barrier => 4,
+            Self::FortifiedHealth => 5,
+            Self::SpendableGold => 6,
+            Self::CumulativeGold => 7,
+            Self::Experience => 8,
+            Self::KillStreak => 9,
+            Self::DeathStreak => 10,
+            Self::Assists => 11,
+            Self::AssistStreak => 12,
+            Self::AmbientMinionKills => 13,
+            Self::CreepScore => 14,
+            Self::CreepScoreStreak => 15,
+            Self::Unknown(other) => other,
+        }
+    }
+}
+
+impl From<u8> for ActorResource {
+    fn from(raw: u8) -> Self {
+        Self::from_raw(raw)
+    }
+}
+
+impl From<ActorResource> for u8 {
+    fn from(resource: ActorResource) -> Self {
+        resource.raw()
+    }
+}
+
+/// Closed lossless `0x041E` (`HealthImpact`) damage-type selector (`body[14]`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HealthImpactType {
+    /// Crystal / blue damage (`0`; also used for heals).
+    Crystal,
+    /// Weapon / red damage (`1`).
+    Weapon,
+    /// True / white damage (`2`).
+    True,
+    /// Turret / jungle NPC damage (`3`).
+    StructureOrJungle,
+    /// Lane minion damage (`4`).
+    Minion,
+    /// Unobserved damage-type byte preserved losslessly.
+    Unknown(u8),
+}
+
+impl HealthImpactType {
+    #[must_use]
+    pub const fn from_raw(raw: u8) -> Self {
+        match raw {
+            0 => Self::Crystal,
+            1 => Self::Weapon,
+            2 => Self::True,
+            3 => Self::StructureOrJungle,
+            4 => Self::Minion,
+            other => Self::Unknown(other),
+        }
+    }
+
+    #[must_use]
+    pub const fn from_wire(raw: u8) -> Self {
+        Self::from_raw(raw)
+    }
+
+    #[must_use]
+    pub const fn raw(self) -> u8 {
+        match self {
+            Self::Crystal => 0,
+            Self::Weapon => 1,
+            Self::True => 2,
+            Self::StructureOrJungle => 3,
+            Self::Minion => 4,
+            Self::Unknown(other) => other,
+        }
+    }
+}
+
+impl From<u8> for HealthImpactType {
+    fn from(raw: u8) -> Self {
+        Self::from_raw(raw)
+    }
+}
+
+impl From<HealthImpactType> for u8 {
+    fn from(impact_type: HealthImpactType) -> Self {
+        impact_type.raw()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, BinRead, BinWrite)]
 #[brw(big)]
 pub struct ImpactBody {
@@ -25,6 +189,14 @@ pub struct ImpactBody {
     pub flag: u8,
 }
 fixed_prefix!(ImpactBody, 16);
+
+impl ImpactBody {
+    /// Returns the typed representation of the damage-type selector byte (`body[14]`).
+    #[must_use]
+    pub const fn impact_type(self) -> HealthImpactType {
+        HealthImpactType::from_raw(self.byte)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, BinRead, BinWrite)]
 #[brw(big)]
@@ -43,6 +215,11 @@ fixed_packet!(AttributeChange, Opcode::ModifyActorAttribute, 15);
 pub type ActorAttributeBody = AttributeChange;
 
 impl AttributeChange {
+    /// `StatBlock.stat[38]` index carrying per-player Blitz points (`layer = 0`).
+    pub const BLITZ_POINTS_INDEX: u8 = 38;
+    /// Base layer (`0`) used for [`Self::BLITZ_POINTS_INDEX`] updates.
+    pub const BLITZ_POINTS_LAYER: u8 = 0;
+
     /// Reads the 14-byte `Fields::StatModifier` prefix (`actor`, `source`, `value`, `index`, `layer`).
     pub fn read_stat_modifier(body: &[u8]) -> io::Result<StatModifierPrefix> {
         fixed_body::read(body)
@@ -95,6 +272,12 @@ fixed_packet!(ResourceChange, Opcode::ModifyActorResource, 12);
 pub type EntityStatBody = ResourceChange;
 
 impl ResourceChange {
+    /// Returns the typed representation of the resource `index` byte (`body[8]`).
+    #[must_use]
+    pub const fn resource(self) -> ActorResource {
+        ActorResource::from_raw(self.index)
+    }
+
     /// Reads the 9-byte `Fields::EntityStat` prefix (`actor`, `value`, `index`).
     pub fn read_entity_stat_prefix(body: &[u8]) -> io::Result<EntityStatPrefix> {
         fixed_body::read(body)
@@ -405,5 +588,60 @@ mod tests {
             RequestModifyBasicAttackTargetBody::read_exact(&req_target.encode().body).ok(),
             Some(req_target)
         );
+    }
+
+    #[test]
+    fn actor_resource_health_impact_type_and_blitz_points_index_roundtrip_losslessly() {
+        assert_eq!(AttributeChange::BLITZ_POINTS_INDEX, 38);
+        assert_eq!(AttributeChange::BLITZ_POINTS_LAYER, 0);
+
+        let known_resources = [
+            (0, ActorResource::Hp),
+            (1, ActorResource::AlternateHp),
+            (2, ActorResource::Energy),
+            (3, ActorResource::SecondaryResource),
+            (4, ActorResource::Barrier),
+            (5, ActorResource::FortifiedHealth),
+            (6, ActorResource::SpendableGold),
+            (7, ActorResource::CumulativeGold),
+            (8, ActorResource::Experience),
+            (9, ActorResource::KillStreak),
+            (10, ActorResource::DeathStreak),
+            (11, ActorResource::Assists),
+            (12, ActorResource::AssistStreak),
+            (13, ActorResource::AmbientMinionKills),
+            (14, ActorResource::CreepScore),
+            (15, ActorResource::CreepScoreStreak),
+        ];
+        for (raw, expected) in known_resources {
+            assert_eq!(ActorResource::from_raw(raw), expected);
+            assert_eq!(ActorResource::from(raw), expected);
+            assert_eq!(expected.raw(), raw);
+            assert_eq!(u8::from(expected), raw);
+        }
+        for raw in 16u8..=u8::MAX {
+            let unknown = ActorResource::from_raw(raw);
+            assert_eq!(unknown, ActorResource::Unknown(raw));
+            assert_eq!(unknown.raw(), raw);
+        }
+
+        let known_impacts = [
+            (0, HealthImpactType::Crystal),
+            (1, HealthImpactType::Weapon),
+            (2, HealthImpactType::True),
+            (3, HealthImpactType::StructureOrJungle),
+            (4, HealthImpactType::Minion),
+        ];
+        for (raw, expected) in known_impacts {
+            assert_eq!(HealthImpactType::from_raw(raw), expected);
+            assert_eq!(HealthImpactType::from(raw), expected);
+            assert_eq!(expected.raw(), raw);
+            assert_eq!(u8::from(expected), raw);
+        }
+        for raw in 5u8..=u8::MAX {
+            let unknown = HealthImpactType::from_raw(raw);
+            assert_eq!(unknown, HealthImpactType::Unknown(raw));
+            assert_eq!(unknown.raw(), raw);
+        }
     }
 }

@@ -4,6 +4,30 @@ use crate::codec::fixed_body::{fixed_packet, fixed_prefix};
 use crate::{Message, Opcode};
 use binrw::{BinRead, BinWrite};
 
+/// Normal sight (fog-of-war) visibility requirement bit (`0x01`) for `0x042B ModifyVisibility`.
+pub const VISIBILITY_BIT_NORMAL: u8 = 0x01;
+/// Brush stealth visibility requirement bit (`0x02`) for `0x042B ModifyVisibility`.
+pub const VISIBILITY_BIT_BRUSH: u8 = 0x02;
+/// Ability stealth visibility requirement bit (`0x04`) for `0x042B ModifyVisibility`.
+pub const VISIBILITY_BIT_STEALTH: u8 = 0x04;
+/// Deep stealth visibility requirement bit (`0x08`) for `0x042B ModifyVisibility`.
+pub const VISIBILITY_BIT_DEEP_STEALTH: u8 = 0x08;
+
+/// Hidden / no vision mask (`0`) for `0x042B ModifyVisibility`.
+pub const MASK_HIDDEN: u8 = 0;
+/// Normal fog-of-war sight mask (`0x01`) for `0x042B ModifyVisibility`.
+pub const MASK_NORMAL: u8 = VISIBILITY_BIT_NORMAL;
+/// Normal + brush sight mask (`0x03`) for `0x042B ModifyVisibility`.
+pub const MASK_BRUSH: u8 = VISIBILITY_BIT_NORMAL | VISIBILITY_BIT_BRUSH;
+/// True sight mask (`0x07`, reveals normal + brush + ability stealth) for `0x042B ModifyVisibility`.
+pub const MASK_TRUE_SIGHT: u8 =
+    VISIBILITY_BIT_NORMAL | VISIBILITY_BIT_BRUSH | VISIBILITY_BIT_STEALTH;
+/// Full / own-team / global reveal mask (`0x0F`) for `0x042B ModifyVisibility`.
+pub const MASK_FULL: u8 = VISIBILITY_BIT_NORMAL
+    | VISIBILITY_BIT_BRUSH
+    | VISIBILITY_BIT_STEALTH
+    | VISIBILITY_BIT_DEEP_STEALTH;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BinRead, BinWrite)]
 #[brw(big)]
 pub struct VisibilityBody {
@@ -13,6 +37,31 @@ pub struct VisibilityBody {
     pub masks: [u8; 2],
 }
 fixed_prefix!(VisibilityBody, 8);
+
+/// Typed alias for [`VisibilityBody`] (`0x042B ModifyVisibility`).
+pub type ModifyVisibilityBody = VisibilityBody;
+
+impl VisibilityBody {
+    /// Normal sight (fog-of-war) visibility requirement bit (`0x01`).
+    pub const VISIBILITY_BIT_NORMAL: u8 = VISIBILITY_BIT_NORMAL;
+    /// Brush stealth visibility requirement bit (`0x02`).
+    pub const VISIBILITY_BIT_BRUSH: u8 = VISIBILITY_BIT_BRUSH;
+    /// Ability stealth visibility requirement bit (`0x04`).
+    pub const VISIBILITY_BIT_STEALTH: u8 = VISIBILITY_BIT_STEALTH;
+    /// Deep stealth visibility requirement bit (`0x08`).
+    pub const VISIBILITY_BIT_DEEP_STEALTH: u8 = VISIBILITY_BIT_DEEP_STEALTH;
+
+    /// Hidden / no vision mask (`0`).
+    pub const MASK_HIDDEN: u8 = MASK_HIDDEN;
+    /// Normal fog-of-war sight mask (`0x01`).
+    pub const MASK_NORMAL: u8 = MASK_NORMAL;
+    /// Normal + brush sight mask (`0x03`).
+    pub const MASK_BRUSH: u8 = MASK_BRUSH;
+    /// True sight mask (`0x07`, reveals normal + brush + ability stealth).
+    pub const MASK_TRUE_SIGHT: u8 = MASK_TRUE_SIGHT;
+    /// Full / own-team / global reveal mask (`0x0F`).
+    pub const MASK_FULL: u8 = MASK_FULL;
+}
 
 /// Observed `0x042C` camp minimap state byte (`(populated << 1) | visible`).
 ///
@@ -81,6 +130,81 @@ pub struct CampVisibilityBody {
     pub state: CampVisibilityState,
 }
 fixed_prefix!(CampVisibilityBody, 6);
+
+/// Closed lossless `0x0478` (`Opcode::SetMinimapSpawnPhase`) minimap spawn phase byte.
+///
+/// Android 147219 (`0x82cf5c` -> `0x82af68` -> `0x8a5de8`) masks this byte to its
+/// low 2 bits (`bfxil w9, w8, #0, #2`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MinimapSpawnPhase {
+    /// Reset / inactive minimap spawn state (`0`).
+    Inactive,
+    /// Dormant grey-tinted objective icon (`1`, tint `0xFF737373`).
+    Dormant,
+    /// Active countdown ring armed with `duration_seconds` (`2`).
+    Countdown,
+    /// Active objective icon (`3`, tint `0xFFCD659D`).
+    Active,
+    /// Unobserved phase byte preserved losslessly.
+    Unknown(u8),
+}
+
+impl MinimapSpawnPhase {
+    #[must_use]
+    pub const fn from_wire(raw: u8) -> Self {
+        match raw {
+            0 => Self::Inactive,
+            1 => Self::Dormant,
+            2 => Self::Countdown,
+            3 => Self::Active,
+            other => Self::Unknown(other),
+        }
+    }
+
+    #[must_use]
+    pub const fn from_raw(raw: u8) -> Self {
+        Self::from_wire(raw)
+    }
+
+    #[must_use]
+    pub const fn raw(self) -> u8 {
+        match self {
+            Self::Inactive => 0,
+            Self::Dormant => 1,
+            Self::Countdown => 2,
+            Self::Active => 3,
+            Self::Unknown(other) => other,
+        }
+    }
+}
+
+impl From<u8> for MinimapSpawnPhase {
+    fn from(raw: u8) -> Self {
+        Self::from_wire(raw)
+    }
+}
+
+impl From<MinimapSpawnPhase> for u8 {
+    fn from(phase: MinimapSpawnPhase) -> Self {
+        phase.raw()
+    }
+}
+
+/// Nine-byte body of `0x0478` (`Opcode::SetMinimapSpawnPhase`), padded with 5 zero bytes
+/// to 14 bytes on the Blowfish-aligned wire.
+#[derive(Clone, Copy, Debug, PartialEq, BinRead, BinWrite)]
+#[brw(big)]
+pub struct SetMinimapSpawnPhaseBody {
+    /// Wire actor identifier of the `MinimapIconActor_*` entry.
+    pub actor: u32,
+    /// Countdown duration in seconds (consumed when `phase == MinimapSpawnPhase::Countdown`).
+    pub duration_seconds: f32,
+    /// Minimap spawn phase selector byte (`0..=3` + lossless `Unknown(u8)`).
+    #[br(map = MinimapSpawnPhase::from_wire)]
+    #[bw(map = |phase: &MinimapSpawnPhase| phase.raw())]
+    pub phase: MinimapSpawnPhase,
+}
+fixed_packet!(SetMinimapSpawnPhaseBody, Opcode::SetMinimapSpawnPhase, 9);
 
 /// `0x040b DestroyEntity`: 4-byte entity removal packet (often padded to 6 bytes on the wire).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BinRead, BinWrite)]
@@ -162,6 +286,19 @@ impl Message {
         .message(Opcode::CampVisibility, CampVisibilityBody::BODY_LEN)
     }
 
+    pub fn minimap_spawn_phase(
+        actor: u32,
+        duration_seconds: f32,
+        phase: MinimapSpawnPhase,
+    ) -> Self {
+        SetMinimapSpawnPhaseBody {
+            actor,
+            duration_seconds,
+            phase,
+        }
+        .encode_padded()
+    }
+
     pub fn actor_respawn_timer(actor: u32, seconds: f32) -> Self {
         RespawnTimerBody { actor, seconds }.encode_padded()
     }
@@ -221,5 +358,88 @@ mod tests {
             LevelUpBody::read_padded_zero(&level_padded.body).ok(),
             Some(level)
         );
+    }
+
+    #[test]
+    fn visibility_bit_and_mask_constants_match_ce_client_semantics() {
+        assert_eq!(VISIBILITY_BIT_NORMAL, 0x01);
+        assert_eq!(VISIBILITY_BIT_BRUSH, 0x02);
+        assert_eq!(VISIBILITY_BIT_STEALTH, 0x04);
+        assert_eq!(VISIBILITY_BIT_DEEP_STEALTH, 0x08);
+        assert_eq!(MASK_HIDDEN, 0);
+        assert_eq!(MASK_NORMAL, 1);
+        assert_eq!(MASK_BRUSH, 3);
+        assert_eq!(MASK_TRUE_SIGHT, 7);
+        assert_eq!(MASK_FULL, 15);
+        assert_eq!(
+            ModifyVisibilityBody::VISIBILITY_BIT_STEALTH,
+            VISIBILITY_BIT_STEALTH
+        );
+        assert_eq!(ModifyVisibilityBody::MASK_TRUE_SIGHT, MASK_TRUE_SIGHT);
+    }
+
+    #[test]
+    fn set_minimap_spawn_phase_matches_official_c65272bb_golden_bytes() {
+        let dormant_wire: [u8; 14] = [
+            0x00, 0x00, 0x19, 0xa6, // actor = 0x19a6 (Blackclaw marker)
+            0x00, 0x00, 0x00, 0x00, // duration = 0.0
+            0x01, // phase = Dormant
+            0x00, 0x00, 0x00, 0x00, 0x00, // 5B zero pad
+        ];
+        let countdown_wire: [u8; 14] = [
+            0x00, 0x00, 0x19, 0xb4, // actor = 0x19b4 (camp marker)
+            0x41, 0xa0, 0x00, 0x00, // duration = 20.0
+            0x02, // phase = Countdown
+            0x00, 0x00, 0x00, 0x00, 0x00, // 5B zero pad
+        ];
+
+        let dormant = SetMinimapSpawnPhaseBody {
+            actor: 0x19a6,
+            duration_seconds: 0.0,
+            phase: MinimapSpawnPhase::Dormant,
+        };
+        let countdown = SetMinimapSpawnPhaseBody {
+            actor: 0x19b4,
+            duration_seconds: 20.0,
+            phase: MinimapSpawnPhase::Countdown,
+        };
+
+        assert_eq!(SetMinimapSpawnPhaseBody::BODY_LEN, 9);
+        assert_eq!(SetMinimapSpawnPhaseBody::PADDED_LEN, 14);
+        assert_eq!(dormant.encode_padded().body, dormant_wire);
+        assert_eq!(countdown.encode_padded().body, countdown_wire);
+        assert_eq!(dormant.encode().body, dormant_wire[..9]);
+        assert_eq!(countdown.encode().body, countdown_wire[..9]);
+
+        assert_eq!(
+            SetMinimapSpawnPhaseBody::read_padded_zero(&dormant_wire).ok(),
+            Some(dormant)
+        );
+        assert_eq!(
+            SetMinimapSpawnPhaseBody::read_padded_zero(&countdown_wire).ok(),
+            Some(countdown)
+        );
+        assert_eq!(
+            SetMinimapSpawnPhaseBody::read_exact(&dormant_wire[..9]).ok(),
+            Some(dormant)
+        );
+        assert_eq!(
+            SetMinimapSpawnPhaseBody::read_exact(&countdown_wire[..9]).ok(),
+            Some(countdown)
+        );
+
+        let unknown = SetMinimapSpawnPhaseBody {
+            actor: 0x19bf,
+            duration_seconds: 5.5,
+            phase: MinimapSpawnPhase::Unknown(0xfe),
+        };
+        assert_eq!(
+            SetMinimapSpawnPhaseBody::read_padded_zero(&unknown.encode_padded().body).ok(),
+            Some(unknown)
+        );
+        for raw in 0u8..=u8::MAX {
+            assert_eq!(MinimapSpawnPhase::from_wire(raw).raw(), raw);
+            assert_eq!(MinimapSpawnPhase::from_raw(raw).raw(), raw);
+        }
     }
 }

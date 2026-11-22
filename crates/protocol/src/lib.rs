@@ -30,22 +30,26 @@ pub use spec::outbound::{OUTBOUND_LAYOUTS, OutboundAction, OutboundLayout, Outbo
 pub use spec::static_actions::{STATIC_ACTIONS, StaticAction, StaticActionLayout, StaticValue};
 
 pub use packets::combat::{
-    ActorAttributeBody, ActorBounceBody, ActorDeadBody, ActorFlagChange, ActorFlags,
+    ActorAttributeBody, ActorBounceBody, ActorDeadBody, ActorFlagChange, ActorFlags, ActorResource,
     ActorRespawnBody, ActorUndeadBody, AttributeChange, BuffApplication, BuffChange,
     BuffDefinition, BuffExtras, BuffMutation, BuffPrefix, BuffStack, BuyItemBody,
     CampVisibilityBody, CampVisibilityState, CancelAbilityBody, ClearAbilityOverrideBody,
     ConsumeItemBody, CooldownMode, DeathBody, DecrementBuffStackBody, DestroyEntityBody,
     EntityStatBody, EntityStatPrefix, EquippedTalent, ForcedMove, ForcedMoveMode, GrantAbilityBody,
-    ImpactBody, InitCooldownBody, InitCooldownPayload, ItemAction, ItemActivationMode,
-    ItemGrantBody, LevelUpBody, MAX_KINDRED_BUFF_DEF_ID, MAX_PROJECTILE_DEF_IDX,
-    ModifyAbilityChargesBody, ModifyBasicAttackTargetBody, ModifyCooldownBody, MoveAndFaceBody,
-    MoveCmd, MovePointRequestBody, MoveToBody, OrbitAction, OrbitPosition, OverrideAbilityBody,
-    PlayPfxAtLocation, PlayPointAbilityBody, PlayTargetAbilityBody, PositionBody, ProjectileAction,
-    ProjectileFire, RecommendedBuildPath, RejectBuyItemBody, RequestCancelAbilityBody,
-    RequestModifyBasicAttackTargetBody, RequestPointAbilityBody, RequestRecommendedBuildPathBody,
-    RequestTargetAbilityBody, RequestUpgradeAbilityBody, ResourceChange, RespawnTimerBody,
-    SendAggroStateBody, ServerMoveBody, SetRecommendedBuildPathBody, StatModifierPrefix,
-    StopActorBody, TalentSelection, TeleportToBody, TowerAggro, VisibilityBody, ZoneAction,
+    HealthImpactType, ImpactBody, InitCooldownBody, InitCooldownPayload, ItemAction,
+    ItemActivationMode, ItemGrantBody, LevelUpBody, MASK_BRUSH, MASK_FULL, MASK_HIDDEN,
+    MASK_NORMAL, MASK_TRUE_SIGHT, MAX_KINDRED_BUFF_DEF_ID, MAX_PROJECTILE_DEF_IDX,
+    MinimapSpawnPhase, ModifyAbilityChargesBody, ModifyBasicAttackTargetBody, ModifyCooldownBody,
+    ModifyVisibilityBody, MoveAndFaceBody, MoveCmd, MovePointRequestBody, MoveToBody, OrbitAction,
+    OrbitPosition, OverrideAbilityBody, PlayPfxAtLocation, PlayPointAbilityBody,
+    PlayTargetAbilityBody, PositionBody, ProjectileAction, ProjectileFire, RecommendedBuildPath,
+    RejectBuyItemBody, RequestCancelAbilityBody, RequestModifyBasicAttackTargetBody,
+    RequestPointAbilityBody, RequestRecommendedBuildPathBody, RequestTargetAbilityBody,
+    RequestUpgradeAbilityBody, ResourceChange, RespawnTimerBody, SendAggroStateBody,
+    ServerMoveBody, SetMinimapSpawnPhaseBody, SetRecommendedBuildPathBody, StatModifierPrefix,
+    StopActorBody, TalentSelection, TeleportToBody, TowerAggro, VISIBILITY_BIT_BRUSH,
+    VISIBILITY_BIT_DEEP_STEALTH, VISIBILITY_BIT_NORMAL, VISIBILITY_BIT_STEALTH, VisibilityBody,
+    ZoneAction,
 };
 pub use packets::lobby::draft_5v5 as draft;
 pub use packets::lobby::draft_5v5::{

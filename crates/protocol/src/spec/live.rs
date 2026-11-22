@@ -233,7 +233,6 @@ pub(crate) fn fields(op: u16, b: &[u8]) -> Option<Fields<'_>> {
         crate::wire_opcode::CreateZoneOfControl => (6, 1),
         crate::wire_opcode::ModifyGameModeVar | crate::wire_opcode::TimeoutBuff => (2, 0),
         crate::wire_opcode::ModifyBuffStack | crate::wire_opcode::DecrementBuffStack => (3, 0),
-        crate::wire_opcode::SetMinimapSpawnPhase => (2, 1),
         crate::wire_opcode::SetRecommendedBuildPath => (1, 1),
         _ => return None,
     };

@@ -1,6 +1,6 @@
 use halcyon_protocol::{
-    AndroidLayout, CampVisibilityBody, CampVisibilityState, Fields, MatchCipher, Message, Opcode,
-    ReplayReader, ReplayWriter,
+    AndroidLayout, CampVisibilityBody, CampVisibilityState, Fields, MatchCipher, Message,
+    MinimapSpawnPhase, Opcode, ReplayReader, ReplayWriter, SetMinimapSpawnPhaseBody,
 };
 
 #[test]
@@ -145,4 +145,131 @@ fn observed_solo_camp_transitions_roundtrip_through_replay_and_cipher() {
         );
     }
     assert!(reader.next_record().unwrap().is_none());
+}
+
+#[test]
+fn set_minimap_spawn_phase_golden_c65272bb_roundtrips_fields_cipher_and_replay() {
+    let cipher = MatchCipher::new("c65272bb-minimap-spawn-phase");
+    let cases: [(f32, u32, f32, MinimapSpawnPhase, [u8; 14]); 5] = [
+        (
+            5.120,
+            0x19a6,
+            0.0,
+            MinimapSpawnPhase::Dormant,
+            [
+                0x00, 0x00, 0x19, 0xa6, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
+            ],
+        ),
+        (
+            24.600,
+            0x19b4,
+            20.0,
+            MinimapSpawnPhase::Countdown,
+            [
+                0x00, 0x00, 0x19, 0xb4, 0x41, 0xa0, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00,
+            ],
+        ),
+        (
+            44.590,
+            0x19a6,
+            0.0,
+            MinimapSpawnPhase::Active,
+            [
+                0x00, 0x00, 0x19, 0xa6, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00,
+            ],
+        ),
+        (
+            65.030,
+            0x19b4,
+            0.0,
+            MinimapSpawnPhase::Inactive,
+            [
+                0x00, 0x00, 0x19, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            ],
+        ),
+        (
+            70.000,
+            0x19bf,
+            15.0,
+            MinimapSpawnPhase::Unknown(0xfe),
+            [
+                0x00, 0x00, 0x19, 0xbf, 0x41, 0x70, 0x00, 0x00, 0xfe, 0x00, 0x00, 0x00, 0x00, 0x00,
+            ],
+        ),
+    ];
+
+    let mut replay_bytes = Vec::new();
+    let mut writer = ReplayWriter::new(&mut replay_bytes);
+
+    for (time, actor, duration_seconds, phase, expected_padded) in cases {
+        let msg = Message::minimap_spawn_phase(actor, duration_seconds, phase);
+        assert_eq!(msg.opcode, Opcode::SetMinimapSpawnPhase.raw());
+        assert_eq!(msg.body, expected_padded);
+        assert_eq!(
+            AndroidLayout::for_opcode(msg.opcode)
+                .split_body(&msg.body)
+                .unwrap(),
+            (&expected_padded[..9], &expected_padded[9..])
+        );
+        assert_eq!(
+            msg.fields().unwrap(),
+            Fields::MinimapSpawnPhase {
+                actor,
+                duration_seconds,
+                phase,
+                remaining: &[0u8; 5],
+            }
+        );
+
+        let unpadded = SetMinimapSpawnPhaseBody {
+            actor,
+            duration_seconds,
+            phase,
+        }
+        .encode();
+        assert_eq!(unpadded.body, expected_padded[..9]);
+        assert_eq!(
+            unpadded.fields().unwrap(),
+            Fields::MinimapSpawnPhase {
+                actor,
+                duration_seconds,
+                phase,
+                remaining: &[],
+            }
+        );
+
+        // Both unpadded (9B) and padded (14B) encrypt into a 16-byte (2-block) Blowfish payload.
+        for candidate in [&unpadded, &msg] {
+            let frame = cipher.encode(candidate).unwrap();
+            assert_eq!(frame.len(), 18);
+            assert_eq!(u16::from_be_bytes([frame[0], frame[1]]), 16);
+            let decoded = cipher.decode(&frame[2..]).unwrap();
+            assert_eq!(decoded, msg);
+            assert_eq!(decoded.fields().unwrap(), msg.fields().unwrap());
+        }
+
+        writer.write_record(time, &msg).unwrap();
+    }
+
+    let mut reader = ReplayReader::new(replay_bytes.as_slice());
+    for (time, actor, duration_seconds, phase, _) in cases {
+        let record = reader.next_record().unwrap().unwrap();
+        assert_eq!(record.time, time);
+        assert_eq!(
+            record.message.fields().unwrap(),
+            Fields::MinimapSpawnPhase {
+                actor,
+                duration_seconds,
+                phase,
+                remaining: &[0u8; 5],
+            }
+        );
+    }
+    assert!(reader.next_record().unwrap().is_none());
+
+    for bad_len in [0, 4, 8, 10, 13, 15, 22] {
+        let body = vec![0u8; bad_len];
+        let msg = Message::known(Opcode::SetMinimapSpawnPhase, body.clone());
+        assert_eq!(msg.fields().unwrap(), Fields::Opaque(&body));
+    }
 }

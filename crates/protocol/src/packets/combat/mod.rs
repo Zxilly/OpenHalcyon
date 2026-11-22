@@ -21,9 +21,9 @@ pub use buffs::{
     DecrementBuffStackBody, MAX_KINDRED_BUFF_DEF_ID,
 };
 pub use impacts::{
-    ActorAttributeBody, ActorFlagChange, ActorFlags, AttributeChange, DeathBody, EntityStatBody,
-    EntityStatPrefix, ImpactBody, ModifyBasicAttackTargetBody, RequestModifyBasicAttackTargetBody,
-    ResourceChange, StatModifierPrefix,
+    ActorAttributeBody, ActorFlagChange, ActorFlags, ActorResource, AttributeChange, DeathBody,
+    EntityStatBody, EntityStatPrefix, HealthImpactType, ImpactBody, ModifyBasicAttackTargetBody,
+    RequestModifyBasicAttackTargetBody, ResourceChange, StatModifierPrefix,
 };
 pub use items::{
     BuyItemBody, ConsumeItemBody, ItemAction, ItemActivationMode, ItemGrantBody,
@@ -32,7 +32,10 @@ pub use items::{
 };
 pub use lifecycle::{
     ActorDeadBody, ActorRespawnBody, ActorUndeadBody, CampVisibilityBody, CampVisibilityState,
-    DestroyEntityBody, LevelUpBody, RespawnTimerBody, VisibilityBody,
+    DestroyEntityBody, LevelUpBody, MASK_BRUSH, MASK_FULL, MASK_HIDDEN, MASK_NORMAL,
+    MASK_TRUE_SIGHT, MinimapSpawnPhase, ModifyVisibilityBody, RespawnTimerBody,
+    SetMinimapSpawnPhaseBody, VISIBILITY_BIT_BRUSH, VISIBILITY_BIT_DEEP_STEALTH,
+    VISIBILITY_BIT_NORMAL, VISIBILITY_BIT_STEALTH, VisibilityBody,
 };
 pub use movement::{
     ActorBounceBody, ForcedMove, ForcedMoveMode, MoveAndFaceBody, MoveCmd, MovePointRequestBody,

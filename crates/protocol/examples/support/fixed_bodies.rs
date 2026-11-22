@@ -2,7 +2,7 @@
 //! any opaque capture suffix, independently of the transport round trip.
 use halcyon_protocol::{
     CampVisibilityBody, DeathBody, Fields, ImpactBody, Message, MoveCmd, Opcode, PositionBody,
-    VisibilityBody,
+    SetMinimapSpawnPhaseBody, VisibilityBody,
 };
 use std::io;
 
@@ -15,6 +15,14 @@ pub(super) fn verify(message: &Message) -> io::Result<()> {
         }
         Some(Opcode::CampVisibility) => {
             CampVisibilityBody::read_body(body)?.write_body(&mut buf)?
+        }
+        Some(Opcode::SetMinimapSpawnPhase)
+            if matches!(
+                body.len(),
+                SetMinimapSpawnPhaseBody::BODY_LEN | SetMinimapSpawnPhaseBody::PADDED_LEN
+            ) =>
+        {
+            SetMinimapSpawnPhaseBody::read_body(body)?.write_body(&mut buf)?
         }
         Some(Opcode::RequestMoveJoystick) => MoveCmd::read_body(body)?.write_body(&mut buf)?,
         Some(Opcode::MoveToCorrection) => PositionBody::read_body(body)?.write_body(&mut buf)?,
