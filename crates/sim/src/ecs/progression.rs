@@ -152,6 +152,18 @@ impl Room<'_> {
         school: DamageSchool,
         events: &mut Vec<Event>,
     ) {
+        self.hurt_with_critical(src, team, i, n, (school, false), events);
+    }
+
+    pub(crate) fn hurt_with_critical(
+        &mut self,
+        src: u32,
+        team: u8,
+        i: usize,
+        n: f32,
+        (school, critical): (DamageSchool, bool),
+        events: &mut Vec<Event>,
+    ) {
         self.hurt_with_origin(
             DamageSpec {
                 src,
@@ -160,7 +172,7 @@ impl Room<'_> {
                 amount: n,
                 school,
                 effect: ImpactEffect::Standard,
-                critical: false,
+                critical,
                 origin: crate::items::actives::DamageOrigin::Ability,
             },
             events,
@@ -617,28 +629,26 @@ impl Room<'_> {
             return;
         }
         let _ = dead_team;
-        if enemy
-            && matches!(self.state.layout, Layout::Aral { .. })
-            && let Some(s) = src.checked_sub(1)
-            && let Some(killer) = self.entities.get(s as usize)
-            && killer.id == src
-            && killer.kind == Kind::Hero
-            && killer.type_id == EntityTemplate::Ringo.as_raw()
-            && self.entities.hp(s as usize) > 0.
-            && killer.team == team
-            && self.entities.status(s as usize).double_down.is_none()
-        {
-            let instance = self.state.next_id;
-            self.state.next_id += 1;
-            self.entities.status_mut(s as usize).double_down = Some(instance);
-            events.push(
-                HeroAbilityEvent::DoubleDown {
-                    source: src,
-                    instance,
-                    attack_target: None,
-                }
-                .into(),
-            );
+        if enemy && let Some(killer_index) = self.index(src) {
+            let killer = &self.entities[killer_index];
+            if killer.kind == Kind::Hero
+                && killer.type_id == EntityTemplate::Ringo.as_raw()
+                && self.entities.hp(killer_index) > 0.
+                && killer.team == team
+                && self.entities.status(killer_index).double_down.is_none()
+            {
+                let instance = self.state.next_id;
+                self.state.next_id += 1;
+                self.entities.status_mut(killer_index).double_down = Some(instance);
+                events.push(
+                    HeroAbilityEvent::DoubleDown {
+                        source: src,
+                        instance,
+                        attack_target: None,
+                    }
+                    .into(),
+                );
+            }
         }
         if kind == Kind::Crystal {
             self.winner = Some(team);
@@ -1051,6 +1061,61 @@ mod double_down_tests {
 
     use crate::Position;
     use crate::World;
+    #[test]
+    fn ringo_double_down_critical_is_consumed_by_one_basic_outside_aral() {
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(137, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.enable_builtin_hero_kits();
+        world.select_hero(0, "Ringo", data).unwrap();
+        for index in 0..6 {
+            world.entities[index].bot = false;
+            world
+                .entities
+                .set_position(index, Position { x: 0., y: 40. });
+        }
+        world.entities.set_position(0, Position { x: 24., y: 0. });
+        world.entities.set_position(1, Position { x: 25., y: 0. });
+        world.entities.set_hp(1, 10.);
+        let source = world.entities[0].id;
+        let victim = world.entities[1].id;
+        world.command(source, Command::Attack(victim)).unwrap();
+        for _ in 0..60 {
+            world.step();
+            if world.entities.hp(1) <= 0. {
+                break;
+            }
+        }
+        assert_eq!(world.entities.hp(1), 0.);
+        assert!(world.entities.status(0).double_down.is_some());
+
+        world.entities.set_position(3, Position { x: 25., y: 0. });
+        let second = world.entities[3].id;
+        world.command(source, Command::Attack(second)).unwrap();
+        let mut critical = Vec::new();
+        for _ in 0..120 {
+            for event in world.step() {
+                if let Event::Combat(CombatEvent::Damage {
+                    source: attacker,
+                    target,
+                    presentation: Some(presentation),
+                    ..
+                }) = event
+                    && attacker == source
+                    && target == second
+                {
+                    critical.push(presentation.critical);
+                }
+            }
+            if critical.len() >= 2 {
+                break;
+            }
+        }
+        assert_eq!(critical, [true, false]);
+        assert!(world.entities.status(0).double_down.is_none());
+    }
+
     #[test]
     fn aral_ringo_arms_only_once_then_consumes_on_release() {
         let mut world = World::new(7, 6);

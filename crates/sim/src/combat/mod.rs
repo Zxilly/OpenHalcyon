@@ -2163,7 +2163,14 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
                     .index(self.src)
                     .is_some_and(|si| world.entities[si].kind == Kind::Hero);
                 if is_hero {
-                    world.hurt(self.src, self.team, i, self.damage, school, events);
+                    world.hurt_with_critical(
+                        self.src,
+                        self.team,
+                        i,
+                        self.damage,
+                        (school, self.critical),
+                        events,
+                    );
                     if matches!(school, DamageSchool::Weapon) {
                         world.on_5v5_basic_hit(self.src, i);
                     }

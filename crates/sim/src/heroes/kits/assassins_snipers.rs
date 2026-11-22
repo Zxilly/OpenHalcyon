@@ -1597,13 +1597,6 @@ pub(super) static REZA: HeroKitSpec = HeroKitSpec::new(
 // 40. Ringo (tid=243)
 // ============================================================================
 
-fn ringo_perk_kill(ctx: &mut HeroKitContext<'_, '_>, _v: usize, is_killer: bool, _h: bool) {
-    if is_killer {
-        let wp = ctx.eval_inputs().wp;
-        ctx.empower_next_attacks(1, wp * 0.5, false, 0.0, 0.0, 0.0, 0.0, 6.0);
-    }
-}
-
 fn ringo_perk_attack(
     ctx: &mut HeroKitContext<'_, '_>,
     target_idx: usize,
@@ -1711,9 +1704,7 @@ const RINGO_B_EFFECTS: &[PrimitiveEffect] = &[
 
 pub(super) static RINGO: HeroKitSpec = HeroKitSpec::new(
     T::Ringo,
-    HeroicPerkSpec::new("Perk__Ringo")
-        .on_attack(ringo_perk_attack)
-        .on_kill(ringo_perk_kill),
+    HeroicPerkSpec::new("Perk__Ringo").on_attack(ringo_perk_attack),
     slot(T::Ringo, S::A, CastTargeting::TargetEnemy)
         .with_startup(ValueSpec::constant(0.2))
         .with_range(ValueSpec::var("Range", [8.0; 5]))
