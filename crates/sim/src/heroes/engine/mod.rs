@@ -8,6 +8,8 @@
 use std::collections::BTreeMap;
 
 use bevy_ecs::component::Component;
+use halcyon_data::ability_profiles::hero_ability_profile_by_template;
+use halcyon_data::{AbilitySlot as DataAbilitySlot, EntityTemplate};
 use serde::Serialize;
 
 use crate::combat::{AbilitySlot, CastTarget};
@@ -450,6 +452,1106 @@ pub(crate) enum PrimitiveEffect {
     },
 }
 
+#[allow(dead_code)]
+impl PrimitiveEffect {
+    pub(crate) const fn targeted_strike(damage: ValueSpec, school: DamageKind) -> Self {
+        Self::TargetedStrike {
+            damage,
+            school,
+            bonus_if_marked: None,
+            triggers_basic_effects: false,
+            resets_attack_cd: false,
+            stun_seconds: ValueSpec::zero(),
+            slow_pct: ValueSpec::zero(),
+            slow_seconds: ValueSpec::zero(),
+        }
+    }
+
+    pub(crate) const fn skillshot(
+        damage: ValueSpec,
+        school: DamageKind,
+        range: ValueSpec,
+        speed: ValueSpec,
+        radius: ValueSpec,
+    ) -> Self {
+        Self::SkillshotProjectile {
+            damage,
+            school,
+            range,
+            speed,
+            radius,
+            piercing: false,
+            return_to_caster: false,
+            repeat_hit_mult: 1.0,
+            splash_damage: None,
+            splash_radius: 0.0,
+            stun_seconds: ValueSpec::zero(),
+            root_seconds: ValueSpec::zero(),
+            silence_seconds: ValueSpec::zero(),
+            slow_pct: ValueSpec::zero(),
+            slow_seconds: ValueSpec::zero(),
+            minion_mult: 1.0,
+            resets_cast_cd_on_hit: false,
+            applies_mark: None,
+            destroys_enemy_projectiles: false,
+        }
+    }
+
+    pub(crate) const fn ground_aoe(
+        radius: ValueSpec,
+        duration: ValueSpec,
+        ticks_per_sec: f32,
+        dps: ValueSpec,
+        school: DamageKind,
+    ) -> Self {
+        Self::GroundAoE {
+            radius,
+            duration,
+            ticks_per_sec,
+            dps,
+            hps: ValueSpec::zero(),
+            school,
+            slow_pct: ValueSpec::zero(),
+            end_damage: None,
+            end_root_seconds: ValueSpec::zero(),
+            end_stun_seconds: ValueSpec::zero(),
+            drifts_toward_aim: false,
+            minion_mult: 1.0,
+            applies_mark: None,
+            zone_kind: 0,
+        }
+    }
+
+    pub(crate) const fn delayed_blast(
+        delay: ValueSpec,
+        radius: ValueSpec,
+        damage: ValueSpec,
+        school: DamageKind,
+    ) -> Self {
+        Self::DelayedBlast {
+            delay,
+            radius,
+            inner_radius: 0.0,
+            damage,
+            outer_mult: 1.0,
+            school,
+            stun_seconds: ValueSpec::zero(),
+            root_seconds: ValueSpec::zero(),
+            sleep_seconds: ValueSpec::zero(),
+            slow_pct: ValueSpec::zero(),
+            slow_seconds: ValueSpec::zero(),
+            reveal_seconds: 0.0,
+            bonus_if_marked: None,
+            minion_mult: 1.0,
+            applies_mark: None,
+        }
+    }
+
+    pub(crate) const fn cone_wave(
+        range: ValueSpec,
+        half_angle_deg: f32,
+        damage: ValueSpec,
+        school: DamageKind,
+    ) -> Self {
+        Self::ConeWave {
+            range,
+            half_angle_deg,
+            damage,
+            school,
+            multi_bolts: 1,
+            extra_hit_mult: 1.0,
+            slow_pct: ValueSpec::zero(),
+            slow_seconds: ValueSpec::zero(),
+            stun_seconds: ValueSpec::zero(),
+            fear_seconds: ValueSpec::zero(),
+            silence_seconds: ValueSpec::zero(),
+            knockback_dist: 0.0,
+            reveal_seconds: 0.0,
+            minion_mult: 1.0,
+            applies_mark: None,
+        }
+    }
+
+    pub(crate) const fn dash(range: ValueSpec, duration: ValueSpec, instant_blink: bool) -> Self {
+        Self::DashBlink {
+            range,
+            duration,
+            instant_blink,
+            invuln_during: false,
+            unstoppable_during: false,
+            path_radius: 0.0,
+            path_damage: ValueSpec::zero(),
+            arrival_radius: 0.0,
+            arrival_damage: ValueSpec::zero(),
+            school: DamageKind::Weapon,
+            slow_pct: ValueSpec::zero(),
+            slow_seconds: ValueSpec::zero(),
+            stun_seconds: ValueSpec::zero(),
+            knockback_dist: 0.0,
+            backward_hop: false,
+            applies_mark: None,
+        }
+    }
+
+    pub(crate) const fn lunge_hook(
+        range: ValueSpec,
+        damage: ValueSpec,
+        school: DamageKind,
+    ) -> Self {
+        Self::LungeHook {
+            range,
+            damage,
+            school,
+            pull_distance: ValueSpec::zero(),
+            knockback_distance: ValueSpec::zero(),
+            stun_on_wall_seconds: ValueSpec::zero(),
+            tether_duration: ValueSpec::zero(),
+            tether_break_range: ValueSpec::zero(),
+            tether_dps_pct_hp: ValueSpec::zero(),
+            devour_seconds: ValueSpec::zero(),
+            suppress_untargetable: false,
+        }
+    }
+
+    pub(crate) const fn self_buff(
+        stat: BuffStatKind,
+        amount: ValueSpec,
+        duration: ValueSpec,
+    ) -> Self {
+        Self::SelfBuff {
+            stat,
+            amount,
+            duration,
+            empowered_attacks: 0,
+            empowered_bonus_damage: ValueSpec::zero(),
+            empowered_stun_seconds: 0.0,
+            empowered_slow_pct: 0.0,
+            empowered_slow_seconds: 0.0,
+            empowered_knockback: 0.0,
+            resets_attack_cd: false,
+        }
+    }
+
+    pub(crate) const fn ally_heal(
+        radius: ValueSpec,
+        burst_heal: ValueSpec,
+        barrier: ValueSpec,
+        barrier_duration: ValueSpec,
+    ) -> Self {
+        Self::AllyHealBarrier {
+            radius,
+            include_self: true,
+            target_only: false,
+            burst_heal,
+            hot_per_sec: ValueSpec::zero(),
+            hot_duration: ValueSpec::zero(),
+            barrier,
+            barrier_duration,
+            fortified: ValueSpec::zero(),
+            fortified_duration: ValueSpec::zero(),
+            self_cast_mult: 1.0,
+            grants_attack_buff_stacks: 0,
+            grants_attack_bonus_dmg: ValueSpec::zero(),
+        }
+    }
+
+    pub(crate) const fn channel_beam(
+        duration: ValueSpec,
+        ticks_per_sec: f32,
+        range: ValueSpec,
+        width: f32,
+        dps: ValueSpec,
+        school: DamageKind,
+    ) -> Self {
+        Self::ChannelBeam {
+            duration,
+            ticks_per_sec,
+            range,
+            width,
+            dps,
+            school,
+            lock_caster: true,
+            slow_pct: ValueSpec::zero(),
+            stun_target: false,
+            global_all_heroes: false,
+            shield_pierce: ValueSpec::zero(),
+            structure_mult: 1.0,
+            minion_mult: 1.0,
+        }
+    }
+
+    pub(crate) const fn summon_pet(
+        count: u8,
+        max_active: u8,
+        duration: ValueSpec,
+        pet_hp: ValueSpec,
+        pet_damage: ValueSpec,
+        school: DamageKind,
+    ) -> Self {
+        Self::SummonPet {
+            count,
+            max_active,
+            duration,
+            pet_hp,
+            pet_damage,
+            school,
+            hit_ticks: 0,
+            applies_mark: None,
+            replace_existing: false,
+            pet_kind: 0,
+        }
+    }
+
+    pub(crate) const fn trap_zone(
+        arm_delay: ValueSpec,
+        duration: ValueSpec,
+        trigger_radius: ValueSpec,
+        blast_radius: ValueSpec,
+        damage: ValueSpec,
+        school: DamageKind,
+    ) -> Self {
+        Self::TrapZone {
+            arm_delay,
+            duration,
+            trigger_radius,
+            blast_radius,
+            damage,
+            school,
+            root_seconds: ValueSpec::zero(),
+            stun_seconds: ValueSpec::zero(),
+            slow_pct: ValueSpec::zero(),
+            max_traps: 3,
+            reveals_enemies: false,
+        }
+    }
+
+    pub(crate) const fn segment_barrier(
+        radius_or_span: ValueSpec,
+        duration: ValueSpec,
+        arm_delay: ValueSpec,
+        dps_or_hit_damage: ValueSpec,
+        school: DamageKind,
+    ) -> Self {
+        Self::SegmentBarrier {
+            radius_or_span,
+            duration,
+            arm_delay,
+            dps_or_hit_damage,
+            school,
+            stun_seconds: ValueSpec::zero(),
+            silence_seconds: ValueSpec::zero(),
+            slow_pct: ValueSpec::zero(),
+            max_stakes: 4,
+            is_ring_arena: false,
+        }
+    }
+
+    pub(crate) const fn stealth(duration: ValueSpec, speed_bonus: ValueSpec) -> Self {
+        Self::StealthMode {
+            pre_delay: ValueSpec::zero(),
+            duration,
+            speed_bonus,
+            affect_allies: false,
+            break_on_damage: true,
+            break_on_attack: true,
+            re_stealth_delay: 0.0,
+        }
+    }
+
+    pub(crate) const fn mark(
+        mark: MarkKind,
+        on_self: bool,
+        add_stacks: i8,
+        max_stacks: u8,
+        duration: f32,
+    ) -> Self {
+        Self::MarkStacks {
+            mark,
+            on_self,
+            add_stacks,
+            max_stacks,
+            duration,
+            consume_all: false,
+            damage_per_stack: ValueSpec::zero(),
+            heal_per_stack: ValueSpec::zero(),
+            school: DamageKind::Crystal,
+            mortal_wound_seconds: 0.0,
+        }
+    }
+
+    pub(crate) const fn cleanse(
+        cleanse_cc: bool,
+        cc_immune_seconds: ValueSpec,
+        untargetable_seconds: ValueSpec,
+    ) -> Self {
+        Self::CleanseImmune {
+            cleanse_cc,
+            cc_immune_seconds,
+            untargetable_seconds,
+        }
+    }
+
+    pub(crate) const fn form_swap(to_form: u8) -> Self {
+        Self::FormSwap {
+            to_form,
+            empowers_next_attack: false,
+            bonus_damage: ValueSpec::zero(),
+            slow_pct: 0.0,
+            slow_seconds: 0.0,
+        }
+    }
+
+    pub(crate) const fn execute(
+        threshold_instant_kill_pct: ValueSpec,
+        missing_hp_pct: ValueSpec,
+        school: DamageKind,
+        nonhero_cap: f32,
+    ) -> Self {
+        Self::ExecuteDamage {
+            threshold_instant_kill_pct,
+            missing_hp_pct,
+            school,
+            nonhero_cap,
+        }
+    }
+
+    pub(crate) const fn ammo_pool(
+        slot: HeroSlot,
+        max_charges: ValueSpec,
+        reload_seconds: ValueSpec,
+        grant_charges: i8,
+        grant_resource: f32,
+    ) -> Self {
+        Self::AmmoPool {
+            slot,
+            max_charges,
+            reload_seconds,
+            grant_charges,
+            grant_resource,
+        }
+    }
+
+    pub(crate) const fn refresh_cd(
+        slot: HeroSlot,
+        reduce_pct: f32,
+        reduce_flat_sec: f32,
+        overdrive_only: bool,
+    ) -> Self {
+        Self::RefreshCooldown {
+            slot,
+            reduce_pct,
+            reduce_flat_sec,
+            overdrive_only,
+        }
+    }
+
+    pub(crate) const fn open_recast(slot: HeroSlot, window_seconds: ValueSpec, stage: u8) -> Self {
+        Self::OpenRecast {
+            slot,
+            window_seconds,
+            stage,
+        }
+    }
+
+    pub(crate) const fn with_minion_mult(mut self, mult: f32) -> Self {
+        match &mut self {
+            Self::SkillshotProjectile { minion_mult, .. }
+            | Self::GroundAoE { minion_mult, .. }
+            | Self::DelayedBlast { minion_mult, .. }
+            | Self::ConeWave { minion_mult, .. }
+            | Self::ChannelBeam { minion_mult, .. } => *minion_mult = mult,
+            _ => {}
+        }
+        self
+    }
+
+    pub(crate) const fn with_mark(mut self, mark: MarkKind, stacks: u8, sec: f32) -> Self {
+        match &mut self {
+            Self::SkillshotProjectile { applies_mark, .. }
+            | Self::GroundAoE { applies_mark, .. }
+            | Self::DelayedBlast { applies_mark, .. }
+            | Self::ConeWave { applies_mark, .. }
+            | Self::DashBlink { applies_mark, .. }
+            | Self::SummonPet { applies_mark, .. } => *applies_mark = Some((mark, stacks, sec)),
+            _ => {}
+        }
+        self
+    }
+
+    pub(crate) const fn with_resets_attack(mut self) -> Self {
+        match &mut self {
+            Self::TargetedStrike {
+                resets_attack_cd, ..
+            }
+            | Self::SelfBuff {
+                resets_attack_cd, ..
+            } => *resets_attack_cd = true,
+            _ => {}
+        }
+        self
+    }
+
+    pub(crate) const fn with_bonus_if_marked_dmg(mut self, mark: MarkKind, dmg: ValueSpec) -> Self {
+        if let Self::TargetedStrike {
+            bonus_if_marked, ..
+        } = &mut self
+        {
+            *bonus_if_marked = Some((mark, dmg));
+        }
+        self
+    }
+
+    pub(crate) const fn with_triggers_basic(mut self) -> Self {
+        if let Self::TargetedStrike {
+            triggers_basic_effects,
+            ..
+        } = &mut self
+        {
+            *triggers_basic_effects = true;
+        }
+        self
+    }
+
+    pub(crate) const fn with_piercing(mut self) -> Self {
+        if let Self::SkillshotProjectile { piercing, .. } = &mut self {
+            *piercing = true;
+        }
+        self
+    }
+
+    pub(crate) const fn with_return(mut self, repeat_mult: f32) -> Self {
+        if let Self::SkillshotProjectile {
+            return_to_caster,
+            repeat_hit_mult,
+            ..
+        } = &mut self
+        {
+            *return_to_caster = true;
+            *repeat_hit_mult = repeat_mult;
+        }
+        self
+    }
+
+    pub(crate) const fn with_repeat_mult(mut self, mult: f32) -> Self {
+        if let Self::SkillshotProjectile {
+            repeat_hit_mult, ..
+        } = &mut self
+        {
+            *repeat_hit_mult = mult;
+        }
+        self
+    }
+
+    pub(crate) const fn with_splash(mut self, dmg: ValueSpec, radius: f32) -> Self {
+        if let Self::SkillshotProjectile {
+            splash_damage,
+            splash_radius,
+            ..
+        } = &mut self
+        {
+            *splash_damage = Some(dmg);
+            *splash_radius = radius;
+        }
+        self
+    }
+
+    pub(crate) const fn with_destroys_enemy_projectiles(mut self) -> Self {
+        if let Self::SkillshotProjectile {
+            destroys_enemy_projectiles,
+            ..
+        } = &mut self
+        {
+            *destroys_enemy_projectiles = true;
+        }
+        self
+    }
+
+    pub(crate) const fn with_resets_cast_cd_on_hit(mut self) -> Self {
+        if let Self::SkillshotProjectile {
+            resets_cast_cd_on_hit,
+            ..
+        } = &mut self
+        {
+            *resets_cast_cd_on_hit = true;
+        }
+        self
+    }
+
+    pub(crate) const fn with_hps(mut self, v: ValueSpec) -> Self {
+        if let Self::GroundAoE { hps, .. } = &mut self {
+            *hps = v;
+        }
+        self
+    }
+
+    pub(crate) const fn with_zone_kind(mut self, zk: u8) -> Self {
+        if let Self::GroundAoE { zone_kind, .. } = &mut self {
+            *zone_kind = zk;
+        }
+        self
+    }
+
+    pub(crate) const fn with_drifts(mut self) -> Self {
+        if let Self::GroundAoE {
+            drifts_toward_aim, ..
+        } = &mut self
+        {
+            *drifts_toward_aim = true;
+        }
+        self
+    }
+
+    pub(crate) const fn with_end_blast(
+        mut self,
+        dmg: ValueSpec,
+        root: ValueSpec,
+        stun: ValueSpec,
+    ) -> Self {
+        if let Self::GroundAoE {
+            end_damage,
+            end_root_seconds,
+            end_stun_seconds,
+            ..
+        } = &mut self
+        {
+            *end_damage = Some(dmg);
+            *end_root_seconds = root;
+            *end_stun_seconds = stun;
+        }
+        self
+    }
+
+    pub(crate) const fn with_end_cc(mut self, root: ValueSpec, stun: ValueSpec) -> Self {
+        if let Self::GroundAoE {
+            end_root_seconds,
+            end_stun_seconds,
+            ..
+        } = &mut self
+        {
+            *end_root_seconds = root;
+            *end_stun_seconds = stun;
+        }
+        self
+    }
+
+    pub(crate) const fn with_inner(mut self, inner_r: f32, mult: f32) -> Self {
+        if let Self::DelayedBlast {
+            inner_radius,
+            outer_mult,
+            ..
+        } = &mut self
+        {
+            *inner_radius = inner_r;
+            *outer_mult = mult;
+        }
+        self
+    }
+
+    pub(crate) const fn with_reveal(mut self, sec: f32) -> Self {
+        match &mut self {
+            Self::DelayedBlast { reveal_seconds, .. } | Self::ConeWave { reveal_seconds, .. } => {
+                *reveal_seconds = sec;
+            }
+            Self::TrapZone {
+                reveals_enemies, ..
+            } => *reveals_enemies = sec > 0.0,
+            _ => {}
+        }
+        self
+    }
+
+    pub(crate) const fn with_bonus_if_marked_mult(mut self, mark: MarkKind, mult: f32) -> Self {
+        if let Self::DelayedBlast {
+            bonus_if_marked, ..
+        } = &mut self
+        {
+            *bonus_if_marked = Some((mark, mult));
+        }
+        self
+    }
+
+    pub(crate) const fn with_multi_bolts(mut self, bolts: u8, mult: f32) -> Self {
+        if let Self::ConeWave {
+            multi_bolts,
+            extra_hit_mult,
+            ..
+        } = &mut self
+        {
+            *multi_bolts = bolts;
+            *extra_hit_mult = mult;
+        }
+        self
+    }
+
+    pub(crate) const fn with_cc(
+        mut self,
+        stun: ValueSpec,
+        root: ValueSpec,
+        silence: ValueSpec,
+    ) -> Self {
+        match &mut self {
+            Self::SkillshotProjectile {
+                stun_seconds,
+                root_seconds,
+                silence_seconds,
+                ..
+            } => {
+                *stun_seconds = stun;
+                *root_seconds = root;
+                *silence_seconds = silence;
+            }
+            Self::DelayedBlast {
+                stun_seconds,
+                root_seconds,
+                sleep_seconds,
+                ..
+            } => {
+                *stun_seconds = stun;
+                *root_seconds = root;
+                *sleep_seconds = silence;
+            }
+            Self::ConeWave {
+                stun_seconds,
+                fear_seconds,
+                silence_seconds,
+                ..
+            } => {
+                *stun_seconds = stun;
+                *fear_seconds = root;
+                *silence_seconds = silence;
+            }
+            Self::TrapZone {
+                stun_seconds,
+                root_seconds,
+                ..
+            } => {
+                *stun_seconds = stun;
+                *root_seconds = root;
+            }
+            Self::SegmentBarrier {
+                stun_seconds,
+                silence_seconds,
+                ..
+            } => {
+                *stun_seconds = stun;
+                *silence_seconds = silence;
+            }
+            Self::TargetedStrike { stun_seconds, .. } | Self::DashBlink { stun_seconds, .. } => {
+                *stun_seconds = stun
+            }
+            _ => {}
+        }
+        self
+    }
+
+    pub(crate) const fn with_slow(mut self, pct: ValueSpec, sec: ValueSpec) -> Self {
+        match &mut self {
+            Self::TargetedStrike {
+                slow_pct,
+                slow_seconds,
+                ..
+            }
+            | Self::SkillshotProjectile {
+                slow_pct,
+                slow_seconds,
+                ..
+            }
+            | Self::DelayedBlast {
+                slow_pct,
+                slow_seconds,
+                ..
+            }
+            | Self::ConeWave {
+                slow_pct,
+                slow_seconds,
+                ..
+            }
+            | Self::DashBlink {
+                slow_pct,
+                slow_seconds,
+                ..
+            } => {
+                *slow_pct = pct;
+                *slow_seconds = sec;
+            }
+            Self::GroundAoE { slow_pct, .. }
+            | Self::ChannelBeam { slow_pct, .. }
+            | Self::TrapZone { slow_pct, .. }
+            | Self::SegmentBarrier { slow_pct, .. } => *slow_pct = pct,
+            _ => {}
+        }
+        self
+    }
+
+    pub(crate) const fn with_knockback(mut self, dist: f32) -> Self {
+        match &mut self {
+            Self::ConeWave { knockback_dist, .. } | Self::DashBlink { knockback_dist, .. } => {
+                *knockback_dist = dist;
+            }
+            Self::SelfBuff {
+                empowered_knockback,
+                ..
+            } => *empowered_knockback = dist,
+            _ => {}
+        }
+        self
+    }
+
+    pub(crate) const fn with_invuln(mut self) -> Self {
+        if let Self::DashBlink { invuln_during, .. } = &mut self {
+            *invuln_during = true;
+        }
+        self
+    }
+
+    pub(crate) const fn with_unstoppable(mut self) -> Self {
+        if let Self::DashBlink {
+            unstoppable_during, ..
+        } = &mut self
+        {
+            *unstoppable_during = true;
+        }
+        self
+    }
+
+    pub(crate) const fn with_backward(mut self) -> Self {
+        if let Self::DashBlink { backward_hop, .. } = &mut self {
+            *backward_hop = true;
+        }
+        self
+    }
+
+    pub(crate) const fn with_school(mut self, dmg_school: DamageKind) -> Self {
+        if let Self::DashBlink { school, .. } = &mut self {
+            *school = dmg_school;
+        }
+        self
+    }
+
+    pub(crate) const fn with_path(mut self, radius: f32, dmg: ValueSpec) -> Self {
+        if let Self::DashBlink {
+            path_radius,
+            path_damage,
+            ..
+        } = &mut self
+        {
+            *path_radius = radius;
+            *path_damage = dmg;
+        }
+        self
+    }
+
+    pub(crate) const fn with_arrival(mut self, radius: f32, dmg: ValueSpec) -> Self {
+        if let Self::DashBlink {
+            arrival_radius,
+            arrival_damage,
+            ..
+        } = &mut self
+        {
+            *arrival_radius = radius;
+            *arrival_damage = dmg;
+        }
+        self
+    }
+
+    pub(crate) const fn with_empowered(mut self, attacks: u8, bonus_dmg: ValueSpec) -> Self {
+        if let Self::SelfBuff {
+            empowered_attacks,
+            empowered_bonus_damage,
+            ..
+        } = &mut self
+        {
+            *empowered_attacks = attacks;
+            *empowered_bonus_damage = bonus_dmg;
+        }
+        self
+    }
+
+    pub(crate) const fn with_empowered_cc(
+        mut self,
+        stun: f32,
+        slow_pct: f32,
+        slow_sec: f32,
+        kb: f32,
+    ) -> Self {
+        if let Self::SelfBuff {
+            empowered_stun_seconds,
+            empowered_slow_pct,
+            empowered_slow_seconds,
+            empowered_knockback,
+            ..
+        } = &mut self
+        {
+            *empowered_stun_seconds = stun;
+            *empowered_slow_pct = slow_pct;
+            *empowered_slow_seconds = slow_sec;
+            *empowered_knockback = kb;
+        }
+        self
+    }
+
+    pub(crate) const fn with_target_only(mut self, include: bool) -> Self {
+        if let Self::AllyHealBarrier {
+            include_self,
+            target_only,
+            ..
+        } = &mut self
+        {
+            *include_self = include;
+            *target_only = true;
+        }
+        self
+    }
+
+    pub(crate) const fn with_hot(mut self, hps: ValueSpec, dur: ValueSpec) -> Self {
+        if let Self::AllyHealBarrier {
+            hot_per_sec,
+            hot_duration,
+            ..
+        } = &mut self
+        {
+            *hot_per_sec = hps;
+            *hot_duration = dur;
+        }
+        self
+    }
+
+    pub(crate) const fn with_fortified(mut self, amt: ValueSpec, dur: ValueSpec) -> Self {
+        if let Self::AllyHealBarrier {
+            fortified,
+            fortified_duration,
+            ..
+        } = &mut self
+        {
+            *fortified = amt;
+            *fortified_duration = dur;
+        }
+        self
+    }
+
+    pub(crate) const fn with_attack_buff(mut self, stacks: u8, bonus_dmg: ValueSpec) -> Self {
+        if let Self::AllyHealBarrier {
+            grants_attack_buff_stacks,
+            grants_attack_bonus_dmg,
+            ..
+        } = &mut self
+        {
+            *grants_attack_buff_stacks = stacks;
+            *grants_attack_bonus_dmg = bonus_dmg;
+        }
+        self
+    }
+
+    pub(crate) const fn with_beam_opts(
+        mut self,
+        lock: bool,
+        stun: bool,
+        global: bool,
+        pierce: ValueSpec,
+        struct_mult: f32,
+    ) -> Self {
+        if let Self::ChannelBeam {
+            lock_caster,
+            stun_target,
+            global_all_heroes,
+            shield_pierce,
+            structure_mult,
+            ..
+        } = &mut self
+        {
+            *lock_caster = lock;
+            *stun_target = stun;
+            *global_all_heroes = global;
+            *shield_pierce = pierce;
+            *structure_mult = struct_mult;
+        }
+        self
+    }
+
+    pub(crate) const fn with_pet_opts(mut self, hits: u8, replace: bool, kind: u8) -> Self {
+        if let Self::SummonPet {
+            hit_ticks,
+            replace_existing,
+            pet_kind,
+            ..
+        } = &mut self
+        {
+            *hit_ticks = hits;
+            *replace_existing = replace;
+            *pet_kind = kind;
+        }
+        self
+    }
+
+    pub(crate) const fn with_max_traps(mut self, n: u8) -> Self {
+        if let Self::TrapZone { max_traps, .. } = &mut self {
+            *max_traps = n;
+        }
+        self
+    }
+
+    pub(crate) const fn with_barrier_opts(mut self, stakes: u8, ring: bool) -> Self {
+        if let Self::SegmentBarrier {
+            max_stakes,
+            is_ring_arena,
+            ..
+        } = &mut self
+        {
+            *max_stakes = stakes;
+            *is_ring_arena = ring;
+        }
+        self
+    }
+
+    pub(crate) const fn with_stealth_opts(
+        mut self,
+        pre: ValueSpec,
+        allies: bool,
+        break_dmg: bool,
+        break_atk: bool,
+        re_delay: f32,
+    ) -> Self {
+        if let Self::StealthMode {
+            pre_delay,
+            affect_allies,
+            break_on_damage,
+            break_on_attack,
+            re_stealth_delay,
+            ..
+        } = &mut self
+        {
+            *pre_delay = pre;
+            *affect_allies = allies;
+            *break_on_damage = break_dmg;
+            *break_on_attack = break_atk;
+            *re_stealth_delay = re_delay;
+        }
+        self
+    }
+
+    pub(crate) const fn with_consume(
+        mut self,
+        dmg_per_stack: ValueSpec,
+        heal_per_stack: ValueSpec,
+        dmg_school: DamageKind,
+        mortal_wound_sec: f32,
+    ) -> Self {
+        if let Self::MarkStacks {
+            consume_all,
+            damage_per_stack,
+            heal_per_stack: heal_field,
+            school,
+            mortal_wound_seconds,
+            ..
+        } = &mut self
+        {
+            *consume_all = true;
+            *damage_per_stack = dmg_per_stack;
+            *heal_field = heal_per_stack;
+            *school = dmg_school;
+            *mortal_wound_seconds = mortal_wound_sec;
+        }
+        self
+    }
+
+    pub(crate) const fn with_form_empower(
+        mut self,
+        dmg: ValueSpec,
+        slow: f32,
+        slow_sec: f32,
+    ) -> Self {
+        if let Self::FormSwap {
+            empowers_next_attack,
+            bonus_damage,
+            slow_pct,
+            slow_seconds,
+            ..
+        } = &mut self
+        {
+            *empowers_next_attack = true;
+            *bonus_damage = dmg;
+            *slow_pct = slow;
+            *slow_seconds = slow_sec;
+        }
+        self
+    }
+
+    pub(crate) const fn with_include_self(mut self, include: bool) -> Self {
+        if let Self::AllyHealBarrier { include_self, .. } = &mut self {
+            *include_self = include;
+        }
+        self
+    }
+
+    pub(crate) const fn with_self_cast_mult(mut self, m: f32) -> Self {
+        if let Self::AllyHealBarrier { self_cast_mult, .. } = &mut self {
+            *self_cast_mult = m;
+        }
+        self
+    }
+
+    pub(crate) const fn with_lunge_pull(mut self, pull: ValueSpec) -> Self {
+        if let Self::LungeHook { pull_distance, .. } = &mut self {
+            *pull_distance = pull;
+        }
+        self
+    }
+
+    pub(crate) const fn with_lunge_knockback(
+        mut self,
+        kb: ValueSpec,
+        wall_stun: ValueSpec,
+    ) -> Self {
+        if let Self::LungeHook {
+            knockback_distance,
+            stun_on_wall_seconds,
+            ..
+        } = &mut self
+        {
+            *knockback_distance = kb;
+            *stun_on_wall_seconds = wall_stun;
+        }
+        self
+    }
+
+    pub(crate) const fn with_lunge_tether(
+        mut self,
+        dur: ValueSpec,
+        break_r: ValueSpec,
+        dps_pct: ValueSpec,
+    ) -> Self {
+        if let Self::LungeHook {
+            tether_duration,
+            tether_break_range,
+            tether_dps_pct_hp,
+            ..
+        } = &mut self
+        {
+            *tether_duration = dur;
+            *tether_break_range = break_r;
+            *tether_dps_pct_hp = dps_pct;
+        }
+        self
+    }
+
+    pub(crate) const fn with_lunge_devour(
+        mut self,
+        devour: ValueSpec,
+        suppress_untargetable: bool,
+    ) -> Self {
+        if let Self::LungeHook {
+            devour_seconds,
+            suppress_untargetable: sup,
+            ..
+        } = &mut self
+        {
+            *devour_seconds = devour;
+            *sup = suppress_untargetable;
+        }
+        self
+    }
+}
+
 /// Ability execution callback signature for custom per-hero mechanics.
 /// Return `Ok(true)` if handled completely, or `Ok(false)` to also execute `spec.effects`.
 pub(crate) type AbilityExecFn =
@@ -495,6 +1597,7 @@ pub(crate) struct AbilityKitSpec {
     pub custom_exec: Option<AbilityExecFn>,
 }
 
+#[allow(dead_code)]
 impl AbilityKitSpec {
     pub(crate) const DEFAULT: Self = Self {
         ability_id: "",
@@ -513,6 +1616,109 @@ impl AbilityKitSpec {
         passive_bonus: None,
         custom_exec: None,
     };
+
+    /// Constructs a base ability slot wired directly to [`halcyon_data::ability_profiles`]
+    /// for its canonical `ability_id`, `max_rank` (3 for `C`, 5 otherwise), and cooldown curve.
+    pub(crate) const fn for_slot(
+        template: EntityTemplate,
+        slot: DataAbilitySlot,
+        targeting: CastTargeting,
+    ) -> Self {
+        Self::for_form_slot(template, slot, 0, targeting)
+    }
+
+    /// Constructs a primary or alternate-form (`form = 1`) ability slot backed by shared metadata.
+    pub(crate) const fn for_form_slot(
+        template: EntityTemplate,
+        slot: DataAbilitySlot,
+        form: u8,
+        targeting: CastTargeting,
+    ) -> Self {
+        let Some(prof) = hero_ability_profile_by_template(template) else {
+            panic!("missing hero ability profile for template");
+        };
+        let wire = prof.slot(slot, form);
+        Self {
+            ability_id: wire.ability_id,
+            targeting,
+            max_rank: match slot {
+                DataAbilitySlot::C => 3,
+                DataAbilitySlot::A | DataAbilitySlot::B => 5,
+            },
+            cooldown: ValueSpec::var(wire.cooldown_var, wire.cooldowns),
+            ..Self::DEFAULT
+        }
+    }
+
+    /// Constructs a sub-ability / recast variant spec with a given `ability_id`.
+    pub(crate) const fn sub(ability_id: &'static str, targeting: CastTargeting) -> Self {
+        Self {
+            ability_id,
+            targeting,
+            ..Self::DEFAULT
+        }
+    }
+
+    pub(crate) const fn with_max_rank(mut self, max_rank: u8) -> Self {
+        self.max_rank = max_rank;
+        self
+    }
+
+    pub(crate) const fn with_cd(mut self, cooldown: ValueSpec) -> Self {
+        self.cooldown = cooldown;
+        self
+    }
+
+    pub(crate) const fn with_range(mut self, range: ValueSpec) -> Self {
+        self.range = range;
+        self
+    }
+
+    pub(crate) const fn with_cost(mut self, cost: ValueSpec) -> Self {
+        self.cost = cost;
+        self
+    }
+
+    pub(crate) const fn with_startup(mut self, startup: ValueSpec) -> Self {
+        self.startup = startup;
+        self
+    }
+
+    pub(crate) const fn with_charges(mut self, charges: ValueSpec, between: ValueSpec) -> Self {
+        self.charges = charges;
+        self.between_charges_cd = between;
+        self
+    }
+
+    pub(crate) const fn with_gate(mut self, gate: CastGate) -> Self {
+        self.gate = gate;
+        self
+    }
+
+    pub(crate) const fn castable_while_cc(mut self) -> Self {
+        self.castable_while_cc = true;
+        self
+    }
+
+    pub(crate) const fn castable_during_movement(mut self) -> Self {
+        self.castable_during_movement = true;
+        self
+    }
+
+    pub(crate) const fn with_passive(mut self, stat: BuffStatKind, value: ValueSpec) -> Self {
+        self.passive_bonus = Some((stat, value));
+        self
+    }
+
+    pub(crate) const fn with_effects(mut self, effects: &'static [PrimitiveEffect]) -> Self {
+        self.effects = effects;
+        self
+    }
+
+    pub(crate) const fn with_exec(mut self, exec: AbilityExecFn) -> Self {
+        self.custom_exec = Some(exec);
+        self
+    }
 }
 
 /// Alternate-form, recast, or chord ability variant bound to a `HeroSlot`.
@@ -543,6 +1749,7 @@ pub(crate) struct HeroicPerkSpec {
     pub on_kill_assist: Option<PerkKillAssistFn>,
 }
 
+#[allow(dead_code)]
 impl HeroicPerkSpec {
     pub(crate) const DEFAULT: Self = Self {
         id: "",
@@ -561,6 +1768,75 @@ impl HeroicPerkSpec {
         on_take_damage: None,
         on_kill_assist: None,
     };
+
+    pub(crate) const fn new(id: &'static str) -> Self {
+        Self {
+            id,
+            ..Self::DEFAULT
+        }
+    }
+
+    pub(crate) const fn crystal_aa(mut self) -> Self {
+        self.basic_attack_is_crystal = true;
+        self
+    }
+
+    pub(crate) const fn on_tick(mut self, f: PerkTickFn) -> Self {
+        self.on_tick = Some(f);
+        self
+    }
+
+    pub(crate) const fn on_attack(mut self, f: PerkAttackFn) -> Self {
+        self.on_basic_attack = Some(f);
+        self
+    }
+
+    pub(crate) const fn on_cast(mut self, f: PerkCastFn) -> Self {
+        self.on_ability_cast = Some(f);
+        self
+    }
+
+    pub(crate) const fn on_ability_dmg(mut self, f: PerkAbilityHitFn) -> Self {
+        self.on_ability_damage = Some(f);
+        self
+    }
+
+    pub(crate) const fn on_damaged(mut self, f: PerkDamagedFn) -> Self {
+        self.on_take_damage = Some(f);
+        self
+    }
+
+    pub(crate) const fn on_kill(mut self, f: PerkKillAssistFn) -> Self {
+        self.on_kill_assist = Some(f);
+        self
+    }
+
+    pub(crate) const fn with_cleave(mut self, radius: f32, fraction: f32) -> Self {
+        self.basic_cleave_radius = radius;
+        self.basic_cleave_fraction = fraction;
+        self
+    }
+
+    pub(crate) const fn with_aspd_eff(mut self, eff: f32) -> Self {
+        self.attack_speed_efficiency = eff;
+        self
+    }
+
+    pub(crate) const fn with_aa_mult(mut self, mult: f32) -> Self {
+        self.basic_attack_damage_mult = mult;
+        self
+    }
+
+    pub(crate) const fn unstoppable(mut self) -> Self {
+        self.unstoppable_cc_downgrade = true;
+        self
+    }
+
+    pub(crate) const fn with_heal_received(mut self, base: f32, per_level: f32) -> Self {
+        self.healing_received_mult_base = base;
+        self.healing_received_mult_per_level = per_level;
+        self
+    }
 }
 
 /// Complete static kit specification for a hero across all 61 `abilities.json` entries.
@@ -582,6 +1858,7 @@ pub(crate) struct HeroKitSpec {
     pub variants: &'static [AbilityVariantSpec],
 }
 
+#[allow(dead_code)]
 impl HeroKitSpec {
     pub(crate) const DEFAULT: Self = Self {
         hero_id: "",
@@ -599,6 +1876,63 @@ impl HeroKitSpec {
         c: AbilityKitSpec::DEFAULT,
         variants: &[],
     };
+
+    /// Constructs a [`HeroKitSpec`] deriving `hero_id` and `type_id` directly from
+    /// [`halcyon_data::ability_profiles`] without duplicating identifiers.
+    pub(crate) const fn new(
+        template: EntityTemplate,
+        perk: HeroicPerkSpec,
+        a: AbilityKitSpec,
+        b: AbilityKitSpec,
+        c: AbilityKitSpec,
+    ) -> Self {
+        let Some(prof) = hero_ability_profile_by_template(template) else {
+            panic!("missing hero ability profile for template");
+        };
+        Self {
+            hero_id: prof.hero_id,
+            type_id: prof.type_id(),
+            perk,
+            a,
+            b,
+            c,
+            ..Self::DEFAULT
+        }
+    }
+
+    pub(crate) const fn with_resource(
+        mut self,
+        resource: ResourceKind,
+        max: f32,
+        initial: f32,
+        regen_per_sec: f32,
+    ) -> Self {
+        self.resource = resource;
+        self.resource_max = max;
+        self.resource_initial = initial;
+        self.resource_regen_per_sec = regen_per_sec;
+        self
+    }
+
+    pub(crate) const fn with_energy_conversion(mut self, base: f32, regen: f32) -> Self {
+        self.resource_energy_conversion = (base, regen);
+        self
+    }
+
+    pub(crate) const fn with_ult_from_lvl1(mut self) -> Self {
+        self.ult_from_level_one = true;
+        self
+    }
+
+    pub(crate) const fn with_ult_max_rank(mut self, ult_max_rank: u8) -> Self {
+        self.ult_max_rank = ult_max_rank;
+        self
+    }
+
+    pub(crate) const fn with_variants(mut self, variants: &'static [AbilityVariantSpec]) -> Self {
+        self.variants = variants;
+        self
+    }
 
     pub(crate) fn variant(&'static self, slot: HeroSlot) -> Option<&'static AbilityKitSpec> {
         match slot {
@@ -958,6 +2292,542 @@ pub(crate) enum KitEffectKind {
         end_tick: u64,
         minion_mult: f32,
     },
+}
+
+#[allow(dead_code)]
+impl KitEffectKind {
+    pub(crate) fn projectile(
+        ability_slot: u8,
+        rank: u8,
+        speed_per_tick: f32,
+        radius: f32,
+        damage: f32,
+        school: DamageSchool,
+    ) -> Self {
+        Self::Projectile {
+            ability_slot,
+            rank,
+            speed_per_tick,
+            radius,
+            damage,
+            school,
+            piercing: false,
+            returning: false,
+            return_to_caster: false,
+            repeat_mult: 1.0,
+            splash_damage: 0.0,
+            splash_radius: 0.0,
+            stun_ticks: 0,
+            root_ticks: 0,
+            silence_ticks: 0,
+            slow_pct: 0.0,
+            slow_ticks: 0,
+            minion_mult: 1.0,
+            resets_cd_on_hit: false,
+            applies_mark: None,
+            destroys_projectiles: false,
+            hit_actors: Vec::new(),
+        }
+    }
+
+    pub(crate) fn delayed_blast(
+        ability_slot: u8,
+        release_tick: u64,
+        radius: f32,
+        damage: f32,
+        school: DamageSchool,
+    ) -> Self {
+        Self::DelayedBlast {
+            ability_slot,
+            release_tick,
+            radius,
+            inner_radius: 0.0,
+            damage,
+            outer_mult: 1.0,
+            school,
+            stun_ticks: 0,
+            root_ticks: 0,
+            sleep_ticks: 0,
+            sleep_unwaking: false,
+            slow_pct: 0.0,
+            slow_ticks: 0,
+            reveal_ticks: 0,
+            bonus_mark: None,
+            minion_mult: 1.0,
+            applies_mark: None,
+        }
+    }
+
+    pub(crate) fn ground_zone(
+        ability_slot: u8,
+        radius: f32,
+        ticks_interval: u64,
+        next_tick: u64,
+        end_tick: u64,
+        tick_damage: f32,
+        school: DamageSchool,
+    ) -> Self {
+        Self::GroundZone {
+            ability_slot,
+            zone_kind: 0,
+            radius,
+            ticks_interval,
+            next_tick,
+            end_tick,
+            tick_damage,
+            tick_heal: 0.0,
+            school,
+            slow_pct: 0.0,
+            ally_speed_bonus: 0.0,
+            end_damage: 0.0,
+            end_root_ticks: 0,
+            end_stun_ticks: 0,
+            drift_dx: 0.0,
+            drift_dy: 0.0,
+            follow_caster: false,
+            ignited: false,
+            minion_mult: 1.0,
+            applies_mark: None,
+        }
+    }
+
+    pub(crate) fn trap_zone(
+        ability_slot: u8,
+        armed_at: u64,
+        end_tick: u64,
+        trigger_radius: f32,
+        blast_radius: f32,
+        damage: f32,
+        school: DamageSchool,
+    ) -> Self {
+        Self::TrapZone {
+            ability_slot,
+            armed_at,
+            end_tick,
+            trigger_radius,
+            blast_radius,
+            damage,
+            school,
+            root_ticks: 0,
+            stun_ticks: 0,
+            slow_pct: 0.0,
+            reveals: false,
+            detonate_on_caster_damage: false,
+        }
+    }
+
+    pub(crate) fn segment_barrier(
+        ability_slot: u8,
+        end_pos: Position,
+        radius: f32,
+        dps_or_hit_damage: f32,
+        school: DamageSchool,
+        timing: (u64, u64, u64),
+    ) -> Self {
+        Self::SegmentBarrier {
+            ability_slot,
+            armed_at: timing.0,
+            end_tick: timing.2,
+            end_pos,
+            radius,
+            is_ring_arena: false,
+            dps_or_hit_damage,
+            school,
+            stun_ticks: 0,
+            silence_ticks: 0,
+            slow_pct: 0.0,
+            next_tick: timing.1,
+            struck_recently: Vec::new(),
+        }
+    }
+
+    pub(crate) fn attachment(
+        ability_slot: u8,
+        host_id: u32,
+        dps: f32,
+        end: (f32, f32),
+        school: DamageSchool,
+        timing: (u64, u64),
+    ) -> Self {
+        Self::Attachment {
+            ability_slot,
+            host_id,
+            is_devour: false,
+            dps,
+            end_damage: end.0,
+            end_radius: end.1,
+            school,
+            next_tick: timing.0,
+            end_tick: timing.1,
+        }
+    }
+
+    pub(crate) fn channel_beam(
+        ability_slot: u8,
+        target_id: u32,
+        timing: (u64, u64, u64),
+        geom: (f32, f32),
+        tick_damage: f32,
+        school: DamageSchool,
+    ) -> Self {
+        Self::ChannelBeam {
+            ability_slot,
+            target_id,
+            ticks_interval: timing.0,
+            next_tick: timing.1,
+            end_tick: timing.2,
+            range: geom.0,
+            width: geom.1,
+            tick_damage,
+            tick_heal: 0.0,
+            school,
+            lock_caster: true,
+            slow_pct: 0.0,
+            stun_target: false,
+            global_all_heroes: false,
+            shield_pierce: 0.0,
+            structure_mult: 1.0,
+            minion_mult: 1.0,
+        }
+    }
+
+    pub(crate) fn tether(
+        ability_slot: u8,
+        target_id: u32,
+        anchor_pos: Position,
+        break_cfg: (f32, f32, u64),
+        dps_pct_hp: f32,
+        timing: (u64, u64),
+    ) -> Self {
+        Self::Tether {
+            ability_slot,
+            target_id,
+            anchor_pos,
+            break_range: break_cfg.0,
+            dps_pct_hp,
+            break_damage: break_cfg.1,
+            break_stun_ticks: break_cfg.2,
+            anchor_follows_caster: false,
+            next_tick: timing.0,
+            end_tick: timing.1,
+        }
+    }
+
+    pub(crate) fn dot(
+        ability_slot: u8,
+        target_id: u32,
+        tick_damage: f32,
+        school: DamageSchool,
+        minion_mult: f32,
+        timing: (u64, u64, u64),
+    ) -> Self {
+        Self::DoT {
+            ability_slot,
+            target_id,
+            tick_damage,
+            school,
+            ticks_interval: timing.0,
+            next_tick: timing.1,
+            end_tick: timing.2,
+            minion_mult,
+        }
+    }
+
+    pub(crate) fn with_piercing(mut self) -> Self {
+        if let Self::Projectile { piercing, .. } = &mut self {
+            *piercing = true;
+        }
+        self
+    }
+
+    pub(crate) fn with_return_to_caster(mut self, repeat: f32) -> Self {
+        if let Self::Projectile {
+            return_to_caster,
+            repeat_mult,
+            ..
+        } = &mut self
+        {
+            *return_to_caster = true;
+            *repeat_mult = repeat;
+        }
+        self
+    }
+
+    pub(crate) fn with_repeat_mult(mut self, repeat: f32) -> Self {
+        if let Self::Projectile { repeat_mult, .. } = &mut self {
+            *repeat_mult = repeat;
+        }
+        self
+    }
+
+    pub(crate) fn with_splash(mut self, dmg: f32, radius: f32) -> Self {
+        if let Self::Projectile {
+            splash_damage,
+            splash_radius,
+            ..
+        } = &mut self
+        {
+            *splash_damage = dmg;
+            *splash_radius = radius;
+        }
+        self
+    }
+
+    pub(crate) fn with_cc(mut self, stun: u64, root: u64, silence: u64) -> Self {
+        match &mut self {
+            Self::Projectile {
+                stun_ticks,
+                root_ticks,
+                silence_ticks,
+                ..
+            } => {
+                *stun_ticks = stun;
+                *root_ticks = root;
+                *silence_ticks = silence;
+            }
+            Self::DelayedBlast {
+                stun_ticks,
+                root_ticks,
+                sleep_ticks,
+                ..
+            } => {
+                *stun_ticks = stun;
+                *root_ticks = root;
+                *sleep_ticks = silence;
+            }
+            Self::TrapZone {
+                stun_ticks,
+                root_ticks,
+                ..
+            } => {
+                *stun_ticks = stun;
+                *root_ticks = root;
+            }
+            Self::SegmentBarrier {
+                stun_ticks,
+                silence_ticks,
+                ..
+            } => {
+                *stun_ticks = stun;
+                *silence_ticks = silence;
+            }
+            _ => {}
+        }
+        self
+    }
+
+    pub(crate) fn with_slow(mut self, pct: f32, ticks: u64) -> Self {
+        match &mut self {
+            Self::Projectile {
+                slow_pct,
+                slow_ticks,
+                ..
+            }
+            | Self::DelayedBlast {
+                slow_pct,
+                slow_ticks,
+                ..
+            } => {
+                *slow_pct = pct;
+                *slow_ticks = ticks;
+            }
+            Self::GroundZone { slow_pct, .. }
+            | Self::TrapZone { slow_pct, .. }
+            | Self::SegmentBarrier { slow_pct, .. }
+            | Self::ChannelBeam { slow_pct, .. } => *slow_pct = pct,
+            _ => {}
+        }
+        self
+    }
+
+    pub(crate) fn with_minion_mult(mut self, mult: f32) -> Self {
+        match &mut self {
+            Self::Projectile { minion_mult, .. }
+            | Self::DelayedBlast { minion_mult, .. }
+            | Self::GroundZone { minion_mult, .. }
+            | Self::ChannelBeam { minion_mult, .. }
+            | Self::DoT { minion_mult, .. } => *minion_mult = mult,
+            _ => {}
+        }
+        self
+    }
+
+    pub(crate) fn with_mark(mut self, mark: u8, stacks: u8, ticks: u64) -> Self {
+        match &mut self {
+            Self::Projectile { applies_mark, .. }
+            | Self::DelayedBlast { applies_mark, .. }
+            | Self::GroundZone { applies_mark, .. } => *applies_mark = Some((mark, stacks, ticks)),
+            _ => {}
+        }
+        self
+    }
+
+    pub(crate) fn with_resets_cd(mut self) -> Self {
+        if let Self::Projectile {
+            resets_cd_on_hit, ..
+        } = &mut self
+        {
+            *resets_cd_on_hit = true;
+        }
+        self
+    }
+
+    pub(crate) fn with_destroys_projectiles(mut self) -> Self {
+        if let Self::Projectile {
+            destroys_projectiles,
+            ..
+        } = &mut self
+        {
+            *destroys_projectiles = true;
+        }
+        self
+    }
+
+    pub(crate) fn with_inner(mut self, inner_r: f32, outer_m: f32) -> Self {
+        if let Self::DelayedBlast {
+            inner_radius,
+            outer_mult,
+            ..
+        } = &mut self
+        {
+            *inner_radius = inner_r;
+            *outer_mult = outer_m;
+        }
+        self
+    }
+
+    pub(crate) fn with_reveal(mut self, ticks: u64) -> Self {
+        match &mut self {
+            Self::DelayedBlast { reveal_ticks, .. } => *reveal_ticks = ticks,
+            Self::TrapZone { reveals, .. } => *reveals = ticks > 0,
+            _ => {}
+        }
+        self
+    }
+
+    pub(crate) fn with_bonus_mark(mut self, mark: u8, mult: f32) -> Self {
+        if let Self::DelayedBlast { bonus_mark, .. } = &mut self {
+            *bonus_mark = Some((mark, mult));
+        }
+        self
+    }
+
+    pub(crate) fn with_sleep_unwaking(mut self) -> Self {
+        if let Self::DelayedBlast { sleep_unwaking, .. } = &mut self {
+            *sleep_unwaking = true;
+        }
+        self
+    }
+
+    pub(crate) fn with_zone_opts(
+        mut self,
+        zk: u8,
+        heal: f32,
+        ally_spd: f32,
+        follow: bool,
+        drift: (f32, f32),
+    ) -> Self {
+        if let Self::GroundZone {
+            zone_kind,
+            tick_heal,
+            ally_speed_bonus,
+            follow_caster,
+            drift_dx,
+            drift_dy,
+            ..
+        } = &mut self
+        {
+            *zone_kind = zk;
+            *tick_heal = heal;
+            *ally_speed_bonus = ally_spd;
+            *follow_caster = follow;
+            *drift_dx = drift.0;
+            *drift_dy = drift.1;
+        }
+        self
+    }
+
+    pub(crate) fn with_zone_end(mut self, dmg: f32, root: u64, stun: u64, ignited: bool) -> Self {
+        if let Self::GroundZone {
+            end_damage,
+            end_root_ticks,
+            end_stun_ticks,
+            ignited: ign,
+            ..
+        } = &mut self
+        {
+            *end_damage = dmg;
+            *end_root_ticks = root;
+            *end_stun_ticks = stun;
+            *ign = ignited;
+        }
+        self
+    }
+
+    pub(crate) fn with_detonate_on_damage(mut self) -> Self {
+        if let Self::TrapZone {
+            detonate_on_caster_damage,
+            ..
+        } = &mut self
+        {
+            *detonate_on_caster_damage = true;
+        }
+        self
+    }
+
+    pub(crate) fn with_ring_arena(mut self) -> Self {
+        if let Self::SegmentBarrier { is_ring_arena, .. } = &mut self {
+            *is_ring_arena = true;
+        }
+        self
+    }
+
+    pub(crate) fn with_devour(mut self) -> Self {
+        if let Self::Attachment { is_devour, .. } = &mut self {
+            *is_devour = true;
+        }
+        self
+    }
+
+    pub(crate) fn with_anchor_follows(mut self) -> Self {
+        if let Self::Tether {
+            anchor_follows_caster,
+            ..
+        } = &mut self
+        {
+            *anchor_follows_caster = true;
+        }
+        self
+    }
+
+    pub(crate) fn with_beam_opts(
+        mut self,
+        heal: f32,
+        lock: bool,
+        stun: bool,
+        global: bool,
+        pierce: f32,
+        struct_mult: f32,
+    ) -> Self {
+        if let Self::ChannelBeam {
+            tick_heal,
+            lock_caster,
+            stun_target,
+            global_all_heroes,
+            shield_pierce,
+            structure_mult,
+            ..
+        } = &mut self
+        {
+            *tick_heal = heal;
+            *lock_caster = lock;
+            *stun_target = stun;
+            *global_all_heroes = global;
+            *shield_pierce = pierce;
+            *structure_mult = struct_mult;
+        }
+        self
+    }
 }
 
 /// Convert ability index `0/1/2` back to `AbilitySlot`.

@@ -160,6 +160,50 @@ fn batch_a_covers_exact_30_unique_heroes_and_non_empty_ids() {
 }
 
 #[test]
+fn hero_kit_specs_match_shared_ability_profiles() {
+    use halcyon_data::AbilitySlot as DataSlot;
+    use halcyon_data::ability_profiles::hero_ability_profile;
+
+    for spec in all_specs() {
+        let prof = hero_ability_profile(spec.type_id)
+            .unwrap_or_else(|| panic!("missing shared profile for {}", spec.hero_id));
+        assert_eq!(
+            spec.hero_id, prof.hero_id,
+            "hero_id mismatch tid={}",
+            spec.type_id
+        );
+        for (kit_slot, data_slot) in [
+            (&spec.a, DataSlot::A),
+            (&spec.b, DataSlot::B),
+            (&spec.c, DataSlot::C),
+        ] {
+            let wire = prof.slot(data_slot, 0);
+            assert_eq!(
+                kit_slot.ability_id, wire.ability_id,
+                "{} {:?} ability_id mismatch",
+                spec.hero_id, data_slot
+            );
+            assert!(
+                kit_slot
+                    .cooldown
+                    .var_name
+                    .is_some_and(|v| v.eq_ignore_ascii_case(wire.cooldown_var)),
+                "{} {:?} cooldown var mismatch: {:?} vs {}",
+                spec.hero_id,
+                data_slot,
+                kit_slot.cooldown.var_name,
+                wire.cooldown_var
+            );
+            assert_eq!(
+                kit_slot.cooldown.ranks, wire.cooldowns,
+                "{} {:?} cooldown ranks mismatch",
+                spec.hero_id, data_slot
+            );
+        }
+    }
+}
+
+#[test]
 fn talents_runtime_covers_all_189_unique_talents_and_scaling_math() {
     assert_eq!(ALL_TALENTS.len(), 189, "must cover all 189 talents");
     let mut ids = BTreeSet::new();

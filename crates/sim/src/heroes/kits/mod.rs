@@ -7,10 +7,13 @@ mod mages;
 mod tests;
 mod warriors_brawlers;
 
+pub(super) use halcyon_data::{AbilitySlot as S, EntityTemplate as T};
+
 use crate::combat::AbilitySlot;
 use crate::ecs::score::DamageSchool;
 use crate::heroes::engine::{
-    HeroKitContext, HeroKitSpec, KitEffect, KitEffectKind, seconds_to_ticks,
+    AbilityKitSpec, AbilityVariantSpec, CastTargeting, HeroKitContext, HeroKitSpec, HeroSlot,
+    KitEffect, KitEffectKind, seconds_to_ticks,
 };
 use crate::{Position, TICK_HZ};
 
@@ -53,11 +56,28 @@ pub(super) fn lerp_pos(a: Position, b: Position, t: f32) -> Position {
     }
 }
 
+#[allow(dead_code)]
+pub(super) const fn slot(tpl: T, s: S, targeting: CastTargeting) -> AbilityKitSpec {
+    AbilityKitSpec::for_slot(tpl, s, targeting)
+}
+
+#[allow(dead_code)]
+pub(super) const fn alt_slot(tpl: T, s: S, targeting: CastTargeting) -> AbilityKitSpec {
+    AbilityKitSpec::for_form_slot(tpl, s, 1, targeting)
+}
+
+#[allow(dead_code)]
+pub(super) const fn sub(ability_id: &'static str, targeting: CastTargeting) -> AbilityKitSpec {
+    AbilityKitSpec::sub(ability_id, targeting)
+}
+
+#[allow(dead_code)]
+pub(super) const fn variant(s: HeroSlot, spec: AbilityKitSpec) -> AbilityVariantSpec {
+    AbilityVariantSpec { slot: s, spec }
+}
+
 pub(super) fn move_toward_or_dash(ctx: &mut HeroKitContext<'_, '_>, goal: Position) {
-    let origin = ctx.caster_pos();
-    if ctx.room.spell_motion_clear(origin, goal) {
-        ctx.room.place_spell_actor(ctx.caster, goal, ctx.events);
-    }
+    let _ = ctx.move_self(goal);
 }
 
 pub(super) fn spawn_single_hit_dot(
