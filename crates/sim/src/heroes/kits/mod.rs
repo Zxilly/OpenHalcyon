@@ -199,6 +199,13 @@ pub(crate) fn kit_spec(type_id: u16) -> Option<&'static HeroKitSpec> {
     ALL_SPECS.iter().copied().find(|s| s.type_id == type_id)
 }
 
+pub(crate) fn recovery_received_multiplier(type_id: u16, level: u8) -> f32 {
+    kit_spec(type_id).map_or(1.0, |spec| {
+        spec.perk.healing_received_mult_base
+            + f32::from(level.saturating_sub(1)) * spec.perk.healing_received_mult_per_level
+    })
+}
+
 /// Look up a hero kit spec by exact/case-insensitive `abilities.json` `hero_id`.
 pub(crate) fn kit_spec_by_hero_id(hero_id: &str) -> Option<&'static HeroKitSpec> {
     ALL_SPECS

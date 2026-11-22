@@ -2647,3 +2647,38 @@ fn ishtar_living_blades_attack_with_their_owner() {
         assert_eq!(observed, expected_blades, "{slot:?}");
     }
 }
+
+#[test]
+fn ozo_recovery_amplifies_external_and_ability_healing_once() {
+    use crate::heroes::engine::context::HeroKitContext;
+
+    let data = GameData::builtin();
+    for (hero, level, expected) in [("Ozo", 1, 110.), ("Ozo", 12, 126.5), ("Baptiste", 1, 100.)] {
+        let mut world = crate::World::from_data(137, 2, data).unwrap();
+        world.assign_teams(&[0, 0]).unwrap();
+        world.enable_builtin_hero_kits();
+        world.select_hero(0, hero, data).unwrap();
+        world.entities.set_level(0, level);
+        let src = world.entities[1].id;
+        let mut v = world.entities.vitals(0);
+        v.max_hp = 4000.;
+        v.hp = 3000.;
+        world.entities.set_vitals(0, v);
+        let mut events = Vec::new();
+
+        world.heal(src, 0, 100., &mut events);
+        assert!((world.entities.hp(0) - 3000. - expected).abs() < 0.001);
+        {
+            let mut ctx = HeroKitContext::new(&mut world, &mut events, 1);
+            ctx.heal_unit(0, 100.);
+            ctx.grant_fortified(0, 100., 2.);
+        }
+        assert!((world.entities.hp(0) - 3000. - expected * 2.).abs() < 0.001);
+        assert!((world.entities.shield_state(0).fortified_health - expected).abs() < 0.001);
+
+        let tick = world.tick;
+        let rules = crate::items::actives::ActiveRules::default();
+        crate::items::actives::grant_barrier(&mut world.entities, 1, 0, 100., 40, tick, &rules);
+        assert!((world.entities.shield_state(0).barrier - expected).abs() < 0.001);
+    }
+}

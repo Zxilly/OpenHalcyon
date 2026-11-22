@@ -1103,7 +1103,10 @@ pub(crate) fn adjusted_heal_amount(
     rules: &ActiveRules,
 ) -> (Option<usize>, f32) {
     let src_idx = entities.iter().position(|e| e.id == src);
-    let mut amount = n;
+    let mut amount = n * crate::heroes::kits::recovery_received_multiplier(
+        entities[target_idx].type_id,
+        entities.level(target_idx),
+    );
     if let Some(si) = src_idx {
         amount *= capacitor_heal_amp(&entities[si], rules);
     }
@@ -1125,7 +1128,13 @@ pub(crate) fn grant_barrier(
     }
     let amp = capacitor_barrier_amp(&entities[src_idx], rules);
     let mw = mortal_wounds_multiplier(entities.item_runtime(target_idx), tick);
-    let final_amount = base_amount * amp * mw;
+    let final_amount = base_amount
+        * amp
+        * mw
+        * crate::heroes::kits::recovery_received_multiplier(
+            entities[target_idx].type_id,
+            entities.level(target_idx),
+        );
     {
         let status = entities.status_mut(target_idx);
         if status.barrier_until > tick {

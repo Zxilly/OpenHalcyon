@@ -391,11 +391,6 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
             return;
         }
         let mut adjusted = amount;
-        if let Some(spec) = crate::heroes::kits::kit_spec(self.room.entities[target_idx].type_id) {
-            let lvl = f32::from(self.room.entities.level(target_idx).saturating_sub(1));
-            adjusted *= spec.perk.healing_received_mult_base
-                + lvl * spec.perk.healing_received_mult_per_level;
-        }
         if self
             .kit_of(target_idx)
             .is_some_and(|k| self.tick < k.mortal_wound_until)
@@ -416,12 +411,11 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         if amount <= 0.0 || target_idx >= self.room.entities.len() {
             return;
         }
-        let mut scaled = amount;
-        if let Some(spec) = crate::heroes::kits::kit_spec(self.room.entities[target_idx].type_id) {
-            let lvl = f32::from(self.room.entities.level(target_idx).saturating_sub(1));
-            scaled *= spec.perk.healing_received_mult_base
-                + lvl * spec.perk.healing_received_mult_per_level;
-        }
+        let scaled = amount
+            * crate::heroes::kits::recovery_received_multiplier(
+                self.room.entities[target_idx].type_id,
+                self.room.entities.level(target_idx),
+            );
         let until = self.tick + seconds_to_ticks(duration_sec).max(1);
         {
             let status = self.room.entities.status_mut(target_idx);
@@ -444,12 +438,11 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         if amount <= 0.0 || target_idx >= self.room.entities.len() {
             return;
         }
-        let mut scaled = amount;
-        if let Some(spec) = crate::heroes::kits::kit_spec(self.room.entities[target_idx].type_id) {
-            let lvl = f32::from(self.room.entities.level(target_idx).saturating_sub(1));
-            scaled *= spec.perk.healing_received_mult_base
-                + lvl * spec.perk.healing_received_mult_per_level;
-        }
+        let scaled = amount
+            * crate::heroes::kits::recovery_received_multiplier(
+                self.room.entities[target_idx].type_id,
+                self.room.entities.level(target_idx),
+            );
         let until = self.tick + seconds_to_ticks(duration_sec).max(1);
         let tick = self.tick;
         {
