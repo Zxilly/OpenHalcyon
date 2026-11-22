@@ -153,7 +153,7 @@ impl Rooms {
 
     /// Active rooms, admitted human and bot seats, and all staged seats.
     pub fn hosting_counts(&self) -> (usize, usize, usize, usize) {
-        let mut rooms = self.0.rooms.lock().unwrap();
+        let rooms = self.0.rooms.lock().unwrap();
         rooms
             .values()
             .fold((0, 0, 0, 0), |(active, human, bots, prepared), room| {

@@ -1,13 +1,8 @@
-//! Composes the headless application through Bevy and drives socket I/O on Tokio.
+//! Manages server startup/shutdown lifecycle and drives socket I/O on Tokio.
 use std::{fs::File, future::Future, io, net::SocketAddr, sync::Arc};
 
 use anyhow::{Context, Result};
 use axum::{Router, routing::get};
-use bevy_app::{App, Plugin, Startup};
-use bevy_ecs::{
-    prelude::{Commands, Res, Resource, Schedule},
-    schedule::ScheduleLabel,
-};
 use halcyon_ce_platform::Platform;
 use halcyon_data::GameData;
 use halcyon_game::{RoomEndReason, Rooms};
@@ -16,55 +11,12 @@ use tokio::net::TcpListener;
 
 use crate::{config::Config, peers::Network};
 
-#[derive(Resource)]
-struct Settings(Config);
-
-#[derive(Resource)]
 struct LocalServices {
     rooms: Rooms,
     state: AppState,
     authority: String,
 }
 
-#[derive(Resource)]
-struct StartupFailure(anyhow::Error);
-
-#[derive(Resource)]
-struct FederatedServices(Network);
-
-#[derive(ScheduleLabel, Clone, PartialEq, Eq, Hash, Debug)]
-struct StartRoomSettlement;
-
-#[derive(ScheduleLabel, Clone, PartialEq, Eq, Hash, Debug)]
-struct StopRoomSettlement;
-
-struct LocalServicesPlugin;
-
-impl Plugin for LocalServicesPlugin {
-    fn build(&self, app: &mut App) {
-        app.add_systems(Startup, prepare_local_services);
-    }
-}
-
-struct RoomSettlementPlugin;
-
-impl Plugin for RoomSettlementPlugin {
-    fn build(&self, app: &mut App) {
-        app.add_schedule(Schedule::new(StartRoomSettlement))
-            .add_systems(StartRoomSettlement, install_room_settlement)
-            .add_schedule(Schedule::new(StopRoomSettlement))
-            .add_systems(StopRoomSettlement, clear_room_settlement);
-    }
-}
-
-fn prepare_local_services(settings: Res<Settings>, mut commands: Commands) {
-    match open_local_services(&settings.0) {
-        Ok(local) => commands.insert_resource(local),
-        Err(error) => commands.insert_resource(StartupFailure(error)),
-    }
-}
-
-#[derive(Resource)]
 struct DatabaseOwner {
     _lock: File,
 }
@@ -119,9 +71,22 @@ fn open_local_services(c: &Config) -> Result<LocalServices> {
     })
 }
 
-fn install_room_settlement(local: Res<LocalServices>, network: Option<Res<FederatedServices>>) {
-    let LocalServices { rooms, state, .. } = &*local;
-    let network = network.as_deref().map(|services| &services.0);
+#[must_use = "dropping the guard clears the room settlement handler"]
+struct RoomSettlementGuard {
+    rooms: Rooms,
+}
+
+impl Drop for RoomSettlementGuard {
+    fn drop(&mut self) {
+        self.rooms.clear_finish_handler();
+    }
+}
+
+fn install_room_settlement(
+    local: &LocalServices,
+    network: Option<&Network>,
+) -> RoomSettlementGuard {
+    let LocalServices { rooms, state, .. } = local;
     let worker = network.map(|n| n.worker.clone());
     let completion = state.clone();
     rooms.set_finish_handler(Arc::new(move |id, result| {
@@ -148,53 +113,39 @@ fn install_room_settlement(local: Res<LocalServices>, network: Option<Res<Federa
             tracing::error!(%id, %error, "could not persist room outcome");
         }
     }));
-}
-fn clear_room_settlement(local: Res<LocalServices>) {
-    local.rooms.clear_finish_handler();
+    RoomSettlementGuard {
+        rooms: rooms.clone(),
+    }
 }
 
-pub(crate) async fn serve(c: Config, shutdown: impl Future<Output = io::Result<()>>) -> Result<()> {
-    let owner = DatabaseOwner::acquire(&c)?;
+pub(crate) async fn serve(
+    mut c: Config,
+    shutdown: impl Future<Output = io::Result<()>>,
+) -> Result<()> {
+    let _owner = DatabaseOwner::acquire(&c)?;
     let _ = rustls::crypto::ring::default_provider().install_default();
     let tls = axum_server::tls_rustls::RustlsConfig::from_pem_file(&c.certificate, &c.private_key)
         .await?;
-    let mut app = App::new();
-    app.insert_resource(owner)
-        .insert_resource(Settings(c))
-        .add_plugins((LocalServicesPlugin, RoomSettlementPlugin));
-    // Headless startup runs once. Simulation time and listener polling belong to
-    // their separate room schedules and Tokio tasks, respectively.
-    app.update();
-    if let Some(failure) = app.world_mut().remove_resource::<StartupFailure>() {
-        return Err(failure.0);
-    }
-    let mut settings = app
-        .world_mut()
-        .remove_resource::<Settings>()
-        .context("missing server configuration")?
-        .0;
-    let local = app.world().resource::<LocalServices>();
-    if let Some(peers) = settings.federation.take() {
-        let network = Network::start(
-            peers,
-            settings.instance_id,
-            halcyon_sim::rules_digest(local.rooms.game_data().map(Arc::as_ref)),
-            local.state.clone(),
-            local.rooms.clone(),
+    let local = open_local_services(&c)?;
+    let network = if let Some(peers) = c.federation.take() {
+        Some(
+            Network::start(
+                peers,
+                c.instance_id,
+                halcyon_sim::rules_digest(local.rooms.game_data().map(Arc::as_ref)),
+                local.state.clone(),
+                local.rooms.clone(),
+            )
+            .await?,
         )
-        .await?;
-        app.insert_resource(FederatedServices(network));
-    }
-    app.world_mut().run_schedule(StartRoomSettlement);
-    let local = app.world().resource::<LocalServices>();
-    let network = app
-        .world()
-        .get_resource::<FederatedServices>()
-        .map(|services| &services.0);
-    let result = serve_endpoints(settings, tls, local, network, shutdown).await;
-    app.world_mut().run_schedule(StopRoomSettlement);
-    let network_shutdown = match app.world_mut().remove_resource::<FederatedServices>() {
-        Some(services) => services.0.shutdown().await,
+    } else {
+        None
+    };
+    let settlement = install_room_settlement(&local, network.as_ref());
+    let result = serve_endpoints(c, tls, &local, network.as_ref(), shutdown).await;
+    drop(settlement);
+    let network_shutdown = match network {
+        Some(n) => n.shutdown().await,
         None => Ok(()),
     };
     match result {
@@ -385,14 +336,12 @@ mod tests {
             Arc::new(rooms.clone()),
         )
         .unwrap();
-        let mut app = App::new();
-        app.insert_resource(LocalServices {
+        let local = LocalServices {
             rooms: rooms.clone(),
             state: state.clone(),
             authority: "127.0.0.1:8443".into(),
-        })
-        .add_plugins(RoomSettlementPlugin);
-        app.world_mut().run_schedule(StartRoomSettlement);
+        };
+        let _settlement = install_room_settlement(&local, None);
 
         let guest = state.create_guest("SettlementGuest".into()).await.unwrap();
         state

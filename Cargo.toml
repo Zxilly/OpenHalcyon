@@ -13,7 +13,6 @@ disallowed_macros = "deny"
 
 [workspace.dependencies]
 axum = { version = "0.8", features = ["ws"] }
-bevy_app = { version = "0.20.1", default-features = false, features = ["std"] }
 bevy_ecs = { version = "0.20.1", default-features = false, features = ["std"] }
 bonsai-bt = { version = "0.14.0", features = ["serde", "f32"] }
 bytes = "1"
