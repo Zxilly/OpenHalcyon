@@ -439,6 +439,31 @@ fn talents_runtime_covers_all_189_unique_talents_and_scaling_math() {
 }
 
 #[test]
+fn ardan_julias_gift_heals_missing_health_with_the_damage_cap() {
+    use crate::ecs::score::DamageSchool;
+
+    let data = GameData::builtin();
+    for (damage, expected_healing) in [(100., 8.), (1., 0.75)] {
+        let mut world = World::from_data(77, 2, data).unwrap();
+        world.assign_teams(&[0, 1]).unwrap();
+        world.enable_builtin_hero_kits();
+        world.select_hero(0, "Ardan", data).unwrap();
+        world.entities.set_max_hp(0, 2000.);
+        world.entities.set_hp(0, 1000.);
+        let source = world.entities[1].id;
+        let target = world.entities[0].id;
+        let mut events = Vec::new();
+        world.hurt(source, 1, 0, damage, DamageSchool::True, &mut events);
+        assert!(events.iter().any(|event| {
+            matches!(event, Event::Combat(CombatEvent::Heal {
+                source: healer, target: beneficiary, amount, ..
+            }) if *healer == target && *beneficiary == target && (*amount - expected_healing).abs() < 0.001)
+        }));
+        assert!((world.entities.hp(0) - (1000. + expected_healing - damage)).abs() < 0.001);
+    }
+}
+
+#[test]
 fn all_30_heroes_learn_cast_and_maintain_deterministic_digests() {
     for (idx, spec) in all_specs().into_iter().enumerate() {
         let seed = 100 + idx as u64;

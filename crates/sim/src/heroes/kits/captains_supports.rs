@@ -204,7 +204,7 @@ fn ardan_on_take_damage(
 ) -> f32 {
     let v = ctx.room.entities.vitals(ctx.caster);
     let missing = (v.max_hp - v.hp).max(0.0);
-    let heal = (missing * 0.15).min(dmg * 0.5);
+    let heal = (missing * 0.008).min(dmg * 0.75);
     if heal > 0.0 {
         ctx.heal_unit(ctx.caster, heal);
     }
