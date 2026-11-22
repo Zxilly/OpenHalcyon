@@ -664,7 +664,10 @@ impl Room<'_> {
             return;
         }
         let _ = dead_team;
-        if enemy && let Some(killer_index) = self.index(src) {
+        if enemy
+            && (self.hero_kit_enabled() || matches!(self.state.layout, Layout::Aral { .. }))
+            && let Some(killer_index) = self.index(src)
+        {
             let killer = &self.entities[killer_index];
             if killer.kind == Kind::Hero
                 && killer.type_id == EntityTemplate::Ringo.as_raw()
