@@ -2825,3 +2825,75 @@ fn baptiste_four_real_hits_amplify_basic_and_ability_damage_separately() {
         );
     }
 }
+
+#[test]
+fn ishtar_blade_storm_hits_around_actual_blades_and_reduces_overlap() {
+    let data = GameData::builtin();
+    for overlapping in [false, true] {
+        let mut world = crate::World::from_data(149, 2, data).unwrap();
+        world.assign_teams(&[0, 1]).unwrap();
+        world.enable_builtin_hero_kits();
+        world.select_hero(0, "Ishtar", data).unwrap();
+        for i in 0..2 {
+            world.entities[i].bot = false;
+        }
+        world.entities.set_level(0, 6);
+        world.entities.set_skill_points(0, 2);
+        world.entities.set_position(0, Position { x: 24., y: 0. });
+        world.entities.set_position(1, Position { x: 36., y: 0. });
+        world.entities[1].stats.shield = 0.;
+        let caster = world.entities[0].id;
+        let target = world.entities[1].id;
+        let blade = Position { x: 30., y: 0. };
+        for slot in [AbilitySlot::A, AbilitySlot::B] {
+            world.command(caster, Command::Learn(slot)).unwrap();
+        }
+        world
+            .command(
+                caster,
+                Command::Cast {
+                    slot: AbilitySlot::A,
+                    target: CastTarget::Point(blade),
+                },
+            )
+            .unwrap();
+        step_ticks(&mut world, 20);
+        let x = if overlapping { 27. } else { 30.5 };
+        world.entities.set_position(1, Position { x, y: 0. });
+        world
+            .command(
+                caster,
+                Command::Cast {
+                    slot: AbilitySlot::B,
+                    target: CastTarget::SelfCast,
+                },
+            )
+            .unwrap();
+        let damage: Vec<_> = step_ticks(&mut world, 15)
+            .into_iter()
+            .filter_map(|event| {
+                if let Event::Combat(CombatEvent::Damage {
+                    source,
+                    target: victim,
+                    amount,
+                    ..
+                }) = event
+                    && source == caster
+                    && victim == target
+                {
+                    Some(amount)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let expected = if overlapping {
+            &[40., 30.][..]
+        } else {
+            &[40.][..]
+        };
+        assert_eq!(damage, expected);
+        assert!(world.entities.status(1).slow_until > world.tick);
+        assert!(world.kit_bonus_stats(0).move_speed_flat > 0.);
+    }
+}

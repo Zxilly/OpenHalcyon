@@ -207,6 +207,8 @@ pub(super) static CELESTE: HeroKitSpec = HeroKitSpec::new(
 // 20. Ishtar (tid=922)
 // ============================================================================
 
+const ISHTAR_BLADE_KIND: u8 = 2;
+
 fn ishtar_b_cast(
     ctx: &mut HeroKitContext<'_, '_>,
     slot: AbilitySlot,
@@ -216,22 +218,50 @@ fn ishtar_b_cast(
     let v = ctx.vars("Ability__Ishtar__B", rank);
     let dmg = v.dmg_cp(0, [40.0, 80.0, 120.0, 160.0, 240.0], 0.5) * ctx.talent_dmg_mult(slot);
     let slow = v.var("SLOW_STRENGTH", [0.45, 0.45, 0.45, 0.45, 0.6]);
+    let slow_duration = v.var("SLOW_DURATION", [2.; 5]);
+    let radius = v.var("DAMAGE_RADIUS", [3.5; 5]);
+    let repeat_multiplier = 1.0 - v.var("DAMAGE_REDUCTION", [0.25; 5]);
+    let speed = v.var("SPEEDBOOST", [2.; 5]);
+    let speed_duration = v.var("SPEEDBOOST_DURATION", [2.; 5]);
     let root = if ctx.talent_special() == TalentSpecial::IshtarWhirlRoot {
         ctx.talent_mod("ROOT_DURATION").unwrap_or(1.0)
     } else {
         0.0
     };
-    let hits = ctx.enemies_in_radius(ctx.caster_pos(), 3.5, false);
-    let hit_any = !hits.is_empty();
-    for j in hits {
-        ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);
-        ctx.apply_slow(j, slow, 2.0);
-        if root > 0.0 {
-            ctx.apply_root(j, root);
+    let owner = ctx.caster_id();
+    let centers: Vec<_> = std::iter::once(ctx.caster_pos())
+        .chain(ctx.room.entities.spells::<KitEffect>().filter_map(|blade| {
+            if blade.owner_id == owner
+                && matches!(blade.kind, KitEffectKind::SummonPet { pet_kind: ISHTAR_BLADE_KIND, hp, end_tick, .. } if hp > 0. && ctx.tick < end_tick)
+            {
+                Some(blade.position)
+            } else {
+                None
+            }
+        }))
+        .collect();
+    let mut hit_targets = std::collections::BTreeSet::new();
+    for center in centers {
+        for target in ctx.enemies_in_radius(center, radius, false) {
+            let damage = if hit_targets.insert(target) {
+                dmg
+            } else {
+                dmg * repeat_multiplier
+            };
+            ctx.deal_damage(target, damage, DamageSchool::Crystal, 0., false);
+            ctx.apply_slow(target, slow, slow_duration);
+            if root > 0. {
+                ctx.apply_root(target, root);
+            }
         }
     }
-    if hit_any {
-        ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, 2.0, 2.0);
+    if !hit_targets.is_empty() {
+        ctx.add_buff(
+            ctx.caster,
+            BuffStatKind::MoveSpeedFlat,
+            speed,
+            speed_duration,
+        );
     }
     Ok(true)
 }
@@ -255,7 +285,7 @@ static ISHTAR_A_EFFS: &[PrimitiveEffect] = &[
         ValueSpec::var_cp("PET_DAMAGE", [10.0; 5], 0.3),
         DamageKind::Crystal,
     )
-    .with_pet_opts(4, false, 2),
+    .with_pet_opts(4, false, ISHTAR_BLADE_KIND),
 ];
 
 static ISHTAR_C_EFFS: &[PrimitiveEffect] = &[
@@ -267,7 +297,7 @@ static ISHTAR_C_EFFS: &[PrimitiveEffect] = &[
         ValueSpec::var_cp("PET_DAMAGE", [10.0; 5], 0.3),
         DamageKind::Crystal,
     )
-    .with_pet_opts(4, true, 2),
+    .with_pet_opts(4, true, ISHTAR_BLADE_KIND),
     PrimitiveEffect::self_buff(
         BuffStatKind::Lifesteal,
         ValueSpec::var3("BONUS_LIFESTEAL", [0.05, 0.1, 0.15]),
