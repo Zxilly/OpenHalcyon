@@ -32,9 +32,9 @@ fn anka_on_basic_attack(
     }
     let ready_at = ctx.kit().map_or(0, |k| k.timers[0]);
     if ctx.tick >= ready_at {
-        ctx.kit_or_insert().timers[0] = ctx.tick + seconds_to_ticks(6.0);
+        ctx.kit_or_insert().timers[0] = ctx.tick + seconds_to_ticks(8.0);
         let tv = ctx.room.entities.vitals(target_idx);
-        return ((tv.max_hp - tv.hp).max(0.0) * 0.12, DamageSchool::Crystal);
+        return ((tv.max_hp - tv.hp).max(0.0) * 0.20, DamageSchool::Crystal);
     }
     (0.0, DamageSchool::Weapon)
 }

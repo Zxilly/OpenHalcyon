@@ -162,6 +162,62 @@ fn amael_pump_it_up_boosts_weapon_and_stuns_on_the_next_ability_hit() {
 }
 
 #[test]
+fn anka_execute_scales_with_missing_health_and_recharges_in_eight_seconds() {
+    use crate::ecs::score::DamageSchool;
+
+    let data = GameData::builtin();
+    let mut world = World::from_data(77, 2, data).unwrap();
+    world.assign_teams(&[0, 1]).unwrap();
+    world.enable_builtin_hero_kits();
+    world.select_hero(0, "Anka", data).unwrap();
+    world.entities[0].bot = false;
+    world.entities[1].bot = false;
+    world.entities[1].stats.armor = 0.;
+    world.entities[1].stats.shield = 0.;
+    world.entities[1]
+        .stats
+        .physiology
+        .as_mut()
+        .unwrap()
+        .hp_regen = 0.;
+    world.entities.set_position(0, Position { x: 24., y: 0. });
+    world.entities.set_position(1, Position { x: 25., y: 0. });
+    world.entities.set_max_hp(1, 2000.);
+    world.entities.set_hp(1, 1000.);
+    let source = world.entities[0].id;
+    let target = world.entities[1].id;
+    world.command(source, Command::Attack(target)).unwrap();
+    let mut damage = Vec::new();
+    for _ in 0..10 {
+        damage.extend(world.step().into_iter().filter_map(|event| match event {
+            Event::Combat(CombatEvent::Damage {
+                source: a,
+                target: b,
+                amount,
+                presentation: Some(presentation),
+                ..
+            }) if a == source && b == target => Some((amount, presentation.school)),
+            _ => None,
+        }));
+        if damage.len() == 2 {
+            break;
+        }
+    }
+    let [
+        (basic, DamageSchool::Weapon),
+        (execute, DamageSchool::Crystal),
+    ] = damage.as_slice()
+    else {
+        panic!("expected ordinary and Execute Strike damage, got {damage:?}");
+    };
+    assert!((execute - (1000. + basic) * 0.20).abs() < 0.001);
+    assert_eq!(
+        world.entities.hero_kit(0).unwrap().timers[0],
+        world.tick + 8 * crate::TICK_HZ
+    );
+}
+
+#[test]
 fn batch_a_covers_exact_30_unique_heroes_and_non_empty_ids() {
     let specs = all_specs();
     assert_eq!(specs.len(), 61, "Batch A + B must register exact 61 heroes");
