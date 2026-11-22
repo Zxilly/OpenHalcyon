@@ -33,7 +33,7 @@ fn amael_bump_pump(ctx: &mut HeroKitContext<'_, '_>, hit_hero: bool) {
     if st.counters[0] >= 2 {
         st.counters[0] = 0;
         ctx.add_mark(ctx.caster, marks::PUMP_IT_UP, 1, 1, 6.0);
-        ctx.add_buff(ctx.caster, BuffStatKind::WeaponPowerFlat, 25.0, 6.0);
+        ctx.add_buff(ctx.caster, BuffStatKind::WeaponPowerFlat, 30.0, 6.0);
     }
 }
 
@@ -41,7 +41,7 @@ fn amael_consume_pump_stun(ctx: &mut HeroKitContext<'_, '_>, targets: &[usize]) 
     if ctx.consume_mark(ctx.caster, marks::PUMP_IT_UP) > 0 {
         for &j in targets {
             if ctx.room.entities[j].kind == Kind::Hero {
-                ctx.apply_stun(j, 1.0);
+                ctx.apply_stun(j, 1.5);
             }
         }
     }
@@ -171,7 +171,10 @@ fn amael_c_cast(
             ctx.apply_stun(k, 0.8);
         }
         amael_consume_pump_stun(ctx, &hits);
-        amael_bump_pump(ctx, !hits.is_empty());
+        let hit_hero = hits
+            .iter()
+            .any(|&k| ctx.room.entities[k].kind == Kind::Hero);
+        amael_bump_pump(ctx, hit_hero);
     } else {
         let dmg = ctx.dmg3(
             "Ability__Amael__C",

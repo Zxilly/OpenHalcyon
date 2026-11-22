@@ -94,6 +94,74 @@ fn step_ticks(w: &mut World, n: usize) -> Vec<Event> {
 }
 
 #[test]
+fn amael_pump_it_up_boosts_weapon_and_stuns_on_the_next_ability_hit() {
+    use crate::heroes::engine::BuffStatKind;
+
+    let spec = kit_spec_by_hero_id("Amael").unwrap();
+    let (mut world, source, _, target) = prepare_hero_matchup(spec, 31);
+    let target_index = world.index(target).unwrap();
+    world.entities[target_index].bot = false;
+    for slot in [AbilitySlot::A, AbilitySlot::B, AbilitySlot::C] {
+        world.command(source, Command::Learn(slot)).unwrap();
+    }
+    let caster_position = Position { x: 24., y: 0. };
+    let target_position = Position { x: 26.5, y: 0. };
+    let cast = |world: &mut World, slot| {
+        world
+            .command(
+                source,
+                Command::Cast {
+                    slot,
+                    target: CastTarget::Point(target_position),
+                },
+            )
+            .unwrap();
+    };
+    cast(&mut world, AbilitySlot::B);
+    assert!((0..50).any(|_| {
+        world.step();
+        world
+            .entities
+            .hero_kit(0)
+            .is_some_and(|kit| kit.counters[0] == 1)
+    }));
+
+    world.entities.set_position(0, caster_position);
+    cast(&mut world, AbilitySlot::A);
+    step_ticks(&mut world, 30);
+    assert_eq!(world.entities.hero_kit(0).unwrap().counters[0], 1);
+    cast(&mut world, AbilitySlot::A);
+    assert!((0..50).any(|_| {
+        world.step();
+        world
+            .entities
+            .hero_kit(0)
+            .is_some_and(|kit| kit.counters[0] == 0)
+    }));
+    let kit = world.entities.hero_kit(0).unwrap();
+    let buff = kit
+        .buffs
+        .iter()
+        .find(|buff| buff.stat == BuffStatKind::WeaponPowerFlat)
+        .unwrap();
+    assert_eq!(buff.amount, 30.);
+    assert_eq!(buff.until, world.tick + 6 * crate::TICK_HZ);
+
+    world.entities.set_position(target_index, target_position);
+    world.entities.set_position(0, caster_position);
+    cast(&mut world, AbilitySlot::C);
+    assert!((0..50).any(|_| {
+        world.step();
+        world.entities.status(target_index).stun_until > world.tick
+    }));
+    assert_eq!(
+        world.entities.status(target_index).stun_until,
+        world.tick + 3 * crate::TICK_HZ / 2
+    );
+    assert_eq!(world.entities.hero_kit(0).unwrap().counters[0], 1);
+}
+
+#[test]
 fn batch_a_covers_exact_30_unique_heroes_and_non_empty_ids() {
     let specs = all_specs();
     assert_eq!(specs.len(), 61, "Batch A + B must register exact 61 heroes");
