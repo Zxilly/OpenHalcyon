@@ -87,11 +87,20 @@ pub(crate) fn talent_response(
         selection,
         level,
     };
-    let batch = vec![
+    let mut batch = vec![
         selection.request(),
         equipped.message().expect("validated numeric equip"),
     ];
     if room.seats[seat].equipped_talent.replace(equipped) != Some(equipped) {
+        crate::room::apply_talent_wire_effects(
+            room,
+            seat,
+            hero_type_id,
+            equipped.actor,
+            selection,
+            level,
+            &mut batch,
+        );
         let shared = transport::TeamBatch::new(batch.clone());
         for (i, other) in room.seats.iter().enumerate() {
             if i != seat
@@ -105,10 +114,41 @@ pub(crate) fn talent_response(
     batch
 }
 
-pub(crate) fn talent_snapshot(room: &Room) -> impl Iterator<Item = Message> + '_ {
-    room.seats
-        .iter()
-        .filter_map(|s| s.equipped_talent?.message().ok())
+pub(crate) fn talent_snapshot(room: &Room) -> Vec<Message> {
+    let mut out = Vec::new();
+    for seat in &room.seats {
+        let Some(equipped) = seat.equipped_talent else {
+            continue;
+        };
+        if let Ok(msg) = equipped.message() {
+            out.push(msg);
+        }
+        if let Some((instance, def_id, level)) = seat.active_talent_buff
+            && let Ok(msg) = halcyon_protocol::BuffApplication::talent_extended(
+                equipped.actor,
+                instance,
+                def_id,
+                level,
+            )
+            .to_message()
+        {
+            out.push(msg);
+        }
+        for &(stat, layer, delta) in &seat.active_talent_stat_deltas {
+            out.push(
+                halcyon_protocol::AttributeChange {
+                    actor: equipped.actor,
+                    source: u32::MAX,
+                    value: delta,
+                    index: stat as u8,
+                    layer,
+                    set_mode: 0,
+                }
+                .message(),
+            );
+        }
+    }
+    out
 }
 
 pub(crate) fn roster(room: &Room, remaining: f32, private: bool) -> Message {
@@ -250,7 +290,7 @@ pub(crate) fn opening(room: &mut Room, team: Option<u8>) -> Batch {
         ) {
             match actor.kind {
                 halcyon_sim::Kind::Hero => {
-                    batch.push(declaration);
+                    batch.push(crate::room::populate_hero_spawn(room, actor, declaration));
                     if room.world.tick == 0 && team.is_none() {
                         native_cooldown::opening(
                             &mut batch,

@@ -206,9 +206,9 @@ impl Room {
         if game {
             let team = self.world.entities[idx].team;
             if fold_blitz::is_managed(self.known_queue) {
-                fold_blitz::append_opening(self, Some(team), false, &mut batch);
+                let declared = fold_blitz::append_opening(self, Some(team), false, &mut batch);
                 for e in &self.world.entities {
-                    if e.hp > 0.0 && self.world.visible(team, e) {
+                    if e.hp > 0.0 && declared.contains(&e.id) && self.world.visible(team, e) {
                         self.visible[usize::from(team)].insert(e.id);
                         if replication::uses_visibility_toggle(team, e) {
                             batch.push(replication::actor_visibility_message(e.id, team, true));
@@ -218,6 +218,8 @@ impl Room {
             } else {
                 batch.extend(self.spawn_view(Some(team)));
             }
+            self.scene_views[idx] = crate::replication::slots::tower_aggro::View::default();
+            self.scene_views[idx].declarations(&batch);
             let ready_for_5v5 =
                 self.world.is_5v5_enabled()
                     && self.phase == RoomPhase::Loading
@@ -245,13 +247,14 @@ impl Room {
             if e.hp <= 0. || team.is_some_and(|t| !self.world.visible(t, e)) {
                 continue;
             }
-            out.push(point_move::full_spawn(
+            let decl = point_move::full_spawn(
                 &self.world,
                 e,
                 &self.picks,
                 self.data.as_deref(),
                 self.legacy_aral(),
-            ));
+            );
+            out.push(crate::room::populate_hero_spawn(self, e, decl));
             messages::append_inventory(&mut out, &self.world, e);
             if let Some(viewer_team) = team
                 && replication::uses_visibility_toggle(viewer_team, e)

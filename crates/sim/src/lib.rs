@@ -26,6 +26,7 @@ pub use ecs::world::{
     rules_digest,
 };
 pub use heroes::native::amael::KickKind;
+pub use heroes::talents::TalentStatBonus;
 pub use items::actives::ItemTarget;
 pub use items::aral_inventory::{ARAL_ITEM_CAPACITY, AralInventory, AralItem, AralStarter};
 pub use items::shop::{BasicItem, HeldItem, ItemSale, ItemStats, NativeItemStat, Purchase};

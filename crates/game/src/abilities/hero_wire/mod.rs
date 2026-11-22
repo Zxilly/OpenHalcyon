@@ -6,8 +6,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use halcyon_data::{AbilityForm, AbilitySlot as DataAbilitySlot, lookup_hero_ability_slots_by_raw};
-use halcyon_protocol::{CooldownMode, ForcedMoveMode, Message};
+use halcyon_data::{
+    AbilityForm, AbilitySlot as DataAbilitySlot, EntityTemplate, lookup_hero_ability_slots_by_raw,
+};
+use halcyon_protocol::{BuffDefinition, CooldownMode, ForcedMoveMode, Message};
 use halcyon_sim::{
     AbilitySlot, Actors, CastTarget, Event, Kind, NativeItemStat, Position, TICK_HZ,
 };
@@ -249,34 +251,273 @@ fn target_point(
     }
 }
 
-fn scene_slot(scene_views: &[View], viewer_idx: usize, actor_id: u32, fallback_idx: usize) -> u8 {
-    scene_views
-        .get(viewer_idx)
-        .and_then(|v| v.slot(actor_id))
-        .unwrap_or_else(|| u8::try_from(fallback_idx).unwrap_or(0))
+/// Map `(hero_type_id, ability_slot)` to an authentic client `0..=237` projectile factory index.
+fn hero_projectile_def_idx(type_id: u16, slot: AbilitySlot) -> u16 {
+    let idx = match EntityTemplate::from_raw(type_id) {
+        Some(EntityTemplate::Adagio) => 0,
+        Some(EntityTemplate::Alpha) => 4,
+        Some(EntityTemplate::Amael) => 214,
+        Some(EntityTemplate::Anka) => match slot {
+            AbilitySlot::A => 174,
+            AbilitySlot::B => 175,
+            AbilitySlot::C => 176,
+        },
+        Some(EntityTemplate::Baptiste) => match slot {
+            AbilitySlot::C => 6,
+            _ => 5,
+        },
+        Some(EntityTemplate::Baron) => match slot {
+            AbilitySlot::A => 13,
+            _ => 8,
+        },
+        Some(EntityTemplate::Caine) => match slot {
+            AbilitySlot::C => 195,
+            _ => 194,
+        },
+        Some(EntityTemplate::Catherine) => 15,
+        Some(EntityTemplate::Celeste) => match slot {
+            AbilitySlot::C => 19,
+            _ => 16,
+        },
+        Some(EntityTemplate::Churnwalker) => 20,
+        Some(EntityTemplate::Grumpjaw) => 23,
+        Some(EntityTemplate::Gwen) => 28,
+        Some(EntityTemplate::Idris) => match slot {
+            AbilitySlot::A => 124,
+            AbilitySlot::B => 125,
+            AbilitySlot::C => 126,
+        },
+        Some(EntityTemplate::Ishtar) => match slot {
+            AbilitySlot::A => 205,
+            _ => 202,
+        },
+        Some(EntityTemplate::Karas) => match slot {
+            AbilitySlot::C => 227,
+            _ => 226,
+        },
+        Some(EntityTemplate::Kestrel) => 52,
+        Some(EntityTemplate::Kinetic) => match slot {
+            AbilitySlot::C => 147,
+            _ => 145,
+        },
+        Some(EntityTemplate::Hero009) => 53,
+        Some(EntityTemplate::Lorelai) => 127,
+        Some(EntityTemplate::Lyra) => match slot {
+            AbilitySlot::A => 64,
+            _ => 62,
+        },
+        Some(EntityTemplate::Magnus) => match slot {
+            AbilitySlot::B => 140,
+            _ => 135,
+        },
+        Some(EntityTemplate::Malene) => match slot {
+            AbilitySlot::A | AbilitySlot::B => 75,
+            AbilitySlot::C => 77,
+        },
+        Some(EntityTemplate::Miho) => 211,
+        Some(EntityTemplate::Petal) => 83,
+        Some(EntityTemplate::Phinn) => 85,
+        Some(EntityTemplate::Reim) => 86,
+        Some(EntityTemplate::Reza) => 87,
+        Some(EntityTemplate::Ringo) => match slot {
+            AbilitySlot::A => 93,
+            AbilitySlot::B => 91,
+            AbilitySlot::C => 94,
+        },
+        Some(EntityTemplate::Saw) => 101,
+        Some(EntityTemplate::Samuel) => match slot {
+            AbilitySlot::C => 100,
+            _ => 98,
+        },
+        Some(EntityTemplate::Hero057) => 184,
+        Some(EntityTemplate::Shin) => 230,
+        Some(EntityTemplate::Silvernail) => match slot {
+            AbilitySlot::C => 183,
+            _ => 180,
+        },
+        Some(EntityTemplate::Skaarf) => match slot {
+            AbilitySlot::B => 107,
+            _ => 104,
+        },
+        Some(EntityTemplate::Skye) => match slot {
+            AbilitySlot::A => 110,
+            AbilitySlot::B => 111,
+            AbilitySlot::C => 217,
+        },
+        Some(EntityTemplate::Varya) => 132,
+        Some(EntityTemplate::Viola) => match slot {
+            AbilitySlot::B => 210,
+            _ => 207,
+        },
+        Some(EntityTemplate::Vox) => match slot {
+            AbilitySlot::B => 117,
+            AbilitySlot::C => 120,
+            AbilitySlot::A => 119,
+        },
+        Some(EntityTemplate::Warhawk) => match slot {
+            AbilitySlot::B => 200,
+            AbilitySlot::C => 201,
+            AbilitySlot::A => 199,
+        },
+        Some(EntityTemplate::Yates) => 185,
+        Some(EntityTemplate::Ylva) => 192,
+        _ => 14,
+    };
+    debug_assert!(idx <= halcyon_protocol::MAX_PROJECTILE_DEF_IDX);
+    idx
 }
 
-/// Deliver a non-empty wire batch to the caster seat, every visible witness seat,
-/// and all active authorized observers, respecting visibility rules.
-pub(super) fn deliver_hero_batch(
+#[derive(Clone, Copy)]
+struct PendingProjectileFire {
+    proj_id: u32,
+    profile_word: u32,
+    operand: u16,
+    kind: ProjectileKind,
+    origin: Position,
+    aim: Position,
+    radius: f32,
+    speed: f32,
+    target_id: Option<u32>,
+}
+
+impl PendingProjectileFire {
+    fn for_view(&self, view: &View, source: u32) -> Option<Message> {
+        let caster_slot = view.slot(source)?;
+        match self.kind {
+            ProjectileKind::Directed { .. } => packets::fire_directed(
+                self.proj_id,
+                self.profile_word,
+                self.operand,
+                caster_slot,
+                self.origin,
+                self.aim,
+                self.speed,
+            ),
+            ProjectileKind::Point => packets::fire_point(
+                self.proj_id,
+                self.profile_word,
+                self.operand,
+                caster_slot,
+                self.aim,
+                self.radius,
+            ),
+            ProjectileKind::Tracked => {
+                let target_slot = match self.target_id {
+                    Some(id) => view.slot(id)?,
+                    None => caster_slot,
+                };
+                packets::fire_tracked(
+                    self.proj_id,
+                    self.profile_word,
+                    self.operand,
+                    caster_slot,
+                    target_slot,
+                    self.speed,
+                )
+            }
+        }
+    }
+}
+
+fn project_viewer_messages(
+    view: Option<&View>,
+    source: u32,
+    pending_projectile: Option<&PendingProjectileFire>,
+    batch: &[Message],
+    needs_zone_gate: bool,
+) -> Vec<Message> {
+    let mut out = Vec::with_capacity(batch.len() + usize::from(pending_projectile.is_some()));
+    if let Some(proj) = pending_projectile
+        && let Some(msg) = view.and_then(|v| proj.for_view(v, source))
+    {
+        out.push(msg);
+    }
+    if needs_zone_gate {
+        let knows_source = view.is_some_and(|v| v.knows(source));
+        for m in batch {
+            if !knows_source
+                && matches!(
+                    m.known_opcode(),
+                    Some(
+                        crate::Opcode::CreateZoneOfControl | crate::Opcode::CreateRectZoneOfControl
+                    )
+                )
+            {
+                continue;
+            }
+            out.push(m.clone());
+        }
+    } else {
+        out.extend_from_slice(batch);
+    }
+    out
+}
+
+/// Deliver a cast batch with per-viewer `0x040d`/`0x040e`/`0x040f` scene-slot projection and
+/// `0x0421`/`0x0422` source-knowledge gating.
+fn deliver_hero_cast_batch(
     room: &mut Room,
     source: u32,
     target: Option<u32>,
+    pending_projectile: Option<&PendingProjectileFire>,
     batch: &[Message],
 ) {
-    if batch.is_empty() {
+    let needs_zone_gate = batch.iter().any(|m| {
+        matches!(
+            m.known_opcode(),
+            Some(crate::Opcode::CreateZoneOfControl | crate::Opcode::CreateRectZoneOfControl)
+        )
+    });
+    if batch.is_empty() && pending_projectile.is_none() {
         return;
     }
+    let needs_projection = pending_projectile.is_some() || needs_zone_gate;
     let caster_idx = room.world.entities.iter().position(|e| e.id == source);
+    if !needs_projection {
+        if let Some(idx) = caster_idx
+            && let Some(seat) = room.seats.get(idx)
+            && (seat.world_actor_written || seat.peers[1].is_some())
+            && let Some(peer) = seat.gameplay_peer()
+        {
+            peer.send(Delivery::Private(batch.to_vec()));
+        }
+        let mut shared = None;
+        for (seat, actor) in room.seats.iter().zip(&room.world.entities) {
+            if actor.id == source || !(seat.world_actor_written || seat.peers[1].is_some()) {
+                continue;
+            }
+            let visible = &room.visible[usize::from(actor.team)];
+            if !visible.contains(&source) || !target.is_none_or(|id| visible.contains(&id)) {
+                continue;
+            }
+            if let Some(peer) = seat.gameplay_peer() {
+                let team_batch = shared
+                    .get_or_insert_with(|| TeamBatch::new(batch.to_vec()))
+                    .clone();
+                peer.send(Delivery::Team(team_batch));
+            }
+        }
+        room.publish_observers(batch);
+        return;
+    }
+
     if let Some(idx) = caster_idx
         && let Some(seat) = room.seats.get(idx)
         && (seat.world_actor_written || seat.peers[1].is_some())
         && let Some(peer) = seat.gameplay_peer()
     {
-        peer.send(Delivery::Private(batch.to_vec()));
+        let msgs = project_viewer_messages(
+            room.scene_views.get(idx),
+            source,
+            pending_projectile,
+            batch,
+            needs_zone_gate,
+        );
+        if !msgs.is_empty() {
+            peer.send(Delivery::Private(msgs));
+        }
     }
-    let mut shared = None;
-    for (seat, actor) in room.seats.iter().zip(&room.world.entities) {
+    for (seat_idx, (seat, actor)) in room.seats.iter().zip(&room.world.entities).enumerate() {
         if actor.id == source || !(seat.world_actor_written || seat.peers[1].is_some()) {
             continue;
         }
@@ -285,13 +526,39 @@ pub(super) fn deliver_hero_batch(
             continue;
         }
         if let Some(peer) = seat.gameplay_peer() {
-            let team_batch = shared
-                .get_or_insert_with(|| TeamBatch::new(batch.to_vec()))
-                .clone();
-            peer.send(Delivery::Team(team_batch));
+            let msgs = project_viewer_messages(
+                room.scene_views.get(seat_idx),
+                source,
+                pending_projectile,
+                batch,
+                needs_zone_gate,
+            );
+            if !msgs.is_empty() {
+                peer.send(Delivery::Private(msgs));
+            }
         }
     }
-    room.publish_observers(batch);
+    room.project_observer_scenes(|view| {
+        let msgs = project_viewer_messages(
+            Some(view),
+            source,
+            pending_projectile,
+            batch,
+            needs_zone_gate,
+        );
+        (!msgs.is_empty()).then_some(msgs)
+    });
+}
+
+/// Deliver a non-empty wire batch to the caster seat, every visible witness seat,
+/// and all active authorized observers, respecting visibility and scene-knowledge rules.
+pub(super) fn deliver_hero_batch(
+    room: &mut Room,
+    source: u32,
+    target: Option<u32>,
+    batch: &[Message],
+) {
+    deliver_hero_cast_batch(room, source, target, None, batch);
 }
 
 fn with_tracker<R>(room: &mut Room, f: impl FnOnce(&mut HeroWireTracker) -> R) -> Option<R> {
@@ -312,15 +579,14 @@ struct CastParts<'a> {
 struct CastEmitCtx<'a> {
     caster_id: u32,
     caster_wire: u32,
+    caster_type_id: u16,
     caster_team: u8,
-    caster_slot: u8,
     slot: AbilitySlot,
     origin: Position,
     aim: Position,
     dir: (f32, f32),
     target_id: Option<u32>,
     target_idx: Option<usize>,
-    target_slot: Option<u8>,
     ability_id: &'a str,
     tick: u64,
 }
@@ -360,10 +626,10 @@ fn emit_projectile(
     tracker: &mut HeroWireTracker,
     ctx: &CastEmitCtx<'_>,
     proj: ProjectileWireSpec,
-) -> Option<u32> {
+) -> Option<(u32, PendingProjectileFire)> {
     let proj_id = tracker.alloc_projectile();
     let profile_word = fnv1a_32(ctx.ability_id);
-    let operand = ((profile_word & 0x0fff) as u16).max(1);
+    let operand = hero_projectile_def_idx(ctx.caster_type_id, ctx.slot);
     let cast_pfx = packets::pfx_key(ctx.ability_id);
     let hit_pfx_key = fnv1a_32(&format!("{}__Hit", ctx.ability_id));
     let flight_dist = match proj.kind {
@@ -373,75 +639,46 @@ fn emit_projectile(
         _ => proj.range,
     };
     let flight_ticks = seconds_to_ticks((flight_dist / proj.speed.max(1.0)).clamp(0.15, 6.0));
-    let (piercing, returning, msg) = match proj.kind {
+    let (piercing, returning) = match proj.kind {
         ProjectileKind::Directed {
             piercing,
             returning,
-        } => (
-            piercing,
-            returning,
-            packets::fire_directed(
-                proj_id,
-                profile_word,
-                operand,
-                ctx.caster_slot,
-                ctx.origin,
-                ctx.aim,
-                proj.speed,
-            ),
-        ),
-        ProjectileKind::Point => (
-            false,
-            false,
-            packets::fire_point(
-                proj_id,
-                profile_word,
-                operand,
-                ctx.caster_slot,
-                ctx.aim,
-                proj.radius,
-            ),
-        ),
-        ProjectileKind::Tracked => (
-            false,
-            false,
-            packets::fire_tracked(
-                proj_id,
-                profile_word,
-                operand,
-                ctx.caster_slot,
-                ctx.target_slot.unwrap_or(ctx.caster_slot),
-                proj.speed,
-            ),
-        ),
+        } => (piercing, returning),
+        ProjectileKind::Point | ProjectileKind::Tracked => (false, false),
     };
-    if let Some(fire) = msg {
-        batch.push(fire);
-        batch.push(packets::play_pfx(
-            cast_pfx,
-            ctx.caster_wire,
-            ctx.origin,
-            packets::LAUNCH_Y,
-            proj.range,
-        ));
-        tracker.projectiles.push(ActiveProjectile {
-            id: proj_id,
-            caster_id: ctx.caster_id,
-            caster_wire: ctx.caster_wire,
-            origin: ctx.origin,
-            dir: ctx.dir,
-            range: proj.range,
-            end_tick: ctx.tick + flight_ticks,
-            piercing,
-            returning,
-            hit_pfx_key,
-            hit_actors: BTreeSet::new(),
-            detonated: false,
-        });
-        Some(proj_id)
-    } else {
-        None
-    }
+    let pending = PendingProjectileFire {
+        proj_id,
+        profile_word,
+        operand,
+        kind: proj.kind,
+        origin: ctx.origin,
+        aim: ctx.aim,
+        radius: proj.radius,
+        speed: proj.speed,
+        target_id: ctx.target_id,
+    };
+    batch.push(packets::play_pfx(
+        cast_pfx,
+        ctx.caster_wire,
+        ctx.origin,
+        packets::LAUNCH_Y,
+        proj.range,
+    ));
+    tracker.projectiles.push(ActiveProjectile {
+        id: proj_id,
+        caster_id: ctx.caster_id,
+        caster_wire: ctx.caster_wire,
+        origin: ctx.origin,
+        dir: ctx.dir,
+        range: proj.range,
+        end_tick: ctx.tick + flight_ticks,
+        piercing,
+        returning,
+        hit_pfx_key,
+        hit_actors: BTreeSet::new(),
+        detonated: false,
+    });
+    Some((proj_id, pending))
 }
 
 fn emit_zone(
@@ -456,19 +693,11 @@ fn emit_zone(
     } else {
         ctx.aim
     };
-    let anchor = ctx.caster_wire;
     let cast_pfx_key = fnv1a_32(&format!("{}__Zone", ctx.ability_id));
     let impact_pfx_key = fnv1a_32(&format!("{}__Impact", ctx.ability_id));
-    let kind_tag = match zone.kind {
-        ZoneKind::GroundAoE => 1,
-        ZoneKind::DelayedBlast => 2,
-        ZoneKind::Trap => 3,
-        ZoneKind::RingArena => 4,
-        ZoneKind::Tether => 5,
-        ZoneKind::ChannelZone => 6,
-    };
     let dur_ticks = seconds_to_ticks(zone.seconds);
     let zone_id = tracker.alloc_zone();
+    let facing_rad = ctx.dir.1.atan2(ctx.dir.0);
 
     batch.push(packets::play_pfx(
         cast_pfx_key,
@@ -477,15 +706,7 @@ fn emit_zone(
         packets::GROUND_Y,
         zone.radius,
     ));
-    if let Some(m) = packets::zone_create(
-        zone_id,
-        ctx.caster_wire,
-        anchor,
-        zone.radius,
-        zone.seconds,
-        kind_tag,
-        zone.self_anchored,
-    ) {
+    if let Some(m) = packets::zone_create(zone_id, ctx.caster_wire, zone.radius, facing_rad) {
         batch.push(m);
     }
     tracker.zones.push(ActiveZone {
@@ -598,22 +819,21 @@ fn emit_motion(
     }
 }
 
-fn buff_tag_label(kind: BuffKind) -> &'static str {
+const fn buff_kind_definition(kind: BuffKind) -> BuffDefinition {
     match kind {
-        BuffKind::Speed => "Speed",
-        BuffKind::AttackSpeed => "AttackSpeed",
-        BuffKind::Barrier => "Barrier",
-        BuffKind::FortifiedHealth => "FortifiedHealth",
-        BuffKind::Stealth => "Stealth",
-        BuffKind::Untargetable => "Untargetable",
-        BuffKind::EmpowerAttacks => "Empower",
-        BuffKind::HealOverTime => "HealOverTime",
-        BuffKind::Stasis => "Stasis",
-        BuffKind::DamageReduction => "DamageReduction",
-        BuffKind::StatBoost => "StatBoost",
-        BuffKind::CleanseImmune => "Cleanse",
-        BuffKind::FormSwap => "FormSwap",
-        BuffKind::Reveal => "Reveal",
+        BuffKind::Speed => BuffDefinition::FlatSpeedBoost,
+        BuffKind::Stealth => BuffDefinition::Stealth,
+        BuffKind::Untargetable => BuffDefinition::Untargetable,
+        BuffKind::Stasis => BuffDefinition::Stasis,
+        BuffKind::CleanseImmune => BuffDefinition::Cleanse,
+        BuffKind::AttackSpeed | BuffKind::EmpowerAttacks | BuffKind::StatBoost => {
+            BuffDefinition::WeaponInfusion
+        }
+        BuffKind::Barrier
+        | BuffKind::FortifiedHealth
+        | BuffKind::HealOverTime
+        | BuffKind::DamageReduction
+        | BuffKind::FormSwap => BuffDefinition::CrystalInfusion,
     }
 }
 
@@ -625,11 +845,7 @@ fn emit_buffs(
     buffs: &[BuffWireSpec],
 ) {
     for &b in buffs {
-        let def = if b.kind == BuffKind::Reveal {
-            halcyon_protocol::BuffDefinition::RevealToBestowersTeam as u16
-        } else {
-            packets::buff_def(&format!("{}__{}", ctx.ability_id, buff_tag_label(b.kind)))
-        };
+        let def = buff_kind_definition(b.kind);
         let dur_ticks = seconds_to_ticks(b.duration);
         let mut recipients: Vec<(u32, u32)> = Vec::new();
         match b.target {
@@ -693,17 +909,17 @@ fn emit_buffs(
     }
 }
 
-fn cc_label(cc: CcKind) -> &'static str {
+const fn cc_kind_definition(cc: CcKind) -> BuffDefinition {
     match cc {
-        CcKind::Stun => "Stun",
-        CcKind::Root => "Root",
-        CcKind::Slow => "Slow",
-        CcKind::Silence => "Silence",
-        CcKind::Fear => "Fear",
-        CcKind::Sleep => "Sleep",
-        CcKind::Taunt => "Taunt",
-        CcKind::MortalWound => "MortalWound",
-        CcKind::Reveal => "Reveal",
+        CcKind::Stun => BuffDefinition::Stunned,
+        CcKind::Root => BuffDefinition::Rooted,
+        CcKind::Slow => BuffDefinition::Slow,
+        CcKind::Silence => BuffDefinition::Silence,
+        CcKind::Fear => BuffDefinition::Fear,
+        CcKind::Sleep => BuffDefinition::Sleep,
+        CcKind::Taunt => BuffDefinition::Taunt,
+        CcKind::MortalWound => BuffDefinition::MortalWound,
+        CcKind::Reveal => BuffDefinition::RevealToBestowersTeam,
     }
 }
 
@@ -721,11 +937,7 @@ fn apply_hit_effects(
         1.0,
     ));
     if let Some((cc, secs)) = hit.cc {
-        let def = if cc == CcKind::Reveal {
-            halcyon_protocol::BuffDefinition::RevealToBestowersTeam as u16
-        } else {
-            packets::buff_def(&format!("{}__{}", ctx.def_prefix, cc_label(cc)))
-        };
+        let def = cc_kind_definition(cc);
         let instance = tracker.alloc_buff();
         if let Some(m) = packets::apply_buff(ctx.victim_wire, ctx.caster_wire, instance, def, secs)
         {
@@ -857,7 +1069,6 @@ pub(super) fn on_cast(
     let ability_id = ability_id_for_hero_slot(actor.type_id, slot, cast_form);
     let cd_seconds = rank_cooldown(&slot_spec.cooldowns, rank);
     let caster_wire = u32::from(wire_id(source));
-    let caster_slot = scene_slot(&room.scene_views, idx, source, idx);
     let ammo_now = slot_spec
         .has_charges
         .then(|| room.world.kit_ammo(source, slot));
@@ -871,7 +1082,6 @@ pub(super) fn on_cast(
         .unwrap_or(6.0);
 
     let entities = &room.world.entities;
-    let scene_views = &room.scene_views;
     let recast_active = matches!(role, Some(CatalogSlotRole::Recast(_)))
         || tracker
             .recasts
@@ -888,9 +1098,6 @@ pub(super) fn on_cast(
         tracker,
     );
     let target_id_for_delivery = tid;
-    let target_slot = tid
-        .zip(tidx)
-        .map(|(id, ti)| scene_slot(scene_views, idx, id, ti));
     let dir = unit_dir_or_default(actor.position, aim_pos, actor.team, tracker, source);
     tracker.last_dir.insert(source, dir);
     tracker.last_pos.insert(source, actor.position);
@@ -899,22 +1106,25 @@ pub(super) fn on_cast(
     let cast_ctx = CastEmitCtx {
         caster_id: source,
         caster_wire,
+        caster_type_id: actor.type_id,
         caster_team: actor.team,
-        caster_slot,
         slot,
         origin: actor.position,
         aim: aim_pos,
         dir,
         target_id: tid,
         target_idx: tidx,
-        target_slot,
         ability_id,
         tick,
     };
 
-    let linked_proj = parts
+    let (linked_proj, pending_projectile) = match parts
         .projectile
-        .and_then(|proj| emit_projectile(&mut batch, tracker, &cast_ctx, proj));
+        .and_then(|proj| emit_projectile(&mut batch, tracker, &cast_ctx, proj))
+    {
+        Some((id, fire)) => (Some(id), Some(fire)),
+        None => (None, None),
+    };
 
     if let Some(zone) = parts.zone {
         if recast_active {
@@ -1028,7 +1238,7 @@ pub(super) fn on_cast(
             caster_wire,
             u32::from(primary_selector),
             u32::from(rec.override_selector),
-            1,
+            0,
         ));
         tracker.recasts.push(ActiveRecast {
             caster_id: source,
@@ -1091,7 +1301,13 @@ pub(super) fn on_cast(
         batch.push(packets::resource_set(caster_wire, 3, actor.energy));
     }
 
-    deliver_hero_batch(room, source, target_id_for_delivery, &batch);
+    deliver_hero_cast_batch(
+        room,
+        source,
+        target_id_for_delivery,
+        pending_projectile.as_ref(),
+        &batch,
+    );
 }
 
 /// Handle explicit player cast/channel cancellation (`0x0414`).

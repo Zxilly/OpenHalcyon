@@ -176,12 +176,13 @@ async fn blitz_room_roster_0459_talents_0440_flyouts_and_score_endmatch() {
         let ack = room
             .receive(0, 1, TalentSelection::Slot0.request())
             .unwrap();
-        assert_eq!(ack.len(), 2);
+        assert!(ack.len() >= 3);
         assert!(matches!(
             ack[1].fields().unwrap(),
             Fields::Live(LiveFields::TalentEquipped(eq))
                 if eq.actor == 1500 && eq.selection == TalentSelection::Slot0 && eq.level == 10
         ));
+        assert!(ack.iter().any(|m| m.is(crate::Opcode::ApplyBuffExtended)));
         assert!(room.world.entities[0].weapon_power() > before_wp);
     }
     let _talent_broadcast = game_rxs[1].try_recv().unwrap();
@@ -598,7 +599,8 @@ async fn missing_solo_practice_and_blitz_aliases_reserve_backfill_bots_and_enter
             let ack = room
                 .receive(0, 1, TalentSelection::Slot0.request())
                 .unwrap();
-            assert_eq!(ack.len(), 2);
+            assert!(ack.len() >= 3);
+            assert!(ack.iter().any(|m| m.is(crate::Opcode::ApplyBuffExtended)));
             assert_eq!(room.world.entities[0].gold, 6000);
         }
         assert_eq!(KnownQueue::parse(mode).unwrap().asset(), asset);
@@ -1187,19 +1189,34 @@ async fn unlock_all_talents_authorizes_baron_talents_at_ce_levels_in_blitz() {
     }
     let mut room = shared.lock().unwrap();
     room.world.entities[0].type_id = EntityTemplate::Baron.as_raw();
-    for (sel, expected_level) in [
-        (TalentSelection::Slot0, 10u8),
-        (TalentSelection::Slot1, 10u8),
-        (TalentSelection::Slot2, 5u8),
-        (TalentSelection::NoTalent, 0u8),
+    for (sel, expected_level, expected_buff) in [
+        (TalentSelection::Slot0, 10u8, Some(599u16)),
+        (TalentSelection::Slot1, 10u8, Some(597u16)),
+        (TalentSelection::Slot2, 5u8, Some(598u16)),
+        (TalentSelection::NoTalent, 0u8, None),
     ] {
         let ack = room.receive(0, 1, sel.request()).unwrap();
-        assert_eq!(ack.len(), 2);
+        assert!(ack.len() >= 3);
         assert!(matches!(
             ack[1].fields().unwrap(),
             Fields::Live(LiveFields::TalentEquipped(eq))
                 if eq.actor == 1500 && eq.selection == sel && eq.level == expected_level
         ));
+        if sel != TalentSelection::Slot0 {
+            assert!(ack.iter().any(|m| m.is(crate::Opcode::CancelBuff)));
+        }
+        if let Some(def_id) = expected_buff {
+            assert!(ack.iter().any(|m| {
+                matches!(
+                    m.fields(),
+                    Ok(Fields::BuffApplication(b))
+                        if b.prefix.definition == def_id
+                            && b.extras
+                                .as_ref()
+                                .is_some_and(|e| e.words[2] == u32::from(expected_level))
+                )
+            }));
+        }
     }
 }
 
@@ -1511,4 +1528,141 @@ async fn blitz_pvp_pure_disables_all_talents_and_unequip_talent_0482_works_in_no
         assert_eq!(report["deserters"][0], blitz_players[2].to_string());
         assert_eq!(report["players"][blitz_players[2].to_string()]["afk"], true);
     }
+}
+
+#[tokio::test]
+async fn blitz_03f3_talents_idris_reversed_slots_and_passive_attributes() {
+    use halcyon_protocol::{AttributeChange, HeroSpawnBody};
+
+    let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
+    rooms.set_unlock_all_talents(true);
+    let id = Uuid::new_v4();
+    let player = Uuid::new_v4();
+    rooms
+        .reserve(Reservation {
+            talent_levels: Vec::new(),
+            match_id: id,
+            players: vec![player],
+            teams: Vec::new(),
+            mode: "blitz_bots_solo".into(),
+            difficulty: Some(halcyon_data::BotDifficulty::Medium),
+        })
+        .unwrap();
+    let shared = rooms.room(id).unwrap();
+    let mut room = shared.lock().unwrap();
+    let (tx, _rx) = mpsc::channel(64);
+    room.attach(player, tx, watch::channel(false).0).unwrap();
+    room.receive(0, 0, Message::known(crate::Opcode::DraftLockHero, []))
+        .unwrap();
+    room.seats[0].loading_roster_sent = true;
+    room.world.entities[0].type_id = EntityTemplate::Amael.as_raw();
+    room.world.entities[1].type_id = EntityTemplate::Idris.as_raw();
+
+    room.receive(
+        0,
+        0,
+        Message::known(crate::Opcode::RequestSceneSnapshot, [0; 6]),
+    )
+    .unwrap();
+    let wire_amael = u32::from(messages::wire_id(room.world.entities[0].id));
+    let mut confirm = [0u8; 6];
+    confirm[..4].copy_from_slice(&wire_amael.to_be_bytes());
+    confirm[4..].copy_from_slice(&[1, 0]);
+    let opening = room
+        .receive(
+            0,
+            0,
+            Message::known(crate::Opcode::ConfirmSceneOwner, confirm),
+        )
+        .unwrap();
+    let hero_spawns: Vec<HeroSpawnBody> = opening
+        .iter()
+        .filter(|m| m.is(crate::Opcode::HeroSpawn))
+        .map(|m| HeroSpawnBody::read_body(&m.body).unwrap())
+        .collect();
+    let amael = hero_spawns
+        .iter()
+        .find(|b| b.template as u16 == EntityTemplate::Amael.as_raw())
+        .unwrap();
+    assert_eq!(amael.talent_count, 3);
+    assert_eq!(
+        amael.talent_hashes[..3],
+        [0x1e33_04fc, 0x9486_85f5, 0x6c37_1076]
+    );
+    assert_eq!(amael.talent_levels[..3], [10, 10, 5]);
+    assert_eq!(amael.talent_unlocked[..3], [1, 1, 1]);
+
+    let idris = hero_spawns
+        .iter()
+        .find(|b| b.template as u16 == EntityTemplate::Idris.as_raw())
+        .unwrap();
+    assert_eq!(idris.talent_count, 3);
+    assert_eq!(
+        idris.talent_hashes[..3],
+        [0xd652_0ef8, 0xed98_45f9, 0x2c76_5a5e]
+    );
+    assert_eq!(idris.talent_levels[..3], [5, 10, 10]);
+    assert_eq!(idris.talent_unlocked[..3], [1, 1, 1]);
+
+    room.receive(
+        0,
+        0,
+        Message::known(crate::Opcode::SceneReadyConfirm, [0; 6]),
+    )
+    .unwrap();
+
+    let amael_eq = room
+        .receive(0, 0, TalentSelection::Slot1.request())
+        .unwrap();
+    assert!(amael_eq.iter().any(|m| {
+        matches!(
+            m.fields(),
+            Ok(Fields::BuffApplication(b))
+                if b.prefix.definition == 1369
+                    && b.extras.as_ref().is_some_and(|e| e.words[2] == 10)
+        )
+    }));
+    let armor_attr = amael_eq
+        .iter()
+        .filter_map(AttributeChange::read)
+        .find(|a| a.index == halcyon_sim::NativeItemStat::Armor as u8 && a.layer == 2)
+        .expect("Amael TalentB should emit passive armor percentage AttributeChange");
+    assert_eq!(armor_attr.source, u32::MAX);
+    assert!(armor_attr.value > 0.35);
+
+    let unequip = Message::known(crate::Opcode::UnequipTalent, wire_amael.to_be_bytes());
+    let cleared = room.receive(0, 0, unequip).unwrap();
+    assert!(cleared.iter().any(|m| m.is(crate::Opcode::CancelBuff)));
+    let reverted = cleared
+        .iter()
+        .filter_map(AttributeChange::read)
+        .find(|a| a.index == halcyon_sim::NativeItemStat::Armor as u8 && a.layer == 2)
+        .expect("UnequipTalent should revert passive armor percentage AttributeChange");
+    assert!((reverted.value + armor_attr.value).abs() < 1e-5);
+
+    // Switch seat 0 to Idris and verify Slot0 = ShimmerHeal (0x0348, Lv 5) -> Slot2 = PathOfTheSeeker (839, Lv 10).
+    room.world.entities[0].type_id = EntityTemplate::Idris.as_raw();
+    let idris_s0 = room
+        .receive(0, 0, TalentSelection::Slot0.request())
+        .unwrap();
+    assert!(idris_s0.iter().any(|m| {
+        matches!(
+            m.fields(),
+            Ok(Fields::BuffApplication(b))
+                if b.prefix.definition == 0x0348
+                    && b.extras.as_ref().is_some_and(|e| e.words[2] == 5)
+        )
+    }));
+    let idris_s2 = room
+        .receive(0, 0, TalentSelection::Slot2.request())
+        .unwrap();
+    assert!(idris_s2.iter().any(|m| m.is(crate::Opcode::CancelBuff)));
+    assert!(idris_s2.iter().any(|m| {
+        matches!(
+            m.fields(),
+            Ok(Fields::BuffApplication(b))
+                if b.prefix.definition == 839
+                    && b.extras.as_ref().is_some_and(|e| e.words[2] == 10)
+        )
+    }));
 }

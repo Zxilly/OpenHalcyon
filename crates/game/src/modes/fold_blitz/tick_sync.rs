@@ -199,6 +199,7 @@ pub(crate) fn talent_response(
         TalentSelection::NoTalent => BlitzTalentSlot::NoTalent,
     };
     let actor = hero.id;
+    let hero_type_id = hero.type_id;
     if room
         .world
         .equip_blitz_talent(actor, slot, level, room.data.as_deref())
@@ -211,11 +212,20 @@ pub(crate) fn talent_response(
         selection,
         level,
     };
-    let batch = vec![
+    let mut batch = vec![
         selection.request(),
         equipped.message().expect("validated Blitz talent equip"),
     ];
     if room.seats[seat].equipped_talent.replace(equipped) != Some(equipped) {
+        crate::room::apply_talent_wire_effects(
+            room,
+            seat,
+            hero_type_id,
+            equipped.actor,
+            selection,
+            level,
+            &mut batch,
+        );
         let shared = transport::TeamBatch::new(batch.clone());
         for (i, other) in room.seats.iter().enumerate() {
             if i != seat

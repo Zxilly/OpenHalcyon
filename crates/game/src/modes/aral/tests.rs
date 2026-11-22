@@ -68,6 +68,7 @@ async fn request_scene(socket: &mut TcpStream, cipher: &MatchCipher, actor: u32,
     let mut declared = false;
     let mut structures = Vec::new();
     let mut talents = Vec::new();
+    let mut talent_buffs = Vec::new();
     let mut variables = Vec::new();
     let mut tower_effects = Vec::new();
     let pads = [
@@ -96,17 +97,29 @@ async fn request_scene(socket: &mut TcpStream, cipher: &MatchCipher, actor: u32,
             variables.push(frame.clone());
         }
         if frame.is(crate::Opcode::ApplyBuffExtended) {
-            assert!(structure_effects::recordable(&frame) || guard::recordable(&frame));
-            assert!(variables.is_empty(), "tower effects precede mode variables");
             let Ok(Fields::BuffApplication(effect)) = frame.fields() else {
-                panic!("missing typed ARAL tower effect");
+                panic!("missing typed ARAL tower or talent buff");
             };
-            assert!(structures.contains(&((effect.prefix.target - 2000) as u8)));
-            tower_effects.push((
-                effect.prefix.target,
-                effect.prefix.definition,
-                effect.prefix.instance,
-            ));
+            if !initial && (1500..1506).contains(&effect.prefix.target) {
+                assert_eq!(effect.prefix.source, effect.prefix.target);
+                assert_eq!(effect.prefix.duration_bits, 0xbc00);
+                assert!(effect.prefix.definition <= halcyon_protocol::MAX_KINDRED_BUFF_DEF_ID);
+                assert!(effect.extras.as_ref().is_some_and(|e| e.words[2] >= 1));
+                talent_buffs.push((
+                    effect.prefix.target,
+                    effect.prefix.definition,
+                    effect.extras.as_ref().unwrap().words[2],
+                ));
+            } else {
+                assert!(structure_effects::recordable(&frame) || guard::recordable(&frame));
+                assert!(variables.is_empty(), "tower effects precede mode variables");
+                assert!(structures.contains(&((effect.prefix.target - 2000) as u8)));
+                tower_effects.push((
+                    effect.prefix.target,
+                    effect.prefix.definition,
+                    effect.prefix.instance,
+                ));
+            }
         }
         if frame.is(crate::Opcode::HeroSpawn) {
             let id = u32::from_be_bytes(frame.body[8..12].try_into().unwrap());
@@ -187,6 +200,7 @@ async fn request_scene(socket: &mut TcpStream, cipher: &MatchCipher, actor: u32,
                 .collect::<Vec<_>>()
         );
         assert!(talents.is_empty());
+        assert!(talent_buffs.is_empty());
     } else {
         assert!(variables.is_empty());
         assert!(
@@ -198,6 +212,7 @@ async fn request_scene(socket: &mut TcpStream, cipher: &MatchCipher, actor: u32,
             talents,
             [vec![0, 0, 5, 220, 0, 1], vec![0, 0, 5, 223, 255, 0]]
         );
+        assert!(!talent_buffs.is_empty());
     }
     assert!(declared, "own actor declaration precedes readiness");
     if initial {
@@ -279,15 +294,36 @@ async fn lyra_native_mobile_bulwark_requires_the_seats_named_level_evidence() {
     r.talent_levels[1].insert(template, std::num::NonZeroU8::new(10).unwrap());
     assert!(talent_response(&mut r, 0, 0, Slot1).is_empty());
     r.talent_levels[0].insert(template, std::num::NonZeroU8::new(9).unwrap());
-    assert_eq!(talent_response(&mut r, 0, 0, Slot1).len(), 2);
+    let lv9 = talent_response(&mut r, 0, 0, Slot1);
+    assert!(lv9.len() >= 3);
+    assert!(lv9.iter().any(|m| {
+        matches!(
+            m.fields(),
+            Ok(halcyon_protocol::Fields::BuffApplication(b))
+                if b.prefix.definition == 717
+                    && b.extras.as_ref().is_some_and(|e| e.words[2] == 9)
+        )
+    }));
     assert_eq!(r.world.state_digest(), original);
     r.talent_levels[0].insert(template, std::num::NonZeroU8::new(10).unwrap());
-    assert_eq!(talent_response(&mut r, 0, 0, Slot1).len(), 2);
+    let lv10 = talent_response(&mut r, 0, 0, Slot1);
+    assert!(lv10.len() >= 4);
+    assert!(lv10.iter().any(|m| m.is(crate::Opcode::CancelBuff)));
+    assert!(lv10.iter().any(|m| {
+        matches!(
+            m.fields(),
+            Ok(halcyon_protocol::Fields::BuffApplication(b))
+                if b.prefix.definition == 717
+                    && b.extras.as_ref().is_some_and(|e| e.words[2] == 10)
+        )
+    }));
     let equipped = r.world.state_digest();
     assert_ne!(equipped, original);
     assert_eq!(talent_response(&mut r, 0, 0, Slot1).len(), 2);
     assert_eq!(r.world.state_digest(), equipped);
-    assert_eq!(talent_response(&mut r, 0, 0, NoTalent).len(), 2);
+    let cleared = talent_response(&mut r, 0, 0, NoTalent);
+    assert!(cleared.len() >= 3);
+    assert!(cleared.iter().any(|m| m.is(crate::Opcode::CancelBuff)));
     assert_eq!(r.world.state_digest(), original);
 }
 

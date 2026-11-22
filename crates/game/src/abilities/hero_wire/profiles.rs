@@ -84,7 +84,6 @@ pub(super) enum BuffKind {
     StatBoost,
     CleanseImmune,
     FormSwap,
-    Reveal,
 }
 
 #[derive(Clone, Copy, Debug)]

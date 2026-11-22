@@ -74,7 +74,7 @@ impl Room {
             return fold_blitz::allocate_aral_solo_declaration(self, index);
         }
         let e = &self.world.entities[index];
-        if native_solo {
+        let decl = if native_solo {
             self.solo_slots
                 .declaration_at(&self.world, e, &self.picks, self.data.as_deref(), born)
         } else if legacy_aral {
@@ -88,7 +88,8 @@ impl Room {
             )
         } else {
             Some(spawn(e, &self.picks, self.data.as_deref()))
-        }
+        };
+        decl.map(|msg| crate::room::populate_hero_spawn(self, e, msg))
     }
 
     pub(crate) fn drain_5v5_camp_messages(&mut self) -> (Batch, [Batch; 2]) {

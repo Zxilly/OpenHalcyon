@@ -655,13 +655,14 @@ impl Room {
                 }
                 Event::Spawn { id } => {
                     if let Some(e) = self.world.entities.iter().find(|e| e.id == id) {
-                        out.push(point_move::full_spawn(
+                        let decl = point_move::full_spawn(
                             &self.world,
                             e,
                             &self.picks,
                             self.data.as_deref(),
                             aral,
-                        ));
+                        );
+                        out.push(crate::room::populate_hero_spawn(self, e, decl));
                         messages::append_inventory(&mut out, &self.world, e);
                     }
                 }

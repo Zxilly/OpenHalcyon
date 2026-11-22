@@ -24,15 +24,41 @@ pub struct BuffPrefix {
     pub definition: u16,
 }
 
-/// Build 147219 effect definitions used by the native infusion and reboot lifecycles.
+/// Highest valid `*KindredBuffs*` table index (`1,381` entries: `0..=1380`).
+/// Android `ActionApplyBuff` (`0xbfec54`) indexes `[table + definition * 8]` without bounds checks.
+pub const MAX_KINDRED_BUFF_DEF_ID: u16 = 1380;
+
+/// Build 147219 effect definitions verified against `*KindredBuffs*`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u16)]
 pub enum BuffDefinition {
+    FlatSpeedBoost = 21,
+    Stunned = 22,
+    Stealth = 24,
+    Invulnerable = 27,
+    Untargetable = 28,
+    MortalWound = 29,
+    Silence = 32,
+    Slow = 35,
+    Fear = 36,
+    Stasis = 43,
+    Taunt = 46,
+    Cleanse = 56,
+    Revealed = 61,
     RevealToBestowersTeam = 62,
+    Rooted = 97,
     WeaponInfusion = 283,
     CrystalInfusion = 284,
     Rebooting = 683,
     RebootCooldown = 684,
+    Sleep = 1332,
+}
+
+impl BuffDefinition {
+    /// Returns the raw `*KindredBuffs*` table index for wire serialization.
+    pub const fn as_raw(self) -> u16 {
+        self as u16
+    }
 }
 
 impl BuffPrefix {
@@ -76,6 +102,26 @@ pub struct BuffApplication<'a> {
 }
 
 impl<'a> BuffApplication<'a> {
+    /// Constructs an extended `0x043F` talent buff application carrying the `*KindredBuffs*`
+    /// definition index (`0..=1380`) and the authoritative `level` in `words[2]`.
+    pub const fn talent_extended(actor: u32, instance: u32, definition: u16, level: u8) -> Self {
+        const INFINITE_DURATION_BITS: u16 = 0xbc00;
+        Self {
+            prefix: BuffPrefix {
+                target: actor,
+                source: actor,
+                duration_bits: INFINITE_DURATION_BITS,
+                instance,
+                definition,
+            },
+            extras: Some(BuffExtras {
+                stacks: 1,
+                words: [0, 0, level as u32, 0],
+            }),
+            suffix: &[],
+        }
+    }
+
     pub(crate) fn decode(opcode: u16, body: &'a [u8]) -> Option<Self> {
         let mut cursor = Cursor::new(body);
         match (Opcode::try_from(opcode).ok()?, body.len()) {

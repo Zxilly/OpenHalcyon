@@ -48,6 +48,9 @@ pub(crate) struct Seat {
     pub(crate) draft_sync_sent: bool,
     pub(crate) recommended_path: Option<halcyon_protocol::RecommendedBuildPath>,
     pub(crate) equipped_talent: Option<halcyon_protocol::EquippedTalent>,
+    pub(crate) active_talent_buff: Option<(u32, u16, u8)>,
+    pub(crate) active_talent_stat_deltas: Vec<(halcyon_sim::NativeItemStat, u8, f32)>,
+    pub(crate) next_talent_buff_seq: u32,
     pub(crate) aral_reorder_view: Option<aral::inventory::ProjectedSlots>,
     pub(crate) preamble: scene::Preamble,
     pub(crate) loading_roster_sent: bool,
@@ -88,11 +91,208 @@ pub(crate) fn authorize_talent_level(
     {
         return Some(level.get());
     }
-    room.unlock_all_talents.then_some(match selection {
-        TalentSelection::Slot0 | TalentSelection::Slot1 => 10,
-        TalentSelection::Slot2 => 5,
-        TalentSelection::NoTalent => 0,
-    })
+    room.unlock_all_talents.then_some(
+        if halcyon_data::hero_talent_slot_is_reversed(hero_type_id) {
+            match selection {
+                TalentSelection::Slot0 => 5,
+                TalentSelection::Slot1 | TalentSelection::Slot2 => 10,
+                TalentSelection::NoTalent => 0,
+            }
+        } else {
+            match selection {
+                TalentSelection::Slot0 | TalentSelection::Slot1 => 10,
+                TalentSelection::Slot2 => 5,
+                TalentSelection::NoTalent => 0,
+            }
+        },
+    )
+}
+
+fn selection_wire_slot(selection: halcyon_protocol::TalentSelection) -> Option<u8> {
+    match selection {
+        halcyon_protocol::TalentSelection::Slot0 => Some(0),
+        halcyon_protocol::TalentSelection::Slot1 => Some(1),
+        halcyon_protocol::TalentSelection::Slot2 => Some(2),
+        halcyon_protocol::TalentSelection::NoTalent => None,
+    }
+}
+
+/// Populate `HeroSpawnBody` (`0x03F3`) talent arrays (`597..705`) when talents are active.
+pub(crate) fn populate_hero_talents(
+    room: &Room,
+    entity: &halcyon_sim::Entity,
+    body: &mut halcyon_protocol::HeroSpawnBody,
+) {
+    use halcyon_protocol::TalentSelection;
+    if !room.talent_mode_enabled() || entity.kind != halcyon_sim::Kind::Hero {
+        return;
+    }
+    let Some(seat_idx) = room.world.entities.iter().position(|e| e.id == entity.id) else {
+        return;
+    };
+    let mut slots = Vec::with_capacity(3);
+    for (wire_slot, sel) in [
+        (0u8, TalentSelection::Slot0),
+        (1u8, TalentSelection::Slot1),
+        (2u8, TalentSelection::Slot2),
+    ] {
+        let Some(talent_id) =
+            halcyon_sim::World::hero_talent_id(entity.type_id, wire_slot, room.data.as_deref())
+        else {
+            return;
+        };
+        let level = authorize_talent_level(room, seat_idx, entity.type_id, sel).unwrap_or(0);
+        slots.push((
+            halcyon_data::talent_component_hash(talent_id),
+            u32::from(level),
+            level > 0,
+        ));
+    }
+    if !slots.iter().any(|s| s.2) {
+        return;
+    }
+    let equipped = room
+        .seats
+        .get(seat_idx)
+        .and_then(|s| s.equipped_talent)
+        .filter(|eq| eq.selection != TalentSelection::NoTalent && eq.level > 0)
+        .and_then(|eq| {
+            let wire_slot = selection_wire_slot(eq.selection)?;
+            let tid = halcyon_sim::World::hero_talent_id(
+                entity.type_id,
+                wire_slot,
+                room.data.as_deref(),
+            )?;
+            Some((
+                halcyon_data::talent_component_hash(tid),
+                u32::from(eq.level),
+            ))
+        });
+    body.set_talents(&slots, equipped);
+}
+
+/// Populate `TalentComponent` fields on an encoded `0x03F3` hero spawn frame when applicable.
+pub(crate) fn populate_hero_spawn(
+    room: &Room,
+    entity: &halcyon_sim::Entity,
+    decl: crate::Message,
+) -> crate::Message {
+    if entity.kind == halcyon_sim::Kind::Hero
+        && room.talent_mode_enabled()
+        && decl.is(crate::Opcode::HeroSpawn)
+        && let Ok(mut body) = halcyon_protocol::HeroSpawnBody::read_body(&decl.body)
+    {
+        populate_hero_talents(room, entity, &mut body);
+        return body.encode();
+    }
+    decl
+}
+
+fn collect_passive_stat_deltas(
+    bonus: halcyon_sim::TalentStatBonus,
+) -> Vec<(halcyon_sim::NativeItemStat, u8, f32)> {
+    use halcyon_sim::NativeItemStat;
+    [
+        (NativeItemStat::WeaponPower, 2, bonus.weapon_pct),
+        (NativeItemStat::WeaponPower, 1, bonus.weapon_flat),
+        (NativeItemStat::CrystalPower, 2, bonus.crystal_pct),
+        (NativeItemStat::CrystalPower, 1, bonus.crystal_flat),
+        (NativeItemStat::AttackSpeed, 1, bonus.attack_speed),
+        (NativeItemStat::Armor, 2, bonus.armor_pct),
+        (NativeItemStat::Armor, 1, bonus.armor_flat),
+        (NativeItemStat::Shield, 2, bonus.shield_pct),
+        (NativeItemStat::Shield, 1, bonus.shield_flat),
+        (NativeItemStat::MoveSpeedAmplifier, 2, bonus.move_speed_pct),
+        (NativeItemStat::MoveSpeedAmplifier, 1, bonus.move_speed_flat),
+        (NativeItemStat::CritChance, 1, bonus.crit_chance),
+        (NativeItemStat::CritDamage, 1, bonus.crit_damage),
+        (NativeItemStat::CooldownSpeed, 1, bonus.cooldown_accel),
+        (NativeItemStat::ArmorPierce, 1, bonus.armor_pierce),
+        (NativeItemStat::ShieldPierce, 1, bonus.shield_pierce),
+        (NativeItemStat::Energy, 1, bonus.max_resource_bonus),
+    ]
+    .into_iter()
+    .filter(|&(_, _, v)| v.is_finite() && v.abs() > 1e-4)
+    .collect()
+}
+
+/// Emit `0x0445` cancel + negated `0x041c` for prior talent, then `0x043f` + `0x041c` for new talent.
+pub(crate) fn apply_talent_wire_effects(
+    room: &mut Room,
+    seat: usize,
+    hero_type_id: u16,
+    wire_actor: u32,
+    selection: halcyon_protocol::TalentSelection,
+    level: u8,
+    out: &mut Vec<crate::Message>,
+) {
+    use halcyon_protocol::{
+        AttributeChange, BuffApplication, BuffChange, BuffMutation, TalentSelection,
+    };
+    if let Some((old_instance, _, _)) = room.seats[seat].active_talent_buff.take()
+        && let Ok(cancel) = (BuffMutation {
+            target: wire_actor,
+            instance: old_instance,
+            change: BuffChange::Cancel,
+            padding: &[],
+        })
+        .to_message()
+    {
+        out.push(cancel);
+    }
+    for (stat, layer, delta) in room.seats[seat].active_talent_stat_deltas.drain(..) {
+        out.push(
+            AttributeChange {
+                actor: wire_actor,
+                source: u32::MAX,
+                value: -delta,
+                index: stat as u8,
+                layer,
+                set_mode: 0,
+            }
+            .message(),
+        );
+    }
+    if selection == TalentSelection::NoTalent {
+        return;
+    }
+    let Some(nz_level) = std::num::NonZeroU8::new(level) else {
+        return;
+    };
+    let Some(wire_slot) = selection_wire_slot(selection) else {
+        return;
+    };
+    let talent_id =
+        halcyon_sim::World::hero_talent_id(hero_type_id, wire_slot, room.data.as_deref());
+    if let Some(def_id) = talent_id.and_then(halcyon_data::talent_buff_definition) {
+        let seq = room.seats[seat].next_talent_buff_seq.wrapping_add(1).max(1);
+        room.seats[seat].next_talent_buff_seq = seq;
+        let instance = 0x7000_0000 | ((seat as u32) << 16) | (seq & 0xffff);
+        if let Ok(msg) =
+            BuffApplication::talent_extended(wire_actor, instance, def_id, level).to_message()
+        {
+            out.push(msg);
+            room.seats[seat].active_talent_buff = Some((instance, def_id, level));
+        }
+    }
+    if let Some(tid) = talent_id {
+        let bonus = room.world.talent_passive_bonuses(tid, nz_level);
+        let deltas = collect_passive_stat_deltas(bonus);
+        for &(stat, layer, value) in &deltas {
+            out.push(
+                AttributeChange {
+                    actor: wire_actor,
+                    source: u32::MAX,
+                    value,
+                    index: stat as u8,
+                    layer,
+                    set_mode: 0,
+                }
+                .message(),
+            );
+        }
+        room.seats[seat].active_talent_stat_deltas = deltas;
+    }
 }
 
 pub(crate) struct Pick {
@@ -265,6 +465,13 @@ impl Room {
 
     pub(crate) fn allows_talents(&self) -> bool {
         self.known_queue != Some(KnownQueue::BlitzPvpPure)
+    }
+
+    pub(crate) fn talent_mode_enabled(&self) -> bool {
+        self.allows_talents()
+            && (fold_blitz::is_blitz(self.known_queue)
+                || self.legacy_aral()
+                || self.known_queue == Some(KnownQueue::BattleRoyaleBotsSolo))
     }
 
     pub(crate) fn is_practice_or_tutorial(&self) -> bool {

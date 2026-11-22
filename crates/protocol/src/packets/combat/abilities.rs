@@ -271,6 +271,10 @@ pub struct RequestTargetAbilityBody {
 }
 fixed_packet!(RequestTargetAbilityBody, Opcode::RequestTargetAbility, 5);
 
+/// Highest valid client projectile factory index (`238` code entries: `0..=237`).
+/// Android `0xc84924` jumps via `[0x2aed728 + operand * 8]` without bounds checking.
+pub const MAX_PROJECTILE_DEF_IDX: u16 = 237;
+
 #[derive(Debug, PartialEq)]
 pub struct ProjectileFire<'a, const N: usize, const S: usize> {
     pub projectile: u32,

@@ -833,6 +833,17 @@ impl Room {
                 if let Ok(msg) = cleared.message() {
                     out.push(msg);
                 }
+                if let Some(hero_type_id) = self.world.entities.get(i).map(|e| e.type_id) {
+                    crate::room::apply_talent_wire_effects(
+                        self,
+                        i,
+                        hero_type_id,
+                        wire_actor,
+                        halcyon_protocol::TalentSelection::NoTalent,
+                        0,
+                        &mut out,
+                    );
+                }
                 if matches!(self.phase, RoomPhase::Loading | RoomPhase::Running) {
                     let shared = crate::transport::TeamBatch::new(out.clone());
                     for (j, other) in self.seats.iter().enumerate() {

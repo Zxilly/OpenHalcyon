@@ -42,9 +42,9 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Opti
     }
     if is_managed(room.known_queue) {
         let view_team = (!initial).then_some(team);
-        append_opening(room, view_team, true, &mut out);
+        let declared = append_opening(room, view_team, true, &mut out);
         for e in &room.world.entities {
-            if e.hp > 0.0 && room.world.visible(team, e) {
+            if e.hp > 0.0 && declared.contains(&e.id) && room.world.visible(team, e) {
                 room.visible[usize::from(team)].insert(e.id);
                 if uses_visibility_toggle(team, e) {
                     out.push(actor_visibility_message(e.id, team, true));
@@ -68,13 +68,16 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Opti
             if !show {
                 continue;
             }
+            let mut declared = false;
             if let Some(msg) = aral::spawn::structure(&room.world, e) {
                 out.push(msg);
+                declared = true;
             } else if e.kind == Kind::Hero {
                 let Some(slot) = point_move::aral_slot(e) else {
                     continue;
                 };
                 out.push(hero_spawn(room, e, slot, true));
+                declared = true;
                 if initial {
                     native_cooldown::opening(&mut out, e, halcyon_protocol::ce::NativeMode::Aral);
                 }
@@ -83,8 +86,9 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Opti
                 && let Some(msg) = entity_spawn(slot, e)
             {
                 out.push(msg);
+                declared = true;
             }
-            if visible {
+            if visible && declared {
                 room.visible[usize::from(team)].insert(e.id);
                 if uses_visibility_toggle(team, e) {
                     out.push(actor_visibility_message(e.id, team, true));
@@ -374,6 +378,7 @@ fn hero_spawn(room: &Room, entity: &Entity, slot: u8, solo: bool) -> Message {
     let mut body =
         HeroSpawnBody::read_body(&decl.body).expect("full_spawn produces 750B HeroSpawn");
     body.slot = slot;
+    crate::room::populate_hero_talents(room, entity, &mut body);
     body.encode()
 }
 
@@ -383,8 +388,9 @@ fn append_opening_with_slot(
     solo: bool,
     batch: &mut Batch,
     mut alloc_dynamic: impl FnMut(u32) -> Option<u8>,
-) {
+) -> std::collections::HashSet<u32> {
     let blitz = is_blitz(room.known_queue);
+    let mut declared = std::collections::HashSet::new();
     batch.extend(scenery(blitz));
     batch.extend(shopkeeper_opening_buffs());
     for e in &room.world.entities {
@@ -393,11 +399,13 @@ fn append_opening_with_slot(
         }
         if let Some(structure) = structure_spawn(&room.world, e) {
             batch.push(structure);
+            declared.insert(e.id);
             continue;
         }
         if e.kind == Kind::Hero {
             if let Some(slot) = hero_slot(e) {
                 batch.push(hero_spawn(room, e, slot, solo));
+                declared.insert(e.id);
                 messages::append_inventory(batch, &room.world, e);
             }
             continue;
@@ -406,6 +414,7 @@ fn append_opening_with_slot(
             && let Some(msg) = entity_spawn(slot, e)
         {
             batch.push(msg);
+            declared.insert(e.id);
         }
     }
     if blitz {
@@ -415,10 +424,17 @@ fn append_opening_with_slot(
     } else if is_halcyon_fold(room.known_queue) {
         batch.extend(scene::mode_variables::Opening::HalcyonFold.messages());
     }
+    declared
 }
 
 /// Appends opening declarations into `room.solo_slots` for connected solo and PvP peers.
-pub(crate) fn append_opening(room: &mut Room, team: Option<u8>, solo: bool, batch: &mut Batch) {
+/// Returns the set of entity IDs whose `0x03F2`/`0x03F3` spawn frame was emitted into `batch`.
+pub(crate) fn append_opening(
+    room: &mut Room,
+    team: Option<u8>,
+    solo: bool,
+    batch: &mut Batch,
+) -> std::collections::HashSet<u32> {
     let mut allocated = Vec::new();
     for i in 0..room.world.entities.len() {
         let e = &room.world.entities[i];
@@ -435,7 +451,7 @@ pub(crate) fn append_opening(room: &mut Room, team: Option<u8>, solo: bool, batc
         allocated
             .iter()
             .find_map(|&(eid, slot)| (eid == id).then_some(slot))
-    });
+    })
 }
 
 /// Read-only opening snapshot variant used by observers and read-only view callers.
@@ -446,7 +462,7 @@ pub(crate) fn append_opening_snapshot(
     batch: &mut Batch,
 ) {
     let mut next_fallback = FIRST_DYNAMIC_SLOT;
-    append_opening_with_slot(room, team, solo, batch, |id| {
+    let _ = append_opening_with_slot(room, team, solo, batch, |id| {
         room.solo_slots.assigned_dynamic(id).or_else(|| {
             while next_fallback < ACTOR_SLOT_LIMIT {
                 let candidate = next_fallback;

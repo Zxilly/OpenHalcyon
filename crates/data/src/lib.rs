@@ -25,12 +25,17 @@ pub use native_maps::{
 };
 pub use navmesh::{NavMesh, NavMeshError, RouteSearch};
 pub mod skins;
+mod talent_buffs;
 mod unit_rewards;
 pub use difficulty::{BotDifficulty, BotDifficultyExt, bot_difficulty_rules_digest};
 pub use entity_template::EntityTemplate;
 pub use extra::ExtraData;
 pub use halcyon_types::TalentLevels;
 pub use halcyon_types::ce::{KnownQueue, NativeMode};
+pub use talent_buffs::{
+    hero_talent_slot_is_reversed, talent_buff_by_name, talent_buff_definition, talent_buff_name,
+    talent_component_hash,
+};
 pub use unit_rewards::SoloLaneRewards;
 
 /// Matchmaking ID observed in the iOS-era ARAL requests.

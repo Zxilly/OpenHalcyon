@@ -317,7 +317,7 @@ pub(crate) struct ActiveTalentState {
 
 /// Net stat adjustments contributed by an equipped talent at a given level.
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct TalentStatBonus {
+pub struct TalentStatBonus {
     pub weapon_pct: f32,
     pub weapon_flat: f32,
     pub crystal_pct: f32,

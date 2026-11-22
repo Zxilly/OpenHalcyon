@@ -31,13 +31,6 @@ pub(super) const fn pfx_key(label: &str) -> u32 {
     fnv1a_32(label)
 }
 
-/// Deterministic non-zero buff definition identifier derived from an FNV-1a label.
-pub(super) const fn buff_def(label: &str) -> u16 {
-    let h = fnv1a_32(label);
-    let folded = ((h ^ (h >> 16)) & 0x7fff) as u16;
-    if folded == 0 { 1 } else { folded }
-}
-
 /// Emit `0x040f` `FireDirectedProjectile` with unit direction + speed.
 pub(super) fn fire_directed(
     projectile: u32,
@@ -48,6 +41,9 @@ pub(super) fn fire_directed(
     aim: Position,
     speed: f32,
 ) -> Option<Message> {
+    if operand > halcyon_protocol::MAX_PROJECTILE_DEF_IDX {
+        return None;
+    }
     let dx = aim.x - origin.x;
     let dz = aim.y - origin.y;
     let planar = dx.hypot(dz);
@@ -86,6 +82,9 @@ pub(super) fn fire_point(
     point: Position,
     radius: f32,
 ) -> Option<Message> {
+    if operand > halcyon_protocol::MAX_PROJECTILE_DEF_IDX {
+        return None;
+    }
     ProjectileAction::FirePoint(ProjectileFire {
         projectile,
         profile_word,
@@ -106,6 +105,9 @@ pub(super) fn fire_tracked(
     target_slot: u8,
     speed: f32,
 ) -> Option<Message> {
+    if operand > halcyon_protocol::MAX_PROJECTILE_DEF_IDX {
+        return None;
+    }
     ProjectileAction::FireTracked(ProjectileFire {
         projectile,
         profile_word,
@@ -152,21 +154,13 @@ pub(super) fn play_pfx(
 }
 
 /// Emit `0x0421` `CreateZoneOfControl`.
-pub(super) fn zone_create(
-    id: u32,
-    source: u32,
-    anchor: u32,
-    radius: f32,
-    duration_sec: f32,
-    kind_tag: u32,
-    self_anchored: bool,
-) -> Option<Message> {
+pub(super) fn zone_create(id: u32, source: u32, radius: f32, facing_rad: f32) -> Option<Message> {
     ZoneAction::Create {
         id,
         source,
-        anchor,
-        parameters: [radius.to_bits(), duration_sec.to_bits(), kind_tag],
-        flag: u8::from(self_anchored),
+        anchor: source,
+        parameters: [radius.to_bits(), (-1.0_f32).to_bits(), facing_rad.to_bits()],
+        flag: 1,
         suffix: &[],
     }
     .to_message()
@@ -228,7 +222,7 @@ pub(super) fn apply_buff(
     target: u32,
     source: u32,
     instance: u32,
-    definition: u16,
+    definition: BuffDefinition,
     seconds: f32,
 ) -> Option<Message> {
     BuffApplication {
@@ -237,7 +231,7 @@ pub(super) fn apply_buff(
             source,
             duration_bits: duration_bits(seconds),
             instance,
-            definition,
+            definition: definition.as_raw(),
         },
         extras: None,
         suffix: &[],

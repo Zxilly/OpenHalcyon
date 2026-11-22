@@ -91,8 +91,21 @@ pub struct HeroSpawnBody {
     pub xp_required: f32,
     /// Alternate stat table selector mask (`326..330`, `0x146`); must stay `0` for standard stats.
     pub alt_stat_mask: u32,
-    /// Unverified/reserved interval (`330..705`).
-    pub reserved_330: [u8; 375],
+    /// Unverified/reserved interval (`330..597`).
+    pub reserved_330: [u8; 267],
+    /// Number of populated talent slots (`597..601`, `0x255`, little-endian on wire).
+    #[brw(little)]
+    pub talent_count: u32,
+    /// `lookup2(0x12345678)` hashes of `"*<TalentId>*"` (`601..633`, `0x259`).
+    pub talent_hashes: [u32; 8],
+    /// Per-slot talent levels (`633..665`, `0x279`).
+    pub talent_levels: [u32; 8],
+    /// Per-slot unlock flags (`665..697`, `0x299`, `1` when unlocked).
+    pub talent_unlocked: [u32; 8],
+    /// Currently equipped talent `"*<TalentId>*"` hash, or `0` (`697..701`, `0x2b9`).
+    pub equipped_talent_hash: u32,
+    /// Currently equipped talent level, or `0` (`701..705`, `0x2bd`).
+    pub equipped_talent_level: u32,
     /// Active declaration flag (`705..709`, `0x2c1`, `1` on initialized hero spawns).
     pub active_flag: u32,
     /// Solo selector (`709..713`, `0x2c5`: `u32::MAX` for human, `team` for bot).
@@ -149,7 +162,13 @@ impl Default for HeroSpawnBody {
             xp: 0.0,
             xp_required: 0.0,
             alt_stat_mask: 0,
-            reserved_330: [0; 375],
+            reserved_330: [0; 267],
+            talent_count: 0,
+            talent_hashes: [0; 8],
+            talent_levels: [0; 8],
+            talent_unlocked: [0; 8],
+            equipped_talent_hash: 0,
+            equipped_talent_level: 0,
             active_flag: 0,
             selector: 0,
             visibility_required: [0; 8],
@@ -278,6 +297,29 @@ impl HeroSpawnBody {
             if let Some(entry) = self.visibility_mask.get_mut(usize::from(sim_team) + 1) {
                 *entry = EntitySpawnBody::VISIBILITY_ACTIVE_MASK;
             }
+        }
+    }
+}
+
+impl HeroSpawnBody {
+    /// Populate the hero's `TalentComponent` declaration arrays (`597..705`).
+    pub fn set_talents(&mut self, slots: &[(u32, u32, bool)], equipped: Option<(u32, u32)>) {
+        self.talent_hashes = [0; 8];
+        self.talent_levels = [0; 8];
+        self.talent_unlocked = [0; 8];
+        let count = slots.len().min(8);
+        self.talent_count = count as u32;
+        for (idx, &(hash, level, unlocked)) in slots.iter().take(count).enumerate() {
+            self.talent_hashes[idx] = hash;
+            self.talent_levels[idx] = level;
+            self.talent_unlocked[idx] = u32::from(unlocked);
+        }
+        if let Some((hash, level)) = equipped {
+            self.equipped_talent_hash = hash;
+            self.equipped_talent_level = level;
+        } else {
+            self.equipped_talent_hash = 0;
+            self.equipped_talent_level = 0;
         }
     }
 }
@@ -418,6 +460,60 @@ mod tests {
         assert_eq!(late_bot.selector, 1);
         assert_eq!(late_bot.word741, u32::MAX);
         assert_eq!(late_bot.visibility_required, [0; 8]);
+        assert_eq!(late_bot.visibility_required, [0; 8]);
         assert_eq!(late_bot.visibility_mask, [0; 8]);
+    }
+
+    #[test]
+    fn talent_component_matches_official_0x03f3_captures() {
+        let mut amael = HeroSpawnBody::new(925, 0x4260_123e, 0x039d, 1, 0);
+        amael.set_talents(
+            &[
+                (0x1e33_04fc, 10, true),
+                (0x9486_85f5, 10, true),
+                (0x6c37_1076, 5, true),
+            ],
+            None,
+        );
+        let amael_wire = amael.to_vec();
+        let expected_amael_597_705 = [
+            0x03, 0x00, 0x00, 0x00, // talent_count = 3 (LE)
+            0x1e, 0x33, 0x04, 0xfc, // *Talent_Amael_TalentA*
+            0x94, 0x86, 0x85, 0xf5, // *Talent_Amael_TalentB*
+            0x6c, 0x37, 0x10, 0x76, // *Talent_Amael_TalentC*
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // slots 3..7
+            0x00, 0x00, 0x00, 0x0a, // lvl 10
+            0x00, 0x00, 0x00, 0x0a, // lvl 10
+            0x00, 0x00, 0x00, 0x05, // lvl 5
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // slots 3..7
+            0x00, 0x00, 0x00, 0x01, // unlocked 1
+            0x00, 0x00, 0x00, 0x01, // unlocked 1
+            0x00, 0x00, 0x00, 0x01, // unlocked 1
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // slots 3..7
+            0, 0, 0, 0, // equipped_talent_hash
+            0, 0, 0, 0, // equipped_talent_level
+        ];
+        assert_eq!(&amael_wire[597..705], &expected_amael_597_705);
+
+        let mut idris = HeroSpawnBody::new(273, 0x3869_d74a, 0x0100, 2, 1);
+        idris.set_talents(
+            &[
+                (0xd652_0ef8, 1, true),
+                (0xed98_45f9, 1, true),
+                (0x2c76_5a5e, 1, true),
+            ],
+            Some((0xd652_0ef8, 5)),
+        );
+        let idris_wire = idris.to_vec();
+        let decoded = HeroSpawnBody::read_body(&idris_wire).unwrap();
+        assert_eq!(decoded.talent_count, 3);
+        assert_eq!(
+            decoded.talent_hashes[..3],
+            [0xd652_0ef8, 0xed98_45f9, 0x2c76_5a5e]
+        );
+        assert_eq!(decoded.talent_levels[..3], [1, 1, 1]);
+        assert_eq!(decoded.talent_unlocked[..3], [1, 1, 1]);
+        assert_eq!(decoded.equipped_talent_hash, 0xd652_0ef8);
+        assert_eq!(decoded.equipped_talent_level, 5);
     }
 }

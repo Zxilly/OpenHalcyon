@@ -6,4 +6,7 @@ pub(crate) mod state;
 mod tick;
 pub(crate) mod tick_latency;
 
-pub(crate) use state::{Combat, FederationOrigin, Peer, Pick, Room, Seat, authorize_talent_level};
+pub(crate) use state::{
+    Combat, FederationOrigin, Peer, Pick, Room, Seat, apply_talent_wire_effects,
+    authorize_talent_level, populate_hero_spawn, populate_hero_talents,
+};

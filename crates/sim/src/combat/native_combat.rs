@@ -84,20 +84,49 @@ pub(crate) struct LongShot {
     pub cooldown: f32,
 }
 impl crate::Room<'_> {
-    /// Resolve the published talent identifier for `(type_id, wire_slot)` where `0 => Rare`,
-    /// `1 => Epic`, `2 => Legendary`.
+    /// Resolve the published talent identifier for `(type_id, wire_slot)`.
+    ///
+    /// Standard heroes map `0 => Rare, 1 => Epic, 2 => Legendary`; Idris (`273`)
+    /// uses the reversed client CFF0 slot order `0 => Legendary, 1 => Epic, 2 => Rare`.
     pub fn hero_talent_id(
         type_id: u16,
         wire_slot: u8,
         data: Option<&GameData>,
     ) -> Option<&'static str> {
-        let rarity = match wire_slot {
-            0 => crate::heroes::talents::TalentRarity::Rare,
-            1 => crate::heroes::talents::TalentRarity::Epic,
-            2 => crate::heroes::talents::TalentRarity::Legendary,
-            _ => return None,
+        let rarity = if halcyon_data::hero_talent_slot_is_reversed(type_id) {
+            match wire_slot {
+                0 => crate::heroes::talents::TalentRarity::Legendary,
+                1 => crate::heroes::talents::TalentRarity::Epic,
+                2 => crate::heroes::talents::TalentRarity::Rare,
+                _ => return None,
+            }
+        } else {
+            match wire_slot {
+                0 => crate::heroes::talents::TalentRarity::Rare,
+                1 => crate::heroes::talents::TalentRarity::Epic,
+                2 => crate::heroes::talents::TalentRarity::Legendary,
+                _ => return None,
+            }
         };
         crate::heroes::talents::find_hero_talent_by_rarity(type_id, rarity, data)
+    }
+
+    /// Compute net passive stat adjustments for `(talent_id, level)` from `sim`'s talent model.
+    pub fn talent_passive_bonuses(
+        &self,
+        talent_id: &str,
+        level: std::num::NonZeroU8,
+    ) -> crate::TalentStatBonus {
+        let active = crate::heroes::talents::ActiveTalentState {
+            id: talent_id.to_string(),
+            level,
+        };
+        crate::heroes::talents::talent_passive_stats(
+            &active,
+            0.0,
+            0.0,
+            self.abilities.hero_kits.as_ref().map(|k| &k.talents),
+        )
     }
 
     /// Applies a trusted seat's already authenticated, named talent. Numeric wire slots
@@ -933,6 +962,34 @@ mod tests {
         assert!(hits.iter().all(|hit| (hit - expected).abs() < 0.001));
         assert!(
             (crate::heroes::native::chakram::stamina(&w.entities[0], w.tick) - 94.).abs() < 0.01
+        );
+    }
+
+    #[test]
+    fn hero_talent_id_handles_idris_reversed_slots_and_standard_heroes() {
+        assert_eq!(
+            World::hero_talent_id(EntityTemplate::Idris.as_raw(), 0, None),
+            Some("Talent_Idris_ShimmerHeal")
+        );
+        assert_eq!(
+            World::hero_talent_id(EntityTemplate::Idris.as_raw(), 1, None),
+            Some("Talent_Idris_ChaChaChakram")
+        );
+        assert_eq!(
+            World::hero_talent_id(EntityTemplate::Idris.as_raw(), 2, None),
+            Some("Talent_Idris_PathOfTheSeeker")
+        );
+        assert_eq!(
+            World::hero_talent_id(EntityTemplate::Amael.as_raw(), 0, None),
+            Some("Talent_Amael_TalentA")
+        );
+        assert_eq!(
+            World::hero_talent_id(EntityTemplate::Amael.as_raw(), 1, None),
+            Some("Talent_Amael_TalentB")
+        );
+        assert_eq!(
+            World::hero_talent_id(EntityTemplate::Amael.as_raw(), 2, None),
+            Some("Talent_Amael_TalentC")
         );
     }
 }

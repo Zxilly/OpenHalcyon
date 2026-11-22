@@ -11,14 +11,14 @@ mod zones_orbits;
 pub(crate) use abilities::RequestEquipTalentWire;
 pub use abilities::{
     CancelAbilityBody, ClearAbilityOverrideBody, CooldownMode, EquippedTalent, GrantAbilityBody,
-    InitCooldownBody, InitCooldownPayload, ModifyAbilityChargesBody, ModifyCooldownBody,
-    OverrideAbilityBody, PlayPfxAtLocation, PlayPointAbilityBody, PlayTargetAbilityBody,
-    ProjectileAction, ProjectileFire, RequestCancelAbilityBody, RequestPointAbilityBody,
-    RequestTargetAbilityBody, RequestUpgradeAbilityBody, TalentSelection,
+    InitCooldownBody, InitCooldownPayload, MAX_PROJECTILE_DEF_IDX, ModifyAbilityChargesBody,
+    ModifyCooldownBody, OverrideAbilityBody, PlayPfxAtLocation, PlayPointAbilityBody,
+    PlayTargetAbilityBody, ProjectileAction, ProjectileFire, RequestCancelAbilityBody,
+    RequestPointAbilityBody, RequestTargetAbilityBody, RequestUpgradeAbilityBody, TalentSelection,
 };
 pub use buffs::{
     BuffApplication, BuffChange, BuffDefinition, BuffExtras, BuffMutation, BuffPrefix, BuffStack,
-    DecrementBuffStackBody,
+    DecrementBuffStackBody, MAX_KINDRED_BUFF_DEF_ID,
 };
 pub use impacts::{
     ActorAttributeBody, ActorFlagChange, ActorFlags, AttributeChange, DeathBody, EntityStatBody,

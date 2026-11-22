@@ -6,9 +6,10 @@ use crate::{Opcode, Peer, RoomPhase, Rooms};
 use halcyon_protocol::ce::KnownQueue;
 use halcyon_protocol::{
     ActorBounceBody, AttributeChange, ClearAbilityOverrideBody, CooldownMode, Fields, FlyoutText,
-    ForcedMoveMode, ModifyAbilityChargesBody, ModifyCooldownBody, OverrideAbilityBody,
-    PlayPointAbilityBody, PlayTargetAbilityBody, RequestPointAbilityBody, RequestTargetAbilityBody,
-    RequestUpgradeAbilityBody, TeleportToBody,
+    ForcedMoveMode, MAX_KINDRED_BUFF_DEF_ID, MAX_PROJECTILE_DEF_IDX, ModifyAbilityChargesBody,
+    ModifyCooldownBody, OverrideAbilityBody, PlayPointAbilityBody, PlayTargetAbilityBody,
+    ProjectileAction, RequestPointAbilityBody, RequestTargetAbilityBody, RequestUpgradeAbilityBody,
+    TeleportToBody, ZoneAction,
 };
 use halcyon_sim::{AbilitySlot, CastTarget, Event, ImpactEffect, Position};
 use halcyon_types::MatchHost;
@@ -89,11 +90,15 @@ fn setup_5v5_room_with_two_peers(
             visible.insert(ally_id);
             visible.insert(enemy_id);
         }
-        let decl0 = messages::spawn(&room.world.entities[0], &room.picks, None);
-        let decl1 = messages::spawn(&room.world.entities[1], &room.picks, None);
-        let decl5 = messages::spawn(&room.world.entities[5], &room.picks, None);
+        let mut decls = Vec::with_capacity(3);
+        for idx in [0usize, 1, 5] {
+            let raw = messages::spawn(&room.world.entities[idx], &room.picks, None);
+            let mut body = halcyon_protocol::HeroSpawnBody::read_body(&raw.body).unwrap();
+            body.slot = 16 + idx as u8;
+            decls.push(body.encode());
+        }
         for view in &mut room.scene_views {
-            view.declarations(&[decl0.clone(), decl1.clone(), decl5.clone()]);
+            view.declarations(&decls);
         }
     }
     (shared, rx0, rx1, rx5)
@@ -429,6 +434,68 @@ async fn all_57_playable_heroes_emit_authentic_typed_wire_packets_for_abc() {
                     }),
                     "{hero_name} {slot:?} missing OverrideAbility recast open"
                 );
+            }
+            for m in &caster_msgs {
+                match m.known_opcode() {
+                    Some(Opcode::ApplyBuffCompact | Opcode::ApplyBuffExtended) => {
+                        let Fields::BuffApplication(buff) =
+                            m.fields().expect("valid BuffApplication")
+                        else {
+                            panic!("{hero_name} {slot:?} failed to decode BuffApplication");
+                        };
+                        assert!(
+                            buff.prefix.definition <= MAX_KINDRED_BUFF_DEF_ID,
+                            "{hero_name} {slot:?} emitted out-of-bounds buff def {}",
+                            buff.prefix.definition
+                        );
+                    }
+                    Some(
+                        op @ (Opcode::FireProjectile
+                        | Opcode::FirePointProjectile
+                        | Opcode::FireDirectedProjectile),
+                    ) => {
+                        let op_idx = match ProjectileAction::read_body(op, &m.body)
+                            .expect("valid ProjectileFire")
+                        {
+                            ProjectileAction::FireTracked(f) => f.operand,
+                            ProjectileAction::FirePoint(f) => f.operand,
+                            ProjectileAction::FireDirected(f) => f.operand,
+                            ProjectileAction::Detonate { .. } => continue,
+                        };
+                        assert!(
+                            op_idx <= MAX_PROJECTILE_DEF_IDX,
+                            "{hero_name} {slot:?} emitted out-of-bounds projectile def {op_idx}"
+                        );
+                    }
+                    Some(Opcode::OverrideAbility) => {
+                        let (body, _) =
+                            OverrideAbilityBody::read_with_padding(&m.body).expect("valid 0x041A");
+                        assert_eq!(body.flag, 0, "{hero_name} {slot:?} 0x041A flag must be 0");
+                    }
+                    Some(Opcode::CreateZoneOfControl) => {
+                        let Some(ZoneAction::Create {
+                            source,
+                            anchor,
+                            parameters,
+                            flag,
+                            ..
+                        }) = m.zone_action()
+                        else {
+                            continue;
+                        };
+                        assert_eq!(flag, 1, "{hero_name} {slot:?} 0x0421 flag must be 1");
+                        assert_eq!(
+                            anchor, source,
+                            "{hero_name} {slot:?} 0x0421 anchor mismatch"
+                        );
+                        assert_eq!(
+                            parameters[1],
+                            (-1.0_f32).to_bits(),
+                            "{hero_name} {slot:?} 0x0421 cone angle must be -1.0"
+                        );
+                    }
+                    _ => {}
+                }
             }
         }
     }
@@ -810,4 +877,57 @@ async fn malene_dual_form_grace_resets_recasts_and_buff_timeouts_emit_typed_fram
         ActorBounceBody::read_with_padding(&m.body)
             .is_ok_and(|(b, _)| b.actor == 1505 && b.height > 0.0)
     }));
+}
+
+#[tokio::test]
+async fn unknown_witness_viewer_does_not_receive_projectiles_or_zones() {
+    // Ringo (243) firing A (projectile) and Celeste (285) firing A (zone) when seat 1 has NOT declared caster 1500.
+    for (type_id, slot, target) in [
+        (
+            243u16,
+            AbilitySlot::A,
+            CastTarget::Point(Position { x: 14.0, y: 0.0 }),
+        ),
+        (
+            285u16,
+            AbilitySlot::A,
+            CastTarget::Point(Position { x: 14.0, y: 0.0 }),
+        ),
+    ] {
+        let (shared, mut rx0, mut rx1, _rx5) = setup_5v5_room_with_two_peers(type_id, 244, 243);
+        {
+            let mut room = shared.lock().unwrap();
+            let cid = room.world.entities[0].id;
+            room.world.entities[0].ability_ranks[0] = 1;
+            // Wipe witness seat 1's scene view so it does not know caster 1500.
+            room.scene_views[1] = crate::replication::slots::tower_aggro::View::default();
+            catalog::publish_event(
+                &mut room,
+                &Event::Cast {
+                    source: cid,
+                    slot,
+                    target,
+                },
+            );
+        }
+        let caster_msgs = drain_deliveries(&mut rx0);
+        let witness_msgs = drain_deliveries(&mut rx1);
+        assert!(
+            !caster_msgs.is_empty(),
+            "known caster view should receive its wire batch for {type_id}"
+        );
+        assert!(
+            !witness_msgs.iter().any(|m| matches!(
+                m.known_opcode(),
+                Some(
+                    Opcode::FireProjectile
+                        | Opcode::FirePointProjectile
+                        | Opcode::FireDirectedProjectile
+                        | Opcode::CreateZoneOfControl
+                        | Opcode::CreateRectZoneOfControl
+                )
+            )),
+            "unknown witness view for {type_id} received unsafe projectile/zone packet"
+        );
+    }
 }
