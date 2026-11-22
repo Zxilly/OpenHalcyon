@@ -2508,22 +2508,6 @@ impl Room<'_> {
             amount *= mult.clamp(0.0, 2.0);
         }
 
-        // Adagio Arcane Renewal: any damage to enemy burning with Arcane Fire restores energy to Adagio.
-        if self.hero_kit_enabled()
-            && let Some(mark) = self
-                .entities
-                .hero_kit(target_idx)
-                .and_then(|k| k.marks.get(&marks::ARCANE_FIRE).copied())
-            && self.tick < mark.until
-            && let Some(adagio_idx) = self.index(mark.source_id)
-            && adagio_idx != target_idx
-            && self.entities[adagio_idx].type_id == 244
-        {
-            let mut v = self.entities.vitals(adagio_idx);
-            v.energy = (v.energy + amount * 0.35).min(v.max_energy);
-            self.entities.set_vitals(adagio_idx, v);
-        }
-
         // Churnwalker Futility of Life: heal Churnwalker & share damage with other tethered enemies.
         if self.hero_kit_enabled()
             && let Some(cw_id) = self

@@ -24,14 +24,6 @@ use crate::{Kind, Position, TICK_HZ};
 // 1. Adagio (tid=244) - bespoke A/B/C; adds Arcane Renewal perk
 // ============================================================================
 
-fn adagio_on_ability_hit(ctx: &mut HeroKitContext<'_, '_>, target_idx: usize, dmg: f32) {
-    if ctx.mark_stacks(target_idx, marks::ARCANE_FIRE) > 0 {
-        let mut v = ctx.room.entities.vitals(ctx.caster);
-        v.energy = (v.energy + dmg * 0.35).min(v.max_energy);
-        ctx.room.entities.set_vitals(ctx.caster, v);
-    }
-}
-
 fn adagio_a_cast(
     ctx: &mut HeroKitContext<'_, '_>,
     slot: AbilitySlot,
@@ -178,7 +170,7 @@ fn adagio_c_cast(
 
 pub(super) static ADAGIO: HeroKitSpec = HeroKitSpec::new(
     T::Adagio,
-    HeroicPerkSpec::new("Arcane Renewal").on_ability_dmg(adagio_on_ability_hit),
+    HeroicPerkSpec::new("Arcane Renewal"),
     slot(T::Adagio, S::A, CastTargeting::TargetAllyOrSelf)
         .with_range(ValueSpec::var("Range", [7.5; 5]))
         .with_cost(ValueSpec::var(

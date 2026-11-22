@@ -463,6 +463,7 @@ impl Room<'_> {
         if let Some(respawn) = armory_respawn {
             self.entities.set_respawn(i, respawn);
         }
+        self.restore_arcane_renewal(i, amount);
         ctx.hp_loss = amount;
         crate::items::passives::on_damage_landed(self, ctx, events);
         self.on_5v5_damage(src, id, events);

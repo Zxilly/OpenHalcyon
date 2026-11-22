@@ -62,6 +62,7 @@ fn overlapping_bulwark_and_fire_match_baseline() {
             .unwrap();
     }
     let mut trace = Sha256::new();
+    let mut events_only = Sha256::new();
     let mut casts = 0;
     for tick in 1..=150 {
         if tick == 20 || tick == 60 {
@@ -80,12 +81,20 @@ fn overlapping_bulwark_and_fire_match_baseline() {
             .filter(|event| matches!(event, Event::Combat(CombatEvent::Cast { .. })))
             .count();
         serde_json::to_writer(&mut trace, &events).unwrap();
+        serde_json::to_writer(&mut events_only, &events).unwrap();
         trace.update(world.state_digest().as_bytes());
     }
     assert_eq!(casts, 4);
+    assert_eq!(
+        format!("{:x}", events_only.finalize()),
+        "8b16db2bdc718af4d67ab0260b305e765b69298c60238e56f9dfad036d0730b4"
+    );
+    // Arcane Renewal changes these casters' energy while preserving the event stream.
+    assert!((world.entities.energy(1) - 468.1812).abs() < 0.001);
+    assert!((world.entities.energy(3) - 473.97064).abs() < 0.001);
     let actual = format!("{:x}", trace.finalize());
     assert_eq!(
         actual,
-        "3439a8fc70ff48cdbb44b18d3a7258cf5997a56f667e03a24b588cd209411532"
+        "8edad8862372ca3c7462a6c01e6f27b028038eee7f9d2fd7bd5f7cafd4952d86"
     );
 }

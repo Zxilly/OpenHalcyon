@@ -7,8 +7,8 @@ use crate::Room;
 use crate::TICK_HZ;
 use crate::combat::native_combat::{Damage, ranks};
 use crate::ecs::score::DamageSchool;
-use halcyon_data::GameData;
 use halcyon_data::{AbilityParameter as P, DamageOperand};
+use halcyon_data::{EntityTemplate, GameData};
 use serde::Serialize;
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct Rules {
@@ -86,6 +86,38 @@ impl Room<'_> {
             .spells::<Pulse>()
             .any(|p| !p.heal && p.target == target && p.src == caster && self.tick < p.end)
     }
+    pub(crate) fn restore_arcane_renewal(&mut self, target: usize, damage: f32) {
+        let target_id = self.entities[target].id;
+        let tick = self.tick;
+        let mut sources: Vec<_> = self
+            .entities
+            .spells::<Pulse>()
+            .filter_map(|pulse| {
+                (!pulse.heal && pulse.target == target_id && tick <= pulse.end).then_some(pulse.src)
+            })
+            .collect();
+        if let Some(mark) = self
+            .entities
+            .hero_kit(target)
+            .and_then(|kit| kit.marks.get(&crate::heroes::engine::marks::ARCANE_FIRE))
+            && tick < mark.until
+            && !sources.contains(&mark.source_id)
+        {
+            sources.push(mark.source_id);
+        }
+        for source in sources {
+            if let Some(caster) = self.index(source)
+                && self.entities[caster].type_id == EntityTemplate::Adagio.as_raw()
+            {
+                let vitals = self.entities.vitals(caster);
+                self.entities.set_energy(
+                    caster,
+                    (vitals.energy + damage * 0.25).min(vitals.max_energy),
+                );
+            }
+        }
+    }
+
     pub(crate) fn gift_of_fire(&mut self, i: usize, j: usize, r: usize, events: &mut Vec<Event>) {
         let a = self.abilities.fire.as_ref().unwrap();
         let bonus_hp = self.entities.bonus_hp(i);
@@ -200,6 +232,59 @@ mod tests {
     use super::*;
     use crate::Position;
     use crate::World;
+    #[test]
+    fn arcane_renewal_restores_a_quarter_of_damage_once() {
+        use crate::heroes::engine::{HeroKitContext, MarkInstance, marks};
+
+        let data = GameData::builtin();
+        for native in [false, true] {
+            let mut world = World::from_data(12, 2, data).unwrap();
+            world.assign_teams(&[0, 1]).unwrap();
+            world.enable_builtin_hero_kits();
+            world.select_hero(0, "Adagio", data).unwrap();
+            world.entities.set_energy(0, 50.);
+            world.entities[1].stats.shield = 0.;
+            let source = world.entities[0].id;
+            let target = world.entities[1].id;
+            if native {
+                world.entities.refresh_fire(Pulse {
+                    src: source,
+                    team: 0,
+                    target,
+                    heal: false,
+                    amount: 2.,
+                    pierce: 0.,
+                    period: TICK_HZ,
+                    next: TICK_HZ,
+                    end: TICK_HZ * 2,
+                });
+            } else {
+                world.entities.hero_kit_or_insert(1).marks.insert(
+                    marks::ARCANE_FIRE,
+                    MarkInstance {
+                        stacks: 1,
+                        until: TICK_HZ * 2,
+                        source_id: source,
+                    },
+                );
+            }
+            let mut events = Vec::new();
+            HeroKitContext::new(&mut world, &mut events, 0).deal_damage(
+                1,
+                40.,
+                DamageSchool::Crystal,
+                0.,
+                false,
+            );
+            assert_eq!(world.entities.energy(0), 60.);
+            world.hurt(3, 0, 1, 20., DamageSchool::True, &mut events);
+            assert_eq!(world.entities.energy(0), 65.);
+            world.tick = TICK_HZ * 2 + 1;
+            world.hurt(3, 0, 1, 20., DamageSchool::True, &mut events);
+            assert_eq!(world.entities.energy(0), 65.);
+        }
+    }
+
     #[test]
     fn refreshed_application_runs_last_and_final_pulses_expire_in_order() {
         let mut world = World::new(29, 10);
