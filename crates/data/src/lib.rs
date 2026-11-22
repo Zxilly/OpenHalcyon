@@ -18,6 +18,11 @@ mod native_maps;
 mod navmesh;
 pub mod navmesh_polyanya;
 pub use polyanya;
+pub mod pfx_effects;
+pub use pfx_effects::{
+    PfxArchetype, PfxEffectEntry, PfxRole, archetype_pfx, hero_ability_pfx, lookup_pfx_by_hash,
+    pfx_hash,
+};
 pub mod reference;
 pub use native_maps::{
     Area, CampOrMode, CampSpawn, ExtractedParameter, LevelLayout, MeshHeader, MeshInfo, NativeMaps,
