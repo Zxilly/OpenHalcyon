@@ -102,7 +102,7 @@ impl Room<'_> {
         let e = &self.entities[caster];
         let owner = e.id;
         let team = e.team;
-        let bonus_hp = e.bonus_hp.max(0.);
+        let bonus_hp = self.entities.bonus_hp(caster).max(0.);
         let center = e.position;
         let tick = self.tick;
         let empowered = self
@@ -175,13 +175,14 @@ impl Room<'_> {
             ),
             (AbilitySlot::C, CastTarget::Entity(id)) => {
                 let i = self.index(id).expect("validated Waterwall target");
-                let ally = &mut self.entities[i];
-                ally.status.stun_until = 0;
-                ally.status.root_until = 0;
-                ally.status.silence_until = 0;
-                ally.status.bulwark_slow_until = 0;
-                ally.status.slow_until = 0;
-                ally.status.water_slow_until = 0;
+                let tick = self.state.tick;
+                let s = self.entities.status_mut(i);
+                s.stun_until = 0;
+                s.root_until = 0;
+                s.silence_until = 0;
+                s.bulwark_slow_until = 0;
+                s.slow_until = 0;
+                s.water_slow_until = 0;
                 let strength = rules.map_or_else(
                     || {
                         (500. + rank as f32 * 250. + 0.15 * bonus_hp)
@@ -208,10 +209,10 @@ impl Room<'_> {
                 );
                 let duration = (duration * TICK_HZ as f32).round() as u64;
                 // Concurrent veils refresh duration and preserve the larger remaining barrier.
-                if ally.status.barrier_until <= self.state.tick {
-                    ally.status.barrier = 0.;
+                if self.entities.status(i).barrier_until <= tick {
+                    self.entities.status_mut(i).barrier = 0.;
                 }
-                if !empowered && id != owner && ally.status.barrier <= 0. {
+                if !empowered && id != owner && self.entities.status(i).barrier <= 0. {
                     let instance = self.state.next_id;
                     self.state.next_id += 1;
                     events.push(Event::WaterwallApplied {
@@ -220,9 +221,10 @@ impl Room<'_> {
                         id: instance,
                     });
                 }
-                ally.status.barrier = ally.status.barrier.max(strength);
-                ally.status.barrier_until = self.state.tick + duration;
-                (ally.position, Some(id), duration, splash)
+                let s = self.entities.status_mut(i);
+                s.barrier = s.barrier.max(strength);
+                s.barrier_until = tick + duration;
+                (self.entities[i].position, Some(id), duration, splash)
             }
             _ => unreachable!("validated Lorelai cast"),
         };
@@ -282,14 +284,18 @@ impl crate::combat::persistent_spells::TimedSpell for Water {
             {
                 continue;
             }
+            let shield = e.stats.shield;
+            let e_team = e.team;
             match self.pool {
-                Pool::Fish { rank, stun } if e.team != self.team => {
-                    if elapsed == 0 && !e.status.blocks_movement_impairment(world.state.tick) {
-                        e.status.stun_until = e.status.stun_until.max(world.state.tick + stun);
-                        e.winding = None;
-                        e.cast = None;
-                        e.status.channel = 0;
-                        e.status.channel_until = 0;
+                Pool::Fish { rank, stun } if e_team != self.team => {
+                    let tick = world.state.tick;
+                    if elapsed == 0 && !world.entities.status(i).blocks_movement_impairment(tick) {
+                        let rt = world.entities.ability_runtime_mut(i);
+                        rt.status.stun_until = rt.status.stun_until.max(tick + stun);
+                        rt.cast = None;
+                        rt.status.channel = 0;
+                        rt.status.channel_until = 0;
+                        world.entities.combat_clock_mut(i).winding = None;
                     }
                     let raw = if let Some(rules) = &world.state.abilities.lorelai {
                         (if elapsed == 0 {
@@ -303,7 +309,7 @@ impl crate::combat::persistent_spells::TimedSpell for Water {
                     } else {
                         [55., 95., 135., 175., 255.][rank]
                     };
-                    let damage = crate::items::shop::mitigated(raw, e.stats.shield, pierce);
+                    let damage = crate::items::shop::mitigated(raw, shield, pierce);
                     world.hurt(
                         self.owner,
                         self.team,
@@ -313,26 +319,33 @@ impl crate::combat::persistent_spells::TimedSpell for Water {
                         events,
                     );
                 }
-                Pool::Splash { speed, .. } if e.team == self.team => {
-                    e.status.water_speed_bonus = if e.status.water_speed_until > world.state.tick {
-                        match (e.status.water_speed_bonus, speed) {
+                Pool::Splash { speed, .. } if e_team == self.team => {
+                    let tick = world.state.tick;
+                    let s = world.entities.status_mut(i);
+                    s.water_speed_bonus = if s.water_speed_until > tick {
+                        match (s.water_speed_bonus, speed) {
                             (Some(a), Some(b)) => Some(a.max(b)),
                             (a, b) => a.or(b),
                         }
                     } else {
                         speed
                     };
-                    e.status.water_speed_until = world.state.tick + 1;
+                    s.water_speed_until = tick + 1;
                 }
                 Pool::Splash { slow_factor, .. }
-                    if !e.status.blocks_movement_impairment(world.state.tick) =>
+                    if !world
+                        .entities
+                        .status(i)
+                        .blocks_movement_impairment(world.state.tick) =>
                 {
-                    e.status.water_slow_factor = if e.status.water_slow_until > world.state.tick {
-                        e.status.water_slow_factor.min(slow_factor)
+                    let tick = world.state.tick;
+                    let s = world.entities.status_mut(i);
+                    s.water_slow_factor = if s.water_slow_until > tick {
+                        s.water_slow_factor.min(slow_factor)
                     } else {
                         slow_factor
                     };
-                    e.status.water_slow_until = world.state.tick + 1;
+                    s.water_slow_until = tick + 1;
                 }
                 _ => {}
             }
@@ -407,9 +420,9 @@ mod tests {
         for _ in 0..6 {
             w.step();
         }
-        assert!(w.entities[2].status.water_speed_until > w.tick);
-        assert!(w.entities[1].status.water_slow_until > w.tick);
-        assert_eq!(w.entities[2].status.haste_until, 0);
+        assert!(w.entities.status(2).water_speed_until > w.tick);
+        assert!(w.entities.status(1).water_slow_until > w.tick);
+        assert_eq!(w.entities.status(2).haste_until, 0);
         cast(&mut w, AbilitySlot::A, CastTarget::Point(p));
         assert_eq!(w.entities.spells::<Water>().count(), 1);
         assert_eq!(
@@ -430,8 +443,9 @@ mod tests {
         ] {
             let mut w = setup();
             if existing {
-                w.entities[2].status.barrier = 35.;
-                w.entities[2].status.barrier_until = 80;
+                let s = w.entities.status_mut(2);
+                s.barrier = 35.;
+                s.barrier_until = 80;
             }
             if empowered {
                 let p = w.entities[0].position;
@@ -483,17 +497,17 @@ mod tests {
             )
             .is_err()
         );
-        let e = &mut w.entities[2];
-        e.status.stun_until = 40;
-        e.status.silence_until = 40;
-        e.status.bulwark_slow_until = 40;
-        e.status.water_slow_until = 20;
-        let starting = e.hp;
+        let starting = w.entities[2].hp;
+        let s = w.entities.status_mut(2);
+        s.stun_until = 40;
+        s.silence_until = 40;
+        s.bulwark_slow_until = 40;
+        s.water_slow_until = 20;
         cast(&mut w, slot, CastTarget::Entity(3));
-        assert_eq!(w.entities[2].status.stun_until, 0);
-        assert_eq!(w.entities[2].status.silence_until, 0);
-        assert_eq!(w.entities[2].status.bulwark_slow_until, 0);
-        assert_eq!(w.entities[2].status.water_slow_until, 0);
+        assert_eq!(w.entities.status(2).stun_until, 0);
+        assert_eq!(w.entities.status(2).silence_until, 0);
+        assert_eq!(w.entities.status(2).bulwark_slow_until, 0);
+        assert_eq!(w.entities.status(2).water_slow_until, 0);
         let mut events = vec![];
         w.hurt(2, 1, 2, 490., DamageSchool::Weapon, &mut events);
         assert!(events.is_empty());
@@ -513,6 +527,6 @@ mod tests {
                 .follows
                 .is_none()
         );
-        assert!(w.entities[2].status.water_speed_until > w.tick);
+        assert!(w.entities.status(2).water_speed_until > w.tick);
     }
 }

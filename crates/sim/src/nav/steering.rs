@@ -162,7 +162,7 @@ impl SteeringState {
                         })
                         .unwrap_or(Vec2::ZERO);
 
-                    let mobile = is_likely_mobile(actor, ecs, order, gameplay_ids, tick);
+                    let mobile = is_likely_mobile(handle, actor, ecs, order, gameplay_ids, tick);
                     let responsibility = if !mobile {
                         0.0
                     } else if actor.kind == Kind::Hero {
@@ -430,18 +430,25 @@ pub(crate) fn agent_responsibility(actor: &Entity) -> f32 {
 }
 
 fn is_likely_mobile(
+    handle: Handle,
     actor: &Entity,
     ecs: &Ecs,
     order: &[Handle],
     gameplay_ids: &[u32],
     tick: u64,
 ) -> bool {
+    let ability = ecs
+        .get::<crate::ecs::components::ActorAbilityRuntime>(handle)
+        .expect("live actor ability runtime");
+    let clock = ecs
+        .get::<crate::ecs::components::ActorCombatClock>(handle)
+        .expect("live actor combat clock");
     if actor.stats.speed <= 0.0
-        || actor.status.stun_until > tick
-        || actor.status.root_until > tick
-        || actor.status.channel_until >= tick
-        || actor.cast.is_some()
-        || actor.winding.is_some()
+        || ability.status.stun_until > tick
+        || ability.status.root_until > tick
+        || ability.status.channel_until >= tick
+        || ability.cast.is_some()
+        || clock.winding.is_some()
     {
         return false;
     }

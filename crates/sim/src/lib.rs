@@ -19,6 +19,10 @@ pub use combat::native_learn::{
 };
 pub use combat::{AbilitySlot, CastTarget};
 pub use ecs::actors::Actors;
+pub use ecs::components::{
+    ActorDeltaBatch, ActorIdentity, ActorLifecycle, ActorProgression, ActorReplicatedStats,
+    ActorTransform, ActorVitals,
+};
 pub use ecs::rules::{SOLO_CRYSTAL_START_INSTANCES, WorldRules};
 pub use ecs::score::{PlayerScore, TeamScore};
 pub use ecs::world::{

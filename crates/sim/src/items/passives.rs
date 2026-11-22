@@ -476,11 +476,13 @@ impl PassiveRules {
 }
 
 pub(crate) fn sync_after_inventory_change(
-    e: &mut Entity,
+    actors: &mut crate::ecs::actors::Actors<'_>,
+    index: usize,
     purchased: Option<BasicItem>,
     tick: u64,
     rules: &PassiveRules,
 ) {
+    let e = &actors[index];
     if e.kind != Kind::Hero {
         return;
     }
@@ -488,25 +490,34 @@ pub(crate) fn sync_after_inventory_change(
         .inventory
         .iter()
         .any(|item| Entity::item_needs_runtime(item.kind));
-    if !needs && e.item_runtime.is_none() {
-        e.status.spell_shield_up = false;
+    if !needs && actors.item_runtime(index).is_none() {
+        actors.status_mut(index).spell_shield_up = false;
         return;
     }
     if purchased == Some(BasicItem::MinionsFoot) {
-        e.rt_mut().minions_foot_ready = true;
-    } else if !e.has_item(BasicItem::MinionsFoot)
-        && let Some(rt) = e.item_runtime.as_deref_mut()
+        actors.item_runtime_or_insert(index).minions_foot_ready = true;
+    } else if !actors[index].has_item(BasicItem::MinionsFoot)
+        && let Some(rt) = actors.item_runtime_mut(index)
     {
         rt.minions_foot_ready = false;
     }
 
+    let e = &actors[index];
     let has_aftershock = e.has_item(BasicItem::Aftershock);
     let has_contract =
         e.has_item(BasicItem::ProtectorContract) || e.has_item(BasicItem::RooksDecree);
     let has_pulseweave = e.has_item(BasicItem::Pulseweave);
     let has_teleport = e.has_item(BasicItem::TeleportBoots);
     let has_atlas = e.has_item(BasicItem::AtlasPauldron);
-    if let Some(rt) = e.item_runtime.as_deref_mut() {
+    let has_bp = e.has_item(BasicItem::BreakingPoint);
+    let has_de = e.has_item(BasicItem::DragonsEye);
+    let has_serpent = e.has_item(BasicItem::SerpentMask);
+    let has_eve = e.has_item(BasicItem::EveOfHarvest);
+    let has_seraphic = e.has_item(BasicItem::SeraphicShell);
+    let level = e.level;
+    let alive = e.hp > 0.;
+
+    if let Some(rt) = actors.item_runtime_mut(index) {
         if !has_aftershock {
             rt.aftershock_armed_until = 0;
         }
@@ -524,10 +535,14 @@ pub(crate) fn sync_after_inventory_change(
         }
     }
 
-    if !e.has_item(BasicItem::BreakingPoint)
-        && let Some(rt) = e.item_runtime.as_deref_mut()
-        && (rt.bp_applied_wp != 0. || rt.bp_stacks != 0 || rt.bp_accum != 0.)
+    if !has_bp
+        && let Some((mut e, mut rt)) = actors.components_mut::<(
+            &mut Entity,
+            &mut crate::ecs::components::ItemRuntimeComponent,
+        )>(index)
+        && (rt.0.bp_applied_wp != 0. || rt.0.bp_stacks != 0 || rt.0.bp_accum != 0.)
     {
+        let rt = &mut rt.0;
         e.stats.weapon = (e.stats.weapon - rt.bp_applied_wp).max(0.);
         e.item_stats.bonus_weapon = (e.item_stats.bonus_weapon - rt.bp_applied_wp).max(0.);
         rt.bp_applied_wp = 0.;
@@ -535,82 +550,99 @@ pub(crate) fn sync_after_inventory_change(
         rt.bp_accum = 0.;
         rt.bp_decay_accum = 0.;
     }
-    if !e.has_item(BasicItem::DragonsEye)
-        && let Some(rt) = e.item_runtime.as_deref_mut()
-        && (rt.de_applied_cp != 0. || rt.de_stacks != 0)
+    if !has_de
+        && let Some((mut e, mut rt)) = actors.components_mut::<(
+            &mut Entity,
+            &mut crate::ecs::components::ItemRuntimeComponent,
+        )>(index)
+        && (rt.0.de_applied_cp != 0. || rt.0.de_stacks != 0)
     {
+        let rt = &mut rt.0;
         e.item_stats.crystal = (e.item_stats.crystal - rt.de_applied_cp).max(0.);
         rt.de_applied_cp = 0.;
         rt.de_stacks = 0;
         rt.de_decay_accum = 0.;
     }
 
-    if e.has_item(BasicItem::SerpentMask) {
-        let cap = level_lerp(rules.serpent_cap_min, rules.serpent_cap_max, e.level);
-        let rt = e.rt_mut();
+    if has_serpent {
+        let cap = level_lerp(rules.serpent_cap_min, rules.serpent_cap_max, level);
+        let rt = actors.item_runtime_or_insert(index);
         if !rt.serpent_initialized {
             rt.serpent_initialized = true;
             rt.serpent_pool = cap;
         }
     }
-    if e.has_item(BasicItem::EveOfHarvest) {
-        let cap = level_lerp(rules.eve_cap_min, rules.eve_cap_max, e.level);
-        let rt = e.rt_mut();
+    if has_eve {
+        let cap = level_lerp(rules.eve_cap_min, rules.eve_cap_max, level);
+        let rt = actors.item_runtime_or_insert(index);
         if !rt.eve_initialized {
             rt.eve_initialized = true;
             rt.eve_pool = cap;
         }
     }
-    if e.has_item(BasicItem::SeraphicShell) {
-        let alive = e.hp > 0.;
-        let up = {
-            let rt = e.rt_mut();
-            alive && (tick >= rt.seraphic_ready || tick < rt.seraphic_window_until)
-        };
-        e.status.spell_shield_up = up;
+    if has_seraphic {
+        let rt = actors.item_runtime_or_insert(index);
+        let up = alive && (tick >= rt.seraphic_ready || tick < rt.seraphic_window_until);
+        actors.status_mut(index).spell_shield_up = up;
     } else {
-        e.status.spell_shield_up = false;
+        actors.status_mut(index).spell_shield_up = false;
     }
 }
 
 pub(crate) fn on_ability_cast(
-    e: &mut Entity,
+    actors: &mut crate::ecs::actors::Actors<'_>,
+    index: usize,
     tick: u64,
     active: &ActiveRules,
     passive: &PassiveRules,
 ) {
-    crate::items::actives::arm_on_ability_cast(e, tick, active);
+    crate::items::actives::arm_on_ability_cast(actors, index, tick, active);
+    let e = &actors[index];
     if e.hp > 0.
         && e.kind == Kind::Hero
         && e.has_item(BasicItem::Aftershock)
-        && e.rt().is_none_or(|rt| tick >= rt.aftershock_ready)
+        && actors
+            .item_runtime(index)
+            .is_none_or(|rt| tick >= rt.aftershock_ready)
     {
         let _ = passive;
-        e.rt_mut().aftershock_armed_until = tick + CONTRACT_ARM_WINDOW;
+        actors.item_runtime_or_insert(index).aftershock_armed_until = tick + CONTRACT_ARM_WINDOW;
     }
 }
 
-fn adjust_bp_stacks(e: &mut Entity, new_stacks: u8, wp_per_stack: f32) {
+fn adjust_bp_stacks(
+    actors: &mut crate::ecs::actors::Actors<'_>,
+    index: usize,
+    new_stacks: u8,
+    wp_per_stack: f32,
+) {
     let target_wp = f32::from(new_stacks) * wp_per_stack;
-    let prev_wp = e.rt().map_or(0., |rt| rt.bp_applied_wp);
+    let prev_wp = actors.item_runtime(index).map_or(0., |rt| rt.bp_applied_wp);
     let delta = target_wp - prev_wp;
     if delta != 0. {
+        let e = &mut actors[index];
         e.stats.weapon = (e.stats.weapon + delta).max(0.);
         e.item_stats.bonus_weapon = (e.item_stats.bonus_weapon + delta).max(0.);
     }
-    let rt = e.rt_mut();
+    let rt = actors.item_runtime_or_insert(index);
     rt.bp_stacks = new_stacks;
     rt.bp_applied_wp = target_wp;
 }
 
-fn adjust_de_stacks(e: &mut Entity, new_stacks: u8, cp_per_stack: f32) {
+fn adjust_de_stacks(
+    actors: &mut crate::ecs::actors::Actors<'_>,
+    index: usize,
+    new_stacks: u8,
+    cp_per_stack: f32,
+) {
     let target_cp = f32::from(new_stacks) * cp_per_stack;
-    let prev_cp = e.rt().map_or(0., |rt| rt.de_applied_cp);
+    let prev_cp = actors.item_runtime(index).map_or(0., |rt| rt.de_applied_cp);
     let delta = target_cp - prev_cp;
     if delta != 0. {
+        let e = &mut actors[index];
         e.item_stats.crystal = (e.item_stats.crystal + delta).max(0.);
     }
-    let rt = e.rt_mut();
+    let rt = actors.item_runtime_or_insert(index);
     rt.de_stacks = new_stacks;
     rt.de_applied_cp = target_cp;
 }
@@ -631,19 +663,20 @@ pub(crate) fn filter_incoming_damage(
         origin,
         ..
     } = ctx;
-    let src_entity = entities.iter().find(|e| e.id == src);
+    let src_idx = entities.iter().position(|e| e.id == src);
+    let src_entity = src_idx.map(|i| &entities[i]);
     let src_is_hero = src_entity.is_some_and(|e| e.kind == Kind::Hero);
     let src_team = src_entity.map(|e| e.team);
 
     // Atlas Pauldron reduces source WP damage by 30%.
     let mut amount = raw_amount;
     if matches!(school, DamageSchool::Weapon)
-        && let Some(se) = src_entity
+        && let Some(si) = src_idx
     {
-        amount *= crate::items::actives::atlas_weapon_multiplier(se, tick);
+        amount *= crate::items::actives::atlas_weapon_multiplier(entities.item_runtime(si), tick);
     }
 
-    let target = &mut entities[target_idx];
+    let target = &entities[target_idx];
     // Celestial Shroud (SeraphicShell): blocks enemy hero ability damage & opens 0.5s burst immunity window.
     if origin == DamageOrigin::Ability
         && src_is_hero
@@ -651,13 +684,18 @@ pub(crate) fn filter_incoming_damage(
         && target.kind == Kind::Hero
         && target.has_item(BasicItem::SeraphicShell)
     {
-        let rt = target.rt_mut();
-        let active_shield = tick >= rt.seraphic_ready || tick < rt.seraphic_window_until;
-        if active_shield {
-            if rt.seraphic_window_until == 0 {
+        let (active_shield, open_window) = {
+            let rt = entities.item_runtime_or_insert(target_idx);
+            let active = tick >= rt.seraphic_ready || tick < rt.seraphic_window_until;
+            let open = active && rt.seraphic_window_until == 0;
+            if open {
                 rt.seraphic_window_until = tick + rules.seraphic_block_duration;
             }
-            target.status.spell_shield_up = true;
+            (active, open)
+        };
+        let _ = open_window;
+        if active_shield {
+            entities.status_mut(target_idx).spell_shield_up = true;
             let blocked = amount * (1. - rules.seraphic_magic_reduction);
             if blocked <= 0. {
                 return None;
@@ -667,6 +705,7 @@ pub(crate) fn filter_incoming_damage(
     }
 
     // Metal Jacket: take 15% less damage from basic attacks.
+    let target = &entities[target_idx];
     if origin == DamageOrigin::BasicAttack
         && target.kind == Kind::Hero
         && target.has_item(BasicItem::MetalJacket)
@@ -677,8 +716,13 @@ pub(crate) fn filter_incoming_damage(
     Some(amount)
 }
 
-pub(crate) fn apply_slumbering_fortify(target: &mut Entity, remaining: f32, tick: u64) -> f32 {
-    let Some(rt) = target.item_runtime.as_deref_mut() else {
+pub(crate) fn apply_slumbering_fortify(
+    actors: &mut crate::ecs::actors::Actors<'_>,
+    index: usize,
+    remaining: f32,
+    tick: u64,
+) -> f32 {
+    let Some(rt) = actors.item_runtime_mut(index) else {
         return remaining;
     };
     if tick < rt.slumbering_fortify_until && rt.slumbering_fortified > 0. {
@@ -714,7 +758,7 @@ pub(crate) fn on_damage_landed(room: &mut Room<'_>, ctx: DamageContext, events: 
         && target_kind == Kind::Hero
     {
         let target_alive = room.entities[target_idx].hp > 0.;
-        if hp_loss > 0. && room.entities[target_idx].item_runtime.is_some()
+        if (hp_loss > 0. && room.entities.item_runtime(target_idx).is_some())
             || room.entities[target_idx].has_item(BasicItem::Lifespring)
             || room.entities[target_idx].has_item(BasicItem::FountainOfRenewal)
             || room.entities[target_idx].has_item(BasicItem::Pulseweave)
@@ -725,7 +769,7 @@ pub(crate) fn on_damage_landed(room: &mut Room<'_>, ctx: DamageContext, events: 
             let target_hp = room.entities[target_idx].hp;
             let has_husk = room.entities[target_idx].has_item(BasicItem::SlumberingHusk);
             let has_pw = room.entities[target_idx].has_item(BasicItem::Pulseweave);
-            let rt = room.entities[target_idx].rt_mut();
+            let rt = room.entities.item_runtime_or_insert(target_idx);
             rt.last_hero_combat_tick = Some(tick);
             rt.last_enemy_hero_damage_taken_tick = Some(tick);
 
@@ -774,8 +818,9 @@ pub(crate) fn on_damage_landed(room: &mut Room<'_>, ctx: DamageContext, events: 
             && target_alive
             && matches!(origin, DamageOrigin::BasicAttack | DamageOrigin::Ability)
             && room.entities[target_idx].has_item(BasicItem::Warmail)
-            && room.entities[target_idx]
-                .rt()
+            && room
+                .entities
+                .item_runtime(target_idx)
                 .is_none_or(|rt| tick >= rt.warmail_ready)
         {
             let target_id = room.entities[target_idx].id;
@@ -790,7 +835,9 @@ pub(crate) fn on_damage_landed(room: &mut Room<'_>, ctx: DamageContext, events: 
             );
             let raw = (attacker_max_hp * slice).min(rules.warmail_max);
             let dmg = crate::items::shop::mitigated(raw, attacker_shield, target_pierce);
-            room.entities[target_idx].rt_mut().warmail_ready = tick + rules.warmail_cooldown;
+            room.entities
+                .item_runtime_or_insert(target_idx)
+                .warmail_ready = tick + rules.warmail_cooldown;
             let before = room.entities[si].hp;
             room.hurt_item(
                 target_id,
@@ -821,8 +868,10 @@ pub(crate) fn on_damage_landed(room: &mut Room<'_>, ctx: DamageContext, events: 
         let has_lifespring = atk.has_item(BasicItem::Lifespring)
             || atk.has_item(BasicItem::FountainOfRenewal)
             || atk.has_item(BasicItem::Pulseweave);
-        if has_lifespring || atk.item_runtime.is_some() {
-            room.entities[si].rt_mut().last_hero_combat_tick = Some(tick);
+        if has_lifespring || room.entities.item_runtime(si).is_some() {
+            room.entities
+                .item_runtime_or_insert(si)
+                .last_hero_combat_tick = Some(tick);
         }
         if room.entities[si].has_item(BasicItem::JourneyBoots) {
             let cap = tick + active_rules.journey_combat_cooldown;
@@ -835,16 +884,19 @@ pub(crate) fn on_damage_landed(room: &mut Room<'_>, ctx: DamageContext, events: 
             && room.entities[si].has_item(BasicItem::DragonsEye)
         {
             let gain_stack = {
-                let rt = room.entities[si].rt_mut();
+                let rt = room.entities.item_runtime_or_insert(si);
                 rt.de_last_damage_tick = tick;
                 rt.de_stacks < rules.de_max_stacks
                     && (rt.de_stacks == 0
                         || tick >= rt.de_last_stack_tick + rules.de_stack_interval)
             };
             if gain_stack {
-                let new_stacks = room.entities[si].rt().map_or(1, |rt| rt.de_stacks + 1);
-                room.entities[si].rt_mut().de_last_stack_tick = tick;
-                adjust_de_stacks(&mut room.entities[si], new_stacks, rules.de_cp_per_stack);
+                let new_stacks = room
+                    .entities
+                    .item_runtime(si)
+                    .map_or(1, |rt| rt.de_stacks + 1);
+                room.entities.item_runtime_or_insert(si).de_last_stack_tick = tick;
+                adjust_de_stacks(&mut room.entities, si, new_stacks, rules.de_cp_per_stack);
             }
         }
         if matches!(school, DamageSchool::Weapon)
@@ -862,7 +914,7 @@ pub(crate) fn on_damage_landed(room: &mut Room<'_>, ctx: DamageContext, events: 
                 rules.bp_step_melee
             };
             let (mut stacks, mut accum) = {
-                let rt = room.entities[si].rt();
+                let rt = room.entities.item_runtime(si);
                 (
                     rt.map_or(0, |r| r.bp_stacks),
                     rt.map_or(0., |r| r.bp_accum) + hp_loss,
@@ -880,14 +932,14 @@ pub(crate) fn on_damage_landed(room: &mut Room<'_>, ctx: DamageContext, events: 
                 }
             }
             {
-                let rt = room.entities[si].rt_mut();
+                let rt = room.entities.item_runtime_or_insert(si);
                 rt.bp_accum = accum;
                 if gained {
                     rt.bp_last_stack_tick = tick;
                 }
             }
             if gained {
-                adjust_bp_stacks(&mut room.entities[si], stacks, rules.bp_wp_per_stack);
+                adjust_bp_stacks(&mut room.entities, si, stacks, rules.bp_wp_per_stack);
             }
         }
     }
@@ -897,12 +949,12 @@ pub(crate) fn on_damage_landed(room: &mut Room<'_>, ctx: DamageContext, events: 
         // Clockwork cooldown reduction on enemy hero hit.
         if target_kind == Kind::Hero
             && room.entities[si].has_item(BasicItem::Clockwork)
-            && room.entities[si]
-                .rt()
+            && room
+                .entities
+                .item_runtime(si)
                 .is_none_or(|rt| tick >= rt.clockwork_ready)
         {
-            let atk = &mut room.entities[si];
-            for cd in &mut atk.cooldown {
+            for cd in room.entities.cooldown_mut(si) {
                 if *cd > tick {
                     let rem = *cd - tick;
                     let cut = ((rem as f32) * rules.clockwork_reduction)
@@ -911,13 +963,15 @@ pub(crate) fn on_damage_landed(room: &mut Room<'_>, ctx: DamageContext, events: 
                     *cd = tick + rem.saturating_sub(cut);
                 }
             }
-            atk.rt_mut().clockwork_ready = tick + rules.clockwork_lockout;
+            room.entities.item_runtime_or_insert(si).clockwork_ready =
+                tick + rules.clockwork_lockout;
         }
 
         // Frostburn slow on enemy heroes.
         if target_kind == Kind::Hero && room.entities[si].has_item(BasicItem::Frostburn) {
             apply_slow(
-                &mut room.entities[target_idx],
+                &mut room.entities,
+                target_idx,
                 tick,
                 rules.frostburn_slow,
                 rules.frostburn_duration,
@@ -940,7 +994,7 @@ pub(crate) fn on_damage_landed(room: &mut Room<'_>, ctx: DamageContext, events: 
             let interval = (rules.spellfire_duration / u64::from(num_ticks)).max(1);
             let pierce = room.entities[si].item_stats.shield_pierce;
             let team = room.entities[si].team;
-            let t_rt = room.entities[target_idx].rt_mut();
+            let t_rt = room.entities.item_runtime_or_insert(target_idx);
             if target_kind == Kind::Hero {
                 t_rt.mortal_wounds_until = t_rt
                     .mortal_wounds_until
@@ -968,7 +1022,7 @@ pub(crate) fn on_damage_landed(room: &mut Room<'_>, ctx: DamageContext, events: 
                     rules.eve_cap_max,
                     room.entities[si].level,
                 );
-                let rt = room.entities[si].rt_mut();
+                let rt = room.entities.item_runtime_or_insert(si);
                 if !rt.eve_initialized {
                     rt.eve_initialized = true;
                     rt.eve_pool = cap;
@@ -1021,7 +1075,7 @@ pub(crate) fn on_basic_hit(
 
     // 2. Tornado Trigger short MS boost on basic attacks.
     if room.entities[attacker_idx].has_item(BasicItem::TornadoTrigger) {
-        let rt = room.entities[attacker_idx].rt_mut();
+        let rt = room.entities.item_runtime_or_insert(attacker_idx);
         rt.tornado_ms_bonus = rules.tornado_ms;
         rt.tornado_ms_until = rt.tornado_ms_until.max(tick + rules.tornado_duration);
     }
@@ -1032,7 +1086,7 @@ pub(crate) fn on_basic_hit(
         && room.entities[attacker_idx].has_item(BasicItem::PoisonedShiv)
     {
         let proc_now = {
-            let rt = room.entities[attacker_idx].rt_mut();
+            let rt = room.entities.item_runtime_or_insert(attacker_idx);
             rt.shiv_hits = rt.shiv_hits.saturating_add(1);
             if rt.shiv_hits >= rules.shiv_hits_to_proc {
                 rt.shiv_hits = 0;
@@ -1042,7 +1096,7 @@ pub(crate) fn on_basic_hit(
             }
         };
         if proc_now && victim_kind == Kind::Hero {
-            let t_rt = room.entities[target_idx].rt_mut();
+            let t_rt = room.entities.item_runtime_or_insert(target_idx);
             t_rt.mortal_wounds_until = t_rt
                 .mortal_wounds_until
                 .max(tick + rules.shiv_mortal_duration);
@@ -1074,7 +1128,7 @@ pub(crate) fn on_basic_hit(
         && matches!(victim_kind, Kind::Hero | Kind::Neutral | Kind::Minion)
         && room.entities[attacker_idx].has_item(BasicItem::Bonesaw)
     {
-        let t_rt = room.entities[target_idx].rt_mut();
+        let t_rt = room.entities.item_runtime_or_insert(target_idx);
         if tick >= t_rt.armor_shred_until {
             t_rt.armor_shred_stacks = 1;
         } else {
@@ -1089,8 +1143,9 @@ pub(crate) fn on_basic_hit(
     let has_banner = room.entities[attacker_idx].has_item(BasicItem::StormguardBanner);
     if (has_crown || has_banner)
         && room.entities[target_idx].hp > 0.
-        && room.entities[attacker_idx]
-            .rt()
+        && room
+            .entities
+            .item_runtime(attacker_idx)
             .is_none_or(|rt| tick >= rt.stormguard_ready)
     {
         let level = f32::from(room.entities[attacker_idx].level.clamp(1, 12) - 1);
@@ -1113,7 +1168,9 @@ pub(crate) fn on_basic_hit(
             rules.stormcrown_non_jungle_mult
         };
         let dmg = (base + level * per_lvl) * mult;
-        room.entities[attacker_idx].rt_mut().stormguard_ready = tick + cd;
+        room.entities
+            .item_runtime_or_insert(attacker_idx)
+            .stormguard_ready = tick + cd;
         room.hurt_item(src_id, team, target_idx, dmg, DamageSchool::True, events);
         events.push(Event::ItemCooldownUpdated {
             actor: src_id,
@@ -1125,8 +1182,9 @@ pub(crate) fn on_basic_hit(
     // 8. Aftershock bonus crystal damage + lifesteal if armed & off cooldown.
     if room.entities[target_idx].hp > 0.
         && room.entities[attacker_idx].has_item(BasicItem::Aftershock)
-        && room.entities[attacker_idx]
-            .rt()
+        && room
+            .entities
+            .item_runtime(attacker_idx)
             .is_some_and(|rt| tick < rt.aftershock_armed_until && tick >= rt.aftershock_ready)
     {
         let target_max_hp = room.entities[target_idx].max_hp;
@@ -1138,7 +1196,7 @@ pub(crate) fn on_basic_hit(
         let pierce = room.entities[attacker_idx].item_stats.shield_pierce;
         let mitigated_dmg = crate::items::shop::mitigated(raw, shield, pierce);
         {
-            let rt = room.entities[attacker_idx].rt_mut();
+            let rt = room.entities.item_runtime_or_insert(attacker_idx);
             rt.aftershock_armed_until = 0;
             rt.aftershock_ready = tick + rules.aftershock_cooldown;
         }
@@ -1167,7 +1225,7 @@ pub(crate) fn on_basic_hit(
             rules.serpent_cap_max,
             room.entities[attacker_idx].level,
         );
-        let rt = room.entities[attacker_idx].rt_mut();
+        let rt = room.entities.item_runtime_or_insert(attacker_idx);
         if !rt.serpent_initialized {
             rt.serpent_initialized = true;
             rt.serpent_pool = cap;
@@ -1241,18 +1299,19 @@ pub(crate) fn advance_passives(room: &mut Room<'_>, events: &mut Vec<Event>) {
     let n = room.entities.len();
 
     for i in 0..n {
-        if room.entities[i].kind != Kind::Hero && room.entities[i].item_runtime.is_none() {
+        if room.entities[i].kind != Kind::Hero && room.entities.item_runtime(i).is_none() {
             continue;
         }
 
         // Spellfire burn tick on any afflicted entity (Hero or Neutral).
-        let burn_due = room.entities[i]
-            .rt()
+        let burn_due = room
+            .entities
+            .item_runtime(i)
             .and_then(|rt| rt.spellfire_burn)
             .filter(|b| tick >= b.next_tick);
         if let Some(mut burn) = burn_due {
             if room.entities[i].hp <= 0. || burn.remaining == 0 {
-                if let Some(rt) = room.entities[i].item_runtime.as_deref_mut() {
+                if let Some(rt) = room.entities.item_runtime_mut(i) {
                     rt.spellfire_burn = None;
                 }
             } else {
@@ -1270,12 +1329,12 @@ pub(crate) fn advance_passives(room: &mut Room<'_>, events: &mut Vec<Event>) {
                 .max(1);
                 burn.remaining -= 1;
                 if burn.remaining == 0 {
-                    if let Some(rt) = room.entities[i].item_runtime.as_deref_mut() {
+                    if let Some(rt) = room.entities.item_runtime_mut(i) {
                         rt.spellfire_burn = None;
                     }
                 } else {
                     burn.next_tick = tick + interval;
-                    if let Some(rt) = room.entities[i].item_runtime.as_deref_mut() {
+                    if let Some(rt) = room.entities.item_runtime_mut(i) {
                         rt.spellfire_burn = Some(burn);
                     }
                 }
@@ -1294,19 +1353,19 @@ pub(crate) fn advance_passives(room: &mut Room<'_>, events: &mut Vec<Event>) {
             continue;
         }
 
-        let alive = room.entities[i].hp > 0. && !room.entities[i].is_rebooting();
+        let alive = room.entities[i].hp > 0. && !room.entities.is_rebooting(i);
 
         // SeraphicShell (Celestial Shroud) state transitions.
         if room.entities[i].has_item(BasicItem::SeraphicShell) {
-            let rt = room.entities[i].rt_mut();
+            let rt = room.entities.item_runtime_or_insert(i);
             if rt.seraphic_window_until > 0 && tick >= rt.seraphic_window_until {
                 rt.seraphic_window_until = 0;
                 rt.seraphic_ready = tick + rules.seraphic_cooldown;
             }
             let up = alive && (tick >= rt.seraphic_ready || tick < rt.seraphic_window_until);
-            room.entities[i].status.spell_shield_up = up;
+            room.entities.status_mut(i).spell_shield_up = up;
         } else {
-            room.entities[i].status.spell_shield_up = false;
+            room.entities.status_mut(i).spell_shield_up = false;
         }
 
         // Serpent Mask & Eve of Harvest pool recharge (even while respawning).
@@ -1317,7 +1376,7 @@ pub(crate) fn advance_passives(room: &mut Room<'_>, events: &mut Vec<Event>) {
                 room.entities[i].level,
             );
             let rate = cap / (rules.serpent_recharge_ticks.max(1) as f32);
-            let rt = room.entities[i].rt_mut();
+            let rt = room.entities.item_runtime_or_insert(i);
             if !rt.serpent_initialized {
                 rt.serpent_initialized = true;
                 rt.serpent_pool = cap;
@@ -1328,7 +1387,7 @@ pub(crate) fn advance_passives(room: &mut Room<'_>, events: &mut Vec<Event>) {
         if room.entities[i].has_item(BasicItem::EveOfHarvest) {
             let cap = level_lerp(rules.eve_cap_min, rules.eve_cap_max, room.entities[i].level);
             let rate = cap / (rules.eve_recharge_ticks.max(1) as f32);
-            let rt = room.entities[i].rt_mut();
+            let rt = room.entities.item_runtime_or_insert(i);
             if !rt.eve_initialized {
                 rt.eve_initialized = true;
                 rt.eve_pool = cap;
@@ -1343,15 +1402,16 @@ pub(crate) fn advance_passives(room: &mut Room<'_>, events: &mut Vec<Event>) {
 
         // Breaking Point decay.
         if room.entities[i].has_item(BasicItem::BreakingPoint) {
-            let decay_step = room.entities[i]
-                .rt()
+            let decay_step = room
+                .entities
+                .item_runtime(i)
                 .filter(|rt| {
                     rt.bp_stacks > 0 && tick >= rt.bp_last_stack_tick + rules.bp_time_to_decay
                 })
                 .map(|_| rules.bp_decay_per_sec * dt);
             if let Some(inc) = decay_step {
                 let (stacks, new_stacks) = {
-                    let rt = room.entities[i].rt_mut();
+                    let rt = room.entities.item_runtime_or_insert(i);
                     rt.bp_accum = 0.;
                     rt.bp_decay_accum += inc;
                     let drop = rt.bp_decay_accum.floor() as u8;
@@ -1363,22 +1423,23 @@ pub(crate) fn advance_passives(room: &mut Room<'_>, events: &mut Vec<Event>) {
                     }
                 };
                 if stacks {
-                    adjust_bp_stacks(&mut room.entities[i], new_stacks, rules.bp_wp_per_stack);
+                    adjust_bp_stacks(&mut room.entities, i, new_stacks, rules.bp_wp_per_stack);
                 }
             }
         }
 
         // Dragon's Eye decay.
         if room.entities[i].has_item(BasicItem::DragonsEye) {
-            let decay_step = room.entities[i]
-                .rt()
+            let decay_step = room
+                .entities
+                .item_runtime(i)
                 .filter(|rt| {
                     rt.de_stacks > 0 && tick >= rt.de_last_damage_tick + rules.de_amp_duration
                 })
                 .map(|_| rules.de_falloff_per_sec * dt);
             if let Some(inc) = decay_step {
                 let (drop_now, new_stacks) = {
-                    let rt = room.entities[i].rt_mut();
+                    let rt = room.entities.item_runtime_or_insert(i);
                     rt.de_decay_accum += inc;
                     let drop = rt.de_decay_accum.floor() as u8;
                     if drop > 0 {
@@ -1389,7 +1450,7 @@ pub(crate) fn advance_passives(room: &mut Room<'_>, events: &mut Vec<Event>) {
                     }
                 };
                 if drop_now {
-                    adjust_de_stacks(&mut room.entities[i], new_stacks, rules.de_cp_per_stack);
+                    adjust_de_stacks(&mut room.entities, i, new_stacks, rules.de_cp_per_stack);
                 }
             }
         }
@@ -1409,7 +1470,7 @@ pub(crate) fn advance_passives(room: &mut Room<'_>, events: &mut Vec<Event>) {
             || room.entities[i].has_item(BasicItem::FountainOfRenewal)
             || room.entities[i].has_item(BasicItem::Pulseweave);
         if has_lifespring && room.entities[i].hp < room.entities[i].max_hp {
-            let ooc = room.entities[i].rt().is_none_or(|rt| {
+            let ooc = room.entities.item_runtime(i).is_none_or(|rt| {
                 rt.last_hero_combat_tick
                     .is_none_or(|hit| tick >= hit + rules.lifespring_ooc_ticks)
             });
@@ -1425,18 +1486,19 @@ pub(crate) fn advance_passives(room: &mut Room<'_>, events: &mut Vec<Event>) {
 
         // Pulseweave passive burn & triggered burst detonation.
         if room.entities[i].has_item(BasicItem::Pulseweave) {
-            let burst_due = room.entities[i]
-                .rt()
+            let burst_due = room
+                .entities
+                .item_runtime(i)
                 .and_then(|rt| rt.pulseweave_burst)
                 .filter(|b| tick >= b.detonate_tick);
-            let bonus_hp = room.entities[i].bonus_hp.max(0.);
+            let bonus_hp = room.entities.bonus_hp(i).max(0.);
             let origin = room.entities[i].position;
             let team = room.entities[i].team;
             let src_id = room.entities[i].id;
             let pierce = room.entities[i].item_stats.shield_pierce;
 
             if burst_due.is_some() {
-                if let Some(rt) = room.entities[i].item_runtime.as_deref_mut() {
+                if let Some(rt) = room.entities.item_runtime_mut(i) {
                     rt.pulseweave_burst = None;
                 }
                 let raw_dmg = rules.pulseweave_damage_base + rules.pulseweave_damage_bhp * bonus_hp;
@@ -1463,14 +1525,15 @@ pub(crate) fn advance_passives(room: &mut Room<'_>, events: &mut Vec<Event>) {
                     );
                     if room.entities[j].hp > 0. {
                         apply_slow(
-                            &mut room.entities[j],
+                            &mut room.entities,
+                            j,
                             tick,
                             slow_strength,
                             rules.pulseweave_slow_duration,
                         );
                     }
                 }
-            } else if room.entities[i].rt().is_none_or(|rt| {
+            } else if room.entities.item_runtime(i).is_none_or(|rt| {
                 tick >= rt.pulseweave_ready
                     && rt.pulseweave_burst.is_none()
                     && tick >= rt.pulseweave_next_burn_tick
@@ -1482,7 +1545,9 @@ pub(crate) fn advance_passives(room: &mut Room<'_>, events: &mut Vec<Event>) {
                         && origin.dist(e.position) <= rules.pulseweave_radius
                 });
                 if has_enemy_in_range {
-                    room.entities[i].rt_mut().pulseweave_next_burn_tick = tick + TICK_HZ;
+                    room.entities
+                        .item_runtime_or_insert(i)
+                        .pulseweave_next_burn_tick = tick + TICK_HZ;
                     let raw_dps = (rules.pulseweave_damage_base
                         + rules.pulseweave_damage_bhp * bonus_hp)
                         * rules.pulseweave_dps_factor;

@@ -38,10 +38,12 @@ fn waypoint(team: u8, index: usize) -> Option<Position> {
     Some(Position { x, y })
 }
 
-pub(crate) fn march(actor: &mut Entity, fallback: Position) -> Position {
+use crate::ecs::components::ActorNavigation;
+
+pub(crate) fn march(actor: &Entity, nav: &mut ActorNavigation, fallback: Position) -> Position {
     // Each marker is retired once. Pursuit can advance a unit past several
     // markers; resuming its march must never take it back to a retired one.
-    while let Some(goal) = waypoint(actor.team, usize::from(actor.solo_route_index)) {
+    while let Some(goal) = waypoint(actor.team, usize::from(nav.solo_route_index)) {
         let ahead = if actor.team == 0 {
             goal.x > actor.position.x
         } else {
@@ -50,7 +52,7 @@ pub(crate) fn march(actor: &mut Entity, fallback: Position) -> Position {
         if ahead {
             return goal;
         }
-        actor.solo_route_index += 1;
+        nav.solo_route_index += 1;
     }
     fallback
 }
@@ -121,16 +123,28 @@ mod tests {
         assert_eq!(w.entities[i].lane_step(), Some((close, Some(enemy))));
         let fallback = w.layout.objective(1);
         w.entities[i].position = Position { x: 0., y: 0. };
-        assert_eq!(march(&mut w.entities[i], fallback), fallback);
+        {
+            let (actor, nav) = w
+                .entities
+                .components_mut::<(&Entity, &mut ActorNavigation)>(i)
+                .unwrap();
+            assert_eq!(march(actor, nav.into_inner(), fallback), fallback);
+        }
         w.entities[i].position = Position { x: -70., y: 0. };
-        assert_eq!(march(&mut w.entities[i], fallback), fallback);
-        assert_eq!(w.entities[i].solo_route_index, 16);
+        {
+            let (actor, nav) = w
+                .entities
+                .components_mut::<(&Entity, &mut ActorNavigation)>(i)
+                .unwrap();
+            assert_eq!(march(actor, nav.into_inner(), fallback), fallback);
+        }
+        assert_eq!(w.entities.navigation(i).solo_route_index, 16);
         let away = w.index(first[1].unwrap()).unwrap();
         w.entities[away].position = Position { x: -7., y: 0. };
         let away_goal = w.layout.objective(0);
         w.entities[away].order = Command::MoveTo(away_goal);
         w.walk(away, away_goal, &mut Vec::new());
-        assert_eq!(w.entities[away].solo_route_index, 19);
+        assert_eq!(w.entities.navigation(away).solo_route_index, 19);
         assert_eq!(w.entities[away].lane_step(), Some((away_goal, None)));
         assert_eq!(w.nav_budget, budget);
     }

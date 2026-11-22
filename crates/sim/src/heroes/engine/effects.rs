@@ -101,8 +101,8 @@ impl TimedSpell for KitEffect {
                     }
                     if *reveal_ticks > 0 {
                         let until = tick + *reveal_ticks;
-                        ctx.room.entities[j].status.reveal_until =
-                            ctx.room.entities[j].status.reveal_until.max(until);
+                        let s = ctx.room.entities.status_mut(j);
+                        s.reveal_until = s.reveal_until.max(until);
                     }
                     if let Some((m, add, dur_ticks)) = applies_mark {
                         ctx.add_mark_ticks(j, *m, *add, 10, *dur_ticks);
@@ -144,9 +144,9 @@ impl TimedSpell for KitEffect {
                 let owner_tid = world.entities[owner_idx].type_id;
                 let owner_kestrel_pierce_turrets = owner_tid == 267
                     && *ability_slot == 2
-                    && world.entities[owner_idx]
-                        .hero_kit
-                        .as_deref()
+                    && world
+                        .entities
+                        .hero_kit(owner_idx)
                         .and_then(|k| k.talent.as_ref())
                         .and_then(|t| crate::heroes::talents::find_talent(&t.id))
                         .is_some_and(|s| s.special == TalentSpecial::KestrelUltPierces);
@@ -407,10 +407,8 @@ impl TimedSpell for KitEffect {
                         ctx.apply_slow_ticks(e, *slow_pct, TICK_HZ * 2);
                     }
                     if *reveals {
-                        ctx.room.entities[e].status.reveal_until = ctx.room.entities[e]
-                            .status
-                            .reveal_until
-                            .max(tick + TICK_HZ * 3);
+                        let s = ctx.room.entities.status_mut(e);
+                        s.reveal_until = s.reveal_until.max(tick + TICK_HZ * 3);
                     }
                 }
                 false
@@ -622,7 +620,7 @@ impl TimedSpell for KitEffect {
                             ctx.deal_damage(tj, per_tick_dmg, *school, *shield_pierce, false);
                         }
                         if *stun_target {
-                            if ctx.room.entities[tj].status.blocks_debuffs(tick) {
+                            if ctx.room.entities.status(tj).blocks_debuffs(tick) {
                                 // Koshka C cancels if stun blocked by Reflex Block.
                                 return false;
                             }
@@ -1435,11 +1433,10 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                         self.grant_fortified(j, fort * sm, fort_dur);
                     }
                     if grants_attack_buff_stacks > 0 {
-                        let k = self.room.entities[j]
-                            .hero_kit
-                            .get_or_insert_with(Box::default);
+                        let until = self.tick + seconds_to_ticks(bar_dur);
+                        let k = self.kit_or_insert_at(j);
                         k.empowered_attacks = grants_attack_buff_stacks;
-                        k.empowered_until = self.tick + seconds_to_ticks(bar_dur);
+                        k.empowered_until = until;
                         k.empowered_bonus_damage = grant_bonus_dmg;
                         k.empowered_is_crystal = true;
                     }
@@ -1850,9 +1847,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                         .kit_ammo_charges(self.caster, pool_slot.base_slot());
                     let next = (i16::from(cur) + i16::from(grant_charges))
                         .clamp(0, i16::from(max_c)) as u8;
-                    let k = self.room.entities[self.caster]
-                        .hero_kit
-                        .get_or_insert_with(Box::default);
+                    let k = self.kit_or_insert();
                     k.charges[s_idx] = next;
                     k.charges_initialized[s_idx] = true;
                 }
@@ -1872,7 +1867,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                         self.reset_slot_cd(s);
                     } else {
                         if reduce_pct > 0.0 {
-                            let rem = self.room.entities[self.caster].cooldown[s.idx()]
+                            let rem = self.room.entities.cooldown(self.caster)[s.idx()]
                                 .saturating_sub(self.tick)
                                 as f32
                                 / TICK_HZ as f32;

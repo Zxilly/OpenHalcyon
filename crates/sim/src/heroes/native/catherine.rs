@@ -85,37 +85,42 @@ impl Tremor {
 impl Room<'_> {
     pub(crate) fn raise_stormguard(&mut self, i: usize, r: usize) {
         let a = self.state.abilities.stormguard.as_ref().unwrap();
-        let e = &mut self.entities[i];
-        e.status.captain_effects.arm().stormguard = Some(Bubble {
+        let bonus_hp = self.entities.bonus_hp(i);
+        let (max_hp, crystal) = {
+            let e = &self.entities[i];
+            (e.max_hp, e.item_stats.crystal)
+        };
+        self.entities.status_mut(i).captain_effects.arm().stormguard = Some(Bubble {
             until: self.state.tick + ticks(a.duration[r]),
             next_pulse: self.state.tick + TICK_HZ,
-            damage: a.burn.at(r, e.item_stats.crystal, 0.),
+            damage: a.burn.at(r, crystal, 0.),
             radius: a.radius[r],
-            threshold: (e.max_hp - e.bonus_hp).max(0.) * a.threshold[r],
+            threshold: (max_hp - bonus_hp).max(0.) * a.threshold[r],
             range: a.range[r],
             multiplier: 1. + a.multiplier[r],
             loss: ticks(a.loss[r]),
         });
     }
     pub(crate) fn advance_stormguard(&mut self, i: usize, events: &mut Vec<Event>) {
-        let e = &mut self.entities[i];
-        let Some(b) = e.status.captain_effects.read().stormguard else {
+        let Some(b) = self.entities.status(i).captain_effects.read().stormguard else {
             return;
         };
         if self.state.tick > b.until {
-            e.status.captain_effects.arm().stormguard = None;
+            self.entities.status_mut(i).captain_effects.arm().stormguard = None;
             return;
         }
         if self.state.tick < b.next_pulse {
             return;
         }
-        e.status
+        self.entities
+            .status_mut(i)
             .captain_effects
             .arm()
             .stormguard
             .as_mut()
             .unwrap()
             .next_pulse += TICK_HZ;
+        let e = &self.entities[i];
         let (src, team, pos, pierce) = (e.id, e.team, e.position, e.item_stats.shield_pierce);
         for j in 0..self.entities.len() {
             let target = &self.entities[j];
@@ -142,16 +147,18 @@ impl Room<'_> {
         i: usize,
         amount: f32,
     ) -> (f32, Option<Reflection>) {
-        let e = &mut self.entities[i];
-        let Some(b) = e
-            .status
+        let hp = self.entities[i].hp;
+        let tick = self.state.tick;
+        let Some(b) = self
+            .entities
+            .status_mut(i)
             .captain_effects
             .active_mut()
             .and_then(|state| state.stormguard.as_mut())
         else {
             return (amount, None);
         };
-        if e.hp <= 0. || self.state.tick >= b.until || amount <= b.threshold {
+        if hp <= 0. || tick >= b.until || amount <= b.threshold {
             return (amount, None);
         }
         b.until = b.until.saturating_sub(b.loss);
@@ -206,13 +213,17 @@ impl Room<'_> {
         events: &mut Vec<Event>,
     ) {
         let a = self.state.abilities.tremor.as_ref().unwrap();
-        let e = &mut self.entities[i];
+        let e = &self.entities[i];
         let (src, team, pos, pierce) = (e.id, e.team, e.position, e.item_stats.shield_pierce);
         let damage = a.damage.at(r, e.item_stats.crystal, 0.);
         let range = a.range[r];
         let silence = self.state.tick + ticks(a.silence[r]);
-        e.status.reveal_until = self.state.tick + ticks(a.reveal[r]);
-        e.status.channel_until = self.state.tick + ticks(a.post[r]).saturating_sub(1);
+        let tick = self.state.tick;
+        {
+            let status = self.entities.status_mut(i);
+            status.reveal_until = tick + ticks(a.reveal[r]);
+            status.channel_until = tick + ticks(a.post[r]).saturating_sub(1);
+        }
         let len = pos.dist(point);
         let (dx, dy) = ((point.x - pos.x) / len, (point.y - pos.y) / len);
         for j in 0..self.entities.len() {
@@ -229,14 +240,15 @@ impl Room<'_> {
             {
                 continue;
             }
-            let t = &mut self.entities[j];
-            if !t.status.blocks_debuffs(self.state.tick) {
-                t.status.silence_until = t.status.silence_until.max(silence);
-                t.cast = None;
-                t.status.channel = 0;
-                t.status.channel_until = 0;
+            let shield = t.stats.shield;
+            let ability = self.entities.ability_runtime_mut(j);
+            if !ability.status.blocks_debuffs(tick) {
+                ability.status.silence_until = ability.status.silence_until.max(silence);
+                ability.cast = None;
+                ability.status.channel = 0;
+                ability.status.channel_until = 0;
             }
-            let applied = crate::items::shop::mitigated(damage, t.stats.shield, pierce);
+            let applied = crate::items::shop::mitigated(damage, shield, pierce);
             self.hurt(src, team, j, applied, DamageSchool::Crystal, events);
         }
     }

@@ -160,7 +160,7 @@ impl Room<'_> {
         }
         let (actor, target) = (hero.id, next.id);
         self.entities[i].order = Command::Attack(target);
-        self.entities[i].winding = None;
+        self.entities.combat_clock_mut(i).winding = None;
         events.push(Event::BasicTargetChanged { actor, target });
     }
 
@@ -197,7 +197,11 @@ impl Room<'_> {
             self.hurt_basic(source, team, target, damage, school, events);
             return;
         };
-        let armor = crate::items::actives::armor_with_shred(victim, self.state.tick);
+        let armor = crate::items::actives::armor_with_shred(
+            victim,
+            self.entities.item_runtime(target),
+            self.state.tick,
+        );
         let shield = victim.stats.shield;
         let hero = &mut self.entities[i];
         let r = self.state.shop.attacks;
@@ -357,8 +361,10 @@ mod tests {
         assert_eq!(w.entities[1].hp, 4835. - 32.5);
         assert!((w.entities[0].hp - 117.5).abs() < 0.001);
         w.tick = 6 * TICK_HZ;
-        w.entities[1].status.barrier_until = w.tick + 20;
-        w.entities[1].status.barrier = 500.;
+        let barrier_until = w.tick + 20;
+        let s = w.entities.status_mut(1);
+        s.barrier_until = barrier_until;
+        s.barrier = 500.;
         w.basic_hit(1, 0, 1, 10., DamageSchool::Weapon, &mut events);
         assert_eq!(w.entities[1].hp, 4802.5);
         assert_eq!(w.entities[0].hp, 117.5);
@@ -397,9 +403,10 @@ mod tests {
             w.entities[1].position = w.entities[0].position;
             w.entities[1].position.x += 3.;
             w.entities[0].order = Command::Attack(2);
-            w.entities[0].winding = Some((0, 2));
-            w.entities[0].next_attack = 0;
             w.entities[0].item_stats.attack_passives.alternate = true;
+            let clock = w.entities.combat_clock_mut(0);
+            clock.winding = Some((0, 2));
+            clock.next_attack = 0;
             let mut fired = false;
             let mut proc = false;
             for _ in 0..20 {

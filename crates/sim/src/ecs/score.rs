@@ -497,7 +497,7 @@ mod native_income_tests {
             }
             let count = if aral { 6 } else { 10 };
             world.entities[0].hp = 0.;
-            world.entities[0].respawn = u64::MAX;
+            world.entities.combat_clock_mut(0).respawn = u64::MAX;
             let mut events = Vec::new();
             world.tick = (first - 1) * TICK_HZ;
             world.native_passive_income(&mut events);

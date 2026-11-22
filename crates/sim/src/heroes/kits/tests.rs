@@ -54,7 +54,7 @@ fn prepare_hero_matchup(spec: &HeroKitSpec, seed: u64) -> (World, u32, u32, u32)
     hero.ability_ranks = [0; 3];
     hero.item_stats.crystal = 150.0;
     hero.item_stats.bonus_weapon = 120.0;
-    hero.bonus_hp = 400.0;
+    *w.entities.bonus_hp_mut(hero_idx) = 400.0;
 
     let hid = w.entities[hero_idx].id;
     let aid = w.entities[ally_idx].id;
@@ -324,9 +324,8 @@ fn key_hero_kits_and_recasts_and_perks_behave_as_designed() {
         .unwrap();
         step_ticks(&mut w, 4);
         assert!(
-            w.entities[0]
-                .hero_kit
-                .as_deref()
+            w.entities
+                .hero_kit(0)
                 .is_some_and(|k| w.tick < k.recast_until[0]),
             "Amael A1 must open A2 recast"
         );
@@ -357,7 +356,7 @@ fn key_hero_kits_and_recasts_and_perks_behave_as_designed() {
         .unwrap();
         step_ticks(&mut w, 3);
         let ally_idx = w.entities.iter().position(|u| u.id == a).unwrap();
-        assert!(w.entities[ally_idx].status.barrier > 0.0);
+        assert!(w.entities.status(ally_idx).barrier > 0.0);
 
         let enemy_idx = w.entities.iter().position(|u| u.id == e).unwrap();
         let center = Position { x: 30.0, y: 0.0 };
@@ -372,7 +371,7 @@ fn key_hero_kits_and_recasts_and_perks_behave_as_designed() {
         .unwrap();
         step_ticks(&mut w, 25);
         assert!(
-            w.entities[enemy_idx].status.stun_until > w.tick || w.entities[enemy_idx].hp < 4000.0
+            w.entities.status(enemy_idx).stun_until > w.tick || w.entities[enemy_idx].hp < 4000.0
         );
     }
 
@@ -790,7 +789,7 @@ mod batch_b_tests {
         hero.ability_ranks = [0; 3];
         hero.item_stats.crystal = 150.0;
         hero.item_stats.bonus_weapon = 120.0;
-        hero.bonus_hp = 400.0;
+        *w.entities.bonus_hp_mut(hero_idx) = 400.0;
 
         let hid = w.entities[hero_idx].id;
         let aid = w.entities[ally_idx].id;
@@ -864,11 +863,11 @@ mod batch_b_tests {
 
                 // Satisfy hero-specific cast prerequisites (Skye Target Lock, Viola 3-note chord).
                 if spec.hero_id == "Skye" {
-                    let k = w.entities[0].hero_kit.get_or_insert_with(Box::default);
+                    let k = w.entities.hero_kit_or_insert(0);
                     k.lock_target_id = eid;
                     k.lock_target_until = 500;
                 } else if spec.hero_id == "Viola" {
-                    let k = w.entities[0].hero_kit.get_or_insert_with(Box::default);
+                    let k = w.entities.hero_kit_or_insert(0);
                     k.musical_notes = [1, 2, 2];
                     k.musical_note_count = 3;
                 }
@@ -992,7 +991,7 @@ mod batch_b_tests {
             w.command(hid, Command::Learn(AbilitySlot::B)).unwrap();
             w.command(hid, Command::Learn(AbilitySlot::C)).unwrap();
             {
-                let k = w.entities[0].hero_kit.get_or_insert_with(Box::default);
+                let k = w.entities.hero_kit_or_insert(0);
                 k.musical_notes = notes;
                 k.musical_note_count = 3;
             }
@@ -1006,10 +1005,7 @@ mod batch_b_tests {
             .unwrap();
             step_ticks(&mut w, 5);
             assert_eq!(
-                w.entities[0]
-                    .hero_kit
-                    .as_ref()
-                    .map_or(0, |k| k.musical_note_count),
+                w.entities.hero_kit(0).map_or(0, |k| k.musical_note_count),
                 0
             );
         }
@@ -1041,13 +1037,7 @@ mod batch_b_tests {
         .unwrap();
         step_ticks(&mut w, 5);
         assert_eq!(w.kit_mark_stacks(hid, marks::HEAT), 0);
-        assert_eq!(
-            w.entities[0]
-                .hero_kit
-                .as_ref()
-                .map_or(0, |k| k.step_stage[0]),
-            1
-        );
+        assert_eq!(w.entities.hero_kit(0).map_or(0, |k| k.step_stage[0]), 1);
     }
 
     #[test]
@@ -1150,7 +1140,7 @@ mod wave_a_hero_kit_gap_tests {
         } else {
             w.entities[0].item_stats.crystal = 180.0;
             w.entities[0].item_stats.bonus_weapon = 120.0;
-            w.entities[0].bonus_hp = 400.0;
+            *w.entities.bonus_hp_mut(0) = 400.0;
         }
 
         let hero_team = w.entities[0].team;
@@ -1194,9 +1184,7 @@ mod wave_a_hero_kit_gap_tests {
 
     fn equip_special(w: &mut World, entity_idx: usize, special: TalentSpecial) {
         let tid = find_talent_id(special).to_owned();
-        let state = w.entities[entity_idx]
-            .hero_kit
-            .get_or_insert_with(Box::default);
+        let state = w.entities.hero_kit_or_insert(entity_idx);
         state.talent = Some(ActiveTalentState {
             id: tid,
             level: NonZeroU8::new(1).unwrap(),
@@ -1258,7 +1246,7 @@ mod wave_a_hero_kit_gap_tests {
             )
             .unwrap();
             step_n(&mut w, 4);
-            assert!(w.entities[0].hero_kit.as_ref().unwrap().fortified_health > 0.0);
+            assert!(w.entities.hero_kit(0).unwrap().fortified_health > 0.0);
 
             let (mut wc, hc, ac, _ec) = setup_matchup(spec, 12);
             learn_all_round_robin(&mut wc, hc);
@@ -1295,7 +1283,7 @@ mod wave_a_hero_kit_gap_tests {
             .unwrap();
             let stunned = (0..30).any(|_| {
                 step_n(&mut w, 1);
-                w.entities[eidx].status.stun_until > w.tick
+                w.entities.status(eidx).stun_until > w.tick
             });
             assert!(
                 stunned,
@@ -1303,22 +1291,19 @@ mod wave_a_hero_kit_gap_tests {
                 w.tick,
                 w.entities[eidx].hp,
                 w.entities[eidx].position,
-                w.entities[eidx].status.stun_until,
-                w.entities[0].cast,
-                w.entities[0]
-                    .hero_kit
-                    .as_ref()
-                    .and_then(|k| k.talent.as_ref()),
+                w.entities.status(eidx).stun_until,
+                w.entities.cast(0),
+                w.entities.hero_kit(0).and_then(|k| k.talent.as_ref()),
             );
             assert!(w.entities[eidx].position.x > start_x);
 
             let (mut wa, ha, _aa, ea) = setup_matchup(spec, 14);
             learn_all_round_robin(&mut wa, ha);
             equip_special(&mut wa, 0, TalentSpecial::CatherineQuickPursuitCdr);
-            wa.entities[0].cooldown[0] = wa.tick + 10 * TICK_HZ;
-            wa.entities[0].cooldown[2] = wa.tick + 10 * TICK_HZ;
-            let before_a_cd = wa.entities[0].cooldown[0];
-            let before_c_cd = wa.entities[0].cooldown[2];
+            wa.entities.cooldown_mut(0)[0] = wa.tick + 10 * TICK_HZ;
+            wa.entities.cooldown_mut(0)[2] = wa.tick + 10 * TICK_HZ;
+            let before_a_cd = wa.entities.cooldown(0)[0];
+            let before_c_cd = wa.entities.cooldown(0)[2];
             wa.command(
                 ha,
                 Command::Cast {
@@ -1330,8 +1315,8 @@ mod wave_a_hero_kit_gap_tests {
             step_n(&mut wa, 2);
             wa.command(ha, Command::Attack(ea)).unwrap();
             step_n(&mut wa, 8);
-            assert!(wa.entities[0].cooldown[0] < before_a_cd);
-            assert!(wa.entities[0].cooldown[2] < before_c_cd);
+            assert!(wa.entities.cooldown(0)[0] < before_a_cd);
+            assert!(wa.entities.cooldown(0)[2] < before_c_cd);
 
             let (mut wp, hp, _ap, _ep) = setup_matchup(spec, 15);
             learn_all_round_robin(&mut wp, hp);
@@ -1391,7 +1376,7 @@ mod wave_a_hero_kit_gap_tests {
             .unwrap();
             step_n(&mut wc, 8);
             let hp_after_first = wc.entities[eidx].hp;
-            wc.entities[0].cooldown[0] = 0;
+            wc.entities.cooldown_mut(0)[0] = 0;
             wc.command(
                 hc,
                 Command::Cast {
@@ -1424,16 +1409,16 @@ mod wave_a_hero_kit_gap_tests {
             let eidx = wf.entities.iter().position(|e| e.id == ef).unwrap();
             let rooted = (0..90).any(|_| {
                 step_n(&mut wf, 1);
-                wf.entities[eidx].status.root_until > wf.tick
+                wf.entities.status(eidx).root_until > wf.tick
             });
             assert!(
                 rooted,
                 "FlickerDustRootAndSpeed should root enemy (tick={}, hp={}, root_until={}, slow_until={}, cast={:?}, zones={}, ms={})",
                 wf.tick,
                 wf.entities[eidx].hp,
-                wf.entities[eidx].status.root_until,
-                wf.entities[eidx].status.slow_until,
-                wf.entities[0].cast,
+                wf.entities.status(eidx).root_until,
+                wf.entities.status(eidx).slow_until,
+                wf.entities.cast(0),
                 wf.entities.spells::<KitEffect>().count(),
                 wf.kit_bonus_stats(0).move_speed_flat,
             );
@@ -1479,7 +1464,7 @@ mod wave_a_hero_kit_gap_tests {
             step_n(&mut wg, 8);
             wg.command(hg, Command::Attack(eg)).unwrap();
             step_n(&mut wg, 10);
-            assert!(wg.entities[eidx].status.stun_until > wg.tick);
+            assert!(wg.entities.status(eidx).stun_until > wg.tick);
         }
 
         // 5. Grumpjaw C eats multiple, Gwen C 3 cards, Idris B 3 chakrams, Ishtar C blade attack speed.
@@ -1685,10 +1670,7 @@ mod wave_a_hero_kit_gap_tests {
             let (mut wm, hm, _am, em) = setup_matchup(malene, 29);
             learn_all_round_robin(&mut wm, hm);
             equip_special(&mut wm, 0, TalentSpecial::MaleneShadowAFear);
-            wm.entities[0]
-                .hero_kit
-                .get_or_insert_with(Box::default)
-                .form = 1;
+            wm.entities.hero_kit_or_insert(0).form = 1;
             let eidx = wm.entities.iter().position(|e| e.id == em).unwrap();
             let epos = wm.entities[eidx].position;
             wm.command(
@@ -1701,9 +1683,8 @@ mod wave_a_hero_kit_gap_tests {
             .unwrap();
             let feared = (0..30).any(|_| {
                 step_n(&mut wm, 1);
-                wm.entities[eidx]
-                    .hero_kit
-                    .as_ref()
+                wm.entities
+                    .hero_kit(eidx)
                     .is_some_and(|k| k.fear_until > wm.tick)
             });
             assert!(feared, "MaleneShadowAFear should fear hit hero");
@@ -1831,8 +1812,8 @@ mod wave_a_hero_kit_gap_tests {
             learn_all_round_robin(&mut wy, hy);
             equip_special(&mut wy, 0, TalentSpecial::YlvaThreeBindingMines);
             for offset in [1.5_f32, 2.5, 3.5] {
-                wy.entities[0].cooldown[2] = 0;
-                if let Some(k) = wy.entities[0].hero_kit.as_mut() {
+                wy.entities.cooldown_mut(0)[2] = 0;
+                if let Some(k) = wy.entities.hero_kit_mut(0) {
                     k.charges[2] = 1;
                     k.charges_initialized[2] = true;
                 }
@@ -1891,7 +1872,7 @@ mod wave_a_hero_kit_gap_tests {
         let (mut w0, hk0, _ak0, ek0) = setup_matchup(krul, 101);
         learn_all_round_robin(&mut w0, hk0);
         w0.entities[0].item_stats = Default::default();
-        w0.entities[0].bonus_hp = 0.0;
+        *w0.entities.bonus_hp_mut(0) = 0.0;
         let eidx0 = w0.entities.iter().position(|e| e.id == ek0).unwrap();
         w0.entities[eidx0].stats.armor = 0.0;
         w0.entities[eidx0].stats.shield = 0.0;
@@ -1936,8 +1917,8 @@ mod wave_a_hero_kit_gap_tests {
             item_dmg > no_item_dmg + 120.0,
             "TensionBow basic proc should add real damage: base={no_item_dmg}, with_items={item_dmg}"
         );
-        assert!(w1.entities[eidx1].rt().unwrap().armor_shred_stacks >= 1);
-        assert!(w1.entities[0].rt().unwrap().tornado_ms_bonus > 0.0);
+        assert!(w1.entities.item_runtime(eidx1).unwrap().armor_shred_stacks >= 1);
+        assert!(w1.entities.item_runtime(0).unwrap().tornado_ms_bonus > 0.0);
 
         // 2. Rona A arms Aftershock -> Rona B (`triggers_basic = true`) consumes Aftershock on hit.
         let rona = kit_spec_by_hero_id("Hero016").unwrap();
@@ -1966,8 +1947,8 @@ mod wave_a_hero_kit_gap_tests {
         .unwrap();
         step_n(&mut wr, 6);
         assert!(wr.entities[er_idx].hp < hp_before_b);
-        assert!(wr.entities[er_idx].rt().unwrap().armor_shred_stacks >= 1);
-        assert!(wr.entities[0].rt().unwrap().aftershock_armed_until <= wr.tick);
+        assert!(wr.entities.item_runtime(er_idx).unwrap().armor_shred_stacks >= 1);
+        assert!(wr.entities.item_runtime(0).unwrap().aftershock_armed_until <= wr.tick);
 
         // 3. Vox B applies Resonance -> Vox A fires 2 resonant basic attacks with PoisonedShiv / Bonesaw.
         let vox = kit_spec_by_hero_id("Vox").unwrap();
@@ -1985,9 +1966,8 @@ mod wave_a_hero_kit_gap_tests {
         .unwrap();
         step_n(&mut wv, 4);
         assert!(
-            wv.entities[ev_idx]
-                .hero_kit
-                .as_ref()
+            wv.entities
+                .hero_kit(ev_idx)
                 .is_some_and(|k| k.marks.contains_key(&marks::RESONANCE))
         );
         wv.command(
@@ -1999,7 +1979,7 @@ mod wave_a_hero_kit_gap_tests {
         )
         .unwrap();
         step_n(&mut wv, 6);
-        assert!(wv.entities[ev_idx].rt().unwrap().armor_shred_stacks >= 2);
+        assert!(wv.entities.item_runtime(ev_idx).unwrap().armor_shred_stacks >= 2);
     }
 
     #[test]
@@ -2032,7 +2012,7 @@ mod wave_a_hero_kit_gap_tests {
                     (AbilitySlot::C, &spec.c),
                 ] {
                     if spec.resource != ResourceKind::None
-                        && let Some(k) = w.entities[0].hero_kit.as_mut()
+                        && let Some(k) = w.entities.hero_kit_mut(0)
                     {
                         k.resource = spec.resource_max;
                         k.resource_initialized = true;
@@ -2045,7 +2025,7 @@ mod wave_a_hero_kit_gap_tests {
                         });
                     step_n(w, 8);
                     for _ in 0..40 {
-                        if w.entities[0].cast.is_none() {
+                        if w.entities.cast(0).is_none() {
                             break;
                         }
                         step_n(w, 1);
@@ -2078,7 +2058,7 @@ mod wave_a_hero_kit_gap_tests {
                     (AbilitySlot::C, &spec.c),
                 ] {
                     if spec.hero_id == "Viola" && slot == AbilitySlot::C {
-                        w.entities[0].cooldown[0] = 0;
+                        w.entities.cooldown_mut(0)[0] = 0;
                         let epos = w.entities.iter().find(|u| u.id == e).unwrap().position;
                         w.command(
                             h,
@@ -2090,7 +2070,7 @@ mod wave_a_hero_kit_gap_tests {
                         .unwrap();
                         step_n(w, 6);
                         for _ in 0..40 {
-                            if w.entities[0].cast.is_none() {
+                            if w.entities.cast(0).is_none() {
                                 break;
                             }
                             step_n(w, 1);
@@ -2098,7 +2078,7 @@ mod wave_a_hero_kit_gap_tests {
                         step_n(w, 2);
                     }
                     if spec.resource != ResourceKind::None
-                        && let Some(k) = w.entities[0].hero_kit.as_mut()
+                        && let Some(k) = w.entities.hero_kit_mut(0)
                     {
                         k.resource = spec.resource_max;
                         k.resource_initialized = true;
@@ -2109,7 +2089,7 @@ mod wave_a_hero_kit_gap_tests {
                         .unwrap_or_else(|err| panic!("{} {slot:?} failed: {err}", spec.hero_id));
                     step_n(w, 6);
                     for _ in 0..40 {
-                        if w.entities[0].cast.is_none() {
+                        if w.entities.cast(0).is_none() {
                             break;
                         }
                         step_n(w, 1);

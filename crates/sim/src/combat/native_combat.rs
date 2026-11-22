@@ -144,18 +144,20 @@ impl crate::Room<'_> {
             return Err("talents unavailable for mode");
         }
         let i = self.index(actor).ok_or("unknown actor")?;
-        let e = &mut self.entities[i];
-        if e.kind != crate::Kind::Hero {
+        if self.entities[i].kind != crate::Kind::Hero {
             return Err("not a hero");
         }
+        let type_id = self.entities[i].type_id;
+        let crystal = self.entities[i].item_stats.crystal;
+        let weapon = self.entities[i].stats.weapon;
         let Some((id, level)) = equipped else {
-            e.long_shot = None;
-            e.mobile_bulwark_bonus = None;
-            e.speed_loader = None;
-            if let Some(k) = e.hero_kit.as_deref_mut() {
+            self.entities.set_long_shot(i, None);
+            self.entities.set_mobile_bulwark(i, None);
+            self.entities.set_speed_loader(i, None);
+            if let Some(k) = self.entities.hero_kit_mut(i) {
                 k.talent = None;
                 if k.is_inert_default() {
-                    e.hero_kit = None;
+                    self.entities.clear_hero_kit(i);
                 }
             }
             return Ok(());
@@ -163,7 +165,7 @@ impl crate::Room<'_> {
         if let Some(modeled) = ModeledTalent::parse(id) {
             let talent = data.talent_definition(id).ok_or("unknown talent")?;
             let template = modeled.hero().as_raw();
-            if template != e.type_id
+            if template != type_id
                 || talent.hero.as_deref().and_then(|name| data.type_id(name)) != Some(template)
             {
                 return Err("unsupported talent for hero");
@@ -171,35 +173,38 @@ impl crate::Room<'_> {
             let value = |label: TalentParameter| {
                 talent
                     .modifier(label.as_str())
-                    .and_then(|m| m.value_at(level, e.item_stats.crystal, e.stats.weapon))
+                    .and_then(|m| m.value_at(level, crystal, weapon))
                     .ok_or("unsupported talent modifier")
             };
             match modeled {
                 ModeledTalent::LongShot => {
-                    e.long_shot = Some(LongShot {
-                        range: value(TalentParameter::BonusRange)?,
-                        damage: value(TalentParameter::DamageModifier)?,
-                        cooldown: value(TalentParameter::CooldownModifier)?,
-                    });
-                    e.mobile_bulwark_bonus = None;
-                    e.speed_loader = None;
+                    self.entities.set_long_shot(
+                        i,
+                        Some(LongShot {
+                            range: value(TalentParameter::BonusRange)?,
+                            damage: value(TalentParameter::DamageModifier)?,
+                            cooldown: value(TalentParameter::CooldownModifier)?,
+                        }),
+                    );
+                    self.entities.set_mobile_bulwark(i, None);
+                    self.entities.set_speed_loader(i, None);
                 }
                 ModeledTalent::MobileBulwark => {
                     let bonus = value(TalentParameter::BonusDuration)?;
                     if bonus < 0. {
                         return Err("unsupported talent duration");
                     }
-                    e.mobile_bulwark_bonus = Some(bonus);
-                    e.long_shot = None;
-                    e.speed_loader = None;
+                    self.entities.set_mobile_bulwark(i, Some(bonus));
+                    self.entities.set_long_shot(i, None);
+                    self.entities.set_speed_loader(i, None);
                 }
                 ModeledTalent::SpeedLoader => {
-                    e.speed_loader = Some(level);
-                    e.long_shot = None;
-                    e.mobile_bulwark_bonus = None;
+                    self.entities.set_speed_loader(i, Some(level));
+                    self.entities.set_long_shot(i, None);
+                    self.entities.set_mobile_bulwark(i, None);
                 }
             }
-            let st = e.hero_kit.get_or_insert_with(Box::default);
+            let st = self.entities.hero_kit_or_insert(i);
             st.talent = Some(crate::heroes::talents::ActiveTalentState {
                 id: id.to_string(),
                 level,
@@ -211,19 +216,19 @@ impl crate::Room<'_> {
         if let Some(expected_hero) = spec.hero_id {
             let matches_data = data
                 .type_id(expected_hero)
-                .is_some_and(|tid| tid == e.type_id);
+                .is_some_and(|tid| tid == type_id);
             let matches_kit = crate::heroes::kits::kit_spec_by_hero_id(expected_hero)
-                .is_some_and(|ks| ks.type_id == e.type_id);
-            let matches_template = EntityTemplate::from_raw(e.type_id)
+                .is_some_and(|ks| ks.type_id == type_id);
+            let matches_template = EntityTemplate::from_raw(type_id)
                 .is_some_and(|t| format!("{t:?}").eq_ignore_ascii_case(expected_hero));
             if !matches_data && !matches_kit && !matches_template {
                 return Err("unsupported talent for hero");
             }
         }
-        e.long_shot = None;
-        e.mobile_bulwark_bonus = None;
-        e.speed_loader = None;
-        let st = e.hero_kit.get_or_insert_with(Box::default);
+        self.entities.set_long_shot(i, None);
+        self.entities.set_mobile_bulwark(i, None);
+        self.entities.set_speed_loader(i, None);
+        let st = self.entities.hero_kit_or_insert(i);
         st.talent = Some(crate::heroes::talents::ActiveTalentState {
             id: spec.id.to_string(),
             level,
@@ -487,22 +492,22 @@ mod tests {
             w.set_named_talent(1, Some(("extension/unknown", level)), &d)
                 .is_err()
         );
-        assert!(w.entities[0].long_shot.is_some());
-        assert!(w.entities[0].mobile_bulwark_bonus.is_none());
+        assert!(w.entities.long_shot(0).is_some());
+        assert!(w.entities.mobile_bulwark(0).is_none());
         w.select_hero(0, "Lyra", &d).unwrap();
-        assert!(w.entities[0].long_shot.is_none());
+        assert!(w.entities.long_shot(0).is_none());
         w.set_named_talent(1, mobile, &d).unwrap();
         assert!(w.set_named_talent(1, shot, &d).is_err());
-        assert_eq!(w.entities[0].mobile_bulwark_bonus, Some(1.4));
+        assert_eq!(w.entities.mobile_bulwark(0), Some(1.4));
         w.set_named_talent(1, None, &d).unwrap();
-        assert!(w.entities[0].mobile_bulwark_bonus.is_none());
+        assert!(w.entities.mobile_bulwark(0).is_none());
         w.set_named_talent(1, mobile, &d).unwrap();
         w.select_hero(0, "Ringo", &d).unwrap();
-        assert!(w.entities[0].mobile_bulwark_bonus.is_none());
-        assert!(w.entities[0].long_shot.is_none());
+        assert!(w.entities.mobile_bulwark(0).is_none());
+        assert!(w.entities.long_shot(0).is_none());
         w.set_named_talent(1, shot, &d).unwrap();
         w.set_named_talent(1, None, &d).unwrap();
-        assert!(w.entities[0].long_shot.is_none());
+        assert!(w.entities.long_shot(0).is_none());
     }
 
     #[test]
@@ -536,23 +541,23 @@ mod tests {
             .is_err()
         );
         assert_eq!(w.decide(0), cast);
-        w.entities[0].next_attack = 900;
+        w.entities.combat_clock_mut(0).next_attack = 900;
         w.command(1, cast).unwrap();
         w.tick = 1;
         w.advance_cast(0, &mut Vec::new());
         assert_eq!(w.entities[0].energy, 70.);
-        assert_eq!(w.entities[0].cooldown[0], 321);
-        assert_eq!(w.entities[0].next_attack, 1);
+        assert_eq!(w.entities.cooldown(0)[0], 321);
+        assert_eq!(w.entities.combat_clock(0).next_attack, 1);
         let origin = w.entities[0].position;
         w.command(1, Command::Attack(2)).unwrap();
         let first: Vec<_> = (0..4).flat_map(|_| w.step()).collect();
         assert!(first.iter().any(
             |event| matches!(event,Event::Damage{source:1,target:2,amount,..} if *amount==75.)
         ));
-        assert_eq!(w.entities[1].status.stun_until, 19);
+        assert_eq!(w.entities.status(1).stun_until, 19);
         assert_eq!(
-            w.entities[0]
-                .status
+            w.entities
+                .status(0)
                 .captain_effects
                 .read()
                 .pursuit
@@ -613,7 +618,7 @@ mod tests {
         w.tick = 1;
         w.advance_cast(0, &mut events);
         assert_eq!(w.entities[0].energy, 40.);
-        assert_eq!(w.entities[0].cooldown[1], 321);
+        assert_eq!(w.entities.cooldown(0)[1], 321);
         w.entities[0].energy = 100.;
         assert!(w.command(1, cast).is_err());
         let old_hp = w.entities[1].hp;
@@ -628,9 +633,9 @@ mod tests {
         w.tick = 31;
         w.advance_overwhelm(0, &mut events);
         assert_eq!(w.entities[1].hp, old_hp - 110.);
-        assert_eq!(w.entities[1].status.stun_until, 47);
-        assert_eq!(w.entities[2].status.stun_until, 0);
-        assert_eq!(w.entities[3].status.stun_until, 0);
+        assert_eq!(w.entities.status(1).stun_until, 47);
+        assert_eq!(w.entities.status(2).stun_until, 0);
+        assert_eq!(w.entities.status(3).stun_until, 0);
         w.advance_overwhelm(0, &mut events);
         assert_eq!(w.entities[1].hp, old_hp - 110.);
     }
@@ -672,7 +677,7 @@ mod tests {
             heading: Some(0.)
         }));
         assert_eq!(w.entities[0].energy, energy - 65.);
-        assert_eq!(w.entities[0].cooldown[1], 231);
+        assert_eq!(w.entities.cooldown(0)[1], 231);
         for (id, expected) in [(2, 124.75), (minion, 62.375)] {
             assert!(events.iter().any(|e|matches!(e,Event::Damage{target,amount,effect:crate::ImpactEffect::ChillWinds,..} if *target==id && *amount==expected)));
             assert!(
@@ -750,7 +755,7 @@ mod tests {
             };
             assert_eq!((hits(2), hits(minion)), (hero_dmg, minion_dmg));
         }
-        assert_eq!(w.entities[0].cooldown[0], 82);
+        assert_eq!(w.entities.cooldown(0)[0], 82);
     }
     #[test]
     #[ignore = "requires original delivery and supplemental combat data"]
@@ -758,7 +763,7 @@ mod tests {
         let data = original();
         let mut w = room(&data, "Lorelai");
         w.entities[0].level = 6;
-        w.entities[0].bonus_hp = 200.;
+        *w.entities.bonus_hp_mut(0) = 200.;
         w.entities[0].item_stats.crystal = 25.;
         w.entities[2].position = w.entities[0].position;
         w.command(1, Command::Learn(AbilitySlot::C)).unwrap();
@@ -772,8 +777,8 @@ mod tests {
         .unwrap();
         w.tick = 1;
         w.advance_cast(0, &mut Vec::new());
-        assert_eq!(w.entities[2].status.barrier, 555.);
-        assert_eq!(w.entities[2].status.barrier_until, 81);
+        assert_eq!(w.entities.status(2).barrier, 555.);
+        assert_eq!(w.entities.status(2).barrier_until, 81);
         assert!(
             w.entities
                 .spells::<crate::heroes::native::lorelai::Water>()
@@ -885,7 +890,7 @@ mod tests {
         w.advance_cast(0, &mut Vec::new());
         assert!((hp - w.entities[1].hp - (80. + 1.25 * 20.) * 1.09).abs() < 0.001);
         assert_eq!(
-            w.entities[0].cooldown[0],
+            w.entities.cooldown(0)[0],
             4 + (180_f32 * 1.29).ceil() as u64
         );
         w.set_named_talent(1, None, &data).unwrap();
@@ -935,10 +940,10 @@ mod tests {
         w.tick = 4;
         w.advance_cast(0, &mut Vec::new());
         assert_eq!(
-            crate::heroes::native::chakram::stamina(&w.entities[0], w.tick),
+            crate::heroes::native::chakram::stamina(w.entities.status(0), w.tick),
             70.
         );
-        assert_eq!(w.entities[0].cooldown[1], 174);
+        assert_eq!(w.entities.cooldown(0)[1], 174);
         let mut events = Vec::new();
         for _ in 0..20 {
             w.tick += 1;
@@ -961,7 +966,8 @@ mod tests {
         assert_eq!(hits.len(), 2);
         assert!(hits.iter().all(|hit| (hit - expected).abs() < 0.001));
         assert!(
-            (crate::heroes::native::chakram::stamina(&w.entities[0], w.tick) - 94.).abs() < 0.01
+            (crate::heroes::native::chakram::stamina(w.entities.status(0), w.tick) - 94.).abs()
+                < 0.01
         );
     }
 

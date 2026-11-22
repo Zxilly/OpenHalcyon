@@ -1,7 +1,7 @@
 use crate::ecs::rules::Layout;
 use crate::items::modifiers::EffectDelta;
 pub use crate::items::modifiers::NativeItemStat;
-use crate::{AralStarter, Entity, Event, Kind, Room, TICK_HZ};
+use crate::{AralStarter, Event, Kind, Room, TICK_HZ};
 use halcyon_data::GameData;
 use halcyon_data::items::{ItemActiveParameter, ItemTuning};
 use serde::{Deserialize, Serialize};
@@ -1395,19 +1395,22 @@ impl Room<'_> {
         for &(stat, value) in &self.state.shop.offers[item as usize].bonuses {
             delta.add(stat, value);
         }
-        apply_item_delta(h, delta);
+        apply_item_delta(&mut self.entities, i, delta);
+        let h = &mut self.entities[i];
         h.gold -= price as u32;
         h.inventory.push(granted);
         crate::items::attack_items::refresh(h, &self.state.shop);
         h.item_stats.boot_speed = self.state.shop.boot_speed(&h.inventory);
+        let actor_id = h.id;
         crate::items::passives::sync_after_inventory_change(
-            h,
+            &mut self.entities,
+            i,
             Some(item),
             self.state.tick,
             &self.state.shop.effect_rules.passive,
         );
         Ok(Some(Purchase {
-            actor: h.id,
+            actor: actor_id,
             paid: price as u32,
             granted,
             consumed,
@@ -1415,8 +1418,9 @@ impl Room<'_> {
     }
 }
 
-fn apply_item_delta(h: &mut Entity, delta: EffectDelta) {
-    h.bonus_hp += delta.health;
+fn apply_item_delta(actors: &mut crate::ecs::actors::Actors<'_>, index: usize, delta: EffectDelta) {
+    *actors.bonus_hp_mut(index) += delta.health;
+    let h = &mut actors[index];
     h.max_hp += delta.health;
     h.hp = (h.hp + delta.health).clamp(0., h.max_hp);
     h.max_energy += delta.energy;
@@ -1467,20 +1471,25 @@ impl Room<'_> {
         if self.flask_instance(index) != Some(instance) {
             return Err("flask not held");
         }
+        let tick = self.state.tick;
+        let is_silenced =
+            crate::items::actives::is_item_silenced(self.entities.item_runtime(index), tick);
         let h = &mut self.entities[index];
         if self.state.winner.is_some()
             || h.kind != Kind::Hero
             || h.hp <= 0.
-            || crate::items::actives::is_item_silenced(h, self.state.tick)
-            || self.state.tick < h.item_stats.flask_ready
+            || is_silenced
+            || tick < h.item_stats.flask_ready
         {
             return Err("cannot activate flask");
         }
-        h.item_stats.flask_ready = self.state.tick.saturating_add(rule.cooldown);
-        h.status.flask_until = self.state.tick.saturating_add(rule.duration);
-        h.status.flask_barrier = rule.barrier;
-        h.status.flask_heal_per_tick = rule.heal / rule.duration as f32;
-        h.status.flask_energy_per_tick = h.max_energy * rule.energy_fraction / rule.duration as f32;
+        h.item_stats.flask_ready = tick.saturating_add(rule.cooldown);
+        let max_energy = h.max_energy;
+        let status = self.entities.status_mut(index);
+        status.flask_until = tick.saturating_add(rule.duration);
+        status.flask_barrier = rule.barrier;
+        status.flask_heal_per_tick = rule.heal / rule.duration as f32;
+        status.flask_energy_per_tick = max_energy * rule.energy_fraction / rule.duration as f32;
         self.pending_item_events
             .push(Event::FlaskActivated { actor, instance });
         self.pending_item_events.push(Event::ItemCooldownUpdated {
@@ -1493,12 +1502,15 @@ impl Room<'_> {
     pub fn activate_sprint_boots(&mut self, actor: u32, instance: u32) -> Result<(), &'static str> {
         let rule = self.shop.sprint.ok_or("sprint definition unavailable")?;
         let index = self.index(actor).ok_or("unknown actor")?;
+        let tick = self.state.tick;
+        let is_silenced =
+            crate::items::actives::is_item_silenced(self.entities.item_runtime(index), tick);
         let h = &mut self.entities[index];
         if self.state.winner.is_some()
             || h.kind != Kind::Hero
             || h.hp <= 0.
-            || crate::items::actives::is_item_silenced(h, self.state.tick)
-            || self.state.tick < h.item_stats.sprint_ready
+            || is_silenced
+            || tick < h.item_stats.sprint_ready
             || !h
                 .inventory
                 .iter()
@@ -1507,8 +1519,8 @@ impl Room<'_> {
             return Err("cannot activate sprint");
         }
         h.item_stats.sprint_speed = rule.speed;
-        h.item_stats.sprint_until = self.state.tick.saturating_add(rule.duration);
-        h.item_stats.sprint_ready = self.state.tick.saturating_add(rule.cooldown);
+        h.item_stats.sprint_until = tick.saturating_add(rule.duration);
+        h.item_stats.sprint_ready = tick.saturating_add(rule.cooldown);
         Ok(())
     }
 
@@ -1557,14 +1569,15 @@ impl Room<'_> {
         h.inventory.remove(offset);
         crate::items::attack_items::refresh(h, &self.state.shop);
         h.item_stats.boot_speed = self.state.shop.boot_speed(&h.inventory);
+        h.gold = balance;
         crate::items::passives::sync_after_inventory_change(
-            h,
+            &mut self.entities,
+            index,
             None,
             self.state.tick,
             &self.state.shop.effect_rules.passive,
         );
-        h.gold = balance;
-        apply_item_delta(h, delta);
+        apply_item_delta(&mut self.entities, index, delta);
         let sale = ItemSale {
             actor,
             sold,
@@ -2257,7 +2270,7 @@ mod tests {
             w.command(1, Command::Stop).unwrap();
             if retire {
                 w.entities[1].hp = 0.;
-                w.entities[1].respawn = u64::MAX;
+                w.entities.combat_clock_mut(1).respawn = u64::MAX;
             }
             let hits: Vec<_> = (0..10)
                 .flat_map(|_| w.step())
@@ -2324,7 +2337,7 @@ mod tests {
         assert_eq!(world.next_item, next);
         assert_eq!(world.entities[0].gold, 700);
         world.entities[1].hp = 0.;
-        world.entities[1].respawn = u64::MAX;
+        world.entities.combat_clock_mut(1).respawn = u64::MAX;
         let before = world.entities[1].gold;
         while world.entities[0].gold < 2150 {
             world.step();
@@ -2360,7 +2373,7 @@ mod tests {
         w.entities[0].gold = 20000;
         let banner = w.purchase(1, StormguardBanner).unwrap();
         assert_eq!(banner.paid, 600);
-        assert_eq!(w.entities[0].bonus_hp, 150.);
+        assert_eq!(w.entities.bonus_hp(0), 150.);
         let chrono = w.purchase(1, Chronograph).unwrap();
         assert_eq!(chrono.paid, 800);
         assert_eq!(w.entities[0].item_stats.cooldown, 0.15);

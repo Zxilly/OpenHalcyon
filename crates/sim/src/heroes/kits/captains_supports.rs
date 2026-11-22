@@ -41,7 +41,7 @@ fn adagio_a_cast(
     let tj = ctx.resolve_target_idx(target).unwrap_or(ctx.caster);
     let self_cast = tj == ctx.caster;
     let heal_mult = ctx.talent_heal_mult(slot);
-    let bonus_hp = ctx.room.entities[ctx.caster].bonus_hp.max(0.0);
+    let bonus_hp = ctx.room.entities.bonus_hp(ctx.caster).max(0.0);
     let hp_ratio = ctx.eval_var(
         "Ability__Adagio__A",
         rank,
@@ -206,9 +206,7 @@ fn adagio_b_cast(
         * ctx.talent_dmg_mult(slot);
     ctx.add_buff(tj, BuffStatKind::WeaponPowerFlat, bonus_dmg * 0.5, dur);
     let until = ctx.tick + seconds_to_ticks(dur).max(1);
-    let k = ctx.room.entities[tj]
-        .hero_kit
-        .get_or_insert_with(Box::default);
+    let k = ctx.kit_or_insert_at(tj);
     k.empowered_attacks = stacks;
     k.empowered_bonus_damage = bonus_dmg;
     k.empowered_is_crystal = true;
@@ -359,7 +357,7 @@ fn ardan_a_cast(
         "Ability__Ardan__A",
         rank,
         ValueSpec::var("BarrierStrength", [80.0, 120.0, 160.0, 200.0, 240.0]),
-    ) + ctx.room.entities[ctx.caster].bonus_hp * 0.35)
+    ) + ctx.room.entities.bonus_hp(ctx.caster) * 0.35)
         * self_mult
         * ctx.talent_barrier_mult(AbilitySlot::A);
     ctx.grant_barrier(ally_idx, barrier, 2.0, None);
@@ -507,9 +505,7 @@ fn catherine_on_ability_cast(
     _target: CastTarget,
 ) {
     if matches!(slot, AbilitySlot::A | AbilitySlot::C) {
-        let st = ctx.room.entities[ctx.caster]
-            .hero_kit
-            .get_or_insert_with(Box::default);
+        let st = ctx.kit_or_insert();
         st.counters[0] += 1;
         let stacks = st.counters[0] as f32;
         ctx.add_buff(ctx.caster, BuffStatKind::Armor, stacks * 2.0, 3600.0);
@@ -586,10 +582,7 @@ fn catherine_b_cast(
         ValueSpec::dmg(0, [45.0, 65.0, 85.0, 105.0, 125.0], 0.5, 0.0, 0.0),
     ) * ctx.talent_dmg_mult(slot);
     let until = ctx.tick + seconds_to_ticks(dur).max(1);
-    let st = ctx.room.entities[ctx.caster]
-        .hero_kit
-        .get_or_insert_with(Box::default);
-    st.timers[0] = until;
+    ctx.kit_or_insert().timers[0] = until;
     let origin = ctx.caster_pos();
     ctx.spawn_effect(
         KitEffectKind::GroundZone {
@@ -785,18 +778,13 @@ fn churnwalker_b_cast(
         ValueSpec::var("PullInDistance", [4.0, 4.0, 4.0, 4.0, 5.0]),
     );
     let origin = ctx.caster_pos();
-    let targets: Vec<usize> = ctx
-        .room
-        .entities
-        .iter()
-        .enumerate()
-        .filter_map(|(j, e)| {
-            (e.hp > 0.0
-                && e.hero_kit
-                    .as_deref()
+    let targets: Vec<usize> = (0..ctx.room.entities.len())
+        .filter(|&j| {
+            ctx.room.entities[j].hp > 0.0
+                && ctx
+                    .kit_of(j)
                     .and_then(|k| k.marks.get(&marks::CHURNWALKER_TETHER))
-                    .is_some_and(|m| ctx.tick < m.until && m.source_id == owner_id))
-            .then_some(j)
+                    .is_some_and(|m| ctx.tick < m.until && m.source_id == owner_id)
         })
         .collect();
     for j in targets {
@@ -858,18 +846,13 @@ fn churnwalker_c_cast(
         rank,
         ValueSpec::var3("Stun Duration", [1.2, 1.4, 1.6]),
     );
-    let targets: Vec<usize> = ctx
-        .room
-        .entities
-        .iter()
-        .enumerate()
-        .filter_map(|(j, e)| {
-            (e.hp > 0.0
-                && e.hero_kit
-                    .as_deref()
+    let targets: Vec<usize> = (0..ctx.room.entities.len())
+        .filter(|&j| {
+            ctx.room.entities[j].hp > 0.0
+                && ctx
+                    .kit_of(j)
                     .and_then(|k| k.marks.get(&marks::CHURNWALKER_TETHER))
-                    .is_some_and(|m| ctx.tick < m.until && m.source_id == owner_id))
-            .then_some(j)
+                    .is_some_and(|m| ctx.tick < m.until && m.source_id == owner_id)
         })
         .collect();
     for j in targets {
@@ -930,10 +913,7 @@ pub(super) static CHURNWALKER: HeroKitSpec = HeroKitSpec {
 // ============================================================================
 
 fn flicker_on_tick(ctx: &mut HeroKitContext<'_, '_>) {
-    let stationary = ctx.room.entities[ctx.caster]
-        .hero_kit
-        .as_deref()
-        .map_or(0, |k| k.stationary_ticks);
+    let stationary = ctx.kit().map_or(0, |k| k.stationary_ticks);
     if u64::from(stationary) >= TICK_HZ {
         ctx.set_stealth(ctx.caster, 1.5, 1.2, 0.2);
     }
@@ -1298,9 +1278,7 @@ fn grace_on_basic_attack(
     _crit: bool,
 ) -> (f32, DamageSchool) {
     let slam = {
-        let st = ctx.room.entities[ctx.caster]
-            .hero_kit
-            .get_or_insert_with(Box::default);
+        let st = ctx.kit_or_insert();
         st.counters[0] = (st.counters[0] + 1) % 2;
         st.counters[0] == 0
     };
@@ -1855,7 +1833,7 @@ fn lorelai_c_cast(
             ),
         )
     };
-    let bar = (base_bar + ctx.room.entities[ctx.caster].bonus_hp * hp_ratio)
+    let bar = (base_bar + ctx.room.entities.bonus_hp(ctx.caster) * hp_ratio)
         * ctx.talent_barrier_mult(slot);
     let dur = if empowered {
         ctx.eval_var(
@@ -1944,9 +1922,7 @@ fn lyra_perk_attack(
     let lvl = f32::from(ctx.room.entities[ctx.caster].level);
     let twin = ctx.talent_special() == TalentSpecial::LyraTwinMissilesNoSlow;
     let heavy = {
-        let st = ctx.room.entities[ctx.caster]
-            .hero_kit
-            .get_or_insert_with(Box::default);
+        let st = ctx.kit_or_insert();
         st.counters[0] = (st.counters[0] + 1) % 2;
         st.counters[0] == 0
     };
@@ -2477,9 +2453,7 @@ pub(super) static PHINN: HeroKitSpec = HeroKitSpec {
 // ============================================================================
 
 fn viola_push_note(ctx: &mut HeroKitContext<'_, '_>, note: u8) {
-    let k = ctx.room.entities[ctx.caster]
-        .hero_kit
-        .get_or_insert_with(Box::default);
+    let k = ctx.kit_or_insert();
     if k.musical_note_count < 3 {
         let idx = usize::from(k.musical_note_count);
         k.musical_notes[idx] = note;
@@ -2623,12 +2597,11 @@ fn viola_c_cast(
     rank: u8,
     _target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let b_notes = ctx.room.entities[ctx.caster]
-        .hero_kit
-        .as_ref()
+    let b_notes = ctx
+        .kit()
         .map(|k| k.musical_notes.iter().filter(|&&n| n == 2).count())
         .unwrap_or(0);
-    if let Some(k) = ctx.room.entities[ctx.caster].hero_kit.as_deref_mut() {
+    if let Some(k) = ctx.kit_mut() {
         k.musical_notes = [0; 3];
         k.musical_note_count = 0;
     }
@@ -2810,14 +2783,8 @@ fn yates_perk_attack(
     _raw_dmg: f32,
     _is_crit: bool,
 ) -> (f32, DamageSchool) {
-    let next = ctx.room.entities[ctx.caster]
-        .hero_kit
-        .as_ref()
-        .map(|k| (k.counters[0] + 1) % 3)
-        .unwrap_or(1);
-    let k = ctx.room.entities[ctx.caster]
-        .hero_kit
-        .get_or_insert_with(Box::default);
+    let next = ctx.kit().map(|k| (k.counters[0] + 1) % 3).unwrap_or(1);
+    let k = ctx.kit_or_insert();
     k.counters[0] = next;
     if next != 0 {
         return (0.0, DamageSchool::Weapon);
@@ -3092,9 +3059,8 @@ fn hero057_b_cast(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let attached = ctx.room.entities[ctx.caster]
-        .hero_kit
-        .as_ref()
+    let attached = ctx
+        .kit()
         .is_some_and(|k| k.step_stage[1] == 1 && ctx.tick < k.recast_until[1]);
     if attached {
         ctx.clear_recast(AbilitySlot::B);
@@ -3483,9 +3449,8 @@ fn lanceball_a_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     if slot == AbilitySlot::A
-        && ctx.room.entities[ctx.caster]
-            .hero_kit
-            .as_ref()
+        && ctx
+            .kit()
             .is_some_and(|k| k.step_stage[0] == 1 && ctx.tick < k.recast_until[0])
     {
         ctx.clear_recast(AbilitySlot::A);

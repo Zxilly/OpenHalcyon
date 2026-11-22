@@ -16,14 +16,16 @@ fn ordinary_damage_keeps_captain_state_unallocated_and_checkpoint_stable() {
     let mut world = World::new(29, 6);
     world.hurt(2, 1, 0, 10., DamageSchool::Weapon, &mut Vec::new());
     assert!(
-        world.entities[0]
-            .status
+        world
+            .entities
+            .status(0)
             .captain_effects
-            .active_mut()
+            .read()
+            .stormguard
             .is_none()
     );
     let checkpoint = world.state_digest();
-    world.entities[0].status.captain_effects.arm();
+    world.entities.status_mut(0).captain_effects.arm();
     assert_eq!(checkpoint, world.state_digest());
     println!(
         "entity={} status={} active_captain={}",
@@ -96,7 +98,7 @@ fn wolf_maw_hits_the_first_body_once_pulls_over_time_and_cannot_reach_an_ally() 
     assert!((w.entities[3].position.x - 1.2).abs() < 0.001);
     assert_eq!(w.entities[1].hp, hp);
     assert_eq!(w.entities[2].hp, hp);
-    assert!(w.entities[0].status.captain_effects.read().flail.is_none());
+    assert!(w.entities.status(0).captain_effects.read().flail.is_none());
 }
 #[test]
 #[ignore = "requires original delivery and supplemental combat data"]
@@ -124,9 +126,9 @@ fn iron_mandate_channels_can_cancel_and_only_affects_the_landing_circle() {
     w.advance_cast(0, &mut out);
     assert_eq!(w.entities[0].position, p);
     assert_eq!(w.entities[0].energy, 800.);
-    assert_eq!(w.entities[2].status.barrier, 300.);
-    assert_eq!(w.entities[1].status.slow_until, 80);
-    assert_eq!(w.entities[1].status.slow_factor, 0.7);
+    assert_eq!(w.entities.status(2).barrier, 300.);
+    assert_eq!(w.entities.status(1).slow_until, 80);
+    assert_eq!(w.entities.status(1).slow_factor, 0.7);
     assert!(w.entities[1].hp < 2500.);
     assert_eq!(w.entities[3].hp, 2500.);
 }
@@ -165,11 +167,11 @@ fn blast_tremor_hits_only_the_forward_sector_and_silence_permits_basic_actions()
         &mut out,
     );
     assert_eq!(w.entities[1].hp, 2100.);
-    assert_eq!(w.entities[1].status.silence_until, 50);
+    assert_eq!(w.entities.status(1).silence_until, 50);
     assert_eq!(w.entities[3].hp, 2500.);
     assert_eq!(w.entities[5].hp, 2500.);
     assert_eq!(w.entities[2].hp, 2500.);
-    assert_eq!(w.entities[0].status.reveal_until, 80);
+    assert_eq!(w.entities.status(0).reveal_until, 80);
     assert!(
         w.command(
             2,
@@ -226,11 +228,11 @@ fn iron_mandate_checks_landing_ground_and_releases_overdue_overwhelm_after_landi
     for _ in 0..19 {
         w.step();
     }
-    assert_eq!(w.entities[1].status.stun_until, 0);
+    assert_eq!(w.entities.status(1).stun_until, 0);
     assert_eq!(w.entities[0].position.x, 16.);
     assert!(
-        w.entities[0]
-            .status
+        w.entities
+            .status(0)
             .captain_effects
             .read()
             .overwhelm
@@ -238,10 +240,10 @@ fn iron_mandate_checks_landing_ground_and_releases_overdue_overwhelm_after_landi
     );
     w.step();
     assert_eq!(w.entities[0].position, landing);
-    assert_eq!(w.entities[1].status.stun_until, 58);
+    assert_eq!(w.entities.status(1).stun_until, 58);
     assert!(
-        w.entities[0]
-            .status
+        w.entities
+            .status(0)
             .captain_effects
             .read()
             .overwhelm

@@ -112,7 +112,10 @@ impl Room<'_> {
         index: usize,
         instance: u32,
     ) -> Result<(), &'static str> {
-        if crate::items::actives::is_item_silenced(&self.entities[index], self.state.tick) {
+        if crate::items::actives::is_item_silenced(
+            self.entities.item_runtime(index),
+            self.state.tick,
+        ) {
             return Err("items silenced");
         }
         let hero = &mut self.entities[index];

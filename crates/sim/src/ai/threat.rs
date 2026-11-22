@@ -139,7 +139,7 @@ impl Room<'_> {
         let mut weighted_threat_y = 0.0_f32;
         let mut threat_weight_sum = 0.0_f32;
 
-        for actor in &self.entities {
+        for (actor_idx, actor) in self.entities.iter().enumerate() {
             if actor.hp <= 0.0 {
                 continue;
             }
@@ -213,7 +213,7 @@ impl Room<'_> {
             if actor.kind == Kind::Hero {
                 let eff_range = actor.stats.range.max(2.0);
                 let threat_horizon = eff_range + 5.0;
-                if d <= threat_horizon && self.hero_sees(hero, actor, d) {
+                if d <= threat_horizon && self.hero_sees(hero, actor_idx, d) {
                     out.nearby_enemy_heroes = out.nearby_enemy_heroes.saturating_add(1);
                     if d <= eff_range + 0.75 {
                         out.enemy_heroes_in_attack_range =
@@ -297,13 +297,14 @@ impl Room<'_> {
         }
 
         // Active status impairments on the hero itself increase immediate danger.
+        let hero_status = self.entities.status(hero_idx);
         if probe == hero.position {
-            if hero.status.root_until > self.tick || hero.status.silence_until > self.tick {
+            if hero_status.root_until > self.tick || hero_status.silence_until > self.tick {
                 out.hazard_threat += 0.30;
             }
-            if hero.status.slow_until > self.tick
-                || hero.status.bulwark_slow_until > self.tick
-                || hero.status.water_slow_until > self.tick
+            if hero_status.slow_until > self.tick
+                || hero_status.bulwark_slow_until > self.tick
+                || hero_status.water_slow_until > self.tick
             {
                 out.hazard_threat += 0.15;
             }

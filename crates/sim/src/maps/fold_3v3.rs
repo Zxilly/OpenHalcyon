@@ -891,9 +891,9 @@ impl Room<'_> {
         if actor.position.dist(anchor) > CAMP_LEASH_RADIUS || target_too_far {
             let step = actor.stats.speed / TICK_HZ as f32;
             let next = actor.position.advance(anchor, step);
+            self.entities.combat_clock_mut(idx).winding = None;
             let e = &mut self.entities[idx];
             e.order = Command::Stop;
-            e.winding = None;
             e.position = next;
             e.hp = (e.hp + e.max_hp * 0.02).min(e.max_hp);
             return;

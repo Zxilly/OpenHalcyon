@@ -55,20 +55,24 @@ pub(crate) fn anchor(team: u8, side: i8) -> Position {
     point(0, team, side)
 }
 
-pub(crate) fn march(actor: &mut Entity, fallback: Position) -> Position {
-    let mut i = usize::from(actor.solo_route_index).max(1);
+pub(crate) fn march(
+    actor: &Entity,
+    nav: &mut crate::ecs::components::ActorNavigation,
+    fallback: Position,
+) -> Position {
+    let mut i = usize::from(nav.solo_route_index).max(1);
     while i <= LAST {
         let goal = point(i, actor.team, actor.solo_side);
         let prev = point(i - 1, actor.team, actor.solo_side);
         let dx = goal.x - prev.x;
         let dy = goal.y - prev.y;
         if (goal.x - actor.position.x) * dx + (goal.y - actor.position.y) * dy > 0.001 {
-            actor.solo_route_index = i as u8;
+            nav.solo_route_index = i as u8;
             return goal;
         }
         i += 1;
     }
-    actor.solo_route_index = (LAST + 1) as u8;
+    nav.solo_route_index = (LAST + 1) as u8;
     fallback
 }
 
@@ -281,7 +285,7 @@ mod tests {
             y: 52.13896,
         };
         world.entities[i].position = before;
-        world.entities[i].next_attack = 10;
+        world.entities.combat_clock_mut(i).next_attack = 10;
         world.entities[1].position = Position { x: 0., y: 53. };
         let home = world.layout.home(&world.entities[i]);
         assert!(!walkable(before.advance(home, 1.)));

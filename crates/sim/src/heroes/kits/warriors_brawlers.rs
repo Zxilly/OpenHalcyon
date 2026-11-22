@@ -28,9 +28,7 @@ fn amael_bump_pump(ctx: &mut HeroKitContext<'_, '_>, hit_hero: bool) {
     if !hit_hero {
         return;
     }
-    let st = ctx.room.entities[ctx.caster]
-        .hero_kit
-        .get_or_insert_with(Box::default);
+    let st = ctx.kit_or_insert();
     st.counters[0] += 1;
     if st.counters[0] >= 2 {
         st.counters[0] = 0;
@@ -65,12 +63,8 @@ fn amael_a_cast(
         rank,
         ValueSpec::var("Duration", [5.0; 5]),
     );
-    {
-        let st = ctx.room.entities[ctx.caster]
-            .hero_kit
-            .get_or_insert_with(Box::default);
-        st.timers[0] = ctx.tick + seconds_to_ticks(chg);
-    }
+    let until = ctx.tick + seconds_to_ticks(chg);
+    ctx.kit_or_insert().timers[0] = until;
     ctx.open_recast(AbilitySlot::A, 1, 0, dur.max(1.5));
     Ok(true)
 }
@@ -81,10 +75,7 @@ fn amael_a_release(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let charge_ready = ctx.room.entities[ctx.caster]
-        .hero_kit
-        .as_deref()
-        .is_some_and(|k| ctx.tick >= k.timers[0]);
+    let charge_ready = ctx.kit().is_some_and(|k| ctx.tick >= k.timers[0]);
     ctx.clear_recast(AbilitySlot::A);
     let max_range = ctx.eval_var(
         "Ability__Amael__A",
@@ -178,8 +169,8 @@ fn amael_c_cast(
     let Some(j) = tj else {
         return Ok(true);
     };
-    let was_cc = ctx.room.entities[j].status.stun_until > ctx.tick
-        || ctx.room.entities[j].status.root_until > ctx.tick;
+    let rt = ctx.room.entities.status(j);
+    let was_cc = rt.stun_until > ctx.tick || rt.root_until > ctx.tick;
     if was_cc {
         let aoe = ctx.eval_var(
             "Ability__Amael__C",
@@ -749,7 +740,7 @@ fn bf_b_cast(
             "Ability__Blackfeather__B",
             rank,
             ValueSpec::var("BarrierGainOnHitHero", [125.0, 200.0, 275.0, 350.0, 425.0]),
-        ) + ctx.room.entities[ctx.caster].bonus_hp * 0.05)
+        ) + ctx.room.entities.bonus_hp(ctx.caster) * 0.05)
             * ctx.talent_barrier_mult(AbilitySlot::B);
         ctx.grant_barrier(ctx.caster, bar, 2.0, None);
         if ctx.talent_special() == TalentSpecial::BlackfeatherPointGuardAllies {
@@ -1022,13 +1013,11 @@ pub(super) static GLAIVE: HeroKitSpec = HeroKitSpec {
 // ============================================================================
 
 fn grumpjaw_on_tick(ctx: &mut HeroKitContext<'_, '_>) {
-    let last_gain = ctx.room.entities[ctx.caster]
-        .hero_kit
-        .as_deref()
-        .map_or(0, |k| k.timers[0]);
+    let last_gain = ctx.kit().map_or(0, |k| k.timers[0]);
     if ctx.tick >= last_gain {
-        if let Some(k) = ctx.room.entities[ctx.caster].hero_kit.as_deref_mut() {
-            k.timers[0] = ctx.tick + TICK_HZ * 3;
+        let tick = ctx.tick;
+        if let Some(k) = ctx.kit_mut() {
+            k.timers[0] = tick + TICK_HZ * 3;
         }
         ctx.add_mark(ctx.caster, marks::LIVING_ARMOR, 1, 5, 10.0);
     }
@@ -1259,10 +1248,7 @@ fn grumpjaw_c_spit(
     _rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let tid = ctx.room.entities[ctx.caster]
-        .hero_kit
-        .as_deref()
-        .map_or(0, |k| k.recast_target[2]);
+    let tid = ctx.kit().map_or(0, |k| k.recast_target[2]);
     ctx.clear_recast(AbilitySlot::C);
     let owner_id = ctx.caster_id();
     let to_rm: Vec<(bevy_ecs::entity::Entity, u32)> = ctx
@@ -1572,10 +1558,7 @@ fn kensei_a_cast(
             ctx.apply_slow(j, slow, 1.2);
         }
     }
-    let stage = ctx.room.entities[ctx.caster]
-        .hero_kit
-        .as_deref()
-        .map_or(0, |k| k.step_stage[0]);
+    let stage = ctx.kit().map_or(0, |k| k.step_stage[0]);
     if stage < 2 {
         ctx.open_recast(AbilitySlot::A, stage + 1, 0, 7.5);
     } else {
@@ -1720,10 +1703,7 @@ pub(super) static KENSEI: HeroKitSpec = HeroKitSpec {
 // ============================================================================
 
 fn krul_on_tick(ctx: &mut HeroKitContext<'_, '_>) {
-    let stat = ctx.room.entities[ctx.caster]
-        .hero_kit
-        .as_deref()
-        .map_or(0, |k| k.stationary_ticks);
+    let stat = ctx.kit().map_or(0, |k| k.stationary_ticks);
     if u64::from(stat) == TICK_HZ + 10 {
         ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, 1.8, 2.5);
         ctx.empower_next_attacks(1, 0.0, false, 0.0, 0.4, 1.5, 0.0, 3.0);
@@ -2133,10 +2113,7 @@ fn ozo_a_step(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let stage = ctx.room.entities[ctx.caster]
-        .hero_kit
-        .as_deref()
-        .map_or(0, |k| k.step_stage[slot.idx()]);
+    let stage = ctx.kit().map_or(0, |k| k.step_stage[slot.idx()]);
     let next_stage = if stage >= 2 { 0 } else { stage + 1 };
     let win = ctx.eval_var(
         "Ability__Ozo__A1",
@@ -2201,10 +2178,7 @@ fn ozo_b_bounce_hop(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let stage = ctx.room.entities[ctx.caster]
-        .hero_kit
-        .as_deref()
-        .map_or(0, |k| k.step_stage[slot.idx()]);
+    let stage = ctx.kit().map_or(0, |k| k.step_stage[slot.idx()]);
     let tj = ctx.resolve_target_idx(target).or_else(|| {
         let pos = ctx.resolve_target_pos(target, 7.0);
         ctx.enemies_in_radius(pos, 5.0, false).into_iter().next()
@@ -2984,10 +2958,7 @@ fn sanfeng_perk_damaged(
     _amount: f32,
     _school: DamageSchool,
 ) -> f32 {
-    let in_stance = ctx.room.entities[ctx.caster]
-        .hero_kit
-        .as_deref()
-        .is_some_and(|k| ctx.tick < k.timers[0]);
+    let in_stance = ctx.kit().is_some_and(|k| ctx.tick < k.timers[0]);
     if in_stance {
         ctx.add_mark(ctx.caster, marks::STANCE_COUNTER, 1, 1, 2.0);
         0.5
@@ -3010,12 +2981,8 @@ fn sanfeng_a_cast(
     if rank >= 5 {
         ctx.set_unstoppable(ctx.caster, 2.0);
     }
-    {
-        let k = ctx.room.entities[ctx.caster]
-            .hero_kit
-            .get_or_insert_with(Box::default);
-        k.timers[0] = ctx.tick + seconds_to_ticks(stance);
-    }
+    let until = ctx.tick + seconds_to_ticks(stance);
+    ctx.kit_or_insert().timers[0] = until;
     let dmg = ctx.eval_var(
         "Ability__Sanfeng__A",
         rank,
@@ -3201,9 +3168,8 @@ fn shin_a_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     if slot == AbilitySlot::A
-        && ctx.room.entities[ctx.caster]
-            .hero_kit
-            .as_ref()
+        && ctx
+            .kit()
             .is_some_and(|k| k.step_stage[0] == 1 && ctx.tick < k.recast_until[0])
     {
         ctx.clear_recast(AbilitySlot::A);
@@ -3351,9 +3317,8 @@ fn shin_b_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     if slot == AbilitySlot::B
-        && ctx.room.entities[ctx.caster]
-            .hero_kit
-            .as_ref()
+        && ctx
+            .kit()
             .is_some_and(|k| k.step_stage[1] == 1 && ctx.tick < k.recast_until[1])
     {
         ctx.clear_recast(AbilitySlot::B);
@@ -3447,9 +3412,8 @@ fn shin_c_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     if slot == AbilitySlot::C
-        && ctx.room.entities[ctx.caster]
-            .hero_kit
-            .as_ref()
+        && ctx
+            .kit()
             .is_some_and(|k| k.step_stage[2] == 1 && ctx.tick < k.recast_until[2])
     {
         ctx.clear_recast(AbilitySlot::C);
@@ -3631,7 +3595,7 @@ pub(super) static SHIN: HeroKitSpec = HeroKitSpec {
 // ============================================================================
 
 fn tony_perk_tick(ctx: &mut HeroKitContext<'_, '_>) {
-    if let Some(k) = ctx.room.entities[ctx.caster].hero_kit.as_deref_mut()
+    if let Some(k) = ctx.kit_mut()
         && k.counters[0] > 0
     {
         k.counters[0] = k.counters[0].saturating_sub(1);
@@ -3652,10 +3616,7 @@ fn tony_perk_take_damage(
     _amount: f32,
     _school: DamageSchool,
 ) -> f32 {
-    let cd_zero = ctx.room.entities[ctx.caster]
-        .hero_kit
-        .as_ref()
-        .is_none_or(|k| k.counters[0] == 0);
+    let cd_zero = ctx.kit().is_none_or(|k| k.counters[0] == 0);
     if cd_zero {
         let mult = if ctx.talent_special() == TalentSpecial::TonyPerkAspdBarrier {
             1.0 + ctx.talent_mod("BARRIER_MODIFIER").unwrap_or(0.0)
@@ -3664,7 +3625,7 @@ fn tony_perk_take_damage(
         };
         let barrier = ctx.room.entities[ctx.caster].max_hp * 0.12 * mult;
         ctx.grant_barrier(ctx.caster, barrier, 3.0, None);
-        if let Some(k) = ctx.room.entities[ctx.caster].hero_kit.as_deref_mut() {
+        if let Some(k) = ctx.kit_mut() {
             k.counters[0] = seconds_to_ticks(10.0) as u32;
         }
     }
@@ -3677,16 +3638,15 @@ fn tony_perk_attack(
     _raw_dmg: f32,
     _is_crit: bool,
 ) -> (f32, DamageSchool) {
-    let rem = ctx.room.entities[ctx.caster]
-        .hero_kit
-        .as_ref()
+    let rem = ctx
+        .kit()
         .filter(|k| ctx.tick < k.timers[0])
         .map(|k| k.counters[1])
         .unwrap_or(0);
     if rem == 0 {
         return (0.0, DamageSchool::Weapon);
     }
-    if let Some(k) = ctx.room.entities[ctx.caster].hero_kit.as_deref_mut() {
+    if let Some(k) = ctx.kit_mut() {
         k.counters[1] = rem - 1;
     }
     let a_rank = ctx.room.entities[ctx.caster].ability_ranks[0].max(1);
@@ -3745,11 +3705,10 @@ fn tony_a_cast(
     );
     ctx.add_buff(ctx.caster, BuffStatKind::AttackSpeed, aspd, dur);
     ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, ms, dur);
-    let k = ctx.room.entities[ctx.caster]
-        .hero_kit
-        .get_or_insert_with(Box::default);
+    let until = ctx.tick + seconds_to_ticks(dur);
+    let k = ctx.kit_or_insert();
     k.counters[1] = 3;
-    k.timers[0] = ctx.tick + seconds_to_ticks(dur);
+    k.timers[0] = until;
     ctx.reset_attack_cd();
     Ok(true)
 }
@@ -3768,7 +3727,7 @@ fn tony_b_cast(
         ValueSpec::var("DAMAGE_REDUCTION", [0.25; 5]),
     );
     ctx.add_buff(ctx.caster, BuffStatKind::DamageReduction, dr, 0.8);
-    if let Some(k) = ctx.room.entities[ctx.caster].hero_kit.as_deref_mut() {
+    if let Some(k) = ctx.kit_mut() {
         k.counters[0] = 0;
     }
     let dmg = ctx.eval_var(

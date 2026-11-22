@@ -103,21 +103,27 @@ impl Field {
             let crossed = inside != state.inside;
             state.inside = inside;
             let hit = crossed && w.tick >= state.ready;
-            let target = &mut w.entities[j];
-            if (inside || hit) && !target.status.blocks_movement_impairment(w.state.tick) {
-                let until = w.state.tick + self.linger;
-                let previous = if target.status.bulwark_slow_until > w.state.tick {
-                    target.status.bulwark_slow_factor
-                } else {
-                    1.
-                };
-                target.status.bulwark_slow_until = target.status.bulwark_slow_until.max(until);
-                target.status.bulwark_slow_factor = previous.min(self.slow);
+            let tick = w.state.tick;
+            {
+                let status = w.entities.status_mut(j);
+                if (inside || hit) && !status.blocks_movement_impairment(tick) {
+                    let until = tick + self.linger;
+                    let previous = if status.bulwark_slow_until > tick {
+                        status.bulwark_slow_factor
+                    } else {
+                        1.
+                    };
+                    status.bulwark_slow_until = status.bulwark_slow_until.max(until);
+                    status.bulwark_slow_factor = previous.min(self.slow);
+                }
             }
             if hit {
-                state.ready = w.state.tick + self.immunity;
-                let amount =
-                    crate::items::shop::mitigated(self.damage, target.stats.shield, self.pierce);
+                state.ready = tick + self.immunity;
+                let amount = crate::items::shop::mitigated(
+                    self.damage,
+                    w.entities[j].stats.shield,
+                    self.pierce,
+                );
                 w.hurt(
                     self.source,
                     self.team,
@@ -199,15 +205,17 @@ impl Room<'_> {
     }
     pub(crate) fn create_bulwark(&mut self, i: usize, r: usize, events: &mut Vec<Event>) {
         let a = self.abilities.bulwark.as_ref().unwrap();
+        let bonus = self.entities.mobile_bulwark(i);
+        let heading = self.entities.status(i).motion_heading;
         let e = &self.entities[i];
         let pos = e.position;
         let mut field = Field {
             origin: pos,
-            mobile: e.mobile_bulwark_bonus.is_some(),
+            mobile: bonus.is_some(),
             anchor: None,
             source: e.id,
             team: e.team,
-            end: self.tick + ticks(a.duration[r] + e.mobile_bulwark_bonus.unwrap_or(0.)),
+            end: self.tick + ticks(a.duration[r] + bonus.unwrap_or(0.)),
             radius: a.radius[r],
             damage: a.damage.at(r, e.item_stats.crystal, 0.),
             pierce: e.item_stats.shield_pierce,
@@ -219,8 +227,8 @@ impl Room<'_> {
         if matches!(self.layout, Layout::Aral { .. })
             && a.duration[r] == 3.0
             && a.radius[r] == 5.5
-            && e.mobile_bulwark_bonus == Some(5.0)
-            && let Some(heading) = e.status.motion_heading
+            && bonus == Some(5.0)
+            && let Some(heading) = heading
         {
             let id = self.next_id;
             self.next_id += 4;
@@ -234,7 +242,7 @@ impl Room<'_> {
         self.entities.spawn_spell(field);
     }
     pub(crate) fn bulwark_blocks_leap(&self, i: usize, destination: Position) -> bool {
-        if self.entities[i].status.blocks_debuffs(self.tick) {
+        if self.entities.status(i).blocks_debuffs(self.tick) {
             return false;
         }
         let e = &self.entities[i];
@@ -274,9 +282,9 @@ mod tests {
         w.select_hero(0, "Lyra", &data).unwrap();
         w.use_aral_lane().unwrap();
         let mut events = vec![];
-        w.entities[0].status.motion_heading = Some(0.3);
+        w.entities.status_mut(0).motion_heading = Some(0.3);
         w.create_bulwark(0, 0, &mut events);
-        w.entities[0].mobile_bulwark_bonus = Some(5.0);
+        w.entities.set_mobile_bulwark(0, Some(5.0));
         w.create_bulwark(0, 0, &mut events);
         let mut opening = None;
         let mut ending = None;
@@ -359,8 +367,8 @@ mod tests {
         assert_eq!(w.entities[1].hp, hp - 92.);
         assert_eq!(w.entities[2].hp, ally);
         assert_eq!(w.entities[3].hp, outside);
-        assert_eq!(w.entities[1].status.bulwark_slow_factor, 0.7);
-        assert_eq!(w.entities[1].status.bulwark_slow_until, 38);
+        assert_eq!(w.entities.status(1).bulwark_slow_factor, 0.7);
+        assert_eq!(w.entities.status(1).bulwark_slow_until, 38);
         assert!(w.command(2, leap).is_err());
         w.entities[1].position.x = 8.;
         w.tick = 9;
@@ -390,7 +398,7 @@ mod tests {
             &d,
         )
         .unwrap();
-        w.entities[0].cooldown[1] = 0;
+        w.entities.cooldown_mut(0)[1] = 0;
         w.entities[0].position = Position::default();
         w.entities[3].position.x = 12.;
         w.command(1, cmd).unwrap();
@@ -402,6 +410,6 @@ mod tests {
         w.advance_spell_family::<Field>(&mut out);
         assert_eq!(w.entities[3].hp, outside - 92.);
         w.set_named_talent(1, None, &d).unwrap();
-        assert!(w.entities[0].mobile_bulwark_bonus.is_none());
+        assert!(w.entities.mobile_bulwark(0).is_none());
     }
 }

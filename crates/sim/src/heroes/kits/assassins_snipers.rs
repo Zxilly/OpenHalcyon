@@ -33,15 +33,10 @@ fn anka_on_basic_attack(
     if ctx.room.entities[target_idx].kind != Kind::Hero {
         return (0.0, DamageSchool::Weapon);
     }
-    let ready_at = ctx.room.entities[ctx.caster]
-        .hero_kit
-        .as_deref()
-        .map_or(0, |k| k.timers[0]);
+    let ready_at = ctx.kit().map_or(0, |k| k.timers[0]);
     if ctx.tick >= ready_at {
-        let st = ctx.room.entities[ctx.caster]
-            .hero_kit
-            .get_or_insert_with(Box::default);
-        st.timers[0] = ctx.tick + seconds_to_ticks(6.0);
+        let until = ctx.tick + seconds_to_ticks(6.0);
+        ctx.kit_or_insert().timers[0] = until;
         let t = &ctx.room.entities[target_idx];
         let missing = (t.max_hp - t.hp).max(0.0);
         return (missing * 0.12, DamageSchool::Crystal);
@@ -58,7 +53,7 @@ fn anka_on_kill_assist(
     if !is_hero {
         return;
     }
-    if let Some(k) = ctx.room.entities[ctx.caster].hero_kit.as_deref_mut() {
+    if let Some(k) = ctx.kit_mut() {
         k.timers[0] = 0;
     }
     ctx.reset_slot_cd(AbilitySlot::A);
@@ -70,10 +65,7 @@ fn anka_a_recast(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let tid = ctx.room.entities[ctx.caster]
-        .hero_kit
-        .as_deref()
-        .map_or(0, |k| k.recast_target[0]);
+    let tid = ctx.kit().map_or(0, |k| k.recast_target[0]);
     ctx.clear_recast(AbilitySlot::A);
     let tj = ctx
         .room
@@ -426,16 +418,19 @@ fn caine_ammo_cap(ctx: &HeroKitContext<'_, '_>) -> u32 {
 
 fn caine_on_tick(ctx: &mut HeroKitContext<'_, '_>) {
     let cap = caine_ammo_cap(ctx);
-    let st = ctx.room.entities[ctx.caster]
-        .hero_kit
-        .get_or_insert_with(Box::default);
-    if st.counters[0] == 0 && st.timers[0] == 0 {
-        st.counters[0] = cap;
-        st.timers[0] = 1;
-    }
-    if st.counters[0] == 0 && ctx.tick >= st.timers[1] {
-        st.counters[0] = cap;
-    } else if st.counters[0] == 0 {
+    let tick = ctx.tick;
+    let empty_and_cooling = {
+        let st = ctx.kit_or_insert();
+        if st.counters[0] == 0 && st.timers[0] == 0 {
+            st.counters[0] = cap;
+            st.timers[0] = 1;
+        }
+        if st.counters[0] == 0 && tick >= st.timers[1] {
+            st.counters[0] = cap;
+        }
+        st.counters[0] == 0
+    };
+    if empty_and_cooling {
         ctx.add_buff_ticks(ctx.caster, BuffStatKind::MoveSpeedFlat, 0.5, 3);
     }
 }
@@ -448,16 +443,15 @@ fn caine_on_basic_attack(
 ) -> (f32, DamageSchool) {
     ctx.reduce_slot_cd(AbilitySlot::B, 1.0);
     let cap = caine_ammo_cap(ctx);
-    let st = ctx.room.entities[ctx.caster]
-        .hero_kit
-        .get_or_insert_with(Box::default);
+    let tick = ctx.tick;
+    let st = ctx.kit_or_insert();
     if st.timers[0] == 0 {
         st.counters[0] = cap;
         st.timers[0] = 1;
     }
     st.counters[0] = st.counters[0].saturating_sub(1);
     if st.counters[0] == 0 {
-        st.timers[1] = ctx.tick + seconds_to_ticks(2.0);
+        st.timers[1] = tick + seconds_to_ticks(2.0);
     }
     (0.0, DamageSchool::Weapon)
 }
@@ -469,10 +463,9 @@ fn caine_a_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     let cap = caine_ammo_cap(ctx);
+    let tick = ctx.tick;
     let bullets = {
-        let st = ctx.room.entities[ctx.caster]
-            .hero_kit
-            .get_or_insert_with(Box::default);
+        let st = ctx.kit_or_insert();
         if st.timers[0] == 0 {
             st.counters[0] = cap;
             st.timers[0] = 1;
@@ -480,7 +473,7 @@ fn caine_a_cast(
         let shots = st.counters[0].min(3);
         st.counters[0] = st.counters[0].saturating_sub(shots);
         if st.counters[0] == 0 {
-            st.timers[1] = ctx.tick + seconds_to_ticks(2.0);
+            st.timers[1] = tick + seconds_to_ticks(2.0);
         }
         shots.max(1)
     };
@@ -537,9 +530,7 @@ fn caine_b_cast(
             },
         ),
     ) as u32;
-    let st = ctx.room.entities[ctx.caster]
-        .hero_kit
-        .get_or_insert_with(Box::default);
+    let st = ctx.kit_or_insert();
     st.timers[0] = 1;
     st.counters[0] = (st.counters[0] + loaded).min(cap);
     ctx.reset_slot_cd(AbilitySlot::A);
@@ -629,10 +620,7 @@ pub(super) static CAINE: HeroKitSpec = HeroKitSpec {
 fn gwen_on_tick(ctx: &mut HeroKitContext<'_, '_>) {
     // Skedaddle passive OOC move speed (+0.6 when B learned & out of hero combat for 5s).
     if ctx.room.entities[ctx.caster].ability_ranks[1] > 0 {
-        let last_dmg = ctx.room.entities[ctx.caster]
-            .hero_kit
-            .as_deref()
-            .map_or(0, |k| k.last_damaged_tick);
+        let last_dmg = ctx.kit().map_or(0, |k| k.last_damaged_tick);
         if last_dmg == 0 || ctx.tick >= last_dmg + TICK_HZ * 5 {
             ctx.add_buff_ticks(ctx.caster, BuffStatKind::MoveSpeedFlat, 0.6, 3);
         }
@@ -645,10 +633,7 @@ fn gwen_on_basic_attack(
     _base: f32,
     _crit: bool,
 ) -> (f32, DamageSchool) {
-    let last_boom = ctx.room.entities[ctx.caster]
-        .hero_kit
-        .as_deref()
-        .map_or(0, |k| k.timers[0]);
+    let last_boom = ctx.kit().map_or(0, |k| k.timers[0]);
     if ctx.tick >= last_boom {
         let aspd = 1.0
             + ctx.room.entities[ctx.caster]
@@ -656,10 +641,8 @@ fn gwen_on_basic_attack(
                 .attack_speed
                 .max(0.0);
         let cd_ticks = seconds_to_ticks(1.6 / aspd);
-        let st = ctx.room.entities[ctx.caster]
-            .hero_kit
-            .get_or_insert_with(Box::default);
-        st.timers[0] = ctx.tick + cd_ticks;
+        let ready_at = ctx.tick + cd_ticks;
+        ctx.kit_or_insert().timers[0] = ready_at;
         let lvl = f32::from(ctx.room.entities[ctx.caster].level.saturating_sub(1));
         let bonus = 25.0 + 8.0 * lvl + ctx.room.entities[ctx.caster].item_stats.bonus_weapon * 0.35;
         return (bonus, DamageSchool::Weapon);
@@ -873,10 +856,7 @@ fn idris_a_cast(
     if ctx.room.spell_motion_clear(ctx.caster_pos(), goal) {
         ctx.room.place_spell_actor(ctx.caster, goal, ctx.events);
     }
-    let last_dmg = ctx.room.entities[ctx.caster]
-        .hero_kit
-        .as_deref()
-        .map_or(0, |k| k.last_damaged_tick);
+    let last_dmg = ctx.kit().map_or(0, |k| k.last_damaged_tick);
     let lockout = (7.0 - ctx.room.entities[ctx.caster].item_stats.bonus_weapon * 0.03).max(1.5);
     if last_dmg == 0 || ctx.tick >= last_dmg + seconds_to_ticks(lockout) {
         let bar = ctx.eval_var(
@@ -1340,9 +1320,7 @@ fn kestrel_b_cast(
 ) -> Result<bool, &'static str> {
     if ctx.talent_special() == TalentSpecial::KestrelCamoRefillsGlimmershot {
         let max_c = ctx.room.kit_max_charges(ctx.caster, AbilitySlot::A);
-        let st = ctx.room.entities[ctx.caster]
-            .hero_kit
-            .get_or_insert_with(Box::default);
+        let st = ctx.kit_or_insert();
         st.charges[0] = max_c;
         st.charges_initialized[0] = true;
     }
@@ -2056,13 +2034,7 @@ fn reza_perk_attack(
         let cp = ctx.eval_inputs().cp;
         bonus += 40.0 + lvl * 8.0 + cp * 0.7;
     }
-    if ctx
-        .room
-        .entities
-        .get(ctx.caster)
-        .and_then(|e| e.hero_kit.as_deref())
-        .is_some_and(|k| ctx.tick < k.timers[1])
-    {
+    if ctx.kit().is_some_and(|k| ctx.tick < k.timers[1]) {
         ctx.add_mark(target_idx, marks::FIRESTARTER, 1, 1, 5.0);
         bonus += 30.0 + ctx.eval_inputs().cp * 0.35;
     }
@@ -2161,12 +2133,8 @@ fn reza_c_cast(
     }
     ctx.grant_fortified(ctx.caster, fort, dur);
     ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, 1.0, dur);
-    {
-        let k = ctx.room.entities[ctx.caster]
-            .hero_kit
-            .get_or_insert_with(Box::default);
-        k.timers[1] = ctx.tick + seconds_to_ticks(dur);
-    }
+    let until = ctx.tick + seconds_to_ticks(dur);
+    ctx.kit_or_insert().timers[1] = until;
     for j in ctx.enemies_in_radius(ctx.caster_pos(), rad, false) {
         let bonus = if ctx.consume_mark(j, marks::FIRESTARTER) > 0 {
             60.0 + ctx.eval_inputs().cp * 0.4
@@ -2271,9 +2239,8 @@ fn ringo_perk_attack(
     _was_crit: bool,
 ) -> (f32, DamageSchool) {
     if ctx.talent_special() == TalentSpecial::RingoSplitShotB {
-        let e = &ctx.room.entities[ctx.caster];
-        let b_active = e.status.haste_until > ctx.tick
-            || e.hero_kit.as_deref().is_some_and(|k| {
+        let b_active = ctx.room.entities.status(ctx.caster).haste_until > ctx.tick
+            || ctx.kit().is_some_and(|k| {
                 k.buffs
                     .iter()
                     .any(|b| b.stat == BuffStatKind::AttackSpeed && ctx.tick < b.until)
@@ -2508,14 +2475,8 @@ fn saw_perk_attack(
     // Mad Cannon ammo check on C charges when C is learned.
     let mut bonus = 0.0;
     let mut school = DamageSchool::Weapon;
-    if ctx
-        .room
-        .entities
-        .get(ctx.caster)
-        .and_then(|e| e.hero_kit.as_deref())
-        .is_some_and(|k| k.counters[2] > 0)
-    {
-        if let Some(k) = ctx.room.entities[ctx.caster].hero_kit.as_deref_mut() {
+    if ctx.kit().is_some_and(|k| k.counters[2] > 0) {
+        if let Some(k) = ctx.kit_mut() {
             k.counters[2] -= 1;
         }
         let rank_c = ctx.room.entities[ctx.caster].ability_ranks[2].max(1);
@@ -2580,9 +2541,7 @@ fn saw_c_cast(
         )
         .round()
         .max(1.0) as u32;
-    let k = ctx.room.entities[ctx.caster]
-        .hero_kit
-        .get_or_insert_with(Box::default);
+    let k = ctx.kit_or_insert();
     k.counters[2] = shells;
     ctx.reset_attack_cd();
     Ok(true)
@@ -2694,9 +2653,7 @@ fn silvernail_perk_tick(ctx: &mut HeroKitContext<'_, '_>) {
     let cd_sec = (3.5 / (1.0 + bonus_as)).max(1.1);
     let ready = ctx.mark_stacks(ctx.caster, marks::DOUBLE_SHOT_READY) > 0;
     let trigger = {
-        let k = ctx.room.entities[ctx.caster]
-            .hero_kit
-            .get_or_insert_with(Box::default);
+        let k = ctx.kit_or_insert();
         if k.counters[0] == 0 {
             k.counters[0] = seconds_to_ticks(cd_sec) as u32;
             true
@@ -2721,9 +2678,7 @@ fn silvernail_perk_attack(
     if ctx.consume_mark(ctx.caster, marks::DOUBLE_SHOT_READY) > 0 {
         let bonus_as = ctx.eval_inputs().bonus_as.max(0.0);
         let cd_sec = (3.5 / (1.0 + bonus_as)).max(1.1);
-        let k = ctx.room.entities[ctx.caster]
-            .hero_kit
-            .get_or_insert_with(Box::default);
+        let k = ctx.kit_or_insert();
         k.counters[0] = seconds_to_ticks(cd_sec) as u32;
         let c_rank = ctx.room.entities[ctx.caster].ability_ranks[2];
         let c_mult = if c_rank > 0 {
@@ -3121,9 +3076,7 @@ fn taka_add_ki(ctx: &mut HeroKitContext<'_, '_>, amount: u8) {
 fn taka_perk_tick(ctx: &mut HeroKitContext<'_, '_>) {
     let ki = ctx.mark_stacks(ctx.caster, marks::KI);
     let cd = (5.0 - f32::from(ki) * 0.6).max(1.4);
-    let k = ctx.room.entities[ctx.caster]
-        .hero_kit
-        .get_or_insert_with(Box::default);
+    let k = ctx.kit_or_insert();
     if k.counters[0] > 0 {
         k.counters[0] = k.counters[0].saturating_sub(1);
     } else if k.counters[1] == 0 {
@@ -3139,12 +3092,9 @@ fn taka_perk_attack(
     _is_crit: bool,
 ) -> (f32, DamageSchool) {
     taka_add_ki(ctx, 1);
-    let ready = ctx.room.entities[ctx.caster]
-        .hero_kit
-        .as_ref()
-        .is_some_and(|k| k.counters[1] > 0);
+    let ready = ctx.kit().is_some_and(|k| k.counters[1] > 0);
     if ready {
-        if let Some(k) = ctx.room.entities[ctx.caster].hero_kit.as_deref_mut() {
+        if let Some(k) = ctx.kit_mut() {
             k.counters[1] = 0;
         }
         let bonus = ctx.eval_inputs().wp * 0.45 + 18.0;

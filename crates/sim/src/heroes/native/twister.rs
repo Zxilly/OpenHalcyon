@@ -79,7 +79,8 @@ impl crate::combat::persistent_spells::TimedSpell for Dash {
             return false;
         };
         let e = &world.entities[i];
-        if e.hp <= 0. || e.status.stun_until > world.tick || e.status.root_until > world.tick {
+        let s = world.entities.status(i);
+        if e.hp <= 0. || s.stun_until > world.tick || s.root_until > world.tick {
             return false;
         }
         let start = e.position;

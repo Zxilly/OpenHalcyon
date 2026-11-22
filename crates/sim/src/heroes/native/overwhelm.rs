@@ -61,7 +61,7 @@ impl Room<'_> {
     }
     pub(crate) fn advance_overwhelm(&mut self, i: usize, events: &mut Vec<Event>) {
         let source = &self.entities[i];
-        let Some(charge) = source.status.captain_effects.read().overwhelm else {
+        let Some(charge) = self.entities.status(i).captain_effects.read().overwhelm else {
             return;
         };
         if charge.due > self.tick {
@@ -73,9 +73,9 @@ impl Room<'_> {
             source.position,
             source.item_stats.shield_pierce,
         );
-        self.entities[i].status.captain_effects.arm().overwhelm = None;
+        self.entities.status_mut(i).captain_effects.arm().overwhelm = None;
         for j in 0..self.entities.len() {
-            let e = &mut self.entities[j];
+            let e = &self.entities[j];
             if e.team == team
                 || e.hp <= 0.
                 || !matches!(e.kind, Kind::Hero | Kind::Minion | Kind::Neutral)
@@ -84,14 +84,17 @@ impl Room<'_> {
             {
                 continue;
             }
-            if !e.status.blocks_movement_impairment(self.state.tick) {
-                e.status.stun_until = e.status.stun_until.max(self.state.tick + charge.stun_ticks);
-                e.winding = None;
-                e.cast = None;
-                e.status.channel = 0;
-                e.status.channel_until = 0;
+            let shield = e.stats.shield;
+            let tick = self.state.tick;
+            if !self.entities.status(j).blocks_movement_impairment(tick) {
+                let rt = self.entities.ability_runtime_mut(j);
+                rt.status.stun_until = rt.status.stun_until.max(tick + charge.stun_ticks);
+                rt.cast = None;
+                rt.status.channel = 0;
+                rt.status.channel_until = 0;
+                self.entities.combat_clock_mut(j).winding = None;
             }
-            let damage = crate::items::shop::mitigated(charge.damage, e.stats.shield, pierce);
+            let damage = crate::items::shop::mitigated(charge.damage, shield, pierce);
             self.hurt(src, team, j, damage, DamageSchool::Crystal, events);
         }
     }

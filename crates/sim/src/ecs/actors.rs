@@ -1,6 +1,19 @@
+use super::components::{
+    ActorAbilityRuntime, ActorBonusHp, ActorCombatClock, ActorIdentity, ActorLifecycle,
+    ActorNavigation, ActorProgression, ActorReplicatedStats, ActorTransform, ActorVitals,
+    HeroKitComponent, ItemRuntimeComponent, LongShotComponent, MobileBulwarkComponent,
+    RebootComponent, SpeedLoaderComponent,
+};
 use crate::Entity;
 use crate::Position;
-use bevy_ecs::{component::Component, entity::Entity as Handle, world::World};
+use bevy_ecs::{
+    component::{Component, Mutable},
+    entity::Entity as Handle,
+    query::{ReleaseStateQueryData, SingleEntityQueryData},
+    world::World,
+};
+use std::collections::HashMap;
+use std::num::NonZeroU8;
 use std::ops::{Index, IndexMut};
 
 /// Authoritative room ECS. The ordered index stores only generational handles;
@@ -34,9 +47,23 @@ impl<T> std::ops::DerefMut for Storage<'_, T> {
 pub(crate) struct ActorMetadata {
     order: Vec<Handle>,
     gameplay_ids: Vec<u32>,
+    handle_ids: HashMap<Handle, u32>,
     scan: Option<(usize, bevy_ecs::query::QueryState<&'static Entity>)>,
     pub(crate) spell_jobs: Vec<Handle>,
     pub(crate) steering: crate::nav::steering::SteeringState,
+}
+impl ActorMetadata {
+    pub(crate) fn order(&self) -> &[Handle] {
+        &self.order
+    }
+
+    pub(crate) fn sync_handle_id(&mut self, handle: Handle, id: u32) {
+        self.handle_ids.insert(handle, id);
+    }
+
+    pub(crate) fn take_removed_handle_id(&mut self, handle: Handle) -> Option<u32> {
+        self.handle_ids.remove(&handle)
+    }
 }
 impl Default for Actors<'static> {
     fn default() -> Self {
@@ -45,6 +72,7 @@ impl Default for Actors<'static> {
             meta: Storage::Owned(Box::new(ActorMetadata {
                 order: Vec::with_capacity(50),
                 gameplay_ids: Vec::with_capacity(50),
+                handle_ids: HashMap::with_capacity(50),
                 scan: None,
                 spell_jobs: Vec::new(),
                 steering: Default::default(),
@@ -169,14 +197,280 @@ impl Actors<'_> {
     pub(crate) fn get_mut_with_steering(
         &mut self,
         i: usize,
-    ) -> (&mut Entity, &mut crate::nav::steering::SteeringState) {
+    ) -> (
+        &mut Entity,
+        &mut ActorNavigation,
+        &mut ActorAbilityRuntime,
+        &mut crate::nav::steering::SteeringState,
+    ) {
         let handle = self.meta.order[i];
-        let entity = self
+        let (entity, navigation, ability) = self
             .ecs
-            .get_mut::<Entity>(handle)
-            .expect("live actor handle")
-            .into_inner();
-        (entity, &mut self.meta.steering)
+            .entity_mut(handle)
+            .into_components_mut::<(&mut Entity, &mut ActorNavigation, &mut ActorAbilityRuntime)>()
+            .expect("live actor components");
+        (
+            entity.into_inner(),
+            navigation.into_inner(),
+            ability.into_inner(),
+            &mut self.meta.steering,
+        )
+    }
+
+    /// Borrow component `T` on the actor at `index`, if present.
+    pub fn component<T: Component>(&self, index: usize) -> Option<&T> {
+        self.ecs.get(*self.meta.order.get(index)?)
+    }
+
+    /// Mutably borrow component `T` on the actor at `index`, if present.
+    pub fn component_mut<T: Component<Mutability = Mutable>>(
+        &mut self,
+        index: usize,
+    ) -> Option<&mut T> {
+        self.ecs
+            .get_mut::<T>(*self.meta.order.get(index)?)
+            .map(|v| v.into_inner())
+    }
+
+    /// Insert or replace component `T` on the actor at `index`.
+    pub fn insert_component<T: Component>(&mut self, index: usize, component: T) {
+        if let Some(&actor) = self.meta.order.get(index) {
+            self.ecs.entity_mut(actor).insert(component);
+        }
+    }
+
+    /// Remove component `T` from the actor at `index`, returning its value if present.
+    pub fn remove_component<T: Component>(&mut self, index: usize) -> Option<T> {
+        let actor = *self.meta.order.get(index)?;
+        self.ecs.entity_mut(actor).take::<T>()
+    }
+
+    /// Returns `true` when the actor at `index` currently holds component `T`.
+    pub fn has_component<T: Component>(&self, index: usize) -> bool {
+        self.component::<T>(index).is_some()
+    }
+
+    /// Borrow or lazily insert default component `T` on the actor at `index`.
+    pub fn get_or_insert_component<T: Component<Mutability = Mutable> + Default>(
+        &mut self,
+        index: usize,
+    ) -> &mut T {
+        let actor = self.meta.order[index];
+        if self.ecs.get::<T>(actor).is_none() {
+            self.ecs.entity_mut(actor).insert(T::default());
+        }
+        self.ecs
+            .get_mut::<T>(actor)
+            .expect("inserted component")
+            .into_inner()
+    }
+
+    pub(crate) fn components_mut<Q: ReleaseStateQueryData + SingleEntityQueryData>(
+        &mut self,
+        index: usize,
+    ) -> Option<Q::Item<'_, 'static>> {
+        let handle = *self.meta.order.get(index)?;
+        self.ecs.entity_mut(handle).into_components_mut::<Q>().ok()
+    }
+
+    pub(crate) fn navigation(&self, index: usize) -> &ActorNavigation {
+        self.component(index).expect("live actor navigation")
+    }
+
+    pub(crate) fn navigation_mut(&mut self, index: usize) -> &mut ActorNavigation {
+        self.component_mut(index).expect("live actor navigation")
+    }
+
+    pub(crate) fn combat_clock(&self, index: usize) -> &ActorCombatClock {
+        self.component(index).expect("live actor combat clock")
+    }
+
+    pub(crate) fn combat_clock_mut(&mut self, index: usize) -> &mut ActorCombatClock {
+        self.component_mut(index).expect("live actor combat clock")
+    }
+
+    pub(crate) fn ability_runtime(&self, index: usize) -> &ActorAbilityRuntime {
+        self.component(index).expect("live actor ability runtime")
+    }
+
+    pub(crate) fn ability_runtime_mut(&mut self, index: usize) -> &mut ActorAbilityRuntime {
+        self.component_mut(index)
+            .expect("live actor ability runtime")
+    }
+
+    pub(crate) fn status(&self, index: usize) -> &crate::combat::Status {
+        &self.ability_runtime(index).status
+    }
+
+    pub(crate) fn status_mut(&mut self, index: usize) -> &mut crate::combat::Status {
+        &mut self.ability_runtime_mut(index).status
+    }
+
+    pub(crate) fn cooldown(&self, index: usize) -> &[u64; 3] {
+        &self.ability_runtime(index).cooldown
+    }
+
+    pub(crate) fn cooldown_mut(&mut self, index: usize) -> &mut [u64; 3] {
+        &mut self.ability_runtime_mut(index).cooldown
+    }
+
+    pub(crate) fn cast(&self, index: usize) -> Option<crate::combat::Cast> {
+        self.ability_runtime(index).cast
+    }
+
+    pub(crate) fn cast_mut(&mut self, index: usize) -> &mut Option<crate::combat::Cast> {
+        &mut self.ability_runtime_mut(index).cast
+    }
+
+    pub(crate) fn bonus_hp(&self, index: usize) -> f32 {
+        self.component::<ActorBonusHp>(index)
+            .expect("live actor bonus hp")
+            .0
+    }
+
+    pub(crate) fn bonus_hp_mut(&mut self, index: usize) -> &mut f32 {
+        &mut self
+            .component_mut::<ActorBonusHp>(index)
+            .expect("live actor bonus hp")
+            .0
+    }
+
+    pub(crate) fn hero_kit(&self, index: usize) -> Option<&crate::heroes::engine::HeroKitState> {
+        self.component::<HeroKitComponent>(index).map(|c| &*c.0)
+    }
+
+    pub(crate) fn hero_kit_mut(
+        &mut self,
+        index: usize,
+    ) -> Option<&mut crate::heroes::engine::HeroKitState> {
+        self.component_mut::<HeroKitComponent>(index)
+            .map(|c| &mut *c.0)
+    }
+
+    pub(crate) fn hero_kit_or_insert(
+        &mut self,
+        index: usize,
+    ) -> &mut crate::heroes::engine::HeroKitState {
+        let actor = self.meta.order[index];
+        if self.ecs.get::<HeroKitComponent>(actor).is_none() {
+            self.ecs
+                .entity_mut(actor)
+                .insert(HeroKitComponent(Box::default()));
+        }
+        &mut self
+            .ecs
+            .get_mut::<HeroKitComponent>(actor)
+            .expect("inserted hero kit")
+            .into_inner()
+            .0
+    }
+
+    pub(crate) fn clear_hero_kit(&mut self, index: usize) {
+        self.remove_component::<HeroKitComponent>(index);
+    }
+
+    pub(crate) fn item_runtime(
+        &self,
+        index: usize,
+    ) -> Option<&crate::items::actives::ItemRuntimeState> {
+        self.component::<ItemRuntimeComponent>(index).map(|c| &*c.0)
+    }
+
+    pub(crate) fn item_runtime_mut(
+        &mut self,
+        index: usize,
+    ) -> Option<&mut crate::items::actives::ItemRuntimeState> {
+        self.component_mut::<ItemRuntimeComponent>(index)
+            .map(|c| &mut *c.0)
+    }
+
+    pub(crate) fn item_runtime_or_insert(
+        &mut self,
+        index: usize,
+    ) -> &mut crate::items::actives::ItemRuntimeState {
+        let actor = self.meta.order[index];
+        if self.ecs.get::<ItemRuntimeComponent>(actor).is_none() {
+            self.ecs
+                .entity_mut(actor)
+                .insert(ItemRuntimeComponent(Box::default()));
+        }
+        &mut self
+            .ecs
+            .get_mut::<ItemRuntimeComponent>(actor)
+            .expect("inserted item runtime")
+            .into_inner()
+            .0
+    }
+
+    pub(crate) fn clear_item_runtime(&mut self, index: usize) {
+        self.remove_component::<ItemRuntimeComponent>(index);
+    }
+
+    pub(crate) fn mobile_bulwark(&self, index: usize) -> Option<f32> {
+        self.component::<MobileBulwarkComponent>(index).map(|c| c.0)
+    }
+
+    pub(crate) fn set_mobile_bulwark(&mut self, index: usize, value: Option<f32>) {
+        match value {
+            Some(v) => self.insert_component(index, MobileBulwarkComponent(v)),
+            None => {
+                self.remove_component::<MobileBulwarkComponent>(index);
+            }
+        }
+    }
+
+    pub(crate) fn long_shot(&self, index: usize) -> Option<crate::combat::native_combat::LongShot> {
+        self.component::<LongShotComponent>(index).map(|c| c.0)
+    }
+
+    pub(crate) fn set_long_shot(
+        &mut self,
+        index: usize,
+        value: Option<crate::combat::native_combat::LongShot>,
+    ) {
+        match value {
+            Some(v) => self.insert_component(index, LongShotComponent(v)),
+            None => {
+                self.remove_component::<LongShotComponent>(index);
+            }
+        }
+    }
+
+    pub(crate) fn speed_loader(&self, index: usize) -> Option<NonZeroU8> {
+        self.component::<SpeedLoaderComponent>(index).map(|c| c.0)
+    }
+
+    pub(crate) fn set_speed_loader(&mut self, index: usize, value: Option<NonZeroU8>) {
+        match value {
+            Some(v) => self.insert_component(index, SpeedLoaderComponent(v)),
+            None => {
+                self.remove_component::<SpeedLoaderComponent>(index);
+            }
+        }
+    }
+
+    pub(crate) fn reboot(&self, index: usize) -> Option<crate::heroes::native::reboot::Phase> {
+        self.component::<RebootComponent>(index).map(|c| c.0)
+    }
+
+    pub(crate) fn set_reboot(
+        &mut self,
+        index: usize,
+        value: Option<crate::heroes::native::reboot::Phase>,
+    ) {
+        match value {
+            Some(v) => self.insert_component(index, RebootComponent(v)),
+            None => {
+                self.remove_component::<RebootComponent>(index);
+            }
+        }
+    }
+
+    pub(crate) fn is_rebooting(&self, index: usize) -> bool {
+        matches!(
+            self.reboot(index),
+            Some(crate::heroes::native::reboot::Phase::Rebooting { .. })
+        )
     }
 
     pub(crate) fn forget_steering(&mut self, id: u32) {
@@ -254,8 +548,32 @@ impl Actors<'_> {
         self.get_mut(self.len().checked_sub(1)?)
     }
     pub fn push(&mut self, e: Entity) {
-        self.meta.gameplay_ids.push(e.id);
-        self.meta.order.push(self.ecs.spawn(e).id());
+        let gameplay_id = e.id;
+        let identity = ActorIdentity::from_entity(&e);
+        let transform = ActorTransform::from_entity(&e);
+        let vitals = ActorVitals::from_entity(&e);
+        let progression = ActorProgression::from_entity(&e);
+        let stats = ActorReplicatedStats::from_entity(&e);
+        let lifecycle = ActorLifecycle::from_entity(&e, 0);
+        let handle = self
+            .ecs
+            .spawn((
+                e,
+                ActorNavigation::default(),
+                ActorCombatClock::default(),
+                ActorAbilityRuntime::default(),
+                ActorBonusHp::default(),
+                identity,
+                transform,
+                vitals,
+                progression,
+                stats,
+                lifecycle,
+            ))
+            .id();
+        self.meta.gameplay_ids.push(gameplay_id);
+        self.meta.order.push(handle);
+        self.meta.handle_ids.insert(handle, gameplay_id);
         self.refresh_scan();
     }
     fn refresh_scan(&mut self) {
@@ -284,11 +602,11 @@ impl Actors<'_> {
     fn rebuild_gameplay_ids(&mut self) {
         let meta = &mut *self.meta;
         meta.gameplay_ids.clear();
-        meta.gameplay_ids.extend(
-            meta.order
-                .iter()
-                .map(|handle| self.ecs.get::<Entity>(*handle).unwrap().id),
-        );
+        for &handle in &meta.order {
+            let id = self.ecs.get::<Entity>(handle).unwrap().id;
+            meta.gameplay_ids.push(id);
+            meta.handle_ids.insert(handle, id);
+        }
     }
     pub fn binary_search_by_key<B: Ord>(
         &self,
@@ -306,20 +624,30 @@ impl Actors<'_> {
         self.rebuild_gameplay_ids();
     }
     pub fn retain(&mut self, mut keep: impl FnMut(&Entity) -> bool) {
+        let mut removed = Vec::new();
         self.meta.order.retain(|id| {
-            if keep(self.ecs.get(*id).expect("live actor handle")) {
+            let actor = self.ecs.get::<Entity>(*id).expect("live actor handle");
+            if keep(actor) {
                 true
             } else {
-                self.ecs.despawn(*id);
+                removed.push((*id, actor.id));
                 false
             }
         });
+        for (id, gameplay_id) in removed {
+            self.meta.handle_ids.insert(id, gameplay_id);
+            self.ecs.despawn(id);
+        }
         self.rebuild_gameplay_ids();
     }
     pub fn truncate(&mut self, len: usize) {
-        self.meta.gameplay_ids.truncate(len);
         let start = len.min(self.len());
-        for id in self.meta.order.drain(start..) {
+        self.meta.gameplay_ids.truncate(start);
+        let drained: Vec<_> = self.meta.order.drain(start..).collect();
+        for id in drained {
+            if let Some(actor) = self.ecs.get::<Entity>(id) {
+                self.meta.handle_ids.insert(id, actor.id);
+            }
             self.ecs.despawn(id);
         }
     }
@@ -341,6 +669,7 @@ pub(crate) fn remove_defeated_units(
     let ActorMetadata {
         order,
         gameplay_ids,
+        handle_ids,
         ..
     } = &mut *meta;
     gameplay_ids.clear();
@@ -348,8 +677,10 @@ pub(crate) fn remove_defeated_units(
         let actor = actors.get(id).expect("live actor handle");
         if survives(actor) {
             gameplay_ids.push(actor.id);
+            handle_ids.insert(id, actor.id);
             true
         } else {
+            handle_ids.insert(id, actor.id);
             commands.entity(id).despawn();
             false
         }

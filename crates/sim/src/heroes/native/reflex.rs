@@ -1,5 +1,4 @@
 use crate::BasicItem;
-use crate::Entity;
 use crate::Event;
 use crate::Kind;
 use crate::Room;
@@ -55,7 +54,7 @@ impl Room<'_> {
     pub(crate) fn activate_reflex(&mut self, i: usize, instance: u32) -> Result<(), &'static str> {
         let h = &self.entities[i];
         if h.hp <= 0.
-            || h.status.silence_until > self.tick
+            || self.entities.status(i).silence_until > self.tick
             || h.kind != Kind::Hero
             || h.item_stats.reflex_ready.is_some_and(|end| self.tick < end)
             || !h
@@ -71,15 +70,18 @@ impl Room<'_> {
         let first_effect = self.next_id;
         self.next_id = first_effect.checked_add(3).ok_or("effect instance limit")?;
         let tick = self.tick;
-        let h = &mut self.entities[i];
-        h.item_stats.reflex_ready = Some(tick + 90 * TICK_HZ);
-        h.status.reflex = Some(Active {
+        let actor_id = {
+            let h = &mut self.entities[i];
+            h.item_stats.reflex_ready = Some(tick + 90 * TICK_HZ);
+            h.id
+        };
+        self.entities.status_mut(i).reflex = Some(Active {
             until: tick + rule.duration,
             barrier,
             effect: first_effect + 1,
         });
         self.state.pending_item_events.push(Event::ReflexActivated {
-            actor: h.id,
+            actor: actor_id,
             item: instance,
             first_effect,
             barrier,
@@ -88,14 +90,24 @@ impl Room<'_> {
     }
 }
 
-pub(crate) fn advance(hero: &mut Entity, tick: u64, events: &mut Vec<Event>) {
-    if let Some(block) = hero.status.reflex
-        && (hero.hp <= 0. || tick >= block.until)
+pub(crate) fn advance(
+    actors: &mut crate::Actors<'_>,
+    index: usize,
+    tick: u64,
+    events: &mut Vec<Event>,
+) {
+    let (id, hp) = {
+        let hero = &actors[index];
+        (hero.id, hero.hp)
+    };
+    let status = actors.status_mut(index);
+    if let Some(block) = status.reflex
+        && (hp <= 0. || tick >= block.until)
     {
-        hero.status.reflex = None;
-        if hero.hp > 0. && block.effect != 0 {
+        status.reflex = None;
+        if hp > 0. && block.effect != 0 {
             events.push(Event::ReflexExpired {
-                actor: hero.id,
+                actor: id,
                 effect: block.effect,
             });
         }
@@ -128,7 +140,7 @@ mod tests {
                 )
                 .unwrap();
             }
-            w.entities[0].status.slow_until = 2;
+            w.entities.status_mut(0).slow_until = 2;
             let hp = w.entities[0].hp;
             let point = w.entities[0].position;
             w.entities[1].position = point;
@@ -154,7 +166,7 @@ mod tests {
                 }
             }
             assert!(landed);
-            (hp - w.entities[0].hp, w.entities[0].status.slow_until)
+            (hp - w.entities[0].hp, w.entities.status(0).slow_until)
         }
         let (damage, until) = achilles(false);
         assert!(damage > 0. && until > 2);
@@ -178,8 +190,8 @@ mod tests {
         let mut events = Vec::new();
         world.hurt(2, 1, 0, 20., DamageSchool::True, &mut events);
         assert_eq!(world.entities[0].hp, hp);
-        assert!(world.entities[0].status.blocks_debuffs(29));
-        assert!(!world.entities[0].status.blocks_debuffs(30));
+        assert!(world.entities.status(0).blocks_debuffs(29));
+        assert!(!world.entities.status(0).blocks_debuffs(30));
         let (mut starts, mut ends) = (0, Vec::new());
         for _ in 0..31 {
             for e in world.step() {

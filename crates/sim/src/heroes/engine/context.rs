@@ -1,7 +1,7 @@
 use super::{
     AbilityKitSpec, BuffStatKind, CastGate, CastTargeting, EvalInputs, HeroKitBook, HeroKitSpec,
-    HeroSlot, KitEffect, KitEffectKind, KitStatBonus, MarkInstance, ResourceKind, TimedBuff,
-    ValueSpec, apply_stat_to_bonus, clamp_map_pos, dir_between, marks, seconds_to_ticks,
+    HeroKitState, HeroSlot, KitEffect, KitEffectKind, KitStatBonus, MarkInstance, ResourceKind,
+    TimedBuff, ValueSpec, apply_stat_to_bonus, clamp_map_pos, dir_between, marks, seconds_to_ticks,
 };
 use crate::combat::{AbilitySlot, CastTarget};
 use crate::ecs::score::DamageSchool;
@@ -47,6 +47,30 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         crate::heroes::kits::kit_spec(self.caster_type())
     }
 
+    pub(crate) fn kit(&self) -> Option<&HeroKitState> {
+        self.room.entities.hero_kit(self.caster)
+    }
+
+    pub(crate) fn kit_of(&self, index: usize) -> Option<&HeroKitState> {
+        self.room.entities.hero_kit(index)
+    }
+
+    pub(crate) fn kit_mut(&mut self) -> Option<&mut HeroKitState> {
+        self.room.entities.hero_kit_mut(self.caster)
+    }
+
+    pub(crate) fn kit_of_mut(&mut self, index: usize) -> Option<&mut HeroKitState> {
+        self.room.entities.hero_kit_mut(index)
+    }
+
+    pub(crate) fn kit_or_insert(&mut self) -> &mut HeroKitState {
+        self.room.entities.hero_kit_or_insert(self.caster)
+    }
+
+    pub(crate) fn kit_or_insert_at(&mut self, index: usize) -> &mut HeroKitState {
+        self.room.entities.hero_kit_or_insert(index)
+    }
+
     pub(crate) fn eval_inputs(&self) -> EvalInputs {
         let e = &self.room.entities[self.caster];
         let bonus = self.room.kit_bonus_stats(self.caster);
@@ -59,7 +83,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
             cp,
             wp,
             bonus_wp: bwp.max(0.0),
-            bonus_hp: e.bonus_hp,
+            bonus_hp: self.room.entities.bonus_hp(self.caster),
             alt: (e.max_energy - 200.0).max(0.0),
             bonus_as: (e.item_stats.attack_speed + bonus.attack_speed).max(0.0),
         }
@@ -104,10 +128,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
     }
 
     pub(crate) fn active_talent(&self) -> Option<&ActiveTalentState> {
-        self.room.entities[self.caster]
-            .hero_kit
-            .as_deref()
-            .and_then(|k| k.talent.as_ref())
+        self.kit().and_then(|k| k.talent.as_ref())
     }
 
     pub(crate) fn has_talent(&self, id: &str) -> bool {
@@ -165,9 +186,8 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         if raw <= 0.0 || target_idx >= self.room.entities.len() {
             return;
         }
-        if self.room.entities[target_idx]
-            .hero_kit
-            .as_deref()
+        if self
+            .kit_of(target_idx)
             .is_some_and(|k| self.tick < k.untargetable_until)
         {
             return;
@@ -233,9 +253,8 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
             adjusted *= spec.perk.healing_received_mult_base
                 + lvl * spec.perk.healing_received_mult_per_level;
         }
-        if self.room.entities[target_idx]
-            .hero_kit
-            .as_deref()
+        if self
+            .kit_of(target_idx)
             .is_some_and(|k| self.tick < k.mortal_wound_until)
         {
             adjusted *= 0.67;
@@ -261,18 +280,18 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                 + lvl * spec.perk.healing_received_mult_per_level;
         }
         let until = self.tick + seconds_to_ticks(duration_sec).max(1);
-        let t = &mut self.room.entities[target_idx];
-        let prev = if t.status.barrier_until > self.tick {
-            t.status.barrier
+        let status = self.room.entities.status_mut(target_idx);
+        let prev = if status.barrier_until > self.tick {
+            status.barrier
         } else {
             0.0
         };
         if let Some((cap_mult, _)) = stack_cap {
-            t.status.barrier = (prev + scaled).min(scaled * cap_mult);
+            status.barrier = (prev + scaled).min(scaled * cap_mult);
         } else {
-            t.status.barrier = prev.max(scaled);
+            status.barrier = prev.max(scaled);
         }
-        t.status.barrier_until = t.status.barrier_until.max(until);
+        status.barrier_until = status.barrier_until.max(until);
     }
 
     pub(crate) fn grant_fortified(&mut self, target_idx: usize, amount: f32, duration_sec: f32) {
@@ -286,10 +305,9 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                 + lvl * spec.perk.healing_received_mult_per_level;
         }
         let until = self.tick + seconds_to_ticks(duration_sec).max(1);
-        let state = self.room.entities[target_idx]
-            .hero_kit
-            .get_or_insert_with(Box::default);
-        let prev = if self.tick < state.fortified_until {
+        let tick = self.tick;
+        let state = self.kit_or_insert_at(target_idx);
+        let prev = if tick < state.fortified_until {
             state.fortified_health
         } else {
             0.0
@@ -299,9 +317,11 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
     }
 
     pub(crate) fn target_blocks_debuffs(&self, target_idx: usize) -> bool {
-        let e = &self.room.entities[target_idx];
-        e.status.blocks_debuffs(self.tick)
-            || e.hero_kit.as_deref().is_some_and(|k| {
+        self.room
+            .entities
+            .status(target_idx)
+            .blocks_debuffs(self.tick)
+            || self.kit_of(target_idx).is_some_and(|k| {
                 self.tick < k.unstoppable_until || self.tick < k.untargetable_until
             })
     }
@@ -319,12 +339,13 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         }
         let phinn = crate::heroes::kits::kit_spec(self.room.entities[target_idx].type_id)
             .is_some_and(|s| s.perk.unstoppable_cc_downgrade);
-        let t = &mut self.room.entities[target_idx];
+        let tick = self.tick;
+        let rt = self.room.entities.ability_runtime_mut(target_idx);
         if phinn {
-            t.status.silence_until = t.status.silence_until.max(self.tick + dur);
+            rt.status.silence_until = rt.status.silence_until.max(tick + dur);
         } else {
-            t.status.stun_until = t.status.stun_until.max(self.tick + dur);
-            t.cast = None;
+            rt.status.stun_until = rt.status.stun_until.max(tick + dur);
+            rt.cast = None;
         }
     }
 
@@ -336,27 +357,33 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         if dur == 0 || slow_pct <= 0.0 || target_idx >= self.room.entities.len() {
             return;
         }
-        let e = &self.room.entities[target_idx];
-        if self.target_blocks_debuffs(target_idx) || e.status.blocks_movement_impairment(self.tick)
+        let type_id = self.room.entities[target_idx].type_id;
+        if self.target_blocks_debuffs(target_idx)
+            || self
+                .room
+                .entities
+                .status(target_idx)
+                .blocks_movement_impairment(self.tick)
         {
             return;
         }
-        let phinn = crate::heroes::kits::kit_spec(e.type_id)
-            .is_some_and(|s| s.perk.unstoppable_cc_downgrade);
+        let phinn =
+            crate::heroes::kits::kit_spec(type_id).is_some_and(|s| s.perk.unstoppable_cc_downgrade);
         let eff_slow = if phinn {
             (slow_pct * 0.5).min(0.4)
         } else {
             slow_pct.clamp(0.05, 0.85)
         };
         let speed_factor = (1.0 - eff_slow).clamp(0.15, 0.95);
-        let t = &mut self.room.entities[target_idx];
-        let existing_factor = if self.tick < t.status.slow_until {
-            t.status.slow_factor.min(speed_factor)
+        let tick = self.tick;
+        let status = self.room.entities.status_mut(target_idx);
+        let existing_factor = if tick < status.slow_until {
+            status.slow_factor.min(speed_factor)
         } else {
             speed_factor
         };
-        t.status.slow_until = t.status.slow_until.max(self.tick + dur);
-        t.status.slow_factor = existing_factor;
+        status.slow_until = status.slow_until.max(tick + dur);
+        status.slow_factor = existing_factor;
     }
 
     pub(crate) fn apply_root(&mut self, target_idx: usize, sec: f32) {
@@ -370,18 +397,24 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         {
             return;
         }
-        let e = &self.room.entities[target_idx];
-        if e.status.blocks_movement_impairment(self.tick) {
+        let type_id = self.room.entities[target_idx].type_id;
+        if self
+            .room
+            .entities
+            .status(target_idx)
+            .blocks_movement_impairment(self.tick)
+        {
             return;
         }
-        let phinn = crate::heroes::kits::kit_spec(e.type_id)
-            .is_some_and(|s| s.perk.unstoppable_cc_downgrade);
-        let t = &mut self.room.entities[target_idx];
+        let phinn =
+            crate::heroes::kits::kit_spec(type_id).is_some_and(|s| s.perk.unstoppable_cc_downgrade);
+        let tick = self.tick;
+        let status = self.room.entities.status_mut(target_idx);
         if phinn {
-            t.status.slow_until = t.status.slow_until.max(self.tick + dur);
-            t.status.slow_factor = t.status.slow_factor.max(0.35);
+            status.slow_until = status.slow_until.max(tick + dur);
+            status.slow_factor = status.slow_factor.max(0.35);
         } else {
-            t.status.root_until = t.status.root_until.max(self.tick + dur);
+            status.root_until = status.root_until.max(tick + dur);
         }
     }
 
@@ -396,8 +429,9 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         {
             return;
         }
-        let t = &mut self.room.entities[target_idx];
-        t.status.silence_until = t.status.silence_until.max(self.tick + dur);
+        let tick = self.tick;
+        let status = self.room.entities.status_mut(target_idx);
+        status.silence_until = status.silence_until.max(tick + dur);
     }
 
     pub(crate) fn apply_fear(&mut self, target_idx: usize, sec: f32) {
@@ -416,9 +450,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         }
         let src = self.caster_id();
         let until = self.tick + dur;
-        let state = self.room.entities[target_idx]
-            .hero_kit
-            .get_or_insert_with(Box::default);
+        let state = self.kit_or_insert_at(target_idx);
         state.fear_until = state.fear_until.max(until);
         state.fear_source = src;
     }
@@ -437,9 +469,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
             return;
         }
         let until = self.tick + dur;
-        let state = self.room.entities[target_idx]
-            .hero_kit
-            .get_or_insert_with(Box::default);
+        let state = self.kit_or_insert_at(target_idx);
         state.sleep_until = state.sleep_until.max(until);
         state.sleep_unwaking |= unwaking;
     }
@@ -454,9 +484,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         }
         let src = self.caster_id();
         let until = self.tick + dur;
-        let state = self.room.entities[target_idx]
-            .hero_kit
-            .get_or_insert_with(Box::default);
+        let state = self.kit_or_insert_at(target_idx);
         state.taunt_until = state.taunt_until.max(until);
         state.taunt_target = src;
     }
@@ -467,9 +495,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
             return;
         }
         let until = self.tick + dur;
-        let state = self.room.entities[target_idx]
-            .hero_kit
-            .get_or_insert_with(Box::default);
+        let state = self.kit_or_insert_at(target_idx);
         state.mortal_wound_until = state.mortal_wound_until.max(until);
     }
 
@@ -479,23 +505,21 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
             return;
         }
         let until = self.tick + dur;
-        self.room.entities[target_idx].status.reveal_until = self.room.entities[target_idx]
-            .status
-            .reveal_until
-            .max(until);
+        let status = self.room.entities.status_mut(target_idx);
+        status.reveal_until = status.reveal_until.max(until);
     }
 
     pub(crate) fn cleanse_cc(&mut self, target_idx: usize) {
         if target_idx >= self.room.entities.len() {
             return;
         }
-        let t = &mut self.room.entities[target_idx];
-        t.status.stun_until = 0;
-        t.status.root_until = 0;
-        t.status.slow_until = 0;
-        t.status.bulwark_slow_until = 0;
-        t.status.silence_until = 0;
-        if let Some(k) = t.hero_kit.as_deref_mut() {
+        let status = self.room.entities.status_mut(target_idx);
+        status.stun_until = 0;
+        status.root_until = 0;
+        status.slow_until = 0;
+        status.bulwark_slow_until = 0;
+        status.silence_until = 0;
+        if let Some(k) = self.kit_of_mut(target_idx) {
             k.fear_until = 0;
             k.sleep_until = 0;
             k.taunt_until = 0;
@@ -508,9 +532,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
             return;
         }
         let until = self.tick + dur;
-        let k = self.room.entities[target_idx]
-            .hero_kit
-            .get_or_insert_with(Box::default);
+        let k = self.kit_or_insert_at(target_idx);
         k.unstoppable_until = k.unstoppable_until.max(until);
     }
 
@@ -520,9 +542,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
             return;
         }
         let until = self.tick + dur;
-        let k = self.room.entities[target_idx]
-            .hero_kit
-            .get_or_insert_with(Box::default);
+        let k = self.kit_or_insert_at(target_idx);
         k.untargetable_until = k.untargetable_until.max(until);
     }
 
@@ -533,9 +553,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         }
         let until = self.tick + dur;
         let grace = self.tick + seconds_to_ticks(grace_sec);
-        let k = self.room.entities[target_idx]
-            .hero_kit
-            .get_or_insert_with(Box::default);
+        let k = self.kit_or_insert_at(target_idx);
         k.stealth_until = k.stealth_until.max(until);
         k.stealth_grace_until = k.stealth_grace_until.max(grace);
         k.stealth_speed = k.stealth_speed.max(speed);
@@ -624,13 +642,12 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
             return;
         }
         let until = self.tick + dur;
-        let k = self.room.entities[target_idx]
-            .hero_kit
-            .get_or_insert_with(Box::default);
+        let tick = self.tick;
+        let k = self.kit_or_insert_at(target_idx);
         if let Some(existing) = k
             .buffs
             .iter_mut()
-            .find(|b| b.stat == stat && b.until > self.tick)
+            .find(|b| b.stat == stat && b.until > tick)
         {
             existing.amount = existing.amount.max(amount);
             existing.until = existing.until.max(until);
@@ -673,15 +690,14 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         }
         let src_id = self.caster_id();
         let until = self.tick + dur;
-        let k = self.room.entities[target_idx]
-            .hero_kit
-            .get_or_insert_with(Box::default);
+        let tick = self.tick;
+        let k = self.kit_or_insert_at(target_idx);
         let entry = k.marks.entry(mark).or_insert(MarkInstance {
             stacks: 0,
             until,
             source_id: src_id,
         });
-        if entry.until <= self.tick {
+        if entry.until <= tick {
             entry.stacks = 0;
         }
         entry.stacks = entry.stacks.saturating_add(add).min(max.max(1));
@@ -691,26 +707,25 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
     }
 
     pub(crate) fn mark_stacks(&self, target_idx: usize, mark: u8) -> u8 {
-        self.room
-            .entities
-            .get(target_idx)
-            .and_then(|e| e.hero_kit.as_deref())
+        if target_idx >= self.room.entities.len() {
+            return 0;
+        }
+        self.kit_of(target_idx)
             .and_then(|k| k.marks.get(&mark))
             .filter(|m| m.until > self.tick)
             .map_or(0, |m| m.stacks)
     }
 
     pub(crate) fn consume_mark(&mut self, target_idx: usize, mark: u8) -> u8 {
-        let Some(k) = self
-            .room
-            .entities
-            .get_mut(target_idx)
-            .and_then(|e| e.hero_kit.as_deref_mut())
-        else {
+        if target_idx >= self.room.entities.len() {
+            return 0;
+        }
+        let tick = self.tick;
+        let Some(k) = self.kit_of_mut(target_idx) else {
             return 0;
         };
         if let Some(m) = k.marks.remove(&mark)
-            && m.until > self.tick
+            && m.until > tick
         {
             m.stacks
         } else {
@@ -731,9 +746,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         duration_sec: f32,
     ) {
         let until = self.tick + seconds_to_ticks(duration_sec).max(1);
-        let k = self.room.entities[self.caster]
-            .hero_kit
-            .get_or_insert_with(Box::default);
+        let k = self.kit_or_insert();
         k.empowered_attacks = count.max(1);
         k.empowered_until = until;
         k.empowered_bonus_damage = bonus_dmg;
@@ -745,18 +758,19 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
     }
 
     pub(crate) fn reset_attack_cd(&mut self) {
-        self.room.entities[self.caster].next_attack = self.tick;
+        self.room.entities.combat_clock_mut(self.caster).next_attack = self.tick;
     }
 
     pub(crate) fn reset_slot_cd(&mut self, slot: AbilitySlot) {
-        self.room.entities[self.caster].cooldown[slot.idx()] = self.tick;
+        self.room.entities.cooldown_mut(self.caster)[slot.idx()] = self.tick;
     }
 
     pub(crate) fn reduce_slot_cd(&mut self, slot: AbilitySlot, seconds: f32) {
         let ticks = seconds_to_ticks(seconds);
-        let cur = self.room.entities[self.caster].cooldown[slot.idx()];
-        self.room.entities[self.caster].cooldown[slot.idx()] =
-            cur.saturating_sub(ticks).max(self.tick);
+        let tick = self.tick;
+        let cur = self.room.entities.cooldown(self.caster)[slot.idx()];
+        self.room.entities.cooldown_mut(self.caster)[slot.idx()] =
+            cur.saturating_sub(ticks).max(tick);
     }
 
     pub(crate) fn open_recast(
@@ -767,16 +781,14 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         window_sec: f32,
     ) {
         let until = self.tick + seconds_to_ticks(window_sec).max(1);
-        let k = self.room.entities[self.caster]
-            .hero_kit
-            .get_or_insert_with(Box::default);
+        let k = self.kit_or_insert();
         k.step_stage[slot.idx()] = stage;
         k.recast_until[slot.idx()] = until;
         k.recast_target[slot.idx()] = target_id;
     }
 
     pub(crate) fn clear_recast(&mut self, slot: AbilitySlot) {
-        if let Some(k) = self.room.entities[self.caster].hero_kit.as_deref_mut() {
+        if let Some(k) = self.kit_mut() {
             k.step_stage[slot.idx()] = 0;
             k.recast_until[slot.idx()] = 0;
             k.recast_target[slot.idx()] = 0;
@@ -784,9 +796,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
     }
 
     pub(crate) fn swap_form(&mut self, new_form: u8) {
-        let k = self.room.entities[self.caster]
-            .hero_kit
-            .get_or_insert_with(Box::default);
+        let k = self.kit_or_insert();
         k.form = if new_form == 0xFF {
             u8::from(k.form == 0)
         } else {
@@ -806,9 +816,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         let max = self.resource_max();
         let cur = self.resource();
         let next = (cur + delta).clamp(0.0, max);
-        let k = self.room.entities[self.caster]
-            .hero_kit
-            .get_or_insert_with(Box::default);
+        let k = self.kit_or_insert();
         k.resource = next;
         k.resource_initialized = true;
     }
@@ -818,9 +826,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         if cur + 0.001 < amount {
             return false;
         }
-        let k = self.room.entities[self.caster]
-            .hero_kit
-            .get_or_insert_with(Box::default);
+        let k = self.kit_or_insert();
         k.resource = (cur - amount).max(0.0);
         k.resource_initialized = true;
         true
@@ -908,7 +914,7 @@ impl Room<'_> {
     ) -> Option<&'static AbilityKitSpec> {
         let e = &self.entities[caster_idx];
         let spec = crate::heroes::kits::kit_spec(e.type_id)?;
-        let kit = e.hero_kit.as_deref();
+        let kit = self.entities.hero_kit(caster_idx);
         let recast_active = kit.is_some_and(|k| self.tick < k.recast_until[slot.idx()]);
         let stage = kit.map_or(0, |k| k.step_stage[slot.idx()]);
         let form = kit.map_or(0, |k| k.form);
@@ -966,9 +972,9 @@ impl Room<'_> {
         if spec.resource == ResourceKind::Energy {
             return e.max_energy;
         }
-        let talent_bonus = e
-            .hero_kit
-            .as_deref()
+        let talent_bonus = self
+            .entities
+            .hero_kit(i)
             .and_then(|k| k.talent.as_ref())
             .map_or(0.0, |t| {
                 let loaded = self.abilities.hero_kits.as_ref().map(|b| &b.talents);
@@ -987,16 +993,15 @@ impl Room<'_> {
         if spec.resource == ResourceKind::Energy {
             return e.energy;
         }
-        match &e.hero_kit {
+        match self.entities.hero_kit(i) {
             Some(k) if k.resource_initialized => k.resource,
             _ => spec.resource_initial,
         }
     }
 
     pub(crate) fn kit_ammo_charges(&self, i: usize, slot: AbilitySlot) -> u8 {
-        let e = &self.entities[i];
         let max_c = self.kit_max_charges(i, slot);
-        if let Some(k) = &e.hero_kit
+        if let Some(k) = self.entities.hero_kit(i)
             && k.charges_initialized[slot.idx()]
         {
             return k.charges[slot.idx()].min(max_c);
@@ -1014,7 +1019,7 @@ impl Room<'_> {
             .charges
             .eval_fallback(rank, EvalInputs::default())
             .round() as u8;
-        if let Some(t) = e.hero_kit.as_deref().and_then(|k| k.talent.as_ref()) {
+        if let Some(t) = self.entities.hero_kit(i).and_then(|k| k.talent.as_ref()) {
             let loaded = self.abilities.hero_kits.as_ref().map(|b| &b.talents);
             let bonus = talents::talent_bonus_charges(
                 t,
@@ -1077,7 +1082,7 @@ impl Room<'_> {
             cp: e.item_stats.crystal + bonus.crystal_flat,
             wp: e.stats.weapon + bonus.weapon_flat,
             bonus_wp: e.item_stats.bonus_weapon + bonus.weapon_flat,
-            bonus_hp: e.bonus_hp,
+            bonus_hp: self.entities.bonus_hp(i),
             alt: (e.max_energy - 200.0).max(0.0),
             bonus_as: (e.item_stats.attack_speed + bonus.attack_speed).max(0.0),
         };
@@ -1086,7 +1091,7 @@ impl Room<'_> {
         } else {
             ab.range.eval_fallback(eval_rank, inputs)
         };
-        if let Some(t) = e.hero_kit.as_deref().and_then(|k| k.talent.as_ref()) {
+        if let Some(t) = self.entities.hero_kit(i).and_then(|k| k.talent.as_ref()) {
             let loaded = self.abilities.hero_kits.as_ref().map(|b| &b.talents);
             range += talents::talent_bonus_range(t, slot, inputs.cp, inputs.wp, loaded);
         }
@@ -1138,28 +1143,25 @@ impl Room<'_> {
         }
         let eval_rank = rank.max(1);
 
+        let rt = self.entities.ability_runtime(i);
+        let kit = self.entities.hero_kit(i);
         if !ab.castable_while_cc
-            && (e.status.silence_until > self.tick
-                || e.status.stun_until > self.tick
-                || e.hero_kit
-                    .as_deref()
-                    .is_some_and(|k| self.tick < k.fear_until || self.tick < k.sleep_until))
+            && (rt.status.silence_until > self.tick
+                || rt.status.stun_until > self.tick
+                || kit.is_some_and(|k| self.tick < k.fear_until || self.tick < k.sleep_until))
         {
             return Err("crowd controlled");
         }
 
-        let is_recast = e
-            .hero_kit
-            .as_deref()
-            .is_some_and(|k| self.tick < k.recast_until[slot.idx()]);
+        let is_recast = kit.is_some_and(|k| self.tick < k.recast_until[slot.idx()]);
 
         let max_c = self.kit_max_charges(i, slot);
         if !is_recast {
             if max_c > 0 {
-                if self.kit_ammo_charges(i, slot) == 0 || self.tick < e.cooldown[slot.idx()] {
+                if self.kit_ammo_charges(i, slot) == 0 || self.tick < rt.cooldown[slot.idx()] {
                     return Err("cooldown");
                 }
-            } else if self.tick < e.cooldown[slot.idx()] {
+            } else if self.tick < rt.cooldown[slot.idx()] {
                 return Err("cooldown");
             }
         }
@@ -1182,16 +1184,14 @@ impl Room<'_> {
                 }
             }
             CastGate::RequiresLockedTarget => {
-                let has_lock = e
-                    .hero_kit
-                    .as_deref()
-                    .is_some_and(|k| k.lock_target_id != 0 && self.tick < k.lock_target_until);
+                let has_lock =
+                    kit.is_some_and(|k| k.lock_target_id != 0 && self.tick < k.lock_target_until);
                 if !has_lock {
                     return Err("no locked target");
                 }
             }
             CastGate::RequiresRebootReady => {
-                let ready = match e.reboot {
+                let ready = match self.entities.reboot(i) {
                     None => true,
                     Some(crate::heroes::native::reboot::Phase::Recharging { until }) => {
                         self.tick >= until
@@ -1203,7 +1203,7 @@ impl Room<'_> {
                 }
             }
             CastGate::RequiresNotRecentlyDamaged => {
-                let last_dmg = e.hero_kit.as_deref().map_or(0, |k| k.last_damaged_tick);
+                let last_dmg = kit.map_or(0, |k| k.last_damaged_tick);
                 let lock_ticks = (seconds_to_ticks(3.5))
                     .saturating_sub(((e.item_stats.bonus_weapon * 0.015) * TICK_HZ as f32) as u64);
                 if last_dmg > 0 && self.tick < last_dmg + lock_ticks {
@@ -1211,28 +1211,20 @@ impl Room<'_> {
                 }
             }
             CastGate::RequiresMusicalChord3 => {
-                let ready = e
-                    .hero_kit
-                    .as_deref()
-                    .is_some_and(|k| k.musical_note_count >= 3);
+                let ready = kit.is_some_and(|k| k.musical_note_count >= 3);
                 if !ready {
                     return Err("requires 3 musical notes");
                 }
             }
             CastGate::RequiresEmpowered => {
-                let ready = e
-                    .hero_kit
-                    .as_deref()
-                    .is_some_and(|k| k.empowered_attacks > 0 || self.tick < k.empowered_until);
+                let ready =
+                    kit.is_some_and(|k| k.empowered_attacks > 0 || self.tick < k.empowered_until);
                 if !ready {
                     return Err("requires empowerment");
                 }
             }
             CastGate::RequiresOutOfCombat => {
-                let last = e
-                    .hero_kit
-                    .as_deref()
-                    .map_or(0, |k| k.last_damaged_tick.max(k.last_attack_tick));
+                let last = kit.map_or(0, |k| k.last_damaged_tick.max(k.last_attack_tick));
                 if last > 0 && self.tick < last + TICK_HZ * 3 {
                     return Err("in combat");
                 }
@@ -1244,7 +1236,7 @@ impl Room<'_> {
             cp: e.item_stats.crystal + bonus.crystal_flat,
             wp: e.stats.weapon + bonus.weapon_flat,
             bonus_wp: e.item_stats.bonus_weapon + bonus.weapon_flat,
-            bonus_hp: e.bonus_hp,
+            bonus_hp: self.entities.bonus_hp(i),
             alt: (e.max_energy - 200.0).max(0.0),
             bonus_as: (e.item_stats.attack_speed + bonus.attack_speed).max(0.0),
         };
@@ -1257,7 +1249,7 @@ impl Room<'_> {
         };
 
         let mut cost = if is_recast { 0.0 } else { eval_f(ab.cost) };
-        if let Some(t) = e.hero_kit.as_deref().and_then(|k| k.talent.as_ref()) {
+        if let Some(t) = kit.and_then(|k| k.talent.as_ref()) {
             let loaded = self.abilities.hero_kits.as_ref().map(|b| &b.talents);
             if let Some(em) = talents::eval_talent_mod(
                 &t.id,
@@ -1349,7 +1341,7 @@ impl Room<'_> {
         }
 
         let mut cd_sec = eval_f(ab.cooldown);
-        if let Some(t) = e.hero_kit.as_deref().and_then(|k| k.talent.as_ref()) {
+        if let Some(t) = self.entities.hero_kit(i).and_then(|k| k.talent.as_ref()) {
             let loaded = self.abilities.hero_kits.as_ref().map(|b| &b.talents);
             cd_sec =
                 talents::apply_cooldown_modifier(t, slot, cd_sec, inputs.cp, inputs.wp, loaded);
@@ -1382,9 +1374,9 @@ impl Room<'_> {
         let spec =
             crate::heroes::kits::kit_spec(self.entities[i].type_id).ok_or("ability unavailable")?;
 
-        let is_recast = self.entities[i]
-            .hero_kit
-            .as_deref()
+        let is_recast = self
+            .entities
+            .hero_kit(i)
             .is_some_and(|k| self.tick < k.recast_until[slot.idx()]);
 
         if is_recast {
@@ -1397,12 +1389,12 @@ impl Room<'_> {
             if !handled {
                 ctx.exec_primitives(ab.ability_id, slot, eval_rank, target, ab.effects);
             }
-            let still_recast = ctx.room.entities[i]
-                .hero_kit
-                .as_deref()
+            let still_recast = ctx
+                .kit()
                 .is_some_and(|k| ctx.tick < k.recast_until[slot.idx()]);
             if !still_recast {
-                ctx.room.entities[i].cooldown[slot.idx()] = ctx.tick + cd_ticks;
+                let tick = ctx.tick;
+                ctx.room.entities.cooldown_mut(i)[slot.idx()] = tick + cd_ticks;
             }
             return Ok(true);
         }
@@ -1414,7 +1406,7 @@ impl Room<'_> {
             _ => {
                 let max = self.kit_resource_max(i);
                 let cur = self.kit_resource_value(i);
-                let k = self.entities[i].hero_kit.get_or_insert_with(Box::default);
+                let k = self.entities.hero_kit_or_insert(i);
                 k.resource = (cur - cost).clamp(0.0, max);
                 k.resource_initialized = true;
             }
@@ -1425,15 +1417,15 @@ impl Room<'_> {
             let cur_c = self.kit_ammo_charges(i, slot);
             let next_c = cur_c.saturating_sub(1);
             let tick = self.tick;
-            let k = self.entities[i].hero_kit.get_or_insert_with(Box::default);
+            let k = self.entities.hero_kit_or_insert(i);
             k.charges[slot.idx()] = next_c;
             k.charges_initialized[slot.idx()] = true;
             if k.charge_regen_at[slot.idx()] <= tick {
                 k.charge_regen_at[slot.idx()] = tick + cd_ticks.max(1);
             }
-            let between_sec = self.entities[i]
-                .hero_kit
-                .as_deref()
+            let between_sec = self
+                .entities
+                .hero_kit(i)
                 .and_then(|k| k.talent.as_ref())
                 .and_then(|t| {
                     let loaded = self.abilities.hero_kits.as_ref().map(|b| &b.talents);
@@ -1450,9 +1442,11 @@ impl Room<'_> {
                         .eval_fallback(eval_rank, EvalInputs::default())
                 });
             let between = seconds_to_ticks(between_sec);
-            self.entities[i].cooldown[slot.idx()] = self.tick + between;
+            let tick = self.tick;
+            self.entities.cooldown_mut(i)[slot.idx()] = tick + between;
         } else {
-            self.entities[i].cooldown[slot.idx()] = self.tick + cd_ticks;
+            let tick = self.tick;
+            self.entities.cooldown_mut(i)[slot.idx()] = tick + cd_ticks;
         }
 
         self.kit_execute_release(i, slot, eval_rank, target, events)?;
@@ -1476,11 +1470,7 @@ impl Room<'_> {
         } else {
             ab.startup.eval_fallback(rank, inputs)
         };
-        if let Some(t) = self.entities[i]
-            .hero_kit
-            .as_deref()
-            .and_then(|k| k.talent.as_ref())
-        {
+        if let Some(t) = self.entities.hero_kit(i).and_then(|k| k.talent.as_ref()) {
             let loaded = self.abilities.hero_kits.as_ref().map(|b| &b.talents);
             sec = talents::talent_startup_seconds(
                 t,
@@ -1526,7 +1516,8 @@ impl Room<'_> {
     pub(crate) fn kit_bonus_stats(&self, i: usize) -> KitStatBonus {
         let mut b = KitStatBonus::default();
         let e = &self.entities[i];
-        if !self.hero_kit_enabled() && e.hero_kit.is_none() {
+        let kit = self.entities.hero_kit(i);
+        if !self.hero_kit_enabled() && kit.is_none() {
             return b;
         }
         if let Some(spec) = crate::heroes::kits::kit_spec(e.type_id) {
@@ -1540,7 +1531,7 @@ impl Room<'_> {
                 }
             }
         }
-        if let Some(k) = e.hero_kit.as_deref() {
+        if let Some(k) = kit {
             for buff in &k.buffs {
                 if self.tick < buff.until {
                     apply_stat_to_bonus(&mut b, buff.stat, buff.amount);
@@ -1642,9 +1633,9 @@ impl Room<'_> {
             let tick = self.tick;
             let is_stopped = matches!(self.entities[i].order, crate::Command::Stop);
             if is_stopped && spec.perk.on_tick.is_some() {
-                self.entities[i].hero_kit.get_or_insert_with(Box::default);
+                self.entities.hero_kit_or_insert(i);
             }
-            if let Some(k) = self.entities[i].hero_kit.as_deref_mut() {
+            if let Some(k) = self.entities.hero_kit_mut(i) {
                 k.buffs.retain(|b| b.until > tick);
                 k.marks.retain(|_, m| m.until > tick);
                 if is_stopped {
@@ -1664,7 +1655,7 @@ impl Room<'_> {
                     let delta = regen / TICK_HZ as f32;
                     let next = (cur_r + delta).clamp(0.0, max_r);
                     if (next - cur_r).abs() > 1e-5 {
-                        let k = self.entities[i].hero_kit.get_or_insert_with(Box::default);
+                        let k = self.entities.hero_kit_or_insert(i);
                         k.resource = next;
                         k.resource_initialized = true;
                     }
@@ -1682,20 +1673,16 @@ impl Room<'_> {
                 }
                 let cur_c = self.kit_ammo_charges(i, slot);
                 if cur_c < max_c
-                    && self.entities[i]
-                        .hero_kit
-                        .as_deref()
+                    && self
+                        .entities
+                        .hero_kit(i)
                         .is_some_and(|k| tick >= k.charge_regen_at[slot.idx()])
                 {
                     let slot_rank = self.entities[i].ability_ranks[slot.idx()].max(1);
                     let mut next_cd = self.active_ability_spec(i, slot).map_or(3.0, |a| {
                         a.cooldown.eval_fallback(slot_rank, EvalInputs::default())
                     });
-                    if let Some(t) = self.entities[i]
-                        .hero_kit
-                        .as_deref()
-                        .and_then(|k| k.talent.as_ref())
-                    {
+                    if let Some(t) = self.entities.hero_kit(i).and_then(|k| k.talent.as_ref()) {
                         let loaded = self.abilities.hero_kits.as_ref().map(|b| &b.talents);
                         next_cd = talents::apply_cooldown_modifier(
                             t,
@@ -1709,7 +1696,7 @@ impl Room<'_> {
                     let cda = (1.0 + self.entities[i].item_stats.cooldown + bonus.cooldown_accel)
                         .max(0.2);
                     let cd_ticks = seconds_to_ticks((next_cd / cda).max(0.0)).max(1);
-                    if let Some(k) = self.entities[i].hero_kit.as_deref_mut() {
+                    if let Some(k) = self.entities.hero_kit_mut(i) {
                         k.charges[slot.idx()] = (cur_c + 1).min(max_c);
                         k.charges_initialized[slot.idx()] = true;
                         if k.charges[slot.idx()] < max_c {
@@ -1721,10 +1708,7 @@ impl Room<'_> {
 
             // Passive HP regen from talents (e.g., Talent_BonusRegen, Phinn RaidBoss, Flicker FairyHealing).
             let mut regen_hp = bonus.hp_regen_per_sec / TICK_HZ as f32;
-            if let Some(t) = self.entities[i]
-                .hero_kit
-                .as_deref()
-                .and_then(|k| k.talent.as_ref())
+            if let Some(t) = self.entities.hero_kit(i).and_then(|k| k.talent.as_ref())
                 && let Some(sp) = find_talent(&t.id).map(|s| s.special)
             {
                 let loaded = self.abilities.hero_kits.as_ref().map(|b| &b.talents);
@@ -1744,9 +1728,9 @@ impl Room<'_> {
                         }
                     }
                     TalentSpecial::FlickerStealthRegen => {
-                        let stealthed = self.entities[i]
-                            .hero_kit
-                            .as_deref()
+                        let stealthed = self
+                            .entities
+                            .hero_kit(i)
                             .is_some_and(|k| tick < k.stealth_until);
                         if stealthed
                             && let Some(pct) = talents::eval_talent_mod(
@@ -1954,12 +1938,12 @@ impl Room<'_> {
 
         // Tony Legendary C: immune to taunted attacker.
         if let Some(si) = src_idx
-            && self.entities[si].hero_kit.as_deref().is_some_and(|k| {
+            && self.entities.hero_kit(si).is_some_and(|k| {
                 self.tick < k.taunt_until && k.taunt_target == self.entities[target_idx].id
             })
-            && self.entities[target_idx]
-                .hero_kit
-                .as_deref()
+            && self
+                .entities
+                .hero_kit(target_idx)
                 .and_then(|k| k.talent.as_ref())
                 .and_then(|t| find_talent(&t.id))
                 .is_some_and(|s| s.special == TalentSpecial::TonyImmuneToTaunted)
@@ -1971,9 +1955,9 @@ impl Room<'_> {
         let tick_now = self.tick;
         if self.hero_kit_enabled()
             && self.entities[target_idx].type_id == 242
-            && self.entities[target_idx]
-                .hero_kit
-                .as_deref()
+            && self
+                .entities
+                .hero_kit(target_idx)
                 .is_some_and(|k| tick_now < k.timers[0] && k.counters[2] == 0)
         {
             let thresh = self.entities[target_idx].max_hp * 0.075;
@@ -1984,7 +1968,7 @@ impl Room<'_> {
                 let refl_mult = 1.0 + [0.0, 0.05, 0.1, 0.15, 0.25][rank_b];
                 let reflected = excess * refl_mult;
                 amount = thresh;
-                if let Some(k) = self.entities[target_idx].hero_kit.as_deref_mut() {
+                if let Some(k) = self.entities.hero_kit_mut(target_idx) {
                     k.timers[0] = k.timers[0].saturating_sub(4);
                     k.counters[2] = 1;
                 }
@@ -2013,7 +1997,7 @@ impl Room<'_> {
                     );
                     self.hurt(cid, cteam, vj, applied, DamageSchool::Crystal, events);
                 }
-                if let Some(k2) = self.entities[target_idx].hero_kit.as_deref_mut() {
+                if let Some(k2) = self.entities.hero_kit_mut(target_idx) {
                     k2.counters[2] = 0;
                 }
             }
@@ -2021,7 +2005,7 @@ impl Room<'_> {
 
         // Fortified Health absorbs 50% of remaining damage.
         let tick = self.tick;
-        if let Some(k) = self.entities[target_idx].hero_kit.as_deref_mut()
+        if let Some(k) = self.entities.hero_kit_mut(target_idx)
             && tick < k.fortified_until
             && k.fortified_health > 0.0
         {
@@ -2031,7 +2015,7 @@ impl Room<'_> {
         }
 
         // Record combat timestamp & trigger on_take_damage perk.
-        if let Some(k) = self.entities[target_idx].hero_kit.as_deref_mut() {
+        if let Some(k) = self.entities.hero_kit_mut(target_idx) {
             k.last_damaged_tick = tick;
             if tick < k.sleep_until && !k.sleep_unwaking {
                 k.sleep_until = 0;
@@ -2048,9 +2032,9 @@ impl Room<'_> {
 
         // Adagio Arcane Renewal: any damage to enemy burning with Arcane Fire restores energy to Adagio.
         if self.hero_kit_enabled()
-            && let Some(mark) = self.entities[target_idx]
-                .hero_kit
-                .as_deref()
+            && let Some(mark) = self
+                .entities
+                .hero_kit(target_idx)
                 .and_then(|k| k.marks.get(&marks::ARCANE_FIRE).copied())
             && self.tick < mark.until
             && let Some(adagio_idx) = self.index(mark.source_id)
@@ -2063,9 +2047,9 @@ impl Room<'_> {
 
         // Churnwalker Futility of Life: heal Churnwalker & share damage with other tethered enemies.
         if self.hero_kit_enabled()
-            && let Some(cw_id) = self.entities[target_idx]
-                .hero_kit
-                .as_deref()
+            && let Some(cw_id) = self
+                .entities
+                .hero_kit(target_idx)
                 .and_then(|k| k.marks.get(&marks::CHURNWALKER_TETHER).copied())
                 .filter(|m| self.tick < m.until)
                 .map(|m| m.source_id)
@@ -2073,9 +2057,9 @@ impl Room<'_> {
             && let Some(cw_idx) = self.index(cw_id)
             && self.entities[cw_idx].hp > 0.0
         {
-            let (heal_ratio, share_ratio) = if self.entities[cw_idx]
-                .hero_kit
-                .as_deref()
+            let (heal_ratio, share_ratio) = if self
+                .entities
+                .hero_kit(cw_idx)
                 .and_then(|k| k.talent.as_ref())
                 .and_then(|t| find_talent(&t.id))
                 .is_some_and(|s| s.special == TalentSpecial::ChurnwalkerHealShareTrade)
@@ -2085,18 +2069,15 @@ impl Room<'_> {
                 (0.25, 0.30)
             };
             self.heal(cw_id, cw_idx, amount * heal_ratio, events);
-            let other_chained: Vec<usize> = self
-                .entities
-                .iter()
-                .enumerate()
-                .filter_map(|(j, e)| {
-                    (j != target_idx
-                        && e.hp > 0.0
-                        && e.hero_kit
-                            .as_deref()
+            let other_chained: Vec<usize> = (0..self.entities.len())
+                .filter(|&j| {
+                    j != target_idx
+                        && self.entities[j].hp > 0.0
+                        && self
+                            .entities
+                            .hero_kit(j)
                             .and_then(|k| k.marks.get(&marks::CHURNWALKER_TETHER))
-                            .is_some_and(|m| self.tick < m.until && m.source_id == cw_id))
-                    .then_some(j)
+                            .is_some_and(|m| self.tick < m.until && m.source_id == cw_id)
                 })
                 .collect();
             for oj in other_chained {
@@ -2147,7 +2128,7 @@ impl Room<'_> {
     /// Telemetry helper for UI and unit tests: query active alternate form (`0` or `1`).
     pub fn kit_form(&self, actor_id: u32) -> u8 {
         self.index(actor_id)
-            .and_then(|i| self.entities[i].hero_kit.as_deref())
+            .and_then(|i| self.entities.hero_kit(i))
             .map_or(0, |k| k.form)
     }
 
@@ -2158,14 +2139,13 @@ impl Room<'_> {
             if slot == AbilitySlot::A
                 && crate::heroes::kits::kit_spec(e.type_id).is_some_and(|s| s.hero_id == "Caine")
             {
-                let has_double = e
-                    .hero_kit
-                    .as_deref()
+                let kit = self.entities.hero_kit(i);
+                let has_double = kit
                     .and_then(|k| k.talent.as_ref())
                     .and_then(|t| find_talent(&t.id))
                     .is_some_and(|s| s.special == TalentSpecial::CaineDoubleBullets);
                 let cap = if has_double { 12 } else { 6 };
-                return e.hero_kit.as_deref().map_or(cap, |k| {
+                return kit.map_or(cap, |k| {
                     if k.timers[0] == 0 {
                         cap
                     } else {
@@ -2186,7 +2166,7 @@ impl Room<'_> {
     /// Telemetry helper: query active mark stacks on an actor.
     pub fn kit_mark_stacks(&self, actor_id: u32, mark: u8) -> u8 {
         self.index(actor_id)
-            .and_then(|i| self.entities[i].hero_kit.as_deref())
+            .and_then(|i| self.entities.hero_kit(i))
             .and_then(|k| k.marks.get(&mark))
             .filter(|m| self.tick < m.until)
             .map_or(0, |m| m.stacks)
@@ -2212,7 +2192,7 @@ impl Room<'_> {
         let target_id = self.entities[target_idx].id;
 
         let tick = self.tick;
-        if let Some(k) = self.entities[attacker].hero_kit.as_deref_mut() {
+        if let Some(k) = self.entities.hero_kit_mut(attacker) {
             k.last_attack_tick = tick;
             if tick >= k.stealth_grace_until {
                 k.stealth_until = 0;
@@ -2225,24 +2205,21 @@ impl Room<'_> {
         }
 
         // Consume empowered basic attack charge if active.
-        let emp = self.entities[attacker]
-            .hero_kit
-            .as_deref_mut()
-            .and_then(|k| {
-                if k.empowered_attacks > 0 && tick < k.empowered_until {
-                    k.empowered_attacks -= 1;
-                    Some((
-                        k.empowered_bonus_damage,
-                        k.empowered_is_crystal,
-                        k.empowered_stun_sec,
-                        k.empowered_slow_pct,
-                        k.empowered_slow_sec,
-                        k.empowered_knockback,
-                    ))
-                } else {
-                    None
-                }
-            });
+        let emp = self.entities.hero_kit_mut(attacker).and_then(|k| {
+            if k.empowered_attacks > 0 && tick < k.empowered_until {
+                k.empowered_attacks -= 1;
+                Some((
+                    k.empowered_bonus_damage,
+                    k.empowered_is_crystal,
+                    k.empowered_stun_sec,
+                    k.empowered_slow_pct,
+                    k.empowered_slow_sec,
+                    k.empowered_knockback,
+                ))
+            } else {
+                None
+            }
+        });
         let mut ctx = HeroKitContext::new(self, events, attacker);
         if let Some((bonus_dmg, is_cp, stun_sec, slow_pct, slow_sec, kb)) = emp {
             if bonus_dmg > 0.0 {
@@ -2301,12 +2278,11 @@ impl Room<'_> {
 
         // Catherine Quick Pursuit (B Epic): while Stormguard B is active, basic attacks reduce A & C cooldowns.
         if type_id == 242 && ctx.talent_special() == TalentSpecial::CatherineQuickPursuitCdr {
-            let b_active = ctx.room.entities[ctx.caster]
-                .hero_kit
-                .as_deref()
-                .is_some_and(|k| ctx.tick < k.timers[0])
-                || ctx.room.entities[ctx.caster]
-                    .status
+            let b_active = ctx.kit().is_some_and(|k| ctx.tick < k.timers[0])
+                || ctx
+                    .room
+                    .entities
+                    .status(ctx.caster)
                     .captain_effects
                     .read()
                     .stormguard
@@ -2315,12 +2291,13 @@ impl Room<'_> {
                 let pct_a = ctx.talent_mod("COOLDOWN_REDUCTION_A").unwrap_or(0.1);
                 let pct_c = ctx.talent_mod("COOLDOWN_REDUCTION_C").unwrap_or(0.05);
                 for (slot_idx, pct) in [(0usize, pct_a), (2usize, pct_c)] {
-                    let cd = ctx.room.entities[ctx.caster].cooldown[slot_idx];
+                    let cd = ctx.room.entities.cooldown(ctx.caster)[slot_idx];
                     if cd > ctx.tick && pct > 0.0 {
                         let rem = cd - ctx.tick;
                         let cut = ((rem as f32 * pct).round() as u64).max(1);
-                        ctx.room.entities[ctx.caster].cooldown[slot_idx] =
-                            ctx.tick + rem.saturating_sub(cut);
+                        let tick = ctx.tick;
+                        ctx.room.entities.cooldown_mut(ctx.caster)[slot_idx] =
+                            tick + rem.saturating_sub(cut);
                     }
                 }
             }
@@ -2555,7 +2532,7 @@ impl Room<'_> {
         }
         let type_id = self.entities[i].type_id;
         let tick = self.tick;
-        let Some(k) = self.entities[i].hero_kit.as_deref_mut() else {
+        let Some(k) = self.entities.hero_kit_mut(i) else {
             return;
         };
         k.fear_until = 0;

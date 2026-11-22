@@ -106,7 +106,7 @@ impl Room<'_> {
             x: start.x + (aim.x - start.x) * scale,
             y: start.y + (aim.y - start.y) * scale,
         };
-        e.status.captain_effects.arm().flail = Some(Shot {
+        self.entities.status_mut(i).captain_effects.arm().flail = Some(Shot {
             position: start,
             end,
             speed: a.speed[r],
@@ -117,8 +117,9 @@ impl Room<'_> {
         });
     }
     pub(crate) fn advance_flail(&mut self, i: usize, events: &mut Vec<Event>) {
-        let Some(mut s) = self.entities[i]
-            .status
+        let Some(mut s) = self
+            .entities
+            .status_mut(i)
             .captain_effects
             .active_mut()
             .and_then(|state| state.flail.take())
@@ -141,7 +142,7 @@ impl Room<'_> {
             }
             self.place_spell_actor(j, next, events);
             if next.dist(origin) > s.offset + 0.001 {
-                self.entities[i].status.captain_effects.arm().flail = Some(s)
+                self.entities.status_mut(i).captain_effects.arm().flail = Some(s)
             }
             return;
         }
@@ -188,14 +189,14 @@ impl Room<'_> {
             let actual =
                 crate::items::shop::mitigated(s.damage, self.entities[j].stats.shield, pierce);
             self.hurt(src, team, j, actual, DamageSchool::Crystal, events);
-            if self.entities[j].hp > 0. && !self.entities[j].status.blocks_debuffs(self.tick) {
+            if self.entities[j].hp > 0. && !self.entities.status(j).blocks_debuffs(self.tick) {
                 self.entities[j].order = Command::Stop;
-                self.entities[j].winding = None;
-                self.entities[i].status.captain_effects.arm().flail = Some(s);
+                self.entities.combat_clock_mut(j).winding = None;
+                self.entities.status_mut(i).captain_effects.arm().flail = Some(s);
             }
         } else if next != s.end {
             s.position = next;
-            self.entities[i].status.captain_effects.arm().flail = Some(s);
+            self.entities.status_mut(i).captain_effects.arm().flail = Some(s);
         }
     }
     pub(crate) fn land_mandate(
@@ -233,28 +234,33 @@ impl Room<'_> {
             {
                 continue;
             }
-            let t = &mut self.entities[j];
-            if t.team == team {
-                if t.kind == Kind::Hero {
-                    let previous = if t.status.barrier_until > self.state.tick {
-                        t.status.barrier
+            let (t_team, t_kind, t_shield) = (t.team, t.kind, t.stats.shield);
+            if t_team == team {
+                if t_kind == Kind::Hero {
+                    let tick = self.state.tick;
+                    let status = self.entities.status_mut(j);
+                    let previous = if status.barrier_until > tick {
+                        status.barrier
                     } else {
                         0.
                     };
-                    t.status.barrier = barrier.max(previous);
-                    t.status.barrier_until = t.status.barrier_until.max(barrier_end);
+                    status.barrier = barrier.max(previous);
+                    status.barrier_until = status.barrier_until.max(barrier_end);
                 }
-            } else if matches!(t.kind, Kind::Hero | Kind::Minion | Kind::Neutral) {
-                if !t.status.blocks_movement_impairment(self.state.tick) {
-                    t.status.slow_until = slow_end;
-                    t.status.slow_factor = slow;
+            } else if matches!(t_kind, Kind::Hero | Kind::Minion | Kind::Neutral) {
+                let tick = self.state.tick;
+                let status = self.entities.status_mut(j);
+                if !status.blocks_movement_impairment(tick) {
+                    status.slow_until = slow_end;
+                    status.slow_factor = slow;
                 }
-                let amount = crate::items::shop::mitigated(dmg, t.stats.shield, pierce);
+                let amount = crate::items::shop::mitigated(dmg, t_shield, pierce);
                 self.hurt(src, team, j, amount, DamageSchool::Crystal, events);
             }
         }
-        if self.entities[i]
-            .status
+        if self
+            .entities
+            .status(i)
             .captain_effects
             .read()
             .overwhelm
