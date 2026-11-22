@@ -11,7 +11,7 @@ pub(crate) mod structure_effects;
 
 use crate::abilities::legacy::ringo;
 use crate::modes::{aral, fold_blitz};
-use crate::room::Room;
+use crate::room::{Room, Seat};
 use crate::transport;
 use halcyon_protocol::{
     MASK_BRUSH, MASK_FULL, MASK_HIDDEN, MASK_NORMAL, MASK_TRUE_SIGHT, Message,
@@ -809,6 +809,31 @@ impl Room {
                 let before = out.len();
                 messages::prepare_shield_impact(&mut out, shields, ev, known);
                 messages::append_combat(&mut out, &self.world, ev, known);
+                if let Event::Combat(CombatEvent::Damage {
+                    source,
+                    target,
+                    presentation: Some(damage),
+                    ..
+                }) = *ev
+                    && !known(source)
+                    && current.contains(&target)
+                    && let Some(release) = damage.basic_projectile_release_tick
+                    && let Some(source_idx) = self.world.entities.gameplay_index(source)
+                    && self.world.entities.hp(source_idx) <= 0.
+                    && usize::from(self.world.entities[source_idx].team) == team
+                    && let Some(peer) = self.seats.get(source_idx).and_then(Seat::gameplay_peer)
+                    && let Some(view) = self.scene_views.get_mut(source_idx)
+                    && view.knows(target)
+                    && view.take_own_basic_release(target, release, peer.generation)
+                {
+                    // This socket already knows the exact in-flight shot. Send
+                    // its impact without restoring the dead source to vision.
+                    let mut impact = Batch::new();
+                    messages::append_combat(&mut impact, &self.world, ev, |id| {
+                        id == source || id == target
+                    });
+                    peer.send(transport::Delivery::Private(impact));
+                }
                 if let Event::Lifecycle(LifecycleEvent::Death { id, .. }) = ev {
                     let death_sent = out.len() != before;
                     if legacy_aral && death_sent {

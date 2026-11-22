@@ -1209,6 +1209,7 @@ impl Room<'_> {
                     heal: 0.,
                     channel,
                     critical: false,
+                    basic_projectile_release_tick: None,
                 });
             }
             Skill::Verse => unreachable!("Verse releases its paid channel separately"),
@@ -1369,6 +1370,7 @@ impl Room<'_> {
                         heal: 0.,
                         channel: 0,
                         critical: false,
+                        basic_projectile_release_tick: None,
                     });
                 }
                 if let Some(creep) = creep_ratio {
@@ -1529,6 +1531,7 @@ impl Room<'_> {
                         heal: 0.,
                         channel: 0,
                         critical: false,
+                        basic_projectile_release_tick: None,
                     };
                     self.entities.spawn_spell(base);
                     for second in 1..=c.duration[r] as u64 {
@@ -1697,6 +1700,7 @@ impl Room<'_> {
                         heal,
                         channel: 0,
                         critical: false,
+                        basic_projectile_release_tick: None,
                     });
                 }
             }
@@ -1743,6 +1747,7 @@ impl Room<'_> {
                         heal: 0.,
                         channel: token,
                         critical: false,
+                        basic_projectile_release_tick: None,
                     });
                 }
             }
@@ -1797,6 +1802,7 @@ impl Room<'_> {
                     heal: 0.,
                     channel: 0,
                     critical: false,
+                    basic_projectile_release_tick: None,
                 });
                 if self.hero_kit_enabled() {
                     let mut ctx = crate::heroes::engine::HeroKitContext::new(self, events, i);
@@ -1856,6 +1862,8 @@ pub(crate) struct SpellEffect {
     channel: u64,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     critical: bool,
+    #[serde(skip)]
+    basic_projectile_release_tick: Option<u64>,
 }
 impl SpellEffect {
     pub(crate) fn with_critical(mut self, critical: bool) -> Self {
@@ -1863,6 +1871,18 @@ impl SpellEffect {
         self
     }
 
+    pub(crate) fn with_basic_projectile_release(mut self, tick: u64) -> Self {
+        self.basic_projectile_release_tick = Some(tick);
+        self
+    }
+
+    fn attack_damage(self, school: DamageSchool) -> crate::ecs::progression::AttackDamage {
+        crate::ecs::progression::AttackDamage {
+            school,
+            critical: self.critical,
+            basic_projectile_release_tick: self.basic_projectile_release_tick,
+        }
+    }
     pub(crate) fn npc_windup(due: u64, src: u32, team: u8, target: u32, damage: f32) -> Self {
         Self {
             due,
@@ -1873,6 +1893,7 @@ impl SpellEffect {
             heal: 0.,
             channel: 0,
             critical: false,
+            basic_projectile_release_tick: None,
         }
     }
 
@@ -1918,6 +1939,7 @@ impl SpellEffect {
             heal: 0.,
             channel: 0,
             critical: false,
+            basic_projectile_release_tick: None,
         }
     }
 }
@@ -2141,7 +2163,7 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
                     self.team,
                     i,
                     self.damage,
-                    (school, self.critical),
+                    self.attack_damage(school),
                     events,
                 );
                 if world
@@ -2170,7 +2192,7 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
                         self.team,
                         i,
                         self.damage,
-                        (school, self.critical),
+                        self.attack_damage(school),
                         events,
                     );
                     if matches!(school, DamageSchool::Weapon) {
@@ -2182,7 +2204,7 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
                         self.team,
                         i,
                         self.damage,
-                        (school, self.critical),
+                        self.attack_damage(school),
                         events,
                     );
                 }

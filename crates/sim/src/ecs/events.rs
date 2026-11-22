@@ -22,6 +22,7 @@ pub struct DamagePresentation {
     pub school: DamageSchool,
     pub source_kind: Option<Kind>,
     pub critical: bool,
+    pub basic_projectile_release_tick: Option<u64>,
     pub absorbed: f32,
     pub shield_before: ActorShieldState,
     pub shield_after: ActorShieldState,

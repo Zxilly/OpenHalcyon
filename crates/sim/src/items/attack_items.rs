@@ -190,9 +190,10 @@ impl Room<'_> {
         team: u8,
         target: usize,
         damage: f32,
-        (school, critical): (DamageSchool, bool),
+        attack: impl Into<crate::ecs::progression::AttackDamage>,
         events: &mut Vec<Event>,
     ) {
+        let attack = attack.into();
         let hp = self.entities.hp(target);
         if hp <= 0. {
             return;
@@ -214,7 +215,7 @@ impl Room<'_> {
                 )
         });
         let Some(i) = owner else {
-            self.hurt_basic_with_critical(source, team, target, damage, (school, critical), events);
+            self.hurt_basic_with_critical(source, team, target, damage, attack, events);
             return;
         };
         let armor = crate::items::actives::armor_with_shred(
@@ -264,8 +265,8 @@ impl Room<'_> {
         } else {
             0.
         };
-        self.hurt_basic_with_critical(source, team, target, damage, (school, critical), events);
-        let primary_weapon_loss = if matches!(school, DamageSchool::Weapon) {
+        self.hurt_basic_with_critical(source, team, target, damage, attack, events);
+        let primary_weapon_loss = if matches!(attack.school, DamageSchool::Weapon) {
             (hp - self.entities.hp(target)).max(0.)
         } else {
             0.

@@ -119,6 +119,25 @@ pub(crate) fn deliver(
     team: usize,
     facing_targets: &[Option<u32>; aral::SEATS],
 ) {
+    for ((seat, actor), view) in seats.iter().zip(&world.entities).zip(views.iter_mut()) {
+        let attack_ready =
+            seat.peers[1].is_some() || (seat.world_actor_written && seat.preamble.confirmed());
+        if usize::from(actor.team) != team
+            || actor.kind != Kind::Hero
+            || !attack_ready
+            || !view.knows(actor.id)
+        {
+            continue;
+        }
+        let Some(peer) = seat.gameplay_peer() else {
+            continue;
+        };
+        for (source, target) in out.iter().filter_map(actors) {
+            if source == actor.id && view.knows(target) {
+                view.remember_own_basic_release(target, world.tick, peer.generation);
+            }
+        }
+    }
     if out.iter().any(|m| {
         matches!(
             m.opcode,

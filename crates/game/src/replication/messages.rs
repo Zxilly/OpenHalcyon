@@ -1022,6 +1022,7 @@ mod combat_tests {
             effect: halcyon_sim::ImpactEffect::Standard,
             presentation: Some(DamagePresentation {
                 school: DamageSchool::Weapon,
+                basic_projectile_release_tick: None,
                 source_kind: Some(Kind::Hero),
                 critical: true,
                 absorbed: 0.0,

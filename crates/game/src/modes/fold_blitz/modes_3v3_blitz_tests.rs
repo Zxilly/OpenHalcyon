@@ -24,6 +24,162 @@ fn six_players() -> Vec<Uuid> {
 }
 
 #[tokio::test]
+async fn a_dead_hero_receives_only_its_observed_projectile_impact_on_a_visible_target() {
+    use halcyon_sim::{CombatEvent, Position};
+
+    for (target_visible, same_socket, expected) in [
+        (true, true, true),
+        (false, true, false),
+        (true, false, false),
+    ] {
+        let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
+        let id = Uuid::new_v4();
+        let player = Uuid::new_v4();
+        rooms
+            .reserve(Reservation {
+                talent_levels: Vec::new(),
+                match_id: id,
+                players: vec![player],
+                teams: vec![],
+                mode: "blitz_bots_solo".into(),
+                difficulty: None,
+            })
+            .unwrap();
+        let shared = rooms.room(id).unwrap();
+        let mut room = shared.lock().unwrap();
+        let (tx, mut rx) = mpsc::channel(128);
+        let (_, _, generation, _) = room.attach(player, tx, watch::channel(false).0).unwrap();
+        room.world
+            .select_hero(0, "Viola", halcyon_data::GameData::builtin())
+            .unwrap();
+        room.picks[0].name = "Viola".into();
+        room.receive(0, 0, Message::known(crate::Opcode::DraftLockHero, []))
+            .unwrap();
+        let enter_world = |room: &mut crate::Room| {
+            room.seats[0].loading_roster_sent = true;
+            room.receive(
+                0,
+                0,
+                Message::known(crate::Opcode::RequestSceneSnapshot, [0; 6]),
+            )
+            .unwrap();
+            room.receive(
+                0,
+                0,
+                Message::known(crate::Opcode::ConfirmSceneOwner, [0, 0, 5, 220, 1, 0]),
+            )
+            .unwrap();
+            room.receive(
+                0,
+                0,
+                Message::known(crate::Opcode::SceneReadyConfirm, [0; 6]),
+            )
+            .unwrap();
+            assert!(room.seats[0].preamble.confirmed());
+            room.seats[0].world_actor_written = true;
+        };
+        enter_world(&mut room);
+        room.world.tick = 16 * TICK_HZ;
+        for index in 0..6 {
+            room.world.entities[index].bot = false;
+        }
+        let enemy = 1;
+        let friend = 2;
+        assert_eq!(room.world.entities[enemy].team, 1);
+        assert_eq!(room.world.entities[friend].team, 0);
+        let enemy_home = room.world.entities.position(enemy);
+        let target_pos = Position { x: 3., y: 0. };
+        room.world
+            .entities
+            .set_position(0, Position { x: -1., y: 0. });
+        room.world.entities.set_position(enemy, target_pos);
+        room.world.entities.set_position(friend, target_pos);
+        room.replicate(&[]);
+        while rx.try_recv().is_ok() {}
+        let source = room.world.entities[0].id;
+        let target = room.world.entities[enemy].id;
+        assert!(room.scene_views[0].knows(source));
+        assert!(room.scene_views[0].knows(target));
+        room.world.command(source, Command::Attack(target)).unwrap();
+        let launch_tick = (0..20)
+            .find_map(|_| {
+                let events = room.world.step();
+                room.replicate(&events);
+                events
+                    .iter()
+                    .any(|event| {
+                        matches!(event,
+                            Event::Combat(CombatEvent::Attack { source: a, target: b })
+                                if *a == source && *b == target
+                        )
+                    })
+                    .then_some(room.world.tick)
+            })
+            .expect("Viola must release the normal ranged basic");
+        let mut observed_release = false;
+        while let Ok(delivery) = rx.try_recv() {
+            observed_release |= delivery.into_records().iter().any(|message| {
+                crate::replication::npc_attack::actors(message) == Some((source, target))
+            });
+        }
+        assert!(observed_release);
+
+        let death = room.world.apply_true_damage(source, f32::MAX);
+        assert_eq!(room.world.entities.hp(0), 0.);
+        room.replicate(&death);
+        if !target_visible {
+            room.world.entities.set_position(enemy, enemy_home);
+        }
+        if !same_socket {
+            room.detach(0, 0, generation);
+            let (tx, new_rx) = mpsc::channel(128);
+            room.attach(player, tx, watch::channel(false).0).unwrap();
+            enter_world(&mut room);
+            rx = new_rx;
+        }
+        while rx.try_recv().is_ok() {}
+
+        let mut observed_impact = 0;
+        let mut authoritative_impact = false;
+        for _ in 0..20 {
+            let events = room.world.step();
+            authoritative_impact |= events.iter().any(|event| matches!(event,
+                Event::Combat(CombatEvent::Damage { source: a, target: b, presentation: Some(p), .. })
+                  if *a == source && *b == target && p.basic_projectile_release_tick == Some(launch_tick)
+            ));
+            room.replicate(&events);
+            while let Ok(delivery) = rx.try_recv() {
+                for message in delivery.into_records() {
+                    if matches!(message.fields(),
+                        Ok(Fields::HealthImpact { source: a, target: b, .. })
+                          if a == u32::from(messages::wire_id(source))
+                            && b == u32::from(messages::wire_id(target))
+                    ) {
+                        assert!(crate::transport::recording::is_recordable_message(
+                            message.clone()
+                        ));
+                        observed_impact += 1;
+                    }
+                }
+            }
+            if authoritative_impact {
+                assert_eq!(room.visible[0].contains(&target), target_visible);
+                break;
+            }
+        }
+        assert!(
+            authoritative_impact,
+            "the delayed shot must resolve after its caster dies"
+        );
+        assert_eq!(
+            observed_impact,
+            usize::from(expected),
+            "{target_visible} {same_socket}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn blitz_reconnect_only_registers_hidden_roster_members_at_settlement() {
     let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
     let id = Uuid::new_v4();

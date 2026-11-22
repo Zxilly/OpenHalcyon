@@ -11,6 +11,23 @@ use crate::{CombatEvent, DamagePresentation, HeroAbilityEvent, LifecycleEvent, P
 use halcyon_data::EntityTemplate;
 
 #[derive(Clone, Copy)]
+pub(crate) struct AttackDamage {
+    pub school: DamageSchool,
+    pub critical: bool,
+    pub basic_projectile_release_tick: Option<u64>,
+}
+
+impl From<(DamageSchool, bool)> for AttackDamage {
+    fn from((school, critical): (DamageSchool, bool)) -> Self {
+        Self {
+            school,
+            critical,
+            basic_projectile_release_tick: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 struct DamageSpec {
     src: u32,
     team: u8,
@@ -20,6 +37,7 @@ struct DamageSpec {
     effect: ImpactEffect,
     origin: crate::items::actives::DamageOrigin,
     critical: bool,
+    basic_projectile_release_tick: Option<u64>,
     tether_share: bool,
 }
 
@@ -162,9 +180,14 @@ impl Room<'_> {
         team: u8,
         i: usize,
         n: f32,
-        (school, critical): (DamageSchool, bool),
+        attack: impl Into<AttackDamage>,
         events: &mut Vec<Event>,
     ) {
+        let AttackDamage {
+            school,
+            critical,
+            basic_projectile_release_tick,
+        } = attack.into();
         self.hurt_with_origin(
             DamageSpec {
                 src,
@@ -174,6 +197,7 @@ impl Room<'_> {
                 school,
                 effect: ImpactEffect::Standard,
                 critical,
+                basic_projectile_release_tick,
                 tether_share: false,
                 origin: crate::items::actives::DamageOrigin::Ability,
             },
@@ -199,9 +223,14 @@ impl Room<'_> {
         team: u8,
         i: usize,
         n: f32,
-        (school, critical): (DamageSchool, bool),
+        attack: impl Into<AttackDamage>,
         events: &mut Vec<Event>,
     ) {
+        let AttackDamage {
+            school,
+            critical,
+            basic_projectile_release_tick,
+        } = attack.into();
         self.hurt_with_origin(
             DamageSpec {
                 src,
@@ -211,6 +240,7 @@ impl Room<'_> {
                 school,
                 effect: ImpactEffect::Standard,
                 critical,
+                basic_projectile_release_tick,
                 tether_share: false,
                 origin: crate::items::actives::DamageOrigin::BasicAttack,
             },
@@ -235,6 +265,7 @@ impl Room<'_> {
                 school,
                 effect: ImpactEffect::Standard,
                 critical: false,
+                basic_projectile_release_tick: None,
                 tether_share: false,
                 origin: crate::items::actives::DamageOrigin::ItemProc,
             },
@@ -259,6 +290,7 @@ impl Room<'_> {
                 school,
                 effect,
                 critical: false,
+                basic_projectile_release_tick: None,
                 tether_share: false,
                 origin: crate::items::actives::DamageOrigin::Ability,
             },
@@ -282,6 +314,7 @@ impl Room<'_> {
                 school: DamageSchool::True,
                 effect: ImpactEffect::Standard,
                 critical: false,
+                basic_projectile_release_tick: None,
                 tether_share: true,
                 origin: crate::items::actives::DamageOrigin::Ability,
             },
@@ -323,6 +356,7 @@ impl Room<'_> {
                 school,
                 effect,
                 critical: false,
+                basic_projectile_release_tick: None,
                 tether_share: false,
                 origin: crate::items::actives::DamageOrigin::Ability,
             },
@@ -339,6 +373,7 @@ impl Room<'_> {
             effect,
             origin,
             critical,
+            basic_projectile_release_tick,
             tether_share,
         } = spec;
         let t = &self.entities[i];
@@ -444,6 +479,7 @@ impl Room<'_> {
             school,
             source_kind: self.index(src).map(|idx| self.entities[idx].kind),
             critical,
+            basic_projectile_release_tick,
             absorbed,
             shield_before,
             shield_after,

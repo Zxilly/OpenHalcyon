@@ -2288,7 +2288,8 @@ impl Room<'_> {
                         };
                         self.entities.spawn_spell(
                             impact(self.tick + travel, source, team, id, damage, school)
-                                .with_critical(was_crit),
+                                .with_critical(was_crit)
+                                .with_basic_projectile_release(self.tick),
                         );
                     } else if impact_basic {
                         self.basic_hit_with_critical(

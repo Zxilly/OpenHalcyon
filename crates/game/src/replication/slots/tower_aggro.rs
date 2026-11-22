@@ -1,6 +1,6 @@
 //! Each receiver can refer only to slots declared on its own native scene.
 use halcyon_data::EntityTemplate;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use halcyon_protocol::{Message, TowerAggro};
 use halcyon_sim::{ActorView, Kind, World};
@@ -31,6 +31,7 @@ pub(crate) struct View {
     lane_paths: HashMap<u8, LanePath>,
     pub(crate) movement: point_move::Tracker,
     spawn_visibility: HashMap<u8, aral::spawn::InitialVisibility>,
+    own_basic_releases: HashSet<(u32, u64, u64)>,
 }
 
 struct LanePath {
@@ -40,6 +41,22 @@ struct LanePath {
 }
 
 impl View {
+    pub(crate) fn remember_own_basic_release(&mut self, target: u32, tick: u64, generation: u64) {
+        let oldest = tick.saturating_sub(3 * halcyon_sim::TICK_HZ);
+        self.own_basic_releases
+            .retain(|&(_, release, peer)| release >= oldest && peer == generation);
+        self.own_basic_releases.insert((target, tick, generation));
+    }
+
+    pub(crate) fn take_own_basic_release(
+        &mut self,
+        target: u32,
+        tick: u64,
+        generation: u64,
+    ) -> bool {
+        self.own_basic_releases.remove(&(target, tick, generation))
+    }
+
     pub fn slot(&self, id: u32) -> Option<u8> {
         self.actors.get(&id).copied()
     }
