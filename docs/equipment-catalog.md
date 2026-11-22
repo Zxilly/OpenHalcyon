@@ -126,6 +126,6 @@ The supplement's nonstacking movement bonus uses the largest equipped boot bonus
 
 The ARAL Healing Flask starter grants a 115-point barrier, 200 health and 30% maximum energy over five seconds, with a 120-second cooldown. The simulation validates the actor’s own native inventory slot. It distributes recovery across server ticks, caps both resources, and absorbs only damage that remains after other barriers. The archive records 62 activations and establishes neither the original tick cadence nor how overlapping barriers are ordered.
 
-The independent optional test in the simulation crate loads both operator directories and checks catalog counts, mapped stores, Sprint Boots parameters, and the four captured sale prices. Set `HALCYON_DELIVERY` and `HALCYON_DATA_EXTRA`, then run `cargo test -p halcyon-sim original_supplement_supplies -- --ignored`.
+The independent regression test in the simulation crate loads the built-in data pack and checks catalog counts, mapped stores, Sprint Boots parameters, and the four captured sale prices: run `cargo test -p halcyon-sim original_supplement_supplies`.
 
 For the observed Healing Flask and completed-sale messages, witness eligibility and replay scope, see [ARAL transaction witnesses](aral-item-activation.md#aral-transaction-witnesses).

@@ -1,0 +1,67 @@
+{
+  "stat_ids": {
+    "0": "HEALTH",
+    "2": "ENERGY",
+    "4": "WEAPON",
+    "5": "CRYSTAL",
+    "7": "ARMOR",
+    "8": "SHIELD",
+    "9": "ARMOR_PIERCE",
+    "11": "SHIELD_PIERCE",
+    "14": "ATTACK_SPEED",
+    "15": "ATK_SPEED_DISPLAY",
+    "23": "WEAPON_VAMP",
+    "24": "CRYSTAL_VAMP",
+    "25": "COOLDOWN",
+    "30": "CRIT_CHANCE",
+    "31": "CRIT_DAMAGE"
+  },
+  "stat_synthesis": {
+    "source": "libGameKindred.so sub_C090C4 / sub_92A528",
+    "layout": "stats[layer*180 + field*45 + statId]",
+    "fields": {"0": "base", "1": "flat", "2": "amp", "3": "pct"},
+    "formula": "(amp + 1) * (base + flat * (pct + 1))",
+    "note": "Hero/minion/turret base and per-level live in the unit record, not in this array. Item flat bonuses are the flat term."
+  },
+  "unit_record_offsets_v7": {
+    "224": "hp",
+    "228": "hp_per_level",
+    "240": "energy",
+    "244": "energy_per_level",
+    "256": "weapon",
+    "260": "weapon_per_level",
+    "272": "armor",
+    "276": "armor_per_level",
+    "280": "shield",
+    "284": "shield_per_level",
+    "296": "range",
+    "300": "attack_speed",
+    "332": "move_speed"
+  },
+  "item_stat_record": {
+    "layout": "[u32 stat_id][f32 value][u32 0][u32 1]",
+    "confirmed": ["Sorrowblade stat 4 = 120", "Shatterglass stat 5 = 130", "Metal Jacket stat 7 = 95", "Aegis stat 0/7/8 = 200/45/45"]
+  },
+  "item_passive_record": {
+    "value_offset": "label_start - 32",
+    "confirmed": ["TensionBow ARMOR_PEN 0.3, DAMAGE 100, BONUS_WEAPON_RATIO 1.0", "PiercingSpear ARMOR_PEN 0.1", "SerpentMask OMNI_VAMP 0.15"]
+  },
+  "logged_damage": {
+    "source": "sub_CA9AD0",
+    "formula": "bonus(+76) + weapon(+48) * (1 + amp(+80))",
+    "dealt": "params+84, written by callbacks",
+    "crystal": "params+52 is not part of the logged-damage expression"
+  },
+  "client_dealt_multipliers": {
+    "source": "_ana/armor_formula.md",
+    "note": "Discrete modifiers on an already-computed dealt value. Not an armor curve.",
+    "examples": [
+      "dealt *= 0.3",
+      "dealt *= (1 - 0.1) or (1 - 0.4) from flt_1AE5B84",
+      "dealt *= max(1 - 0.2*N, 0)",
+      "dealt *= 0.2 / 0.65 / 1.25 / 3 on hero-flag callbacks"
+    ]
+  },
+  "armor_shield_formula": null,
+  "armor_shield_formula_reason": "Confirmed absent in libGameKindred.so. See _ana/armor_formula.md. Stat 7/8 are read (ORR W2,#7/#8, 216 sites for armor) but only by hero abilities, range checks, and UI. No function divides weapon or crystal damage by armor or shield. Pierce (stat 9) is a multiplier, not armor*(1-pierce). Public 100/(100+armor) was not extracted from this client."
+}

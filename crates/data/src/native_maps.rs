@@ -1,9 +1,8 @@
-use crate::{NavMesh, read};
+use crate::{NavMesh, parse_json};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
-    fs, io,
+    io,
     path::Path,
     sync::{Arc, OnceLock},
 };
@@ -18,7 +17,7 @@ pub struct NativeMaps {
 #[derive(Debug)]
 struct MeshAsset {
     info: MeshInfo,
-    bytes: Box<[u8]>,
+    bytes: &'static [u8],
     parsed: OnceLock<Result<Arc<NavMesh>, crate::NavMeshError>>,
     vismesh: OnceLock<Result<VisMesh, crate::NavMeshError>>,
 }
@@ -62,11 +61,9 @@ pub struct MeshInfo {
     pub obb_md5: String,
     pub size_bytes: usize,
     pub detour_header: MeshHeader,
-    #[serde(default, skip_deserializing)]
-    pub sha256: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MeshHeader {
     pub tile_count: usize,
     pub origin_xyz: [f32; 3],
@@ -161,9 +158,12 @@ pub struct ExtractedParameter {
 }
 
 impl NativeMaps {
-    pub(crate) fn load(dir: &Path, hash: &mut Sha256) -> io::Result<Self> {
+    pub(crate) fn load_builtin() -> io::Result<Self> {
         let mut meshes = BTreeMap::new();
-        for mut asset in read::<Vec<MeshInfo>>(dir, "maps/navmesh_index.json", hash)? {
+        for asset in parse_json::<Vec<MeshInfo>>(
+            crate::assets::MAPS_NAVMESH_INDEX,
+            "extra/maps/navmesh_index.json",
+        )? {
             if asset.obb_md5.len() != 32 || !asset.obb_md5.bytes().all(|c| c.is_ascii_hexdigit()) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -184,20 +184,21 @@ impl NativeMaps {
                 ));
             }
             let relative = format!("maps/navmesh/{}", asset.file);
-            let bytes = fs::read(dir.join(&relative))?.into_boxed_slice();
+            let bytes = crate::assets::embedded_navmesh(&asset.file).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("missing embedded mesh asset {relative}"),
+                )
+            })?;
             if bytes.len() != asset.size_bytes {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     format!("mesh size mismatch for {relative}"),
                 ));
             }
-            hash.update(relative.as_bytes());
-            hash.update((bytes.len() as u64).to_be_bytes());
-            hash.update(&bytes);
-            NavMesh::check_index(&bytes, &asset.detour_header).map_err(|error| {
+            NavMesh::check_index(bytes, &asset.detour_header).map_err(|error| {
                 io::Error::new(io::ErrorKind::InvalidData, format!("{relative}: {error}"))
             })?;
-            asset.sha256 = format!("{:x}", Sha256::digest(&bytes));
             let key = asset.source_path.clone();
             let mesh = MeshAsset {
                 info: asset,
@@ -213,7 +214,10 @@ impl NativeMaps {
             }
         }
         let levels = unique(
-            read::<Vec<LevelLayout>>(dir, "maps/level_layouts.json", hash)?,
+            parse_json::<Vec<LevelLayout>>(
+                crate::assets::MAPS_LEVEL_LAYOUTS,
+                "extra/maps/level_layouts.json",
+            )?,
             |l| &l.level_id,
         )?;
         for level in levels.values() {
@@ -230,7 +234,10 @@ impl NativeMaps {
             }
         }
         let modes_and_camps = unique(
-            read::<Vec<CampOrMode>>(dir, "maps/camps_and_modes.json", hash)?,
+            parse_json::<Vec<CampOrMode>>(
+                crate::assets::MAPS_CAMPS_AND_MODES,
+                "extra/maps/camps_and_modes.json",
+            )?,
             |m| &m.id,
         )?;
         Ok(Self {
@@ -256,7 +263,7 @@ impl NativeMaps {
             .map(|asset| {
                 asset
                     .parsed
-                    .get_or_init(|| NavMesh::parse(&asset.bytes).map(Arc::new))
+                    .get_or_init(|| NavMesh::parse(asset.bytes).map(Arc::new))
                     .as_ref()
                     .cloned()
                     .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
@@ -281,7 +288,7 @@ impl NativeMaps {
             .map(|asset| {
                 asset
                     .vismesh
-                    .get_or_init(|| VisMesh::parse(&asset.bytes))
+                    .get_or_init(|| VisMesh::parse(asset.bytes))
                     .as_ref()
                     .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
             })
@@ -962,10 +969,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the operator's local server-data supplement"]
     fn loads_supplement_and_can_query_every_indexed_variant() {
-        let dir = std::path::PathBuf::from(std::env::var_os("HALCYON_DATA_EXTRA").unwrap());
-        let mut data = NativeMaps::load(&dir, &mut Sha256::new()).unwrap();
+        let data = crate::GameData::builtin().native_maps().unwrap();
         assert_eq!(data.mesh_paths().count(), 16);
         for path in data.mesh_paths() {
             assert!(data.mesh(path).unwrap().is_some(), "{path}");
@@ -1040,8 +1045,9 @@ mod tests {
                 .iter()
                 .all(|spawn| camp.spawn_position(spawn).is_some())
         }));
-        let asset = data.meshes.values_mut().next().unwrap();
-        asset.info.detour_header.origin_xyz[0] += 1.;
-        assert!(NavMesh::check_index(&asset.bytes, &asset.info.detour_header).is_err());
+        let asset = data.meshes.values().next().unwrap();
+        let mut header = asset.info.detour_header.clone();
+        header.origin_xyz[0] += 1.;
+        assert!(NavMesh::check_index(asset.bytes, &header).is_err());
     }
 }

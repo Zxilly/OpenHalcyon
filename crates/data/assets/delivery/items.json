@@ -1,0 +1,2945 @@
+[
+ {
+  "id": "Item_Aegis",
+  "name": "Aegis",
+  "tier": 3,
+  "cost_a": 900,
+  "cost_b": 1200,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 200.0,
+    "off": 624
+   },
+   {
+    "stat_id": 7,
+    "stat": "ARMOR",
+    "value": 45.0,
+    "off": 640
+   },
+   {
+    "stat_id": 8,
+    "stat": "SHIELD",
+    "value": 45.0,
+    "off": 656
+   }
+  ],
+  "components": [
+   "*Item_Warmail*",
+   "*Item_ReflexBlock*"
+  ],
+  "passive_labels": [],
+  "passives": []
+ },
+ {
+  "id": "Item_Aftershock",
+  "name": "Aftershock",
+  "tier": 3,
+  "cost_a": 1150,
+  "cost_b": 1300,
+  "bonuses": [
+   {
+    "stat_id": 5,
+    "stat": "CRYSTAL",
+    "value": 30.0,
+    "off": 616
+   }
+  ],
+  "components": [
+   "*Item_Chronograph*",
+   "*Item_EclipsePrism*"
+  ],
+  "passive_labels": [
+   "COOLDOWN"
+  ],
+  "passives": [
+   {
+    "label": "COOLDOWN",
+    "value": 1.0,
+    "off": 952
+   }
+  ]
+ },
+ {
+  "id": "Item_AlternatingCurrent",
+  "name": "Alternating Current",
+  "tier": 3,
+  "cost_a": 1050,
+  "cost_b": 1400,
+  "bonuses": [
+   {
+    "stat_id": 5,
+    "stat": "CRYSTAL",
+    "value": 45.0,
+    "off": 664
+   }
+  ],
+  "components": [
+   "*Item_BlazingSalvo*",
+   "*Item_HeavyPrism*"
+  ],
+  "passive_labels": [],
+  "passives": [
+   {
+    "label": "RATIO",
+    "value": 0.5,
+    "off": 1032
+   }
+  ]
+ },
+ {
+  "id": "Item_AtlasPauldron",
+  "name": "Atlas Pauldron",
+  "tier": 3,
+  "cost_a": 950,
+  "cost_b": 850,
+  "bonuses": [
+   {
+    "stat_id": 7,
+    "stat": "ARMOR",
+    "value": 65.0,
+    "off": 624
+   }
+  ],
+  "components": [
+   "*Item_CoatOfPlates*"
+  ],
+  "passive_labels": [
+   "AS_SLOW",
+   "DURATION",
+   "WP_DAMAGE_REDUCTION"
+  ],
+  "passives": [
+   {
+    "label": "AS_SLOW",
+    "value": 0.5,
+    "off": 992
+   },
+   {
+    "label": "DURATION",
+    "value": 4.0,
+    "off": 1040
+   },
+   {
+    "label": "RANGE",
+    "value": 4.5,
+    "off": 1096
+   },
+   {
+    "label": "DELAY",
+    "value": 0.8,
+    "off": 1144
+   },
+   {
+    "label": "WP_DAMAGE_REDUCTION",
+    "value": 0.3,
+    "off": 1192
+   }
+  ]
+ },
+ {
+  "id": "Item_BarbedNeedle",
+  "name": "Barbed Needle",
+  "tier": 2,
+  "cost_a": 500,
+  "cost_b": 400,
+  "bonuses": [
+   {
+    "stat_id": 4,
+    "stat": "WEAPON",
+    "value": 10.0,
+    "off": 616
+   }
+  ],
+  "components": [
+   "*Item_BookOfEulogies*"
+  ],
+  "passive_labels": [],
+  "passives": []
+ },
+ {
+  "id": "Item_BlazingSalvo",
+  "name": "Blazing Salvo",
+  "tier": 2,
+  "cost_a": 400,
+  "cost_b": 350,
+  "bonuses": [],
+  "components": [
+   "*Item_SwiftShooter*"
+  ],
+  "passive_labels": [],
+  "passives": []
+ },
+ {
+  "id": "Item_Bonesaw",
+  "name": "Bonesaw",
+  "tier": 3,
+  "cost_a": 1300,
+  "cost_b": 1450,
+  "bonuses": [
+   {
+    "stat_id": 4,
+    "stat": "WEAPON",
+    "value": 30.0,
+    "off": 592
+   }
+  ],
+  "components": [
+   "*Item_BlazingSalvo*",
+   "*Item_PiercingSpear*"
+  ],
+  "passive_labels": [
+   "ARMOR_PEN",
+   "DURATION"
+  ],
+  "passives": [
+   {
+    "label": "ARMOR_PEN",
+    "value": 0.2,
+    "off": 1016
+   },
+   {
+    "label": "SHRED",
+    "value": 0.1,
+    "off": 1072
+   },
+   {
+    "label": "DURATION",
+    "value": 3.0,
+    "off": 1120
+   }
+  ]
+ },
+ {
+  "id": "Item_BookOfEulogies",
+  "name": "Book Of Eulogies",
+  "tier": 1,
+  "cost_a": 300,
+  "cost_b": 150,
+  "bonuses": [
+   {
+    "stat_id": 4,
+    "stat": "WEAPON",
+    "value": 5.0,
+    "off": 632
+   }
+  ],
+  "components": [],
+  "passive_labels": [
+   "HEAL_RANGED",
+   "HEAL_MELEE"
+  ],
+  "passives": [
+   {
+    "label": "HEAL_RANGED",
+    "value": 10.0,
+    "off": 1016
+   },
+   {
+    "label": "HEAL_MELEE",
+    "value": 30.0,
+    "off": 1072
+   }
+  ]
+ },
+ {
+  "id": "Item_Boombox",
+  "name": "Boombox",
+  "tier": 3,
+  "cost_a": 0,
+  "cost_b": 0,
+  "bonuses": [],
+  "components": [],
+  "passive_labels": [],
+  "passives": []
+ },
+ {
+  "id": "Item_BreakingPoint",
+  "name": "Breaking Point",
+  "tier": 3,
+  "cost_a": 850,
+  "cost_b": 1350,
+  "bonuses": [
+   {
+    "stat_id": 4,
+    "stat": "WEAPON",
+    "value": 50.0,
+    "off": 632
+   }
+  ],
+  "components": [
+   "*Item_HeavySteel*",
+   "*Item_BlazingSalvo*"
+  ],
+  "passive_labels": [
+   "MAX_STACKS",
+   "WEAPON",
+   "DAMAGE_TO_STACK",
+   "STACK_STEP",
+   "TIME_TO_DECAY",
+   "STACKS_TO_DECAY",
+   "RANGED_STACK_STEP"
+  ],
+  "passives": [
+   {
+    "label": "MAX_STACKS",
+    "value": 35.0,
+    "off": 992
+   },
+   {
+    "label": "WEAPON",
+    "value": 5.0,
+    "off": 1048
+   },
+   {
+    "label": "DAMAGE_TO_STACK",
+    "value": 100.0,
+    "off": 1096
+   },
+   {
+    "label": "STACK_STEP",
+    "value": 5.0,
+    "off": 1152
+   },
+   {
+    "label": "TIME_TO_DECAY",
+    "value": 3.0,
+    "off": 1208
+   },
+   {
+    "label": "STACKS_TO_DECAY",
+    "value": 5.0,
+    "off": 1264
+   },
+   {
+    "label": "RANGED_STACK_STEP",
+    "value": 10.0,
+    "off": 1320
+   }
+  ]
+ },
+ {
+  "id": "Item_BrokenMyth",
+  "name": "Broken Myth",
+  "tier": 3,
+  "cost_a": 1350,
+  "cost_b": 1450,
+  "bonuses": [
+   {
+    "stat_id": 5,
+    "stat": "CRYSTAL",
+    "value": 50.0,
+    "off": 608
+   }
+  ],
+  "components": [
+   "*Item_PiercingShard*",
+   "*Item_EclipsePrism*"
+  ],
+  "passive_labels": [
+   "SHIELD_PIERCE"
+  ],
+  "passives": [
+   {
+    "label": "SHIELD_PIERCE",
+    "value": 0.45,
+    "off": 952
+   }
+  ]
+ },
+ {
+  "id": "Item_CapacitorPlate",
+  "name": "Capacitor Plate",
+  "tier": 3,
+  "cost_a": 550,
+  "cost_b": 1000,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 450.0,
+    "off": 656
+   },
+   {
+    "stat_id": 7,
+    "stat": "ARMOR",
+    "value": 30.0,
+    "off": 672
+   },
+   {
+    "stat_id": 8,
+    "stat": "SHIELD",
+    "value": 30.0,
+    "off": 688
+   }
+  ],
+  "components": [
+   "*Item_Dragonheart*",
+   "*Item_Warmail*"
+  ],
+  "passive_labels": [
+   "HEAL_AMP",
+   "BARRIER_AMP",
+   "MSPD_STRENGTH",
+   "MSPD_DURATION",
+   "LOCKOUT_DURATION"
+  ],
+  "passives": [
+   {
+    "label": "HEAL_AMP",
+    "value": 0.15,
+    "off": 1040
+   },
+   {
+    "label": "BARRIER_AMP",
+    "value": 0.15,
+    "off": 1096
+   },
+   {
+    "label": "MSPD_STRENGTH",
+    "value": 1.5,
+    "off": 1152
+   },
+   {
+    "label": "MSPD_DURATION",
+    "value": 3.0,
+    "off": 1208
+   },
+   {
+    "label": "LOCKOUT_DURATION",
+    "value": 15.0,
+    "off": 1264
+   }
+  ]
+ },
+ {
+  "id": "Item_Cheater",
+  "name": "Cheater",
+  "tier": 2,
+  "cost_a": 0,
+  "cost_b": 30000,
+  "bonuses": [
+   {
+    "stat_id": 3,
+    "stat": "STAT_3",
+    "value": 1000.0,
+    "off": 560
+   }
+  ],
+  "components": [],
+  "passive_labels": [],
+  "passives": []
+ },
+ {
+  "id": "Item_CheaterImmortality",
+  "name": "CheaterImmortality",
+  "tier": 1,
+  "cost_a": 0,
+  "cost_b": 30000,
+  "bonuses": [],
+  "components": [],
+  "passive_labels": [],
+  "passives": []
+ },
+ {
+  "id": "Item_CheaterLethal",
+  "name": "Cheater Lethal",
+  "tier": 3,
+  "cost_a": 0,
+  "cost_b": 0,
+  "bonuses": [
+   {
+    "stat_id": 18,
+    "stat": "STAT_18",
+    "value": 8.0,
+    "off": 608
+   }
+  ],
+  "components": [],
+  "passive_labels": [],
+  "passives": []
+ },
+ {
+  "id": "Item_Chronograph",
+  "name": "Chronograph",
+  "tier": 2,
+  "cost_a": 550,
+  "cost_b": 400,
+  "bonuses": [],
+  "components": [
+   "*Item_Hourglass*"
+  ],
+  "passive_labels": [],
+  "passives": []
+ },
+ {
+  "id": "Item_Clockwork",
+  "name": "Clockwork",
+  "tier": 3,
+  "cost_a": 900,
+  "cost_b": 1200,
+  "bonuses": [
+   {
+    "stat_id": 5,
+    "stat": "CRYSTAL",
+    "value": 30.0,
+    "off": 616
+   },
+   {
+    "stat_id": 2,
+    "stat": "ENERGY",
+    "value": 400.0,
+    "off": 632
+   }
+  ],
+  "components": [
+   "*Item_Chronograph*",
+   "*Item_VoidBattery*"
+  ],
+  "passive_labels": [
+   "LOCKOUT_DURATION",
+   "REDUCTION_AMOUNT",
+   "REDUCTION_CAP"
+  ],
+  "passives": [
+   {
+    "label": "LOCKOUT_DURATION",
+    "value": 3.0,
+    "off": 984
+   },
+   {
+    "label": "REDUCTION_AMOUNT",
+    "value": 0.1,
+    "off": 1048
+   },
+   {
+    "label": "REDUCTION_CAP",
+    "value": 3.0,
+    "off": 1112
+   }
+  ]
+ },
+ {
+  "id": "Item_CoatOfPlates",
+  "name": "Coat Of Plates",
+  "tier": 2,
+  "cost_a": 450,
+  "cost_b": 375,
+  "bonuses": [
+   {
+    "stat_id": 7,
+    "stat": "ARMOR",
+    "value": 55.0,
+    "off": 592
+   }
+  ],
+  "components": [
+   "*Item_LightArmor*"
+  ],
+  "passive_labels": [],
+  "passives": []
+ },
+ {
+  "id": "Item_Contraption",
+  "name": "Contraption",
+  "tier": 3,
+  "cost_a": 700,
+  "cost_b": 1050,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 450.0,
+    "off": 624
+   }
+  ],
+  "components": [
+   "*Item_Chronograph*",
+   "*Item_Flaregun*"
+  ],
+  "passive_labels": [
+   "HUD_NOTICE_MODAL_LOCATION",
+   "SPLASH"
+  ],
+  "passives": [
+   {
+    "label": "SPLASH",
+    "value": 2.5,
+    "off": 1256
+   }
+  ]
+ },
+ {
+  "id": "Item_CooldownDamageSelf",
+  "name": "CooldownDamageSelf",
+  "tier": 3,
+  "cost_a": 0,
+  "cost_b": 30000,
+  "bonuses": [
+   {
+    "stat_id": 25,
+    "stat": "COOLDOWN",
+    "value": 1200.0,
+    "off": 616
+   },
+   {
+    "stat_id": 3,
+    "stat": "STAT_3",
+    "value": 1000.0,
+    "off": 632
+   }
+  ],
+  "components": [],
+  "passive_labels": [],
+  "passives": []
+ },
+ {
+  "id": "Item_Crucible",
+  "name": "Crucible",
+  "tier": 3,
+  "cost_a": 650,
+  "cost_b": 1000,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 550.0,
+    "off": 592
+   }
+  ],
+  "components": [
+   "*Item_ReflexBlock*",
+   "*Item_Dragonheart*"
+  ],
+  "passive_labels": [],
+  "passives": [
+   {
+    "label": "RANGE",
+    "value": 12.0,
+    "off": 976
+   }
+  ]
+ },
+ {
+  "id": "Item_CrystalBit",
+  "name": "Crystal Bit",
+  "tier": 1,
+  "cost_a": 300,
+  "cost_b": 150,
+  "bonuses": [
+   {
+    "stat_id": 5,
+    "stat": "CRYSTAL",
+    "value": 15.0,
+    "off": 600
+   }
+  ],
+  "components": [],
+  "passive_labels": [],
+  "passives": []
+ },
+ {
+  "id": "Item_CrystalInfusion",
+  "name": "Crystal Infusion",
+  "tier": 3,
+  "cost_a": 500,
+  "cost_b": 250,
+  "bonuses": [],
+  "components": [],
+  "passive_labels": [
+   "CRYSTAL_MIN",
+   "CRYSTAL_MAX",
+   "CDA_MIN",
+   "CDA_MAX",
+   "ARMOR_MIN",
+   "ARMOR_MAX",
+   "SHIELD_MIN",
+   "SHIELD_MAX",
+   "DURATION"
+  ],
+  "passives": [
+   {
+    "label": "CRYSTAL_MIN",
+    "value": 30.0,
+    "off": 1008
+   },
+   {
+    "label": "CRYSTAL_MAX",
+    "value": 60.0,
+    "off": 1064
+   },
+   {
+    "label": "CDA_MIN",
+    "value": 0.075,
+    "off": 1120
+   },
+   {
+    "label": "CDA_MAX",
+    "value": 0.15,
+    "off": 1168
+   },
+   {
+    "label": "ARMOR_MIN",
+    "value": 10.0,
+    "off": 1216
+   },
+   {
+    "label": "ARMOR_MAX",
+    "value": 20.0,
+    "off": 1272
+   },
+   {
+    "label": "SHIELD_MIN",
+    "value": 10.0,
+    "off": 1328
+   },
+   {
+    "label": "SHIELD_MAX",
+    "value": 20.0,
+    "off": 1384
+   },
+   {
+    "label": "DURATION",
+    "value": 150.0,
+    "off": 1440
+   }
+  ]
+ },
+ {
+  "id": "Item_DragonbloodContract",
+  "name": "Dragonblood Contract",
+  "tier": 2,
+  "cost_a": 300,
+  "cost_b": 300,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 250.0,
+    "off": 624
+   }
+  ],
+  "components": [
+   "*Item_Oakheart*"
+  ],
+  "passive_labels": [
+   "SLOW_DURATION",
+   "MELEE_SLOW",
+   "RANGED_SLOW",
+   "COOLDOWN"
+  ],
+  "passives": [
+   {
+    "label": "SLOW_DURATION",
+    "value": 1.0,
+    "off": 928
+   },
+   {
+    "label": "MELEE_SLOW",
+    "value": 0.35,
+    "off": 984
+   },
+   {
+    "label": "RANGED_SLOW",
+    "value": 0.2,
+    "off": 1040
+   },
+   {
+    "label": "COOLDOWN",
+    "value": 6.0,
+    "off": 1096
+   }
+  ]
+ },
+ {
+  "id": "Item_Dragonheart",
+  "name": "Dragonheart",
+  "tier": 2,
+  "cost_a": 350,
+  "cost_b": 325,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 350.0,
+    "off": 592
+   }
+  ],
+  "components": [
+   "*Item_Oakheart*"
+  ],
+  "passive_labels": [],
+  "passives": []
+ },
+ {
+  "id": "Item_DragonsEye",
+  "name": "Dragon's Eye",
+  "tier": 3,
+  "cost_a": 1300,
+  "cost_b": 1500,
+  "bonuses": [
+   {
+    "stat_id": 5,
+    "stat": "CRYSTAL",
+    "value": 75.0,
+    "off": 608
+   }
+  ],
+  "components": [
+   "*Item_EclipsePrism*",
+   "*Item_HeavyPrism*"
+  ],
+  "passive_labels": [
+   "BONUS_CRYSTAL",
+   "AMP_DURATION",
+   "FALLOFF_PER_SEC",
+   "MAX_STACKS"
+  ],
+  "passives": [
+   {
+    "label": "BONUS_CRYSTAL",
+    "value": 10.0,
+    "off": 928
+   },
+   {
+    "label": "AMP_DURATION",
+    "value": 5.0,
+    "off": 984
+   },
+   {
+    "label": "FALLOFF_PER_SEC",
+    "value": 3.0,
+    "off": 1040
+   },
+   {
+    "label": "MAX_STACKS",
+    "value": 15.0,
+    "off": 1096
+   }
+  ]
+ },
+ {
+  "id": "Item_EclipsePrism",
+  "name": "Eclipse Prism",
+  "tier": 2,
+  "cost_a": 350,
+  "cost_b": 325,
+  "bonuses": [
+   {
+    "stat_id": 5,
+    "stat": "CRYSTAL",
+    "value": 30.0,
+    "off": 600
+   }
+  ],
+  "components": [
+   "*Item_CrystalBit*"
+  ],
+  "passive_labels": [],
+  "passives": []
+ },
+ {
+  "id": "Item_EnergyBattery",
+  "name": "Energy Battery",
+  "tier": 1,
+  "cost_a": 300,
+  "cost_b": 150,
+  "bonuses": [
+   {
+    "stat_id": 2,
+    "stat": "ENERGY",
+    "value": 100.0,
+    "off": 608
+   }
+  ],
+  "components": [],
+  "passive_labels": [],
+  "passives": []
+ },
+ {
+  "id": "Item_EveOfHarvest",
+  "name": "Eve Of Harvest",
+  "tier": 3,
+  "cost_a": 850,
+  "cost_b": 1300,
+  "bonuses": [
+   {
+    "stat_id": 5,
+    "stat": "CRYSTAL",
+    "value": 60.0,
+    "off": 640
+   },
+   {
+    "stat_id": 2,
+    "stat": "ENERGY",
+    "value": 300.0,
+    "off": 656
+   }
+  ],
+  "components": [
+   "*Item_VoidBattery*",
+   "*Item_HeavyPrism*"
+  ],
+  "passive_labels": [
+   "CAP_MIN",
+   "CAP_MAX",
+   "RECHARGE_TIME",
+   "OMNI_VAMP"
+  ],
+  "passives": [
+   {
+    "label": "CAP_MIN",
+    "value": 400.0,
+    "off": 1136
+   },
+   {
+    "label": "CAP_MAX",
+    "value": 800.0,
+    "off": 1184
+   },
+   {
+    "label": "RECHARGE_TIME",
+    "value": 120.0,
+    "off": 1232
+   },
+   {
+    "label": "OMNI_VAMP",
+    "value": 0.15,
+    "off": 1288
+   }
+  ]
+ },
+ {
+  "id": "Item_Flare",
+  "name": "Flare",
+  "tier": 1,
+  "cost_a": 25,
+  "cost_b": 15,
+  "bonuses": [],
+  "components": [],
+  "passive_labels": [
+   "HUD_NOTICE_MODAL_LOCATION",
+   "DURATION"
+  ],
+  "passives": [
+   {
+    "label": "DURATION",
+    "value": 5.0,
+    "off": 992
+   }
+  ]
+ },
+ {
+  "id": "Item_FlareLoader",
+  "name": "FlareLoader",
+  "tier": 1,
+  "cost_a": 300,
+  "cost_b": 150,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 150.0,
+    "off": 616
+   }
+  ],
+  "components": [],
+  "passive_labels": [
+   "HUD_NOTICE_MODAL_LOCATION",
+   "DURATION"
+  ],
+  "passives": [
+   {
+    "label": "DURATION",
+    "value": 3.0,
+    "off": 1224
+   }
+  ]
+ },
+ {
+  "id": "Item_Flaregun",
+  "name": "Flaregun",
+  "tier": 2,
+  "cost_a": 300,
+  "cost_b": 300,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 300.0,
+    "off": 592
+   }
+  ],
+  "components": [
+   "*Item_Oakheart*"
+  ],
+  "passive_labels": [
+   "HUD_NOTICE_MODAL_LOCATION",
+   "DURATION"
+  ],
+  "passives": [
+   {
+    "label": "DURATION",
+    "value": 5.0,
+    "off": 1240
+   }
+  ]
+ },
+ {
+  "id": "Item_FountainOfRenewal",
+  "name": "Fountain of Renewal",
+  "tier": 3,
+  "cost_a": 500,
+  "cost_b": 1050,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 400.0,
+    "off": 624
+   },
+   {
+    "stat_id": 7,
+    "stat": "ARMOR",
+    "value": 40.0,
+    "off": 640
+   },
+   {
+    "stat_id": 8,
+    "stat": "SHIELD",
+    "value": 40.0,
+    "off": 656
+   }
+  ],
+  "components": [
+   "*Item_Warmail*",
+   "*Item_Lifespring*"
+  ],
+  "passive_labels": [
+   "HEAL_PER_PCT_MISSING_HEALTH",
+   "HEAL_TIME"
+  ],
+  "passives": [
+   {
+    "label": "HEAL_PER_PCT_MISSING_HEALTH",
+    "value": 2.5,
+    "off": 1112
+   },
+   {
+    "label": "HEAL_TIME",
+    "value": 3.0,
+    "off": 1184
+   },
+   {
+    "label": "RANGE",
+    "value": 12.0,
+    "off": 1240
+   }
+  ]
+ },
+ {
+  "id": "Item_Frostburn",
+  "name": "Frostburn",
+  "tier": 3,
+  "cost_a": 1000,
+  "cost_b": 1350,
+  "bonuses": [
+   {
+    "stat_id": 5,
+    "stat": "CRYSTAL",
+    "value": 90.0,
+    "off": 592
+   }
+  ],
+  "components": [
+   "*Item_HeavyPrism*",
+   "*Item_EclipsePrism*"
+  ],
+  "passive_labels": [
+   "SLOW_STRENGTH",
+   "SLOW_DURATION"
+  ],
+  "passives": [
+   {
+    "label": "SLOW_STRENGTH",
+    "value": 0.25,
+    "off": 896
+   },
+   {
+    "label": "SLOW_DURATION",
+    "value": 1.5,
+    "off": 952
+   }
+  ]
+ },
+ {
+  "id": "Item_GetRidOfGold",
+  "name": "Get Rid Of Gold",
+  "tier": 2,
+  "cost_a": 0,
+  "cost_b": 0,
+  "bonuses": [],
+  "components": [],
+  "passive_labels": [],
+  "passives": []
+ },
+ {
+  "id": "Item_GoldCandy",
+  "name": "Pot Of Gold",
+  "tier": 3,
+  "cost_a": 0,
+  "cost_b": 0,
+  "bonuses": [],
+  "components": [],
+  "passive_labels": [],
+  "passives": []
+ },
+ {
+  "id": "Item_HalcyonChargers",
+  "name": "Halcyon Chargers",
+  "tier": 3,
+  "cost_a": 50,
+  "cost_b": 700,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 150.0,
+    "off": 656
+   },
+   {
+    "stat_id": 2,
+    "stat": "ENERGY",
+    "value": 250.0,
+    "off": 688
+   }
+  ],
+  "components": [
+   "*Item_TravelBoots*",
+   "*Item_VoidBattery*"
+  ],
+  "passive_labels": [
+   "TRAVEL",
+   "SPRINT",
+   "SPRINT_DURATION"
+  ],
+  "passives": [
+   {
+    "label": "TRAVEL",
+    "value": 0.5,
+    "off": 1264
+   },
+   {
+    "label": "SPRINT",
+    "value": 3.0,
+    "off": 1312
+   },
+   {
+    "label": "SPRINT_DURATION",
+    "value": 3.0,
+    "off": 1360
+   }
+  ]
+ },
+ {
+  "id": "Item_HealingFlask",
+  "name": "Healing Flask",
+  "tier": 1,
+  "cost_a": 300,
+  "cost_b": 0,
+  "bonuses": [],
+  "components": [],
+  "passive_labels": [
+   "DURATION",
+   "BARRIER",
+   "HEAL_AMOUNT",
+   "ENERGY_PERCENT"
+  ],
+  "passives": [
+   {
+    "label": "DURATION",
+    "value": 5.0,
+    "off": 888
+   },
+   {
+    "label": "BARRIER",
+    "value": 115.0,
+    "off": 944
+   },
+   {
+    "label": "HEAL_AMOUNT",
+    "value": 200.0,
+    "off": 992
+   },
+   {
+    "label": "ENERGY_PERCENT",
+    "value": 0.3,
+    "off": 1048
+   }
+  ]
+ },
+ {
+  "id": "Item_HeavyPrism",
+  "name": "Heavy Prism",
+  "tier": 2,
+  "cost_a": 750,
+  "cost_b": 525,
+  "bonuses": [
+   {
+    "stat_id": 5,
+    "stat": "CRYSTAL",
+    "value": 45.0,
+    "off": 616
+   }
+  ],
+  "components": [
+   "*Item_CrystalBit*"
+  ],
+  "passive_labels": [],
+  "passives": []
+ },
+ {
+  "id": "Item_HeavySteel",
+  "name": "Heavy Steel",
+  "tier": 2,
+  "cost_a": 850,
+  "cost_b": 575,
+  "bonuses": [
+   {
+    "stat_id": 4,
+    "stat": "WEAPON",
+    "value": 45.0,
+    "off": 616
+   }
+  ],
+  "components": [
+   "*Item_WeaponBlade*"
+  ],
+  "passive_labels": [],
+  "passives": []
+ },
+ {
+  "id": "Item_Hourglass",
+  "name": "Hourglass",
+  "tier": 1,
+  "cost_a": 250,
+  "cost_b": 125,
+  "bonuses": [],
+  "components": [],
+  "passive_labels": [],
+  "passives": []
+ },
+ {
+  "id": "Item_ImmortalStunSelf",
+  "name": "ImmortalStunSelf",
+  "tier": 3,
+  "cost_a": 0,
+  "cost_b": 30000,
+  "bonuses": [],
+  "components": [],
+  "passive_labels": [],
+  "passives": []
+ },
+ {
+  "id": "Item_IronguardContract",
+  "name": "Ironguard Contract",
+  "tier": 2,
+  "cost_a": 250,
+  "cost_b": 125,
+  "bonuses": [],
+  "components": [],
+  "passive_labels": [
+   "TANK_HEAL_RANGE",
+   "RECHARGE"
+  ],
+  "passives": [
+   {
+    "label": "TANK_HEAL_RANGE",
+    "value": 14.0,
+    "off": 848
+   },
+   {
+    "label": "RECHARGE",
+    "value": 10.0,
+    "off": 952
+   }
+  ]
+ },
+ {
+  "id": "Item_JourneyBoots",
+  "name": "Journey Boots",
+  "tier": 3,
+  "cost_a": 750,
+  "cost_b": 700,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 150.0,
+    "off": 616
+   }
+  ],
+  "components": [
+   "*Item_TravelBoots*"
+  ],
+  "passive_labels": [
+   "TRAVEL",
+   "SPRINT",
+   "SPRINT_DURATION",
+   "COMBAT_COOLDOWN"
+  ],
+  "passives": [
+   {
+    "label": "TRAVEL",
+    "value": 0.5,
+    "off": 1088
+   },
+   {
+    "label": "SPRINT",
+    "value": 2.0,
+    "off": 1136
+   },
+   {
+    "label": "SPRINT_DURATION",
+    "value": 2.0,
+    "off": 1184
+   },
+   {
+    "label": "COMBAT_COOLDOWN",
+    "value": 30.0,
+    "off": 1240
+   }
+  ]
+ },
+ {
+  "id": "Item_KineticShield",
+  "name": "Kinetic Shield",
+  "tier": 2,
+  "cost_a": 450,
+  "cost_b": 375,
+  "bonuses": [
+   {
+    "stat_id": 8,
+    "stat": "SHIELD",
+    "value": 55.0,
+    "off": 600
+   }
+  ],
+  "components": [
+   "*Item_LightShield*"
+  ],
+  "passive_labels": [],
+  "passives": []
+ },
+ {
+  "id": "Item_LevelCandy",
+  "name": "Level Juice",
+  "tier": 3,
+  "cost_a": 0,
+  "cost_b": 0,
+  "bonuses": [],
+  "components": [],
+  "passive_labels": [],
+  "passives": []
+ },
+ {
+  "id": "Item_Lifespring",
+  "name": "Lifespring",
+  "tier": 2,
+  "cost_a": 500,
+  "cost_b": 400,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 200.0,
+    "off": 592
+   }
+  ],
+  "components": [
+   "*Item_Oakheart*"
+  ],
+  "passive_labels": [
+   "PCT_MISSING_HEALTH_HEAL",
+   "TIME_OUT_OF_COMBAT"
+  ],
+  "passives": [
+   {
+    "label": "PCT_MISSING_HEALTH_HEAL",
+    "value": 0.015,
+    "off": 848
+   },
+   {
+    "label": "TIME_OUT_OF_COMBAT",
+    "value": 5.0,
+    "off": 912
+   }
+  ]
+ },
+ {
+  "id": "Item_LightArmor",
+  "name": "Light Armor",
+  "tier": 1,
+  "cost_a": 300,
+  "cost_b": 150,
+  "bonuses": [
+   {
+    "stat_id": 7,
+    "stat": "ARMOR",
+    "value": 25.0,
+    "off": 592
+   }
+  ],
+  "components": [],
+  "passive_labels": [],
+  "passives": []
+ },
+ {
+  "id": "Item_LightShield",
+  "name": "Light Shield",
+  "tier": 1,
+  "cost_a": 300,
+  "cost_b": 150,
+  "bonuses": [
+   {
+    "stat_id": 8,
+    "stat": "SHIELD",
+    "value": 25.0,
+    "off": 592
+   }
+  ],
+  "components": [],
+  "passive_labels": [],
+  "passives": []
+ },
+ {
+  "id": "Item_LuckyStrike",
+  "name": "Lucky Strike",
+  "tier": 2,
+  "cost_a": 600,
+  "cost_b": 450,
+  "bonuses": [],
+  "components": [
+   "*Item_MinionsFoot*"
+  ],
+  "passive_labels": [],
+  "passives": []
+ },
+ {
+  "id": "Item_MetalJacket",
+  "name": "Metal Jacket",
+  "tier": 3,
+  "cost_a": 1150,
+  "cost_b": 950,
+  "bonuses": [
+   {
+    "stat_id": 7,
+    "stat": "ARMOR",
+    "value": 95.0,
+    "off": 592
+   }
+  ],
+  "components": [
+   "*Item_CoatOfPlates*"
+  ],
+  "passive_labels": [
+   "BASIC_ATTACK_REDUCTION"
+  ],
+  "passives": [
+   {
+    "label": "BASIC_ATTACK_REDUCTION",
+    "value": 0.15,
+    "off": 848
+   }
+  ]
+ },
+ {
+  "id": "Item_MinionCandy",
+  "name": "Minion Candy",
+  "tier": 1,
+  "cost_a": 75,
+  "cost_b": 37,
+  "bonuses": [],
+  "components": [],
+  "passive_labels": [
+   "DURATION",
+   "DURATION_BOSS",
+   "BONUS_PCT_WEAPON",
+   "BONUS_PCT_MINIONSTRENGTH",
+   "BONUS_ARMOR",
+   "BONUS_SHIELD",
+   "BONUS_STRUCTURE_DEFENSE",
+   "BONUS_SPEEDBOOST"
+  ],
+  "passives": [
+   {
+    "label": "DURATION",
+    "value": 60.0,
+    "off": 944
+   },
+   {
+    "label": "DURATION_BOSS",
+    "value": 30.0,
+    "off": 1000
+   },
+   {
+    "label": "BONUS_PCT_WEAPON",
+    "value": 0.25,
+    "off": 1104
+   },
+   {
+    "label": "BONUS_PCT_MINIONSTRENGTH",
+    "value": 0.25,
+    "off": 1168
+   },
+   {
+    "label": "BONUS_ARMOR",
+    "value": 33.0,
+    "off": 1240
+   },
+   {
+    "label": "BONUS_SHIELD",
+    "value": 33.0,
+    "off": 1296
+   },
+   {
+    "label": "BONUS_STRUCTURE_DEFENSE",
+    "value": 33.0,
+    "off": 1352
+   },
+   {
+    "label": "BONUS_SPEEDBOOST",
+    "value": 0.5,
+    "off": 1416
+   }
+  ]
+ },
+ {
+  "id": "Item_MinionsFoot",
+  "name": "Minions Foot",
+  "tier": 1,
+  "cost_a": 300,
+  "cost_b": 150,
+  "bonuses": [],
+  "components": [],
+  "passive_labels": [],
+  "passives": []
+ },
+ {
+  "id": "Item_NullwaveGauntlet",
+  "name": "Nullwave Gauntlet",
+  "tier": 3,
+  "cost_a": 750,
+  "cost_b": 1100,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 400.0,
+    "off": 656
+   },
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": -1.0,
+    "off": 1348
+   }
+  ],
+  "components": [
+   "*Item_Dragonheart*",
+   "*Item_Chronograph*"
+  ],
+  "passive_labels": [
+   "HUD_NOTICE_MODAL_ENEMY"
+  ],
+  "passives": [
+   {
+    "label": "EMP_D",
+    "value": 4.0,
+    "off": 1208
+   },
+   {
+    "label": "EMP_C",
+    "value": 1.0,
+    "off": 1264
+   }
+  ]
+ },
+ {
+  "id": "Item_Oakheart",
+  "name": "Oakheart",
+  "tier": 1,
+  "cost_a": 300,
+  "cost_b": 150,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 150.0,
+    "off": 584
+   }
+  ],
+  "components": [],
+  "passive_labels": [],
+  "passives": []
+ },
+ {
+  "id": "Item_PiercingShard",
+  "name": "Piercing Shard",
+  "tier": 2,
+  "cost_a": 600,
+  "cost_b": 450,
+  "bonuses": [
+   {
+    "stat_id": 5,
+    "stat": "CRYSTAL",
+    "value": 20.0,
+    "off": 624
+   }
+  ],
+  "components": [
+   "*Item_CrystalBit*"
+  ],
+  "passive_labels": [
+   "SHIELD_PIERCE"
+  ],
+  "passives": [
+   {
+    "label": "SHIELD_PIERCE",
+    "value": 0.1,
+    "off": 880
+   }
+  ]
+ },
+ {
+  "id": "Item_PiercingSpear",
+  "name": "Piercing Spear",
+  "tier": 2,
+  "cost_a": 600,
+  "cost_b": 450,
+  "bonuses": [
+   {
+    "stat_id": 4,
+    "stat": "WEAPON",
+    "value": 15.0,
+    "off": 624
+   }
+  ],
+  "components": [
+   "*Item_WeaponBlade*"
+  ],
+  "passive_labels": [
+   "ARMOR_PEN"
+  ],
+  "passives": [
+   {
+    "label": "ARMOR_PEN",
+    "value": 0.1,
+    "off": 880
+   }
+  ]
+ },
+ {
+  "id": "Item_PoisonedShiv",
+  "name": "Poisoned Shiv",
+  "tier": 3,
+  "cost_a": 1250,
+  "cost_b": 1375,
+  "bonuses": [
+   {
+    "stat_id": 4,
+    "stat": "WEAPON",
+    "value": 35.0,
+    "off": 624
+   }
+  ],
+  "components": [
+   "*Item_BlazingSalvo*",
+   "*Item_BarbedNeedle*"
+  ],
+  "passive_labels": [],
+  "passives": []
+ },
+ {
+  "id": "Item_ProtectorContract",
+  "name": "Protector Contract",
+  "tier": 2,
+  "cost_a": 300,
+  "cost_b": 300,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 300.0,
+    "off": 616
+   }
+  ],
+  "components": [
+   "*Item_Oakheart*"
+  ],
+  "passive_labels": [
+   "BARRIER_STRENGTH",
+   "DURATION",
+   "COOLDOWN"
+  ],
+  "passives": [
+   {
+    "label": "BARRIER_STRENGTH",
+    "value": 150.0,
+    "off": 912
+   },
+   {
+    "label": "DURATION",
+    "value": 2.0,
+    "off": 976
+   },
+   {
+    "label": "COOLDOWN",
+    "value": 12.0,
+    "off": 1032
+   }
+  ]
+ },
+ {
+  "id": "Item_Pulseweave",
+  "name": "Pulseweave",
+  "tier": 3,
+  "cost_a": 550,
+  "cost_b": 1000,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 600.0,
+    "off": 600
+   }
+  ],
+  "components": [
+   "*Item_Dragonheart*",
+   "*Item_Lifespring*"
+  ],
+  "passive_labels": [
+   "BONUS_BASE_MSPD",
+   "COOLDOWN",
+   "TRIGGER_TIME",
+   "MSPD_STRENGTH",
+   "DAMAGE_BHP_SCALING",
+   "SLOW_BASE_STRENGTH",
+   "SLOW_BHP_SCALING",
+   "SLOW_DURATION",
+   "BURN_RADIUS",
+   "DAMAGE_PER_SECOND"
+  ],
+  "passives": [
+   {
+    "label": "BONUS_BASE_MSPD",
+    "value": 0.08,
+    "off": 1024
+   },
+   {
+    "label": "COOLDOWN",
+    "value": 45.0,
+    "off": 1080
+   },
+   {
+    "label": "TRIGGER_TIME",
+    "value": 3.0,
+    "off": 1136
+   },
+   {
+    "label": "MSPD_STRENGTH",
+    "value": 2.0,
+    "off": 1192
+   },
+   {
+    "label": "DAMAGE_BHP_SCALING",
+    "value": 0.15,
+    "off": 1248
+   },
+   {
+    "label": "SLOW_BASE_STRENGTH",
+    "value": 0.05,
+    "off": 1312
+   },
+   {
+    "label": "SLOW_BHP_SCALING",
+    "value": 0.0003,
+    "off": 1376
+   },
+   {
+    "label": "SLOW_DURATION",
+    "value": 3.0,
+    "off": 1440
+   },
+   {
+    "label": "BURN_RADIUS",
+    "value": 2.7,
+    "off": 1496
+   },
+   {
+    "label": "DAMAGE_PER_SECOND",
+    "value": 0.5,
+    "off": 1552
+   }
+  ]
+ },
+ {
+  "id": "Item_ReflexBlock",
+  "name": "Reflex Block",
+  "tier": 2,
+  "cost_a": 400,
+  "cost_b": 350,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 150.0,
+    "off": 608
+   }
+  ],
+  "components": [
+   "*Item_Oakheart*"
+  ],
+  "passive_labels": [
+   "BARRIER_MIN",
+   "BARRIER_MAX"
+  ],
+  "passives": [
+   {
+    "label": "BARRIER_MIN",
+    "value": 100.0,
+    "off": 864
+   },
+   {
+    "label": "BARRIER_MAX",
+    "value": 600.0,
+    "off": 920
+   }
+  ]
+ },
+ {
+  "id": "Item_RefundAbilityPoint",
+  "name": "Refund Ability Point",
+  "tier": 2,
+  "cost_a": 0,
+  "cost_b": 30000,
+  "bonuses": [],
+  "components": [],
+  "passive_labels": [],
+  "passives": []
+ },
+ {
+  "id": "Item_RooksDecree",
+  "name": "Rook's Decree",
+  "tier": 3,
+  "cost_a": 600,
+  "cost_b": 1000,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 550.0,
+    "off": 640
+   },
+   {
+    "stat_id": 7,
+    "stat": "ARMOR",
+    "value": 30.0,
+    "off": 656
+   },
+   {
+    "stat_id": 8,
+    "stat": "SHIELD",
+    "value": 30.0,
+    "off": 672
+   }
+  ],
+  "components": [
+   "*Item_ProtectorContract*",
+   "*Item_Warmail*"
+  ],
+  "passive_labels": [
+   "BONUS_HEALTH_RATIO",
+   "BARRIER_STRENGTH",
+   "COOLDOWN",
+   "DURATION"
+  ],
+  "passives": [
+   {
+    "label": "BONUS_HEALTH_RATIO",
+    "value": 0.15,
+    "off": 1024
+   },
+   {
+    "label": "BARRIER_STRENGTH",
+    "value": 150.0,
+    "off": 1088
+   },
+   {
+    "label": "COOLDOWN",
+    "value": 10.0,
+    "off": 1152
+   },
+   {
+    "label": "DURATION",
+    "value": 2.0,
+    "off": 1208
+   }
+  ]
+ },
+ {
+  "id": "Item_ScoutPak",
+  "name": "ScoutPak",
+  "tier": 2,
+  "cost_a": 250,
+  "cost_b": 250,
+  "bonuses": [],
+  "components": [
+   "*Item_Hourglass*"
+  ],
+  "passive_labels": [
+   "BONUS_CHARGES",
+   "COOLDOWN"
+  ],
+  "passives": [
+   {
+    "label": "BONUS_CHARGES",
+    "value": 1.0,
+    "off": 904
+   },
+   {
+    "label": "COOLDOWN",
+    "value": 30.0,
+    "off": 960
+   }
+  ]
+ },
+ {
+  "id": "Item_ScoutTrap",
+  "name": "Scout Trap",
+  "tier": 2,
+  "cost_a": 50,
+  "cost_b": 25,
+  "bonuses": [],
+  "components": [],
+  "passive_labels": [
+   "HUD_NOTICE_MODAL_LOCATION",
+   "DAMAGE",
+   "DAMAGE_PER_LEVEL",
+   "DAMAGE_DECAY",
+   "CHARGEUP_TIME",
+   "TRIGGER_RADIUS",
+   "DETONATE_RADIUS",
+   "DETONATE_DELAY",
+   "REVEAL_DURATION",
+   "VISION_RADIUS"
+  ],
+  "passives": [
+   {
+    "label": "DAMAGE",
+    "value": 135.0,
+    "off": 992
+   },
+   {
+    "label": "DAMAGE_PER_LEVEL",
+    "value": 45.0,
+    "off": 1040
+   },
+   {
+    "label": "DAMAGE_DECAY",
+    "value": 0.5,
+    "off": 1104
+   },
+   {
+    "label": "CHARGEUP_TIME",
+    "value": 2.0,
+    "off": 1160
+   },
+   {
+    "label": "TRIGGER_RADIUS",
+    "value": 1.9,
+    "off": 1216
+   },
+   {
+    "label": "DETONATE_RADIUS",
+    "value": 3.2,
+    "off": 1272
+   },
+   {
+    "label": "DETONATE_DELAY",
+    "value": 1.3,
+    "off": 1328
+   },
+   {
+    "label": "REVEAL_DURATION",
+    "value": 5.0,
+    "off": 1384
+   },
+   {
+    "label": "VISION_RADIUS",
+    "value": 6.0,
+    "off": 1440
+   }
+  ]
+ },
+ {
+  "id": "Item_ScoutTuff",
+  "name": "ScoutTuff",
+  "tier": 2,
+  "cost_a": 200,
+  "cost_b": 250,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 250.0,
+    "off": 608
+   }
+  ],
+  "components": [
+   "*Item_FlareLoader*"
+  ],
+  "passive_labels": [
+   "HUD_NOTICE_MODAL_LOCATION",
+   "BONUS_HEALTH",
+   "BONUS_LIFESPAN"
+  ],
+  "passives": [
+   {
+    "label": "BONUS_HEALTH",
+    "value": 1.0,
+    "off": 1248
+   },
+   {
+    "label": "BONUS_LIFESPAN",
+    "value": 30.0,
+    "off": 1304
+   }
+  ]
+ },
+ {
+  "id": "Item_SeraphicShell",
+  "name": "Seraphic Shell",
+  "tier": 3,
+  "cost_a": 450,
+  "cost_b": 950,
+  "bonuses": [
+   {
+    "stat_id": 8,
+    "stat": "SHIELD",
+    "value": 95.0,
+    "off": 632
+   },
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 300.0,
+    "off": 648
+   }
+  ],
+  "components": [
+   "*Item_KineticShield*",
+   "*Item_ReflexBlock*"
+  ],
+  "passive_labels": [
+   "MAGIC_DAMAGE_REDUCTION",
+   "COOLDOWN",
+   "BLOCK_DURATION"
+  ],
+  "passives": [
+   {
+    "label": "MAGIC_DAMAGE_REDUCTION",
+    "value": 1.0,
+    "off": 968
+   },
+   {
+    "label": "COOLDOWN",
+    "value": 35.0,
+    "off": 1032
+   },
+   {
+    "label": "BLOCK_DURATION",
+    "value": 0.5,
+    "off": 1088
+   }
+  ]
+ },
+ {
+  "id": "Item_SerpentMask",
+  "name": "Serpent Mask",
+  "tier": 3,
+  "cost_a": 850,
+  "cost_b": 1400,
+  "bonuses": [
+   {
+    "stat_id": 4,
+    "stat": "WEAPON",
+    "value": 70.0,
+    "off": 616
+   }
+  ],
+  "components": [
+   "*Item_HeavySteel*",
+   "*Item_BarbedNeedle*"
+  ],
+  "passive_labels": [
+   "CAP_MIN",
+   "CAP_MAX",
+   "RECHARGE_TIME",
+   "OMNI_VAMP"
+  ],
+  "passives": [
+   {
+    "label": "CAP_MIN",
+    "value": 400.0,
+    "off": 1136
+   },
+   {
+    "label": "CAP_MAX",
+    "value": 800.0,
+    "off": 1184
+   },
+   {
+    "label": "RECHARGE_TIME",
+    "value": 120.0,
+    "off": 1232
+   },
+   {
+    "label": "OMNI_VAMP",
+    "value": 0.15,
+    "off": 1288
+   }
+  ]
+ },
+ {
+  "id": "Item_Shatterglass",
+  "name": "Shatterglass",
+  "tier": 3,
+  "cost_a": 1300,
+  "cost_b": 1500,
+  "bonuses": [
+   {
+    "stat_id": 5,
+    "stat": "CRYSTAL",
+    "value": 130.0,
+    "off": 600
+   }
+  ],
+  "components": [
+   "*Item_EclipsePrism*",
+   "*Item_HeavyPrism*"
+  ],
+  "passive_labels": [],
+  "passives": []
+ },
+ {
+  "id": "Item_Shiversteel",
+  "name": "Shiversteel",
+  "tier": 3,
+  "cost_a": 1100,
+  "cost_b": 1200,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 600.0,
+    "off": 616
+   }
+  ],
+  "components": [
+   "*Item_DragonbloodContract*",
+   "*Item_BlazingSalvo*"
+  ],
+  "passive_labels": [
+   "SLOW_DURATION",
+   "MELEE_SLOW",
+   "RANGED_SLOW"
+  ],
+  "passives": [
+   {
+    "label": "SLOW_DURATION",
+    "value": 1.0,
+    "off": 944
+   },
+   {
+    "label": "MELEE_SLOW",
+    "value": 0.35,
+    "off": 1000
+   },
+   {
+    "label": "RANGED_SLOW",
+    "value": 0.2,
+    "off": 1056
+   }
+  ]
+ },
+ {
+  "id": "Item_SixSins",
+  "name": "Six Sins",
+  "tier": 2,
+  "cost_a": 350,
+  "cost_b": 325,
+  "bonuses": [
+   {
+    "stat_id": 4,
+    "stat": "WEAPON",
+    "value": 25.0,
+    "off": 584
+   }
+  ],
+  "components": [
+   "*Item_WeaponBlade*"
+  ],
+  "passive_labels": [],
+  "passives": []
+ },
+ {
+  "id": "Item_SlumberingHusk",
+  "name": "Slumbering Husk",
+  "tier": 3,
+  "cost_a": 600,
+  "cost_b": 1050,
+  "bonuses": [
+   {
+    "stat_id": 7,
+    "stat": "ARMOR",
+    "value": 55.0,
+    "off": 640
+   },
+   {
+    "stat_id": 8,
+    "stat": "SHIELD",
+    "value": 55.0,
+    "off": 656
+   }
+  ],
+  "components": [
+   "*Item_KineticShield*",
+   "*Item_CoatOfPlates*"
+  ],
+  "passive_labels": [],
+  "passives": []
+ },
+ {
+  "id": "Item_Sorrowblade",
+  "name": "Sorrowblade",
+  "tier": 3,
+  "cost_a": 1300,
+  "cost_b": 1550,
+  "bonuses": [
+   {
+    "stat_id": 4,
+    "stat": "WEAPON",
+    "value": 120.0,
+    "off": 592
+   }
+  ],
+  "components": [
+   "*Item_SixSins*",
+   "*Item_HeavySteel*"
+  ],
+  "passive_labels": [],
+  "passives": []
+ },
+ {
+  "id": "Item_Spellfire",
+  "name": "Spellfire",
+  "tier": 3,
+  "cost_a": 1000,
+  "cost_b": 1500,
+  "bonuses": [
+   {
+    "stat_id": 5,
+    "stat": "CRYSTAL",
+    "value": 80.0,
+    "off": 592
+   }
+  ],
+  "components": [
+   "*Item_HeavyPrism*",
+   "*Item_EclipsePrism*"
+  ],
+  "passive_labels": [
+   "DAMAGE_RATIO",
+   "DAMAGE_DURATION",
+   "TICKS_PER_SECOND",
+   "DAMAGE_BASE",
+   "DAMAGE_MAX"
+  ],
+  "passives": [
+   {
+    "label": "DAMAGE_RATIO",
+    "value": 0.5,
+    "off": 920
+   },
+   {
+    "label": "DAMAGE_DURATION",
+    "value": 3.0,
+    "off": 976
+   },
+   {
+    "label": "TICKS_PER_SECOND",
+    "value": 2.0,
+    "off": 1032
+   },
+   {
+    "label": "DAMAGE_BASE",
+    "value": 7.0,
+    "off": 1096
+   },
+   {
+    "label": "DAMAGE_MAX",
+    "value": 40.0,
+    "off": 1152
+   }
+  ]
+ },
+ {
+  "id": "Item_Spellsword",
+  "name": "Spellsword",
+  "tier": 3,
+  "cost_a": 200,
+  "cost_b": 1400,
+  "bonuses": [
+   {
+    "stat_id": 4,
+    "stat": "WEAPON",
+    "value": 85.0,
+    "off": 616
+   }
+  ],
+  "components": [
+   "*Item_HeavySteel*",
+   "*Item_SixSins*",
+   "*Item_Chronograph*"
+  ],
+  "passive_labels": [
+   "NON_HERO_ENERGY_RECHARGE"
+  ],
+  "passives": [
+   {
+    "label": "NON_HERO_ENERGY_RECHARGE",
+    "value": 4.0,
+    "off": 1048
+   }
+  ]
+ },
+ {
+  "id": "Item_SprintBoots",
+  "name": "Sprint Boots",
+  "tier": 1,
+  "cost_a": 300,
+  "cost_b": 150,
+  "bonuses": [],
+  "components": [],
+  "passive_labels": [
+   "SPRINT",
+   "SPRINT_DURATION"
+  ],
+  "passives": [
+   {
+    "label": "SPRINT",
+    "value": 2.0,
+    "off": 952
+   },
+   {
+    "label": "SPRINT_DURATION",
+    "value": 2.0,
+    "off": 1000
+   }
+  ]
+ },
+ {
+  "id": "Item_Stormcrown",
+  "name": "Stormcrown",
+  "tier": 3,
+  "cost_a": 1000,
+  "cost_b": 1200,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 300.0,
+    "off": 616
+   }
+  ],
+  "components": [
+   "*Item_StormguardBanner*",
+   "*Item_Chronograph*"
+  ],
+  "passive_labels": [
+   "DAMAGE",
+   "DAMAGE_HEROES",
+   "COOLDOWN"
+  ],
+  "passives": [
+   {
+    "label": "DAMAGE",
+    "value": 500.0,
+    "off": 1024
+   },
+   {
+    "label": "DAMAGE_HEROES",
+    "value": 0.25,
+    "off": 1072
+   },
+   {
+    "label": "COOLDOWN",
+    "value": 6.0,
+    "off": 1128
+   }
+  ]
+ },
+ {
+  "id": "Item_StormguardBanner",
+  "name": "Stormguard Banner",
+  "tier": 2,
+  "cost_a": 300,
+  "cost_b": 300,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 150.0,
+    "off": 640
+   }
+  ],
+  "components": [
+   "*Item_Oakheart*"
+  ],
+  "passive_labels": [
+   "DAMAGE",
+   "DAMAGE_HEROES",
+   "COOLDOWN"
+  ],
+  "passives": [
+   {
+    "label": "DAMAGE",
+    "value": 250.0,
+    "off": 936
+   },
+   {
+    "label": "COOLDOWN",
+    "value": 6.0,
+    "off": 1040
+   }
+  ]
+ },
+ {
+  "id": "Item_SuperScout2000",
+  "name": "SuperScout 2000",
+  "tier": 3,
+  "cost_a": 1000,
+  "cost_b": 1000,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 450.0,
+    "off": 640
+   }
+  ],
+  "components": [
+   "*Item_ScoutTuff*",
+   "*Item_ScoutPak*"
+  ],
+  "passive_labels": [
+   "HUD_NOTICE_MODAL_LOCATION",
+   "BONUS_HEALTH",
+   "BONUS_LIFESPAN",
+   "BONUS_CHARGES",
+   "COOLDOWN"
+  ],
+  "passives": [
+   {
+    "label": "BONUS_HEALTH",
+    "value": 3.0,
+    "off": 1424
+   },
+   {
+    "label": "BONUS_LIFESPAN",
+    "value": 60.0,
+    "off": 1480
+   },
+   {
+    "label": "BONUS_CHARGES",
+    "value": 3.0,
+    "off": 1536
+   },
+   {
+    "label": "COOLDOWN",
+    "value": 60.0,
+    "off": 1592
+   }
+  ]
+ },
+ {
+  "id": "Item_SwiftShooter",
+  "name": "Swift Shooter",
+  "tier": 1,
+  "cost_a": 300,
+  "cost_b": 150,
+  "bonuses": [],
+  "components": [],
+  "passive_labels": [],
+  "passives": []
+ },
+ {
+  "id": "Item_TeleportBoots",
+  "name": "Teleport Boots",
+  "tier": 3,
+  "cost_a": 750,
+  "cost_b": 700,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 150.0,
+    "off": 640
+   },
+   {
+    "stat_id": 8,
+    "stat": "SHIELD",
+    "value": 15.0,
+    "off": 656
+   },
+   {
+    "stat_id": 7,
+    "stat": "ARMOR",
+    "value": 15.0,
+    "off": 672
+   }
+  ],
+  "components": [
+   "*Item_TravelBoots*"
+  ],
+  "passive_labels": [
+   "HUD_NOTICE_MODAL_ALLY",
+   "CHANNEL_TIME",
+   "TARGET_BARRIER"
+  ],
+  "passives": [
+   {
+    "label": "CHANNEL_TIME",
+    "value": 2.5,
+    "off": 1360
+   },
+   {
+    "label": "TARGET_BARRIER",
+    "value": 600.0,
+    "off": 1416
+   }
+  ]
+ },
+ {
+  "id": "Item_Template",
+  "name": "Template",
+  "tier": 3,
+  "cost_a": 1,
+  "cost_b": 30000,
+  "bonuses": [],
+  "components": [
+   "*Item_WeaponBlade*"
+  ],
+  "passive_labels": [],
+  "passives": [
+   {
+    "label": "RANGE",
+    "value": 12.0,
+    "off": 928
+   }
+  ]
+ },
+ {
+  "id": "Item_TensionBow",
+  "name": "Tension Bow",
+  "tier": 3,
+  "cost_a": 1350,
+  "cost_b": 1450,
+  "bonuses": [
+   {
+    "stat_id": 4,
+    "stat": "WEAPON",
+    "value": 40.0,
+    "off": 608
+   }
+  ],
+  "components": [
+   "*Item_SixSins*",
+   "*Item_PiercingSpear*"
+  ],
+  "passive_labels": [
+   "ARMOR_PEN",
+   "DAMAGE",
+   "DAMAGE_STRINGS",
+   "BONUS_WEAPON_RATIO"
+  ],
+  "passives": [
+   {
+    "label": "ARMOR_PEN",
+    "value": 0.3,
+    "off": 1080
+   },
+   {
+    "label": "DAMAGE",
+    "value": 100.0,
+    "off": 1184
+   },
+   {
+    "label": "DAMAGE_STRINGS",
+    "value": 100.0,
+    "off": 1232
+   },
+   {
+    "label": "BONUS_WEAPON_RATIO",
+    "value": 1.0,
+    "off": 1288
+   }
+  ]
+ },
+ {
+  "id": "Item_TornadoTrigger",
+  "name": "Tornado Trigger",
+  "tier": 3,
+  "cost_a": 1200,
+  "cost_b": 1400,
+  "bonuses": [],
+  "components": [
+   "*Item_BlazingSalvo*",
+   "*Item_LuckyStrike*"
+  ],
+  "passive_labels": [
+   "MSPD_STRENGTH",
+   "MSPD_DURATION"
+  ],
+  "passives": [
+   {
+    "label": "MSPD_STRENGTH",
+    "value": 0.1,
+    "off": 984
+   },
+   {
+    "label": "MSPD_DURATION",
+    "value": 1.2,
+    "off": 1040
+   }
+  ]
+ },
+ {
+  "id": "Item_TravelBoots",
+  "name": "Travel Boots",
+  "tier": 2,
+  "cost_a": 350,
+  "cost_b": 325,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 100.0,
+    "off": 592
+   }
+  ],
+  "components": [
+   "*Item_SprintBoots*"
+  ],
+  "passive_labels": [
+   "TRAVEL",
+   "SPRINT",
+   "SPRINT_DURATION"
+  ],
+  "passives": [
+   {
+    "label": "TRAVEL",
+    "value": 0.5,
+    "off": 1056
+   },
+   {
+    "label": "SPRINT",
+    "value": 2.0,
+    "off": 1104
+   },
+   {
+    "label": "SPRINT_DURATION",
+    "value": 2.0,
+    "off": 1152
+   }
+  ]
+ },
+ {
+  "id": "Item_TyrantsMonocle",
+  "name": "Tyrants Monocle",
+  "tier": 3,
+  "cost_a": 1350,
+  "cost_b": 1450,
+  "bonuses": [
+   {
+    "stat_id": 4,
+    "stat": "WEAPON",
+    "value": 60.0,
+    "off": 616
+   }
+  ],
+  "components": [
+   "*Item_SixSins*",
+   "*Item_LuckyStrike*"
+  ],
+  "passive_labels": [],
+  "passives": []
+ },
+ {
+  "id": "Item_VideoHelper",
+  "name": "VideoHelper",
+  "tier": 1,
+  "cost_a": 0,
+  "cost_b": 30000,
+  "bonuses": [
+   {
+    "stat_id": 25,
+    "stat": "COOLDOWN",
+    "value": 1200.0,
+    "off": 592
+   },
+   {
+    "stat_id": 1,
+    "stat": "STAT_1",
+    "value": 350.0,
+    "off": 608
+   },
+   {
+    "stat_id": 18,
+    "stat": "STAT_18",
+    "value": 1.0,
+    "off": 624
+   }
+  ],
+  "components": [],
+  "passive_labels": [],
+  "passives": []
+ },
+ {
+  "id": "Item_VisionTotem",
+  "name": "Vision Totem",
+  "tier": 2,
+  "cost_a": null,
+  "cost_b": null,
+  "bonuses": [],
+  "components": [],
+  "passive_labels": [
+   "HUD_NOTICE_MODAL_LOCATION",
+   "LIFESPAN",
+   "INVIS_CHARGEUP_TIME"
+  ],
+  "passives": [
+   {
+    "label": "LIFESPAN",
+    "value": 150.0,
+    "off": 1128
+   },
+   {
+    "label": "INVIS_CHARGEUP_TIME",
+    "value": 2.0,
+    "off": 1184
+   }
+  ]
+ },
+ {
+  "id": "Item_VoidBattery",
+  "name": "Void Battery",
+  "tier": 2,
+  "cost_a": 400,
+  "cost_b": 350,
+  "bonuses": [
+   {
+    "stat_id": 2,
+    "stat": "ENERGY",
+    "value": 250.0,
+    "off": 600
+   }
+  ],
+  "components": [
+   "*Item_EnergyBattery*"
+  ],
+  "passive_labels": [],
+  "passives": []
+ },
+ {
+  "id": "Item_WarTreads",
+  "name": "War Treads",
+  "tier": 3,
+  "cost_a": 300,
+  "cost_b": 800,
+  "bonuses": [
+   {
+    "stat_id": 0,
+    "stat": "HEALTH",
+    "value": 400.0,
+    "off": 600
+   }
+  ],
+  "components": [
+   "*Item_Dragonheart*",
+   "*Item_TravelBoots*"
+  ],
+  "passive_labels": [
+   "BASE_DURATION",
+   "PER_ALLY_BONUS_DURATION",
+   "STORMGUARD_BONUS_DMG",
+   "TRAVEL"
+  ],
+  "passives": [
+   {
+    "label": "SPEED",
+    "value": 3.0,
+    "off": 1112
+   },
+   {
+    "label": "BASE_DURATION",
+    "value": 3.0,
+    "off": 1160
+   },
+   {
+    "label": "RANGE",
+    "value": 12.0,
+    "off": 1280
+   },
+   {
+    "label": "TRAVEL",
+    "value": 0.5,
+    "off": 1440
+   }
+  ]
+ },
+ {
+  "id": "Item_Warmail",
+  "name": "Warmail",
+  "tier": 2,
+  "cost_a": 200,
+  "cost_b": 400,
+  "bonuses": [
+   {
+    "stat_id": 7,
+    "stat": "ARMOR",
+    "value": 30.0,
+    "off": 592
+   },
+   {
+    "stat_id": 8,
+    "stat": "SHIELD",
+    "value": 30.0,
+    "off": 608
+   }
+  ],
+  "components": [
+   "*Item_LightArmor*",
+   "*Item_LightShield*"
+  ],
+  "passive_labels": [
+   "SLICE_LOW",
+   "SLICE_HIGH",
+   "COOLDOWN"
+  ],
+  "passives": [
+   {
+    "label": "SLICE_LOW",
+    "value": 0.12,
+    "off": 888
+   },
+   {
+    "label": "SLICE_HIGH",
+    "value": 0.12,
+    "off": 944
+   },
+   {
+    "label": "COOLDOWN",
+    "value": 1.5,
+    "off": 1096
+   }
+  ]
+ },
+ {
+  "id": "Item_WeaponBlade",
+  "name": "Weapon Blade",
+  "tier": 1,
+  "cost_a": 300,
+  "cost_b": 150,
+  "bonuses": [
+   {
+    "stat_id": 4,
+    "stat": "WEAPON",
+    "value": 10.0,
+    "off": 592
+   }
+  ],
+  "components": [],
+  "passive_labels": [],
+  "passives": []
+ },
+ {
+  "id": "Item_WeaponInfusion",
+  "name": "Weapon Infusion",
+  "tier": 3,
+  "cost_a": 500,
+  "cost_b": 250,
+  "bonuses": [],
+  "components": [],
+  "passive_labels": [
+   "WEAPON_MIN",
+   "WEAPON_MAX",
+   "ATTACKSPEED_MIN",
+   "ATTACKSPEED_MAX",
+   "ARMOR_MIN",
+   "ARMOR_MAX",
+   "SHIELD_MIN",
+   "SHIELD_MAX",
+   "DURATION"
+  ],
+  "passives": [
+   {
+    "label": "WEAPON_MIN",
+    "value": 20.0,
+    "off": 1008
+   },
+   {
+    "label": "WEAPON_MAX",
+    "value": 40.0,
+    "off": 1064
+   },
+   {
+    "label": "ATTACKSPEED_MIN",
+    "value": 0.15,
+    "off": 1120
+   },
+   {
+    "label": "ATTACKSPEED_MAX",
+    "value": 0.35,
+    "off": 1176
+   },
+   {
+    "label": "ARMOR_MIN",
+    "value": 10.0,
+    "off": 1232
+   },
+   {
+    "label": "ARMOR_MAX",
+    "value": 20.0,
+    "off": 1288
+   },
+   {
+    "label": "SHIELD_MIN",
+    "value": 10.0,
+    "off": 1344
+   },
+   {
+    "label": "SHIELD_MAX",
+    "value": 20.0,
+    "off": 1400
+   },
+   {
+    "label": "DURATION",
+    "value": 150.0,
+    "off": 1456
+   }
+  ]
+ }
+]

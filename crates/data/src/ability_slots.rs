@@ -640,7 +640,6 @@ pub fn lookup_hero_ability_slots_by_id(hero_id: &str) -> Option<HeroAbilitySlots
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
-    use std::path::Path;
 
     #[test]
     fn covers_exact_61_heroes_with_41_standard_and_20_non_standard() {
@@ -747,11 +746,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the delivery and server-data supplement"]
     fn ability_slot_table_matches_supplement_abilities_json_for_all_61_heroes() {
-        let base = std::env::var_os("HALCYON_DELIVERY").unwrap();
-        let extra = std::env::var_os("HALCYON_DATA_EXTRA").unwrap();
-        let data = crate::GameData::load_with_extra(base, Some(Path::new(&extra))).unwrap();
+        let data = crate::GameData::builtin();
         assert_eq!(data.combat_content().heroes().len(), 61);
         for slots in all_hero_ability_slots() {
             assert_eq!(

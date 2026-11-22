@@ -28,6 +28,6 @@ The process wall range includes one long scheduling or collection outlier. Media
 
 ```powershell
 cargo +1.100.0 build --release -p halcyon-sim --example native_nav_bench
-target/release/examples/native_nav_bench.exe $env:HALCYON_DELIVERY $env:HALCYON_DATA_EXTRA mesh
-target/release/examples/native_nav_bench.exe $env:HALCYON_DELIVERY $env:HALCYON_DATA_EXTRA room
+target/release/examples/native_nav_bench.exe mesh
+target/release/examples/native_nav_bench.exe room
 ```

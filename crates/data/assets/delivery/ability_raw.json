@@ -1,0 +1,7416 @@
+[
+ {
+  "hero": "Adagio",
+  "abilities": [
+   {
+    "ability": "Ability__Adagio__A",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       120.0,
+       15.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       7.5,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       2.0,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Radius",
+      "values": [
+       5.0,
+       0.5,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       3.0,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       40.0,
+       20.0,
+       20.0,
+       0.3
+      ]
+     }
+    ],
+    "prefix_floats": [
+     -1.0,
+     12.0,
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__Adagio__B",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       105.0,
+       25.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       7.5,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       5.0,
+       0,
+       2.0,
+       0
+      ]
+     },
+     {
+      "label": "Damage",
+      "values": [
+       5.0,
+       10.0,
+       10.0,
+       0.6
+      ]
+     },
+     {
+      "label": "Damage",
+      "values": [
+       5.0,
+       5.0,
+       5.0,
+       0.3
+      ]
+     },
+     {
+      "label": "Damage",
+      "values": [
+       6.0,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     9.0
+    ]
+   },
+   {
+    "ability": "Ability__Adagio__C",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       140.0,
+       50.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       9.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Radius",
+      "values": [
+       2.0,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       300.0,
+       250.0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     800.0,
+     200.0,
+     1.0,
+     -1.0,
+     100.0,
+     -20.0
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "Alpha",
+  "abilities": [
+   {
+    "ability": "Ability__Alpha__A",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       40.0,
+       20.0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       4.5,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Radius",
+      "values": [
+       0.6,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       0.1,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     8.0,
+     -0.5
+    ]
+   },
+   {
+    "ability": "Ability__Alpha__B",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       0.02,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Cooldown",
+      "values": [
+       641.7874
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       16.0,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     5.0,
+     -0.5
+    ]
+   },
+   {
+    "ability": "Ability__Alpha__C",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       3.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Radius",
+      "values": [
+       400.0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     529.0,
+     404.0,
+     2.5,
+     -1.0,
+     85.0,
+     -10.0
+    ]
+   },
+   {
+    "ability": "Ability__Alpha__Dash",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       160.0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": []
+   },
+   {
+    "ability": "Ability__Alpha__SelfDestruct",
+    "labels": [],
+    "prefix_floats": [
+     1.0
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "Amael",
+  "abilities": [
+   {
+    "ability": "Ability__Amael__A",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       40.0,
+       5.0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       1.4,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       10.0,
+       0,
+       1.0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     -1706.5781,
+     100.0,
+     70.0,
+     70.0,
+     1.0,
+     1.5,
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__Amael__B",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       50.0,
+       10.0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       -2.0,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     -1706.5781,
+     125.0,
+     35.0,
+     35.0,
+     0.6,
+     0.8,
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__Amael__C",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       80.0,
+       15.0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       0.8,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     -1706.5781,
+     300.0,
+     100.0,
+     1.8,
+     1.5,
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__Amael__A_Cancel",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       10.0,
+       0,
+       1.0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       1.4,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       10.0,
+       0,
+       1.0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     -1706.5781,
+     100.0,
+     70.0,
+     70.0,
+     1.5,
+     1.5,
+     -1.0
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "Anka",
+  "abilities": [
+   {
+    "ability": "Ability__Anka__A",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       40.0,
+       5.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       10.0,
+       0,
+       2.0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       3.0,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       25.0,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     12.0,
+     -4.0
+    ]
+   },
+   {
+    "ability": "Ability__Anka__A2",
+    "labels": [
+     {
+      "label": "Energy Cost",
+      "values": [
+       50.0,
+       35.0,
+       35.0
+      ]
+     }
+    ],
+    "prefix_floats": []
+   },
+   {
+    "ability": "Ability__Anka__B",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       30.0,
+       10.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       8.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       0.4,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     50.0,
+     30.0,
+     -1.0,
+     8.0,
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__Anka__C",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       70.0,
+       10.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       6.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       0.6,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       0.75,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     200.0,
+     80.0,
+     0.8,
+     -1.0,
+     100.0,
+     -20.0
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "Ardan",
+  "abilities": [
+   {
+    "ability": "Ability__Ardan__A",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       7.0,
+       0,
+       2.0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       5.0,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Radius",
+      "values": [
+       80.0,
+       40.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       -0.05,
+       -0.05,
+       -0.05
+      ]
+     },
+     {
+      "label": "SlowStrength",
+      "values": [
+       2.0,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "SlowDuration",
+      "values": [
+       0.35,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       16.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Cooldown",
+      "values": [
+       853.125
+      ]
+     }
+    ],
+    "prefix_floats": [
+     17.0,
+     -1.0,
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__Ardan__B",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       7.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       0.15,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Cooldown",
+      "values": [
+       0.05,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     20.0,
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__Ardan__C",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       8.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       0.6,
+       0.3,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "StunDuration",
+      "values": [
+       6.0,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       7.0,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Radius",
+      "values": [
+       1.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Cooldown",
+      "values": [
+       853.125
+      ]
+     }
+    ],
+    "prefix_floats": [
+     2.5,
+     -1.0,
+     120.0,
+     -15.0
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "Baptiste",
+  "abilities": [
+   {
+    "ability": "Ability__Baptiste__A",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       40.0,
+       5.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       7.0,
+       0,
+       1.0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       80.0,
+       40.0,
+       40.0,
+       1.2
+      ]
+     },
+     {
+      "label": "Damage",
+      "values": [
+       40.0,
+       20.0,
+       20.0,
+       0.62
+      ]
+     },
+     {
+      "label": "Damage",
+      "values": [
+       0.5,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     4.0,
+     -0.2,
+     -0.2
+    ]
+   },
+   {
+    "ability": "Ability__Baptiste__B",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       60.0,
+       10.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       6.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       45.0,
+       30.0,
+       30.0,
+       0.45
+      ]
+     },
+     {
+      "label": "Damage",
+      "values": [
+       4.0,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Damage",
+      "values": [
+       1.2,
+       0,
+       0.3
+      ]
+     }
+    ],
+    "prefix_floats": [
+     17.0,
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__Baptiste__C",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       60.0,
+       20.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       22.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       120.0,
+       40.0,
+       0,
+       0.65
+      ]
+     }
+    ],
+    "prefix_floats": [
+     80.0,
+     -15.0
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "Baron",
+  "abilities": [
+   {
+    "ability": "Ability__Baron__A",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       20.0,
+       10.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       8.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       11.0,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Radius",
+      "values": [
+       0.2,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       200.0,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     2.0,
+     5.0,
+     -0.5,
+     -0.5
+    ]
+   },
+   {
+    "ability": "Ability__Baron__B",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       130.0,
+       10.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       10.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       5.0,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       0.5,
+       0.1,
+       0.1,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       200.0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     20.0,
+     -1.0,
+     -2.0
+    ]
+   },
+   {
+    "ability": "Ability__Baron__C",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       100.0,
+       25.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       200.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       3.0,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Radius",
+      "values": [
+       2.8,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Radius",
+      "values": [
+       3.0,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       0.9,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       0.6,
+       0.6,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     80.0,
+     -10.0
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "Blackfeather",
+  "abilities": [
+   {
+    "ability": "Ability__Blackfeather__A",
+    "labels": [
+     {
+      "label": "Duration",
+      "values": [
+       30.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       0.5,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": []
+   },
+   {
+    "ability": "Ability__Blackfeather__B",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       60.0,
+       0,
+       -20.0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       7.0,
+       0,
+       2.0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       0.4,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     40.0,
+     1.8,
+     1.2,
+     -1.0,
+     6.0,
+     -0.5,
+     -0.5
+    ]
+   },
+   {
+    "ability": "Ability__Blackfeather__C",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       40.0,
+       -10.0,
+       0
+      ]
+     },
+     {
+      "label": "Cooldown",
+      "values": [
+       45.0,
+       -15.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       0.7,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       75.0,
+       50.0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     0.2
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "Catherine",
+  "abilities": [
+   {
+    "ability": "Ability__Catherine__A",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       30.0,
+       10.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       1.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       2.75,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       1.5,
+       0,
+       0.5
+      ]
+     },
+     {
+      "label": "StunDuration",
+      "values": [
+       0.1,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     35.0,
+     25.0,
+     1.0,
+     1.0,
+     -1.0,
+     16.0,
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__Catherine__B",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       40.0,
+       10.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       4.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       3.2,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       0.075,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       0.05,
+       0.05
+      ]
+     }
+    ],
+    "prefix_floats": [
+     45.0,
+     20.0,
+     0.5,
+     -1.0,
+     13.0,
+     -0.5
+    ]
+   },
+   {
+    "ability": "Ability__Catherine__C",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       120.0,
+       20.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       11.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       1.5,
+       0.5,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       3.0,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       0.966,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     400.0,
+     150.0,
+     1.5,
+     -1.0,
+     90.0,
+     -10.0
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "Celeste",
+  "abilities": [
+   {
+    "ability": "Ability__Celeste__A",
+    "labels": [
+     {
+      "label": "Damage",
+      "values": [
+       80.0,
+       65.0,
+       0,
+       1.75
+      ]
+     },
+     {
+      "label": "Damage",
+      "values": [
+       2.8,
+       -0.2,
+       -0.2
+      ]
+     },
+     {
+      "label": "Cooldown",
+      "values": [
+       30.0,
+       5.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       7.0,
+       0,
+       2.0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       0.5,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       0.4,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       0.33,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     60.0,
+     50.0,
+     0.8
+    ]
+   },
+   {
+    "ability": "Ability__Celeste__B",
+    "labels": [
+     {
+      "label": "Damage",
+      "values": [
+       1.0,
+       0,
+       0.5,
+       0
+      ]
+     },
+     {
+      "label": "StunDuration",
+      "values": [
+       100.0,
+       0,
+       -100.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       14.0,
+       -1.0,
+       -1.0
+      ]
+     },
+     {
+      "label": "Cooldown",
+      "values": [
+       0.8,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     100.0,
+     75.0,
+     75.0,
+     0.4
+    ]
+   },
+   {
+    "ability": "Ability__Celeste__C",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       150.0,
+       25.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       3.0,
+       2.0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     150.0,
+     10.0,
+     0.2,
+     -1.0,
+     70.0,
+     -5.0
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "Churnwalker",
+  "abilities": [
+   {
+    "ability": "Ability__Churnwalker__A",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       20.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       8.5,
+       0,
+       1.0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       22.0,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       99.0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     300.0,
+     5.0,
+     -0.5
+    ]
+   },
+   {
+    "ability": "Ability__Churnwalker__B",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       75.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       0.4,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     80.0,
+     60.0,
+     60.0,
+     0.8,
+     -1.0,
+     8.0
+    ]
+   },
+   {
+    "ability": "Ability__Churnwalker__C",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       75.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       20.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       0.7,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       0.3,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     300.0,
+     100.0,
+     1.0,
+     -1.0,
+     80.0,
+     -10.0
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "Flicker",
+  "abilities": [
+   {
+    "ability": "Ability__Flicker__A",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       30.0,
+       10.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       8.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       2.0,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Radius",
+      "values": [
+       2.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       0.3,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     6.0,
+     -0.5
+    ]
+   },
+   {
+    "ability": "Ability__Flicker__BBurst",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       60.0,
+       10.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       4.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       3.0,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "SlowStrength",
+      "values": [
+       0.5,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     12.0,
+     -1.0,
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__Flicker__C",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       100.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       1.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       1.0,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       1.5,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     100.0,
+     -20.0
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "Fortress",
+  "abilities": [
+   {
+    "ability": "Ability__Fortress__A",
+    "labels": [
+     {
+      "label": "Energy Cost",
+      "values": [
+       10.0,
+       -0.5,
+       0
+      ]
+     },
+     {
+      "label": "Cooldown",
+      "values": [
+       7.0,
+       0,
+       2.0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       0.1,
+       0.01,
+       0.01
+      ]
+     }
+    ],
+    "prefix_floats": [
+     30.0,
+     30.0,
+     30.0,
+     1.1,
+     1.0,
+     -1.0,
+     40.0,
+     5.0
+    ]
+   },
+   {
+    "ability": "Ability__Fortress__BBleed",
+    "labels": [
+     {
+      "label": "Energy Cost",
+      "values": [
+       10.0,
+       -0.5,
+       0
+      ]
+     },
+     {
+      "label": "Cooldown",
+      "values": [
+       6.0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     50.0,
+     5.0
+    ]
+   },
+   {
+    "ability": "Ability__Fortress__C",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       120.0,
+       20.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       10.0,
+       2.0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       0.3,
+       0.15,
+       0
+      ]
+     },
+     {
+      "label": "Damage",
+      "values": [
+       3.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Heal",
+      "values": [
+       0.2,
+       0
+      ]
+     },
+     {
+      "label": "Heal",
+      "values": [
+       0.75,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     120.0,
+     -10.0
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "Glaive",
+  "abilities": [
+   {
+    "ability": "Ability__Glaive__A",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       110.0,
+       10.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       8.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       30.0,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       0.55,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       0.8,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     24.0,
+     -2.0,
+     -2.0
+    ]
+   },
+   {
+    "ability": "Ability__Glaive__BCleave",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       20.0,
+       5.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       3.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       0.3,
+       0.05,
+       0.15,
+       0
+      ]
+     },
+     {
+      "label": "Damage",
+      "values": [
+       0.1,
+       0.05,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     10.0,
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__Glaive__C",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       20.0,
+       5.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       100.0,
+       100.0,
+       0
+      ]
+     },
+     {
+      "label": "Damage",
+      "values": [
+       15.0,
+       5.0,
+       0,
+       0.02
+      ]
+     },
+     {
+      "label": "Radius",
+      "values": [
+       0.012,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Damage",
+      "values": [
+       0.2,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Damage",
+      "values": [
+       0.2,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     16.0
+    ]
+   },
+   {
+    "ability": "Ability__Glaive__A_Talent_AfterburnAnyDistance",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       110.0,
+       10.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       10.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       100.0,
+       50.0,
+       0,
+       1.3
+      ]
+     },
+     {
+      "label": "Damage",
+      "values": [
+       30.0,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       0.55,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       0.65,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     22.0,
+     -2.0,
+     -4.0
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "Grace",
+  "abilities": [
+   {
+    "ability": "Ability__Grace__A",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       60.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       7.0,
+       0,
+       2.0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       20.0,
+       20.0,
+       20.0,
+       1.0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     12.0,
+     -2.0
+    ]
+   },
+   {
+    "ability": "Ability__Grace__B",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       80.0,
+       10.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       1.0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     210.0,
+     80.0,
+     2.0,
+     -1.0,
+     10.0,
+     -2.0
+    ]
+   },
+   {
+    "ability": "Ability__Grace__C",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       400.0,
+       300.0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     80.0,
+     -10.0
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "Grumpjaw",
+  "abilities": [
+   {
+    "ability": "Ability__Grumpjaw__A",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       50.0,
+       10.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       8.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       75.0,
+       35.0,
+       35.0,
+       0.75
+      ]
+     },
+     {
+      "label": "Damage",
+      "values": [
+       10.0,
+       5.0,
+       5.0,
+       0.4
+      ]
+     },
+     {
+      "label": "Radius",
+      "values": [
+       14.0,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       0.2,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       1.0,
+       0.3,
+       0.3
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       0.65,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     12.0,
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__Grumpjaw__B",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       30.0,
+       10.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       16.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       0.25,
+       0.05,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     40.0,
+     20.0,
+     -1.0,
+     7.0
+    ]
+   },
+   {
+    "ability": "Ability__Grumpjaw__C",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       50.0,
+       10.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       4.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       3.0,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       0.2,
+       -0.1,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       0.5,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     400.0,
+     150.0,
+     1.5,
+     -1.0,
+     70.0,
+     -10.0
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "Gwen",
+  "abilities": [
+   {
+    "ability": "Ability__Gwen__A",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       50.0,
+       5.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       10.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       0.3,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     60.0,
+     45.0,
+     -1.0,
+     7.0,
+     -0.5,
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__Gwen__B",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       60.0,
+       5.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       0.5,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       2.5,
+       0.3,
+       0.3,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       0.6,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     19.0,
+     -2.0,
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__Gwen__C",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       100.0,
+       -15.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       14.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       0.9,
+       0.3,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       18.0,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     90.0,
+     -15.0
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "Hero000",
+  "abilities": [
+   {
+    "ability": "Ability__Hero000__A",
+    "labels": [],
+    "prefix_floats": [
+     1.0
+    ]
+   },
+   {
+    "ability": "Ability__Hero000__B",
+    "labels": [],
+    "prefix_floats": [
+     1.0
+    ]
+   },
+   {
+    "ability": "Ability__Hero000__C",
+    "labels": [],
+    "prefix_floats": [
+     1.0
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "Hero009",
+  "abilities": [
+   {
+    "ability": "Ability__Krul__A",
+    "labels": [
+     {
+      "label": "Energy Cost",
+      "values": [
+       10.0,
+       -0.5,
+       -1.0
+      ]
+     },
+     {
+      "label": "Cooldown",
+      "values": [
+       80.0,
+       120.0,
+       0
+      ]
+     },
+     {
+      "label": "Barrier",
+      "values": [
+       2.0,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     1.4,
+     -1.0,
+     45.0,
+     5.0
+    ]
+   },
+   {
+    "ability": "Ability__Krul__B",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       45.0,
+       5.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       60.0,
+       60.0,
+       60.0
+      ]
+     },
+     {
+      "label": "Damage",
+      "values": [
+       30.0,
+       15.0,
+       10.0,
+       0.3
+      ]
+     },
+     {
+      "label": "Heal",
+      "values": [
+       30.0,
+       5.0,
+       10.0,
+       0.2
+      ]
+     }
+    ],
+    "prefix_floats": [
+     10.0,
+     -2.0
+    ]
+   },
+   {
+    "ability": "Ability__Krul__C",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       55.0,
+       15.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       250.0,
+       200.0,
+       0
+      ]
+     },
+     {
+      "label": "Damage",
+      "values": [
+       25.0,
+       25.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       1.6,
+       0.2,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       0.45,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       2.0,
+       1.0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     80.0,
+     -10.0
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "Hero010",
+  "abilities": [
+   {
+    "ability": "Ability__Skaarf__A",
+    "labels": [
+     {
+      "label": "Damage",
+      "values": [
+       6.0,
+       -0.5,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Cooldown",
+      "values": [
+       30.0,
+       5.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       14.5,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     75.0,
+     50.0,
+     1.1
+    ]
+   },
+   {
+    "ability": "Ability__Skaarf__B",
+    "labels": [
+     {
+      "label": "Damage",
+      "values": [
+       40.0,
+       30.0,
+       0,
+       0.5
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       9.0,
+       -0.5,
+       -1.0
+      ]
+     },
+     {
+      "label": "Cooldown",
+      "values": [
+       8.0,
+       0,
+       2.0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       5.0,
+       0,
+       2.0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     60.0,
+     45.0
+    ]
+   },
+   {
+    "ability": "Ability__Skaarf__C",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       100.0,
+       25.0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     300.0,
+     175.0,
+     1.5,
+     90.0,
+     -15.0
+    ]
+   },
+   {
+    "ability": "Ability__Skaarf__Talent_FlashFire",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       1.5,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     300.0,
+     175.0,
+     1.5,
+     90.0,
+     -15.0
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "Hero016",
+  "abilities": [
+   {
+    "ability": "Ability__Rona__A",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       8.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       0.5,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       1.9,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Radius",
+      "values": [
+       25.0,
+       0,
+       10.0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       0.8,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       0.4,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     12.0,
+     -0.5
+    ]
+   },
+   {
+    "ability": "Ability__Rona__B",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       5.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       5.0,
+       5.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Damage",
+      "values": [
+       0.01,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       0.15,
+       0.05,
+       0.05
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       1.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       0.29,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     14.0,
+     -2.0
+    ]
+   },
+   {
+    "ability": "Ability__Rona__C",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       1.9,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Radius",
+      "values": [
+       2.0,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "SlowStrength",
+      "values": [
+       50.0,
+       50.0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       50.0,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     100.0,
+     1.2,
+     1.7,
+     -1.0,
+     10.0
+    ]
+   },
+   {
+    "ability": "Ability__Rona__B_FollowUp",
+    "labels": [
+     {
+      "label": "Damage",
+      "values": [
+       3.0,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       0.25,
+       0.05,
+       0.05
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       20.0,
+       20.0,
+       40.0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     10.0,
+     10.0,
+     20.0
+    ]
+   },
+   {
+    "ability": "Ability__Rona__CancelWhirlwind",
+    "labels": [],
+    "prefix_floats": [
+     250.0,
+     100.0,
+     1.2,
+     1.7
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "Hero034",
+  "abilities": [
+   {
+    "ability": "Ability__Hero034__A",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       100.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       0.7,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     4.0
+    ]
+   },
+   {
+    "ability": "Ability__Hero034__B2",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       1.0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     5.0
+    ]
+   },
+   {
+    "ability": "Ability__Hero034__B2",
+    "labels": [],
+    "prefix_floats": [
+     1.0
+    ]
+   },
+   {
+    "ability": "Ability__Hero034__C",
+    "labels": [],
+    "prefix_floats": [
+     1.0
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "Hero049",
+  "abilities": [
+   {
+    "ability": "Ability__Hero049__A",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       1.0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     4.0
+    ]
+   },
+   {
+    "ability": "Ability__Hero049__C",
+    "labels": [],
+    "prefix_floats": [
+     1.0
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "Hero050",
+  "abilities": [
+   {
+    "ability": "Ability__Hero050__A",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       30.0,
+       10.0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     14.0,
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__Hero050__B",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       50.0,
+       10.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       8.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Damage",
+      "values": [
+       22.0,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     10.0,
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__Hero050__C",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       60.0,
+       10.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       10.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Damage",
+      "values": [
+       100.0,
+       75.0,
+       0,
+       0.5
+      ]
+     },
+     {
+      "label": "Damage",
+      "values": [
+       12.0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     60.0,
+     -10.0
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "Hero051",
+  "abilities": [
+   {
+    "ability": "Ability__Hero051__A",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       10.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       80.0,
+       50.0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     8.0,
+     -0.5,
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__Hero051__B",
+    "labels": [
+     {
+      "label": "Range",
+      "values": [
+       0.2,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     18.0,
+     -1.0,
+     -1.0,
+     5.0
+    ]
+   },
+   {
+    "ability": "Ability__Hero051__C",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       200.0,
+       100.0,
+       0
+      ]
+     },
+     {
+      "label": "Damage",
+      "values": [
+       8.0,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       15.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Damage",
+      "values": [
+       12.0,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       16.0,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     60.0,
+     -10.0
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "Hero052",
+  "abilities": [
+   {
+    "ability": "Ability__Hero052__B",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       50.0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     1.0
+    ]
+   },
+   {
+    "ability": "Ability__Hero052__C",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       10.0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": []
+   }
+  ]
+ },
+ {
+  "hero": "Hero056",
+  "abilities": [
+   {
+    "ability": "Ability__Hero056__A",
+    "labels": [],
+    "prefix_floats": [
+     1.0
+    ]
+   },
+   {
+    "ability": "Ability__Hero056__B",
+    "labels": [],
+    "prefix_floats": [
+     1.0
+    ]
+   },
+   {
+    "ability": "Ability__Hero056__C",
+    "labels": [],
+    "prefix_floats": [
+     1.0
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "Hero057",
+  "abilities": [
+   {
+    "ability": "Ability__Hero057__B_LeapOff",
+    "labels": [
+     {
+      "label": "Radius",
+      "values": [
+       100.0,
+       0.6,
+       0,
+       1.0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     0.5,
+     0.2,
+     4.0,
+     100.0,
+     0.6,
+     1.0
+    ]
+   },
+   {
+    "ability": "Ability__Hero057__C",
+    "labels": [
+     {
+      "label": "Radius",
+      "values": [
+       2.0,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": []
+   }
+  ]
+ },
+ {
+  "hero": "Hero062",
+  "abilities": [
+   {
+    "ability": "Ability__Hero062__A",
+    "labels": [],
+    "prefix_floats": [
+     1.0
+    ]
+   },
+   {
+    "ability": "Ability__Hero062__B",
+    "labels": [],
+    "prefix_floats": [
+     1.0
+    ]
+   },
+   {
+    "ability": "Ability__Hero062__C",
+    "labels": [],
+    "prefix_floats": [
+     1.0
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "Hero999",
+  "abilities": [
+   {
+    "ability": "Ability__Hero999__A",
+    "labels": [],
+    "prefix_floats": [
+     1.0
+    ]
+   },
+   {
+    "ability": "Ability__Hero999__B",
+    "labels": [],
+    "prefix_floats": [
+     1.0
+    ]
+   },
+   {
+    "ability": "Ability__Hero999__C",
+    "labels": [],
+    "prefix_floats": [
+     1.0
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "HeroPLU",
+  "abilities": [
+   {
+    "ability": "Ability__HeroPLU__A",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       -1.5,
+       0,
+       -0.5
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       0.45,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": []
+   },
+   {
+    "ability": "Ability__HeroPLU__B",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       6.0,
+       0,
+       2.0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       80.0,
+       50.0,
+       0,
+       1.8
+      ]
+     },
+     {
+      "label": "Damage",
+      "values": [
+       4.0,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     20.0
+    ]
+   },
+   {
+    "ability": "Ability__HeroPLU__C",
+    "labels": [],
+    "prefix_floats": [
+     1.0
+    ]
+   },
+   {
+    "ability": "Ability__HeroPLU__B_Overheat",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       10.0,
+       0,
+       3.0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       20.0,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": []
+   },
+   {
+    "ability": "Ability__HeroPLU__Kaboom",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       10.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       4.0,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       4.0,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Radius",
+      "values": [
+       300.0,
+       150.0,
+       0,
+       2.5
+      ]
+     },
+     {
+      "label": "Damage",
+      "values": [
+       80.0,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Radius",
+      "values": [
+       1.5,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": []
+   },
+   {
+    "ability": "Ability__HeroPLU__TossEngine",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       8.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       4.0,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Radius",
+      "values": [
+       600.0,
+       0,
+       0,
+       2.0
+      ]
+     },
+     {
+      "label": "Damage",
+      "values": [
+       2.0,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": []
+   },
+   {
+    "ability": "Ability__HeroPLU__C_Debris",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       10.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       1.0,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Damage",
+      "values": [
+       0.3,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "StunDuration",
+      "values": [
+       0.3,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Radius",
+      "values": [
+       20.0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     1.0
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "Idris",
+  "abilities": [
+   {
+    "ability": "Ability__Idris__A",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       70.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       0.3,
+       0,
+       0.2,
+       0
+      ]
+     },
+     {
+      "label": "Damage",
+      "values": [
+       4.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       0.1,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       7.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Damage",
+      "values": [
+       0.03,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     13.0,
+     -1.0,
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__Idris__B",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       30.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       10.0,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     8.5,
+     -0.5,
+     -1.5
+    ]
+   },
+   {
+    "ability": "Ability__Idris__C",
+    "labels": [
+     {
+      "label": "Energy Cost",
+      "values": [
+       4.0,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Radius",
+      "values": [
+       0.2,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       3.5,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       6.0,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       250.0,
+       175.0,
+       0,
+       1.5
+      ]
+     }
+    ],
+    "prefix_floats": [
+     -1.0,
+     110.0,
+     -20.0
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "Ishtar",
+  "abilities": [
+   {
+    "ability": "Ability__Ishtar__A",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       8.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       10.0,
+       0,
+       0,
+       0.3
+      ]
+     }
+    ],
+    "prefix_floats": [
+     15.0,
+     -1.0,
+     -2.0
+    ]
+   },
+   {
+    "ability": "Ability__Ishtar__B",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       0.25,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     -1706.5781,
+     40.0,
+     40.0,
+     40.0,
+     0.5,
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__Ishtar__C",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       8.0,
+       2.0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     -1706.5781,
+     50.0,
+     4.0,
+     0.2,
+     0.55,
+     -1.0,
+     85.0,
+     -10.0
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "Joule",
+  "abilities": [
+   {
+    "ability": "Ability__Joule__A",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       100.0,
+       15.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       0.7,
+       0.1,
+       0.4
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       0.3,
+       0.05,
+       0.1,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     150.0,
+     50.0,
+     1.0,
+     -1.0,
+     15.0,
+     -1.0,
+     -3.0
+    ]
+   },
+   {
+    "ability": "Ability__Joule__C",
+    "labels": [
+     {
+      "label": "Damage",
+      "values": [
+       80.0,
+       -10.0,
+       0
+      ]
+     },
+     {
+      "label": "Cooldown",
+      "values": [
+       100.0,
+       25.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       1.5,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     600.0,
+     300.0,
+     2.2,
+     100.0,
+     20.0
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "Karas",
+  "abilities": [
+   {
+    "ability": "Ability__Karas__A",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       7.0,
+       0.5,
+       1.0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       22.0,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       0.12,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     110.0,
+     30.0,
+     60.0,
+     1.2,
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__Karas__B",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       7.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       7.0,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     -1706.5781,
+     100.0,
+     20.0,
+     20.0,
+     0.85,
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__Karas__C",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       10.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       2.5,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       0.12,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     175.0,
+     25.0,
+     0.5,
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__Karas__A_Cancel",
+    "labels": [],
+    "prefix_floats": [
+     100.0
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "Kestrel",
+  "abilities": [
+   {
+    "ability": "Ability__Kestrel__A",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       30.0,
+       5.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       4.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Radius",
+      "values": [
+       3.0,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__Kestrel__B",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       100.0,
+       10.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       2.5,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Damage",
+      "values": [
+       0.5,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       1.0,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       4.0,
+       1.0,
+       0,
+       0.01
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       3.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "StunDuration",
+      "values": [
+       1.5,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     -1.0,
+     10.0,
+     -2.0
+    ]
+   },
+   {
+    "ability": "Ability__Kestrel__C",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       140.0,
+       15.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       0.7,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       0.8,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       1.0,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Radius",
+      "values": [
+       600.0,
+       200.0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       0.4,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     50.0,
+     -10.0
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "Koshka",
+  "abilities": [
+   {
+    "ability": "Ability__Koshka__A",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       30.0,
+       5.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       8.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       20.0,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     10.0,
+     30.0,
+     30.0,
+     0.8,
+     1.0,
+     -1.0,
+     6.0,
+     -0.5
+    ]
+   },
+   {
+    "ability": "Ability__Koshka__B",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       30.0,
+       10.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       3.9,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Radius",
+      "values": [
+       2.0,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       25.0,
+       20.0,
+       20.0,
+       0.3
+      ]
+     }
+    ],
+    "prefix_floats": [
+     40.0,
+     30.0,
+     30.0,
+     1.5,
+     0.3,
+     1.0,
+     -1.0,
+     6.0,
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__Koshka__C",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       120.0,
+       30.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       6.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       2.2,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     80.0,
+     -15.0
+    ]
+   },
+   {
+    "ability": "Ability__Koshka__Fakeout",
+    "labels": [
+     {
+      "label": "Energy Cost",
+      "values": [
+       20.0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": []
+   }
+  ]
+ },
+ {
+  "hero": "Lance",
+  "abilities": [
+   {
+    "ability": "Ability__Lance__A",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       30.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       0.7,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       1.6,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     11.0,
+     -1.0,
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__Lance__B",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       30.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       0.2,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Damage",
+      "values": [
+       4.2,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "StunDuration",
+      "values": [
+       1.6,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "StunDuration",
+      "values": [
+       4.4,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       7.0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     9.0,
+     -0.5
+    ]
+   },
+   {
+    "ability": "Ability__Lance__C",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       25.0,
+       -5.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       0.6,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       5.0,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     100.0,
+     75.0,
+     0.8,
+     0.3,
+     -1.0,
+     5.0,
+     -1.0
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "Lyra",
+  "abilities": [
+   {
+    "ability": "Ability__Lyra__A",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       10.0,
+       0,
+       2.0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       80.0,
+       20.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       0.2,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Radius",
+      "values": [
+       12.0,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       1.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Heal",
+      "values": [
+       0.15,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       0.3,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     14.0,
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__Lyra__A_Detonate",
+    "labels": [],
+    "prefix_floats": [
+     65.0,
+     45.0,
+     45.0,
+     0.5
+    ]
+   },
+   {
+    "ability": "Ability__Lyra__B",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       60.0,
+       10.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       0.4,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Radius",
+      "values": [
+       3.0,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       0.3,
+       0,
+       0.2
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       2.5,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     80.0,
+     80.0,
+     0.3,
+     -1.0,
+     18.0,
+     -1.0,
+     -2.0
+    ]
+   },
+   {
+    "ability": "Ability__Lyra__C",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       150.0,
+       25.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       10.0,
+       10.0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       0.3,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       1.2,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Radius",
+      "values": [
+       4.5,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Cooldown",
+      "values": [
+       1.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       0.5,
+       0.5,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     90.0,
+     -10.0
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "Maaya",
+  "abilities": [
+   {
+    "ability": "Ability__Maaya__A",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       60.0,
+       20.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       15.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       60.0,
+       40.0,
+       0,
+       0.65
+      ]
+     }
+    ],
+    "prefix_floats": [
+     55.0,
+     40.0,
+     40.0,
+     1.1,
+     -1.0,
+     6.0,
+     -0.5
+    ]
+   },
+   {
+    "ability": "Ability__Maaya__B",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       60.0,
+       20.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       0.5,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     40.0,
+     35.0,
+     35.0,
+     0.8,
+     -1.0,
+     6.0,
+     -0.5
+    ]
+   },
+   {
+    "ability": "Ability__Maaya__C",
+    "labels": [],
+    "prefix_floats": [
+     1.0
+    ]
+   },
+   {
+    "ability": "Ability__Maaya__C1",
+    "labels": [],
+    "prefix_floats": [
+     1.0
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "Malene",
+  "abilities": [
+   {
+    "ability": "Ability__Malene__A2",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       40.0,
+       10.0,
+       -45.0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       9.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       10.0,
+       -0.5,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Cooldown",
+      "values": [
+       40.0,
+       10.0,
+       -45.0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       853.125
+      ]
+     }
+    ],
+    "prefix_floats": [
+     16.0,
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__Malene__A2",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       40.0,
+       10.0,
+       -45.0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       8.5,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     10.0,
+     -0.5
+    ]
+   },
+   {
+    "ability": "Ability__Malene__B2",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       60.0,
+       10.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       3.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       75.0,
+       45.0,
+       45.0
+      ]
+     },
+     {
+      "label": "Barrier",
+      "values": [
+       0.8,
+       0.2,
+       0.2,
+       0
+      ]
+     },
+     {
+      "label": "Cooldown",
+      "values": [
+       80.0,
+       10.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       0.3,
+       0.05,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     12.0
+    ]
+   },
+   {
+    "ability": "Ability__Malene__B2",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       80.0,
+       10.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       10.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       1.5,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     20.0,
+     -1.0,
+     -2.0
+    ]
+   },
+   {
+    "ability": "Ability__Malene__C1",
+    "labels": [
+     {
+      "label": "Energy Cost",
+      "values": [
+       6.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       30.0,
+       30.0,
+       0
+      ]
+     },
+     {
+      "label": "Damage",
+      "values": [
+       0.25,
+       0.05,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     6.0,
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__Malene__C2",
+    "labels": [
+     {
+      "label": "Energy Cost",
+      "values": [
+       6.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       0.25,
+       0.05,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     70.0,
+     6.0,
+     0.5,
+     1.0,
+     -1.0,
+     6.0,
+     -1.0
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "Miho",
+  "abilities": [
+   {
+    "ability": "Ability__Miho__A",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       9.0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     -1706.5781,
+     30.0,
+     20.0,
+     20.0,
+     1.0,
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__Miho__B",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       1.5,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     -1706.5781,
+     35.0,
+     35.0,
+     -1.0,
+     12.0,
+     -1.0,
+     -3.0
+    ]
+   },
+   {
+    "ability": "Ability__Miho__C",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       25.0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     -1706.5781,
+     300.0,
+     150.0,
+     1.1,
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__Miho__B_Slash",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       9.0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     -1706.5781,
+     300.0,
+     150.0,
+     1.1,
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__Miho__B_CancelStance",
+    "labels": [],
+    "prefix_floats": [
+     -1706.5781,
+     300.0,
+     150.0,
+     1.1,
+     -1.0
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "Ozo",
+  "abilities": [
+   {
+    "ability": "Ability__Ozo__A1",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       50.0,
+       5.0,
+       5.0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       20.0,
+       20.0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     25.0,
+     10.0,
+     0.75,
+     0.4,
+     1.0,
+     -1.0,
+     8.0,
+     -0.5,
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__Ozo__B",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       100.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       0.8,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       0.2,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       2.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Radius",
+      "values": [
+       3.9,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Radius",
+      "values": [
+       60.0,
+       60.0,
+       0
+      ]
+     },
+     {
+      "label": "Damage",
+      "values": [
+       80.0,
+       80.0,
+       0,
+       0.7
+      ]
+     },
+     {
+      "label": "Damage",
+      "values": [
+       20.0,
+       20.0,
+       0
+      ]
+     },
+     {
+      "label": "SlowDuration",
+      "values": [
+       3.0,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       2.5,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     10.0,
+     -0.5,
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__Ozo__C",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       120.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       0.8,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       1.0,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       20.0,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "StunDuration",
+      "values": [
+       0.5,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       2.5,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     70.0,
+     -20.0
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "Petal",
+  "abilities": [
+   {
+    "ability": "Ability__Petal__A",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       40.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       100.0,
+       80.0,
+       80.0
+      ]
+     },
+     {
+      "label": "Damage",
+      "values": [
+       50.0,
+       30.0,
+       30.0,
+       0.15
+      ]
+     },
+     {
+      "label": "Heal",
+      "values": [
+       75.0,
+       50.0,
+       0
+      ]
+     },
+     {
+      "label": "Damage",
+      "values": [
+       12.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Radius",
+      "values": [
+       1.2,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       1.0,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       1.0,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       1.9,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Radius",
+      "values": [
+       18.0,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     2.0
+    ]
+   },
+   {
+    "ability": "Ability__Petal__B",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       80.0,
+       5.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       6.5,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       2.0,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       0.15,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     15.0,
+     -0.5,
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__Petal__C",
+    "labels": [
+     {
+      "label": "Damage",
+      "values": [
+       0.4,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Cooldown",
+      "values": [
+       30.0,
+       -5.0,
+       0
+      ]
+     },
+     {
+      "label": "Cooldown",
+      "values": [
+       40.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       0.3,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Heal",
+      "values": [
+       5.0,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Radius",
+      "values": [
+       5.0,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     180.0,
+     60.0
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "Phinn",
+  "abilities": [
+   {
+    "ability": "Ability__Phinn__A",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       40.0,
+       5.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       0.8,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     200.0,
+     100.0,
+     1.7,
+     -1.0,
+     10.0,
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__Phinn__B",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       40.0,
+       5.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       0.8,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       100.0,
+       25.0,
+       25.0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     50.0,
+     1.2,
+     -1.0,
+     10.0,
+     -0.5
+    ]
+   },
+   {
+    "ability": "Ability__Phinn__C",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       60.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       0.9,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     100.0,
+     200.0,
+     1.5,
+     -1.0,
+     90.0,
+     -15.0
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "Reim",
+  "abilities": [
+   {
+    "ability": "Ability__Reim__A",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       30.0,
+       5.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       6.0,
+       0,
+       2.0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       0.3,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     80.0,
+     60.0,
+     1.6,
+     -1.0,
+     4.0,
+     -0.5
+    ]
+   },
+   {
+    "ability": "Ability__Reim__B",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       60.0,
+       5.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       4.5,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       1.0,
+       0,
+       0.5,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     60.0,
+     40.0,
+     0.6,
+     -1.0,
+     12.0,
+     -0.5
+    ]
+   },
+   {
+    "ability": "Ability__Reim__C",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       100.0,
+       25.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       0.5,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       2.0,
+       1.0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       3.5,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Radius",
+      "values": [
+       0.8,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Radius",
+      "values": [
+       0.9,
+       0.3,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     1.8,
+     -1.0,
+     90.0,
+     -15.0
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "Ringo",
+  "abilities": [
+   {
+    "ability": "Ability__Ringo__A",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       40.0,
+       5.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       8.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       0.3,
+       0.05,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "SlowStrength",
+      "values": [
+       1.5,
+       0,
+       1.0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     80.0,
+     45.0,
+     90.0,
+     1.25,
+     -1.0,
+     9.0,
+     -0.5
+    ]
+   },
+   {
+    "ability": "Ability__Ringo__B",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       40.0,
+       5.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       4.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       0.3,
+       0.1,
+       0.1
+      ]
+     }
+    ],
+    "prefix_floats": [
+     8.0
+    ]
+   },
+   {
+    "ability": "Ability__Ringo__C",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       100.0,
+       15.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       13.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       3.5,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Radius",
+      "values": [
+       1.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       3.0,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     90.0,
+     -10.0
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "SAW",
+  "abilities": [
+   {
+    "ability": "Ability__SAW__A",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       60.0,
+       5.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       2.2,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       2.0,
+       0,
+       0,
+       0.0025
+      ]
+     }
+    ],
+    "prefix_floats": [
+     0.2,
+     0.2,
+     300.0,
+     13.0,
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__SAW__B",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       40.0,
+       10.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       140.0,
+       35.0,
+       35.0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       6.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "SlowDuration",
+      "values": [
+       0.25,
+       0.05,
+       0.15,
+       0
+      ]
+     },
+     {
+      "label": "SlowStrength",
+      "values": [
+       0.5,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     15.0,
+     -2.0
+    ]
+   },
+   {
+    "ability": "Ability__SAW__C",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       25.0,
+       -5.0,
+       0
+      ]
+     },
+     {
+      "label": "Cooldown",
+      "values": [
+       40.0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     3.0,
+     1.0,
+     2.0
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "Samuel",
+  "abilities": [
+   {
+    "ability": "Ability__Samuel__A_Empowered",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       40.0,
+       5.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       10.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       1.2,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     75.0,
+     30.0,
+     30.0,
+     1.0,
+     -1.0,
+     4.0,
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__Samuel__A_Empowered",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       50.0,
+       10.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       12.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       60.0,
+       30.0,
+       30.0,
+       0.9
+      ]
+     },
+     {
+      "label": "Damage",
+      "values": [
+       75.0,
+       30.0,
+       30.0,
+       1.0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     1.0
+    ]
+   },
+   {
+    "ability": "Ability__Samuel__B",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       120.0,
+       40.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       14.0,
+       4.0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       0.4,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Radius",
+      "values": [
+       20.0,
+       10.0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     26.0
+    ]
+   },
+   {
+    "ability": "Ability__Samuel__C",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       100.0,
+       30.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       0.5,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Cast Time",
+      "values": [
+       1.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Radius",
+      "values": [
+       2.0,
+       0.5,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       0.5,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     200.0,
+     125.0,
+     1.0,
+     -1.0,
+     90.0,
+     -15.0
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "Sayoc",
+  "abilities": [
+   {
+    "ability": "Ability__Taka__A",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       55.0,
+       0,
+       -55.0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       3.5,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       0.6,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     80.0,
+     40.0,
+     1.4,
+     -1.0,
+     9.0,
+     -1.5
+    ]
+   },
+   {
+    "ability": "Ability__Taka__B",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       40.0,
+       10.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       4.0,
+       0.5,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       1.7,
+       0.1,
+       0.5,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     12.0,
+     -2.0
+    ]
+   },
+   {
+    "ability": "Ability__Taka__C_DoT",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       80.0,
+       20.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       8.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       1.0,
+       1.0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     20.0,
+     -2.5
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "Shin",
+  "abilities": [
+   {
+    "ability": "Ability__Shin__A",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       60.0,
+       5.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       7.0,
+       0,
+       1.0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       150.0,
+       42.0,
+       42.0,
+       1.5
+      ]
+     },
+     {
+      "label": "Damage",
+      "values": [
+       8.0,
+       0,
+       1.0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     110.0,
+     40.0,
+     30.0,
+     1.23,
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__Shin__B",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       60.0,
+       5.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       6.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       0.3,
+       0.025,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Damage",
+      "values": [
+       0.7,
+       0,
+       0.3
+      ]
+     }
+    ],
+    "prefix_floats": [
+     80.0,
+     30.0,
+     1.0,
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__Shin__C",
+    "labels": [
+     {
+      "label": "Damage",
+      "values": [
+       900.0,
+       150.0,
+       0,
+       1.2
+      ]
+     }
+    ],
+    "prefix_floats": [
+     200.0,
+     50.0,
+     1.0,
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__Shin__A1",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       60.0,
+       10.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       8.0,
+       0,
+       1.0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     150.0,
+     42.0,
+     42.0,
+     1.5,
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__Shin__B1",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       60.0,
+       5.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       6.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       0.7,
+       0,
+       0.3,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     100.0,
+     33.0,
+     1.5,
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__Shin__C1",
+    "labels": [],
+    "prefix_floats": [
+     300.0,
+     100.0,
+     1.8,
+     -1.0,
+     1.0
+    ]
+   },
+   {
+    "ability": "Ability__Shin__C2",
+    "labels": [],
+    "prefix_floats": [
+     900.0,
+     150.0,
+     1.2,
+     -1.0
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "Skye",
+  "abilities": [
+   {
+    "ability": "Ability__Skye__A",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       40.0,
+       10.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       140.0,
+       40.0,
+       40.0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       3.0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     6.0,
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__Skye__A_Cancel",
+    "labels": [],
+    "prefix_floats": [
+     140.0,
+     40.0,
+     40.0,
+     1.75,
+     1.0
+    ]
+   },
+   {
+    "ability": "Ability__Skye__B",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       70.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       18.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Radius",
+      "values": [
+       0.2,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     90.0,
+     60.0,
+     1.0,
+     -1.0,
+     16.0,
+     -2.0,
+     -2.0
+    ]
+   },
+   {
+    "ability": "Ability__Skye__C",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       70.0,
+       20.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       2.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       1.3,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       0.5,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     30.0,
+     -6.0
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "Varya",
+  "abilities": [
+   {
+    "ability": "Ability__Varya__AChain",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       475.0,
+       0,
+       -100.0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       12.0,
+       0,
+       2.0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       1.1,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     7.0,
+     -0.5,
+     -0.5
+    ]
+   },
+   {
+    "ability": "Ability__Varya__B",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       200.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       0.05,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     -1.0,
+     24.0,
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__Varya__B_Move",
+    "labels": [],
+    "prefix_floats": [
+     4.5,
+     2.0
+    ]
+   },
+   {
+    "ability": "Ability__Varya__B_Move_Default",
+    "labels": [],
+    "prefix_floats": [
+     4.5,
+     2.0
+    ]
+   },
+   {
+    "ability": "Ability__Varya__B_Move_Charged",
+    "labels": [],
+    "prefix_floats": [
+     4.5,
+     2.0
+    ]
+   },
+   {
+    "ability": "Ability__Varya__C",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       300.0,
+       150.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       120.0,
+       60.0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     90.0,
+     -15.0
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "Viola",
+  "abilities": [
+   {
+    "ability": "Ability__Viola__A",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       11.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       50.0,
+       35.0,
+       35.0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     4.0,
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__Viola__B",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       11.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       0.25,
+       0.05,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     -1706.5781,
+     60.0,
+     40.0,
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__Viola__C0",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       5.0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     -1706.5781,
+     150.0,
+     100.0,
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__Viola__C",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       40.0,
+       10.0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     -1706.5781,
+     150.0,
+     100.0,
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__Viola__C2",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       40.0,
+       10.0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     18.0,
+     -3.0
+    ]
+   },
+   {
+    "ability": "Ability__Viola__C3",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       40.0,
+       10.0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     22.0,
+     -4.0
+    ]
+   },
+   {
+    "ability": "Ability__Viola__C4",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       40.0,
+       10.0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     22.0,
+     -4.0
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "Vox",
+  "abilities": [
+   {
+    "ability": "Ability__Vox__A",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       40.0,
+       5.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       0.5,
+       0.1,
+       0.1
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       0.1,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     7.0,
+     -0.5,
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__Vox__B",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       60.0,
+       10.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       15.0,
+       15.0,
+       15.0
+      ]
+     },
+     {
+      "label": "Damage",
+      "values": [
+       0.15,
+       0.02,
+       0.02
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       10.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Radius",
+      "values": [
+       1.2,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       2.0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     8.0,
+     -2.0
+    ]
+   },
+   {
+    "ability": "Ability__Vox__C",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       100.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       200.0,
+       150.0,
+       0
+      ]
+     },
+     {
+      "label": "Damage",
+      "values": [
+       0.6,
+       0.2,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       1.0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     100.0,
+     75.0,
+     0.6,
+     -1.0,
+     70.0,
+     -10.0
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "Warhawk",
+  "abilities": [
+   {
+    "ability": "Ability__Warhawk__A",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       9.0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     -1706.5781,
+     95.0,
+     50.0,
+     50.0,
+     1.25,
+     0.8,
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__Warhawk__B",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       9.0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     -1706.5781,
+     150.0,
+     75.0,
+     75.0,
+     0.4,
+     -1.0,
+     20.0,
+     -1.0,
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__Warhawk__C",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       18.0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     -1706.5781,
+     150.0,
+     50.0,
+     2.0,
+     -1.0
+    ]
+   },
+   {
+    "ability": "Ability__Warhawk__B_Detonate",
+    "labels": [],
+    "prefix_floats": [
+     -1706.5781,
+     150.0,
+     100.0,
+     75.0,
+     0.4,
+     -1.0,
+     3.0
+    ]
+   },
+   {
+    "ability": "Ability__Warhawk__C_Aim",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       18.0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     -1706.5781,
+     150.0,
+     50.0,
+     2.0,
+     -1.0
+    ]
+   }
+  ]
+ },
+ {
+  "hero": "Ylva",
+  "abilities": [
+   {
+    "ability": "Ability__Ylva__A",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       25.0,
+       5.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       80.0,
+       40.0,
+       0
+      ]
+     },
+     {
+      "label": "Damage",
+      "values": [
+       1.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "StunDuration",
+      "values": [
+       1.6,
+       0,
+       -0.4,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       0.3,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     8.0,
+     -0.5
+    ]
+   },
+   {
+    "ability": "Ability__Ylva__A_Cancel",
+    "labels": [
+     {
+      "label": "Damage",
+      "values": [
+       1.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "StunDuration",
+      "values": [
+       1.6,
+       0,
+       -0.4,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       0.3,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     60.0,
+     60.0,
+     60.0,
+     1.0
+    ]
+   },
+   {
+    "ability": "Ability__Ylva__B",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       25.0,
+       5.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       5.5,
+       0,
+       2.0
+      ]
+     },
+     {
+      "label": "Range",
+      "values": [
+       0.3,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       0.4,
+       0.05,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     10.0,
+     -0.5
+    ]
+   },
+   {
+    "ability": "Ability__Ylva__C",
+    "labels": [
+     {
+      "label": "Cooldown",
+      "values": [
+       50.0,
+       10.0,
+       0
+      ]
+     },
+     {
+      "label": "Energy Cost",
+      "values": [
+       2.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       1.0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       6.0,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Radius",
+      "values": [
+       0.7,
+       0,
+       0,
+       0
+      ]
+     },
+     {
+      "label": "Duration",
+      "values": [
+       20.0,
+       0,
+       0,
+       0
+      ]
+     }
+    ],
+    "prefix_floats": [
+     25.0,
+     -5.0
+    ]
+   }
+  ]
+ }
+]

@@ -592,22 +592,16 @@ async fn builtin_opcode_registry_lists_the_full_canonical_catalog_without_data()
 }
 
 #[tokio::test]
-#[ignore = "requires HALCYON_DELIVERY and HALCYON_DATA_EXTRA operator fixtures"]
 async fn content_catalog_queries_the_complete_operator_supplement() {
-    let base = std::env::var_os("HALCYON_DELIVERY").unwrap();
-    let extra = std::path::PathBuf::from(std::env::var_os("HALCYON_DATA_EXTRA").unwrap());
-    let data = Arc::new(halcyon_data::GameData::load_with_extra(base, Some(&extra)).unwrap());
+    let data = Arc::clone(halcyon_data::GameData::builtin());
     let (app, _) = service_with_data(Some(data.clone()));
     let session = content_admin_cookie(&app).await;
     let session = Some(session.as_str());
     let (status, installed) = content_get(&app, "/content", session).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(installed["installed"], true);
-    assert_eq!(installed["rulesContentDigest"], data.content_digest);
-    assert_eq!(
-        installed["referenceDigest"],
-        data.references().unwrap().digest
-    );
+    assert_eq!(installed["rulesContentDigest"], halcyon_data::RULES_VERSION);
+    assert_eq!(installed["referenceDigest"], halcyon_data::RULES_VERSION);
     let expected = [
         "opcode-registry",
         "heroes",
@@ -711,7 +705,6 @@ async fn content_catalog_queries_the_complete_operator_supplement() {
     for row in entries {
         let mesh = row["data"].as_object().unwrap();
         assert_eq!(mesh["source_path"], row["key"]);
-        assert_eq!(mesh["sha256"].as_str().unwrap().len(), 64);
         assert!(mesh["detour_header"]["tile_count"].as_u64().unwrap() > 0);
         assert!(mesh["size_bytes"].as_u64().unwrap() > 0);
         assert!(mesh.keys().all(|key| {
@@ -719,7 +712,6 @@ async fn content_catalog_queries_the_complete_operator_supplement() {
                 "source_path",
                 "obb_md5",
                 "file",
-                "sha256",
                 "detour_header",
                 "size_bytes",
             ]

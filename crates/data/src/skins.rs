@@ -1,12 +1,10 @@
 use crate::GameData;
-use halcyon_types::{DRAFT_CATALOG_ENTRY_TAG, skin_hash};
+use halcyon_types::skin_hash;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     io,
-    path::Path,
 };
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -166,12 +164,15 @@ fn validate_and_normalize_hash(name: &str, numeric: &mut u32, hex: &mut String) 
 pub(crate) struct SkinIndex(BTreeMap<String, Choices>, Catalog);
 
 impl SkinIndex {
-    pub(crate) fn load(
-        dir: &Path,
-        hash: &mut Sha256,
+    pub(crate) fn load_builtin(draft: &mut Option<crate::DraftCatalog>) -> io::Result<Self> {
+        Self::from_bytes(crate::assets::HEROES_AND_SKINS, draft)
+    }
+
+    pub(crate) fn from_bytes(
+        bytes: &[u8],
         draft: &mut Option<crate::DraftCatalog>,
     ) -> io::Result<Self> {
-        let catalog: Catalog = crate::read(dir, "heroes_and_skins.json", hash)?;
+        let catalog: Catalog = crate::parse_json(bytes, "extra/heroes_and_skins.json")?;
         if draft.is_none() {
             // A public default skin identifies a selectable hero. Optional skins
             // have a separate advertisement contract in the original draft.
@@ -186,9 +187,6 @@ impl SkinIndex {
                 if hero.entity_type_id.is_some() && defaults.contains(hero.default_skin.as_str()) {
                     let entry = format!("*{}*", hero.hero_id);
                     crate::validate_name(&entry)?;
-                    hash.update(DRAFT_CATALOG_ENTRY_TAG.to_be_bytes());
-                    hash.update([entry.len() as u8]);
-                    hash.update(entry.as_bytes());
                     fallback.heroes.push(hero.hero_id.clone());
                 }
             }
@@ -312,11 +310,11 @@ impl SkinIndex {
 
 impl GameData {
     pub fn cosmetics(&self) -> Option<&Catalog> {
-        self.extra.skins.as_ref().map(|index| &index.1)
+        self.skins.as_ref().map(|index| &index.1)
     }
     /// Resolves a selection against the optional attached ownership and advertised draft catalog.
     pub fn indexed_skin(&self, hero: &str, requested: Option<u32>) -> Option<u32> {
-        self.extra.skins.as_ref()?.select(hero, requested)
+        self.skins.as_ref()?.select(hero, requested)
     }
 }
 
@@ -495,15 +493,10 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the CE supplement and the independent original draft announcement"]
     fn standalone_supplement_advertises_exactly_the_original_playable_heroes() {
-        let delivery = std::path::PathBuf::from(std::env::var_os("HALCYON_DELIVERY").unwrap());
-        let extra = std::path::PathBuf::from(std::env::var_os("HALCYON_DATA_EXTRA").unwrap());
-        let reference = crate::read_catalog(&delivery, &mut Sha256::new())
-            .unwrap()
-            .unwrap();
+        let reference = crate::parse_catalog(crate::assets::CATALOG).unwrap();
         let mut draft = None;
-        let index = SkinIndex::load(&extra, &mut Sha256::new(), &mut draft).unwrap();
+        let index = SkinIndex::load_builtin(&mut draft).unwrap();
         let draft = draft.unwrap();
         assert_eq!(draft.heroes.len(), 57);
         assert_eq!(
@@ -515,15 +508,12 @@ mod tests {
             assert_eq!(index.select(hero, None), Some(default_skin_hash(hero)));
         }
         let mut explicit = Some(crate::DraftCatalog::default());
-        SkinIndex::load(&extra, &mut Sha256::new(), &mut explicit).unwrap();
+        SkinIndex::load_builtin(&mut explicit).unwrap();
         assert!(explicit.unwrap().heroes.is_empty());
     }
     #[test]
-    #[ignore = "requires delivery and skin supplement files"]
     fn loaded_catalog_accepts_advertised_legacy_hero_skin() {
-        let base = std::env::var_os("HALCYON_DELIVERY").unwrap();
-        let extra = std::env::var_os("HALCYON_DATA_EXTRA").unwrap();
-        let d = GameData::load_with_extra(base, Some(Path::new(&extra))).unwrap();
+        let d = GameData::builtin();
         assert_eq!(d.hero_names.len(), 57);
         assert_eq!(d.skin_names.len(), 218);
         for hero in &d.hero_names {

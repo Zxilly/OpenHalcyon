@@ -150,7 +150,7 @@ impl Definition {
 
 impl Catalog {
     pub(crate) fn add_supplement(&mut self, data: &halcyon_data::GameData) {
-        for talent in data.extra.combat_content().talents() {
+        for talent in data.combat_content().talents() {
             let (Some(id), Some(hero)) = (&talent.official_id, &talent.hero) else {
                 continue;
             };

@@ -1,21 +1,18 @@
 use crate::host::manager::Rooms;
 use halcyon_protocol::{Message, Opcode};
 use halcyon_types::{MatchHost, Reservation};
-use std::{path::Path, sync::Arc};
+use std::sync::Arc;
 use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 
 #[tokio::test]
-#[ignore = "requires HALCYON_DELIVERY"]
 async fn aral_reroll_needs_an_unlocked_authenticated_seat_and_is_once_per_draft() {
-    let data =
-        halcyon_data::GameData::load(Path::new(&std::env::var_os("HALCYON_DELIVERY").unwrap()))
-            .unwrap();
+    let data = Arc::clone(halcyon_data::GameData::builtin());
     let rooms = Rooms::new(
         "127.0.0.1".parse().unwrap(),
         "127.0.0.1".into(),
         2,
-        Some(Arc::new(data)),
+        Some(data),
     );
     for enabled in [false, true] {
         rooms.set_free_aral_reroll(enabled);

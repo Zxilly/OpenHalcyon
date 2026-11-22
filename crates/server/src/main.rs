@@ -32,13 +32,8 @@ enum Action {
         #[arg(long)]
         trace: PathBuf,
     },
-    /// Validate a local delivery and parse every installed navigation mesh offline.
-    CheckData {
-        #[arg(long)]
-        data_dir: PathBuf,
-        #[arg(long)]
-        data_extra_dir: Option<PathBuf>,
-    },
+    /// Validate the built-in game data and parse every installed navigation mesh offline.
+    CheckData,
     /// Inspect or change the voting membership of a trusted pool.
     Pool {
         #[arg(long, default_value = "runtime/server.toml")]
@@ -73,12 +68,9 @@ async fn main() -> Result<()> {
         Action::Serve { config } => {
             application::serve(Config::read(&config)?, tokio::signal::ctrl_c()).await
         }
-        Action::CheckData {
-            data_dir,
-            data_extra_dir,
-        } => {
-            let data = GameData::load_with_extra(data_dir, data_extra_dir.as_deref())?;
-            let report = data_check::inspect(&data)?;
+        Action::CheckData => {
+            let data = GameData::builtin();
+            let report = data_check::inspect(data)?;
             println!("{}", serde_json::to_string_pretty(&report)?);
             Ok(())
         }

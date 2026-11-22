@@ -120,17 +120,14 @@ mod tests {
     use crate::World;
     use crate::ecs::score::DamageSchool;
     #[test]
-    #[ignore = "requires the local base delivery and supplemental map assets"]
     fn solo_camps_match_transformed_placements_and_award_once() {
-        let base = std::env::var_os("HALCYON_DELIVERY").unwrap();
-        let extra = std::path::PathBuf::from(std::env::var_os("HALCYON_DATA_EXTRA").unwrap());
-        let data = GameData::load_with_extra(base, Some(&extra)).unwrap();
-        let mut world = World::from_data(0, 2, &data).unwrap();
+        let data = GameData::builtin();
+        let mut world = World::from_data(0, 2, data).unwrap();
         world.use_solo_mid_lane().unwrap();
         world
             .install_native_navigation(data.native_maps().unwrap())
             .unwrap();
-        world.install_native_camps(&data).unwrap();
+        world.install_native_camps(data).unwrap();
         let mut events = Vec::new();
         world.tick = FIRST_APPEARANCE - 1;
         world.spawn_native_camps(&mut events);

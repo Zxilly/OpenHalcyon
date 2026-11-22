@@ -1,6 +1,5 @@
 use std::collections::BTreeSet;
 use std::num::NonZeroU8;
-use std::path::Path;
 
 use halcyon_data::GameData;
 
@@ -590,17 +589,14 @@ fn key_hero_kits_and_recasts_and_perks_behave_as_designed() {
 }
 
 #[test]
-#[ignore = "requires local delivery and extra game data assets"]
 fn live_data_validates_all_30_batch_a_heroes_and_all_189_talents() {
-    let base = std::env::var_os("HALCYON_DELIVERY").expect("HALCYON_DELIVERY");
-    let extra = std::env::var_os("HALCYON_DATA_EXTRA").expect("HALCYON_DATA_EXTRA");
-    let data = GameData::load_with_extra(base, Some(Path::new(&extra))).unwrap();
+    let data = GameData::builtin();
 
     // 1. Validate HeroKitBook covers all 61 data heroes & all 30 Batch A heroes from abilities.json.
-    let book = HeroKitBook::load(&data)
+    let book = HeroKitBook::load(data)
         .unwrap()
         .expect("HeroKitBook loaded");
-    assert_eq!(data.extra.combat_content().heroes().count(), 61);
+    assert_eq!(data.combat_content().heroes().count(), 61);
     for spec in all_specs() {
         let loaded = book.heroes.get(spec.hero_id).unwrap_or_else(|| {
             panic!(
@@ -619,7 +615,7 @@ fn live_data_validates_all_30_batch_a_heroes_and_all_189_talents() {
     }
 
     // 2. Validate ALL 189 talents from talents_full.json match ALL_TALENTS.
-    let loaded_talents = load_talents_from_data(&data);
+    let loaded_talents = load_talents_from_data(data);
     assert_eq!(loaded_talents.len(), 189);
     for t in ALL_TALENTS {
         assert!(
@@ -630,26 +626,26 @@ fn live_data_validates_all_30_batch_a_heroes_and_all_189_talents() {
     }
 
     // 3. Validate set_named_talent applies & cleanly restores baseline state_digest().
-    let mut w = World::from_data(77, 6, &data).unwrap();
+    let mut w = World::from_data(77, 6, data).unwrap();
     w.use_six_human_roster().unwrap();
     w.use_aral_lane().unwrap();
-    w.select_hero(0, "Caine", &data).unwrap();
+    w.select_hero(0, "Caine", data).unwrap();
     let baseline = w.state_digest();
     let lvl = NonZeroU8::new(5).unwrap();
-    w.set_named_talent(1, Some(("Talent_Caine_TalentA", lvl)), &data)
+    w.set_named_talent(1, Some(("Talent_Caine_TalentA", lvl)), data)
         .unwrap();
     assert_ne!(w.state_digest(), baseline);
-    w.set_named_talent(1, Some(("Talent_BonusAttackSpeed", lvl)), &data)
+    w.set_named_talent(1, Some(("Talent_BonusAttackSpeed", lvl)), data)
         .unwrap();
     assert!(
-        w.set_named_talent(1, Some(("Talent_Amael_TalentA", lvl)), &data)
+        w.set_named_talent(1, Some(("Talent_Amael_TalentA", lvl)), data)
             .is_err()
     );
     assert!(
-        w.set_named_talent(1, Some(("Talent_NonExistent_Xyz", lvl)), &data)
+        w.set_named_talent(1, Some(("Talent_NonExistent_Xyz", lvl)), data)
             .is_err()
     );
-    w.set_named_talent(1, None, &data).unwrap();
+    w.set_named_talent(1, None, data).unwrap();
     assert_eq!(w.state_digest(), baseline);
 
     // 4. Validate builtin() parity doesn't panic and select_hero works on live Batch A heroes.

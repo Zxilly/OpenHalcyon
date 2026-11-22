@@ -1,0 +1,8480 @@
+[
+ {
+  "obb_relpath": "68/68AD72473B823E0D89F609736F585E10",
+  "md5": "68AD72473B823E0D89F609736F585E10",
+  "names": [
+   "5v5PlayMenu"
+  ],
+  "v7_size": 11784,
+  "ptch_count": 646
+ },
+ {
+  "obb_relpath": "98/98964ED99E473D59509703F56E649FFB",
+  "md5": "98964ED99E473D59509703F56E649FFB",
+  "names": [
+   "5v5_BaseShop"
+  ],
+  "v7_size": 1128,
+  "ptch_count": 46
+ },
+ {
+  "obb_relpath": "1E/1EB89AE5015C2D8F6380FF921A1466CF",
+  "md5": "1EB89AE5015C2D8F6380FF921A1466CF",
+  "names": [
+   "5v5_BigBear"
+  ],
+  "v7_size": 3336,
+  "ptch_count": 114
+ },
+ {
+  "obb_relpath": "4C/4C77162D210E8C6A91B2085E71FB0A42",
+  "md5": "4C77162D210E8C6A91B2085E71FB0A42",
+  "names": [
+   "5v5_Blackclaw_Captured"
+  ],
+  "v7_size": 6168,
+  "ptch_count": 218
+ },
+ {
+  "obb_relpath": "82/82425D0272163BEE7CDC3E2C202AFE80",
+  "md5": "82425D0272163BEE7CDC3E2C202AFE80",
+  "names": [
+   "5v5_Blackclaw_Uncaptured"
+  ],
+  "v7_size": 5464,
+  "ptch_count": 188
+ },
+ {
+  "obb_relpath": "2C/2CBAEA9112C6C5794881DE5EF1EC49C6",
+  "md5": "2CBAEA9112C6C5794881DE5EF1EC49C6",
+  "names": [
+   "5v5_BossMarker"
+  ],
+  "v7_size": 1320,
+  "ptch_count": 52
+ },
+ {
+  "obb_relpath": "7A/7A4C51B6C3C621F294DDB6D34B5F5F02",
+  "md5": "7A4C51B6C3C621F294DDB6D34B5F5F02",
+  "names": [
+   "5v5_CrystalTreant"
+  ],
+  "v7_size": 4792,
+  "ptch_count": 167
+ },
+ {
+  "obb_relpath": "29/29CD654BFE8B53D2D63C453E9D2F66B5",
+  "md5": "29CD654BFE8B53D2D63C453E9D2F66B5",
+  "names": [
+   "5v5_Ghostwing"
+  ],
+  "v7_size": 5864,
+  "ptch_count": 204
+ },
+ {
+  "obb_relpath": "6A/6ACA50D89BB2034E3210035516D9FFCB",
+  "md5": "6ACA50D89BB2034E3210035516D9FFCB",
+  "names": [
+   "5v5_GoldTreant"
+  ],
+  "v7_size": 4648,
+  "ptch_count": 158
+ },
+ {
+  "obb_relpath": "3B/3BE574C2F617CFCB225AEB94E8D922C6",
+  "md5": "3BE574C2F617CFCB225AEB94E8D922C6",
+  "names": [
+   "5v5_HealingTreant"
+  ],
+  "v7_size": 5992,
+  "ptch_count": 204
+ },
+ {
+  "obb_relpath": "D4/D424BEC306B8251C8AEC7E55DB4D8B0B",
+  "md5": "D424BEC306B8251C8AEC7E55DB4D8B0B",
+  "names": [
+   "5v5_Minion_Captain"
+  ],
+  "v7_size": 3416,
+  "ptch_count": 120
+ },
+ {
+  "obb_relpath": "71/714C44C7A5EE1F34ADA742656FA30FC7",
+  "md5": "714C44C7A5EE1F34ADA742656FA30FC7",
+  "names": [
+   "5v5_Minion_Melee"
+  ],
+  "v7_size": 3864,
+  "ptch_count": 134
+ },
+ {
+  "obb_relpath": "66/6610B0D8B8950FA42D0A7D0C71B39A80",
+  "md5": "6610B0D8B8950FA42D0A7D0C71B39A80",
+  "names": [
+   "5v5_Minion_Range"
+  ],
+  "v7_size": 3480,
+  "ptch_count": 118
+ },
+ {
+  "obb_relpath": "71/716B3BA35D0DD51C5B2CC0E4137550D1",
+  "md5": "716B3BA35D0DD51C5B2CC0E4137550D1",
+  "names": [
+   "5v5_Minion_Siege"
+  ],
+  "v7_size": 3336,
+  "ptch_count": 114
+ },
+ {
+  "obb_relpath": "D3/D32FE3285BDAAF3BE80E8FA126931D2A",
+  "md5": "D32FE3285BDAAF3BE80E8FA126931D2A",
+  "names": [
+   "5v5_RiverShop"
+  ],
+  "v7_size": 1608,
+  "ptch_count": 58
+ },
+ {
+  "obb_relpath": "6E/6ED1200C7CD786CC37C1C248CC912B0B",
+  "md5": "6ED1200C7CD786CC37C1C248CC912B0B",
+  "names": [
+   "5v5_SmallBear"
+  ],
+  "v7_size": 3352,
+  "ptch_count": 114
+ },
+ {
+  "obb_relpath": "AC/ACD10FE342B69E0CC7DBF39E6A19354F",
+  "md5": "ACD10FE342B69E0CC7DBF39E6A19354F",
+  "names": [
+   "5v5_Tutorial_VFX"
+  ],
+  "v7_size": 1592,
+  "ptch_count": 41
+ },
+ {
+  "obb_relpath": "D5/D5BCC9391B4F899F42A3774EBD7589C2",
+  "md5": "D5BCC9391B4F899F42A3774EBD7589C2",
+  "names": [
+   "5v5_Tutorial_VFX_2"
+  ],
+  "v7_size": 4472,
+  "ptch_count": 95
+ },
+ {
+  "obb_relpath": "E6/E63AB331B4C68F17D454CFEEF4211742",
+  "md5": "E63AB331B4C68F17D454CFEEF4211742",
+  "names": [
+   "5v5_WeaponTreant"
+  ],
+  "v7_size": 4872,
+  "ptch_count": 170
+ },
+ {
+  "obb_relpath": "1D/1D34C13235CEB05FAB65C1F1D5846B32",
+  "md5": "1D34C13235CEB05FAB65C1F1D5846B32",
+  "names": [
+   "ARAL_SpawnBlockers_VFX"
+  ],
+  "v7_size": 488,
+  "ptch_count": 20
+ },
+ {
+  "obb_relpath": "87/873A888D278116929B40B899FA0EEDE0",
+  "md5": "873A888D278116929B40B899FA0EEDE0",
+  "names": [
+   "ARAL_VFX"
+  ],
+  "v7_size": 1240,
+  "ptch_count": 38
+ },
+ {
+  "obb_relpath": "C4/C4BDF99027CB3514DFA99CFD8AB8DB2D",
+  "md5": "C4BDF99027CB3514DFA99CFD8AB8DB2D",
+  "names": [
+   "ARAM_SpawnBlockers_VFX"
+  ],
+  "v7_size": 472,
+  "ptch_count": 18
+ },
+ {
+  "obb_relpath": "38/388CA8DFF3E727265C20911A83A10B00",
+  "md5": "388CA8DFF3E727265C20911A83A10B00",
+  "names": [
+   "Ability__Debug__CustomEventFromItemName"
+  ],
+  "v7_size": 424,
+  "ptch_count": 15
+ },
+ {
+  "obb_relpath": "70/70A15E7A60C7392E1125A3724FB3A4DC",
+  "md5": "70A15E7A60C7392E1125A3724FB3A4DC",
+  "names": [
+   "Ability__DefaultAttack"
+  ],
+  "v7_size": 376,
+  "ptch_count": 15
+ },
+ {
+  "obb_relpath": "B9/B9C5B0660A11760DAAA0092051D59AE3",
+  "md5": "B9C5B0660A11760DAAA0092051D59AE3",
+  "names": [
+   "Ability__Die"
+  ],
+  "v7_size": 376,
+  "ptch_count": 15
+ },
+ {
+  "obb_relpath": "31/311CF482FD5087F22BCCFD82FA5DF159",
+  "md5": "311CF482FD5087F22BCCFD82FA5DF159",
+  "names": [
+   "Ability__Emote_Dance"
+  ],
+  "v7_size": 376,
+  "ptch_count": 15
+ },
+ {
+  "obb_relpath": "3B/3B68EA43636709FCB9F281854E0FE5FD",
+  "md5": "3B68EA43636709FCB9F281854E0FE5FD",
+  "names": [
+   "Ability__Emote_Taunt"
+  ],
+  "v7_size": 376,
+  "ptch_count": 15
+ },
+ {
+  "obb_relpath": "63/63B0469E8E1F2B6CEDB4B91D51BB24A8",
+  "md5": "63B0469E8E1F2B6CEDB4B91D51BB24A8",
+  "names": [
+   "Ability__Item__ReflexBlock"
+  ],
+  "v7_size": 504,
+  "ptch_count": 17
+ },
+ {
+  "obb_relpath": "68/68339E2048F22E856D7A41937AF0776C",
+  "md5": "68339E2048F22E856D7A41937AF0776C",
+  "names": [
+   "Ability__Item__UpgradedReflexBlock"
+  ],
+  "v7_size": 520,
+  "ptch_count": 17
+ },
+ {
+  "obb_relpath": "0B/0B83BCCECC401C24CD5A85A743F12DFF",
+  "md5": "0B83BCCECC401C24CD5A85A743F12DFF",
+  "names": [
+   "Ability__Withdraw"
+  ],
+  "v7_size": 376,
+  "ptch_count": 15
+ },
+ {
+  "obb_relpath": "64/64D1FE92D84D5302BFC3206CDE7394E0",
+  "md5": "64D1FE92D84D5302BFC3206CDE7394E0",
+  "names": [
+   "Adagio"
+  ],
+  "v7_size": 29528,
+  "ptch_count": 1000
+ },
+ {
+  "obb_relpath": "9D/9DAA7C66F154DF876E21DB14D3E928DF",
+  "md5": "9DAA7C66F154DF876E21DB14D3E928DF",
+  "names": [
+   "Alpha"
+  ],
+  "v7_size": 44536,
+  "ptch_count": 1463
+ },
+ {
+  "obb_relpath": "4C/4CD5EDF7916C07C38EAD38BE1472FBFD",
+  "md5": "4CD5EDF7916C07C38EAD38BE1472FBFD",
+  "names": [
+   "Amael"
+  ],
+  "v7_size": 37528,
+  "ptch_count": 1132
+ },
+ {
+  "obb_relpath": "7A/7ACCA94975753319BCDA83A7BECE3D8D",
+  "md5": "7ACCA94975753319BCDA83A7BECE3D8D",
+  "names": [
+   "Anka"
+  ],
+  "v7_size": 34616,
+  "ptch_count": 1162
+ },
+ {
+  "obb_relpath": "5C/5CA6680FED5B3F2906578A1CC5CA5152",
+  "md5": "5CA6680FED5B3F2906578A1CC5CA5152",
+  "names": [
+   "Anka_C_Clone"
+  ],
+  "v7_size": 4728,
+  "ptch_count": 169
+ },
+ {
+  "obb_relpath": "D4/D41A9413D82C15BF0D53E72202C83810",
+  "md5": "D41A9413D82C15BF0D53E72202C83810",
+  "names": [
+   "Anka_C_MainClone"
+  ],
+  "v7_size": 4072,
+  "ptch_count": 147
+ },
+ {
+  "obb_relpath": "27/27F06A1304AF2136EC076DD6CDDF89D7",
+  "md5": "27F06A1304AF2136EC076DD6CDDF89D7",
+  "names": [
+   "Ardan"
+  ],
+  "v7_size": 44952,
+  "ptch_count": 1550
+ },
+ {
+  "obb_relpath": "92/926A5346EED2903C57BEE5FEBBA95F03",
+  "md5": "926A5346EED2903C57BEE5FEBBA95F03",
+  "names": [
+   "ArdanArena"
+  ],
+  "v7_size": 3688,
+  "ptch_count": 166
+ },
+ {
+  "obb_relpath": "27/27B0434AA9931528974F2303159B5CEB",
+  "md5": "27B0434AA9931528974F2303159B5CEB",
+  "names": [
+   "ArdanArenaWarningIndicator"
+  ],
+  "v7_size": 1720,
+  "ptch_count": 78
+ },
+ {
+  "obb_relpath": "B1/B14EEACF6FDD11F0F24A38383E87DEB5",
+  "md5": "B14EEACF6FDD11F0F24A38383E87DEB5",
+  "names": [
+   "ArenaLevel"
+  ],
+  "v7_size": 3240,
+  "ptch_count": 135
+ },
+ {
+  "obb_relpath": "99/99622D25A38F27D084A58585C56F39DF",
+  "md5": "99622D25A38F27D084A58585C56F39DF",
+  "names": [
+   "ArmoryTurret5v5"
+  ],
+  "v7_size": 6072,
+  "ptch_count": 219
+ },
+ {
+  "obb_relpath": "52/5246793BEAF312A0E1326B84B2124DA3",
+  "md5": "5246793BEAF312A0E1326B84B2124DA3",
+  "names": [
+   "Ball"
+  ],
+  "v7_size": 2984,
+  "ptch_count": 106
+ },
+ {
+  "obb_relpath": "BC/BCAAB03900AF11BA05545948D34AA3F3",
+  "md5": "BCAAB03900AF11BA05545948D34AA3F3",
+  "names": [
+   "Baptiste"
+  ],
+  "v7_size": 38344,
+  "ptch_count": 1242
+ },
+ {
+  "obb_relpath": "B6/B6B05DA052E316A6626A599F828852E9",
+  "md5": "B6B05DA052E316A6626A599F828852E9",
+  "names": [
+   "Baptiste_DeathSoulSender"
+  ],
+  "v7_size": 1176,
+  "ptch_count": 46
+ },
+ {
+  "obb_relpath": "D5/D56831272E779C09593D24052FEB2F80",
+  "md5": "D56831272E779C09593D24052FEB2F80",
+  "names": [
+   "Baptiste_SoulWellCorruptedGround"
+  ],
+  "v7_size": 1112,
+  "ptch_count": 44
+ },
+ {
+  "obb_relpath": "DC/DCE25E6BC7CDF0B69AC219CB2A29BA35",
+  "md5": "DCE25E6BC7CDF0B69AC219CB2A29BA35",
+  "names": [
+   "Baptiste_Zombie"
+  ],
+  "v7_size": 2744,
+  "ptch_count": 98
+ },
+ {
+  "obb_relpath": "1D/1D551C5BB2CA2B073907BF718907FF77",
+  "md5": "1D551C5BB2CA2B073907BF718907FF77",
+  "names": [
+   "Baron"
+  ],
+  "v7_size": 44168,
+  "ptch_count": 1369
+ },
+ {
+  "obb_relpath": "A2/A25EA86AF1EBC85AEB0D93B3D5BF2408",
+  "md5": "A25EA86AF1EBC85AEB0D93B3D5BF2408",
+  "names": [
+   "Baron_A_Warning"
+  ],
+  "v7_size": 1080,
+  "ptch_count": 44
+ },
+ {
+  "obb_relpath": "86/869761ACD131AC33A2B9198A93EC6A9D",
+  "md5": "869761ACD131AC33A2B9198A93EC6A9D",
+  "names": [
+   "Baron_A_Warning_Talent"
+  ],
+  "v7_size": 1096,
+  "ptch_count": 44
+ },
+ {
+  "obb_relpath": "D7/D7CF7F7DFFB9C2C7B6DDD49DE55CC66E",
+  "md5": "D7CF7F7DFFB9C2C7B6DDD49DE55CC66E",
+  "names": [
+   "Baron_C_Warning"
+  ],
+  "v7_size": 1096,
+  "ptch_count": 44
+ },
+ {
+  "obb_relpath": "D7/D76288C495CCA73CA0D7EBB83FD8B9CD",
+  "md5": "D76288C495CCA73CA0D7EBB83FD8B9CD",
+  "names": [
+   "BattleRoyale_3v3"
+  ],
+  "v7_size": 776,
+  "ptch_count": 25
+ },
+ {
+  "obb_relpath": "B2/B2327B5CC7CAF68506312D91EBC6EC5C",
+  "md5": "B2327B5CC7CAF68506312D91EBC6EC5C",
+  "names": [
+   "Blackfeather"
+  ],
+  "v7_size": 50440,
+  "ptch_count": 1517
+ },
+ {
+  "obb_relpath": "02/02B8D5A78DE9422110CE3C21B12A11D4",
+  "md5": "02B8D5A78DE9422110CE3C21B12A11D4",
+  "names": [
+   "Blitz_3v3"
+  ],
+  "v7_size": 968,
+  "ptch_count": 33
+ },
+ {
+  "obb_relpath": "E7/E7C2830E56474B00992F7EAC3551F29A",
+  "md5": "E7C2830E56474B00992F7EAC3551F29A",
+  "names": [
+   "Blitz_3v3_MinionSettings"
+  ],
+  "v7_size": 200,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "90/9037FB1C5EDD3DDE2E842FDAC0E2D74C",
+  "md5": "9037FB1C5EDD3DDE2E842FDAC0E2D74C",
+  "names": [
+   "Blitz_3v3_Revamp"
+  ],
+  "v7_size": 1064,
+  "ptch_count": 35
+ },
+ {
+  "obb_relpath": "66/663E8D8C6081C816EF8F3BE4062F3F57",
+  "md5": "663E8D8C6081C816EF8F3BE4062F3F57",
+  "names": [
+   "Blitz_3v3_Revamp_MinionSettings"
+  ],
+  "v7_size": 248,
+  "ptch_count": 11
+ },
+ {
+  "obb_relpath": "47/4797D0ECA380D4CF3BB08E8FE3742700",
+  "md5": "4797D0ECA380D4CF3BB08E8FE3742700",
+  "names": [
+   "Blitz_Revamp_Level"
+  ],
+  "v7_size": 20088,
+  "ptch_count": 966
+ },
+ {
+  "obb_relpath": "28/28C56611E98C04C616B29EC9239ACA93",
+  "md5": "28C56611E98C04C616B29EC9239ACA93",
+  "names": [
+   "Boombox"
+  ],
+  "v7_size": 1672,
+  "ptch_count": 57
+ },
+ {
+  "obb_relpath": "4C/4C795AE876ABA611F5A3D99327034B05",
+  "md5": "4C795AE876ABA611F5A3D99327034B05",
+  "names": [
+   "BossCamp_BotLeft"
+  ],
+  "v7_size": 408,
+  "ptch_count": 14
+ },
+ {
+  "obb_relpath": "E7/E73457FD704F914360B90DE6CA4D2EEB",
+  "md5": "E73457FD704F914360B90DE6CA4D2EEB",
+  "names": [
+   "BossCamp_TopRight"
+  ],
+  "v7_size": 408,
+  "ptch_count": 14
+ },
+ {
+  "obb_relpath": "BE/BEE02079E73FDA12D19F741841EE7FF4",
+  "md5": "BEE02079E73FDA12D19F741841EE7FF4",
+  "names": [
+   "BotLaneVainNode_Left"
+  ],
+  "v7_size": 136,
+  "ptch_count": 6
+ },
+ {
+  "obb_relpath": "3D/3D51A69175970B9A8089A4DB27599AAB",
+  "md5": "3D51A69175970B9A8089A4DB27599AAB",
+  "names": [
+   "BotLaneVainNode_Right"
+  ],
+  "v7_size": 136,
+  "ptch_count": 6
+ },
+ {
+  "obb_relpath": "B8/B80540584090DCA2FD4EE469105E955C",
+  "md5": "B80540584090DCA2FD4EE469105E955C",
+  "names": [
+   "BrawlBeta"
+  ],
+  "v7_size": 920,
+  "ptch_count": 31
+ },
+ {
+  "obb_relpath": "E4/E4F5E21FC6264053E661239D9D69C7AE",
+  "md5": "E4F5E21FC6264053E661239D9D69C7AE",
+  "names": [
+   "BrawlLevel"
+  ],
+  "v7_size": 8184,
+  "ptch_count": 391
+ },
+ {
+  "obb_relpath": "02/0213D0FC42BD1FA05ED83B05B5A87E9A",
+  "md5": "0213D0FC42BD1FA05ED83B05B5A87E9A",
+  "names": [
+   "BuffCampA"
+  ],
+  "v7_size": 472,
+  "ptch_count": 16
+ },
+ {
+  "obb_relpath": "3C/3C17601B963B6864B382E5ECFA556AF7",
+  "md5": "3C17601B963B6864B382E5ECFA556AF7",
+  "names": [
+   "BuffCampB"
+  ],
+  "v7_size": 472,
+  "ptch_count": 16
+ },
+ {
+  "obb_relpath": "96/9621794D80E46E4AF5A9BA02129E70EF",
+  "md5": "9621794D80E46E4AF5A9BA02129E70EF",
+  "names": [
+   "C001_BrawlPrototype"
+  ],
+  "v7_size": 5992,
+  "ptch_count": 341
+ },
+ {
+  "obb_relpath": "1F/1F21E71F301E640203AAC4ACD777BD75",
+  "md5": "1F21E71F301E640203AAC4ACD777BD75",
+  "names": [
+   "Caine"
+  ],
+  "v7_size": 33496,
+  "ptch_count": 1053
+ },
+ {
+  "obb_relpath": "4C/4C480662211832721AAD08E75FE1355E",
+  "md5": "4C480662211832721AAD08E75FE1355E",
+  "names": [
+   "CapturePoint_5v5_Center"
+  ],
+  "v7_size": 1112,
+  "ptch_count": 44
+ },
+ {
+  "obb_relpath": "98/98B6FF5C43A2EB13831F4EAD75CD0886",
+  "md5": "98B6FF5C43A2EB13831F4EAD75CD0886",
+  "names": [
+   "Catherine"
+  ],
+  "v7_size": 59224,
+  "ptch_count": 1808
+ },
+ {
+  "obb_relpath": "DD/DD70F13AABF2B1B43E95B27FE45A2676",
+  "md5": "DD70F13AABF2B1B43E95B27FE45A2676",
+  "names": [
+   "Celeste"
+  ],
+  "v7_size": 45848,
+  "ptch_count": 1509
+ },
+ {
+  "obb_relpath": "B5/B5E7252BB95C59202F58558FE57DF529",
+  "md5": "B5E7252BB95C59202F58558FE57DF529",
+  "names": [
+   "CelesteCore"
+  ],
+  "v7_size": 1256,
+  "ptch_count": 48
+ },
+ {
+  "obb_relpath": "9F/9F88998C1771CAD82C694C9FF43B99D7",
+  "md5": "9F88998C1771CAD82C694C9FF43B99D7",
+  "names": [
+   "CelesteStar"
+  ],
+  "v7_size": 6920,
+  "ptch_count": 268
+ },
+ {
+  "obb_relpath": "70/70FE898F23CF573161FE3FE4D959D9FD",
+  "md5": "70FE898F23CF573161FE3FE4D959D9FD",
+  "names": [
+   "Churnwalker"
+  ],
+  "v7_size": 22408,
+  "ptch_count": 716
+ },
+ {
+  "obb_relpath": "9E/9EC15EE64420D284CF7D48A3298F9E68",
+  "md5": "9EC15EE64420D284CF7D48A3298F9E68",
+  "names": [
+   "Cutscene_Ardan_PC_Tutorial1A"
+  ],
+  "v7_size": 760,
+  "ptch_count": 28
+ },
+ {
+  "obb_relpath": "EF/EFF62EEFCA6028BA947A56026DF9B6D3",
+  "md5": "EFF62EEFCA6028BA947A56026DF9B6D3",
+  "names": [
+   "Cutscene_Ardan_PC_Tutorial1B"
+  ],
+  "v7_size": 408,
+  "ptch_count": 15
+ },
+ {
+  "obb_relpath": "8D/8DB784255D5313459502F7DC12CB537D",
+  "md5": "8DB784255D5313459502F7DC12CB537D",
+  "names": [
+   "Cutscene_Ardan_PC_Tutorial1C"
+  ],
+  "v7_size": 1464,
+  "ptch_count": 54
+ },
+ {
+  "obb_relpath": "1A/1A515B7B727360F81AD5BC0FCC5C03B2",
+  "md5": "1A515B7B727360F81AD5BC0FCC5C03B2",
+  "names": [
+   "Cutscene_Ardan_PC_Tutorial1D"
+  ],
+  "v7_size": 408,
+  "ptch_count": 15
+ },
+ {
+  "obb_relpath": "BA/BAA946763631071F7E7074DF99B028E6",
+  "md5": "BAA946763631071F7E7074DF99B028E6",
+  "names": [
+   "Cutscene_Ardan_PC_Tutorial1E"
+  ],
+  "v7_size": 408,
+  "ptch_count": 15
+ },
+ {
+  "obb_relpath": "C0/C03A6C7DAD8CE99C030208FCE9E8CC10",
+  "md5": "C03A6C7DAD8CE99C030208FCE9E8CC10",
+  "names": [
+   "Cutscene_Ardan_PC_Tutorial1F"
+  ],
+  "v7_size": 408,
+  "ptch_count": 15
+ },
+ {
+  "obb_relpath": "FC/FC474C125402D7A4C1F019D927C04BC1",
+  "md5": "FC474C125402D7A4C1F019D927C04BC1",
+  "names": [
+   "Cutscene_Ardan_PC_Tutorial1G"
+  ],
+  "v7_size": 760,
+  "ptch_count": 28
+ },
+ {
+  "obb_relpath": "88/88018508A2D818C797EDB5AC107AC211",
+  "md5": "88018508A2D818C797EDB5AC107AC211",
+  "names": [
+   "Cutscene_Ardan_PC_Tutorial1H"
+  ],
+  "v7_size": 408,
+  "ptch_count": 15
+ },
+ {
+  "obb_relpath": "06/060CDAAAEDCC78B0D38D0F42DF9BE170",
+  "md5": "060CDAAAEDCC78B0D38D0F42DF9BE170",
+  "names": [
+   "Cutscene_Ardan_PC_Tutorial1I"
+  ],
+  "v7_size": 408,
+  "ptch_count": 15
+ },
+ {
+  "obb_relpath": "26/2648D7EFEEA638EEBC2A33D13CA212A8",
+  "md5": "2648D7EFEEA638EEBC2A33D13CA212A8",
+  "names": [
+   "Cutscene_Ardan_PC_Tutorial1J"
+  ],
+  "v7_size": 408,
+  "ptch_count": 15
+ },
+ {
+  "obb_relpath": "DB/DBB40EB327F6A3690CFC32C241CB71C4",
+  "md5": "DBB40EB327F6A3690CFC32C241CB71C4",
+  "names": [
+   "Cutscene_Ardan_PC_Tutorial1K"
+  ],
+  "v7_size": 760,
+  "ptch_count": 28
+ },
+ {
+  "obb_relpath": "14/14A18A1B935676F24603AB7735B58A85",
+  "md5": "14A18A1B935676F24603AB7735B58A85",
+  "names": [
+   "Cutscene_Ardan_PC_Tutorial1L"
+  ],
+  "v7_size": 408,
+  "ptch_count": 15
+ },
+ {
+  "obb_relpath": "90/905B158DD10E5AFCA80CD97447156B91",
+  "md5": "905B158DD10E5AFCA80CD97447156B91",
+  "names": [
+   "Cutscene_Ardan_PC_Tutorial1M"
+  ],
+  "v7_size": 408,
+  "ptch_count": 15
+ },
+ {
+  "obb_relpath": "5C/5CBEDEDA3E9C5E7B1153A573B57DA93A",
+  "md5": "5CBEDEDA3E9C5E7B1153A573B57DA93A",
+  "names": [
+   "Cutscene_Ardan_PC_Tutorial1N"
+  ],
+  "v7_size": 408,
+  "ptch_count": 15
+ },
+ {
+  "obb_relpath": "B3/B341AD16B6022520BA4E30E3578C4C33",
+  "md5": "B341AD16B6022520BA4E30E3578C4C33",
+  "names": [
+   "Cutscene_Ardan_PC_Tutorial1O"
+  ],
+  "v7_size": 408,
+  "ptch_count": 15
+ },
+ {
+  "obb_relpath": "C3/C3248449B3BCC06D93F493858B4350B9",
+  "md5": "C3248449B3BCC06D93F493858B4350B9",
+  "names": [
+   "Cutscene_Ardan_PC_Tutorial1P"
+  ],
+  "v7_size": 408,
+  "ptch_count": 15
+ },
+ {
+  "obb_relpath": "F9/F928108CD40C6C9554761F426557EEC1",
+  "md5": "F928108CD40C6C9554761F426557EEC1",
+  "names": [
+   "Cutscene_Ardan_Tutorial2A"
+  ],
+  "v7_size": 1688,
+  "ptch_count": 59
+ },
+ {
+  "obb_relpath": "94/9441FF954C43E767F72F3CC92D5641FA",
+  "md5": "9441FF954C43E767F72F3CC92D5641FA",
+  "names": [
+   "Cutscene_Ardan_Tutorial2Ab"
+  ],
+  "v7_size": 2232,
+  "ptch_count": 78
+ },
+ {
+  "obb_relpath": "36/36671480ECF3D14E5123D05CC7247C37",
+  "md5": "36671480ECF3D14E5123D05CC7247C37",
+  "names": [
+   "Cutscene_KoshkaCatherine_Tutorial1A"
+  ],
+  "v7_size": 2360,
+  "ptch_count": 78
+ },
+ {
+  "obb_relpath": "41/41DEDBE507F9A5346DAB355C3C777D08",
+  "md5": "41DEDBE507F9A5346DAB355C3C777D08",
+  "names": [
+   "Cutscene_KoshkaCatherine_Tutorial1A_2"
+  ],
+  "v7_size": 1224,
+  "ptch_count": 40
+ },
+ {
+  "obb_relpath": "FC/FC3F628F6C0FB3A4B943A03EF489E9DC",
+  "md5": "FC3F628F6C0FB3A4B943A03EF489E9DC",
+  "names": [
+   "Cutscene_KoshkaCatherine_Tutorial1B"
+  ],
+  "v7_size": 2936,
+  "ptch_count": 97
+ },
+ {
+  "obb_relpath": "75/7563AF182C924CB45878EB19D532764C",
+  "md5": "7563AF182C924CB45878EB19D532764C",
+  "names": [
+   "Cutscene_KoshkaCatherine_Tutorial1_TapOnce"
+  ],
+  "v7_size": 664,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "81/81C45CBFB7EEF31164F16AAB6FF81997",
+  "md5": "81C45CBFB7EEF31164F16AAB6FF81997",
+  "names": [
+   "Cutscene_KoshkaCatherine_Tutorial2A"
+  ],
+  "v7_size": 1224,
+  "ptch_count": 40
+ },
+ {
+  "obb_relpath": "FB/FB61D9B23DB353E30CA57EAD0879BFA2",
+  "md5": "FB61D9B23DB353E30CA57EAD0879BFA2",
+  "names": [
+   "Cutscene_KoshkaCatherine_Tutorial2A_2"
+  ],
+  "v7_size": 664,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "BD/BD927587B7F30C00E4AEF1C9B53ABFD8",
+  "md5": "BD927587B7F30C00E4AEF1C9B53ABFD8",
+  "names": [
+   "Cutscene_KoshkaCatherine_Tutorial2B"
+  ],
+  "v7_size": 2376,
+  "ptch_count": 78
+ },
+ {
+  "obb_relpath": "3C/3C1D0248297B8065E68DA00163ADD744",
+  "md5": "3C1D0248297B8065E68DA00163ADD744",
+  "names": [
+   "Cutscene_KoshkaCatherine_Tutorial2B_2"
+  ],
+  "v7_size": 1224,
+  "ptch_count": 40
+ },
+ {
+  "obb_relpath": "51/51872BFC44FE5D2AFD58A4E8BF92B62C",
+  "md5": "51872BFC44FE5D2AFD58A4E8BF92B62C",
+  "names": [
+   "Cutscene_KoshkaCatherine_Tutorial3A"
+  ],
+  "v7_size": 2376,
+  "ptch_count": 78
+ },
+ {
+  "obb_relpath": "76/76CBE33596E124F271F3D403D85E6E18",
+  "md5": "76CBE33596E124F271F3D403D85E6E18",
+  "names": [
+   "Cutscene_KoshkaCatherine_Tutorial3A_2"
+  ],
+  "v7_size": 1224,
+  "ptch_count": 40
+ },
+ {
+  "obb_relpath": "BC/BCF94C74517443FE3EE44DA70A17C8DB",
+  "md5": "BCF94C74517443FE3EE44DA70A17C8DB",
+  "names": [
+   "Cutscene_KoshkaCatherine_Tutorial3B"
+  ],
+  "v7_size": 1784,
+  "ptch_count": 59
+ },
+ {
+  "obb_relpath": "F2/F2720045183F589E6A43225D9D1BA301",
+  "md5": "F2720045183F589E6A43225D9D1BA301",
+  "names": [
+   "Cutscene_KoshkaCatherine_Tutorial3C"
+  ],
+  "v7_size": 1128,
+  "ptch_count": 44
+ },
+ {
+  "obb_relpath": "64/646FD6F865288EEAB9C2CADF9D6B1050",
+  "md5": "646FD6F865288EEAB9C2CADF9D6B1050",
+  "names": [
+   "Cutscene_KoshkaCatherine_Tutorial3_InShop"
+  ],
+  "v7_size": 1224,
+  "ptch_count": 40
+ },
+ {
+  "obb_relpath": "DB/DB8BC4FE96A5BD9DE75AD6784290CEFC",
+  "md5": "DB8BC4FE96A5BD9DE75AD6784290CEFC",
+  "names": [
+   "Cutscene_Tutorial05_3v3_Intro"
+  ],
+  "v7_size": 2344,
+  "ptch_count": 78
+ },
+ {
+  "obb_relpath": "1A/1A218A062B333048B92E65484D76A82E",
+  "md5": "1A218A062B333048B92E65484D76A82E",
+  "names": [
+   "Cutscene_Tutorial05_ExplainBlackclaw"
+  ],
+  "v7_size": 1848,
+  "ptch_count": 59
+ },
+ {
+  "obb_relpath": "B1/B12A07EB5630273ACF2901693A6D1027",
+  "md5": "B12A07EB5630273ACF2901693A6D1027",
+  "names": [
+   "Cutscene_Tutorial05_ExplainDeath"
+  ],
+  "v7_size": 1224,
+  "ptch_count": 40
+ },
+ {
+  "obb_relpath": "D4/D435509D49FA3E6B184AB9CAE6C80643",
+  "md5": "D435509D49FA3E6B184AB9CAE6C80643",
+  "names": [
+   "Cutscene_Tutorial05_ExplainDeath_2"
+  ],
+  "v7_size": 648,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "C6/C6FCBE7D98B32ED6AD58A4F7F7D84364",
+  "md5": "C6FCBE7D98B32ED6AD58A4F7F7D84364",
+  "names": [
+   "Cutscene_Tutorial05_ExplainEnemyBase"
+  ],
+  "v7_size": 1240,
+  "ptch_count": 40
+ },
+ {
+  "obb_relpath": "DD/DD1433292574ABDDE1B5713433DAAAA9",
+  "md5": "DD1433292574ABDDE1B5713433DAAAA9",
+  "names": [
+   "Cutscene_Tutorial05_ExplainGhostwing"
+  ],
+  "v7_size": 1160,
+  "ptch_count": 37
+ },
+ {
+  "obb_relpath": "FF/FF17EF5FAF7BFEFB7015D9DBD35C1A45",
+  "md5": "FF17EF5FAF7BFEFB7015D9DBD35C1A45",
+  "names": [
+   "Cutscene_Tutorial05_Intro"
+  ],
+  "v7_size": 2920,
+  "ptch_count": 97
+ },
+ {
+  "obb_relpath": "39/399E5C2CFB7C0619546E3BC0A0CA3001",
+  "md5": "399E5C2CFB7C0619546E3BC0A0CA3001",
+  "names": [
+   "D001_ArenaPrototype"
+  ],
+  "v7_size": 5992,
+  "ptch_count": 341
+ },
+ {
+  "obb_relpath": "B0/B06DE50CE2673E34D61F77051C08034B",
+  "md5": "B06DE50CE2673E34D61F77051C08034B",
+  "names": [
+   "DesignTestingGrounds"
+  ],
+  "v7_size": 11064,
+  "ptch_count": 596
+ },
+ {
+  "obb_relpath": "F7/F7E43E7BB5EAC2758129A1B476E3F69C",
+  "md5": "F7E43E7BB5EAC2758129A1B476E3F69C",
+  "names": [
+   "DesignTestingGroundsPO"
+  ],
+  "v7_size": 12232,
+  "ptch_count": 649
+ },
+ {
+  "obb_relpath": "6F/6F92D59CB9CDE760524F1DDCFD3BAFD0",
+  "md5": "6F92D59CB9CDE760524F1DDCFD3BAFD0",
+  "names": [
+   "DesignTestingGrounds_5v5"
+  ],
+  "v7_size": 56488,
+  "ptch_count": 3340
+ },
+ {
+  "obb_relpath": "47/4793662B7EBCF94B107AEF2F21790CD4",
+  "md5": "4793662B7EBCF94B107AEF2F21790CD4",
+  "names": [
+   "DesignTestingGrounds_VainNode"
+  ],
+  "v7_size": 152,
+  "ptch_count": 6
+ },
+ {
+  "obb_relpath": "6D/6DC0F730CF467CB9F91DA7E35D07DCCC",
+  "md5": "6DC0F730CF467CB9F91DA7E35D07DCCC",
+  "names": [
+   "DesignTestingSettings"
+  ],
+  "v7_size": 1304,
+  "ptch_count": 55
+ },
+ {
+  "obb_relpath": "E0/E06C9398D0D9E16A3B7A1F98F79C85B6",
+  "md5": "E06C9398D0D9E16A3B7A1F98F79C85B6",
+  "names": [
+   "DesignTestingSettings_5v5"
+  ],
+  "v7_size": 936,
+  "ptch_count": 39
+ },
+ {
+  "obb_relpath": "6F/6F7163EE678872EEEC9DDA63A1595997",
+  "md5": "6F7163EE678872EEEC9DDA63A1595997",
+  "names": [
+   "DisabledTurret"
+  ],
+  "v7_size": 5864,
+  "ptch_count": 213
+ },
+ {
+  "obb_relpath": "D3/D391F33237F6BB98BCE108AA8C292104",
+  "md5": "D391F33237F6BB98BCE108AA8C292104",
+  "names": [
+   "Experiment_Aram_Level"
+  ],
+  "v7_size": 67144,
+  "ptch_count": 3765
+ },
+ {
+  "obb_relpath": "3C/3C68634C0EFE232C828062C02CDF3C19",
+  "md5": "3C68634C0EFE232C828062C02CDF3C19",
+  "names": [
+   "Experiment_Aram_Settings"
+  ],
+  "v7_size": 2440,
+  "ptch_count": 99
+ },
+ {
+  "obb_relpath": "BE/BE843F9FFD2952E511F551AA74761724",
+  "md5": "BE843F9FFD2952E511F551AA74761724",
+  "names": [
+   "Experiment_HalcyonFold5v5_Level"
+  ],
+  "v7_size": 17512,
+  "ptch_count": 833
+ },
+ {
+  "obb_relpath": "9E/9EBAEC2F05CD48A3410C83DBE0563F97",
+  "md5": "9EBAEC2F05CD48A3410C83DBE0563F97",
+  "names": [
+   "Experiment_HalcyonFold5v5_Settings"
+  ],
+  "v7_size": 5144,
+  "ptch_count": 197
+ },
+ {
+  "obb_relpath": "78/78AD4945C205435192C7F8CE6D5C9FB8",
+  "md5": "78AD4945C205435192C7F8CE6D5C9FB8",
+  "names": [
+   "Experiment_LanceBall_Level"
+  ],
+  "v7_size": 3896,
+  "ptch_count": 112
+ },
+ {
+  "obb_relpath": "CF/CFAE617A225F6A4B9952F0F6682340E1",
+  "md5": "CFAE617A225F6A4B9952F0F6682340E1",
+  "names": [
+   "Experiment_LanceBall_Settings"
+  ],
+  "v7_size": 680,
+  "ptch_count": 23
+ },
+ {
+  "obb_relpath": "90/90377D8AB9BE2A2CCD009220BE387AEF",
+  "md5": "90377D8AB9BE2A2CCD009220BE387AEF",
+  "names": [
+   "Experiment_OneForAll_Settings"
+  ],
+  "v7_size": 5352,
+  "ptch_count": 215
+ },
+ {
+  "obb_relpath": "86/869F2E42C4BEBF5D8BE16964512E8060",
+  "md5": "869F2E42C4BEBF5D8BE16964512E8060",
+  "names": [
+   "FlareGun"
+  ],
+  "v7_size": 1240,
+  "ptch_count": 46
+ },
+ {
+  "obb_relpath": "ED/EDD5DD861A08CF1878B943A254202B55",
+  "md5": "EDD5DD861A08CF1878B943A254202B55",
+  "names": [
+   "FlareLoader"
+  ],
+  "v7_size": 1240,
+  "ptch_count": 46
+ },
+ {
+  "obb_relpath": "07/07E1570BFF0735E472265B9590614BB8",
+  "md5": "07E1570BFF0735E472265B9590614BB8",
+  "names": [
+   "Flicker"
+  ],
+  "v7_size": 49656,
+  "ptch_count": 1532
+ },
+ {
+  "obb_relpath": "E9/E9338AAE6EC613F10A634EAE323C66FF",
+  "md5": "E9338AAE6EC613F10A634EAE323C66FF",
+  "names": [
+   "Flicker_FairyTrap"
+  ],
+  "v7_size": 1160,
+  "ptch_count": 46
+ },
+ {
+  "obb_relpath": "D8/D8BA59BB55E25F1244843431493AD536",
+  "md5": "D8BA59BB55E25F1244843431493AD536",
+  "names": [
+   "Fortress"
+  ],
+  "v7_size": 57144,
+  "ptch_count": 1830
+ },
+ {
+  "obb_relpath": "6B/6BF91F44493657813A73D4530AFDA00E",
+  "md5": "6BF91F44493657813A73D4530AFDA00E",
+  "names": [
+   "FortressMinion"
+  ],
+  "v7_size": 12440,
+  "ptch_count": 419
+ },
+ {
+  "obb_relpath": "DE/DE001AD0567EBCCC0267FCFCBAD9F26B",
+  "md5": "DE001AD0567EBCCC0267FCFCBAD9F26B",
+  "names": [
+   "GameModeMatchmakerQueues"
+  ],
+  "v7_size": 344,
+  "ptch_count": 16
+ },
+ {
+  "obb_relpath": "72/7224B386713E2A2132ABA352753E67DA",
+  "md5": "7224B386713E2A2132ABA352753E67DA",
+  "names": [
+   "GameModePartyDropDown"
+  ],
+  "v7_size": 1832,
+  "ptch_count": 87
+ },
+ {
+  "obb_relpath": "8E/8E72767676BA8CE0FA24188E75DC6A50",
+  "md5": "8E72767676BA8CE0FA24188E75DC6A50",
+  "names": [
+   "GameMode_5v5_AllBots"
+  ],
+  "v7_size": 296,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "38/3855CA305CF15C7153FB4E9EB56056C7",
+  "md5": "3855CA305CF15C7153FB4E9EB56056C7",
+  "names": [
+   "GameMode_5v5_Base"
+  ],
+  "v7_size": 280,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "2C/2C631B5C31252FCC008E0E264D587E6B",
+  "md5": "2C631B5C31252FCC008E0E264D587E6B",
+  "names": [
+   "GameMode_5v5_Casual"
+  ],
+  "v7_size": 392,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "B6/B6372AA449294D043E4F233A1E3C867C",
+  "md5": "B6372AA449294D043E4F233A1E3C867C",
+  "names": [
+   "GameMode_5v5_CoopBots"
+  ],
+  "v7_size": 296,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "CD/CD09D70492D0E6056D336C2E1A7A98CC",
+  "md5": "CD09D70492D0E6056D336C2E1A7A98CC",
+  "names": [
+   "GameMode_5v5_HiddenBots"
+  ],
+  "v7_size": 312,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "B9/B93E43ACA938002C6839AD774D9BCB4D",
+  "md5": "B93E43ACA938002C6839AD774D9BCB4D",
+  "names": [
+   "GameMode_5v5_MapViewer_Private"
+  ],
+  "v7_size": 424,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "B4/B4BA748CD99F402D040E3EF2B1CCCE2E",
+  "md5": "B4BA748CD99F402D040E3EF2B1CCCE2E",
+  "names": [
+   "GameMode_5v5_OneForAll"
+  ],
+  "v7_size": 440,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "2A/2A150B473A41ACDB8AE2E3B3166617C5",
+  "md5": "2A150B473A41ACDB8AE2E3B3166617C5",
+  "names": [
+   "GameMode_5v5_Practice"
+  ],
+  "v7_size": 376,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "81/81877A486D839E8CEE76F9613543E745",
+  "md5": "81877A486D839E8CEE76F9613543E745",
+  "names": [
+   "GameMode_5v5_Private"
+  ],
+  "v7_size": 408,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "B5/B5EFBE9BAD2E6855850C58B674130FFD",
+  "md5": "B5EFBE9BAD2E6855850C58B674130FFD",
+  "names": [
+   "GameMode_5v5_PrivateBots"
+  ],
+  "v7_size": 424,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "99/995B24A99A581DC419EDA8347D33B2DB",
+  "md5": "995B24A99A581DC419EDA8347D33B2DB",
+  "names": [
+   "GameMode_5v5_PrivateDraft"
+  ],
+  "v7_size": 424,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "25/25D3DA01A342BFE1367B0645B49FB1DE",
+  "md5": "25D3DA01A342BFE1367B0645B49FB1DE",
+  "names": [
+   "GameMode_5v5_Ranked"
+  ],
+  "v7_size": 392,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "F5/F5F2B8345A3213B5477A43939FA7C677",
+  "md5": "F5F2B8345A3213B5477A43939FA7C677",
+  "names": [
+   "GameMode_5v5_SoloBots"
+  ],
+  "v7_size": 296,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "3D/3D6407BBF343A47AB2E36F113184CC94",
+  "md5": "3D6407BBF343A47AB2E36F113184CC94",
+  "names": [
+   "GameMode_Aral_AllBots"
+  ],
+  "v7_size": 296,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "D5/D5953950F638C097F0178087A3230680",
+  "md5": "D5953950F638C097F0178087A3230680",
+  "names": [
+   "GameMode_Aral_Base"
+  ],
+  "v7_size": 280,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "6B/6BACC83BD2E3A971C56B808B59EFE858",
+  "md5": "6BACC83BD2E3A971C56B808B59EFE858",
+  "names": [
+   "GameMode_Aral_Casual"
+  ],
+  "v7_size": 392,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "AC/AC6382D84B9906565037B10A6F6DDF8F",
+  "md5": "AC6382D84B9906565037B10A6F6DDF8F",
+  "names": [
+   "GameMode_Aral_CoopBots"
+  ],
+  "v7_size": 296,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "75/7574990C730EB8E7D761CB0055C70C1D",
+  "md5": "7574990C730EB8E7D761CB0055C70C1D",
+  "names": [
+   "GameMode_Aral_HiddenBots"
+  ],
+  "v7_size": 312,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "53/5354EC63C1AF90DE54D82D23EA88650E",
+  "md5": "5354EC63C1AF90DE54D82D23EA88650E",
+  "names": [
+   "GameMode_Aral_Private"
+  ],
+  "v7_size": 408,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "93/93BE087CF7F45B0D206AA1D947D71A40",
+  "md5": "93BE087CF7F45B0D206AA1D947D71A40",
+  "names": [
+   "GameMode_Aral_PrivateBots"
+  ],
+  "v7_size": 424,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "5A/5A0940EBF187125FE6B950BE9E1D268D",
+  "md5": "5A0940EBF187125FE6B950BE9E1D268D",
+  "names": [
+   "GameMode_Aral_SoloBots"
+  ],
+  "v7_size": 312,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "C4/C4E01E6BA5C1A7B417099B3D83CC8E75",
+  "md5": "C4E01E6BA5C1A7B417099B3D83CC8E75",
+  "names": [
+   "GameMode_Aram_Casual"
+  ],
+  "v7_size": 408,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "3E/3EA03E84ADC964D72B274130F25149CC",
+  "md5": "3EA03E84ADC964D72B274130F25149CC",
+  "names": [
+   "GameMode_Blitz_Base"
+  ],
+  "v7_size": 264,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "83/8394EAE0D720DF9CF96C2501C42E2B28",
+  "md5": "8394EAE0D720DF9CF96C2501C42E2B28",
+  "names": [
+   "GameMode_Blitz_CoopBots"
+  ],
+  "v7_size": 296,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "33/3365E3DFCD2ABE31BC1649EAF63B1014",
+  "md5": "3365E3DFCD2ABE31BC1649EAF63B1014",
+  "names": [
+   "GameMode_Blitz_HiddenBots"
+  ],
+  "v7_size": 296,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "4A/4AA1D92DC1B08356B3CE3E9CACD3E5DD",
+  "md5": "4AA1D92DC1B08356B3CE3E9CACD3E5DD",
+  "names": [
+   "GameMode_Blitz_Private"
+  ],
+  "v7_size": 408,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "CA/CA1570D81B413903CC38168D6062A763",
+  "md5": "CA1570D81B413903CC38168D6062A763",
+  "names": [
+   "GameMode_Blitz_PrivateBots"
+  ],
+  "v7_size": 392,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "03/03F9FD5125B875F5B51B599E3F5CEB4B",
+  "md5": "03F9FD5125B875F5B51B599E3F5CEB4B",
+  "names": [
+   "GameMode_Blitz_Pure"
+  ],
+  "v7_size": 392,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "19/19D4A6CA2D8786397A2CBC2A8CCB070E",
+  "md5": "19D4A6CA2D8786397A2CBC2A8CCB070E",
+  "names": [
+   "GameMode_Blitz_Ranked"
+  ],
+  "v7_size": 392,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "53/531ED4538B32C2321DF91F5C9829BBCF",
+  "md5": "531ED4538B32C2321DF91F5C9829BBCF",
+  "names": [
+   "GameMode_Blitz_Revamp"
+  ],
+  "v7_size": 408,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "F4/F4AF18ADB4CB84EF774C28738DD7BC99",
+  "md5": "F4AF18ADB4CB84EF774C28738DD7BC99",
+  "names": [
+   "GameMode_Blitz_Revamp_Private"
+  ],
+  "v7_size": 440,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "6D/6D5C25845B6EA332B962158E43ACFCE1",
+  "md5": "6D5C25845B6EA332B962158E43ACFCE1",
+  "names": [
+   "GameMode_Blitz_SoloBots"
+  ],
+  "v7_size": 296,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "30/30B1D90ABD1847DC04F67DF1402E1926",
+  "md5": "30B1D90ABD1847DC04F67DF1402E1926",
+  "names": [
+   "GameMode_DevOnly_DesignTestingGrounds"
+  ],
+  "v7_size": 312,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "9F/9FC85C51DF55E4C47408F984684D5017",
+  "md5": "9FC85C51DF55E4C47408F984684D5017",
+  "names": [
+   "GameMode_DevOnly_DesignTestingGrounds_5v5"
+  ],
+  "v7_size": 328,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "3D/3DADDB8BFE7D4AB9006237AD3B37E1EC",
+  "md5": "3DADDB8BFE7D4AB9006237AD3B37E1EC",
+  "names": [
+   "GameMode_Experiment_Aram"
+  ],
+  "v7_size": 408,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "D2/D2C05868916E864CF056BC59FF14DCD5",
+  "md5": "D2C05868916E864CF056BC59FF14DCD5",
+  "names": [
+   "GameMode_Experiment_HalcyonFold5v5"
+  ],
+  "v7_size": 440,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "91/91F57213F90226D341E09F2485A401A6",
+  "md5": "91F57213F90226D341E09F2485A401A6",
+  "names": [
+   "GameMode_Experiment_LanceBall"
+  ],
+  "v7_size": 328,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "34/34C05B800D198E0B9C285C6B3A829DB6",
+  "md5": "34C05B800D198E0B9C285C6B3A829DB6",
+  "names": [
+   "GameMode_Experiment_OneForAll"
+  ],
+  "v7_size": 440,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "FC/FCCD0B2ADCF80A7368403E38B5EB9088",
+  "md5": "FCCD0B2ADCF80A7368403E38B5EB9088",
+  "names": [
+   "GameMode_Experiment_UltimateBravery"
+  ],
+  "v7_size": 440,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "E7/E776760F7CEB8A6D4D65EC96BD299A12",
+  "md5": "E776760F7CEB8A6D4D65EC96BD299A12",
+  "names": [
+   "GameMode_HF_AllBots"
+  ],
+  "v7_size": 296,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "5D/5DBADD426D4244C1174199CA071384FA",
+  "md5": "5DBADD426D4244C1174199CA071384FA",
+  "names": [
+   "GameMode_HF_Base"
+  ],
+  "v7_size": 264,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "BE/BE52CBF5CDEEA720382F63DA6D699D85",
+  "md5": "BE52CBF5CDEEA720382F63DA6D699D85",
+  "names": [
+   "GameMode_HF_Casual"
+  ],
+  "v7_size": 376,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "7F/7F06CB30A5A5A0E5F91E5E7614877438",
+  "md5": "7F06CB30A5A5A0E5F91E5E7614877438",
+  "names": [
+   "GameMode_HF_CoopBots"
+  ],
+  "v7_size": 280,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "8A/8A723595D50CAA861C832CC939155AC5",
+  "md5": "8A723595D50CAA861C832CC939155AC5",
+  "names": [
+   "GameMode_HF_HiddenBots"
+  ],
+  "v7_size": 296,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "A9/A9E46AD06A2C416A1A56862203C03B01",
+  "md5": "A9E46AD06A2C416A1A56862203C03B01",
+  "names": [
+   "GameMode_HF_Practice"
+  ],
+  "v7_size": 376,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "CB/CB569B4B8FC41206CE7860386462FC03",
+  "md5": "CB569B4B8FC41206CE7860386462FC03",
+  "names": [
+   "GameMode_HF_Private"
+  ],
+  "v7_size": 392,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "74/7442DDB7011218CB5D6F782ACF5EE432",
+  "md5": "7442DDB7011218CB5D6F782ACF5EE432",
+  "names": [
+   "GameMode_HF_PrivateBots"
+  ],
+  "v7_size": 408,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "27/27DE02C0BFB4EFDFC4A36EFE91FF5246",
+  "md5": "27DE02C0BFB4EFDFC4A36EFE91FF5246",
+  "names": [
+   "GameMode_HF_PrivateDraft"
+  ],
+  "v7_size": 408,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "7E/7EBA799FE22CB95C9D86246812E54D0C",
+  "md5": "7EBA799FE22CB95C9D86246812E54D0C",
+  "names": [
+   "GameMode_HF_Ranked"
+  ],
+  "v7_size": 376,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "45/45260F19BCA860932FDCC68F42B5C050",
+  "md5": "45260F19BCA860932FDCC68F42B5C050",
+  "names": [
+   "GameMode_HF_SoloBots"
+  ],
+  "v7_size": 280,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "75/75E4C3443F9E466943F9B8EB3316EF91",
+  "md5": "75E4C3443F9E466943F9B8EB3316EF91",
+  "names": [
+   "GameMode_Horde_Casual"
+  ],
+  "v7_size": 376,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "97/97DF9FF915DEAED359BE2C3380984825",
+  "md5": "97DF9FF915DEAED359BE2C3380984825",
+  "names": [
+   "GameMode_Horde_Private"
+  ],
+  "v7_size": 408,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "E4/E4BFF3DEE2002AFB250DAEB62E1AD9B3",
+  "md5": "E4BFF3DEE2002AFB250DAEB62E1AD9B3",
+  "names": [
+   "GameMode_PVE_KrakenRaidBoss"
+  ],
+  "v7_size": 312,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "36/36BCBCB1B04825E74B8E6A5492B718F4",
+  "md5": "36BCBCB1B04825E74B8E6A5492B718F4",
+  "names": [
+   "GameMode_Rumble_Casual"
+  ],
+  "v7_size": 424,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "F4/F4F0A38CF0ADBA0861A7B597B4F935C6",
+  "md5": "F4F0A38CF0ADBA0861A7B597B4F935C6",
+  "names": [
+   "GameMode_Tutorial_Tutorial01"
+  ],
+  "v7_size": 296,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "2D/2D9B6177E3659C5AC0F2F382A0411DCE",
+  "md5": "2D9B6177E3659C5AC0F2F382A0411DCE",
+  "names": [
+   "GameMode_Tutorial_Tutorial01_Joystick"
+  ],
+  "v7_size": 312,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "16/16C1B14156F515CC1A257208793EE510",
+  "md5": "16C1B14156F515CC1A257208793EE510",
+  "names": [
+   "GameMode_Tutorial_Tutorial02"
+  ],
+  "v7_size": 296,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "A0/A06B8E2DAA04AD5DF8BEF8F1F8CBA4FB",
+  "md5": "A06B8E2DAA04AD5DF8BEF8F1F8CBA4FB",
+  "names": [
+   "GameMode_Tutorial_Tutorial02_Joystick"
+  ],
+  "v7_size": 312,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "6F/6F98AD7C581FFAE11D0B7C5B17FCE8AF",
+  "md5": "6F98AD7C581FFAE11D0B7C5B17FCE8AF",
+  "names": [
+   "GameMode_Tutorial_Tutorial05_5v5"
+  ],
+  "v7_size": 312,
+  "ptch_count": 10
+ },
+ {
+  "obb_relpath": "34/341F2D292097B66785BB621DBC36785F",
+  "md5": "341F2D292097B66785BB621DBC36785F",
+  "names": [
+   "GameplaySettings_KrakenRaidBoss"
+  ],
+  "v7_size": 584,
+  "ptch_count": 17
+ },
+ {
+  "obb_relpath": "14/14304F37C14790C964C9B002D92E2637",
+  "md5": "14304F37C14790C964C9B002D92E2637",
+  "names": [
+   "GenericCamp_Flag_Hostile"
+  ],
+  "v7_size": 1352,
+  "ptch_count": 52
+ },
+ {
+  "obb_relpath": "1D/1D3C58920BE361AEA3CD0A6B2AE08E81",
+  "md5": "1D3C58920BE361AEA3CD0A6B2AE08E81",
+  "names": [
+   "GenericCamp_Flag_Neutral"
+  ],
+  "v7_size": 1352,
+  "ptch_count": 52
+ },
+ {
+  "obb_relpath": "C9/C9FC8084917279F3F12ADE3234466A48",
+  "md5": "C9FC8084917279F3F12ADE3234466A48",
+  "names": [
+   "GenericCamp_Kraken_Hostile"
+  ],
+  "v7_size": 1352,
+  "ptch_count": 52
+ },
+ {
+  "obb_relpath": "A5/A5886BD532566DD976356C148022E194",
+  "md5": "A5886BD532566DD976356C148022E194",
+  "names": [
+   "GenericCamp_Kraken_Neutral"
+  ],
+  "v7_size": 1352,
+  "ptch_count": 52
+ },
+ {
+  "obb_relpath": "24/24B36B0AA069FE67EFD7DFF16D154351",
+  "md5": "24B36B0AA069FE67EFD7DFF16D154351",
+  "names": [
+   "GenericLocator"
+  ],
+  "v7_size": 1352,
+  "ptch_count": 52
+ },
+ {
+  "obb_relpath": "B8/B8B254C2A6D89FBD67D0E3CABD0BEE33",
+  "md5": "B8B254C2A6D89FBD67D0E3CABD0BEE33",
+  "names": [
+   "GenericLocatorHealth"
+  ],
+  "v7_size": 1096,
+  "ptch_count": 44
+ },
+ {
+  "obb_relpath": "C5/C5DF65B50518B03C138123C4A3E39A68",
+  "md5": "C5DF65B50518B03C138123C4A3E39A68",
+  "names": [
+   "Glaive"
+  ],
+  "v7_size": 38456,
+  "ptch_count": 1274
+ },
+ {
+  "obb_relpath": "91/91ECD820998D008C7526C59068A6FBCF",
+  "md5": "91ECD820998D008C7526C59068A6FBCF",
+  "names": [
+   "GlassesNYE2019"
+  ],
+  "v7_size": 103672,
+  "ptch_count": 2115
+ },
+ {
+  "obb_relpath": "25/250D71F4ADD8FAF6965E1B44E0ADA84E",
+  "md5": "250D71F4ADD8FAF6965E1B44E0ADA84E",
+  "names": [
+   "Grace"
+  ],
+  "v7_size": 45496,
+  "ptch_count": 1435
+ },
+ {
+  "obb_relpath": "D5/D5F1E52EA4E8CFEEB37A67E53196506D",
+  "md5": "D5F1E52EA4E8CFEEB37A67E53196506D",
+  "names": [
+   "Grace_A_Guard"
+  ],
+  "v7_size": 2744,
+  "ptch_count": 102
+ },
+ {
+  "obb_relpath": "1D/1DB03E986921288B174C67FEA457D5DC",
+  "md5": "1DB03E986921288B174C67FEA457D5DC",
+  "names": [
+   "Grumpjaw"
+  ],
+  "v7_size": 40664,
+  "ptch_count": 1370
+ },
+ {
+  "obb_relpath": "36/367BFE697F891D3BC2B0175CD80FC349",
+  "md5": "367BFE697F891D3BC2B0175CD80FC349",
+  "names": [
+   "Gun_Ringo"
+  ],
+  "v7_size": 584,
+  "ptch_count": 18
+ },
+ {
+  "obb_relpath": "F6/F6C308E95E8AA8EB10E012C37100D8D9",
+  "md5": "F6C308E95E8AA8EB10E012C37100D8D9",
+  "names": [
+   "Gwen"
+  ],
+  "v7_size": 43272,
+  "ptch_count": 1467
+ },
+ {
+  "obb_relpath": "82/822998EC78D84AFFEEC24F54E69FC2D1",
+  "md5": "822998EC78D84AFFEEC24F54E69FC2D1",
+  "names": [
+   "HF_5v5_MinionSettings"
+  ],
+  "v7_size": 200,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "CB/CB7C147FED4D9F175CCEB788914F4A61",
+  "md5": "CB7C147FED4D9F175CCEB788914F4A61",
+  "names": [
+   "HF_BaseTurret"
+  ],
+  "v7_size": 5864,
+  "ptch_count": 215
+ },
+ {
+  "obb_relpath": "1B/1B0FA18811EC4D6F6027BF06081F9A5F",
+  "md5": "1B0FA18811EC4D6F6027BF06081F9A5F",
+  "names": [
+   "HF_BigBear"
+  ],
+  "v7_size": 3336,
+  "ptch_count": 114
+ },
+ {
+  "obb_relpath": "5F/5FBF90A48AAEC56FF0CAC82583E8137B",
+  "md5": "5FBF90A48AAEC56FF0CAC82583E8137B",
+  "names": [
+   "HF_CenterBottom"
+  ],
+  "v7_size": 488,
+  "ptch_count": 16
+ },
+ {
+  "obb_relpath": "10/10F392C482932A8DAB80A1D81627EDDE",
+  "md5": "10F392C482932A8DAB80A1D81627EDDE",
+  "names": [
+   "HF_CenterKraken"
+  ],
+  "v7_size": 488,
+  "ptch_count": 16
+ },
+ {
+  "obb_relpath": "DA/DA6DF88E891C6C5AD5487B917B968A24",
+  "md5": "DA6DF88E891C6C5AD5487B917B968A24",
+  "names": [
+   "HF_CenterShop"
+  ],
+  "v7_size": 200,
+  "ptch_count": 8
+ },
+ {
+  "obb_relpath": "5E/5EC683C4C7E2442DC2884382FB31F70A",
+  "md5": "5EC683C4C7E2442DC2884382FB31F70A",
+  "names": [
+   "HF_CrystalMiner"
+  ],
+  "v7_size": 4392,
+  "ptch_count": 144
+ },
+ {
+  "obb_relpath": "1D/1D445E1A9C41B6C0219159F85DD681CE",
+  "md5": "1D445E1A9C41B6C0219159F85DD681CE",
+  "names": [
+   "HF_ElderTreant"
+  ],
+  "v7_size": 5992,
+  "ptch_count": 204
+ },
+ {
+  "obb_relpath": "6F/6F2963E4A635C92A389523AA51F30969",
+  "md5": "6F2963E4A635C92A389523AA51F30969",
+  "names": [
+   "HF_GoldMiner"
+  ],
+  "v7_size": 4184,
+  "ptch_count": 138
+ },
+ {
+  "obb_relpath": "8F/8F92DC04A2D2895EE078E405F680153E",
+  "md5": "8F92DC04A2D2895EE078E405F680153E",
+  "names": [
+   "HF_GoldMinerSpawnPoint"
+  ],
+  "v7_size": 616,
+  "ptch_count": 22
+ },
+ {
+  "obb_relpath": "95/95C3C182530326BD98A1D38E4289E28C",
+  "md5": "95C3C182530326BD98A1D38E4289E28C",
+  "names": [
+   "HF_Kraken_Captured"
+  ],
+  "v7_size": 5192,
+  "ptch_count": 187
+ },
+ {
+  "obb_relpath": "F3/F30335D5EF888FC30E4944D370B9EC51",
+  "md5": "F30335D5EF888FC30E4944D370B9EC51",
+  "names": [
+   "HF_Kraken_Jungle"
+  ],
+  "v7_size": 4472,
+  "ptch_count": 162
+ },
+ {
+  "obb_relpath": "DA/DAE427C6D7345C80BBDE724CE9CF8166",
+  "md5": "DAE427C6D7345C80BBDE724CE9CF8166",
+  "names": [
+   "HF_LCampA"
+  ],
+  "v7_size": 472,
+  "ptch_count": 16
+ },
+ {
+  "obb_relpath": "13/1323BE85642DDB18657122EA59331836",
+  "md5": "1323BE85642DDB18657122EA59331836",
+  "names": [
+   "HF_LCampB"
+  ],
+  "v7_size": 536,
+  "ptch_count": 18
+ },
+ {
+  "obb_relpath": "6B/6B6EE57E8A275FFA0A984F0BB7B0AF10",
+  "md5": "6B6EE57E8A275FFA0A984F0BB7B0AF10",
+  "names": [
+   "HF_LCampC"
+  ],
+  "v7_size": 472,
+  "ptch_count": 16
+ },
+ {
+  "obb_relpath": "8B/8B0C2DC58D34B9B601B4C550FEDB7CBB",
+  "md5": "8B0C2DC58D34B9B601B4C550FEDB7CBB",
+  "names": [
+   "HF_LCampD"
+  ],
+  "v7_size": 536,
+  "ptch_count": 18
+ },
+ {
+  "obb_relpath": "03/03B9B06E55521D144C54559A9B8E9F53",
+  "md5": "03B9B06E55521D144C54559A9B8E9F53",
+  "names": [
+   "HF_LCrystalMine"
+  ],
+  "v7_size": 488,
+  "ptch_count": 16
+ },
+ {
+  "obb_relpath": "54/54464A1AFE6289987EE4CD0CB42B8D07",
+  "md5": "54464A1AFE6289987EE4CD0CB42B8D07",
+  "names": [
+   "HF_LShop"
+  ],
+  "v7_size": 200,
+  "ptch_count": 8
+ },
+ {
+  "obb_relpath": "08/0854B762DCA0C4609A7AA4507C66467B",
+  "md5": "0854B762DCA0C4609A7AA4507C66467B",
+  "names": [
+   "HF_LaneMinionSpawnPoint"
+  ],
+  "v7_size": 408,
+  "ptch_count": 14
+ },
+ {
+  "obb_relpath": "CD/CDB3BE886CC9BE66A42AB415AF5AA5BA",
+  "md5": "CDB3BE886CC9BE66A42AB415AF5AA5BA",
+  "names": [
+   "HF_MiddleTurret"
+  ],
+  "v7_size": 5864,
+  "ptch_count": 215
+ },
+ {
+  "obb_relpath": "1E/1E7A3B02E8305164AAA32F953749D112",
+  "md5": "1E7A3B02E8305164AAA32F953749D112",
+  "names": [
+   "HF_Minion_Captain"
+  ],
+  "v7_size": 3416,
+  "ptch_count": 120
+ },
+ {
+  "obb_relpath": "8D/8D300EEC712D921FE908FC39FD554FAB",
+  "md5": "8D300EEC712D921FE908FC39FD554FAB",
+  "names": [
+   "HF_Minion_Melee"
+  ],
+  "v7_size": 3864,
+  "ptch_count": 134
+ },
+ {
+  "obb_relpath": "74/74C3647809896C485179091260963244",
+  "md5": "74C3647809896C485179091260963244",
+  "names": [
+   "HF_Minion_Range"
+  ],
+  "v7_size": 3480,
+  "ptch_count": 118
+ },
+ {
+  "obb_relpath": "AD/ADC34CE1748BA32E0A631949404BB60D",
+  "md5": "ADC34CE1748BA32E0A631949404BB60D",
+  "names": [
+   "HF_Minion_Siege"
+  ],
+  "v7_size": 3336,
+  "ptch_count": 114
+ },
+ {
+  "obb_relpath": "7C/7C2D840FFBE6AA671A9C179ABCFE0CFB",
+  "md5": "7C2D840FFBE6AA671A9C179ABCFE0CFB",
+  "names": [
+   "HF_OuterTurret"
+  ],
+  "v7_size": 5864,
+  "ptch_count": 215
+ },
+ {
+  "obb_relpath": "E1/E1ACD6D728362F635AE1F8D6F6B41B4C",
+  "md5": "E1ACD6D728362F635AE1F8D6F6B41B4C",
+  "names": [
+   "HF_RCampA"
+  ],
+  "v7_size": 472,
+  "ptch_count": 16
+ },
+ {
+  "obb_relpath": "1D/1DFA26B2759120B368ECAA54C3DA9B4E",
+  "md5": "1DFA26B2759120B368ECAA54C3DA9B4E",
+  "names": [
+   "HF_RCampB"
+  ],
+  "v7_size": 536,
+  "ptch_count": 18
+ },
+ {
+  "obb_relpath": "E4/E487DC4C37556186205424F8466BFB19",
+  "md5": "E487DC4C37556186205424F8466BFB19",
+  "names": [
+   "HF_RCampC"
+  ],
+  "v7_size": 472,
+  "ptch_count": 16
+ },
+ {
+  "obb_relpath": "3A/3A5163BDC75E172DB342BE78FAB25DE5",
+  "md5": "3A5163BDC75E172DB342BE78FAB25DE5",
+  "names": [
+   "HF_RCampD"
+  ],
+  "v7_size": 536,
+  "ptch_count": 18
+ },
+ {
+  "obb_relpath": "D5/D5C5A9E32C24EA03B7C66AC93F76CA79",
+  "md5": "D5C5A9E32C24EA03B7C66AC93F76CA79",
+  "names": [
+   "HF_RCrystalMine"
+  ],
+  "v7_size": 488,
+  "ptch_count": 16
+ },
+ {
+  "obb_relpath": "E7/E759F31DCE4EBDBEDEE36FE9661B4EEA",
+  "md5": "E759F31DCE4EBDBEDEE36FE9661B4EEA",
+  "names": [
+   "HF_RShop"
+  ],
+  "v7_size": 200,
+  "ptch_count": 8
+ },
+ {
+  "obb_relpath": "9A/9A66B107F6CF9BAB912D7DAD1436CBCF",
+  "md5": "9A66B107F6CF9BAB912D7DAD1436CBCF",
+  "names": [
+   "HF_SmallBear"
+  ],
+  "v7_size": 3336,
+  "ptch_count": 114
+ },
+ {
+  "obb_relpath": "49/49C06DCA45B7A62D1658D7060775CDF9",
+  "md5": "49C06DCA45B7A62D1658D7060775CDF9",
+  "names": [
+   "HF_Treant"
+  ],
+  "v7_size": 5976,
+  "ptch_count": 204
+ },
+ {
+  "obb_relpath": "28/28DED4548C8EA2BAC2B8AC4940DCF251",
+  "md5": "28DED4548C8EA2BAC2B8AC4940DCF251",
+  "names": [
+   "HF_VainTurret"
+  ],
+  "v7_size": 5864,
+  "ptch_count": 215
+ },
+ {
+  "obb_relpath": "20/201E7A236E7BDA4CC85DF39BEC10AE5E",
+  "md5": "201E7A236E7BDA4CC85DF39BEC10AE5E",
+  "names": [
+   "HUDQuickMessageSet"
+  ],
+  "v7_size": 1096,
+  "ptch_count": 43
+ },
+ {
+  "obb_relpath": "DD/DDC774FD5795DCE8ADBCFB7681446733",
+  "md5": "DDC774FD5795DCE8ADBCFB7681446733",
+  "names": [
+   "HalcyonFoldLevel_Base"
+  ],
+  "v7_size": 11528,
+  "ptch_count": 613
+ },
+ {
+  "obb_relpath": "AC/ACE46221510D6CEA18EBB9D8217153E9",
+  "md5": "ACE46221510D6CEA18EBB9D8217153E9",
+  "names": [
+   "HalcyonFoldVisuals"
+  ],
+  "v7_size": 73272,
+  "ptch_count": 2339
+ },
+ {
+  "obb_relpath": "87/87154ECEE93890130A472C05E5AECDC0",
+  "md5": "87154ECEE93890130A472C05E5AECDC0",
+  "names": [
+   "Halo2018_Electric"
+  ],
+  "v7_size": 116200,
+  "ptch_count": 2619
+ },
+ {
+  "obb_relpath": "66/66141A7D85E33CE0F5947ABE70A767F5",
+  "md5": "66141A7D85E33CE0F5947ABE70A767F5",
+  "names": [
+   "Halo2018_Fire"
+  ],
+  "v7_size": 115032,
+  "ptch_count": 2619
+ },
+ {
+  "obb_relpath": "79/7937080C5511638AB6404375519BA0AF",
+  "md5": "7937080C5511638AB6404375519BA0AF",
+  "names": [
+   "Halo2018_Normal"
+  ],
+  "v7_size": 115512,
+  "ptch_count": 2619
+ },
+ {
+  "obb_relpath": "5E/5E0AA5ACF4EA3026B1F589F297C307D1",
+  "md5": "5E0AA5ACF4EA3026B1F589F297C307D1",
+  "names": [
+   "Hero000"
+  ],
+  "v7_size": 4728,
+  "ptch_count": 171
+ },
+ {
+  "obb_relpath": "C1/C118798AA39450DA3A67F329ED8F90ED",
+  "md5": "C118798AA39450DA3A67F329ED8F90ED",
+  "names": [
+   "Hero000_Summon"
+  ],
+  "v7_size": 1032,
+  "ptch_count": 42
+ },
+ {
+  "obb_relpath": "B1/B12CAC1F749716B334009F34808535D4",
+  "md5": "B12CAC1F749716B334009F34808535D4",
+  "names": [
+   "Hero009"
+  ],
+  "v7_size": 46424,
+  "ptch_count": 1636
+ },
+ {
+  "obb_relpath": "AE/AE1602CE10CC9F2BD54B8C6470D89F16",
+  "md5": "AE1602CE10CC9F2BD54B8C6470D89F16",
+  "names": [
+   "Hero010"
+  ],
+  "v7_size": 36856,
+  "ptch_count": 1294
+ },
+ {
+  "obb_relpath": "73/733827CA71C55BDE9A3A1B7BFFAD3DBF",
+  "md5": "733827CA71C55BDE9A3A1B7BFFAD3DBF",
+  "names": [
+   "Hero016"
+  ],
+  "v7_size": 58616,
+  "ptch_count": 1925
+ },
+ {
+  "obb_relpath": "D2/D26DD3ED63CFE51C468FDE9B5C7B23DC",
+  "md5": "D26DD3ED63CFE51C468FDE9B5C7B23DC",
+  "names": [
+   "Hero034"
+  ],
+  "v7_size": 7864,
+  "ptch_count": 284
+ },
+ {
+  "obb_relpath": "45/4567935C4A4D7E6B27BB02FC43E91849",
+  "md5": "4567935C4A4D7E6B27BB02FC43E91849",
+  "names": [
+   "Hero036_SilencingField"
+  ],
+  "v7_size": 1176,
+  "ptch_count": 46
+ },
+ {
+  "obb_relpath": "AA/AA90700F48D2F43D545F997BDC5ECB4E",
+  "md5": "AA90700F48D2F43D545F997BDC5ECB4E",
+  "names": [
+   "Hero049"
+  ],
+  "v7_size": 7496,
+  "ptch_count": 289
+ },
+ {
+  "obb_relpath": "B8/B8A6A9645BB1023036D3C1F99A992E19",
+  "md5": "B8A6A9645BB1023036D3C1F99A992E19",
+  "names": [
+   "Hero049_Pet"
+  ],
+  "v7_size": 5000,
+  "ptch_count": 170
+ },
+ {
+  "obb_relpath": "AD/AD1AFEC4821E480C83E905DC92DEC6AF",
+  "md5": "AD1AFEC4821E480C83E905DC92DEC6AF",
+  "names": [
+   "Hero050"
+  ],
+  "v7_size": 8424,
+  "ptch_count": 318
+ },
+ {
+  "obb_relpath": "53/53644DAAA3AE1233A2F5860E7D880AD0",
+  "md5": "53644DAAA3AE1233A2F5860E7D880AD0",
+  "names": [
+   "Hero051"
+  ],
+  "v7_size": 8440,
+  "ptch_count": 316
+ },
+ {
+  "obb_relpath": "B4/B4102B50FE8B5A7DAC09B817EF3D0D71",
+  "md5": "B4102B50FE8B5A7DAC09B817EF3D0D71",
+  "names": [
+   "Hero052"
+  ],
+  "v7_size": 9320,
+  "ptch_count": 368
+ },
+ {
+  "obb_relpath": "7C/7C87C1A20079A65310A03624BCA1EBCE",
+  "md5": "7C87C1A20079A65310A03624BCA1EBCE",
+  "names": [
+   "Hero052_Ball"
+  ],
+  "v7_size": 5352,
+  "ptch_count": 176
+ },
+ {
+  "obb_relpath": "7A/7AEE08DC940D5D60C893E720205C55D3",
+  "md5": "7AEE08DC940D5D60C893E720205C55D3",
+  "names": [
+   "Hero052_SpecialBall"
+  ],
+  "v7_size": 4136,
+  "ptch_count": 140
+ },
+ {
+  "obb_relpath": "DF/DFB2187AB8F0A78EFEFB54674041193B",
+  "md5": "DFB2187AB8F0A78EFEFB54674041193B",
+  "names": [
+   "Hero053"
+  ],
+  "v7_size": 6280,
+  "ptch_count": 230
+ },
+ {
+  "obb_relpath": "A0/A0FF79A5A1373B7454AEFEB8A34E2EA3",
+  "md5": "A0FF79A5A1373B7454AEFEB8A34E2EA3",
+  "names": [
+   "Hero056"
+  ],
+  "v7_size": 5736,
+  "ptch_count": 224
+ },
+ {
+  "obb_relpath": "26/26F97C6720E1F0FD8DC5A708D99255A5",
+  "md5": "26F97C6720E1F0FD8DC5A708D99255A5",
+  "names": [
+   "Hero057"
+  ],
+  "v7_size": 8312,
+  "ptch_count": 292
+ },
+ {
+  "obb_relpath": "D8/D80DC1631C4BD405FE0368D18A142D9E",
+  "md5": "D80DC1631C4BD405FE0368D18A142D9E",
+  "names": [
+   "Hero062"
+  ],
+  "v7_size": 5736,
+  "ptch_count": 224
+ },
+ {
+  "obb_relpath": "F6/F67498E57F050ECB97B69AD2DA05C2CA",
+  "md5": "F67498E57F050ECB97B69AD2DA05C2CA",
+  "names": [
+   "Hero999"
+  ],
+  "v7_size": 5992,
+  "ptch_count": 236
+ },
+ {
+  "obb_relpath": "C4/C41CC38B5CEADF09048A3750D045E47B",
+  "md5": "C41CC38B5CEADF09048A3750D045E47B",
+  "names": [
+   "HeroManifest"
+  ],
+  "v7_size": 23032,
+  "ptch_count": 794
+ },
+ {
+  "obb_relpath": "01/01539725C00C6DD35232C28FC33A5E70",
+  "md5": "01539725C00C6DD35232C28FC33A5E70",
+  "names": [
+   "HeroPLU"
+  ],
+  "v7_size": 17784,
+  "ptch_count": 574
+ },
+ {
+  "obb_relpath": "73/73B4F17469373ABDC6A55C218752111A",
+  "md5": "73B4F17469373ABDC6A55C218752111A",
+  "names": [
+   "HeroPLUHelicopter"
+  ],
+  "v7_size": 1224,
+  "ptch_count": 48
+ },
+ {
+  "obb_relpath": "1B/1BAFD9F645D96E13CA2C9D424FA1B24D",
+  "md5": "1BAFD9F645D96E13CA2C9D424FA1B24D",
+  "names": [
+   "HeroPLUSmokeCloud"
+  ],
+  "v7_size": 1688,
+  "ptch_count": 60
+ },
+ {
+  "obb_relpath": "3F/3F7469C1071DE51F53598D6D21A36AC7",
+  "md5": "3F7469C1071DE51F53598D6D21A36AC7",
+  "names": [
+   "Horde"
+  ],
+  "v7_size": 504,
+  "ptch_count": 15
+ },
+ {
+  "obb_relpath": "CD/CDE45584218407EBCAA249A3973391DE",
+  "md5": "CDE45584218407EBCAA249A3973391DE",
+  "names": [
+   "HordeLootCatalog"
+  ],
+  "v7_size": 840,
+  "ptch_count": 37
+ },
+ {
+  "obb_relpath": "C1/C192C99984CF0F844EF84C6F0BD74724",
+  "md5": "C192C99984CF0F844EF84C6F0BD74724",
+  "names": [
+   "Idris"
+  ],
+  "v7_size": 57528,
+  "ptch_count": 1841
+ },
+ {
+  "obb_relpath": "64/643F5B29E022342B409169728BA631E8",
+  "md5": "643F5B29E022342B409169728BA631E8",
+  "names": [
+   "Inara"
+  ],
+  "v7_size": 41688,
+  "ptch_count": 1343
+ },
+ {
+  "obb_relpath": "A6/A6311A8388040823BF9F2BED37CD33B2",
+  "md5": "A6311A8388040823BF9F2BED37CD33B2",
+  "names": [
+   "InaraSpirit"
+  ],
+  "v7_size": 888,
+  "ptch_count": 22
+ },
+ {
+  "obb_relpath": "CB/CB65B2C21E7CBD024D567C73D382FF63",
+  "md5": "CB65B2C21E7CBD024D567C73D382FF63",
+  "names": [
+   "Inara_TreantObserver"
+  ],
+  "v7_size": 1176,
+  "ptch_count": 46
+ },
+ {
+  "obb_relpath": "EA/EA4AE106CE5BF66B2F430D419DE7AD29",
+  "md5": "EA4AE106CE5BF66B2F430D419DE7AD29",
+  "names": [
+   "Ishtar"
+  ],
+  "v7_size": 42200,
+  "ptch_count": 1312
+ },
+ {
+  "obb_relpath": "96/9654CD0FDB26F3B8DCECE5DCFBD6A606",
+  "md5": "9654CD0FDB26F3B8DCECE5DCFBD6A606",
+  "names": [
+   "Ishtar_Minion"
+  ],
+  "v7_size": 6104,
+  "ptch_count": 207
+ },
+ {
+  "obb_relpath": "26/2687218942078BFA52A5FAF92E110FF3",
+  "md5": "2687218942078BFA52A5FAF92E110FF3",
+  "names": [
+   "ItemStore_Blitz_3v3_Revamp"
+  ],
+  "v7_size": 3576,
+  "ptch_count": 149
+ },
+ {
+  "obb_relpath": "49/494F463F6C749F561028312AFE374480",
+  "md5": "494F463F6C749F561028312AFE374480",
+  "names": [
+   "ItemStore_Standard_3v3"
+  ],
+  "v7_size": 3976,
+  "ptch_count": 167
+ },
+ {
+  "obb_relpath": "13/13ABAA06E80A2E921482EAD17A468233",
+  "md5": "13ABAA06E80A2E921482EAD17A468233",
+  "names": [
+   "ItemStore_Standard_5v5"
+  ],
+  "v7_size": 3992,
+  "ptch_count": 167
+ },
+ {
+  "obb_relpath": "DE/DE0027963EC8634E5A6D7306CC26087B",
+  "md5": "DE0027963EC8634E5A6D7306CC26087B",
+  "names": [
+   "ItemStore_Tutorial2"
+  ],
+  "v7_size": 488,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "D8/D8D5C83AAA57323B71F62AB364673932",
+  "md5": "D8D5C83AAA57323B71F62AB364673932",
+  "names": [
+   "ItemStore_Tutorial3"
+  ],
+  "v7_size": 840,
+  "ptch_count": 35
+ },
+ {
+  "obb_relpath": "E9/E97E12703EFAFFD78A101D8F433A53B5",
+  "md5": "E97E12703EFAFFD78A101D8F433A53B5",
+  "names": [
+   "Item_Aegis"
+  ],
+  "v7_size": 904,
+  "ptch_count": 35
+ },
+ {
+  "obb_relpath": "9C/9C3D878940AD124EE6B2061782ED5F44",
+  "md5": "9C3D878940AD124EE6B2061782ED5F44",
+  "names": [
+   "Item_Aftershock"
+  ],
+  "v7_size": 1080,
+  "ptch_count": 41
+ },
+ {
+  "obb_relpath": "96/96E46D8E7727145F8ACC52C392016E94",
+  "md5": "96E46D8E7727145F8ACC52C392016E94",
+  "names": [
+   "Item_AlternatingCurrent"
+  ],
+  "v7_size": 1048,
+  "ptch_count": 40
+ },
+ {
+  "obb_relpath": "F3/F3C4F656562D438BA2A391D3D0C57E20",
+  "md5": "F3C4F656562D438BA2A391D3D0C57E20",
+  "names": [
+   "Item_AtlasPauldron"
+  ],
+  "v7_size": 1224,
+  "ptch_count": 43
+ },
+ {
+  "obb_relpath": "9D/9D94489421923C2EA4A67E569D5FC9A0",
+  "md5": "9D94489421923C2EA4A67E569D5FC9A0",
+  "names": [
+   "Item_BarbedNeedle"
+  ],
+  "v7_size": 1000,
+  "ptch_count": 39
+ },
+ {
+  "obb_relpath": "81/81A9C11EBF7815DA14F12EBB2D274E30",
+  "md5": "81A9C11EBF7815DA14F12EBB2D274E30",
+  "names": [
+   "Item_BlazingSalvo"
+  ],
+  "v7_size": 792,
+  "ptch_count": 31
+ },
+ {
+  "obb_relpath": "BB/BBB2B75EDB5B7BF1903527D074EA4414",
+  "md5": "BBB2B75EDB5B7BF1903527D074EA4414",
+  "names": [
+   "Item_Bonesaw"
+  ],
+  "v7_size": 1192,
+  "ptch_count": 48
+ },
+ {
+  "obb_relpath": "89/89541A997F5C9392C625C8179B0D6813",
+  "md5": "89541A997F5C9392C625C8179B0D6813",
+  "names": [
+   "Item_BookOfEulogies"
+  ],
+  "v7_size": 1096,
+  "ptch_count": 41
+ },
+ {
+  "obb_relpath": "A9/A937FB3266C915645BB43371937F1872",
+  "md5": "A937FB3266C915645BB43371937F1872",
+  "names": [
+   "Item_Boombox"
+  ],
+  "v7_size": 696,
+  "ptch_count": 28
+ },
+ {
+  "obb_relpath": "81/81D672663AD8EB563BA61C69DF2589F7",
+  "md5": "81D672663AD8EB563BA61C69DF2589F7",
+  "names": [
+   "Item_BreakingPoint"
+  ],
+  "v7_size": 1352,
+  "ptch_count": 50
+ },
+ {
+  "obb_relpath": "55/55B2FED986781AD263FCC54084156A1F",
+  "md5": "55B2FED986781AD263FCC54084156A1F",
+  "names": [
+   "Item_BrokenMyth"
+  ],
+  "v7_size": 984,
+  "ptch_count": 39
+ },
+ {
+  "obb_relpath": "BC/BC0C89FE5C550B32C501FACA5E276BEA",
+  "md5": "BC0C89FE5C550B32C501FACA5E276BEA",
+  "names": [
+   "Item_CapacitorPlate"
+  ],
+  "v7_size": 1304,
+  "ptch_count": 48
+ },
+ {
+  "obb_relpath": "41/412341C84DFFF5D3FFC86C83405A28E7",
+  "md5": "412341C84DFFF5D3FFC86C83405A28E7",
+  "names": [
+   "Item_Cheater"
+  ],
+  "v7_size": 760,
+  "ptch_count": 31
+ },
+ {
+  "obb_relpath": "65/65D6239E04CE720587663EC68D4A92F3",
+  "md5": "65D6239E04CE720587663EC68D4A92F3",
+  "names": [
+   "Item_CheaterImmortality"
+  ],
+  "v7_size": 776,
+  "ptch_count": 30
+ },
+ {
+  "obb_relpath": "21/214B894D2E3CC07471AB79F48E8E46F9",
+  "md5": "214B894D2E3CC07471AB79F48E8E46F9",
+  "names": [
+   "Item_CheaterLethal"
+  ],
+  "v7_size": 776,
+  "ptch_count": 30
+ },
+ {
+  "obb_relpath": "D2/D2E88E4BBF3D443BA8CCE897AF1ECE64",
+  "md5": "D2E88E4BBF3D443BA8CCE897AF1ECE64",
+  "names": [
+   "Item_Chronograph"
+  ],
+  "v7_size": 792,
+  "ptch_count": 32
+ },
+ {
+  "obb_relpath": "21/21C0A6C42DFFDC17562EB889EC3D9151",
+  "md5": "21C0A6C42DFFDC17562EB889EC3D9151",
+  "names": [
+   "Item_Clockwork"
+  ],
+  "v7_size": 1144,
+  "ptch_count": 44
+ },
+ {
+  "obb_relpath": "F7/F77D1040EBEC89C9AC3CEEC59507997D",
+  "md5": "F77D1040EBEC89C9AC3CEEC59507997D",
+  "names": [
+   "Item_CoatOfPlates"
+  ],
+  "v7_size": 760,
+  "ptch_count": 31
+ },
+ {
+  "obb_relpath": "9B/9BBD4599C8983A9CB4266EA53B9370F8",
+  "md5": "9BBD4599C8983A9CB4266EA53B9370F8",
+  "names": [
+   "Item_Contraption"
+  ],
+  "v7_size": 1272,
+  "ptch_count": 43
+ },
+ {
+  "obb_relpath": "3B/3BA5E287AB3A730DB259462CCF6C425E",
+  "md5": "3BA5E287AB3A730DB259462CCF6C425E",
+  "names": [
+   "Item_CooldownDamageSelf"
+  ],
+  "v7_size": 872,
+  "ptch_count": 32
+ },
+ {
+  "obb_relpath": "2E/2E729BE9B5F19D6BCDCDE778A0A70442",
+  "md5": "2E729BE9B5F19D6BCDCDE778A0A70442",
+  "names": [
+   "Item_Crucible"
+  ],
+  "v7_size": 1000,
+  "ptch_count": 37
+ },
+ {
+  "obb_relpath": "28/2888F1D265ECA3AB4A259D81D14034BA",
+  "md5": "2888F1D265ECA3AB4A259D81D14034BA",
+  "names": [
+   "Item_CrystalBit"
+  ],
+  "v7_size": 744,
+  "ptch_count": 29
+ },
+ {
+  "obb_relpath": "FB/FB67EB98A35AC85FC276DC7363983A0E",
+  "md5": "FB67EB98A35AC85FC276DC7363983A0E",
+  "names": [
+   "Item_CrystalInfusion"
+  ],
+  "v7_size": 1464,
+  "ptch_count": 50
+ },
+ {
+  "obb_relpath": "89/8962683DBE229A96D2F42989D9C55CFC",
+  "md5": "8962683DBE229A96D2F42989D9C55CFC",
+  "names": [
+   "Item_DragonbloodContract"
+  ],
+  "v7_size": 1128,
+  "ptch_count": 41
+ },
+ {
+  "obb_relpath": "80/80C4E8CBD09D5BD1DA7C633865DEFA87",
+  "md5": "80C4E8CBD09D5BD1DA7C633865DEFA87",
+  "names": [
+   "Item_Dragonheart"
+  ],
+  "v7_size": 760,
+  "ptch_count": 31
+ },
+ {
+  "obb_relpath": "21/21C204A34AAEF1A634F9D2430A7F820A",
+  "md5": "21C204A34AAEF1A634F9D2430A7F820A",
+  "names": [
+   "Item_DragonsEye"
+  ],
+  "v7_size": 1128,
+  "ptch_count": 43
+ },
+ {
+  "obb_relpath": "2F/2FA50101EEAD18B8CBC2BDE147C2D2B1",
+  "md5": "2FA50101EEAD18B8CBC2BDE147C2D2B1",
+  "names": [
+   "Item_EclipsePrism"
+  ],
+  "v7_size": 776,
+  "ptch_count": 31
+ },
+ {
+  "obb_relpath": "D7/D7749281BC837F60816ABA3B3C0D48C2",
+  "md5": "D7749281BC837F60816ABA3B3C0D48C2",
+  "names": [
+   "Item_EnergyBattery"
+  ],
+  "v7_size": 760,
+  "ptch_count": 30
+ },
+ {
+  "obb_relpath": "07/0782A90C151BBBF8DE24BD16FC238AD6",
+  "md5": "0782A90C151BBBF8DE24BD16FC238AD6",
+  "names": [
+   "Item_EveOfHarvest"
+  ],
+  "v7_size": 1320,
+  "ptch_count": 51
+ },
+ {
+  "obb_relpath": "80/80374601C79195E39D230047AAB884E8",
+  "md5": "80374601C79195E39D230047AAB884E8",
+  "names": [
+   "Item_Flare"
+  ],
+  "v7_size": 1080,
+  "ptch_count": 36
+ },
+ {
+  "obb_relpath": "0A/0A9CFD175450A80B73DA06312E6E8C42",
+  "md5": "0A9CFD175450A80B73DA06312E6E8C42",
+  "names": [
+   "Item_FlareLoader"
+  ],
+  "v7_size": 1304,
+  "ptch_count": 41
+ },
+ {
+  "obb_relpath": "96/960159621536E079EC2D064B3D8DA088",
+  "md5": "960159621536E079EC2D064B3D8DA088",
+  "names": [
+   "Item_Flaregun"
+  ],
+  "v7_size": 1320,
+  "ptch_count": 43
+ },
+ {
+  "obb_relpath": "3A/3A4A448F2A4B2A65D84997E8DBC3784A",
+  "md5": "3A4A448F2A4B2A65D84997E8DBC3784A",
+  "names": [
+   "Item_FountainOfRenewal"
+  ],
+  "v7_size": 1320,
+  "ptch_count": 47
+ },
+ {
+  "obb_relpath": "6B/6B555C87AD5B6DB9FA8282988A23C8CC",
+  "md5": "6B555C87AD5B6DB9FA8282988A23C8CC",
+  "names": [
+   "Item_Frostburn"
+  ],
+  "v7_size": 984,
+  "ptch_count": 39
+ },
+ {
+  "obb_relpath": "27/27E625AEFA8D27ACFE2FA81D82FF1441",
+  "md5": "27E625AEFA8D27ACFE2FA81D82FF1441",
+  "names": [
+   "Item_GetRidOfGold"
+  ],
+  "v7_size": 728,
+  "ptch_count": 28
+ },
+ {
+  "obb_relpath": "A3/A3EE9C7ED569C46BF7A1D5E6C8E91038",
+  "md5": "A3EE9C7ED569C46BF7A1D5E6C8E91038",
+  "names": [
+   "Item_GoldCandy"
+  ],
+  "v7_size": 792,
+  "ptch_count": 30
+ },
+ {
+  "obb_relpath": "6D/6D88622FFB87BF474FADF47E0BE08A8E",
+  "md5": "6D88622FFB87BF474FADF47E0BE08A8E",
+  "names": [
+   "Item_HalcyonChargers"
+  ],
+  "v7_size": 1384,
+  "ptch_count": 52
+ },
+ {
+  "obb_relpath": "AF/AFE27DA418272F58FF795339B0DE791F",
+  "md5": "AFE27DA418272F58FF795339B0DE791F",
+  "names": [
+   "Item_HealingFlask"
+  ],
+  "v7_size": 1080,
+  "ptch_count": 38
+ },
+ {
+  "obb_relpath": "80/8084ECAB6EDA8E78FBDCBD3280561321",
+  "md5": "8084ECAB6EDA8E78FBDCBD3280561321",
+  "names": [
+   "Item_HeavyPrism"
+  ],
+  "v7_size": 792,
+  "ptch_count": 31
+ },
+ {
+  "obb_relpath": "D1/D18B30344106454DAF7BB6DD0DCC82E9",
+  "md5": "D18B30344106454DAF7BB6DD0DCC82E9",
+  "names": [
+   "Item_HeavySteel"
+  ],
+  "v7_size": 792,
+  "ptch_count": 31
+ },
+ {
+  "obb_relpath": "ED/ED5D152EC883D1706C6F8842E2E8A30F",
+  "md5": "ED5D152EC883D1706C6F8842E2E8A30F",
+  "names": [
+   "Item_Hourglass"
+  ],
+  "v7_size": 760,
+  "ptch_count": 30
+ },
+ {
+  "obb_relpath": "A5/A58352F1F5C57B71DAF5DF0D364CE97B",
+  "md5": "A58352F1F5C57B71DAF5DF0D364CE97B",
+  "names": [
+   "Item_ImmortalStunSelf"
+  ],
+  "v7_size": 872,
+  "ptch_count": 32
+ },
+ {
+  "obb_relpath": "7D/7D5BA7634519E7804A7A0E043563B920",
+  "md5": "7D5BA7634519E7804A7A0E043563B920",
+  "names": [
+   "Item_IronguardContract"
+  ],
+  "v7_size": 984,
+  "ptch_count": 36
+ },
+ {
+  "obb_relpath": "A6/A685734E67DE1E01D89BDF3826EAAA77",
+  "md5": "A685734E67DE1E01D89BDF3826EAAA77",
+  "names": [
+   "Item_JourneyBoots"
+  ],
+  "v7_size": 1272,
+  "ptch_count": 47
+ },
+ {
+  "obb_relpath": "49/495123D6CD8D3D212859992A415B165F",
+  "md5": "495123D6CD8D3D212859992A415B165F",
+  "names": [
+   "Item_KineticShield"
+  ],
+  "v7_size": 776,
+  "ptch_count": 31
+ },
+ {
+  "obb_relpath": "31/31D8D03B4A54DA83B34EAC005025E594",
+  "md5": "31D8D03B4A54DA83B34EAC005025E594",
+  "names": [
+   "Item_LevelCandy"
+  ],
+  "v7_size": 792,
+  "ptch_count": 30
+ },
+ {
+  "obb_relpath": "6D/6DDEBC81D54A151903FD8ED28295DD87",
+  "md5": "6DDEBC81D54A151903FD8ED28295DD87",
+  "names": [
+   "Item_Lifespring"
+  ],
+  "v7_size": 952,
+  "ptch_count": 37
+ },
+ {
+  "obb_relpath": "D3/D340B7892F72B2938BC0744EF25AA677",
+  "md5": "D340B7892F72B2938BC0744EF25AA677",
+  "names": [
+   "Item_LightArmor"
+  ],
+  "v7_size": 728,
+  "ptch_count": 29
+ },
+ {
+  "obb_relpath": "B5/B5BBA5C2A27ACED680429668BCAED20A",
+  "md5": "B5BBA5C2A27ACED680429668BCAED20A",
+  "names": [
+   "Item_LightShield"
+  ],
+  "v7_size": 728,
+  "ptch_count": 29
+ },
+ {
+  "obb_relpath": "CB/CB7070A4EA66C21E87F738A3ED818C59",
+  "md5": "CB7070A4EA66C21E87F738A3ED818C59",
+  "names": [
+   "Item_LuckyStrike"
+  ],
+  "v7_size": 856,
+  "ptch_count": 34
+ },
+ {
+  "obb_relpath": "57/57A1F08B38C7F550FC00A1150E9DD794",
+  "md5": "57A1F08B38C7F550FC00A1150E9DD794",
+  "names": [
+   "Item_MetalJacket"
+  ],
+  "v7_size": 888,
+  "ptch_count": 35
+ },
+ {
+  "obb_relpath": "2B/2BF5C73A36832F63217BE13A24745EA0",
+  "md5": "2BF5C73A36832F63217BE13A24745EA0",
+  "names": [
+   "Item_MinionCandy"
+  ],
+  "v7_size": 1448,
+  "ptch_count": 48
+ },
+ {
+  "obb_relpath": "51/5143574F596D5E7EBF8791A874B513CB",
+  "md5": "5143574F596D5E7EBF8791A874B513CB",
+  "names": [
+   "Item_MinionsFoot"
+  ],
+  "v7_size": 808,
+  "ptch_count": 32
+ },
+ {
+  "obb_relpath": "82/8208DDB97AFC248D2FB0DDE2E1C1687B",
+  "md5": "8208DDB97AFC248D2FB0DDE2E1C1687B",
+  "names": [
+   "Item_NullwaveGauntlet"
+  ],
+  "v7_size": 1496,
+  "ptch_count": 47
+ },
+ {
+  "obb_relpath": "35/35E84498C4DE5BDB96E9C3E8AF1A49FD",
+  "md5": "35E84498C4DE5BDB96E9C3E8AF1A49FD",
+  "names": [
+   "Item_Oakheart"
+  ],
+  "v7_size": 728,
+  "ptch_count": 29
+ },
+ {
+  "obb_relpath": "AE/AEF53C0E52BE9F13E2C0AA877A2EF8E8",
+  "md5": "AEF53C0E52BE9F13E2C0AA877A2EF8E8",
+  "names": [
+   "Item_PiercingShard"
+  ],
+  "v7_size": 904,
+  "ptch_count": 35
+ },
+ {
+  "obb_relpath": "66/66D56F1624A8244CF0D292B7FA17ABD1",
+  "md5": "66D56F1624A8244CF0D292B7FA17ABD1",
+  "names": [
+   "Item_PiercingSpear"
+  ],
+  "v7_size": 904,
+  "ptch_count": 35
+ },
+ {
+  "obb_relpath": "C0/C004022B19B8B95312D035BB04DEDB4F",
+  "md5": "C004022B19B8B95312D035BB04DEDB4F",
+  "names": [
+   "Item_PoisonedShiv"
+  ],
+  "v7_size": 1224,
+  "ptch_count": 48
+ },
+ {
+  "obb_relpath": "77/7749ECB5692A34AFE30384C55144E61D",
+  "md5": "7749ECB5692A34AFE30384C55144E61D",
+  "names": [
+   "Item_ProtectorContract"
+  ],
+  "v7_size": 1064,
+  "ptch_count": 39
+ },
+ {
+  "obb_relpath": "6D/6DA6C7A7489D1681EC0D2C5A7866D2B8",
+  "md5": "6DA6C7A7489D1681EC0D2C5A7866D2B8",
+  "names": [
+   "Item_Pulseweave"
+  ],
+  "v7_size": 1864,
+  "ptch_count": 61
+ },
+ {
+  "obb_relpath": "AB/ABE806121DAD85A8E299F01E58AE9C51",
+  "md5": "ABE806121DAD85A8E299F01E58AE9C51",
+  "names": [
+   "Item_ReflexBlock"
+  ],
+  "v7_size": 1000,
+  "ptch_count": 37
+ },
+ {
+  "obb_relpath": "42/42A2E93BC8F0DD1E9A2102F1044A49FF",
+  "md5": "42A2E93BC8F0DD1E9A2102F1044A49FF",
+  "names": [
+   "Item_RefundAbilityPoint"
+  ],
+  "v7_size": 840,
+  "ptch_count": 30
+ },
+ {
+  "obb_relpath": "1F/1FD1BD03669F6F58728A2C5A47DB3B1E",
+  "md5": "1FD1BD03669F6F58728A2C5A47DB3B1E",
+  "names": [
+   "Item_RooksDecree"
+  ],
+  "v7_size": 1240,
+  "ptch_count": 46
+ },
+ {
+  "obb_relpath": "02/02A1263AE478386A3154B9BAD76CDB7A",
+  "md5": "02A1263AE478386A3154B9BAD76CDB7A",
+  "names": [
+   "Item_ScoutPak"
+  ],
+  "v7_size": 984,
+  "ptch_count": 38
+ },
+ {
+  "obb_relpath": "D6/D6F1AAC42ED17ADA68C6067B4441B599",
+  "md5": "D6F1AAC42ED17ADA68C6067B4441B599",
+  "names": [
+   "Item_ScoutTrap"
+  ],
+  "v7_size": 1464,
+  "ptch_count": 48
+ },
+ {
+  "obb_relpath": "01/014658D2B59D0CCAA7FE1276E9776EAF",
+  "md5": "014658D2B59D0CCAA7FE1276E9776EAF",
+  "names": [
+   "Item_ScoutTuff"
+  ],
+  "v7_size": 1336,
+  "ptch_count": 43
+ },
+ {
+  "obb_relpath": "5B/5B4F38F9D21A2B81FB876171CE6B0F98",
+  "md5": "5B4F38F9D21A2B81FB876171CE6B0F98",
+  "names": [
+   "Item_SeraphicShell"
+  ],
+  "v7_size": 1112,
+  "ptch_count": 42
+ },
+ {
+  "obb_relpath": "1C/1CDE66CE2915BAE2CEE39077344885DB",
+  "md5": "1CDE66CE2915BAE2CEE39077344885DB",
+  "names": [
+   "Item_SerpentMask"
+  ],
+  "v7_size": 1320,
+  "ptch_count": 51
+ },
+ {
+  "obb_relpath": "93/9301E2661C72451ABE093064F9086094",
+  "md5": "9301E2661C72451ABE093064F9086094",
+  "names": [
+   "Item_Shatterglass"
+  ],
+  "v7_size": 808,
+  "ptch_count": 33
+ },
+ {
+  "obb_relpath": "C5/C5586391278F5D8E4DD62C1DEEE6F762",
+  "md5": "C5586391278F5D8E4DD62C1DEEE6F762",
+  "names": [
+   "Item_Shiversteel"
+  ],
+  "v7_size": 1080,
+  "ptch_count": 42
+ },
+ {
+  "obb_relpath": "37/37E0690F48754A5D1034AC4CB576DB4E",
+  "md5": "37E0690F48754A5D1034AC4CB576DB4E",
+  "names": [
+   "Item_SixSins"
+  ],
+  "v7_size": 760,
+  "ptch_count": 31
+ },
+ {
+  "obb_relpath": "AB/ABFF72F05789D6566BD2389BFD300BFC",
+  "md5": "ABFF72F05789D6566BD2389BFD300BFC",
+  "names": [
+   "Item_SlumberingHusk"
+  ],
+  "v7_size": 1224,
+  "ptch_count": 44
+ },
+ {
+  "obb_relpath": "FF/FF43B0229CE335A1C2398566D8E400F7",
+  "md5": "FF43B0229CE335A1C2398566D8E400F7",
+  "names": [
+   "Item_Sorrowblade"
+  ],
+  "v7_size": 792,
+  "ptch_count": 33
+ },
+ {
+  "obb_relpath": "CD/CD09B7C1BE6E33393BB6BA3BFEDF3433",
+  "md5": "CD09B7C1BE6E33393BB6BA3BFEDF3433",
+  "names": [
+   "Item_Spellfire"
+  ],
+  "v7_size": 1176,
+  "ptch_count": 45
+ },
+ {
+  "obb_relpath": "BE/BEFCACD8526E4A0A8845A71A04584491",
+  "md5": "BEFCACD8526E4A0A8845A71A04584491",
+  "names": [
+   "Item_Spellsword"
+  ],
+  "v7_size": 1096,
+  "ptch_count": 43
+ },
+ {
+  "obb_relpath": "DC/DCC1C968EBDBADF3DBF0D3C6F3B578F3",
+  "md5": "DCC1C968EBDBADF3DBF0D3C6F3B578F3",
+  "names": [
+   "Item_SprintBoots"
+  ],
+  "v7_size": 1032,
+  "ptch_count": 38
+ },
+ {
+  "obb_relpath": "E1/E1D0C0D09FB37AC3F0C6AF400BE562EF",
+  "md5": "E1D0C0D09FB37AC3F0C6AF400BE562EF",
+  "names": [
+   "Item_Stormcrown"
+  ],
+  "v7_size": 1160,
+  "ptch_count": 45
+ },
+ {
+  "obb_relpath": "2D/2DE4C81B67EFEF50DA7E650E7204FE19",
+  "md5": "2DE4C81B67EFEF50DA7E650E7204FE19",
+  "names": [
+   "Item_StormguardBanner"
+  ],
+  "v7_size": 1064,
+  "ptch_count": 39
+ },
+ {
+  "obb_relpath": "93/93601510E97FDC428C8E1AC0C9FBD8F0",
+  "md5": "93601510E97FDC428C8E1AC0C9FBD8F0",
+  "names": [
+   "Item_SuperScout2000"
+  ],
+  "v7_size": 1624,
+  "ptch_count": 53
+ },
+ {
+  "obb_relpath": "5A/5A349BA50E28D14674A460B2CC78CC7C",
+  "md5": "5A349BA50E28D14674A460B2CC78CC7C",
+  "names": [
+   "Item_SwiftShooter"
+  ],
+  "v7_size": 760,
+  "ptch_count": 29
+ },
+ {
+  "obb_relpath": "AC/AC0C0AF4EEEFD14CF449C14D23B69320",
+  "md5": "AC0C0AF4EEEFD14CF449C14D23B69320",
+  "names": [
+   "Item_TeleportBoots"
+  ],
+  "v7_size": 1448,
+  "ptch_count": 49
+ },
+ {
+  "obb_relpath": "67/67F69CFE382A9E14EEFF8DBB1C365D92",
+  "md5": "67F69CFE382A9E14EEFF8DBB1C365D92",
+  "names": [
+   "Item_Template"
+  ],
+  "v7_size": 952,
+  "ptch_count": 35
+ },
+ {
+  "obb_relpath": "7B/7BFDD848F7B92E9391BF99BB499B0110",
+  "md5": "7BFDD848F7B92E9391BF99BB499B0110",
+  "names": [
+   "Item_TensionBow"
+  ],
+  "v7_size": 1320,
+  "ptch_count": 51
+ },
+ {
+  "obb_relpath": "E6/E657F4B20BD9A5D37800590A4905C282",
+  "md5": "E657F4B20BD9A5D37800590A4905C282",
+  "names": [
+   "Item_TornadoTrigger"
+  ],
+  "v7_size": 1064,
+  "ptch_count": 41
+ },
+ {
+  "obb_relpath": "40/40CFE5C9860B38921165A2F89933236A",
+  "md5": "40CFE5C9860B38921165A2F89933236A",
+  "names": [
+   "Item_TravelBoots"
+  ],
+  "v7_size": 1176,
+  "ptch_count": 45
+ },
+ {
+  "obb_relpath": "C3/C38E3F0CAA4E565A07749048AB86DA18",
+  "md5": "C38E3F0CAA4E565A07749048AB86DA18",
+  "names": [
+   "Item_TyrantsMonocle"
+  ],
+  "v7_size": 856,
+  "ptch_count": 35
+ },
+ {
+  "obb_relpath": "D5/D5699DF092837C2053FD1929F43A91F2",
+  "md5": "D5699DF092837C2053FD1929F43A91F2",
+  "names": [
+   "Item_VideoHelper"
+  ],
+  "v7_size": 792,
+  "ptch_count": 31
+ },
+ {
+  "obb_relpath": "74/74B1975A1D1590FA748ADD33740A56B4",
+  "md5": "74B1975A1D1590FA748ADD33740A56B4",
+  "names": [
+   "Item_VisionTotem"
+  ],
+  "v7_size": 1224,
+  "ptch_count": 38
+ },
+ {
+  "obb_relpath": "8C/8C781FF49D5EBEEE52CE416B906E68FA",
+  "md5": "8C781FF49D5EBEEE52CE416B906E68FA",
+  "names": [
+   "Item_VoidBattery"
+  ],
+  "v7_size": 792,
+  "ptch_count": 32
+ },
+ {
+  "obb_relpath": "41/41FDBF5A5B14790853F419D420A34DFD",
+  "md5": "41FDBF5A5B14790853F419D420A34DFD",
+  "names": [
+   "Item_WarTreads"
+  ],
+  "v7_size": 1464,
+  "ptch_count": 53
+ },
+ {
+  "obb_relpath": "C4/C48C06A6D05D70C860E77D24C7C26AB4",
+  "md5": "C48C06A6D05D70C860E77D24C7C26AB4",
+  "names": [
+   "Item_Warmail"
+  ],
+  "v7_size": 1128,
+  "ptch_count": 44
+ },
+ {
+  "obb_relpath": "D1/D1A5F3CCB64928EA2B673AC8196ECAFC",
+  "md5": "D1A5F3CCB64928EA2B673AC8196ECAFC",
+  "names": [
+   "Item_WeaponBlade"
+  ],
+  "v7_size": 728,
+  "ptch_count": 29
+ },
+ {
+  "obb_relpath": "3A/3A97D8A73EF77D688FF42FB6E9510928",
+  "md5": "3A97D8A73EF77D688FF42FB6E9510928",
+  "names": [
+   "Item_WeaponInfusion"
+  ],
+  "v7_size": 1480,
+  "ptch_count": 50
+ },
+ {
+  "obb_relpath": "54/54677C7C2119241DD76220638B94F1C6",
+  "md5": "54677C7C2119241DD76220638B94F1C6",
+  "names": [
+   "Joule"
+  ],
+  "v7_size": 40024,
+  "ptch_count": 1377
+ },
+ {
+  "obb_relpath": "E6/E6F4523BA1FDE79A99A51DBD92723B04",
+  "md5": "E6F4523BA1FDE79A99A51DBD92723B04",
+  "names": [
+   "JoulePreTarget"
+  ],
+  "v7_size": 2424,
+  "ptch_count": 102
+ },
+ {
+  "obb_relpath": "DB/DB9507502AE693B4C6218E6A8F73D487",
+  "md5": "DB9507502AE693B4C6218E6A8F73D487",
+  "names": [
+   "JoystickBasicAttackReticle"
+  ],
+  "v7_size": 120,
+  "ptch_count": 2
+ },
+ {
+  "obb_relpath": "33/332840253EE6477EB2DCE4713B25C7DE",
+  "md5": "332840253EE6477EB2DCE4713B25C7DE",
+  "names": [
+   "JoystickBasicAttackRingIndicator"
+  ],
+  "v7_size": 136,
+  "ptch_count": 2
+ },
+ {
+  "obb_relpath": "3C/3C12563114943EA0F7E21260F9CA64FE",
+  "md5": "3C12563114943EA0F7E21260F9CA64FE",
+  "names": [
+   "JungleMinion_BlitzRevamp_MiddleSentry"
+  ],
+  "v7_size": 4440,
+  "ptch_count": 144
+ },
+ {
+  "obb_relpath": "E4/E4CDBE603976852EBA0CF610DA613187",
+  "md5": "E4CDBE603976852EBA0CF610DA613187",
+  "names": [
+   "JungleMinion_Blitz_AllySentry"
+  ],
+  "v7_size": 4792,
+  "ptch_count": 156
+ },
+ {
+  "obb_relpath": "50/505C1A381173E98D4794EDF135C03320",
+  "md5": "505C1A381173E98D4794EDF135C03320",
+  "names": [
+   "JungleMinion_Blitz_MiddleSentry"
+  ],
+  "v7_size": 4408,
+  "ptch_count": 144
+ },
+ {
+  "obb_relpath": "F2/F231339EAD57AC835A89FA627A66ADAD",
+  "md5": "F231339EAD57AC835A89FA627A66ADAD",
+  "names": [
+   "JungleMinion_CrystalMiner"
+  ],
+  "v7_size": 4488,
+  "ptch_count": 146
+ },
+ {
+  "obb_relpath": "11/11889801F68FC9EA70DEF2D094C35D71",
+  "md5": "11889801F68FC9EA70DEF2D094C35D71",
+  "names": [
+   "JungleMinion_ElderTreeEnt"
+  ],
+  "v7_size": 6008,
+  "ptch_count": 206
+ },
+ {
+  "obb_relpath": "ED/ED6FE11FE99253ECCEA40B5AEA730839",
+  "md5": "ED6FE11FE99253ECCEA40B5AEA730839",
+  "names": [
+   "JungleMinion_GoldMiner"
+  ],
+  "v7_size": 4248,
+  "ptch_count": 140
+ },
+ {
+  "obb_relpath": "A8/A8B0BD29E6D3A27AD3EBF88BC72DA8DD",
+  "md5": "A8B0BD29E6D3A27AD3EBF88BC72DA8DD",
+  "names": [
+   "JungleMinion_TreeEnt"
+  ],
+  "v7_size": 6008,
+  "ptch_count": 206
+ },
+ {
+  "obb_relpath": "DB/DB0867308B329980F1D7AF9D5B99F5DE",
+  "md5": "DB0867308B329980F1D7AF9D5B99F5DE",
+  "names": [
+   "JungleMinion_TreeEnt_BT"
+  ],
+  "v7_size": 5928,
+  "ptch_count": 200
+ },
+ {
+  "obb_relpath": "0F/0F3B091F732783713931ED58EB9EA74F",
+  "md5": "0F3B091F732783713931ED58EB9EA74F",
+  "names": [
+   "JungleMinion_TreeEnt_RootField"
+  ],
+  "v7_size": 1128,
+  "ptch_count": 44
+ },
+ {
+  "obb_relpath": "16/164802E4830FA0294986B8E4EE70F4DE",
+  "md5": "164802E4830FA0294986B8E4EE70F4DE",
+  "names": [
+   "Karas"
+  ],
+  "v7_size": 31784,
+  "ptch_count": 994
+ },
+ {
+  "obb_relpath": "66/66F6F2723053DD8BC17F142CC8D27FD4",
+  "md5": "66F6F2723053DD8BC17F142CC8D27FD4",
+  "names": [
+   "Kensei"
+  ],
+  "v7_size": 41384,
+  "ptch_count": 1317
+ },
+ {
+  "obb_relpath": "CC/CCE2E2D73E123C75598A59EA1069E951",
+  "md5": "CCE2E2D73E123C75598A59EA1069E951",
+  "names": [
+   "Kestrel"
+  ],
+  "v7_size": 55912,
+  "ptch_count": 1760
+ },
+ {
+  "obb_relpath": "C8/C8B80164FF6DA85422665B94DAF5FA70",
+  "md5": "C8B80164FF6DA85422665B94DAF5FA70",
+  "names": [
+   "Kestrel_Trap"
+  ],
+  "v7_size": 5320,
+  "ptch_count": 210
+ },
+ {
+  "obb_relpath": "82/8240072B8E91F7D30802018FF5923A14",
+  "md5": "8240072B8E91F7D30802018FF5923A14",
+  "names": [
+   "KindredAnnouncements"
+  ],
+  "v7_size": 103928,
+  "ptch_count": 3389
+ },
+ {
+  "obb_relpath": "EC/EC77AD7CD47B821A29E004FF80F9FA00",
+  "md5": "EC77AD7CD47B821A29E004FF80F9FA00",
+  "names": [
+   "KindredAnnouncerVOPacksManifest"
+  ],
+  "v7_size": 328,
+  "ptch_count": 15
+ },
+ {
+  "obb_relpath": "0E/0ECDF68D01A304DB1D484578570AE206",
+  "md5": "0ECDF68D01A304DB1D484578570AE206",
+  "names": [
+   "KindredAttachableEquipmentManifest"
+  ],
+  "v7_size": 888,
+  "ptch_count": 37
+ },
+ {
+  "obb_relpath": "E2/E21B9384697A4FD2863A4E424259E684",
+  "md5": "E21B9384697A4FD2863A4E424259E684",
+  "names": [
+   "KindredBotTuningData"
+  ],
+  "v7_size": 56,
+  "ptch_count": 0
+ },
+ {
+  "obb_relpath": "55/551BCB541D80053BACD0A897B7993A77",
+  "md5": "551BCB541D80053BACD0A897B7993A77",
+  "names": [
+   "KindredBuffs"
+  ],
+  "v7_size": 207480,
+  "ptch_count": 6906
+ },
+ {
+  "obb_relpath": "25/2560E535137D50EF357168434A799796",
+  "md5": "2560E535137D50EF357168434A799796",
+  "names": [
+   "KindredCardManifest"
+  ],
+  "v7_size": 134136,
+  "ptch_count": 6151
+ },
+ {
+  "obb_relpath": "5A/5A20D4CD922D41B21785AB744EE169CC",
+  "md5": "5A20D4CD922D41B21785AB744EE169CC",
+  "names": [
+   "KindredCharmsManifest"
+  ],
+  "v7_size": 1624,
+  "ptch_count": 63
+ },
+ {
+  "obb_relpath": "09/0924BC2EE6C6DE5D4DB876EB3012A27A",
+  "md5": "0924BC2EE6C6DE5D4DB876EB3012A27A",
+  "names": [
+   "KindredEffects"
+  ],
+  "v7_size": 373416,
+  "ptch_count": 8299
+ },
+ {
+  "obb_relpath": "21/21A82BD895E00D0F3126864A91F963CE",
+  "md5": "21A82BD895E00D0F3126864A91F963CE",
+  "names": [
+   "KindredHUDEffects"
+  ],
+  "v7_size": 920,
+  "ptch_count": 19
+ },
+ {
+  "obb_relpath": "EB/EBDDC231125397F3013C576E7A4534E0",
+  "md5": "EBDDC231125397F3013C576E7A4534E0",
+  "names": [
+   "KindredHatManifest"
+  ],
+  "v7_size": 2472,
+  "ptch_count": 101
+ },
+ {
+  "obb_relpath": "94/94D5C22B9B6EDFD8EAE704D22B625A72",
+  "md5": "94D5C22B9B6EDFD8EAE704D22B625A72",
+  "names": [
+   "KindredHeroMasteryManifest"
+  ],
+  "v7_size": 104,
+  "ptch_count": 6
+ },
+ {
+  "obb_relpath": "FE/FE6DC10B98D381D639835901C3E1C491",
+  "md5": "FE6DC10B98D381D639835901C3E1C491",
+  "names": [
+   "KindredItems"
+  ],
+  "v7_size": 4312,
+  "ptch_count": 181
+ },
+ {
+  "obb_relpath": "71/717EAA8148D30953F2DA0CB6535B3EC1",
+  "md5": "717EAA8148D30953F2DA0CB6535B3EC1",
+  "names": [
+   "KindredLensFlares"
+  ],
+  "v7_size": 9576,
+  "ptch_count": 408
+ },
+ {
+  "obb_relpath": "29/291DD1BEBEEA22C81B379E7BB946EE61",
+  "md5": "291DD1BEBEEA22C81B379E7BB946EE61",
+  "names": [
+   "KindredMainMenuEffects"
+  ],
+  "v7_size": 296,
+  "ptch_count": 7
+ },
+ {
+  "obb_relpath": "03/03A640B504C2B4D7C8CBF3A04E189223",
+  "md5": "03A640B504C2B4D7C8CBF3A04E189223",
+  "names": [
+   "KindredManifest"
+  ],
+  "v7_size": 98712,
+  "ptch_count": 2797
+ },
+ {
+  "obb_relpath": "D4/D474A4296069B3DA44F86ACA1416D76B",
+  "md5": "D474A4296069B3DA44F86ACA1416D76B",
+  "names": [
+   "KindredMenuAnimatedSplashMesh"
+  ],
+  "v7_size": 440,
+  "ptch_count": 12
+ },
+ {
+  "obb_relpath": "73/734A1C160E24BE21A54FE92D95512D0C",
+  "md5": "734A1C160E24BE21A54FE92D95512D0C",
+  "names": [
+   "KindredMenuAscensionDialMesh"
+  ],
+  "v7_size": 1528,
+  "ptch_count": 42
+ },
+ {
+  "obb_relpath": "17/17EB9067863CAE6854E4F82209210200",
+  "md5": "17EB9067863CAE6854E4F82209210200",
+  "names": [
+   "KindredMenuChestEffects"
+  ],
+  "v7_size": 152,
+  "ptch_count": 4
+ },
+ {
+  "obb_relpath": "58/58A96C54DF67667C50E434F457F4E0AD",
+  "md5": "58A96C54DF67667C50E434F457F4E0AD",
+  "names": [
+   "KindredMenuDraftLobbySmokeMesh"
+  ],
+  "v7_size": 296,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "CA/CA1CF540296C488A905C69C4238E33B0",
+  "md5": "CA1CF540296C488A905C69C4238E33B0",
+  "names": [
+   "KindredMenuGuildBannerMesh"
+  ],
+  "v7_size": 2616,
+  "ptch_count": 69
+ },
+ {
+  "obb_relpath": "D7/D71B668D76A712A9CC650B0E4C806D0A",
+  "md5": "D71B668D76A712A9CC650B0E4C806D0A",
+  "names": [
+   "KindredMenuGuildBuffMesh"
+  ],
+  "v7_size": 504,
+  "ptch_count": 15
+ },
+ {
+  "obb_relpath": "48/486B18466D8D5FAD4A0E200877E037F7",
+  "md5": "486B18466D8D5FAD4A0E200877E037F7",
+  "names": [
+   "KindredMenuHaloElectricMesh"
+  ],
+  "v7_size": 504,
+  "ptch_count": 12
+ },
+ {
+  "obb_relpath": "EE/EEACDD7675D404C708A7A3CD6112A2BA",
+  "md5": "EEACDD7675D404C708A7A3CD6112A2BA",
+  "names": [
+   "KindredMenuHaloFireMesh"
+  ],
+  "v7_size": 504,
+  "ptch_count": 12
+ },
+ {
+  "obb_relpath": "D6/D6A49638104A7F253D1237E1D6B4B5FD",
+  "md5": "D6A49638104A7F253D1237E1D6B4B5FD",
+  "names": [
+   "KindredMenuHaloNormalMesh"
+  ],
+  "v7_size": 504,
+  "ptch_count": 12
+ },
+ {
+  "obb_relpath": "27/2792D1518CEFA2057244B0A4B4A90E15",
+  "md5": "2792D1518CEFA2057244B0A4B4A90E15",
+  "names": [
+   "KindredMenuMarketCardBox"
+  ],
+  "v7_size": 2472,
+  "ptch_count": 81
+ },
+ {
+  "obb_relpath": "7D/7D34C00056F85D896E1AA6F634D70AB6",
+  "md5": "7D34C00056F85D896E1AA6F634D70AB6",
+  "names": [
+   "KindredMenuMarketEffects"
+  ],
+  "v7_size": 904,
+  "ptch_count": 22
+ },
+ {
+  "obb_relpath": "C0/C0370552D4701C183F3C113DFFFA5EF6",
+  "md5": "C0370552D4701C183F3C113DFFFA5EF6",
+  "names": [
+   "KindredMenuMarketMesh"
+  ],
+  "v7_size": 616,
+  "ptch_count": 16
+ },
+ {
+  "obb_relpath": "2B/2B409662FF70A8C6E9B00350471BC328",
+  "md5": "2B409662FF70A8C6E9B00350471BC328",
+  "names": [
+   "KindredMenuPartyHatBlueMesh"
+  ],
+  "v7_size": 520,
+  "ptch_count": 12
+ },
+ {
+  "obb_relpath": "68/68036447E600CDBFC196FCB5431A70C5",
+  "md5": "68036447E600CDBFC196FCB5431A70C5",
+  "names": [
+   "KindredMenuPartyHatGoldMesh"
+  ],
+  "v7_size": 520,
+  "ptch_count": 12
+ },
+ {
+  "obb_relpath": "5A/5A5CC30541627508D2A85D922E81DCC3",
+  "md5": "5A5CC30541627508D2A85D922E81DCC3",
+  "names": [
+   "KindredMenuPartyHatRedMesh"
+  ],
+  "v7_size": 520,
+  "ptch_count": 12
+ },
+ {
+  "obb_relpath": "32/3295E6687CDEE95A134D74BDA7D9A42A",
+  "md5": "3295E6687CDEE95A134D74BDA7D9A42A",
+  "names": [
+   "KindredMenuPirateHatMesh"
+  ],
+  "v7_size": 488,
+  "ptch_count": 12
+ },
+ {
+  "obb_relpath": "85/857335516894FC88BC1BBB5DF6ECEE92",
+  "md5": "857335516894FC88BC1BBB5DF6ECEE92",
+  "names": [
+   "KindredMenuProgressBarEffects"
+  ],
+  "v7_size": 280,
+  "ptch_count": 7
+ },
+ {
+  "obb_relpath": "E4/E41647F719EB32882EB1F16452F9D1A2",
+  "md5": "E41647F719EB32882EB1F16452F9D1A2",
+  "names": [
+   "KindredMenuPumpkinHatMesh"
+  ],
+  "v7_size": 520,
+  "ptch_count": 12
+ },
+ {
+  "obb_relpath": "97/97CCECF0FF82EC916197A8F4ED41B108",
+  "md5": "97CCECF0FF82EC916197A8F4ED41B108",
+  "names": [
+   "KindredMenuRewardsChest"
+  ],
+  "v7_size": 2760,
+  "ptch_count": 77
+ },
+ {
+  "obb_relpath": "D5/D5DD7C0420935BC5DFA47B5AF9FAA106",
+  "md5": "D5DD7C0420935BC5DFA47B5AF9FAA106",
+  "names": [
+   "KindredMenuRewardsChestBattered"
+  ],
+  "v7_size": 2232,
+  "ptch_count": 62
+ },
+ {
+  "obb_relpath": "37/375C026022451ADCBBD022721E7C6B8D",
+  "md5": "375C026022451ADCBBD022721E7C6B8D",
+  "names": [
+   "KindredMenuRewardsChestDiamond"
+  ],
+  "v7_size": 2232,
+  "ptch_count": 62
+ },
+ {
+  "obb_relpath": "D6/D621EAB42B5C25E21E9F740708E2745F",
+  "md5": "D621EAB42B5C25E21E9F740708E2745F",
+  "names": [
+   "KindredMenuRewardsChestFall"
+  ],
+  "v7_size": 2232,
+  "ptch_count": 62
+ },
+ {
+  "obb_relpath": "9A/9A70BABBAB25AD3895FB34900D9FD21E",
+  "md5": "9A70BABBAB25AD3895FB34900D9FD21E",
+  "names": [
+   "KindredMenuRewardsChestLootT1"
+  ],
+  "v7_size": 2232,
+  "ptch_count": 62
+ },
+ {
+  "obb_relpath": "DB/DB09A3781202D02D301814E7B0CBE2AE",
+  "md5": "DB09A3781202D02D301814E7B0CBE2AE",
+  "names": [
+   "KindredMenuRewardsChestLootT2"
+  ],
+  "v7_size": 2232,
+  "ptch_count": 62
+ },
+ {
+  "obb_relpath": "C5/C5F3EA5ECC807CCA60D2B7A33E99F432",
+  "md5": "C5F3EA5ECC807CCA60D2B7A33E99F432",
+  "names": [
+   "KindredMenuRewardsChestLootT3"
+  ],
+  "v7_size": 2232,
+  "ptch_count": 62
+ },
+ {
+  "obb_relpath": "29/29A3539168EBF4B4E13C4040FEED6DA0",
+  "md5": "29A3539168EBF4B4E13C4040FEED6DA0",
+  "names": [
+   "KindredMenuRewardsChestMysteryT1"
+  ],
+  "v7_size": 2232,
+  "ptch_count": 62
+ },
+ {
+  "obb_relpath": "B7/B742C9EEA1A036D07FA3F9F2C8E26550",
+  "md5": "B742C9EEA1A036D07FA3F9F2C8E26550",
+  "names": [
+   "KindredMenuRewardsChestMysteryT2"
+  ],
+  "v7_size": 2232,
+  "ptch_count": 62
+ },
+ {
+  "obb_relpath": "9E/9E9262CDF3D4791F5414A294D8C67BB4",
+  "md5": "9E9262CDF3D4791F5414A294D8C67BB4",
+  "names": [
+   "KindredMenuRewardsChestMysteryT3"
+  ],
+  "v7_size": 2232,
+  "ptch_count": 62
+ },
+ {
+  "obb_relpath": "86/863463928F844D67E47B5B7512F5F08E",
+  "md5": "863463928F844D67E47B5B7512F5F08E",
+  "names": [
+   "KindredMenuRewardsChestOpulent"
+  ],
+  "v7_size": 2232,
+  "ptch_count": 62
+ },
+ {
+  "obb_relpath": "9F/9F8DDC07E85A3F64D7D61F72A945AE75",
+  "md5": "9F8DDC07E85A3F64D7D61F72A945AE75",
+  "names": [
+   "KindredMenuRewardsChestSpoils"
+  ],
+  "v7_size": 2232,
+  "ptch_count": 62
+ },
+ {
+  "obb_relpath": "44/449B00201D6F9A5E64CF0CEADCCB3A5C",
+  "md5": "449B00201D6F9A5E64CF0CEADCCB3A5C",
+  "names": [
+   "KindredMenuRewardsChestVain"
+  ],
+  "v7_size": 2232,
+  "ptch_count": 62
+ },
+ {
+  "obb_relpath": "A5/A50FCF3687497856D86C1002F8A0E3BF",
+  "md5": "A50FCF3687497856D86C1002F8A0E3BF",
+  "names": [
+   "KindredMenuRoyalCrownHatMesh"
+  ],
+  "v7_size": 520,
+  "ptch_count": 12
+ },
+ {
+  "obb_relpath": "F9/F9636098EB41B6930D23B2919897E6A2",
+  "md5": "F9636098EB41B6930D23B2919897E6A2",
+  "names": [
+   "KindredMenuSantaHatMesh"
+  ],
+  "v7_size": 520,
+  "ptch_count": 12
+ },
+ {
+  "obb_relpath": "9E/9E497CE7F399A4D71C3D9F03FE5A91D9",
+  "md5": "9E497CE7F399A4D71C3D9F03FE5A91D9",
+  "names": [
+   "KindredMenuWitchHatMesh"
+  ],
+  "v7_size": 488,
+  "ptch_count": 12
+ },
+ {
+  "obb_relpath": "4D/4D9D2EEF6FA3AA5F60E88B9FCD204FD1",
+  "md5": "4D9D2EEF6FA3AA5F60E88B9FCD204FD1",
+  "names": [
+   "KindredPlayerAvatarsManifest"
+  ],
+  "v7_size": 1160,
+  "ptch_count": 49
+ },
+ {
+  "obb_relpath": "E2/E2518A212B8075B4FE01327AB54A0E08",
+  "md5": "E2518A212B8075B4FE01327AB54A0E08",
+  "names": [
+   "KindredPlayerTitlesManifest"
+  ],
+  "v7_size": 88,
+  "ptch_count": 4
+ },
+ {
+  "obb_relpath": "2E/2E626C5C9896F81B3D437AA66D678505",
+  "md5": "2E626C5C9896F81B3D437AA66D678505",
+  "names": [
+   "KindredPreloadChucks"
+  ],
+  "v7_size": 72,
+  "ptch_count": 5
+ },
+ {
+  "obb_relpath": "2C/2CE442CF55A641B90575A1FFEDF14BA7",
+  "md5": "2CE442CF55A641B90575A1FFEDF14BA7",
+  "names": [
+   "KindredScreenAscensionProfileEffects"
+  ],
+  "v7_size": 728,
+  "ptch_count": 19
+ },
+ {
+  "obb_relpath": "F1/F1DB0B7CC74D2044831FD86B02C09AEB",
+  "md5": "F1DB0B7CC74D2044831FD86B02C09AEB",
+  "names": [
+   "KindredScreenMainHubBackgroundEffects"
+  ],
+  "v7_size": 1016,
+  "ptch_count": 22
+ },
+ {
+  "obb_relpath": "EE/EE94190BFBD972A9D7D0EA792410C304",
+  "md5": "EE94190BFBD972A9D7D0EA792410C304",
+  "names": [
+   "KindredSkinManifest"
+  ],
+  "v7_size": 40280,
+  "ptch_count": 1521
+ },
+ {
+  "obb_relpath": "A7/A7136A77515F28BCD2B34160E83383E0",
+  "md5": "A7136A77515F28BCD2B34160E83383E0",
+  "names": [
+   "KindredSocialPingsManifest"
+  ],
+  "v7_size": 6264,
+  "ptch_count": 265
+ },
+ {
+  "obb_relpath": "7B/7B792EDB4D8F820CF2797C6E41E8405F",
+  "md5": "7B792EDB4D8F820CF2797C6E41E8405F",
+  "names": [
+   "KindredSoundBalance"
+  ],
+  "v7_size": 1944,
+  "ptch_count": 0
+ },
+ {
+  "obb_relpath": "4B/4BE8FADFE4924DF6FD204FDB3C3D6D59",
+  "md5": "4BE8FADFE4924DF6FD204FDB3C3D6D59",
+  "names": [
+   "KindredXPBarEffects"
+  ],
+  "v7_size": 280,
+  "ptch_count": 7
+ },
+ {
+  "obb_relpath": "C0/C0D4DF28B4681235608189333BB6D506",
+  "md5": "C0D4DF28B4681235608189333BB6D506",
+  "names": [
+   "Kinetic"
+  ],
+  "v7_size": 37608,
+  "ptch_count": 1210
+ },
+ {
+  "obb_relpath": "E6/E6BC085339087C89D27FB60D28D721BD",
+  "md5": "E6BC085339087C89D27FB60D28D721BD",
+  "names": [
+   "Kinetic_ProjectileSpammer"
+  ],
+  "v7_size": 88,
+  "ptch_count": 4
+ },
+ {
+  "obb_relpath": "D0/D0C0A0D7A1EF1868BBE7CC20CAE46229",
+  "md5": "D0C0A0D7A1EF1868BBE7CC20CAE46229",
+  "names": [
+   "Knife_Saw"
+  ],
+  "v7_size": 584,
+  "ptch_count": 18
+ },
+ {
+  "obb_relpath": "E6/E68B3C15758D298844B0E3507D87E919",
+  "md5": "E68B3C15758D298844B0E3507D87E919",
+  "names": [
+   "Koshka"
+  ],
+  "v7_size": 48088,
+  "ptch_count": 1596
+ },
+ {
+  "obb_relpath": "09/09B8154F52B1A559A1615CEE91CFA4CF",
+  "md5": "09B8154F52B1A559A1615CEE91CFA4CF",
+  "names": [
+   "Kraken_5v5"
+  ],
+  "v7_size": 4456,
+  "ptch_count": 162
+ },
+ {
+  "obb_relpath": "67/67842D3D80119D3252FB695513F2A299",
+  "md5": "67842D3D80119D3252FB695513F2A299",
+  "names": [
+   "Kraken_Captured"
+  ],
+  "v7_size": 5240,
+  "ptch_count": 189
+ },
+ {
+  "obb_relpath": "18/180A23CA5923696AC0F6FF0A118F39E1",
+  "md5": "180A23CA5923696AC0F6FF0A118F39E1",
+  "names": [
+   "Kraken_Jungle"
+  ],
+  "v7_size": 4616,
+  "ptch_count": 168
+ },
+ {
+  "obb_relpath": "DD/DD934436687DD61C65876C698481A1AD",
+  "md5": "DD934436687DD61C65876C698481A1AD",
+  "names": [
+   "Kraken_RaidBoss"
+  ],
+  "v7_size": 8536,
+  "ptch_count": 299
+ },
+ {
+  "obb_relpath": "37/37433AA4AAE551689220581AECB4E352",
+  "md5": "37433AA4AAE551689220581AECB4E352",
+  "names": [
+   "Kraken_RaidBoss_UltimateRain_Warning"
+  ],
+  "v7_size": 1128,
+  "ptch_count": 44
+ },
+ {
+  "obb_relpath": "54/540672AFAA5AA934D3C90C901EBF80AC",
+  "md5": "540672AFAA5AA934D3C90C901EBF80AC",
+  "names": [
+   "Lance"
+  ],
+  "v7_size": 60856,
+  "ptch_count": 1934
+ },
+ {
+  "obb_relpath": "EB/EBE89F7665AF5FD384185931B505F5AB",
+  "md5": "EBE89F7665AF5FD384185931B505F5AB",
+  "names": [
+   "LanceBall_Lance"
+  ],
+  "v7_size": 9016,
+  "ptch_count": 306
+ },
+ {
+  "obb_relpath": "C6/C6C0C7A6FFF1A95F7B0120CEA2010639",
+  "md5": "C6C0C7A6FFF1A95F7B0120CEA2010639",
+  "names": [
+   "LanceBall_Lance_A_LandingIndicator"
+  ],
+  "v7_size": 1128,
+  "ptch_count": 44
+ },
+ {
+  "obb_relpath": "F2/F2A5795246FBBEC92C98C74E342AD6B4",
+  "md5": "F2A5795246FBBEC92C98C74E342AD6B4",
+  "names": [
+   "Lance_A_LandingIndicator"
+  ],
+  "v7_size": 1096,
+  "ptch_count": 44
+ },
+ {
+  "obb_relpath": "1C/1C828A8FEFEDE407854246F63A355627",
+  "md5": "1C828A8FEFEDE407854246F63A355627",
+  "names": [
+   "LaneMinionSpawnPoint"
+  ],
+  "v7_size": 456,
+  "ptch_count": 16
+ },
+ {
+  "obb_relpath": "49/49854C07CBE610511698BF9C9E4C47DF",
+  "md5": "49854C07CBE610511698BF9C9E4C47DF",
+  "names": [
+   "LeadMinion"
+  ],
+  "v7_size": 3464,
+  "ptch_count": 120
+ },
+ {
+  "obb_relpath": "BE/BE72A1A34E7C40204CEB67ECF246100F",
+  "md5": "BE72A1A34E7C40204CEB67ECF246100F",
+  "names": [
+   "Leo"
+  ],
+  "v7_size": 31848,
+  "ptch_count": 1057
+ },
+ {
+  "obb_relpath": "13/1305D784B6D9C58478A52E8C69866413",
+  "md5": "1305D784B6D9C58478A52E8C69866413",
+  "names": [
+   "Level_KrakenRaidBoss"
+  ],
+  "v7_size": 16680,
+  "ptch_count": 819
+ },
+ {
+  "obb_relpath": "8C/8C3A6051C82D6FFE24F66367DC4A71D2",
+  "md5": "8C3A6051C82D6FFE24F66367DC4A71D2",
+  "names": [
+   "LocalizedUISounds"
+  ],
+  "v7_size": 9304,
+  "ptch_count": 310
+ },
+ {
+  "obb_relpath": "F6/F6562973B9D0AFD27D7A5A32C6623823",
+  "md5": "F6562973B9D0AFD27D7A5A32C6623823",
+  "names": [
+   "LootCardRep3D"
+  ],
+  "v7_size": 10184,
+  "ptch_count": 291
+ },
+ {
+  "obb_relpath": "A0/A0E1BDEFF2F1F80CB2E2816DA2834414",
+  "md5": "A0E1BDEFF2F1F80CB2E2816DA2834414",
+  "names": [
+   "Lorelai"
+  ],
+  "v7_size": 41384,
+  "ptch_count": 1269
+ },
+ {
+  "obb_relpath": "51/5100522C60F4750C117DF90006656E67",
+  "md5": "5100522C60F4750C117DF90006656E67",
+  "names": [
+   "Lorelai_FishFood"
+  ],
+  "v7_size": 2504,
+  "ptch_count": 92
+ },
+ {
+  "obb_relpath": "5A/5A241195F87345F22F10C2D29DDBA9E0",
+  "md5": "5A241195F87345F22F10C2D29DDBA9E0",
+  "names": [
+   "Lorelai_Splashdown"
+  ],
+  "v7_size": 1688,
+  "ptch_count": 74
+ },
+ {
+  "obb_relpath": "86/86EABFBCC822625827179EA85C02BAAE",
+  "md5": "86EABFBCC822625827179EA85C02BAAE",
+  "names": [
+   "Lyra"
+  ],
+  "v7_size": 51928,
+  "ptch_count": 1677
+ },
+ {
+  "obb_relpath": "A1/A180BEA0C2D06D25432B11FA1320D4AB",
+  "md5": "A180BEA0C2D06D25432B11FA1320D4AB",
+  "names": [
+   "Lyra_Bulwark"
+  ],
+  "v7_size": 3272,
+  "ptch_count": 138
+ },
+ {
+  "obb_relpath": "B7/B761831844F21A5094AD4641539FCB7D",
+  "md5": "B761831844F21A5094AD4641539FCB7D",
+  "names": [
+   "Lyra_Portal"
+  ],
+  "v7_size": 1256,
+  "ptch_count": 50
+ },
+ {
+  "obb_relpath": "94/94B71C7E5139AB22CA345688F2F5B769",
+  "md5": "94B71C7E5139AB22CA345688F2F5B769",
+  "names": [
+   "Lyra_SpiritFlame"
+  ],
+  "v7_size": 1256,
+  "ptch_count": 50
+ },
+ {
+  "obb_relpath": "49/49B153759F1561DEFF18C42BF2A4419B",
+  "md5": "49B153759F1561DEFF18C42BF2A4419B",
+  "names": [
+   "Maaya"
+  ],
+  "v7_size": 7864,
+  "ptch_count": 272
+ },
+ {
+  "obb_relpath": "FA/FA3B1CBE4EA9016353A5F2E0B1D57FE1",
+  "md5": "FA3B1CBE4EA9016353A5F2E0B1D57FE1",
+  "names": [
+   "Maaya_GravityBall"
+  ],
+  "v7_size": 1416,
+  "ptch_count": 54
+ },
+ {
+  "obb_relpath": "2C/2C2075910542CADB1A0A4B442B246FE7",
+  "md5": "2C2075910542CADB1A0A4B442B246FE7",
+  "names": [
+   "Maaya_GravityDisc"
+  ],
+  "v7_size": 1816,
+  "ptch_count": 70
+ },
+ {
+  "obb_relpath": "4A/4A012CE2FD5FC4186BD18AB85967CC8D",
+  "md5": "4A012CE2FD5FC4186BD18AB85967CC8D",
+  "names": [
+   "Magnus"
+  ],
+  "v7_size": 34280,
+  "ptch_count": 1119
+ },
+ {
+  "obb_relpath": "59/59E022C62EAC87E7AAB79E451F389EC2",
+  "md5": "59E022C62EAC87E7AAB79E451F389EC2",
+  "names": [
+   "Magnus_Explosion"
+  ],
+  "v7_size": 1160,
+  "ptch_count": 46
+ },
+ {
+  "obb_relpath": "7B/7BF572103DDAA617433006BC4A14AD61",
+  "md5": "7BF572103DDAA617433006BC4A14AD61",
+  "names": [
+   "Malene"
+  ],
+  "v7_size": 55912,
+  "ptch_count": 1775
+ },
+ {
+  "obb_relpath": "BA/BAC4ACEF3ED95CC6A5F26F622C644825",
+  "md5": "BAC4ACEF3ED95CC6A5F26F622C644825",
+  "names": [
+   "Malene_Light"
+  ],
+  "v7_size": 1432,
+  "ptch_count": 58
+ },
+ {
+  "obb_relpath": "14/14E0537492A1A2D6B94F7CAB308E4577",
+  "md5": "14E0537492A1A2D6B94F7CAB308E4577",
+  "names": [
+   "Malene_ShadowBurst"
+  ],
+  "v7_size": 1352,
+  "ptch_count": 58
+ },
+ {
+  "obb_relpath": "74/74E6745D3067645E58686A4590741ABB",
+  "md5": "74E6745D3067645E58686A4590741ABB",
+  "names": [
+   "Malene_Shard"
+  ],
+  "v7_size": 1272,
+  "ptch_count": 56
+ },
+ {
+  "obb_relpath": "64/649661728C6D3CEC05E1A2D048B46D0C",
+  "md5": "649661728C6D3CEC05E1A2D048B46D0C",
+  "names": [
+   "MapViewer_5v5"
+  ],
+  "v7_size": 44392,
+  "ptch_count": 2447
+ },
+ {
+  "obb_relpath": "CF/CF23577F0C66C65C52D68DC55803E58F",
+  "md5": "CF23577F0C66C65C52D68DC55803E58F",
+  "names": [
+   "MapViewer_5v5_GameplaySettings"
+  ],
+  "v7_size": 1208,
+  "ptch_count": 49
+ },
+ {
+  "obb_relpath": "AB/AB9DEBC35E23D43543F33076E86A9BDB",
+  "md5": "AB9DEBC35E23D43543F33076E86A9BDB",
+  "names": [
+   "MapViewer_5v5_MinionSettings"
+  ],
+  "v7_size": 616,
+  "ptch_count": 25
+ },
+ {
+  "obb_relpath": "9B/9B161C052A8EC5BF88C117E3D6E788B1",
+  "md5": "9B161C052A8EC5BF88C117E3D6E788B1",
+  "names": [
+   "MapViewer_5v5_Visuals"
+  ],
+  "v7_size": 10856,
+  "ptch_count": 509
+ },
+ {
+  "obb_relpath": "81/815F5EFB1EE0BF44EAC005474AD49B60",
+  "md5": "815F5EFB1EE0BF44EAC005474AD49B60",
+  "names": [
+   "MidLaneVainNode_Left"
+  ],
+  "v7_size": 136,
+  "ptch_count": 6
+ },
+ {
+  "obb_relpath": "3F/3F4D0890ED5149E01439C4124A40DFE6",
+  "md5": "3F4D0890ED5149E01439C4124A40DFE6",
+  "names": [
+   "MidLaneVainNode_Right"
+  ],
+  "v7_size": 136,
+  "ptch_count": 6
+ },
+ {
+  "obb_relpath": "B6/B65961CAF3757EDE7DEB1C6AEE8E4BF3",
+  "md5": "B65961CAF3757EDE7DEB1C6AEE8E4BF3",
+  "names": [
+   "Miho"
+  ],
+  "v7_size": 38376,
+  "ptch_count": 1231
+ },
+ {
+  "obb_relpath": "BA/BA0138BC1CDC1317EB5C4787164097A0",
+  "md5": "BA0138BC1CDC1317EB5C4787164097A0",
+  "names": [
+   "Miho_B_Wave"
+  ],
+  "v7_size": 1640,
+  "ptch_count": 74
+ },
+ {
+  "obb_relpath": "36/369387D0FDD970F627B9529920A29295",
+  "md5": "369387D0FDD970F627B9529920A29295",
+  "names": [
+   "Miho_C_CenterWave"
+  ],
+  "v7_size": 1640,
+  "ptch_count": 74
+ },
+ {
+  "obb_relpath": "A1/A16007A322ACF5557CE158EE0C1EFEB3",
+  "md5": "A16007A322ACF5557CE158EE0C1EFEB3",
+  "names": [
+   "MinimapIconActor_Blackclaw"
+  ],
+  "v7_size": 1016,
+  "ptch_count": 42
+ },
+ {
+  "obb_relpath": "0F/0FC6F4D42CFC1772EC9799B516E3687A",
+  "md5": "0FC6F4D42CFC1772EC9799B516E3687A",
+  "names": [
+   "MinimapIconActor_BuffCamp"
+  ],
+  "v7_size": 1272,
+  "ptch_count": 50
+ },
+ {
+  "obb_relpath": "64/64142E1C38A7DFC8E76EEE1DF895BD04",
+  "md5": "64142E1C38A7DFC8E76EEE1DF895BD04",
+  "names": [
+   "MinimapIconActor_Ghostwing"
+  ],
+  "v7_size": 1016,
+  "ptch_count": 42
+ },
+ {
+  "obb_relpath": "EA/EA8EAED7E52FCCDB1CF10D7179995C3E",
+  "md5": "EA8EAED7E52FCCDB1CF10D7179995C3E",
+  "names": [
+   "MinimapIconActor_GoldMiner"
+  ],
+  "v7_size": 1016,
+  "ptch_count": 42
+ },
+ {
+  "obb_relpath": "C3/C3BB6C7DF4390758EA8B29E333C36B4A",
+  "md5": "C3BB6C7DF4390758EA8B29E333C36B4A",
+  "names": [
+   "MinimapIconActor_Kraken"
+  ],
+  "v7_size": 1016,
+  "ptch_count": 42
+ },
+ {
+  "obb_relpath": "86/86B2487AE01D97B243787A3CBD28B21E",
+  "md5": "86B2487AE01D97B243787A3CBD28B21E",
+  "names": [
+   "MinimapIconActor_SpawnCamp"
+  ],
+  "v7_size": 1272,
+  "ptch_count": 50
+ },
+ {
+  "obb_relpath": "96/96EEBCFDE19AC7BCA4D925E4DD521DF1",
+  "md5": "96EEBCFDE19AC7BCA4D925E4DD521DF1",
+  "names": [
+   "MovingTarget"
+  ],
+  "v7_size": 72,
+  "ptch_count": 4
+ },
+ {
+  "obb_relpath": "70/70412C5DED2059A6DD30B6D5FC4B7153",
+  "md5": "70412C5DED2059A6DD30B6D5FC4B7153",
+  "names": [
+   "NeutralCampA"
+  ],
+  "v7_size": 536,
+  "ptch_count": 18
+ },
+ {
+  "obb_relpath": "9B/9B891D29FC170241B8ECA42AAFC3A07E",
+  "md5": "9B891D29FC170241B8ECA42AAFC3A07E",
+  "names": [
+   "NeutralCampB"
+  ],
+  "v7_size": 536,
+  "ptch_count": 18
+ },
+ {
+  "obb_relpath": "2B/2BDEE18459C0FCC80E59E3C5E93BF06B",
+  "md5": "2BDEE18459C0FCC80E59E3C5E93BF06B",
+  "names": [
+   "NeutralCampC"
+  ],
+  "v7_size": 536,
+  "ptch_count": 18
+ },
+ {
+  "obb_relpath": "2A/2A609B76D86C1F9DF4B6A6190835C1B0",
+  "md5": "2A609B76D86C1F9DF4B6A6190835C1B0",
+  "names": [
+   "NeutralCampD"
+  ],
+  "v7_size": 472,
+  "ptch_count": 16
+ },
+ {
+  "obb_relpath": "9A/9A1F5DF4C285F902166C93BFAF460663",
+  "md5": "9A1F5DF4C285F902166C93BFAF460663",
+  "names": [
+   "Neutral_JungleMinion_DefaultBig"
+  ],
+  "v7_size": 3992,
+  "ptch_count": 137
+ },
+ {
+  "obb_relpath": "76/7684629635E7174C6E320D32E78E398C",
+  "md5": "7684629635E7174C6E320D32E78E398C",
+  "names": [
+   "Neutral_JungleMinion_DefaultSmall"
+  ],
+  "v7_size": 3864,
+  "ptch_count": 132
+ },
+ {
+  "obb_relpath": "D1/D16CADED9C79978FA5B862AA373378B0",
+  "md5": "D16CADED9C79978FA5B862AA373378B0",
+  "names": [
+   "Neutral_JungleMinion_Store"
+  ],
+  "v7_size": 2040,
+  "ptch_count": 67
+ },
+ {
+  "obb_relpath": "6B/6B8E4A35466AF1BDB1631A0AAA2468BA",
+  "md5": "6B8E4A35466AF1BDB1631A0AAA2468BA",
+  "names": [
+   "Neutral_JungleMinion_StoreCenter"
+  ],
+  "v7_size": 2056,
+  "ptch_count": 67
+ },
+ {
+  "obb_relpath": "D8/D85719A9050C77512CD0426612E553D5",
+  "md5": "D85719A9050C77512CD0426612E553D5",
+  "names": [
+   "Neutral_JungleMinion_StoreCenter_Blitz"
+  ],
+  "v7_size": 2056,
+  "ptch_count": 67
+ },
+ {
+  "obb_relpath": "FE/FE01A93AB9736C86DE9FBD7954E3E085",
+  "md5": "FE01A93AB9736C86DE9FBD7954E3E085",
+  "names": [
+   "Neutral_JungleMinion_TestDummy"
+  ],
+  "v7_size": 2936,
+  "ptch_count": 98
+ },
+ {
+  "obb_relpath": "BD/BD53126328E55795DEBF95C8C3492654",
+  "md5": "BD53126328E55795DEBF95C8C3492654",
+  "names": [
+   "Neutral_JungleMinion_Tutorial01"
+  ],
+  "v7_size": 3960,
+  "ptch_count": 137
+ },
+ {
+  "obb_relpath": "FD/FDE4174E8BABA2CF00A7A24FDE74C5B6",
+  "md5": "FDE4174E8BABA2CF00A7A24FDE74C5B6",
+  "names": [
+   "Neutral_LaneMinion_TestDummy"
+  ],
+  "v7_size": 3352,
+  "ptch_count": 118
+ },
+ {
+  "obb_relpath": "08/0832E77EF235E7F2D96552E4D29E0480",
+  "md5": "0832E77EF235E7F2D96552E4D29E0480",
+  "names": [
+   "OuterTurret"
+  ],
+  "v7_size": 5912,
+  "ptch_count": 217
+ },
+ {
+  "obb_relpath": "EC/EC4409053CB59F295DE38A756BBEAC0F",
+  "md5": "EC4409053CB59F295DE38A756BBEAC0F",
+  "names": [
+   "OuterTurret5v5"
+  ],
+  "v7_size": 6072,
+  "ptch_count": 219
+ },
+ {
+  "obb_relpath": "9F/9FA9C19B1B6175E859A8CD1995DB95EC",
+  "md5": "9FA9C19B1B6175E859A8CD1995DB95EC",
+  "names": [
+   "Ozo"
+  ],
+  "v7_size": 43432,
+  "ptch_count": 1449
+ },
+ {
+  "obb_relpath": "C6/C63F81798F91CFB555858F5AAA99F078",
+  "md5": "C63F81798F91CFB555858F5AAA99F078",
+  "names": [
+   "PartyHat2018_Gold"
+  ],
+  "v7_size": 121880,
+  "ptch_count": 2592
+ },
+ {
+  "obb_relpath": "BD/BD7BCBDCA53E6BEFBB12074611E09142",
+  "md5": "BD7BCBDCA53E6BEFBB12074611E09142",
+  "names": [
+   "PartyHat2018_PolkaDot"
+  ],
+  "v7_size": 123032,
+  "ptch_count": 2592
+ },
+ {
+  "obb_relpath": "B1/B1305B0120CC13ECF47F22904D00F63C",
+  "md5": "B1305B0120CC13ECF47F22904D00F63C",
+  "names": [
+   "PartyHat2018_Stripe"
+  ],
+  "v7_size": 122472,
+  "ptch_count": 2592
+ },
+ {
+  "obb_relpath": "E3/E3A38AADD54584F883083DE43638DBBB",
+  "md5": "E3A38AADD54584F883083DE43638DBBB",
+  "names": [
+   "Petal"
+  ],
+  "v7_size": 42008,
+  "ptch_count": 1387
+ },
+ {
+  "obb_relpath": "9F/9F8598A7523D041630F1CC9DF2D88D81",
+  "md5": "9F8598A7523D041630F1CC9DF2D88D81",
+  "names": [
+   "PetalMinion"
+  ],
+  "v7_size": 11624,
+  "ptch_count": 407
+ },
+ {
+  "obb_relpath": "BF/BF61795FF1FE7D903234A353BF25ADEB",
+  "md5": "BF61795FF1FE7D903234A353BF25ADEB",
+  "names": [
+   "PetalSeed"
+  ],
+  "v7_size": 4936,
+  "ptch_count": 196
+ },
+ {
+  "obb_relpath": "4A/4AB809A4E9DFF0585281C1AB70EAF2BC",
+  "md5": "4AB809A4E9DFF0585281C1AB70EAF2BC",
+  "names": [
+   "Phinn"
+  ],
+  "v7_size": 38696,
+  "ptch_count": 1276
+ },
+ {
+  "obb_relpath": "33/33AD856F4B6952CEDFF860433B0E798D",
+  "md5": "33AD856F4B6952CEDFF860433B0E798D",
+  "names": [
+   "Phinn_DoNothing"
+  ],
+  "v7_size": 72,
+  "ptch_count": 4
+ },
+ {
+  "obb_relpath": "4E/4EE1E7B495F9FFCE2A4C4BDB1A2F4727",
+  "md5": "4EE1E7B495F9FFCE2A4C4BDB1A2F4727",
+  "names": [
+   "PirateHat2018"
+  ],
+  "v7_size": 116584,
+  "ptch_count": 2601
+ },
+ {
+  "obb_relpath": "0E/0E08E533D754505E999CEAA852FFA7F1",
+  "md5": "0E08E533D754505E999CEAA852FFA7F1",
+  "names": [
+   "PlayerEssenceEffects"
+  ],
+  "v7_size": 264,
+  "ptch_count": 7
+ },
+ {
+  "obb_relpath": "A5/A510E8A9CE678B4DE5C58F47A568D9D6",
+  "md5": "A510E8A9CE678B4DE5C58F47A568D9D6",
+  "names": [
+   "PracticeMode"
+  ],
+  "v7_size": 2136,
+  "ptch_count": 97
+ },
+ {
+  "obb_relpath": "76/76CD302ED88763278C508C6D9447C3DD",
+  "md5": "76CD302ED88763278C508C6D9447C3DD",
+  "names": [
+   "Practice_5v5"
+  ],
+  "v7_size": 3704,
+  "ptch_count": 161
+ },
+ {
+  "obb_relpath": "A9/A96F4D7AD8547F507F0BF6D94D7563F6",
+  "md5": "A96F4D7AD8547F507F0BF6D94D7563F6",
+  "names": [
+   "PretargetModalSelector"
+  ],
+  "v7_size": 184,
+  "ptch_count": 5
+ },
+ {
+  "obb_relpath": "70/70A5422977AC03D684A110F1C4B35989",
+  "md5": "70A5422977AC03D684A110F1C4B35989",
+  "names": [
+   "PumpkinHat2018"
+  ],
+  "v7_size": 119624,
+  "ptch_count": 2619
+ },
+ {
+  "obb_relpath": "FD/FD52935D4CBB0CAF6C42DF17C18163BA",
+  "md5": "FD52935D4CBB0CAF6C42DF17C18163BA",
+  "names": [
+   "RangedMinion"
+  ],
+  "v7_size": 3672,
+  "ptch_count": 126
+ },
+ {
+  "obb_relpath": "E6/E69FFAF512614E619DEA07FF9CCA56E8",
+  "md5": "E69FFAF512614E619DEA07FF9CCA56E8",
+  "names": [
+   "Reim"
+  ],
+  "v7_size": 34184,
+  "ptch_count": 1150
+ },
+ {
+  "obb_relpath": "D0/D051B41ABA24245226B7157660601FD7",
+  "md5": "D051B41ABA24245226B7157660601FD7",
+  "names": [
+   "Reim_A"
+  ],
+  "v7_size": 1080,
+  "ptch_count": 44
+ },
+ {
+  "obb_relpath": "DA/DA6CD8D22F1B5584C2D19CB91C65A28C",
+  "md5": "DA6CD8D22F1B5584C2D19CB91C65A28C",
+  "names": [
+   "Reim_C"
+  ],
+  "v7_size": 1080,
+  "ptch_count": 44
+ },
+ {
+  "obb_relpath": "33/331767101298DB3CD70AD5FCF0B3FAFF",
+  "md5": "331767101298DB3CD70AD5FCF0B3FAFF",
+  "names": [
+   "Reza"
+  ],
+  "v7_size": 38152,
+  "ptch_count": 1255
+ },
+ {
+  "obb_relpath": "6C/6C787ED523FBB57273C4D99388133E43",
+  "md5": "6C787ED523FBB57273C4D99388133E43",
+  "names": [
+   "Reza_C_WarningIndicator"
+  ],
+  "v7_size": 1752,
+  "ptch_count": 76
+ },
+ {
+  "obb_relpath": "6E/6E2A2C69FC5F968DCCD81E8DAFEB38B7",
+  "md5": "6E2A2C69FC5F968DCCD81E8DAFEB38B7",
+  "names": [
+   "Reza_FireBolas"
+  ],
+  "v7_size": 1624,
+  "ptch_count": 72
+ },
+ {
+  "obb_relpath": "E2/E2E212FBCFCE9E9E2A7D85CA951B5389",
+  "md5": "E2E212FBCFCE9E9E2A7D85CA951B5389",
+  "names": [
+   "Ringo"
+  ],
+  "v7_size": 32664,
+  "ptch_count": 1101
+ },
+ {
+  "obb_relpath": "76/7618B89ACC6DA67AA50C8538A553D611",
+  "md5": "7618B89ACC6DA67AA50C8538A553D611",
+  "names": [
+   "RiverShop"
+  ],
+  "v7_size": 136,
+  "ptch_count": 6
+ },
+ {
+  "obb_relpath": "C9/C9C645A990A45AD7B89419541D25EC07",
+  "md5": "C9C645A990A45AD7B89419541D25EC07",
+  "names": [
+   "Rona_RupturedGround"
+  ],
+  "v7_size": 1464,
+  "ptch_count": 68
+ },
+ {
+  "obb_relpath": "35/35A4F640DEA17AA082E1677BEE8C4097",
+  "md5": "35A4F640DEA17AA082E1677BEE8C4097",
+  "names": [
+   "RoyalCrown2018"
+  ],
+  "v7_size": 125528,
+  "ptch_count": 2619
+ },
+ {
+  "obb_relpath": "00/00DF16D8DF2BA5A5FCE4B47D637C3788",
+  "md5": "00DF16D8DF2BA5A5FCE4B47D637C3788",
+  "names": [
+   "SAW"
+  ],
+  "v7_size": 35800,
+  "ptch_count": 1263
+ },
+ {
+  "obb_relpath": "5D/5D96735FA69EB8258613D5B56ECED0AF",
+  "md5": "5D96735FA69EB8258613D5B56ECED0AF",
+  "names": [
+   "Samuel"
+  ],
+  "v7_size": 42952,
+  "ptch_count": 1335
+ },
+ {
+  "obb_relpath": "38/38B60FBD38C5785A1D1B3242BF74B687",
+  "md5": "38B60FBD38C5785A1D1B3242BF74B687",
+  "names": [
+   "Samuel_DarkField"
+  ],
+  "v7_size": 1208,
+  "ptch_count": 48
+ },
+ {
+  "obb_relpath": "6B/6B04AAC2DF77C37222A857E849BD6454",
+  "md5": "6B04AAC2DF77C37222A857E849BD6454",
+  "names": [
+   "Samuel_NightmareShotWarningIndicator"
+  ],
+  "v7_size": 1304,
+  "ptch_count": 50
+ },
+ {
+  "obb_relpath": "14/1402F32D97257B15FE17F69783B78BB2",
+  "md5": "1402F32D97257B15FE17F69783B78BB2",
+  "names": [
+   "Sanfeng"
+  ],
+  "v7_size": 28040,
+  "ptch_count": 885
+ },
+ {
+  "obb_relpath": "AD/AD36AAF6B96D693425BBBDA69191B087",
+  "md5": "AD36AAF6B96D693425BBBDA69191B087",
+  "names": [
+   "SantaHat2018"
+  ],
+  "v7_size": 121448,
+  "ptch_count": 2619
+ },
+ {
+  "obb_relpath": "81/818120F02620D498EAB91CECDE5964B5",
+  "md5": "818120F02620D498EAB91CECDE5964B5",
+  "names": [
+   "Sayoc"
+  ],
+  "v7_size": 57368,
+  "ptch_count": 1996
+ },
+ {
+  "obb_relpath": "F6/F688060BE79A33A46082CA735780FD3F",
+  "md5": "F688060BE79A33A46082CA735780FD3F",
+  "names": [
+   "ScoutTrap"
+  ],
+  "v7_size": 2280,
+  "ptch_count": 80
+ },
+ {
+  "obb_relpath": "30/300CC2F507FB1D460E3F26315E9AA66A",
+  "md5": "300CC2F507FB1D460E3F26315E9AA66A",
+  "names": [
+   "Shin"
+  ],
+  "v7_size": 29272,
+  "ptch_count": 976
+ },
+ {
+  "obb_relpath": "33/3366BA23F771AC1D1089948A7DDE07C6",
+  "md5": "3366BA23F771AC1D1089948A7DDE07C6",
+  "names": [
+   "Shin_Sash"
+  ],
+  "v7_size": 2888,
+  "ptch_count": 100
+ },
+ {
+  "obb_relpath": "7A/7ABD93623994BAD50C03A3F2BE6F7D96",
+  "md5": "7ABD93623994BAD50C03A3F2BE6F7D96",
+  "names": [
+   "Sidebar_Ardan_PC_Tutorial1A"
+  ],
+  "v7_size": 1144,
+  "ptch_count": 40
+ },
+ {
+  "obb_relpath": "C1/C1E92B5F1623489584412C7A325E3310",
+  "md5": "C1E92B5F1623489584412C7A325E3310",
+  "names": [
+   "Sidebar_Ardan_PC_Tutorial1B"
+  ],
+  "v7_size": 600,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "53/5371EE11D6A6BAAF5F81145481CBBB7A",
+  "md5": "5371EE11D6A6BAAF5F81145481CBBB7A",
+  "names": [
+   "Sidebar_Ardan_PC_Tutorial1C"
+  ],
+  "v7_size": 2232,
+  "ptch_count": 78
+ },
+ {
+  "obb_relpath": "B8/B83912EB4FE1A95B024B60E44CC4F315",
+  "md5": "B83912EB4FE1A95B024B60E44CC4F315",
+  "names": [
+   "Sidebar_Ardan_PC_Tutorial1D"
+  ],
+  "v7_size": 600,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "A3/A38D96B804718573840308495C281A17",
+  "md5": "A38D96B804718573840308495C281A17",
+  "names": [
+   "Sidebar_Ardan_PC_Tutorial1E"
+  ],
+  "v7_size": 600,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "24/246E0EF161BF8BEC011FBBE80E36A2FD",
+  "md5": "246E0EF161BF8BEC011FBBE80E36A2FD",
+  "names": [
+   "Sidebar_Ardan_PC_Tutorial1F"
+  ],
+  "v7_size": 1144,
+  "ptch_count": 40
+ },
+ {
+  "obb_relpath": "A1/A112B60BCEA405FC455D05C3F5219A47",
+  "md5": "A112B60BCEA405FC455D05C3F5219A47",
+  "names": [
+   "Sidebar_Ardan_PC_Tutorial1G"
+  ],
+  "v7_size": 1144,
+  "ptch_count": 40
+ },
+ {
+  "obb_relpath": "65/6518A61ABAA5EE1F9924D719DD1090E8",
+  "md5": "6518A61ABAA5EE1F9924D719DD1090E8",
+  "names": [
+   "Sidebar_Ardan_PC_Tutorial1H"
+  ],
+  "v7_size": 600,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "97/973E96CB7084512A3EDB656A0971B3B9",
+  "md5": "973E96CB7084512A3EDB656A0971B3B9",
+  "names": [
+   "Sidebar_Ardan_PC_Tutorial1I"
+  ],
+  "v7_size": 408,
+  "ptch_count": 15
+ },
+ {
+  "obb_relpath": "0E/0E4D94D559137D8918E90E185B129D6F",
+  "md5": "0E4D94D559137D8918E90E185B129D6F",
+  "names": [
+   "Sidebar_Ardan_PC_Tutorial1J"
+  ],
+  "v7_size": 408,
+  "ptch_count": 15
+ },
+ {
+  "obb_relpath": "ED/ED479031827C8D9F34BC1D631A7D2B73",
+  "md5": "ED479031827C8D9F34BC1D631A7D2B73",
+  "names": [
+   "Sidebar_Ardan_PC_Tutorial1K"
+  ],
+  "v7_size": 760,
+  "ptch_count": 28
+ },
+ {
+  "obb_relpath": "85/8518F50E7790D826CC9F772C0C333146",
+  "md5": "8518F50E7790D826CC9F772C0C333146",
+  "names": [
+   "Sidebar_Ardan_PC_Tutorial1L"
+  ],
+  "v7_size": 408,
+  "ptch_count": 15
+ },
+ {
+  "obb_relpath": "22/22F31D28CE65526BD86AC717C4ED0916",
+  "md5": "22F31D28CE65526BD86AC717C4ED0916",
+  "names": [
+   "Sidebar_Ardan_PC_Tutorial1M"
+  ],
+  "v7_size": 408,
+  "ptch_count": 15
+ },
+ {
+  "obb_relpath": "33/33CD9F533F8C0108A28AB21EC7B421DA",
+  "md5": "33CD9F533F8C0108A28AB21EC7B421DA",
+  "names": [
+   "Sidebar_Ardan_PC_Tutorial1N"
+  ],
+  "v7_size": 600,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "77/77B03FA3E969637C9A3D5A5B5FE8172F",
+  "md5": "77B03FA3E969637C9A3D5A5B5FE8172F",
+  "names": [
+   "Sidebar_Ardan_PC_Tutorial1O"
+  ],
+  "v7_size": 600,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "B7/B79B82606C1896D88ABDED5A0A31897C",
+  "md5": "B79B82606C1896D88ABDED5A0A31897C",
+  "names": [
+   "Sidebar_Ardan_PC_Tutorial1P"
+  ],
+  "v7_size": 600,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "44/44B25A38A5770D7B1FF82F59DB4EDD89",
+  "md5": "44B25A38A5770D7B1FF82F59DB4EDD89",
+  "names": [
+   "Sidebar_Ardan_Tap_Tutorial1A"
+  ],
+  "v7_size": 776,
+  "ptch_count": 28
+ },
+ {
+  "obb_relpath": "20/206CAF1A69E15AEA90756AEEF869213D",
+  "md5": "206CAF1A69E15AEA90756AEEF869213D",
+  "names": [
+   "Sidebar_Ardan_Tap_Tutorial1B"
+  ],
+  "v7_size": 424,
+  "ptch_count": 15
+ },
+ {
+  "obb_relpath": "31/31CFA6EE0859F4D580B6DBB38190AD9F",
+  "md5": "31CFA6EE0859F4D580B6DBB38190AD9F",
+  "names": [
+   "Sidebar_Ardan_Tap_Tutorial1C"
+  ],
+  "v7_size": 1480,
+  "ptch_count": 54
+ },
+ {
+  "obb_relpath": "06/0646F06E43ACA671431E873111B00933",
+  "md5": "0646F06E43ACA671431E873111B00933",
+  "names": [
+   "Sidebar_Ardan_Tap_Tutorial1D"
+  ],
+  "v7_size": 424,
+  "ptch_count": 15
+ },
+ {
+  "obb_relpath": "63/639C35CD32DBC47DD17B8F55E09F4386",
+  "md5": "639C35CD32DBC47DD17B8F55E09F4386",
+  "names": [
+   "Sidebar_Ardan_Tap_Tutorial1E"
+  ],
+  "v7_size": 408,
+  "ptch_count": 15
+ },
+ {
+  "obb_relpath": "41/41960EA523964FEA707A09587F468E16",
+  "md5": "41960EA523964FEA707A09587F468E16",
+  "names": [
+   "Sidebar_Ardan_Tap_Tutorial1F"
+  ],
+  "v7_size": 424,
+  "ptch_count": 15
+ },
+ {
+  "obb_relpath": "C0/C0353353F6337AAACC7EC8D9F5274493",
+  "md5": "C0353353F6337AAACC7EC8D9F5274493",
+  "names": [
+   "Sidebar_Ardan_Tap_Tutorial1G"
+  ],
+  "v7_size": 776,
+  "ptch_count": 28
+ },
+ {
+  "obb_relpath": "16/16C53D6162E953C337CEDF731B29E061",
+  "md5": "16C53D6162E953C337CEDF731B29E061",
+  "names": [
+   "Sidebar_Ardan_Tap_Tutorial1H"
+  ],
+  "v7_size": 424,
+  "ptch_count": 15
+ },
+ {
+  "obb_relpath": "59/59A45F3AA6E18E2E05C26F159EA9EF57",
+  "md5": "59A45F3AA6E18E2E05C26F159EA9EF57",
+  "names": [
+   "Sidebar_Ardan_Tap_Tutorial1N"
+  ],
+  "v7_size": 408,
+  "ptch_count": 15
+ },
+ {
+  "obb_relpath": "06/0698E5256C8B6E325F817B0DA00C2C0F",
+  "md5": "0698E5256C8B6E325F817B0DA00C2C0F",
+  "names": [
+   "Sidebar_Ardan_Tap_Tutorial1P"
+  ],
+  "v7_size": 424,
+  "ptch_count": 15
+ },
+ {
+  "obb_relpath": "58/58622D6213F6AF87A8EF0E8F5B9D547A",
+  "md5": "58622D6213F6AF87A8EF0E8F5B9D547A",
+  "names": [
+   "Sidebar_Ardan_Tap_Tutorial1_TurretFirstRule"
+  ],
+  "v7_size": 760,
+  "ptch_count": 28
+ },
+ {
+  "obb_relpath": "8B/8B48C718DAE0E98B5953FCDF24F0680C",
+  "md5": "8B48C718DAE0E98B5953FCDF24F0680C",
+  "names": [
+   "Sidebar_Ardan_Tutorial1A"
+  ],
+  "v7_size": 1144,
+  "ptch_count": 40
+ },
+ {
+  "obb_relpath": "46/4689F61478984F87B0C6CC58B55AF4F8",
+  "md5": "4689F61478984F87B0C6CC58B55AF4F8",
+  "names": [
+   "Sidebar_Ardan_Tutorial1B"
+  ],
+  "v7_size": 1688,
+  "ptch_count": 59
+ },
+ {
+  "obb_relpath": "B3/B311A2B14873A0B30CB1BE95672F53DF",
+  "md5": "B311A2B14873A0B30CB1BE95672F53DF",
+  "names": [
+   "Sidebar_Ardan_Tutorial1B_2"
+  ],
+  "v7_size": 1688,
+  "ptch_count": 59
+ },
+ {
+  "obb_relpath": "5E/5E089A59D34C636757FFE7D112D7B10E",
+  "md5": "5E089A59D34C636757FFE7D112D7B10E",
+  "names": [
+   "Sidebar_Ardan_Tutorial1B_3"
+  ],
+  "v7_size": 2216,
+  "ptch_count": 78
+ },
+ {
+  "obb_relpath": "5C/5CCB55E921C187F162BED1BECDE39C95",
+  "md5": "5CCB55E921C187F162BED1BECDE39C95",
+  "names": [
+   "Sidebar_Ardan_Tutorial1D"
+  ],
+  "v7_size": 600,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "ED/ED2758C114300404FDDFC2B69557719F",
+  "md5": "ED2758C114300404FDDFC2B69557719F",
+  "names": [
+   "Sidebar_Ardan_Tutorial1F"
+  ],
+  "v7_size": 600,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "59/59F8716C1748AA5A7E26B2C09342ABD5",
+  "md5": "59F8716C1748AA5A7E26B2C09342ABD5",
+  "names": [
+   "Sidebar_Ardan_Tutorial1G"
+  ],
+  "v7_size": 600,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "89/8993D229443E7DE5AD7ADC138194CDB7",
+  "md5": "8993D229443E7DE5AD7ADC138194CDB7",
+  "names": [
+   "Sidebar_Ardan_Tutorial1H"
+  ],
+  "v7_size": 600,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "A6/A665D2B5A2E9D5456252E222CF2E2004",
+  "md5": "A665D2B5A2E9D5456252E222CF2E2004",
+  "names": [
+   "Sidebar_Ardan_Tutorial1J"
+  ],
+  "v7_size": 600,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "F5/F56880FDABAA7538ED3AF30D7CD243D1",
+  "md5": "F56880FDABAA7538ED3AF30D7CD243D1",
+  "names": [
+   "Sidebar_Ardan_Tutorial1K"
+  ],
+  "v7_size": 600,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "70/70A938DCDA152C52F591E021AFAEFB17",
+  "md5": "70A938DCDA152C52F591E021AFAEFB17",
+  "names": [
+   "Sidebar_Ardan_Tutorial1L"
+  ],
+  "v7_size": 600,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "9B/9B1E71DD050C62387E0C4E56A3C30278",
+  "md5": "9B1E71DD050C62387E0C4E56A3C30278",
+  "names": [
+   "Sidebar_Ardan_Tutorial1L_2"
+  ],
+  "v7_size": 600,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "19/19CB7D798C4BEB3ECA69C22125F15F3A",
+  "md5": "19CB7D798C4BEB3ECA69C22125F15F3A",
+  "names": [
+   "Sidebar_Ardan_Tutorial1M"
+  ],
+  "v7_size": 600,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "5D/5D2F388F4969590801BA5071E671F16A",
+  "md5": "5D2F388F4969590801BA5071E671F16A",
+  "names": [
+   "Sidebar_Ardan_Tutorial1O"
+  ],
+  "v7_size": 600,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "2F/2F657A991C8E78B58A50DA379B8F21D1",
+  "md5": "2F657A991C8E78B58A50DA379B8F21D1",
+  "names": [
+   "Sidebar_Ardan_Tutorial1O_2"
+  ],
+  "v7_size": 600,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "6F/6F394452BD961B5F3BA32676BF3DF11C",
+  "md5": "6F394452BD961B5F3BA32676BF3DF11C",
+  "names": [
+   "Sidebar_Ardan_Tutorial1P"
+  ],
+  "v7_size": 600,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "5B/5BBE874B2E3F73573A3C4E23DB09E0EC",
+  "md5": "5BBE874B2E3F73573A3C4E23DB09E0EC",
+  "names": [
+   "Sidebar_Ardan_Tutorial1_AimA"
+  ],
+  "v7_size": 600,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "CC/CCF9D92E2AE799103724A58530204CE4",
+  "md5": "CCF9D92E2AE799103724A58530204CE4",
+  "names": [
+   "Sidebar_Ardan_Tutorial1_CancelAbility"
+  ],
+  "v7_size": 1160,
+  "ptch_count": 40
+ },
+ {
+  "obb_relpath": "13/13A9EB3618907AFF9B84EDA3D348602D",
+  "md5": "13A9EB3618907AFF9B84EDA3D348602D",
+  "names": [
+   "Sidebar_Ardan_Tutorial1_DescribeB"
+  ],
+  "v7_size": 1160,
+  "ptch_count": 40
+ },
+ {
+  "obb_relpath": "A9/A9ECC4E40467800FC4DE897F538A3242",
+  "md5": "A9ECC4E40467800FC4DE897F538A3242",
+  "names": [
+   "Sidebar_Ardan_Tutorial1_DescribeC"
+  ],
+  "v7_size": 616,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "F0/F03D97748562CAF035EE6C69EA637976",
+  "md5": "F03D97748562CAF035EE6C69EA637976",
+  "names": [
+   "Sidebar_Ardan_Tutorial1_TurretFirstRule"
+  ],
+  "v7_size": 616,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "A0/A034C29254BC9C7D2AC74AFE04110F04",
+  "md5": "A034C29254BC9C7D2AC74AFE04110F04",
+  "names": [
+   "Sidebar_Ardan_Tutorial1_TurretSecondRule"
+  ],
+  "v7_size": 1160,
+  "ptch_count": 40
+ },
+ {
+  "obb_relpath": "25/25C4134495AD514B1032460DEB69F7A4",
+  "md5": "25C4134495AD514B1032460DEB69F7A4",
+  "names": [
+   "Sidebar_Ardan_Tutorial1_UnlockA"
+  ],
+  "v7_size": 600,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "8B/8BC3637B3E95AC3F4CEC9EF648F550D2",
+  "md5": "8BC3637B3E95AC3F4CEC9EF648F550D2",
+  "names": [
+   "Sidebar_Ardan_Tutorial1_UnlockB"
+  ],
+  "v7_size": 1144,
+  "ptch_count": 40
+ },
+ {
+  "obb_relpath": "E0/E0B006D181BF473512EA71DA03997788",
+  "md5": "E0B006D181BF473512EA71DA03997788",
+  "names": [
+   "Sidebar_Ardan_Tutorial1_UnlockC"
+  ],
+  "v7_size": 1144,
+  "ptch_count": 40
+ },
+ {
+  "obb_relpath": "B0/B0BC24C0E723361254581C2030C8FFF4",
+  "md5": "B0BC24C0E723361254581C2030C8FFF4",
+  "names": [
+   "Sidebar_Ardan_Tutorial1_UseA"
+  ],
+  "v7_size": 600,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "15/152CEE26B34FF646D575A4413AEEA22A",
+  "md5": "152CEE26B34FF646D575A4413AEEA22A",
+  "names": [
+   "Sidebar_Ardan_Tutorial1_UseB"
+  ],
+  "v7_size": 600,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "44/44F0C78644068105059EFE2DE5B48A82",
+  "md5": "44F0C78644068105059EFE2DE5B48A82",
+  "names": [
+   "Sidebar_Ardan_Tutorial2A"
+  ],
+  "v7_size": 600,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "E1/E1EB8B01AFE4C33F42BB1EBFBE843A05",
+  "md5": "E1EB8B01AFE4C33F42BB1EBFBE843A05",
+  "names": [
+   "Sidebar_Ardan_Tutorial2B"
+  ],
+  "v7_size": 616,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "6B/6B27081AEB8D166B1B58FE0947BFED11",
+  "md5": "6B27081AEB8D166B1B58FE0947BFED11",
+  "names": [
+   "Sidebar_Ardan_Tutorial2B_2"
+  ],
+  "v7_size": 600,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "96/96E233733ACC08D79FCD16AF767E3A20",
+  "md5": "96E233733ACC08D79FCD16AF767E3A20",
+  "names": [
+   "Sidebar_Ardan_Tutorial2C"
+  ],
+  "v7_size": 616,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "34/34BBE41DBF074E9B9D0C4A163E270841",
+  "md5": "34BBE41DBF074E9B9D0C4A163E270841",
+  "names": [
+   "Sidebar_Ardan_Tutorial2_Armory"
+  ],
+  "v7_size": 600,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "D3/D3C706C0E121CB768B9FD86DA630054F",
+  "md5": "D3C706C0E121CB768B9FD86DA630054F",
+  "names": [
+   "Sidebar_Ardan_Tutorial2_Bush"
+  ],
+  "v7_size": 600,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "C2/C299AAAADBC628F03D7D98FEACF74D37",
+  "md5": "C299AAAADBC628F03D7D98FEACF74D37",
+  "names": [
+   "Sidebar_Ardan_Tutorial2_Dragon"
+  ],
+  "v7_size": 600,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "57/57369F21172293F6631B3294F2F5B0D2",
+  "md5": "57369F21172293F6631B3294F2F5B0D2",
+  "names": [
+   "Sidebar_Ardan_Tutorial2_EndGame"
+  ],
+  "v7_size": 600,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "E0/E08DED81C03B6E25005F6ACC77E813A4",
+  "md5": "E08DED81C03B6E25005F6ACC77E813A4",
+  "names": [
+   "Sidebar_Ardan_Tutorial2_Health"
+  ],
+  "v7_size": 600,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "8A/8AA99D929EDDF5EABA115CD7447032B9",
+  "md5": "8AA99D929EDDF5EABA115CD7447032B9",
+  "names": [
+   "Sidebar_Ardan_Tutorial2_Items"
+  ],
+  "v7_size": 600,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "F6/F662E0CEA6BCEB9D25BE9DDE57816302",
+  "md5": "F662E0CEA6BCEB9D25BE9DDE57816302",
+  "names": [
+   "Sidebar_Ardan_Tutorial2_Jungle"
+  ],
+  "v7_size": 600,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "CF/CFE50B430D23FB605E2A1BB8A3AE3C10",
+  "md5": "CFE50B430D23FB605E2A1BB8A3AE3C10",
+  "names": [
+   "Sidebar_Ardan_Tutorial2_Killed"
+  ],
+  "v7_size": 600,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "EC/EC248B2431038DADD625ADF375520E30",
+  "md5": "EC248B2431038DADD625ADF375520E30",
+  "names": [
+   "Sidebar_Ardan_Tutorial2_Path"
+  ],
+  "v7_size": 600,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "B0/B077E7E8E107E1E4007BB8DF2DC3E583",
+  "md5": "B077E7E8E107E1E4007BB8DF2DC3E583",
+  "names": [
+   "Sidebar_Ardan_Tutorial2_River"
+  ],
+  "v7_size": 600,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "60/60C8B7192534574C4E462F62308246DD",
+  "md5": "60C8B7192534574C4E462F62308246DD",
+  "names": [
+   "Sidebar_Ardan_Tutorial2_RiverShop"
+  ],
+  "v7_size": 616,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "48/48F901BBC402FDFF85CCD05F45F5F8B3",
+  "md5": "48F901BBC402FDFF85CCD05F45F5F8B3",
+  "names": [
+   "Sidebar_Ardan_Tutorial2_ScoutCam"
+  ],
+  "v7_size": 616,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "52/521FA2DE2AB9C84F7D0CCC627C85EA51",
+  "md5": "521FA2DE2AB9C84F7D0CCC627C85EA51",
+  "names": [
+   "Sidebar_Ardan_Tutorial2_Turret"
+  ],
+  "v7_size": 600,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "77/77FF9FE08584CC3A2455D25E4C3882A8",
+  "md5": "77FF9FE08584CC3A2455D25E4C3882A8",
+  "names": [
+   "Sidebar_Ardan_Tutorial2_TurretFirst"
+  ],
+  "v7_size": 616,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "60/60E89380B8F22E608D9F81FFAE146953",
+  "md5": "60E89380B8F22E608D9F81FFAE146953",
+  "names": [
+   "Sidebar_Ardan_Tutorial2_TurretLast"
+  ],
+  "v7_size": 616,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "BC/BC2F554D4F6B5A7C230B810E194953FC",
+  "md5": "BC2F554D4F6B5A7C230B810E194953FC",
+  "names": [
+   "Sidebar_Ardan_Tutorial2_Upgrade"
+  ],
+  "v7_size": 600,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "01/01C7CB7F668F4F8862ADEECA0C65C1E0",
+  "md5": "01C7CB7F668F4F8862ADEECA0C65C1E0",
+  "names": [
+   "Sidebar_Ardan_Tutorial2_VainCrystal"
+  ],
+  "v7_size": 616,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "91/912B88B61F8655B4C0090A49E22B2DAB",
+  "md5": "912B88B61F8655B4C0090A49E22B2DAB",
+  "names": [
+   "Sidebar_Ardan_Tutorial2_VainCrystalB"
+  ],
+  "v7_size": 616,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "82/8228E6B0A1FD83ED21C2079D829FCB95",
+  "md5": "8228E6B0A1FD83ED21C2079D829FCB95",
+  "names": [
+   "Sidebar_KoshkaCatherine_Tutorial1A"
+  ],
+  "v7_size": 1784,
+  "ptch_count": 59
+ },
+ {
+  "obb_relpath": "47/473A0445BAACACD1F3EDBB76D6B617A1",
+  "md5": "473A0445BAACACD1F3EDBB76D6B617A1",
+  "names": [
+   "Sidebar_KoshkaCatherine_Tutorial1A_2"
+  ],
+  "v7_size": 648,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "3C/3C4F9EA283269E52026683A2074A6C0D",
+  "md5": "3C4F9EA283269E52026683A2074A6C0D",
+  "names": [
+   "Sidebar_KoshkaCatherine_Tutorial1B_AttkFailure"
+  ],
+  "v7_size": 664,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "85/8506C54621560C50AD38F08C1D42B31C",
+  "md5": "8506C54621560C50AD38F08C1D42B31C",
+  "names": [
+   "Sidebar_KoshkaCatherine_Tutorial1C"
+  ],
+  "v7_size": 1784,
+  "ptch_count": 59
+ },
+ {
+  "obb_relpath": "1C/1CE0C24EA8722D4B3FA2BC606C3C9D48",
+  "md5": "1CE0C24EA8722D4B3FA2BC606C3C9D48",
+  "names": [
+   "Sidebar_KoshkaCatherine_Tutorial1D"
+  ],
+  "v7_size": 1800,
+  "ptch_count": 59
+ },
+ {
+  "obb_relpath": "72/72CC537394FBE80EFABB2D7DF3F22888",
+  "md5": "72CC537394FBE80EFABB2D7DF3F22888",
+  "names": [
+   "Sidebar_KoshkaCatherine_Tutorial1D_2"
+  ],
+  "v7_size": 1224,
+  "ptch_count": 40
+ },
+ {
+  "obb_relpath": "53/53727A4DD8A4217AA5E4F47CDC49C1B6",
+  "md5": "53727A4DD8A4217AA5E4F47CDC49C1B6",
+  "names": [
+   "Sidebar_KoshkaCatherine_Tutorial1E"
+  ],
+  "v7_size": 1784,
+  "ptch_count": 59
+ },
+ {
+  "obb_relpath": "5D/5DD394525A98CEEAEF2FD417AAFA7389",
+  "md5": "5DD394525A98CEEAEF2FD417AAFA7389",
+  "names": [
+   "Sidebar_KoshkaCatherine_Tutorial1F"
+  ],
+  "v7_size": 2360,
+  "ptch_count": 78
+ },
+ {
+  "obb_relpath": "E1/E1ABBAF28741A5DCC31F23A8E2AFBD91",
+  "md5": "E1ABBAF28741A5DCC31F23A8E2AFBD91",
+  "names": [
+   "Sidebar_KoshkaCatherine_Tutorial1G"
+  ],
+  "v7_size": 2936,
+  "ptch_count": 97
+ },
+ {
+  "obb_relpath": "18/1896114A68E3D596A31A3ADF7EC9100C",
+  "md5": "1896114A68E3D596A31A3ADF7EC9100C",
+  "names": [
+   "Sidebar_KoshkaCatherine_Tutorial1H"
+  ],
+  "v7_size": 648,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "21/21A576445CE9D871820CDD0F25F79E9E",
+  "md5": "21A576445CE9D871820CDD0F25F79E9E",
+  "names": [
+   "Sidebar_KoshkaCatherine_Tutorial1I"
+  ],
+  "v7_size": 616,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "6D/6DFC583060B4EF24431A976E4440752B",
+  "md5": "6DFC583060B4EF24431A976E4440752B",
+  "names": [
+   "Sidebar_KoshkaCatherine_Tutorial1_TapOnce"
+  ],
+  "v7_size": 664,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "56/565A410040DB67FBC71E3C047CDCA84B",
+  "md5": "565A410040DB67FBC71E3C047CDCA84B",
+  "names": [
+   "Sidebar_KoshkaCatherine_Tutorial2A"
+  ],
+  "v7_size": 1224,
+  "ptch_count": 40
+ },
+ {
+  "obb_relpath": "73/737334A789E750D1FBB6DC7D8FCF17F1",
+  "md5": "737334A789E750D1FBB6DC7D8FCF17F1",
+  "names": [
+   "Sidebar_KoshkaCatherine_Tutorial2B"
+  ],
+  "v7_size": 1224,
+  "ptch_count": 40
+ },
+ {
+  "obb_relpath": "DF/DF06866F2EE91A1EF52D98E9DE1567A6",
+  "md5": "DF06866F2EE91A1EF52D98E9DE1567A6",
+  "names": [
+   "Sidebar_KoshkaCatherine_Tutorial2B_2"
+  ],
+  "v7_size": 648,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "0B/0BA523D00D7C4A4F8C90CC306A4DDE7A",
+  "md5": "0BA523D00D7C4A4F8C90CC306A4DDE7A",
+  "names": [
+   "Sidebar_KoshkaCatherine_Tutorial2C"
+  ],
+  "v7_size": 1224,
+  "ptch_count": 40
+ },
+ {
+  "obb_relpath": "35/35E086048C95B7460339DF22FD3FF26D",
+  "md5": "35E086048C95B7460339DF22FD3FF26D",
+  "names": [
+   "Sidebar_KoshkaCatherine_Tutorial2D"
+  ],
+  "v7_size": 648,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "1F/1FFD04C791F6682F95A614529465FE42",
+  "md5": "1FFD04C791F6682F95A614529465FE42",
+  "names": [
+   "Sidebar_KoshkaCatherine_Tutorial2E"
+  ],
+  "v7_size": 1224,
+  "ptch_count": 40
+ },
+ {
+  "obb_relpath": "E4/E48FB0F586F56C914CCE89CB7496889E",
+  "md5": "E48FB0F586F56C914CCE89CB7496889E",
+  "names": [
+   "Sidebar_KoshkaCatherine_Tutorial2E_2"
+  ],
+  "v7_size": 648,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "4C/4C7D4A485CE72DF09BDFB6BD685713CA",
+  "md5": "4C7D4A485CE72DF09BDFB6BD685713CA",
+  "names": [
+   "Sidebar_KoshkaCatherine_Tutorial2F"
+  ],
+  "v7_size": 1208,
+  "ptch_count": 40
+ },
+ {
+  "obb_relpath": "DD/DD9665AD4C64BEB8D3393273EF70A016",
+  "md5": "DD9665AD4C64BEB8D3393273EF70A016",
+  "names": [
+   "Sidebar_KoshkaCatherine_Tutorial3A"
+  ],
+  "v7_size": 1224,
+  "ptch_count": 40
+ },
+ {
+  "obb_relpath": "D5/D5C4F0EFA52F35296ED75A5693044916",
+  "md5": "D5C4F0EFA52F35296ED75A5693044916",
+  "names": [
+   "Sidebar_KoshkaCatherine_Tutorial3B"
+  ],
+  "v7_size": 648,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "54/54A2F68DA62F5DBEB3A1ED9B46AC9C72",
+  "md5": "54A2F68DA62F5DBEB3A1ED9B46AC9C72",
+  "names": [
+   "Sidebar_KoshkaCatherine_Tutorial3C"
+  ],
+  "v7_size": 648,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "55/558F04F996190DBC7C2B8F9365B406B6",
+  "md5": "558F04F996190DBC7C2B8F9365B406B6",
+  "names": [
+   "Sidebar_KoshkaCatherine_Tutorial3D"
+  ],
+  "v7_size": 648,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "80/80BC2713F557BBA244B5983404C28BF7",
+  "md5": "80BC2713F557BBA244B5983404C28BF7",
+  "names": [
+   "Sidebar_KoshkaCatherine_Tutorial3E"
+  ],
+  "v7_size": 648,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "33/333BDC799AD77AE43B9A470A337309DA",
+  "md5": "333BDC799AD77AE43B9A470A337309DA",
+  "names": [
+   "Sidebar_KoshkaCatherine_Tutorial3F"
+  ],
+  "v7_size": 648,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "E6/E6CCEF2DE723738B5C23855DC10FD6A5",
+  "md5": "E6CCEF2DE723738B5C23855DC10FD6A5",
+  "names": [
+   "Sidebar_KoshkaCatherine_Tutorial3G"
+  ],
+  "v7_size": 648,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "76/764B788BCF458DA935953495B9B2797F",
+  "md5": "764B788BCF458DA935953495B9B2797F",
+  "names": [
+   "Sidebar_KoshkaCatherine_Tutorial3H"
+  ],
+  "v7_size": 1800,
+  "ptch_count": 59
+ },
+ {
+  "obb_relpath": "D4/D43CFCBFACF95C2226487384AD1BBFC3",
+  "md5": "D43CFCBFACF95C2226487384AD1BBFC3",
+  "names": [
+   "Sidebar_KoshkaCatherine_Tutorial3I"
+  ],
+  "v7_size": 2360,
+  "ptch_count": 78
+ },
+ {
+  "obb_relpath": "FA/FAD5B294D54C434EEBE9599F653197AC",
+  "md5": "FAD5B294D54C434EEBE9599F653197AC",
+  "names": [
+   "Sidebar_KoshkaCatherine_Tutorial3J"
+  ],
+  "v7_size": 1208,
+  "ptch_count": 40
+ },
+ {
+  "obb_relpath": "98/9809B08E9B81287836CB43535A94F147",
+  "md5": "9809B08E9B81287836CB43535A94F147",
+  "names": [
+   "Sidebar_Tutorial05_3v3_Intro"
+  ],
+  "v7_size": 1160,
+  "ptch_count": 40
+ },
+ {
+  "obb_relpath": "07/0755EF3F813AAD80E0531D6A5C98BA2C",
+  "md5": "0755EF3F813AAD80E0531D6A5C98BA2C",
+  "names": [
+   "Sidebar_Tutorial05_ExplainBrush"
+  ],
+  "v7_size": 1784,
+  "ptch_count": 59
+ },
+ {
+  "obb_relpath": "B1/B1DECD06FA1F0BB97C59868849A92C6D",
+  "md5": "B1DECD06FA1F0BB97C59868849A92C6D",
+  "names": [
+   "Sidebar_Tutorial05_ExplainBrush_2"
+  ],
+  "v7_size": 648,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "E1/E12C4135B18B827DE6A558B358E225C6",
+  "md5": "E12C4135B18B827DE6A558B358E225C6",
+  "names": [
+   "Sidebar_Tutorial05_ExplainJungleShop"
+  ],
+  "v7_size": 1240,
+  "ptch_count": 40
+ },
+ {
+  "obb_relpath": "E4/E4CE0014ECFBFE472ECFFBBF90B69E7D",
+  "md5": "E4CE0014ECFBFE472ECFFBBF90B69E7D",
+  "names": [
+   "Sidebar_Tutorial05_ExplainRiver"
+  ],
+  "v7_size": 1208,
+  "ptch_count": 40
+ },
+ {
+  "obb_relpath": "89/89E1F678B7706BC188310AC2CCDC3294",
+  "md5": "89E1F678B7706BC188310AC2CCDC3294",
+  "names": [
+   "Sidebar_Tutorial05_ExplainRiver_2"
+  ],
+  "v7_size": 648,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "33/332F4B210CB8D64784AA40E627CA66E5",
+  "md5": "332F4B210CB8D64784AA40E627CA66E5",
+  "names": [
+   "Sidebar_Tutorial05_ExplainVisionItems"
+  ],
+  "v7_size": 1784,
+  "ptch_count": 59
+ },
+ {
+  "obb_relpath": "62/621BE2F638C466A756540EF50157993D",
+  "md5": "621BE2F638C466A756540EF50157993D",
+  "names": [
+   "Sidebar_Tutorial05_ExplainVisionItems_2"
+  ],
+  "v7_size": 648,
+  "ptch_count": 21
+ },
+ {
+  "obb_relpath": "71/71B5E760E9E29E9A3B799270D3403C9C",
+  "md5": "71B5E760E9E29E9A3B799270D3403C9C",
+  "names": [
+   "Silvernail"
+  ],
+  "v7_size": 41768,
+  "ptch_count": 1240
+ },
+ {
+  "obb_relpath": "6F/6F0DB1F8270C63BD632331A129253B62",
+  "md5": "6F0DB1F8270C63BD632331A129253B62",
+  "names": [
+   "Silvernail_GroundedBolt"
+  ],
+  "v7_size": 2328,
+  "ptch_count": 91
+ },
+ {
+  "obb_relpath": "A1/A1C9F85B1E91A3CB9D1F8BEBD2A47AFE",
+  "md5": "A1C9F85B1E91A3CB9D1F8BEBD2A47AFE",
+  "names": [
+   "SkaarfGoopPool"
+  ],
+  "v7_size": 6680,
+  "ptch_count": 268
+ },
+ {
+  "obb_relpath": "0C/0CB20BA22E7D1BBCC89CBCF4895B8E6F",
+  "md5": "0CB20BA22E7D1BBCC89CBCF4895B8E6F",
+  "names": [
+   "Skye"
+  ],
+  "v7_size": 63480,
+  "ptch_count": 2046
+ },
+ {
+  "obb_relpath": "A6/A6F8E67EEABE13DD78A5737AEB7074C8",
+  "md5": "A6F8E67EEABE13DD78A5737AEB7074C8",
+  "names": [
+   "Skye_LineMissileVolley"
+  ],
+  "v7_size": 1864,
+  "ptch_count": 68
+ },
+ {
+  "obb_relpath": "BE/BE2A45FA86CF4690D215BF015B4CF1E3",
+  "md5": "BE2A45FA86CF4690D215BF015B4CF1E3",
+  "names": [
+   "Skye_MissileVolley"
+  ],
+  "v7_size": 1848,
+  "ptch_count": 68
+ },
+ {
+  "obb_relpath": "FD/FDEAD4946EF96278CD4AAA3BF9E14A20",
+  "md5": "FDEAD4946EF96278CD4AAA3BF9E14A20",
+  "names": [
+   "SovereignsRiseLevel_Base"
+  ],
+  "v7_size": 56392,
+  "ptch_count": 3338
+ },
+ {
+  "obb_relpath": "B9/B99903A26AE43F2F099BBE53B1BEE02A",
+  "md5": "B99903A26AE43F2F099BBE53B1BEE02A",
+  "names": [
+   "SpoilsOfWarRewardConfig"
+  ],
+  "v7_size": 5192,
+  "ptch_count": 133
+ },
+ {
+  "obb_relpath": "B6/B6C60D6AE4948ADCBE8F59BE1B25A7CF",
+  "md5": "B6C60D6AE4948ADCBE8F59BE1B25A7CF",
+  "names": [
+   "StandardPlayMenu"
+  ],
+  "v7_size": 9288,
+  "ptch_count": 491
+ },
+ {
+  "obb_relpath": "BE/BE5F60FB61E7B7D2BC7266A2D647B1F6",
+  "md5": "BE5F60FB61E7B7D2BC7266A2D647B1F6",
+  "names": [
+   "Standard_3v3_MinionSettings"
+  ],
+  "v7_size": 200,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "3C/3C0FA2F1825E1074DC455F33FDE0E542",
+  "md5": "3C0FA2F1825E1074DC455F33FDE0E542",
+  "names": [
+   "Standard_5v5"
+  ],
+  "v7_size": 3640,
+  "ptch_count": 159
+ },
+ {
+  "obb_relpath": "13/13D05A95D764B5E2CF55EEA4099D9B29",
+  "md5": "13D05A95D764B5E2CF55EEA4099D9B29",
+  "names": [
+   "Standard_5v5_MinionSettings"
+  ],
+  "v7_size": 808,
+  "ptch_count": 33
+ },
+ {
+  "obb_relpath": "8D/8D1A879A710B405B3A2AE6E426EE2464",
+  "md5": "8D1A879A710B405B3A2AE6E426EE2464",
+  "names": [
+   "Standard_HF"
+  ],
+  "v7_size": 2088,
+  "ptch_count": 95
+ },
+ {
+  "obb_relpath": "AA/AA3D52A6705BD5B73D254C935ECEAEC7",
+  "md5": "AA3D52A6705BD5B73D254C935ECEAEC7",
+  "names": [
+   "TalentCoinRep3D"
+  ],
+  "v7_size": 3512,
+  "ptch_count": 97
+ },
+ {
+  "obb_relpath": "69/697D4F3BFA30CA0672F040229E71CCFF",
+  "md5": "697D4F3BFA30CA0672F040229E71CCFF",
+  "names": [
+   "Talent_Adagio_AvengingWrath"
+  ],
+  "v7_size": 520,
+  "ptch_count": 13
+ },
+ {
+  "obb_relpath": "4B/4B53D34E12B1E162E236234F28C69AF7",
+  "md5": "4B53D34E12B1E162E236234F28C69AF7",
+  "names": [
+   "Talent_Adagio_GiftOfLife"
+  ],
+  "v7_size": 360,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "09/09E6A67EB5BA66FAD271885362223BFB",
+  "md5": "09E6A67EB5BA66FAD271885362223BFB",
+  "names": [
+   "Talent_Adagio_HealingVerse"
+  ],
+  "v7_size": 456,
+  "ptch_count": 11
+ },
+ {
+  "obb_relpath": "79/7951E0F8E2F67FA59508781974EE856D",
+  "md5": "7951E0F8E2F67FA59508781974EE856D",
+  "names": [
+   "Talent_Alpha_Acceleration"
+  ],
+  "v7_size": 488,
+  "ptch_count": 11
+ },
+ {
+  "obb_relpath": "0A/0AEFDD2A80FC3EAB00286D5FCF8DFB60",
+  "md5": "0AEFDD2A80FC3EAB00286D5FCF8DFB60",
+  "names": [
+   "Talent_Alpha_CoreOverclock"
+  ],
+  "v7_size": 360,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "36/36750172FB3A51F5A89F153431575720",
+  "md5": "36750172FB3A51F5A89F153431575720",
+  "names": [
+   "Talent_Alpha_PrimeTime"
+  ],
+  "v7_size": 440,
+  "ptch_count": 11
+ },
+ {
+  "obb_relpath": "4E/4E0730354933C72CE9CB7008CA52C203",
+  "md5": "4E0730354933C72CE9CB7008CA52C203",
+  "names": [
+   "Talent_Amael_TalentA"
+  ],
+  "v7_size": 312,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "AA/AA79693A95185AE39059A1BACD2F70B1",
+  "md5": "AA79693A95185AE39059A1BACD2F70B1",
+  "names": [
+   "Talent_Amael_TalentB"
+  ],
+  "v7_size": 312,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "25/257DF31B301DC6F72421FF865FA2C678",
+  "md5": "257DF31B301DC6F72421FF865FA2C678",
+  "names": [
+   "Talent_Amael_TalentC"
+  ],
+  "v7_size": 328,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "83/83A030E05A4E172A4F4E212B5772E62E",
+  "md5": "83A030E05A4E172A4F4E212B5772E62E",
+  "names": [
+   "Talent_Anka_TalentA"
+  ],
+  "v7_size": 424,
+  "ptch_count": 11
+ },
+ {
+  "obb_relpath": "E8/E86448A39863C02B76B50AB3A9F263AC",
+  "md5": "E86448A39863C02B76B50AB3A9F263AC",
+  "names": [
+   "Talent_Anka_TalentB"
+  ],
+  "v7_size": 248,
+  "ptch_count": 7
+ },
+ {
+  "obb_relpath": "42/420546E22F08EDB49829FCA395CD719D",
+  "md5": "420546E22F08EDB49829FCA395CD719D",
+  "names": [
+   "Talent_Anka_TalentC"
+  ],
+  "v7_size": 408,
+  "ptch_count": 11
+ },
+ {
+  "obb_relpath": "D5/D52B9958AB2A522D5250B53AAE754E29",
+  "md5": "D52B9958AB2A522D5250B53AAE754E29",
+  "names": [
+   "Talent_Ardan_HeavyHitter"
+  ],
+  "v7_size": 424,
+  "ptch_count": 11
+ },
+ {
+  "obb_relpath": "64/64A13BC0CB1324B4171DD9A569B732EF",
+  "md5": "64A13BC0CB1324B4171DD9A569B732EF",
+  "names": [
+   "Talent_Ardan_KnockoutPunch"
+  ],
+  "v7_size": 440,
+  "ptch_count": 11
+ },
+ {
+  "obb_relpath": "F6/F6A9F8638796774169D5A1A3A0E8E57B",
+  "md5": "F6A9F8638796774169D5A1A3A0E8E57B",
+  "names": [
+   "Talent_Ardan_Vanguardian"
+  ],
+  "v7_size": 440,
+  "ptch_count": 11
+ },
+ {
+  "obb_relpath": "6B/6B3F405EDDA50FDE9017B81AD95D53B5",
+  "md5": "6B3F405EDDA50FDE9017B81AD95D53B5",
+  "names": [
+   "Talent_Baptiste_ArmyOfSouls"
+  ],
+  "v7_size": 440,
+  "ptch_count": 11
+ },
+ {
+  "obb_relpath": "20/20A5466D8EF940267B15F36ED2BAB303",
+  "md5": "20A5466D8EF940267B15F36ED2BAB303",
+  "names": [
+   "Talent_Baptiste_BadBadMojo"
+  ],
+  "v7_size": 424,
+  "ptch_count": 11
+ },
+ {
+  "obb_relpath": "AE/AE1107881A40855A7056C0E04AFEE5F7",
+  "md5": "AE1107881A40855A7056C0E04AFEE5F7",
+  "names": [
+   "Talent_Baptiste_TheReaper"
+  ],
+  "v7_size": 344,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "4D/4DFF5401768036D09DAB3DB722120575",
+  "md5": "4DFF5401768036D09DAB3DB722120575",
+  "names": [
+   "Talent_Baron_EndlessMortars"
+  ],
+  "v7_size": 488,
+  "ptch_count": 13
+ },
+ {
+  "obb_relpath": "7E/7E0DA113EB3E459F61F6A245A3A8E57B",
+  "md5": "7E0DA113EB3E459F61F6A245A3A8E57B",
+  "names": [
+   "Talent_Baron_TrionCannon"
+  ],
+  "v7_size": 600,
+  "ptch_count": 15
+ },
+ {
+  "obb_relpath": "16/166400B6CBD63C798554E211FDFB5930",
+  "md5": "166400B6CBD63C798554E211FDFB5930",
+  "names": [
+   "Talent_Baron_TurboJets"
+  ],
+  "v7_size": 344,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "FE/FE303441F9F95928D41D1987B0E0CD3E",
+  "md5": "FE303441F9F95928D41D1987B0E0CD3E",
+  "names": [
+   "Talent_Blackfeather_Elusiveness"
+  ],
+  "v7_size": 520,
+  "ptch_count": 13
+ },
+ {
+  "obb_relpath": "8B/8B5FF588A1F051FB0F5F89ED1238E045",
+  "md5": "8B5FF588A1F051FB0F5F89ED1238E045",
+  "names": [
+   "Talent_Blackfeather_HummingbirdHeart"
+  ],
+  "v7_size": 472,
+  "ptch_count": 11
+ },
+ {
+  "obb_relpath": "80/80875954E623F6E1633FFB1BB768A917",
+  "md5": "80875954E623F6E1633FFB1BB768A917",
+  "names": [
+   "Talent_Blackfeather_PointGuard"
+  ],
+  "v7_size": 440,
+  "ptch_count": 11
+ },
+ {
+  "obb_relpath": "31/311D78098139669369C5825D1DA17BBA",
+  "md5": "311D78098139669369C5825D1DA17BBA",
+  "names": [
+   "Talent_BonusAttackRange"
+  ],
+  "v7_size": 152,
+  "ptch_count": 5
+ },
+ {
+  "obb_relpath": "12/125ABC664443FF2A25C0F11CA4200021",
+  "md5": "125ABC664443FF2A25C0F11CA4200021",
+  "names": [
+   "Talent_BonusAttackSpeed"
+  ],
+  "v7_size": 152,
+  "ptch_count": 5
+ },
+ {
+  "obb_relpath": "85/8571CC3A0B8A454D7FF9A481244FA6DD",
+  "md5": "8571CC3A0B8A454D7FF9A481244FA6DD",
+  "names": [
+   "Talent_BonusAttackSpeedCooldown"
+  ],
+  "v7_size": 184,
+  "ptch_count": 5
+ },
+ {
+  "obb_relpath": "87/8767FD12C8E9C56097717FC66DDFC086",
+  "md5": "8767FD12C8E9C56097717FC66DDFC086",
+  "names": [
+   "Talent_BonusCooldown"
+  ],
+  "v7_size": 152,
+  "ptch_count": 5
+ },
+ {
+  "obb_relpath": "8D/8D7632ED2FA72764525A2BBBE81EC5B4",
+  "md5": "8D7632ED2FA72764525A2BBBE81EC5B4",
+  "names": [
+   "Talent_BonusCritChance"
+  ],
+  "v7_size": 152,
+  "ptch_count": 5
+ },
+ {
+  "obb_relpath": "E6/E6AE201F65961D7591BFD54A26CE3375",
+  "md5": "E6AE201F65961D7591BFD54A26CE3375",
+  "names": [
+   "Talent_BonusCritChanceDamage"
+  ],
+  "v7_size": 184,
+  "ptch_count": 5
+ },
+ {
+  "obb_relpath": "02/02C6191A1DD22795177CF0A57C9B0E7C",
+  "md5": "02C6191A1DD22795177CF0A57C9B0E7C",
+  "names": [
+   "Talent_BonusCritDamage"
+  ],
+  "v7_size": 152,
+  "ptch_count": 5
+ },
+ {
+  "obb_relpath": "A9/A909A54C9043DFC3D7CEFAD55DB61142",
+  "md5": "A909A54C9043DFC3D7CEFAD55DB61142",
+  "names": [
+   "Talent_BonusCrystal"
+  ],
+  "v7_size": 136,
+  "ptch_count": 5
+ },
+ {
+  "obb_relpath": "8E/8E27C5405A47FA125193F7DAD1FBF770",
+  "md5": "8E27C5405A47FA125193F7DAD1FBF770",
+  "names": [
+   "Talent_BonusCrystalPierce"
+  ],
+  "v7_size": 168,
+  "ptch_count": 5
+ },
+ {
+  "obb_relpath": "65/6530CE5A569718046EA6B973793627F3",
+  "md5": "6530CE5A569718046EA6B973793627F3",
+  "names": [
+   "Talent_BonusCrystalVamp"
+  ],
+  "v7_size": 152,
+  "ptch_count": 5
+ },
+ {
+  "obb_relpath": "30/30D1288D626C551DCB57229550F9CD18",
+  "md5": "30D1288D626C551DCB57229550F9CD18",
+  "names": [
+   "Talent_BonusDamageAttackSpeed"
+  ],
+  "v7_size": 184,
+  "ptch_count": 5
+ },
+ {
+  "obb_relpath": "44/44B0BF1F56D564615E34B8BDD3B54ABB",
+  "md5": "44B0BF1F56D564615E34B8BDD3B54ABB",
+  "names": [
+   "Talent_BonusDefense"
+  ],
+  "v7_size": 136,
+  "ptch_count": 5
+ },
+ {
+  "obb_relpath": "B9/B92CC549E6DE665A88E3B572D643AAC0",
+  "md5": "B92CC549E6DE665A88E3B572D643AAC0",
+  "names": [
+   "Talent_BonusMovementSpeed"
+  ],
+  "v7_size": 168,
+  "ptch_count": 5
+ },
+ {
+  "obb_relpath": "E7/E71F9EC4EAA9D73012669219639E5961",
+  "md5": "E71F9EC4EAA9D73012669219639E5961",
+  "names": [
+   "Talent_BonusRegen"
+  ],
+  "v7_size": 136,
+  "ptch_count": 5
+ },
+ {
+  "obb_relpath": "31/31F1664E0A5F511A167239EEA48A654C",
+  "md5": "31F1664E0A5F511A167239EEA48A654C",
+  "names": [
+   "Talent_BonusWeapon"
+  ],
+  "v7_size": 136,
+  "ptch_count": 5
+ },
+ {
+  "obb_relpath": "A6/A68FF8AA74519AAECBF21A0B55282E7F",
+  "md5": "A68FF8AA74519AAECBF21A0B55282E7F",
+  "names": [
+   "Talent_BonusWeaponPierce"
+  ],
+  "v7_size": 152,
+  "ptch_count": 5
+ },
+ {
+  "obb_relpath": "B7/B73D6E7639BE91A5276274DCB6C9A605",
+  "md5": "B73D6E7639BE91A5276274DCB6C9A605",
+  "names": [
+   "Talent_BonusWeaponVamp"
+  ],
+  "v7_size": 152,
+  "ptch_count": 5
+ },
+ {
+  "obb_relpath": "8F/8FD6FD981DFC84D035DE7E685161F0B4",
+  "md5": "8FD6FD981DFC84D035DE7E685161F0B4",
+  "names": [
+   "Talent_Caine_TalentA"
+  ],
+  "v7_size": 248,
+  "ptch_count": 7
+ },
+ {
+  "obb_relpath": "2F/2F2154F901277F06324E0CFB2DEB2F8A",
+  "md5": "2F2154F901277F06324E0CFB2DEB2F8A",
+  "names": [
+   "Talent_Caine_TalentB"
+  ],
+  "v7_size": 248,
+  "ptch_count": 7
+ },
+ {
+  "obb_relpath": "60/60278A851102223CC1097080FC8C1A88",
+  "md5": "60278A851102223CC1097080FC8C1A88",
+  "names": [
+   "Talent_Caine_TalentC"
+  ],
+  "v7_size": 328,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "47/47818F05723B619C0CE7A9F1208B82B4",
+  "md5": "47818F05723B619C0CE7A9F1208B82B4",
+  "names": [
+   "Talent_Catherine_AdvancingGuard"
+  ],
+  "v7_size": 456,
+  "ptch_count": 11
+ },
+ {
+  "obb_relpath": "2D/2DD0C933F404F428CD6D46633AE53D1C",
+  "md5": "2DD0C933F404F428CD6D46633AE53D1C",
+  "names": [
+   "Talent_Catherine_QuickPursuit"
+  ],
+  "v7_size": 376,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "94/94C88252A2826B6A004B7CCF957649EF",
+  "md5": "94C88252A2826B6A004B7CCF957649EF",
+  "names": [
+   "Talent_Catherine_Shockwave"
+  ],
+  "v7_size": 520,
+  "ptch_count": 13
+ },
+ {
+  "obb_relpath": "CE/CE21A94215BC826F4C5EFF9AB447C991",
+  "md5": "CE21A94215BC826F4C5EFF9AB447C991",
+  "names": [
+   "Talent_Celeste_CoreLeafClover"
+  ],
+  "v7_size": 360,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "52/52620F37D9931DD6B838AC3A2EE15D41",
+  "md5": "52620F37D9931DD6B838AC3A2EE15D41",
+  "names": [
+   "Talent_Celeste_GalaxyCollapse"
+  ],
+  "v7_size": 456,
+  "ptch_count": 11
+ },
+ {
+  "obb_relpath": "23/232525B1B31080491473C314975B308A",
+  "md5": "232525B1B31080491473C314975B308A",
+  "names": [
+   "Talent_Celeste_YoungStar"
+  ],
+  "v7_size": 520,
+  "ptch_count": 13
+ },
+ {
+  "obb_relpath": "88/8827F087CAAC0D5577710B00D6CE5C84",
+  "md5": "8827F087CAAC0D5577710B00D6CE5C84",
+  "names": [
+   "Talent_Churnwalker_TalentA"
+  ],
+  "v7_size": 344,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "85/85644A79744FDE4AE60C381A44CAD5B1",
+  "md5": "85644A79744FDE4AE60C381A44CAD5B1",
+  "names": [
+   "Talent_Churnwalker_TalentB"
+  ],
+  "v7_size": 600,
+  "ptch_count": 15
+ },
+ {
+  "obb_relpath": "24/248BDD514A4A7359438CE81D29F13A92",
+  "md5": "248BDD514A4A7359438CE81D29F13A92",
+  "names": [
+   "Talent_Churnwalker_TalentC"
+  ],
+  "v7_size": 504,
+  "ptch_count": 13
+ },
+ {
+  "obb_relpath": "51/51F5ACACF1847AD94A15F75EAAC76626",
+  "md5": "51F5ACACF1847AD94A15F75EAAC76626",
+  "names": [
+   "Talent_Flicker_BindingDust"
+  ],
+  "v7_size": 440,
+  "ptch_count": 11
+ },
+ {
+  "obb_relpath": "E6/E6D295002E687BF4392BA79913CC7B83",
+  "md5": "E6D295002E687BF4392BA79913CC7B83",
+  "names": [
+   "Talent_Flicker_FairyHealing"
+  ],
+  "v7_size": 376,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "83/83D317419AE151892401BF1B40508B67",
+  "md5": "83D317419AE151892401BF1B40508B67",
+  "names": [
+   "Talent_Flicker_SwarmingLight"
+  ],
+  "v7_size": 504,
+  "ptch_count": 13
+ },
+ {
+  "obb_relpath": "B7/B787E6F1F31A9DEFEC373BA78FB46BCF",
+  "md5": "B787E6F1F31A9DEFEC373BA78FB46BCF",
+  "names": [
+   "Talent_Fortress_CriticalWounds"
+  ],
+  "v7_size": 472,
+  "ptch_count": 11
+ },
+ {
+  "obb_relpath": "FA/FA6303ACEDC138D9A30CA94783E18036",
+  "md5": "FA6303ACEDC138D9A30CA94783E18036",
+  "names": [
+   "Talent_Fortress_FlankAttack"
+  ],
+  "v7_size": 360,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "87/87C79FD77A82BA8282FE85961441E3BC",
+  "md5": "87C79FD77A82BA8282FE85961441E3BC",
+  "names": [
+   "Talent_Fortress_Longtooth"
+  ],
+  "v7_size": 440,
+  "ptch_count": 11
+ },
+ {
+  "obb_relpath": "40/4073CB747634381189AF6ADD16BF98D5",
+  "md5": "4073CB747634381189AF6ADD16BF98D5",
+  "names": [
+   "Talent_Glaive_StunningBloodsong"
+  ],
+  "v7_size": 456,
+  "ptch_count": 11
+ },
+ {
+  "obb_relpath": "4E/4EEEF1940DDA33F22A32BB6231EB3DB9",
+  "md5": "4EEEF1940DDA33F22A32BB6231EB3DB9",
+  "names": [
+   "Talent_Glaive_TwistedPursuit"
+  ],
+  "v7_size": 536,
+  "ptch_count": 13
+ },
+ {
+  "obb_relpath": "9C/9CCD882D678FF9E3311B82873F99AFE8",
+  "md5": "9CCD882D678FF9E3311B82873F99AFE8",
+  "names": [
+   "Talent_Glaive_ViolentAfterburn"
+  ],
+  "v7_size": 440,
+  "ptch_count": 11
+ },
+ {
+  "obb_relpath": "86/8637AA80C7A9DDC0BC7ECA0BC88CB0C4",
+  "md5": "8637AA80C7A9DDC0BC7ECA0BC88CB0C4",
+  "names": [
+   "Talent_Grace_DoubleBenediction"
+  ],
+  "v7_size": 616,
+  "ptch_count": 15
+ },
+ {
+  "obb_relpath": "AE/AE22DCB4F7A3E04D2F14E5EA9E7FDC5E",
+  "md5": "AE22DCB4F7A3E04D2F14E5EA9E7FDC5E",
+  "names": [
+   "Talent_Grace_SealOfRetribution"
+  ],
+  "v7_size": 360,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "A2/A256DBCFF10D5334E2E26E25A87D2CF2",
+  "md5": "A256DBCFF10D5334E2E26E25A87D2CF2",
+  "names": [
+   "Talent_Grace_UnitedFront"
+  ],
+  "v7_size": 360,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "D6/D6F8EA4F0BE8D6565D9B698A0BE67240",
+  "md5": "D6F8EA4F0BE8D6565D9B698A0BE67240",
+  "names": [
+   "Talent_Grumpjaw_BigAppetite"
+  ],
+  "v7_size": 360,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "C0/C0A8460E82A4A65CB70194B0CED2C1B2",
+  "md5": "C0A8460E82A4A65CB70194B0CED2C1B2",
+  "names": [
+   "Talent_Grumpjaw_Rampage"
+  ],
+  "v7_size": 328,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "C6/C639D45C56515F81C33020862B50D1E6",
+  "md5": "C639D45C56515F81C33020862B50D1E6",
+  "names": [
+   "Talent_Grumpjaw_Reconstitution"
+  ],
+  "v7_size": 360,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "4C/4C5EA840DAAA416FEB0E12F42A256BDB",
+  "md5": "4C5EA840DAAA416FEB0E12F42A256BDB",
+  "names": [
+   "Talent_Gwen_Skedaddling"
+  ],
+  "v7_size": 424,
+  "ptch_count": 11
+ },
+ {
+  "obb_relpath": "56/56DDCC0B35EAE4A2840B2738336479BA",
+  "md5": "56DDCC0B35EAE4A2840B2738336479BA",
+  "names": [
+   "Talent_Gwen_SpeedLoader"
+  ],
+  "v7_size": 344,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "78/78F962C89173C3F069EB3F16F8610F2F",
+  "md5": "78F962C89173C3F069EB3F16F8610F2F",
+  "names": [
+   "Talent_Gwen_ThreeOfAKind"
+  ],
+  "v7_size": 360,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "67/678F8632707E77337761F0B3BEFB6293",
+  "md5": "678F8632707E77337761F0B3BEFB6293",
+  "names": [
+   "Talent_Idris_ChaChaChakram"
+  ],
+  "v7_size": 440,
+  "ptch_count": 11
+ },
+ {
+  "obb_relpath": "85/85F44DD26D64449897FEB73699980838",
+  "md5": "85F44DD26D64449897FEB73699980838",
+  "names": [
+   "Talent_Idris_PathOfTheSeeker"
+  ],
+  "v7_size": 376,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "CA/CA1786884824BDEC5443C72A00BE320D",
+  "md5": "CA1786884824BDEC5443C72A00BE320D",
+  "names": [
+   "Talent_Idris_ShimmerHeal"
+  ],
+  "v7_size": 360,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "AD/AD45E626AEB3E51C0332498E0DC0AB47",
+  "md5": "AD45E626AEB3E51C0332498E0DC0AB47",
+  "names": [
+   "Talent_Inara_TalentA"
+  ],
+  "v7_size": 312,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "1D/1DE71AC30254DCEF38E92E2F73FA4CDF",
+  "md5": "1DE71AC30254DCEF38E92E2F73FA4CDF",
+  "names": [
+   "Talent_Inara_TalentB"
+  ],
+  "v7_size": 328,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "A2/A2792CA87F64BC8B8D1686616772431D",
+  "md5": "A2792CA87F64BC8B8D1686616772431D",
+  "names": [
+   "Talent_Inara_TalentC"
+  ],
+  "v7_size": 232,
+  "ptch_count": 7
+ },
+ {
+  "obb_relpath": "8F/8F297C29ACFC330F726D13162D71DEDE",
+  "md5": "8F297C29ACFC330F726D13162D71DEDE",
+  "names": [
+   "Talent_Ishtar_TalentA"
+  ],
+  "v7_size": 488,
+  "ptch_count": 13
+ },
+ {
+  "obb_relpath": "C5/C5F6E62B544E25ED02D670E1930B14E1",
+  "md5": "C5F6E62B544E25ED02D670E1930B14E1",
+  "names": [
+   "Talent_Ishtar_TalentB"
+  ],
+  "v7_size": 312,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "AF/AF8F5931BC8BFCA7B7A6483B5F5150F6",
+  "md5": "AF8F5931BC8BFCA7B7A6483B5F5150F6",
+  "names": [
+   "Talent_Ishtar_TalentC"
+  ],
+  "v7_size": 328,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "A1/A1E20CCF3B736BBC009297FDE4C2CA8D",
+  "md5": "A1E20CCF3B736BBC009297FDE4C2CA8D",
+  "names": [
+   "Talent_Joule_BackupButton"
+  ],
+  "v7_size": 504,
+  "ptch_count": 13
+ },
+ {
+  "obb_relpath": "09/09710A4DEC1BCE8D9DAFB0A632FD9309",
+  "md5": "09710A4DEC1BCE8D9DAFB0A632FD9309",
+  "names": [
+   "Talent_Joule_RocketLeapfrog"
+  ],
+  "v7_size": 520,
+  "ptch_count": 13
+ },
+ {
+  "obb_relpath": "D8/D8B243941052C8C87AAD287BB23FA6EE",
+  "md5": "D8B243941052C8C87AAD287BB23FA6EE",
+  "names": [
+   "Talent_Joule_ThunderingSteps"
+  ],
+  "v7_size": 488,
+  "ptch_count": 11
+ },
+ {
+  "obb_relpath": "6E/6E8C21F4627CBF078D6636653B23E6F6",
+  "md5": "6E8C21F4627CBF078D6636653B23E6F6",
+  "names": [
+   "Talent_Karas_TalentA"
+  ],
+  "v7_size": 328,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "A3/A39E22DFE52C7EE6ECFEF8A24BB26337",
+  "md5": "A39E22DFE52C7EE6ECFEF8A24BB26337",
+  "names": [
+   "Talent_Karas_TalentB"
+  ],
+  "v7_size": 312,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "59/5916BF91A15F06D472EF51E48BA37B49",
+  "md5": "5916BF91A15F06D472EF51E48BA37B49",
+  "names": [
+   "Talent_Karas_TalentC"
+  ],
+  "v7_size": 232,
+  "ptch_count": 7
+ },
+ {
+  "obb_relpath": "6B/6B040FE5A5207527FDA6841D4E5D6F1F",
+  "md5": "6B040FE5A5207527FDA6841D4E5D6F1F",
+  "names": [
+   "Talent_Kensei_TalentA"
+  ],
+  "v7_size": 328,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "0D/0D78056A22C9B83F183CF3DE873155A1",
+  "md5": "0D78056A22C9B83F183CF3DE873155A1",
+  "names": [
+   "Talent_Kensei_TalentB"
+  ],
+  "v7_size": 408,
+  "ptch_count": 11
+ },
+ {
+  "obb_relpath": "68/6844656C2AA470505C11BF1D78002DCC",
+  "md5": "6844656C2AA470505C11BF1D78002DCC",
+  "names": [
+   "Talent_Kensei_TalentC"
+  ],
+  "v7_size": 328,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "52/52E677011D60F8A6C17E1B96401B9454",
+  "md5": "52E677011D60F8A6C17E1B96401B9454",
+  "names": [
+   "Talent_Kestrel_ActiveReload"
+  ],
+  "v7_size": 520,
+  "ptch_count": 13
+ },
+ {
+  "obb_relpath": "74/74DD1383A4F11B6706BFBA6CFAB07837",
+  "md5": "74DD1383A4F11B6706BFBA6CFAB07837",
+  "names": [
+   "Talent_Kestrel_GlimmerVolley"
+  ],
+  "v7_size": 344,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "98/98EDE0D4431C56817B5C3C4DE3A5C722",
+  "md5": "98EDE0D4431C56817B5C3C4DE3A5C722",
+  "names": [
+   "Talent_Kestrel_PiercingShot"
+  ],
+  "v7_size": 440,
+  "ptch_count": 11
+ },
+ {
+  "obb_relpath": "5D/5DDE9ED12E7EFCD66C12D4A8A4F39A95",
+  "md5": "5DDE9ED12E7EFCD66C12D4A8A4F39A95",
+  "names": [
+   "Talent_Kinetic_TalentA"
+  ],
+  "v7_size": 328,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "CE/CECC59113812AECE41397C84DE167E9B",
+  "md5": "CECC59113812AECE41397C84DE167E9B",
+  "names": [
+   "Talent_Kinetic_TalentB"
+  ],
+  "v7_size": 312,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "42/42E9C1FFC2E916386383EB51FAEE57EC",
+  "md5": "42E9C1FFC2E916386383EB51FAEE57EC",
+  "names": [
+   "Talent_Kinetic_TalentC"
+  ],
+  "v7_size": 328,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "97/976ED0EDF5066150D853F7EEB2F9563E",
+  "md5": "976ED0EDF5066150D853F7EEB2F9563E",
+  "names": [
+   "Talent_Koshka_Frenzied"
+  ],
+  "v7_size": 520,
+  "ptch_count": 13
+ },
+ {
+  "obb_relpath": "37/371FDD80F2DA288D528C19E8BC3F1F62",
+  "md5": "371FDD80F2DA288D528C19E8BC3F1F62",
+  "names": [
+   "Talent_Koshka_SlashyPlayTime"
+  ],
+  "v7_size": 440,
+  "ptch_count": 11
+ },
+ {
+  "obb_relpath": "FC/FC1F3C1AD0E306E58183DA868A3D07E7",
+  "md5": "FC1F3C1AD0E306E58183DA868A3D07E7",
+  "names": [
+   "Talent_Koshka_TwirlyLife"
+  ],
+  "v7_size": 440,
+  "ptch_count": 11
+ },
+ {
+  "obb_relpath": "55/5573B06C860CDA0E10C4C9536C6334CD",
+  "md5": "5573B06C860CDA0E10C4C9536C6334CD",
+  "names": [
+   "Talent_Krul_CursedBlade"
+  ],
+  "v7_size": 424,
+  "ptch_count": 11
+ },
+ {
+  "obb_relpath": "B7/B7E4F2A291498FADF3D9622D404C2C9E",
+  "md5": "B7E4F2A291498FADF3D9622D404C2C9E",
+  "names": [
+   "Talent_Krul_DeadMansBarrier"
+  ],
+  "v7_size": 360,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "52/522AFC7EECEE765891B66B859DA89822",
+  "md5": "522AFC7EECEE765891B66B859DA89822",
+  "names": [
+   "Talent_Krul_HealingSmite"
+  ],
+  "v7_size": 424,
+  "ptch_count": 11
+ },
+ {
+  "obb_relpath": "C4/C410F78FF9FD636741080DCE4DC50207",
+  "md5": "C410F78FF9FD636741080DCE4DC50207",
+  "names": [
+   "Talent_Lance_ReinforcedWalls"
+  ],
+  "v7_size": 456,
+  "ptch_count": 11
+ },
+ {
+  "obb_relpath": "10/10C38F40596E3AAF17F72C6AB5A91C5A",
+  "md5": "10C38F40596E3AAF17F72C6AB5A91C5A",
+  "names": [
+   "Talent_Lance_Rollout"
+  ],
+  "v7_size": 504,
+  "ptch_count": 13
+ },
+ {
+  "obb_relpath": "A9/A9FF8AC54F1F8EF290AF4F9D49FFA881",
+  "md5": "A9FF8AC54F1F8EF290AF4F9D49FFA881",
+  "names": [
+   "Talent_Lance_Striker"
+  ],
+  "v7_size": 440,
+  "ptch_count": 11
+ },
+ {
+  "obb_relpath": "92/922DB3AE1BA94A60B02EF0D9F96028EE",
+  "md5": "922DB3AE1BA94A60B02EF0D9F96028EE",
+  "names": [
+   "Talent_Leo_TalentA"
+  ],
+  "v7_size": 392,
+  "ptch_count": 11
+ },
+ {
+  "obb_relpath": "A0/A076FA899E7F171438816C850A00429A",
+  "md5": "A076FA899E7F171438816C850A00429A",
+  "names": [
+   "Talent_Leo_TalentB"
+  ],
+  "v7_size": 312,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "4E/4EF1024C82A6D04F177FD8A2CE5A0E2A",
+  "md5": "4EF1024C82A6D04F177FD8A2CE5A0E2A",
+  "names": [
+   "Talent_Leo_TalentC"
+  ],
+  "v7_size": 312,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "A8/A8BEA469278E452BF584D0A91FD6DC0D",
+  "md5": "A8BEA469278E452BF584D0A91FD6DC0D",
+  "names": [
+   "Talent_Lorelai_TalentA"
+  ],
+  "v7_size": 504,
+  "ptch_count": 13
+ },
+ {
+  "obb_relpath": "F2/F257F8534962A292186E626F2CD17960",
+  "md5": "F257F8534962A292186E626F2CD17960",
+  "names": [
+   "Talent_Lorelai_TalentB"
+  ],
+  "v7_size": 248,
+  "ptch_count": 7
+ },
+ {
+  "obb_relpath": "78/78C6D19BCBC3A2E016E1BB0164FA948A",
+  "md5": "78C6D19BCBC3A2E016E1BB0164FA948A",
+  "names": [
+   "Talent_Lorelai_TalentC"
+  ],
+  "v7_size": 328,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "92/929D799207244E193FA39A93E693DF42",
+  "md5": "929D799207244E193FA39A93E693DF42",
+  "names": [
+   "Talent_Lyra_GythianWard"
+  ],
+  "v7_size": 360,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "20/20D233C95C073E40B1B547F8ABE7E409",
+  "md5": "20D233C95C073E40B1B547F8ABE7E409",
+  "names": [
+   "Talent_Lyra_MobileBulwark"
+  ],
+  "v7_size": 360,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "B5/B5A6E5D131CD0D1CF42B8AE9FAF94F68",
+  "md5": "B5A6E5D131CD0D1CF42B8AE9FAF94F68",
+  "names": [
+   "Talent_Lyra_TwinMissiles"
+  ],
+  "v7_size": 264,
+  "ptch_count": 7
+ },
+ {
+  "obb_relpath": "B2/B26910A8E65142670D1D654CE6A804D9",
+  "md5": "B26910A8E65142670D1D654CE6A804D9",
+  "names": [
+   "Talent_Magnus_TalentA"
+  ],
+  "v7_size": 248,
+  "ptch_count": 7
+ },
+ {
+  "obb_relpath": "FE/FEC3B55ABA1114D861B858F4081DB9BE",
+  "md5": "FEC3B55ABA1114D861B858F4081DB9BE",
+  "names": [
+   "Talent_Magnus_TalentB"
+  ],
+  "v7_size": 248,
+  "ptch_count": 7
+ },
+ {
+  "obb_relpath": "66/66B3545E11E156E4CB47F6FD713ADB6D",
+  "md5": "66B3545E11E156E4CB47F6FD713ADB6D",
+  "names": [
+   "Talent_Magnus_TalentC"
+  ],
+  "v7_size": 232,
+  "ptch_count": 7
+ },
+ {
+  "obb_relpath": "76/765173176D53B9C9DE72ED85A43CD161",
+  "md5": "765173176D53B9C9DE72ED85A43CD161",
+  "names": [
+   "Talent_Malene_TalentA"
+  ],
+  "v7_size": 328,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "28/28E9F39BCE31F55460221C74A6EA65D2",
+  "md5": "28E9F39BCE31F55460221C74A6EA65D2",
+  "names": [
+   "Talent_Malene_TalentB"
+  ],
+  "v7_size": 312,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "CD/CD3E740493037DF9A3FCD3E48FD169E1",
+  "md5": "CD3E740493037DF9A3FCD3E48FD169E1",
+  "names": [
+   "Talent_Malene_TalentC"
+  ],
+  "v7_size": 408,
+  "ptch_count": 11
+ },
+ {
+  "obb_relpath": "16/1682BC2D43D21D4B2E4637A65C1820C0",
+  "md5": "1682BC2D43D21D4B2E4637A65C1820C0",
+  "names": [
+   "Talent_Miho_TalentA"
+  ],
+  "v7_size": 392,
+  "ptch_count": 11
+ },
+ {
+  "obb_relpath": "57/57D39AF514B94B57A2308FEAEF0E7BB4",
+  "md5": "57D39AF514B94B57A2308FEAEF0E7BB4",
+  "names": [
+   "Talent_Miho_TalentB"
+  ],
+  "v7_size": 408,
+  "ptch_count": 11
+ },
+ {
+  "obb_relpath": "6E/6E27945A1DEE15ECD4B83E73EDB1C2E0",
+  "md5": "6E27945A1DEE15ECD4B83E73EDB1C2E0",
+  "names": [
+   "Talent_Miho_TalentC"
+  ],
+  "v7_size": 312,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "23/231FED1D543790D5B4C69AB1B95C166B",
+  "md5": "231FED1D543790D5B4C69AB1B95C166B",
+  "names": [
+   "Talent_Ozo_Bangarangarang"
+  ],
+  "v7_size": 504,
+  "ptch_count": 13
+ },
+ {
+  "obb_relpath": "18/18E84DAB4227062683679B6249E06FCB",
+  "md5": "18E84DAB4227062683679B6249E06FCB",
+  "names": [
+   "Talent_Ozo_RingLeader"
+  ],
+  "v7_size": 328,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "90/905BFB3C2F57827A7D90B99A72C4A3CE",
+  "md5": "905BFB3C2F57827A7D90B99A72C4A3CE",
+  "names": [
+   "Talent_Ozo_SecondWind"
+  ],
+  "v7_size": 344,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "08/08504F713BC8CEC5434A30081FB05A1F",
+  "md5": "08504F713BC8CEC5434A30081FB05A1F",
+  "names": [
+   "Talent_Petal_Bouncer"
+  ],
+  "v7_size": 328,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "19/19CFCD2878EC1F64757796B7D0ABC6F6",
+  "md5": "19CFCD2878EC1F64757796B7D0ABC6F6",
+  "names": [
+   "Talent_Petal_ExplosionForce"
+  ],
+  "v7_size": 536,
+  "ptch_count": 13
+ },
+ {
+  "obb_relpath": "02/02188844CFAFD4DD44CB4100EF401C34",
+  "md5": "02188844CFAFD4DD44CB4100EF401C34",
+  "names": [
+   "Talent_Petal_KaboomSeeds"
+  ],
+  "v7_size": 264,
+  "ptch_count": 7
+ },
+ {
+  "obb_relpath": "E5/E5C0943C0AEE5CFDE90A7366240794A2",
+  "md5": "E5C0943C0AEE5CFDE90A7366240794A2",
+  "names": [
+   "Talent_Phinn_FriendlyCavil"
+  ],
+  "v7_size": 344,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "EC/EC45E8E3F4512D912380E4D218D3AF21",
+  "md5": "EC45E8E3F4512D912380E4D218D3AF21",
+  "names": [
+   "Talent_Phinn_Phaster"
+  ],
+  "v7_size": 360,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "D9/D925862918EF71D6FE3F5FC89BB4F19E",
+  "md5": "D925862918EF71D6FE3F5FC89BB4F19E",
+  "names": [
+   "Talent_Phinn_RaidBoss"
+  ],
+  "v7_size": 344,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "2D/2DD805D3E140EB1BF782AE4664761F3B",
+  "md5": "2DD805D3E140EB1BF782AE4664761F3B",
+  "names": [
+   "Talent_Reim_CreepingCold"
+  ],
+  "v7_size": 264,
+  "ptch_count": 7
+ },
+ {
+  "obb_relpath": "46/4615F722B604DEA93460E1236C295B88",
+  "md5": "4615F722B604DEA93460E1236C295B88",
+  "names": [
+   "Talent_Reim_LongWinter"
+  ],
+  "v7_size": 344,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "2F/2FC0E004F96BC6E54C7A7E1F9C9DD3F4",
+  "md5": "2FC0E004F96BC6E54C7A7E1F9C9DD3F4",
+  "names": [
+   "Talent_Reim_Revenant"
+  ],
+  "v7_size": 344,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "80/80D538FF26B6B20CD1DAF8C10E8E1387",
+  "md5": "80D538FF26B6B20CD1DAF8C10E8E1387",
+  "names": [
+   "Talent_Reza_BurningBarrier"
+  ],
+  "v7_size": 264,
+  "ptch_count": 7
+ },
+ {
+  "obb_relpath": "30/3044DF602E41E4D070043DBD95421CF4",
+  "md5": "3044DF602E41E4D070043DBD95421CF4",
+  "names": [
+   "Talent_Reza_Firemaker"
+  ],
+  "v7_size": 248,
+  "ptch_count": 7
+ },
+ {
+  "obb_relpath": "AC/AC7C86E281AFA14B0FEDA5A812516266",
+  "md5": "AC7C86E281AFA14B0FEDA5A812516266",
+  "names": [
+   "Talent_Reza_NetherRage"
+  ],
+  "v7_size": 344,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "9E/9ED7925495C9518D8C4F73297F76A6A8",
+  "md5": "9ED7925495C9518D8C4F73297F76A6A8",
+  "names": [
+   "Talent_Ringo_AnotherRound"
+  ],
+  "v7_size": 264,
+  "ptch_count": 7
+ },
+ {
+  "obb_relpath": "C2/C2FE91425AA850D51A1D8B8F1EF67916",
+  "md5": "C2FE91425AA850D51A1D8B8F1EF67916",
+  "names": [
+   "Talent_Ringo_BulletSplit"
+  ],
+  "v7_size": 424,
+  "ptch_count": 11
+ },
+ {
+  "obb_relpath": "4D/4DF7D0A9A4317DF937E8AA6B57CC96E9",
+  "md5": "4DF7D0A9A4317DF937E8AA6B57CC96E9",
+  "names": [
+   "Talent_Ringo_LongShot"
+  ],
+  "v7_size": 424,
+  "ptch_count": 11
+ },
+ {
+  "obb_relpath": "91/9190AF90D5BEB5E2AA85EC41DA44CAE4",
+  "md5": "9190AF90D5BEB5E2AA85EC41DA44CAE4",
+  "names": [
+   "Talent_Ringo_SpikedBrew"
+  ],
+  "v7_size": 440,
+  "ptch_count": 11
+ },
+ {
+  "obb_relpath": "43/43CCDD454178E4B2919E34AEB0A2C155",
+  "md5": "43CCDD454178E4B2919E34AEB0A2C155",
+  "names": [
+   "Talent_Rona_FastWhirlwind"
+  ],
+  "v7_size": 456,
+  "ptch_count": 11
+ },
+ {
+  "obb_relpath": "60/6043ED92407C62C1D0C5244B8CFB7FFA",
+  "md5": "6043ED92407C62C1D0C5244B8CFB7FFA",
+  "names": [
+   "Talent_Rona_HeroicBrawler"
+  ],
+  "v7_size": 440,
+  "ptch_count": 11
+ },
+ {
+  "obb_relpath": "B1/B1127EC6CA81CF1A582D5BCEDEDFE76D",
+  "md5": "B1127EC6CA81CF1A582D5BCEDEDFE76D",
+  "names": [
+   "Talent_Rona_MOARRage"
+  ],
+  "v7_size": 344,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "55/550A754079694C8D50BC1EFCBDB507A3",
+  "md5": "550A754079694C8D50BC1EFCBDB507A3",
+  "names": [
+   "Talent_SAW_PiercingBullets"
+  ],
+  "v7_size": 344,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "B3/B38B8F9912A82287F8ED2C1F8A492905",
+  "md5": "B38B8F9912A82287F8ED2C1F8A492905",
+  "names": [
+   "Talent_SAW_RoadRage"
+  ],
+  "v7_size": 408,
+  "ptch_count": 11
+ },
+ {
+  "obb_relpath": "45/45277E03352BD64B2E9D897FFB938E3E",
+  "md5": "45277E03352BD64B2E9D897FFB938E3E",
+  "names": [
+   "Talent_SAW_SpeedySpinUp"
+  ],
+  "v7_size": 264,
+  "ptch_count": 7
+ },
+ {
+  "obb_relpath": "FD/FD5898EE294E039A411448E44292C00D",
+  "md5": "FD5898EE294E039A411448E44292C00D",
+  "names": [
+   "Talent_Samuel_PowerSiphon"
+  ],
+  "v7_size": 344,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "95/9549C64ED0CC89997044550EB2659C0A",
+  "md5": "9549C64ED0CC89997044550EB2659C0A",
+  "names": [
+   "Talent_Samuel_UnwakingNightmare"
+  ],
+  "v7_size": 376,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "CB/CB34AE6D0EF164B00CFF6EBFCB474CF3",
+  "md5": "CB34AE6D0EF164B00CFF6EBFCB474CF3",
+  "names": [
+   "Talent_Samuel_ViscousDarkness"
+  ],
+  "v7_size": 600,
+  "ptch_count": 15
+ },
+ {
+  "obb_relpath": "4F/4FEC7C9D9763C6984DEE24AEC7BCD07E",
+  "md5": "4FEC7C9D9763C6984DEE24AEC7BCD07E",
+  "names": [
+   "Talent_Sanfeng_TalentA"
+  ],
+  "v7_size": 408,
+  "ptch_count": 11
+ },
+ {
+  "obb_relpath": "C3/C377B8E32959DFBADF939D0405E111CC",
+  "md5": "C377B8E32959DFBADF939D0405E111CC",
+  "names": [
+   "Talent_Sanfeng_TalentB"
+  ],
+  "v7_size": 408,
+  "ptch_count": 11
+ },
+ {
+  "obb_relpath": "21/2133E7F36BAADE99BFE7909DC2333E1A",
+  "md5": "2133E7F36BAADE99BFE7909DC2333E1A",
+  "names": [
+   "Talent_Sanfeng_TalentC"
+  ],
+  "v7_size": 328,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "B2/B223620320C6EBFFF1A5FA169ACDE240",
+  "md5": "B223620320C6EBFFF1A5FA169ACDE240",
+  "names": [
+   "Talent_Shin_TalentA"
+  ],
+  "v7_size": 328,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "CF/CF7DD668DA39A40604A9E665AC21452F",
+  "md5": "CF7DD668DA39A40604A9E665AC21452F",
+  "names": [
+   "Talent_Shin_TalentB"
+  ],
+  "v7_size": 392,
+  "ptch_count": 11
+ },
+ {
+  "obb_relpath": "93/93BF69EAA96577D0817D1D5E85DF81A2",
+  "md5": "93BF69EAA96577D0817D1D5E85DF81A2",
+  "names": [
+   "Talent_Shin_TalentC"
+  ],
+  "v7_size": 328,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "F6/F6CDEA3888F71CEA573D2B1B046E60ED",
+  "md5": "F6CDEA3888F71CEA573D2B1B046E60ED",
+  "names": [
+   "Talent_Silvernail_TalentA"
+  ],
+  "v7_size": 424,
+  "ptch_count": 11
+ },
+ {
+  "obb_relpath": "EA/EAF441781261582BB1A7B671A1141452",
+  "md5": "EAF441781261582BB1A7B671A1141452",
+  "names": [
+   "Talent_Silvernail_TalentB"
+  ],
+  "v7_size": 344,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "BB/BB6505052963A6195316C5EFC8B35D5F",
+  "md5": "BB6505052963A6195316C5EFC8B35D5F",
+  "names": [
+   "Talent_Silvernail_TalentC"
+  ],
+  "v7_size": 424,
+  "ptch_count": 11
+ },
+ {
+  "obb_relpath": "7E/7E8270B24B7DBC0F2D770DDF484F99D0",
+  "md5": "7E8270B24B7DBC0F2D770DDF484F99D0",
+  "names": [
+   "Talent_Skaarf_FlamingSludge"
+  ],
+  "v7_size": 536,
+  "ptch_count": 13
+ },
+ {
+  "obb_relpath": "BE/BEFC297FFC718110E080569F70CF98B1",
+  "md5": "BEFC297FFC718110E080569F70CF98B1",
+  "names": [
+   "Talent_Skaarf_FlashFire"
+  ],
+  "v7_size": 344,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "4F/4F49B3B4B65CCDBEA34D74B414D4D17E",
+  "md5": "4F49B3B4B65CCDBEA34D74B414D4D17E",
+  "names": [
+   "Talent_Skaarf_Splitfire"
+  ],
+  "v7_size": 424,
+  "ptch_count": 11
+ },
+ {
+  "obb_relpath": "A7/A784CD9B0940DA1BCCC59E713BF434BE",
+  "md5": "A784CD9B0940DA1BCCC59E713BF434BE",
+  "names": [
+   "Talent_Skye_EnhancedThrusters"
+  ],
+  "v7_size": 568,
+  "ptch_count": 13
+ },
+ {
+  "obb_relpath": "86/86DCC559B4508C23CAC88AFE9BAF4B90",
+  "md5": "86DCC559B4508C23CAC88AFE9BAF4B90",
+  "names": [
+   "Talent_Skye_PiercingBarrage"
+  ],
+  "v7_size": 360,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "EC/ECF98E0B4420ACDB37F6B0358569FF25",
+  "md5": "ECF98E0B4420ACDB37F6B0358569FF25",
+  "names": [
+   "Talent_Skye_RainingDeath"
+  ],
+  "v7_size": 504,
+  "ptch_count": 13
+ },
+ {
+  "obb_relpath": "E5/E560B6618EE95ED21C3924D69731B723",
+  "md5": "E560B6618EE95ED21C3924D69731B723",
+  "names": [
+   "Talent_Taka_ProtectiveDecoy"
+  ],
+  "v7_size": 520,
+  "ptch_count": 13
+ },
+ {
+  "obb_relpath": "DF/DFA26E26D87592E7BF18EFA1570CFED8",
+  "md5": "DFA26E26D87592E7BF18EFA1570CFED8",
+  "names": [
+   "Talent_Taka_RangedKaiten"
+  ],
+  "v7_size": 344,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "8A/8A576218B3400073190BBA5E50365D6C",
+  "md5": "8A576218B3400073190BBA5E50365D6C",
+  "names": [
+   "Talent_Taka_XXXRetsu"
+  ],
+  "v7_size": 344,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "66/66EA33A079994F29A4C9E7C0FB4DCFFD",
+  "md5": "66EA33A079994F29A4C9E7C0FB4DCFFD",
+  "names": [
+   "Talent_Tony_TalentA"
+  ],
+  "v7_size": 328,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "CD/CDBF89E2D2E1EAAC033139FAC3131DC2",
+  "md5": "CDBF89E2D2E1EAAC033139FAC3131DC2",
+  "names": [
+   "Talent_Tony_TalentB"
+  ],
+  "v7_size": 232,
+  "ptch_count": 7
+ },
+ {
+  "obb_relpath": "1C/1CFE0483D8FA1CC9C8FA17308F2D52C5",
+  "md5": "1CFE0483D8FA1CC9C8FA17308F2D52C5",
+  "names": [
+   "Talent_Tony_TalentC"
+  ],
+  "v7_size": 232,
+  "ptch_count": 7
+ },
+ {
+  "obb_relpath": "C1/C10AB05880B0C6F3505FAE81F677A3D0",
+  "md5": "C10AB05880B0C6F3505FAE81F677A3D0",
+  "names": [
+   "Talent_Varya_TalentA"
+  ],
+  "v7_size": 392,
+  "ptch_count": 11
+ },
+ {
+  "obb_relpath": "AE/AEBBBD9A8B4E0E95A350A1C261057C0B",
+  "md5": "AEBBBD9A8B4E0E95A350A1C261057C0B",
+  "names": [
+   "Talent_Varya_TalentB"
+  ],
+  "v7_size": 328,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "02/0286BDDDC377ABDEDD3F4561A502166F",
+  "md5": "0286BDDDC377ABDEDD3F4561A502166F",
+  "names": [
+   "Talent_Varya_TalentC"
+  ],
+  "v7_size": 232,
+  "ptch_count": 7
+ },
+ {
+  "obb_relpath": "56/569738A16A5C2BEFCF78E925327E498F",
+  "md5": "569738A16A5C2BEFCF78E925327E498F",
+  "names": [
+   "Talent_Viola_TalentA"
+  ],
+  "v7_size": 328,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "B8/B8220FA5A4613E6B7270581193312104",
+  "md5": "B8220FA5A4613E6B7270581193312104",
+  "names": [
+   "Talent_Viola_TalentB"
+  ],
+  "v7_size": 328,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "F8/F8B9E7576C54284483BA2A20F3C3979E",
+  "md5": "F8B9E7576C54284483BA2A20F3C3979E",
+  "names": [
+   "Talent_Viola_TalentC"
+  ],
+  "v7_size": 328,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "AC/AC0CE64802B8016F10080E404D1B7603",
+  "md5": "AC0CE64802B8016F10080E404D1B7603",
+  "names": [
+   "Talent_Vox_DeepDash"
+  ],
+  "v7_size": 424,
+  "ptch_count": 11
+ },
+ {
+  "obb_relpath": "AD/AD4EE9640B4A77DA032610AE16880E8E",
+  "md5": "AD4EE9640B4A77DA032610AE16880E8E",
+  "names": [
+   "Talent_Vox_EchoChamber"
+  ],
+  "v7_size": 264,
+  "ptch_count": 7
+ },
+ {
+  "obb_relpath": "90/90826B49D924F1DBCD6FC75D6D2C5314",
+  "md5": "90826B49D924F1DBCD6FC75D6D2C5314",
+  "names": [
+   "Talent_Vox_SoundBarrier"
+  ],
+  "v7_size": 360,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "7E/7E8D813DFB16386E8696F14A5AD1702A",
+  "md5": "7E8D813DFB16386E8696F14A5AD1702A",
+  "names": [
+   "Talent_Warhawk_TalentA"
+  ],
+  "v7_size": 328,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "F2/F2D53EB09B31154C3A37AD8A2379CBD9",
+  "md5": "F2D53EB09B31154C3A37AD8A2379CBD9",
+  "names": [
+   "Talent_Warhawk_TalentB"
+  ],
+  "v7_size": 584,
+  "ptch_count": 15
+ },
+ {
+  "obb_relpath": "A8/A82A3E3CFC9A2DF567EB1AE65433849D",
+  "md5": "A82A3E3CFC9A2DF567EB1AE65433849D",
+  "names": [
+   "Talent_Warhawk_TalentC"
+  ],
+  "v7_size": 344,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "63/631CC4AE621C1C2C47495095AA9A0C02",
+  "md5": "631CC4AE621C1C2C47495095AA9A0C02",
+  "names": [
+   "Talent_Yates_TalentA"
+  ],
+  "v7_size": 408,
+  "ptch_count": 11
+ },
+ {
+  "obb_relpath": "72/7232228EBE88AD0A8534828178300415",
+  "md5": "7232228EBE88AD0A8534828178300415",
+  "names": [
+   "Talent_Yates_TalentB"
+  ],
+  "v7_size": 328,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "23/232CBEAD69717016EDCBE9E434B27348",
+  "md5": "232CBEAD69717016EDCBE9E434B27348",
+  "names": [
+   "Talent_Yates_TalentC"
+  ],
+  "v7_size": 488,
+  "ptch_count": 13
+ },
+ {
+  "obb_relpath": "E7/E787193AE87F20184E2BF87697490BB9",
+  "md5": "E787193AE87F20184E2BF87697490BB9",
+  "names": [
+   "Talent_Ylva_TalentA"
+  ],
+  "v7_size": 408,
+  "ptch_count": 11
+ },
+ {
+  "obb_relpath": "6F/6F16A517D520B8A7FE1C4256DF148EB1",
+  "md5": "6F16A517D520B8A7FE1C4256DF148EB1",
+  "names": [
+   "Talent_Ylva_TalentB"
+  ],
+  "v7_size": 552,
+  "ptch_count": 15
+ },
+ {
+  "obb_relpath": "D9/D946B3E7BF3C6AEF73F808A91A02C561",
+  "md5": "D946B3E7BF3C6AEF73F808A91A02C561",
+  "names": [
+   "Talent_Ylva_TalentC"
+  ],
+  "v7_size": 328,
+  "ptch_count": 9
+ },
+ {
+  "obb_relpath": "EF/EF8EB440A31B08255A4A9F39EBBB3E1F",
+  "md5": "EF8EB440A31B08255A4A9F39EBBB3E1F",
+  "names": [
+   "TankMinion"
+  ],
+  "v7_size": 4120,
+  "ptch_count": 145
+ },
+ {
+  "obb_relpath": "04/041E7A418128F493597238C17EB22AAD",
+  "md5": "041E7A418128F493597238C17EB22AAD",
+  "names": [
+   "TestDummy"
+  ],
+  "v7_size": 200,
+  "ptch_count": 8
+ },
+ {
+  "obb_relpath": "6B/6BEBCFAED2AB7C770C946496198E870E",
+  "md5": "6BEBCFAED2AB7C770C946496198E870E",
+  "names": [
+   "TestLevel"
+  ],
+  "v7_size": 15752,
+  "ptch_count": 783
+ },
+ {
+  "obb_relpath": "99/99F6D6BE1AE6B777D6EB45DD8F530271",
+  "md5": "99F6D6BE1AE6B777D6EB45DD8F530271",
+  "names": [
+   "TestingGrounds_5v5"
+  ],
+  "v7_size": 66904,
+  "ptch_count": 3761
+ },
+ {
+  "obb_relpath": "6B/6BBFC07D117A579F289794846E6B1F40",
+  "md5": "6BBFC07D117A579F289794846E6B1F40",
+  "names": [
+   "TestingGrounds_5v5_MidLaneBarriers_Visuals"
+  ],
+  "v7_size": 2520,
+  "ptch_count": 68
+ },
+ {
+  "obb_relpath": "70/703A4C43BC4FD757D2F76B6CE59F2B88",
+  "md5": "703A4C43BC4FD757D2F76B6CE59F2B88",
+  "names": [
+   "TestingGrounds_5v5_MidLaneBarriers_Visuals_Tutorial01"
+  ],
+  "v7_size": 2776,
+  "ptch_count": 74
+ },
+ {
+  "obb_relpath": "E6/E648A630F72ECE5A2575A102A933C3D7",
+  "md5": "E648A630F72ECE5A2575A102A933C3D7",
+  "names": [
+   "TestingGrounds_5v5_MidLaneBarriers_Visuals_Tutorial02"
+  ],
+  "v7_size": 856,
+  "ptch_count": 29
+ },
+ {
+  "obb_relpath": "7A/7A4B9725360E20D8006915D4C96E69CA",
+  "md5": "7A4B9725360E20D8006915D4C96E69CA",
+  "names": [
+   "TestingGrounds_5v5_MidLaneBarriers_Visuals_Tutorial02_Koshka"
+  ],
+  "v7_size": 2776,
+  "ptch_count": 74
+ },
+ {
+  "obb_relpath": "8B/8B61AD7A22B867920017792501CCF421",
+  "md5": "8B61AD7A22B867920017792501CCF421",
+  "names": [
+   "TestingGrounds_5v5_MidLaneBarriers_With_CenterBush_Visuals"
+  ],
+  "v7_size": 2520,
+  "ptch_count": 68
+ },
+ {
+  "obb_relpath": "A0/A034A75FF57C559C1AF05F51C83C8E3F",
+  "md5": "A034A75FF57C559C1AF05F51C83C8E3F",
+  "names": [
+   "TestingGrounds_5v5_MidLaneBarriers_With_CenterJungle_Visuals"
+  ],
+  "v7_size": 2520,
+  "ptch_count": 68
+ },
+ {
+  "obb_relpath": "E5/E5AB8EBCC60FB605D1C3B4576CD1B800",
+  "md5": "E5AB8EBCC60FB605D1C3B4576CD1B800",
+  "names": [
+   "TestingGrounds_5v5_V2_Visuals"
+  ],
+  "v7_size": 10872,
+  "ptch_count": 509
+ },
+ {
+  "obb_relpath": "21/21AFBE9FB267B01AE575FBEA53CD4C4B",
+  "md5": "21AFBE9FB267B01AE575FBEA53CD4C4B",
+  "names": [
+   "TestingGrounds_5v5_V3_Visuals"
+  ],
+  "v7_size": 105480,
+  "ptch_count": 3672
+ },
+ {
+  "obb_relpath": "4D/4D699F80B4DAA3083B70EA6D2632B3EC",
+  "md5": "4D699F80B4DAA3083B70EA6D2632B3EC",
+  "names": [
+   "TestingGrounds_5v5_V3_Visuals_Stripped"
+  ],
+  "v7_size": 38312,
+  "ptch_count": 1214
+ },
+ {
+  "obb_relpath": "0B/0B8B776D45D815BD81F0DA89A975ECF1",
+  "md5": "0B8B776D45D815BD81F0DA89A975ECF1",
+  "names": [
+   "TestingGrounds_ARAL"
+  ],
+  "v7_size": 15832,
+  "ptch_count": 800
+ },
+ {
+  "obb_relpath": "DA/DA63F985CC1565666D40650D3D159E16",
+  "md5": "DA63F985CC1565666D40650D3D159E16",
+  "names": [
+   "TestingGrounds_Blitz"
+  ],
+  "v7_size": 19672,
+  "ptch_count": 952
+ },
+ {
+  "obb_relpath": "66/666C49FFFC3821D8EB091421D6341F6D",
+  "md5": "666C49FFFC3821D8EB091421D6341F6D",
+  "names": [
+   "TestingGrounds_HF"
+  ],
+  "v7_size": 17128,
+  "ptch_count": 825
+ },
+ {
+  "obb_relpath": "73/73F28F8735051223E4371F74DEDB6F44",
+  "md5": "73F28F8735051223E4371F74DEDB6F44",
+  "names": [
+   "TestingGrounds_Horde"
+  ],
+  "v7_size": 12040,
+  "ptch_count": 627
+ },
+ {
+  "obb_relpath": "4F/4F6A4C52E7ACBA0A1E604BC056770EC2",
+  "md5": "4F6A4C52E7ACBA0A1E604BC056770EC2",
+  "names": [
+   "TestingGrounds_Horde_Visuals"
+  ],
+  "v7_size": 216,
+  "ptch_count": 14
+ },
+ {
+  "obb_relpath": "C1/C19DC85C4ADBFD70E93F39B7E4D51574",
+  "md5": "C19DC85C4ADBFD70E93F39B7E4D51574",
+  "names": [
+   "Thumper"
+  ],
+  "v7_size": 1240,
+  "ptch_count": 46
+ },
+ {
+  "obb_relpath": "59/59876A2AF4157E6DAD4B2942567A51E0",
+  "md5": "59876A2AF4157E6DAD4B2942567A51E0",
+  "names": [
+   "Tony"
+  ],
+  "v7_size": 50904,
+  "ptch_count": 1623
+ },
+ {
+  "obb_relpath": "C3/C3EC06BFA4B44D99D34335E85715E32D",
+  "md5": "C3EC06BFA4B44D99D34335E85715E32D",
+  "names": [
+   "Tony_C_WarningIndicator"
+  ],
+  "v7_size": 1160,
+  "ptch_count": 46
+ },
+ {
+  "obb_relpath": "98/98029C83E44F43ED204144F491F293E3",
+  "md5": "98029C83E44F43ED204144F491F293E3",
+  "names": [
+   "TopLaneVainNode_Left"
+  ],
+  "v7_size": 136,
+  "ptch_count": 6
+ },
+ {
+  "obb_relpath": "7C/7C20F9808AE75A19EDA7067E6FCA7E7C",
+  "md5": "7C20F9808AE75A19EDA7067E6FCA7E7C",
+  "names": [
+   "TopLaneVainNode_Right"
+  ],
+  "v7_size": 136,
+  "ptch_count": 6
+ },
+ {
+  "obb_relpath": "AF/AF61E7F400A4CCA9196E2D0B2F762D84",
+  "md5": "AF61E7F400A4CCA9196E2D0B2F762D84",
+  "names": [
+   "TreasureChest"
+  ],
+  "v7_size": 2248,
+  "ptch_count": 78
+ },
+ {
+  "obb_relpath": "63/632DD7845B9C5B312371F0F5FA6F552B",
+  "md5": "632DD7845B9C5B312371F0F5FA6F552B",
+  "names": [
+   "Turret"
+  ],
+  "v7_size": 5912,
+  "ptch_count": 217
+ },
+ {
+  "obb_relpath": "C5/C52200EE82FDFF01640EA3634B0C7667",
+  "md5": "C52200EE82FDFF01640EA3634B0C7667",
+  "names": [
+   "Turret5v5"
+  ],
+  "v7_size": 6072,
+  "ptch_count": 219
+ },
+ {
+  "obb_relpath": "8C/8C719105EFB6AA67946FCDB5F4F20936",
+  "md5": "8C719105EFB6AA67946FCDB5F4F20936",
+  "names": [
+   "Turret5v5_Disabled"
+  ],
+  "v7_size": 5816,
+  "ptch_count": 211
+ },
+ {
+  "obb_relpath": "58/58D8BB8073C12362AFE50E9A43B33FB1",
+  "md5": "58D8BB8073C12362AFE50E9A43B33FB1",
+  "names": [
+   "Tutorial01"
+  ],
+  "v7_size": 5624,
+  "ptch_count": 179
+ },
+ {
+  "obb_relpath": "4C/4C119C2E4DBBC4C5A67A960F5E63B50C",
+  "md5": "4C119C2E4DBBC4C5A67A960F5E63B50C",
+  "names": [
+   "Tutorial01_Joystick"
+  ],
+  "v7_size": 648,
+  "ptch_count": 23
+ },
+ {
+  "obb_relpath": "09/0909559CFB68635E714A7D7D9B0247BE",
+  "md5": "0909559CFB68635E714A7D7D9B0247BE",
+  "names": [
+   "Tutorial01_Logic"
+  ],
+  "v7_size": 1416,
+  "ptch_count": 36
+ },
+ {
+  "obb_relpath": "E3/E3E61D1F9DB6642798C5645175A1FE7C",
+  "md5": "E3E61D1F9DB6642798C5645175A1FE7C",
+  "names": [
+   "Tutorial01_Logic_Joystick"
+  ],
+  "v7_size": 1912,
+  "ptch_count": 50
+ },
+ {
+  "obb_relpath": "E3/E325BCC447ACE49CE65FAAD926848039",
+  "md5": "E325BCC447ACE49CE65FAAD926848039",
+  "names": [
+   "Tutorial02"
+  ],
+  "v7_size": 3080,
+  "ptch_count": 101
+ },
+ {
+  "obb_relpath": "A3/A3A5D023F50FDDDAFA0FBFDC1D4FDA57",
+  "md5": "A3A5D023F50FDDDAFA0FBFDC1D4FDA57",
+  "names": [
+   "Tutorial02_Joystick"
+  ],
+  "v7_size": 3880,
+  "ptch_count": 169
+ },
+ {
+  "obb_relpath": "B5/B587155F2F68FA3AF0D6174FC3EBF722",
+  "md5": "B587155F2F68FA3AF0D6174FC3EBF722",
+  "names": [
+   "Tutorial02_Logic"
+  ],
+  "v7_size": 1256,
+  "ptch_count": 30
+ },
+ {
+  "obb_relpath": "69/69009C49450193E875ACD7379CC5F503",
+  "md5": "69009C49450193E875ACD7379CC5F503",
+  "names": [
+   "Tutorial02_Logic_Joystick"
+  ],
+  "v7_size": 248,
+  "ptch_count": 8
+ },
+ {
+  "obb_relpath": "BD/BD176009189E931C3E58CF5CCC7985CE",
+  "md5": "BD176009189E931C3E58CF5CCC7985CE",
+  "names": [
+   "Tutorial05_5v5"
+  ],
+  "v7_size": 3816,
+  "ptch_count": 165
+ },
+ {
+  "obb_relpath": "44/4450A890C891E3422C047F62DC50B8DD",
+  "md5": "4450A890C891E3422C047F62DC50B8DD",
+  "names": [
+   "Tutorial05_5v5_MinionSettings"
+  ],
+  "v7_size": 808,
+  "ptch_count": 33
+ },
+ {
+  "obb_relpath": "DE/DEBEF70EABA6B6CEAB4A5674A33EF9EC",
+  "md5": "DEBEF70EABA6B6CEAB4A5674A33EF9EC",
+  "names": [
+   "TutorialDirectionIndicator"
+  ],
+  "v7_size": 1320,
+  "ptch_count": 50
+ },
+ {
+  "obb_relpath": "E2/E2A679AC40946DDF81FE04BFC1392CB7",
+  "md5": "E2A679AC40946DDF81FE04BFC1392CB7",
+  "names": [
+   "TutorialLevel1"
+  ],
+  "v7_size": 50744,
+  "ptch_count": 3037
+ },
+ {
+  "obb_relpath": "C4/C43FAD9939AF1BEAF0F8844B84D136D8",
+  "md5": "C43FAD9939AF1BEAF0F8844B84D136D8",
+  "names": [
+   "TutorialLevel1_Joystick"
+  ],
+  "v7_size": 52072,
+  "ptch_count": 3118
+ },
+ {
+  "obb_relpath": "B9/B998A31F039E59256493FE9610C599EA",
+  "md5": "B998A31F039E59256493FE9610C599EA",
+  "names": [
+   "TutorialLevel2"
+  ],
+  "v7_size": 53048,
+  "ptch_count": 3126
+ },
+ {
+  "obb_relpath": "6C/6C85F25B8CD21AD2CA648D707C5F478F",
+  "md5": "6C85F25B8CD21AD2CA648D707C5F478F",
+  "names": [
+   "TutorialLevel2_Joystick"
+  ],
+  "v7_size": 66968,
+  "ptch_count": 3763
+ },
+ {
+  "obb_relpath": "98/982EB1C37E1B6768CB8048AAFC6600E4",
+  "md5": "982EB1C37E1B6768CB8048AAFC6600E4",
+  "names": [
+   "TutorialLevel5_5v5"
+  ],
+  "v7_size": 66936,
+  "ptch_count": 3763
+ },
+ {
+  "obb_relpath": "60/602D9D4AAC5E13C70E4063CF096C376C",
+  "md5": "602D9D4AAC5E13C70E4063CF096C376C",
+  "names": [
+   "Tutorial_RangedMinion"
+  ],
+  "v7_size": 3720,
+  "ptch_count": 128
+ },
+ {
+  "obb_relpath": "E3/E3E897A24767853824920F70E5427C8C",
+  "md5": "E3E897A24767853824920F70E5427C8C",
+  "names": [
+   "Tutorial_TankMinion"
+  ],
+  "v7_size": 4056,
+  "ptch_count": 142
+ },
+ {
+  "obb_relpath": "29/291847C6C7B9D3567562D9F3FC638642",
+  "md5": "291847C6C7B9D3567562D9F3FC638642",
+  "names": [
+   "VainCrystal_Away_3v3"
+  ],
+  "v7_size": 2376,
+  "ptch_count": 83
+ },
+ {
+  "obb_relpath": "A9/A9F74E8454766CB8C6B7E17B4D0160EC",
+  "md5": "A9F74E8454766CB8C6B7E17B4D0160EC",
+  "names": [
+   "VainCrystal_Away_5v5"
+  ],
+  "v7_size": 4280,
+  "ptch_count": 145
+ },
+ {
+  "obb_relpath": "C8/C8E5CCE9CD1537718302751FD7D991A1",
+  "md5": "C8E5CCE9CD1537718302751FD7D991A1",
+  "names": [
+   "VainCrystal_Base_3v3"
+  ],
+  "v7_size": 1032,
+  "ptch_count": 34
+ },
+ {
+  "obb_relpath": "5A/5A69FEE401141D95F9F45CA88D30DB2A",
+  "md5": "5A69FEE401141D95F9F45CA88D30DB2A",
+  "names": [
+   "VainCrystal_Base_5v5"
+  ],
+  "v7_size": 2952,
+  "ptch_count": 98
+ },
+ {
+  "obb_relpath": "B3/B341616D081CDB1A542CF4AB6787CA2E",
+  "md5": "B341616D081CDB1A542CF4AB6787CA2E",
+  "names": [
+   "VainCrystal_Home_3v3"
+  ],
+  "v7_size": 2376,
+  "ptch_count": 83
+ },
+ {
+  "obb_relpath": "50/509FB1BC1197802F2F95B143026CF7C5",
+  "md5": "509FB1BC1197802F2F95B143026CF7C5",
+  "names": [
+   "VainCrystal_Home_5v5"
+  ],
+  "v7_size": 4280,
+  "ptch_count": 145
+ },
+ {
+  "obb_relpath": "71/7116D79C46DB099B53336792B0D41AE1",
+  "md5": "7116D79C46DB099B53336792B0D41AE1",
+  "names": [
+   "VainCrystal_LightWall"
+  ],
+  "v7_size": 1624,
+  "ptch_count": 60
+ },
+ {
+  "obb_relpath": "9D/9D1D2F47D57DB1EFBC388220F83FD791",
+  "md5": "9D1D2F47D57DB1EFBC388220F83FD791",
+  "names": [
+   "VainNode"
+  ],
+  "v7_size": 3528,
+  "ptch_count": 123
+ },
+ {
+  "obb_relpath": "C4/C48445BA2AC85044815F3B6074AA3B80",
+  "md5": "C48445BA2AC85044815F3B6074AA3B80",
+  "names": [
+   "VainTurret"
+  ],
+  "v7_size": 5928,
+  "ptch_count": 217
+ },
+ {
+  "obb_relpath": "BF/BF0619BD1F02D456C67949B60479EC4D",
+  "md5": "BF0619BD1F02D456C67949B60479EC4D",
+  "names": [
+   "Varya"
+  ],
+  "v7_size": 42552,
+  "ptch_count": 1378
+ },
+ {
+  "obb_relpath": "59/59D64156B19DC64AF31A5683B47DA85D",
+  "md5": "59D64156B19DC64AF31A5683B47DA85D",
+  "names": [
+   "Varya_C_StrikeA"
+  ],
+  "v7_size": 1672,
+  "ptch_count": 80
+ },
+ {
+  "obb_relpath": "AE/AEB6DF93E836F00ED23FED8DE98661BE",
+  "md5": "AEB6DF93E836F00ED23FED8DE98661BE",
+  "names": [
+   "Varya_C_StrikeB"
+  ],
+  "v7_size": 1672,
+  "ptch_count": 80
+ },
+ {
+  "obb_relpath": "1C/1C9A41E564DE8B8C12F60FD28596D901",
+  "md5": "1C9A41E564DE8B8C12F60FD28596D901",
+  "names": [
+   "Varya_C_StrikeC"
+  ],
+  "v7_size": 1672,
+  "ptch_count": 80
+ },
+ {
+  "obb_relpath": "2B/2BAA82451F973868D6194BD0BE515620",
+  "md5": "2BAA82451F973868D6194BD0BE515620",
+  "names": [
+   "Varya_C_StrikeTalent"
+  ],
+  "v7_size": 1672,
+  "ptch_count": 80
+ },
+ {
+  "obb_relpath": "9C/9C3E911CE0135A6CA72F279BBF44625C",
+  "md5": "9C3E911CE0135A6CA72F279BBF44625C",
+  "names": [
+   "VideoCreationGrounds"
+  ],
+  "v7_size": 12008,
+  "ptch_count": 638
+ },
+ {
+  "obb_relpath": "8B/8BDBC4CD81018B54227D65D4AC0F6C9F",
+  "md5": "8BDBC4CD81018B54227D65D4AC0F6C9F",
+  "names": [
+   "Viola"
+  ],
+  "v7_size": 39816,
+  "ptch_count": 1261
+ },
+ {
+  "obb_relpath": "2A/2A320F8792071EBC921E7C8F8D361A7F",
+  "md5": "2A320F8792071EBC921E7C8F8D361A7F",
+  "names": [
+   "VisionBeacon"
+  ],
+  "v7_size": 1032,
+  "ptch_count": 42
+ },
+ {
+  "obb_relpath": "2B/2BB78C965AD70C3DFD604A915290FC22",
+  "md5": "2BB78C965AD70C3DFD604A915290FC22",
+  "names": [
+   "VisionTotem"
+  ],
+  "v7_size": 2392,
+  "ptch_count": 84
+ },
+ {
+  "obb_relpath": "41/4108595DD5669B9C76076DAAFF708F25",
+  "md5": "4108595DD5669B9C76076DAAFF708F25",
+  "names": [
+   "Vox"
+  ],
+  "v7_size": 45528,
+  "ptch_count": 1531
+ },
+ {
+  "obb_relpath": "0E/0EF5D9D83FD1363CE3465AF52BF34F40",
+  "md5": "0EF5D9D83FD1363CE3465AF52BF34F40",
+  "names": [
+   "Warhawk"
+  ],
+  "v7_size": 34520,
+  "ptch_count": 1080
+ },
+ {
+  "obb_relpath": "8C/8C4CBA608F09EADE54FE87821BA4BCD4",
+  "md5": "8C4CBA608F09EADE54FE87821BA4BCD4",
+  "names": [
+   "Warhawk_C_Warning"
+  ],
+  "v7_size": 1352,
+  "ptch_count": 53
+ },
+ {
+  "obb_relpath": "C5/C5965E3D2D34D1C39C9A61DCBD05096E",
+  "md5": "C5965E3D2D34D1C39C9A61DCBD05096E",
+  "names": [
+   "Warhawk_Grenade"
+  ],
+  "v7_size": 2424,
+  "ptch_count": 95
+ },
+ {
+  "obb_relpath": "47/47011DA33621390BF9E2354CB05DF940",
+  "md5": "47011DA33621390BF9E2354CB05DF940",
+  "names": [
+   "WizardHat2018"
+  ],
+  "v7_size": 114952,
+  "ptch_count": 2565
+ },
+ {
+  "obb_relpath": "AE/AE3732780F927460EFB95E5B15751167",
+  "md5": "AE3732780F927460EFB95E5B15751167",
+  "names": [
+   "Yates"
+  ],
+  "v7_size": 39752,
+  "ptch_count": 1257
+ },
+ {
+  "obb_relpath": "7D/7DFBDCD4C32A8A4B44DD42E36DC1AB45",
+  "md5": "7DFBDCD4C32A8A4B44DD42E36DC1AB45",
+  "names": [
+   "Ylva"
+  ],
+  "v7_size": 35416,
+  "ptch_count": 1226
+ },
+ {
+  "obb_relpath": "F7/F757979908FAFB4AD4A4443A412DBDCB",
+  "md5": "F757979908FAFB4AD4A4443A412DBDCB",
+  "names": [
+   "Ylva_Trap"
+  ],
+  "v7_size": 2792,
+  "ptch_count": 97
+ },
+ {
+  "obb_relpath": "E6/E6E9051C6951B6C66BC0F2D082643768",
+  "md5": "E6E9051C6951B6C66BC0F2D082643768",
+  "names": [
+   "Ylva_Trap_ShatteredFang"
+  ],
+  "v7_size": 2792,
+  "ptch_count": 97
+ }
+]

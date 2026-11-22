@@ -6,19 +6,13 @@ const WEST: [&str; 5] = ["Amael", "Inara", "Ardan", "Tony", "Varya"];
 const EAST: [&str; 5] = ["Skye", "Alpha", "Tony", "Idris", "Baron"];
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let data = GameData::builtin();
     let mut args = std::env::args().skip(1);
-    let dir = args
-        .next()
-        .ok_or("expected the external delivery directory")?;
-    let data = GameData::load(&dir)?;
-    match (args.next().as_deref(), args.next()) {
-        (Some("--bot-diagnostics"), None) => return diagnose(&data, false),
-        (Some("--native-map-diagnostics"), Some(extra)) => {
-            let maps = GameData::load_with_extra(dir, Some(std::path::Path::new(&extra)))?;
-            return diagnose(&maps, true);
-        }
-        (None, None) => {}
-        _ => return Err("expected --bot-diagnostics or --native-map-diagnostics EXTRA".into()),
+    match args.next().as_deref() {
+        Some("--bot-diagnostics") if args.next().is_none() => return diagnose(data, false),
+        Some("--native-map-diagnostics") if args.next().is_none() => return diagnose(data, true),
+        None => {}
+        _ => return Err("expected --bot-diagnostics or --native-map-diagnostics".into()),
     }
     println!("mode,seed,winner,ticks,west_towers,east_towers,first_tower,first_tower_tick");
     for mode in ["fallback", "mirror", "recorded", "swapped"] {
@@ -26,7 +20,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut w = if mode == "fallback" {
                 World::new(seed, 0)
             } else {
-                World::from_data(seed, 0, &data)?
+                World::from_data(seed, 0, data)?
             };
             if mode != "fallback" {
                 let teams = match mode {
@@ -35,7 +29,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     _ => [EAST, WEST],
                 };
                 for seat in 0..10 {
-                    w.select_hero(seat, teams[seat % 2][seat / 2], &data)?;
+                    w.select_hero(seat, teams[seat % 2][seat / 2], data)?;
                 }
             }
             w.use_solo_mid_lane()?;

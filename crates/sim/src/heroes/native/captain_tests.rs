@@ -9,7 +9,6 @@ use crate::World;
 use crate::ecs::rules::Layout;
 use crate::ecs::score::DamageSchool;
 use halcyon_data::GameData;
-use std::path::Path;
 
 #[test]
 fn ordinary_damage_keeps_captain_state_unallocated_and_checkpoint_stable() {
@@ -36,14 +35,10 @@ fn ordinary_damage_keeps_captain_state_unallocated_and_checkpoint_stable() {
 }
 
 fn room(hero: &str) -> World {
-    let data = GameData::load_with_extra(
-        std::env::var_os("HALCYON_DELIVERY").unwrap(),
-        Some(Path::new(&std::env::var_os("HALCYON_DATA_EXTRA").unwrap())),
-    )
-    .unwrap();
-    let mut w = World::from_data(29, 6, &data).unwrap();
+    let data = GameData::builtin();
+    let mut w = World::from_data(29, 6, data).unwrap();
     w.use_six_human_roster().unwrap();
-    w.select_hero(0, hero, &data).unwrap();
+    w.select_hero(0, hero, data).unwrap();
     w.use_aral_lane().unwrap();
     for i in 0..w.entities.len().min(6) {
         let e = &mut w.entities[i];
@@ -74,7 +69,6 @@ fn cast(
     w.advance_cast(0, events);
 }
 #[test]
-#[ignore = "requires original delivery and supplemental combat data"]
 fn wolf_maw_hits_the_first_body_once_pulls_over_time_and_cannot_reach_an_ally() {
     let mut w = room("Yates");
     let mut out = vec![];
@@ -101,7 +95,6 @@ fn wolf_maw_hits_the_first_body_once_pulls_over_time_and_cannot_reach_an_ally() 
     assert!(w.entities.status(0).captain_effects.read().flail.is_none());
 }
 #[test]
-#[ignore = "requires original delivery and supplemental combat data"]
 fn iron_mandate_channels_can_cancel_and_only_affects_the_landing_circle() {
     let mut w = room("Yates");
     let mut out = vec![];
@@ -133,7 +126,6 @@ fn iron_mandate_channels_can_cancel_and_only_affects_the_landing_circle() {
     assert_eq!(w.entities[3].hp, 2500.);
 }
 #[test]
-#[ignore = "requires original delivery and supplemental combat data"]
 fn stormguard_caps_the_burst_shares_only_the_excess_and_pulses() {
     let mut w = room("Catherine");
     let mut out = vec![];
@@ -153,7 +145,6 @@ fn stormguard_caps_the_burst_shares_only_the_excess_and_pulses() {
     assert_eq!(w.entities[0].hp, 2500. - cap - cap - 300.);
 }
 #[test]
-#[ignore = "requires original delivery and supplemental combat data"]
 fn blast_tremor_hits_only_the_forward_sector_and_silence_permits_basic_actions() {
     let mut w = room("Catherine");
     let mut out = vec![];
@@ -185,7 +176,6 @@ fn blast_tremor_hits_only_the_forward_sector_and_silence_permits_basic_actions()
     w.command(2, Command::Attack(1)).unwrap();
 }
 #[test]
-#[ignore = "requires original delivery and supplemental combat data"]
 fn iron_mandate_checks_landing_ground_and_releases_overdue_overwhelm_after_landing() {
     let mut w = room("Yates");
     let mut out = vec![];
@@ -251,7 +241,6 @@ fn iron_mandate_checks_landing_ground_and_releases_overdue_overwhelm_after_landi
     );
 }
 #[test]
-#[ignore = "requires original delivery and supplemental combat data"]
 fn captain_bots_choose_each_learned_slot_through_the_common_command_path() {
     for (hero, slot, self_cast) in [
         ("Catherine", AbilitySlot::A, true),

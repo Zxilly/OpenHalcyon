@@ -234,8 +234,6 @@ pub fn polyanya_route(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::NativeMaps;
-    use sha2::{Digest, Sha256};
     use std::sync::Arc;
 
     fn synthetic_navmesh(
@@ -381,10 +379,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the operator's local server-data supplement"]
     fn polyanya_converts_and_routes_f002_a001_f003_deterministically() {
-        let dir = std::path::PathBuf::from(std::env::var_os("HALCYON_DATA_EXTRA").unwrap());
-        let maps = NativeMaps::load(&dir, &mut Sha256::new()).unwrap();
+        let maps = crate::GameData::builtin().native_maps().unwrap();
 
         let all_paths: Vec<_> = maps.mesh_paths().collect();
         assert!(

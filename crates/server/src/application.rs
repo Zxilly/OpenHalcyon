@@ -85,12 +85,7 @@ impl DatabaseOwner {
 }
 
 fn open_local_services(c: &Config) -> Result<LocalServices> {
-    let data = c
-        .data_dir
-        .as_ref()
-        .map(|dir| GameData::load_with_extra(dir, c.data_extra_dir.as_deref()))
-        .transpose()?
-        .map(Arc::new);
+    let data = Some(Arc::clone(GameData::builtin()));
     let rooms = Rooms::with_policy(
         c.game_bind,
         c.public_host.clone(),

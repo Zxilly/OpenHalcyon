@@ -258,17 +258,14 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the local base delivery and supplemental map assets"]
     fn solo_camp_snapshot_uses_current_health_neutral_slot_and_recorder_shape() {
-        let base = std::env::var_os("HALCYON_DELIVERY").unwrap();
-        let extra = std::path::PathBuf::from(std::env::var_os("HALCYON_DATA_EXTRA").unwrap());
-        let data = halcyon_data::GameData::load_with_extra(base, Some(&extra)).unwrap();
-        let mut world = World::from_data(0, 10, &data).unwrap();
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(0, 10, data).unwrap();
         world.use_solo_mid_lane().unwrap();
         world
             .install_native_navigation(data.native_maps().unwrap())
             .unwrap();
-        world.install_native_camps(&data).unwrap();
+        world.install_native_camps(data).unwrap();
         for _ in 0..786 {
             world.step();
         }
@@ -281,7 +278,7 @@ mod tests {
         let e = &world.entities[i];
         let mut slots =
             crate::replication::slots::actor_slots::ActorSlots::from_roster(&world.entities);
-        let frame = slots.declaration(&world, e, &[], Some(&data)).unwrap();
+        let frame = slots.declaration(&world, e, &[], Some(data)).unwrap();
         let body = &frame.body;
         assert!(recordable_camp_unit(body));
         assert_eq!(word(body, 8), u32::from(wire_id(e.id)));
@@ -289,7 +286,7 @@ mod tests {
         assert_eq!(word(body, 40), e.max_hp.to_bits());
         assert_eq!(&body[117..], &[0, 0, 1, 255, 0]);
         assert_eq!(
-            slots.declaration(&world, e, &[], Some(&data)).unwrap().body,
+            slots.declaration(&world, e, &[], Some(data)).unwrap().body,
             *body
         );
     }

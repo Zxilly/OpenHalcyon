@@ -637,11 +637,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the operator's local server-data supplement"]
     fn imported_solo_and_aral_meshes_cover_original_spawn_positions() {
-        let directory = std::path::PathBuf::from(std::env::var_os("HALCYON_DATA_EXTRA").unwrap())
-            .join("maps/navmesh");
-        let open = |name| NavMesh::parse(&std::fs::read(directory.join(name)).unwrap()).unwrap();
+        let open = |name| NavMesh::parse(crate::assets::embedded_navmesh(name).unwrap()).unwrap();
         let solo = open("F002__F002_navMesh.navmesh");
         let aral = open("A001__navMesh_aramWSpawn.navmesh");
         let aral_without_pads = open("A001__navMesh_aramWOSpawn.navmesh");

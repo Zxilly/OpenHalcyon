@@ -2344,26 +2344,20 @@ mod tests {
     use crate::World;
     use halcyon_data::GameData;
 
-    fn test_data() -> Option<GameData> {
-        let delivery = std::env::var_os("HALCYON_DELIVERY")?;
-        let extra = std::env::var_os("HALCYON_DATA_EXTRA");
-        GameData::load_with_extra(
-            std::path::Path::new(&delivery),
-            extra.as_deref().map(std::path::Path::new),
-        )
-        .ok()
+    fn test_data() -> Option<&'static GameData> {
+        Some(GameData::builtin().as_ref())
     }
 
-    fn setup_5v5_world() -> (World, Option<GameData>) {
+    fn setup_5v5_world() -> (World, Option<&'static GameData>) {
         let data = test_data();
         let mut world = World::new(42, 10);
         world.assign_teams(&[0, 0, 0, 0, 0, 1, 1, 1, 1, 1]).unwrap();
-        if let Some(d) = data.as_ref() {
+        if let Some(d) = data {
             for seat in 0..10 {
                 let _ = world.select_hero(seat, "Ringo", d);
             }
         }
-        world.use_sovereigns_rise_5v5(data.as_ref()).unwrap();
+        world.use_sovereigns_rise_5v5(data).unwrap();
         (world, data)
     }
 

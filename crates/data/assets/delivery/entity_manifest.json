@@ -1,0 +1,5570 @@
+[
+ {
+  "pair_index": 0,
+  "entity_type_id": 4,
+  "name": "*KindredSocialPingsManifest*",
+  "path": "build://Progression/KindredSocialPingsManifest.def"
+ },
+ {
+  "pair_index": 1,
+  "entity_type_id": 5,
+  "name": "*KindredCharmsManifest*",
+  "path": "build://Progression/KindredCharmsManifest.def"
+ },
+ {
+  "pair_index": 2,
+  "entity_type_id": 6,
+  "name": "*KindredAnnouncerVOPacksManifest*",
+  "path": "build://Progression/KindredAnnouncerVOPacksManifest.def"
+ },
+ {
+  "pair_index": 3,
+  "entity_type_id": 7,
+  "name": "*KindredAttachableEquipmentManifest*",
+  "path": "build://Progression/KindredAttachableEquipmentManifest.def"
+ },
+ {
+  "pair_index": 4,
+  "entity_type_id": 8,
+  "name": "*KindredPlayerAvatarsManifest*",
+  "path": "build://Progression/KindredPlayerAvatarsManifest.def"
+ },
+ {
+  "pair_index": 5,
+  "entity_type_id": 9,
+  "name": "*KindredPlayerTitlesManifest*",
+  "path": "build://Progression/KindredPlayerTitlesManifest.def"
+ },
+ {
+  "pair_index": 6,
+  "entity_type_id": 10,
+  "name": "*KindredXPBarEffects*",
+  "path": "build://Menus/KindredXPBarEffects.def"
+ },
+ {
+  "pair_index": 7,
+  "entity_type_id": 11,
+  "name": "*PlayerEssenceEffects*",
+  "path": "build://Menus/PlayerEssenceEffects.def"
+ },
+ {
+  "pair_index": 8,
+  "entity_type_id": 12,
+  "name": "*LootCardRep3D*",
+  "path": "build://Cards/LootCardRep3D.def"
+ },
+ {
+  "pair_index": 9,
+  "entity_type_id": 13,
+  "name": "*TalentCoinRep3D*",
+  "path": "build://Characters/Coins/TalentCoinRep3D.def"
+ },
+ {
+  "pair_index": 10,
+  "entity_type_id": 14,
+  "name": "*KindredMenuAscensionDialMesh*",
+  "path": "build://Menus/KindredMenuAscensionDialMesh.def"
+ },
+ {
+  "pair_index": 11,
+  "entity_type_id": 15,
+  "name": "*KindredMenuHaloElectricMesh*",
+  "path": "build://Menus/KindredMenuHaloElectricMesh.def"
+ },
+ {
+  "pair_index": 12,
+  "entity_type_id": 16,
+  "name": "*KindredMenuHaloFireMesh*",
+  "path": "build://Menus/KindredMenuHaloFireMesh.def"
+ },
+ {
+  "pair_index": 13,
+  "entity_type_id": 17,
+  "name": "*KindredMenuHaloNormalMesh*",
+  "path": "build://Menus/KindredMenuHaloNormalMesh.def"
+ },
+ {
+  "pair_index": 14,
+  "entity_type_id": 18,
+  "name": "*KindredMenuPartyHatBlueMesh*",
+  "path": "build://Menus/KindredMenuPartyHatBlueMesh.def"
+ },
+ {
+  "pair_index": 15,
+  "entity_type_id": 19,
+  "name": "*KindredMenuPartyHatGoldMesh*",
+  "path": "build://Menus/KindredMenuPartyHatGoldMesh.def"
+ },
+ {
+  "pair_index": 16,
+  "entity_type_id": 20,
+  "name": "*KindredMenuPartyHatRedMesh*",
+  "path": "build://Menus/KindredMenuPartyHatRedMesh.def"
+ },
+ {
+  "pair_index": 17,
+  "entity_type_id": 21,
+  "name": "*KindredMenuWitchHatMesh*",
+  "path": "build://Menus/KindredMenuWitchHatMesh.def"
+ },
+ {
+  "pair_index": 18,
+  "entity_type_id": 22,
+  "name": "*KindredMenuPumpkinHatMesh*",
+  "path": "build://Menus/KindredMenuPumpkinHatMesh.def"
+ },
+ {
+  "pair_index": 19,
+  "entity_type_id": 23,
+  "name": "*KindredMenuPirateHatMesh*",
+  "path": "build://Menus/KindredMenuPirateHatMesh.def"
+ },
+ {
+  "pair_index": 20,
+  "entity_type_id": 24,
+  "name": "*KindredMenuRoyalCrownHatMesh*",
+  "path": "build://Menus/KindredMenuRoyalCrownHatMesh.def"
+ },
+ {
+  "pair_index": 21,
+  "entity_type_id": 25,
+  "name": "*KindredMenuSantaHatMesh*",
+  "path": "build://Menus/KindredMenuSantaHatMesh.def"
+ },
+ {
+  "pair_index": 22,
+  "entity_type_id": 26,
+  "name": "*KindredMenuDraftLobbySmokeMesh*",
+  "path": "build://Menus/KindredMenuDraftLobbySmokeMesh.def"
+ },
+ {
+  "pair_index": 23,
+  "entity_type_id": 27,
+  "name": "*KindredMenuAnimatedSplashMesh*",
+  "path": "build://Menus/KindredMenuAnimatedSplashMesh.def"
+ },
+ {
+  "pair_index": 24,
+  "entity_type_id": 28,
+  "name": "*KindredMenuGuildBannerMesh*",
+  "path": "build://Menus/KindredMenuGuildBannerMesh.def"
+ },
+ {
+  "pair_index": 25,
+  "entity_type_id": 29,
+  "name": "*KindredMenuGuildBuffMesh*",
+  "path": "build://Menus/KindredMenuGuildBuffMesh.def"
+ },
+ {
+  "pair_index": 26,
+  "entity_type_id": 30,
+  "name": "*KindredMenuMarketCardBox*",
+  "path": "build://Characters/CardsChest/KindredMenuMarketCardBox.def"
+ },
+ {
+  "pair_index": 27,
+  "entity_type_id": 31,
+  "name": "*KindredHUDEffects*",
+  "path": "build://HUD/KindredHUDEffects.def"
+ },
+ {
+  "pair_index": 28,
+  "entity_type_id": 32,
+  "name": "*KindredMenuMarketMesh*",
+  "path": "build://Menus/KindredMenuMarketMesh.def"
+ },
+ {
+  "pair_index": 29,
+  "entity_type_id": 33,
+  "name": "*KindredScreenAscensionProfileEffects*",
+  "path": "build://Menus/KindredScreenAscensionProfileEffects.def"
+ },
+ {
+  "pair_index": 30,
+  "entity_type_id": 34,
+  "name": "*KindredScreenMainHubBackgroundEffects*",
+  "path": "build://Menus/KindredScreenMainHubBackgroundEffects.def"
+ },
+ {
+  "pair_index": 31,
+  "entity_type_id": 35,
+  "name": "*KindredMainMenuEffects*",
+  "path": "build://Menus/KindredMainMenuEffects.def"
+ },
+ {
+  "pair_index": 32,
+  "entity_type_id": 36,
+  "name": "*KindredMenuMarketEffects*",
+  "path": "build://Menus/KindredMenuMarketEffects.def"
+ },
+ {
+  "pair_index": 33,
+  "entity_type_id": 37,
+  "name": "*KindredMenuChestEffects*",
+  "path": "build://Menus/KindredMenuChestEffects.def"
+ },
+ {
+  "pair_index": 34,
+  "entity_type_id": 38,
+  "name": "*KindredMenuProgressBarEffects*",
+  "path": "build://Menus/KindredMenuProgressBarEffects.def"
+ },
+ {
+  "pair_index": 35,
+  "entity_type_id": 39,
+  "name": "*StandardPlayMenu*",
+  "path": "build://Menus/StandardPlayMenu.def"
+ },
+ {
+  "pair_index": 36,
+  "entity_type_id": 40,
+  "name": "*5v5PlayMenu*",
+  "path": "build://Menus/5v5PlayMenu.def"
+ },
+ {
+  "pair_index": 37,
+  "entity_type_id": 41,
+  "name": "*KindredMenuRewardsChest*",
+  "path": "build://Characters/RewardsChest/KindredMenuRewardsChest.def"
+ },
+ {
+  "pair_index": 38,
+  "entity_type_id": 42,
+  "name": "*KindredMenuRewardsChestBattered*",
+  "path": "build://Characters/RewardsChest/KindredMenuRewardsChestBattered.def"
+ },
+ {
+  "pair_index": 39,
+  "entity_type_id": 43,
+  "name": "*KindredMenuRewardsChestOpulent*",
+  "path": "build://Characters/RewardsChest/KindredMenuRewardsChestOpulent.def"
+ },
+ {
+  "pair_index": 40,
+  "entity_type_id": 44,
+  "name": "*KindredMenuRewardsChestDiamond*",
+  "path": "build://Characters/RewardsChest/KindredMenuRewardsChestDiamond.def"
+ },
+ {
+  "pair_index": 41,
+  "entity_type_id": 45,
+  "name": "*KindredMenuRewardsChestVain*",
+  "path": "build://Characters/RewardsChest/KindredMenuRewardsChestVain.def"
+ },
+ {
+  "pair_index": 42,
+  "entity_type_id": 46,
+  "name": "*KindredMenuRewardsChestSpoils*",
+  "path": "build://Characters/RewardsChest/KindredMenuRewardsChestSpoils.def"
+ },
+ {
+  "pair_index": 43,
+  "entity_type_id": 47,
+  "name": "*KindredMenuRewardsChestFall*",
+  "path": "build://Characters/RewardsChest/KindredMenuRewardsChestFall.def"
+ },
+ {
+  "pair_index": 44,
+  "entity_type_id": 48,
+  "name": "*KindredMenuRewardsChestMysteryT1*",
+  "path": "build://Characters/RewardsChest/KindredMenuRewardsChestMysteryT1.def"
+ },
+ {
+  "pair_index": 45,
+  "entity_type_id": 49,
+  "name": "*KindredMenuRewardsChestMysteryT2*",
+  "path": "build://Characters/RewardsChest/KindredMenuRewardsChestMysteryT2.def"
+ },
+ {
+  "pair_index": 46,
+  "entity_type_id": 50,
+  "name": "*KindredMenuRewardsChestMysteryT3*",
+  "path": "build://Characters/RewardsChest/KindredMenuRewardsChestMysteryT3.def"
+ },
+ {
+  "pair_index": 47,
+  "entity_type_id": 51,
+  "name": "*KindredMenuRewardsChestLootT1*",
+  "path": "build://Characters/RewardsChest/KindredMenuRewardsChestLootT1.def"
+ },
+ {
+  "pair_index": 48,
+  "entity_type_id": 52,
+  "name": "*KindredMenuRewardsChestLootT2*",
+  "path": "build://Characters/RewardsChest/KindredMenuRewardsChestLootT2.def"
+ },
+ {
+  "pair_index": 49,
+  "entity_type_id": 53,
+  "name": "*KindredMenuRewardsChestLootT3*",
+  "path": "build://Characters/RewardsChest/KindredMenuRewardsChestLootT3.def"
+ },
+ {
+  "pair_index": 50,
+  "entity_type_id": 54,
+  "name": "*KindredBuffs*",
+  "path": "build://Buffs/KindredBuffs.def"
+ },
+ {
+  "pair_index": 51,
+  "entity_type_id": 55,
+  "name": "*KindredEffects*",
+  "path": "build://Effects/KindredEffects.def"
+ },
+ {
+  "pair_index": 52,
+  "entity_type_id": 56,
+  "name": "*KindredBotTuningData*",
+  "path": "build://Levels/KindredBotTuningData.def"
+ },
+ {
+  "pair_index": 53,
+  "entity_type_id": 57,
+  "name": "*KindredAnnouncements*",
+  "path": "build://Sounds/Announcements.assetbundle/KindredAnnouncements.def"
+ },
+ {
+  "pair_index": 54,
+  "entity_type_id": 58,
+  "name": "*LocalizedUISounds*",
+  "path": "build://Sounds/UI.assetbundle/LocalizedUISounds.def"
+ },
+ {
+  "pair_index": 55,
+  "entity_type_id": 59,
+  "name": "*KindredSoundBalance*",
+  "path": "build://Levels/KindredSoundBalance.def"
+ },
+ {
+  "pair_index": 56,
+  "entity_type_id": 60,
+  "name": "*KindredCardManifest*",
+  "path": "build://Progression/KindredCardManifest.def"
+ },
+ {
+  "pair_index": 57,
+  "entity_type_id": 61,
+  "name": "*KindredSkinManifest*",
+  "path": "build://Progression/KindredSkinManifest.def"
+ },
+ {
+  "pair_index": 58,
+  "entity_type_id": 62,
+  "name": "*KindredHatManifest*",
+  "path": "build://Progression/KindredHatManifest.def"
+ },
+ {
+  "pair_index": 59,
+  "entity_type_id": 63,
+  "name": "*KindredHeroMasteryManifest*",
+  "path": "build://Progression/KindredHeroMasteryManifest.def"
+ },
+ {
+  "pair_index": 60,
+  "entity_type_id": 64,
+  "name": "*PretargetModalSelector*",
+  "path": "build://UI/PretargetModalSelector.def"
+ },
+ {
+  "pair_index": 61,
+  "entity_type_id": 65,
+  "name": "*JoystickBasicAttackRingIndicator*",
+  "path": "build://UI/JoystickBasicAttackRingIndicator.def"
+ },
+ {
+  "pair_index": 62,
+  "entity_type_id": 66,
+  "name": "*JoystickBasicAttackReticle*",
+  "path": "build://UI/JoystickBasicAttackReticle.def"
+ },
+ {
+  "pair_index": 63,
+  "entity_type_id": 67,
+  "name": "*HUDQuickMessageSet*",
+  "path": "build://HUD/HUDQuickMessageSet.def"
+ },
+ {
+  "pair_index": 64,
+  "entity_type_id": 68,
+  "name": "*SpoilsOfWarRewardConfig*",
+  "path": "build://Menus/KindredSpoilsOfWarRewards.def"
+ },
+ {
+  "pair_index": 65,
+  "entity_type_id": 69,
+  "name": "*GameModePartyDropDown*",
+  "path": "build://Levels/GameModes/GameModePartyDropDown.def"
+ },
+ {
+  "pair_index": 66,
+  "entity_type_id": 70,
+  "name": "*GameModeMatchmakerQueues*",
+  "path": "build://Levels/GameModes/GameModeMatchmakerQueues.def"
+ },
+ {
+  "pair_index": 67,
+  "entity_type_id": 71,
+  "name": "*GameMode_HF_Private*",
+  "path": "build://Levels/GameModes/Modes/GameMode_HF_Private.def"
+ },
+ {
+  "pair_index": 68,
+  "entity_type_id": 72,
+  "name": "*GameMode_5v5_Base*",
+  "path": "build://Levels/GameModes/Modes/GameMode_5v5_Base.def"
+ },
+ {
+  "pair_index": 69,
+  "entity_type_id": 73,
+  "name": "*GameMode_5v5_Ranked*",
+  "path": "build://Levels/GameModes/Modes/GameMode_5v5_Ranked.def"
+ },
+ {
+  "pair_index": 70,
+  "entity_type_id": 74,
+  "name": "*GameMode_5v5_Casual*",
+  "path": "build://Levels/GameModes/Modes/GameMode_5v5_Casual.def"
+ },
+ {
+  "pair_index": 71,
+  "entity_type_id": 75,
+  "name": "*GameMode_5v5_CoopBots*",
+  "path": "build://Levels/GameModes/Modes/GameMode_5v5_CoopBots.def"
+ },
+ {
+  "pair_index": 72,
+  "entity_type_id": 76,
+  "name": "*GameMode_5v5_Practice*",
+  "path": "build://Levels/GameModes/Modes/GameMode_5v5_Practice.def"
+ },
+ {
+  "pair_index": 73,
+  "entity_type_id": 77,
+  "name": "*GameMode_5v5_Private*",
+  "path": "build://Levels/GameModes/Modes/GameMode_5v5_Private.def"
+ },
+ {
+  "pair_index": 74,
+  "entity_type_id": 78,
+  "name": "*GameMode_5v5_PrivateDraft*",
+  "path": "build://Levels/GameModes/Modes/GameMode_5v5_PrivateDraft.def"
+ },
+ {
+  "pair_index": 75,
+  "entity_type_id": 79,
+  "name": "*GameMode_5v5_PrivateBots*",
+  "path": "build://Levels/GameModes/Modes/GameMode_5v5_PrivateBots.def"
+ },
+ {
+  "pair_index": 76,
+  "entity_type_id": 80,
+  "name": "*GameMode_5v5_SoloBots*",
+  "path": "build://Levels/GameModes/Modes/GameMode_5v5_SoloBots.def"
+ },
+ {
+  "pair_index": 77,
+  "entity_type_id": 81,
+  "name": "*GameMode_5v5_AllBots*",
+  "path": "build://Levels/GameModes/Modes/GameMode_5v5_AllBots.def"
+ },
+ {
+  "pair_index": 78,
+  "entity_type_id": 82,
+  "name": "*GameMode_5v5_HiddenBots*",
+  "path": "build://Levels/GameModes/Modes/GameMode_5v5_HiddenBots.def"
+ },
+ {
+  "pair_index": 79,
+  "entity_type_id": 83,
+  "name": "*GameMode_5v5_MapViewer_Private*",
+  "path": "build://Levels/GameModes/Modes/GameMode_5v5_MapViewer_Private.def"
+ },
+ {
+  "pair_index": 80,
+  "entity_type_id": 84,
+  "name": "*GameMode_Aral_Base*",
+  "path": "build://Levels/GameModes/Modes/GameMode_Aral_Base.def"
+ },
+ {
+  "pair_index": 81,
+  "entity_type_id": 85,
+  "name": "*GameMode_Aral_AllBots*",
+  "path": "build://Levels/GameModes/Modes/GameMode_Aral_AllBots.def"
+ },
+ {
+  "pair_index": 82,
+  "entity_type_id": 86,
+  "name": "*GameMode_Aral_Casual*",
+  "path": "build://Levels/GameModes/Modes/GameMode_Aral_Casual.def"
+ },
+ {
+  "pair_index": 83,
+  "entity_type_id": 87,
+  "name": "*GameMode_Aral_CoopBots*",
+  "path": "build://Levels/GameModes/Modes/GameMode_Aral_CoopBots.def"
+ },
+ {
+  "pair_index": 84,
+  "entity_type_id": 88,
+  "name": "*GameMode_Aral_HiddenBots*",
+  "path": "build://Levels/GameModes/Modes/GameMode_Aral_HiddenBots.def"
+ },
+ {
+  "pair_index": 85,
+  "entity_type_id": 89,
+  "name": "*GameMode_Aral_Private*",
+  "path": "build://Levels/GameModes/Modes/GameMode_Aral_Private.def"
+ },
+ {
+  "pair_index": 86,
+  "entity_type_id": 90,
+  "name": "*GameMode_Aral_PrivateBots*",
+  "path": "build://Levels/GameModes/Modes/GameMode_Aral_PrivateBots.def"
+ },
+ {
+  "pair_index": 87,
+  "entity_type_id": 91,
+  "name": "*GameMode_Aral_SoloBots*",
+  "path": "build://Levels/GameModes/Modes/GameMode_Aral_SoloBots.def"
+ },
+ {
+  "pair_index": 88,
+  "entity_type_id": 92,
+  "name": "*GameMode_Blitz_Base*",
+  "path": "build://Levels/GameModes/Modes/GameMode_Blitz_Base.def"
+ },
+ {
+  "pair_index": 89,
+  "entity_type_id": 93,
+  "name": "*GameMode_Blitz_CoopBots*",
+  "path": "build://Levels/GameModes/Modes/GameMode_Blitz_CoopBots.def"
+ },
+ {
+  "pair_index": 90,
+  "entity_type_id": 94,
+  "name": "*GameMode_Blitz_HiddenBots*",
+  "path": "build://Levels/GameModes/Modes/GameMode_Blitz_HiddenBots.def"
+ },
+ {
+  "pair_index": 91,
+  "entity_type_id": 95,
+  "name": "*GameMode_Blitz_Private*",
+  "path": "build://Levels/GameModes/Modes/GameMode_Blitz_Private.def"
+ },
+ {
+  "pair_index": 92,
+  "entity_type_id": 96,
+  "name": "*GameMode_Blitz_PrivateBots*",
+  "path": "build://Levels/GameModes/Modes/GameMode_Blitz_PrivateBots.def"
+ },
+ {
+  "pair_index": 93,
+  "entity_type_id": 97,
+  "name": "*GameMode_Blitz_Ranked*",
+  "path": "build://Levels/GameModes/Modes/GameMode_Blitz_Ranked.def"
+ },
+ {
+  "pair_index": 94,
+  "entity_type_id": 98,
+  "name": "*GameMode_Blitz_SoloBots*",
+  "path": "build://Levels/GameModes/Modes/GameMode_Blitz_SoloBots.def"
+ },
+ {
+  "pair_index": 95,
+  "entity_type_id": 99,
+  "name": "*GameMode_Horde_Casual*",
+  "path": "build://Levels/GameModes/Modes/GameMode_Horde_Casual.def"
+ },
+ {
+  "pair_index": 96,
+  "entity_type_id": 100,
+  "name": "*GameMode_Horde_Private*",
+  "path": "build://Levels/GameModes/Modes/GameMode_Horde_Private.def"
+ },
+ {
+  "pair_index": 97,
+  "entity_type_id": 101,
+  "name": "*GameMode_HF_Base*",
+  "path": "build://Levels/GameModes/Modes/GameMode_HF_Base.def"
+ },
+ {
+  "pair_index": 98,
+  "entity_type_id": 102,
+  "name": "*GameMode_HF_AllBots*",
+  "path": "build://Levels/GameModes/Modes/GameMode_HF_AllBots.def"
+ },
+ {
+  "pair_index": 99,
+  "entity_type_id": 103,
+  "name": "*GameMode_HF_Casual*",
+  "path": "build://Levels/GameModes/Modes/GameMode_HF_Casual.def"
+ },
+ {
+  "pair_index": 100,
+  "entity_type_id": 104,
+  "name": "*GameMode_HF_CoopBots*",
+  "path": "build://Levels/GameModes/Modes/GameMode_HF_CoopBots.def"
+ },
+ {
+  "pair_index": 101,
+  "entity_type_id": 105,
+  "name": "*GameMode_HF_HiddenBots*",
+  "path": "build://Levels/GameModes/Modes/GameMode_HF_HiddenBots.def"
+ },
+ {
+  "pair_index": 102,
+  "entity_type_id": 106,
+  "name": "*GameMode_HF_Practice*",
+  "path": "build://Levels/GameModes/Modes/GameMode_HF_Practice.def"
+ },
+ {
+  "pair_index": 103,
+  "entity_type_id": 107,
+  "name": "*GameMode_HF_Private*",
+  "path": "build://Levels/GameModes/Modes/GameMode_HF_Private.def"
+ },
+ {
+  "pair_index": 104,
+  "entity_type_id": 108,
+  "name": "*GameMode_HF_PrivateBots*",
+  "path": "build://Levels/GameModes/Modes/GameMode_HF_PrivateBots.def"
+ },
+ {
+  "pair_index": 105,
+  "entity_type_id": 109,
+  "name": "*GameMode_HF_PrivateDraft*",
+  "path": "build://Levels/GameModes/Modes/GameMode_HF_PrivateDraft.def"
+ },
+ {
+  "pair_index": 106,
+  "entity_type_id": 110,
+  "name": "*GameMode_HF_Ranked*",
+  "path": "build://Levels/GameModes/Modes/GameMode_HF_Ranked.def"
+ },
+ {
+  "pair_index": 107,
+  "entity_type_id": 111,
+  "name": "*GameMode_HF_SoloBots*",
+  "path": "build://Levels/GameModes/Modes/GameMode_HF_SoloBots.def"
+ },
+ {
+  "pair_index": 108,
+  "entity_type_id": 112,
+  "name": "*GameMode_Tutorial_Tutorial01*",
+  "path": "build://Levels/GameModes/Modes/GameMode_Tutorial_Tutorial01.def"
+ },
+ {
+  "pair_index": 109,
+  "entity_type_id": 113,
+  "name": "*GameMode_Tutorial_Tutorial01_Joystick*",
+  "path": "build://Levels/GameModes/Modes/GameMode_Tutorial_Tutorial01_Joystick.def"
+ },
+ {
+  "pair_index": 110,
+  "entity_type_id": 114,
+  "name": "*GameMode_Tutorial_Tutorial02*",
+  "path": "build://Levels/GameModes/Modes/GameMode_Tutorial_Tutorial02.def"
+ },
+ {
+  "pair_index": 111,
+  "entity_type_id": 115,
+  "name": "*GameMode_Tutorial_Tutorial02_Joystick*",
+  "path": "build://Levels/GameModes/Modes/GameMode_Tutorial_Tutorial02_Joystick.def"
+ },
+ {
+  "pair_index": 112,
+  "entity_type_id": 116,
+  "name": "*GameMode_Tutorial_Tutorial05_5v5*",
+  "path": "build://Levels/GameModes/Modes/GameMode_Tutorial_Tutorial05_5v5.def"
+ },
+ {
+  "pair_index": 113,
+  "entity_type_id": 117,
+  "name": "*GameMode_DevOnly_DesignTestingGrounds*",
+  "path": "build://Levels/GameModes/Modes/GameMode_DevOnly_DesignTestingGrounds.def"
+ },
+ {
+  "pair_index": 114,
+  "entity_type_id": 118,
+  "name": "*GameMode_DevOnly_DesignTestingGrounds_5v5*",
+  "path": "build://Levels/GameModes/Modes/GameMode_DevOnly_DesignTestingGrounds_5v5.def"
+ },
+ {
+  "pair_index": 115,
+  "entity_type_id": 119,
+  "name": "*GameMode_Experiment_LanceBall*",
+  "path": "build://Levels/GameModes/Modes/GameMode_Experiment_LanceBall.def"
+ },
+ {
+  "pair_index": 116,
+  "entity_type_id": 120,
+  "name": "*GameMode_Experiment_Aram*",
+  "path": "build://Levels/GameModes/Modes/GameMode_Experiment_Aram.def"
+ },
+ {
+  "pair_index": 117,
+  "entity_type_id": 121,
+  "name": "*GameMode_Aram_Casual*",
+  "path": "build://Levels/GameModes/Modes/GameMode_Aram_Casual.def"
+ },
+ {
+  "pair_index": 118,
+  "entity_type_id": 122,
+  "name": "*GameMode_Experiment_UltimateBravery*",
+  "path": "build://Levels/GameModes/Modes/GameMode_Experiment_UltimateBravery.def"
+ },
+ {
+  "pair_index": 119,
+  "entity_type_id": 123,
+  "name": "*GameMode_Experiment_OneForAll*",
+  "path": "build://Levels/GameModes/Modes/GameMode_Experiment_OneForAll.def"
+ },
+ {
+  "pair_index": 120,
+  "entity_type_id": 124,
+  "name": "*GameMode_5v5_OneForAll*",
+  "path": "build://Levels/GameModes/Modes/GameMode_5v5_OneForAll.def"
+ },
+ {
+  "pair_index": 121,
+  "entity_type_id": 125,
+  "name": "*GameMode_Experiment_HalcyonFold5v5*",
+  "path": "build://Levels/GameModes/Modes/GameMode_Experiment_HalcyonFold5v5.def"
+ },
+ {
+  "pair_index": 122,
+  "entity_type_id": 126,
+  "name": "*GameMode_Rumble_Casual*",
+  "path": "build://Levels/GameModes/Modes/GameMode_Rumble_Casual.def"
+ },
+ {
+  "pair_index": 123,
+  "entity_type_id": 127,
+  "name": "*GameMode_Blitz_Pure*",
+  "path": "build://Levels/GameModes/Modes/GameMode_Blitz_Pure.def"
+ },
+ {
+  "pair_index": 124,
+  "entity_type_id": 128,
+  "name": "*GameMode_Blitz_Revamp*",
+  "path": "build://Levels/GameModes/Modes/GameMode_Blitz_Revamp.def"
+ },
+ {
+  "pair_index": 125,
+  "entity_type_id": 129,
+  "name": "*GameMode_Blitz_Revamp_Private*",
+  "path": "build://Levels/GameModes/Modes/GameMode_Blitz_Revamp_Private.def"
+ },
+ {
+  "pair_index": 126,
+  "entity_type_id": 130,
+  "name": "*HalcyonFoldLevel_Base*",
+  "path": "build://Levels/Levels/HalcyonFoldLevel_Base.def"
+ },
+ {
+  "pair_index": 127,
+  "entity_type_id": 131,
+  "name": "*SovereignsRiseLevel_Base*",
+  "path": "build://Levels/Levels/SovereignsRiseLevel_Base.def"
+ },
+ {
+  "pair_index": 128,
+  "entity_type_id": 132,
+  "name": "*TestingGrounds_ARAL*",
+  "path": "build://Levels/Levels/TestingGrounds_ARAL.def"
+ },
+ {
+  "pair_index": 129,
+  "entity_type_id": 133,
+  "name": "*TestingGrounds_Horde*",
+  "path": "build://Levels/Levels/TestingGrounds_Horde.def"
+ },
+ {
+  "pair_index": 130,
+  "entity_type_id": 134,
+  "name": "*TestingGrounds_Blitz*",
+  "path": "build://Levels/Levels/TestingGrounds_Blitz.def"
+ },
+ {
+  "pair_index": 131,
+  "entity_type_id": 135,
+  "name": "*DesignTestingGrounds*",
+  "path": "build://Levels/Levels/DesignTestingGrounds.def"
+ },
+ {
+  "pair_index": 132,
+  "entity_type_id": 136,
+  "name": "*DesignTestingGrounds_5v5*",
+  "path": "build://Levels/Levels/DesignTestingGrounds_5v5.def"
+ },
+ {
+  "pair_index": 133,
+  "entity_type_id": 137,
+  "name": "*Experiment_LanceBall_Level*",
+  "path": "build://Levels/Levels/Experiment_LanceBall_Level.def"
+ },
+ {
+  "pair_index": 134,
+  "entity_type_id": 138,
+  "name": "*Experiment_Aram_Level*",
+  "path": "build://Levels/Levels/Experiment_Aram_Level.def"
+ },
+ {
+  "pair_index": 135,
+  "entity_type_id": 139,
+  "name": "*Experiment_HalcyonFold5v5_Level*",
+  "path": "build://Levels/Levels/Experiment_HalcyonFold5v5_Level.def"
+ },
+ {
+  "pair_index": 136,
+  "entity_type_id": 140,
+  "name": "*Blitz_Revamp_Level*",
+  "path": "build://Levels/Levels/Blitz_Revamp_Level.def"
+ },
+ {
+  "pair_index": 137,
+  "entity_type_id": 141,
+  "name": "*DesignTestingGroundsPO*",
+  "path": "build://Levels/Levels/DesignTestingGroundsPO.def"
+ },
+ {
+  "pair_index": 138,
+  "entity_type_id": 142,
+  "name": "*VideoCreationGrounds*",
+  "path": "build://Levels/Levels/VideoCreationGrounds.def"
+ },
+ {
+  "pair_index": 139,
+  "entity_type_id": 143,
+  "name": "*TestLevel*",
+  "path": "build://Levels/Levels/TestLevel.def"
+ },
+ {
+  "pair_index": 140,
+  "entity_type_id": 144,
+  "name": "*TutorialLevel1*",
+  "path": "build://Levels/Levels/TutorialLevel1.def"
+ },
+ {
+  "pair_index": 141,
+  "entity_type_id": 145,
+  "name": "*TutorialLevel1_Joystick*",
+  "path": "build://Levels/Levels/TutorialLevel1_Joystick.def"
+ },
+ {
+  "pair_index": 142,
+  "entity_type_id": 146,
+  "name": "*TutorialLevel2_Joystick*",
+  "path": "build://Levels/Levels/TutorialLevel2_Joystick.def"
+ },
+ {
+  "pair_index": 143,
+  "entity_type_id": 147,
+  "name": "*TutorialLevel2*",
+  "path": "build://Levels/Levels/TutorialLevel2.def"
+ },
+ {
+  "pair_index": 144,
+  "entity_type_id": 148,
+  "name": "*TutorialLevel5_5v5*",
+  "path": "build://Levels/Levels/TutorialLevel5_5v5.def"
+ },
+ {
+  "pair_index": 145,
+  "entity_type_id": 149,
+  "name": "*BrawlLevel*",
+  "path": "build://Levels/Levels/BrawlLevel.def"
+ },
+ {
+  "pair_index": 146,
+  "entity_type_id": 150,
+  "name": "*ArenaLevel*",
+  "path": "build://Levels/Levels/ArenaLevel.def"
+ },
+ {
+  "pair_index": 147,
+  "entity_type_id": 151,
+  "name": "*TestingGrounds_5v5*",
+  "path": "build://Levels/Levels/TestingGrounds_5v5.def"
+ },
+ {
+  "pair_index": 148,
+  "entity_type_id": 152,
+  "name": "*MapViewer_5v5*",
+  "path": "build://Levels/Levels/MapViewer_5v5.def"
+ },
+ {
+  "pair_index": 149,
+  "entity_type_id": 153,
+  "name": "*TestingGrounds_HF*",
+  "path": "build://Levels/Levels/TestingGrounds_HF.def"
+ },
+ {
+  "pair_index": 150,
+  "entity_type_id": 154,
+  "name": "*HalcyonFoldVisuals*",
+  "path": "build://Levels/Visuals/S005_Spring_Visuals.def"
+ },
+ {
+  "pair_index": 151,
+  "entity_type_id": 155,
+  "name": "*TestingGrounds_5v5_V2_Visuals*",
+  "path": "build://Levels/Visuals/F002_Visuals.def"
+ },
+ {
+  "pair_index": 152,
+  "entity_type_id": 156,
+  "name": "*TestingGrounds_5v5_V3_Visuals*",
+  "path": "build://Levels/Visuals/F003_Visuals.def"
+ },
+ {
+  "pair_index": 153,
+  "entity_type_id": 157,
+  "name": "*TestingGrounds_5v5_V3_Visuals_Stripped*",
+  "path": "build://Levels/Visuals/F003_Visuals_StrippedBU.def"
+ },
+ {
+  "pair_index": 154,
+  "entity_type_id": 158,
+  "name": "*TestingGrounds_5v5_MidLaneBarriers_Visuals*",
+  "path": "build://Levels/Visuals/F003_MidLaneBarriers.def"
+ },
+ {
+  "pair_index": 155,
+  "entity_type_id": 159,
+  "name": "*TestingGrounds_5v5_MidLaneBarriers_With_CenterBush_Visuals*",
+  "path": "build://Levels/Visuals/F003_MidLaneBarriers_W_CenterBush.def"
+ },
+ {
+  "pair_index": 156,
+  "entity_type_id": 160,
+  "name": "*TestingGrounds_5v5_MidLaneBarriers_With_CenterJungle_Visuals*",
+  "path": "build://Levels/Visuals/F003_MidLaneBarriers_W_CenterJungle.def"
+ },
+ {
+  "pair_index": 157,
+  "entity_type_id": 161,
+  "name": "*TestingGrounds_5v5_MidLaneBarriers_Visuals_Tutorial01*",
+  "path": "build://Levels/Visuals/F003_MidLaneBarriers_Tutorial01.def"
+ },
+ {
+  "pair_index": 158,
+  "entity_type_id": 162,
+  "name": "*TestingGrounds_5v5_MidLaneBarriers_Visuals_Tutorial02*",
+  "path": "build://Levels/Visuals/F003_MidLaneBarriers_Tutorial02.def"
+ },
+ {
+  "pair_index": 159,
+  "entity_type_id": 163,
+  "name": "*TestingGrounds_5v5_MidLaneBarriers_Visuals_Tutorial02_Koshka*",
+  "path": "build://Levels/Visuals/F003_MidLaneBarriers_Tutorial02_Koshka.def"
+ },
+ {
+  "pair_index": 160,
+  "entity_type_id": 164,
+  "name": "*MapViewer_5v5_Visuals*",
+  "path": "build://Levels/Visuals/MapViewer_5v5_Visuals.def"
+ },
+ {
+  "pair_index": 161,
+  "entity_type_id": 165,
+  "name": "*ARAL_VFX*",
+  "path": "build://Levels/Visuals/ARAL_VFX.def"
+ },
+ {
+  "pair_index": 162,
+  "entity_type_id": 166,
+  "name": "*ARAL_SpawnBlockers_VFX*",
+  "path": "build://Levels/Visuals/ARAL_SpawnBlockers_VFX.def"
+ },
+ {
+  "pair_index": 163,
+  "entity_type_id": 167,
+  "name": "*ARAM_SpawnBlockers_VFX*",
+  "path": "build://Levels/Visuals/ARAM_SpawnBlockers_VFX.def"
+ },
+ {
+  "pair_index": 164,
+  "entity_type_id": 168,
+  "name": "*TestingGrounds_Horde_Visuals*",
+  "path": "build://Levels/Visuals/TestingGrounds_Horde_Visuals.def"
+ },
+ {
+  "pair_index": 165,
+  "entity_type_id": 169,
+  "name": "*5v5_Tutorial_VFX*",
+  "path": "build://Levels/Visuals/5v5_Tutorial_VFX.def"
+ },
+ {
+  "pair_index": 166,
+  "entity_type_id": 170,
+  "name": "*5v5_Tutorial_VFX_2*",
+  "path": "build://Levels/Visuals/5v5_Tutorial_VFX_2.def"
+ },
+ {
+  "pair_index": 167,
+  "entity_type_id": 171,
+  "name": "*C001_BrawlPrototype*",
+  "path": "build://Levels/Visuals/C001_BrawlPrototype.def"
+ },
+ {
+  "pair_index": 168,
+  "entity_type_id": 172,
+  "name": "*D001_ArenaPrototype*",
+  "path": "build://Levels/Visuals/D001_ArenaPrototype.def"
+ },
+ {
+  "pair_index": 169,
+  "entity_type_id": 173,
+  "name": "*PracticeMode*",
+  "path": "build://Levels/GameplaySettings/PracticeMode.def"
+ },
+ {
+  "pair_index": 170,
+  "entity_type_id": 174,
+  "name": "*Standard_HF*",
+  "path": "build://Levels/GameplaySettings/Standard_HF.def"
+ },
+ {
+  "pair_index": 171,
+  "entity_type_id": 175,
+  "name": "*Blitz_3v3*",
+  "path": "build://Levels/GameplaySettings/Blitz_3v3.def"
+ },
+ {
+  "pair_index": 172,
+  "entity_type_id": 176,
+  "name": "*BattleRoyale_3v3*",
+  "path": "build://Levels/GameplaySettings/BattleRoyale_3v3.def"
+ },
+ {
+  "pair_index": 173,
+  "entity_type_id": 177,
+  "name": "*Tutorial01*",
+  "path": "build://Levels/GameplaySettings/Tutorial01.def"
+ },
+ {
+  "pair_index": 174,
+  "entity_type_id": 178,
+  "name": "*Tutorial01_Joystick*",
+  "path": "build://Levels/GameplaySettings/Tutorial01_Joystick.def"
+ },
+ {
+  "pair_index": 175,
+  "entity_type_id": 179,
+  "name": "*Tutorial02_Joystick*",
+  "path": "build://Levels/GameplaySettings/Tutorial02_Joystick.def"
+ },
+ {
+  "pair_index": 176,
+  "entity_type_id": 180,
+  "name": "*Tutorial02*",
+  "path": "build://Levels/GameplaySettings/Tutorial02.def"
+ },
+ {
+  "pair_index": 177,
+  "entity_type_id": 181,
+  "name": "*Tutorial05_5v5*",
+  "path": "build://Levels/GameplaySettings/Tutorial05_5v5.def"
+ },
+ {
+  "pair_index": 178,
+  "entity_type_id": 182,
+  "name": "*Horde*",
+  "path": "build://Levels/GameplaySettings/Horde.def"
+ },
+ {
+  "pair_index": 179,
+  "entity_type_id": 183,
+  "name": "*DesignTestingSettings*",
+  "path": "build://Levels/GameplaySettings/DesignTestingSettings.def"
+ },
+ {
+  "pair_index": 180,
+  "entity_type_id": 184,
+  "name": "*DesignTestingSettings_5v5*",
+  "path": "build://Levels/GameplaySettings/DesignTestingSettings_5v5.def"
+ },
+ {
+  "pair_index": 181,
+  "entity_type_id": 185,
+  "name": "*Standard_5v5*",
+  "path": "build://Levels/GameplaySettings/Standard_5v5.def"
+ },
+ {
+  "pair_index": 182,
+  "entity_type_id": 186,
+  "name": "*Practice_5v5*",
+  "path": "build://Levels/GameplaySettings/Practice_5v5.def"
+ },
+ {
+  "pair_index": 183,
+  "entity_type_id": 187,
+  "name": "*Standard_5v5_MinionSettings*",
+  "path": "build://Levels/GameplaySettings/Standard_5v5_MinionSettings.def"
+ },
+ {
+  "pair_index": 184,
+  "entity_type_id": 188,
+  "name": "*MapViewer_5v5_GameplaySettings*",
+  "path": "build://Levels/GameplaySettings/MapViewer_5v5_GameplaySettings.def"
+ },
+ {
+  "pair_index": 185,
+  "entity_type_id": 189,
+  "name": "*MapViewer_5v5_MinionSettings*",
+  "path": "build://Levels/GameplaySettings/MapViewer_5v5_MinionSettings.def"
+ },
+ {
+  "pair_index": 186,
+  "entity_type_id": 190,
+  "name": "*BrawlBeta*",
+  "path": "build://Levels/GameplaySettings/BrawlBeta.def"
+ },
+ {
+  "pair_index": 187,
+  "entity_type_id": 191,
+  "name": "*Experiment_LanceBall_Settings*",
+  "path": "build://Levels/GameplaySettings/Experiment_LanceBall_Settings.def"
+ },
+ {
+  "pair_index": 188,
+  "entity_type_id": 192,
+  "name": "*Experiment_Aram_Settings*",
+  "path": "build://Levels/GameplaySettings/Experiment_Aram_Settings.def"
+ },
+ {
+  "pair_index": 189,
+  "entity_type_id": 193,
+  "name": "*Experiment_OneForAll_Settings*",
+  "path": "build://Levels/GameplaySettings/Experiment_OneForAll_Settings.def"
+ },
+ {
+  "pair_index": 190,
+  "entity_type_id": 194,
+  "name": "*Experiment_HalcyonFold5v5_Settings*",
+  "path": "build://Levels/GameplaySettings/Experiment_HalcyonFold5v5_Settings.def"
+ },
+ {
+  "pair_index": 191,
+  "entity_type_id": 195,
+  "name": "*Blitz_3v3_Revamp*",
+  "path": "build://Levels/GameplaySettings/Blitz_3v3_Revamp.def"
+ },
+ {
+  "pair_index": 192,
+  "entity_type_id": 196,
+  "name": "*Standard_3v3_MinionSettings*",
+  "path": "build://Levels/LaneMinionSettings/Standard_3v3_MinionSettings.def"
+ },
+ {
+  "pair_index": 193,
+  "entity_type_id": 197,
+  "name": "*Blitz_3v3_MinionSettings*",
+  "path": "build://Levels/LaneMinionSettings/Blitz_3v3_MinionSettings.def"
+ },
+ {
+  "pair_index": 194,
+  "entity_type_id": 198,
+  "name": "*Blitz_3v3_Revamp_MinionSettings*",
+  "path": "build://Levels/LaneMinionSettings/Blitz_3v3_Revamp_MinionSettings.def"
+ },
+ {
+  "pair_index": 195,
+  "entity_type_id": 199,
+  "name": "*Tutorial05_5v5_MinionSettings*",
+  "path": "build://Levels/LaneMinionSettings/Tutorial05_5v5_MinionSettings.def"
+ },
+ {
+  "pair_index": 196,
+  "entity_type_id": 200,
+  "name": "*HF_5v5_MinionSettings*",
+  "path": "build://Levels/LaneMinionSettings/HF_5v5_MinionSettings.def"
+ },
+ {
+  "pair_index": 197,
+  "entity_type_id": 201,
+  "name": "*TestDummy*",
+  "path": "build://StaticEntities/TestDummy.def"
+ },
+ {
+  "pair_index": 198,
+  "entity_type_id": 202,
+  "name": "*MovingTarget*",
+  "path": "build://StaticEntities/MovingTarget.def"
+ },
+ {
+  "pair_index": 199,
+  "entity_type_id": 203,
+  "name": "*Kinetic_ProjectileSpammer*",
+  "path": "build://StaticEntities/Kinetic_ProjectileSpammer.def"
+ },
+ {
+  "pair_index": 200,
+  "entity_type_id": 204,
+  "name": "*Phinn_DoNothing*",
+  "path": "build://StaticEntities/Phinn_DoNothing.def"
+ },
+ {
+  "pair_index": 201,
+  "entity_type_id": 205,
+  "name": "*Tutorial01_Logic*",
+  "path": "build://StaticEntities/Tutorial01_Logic.def"
+ },
+ {
+  "pair_index": 202,
+  "entity_type_id": 206,
+  "name": "*Tutorial01_Logic_Joystick*",
+  "path": "build://StaticEntities/Tutorial01_Logic_Joystick.def"
+ },
+ {
+  "pair_index": 203,
+  "entity_type_id": 207,
+  "name": "*Tutorial02_Logic_Joystick*",
+  "path": "build://StaticEntities/Tutorial02_Logic_Joystick.def"
+ },
+ {
+  "pair_index": 204,
+  "entity_type_id": 208,
+  "name": "*Tutorial02_Logic*",
+  "path": "build://StaticEntities/Tutorial02_Logic.def"
+ },
+ {
+  "pair_index": 205,
+  "entity_type_id": 209,
+  "name": "*DesignTestingGrounds_VainNode*",
+  "path": "build://StaticEntities/DesignTestingGrounds_VainNode.def"
+ },
+ {
+  "pair_index": 206,
+  "entity_type_id": 210,
+  "name": "*BuffCampA*",
+  "path": "build://StaticEntities/SR/BuffCampA.def"
+ },
+ {
+  "pair_index": 207,
+  "entity_type_id": 211,
+  "name": "*BuffCampB*",
+  "path": "build://StaticEntities/SR/BuffCampB.def"
+ },
+ {
+  "pair_index": 208,
+  "entity_type_id": 212,
+  "name": "*NeutralCampA*",
+  "path": "build://StaticEntities/SR/NeutralCampA.def"
+ },
+ {
+  "pair_index": 209,
+  "entity_type_id": 213,
+  "name": "*NeutralCampB*",
+  "path": "build://StaticEntities/SR/NeutralCampB.def"
+ },
+ {
+  "pair_index": 210,
+  "entity_type_id": 214,
+  "name": "*NeutralCampC*",
+  "path": "build://StaticEntities/SR/NeutralCampC.def"
+ },
+ {
+  "pair_index": 211,
+  "entity_type_id": 215,
+  "name": "*NeutralCampD*",
+  "path": "build://StaticEntities/SR/NeutralCampD.def"
+ },
+ {
+  "pair_index": 212,
+  "entity_type_id": 216,
+  "name": "*TopLaneVainNode_Left*",
+  "path": "build://StaticEntities/SR/TopLaneVainNode_Left.def"
+ },
+ {
+  "pair_index": 213,
+  "entity_type_id": 217,
+  "name": "*MidLaneVainNode_Left*",
+  "path": "build://StaticEntities/SR/MidLaneVainNode_Left.def"
+ },
+ {
+  "pair_index": 214,
+  "entity_type_id": 218,
+  "name": "*BotLaneVainNode_Left*",
+  "path": "build://StaticEntities/SR/BotLaneVainNode_Left.def"
+ },
+ {
+  "pair_index": 215,
+  "entity_type_id": 219,
+  "name": "*TopLaneVainNode_Right*",
+  "path": "build://StaticEntities/SR/TopLaneVainNode_Right.def"
+ },
+ {
+  "pair_index": 216,
+  "entity_type_id": 220,
+  "name": "*MidLaneVainNode_Right*",
+  "path": "build://StaticEntities/SR/MidLaneVainNode_Right.def"
+ },
+ {
+  "pair_index": 217,
+  "entity_type_id": 221,
+  "name": "*BotLaneVainNode_Right*",
+  "path": "build://StaticEntities/SR/BotLaneVainNode_Right.def"
+ },
+ {
+  "pair_index": 218,
+  "entity_type_id": 222,
+  "name": "*RiverShop*",
+  "path": "build://StaticEntities/SR/RiverShop.def"
+ },
+ {
+  "pair_index": 219,
+  "entity_type_id": 223,
+  "name": "*BossCamp_BotLeft*",
+  "path": "build://StaticEntities/SR/BossCamp_BotLeft.def"
+ },
+ {
+  "pair_index": 220,
+  "entity_type_id": 224,
+  "name": "*BossCamp_TopRight*",
+  "path": "build://StaticEntities/SR/BossCamp_TopRight.def"
+ },
+ {
+  "pair_index": 221,
+  "entity_type_id": 225,
+  "name": "*LaneMinionSpawnPoint*",
+  "path": "build://StaticEntities/SR/LaneMinionSpawnPoint.def"
+ },
+ {
+  "pair_index": 222,
+  "entity_type_id": 226,
+  "name": "*HF_CenterBottom*",
+  "path": "build://StaticEntities/HF/HF_CenterBottom.def"
+ },
+ {
+  "pair_index": 223,
+  "entity_type_id": 227,
+  "name": "*HF_GoldMinerSpawnPoint*",
+  "path": "build://StaticEntities/HF/HF_GoldMinerSpawnPoint.def"
+ },
+ {
+  "pair_index": 224,
+  "entity_type_id": 228,
+  "name": "*HF_CenterKraken*",
+  "path": "build://StaticEntities/HF/HF_CenterKraken.def"
+ },
+ {
+  "pair_index": 225,
+  "entity_type_id": 229,
+  "name": "*HF_LCampA*",
+  "path": "build://StaticEntities/HF/HF_LCampA.def"
+ },
+ {
+  "pair_index": 226,
+  "entity_type_id": 230,
+  "name": "*HF_LCampB*",
+  "path": "build://StaticEntities/HF/HF_LCampB.def"
+ },
+ {
+  "pair_index": 227,
+  "entity_type_id": 231,
+  "name": "*HF_LCampC*",
+  "path": "build://StaticEntities/HF/HF_LCampC.def"
+ },
+ {
+  "pair_index": 228,
+  "entity_type_id": 232,
+  "name": "*HF_LCampD*",
+  "path": "build://StaticEntities/HF/HF_LCampD.def"
+ },
+ {
+  "pair_index": 229,
+  "entity_type_id": 233,
+  "name": "*HF_LCrystalMine*",
+  "path": "build://StaticEntities/HF/HF_LCrystalMine.def"
+ },
+ {
+  "pair_index": 230,
+  "entity_type_id": 234,
+  "name": "*HF_RCampA*",
+  "path": "build://StaticEntities/HF/HF_RCampA.def"
+ },
+ {
+  "pair_index": 231,
+  "entity_type_id": 235,
+  "name": "*HF_RCampB*",
+  "path": "build://StaticEntities/HF/HF_RCampB.def"
+ },
+ {
+  "pair_index": 232,
+  "entity_type_id": 236,
+  "name": "*HF_RCampC*",
+  "path": "build://StaticEntities/HF/HF_RCampC.def"
+ },
+ {
+  "pair_index": 233,
+  "entity_type_id": 237,
+  "name": "*HF_RCampD*",
+  "path": "build://StaticEntities/HF/HF_RCampD.def"
+ },
+ {
+  "pair_index": 234,
+  "entity_type_id": 238,
+  "name": "*HF_RCrystalMine*",
+  "path": "build://StaticEntities/HF/HF_RCrystalMine.def"
+ },
+ {
+  "pair_index": 235,
+  "entity_type_id": 239,
+  "name": "*HF_LaneMinionSpawnPoint*",
+  "path": "build://StaticEntities/HF/HF_LaneMinionSpawnPoint.def"
+ },
+ {
+  "pair_index": 236,
+  "entity_type_id": 240,
+  "name": "*Hero000*",
+  "path": "build://Characters/Hero000/Hero000.def"
+ },
+ {
+  "pair_index": 237,
+  "entity_type_id": 241,
+  "name": "*Hero000_Summon*",
+  "path": "build://Characters/Hero000/Hero000_Summon.def"
+ },
+ {
+  "pair_index": 238,
+  "entity_type_id": 242,
+  "name": "*Catherine*",
+  "path": "build://Characters/Catherine/Catherine.def"
+ },
+ {
+  "pair_index": 239,
+  "entity_type_id": 243,
+  "name": "*Ringo*",
+  "path": "build://Characters/Ringo/Ringo.def"
+ },
+ {
+  "pair_index": 240,
+  "entity_type_id": 244,
+  "name": "*Adagio*",
+  "path": "build://Characters/Adagio/Adagio.def"
+ },
+ {
+  "pair_index": 241,
+  "entity_type_id": 245,
+  "name": "*Koshka*",
+  "path": "build://Characters/Koshka/Koshka.def"
+ },
+ {
+  "pair_index": 242,
+  "entity_type_id": 246,
+  "name": "*Petal*",
+  "path": "build://Characters/Petal/Petal.def"
+ },
+ {
+  "pair_index": 243,
+  "entity_type_id": 247,
+  "name": "*PetalMinion*",
+  "path": "build://Characters/Petal/PetalMinion.def"
+ },
+ {
+  "pair_index": 244,
+  "entity_type_id": 248,
+  "name": "*PetalSeed*",
+  "path": "build://Characters/Petal/PetalSeed.def"
+ },
+ {
+  "pair_index": 245,
+  "entity_type_id": 249,
+  "name": "*Glaive*",
+  "path": "build://Characters/Glaive/Glaive.def"
+ },
+ {
+  "pair_index": 246,
+  "entity_type_id": 250,
+  "name": "*SAW*",
+  "path": "build://Characters/SAW/SAW.def"
+ },
+ {
+  "pair_index": 247,
+  "entity_type_id": 251,
+  "name": "*Boombox*",
+  "path": "build://Characters/Boombox/Boombox.def"
+ },
+ {
+  "pair_index": 248,
+  "entity_type_id": 252,
+  "name": "*Ball*",
+  "path": "build://Characters/Ball/Ball.def"
+ },
+ {
+  "pair_index": 249,
+  "entity_type_id": 253,
+  "name": "*Joule*",
+  "path": "build://Characters/Joule/Joule.def"
+ },
+ {
+  "pair_index": 250,
+  "entity_type_id": 254,
+  "name": "*Hero009*",
+  "path": "build://Characters/Hero009/Krul.def"
+ },
+ {
+  "pair_index": 251,
+  "entity_type_id": 255,
+  "name": "*Hero010*",
+  "path": "build://Characters/Hero010/Skaarf.def"
+ },
+ {
+  "pair_index": 252,
+  "entity_type_id": 256,
+  "name": "*Sayoc*",
+  "path": "build://Characters/Hero011/Taka.def"
+ },
+ {
+  "pair_index": 253,
+  "entity_type_id": 257,
+  "name": "*Ardan*",
+  "path": "build://Characters/Hero012/Ardan.def"
+ },
+ {
+  "pair_index": 254,
+  "entity_type_id": 258,
+  "name": "*Vox*",
+  "path": "build://Characters/Hero013/Vox.def"
+ },
+ {
+  "pair_index": 255,
+  "entity_type_id": 259,
+  "name": "*Fortress*",
+  "path": "build://Characters/Hero015/Fortress.def"
+ },
+ {
+  "pair_index": 256,
+  "entity_type_id": 260,
+  "name": "*Hero016*",
+  "path": "build://Characters/Hero016/Rona.def"
+ },
+ {
+  "pair_index": 257,
+  "entity_type_id": 261,
+  "name": "*Baron*",
+  "path": "build://Characters/Hero019/Baron.def"
+ },
+ {
+  "pair_index": 258,
+  "entity_type_id": 262,
+  "name": "*Baron_A_Warning*",
+  "path": "build://Characters/Hero019/Baron_A_Warning.def"
+ },
+ {
+  "pair_index": 259,
+  "entity_type_id": 263,
+  "name": "*Baron_A_Warning_Talent*",
+  "path": "build://Characters/Hero019/Baron_A_Warning_Talent.def"
+ },
+ {
+  "pair_index": 260,
+  "entity_type_id": 264,
+  "name": "*Baron_C_Warning*",
+  "path": "build://Characters/Hero019/Baron_C_Warning.def"
+ },
+ {
+  "pair_index": 261,
+  "entity_type_id": 265,
+  "name": "*Skye*",
+  "path": "build://Characters/Skye/Skye.def"
+ },
+ {
+  "pair_index": 262,
+  "entity_type_id": 266,
+  "name": "*Reim*",
+  "path": "build://Characters/Hero017/Reim.def"
+ },
+ {
+  "pair_index": 263,
+  "entity_type_id": 267,
+  "name": "*Kestrel*",
+  "path": "build://Characters/Hero023/Kestrel.def"
+ },
+ {
+  "pair_index": 264,
+  "entity_type_id": 268,
+  "name": "*Alpha*",
+  "path": "build://Characters/Hero024/Alpha.def"
+ },
+ {
+  "pair_index": 265,
+  "entity_type_id": 269,
+  "name": "*Lyra*",
+  "path": "build://Characters/Hero025/Lyra.def"
+ },
+ {
+  "pair_index": 266,
+  "entity_type_id": 270,
+  "name": "*Lyra_Portal*",
+  "path": "build://Characters/Hero025/Lyra_Portal.def"
+ },
+ {
+  "pair_index": 267,
+  "entity_type_id": 271,
+  "name": "*Lyra_SpiritFlame*",
+  "path": "build://Characters/Hero025/Lyra_SpiritFlame.def"
+ },
+ {
+  "pair_index": 268,
+  "entity_type_id": 272,
+  "name": "*Lyra_Bulwark*",
+  "path": "build://Characters/Hero025/Lyra_Bulwark.def"
+ },
+ {
+  "pair_index": 269,
+  "entity_type_id": 273,
+  "name": "*Idris*",
+  "path": "build://Characters/Hero030/Idris.def"
+ },
+ {
+  "pair_index": 270,
+  "entity_type_id": 274,
+  "name": "*Ozo*",
+  "path": "build://Characters/Hero027/Ozo.def"
+ },
+ {
+  "pair_index": 271,
+  "entity_type_id": 275,
+  "name": "*Lance*",
+  "path": "build://Characters/Hero028/Lance.def"
+ },
+ {
+  "pair_index": 272,
+  "entity_type_id": 276,
+  "name": "*Samuel*",
+  "path": "build://Characters/Hero029/Samuel.def"
+ },
+ {
+  "pair_index": 273,
+  "entity_type_id": 277,
+  "name": "*Samuel_NightmareShotWarningIndicator*",
+  "path": "build://Characters/Hero029/Samuel_NightmareShotWarningIndicator.def"
+ },
+ {
+  "pair_index": 274,
+  "entity_type_id": 278,
+  "name": "*Samuel_DarkField*",
+  "path": "build://Characters/Hero029/Samuel_DarkField.def"
+ },
+ {
+  "pair_index": 275,
+  "entity_type_id": 279,
+  "name": "*Phinn*",
+  "path": "build://Characters/Hero020/Phinn.def"
+ },
+ {
+  "pair_index": 276,
+  "entity_type_id": 280,
+  "name": "*Blackfeather*",
+  "path": "build://Characters/Hero021/Blackfeather.def"
+ },
+ {
+  "pair_index": 277,
+  "entity_type_id": 281,
+  "name": "*Malene*",
+  "path": "build://Characters/Malene/Malene.def"
+ },
+ {
+  "pair_index": 278,
+  "entity_type_id": 282,
+  "name": "*Malene_Light*",
+  "path": "build://Characters/Malene/Malene_Light.def"
+ },
+ {
+  "pair_index": 279,
+  "entity_type_id": 283,
+  "name": "*Malene_ShadowBurst*",
+  "path": "build://Characters/Malene/Malene_ShadowBurst.def"
+ },
+ {
+  "pair_index": 280,
+  "entity_type_id": 284,
+  "name": "*FortressMinion*",
+  "path": "build://Characters/Hero015/FortressMinion.def"
+ },
+ {
+  "pair_index": 281,
+  "entity_type_id": 285,
+  "name": "*Celeste*",
+  "path": "build://Characters/Hero014/Celeste.def"
+ },
+ {
+  "pair_index": 282,
+  "entity_type_id": 286,
+  "name": "*Tutorial_RangedMinion*",
+  "path": "build://Characters/Minion/Tutorial_RangedMinion.def"
+ },
+ {
+  "pair_index": 283,
+  "entity_type_id": 287,
+  "name": "*RangedMinion*",
+  "path": "build://Characters/Minion/RangedMinion.def"
+ },
+ {
+  "pair_index": 284,
+  "entity_type_id": 288,
+  "name": "*LeadMinion*",
+  "path": "build://Characters/LeadMinion/LeadMinion.def"
+ },
+ {
+  "pair_index": 285,
+  "entity_type_id": 289,
+  "name": "*TankMinion*",
+  "path": "build://Characters/Minion/TankMinion.def"
+ },
+ {
+  "pair_index": 286,
+  "entity_type_id": 290,
+  "name": "*Tutorial_TankMinion*",
+  "path": "build://Characters/Minion/Tutorial_TankMinion.def"
+ },
+ {
+  "pair_index": 287,
+  "entity_type_id": 291,
+  "name": "*VainCrystal_Base_3v3*",
+  "path": "build://Characters/VainHome/VainCrystal_Base_3v3.def"
+ },
+ {
+  "pair_index": 288,
+  "entity_type_id": 292,
+  "name": "*VainCrystal_Home_3v3*",
+  "path": "build://Characters/VainHome/VainCrystal_Home_3v3.def"
+ },
+ {
+  "pair_index": 289,
+  "entity_type_id": 293,
+  "name": "*VainCrystal_Away_3v3*",
+  "path": "build://Characters/VainAway/VainCrystal_Away_3v3.def"
+ },
+ {
+  "pair_index": 290,
+  "entity_type_id": 294,
+  "name": "*VainCrystal_Base_5v5*",
+  "path": "build://Characters/VainHome/VainCrystal_Base_5v5.def"
+ },
+ {
+  "pair_index": 291,
+  "entity_type_id": 295,
+  "name": "*VainCrystal_Home_5v5*",
+  "path": "build://Characters/VainHome/VainCrystal_Home_5v5.def"
+ },
+ {
+  "pair_index": 292,
+  "entity_type_id": 296,
+  "name": "*VainCrystal_Away_5v5*",
+  "path": "build://Characters/VainAway/VainCrystal_Away_5v5.def"
+ },
+ {
+  "pair_index": 293,
+  "entity_type_id": 297,
+  "name": "*VainNode*",
+  "path": "build://Characters/VainNodeHome/VainNode.def"
+ },
+ {
+  "pair_index": 294,
+  "entity_type_id": 298,
+  "name": "*VisionBeacon*",
+  "path": "build://Structures/VisionBeacon/VisionBeacon.def"
+ },
+ {
+  "pair_index": 295,
+  "entity_type_id": 299,
+  "name": "*OuterTurret*",
+  "path": "build://Characters/Turret/OuterTurret.def"
+ },
+ {
+  "pair_index": 296,
+  "entity_type_id": 300,
+  "name": "*Turret*",
+  "path": "build://Characters/Turret/Turret.def"
+ },
+ {
+  "pair_index": 297,
+  "entity_type_id": 301,
+  "name": "*VainTurret*",
+  "path": "build://Characters/Turret/VainTurret.def"
+ },
+ {
+  "pair_index": 298,
+  "entity_type_id": 302,
+  "name": "*DisabledTurret*",
+  "path": "build://Characters/Turret/DisabledTurret.def"
+ },
+ {
+  "pair_index": 299,
+  "entity_type_id": 303,
+  "name": "*Neutral_JungleMinion_DefaultBig*",
+  "path": "build://Characters/JungleMinion/Neutral_JungleMinion_DefaultBig.def"
+ },
+ {
+  "pair_index": 300,
+  "entity_type_id": 304,
+  "name": "*JungleMinion_TreeEnt*",
+  "path": "build://Characters/JungleHeal/JungleMinion_TreeEnt.def"
+ },
+ {
+  "pair_index": 301,
+  "entity_type_id": 305,
+  "name": "*JungleMinion_TreeEnt_BT*",
+  "path": "build://Characters/JungleHeal/JungleMinion_TreeEnt_BT.def"
+ },
+ {
+  "pair_index": 302,
+  "entity_type_id": 306,
+  "name": "*JungleMinion_ElderTreeEnt*",
+  "path": "build://Characters/JungleHeal/JungleMinion_ElderTreeEnt.def"
+ },
+ {
+  "pair_index": 303,
+  "entity_type_id": 307,
+  "name": "*JungleMinion_TreeEnt_RootField*",
+  "path": "build://Characters/JungleHeal/JungleMinion_TreeEnt_RootField.def"
+ },
+ {
+  "pair_index": 304,
+  "entity_type_id": 308,
+  "name": "*Neutral_JungleMinion_DefaultSmall*",
+  "path": "build://Characters/JungleMinion/Neutral_JungleMinion_DefaultSmall.def"
+ },
+ {
+  "pair_index": 305,
+  "entity_type_id": 309,
+  "name": "*JungleMinion_GoldMiner*",
+  "path": "build://Characters/JungleMinion/JungleMinion_GoldMiner.def"
+ },
+ {
+  "pair_index": 306,
+  "entity_type_id": 310,
+  "name": "*JungleMinion_CrystalMiner*",
+  "path": "build://Characters/JungleMinion/JungleMinion_CrystalMiner.def"
+ },
+ {
+  "pair_index": 307,
+  "entity_type_id": 311,
+  "name": "*JungleMinion_Blitz_MiddleSentry*",
+  "path": "build://Characters/JungleMinion/JungleMinion_Blitz_MiddleSentry.def"
+ },
+ {
+  "pair_index": 308,
+  "entity_type_id": 312,
+  "name": "*JungleMinion_BlitzRevamp_MiddleSentry*",
+  "path": "build://Characters/JungleMinion/JungleMinion_BlitzRevamp_MiddleSentry.def"
+ },
+ {
+  "pair_index": 309,
+  "entity_type_id": 313,
+  "name": "*JungleMinion_Blitz_AllySentry*",
+  "path": "build://Characters/JungleMinion/JungleMinion_Blitz_AllySentry.def"
+ },
+ {
+  "pair_index": 310,
+  "entity_type_id": 314,
+  "name": "*Neutral_JungleMinion_Store*",
+  "path": "build://Characters/Store/Neutral_JungleMinion_Store.def"
+ },
+ {
+  "pair_index": 311,
+  "entity_type_id": 315,
+  "name": "*Neutral_JungleMinion_StoreCenter*",
+  "path": "build://Characters/Store/Neutral_JungleMinion_StoreCenter.def"
+ },
+ {
+  "pair_index": 312,
+  "entity_type_id": 316,
+  "name": "*Neutral_JungleMinion_StoreCenter_Blitz*",
+  "path": "build://Characters/Store/Neutral_JungleMinion_StoreCenter_Blitz.def"
+ },
+ {
+  "pair_index": 313,
+  "entity_type_id": 317,
+  "name": "*Neutral_JungleMinion_TestDummy*",
+  "path": "build://Characters/JungleMinion/Neutral_JungleMinion_TestDummy.def"
+ },
+ {
+  "pair_index": 314,
+  "entity_type_id": 318,
+  "name": "*Neutral_LaneMinion_TestDummy*",
+  "path": "build://Characters/JungleMinion/Neutral_LaneMinion_TestDummy.def"
+ },
+ {
+  "pair_index": 315,
+  "entity_type_id": 319,
+  "name": "*Neutral_JungleMinion_Tutorial01*",
+  "path": "build://Characters/JungleMinion/Neutral_JungleMinion_Tutorial01.def"
+ },
+ {
+  "pair_index": 316,
+  "entity_type_id": 320,
+  "name": "*Kraken_Jungle*",
+  "path": "build://Characters/Kraken/Kraken_Jungle.def"
+ },
+ {
+  "pair_index": 317,
+  "entity_type_id": 321,
+  "name": "*Kraken_Captured*",
+  "path": "build://Characters/Kraken/Kraken_Captured.def"
+ },
+ {
+  "pair_index": 318,
+  "entity_type_id": 322,
+  "name": "*Kraken_5v5*",
+  "path": "build://Characters/Kraken/Kraken_5v5.def"
+ },
+ {
+  "pair_index": 319,
+  "entity_type_id": 323,
+  "name": "*5v5_HealingTreant*",
+  "path": "build://Characters/JungleMinion/5v5Camps/5v5_HealingTreant.def"
+ },
+ {
+  "pair_index": 320,
+  "entity_type_id": 324,
+  "name": "*5v5_GoldTreant*",
+  "path": "build://Characters/JungleMinion/5v5Camps/5v5_GoldTreant.def"
+ },
+ {
+  "pair_index": 321,
+  "entity_type_id": 325,
+  "name": "*5v5_WeaponTreant*",
+  "path": "build://Characters/JungleMinion/5v5Camps/5v5_WeaponTreant.def"
+ },
+ {
+  "pair_index": 322,
+  "entity_type_id": 326,
+  "name": "*5v5_CrystalTreant*",
+  "path": "build://Characters/JungleMinion/5v5Camps/5v5_CrystalTreant.def"
+ },
+ {
+  "pair_index": 323,
+  "entity_type_id": 327,
+  "name": "*5v5_BigBear*",
+  "path": "build://Characters/JungleMinion/5v5Camps/5v5_BigBear.def"
+ },
+ {
+  "pair_index": 324,
+  "entity_type_id": 328,
+  "name": "*5v5_SmallBear*",
+  "path": "build://Characters/JungleMinion/5v5Camps/5v5_SmallBear.def"
+ },
+ {
+  "pair_index": 325,
+  "entity_type_id": 329,
+  "name": "*5v5_BaseShop*",
+  "path": "build://Characters/Store/5v5_BaseShop.def"
+ },
+ {
+  "pair_index": 326,
+  "entity_type_id": 330,
+  "name": "*5v5_RiverShop*",
+  "path": "build://Characters/Store/5v5_RiverShop.def"
+ },
+ {
+  "pair_index": 327,
+  "entity_type_id": 331,
+  "name": "*5v5_Ghostwing*",
+  "path": "build://Characters/JungleMinion/5v5Camps/5v5_Ghostwing.def"
+ },
+ {
+  "pair_index": 328,
+  "entity_type_id": 332,
+  "name": "*5v5_Blackclaw_Uncaptured*",
+  "path": "build://Characters/JungleMinion/5v5Camps/5v5_Blackclaw_Uncaptured.def"
+ },
+ {
+  "pair_index": 329,
+  "entity_type_id": 333,
+  "name": "*5v5_Blackclaw_Captured*",
+  "path": "build://Characters/JungleMinion/5v5Camps/5v5_Blackclaw_Captured.def"
+ },
+ {
+  "pair_index": 330,
+  "entity_type_id": 334,
+  "name": "*5v5_BossMarker*",
+  "path": "build://Characters/JungleMinion/5v5Camps/5v5_BossMarker.def"
+ },
+ {
+  "pair_index": 331,
+  "entity_type_id": 335,
+  "name": "*5v5_Minion_Range*",
+  "path": "build://Characters/Minion/5v5Minions/5v5_Minion_Range.def"
+ },
+ {
+  "pair_index": 332,
+  "entity_type_id": 336,
+  "name": "*5v5_Minion_Melee*",
+  "path": "build://Characters/Minion/5v5Minions/5v5_Minion_Melee.def"
+ },
+ {
+  "pair_index": 333,
+  "entity_type_id": 337,
+  "name": "*5v5_Minion_Siege*",
+  "path": "build://Characters/Minion/5v5Minions/5v5_Minion_Siege.def"
+ },
+ {
+  "pair_index": 334,
+  "entity_type_id": 338,
+  "name": "*5v5_Minion_Captain*",
+  "path": "build://Characters/Minion/5v5Minions/5v5_Minion_Captain.def"
+ },
+ {
+  "pair_index": 335,
+  "entity_type_id": 339,
+  "name": "*Turret5v5*",
+  "path": "build://Characters/Turret/5v5Turrets/Turret5v5.def"
+ },
+ {
+  "pair_index": 336,
+  "entity_type_id": 340,
+  "name": "*OuterTurret5v5*",
+  "path": "build://Characters/Turret/5v5Turrets/OuterTurret5v5.def"
+ },
+ {
+  "pair_index": 337,
+  "entity_type_id": 341,
+  "name": "*ArmoryTurret5v5*",
+  "path": "build://Characters/Turret/5v5Turrets/ArmoryTurret5v5.def"
+ },
+ {
+  "pair_index": 338,
+  "entity_type_id": 342,
+  "name": "*Turret5v5_Disabled*",
+  "path": "build://Characters/Turret/5v5Turrets/Turret5v5_Disabled.def"
+ },
+ {
+  "pair_index": 339,
+  "entity_type_id": 343,
+  "name": "*GenericLocator*",
+  "path": "build://Characters/GameObjectives/GenericLocator.def"
+ },
+ {
+  "pair_index": 340,
+  "entity_type_id": 344,
+  "name": "*GenericLocatorHealth*",
+  "path": "build://Characters/GameObjectives/GenericLocatorHealth.def"
+ },
+ {
+  "pair_index": 341,
+  "entity_type_id": 345,
+  "name": "*GenericCamp_Kraken_Neutral*",
+  "path": "build://Characters/GameObjectives/GenericCamp_Kraken_Neutral.def"
+ },
+ {
+  "pair_index": 342,
+  "entity_type_id": 346,
+  "name": "*GenericCamp_Kraken_Hostile*",
+  "path": "build://Characters/GameObjectives/GenericCamp_Kraken_Hostile.def"
+ },
+ {
+  "pair_index": 343,
+  "entity_type_id": 347,
+  "name": "*GenericCamp_Flag_Neutral*",
+  "path": "build://Characters/GameObjectives/GenericCamp_Flag_Neutral.def"
+ },
+ {
+  "pair_index": 344,
+  "entity_type_id": 348,
+  "name": "*GenericCamp_Flag_Hostile*",
+  "path": "build://Characters/GameObjectives/GenericCamp_Flag_Hostile.def"
+ },
+ {
+  "pair_index": 345,
+  "entity_type_id": 349,
+  "name": "*MinimapIconActor_SpawnCamp*",
+  "path": "build://Characters/GameObjectives/MinimapIconActor_SpawnCamp.def"
+ },
+ {
+  "pair_index": 346,
+  "entity_type_id": 350,
+  "name": "*MinimapIconActor_BuffCamp*",
+  "path": "build://Characters/GameObjectives/MinimapIconActor_BuffCamp.def"
+ },
+ {
+  "pair_index": 347,
+  "entity_type_id": 351,
+  "name": "*MinimapIconActor_Blackclaw*",
+  "path": "build://Characters/GameObjectives/MinimapIconActor_Blackclaw.def"
+ },
+ {
+  "pair_index": 348,
+  "entity_type_id": 352,
+  "name": "*MinimapIconActor_Ghostwing*",
+  "path": "build://Characters/GameObjectives/MinimapIconActor_Ghostwing.def"
+ },
+ {
+  "pair_index": 349,
+  "entity_type_id": 353,
+  "name": "*MinimapIconActor_Kraken*",
+  "path": "build://Characters/GameObjectives/MinimapIconActor_Kraken.def"
+ },
+ {
+  "pair_index": 350,
+  "entity_type_id": 354,
+  "name": "*MinimapIconActor_GoldMiner*",
+  "path": "build://Characters/GameObjectives/MinimapIconActor_GoldMiner.def"
+ },
+ {
+  "pair_index": 351,
+  "entity_type_id": 355,
+  "name": "*CapturePoint_5v5_Center*",
+  "path": "build://Characters/GameObjectives/CapturePoint_5v5_Center.def"
+ },
+ {
+  "pair_index": 352,
+  "entity_type_id": 356,
+  "name": "*VainCrystal_LightWall*",
+  "path": "build://Characters/GameObjectives/VainCrystal_LightWall.def"
+ },
+ {
+  "pair_index": 353,
+  "entity_type_id": 357,
+  "name": "*HF_Treant*",
+  "path": "build://Characters/JungleMinion/HFCamps/HF_Treant.def"
+ },
+ {
+  "pair_index": 354,
+  "entity_type_id": 358,
+  "name": "*HF_ElderTreant*",
+  "path": "build://Characters/JungleMinion/HFCamps/HF_ElderTreant.def"
+ },
+ {
+  "pair_index": 355,
+  "entity_type_id": 359,
+  "name": "*HF_BigBear*",
+  "path": "build://Characters/JungleMinion/HFCamps/HF_BigBear.def"
+ },
+ {
+  "pair_index": 356,
+  "entity_type_id": 360,
+  "name": "*HF_SmallBear*",
+  "path": "build://Characters/JungleMinion/HFCamps/HF_SmallBear.def"
+ },
+ {
+  "pair_index": 357,
+  "entity_type_id": 361,
+  "name": "*HF_CrystalMiner*",
+  "path": "build://Characters/JungleMinion/HFCamps/HF_CrystalMiner.def"
+ },
+ {
+  "pair_index": 358,
+  "entity_type_id": 362,
+  "name": "*HF_GoldMiner*",
+  "path": "build://Characters/JungleMinion/HFCamps/HF_GoldMiner.def"
+ },
+ {
+  "pair_index": 359,
+  "entity_type_id": 363,
+  "name": "*HF_Kraken_Jungle*",
+  "path": "build://Characters/JungleMinion/HFCamps/HF_Kraken_Jungle.def"
+ },
+ {
+  "pair_index": 360,
+  "entity_type_id": 364,
+  "name": "*HF_Kraken_Captured*",
+  "path": "build://Characters/JungleMinion/HFCamps/HF_Kraken_Captured.def"
+ },
+ {
+  "pair_index": 361,
+  "entity_type_id": 365,
+  "name": "*HF_Minion_Range*",
+  "path": "build://Characters/Minion/HFMinions/HF_Minion_Range.def"
+ },
+ {
+  "pair_index": 362,
+  "entity_type_id": 366,
+  "name": "*HF_Minion_Melee*",
+  "path": "build://Characters/Minion/HFMinions/HF_Minion_Melee.def"
+ },
+ {
+  "pair_index": 363,
+  "entity_type_id": 367,
+  "name": "*HF_Minion_Siege*",
+  "path": "build://Characters/Minion/HFMinions/HF_Minion_Siege.def"
+ },
+ {
+  "pair_index": 364,
+  "entity_type_id": 368,
+  "name": "*HF_Minion_Captain*",
+  "path": "build://Characters/Minion/HFMinions/HF_Minion_Captain.def"
+ },
+ {
+  "pair_index": 365,
+  "entity_type_id": 369,
+  "name": "*HF_BaseTurret*",
+  "path": "build://Characters/Turret/HFTurrets/HF_BaseTurret.def"
+ },
+ {
+  "pair_index": 366,
+  "entity_type_id": 370,
+  "name": "*HF_MiddleTurret*",
+  "path": "build://Characters/Turret/HFTurrets/HF_MiddleTurret.def"
+ },
+ {
+  "pair_index": 367,
+  "entity_type_id": 371,
+  "name": "*HF_OuterTurret*",
+  "path": "build://Characters/Turret/HFTurrets/HF_OuterTurret.def"
+ },
+ {
+  "pair_index": 368,
+  "entity_type_id": 372,
+  "name": "*HF_VainTurret*",
+  "path": "build://Characters/Turret/HFTurrets/HF_VainTurret.def"
+ },
+ {
+  "pair_index": 369,
+  "entity_type_id": 373,
+  "name": "*TreasureChest*",
+  "path": "build://Characters/Horde/TreasureChest.def"
+ },
+ {
+  "pair_index": 370,
+  "entity_type_id": 374,
+  "name": "*JoulePreTarget*",
+  "path": "build://Characters/Joule/JoulePreTarget.def"
+ },
+ {
+  "pair_index": 371,
+  "entity_type_id": 375,
+  "name": "*SkaarfGoopPool*",
+  "path": "build://Characters/Hero010/SkaarfGoopPool.def"
+ },
+ {
+  "pair_index": 372,
+  "entity_type_id": 376,
+  "name": "*TutorialDirectionIndicator*",
+  "path": "build://Characters/Tutorial/TutorialDirectionIndicator.def"
+ },
+ {
+  "pair_index": 373,
+  "entity_type_id": 377,
+  "name": "*ArdanArena*",
+  "path": "build://Characters/Hero012/ArdanArena.def"
+ },
+ {
+  "pair_index": 374,
+  "entity_type_id": 378,
+  "name": "*ArdanArenaWarningIndicator*",
+  "path": "build://Characters/Hero012/ArdanArenaWarningIndicator.def"
+ },
+ {
+  "pair_index": 375,
+  "entity_type_id": 379,
+  "name": "*CelesteStar*",
+  "path": "build://Characters/Hero014/CelesteStar.def"
+ },
+ {
+  "pair_index": 376,
+  "entity_type_id": 380,
+  "name": "*CelesteCore*",
+  "path": "build://Characters/Hero014/CelesteCore.def"
+ },
+ {
+  "pair_index": 377,
+  "entity_type_id": 381,
+  "name": "*Rona_RupturedGround*",
+  "path": "build://Characters/Hero016/Rona_RupturedGround.def"
+ },
+ {
+  "pair_index": 378,
+  "entity_type_id": 382,
+  "name": "*Reim_A*",
+  "path": "build://Characters/Hero017/Reim_A.def"
+ },
+ {
+  "pair_index": 379,
+  "entity_type_id": 383,
+  "name": "*Reim_C*",
+  "path": "build://Characters/Hero017/Reim_C.def"
+ },
+ {
+  "pair_index": 380,
+  "entity_type_id": 384,
+  "name": "*Skye_MissileVolley*",
+  "path": "build://Characters/Skye/Skye_MissileVolley.def"
+ },
+ {
+  "pair_index": 381,
+  "entity_type_id": 385,
+  "name": "*Skye_LineMissileVolley*",
+  "path": "build://Characters/Skye/Skye_LineMissileVolley.def"
+ },
+ {
+  "pair_index": 382,
+  "entity_type_id": 386,
+  "name": "*Kestrel_Trap*",
+  "path": "build://Characters/Hero023/Kestrel_Trap.def"
+ },
+ {
+  "pair_index": 383,
+  "entity_type_id": 387,
+  "name": "*Lance_A_LandingIndicator*",
+  "path": "build://Characters/Hero028/Lance_A_LandingIndicator.def"
+ },
+ {
+  "pair_index": 384,
+  "entity_type_id": 388,
+  "name": "*ScoutTrap*",
+  "path": "build://Items/Actors/ScoutTrap.def"
+ },
+ {
+  "pair_index": 385,
+  "entity_type_id": 389,
+  "name": "*FlareGun*",
+  "path": "build://Items/Actors/FlareGun.def"
+ },
+ {
+  "pair_index": 386,
+  "entity_type_id": 390,
+  "name": "*Thumper*",
+  "path": "build://Items/Actors/Thumper.def"
+ },
+ {
+  "pair_index": 387,
+  "entity_type_id": 391,
+  "name": "*FlareLoader*",
+  "path": "build://Items/Actors/FlareLoader.def"
+ },
+ {
+  "pair_index": 388,
+  "entity_type_id": 392,
+  "name": "*VisionTotem*",
+  "path": "build://Items/Actors/VisionTotem.def"
+ },
+ {
+  "pair_index": 389,
+  "entity_type_id": 393,
+  "name": "*Flicker*",
+  "path": "build://Characters/Hero036/Flicker.def"
+ },
+ {
+  "pair_index": 390,
+  "entity_type_id": 394,
+  "name": "*Flicker_FairyTrap*",
+  "path": "build://Characters/Hero036/Flicker_FairyTrap.def"
+ },
+ {
+  "pair_index": 391,
+  "entity_type_id": 395,
+  "name": "*Gwen*",
+  "path": "build://Characters/Hero037/Gwen.def"
+ },
+ {
+  "pair_index": 392,
+  "entity_type_id": 396,
+  "name": "*Grumpjaw*",
+  "path": "build://Characters/Hero038/Grumpjaw.def"
+ },
+ {
+  "pair_index": 393,
+  "entity_type_id": 397,
+  "name": "*Tony*",
+  "path": "build://Characters/Hero039/Tony.def"
+ },
+ {
+  "pair_index": 394,
+  "entity_type_id": 398,
+  "name": "*Tony_C_WarningIndicator*",
+  "path": "build://Characters/Hero039/Tony_C_WarningIndicator.def"
+ },
+ {
+  "pair_index": 395,
+  "entity_type_id": 399,
+  "name": "*Baptiste*",
+  "path": "build://Characters/Hero040/Baptiste.def"
+ },
+ {
+  "pair_index": 396,
+  "entity_type_id": 400,
+  "name": "*Baptiste_Zombie*",
+  "path": "build://Characters/Hero040/Baptiste_Zombie.def"
+ },
+ {
+  "pair_index": 397,
+  "entity_type_id": 401,
+  "name": "*Baptiste_DeathSoulSender*",
+  "path": "build://Characters/Hero040/Baptiste_DeathSoulSender.def"
+ },
+ {
+  "pair_index": 398,
+  "entity_type_id": 402,
+  "name": "*Baptiste_SoulWellCorruptedGround*",
+  "path": "build://Characters/Hero040/Baptiste_SoulWellCorruptedGround.def"
+ },
+ {
+  "pair_index": 399,
+  "entity_type_id": 403,
+  "name": "*Reza*",
+  "path": "build://Characters/Hero041/Reza.def"
+ },
+ {
+  "pair_index": 400,
+  "entity_type_id": 404,
+  "name": "*Reza_FireBolas*",
+  "path": "build://Characters/Hero041/Reza_FireBolas.def"
+ },
+ {
+  "pair_index": 401,
+  "entity_type_id": 405,
+  "name": "*Reza_C_WarningIndicator*",
+  "path": "build://Characters/Hero041/Reza_C_WarningIndicator.def"
+ },
+ {
+  "pair_index": 402,
+  "entity_type_id": 406,
+  "name": "*Grace*",
+  "path": "build://Characters/Hero042/Grace.def"
+ },
+ {
+  "pair_index": 403,
+  "entity_type_id": 407,
+  "name": "*Grace_A_Guard*",
+  "path": "build://Characters/Hero042/Grace_A_Guard.def"
+ },
+ {
+  "pair_index": 404,
+  "entity_type_id": 408,
+  "name": "*Churnwalker*",
+  "path": "build://Characters/Hero031/Churnwalker.def"
+ },
+ {
+  "pair_index": 405,
+  "entity_type_id": 409,
+  "name": "*Lorelai*",
+  "path": "build://Characters/Hero044/Lorelai.def"
+ },
+ {
+  "pair_index": 406,
+  "entity_type_id": 410,
+  "name": "*Lorelai_FishFood*",
+  "path": "build://Characters/Hero044/Lorelai_FishFood.def"
+ },
+ {
+  "pair_index": 407,
+  "entity_type_id": 411,
+  "name": "*Lorelai_Splashdown*",
+  "path": "build://Characters/Hero044/Lorelai_Splashdown.def"
+ },
+ {
+  "pair_index": 408,
+  "entity_type_id": 412,
+  "name": "*Kensei*",
+  "path": "build://Characters/Hero046/Kensei.def"
+ },
+ {
+  "pair_index": 409,
+  "entity_type_id": 413,
+  "name": "*Varya*",
+  "path": "build://Characters/Hero045/Varya.def"
+ },
+ {
+  "pair_index": 410,
+  "entity_type_id": 414,
+  "name": "*Varya_C_StrikeA*",
+  "path": "build://Characters/Hero045/Varya_C_StrikeA.def"
+ },
+ {
+  "pair_index": 411,
+  "entity_type_id": 415,
+  "name": "*Varya_C_StrikeB*",
+  "path": "build://Characters/Hero045/Varya_C_StrikeB.def"
+ },
+ {
+  "pair_index": 412,
+  "entity_type_id": 416,
+  "name": "*Varya_C_StrikeC*",
+  "path": "build://Characters/Hero045/Varya_C_StrikeC.def"
+ },
+ {
+  "pair_index": 413,
+  "entity_type_id": 417,
+  "name": "*Varya_C_StrikeTalent*",
+  "path": "build://Characters/Hero045/Varya_C_StrikeTalent.def"
+ },
+ {
+  "pair_index": 414,
+  "entity_type_id": 418,
+  "name": "*Magnus*",
+  "path": "build://Characters/Hero047/Magnus.def"
+ },
+ {
+  "pair_index": 415,
+  "entity_type_id": 419,
+  "name": "*Magnus_Explosion*",
+  "path": "build://Characters/Hero047/Magnus_Explosion.def"
+ },
+ {
+  "pair_index": 416,
+  "entity_type_id": 420,
+  "name": "*Kinetic*",
+  "path": "build://Characters/Hero048/Kinetic.def"
+ },
+ {
+  "pair_index": 417,
+  "entity_type_id": 421,
+  "name": "*Hero049*",
+  "path": "build://Characters/Hero049/Hero049.def"
+ },
+ {
+  "pair_index": 418,
+  "entity_type_id": 422,
+  "name": "*Hero049_Pet*",
+  "path": "build://Characters/Hero049/Hero049_Pet.def"
+ },
+ {
+  "pair_index": 419,
+  "entity_type_id": 423,
+  "name": "*Hero050*",
+  "path": "build://Characters/Hero050/Hero050.def"
+ },
+ {
+  "pair_index": 420,
+  "entity_type_id": 424,
+  "name": "*Hero051*",
+  "path": "build://Characters/Hero051/Hero051.def"
+ },
+ {
+  "pair_index": 421,
+  "entity_type_id": 425,
+  "name": "*Hero052*",
+  "path": "build://Characters/Hero052/Hero052.def"
+ },
+ {
+  "pair_index": 422,
+  "entity_type_id": 426,
+  "name": "*Hero052_Ball*",
+  "path": "build://Characters/Hero052/Hero052_Ball.def"
+ },
+ {
+  "pair_index": 423,
+  "entity_type_id": 427,
+  "name": "*Hero052_SpecialBall*",
+  "path": "build://Characters/Hero052/Hero052_SpecialBall.def"
+ },
+ {
+  "pair_index": 424,
+  "entity_type_id": 428,
+  "name": "*Hero053*",
+  "path": "build://Characters/Hero053/Hero053.def"
+ },
+ {
+  "pair_index": 425,
+  "entity_type_id": 429,
+  "name": "*Anka*",
+  "path": "build://Characters/Hero054/Anka.def"
+ },
+ {
+  "pair_index": 426,
+  "entity_type_id": 430,
+  "name": "*Anka_C_MainClone*",
+  "path": "build://Characters/Hero054/Anka_C_MainClone.def"
+ },
+ {
+  "pair_index": 427,
+  "entity_type_id": 431,
+  "name": "*Anka_C_Clone*",
+  "path": "build://Characters/Hero054/Anka_C_Clone.def"
+ },
+ {
+  "pair_index": 428,
+  "entity_type_id": 432,
+  "name": "*Silvernail*",
+  "path": "build://Characters/Hero055/Silvernail.def"
+ },
+ {
+  "pair_index": 429,
+  "entity_type_id": 433,
+  "name": "*Silvernail_GroundedBolt*",
+  "path": "build://Characters/Hero055/Silvernail_GroundedBolt.def"
+ },
+ {
+  "pair_index": 430,
+  "entity_type_id": 434,
+  "name": "*Hero056*",
+  "path": "build://Characters/Hero056/Hero056.def"
+ },
+ {
+  "pair_index": 431,
+  "entity_type_id": 435,
+  "name": "*Hero057*",
+  "path": "build://Characters/Hero057/Hero057.def"
+ },
+ {
+  "pair_index": 432,
+  "entity_type_id": 436,
+  "name": "*Ylva*",
+  "path": "build://Characters/Hero058/Ylva.def"
+ },
+ {
+  "pair_index": 433,
+  "entity_type_id": 437,
+  "name": "*Ylva_Trap*",
+  "path": "build://Characters/Hero058/Ylva_Trap.def"
+ },
+ {
+  "pair_index": 434,
+  "entity_type_id": 438,
+  "name": "*Ylva_Trap_ShatteredFang*",
+  "path": "build://Characters/Hero058/Ylva_Trap_ShatteredFang.def"
+ },
+ {
+  "pair_index": 435,
+  "entity_type_id": 439,
+  "name": "*Yates*",
+  "path": "build://Characters/Hero059/Yates.def"
+ },
+ {
+  "pair_index": 436,
+  "entity_type_id": 440,
+  "name": "*Inara*",
+  "path": "build://Characters/Hero060/Inara.def"
+ },
+ {
+  "pair_index": 437,
+  "entity_type_id": 441,
+  "name": "*InaraSpirit*",
+  "path": "build://Characters/Hero060/InaraSpirit.def"
+ },
+ {
+  "pair_index": 438,
+  "entity_type_id": 442,
+  "name": "*Inara_TreantObserver*",
+  "path": "build://Characters/Hero060/Inara_TreantObserver.def"
+ },
+ {
+  "pair_index": 439,
+  "entity_type_id": 443,
+  "name": "*LanceBall_Lance*",
+  "path": "build://Characters/LanceBall/Lance/LanceBall_Lance.def"
+ },
+ {
+  "pair_index": 440,
+  "entity_type_id": 444,
+  "name": "*LanceBall_Lance_A_LandingIndicator*",
+  "path": "build://Characters/LanceBall/Lance/LanceBall_Lance_A_LandingIndicator.def"
+ },
+ {
+  "pair_index": 441,
+  "entity_type_id": 445,
+  "name": "*Hero034*",
+  "path": "build://Characters/Hero034/Hero034.def"
+ },
+ {
+  "pair_index": 442,
+  "entity_type_id": 446,
+  "name": "*Sanfeng*",
+  "path": "build://Characters/Hero061/Sanfeng.def"
+ },
+ {
+  "pair_index": 443,
+  "entity_type_id": 447,
+  "name": "*HeroPLU*",
+  "path": "build://Characters/HeroPLU/HeroPLU.def"
+ },
+ {
+  "pair_index": 444,
+  "entity_type_id": 448,
+  "name": "*HeroPLUSmokeCloud*",
+  "path": "build://Characters/HeroPLU/HeroPLUSmokeCloud.def"
+ },
+ {
+  "pair_index": 445,
+  "entity_type_id": 449,
+  "name": "*HeroPLUHelicopter*",
+  "path": "build://Characters/HeroPLU/HeroPLUHelicopter.def"
+ },
+ {
+  "pair_index": 446,
+  "entity_type_id": 450,
+  "name": "*KindredItems*",
+  "path": "build://Items/KindredItems.def"
+ },
+ {
+  "pair_index": 447,
+  "entity_type_id": 451,
+  "name": "*ItemStore_Standard_5v5*",
+  "path": "build://Items/Stores/ItemStore_Standard_5v5.def"
+ },
+ {
+  "pair_index": 448,
+  "entity_type_id": 452,
+  "name": "*ItemStore_Standard_3v3*",
+  "path": "build://Items/Stores/ItemStore_Standard_3v3.def"
+ },
+ {
+  "pair_index": 449,
+  "entity_type_id": 453,
+  "name": "*ItemStore_Blitz_3v3_Revamp*",
+  "path": "build://Items/Stores/ItemStore_Blitz_3v3_Revamp.def"
+ },
+ {
+  "pair_index": 450,
+  "entity_type_id": 454,
+  "name": "*ItemStore_Tutorial2*",
+  "path": "build://Items/Stores/ItemStore_Tutorial2.def"
+ },
+ {
+  "pair_index": 451,
+  "entity_type_id": 455,
+  "name": "*ItemStore_Tutorial3*",
+  "path": "build://Items/Stores/ItemStore_Tutorial3.def"
+ },
+ {
+  "pair_index": 452,
+  "entity_type_id": 456,
+  "name": "*HordeLootCatalog*",
+  "path": "build://Items/Stores/HordeLootCatalog.def"
+ },
+ {
+  "pair_index": 453,
+  "entity_type_id": 457,
+  "name": "*Item_HealingFlask*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_HealingFlask.def"
+ },
+ {
+  "pair_index": 454,
+  "entity_type_id": 458,
+  "name": "*Item_WeaponBlade*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_WeaponBlade.def"
+ },
+ {
+  "pair_index": 455,
+  "entity_type_id": 459,
+  "name": "*Item_CrystalBit*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_CrystalBit.def"
+ },
+ {
+  "pair_index": 456,
+  "entity_type_id": 460,
+  "name": "*Item_SwiftShooter*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_SwiftShooter.def"
+ },
+ {
+  "pair_index": 457,
+  "entity_type_id": 461,
+  "name": "*Item_SixSins*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_SixSins.def"
+ },
+ {
+  "pair_index": 458,
+  "entity_type_id": 462,
+  "name": "*Item_EclipsePrism*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_EclipsePrism.def"
+ },
+ {
+  "pair_index": 459,
+  "entity_type_id": 463,
+  "name": "*Item_BlazingSalvo*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_BlazingSalvo.def"
+ },
+ {
+  "pair_index": 460,
+  "entity_type_id": 464,
+  "name": "*Item_Sorrowblade*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_Sorrowblade.def"
+ },
+ {
+  "pair_index": 461,
+  "entity_type_id": 465,
+  "name": "*Item_Shatterglass*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_Shatterglass.def"
+ },
+ {
+  "pair_index": 462,
+  "entity_type_id": 466,
+  "name": "*Item_TornadoTrigger*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_TornadoTrigger.def"
+ },
+ {
+  "pair_index": 463,
+  "entity_type_id": 467,
+  "name": "*Item_Oakheart*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_Oakheart.def"
+ },
+ {
+  "pair_index": 464,
+  "entity_type_id": 468,
+  "name": "*Item_Dragonheart*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_Dragonheart.def"
+ },
+ {
+  "pair_index": 465,
+  "entity_type_id": 469,
+  "name": "*Item_LightArmor*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_LightArmor.def"
+ },
+ {
+  "pair_index": 466,
+  "entity_type_id": 470,
+  "name": "*Item_CoatOfPlates*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_CoatOfPlates.def"
+ },
+ {
+  "pair_index": 467,
+  "entity_type_id": 471,
+  "name": "*Item_MetalJacket*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_MetalJacket.def"
+ },
+ {
+  "pair_index": 468,
+  "entity_type_id": 472,
+  "name": "*Item_EnergyBattery*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_EnergyBattery.def"
+ },
+ {
+  "pair_index": 469,
+  "entity_type_id": 473,
+  "name": "*Item_Hourglass*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_Hourglass.def"
+ },
+ {
+  "pair_index": 470,
+  "entity_type_id": 474,
+  "name": "*Item_VoidBattery*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_VoidBattery.def"
+ },
+ {
+  "pair_index": 471,
+  "entity_type_id": 475,
+  "name": "*Item_Chronograph*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_Chronograph.def"
+ },
+ {
+  "pair_index": 472,
+  "entity_type_id": 476,
+  "name": "*Item_Clockwork*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_Clockwork.def"
+ },
+ {
+  "pair_index": 473,
+  "entity_type_id": 477,
+  "name": "*Item_SprintBoots*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_SprintBoots.def"
+ },
+ {
+  "pair_index": 474,
+  "entity_type_id": 478,
+  "name": "*Item_TravelBoots*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_TravelBoots.def"
+ },
+ {
+  "pair_index": 475,
+  "entity_type_id": 479,
+  "name": "*Item_SerpentMask*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_SerpentMask.def"
+ },
+ {
+  "pair_index": 476,
+  "entity_type_id": 480,
+  "name": "*Item_TensionBow*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_TensionBow.def"
+ },
+ {
+  "pair_index": 477,
+  "entity_type_id": 481,
+  "name": "*Item_Flare*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_Flare.def"
+ },
+ {
+  "pair_index": 478,
+  "entity_type_id": 482,
+  "name": "*Item_Bonesaw*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_Bonesaw.def"
+ },
+ {
+  "pair_index": 479,
+  "entity_type_id": 483,
+  "name": "*Item_MinionCandy*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_MinionCandy.def"
+ },
+ {
+  "pair_index": 480,
+  "entity_type_id": 484,
+  "name": "*Item_Shiversteel*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_Shiversteel.def"
+ },
+ {
+  "pair_index": 481,
+  "entity_type_id": 485,
+  "name": "*Item_ReflexBlock*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_ReflexBlock.def"
+ },
+ {
+  "pair_index": 482,
+  "entity_type_id": 486,
+  "name": "*Item_Frostburn*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_Frostburn.def"
+ },
+ {
+  "pair_index": 483,
+  "entity_type_id": 487,
+  "name": "*Item_FountainOfRenewal*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_FountainOfRenewal.def"
+ },
+ {
+  "pair_index": 484,
+  "entity_type_id": 488,
+  "name": "*Item_Crucible*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_Crucible.def"
+ },
+ {
+  "pair_index": 485,
+  "entity_type_id": 489,
+  "name": "*Item_JourneyBoots*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_JourneyBoots.def"
+ },
+ {
+  "pair_index": 486,
+  "entity_type_id": 490,
+  "name": "*Item_HalcyonChargers*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_HalcyonChargers.def"
+ },
+ {
+  "pair_index": 487,
+  "entity_type_id": 491,
+  "name": "*Item_TyrantsMonocle*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_TyrantsMonocle.def"
+ },
+ {
+  "pair_index": 488,
+  "entity_type_id": 492,
+  "name": "*Item_Aftershock*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_Aftershock.def"
+ },
+ {
+  "pair_index": 489,
+  "entity_type_id": 493,
+  "name": "*Item_WeaponInfusion*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_WeaponInfusion.def"
+ },
+ {
+  "pair_index": 490,
+  "entity_type_id": 494,
+  "name": "*Item_CrystalInfusion*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_CrystalInfusion.def"
+ },
+ {
+  "pair_index": 491,
+  "entity_type_id": 495,
+  "name": "*Item_ScoutTrap*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_ScoutTrap.def"
+ },
+ {
+  "pair_index": 492,
+  "entity_type_id": 496,
+  "name": "*Item_BrokenMyth*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_BrokenMyth.def"
+ },
+ {
+  "pair_index": 493,
+  "entity_type_id": 497,
+  "name": "*Item_WarTreads*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_WarTreads.def"
+ },
+ {
+  "pair_index": 494,
+  "entity_type_id": 498,
+  "name": "*Item_AtlasPauldron*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_AtlasPauldron.def"
+ },
+ {
+  "pair_index": 495,
+  "entity_type_id": 499,
+  "name": "*Item_BookOfEulogies*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_BookOfEulogies.def"
+ },
+ {
+  "pair_index": 496,
+  "entity_type_id": 500,
+  "name": "*Item_BarbedNeedle*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_BarbedNeedle.def"
+ },
+ {
+  "pair_index": 497,
+  "entity_type_id": 501,
+  "name": "*Item_LightShield*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_LightShield.def"
+ },
+ {
+  "pair_index": 498,
+  "entity_type_id": 502,
+  "name": "*Item_KineticShield*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_KineticShield.def"
+ },
+ {
+  "pair_index": 499,
+  "entity_type_id": 503,
+  "name": "*Item_Aegis*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_Aegis.def"
+ },
+ {
+  "pair_index": 500,
+  "entity_type_id": 504,
+  "name": "*Item_Lifespring*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_Lifespring.def"
+ },
+ {
+  "pair_index": 501,
+  "entity_type_id": 505,
+  "name": "*Item_HeavySteel*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_HeavySteel.def"
+ },
+ {
+  "pair_index": 502,
+  "entity_type_id": 506,
+  "name": "*Item_PiercingSpear*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_PiercingSpear.def"
+ },
+ {
+  "pair_index": 503,
+  "entity_type_id": 507,
+  "name": "*Item_BreakingPoint*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_BreakingPoint.def"
+ },
+ {
+  "pair_index": 504,
+  "entity_type_id": 508,
+  "name": "*Item_LuckyStrike*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_LuckyStrike.def"
+ },
+ {
+  "pair_index": 505,
+  "entity_type_id": 509,
+  "name": "*Item_AlternatingCurrent*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_AlternatingCurrent.def"
+ },
+ {
+  "pair_index": 506,
+  "entity_type_id": 510,
+  "name": "*Item_PiercingShard*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_PiercingShard.def"
+ },
+ {
+  "pair_index": 507,
+  "entity_type_id": 511,
+  "name": "*Item_EveOfHarvest*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_EveOfHarvest.def"
+ },
+ {
+  "pair_index": 508,
+  "entity_type_id": 512,
+  "name": "*Item_HeavyPrism*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_HeavyPrism.def"
+ },
+ {
+  "pair_index": 509,
+  "entity_type_id": 513,
+  "name": "*Item_StormguardBanner*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_StormguardBanner.def"
+ },
+ {
+  "pair_index": 510,
+  "entity_type_id": 514,
+  "name": "*Item_GoldCandy*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_GoldCandy.def"
+ },
+ {
+  "pair_index": 511,
+  "entity_type_id": 515,
+  "name": "*Item_LevelCandy*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_LevelCandy.def"
+ },
+ {
+  "pair_index": 512,
+  "entity_type_id": 516,
+  "name": "*Item_Contraption*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_Contraption.def"
+ },
+ {
+  "pair_index": 513,
+  "entity_type_id": 517,
+  "name": "*Item_MinionsFoot*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_MinionsFoot.def"
+ },
+ {
+  "pair_index": 514,
+  "entity_type_id": 518,
+  "name": "*Item_Flaregun*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_Flaregun.def"
+ },
+ {
+  "pair_index": 515,
+  "entity_type_id": 519,
+  "name": "*Item_Stormcrown*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_Stormcrown.def"
+ },
+ {
+  "pair_index": 516,
+  "entity_type_id": 520,
+  "name": "*Item_PoisonedShiv*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_PoisonedShiv.def"
+ },
+ {
+  "pair_index": 517,
+  "entity_type_id": 521,
+  "name": "*Item_NullwaveGauntlet*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_NullwaveGauntlet.def"
+ },
+ {
+  "pair_index": 518,
+  "entity_type_id": 522,
+  "name": "*Item_Spellfire*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_Spellfire.def"
+ },
+ {
+  "pair_index": 519,
+  "entity_type_id": 523,
+  "name": "*Item_DragonsEye*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_DragonsEye.def"
+ },
+ {
+  "pair_index": 520,
+  "entity_type_id": 524,
+  "name": "*Item_Spellsword*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_Spellsword.def"
+ },
+ {
+  "pair_index": 521,
+  "entity_type_id": 525,
+  "name": "*Item_SlumberingHusk*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_SlumberingHusk.def"
+ },
+ {
+  "pair_index": 522,
+  "entity_type_id": 526,
+  "name": "*Item_VisionTotem*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_VisionTotem.def"
+ },
+ {
+  "pair_index": 523,
+  "entity_type_id": 527,
+  "name": "*Item_SuperScout2000*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_SuperScout2000.def"
+ },
+ {
+  "pair_index": 524,
+  "entity_type_id": 528,
+  "name": "*Item_ScoutTuff*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_ScoutTuff.def"
+ },
+ {
+  "pair_index": 525,
+  "entity_type_id": 529,
+  "name": "*Item_ScoutPak*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_ScoutPak.def"
+ },
+ {
+  "pair_index": 526,
+  "entity_type_id": 530,
+  "name": "*Item_TeleportBoots*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_TeleportBoots.def"
+ },
+ {
+  "pair_index": 527,
+  "entity_type_id": 531,
+  "name": "*Item_RooksDecree*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_RooksDecree.def"
+ },
+ {
+  "pair_index": 528,
+  "entity_type_id": 532,
+  "name": "*Item_FlareLoader*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_FlareLoader.def"
+ },
+ {
+  "pair_index": 529,
+  "entity_type_id": 533,
+  "name": "*Item_Pulseweave*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_Pulseweave.def"
+ },
+ {
+  "pair_index": 530,
+  "entity_type_id": 534,
+  "name": "*Item_CapacitorPlate*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_CapacitorPlate.def"
+ },
+ {
+  "pair_index": 531,
+  "entity_type_id": 535,
+  "name": "*Item_ProtectorContract*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_ProtectorContract.def"
+ },
+ {
+  "pair_index": 532,
+  "entity_type_id": 536,
+  "name": "*Item_DragonbloodContract*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_DragonbloodContract.def"
+ },
+ {
+  "pair_index": 533,
+  "entity_type_id": 537,
+  "name": "*Item_IronguardContract*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_IronguardContract.def"
+ },
+ {
+  "pair_index": 534,
+  "entity_type_id": 538,
+  "name": "*Item_Warmail*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_Warmail.def"
+ },
+ {
+  "pair_index": 535,
+  "entity_type_id": 539,
+  "name": "*Item_SeraphicShell*",
+  "path": "build://Items/Items.assetbundle/Standard/Item_SeraphicShell.def"
+ },
+ {
+  "pair_index": 536,
+  "entity_type_id": 540,
+  "name": "*Item_Cheater*",
+  "path": "build://Items/Items.assetbundle/Debug/Item_Cheater.def"
+ },
+ {
+  "pair_index": 537,
+  "entity_type_id": 541,
+  "name": "*Item_VideoHelper*",
+  "path": "build://Items/Items.assetbundle/Debug/Item_VideoHelper.def"
+ },
+ {
+  "pair_index": 538,
+  "entity_type_id": 542,
+  "name": "*Item_CheaterLethal*",
+  "path": "build://Items/Items.assetbundle/Debug/Item_CheaterLethal.def"
+ },
+ {
+  "pair_index": 539,
+  "entity_type_id": 543,
+  "name": "*Item_CheaterImmortality*",
+  "path": "build://Items/Items.assetbundle/Debug/Item_CheaterImmortality.def"
+ },
+ {
+  "pair_index": 540,
+  "entity_type_id": 544,
+  "name": "*Item_RefundAbilityPoint*",
+  "path": "build://Items/Items.assetbundle/Debug/Item_RefundAbilityPoint.def"
+ },
+ {
+  "pair_index": 541,
+  "entity_type_id": 545,
+  "name": "*Item_GetRidOfGold*",
+  "path": "build://Items/Items.assetbundle/Debug/Item_GetRidOfGold.def"
+ },
+ {
+  "pair_index": 542,
+  "entity_type_id": 546,
+  "name": "*Item_ImmortalStunSelf*",
+  "path": "build://Items/Items.assetbundle/Debug/Item_ImmortalStunSelf.def"
+ },
+ {
+  "pair_index": 543,
+  "entity_type_id": 547,
+  "name": "*Item_CooldownDamageSelf*",
+  "path": "build://Items/Items.assetbundle/Debug/Item_CooldownDamageSelf.def"
+ },
+ {
+  "pair_index": 544,
+  "entity_type_id": 548,
+  "name": "*Item_Boombox*",
+  "path": "build://Items/Items.assetbundle/Debug/Item_Boombox.def"
+ },
+ {
+  "pair_index": 545,
+  "entity_type_id": 549,
+  "name": "*Item_Template*",
+  "path": "build://Items/Items.assetbundle/Debug/Item_Template.def"
+ },
+ {
+  "pair_index": 546,
+  "entity_type_id": 550,
+  "name": "*Cutscene_KoshkaCatherine_Tutorial1A*",
+  "path": "build://Characters/Tutorial/Cutscenes/Cutscene_KoshkaCatherine_Tutorial1A.def"
+ },
+ {
+  "pair_index": 547,
+  "entity_type_id": 551,
+  "name": "*Cutscene_KoshkaCatherine_Tutorial1A_2*",
+  "path": "build://Characters/Tutorial/Cutscenes/Cutscene_KoshkaCatherine_Tutorial1A_2.def"
+ },
+ {
+  "pair_index": 548,
+  "entity_type_id": 552,
+  "name": "*Cutscene_KoshkaCatherine_Tutorial1B*",
+  "path": "build://Characters/Tutorial/Cutscenes/Cutscene_KoshkaCatherine_Tutorial1B.def"
+ },
+ {
+  "pair_index": 549,
+  "entity_type_id": 553,
+  "name": "*Sidebar_KoshkaCatherine_Tutorial1A*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_KoshkaCatherine_Tutorial1A.def"
+ },
+ {
+  "pair_index": 550,
+  "entity_type_id": 554,
+  "name": "*Sidebar_KoshkaCatherine_Tutorial1A_2*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_KoshkaCatherine_Tutorial1A_2.def"
+ },
+ {
+  "pair_index": 551,
+  "entity_type_id": 555,
+  "name": "*Sidebar_KoshkaCatherine_Tutorial1B_AttkFailure*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_KoshkaCatherine_Tutorial1B_AttkFailure.def"
+ },
+ {
+  "pair_index": 552,
+  "entity_type_id": 556,
+  "name": "*Sidebar_KoshkaCatherine_Tutorial1C*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_KoshkaCatherine_Tutorial1C.def"
+ },
+ {
+  "pair_index": 553,
+  "entity_type_id": 557,
+  "name": "*Sidebar_KoshkaCatherine_Tutorial1D*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_KoshkaCatherine_Tutorial1D.def"
+ },
+ {
+  "pair_index": 554,
+  "entity_type_id": 558,
+  "name": "*Sidebar_KoshkaCatherine_Tutorial1D_2*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_KoshkaCatherine_Tutorial1D_2.def"
+ },
+ {
+  "pair_index": 555,
+  "entity_type_id": 559,
+  "name": "*Sidebar_KoshkaCatherine_Tutorial1E*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_KoshkaCatherine_Tutorial1E.def"
+ },
+ {
+  "pair_index": 556,
+  "entity_type_id": 560,
+  "name": "*Sidebar_KoshkaCatherine_Tutorial1F*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_KoshkaCatherine_Tutorial1F.def"
+ },
+ {
+  "pair_index": 557,
+  "entity_type_id": 561,
+  "name": "*Sidebar_KoshkaCatherine_Tutorial1G*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_KoshkaCatherine_Tutorial1G.def"
+ },
+ {
+  "pair_index": 558,
+  "entity_type_id": 562,
+  "name": "*Sidebar_KoshkaCatherine_Tutorial1H*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_KoshkaCatherine_Tutorial1H.def"
+ },
+ {
+  "pair_index": 559,
+  "entity_type_id": 563,
+  "name": "*Sidebar_KoshkaCatherine_Tutorial1I*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_KoshkaCatherine_Tutorial1I.def"
+ },
+ {
+  "pair_index": 560,
+  "entity_type_id": 564,
+  "name": "*Cutscene_KoshkaCatherine_Tutorial1_TapOnce*",
+  "path": "build://Characters/Tutorial/Cutscenes/Cutscene_KoshkaCatherine_Tutorial1_TapOnce.def"
+ },
+ {
+  "pair_index": 561,
+  "entity_type_id": 565,
+  "name": "*Sidebar_KoshkaCatherine_Tutorial1_TapOnce*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_KoshkaCatherine_Tutorial1_TapOnce.def"
+ },
+ {
+  "pair_index": 562,
+  "entity_type_id": 566,
+  "name": "*Sidebar_Ardan_Tutorial1_UnlockA*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tutorial1_UnlockA.def"
+ },
+ {
+  "pair_index": 563,
+  "entity_type_id": 567,
+  "name": "*Sidebar_Ardan_Tutorial1_UseA*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tutorial1_UseA.def"
+ },
+ {
+  "pair_index": 564,
+  "entity_type_id": 568,
+  "name": "*Sidebar_Ardan_Tutorial1_AimA*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tutorial1_AimA.def"
+ },
+ {
+  "pair_index": 565,
+  "entity_type_id": 569,
+  "name": "*Sidebar_Ardan_Tutorial1_UnlockB*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tutorial1_UnlockB.def"
+ },
+ {
+  "pair_index": 566,
+  "entity_type_id": 570,
+  "name": "*Sidebar_Ardan_Tutorial1_UnlockC*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tutorial1_UnlockC.def"
+ },
+ {
+  "pair_index": 567,
+  "entity_type_id": 571,
+  "name": "*Sidebar_Ardan_Tutorial1_DescribeC*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tutorial1_DescribeC.def"
+ },
+ {
+  "pair_index": 568,
+  "entity_type_id": 572,
+  "name": "*Sidebar_Ardan_Tutorial1_UseB*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tutorial1_UseB.def"
+ },
+ {
+  "pair_index": 569,
+  "entity_type_id": 573,
+  "name": "*Sidebar_Ardan_Tutorial1_TurretFirstRule*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tutorial1_TurretFirstRule.def"
+ },
+ {
+  "pair_index": 570,
+  "entity_type_id": 574,
+  "name": "*Sidebar_Ardan_Tutorial1_TurretSecondRule*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tutorial1_TurretSecondRule.def"
+ },
+ {
+  "pair_index": 571,
+  "entity_type_id": 575,
+  "name": "*Sidebar_Ardan_Tutorial1_CancelAbility*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tutorial1_CancelAbility.def"
+ },
+ {
+  "pair_index": 572,
+  "entity_type_id": 576,
+  "name": "*Sidebar_Ardan_Tutorial1_DescribeB*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tutorial1_DescribeB.def"
+ },
+ {
+  "pair_index": 573,
+  "entity_type_id": 577,
+  "name": "*Sidebar_Ardan_Tutorial1A*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tutorial1A.def"
+ },
+ {
+  "pair_index": 574,
+  "entity_type_id": 578,
+  "name": "*Sidebar_Ardan_Tutorial1B*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tutorial1B.def"
+ },
+ {
+  "pair_index": 575,
+  "entity_type_id": 579,
+  "name": "*Sidebar_Ardan_Tutorial1B_2*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tutorial1B_2.def"
+ },
+ {
+  "pair_index": 576,
+  "entity_type_id": 580,
+  "name": "*Sidebar_Ardan_Tutorial1B_3*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tutorial1B_3.def"
+ },
+ {
+  "pair_index": 577,
+  "entity_type_id": 581,
+  "name": "*Sidebar_Ardan_Tutorial1D*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tutorial1D.def"
+ },
+ {
+  "pair_index": 578,
+  "entity_type_id": 582,
+  "name": "*Sidebar_Ardan_Tutorial1F*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tutorial1F.def"
+ },
+ {
+  "pair_index": 579,
+  "entity_type_id": 583,
+  "name": "*Sidebar_Ardan_Tutorial1G*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tutorial1G.def"
+ },
+ {
+  "pair_index": 580,
+  "entity_type_id": 584,
+  "name": "*Sidebar_Ardan_Tutorial1H*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tutorial1H.def"
+ },
+ {
+  "pair_index": 581,
+  "entity_type_id": 585,
+  "name": "*Sidebar_Ardan_Tutorial1J*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tutorial1J.def"
+ },
+ {
+  "pair_index": 582,
+  "entity_type_id": 586,
+  "name": "*Sidebar_Ardan_Tutorial1K*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tutorial1K.def"
+ },
+ {
+  "pair_index": 583,
+  "entity_type_id": 587,
+  "name": "*Sidebar_Ardan_Tutorial1L*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tutorial1L.def"
+ },
+ {
+  "pair_index": 584,
+  "entity_type_id": 588,
+  "name": "*Sidebar_Ardan_Tutorial1L_2*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tutorial1L_2.def"
+ },
+ {
+  "pair_index": 585,
+  "entity_type_id": 589,
+  "name": "*Sidebar_Ardan_Tutorial1M*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tutorial1M.def"
+ },
+ {
+  "pair_index": 586,
+  "entity_type_id": 590,
+  "name": "*Sidebar_Ardan_Tutorial1O*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tutorial1O.def"
+ },
+ {
+  "pair_index": 587,
+  "entity_type_id": 591,
+  "name": "*Sidebar_Ardan_Tutorial1O_2*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tutorial1O_2.def"
+ },
+ {
+  "pair_index": 588,
+  "entity_type_id": 592,
+  "name": "*Sidebar_Ardan_Tutorial1P*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tutorial1P.def"
+ },
+ {
+  "pair_index": 589,
+  "entity_type_id": 593,
+  "name": "*Cutscene_Ardan_Tutorial2A*",
+  "path": "build://Characters/Tutorial/Cutscenes/Cutscene_Ardan_Tutorial2A.def"
+ },
+ {
+  "pair_index": 590,
+  "entity_type_id": 594,
+  "name": "*Cutscene_Ardan_Tutorial2Ab*",
+  "path": "build://Characters/Tutorial/Cutscenes/Cutscene_Ardan_Tutorial2Ab.def"
+ },
+ {
+  "pair_index": 591,
+  "entity_type_id": 595,
+  "name": "*Sidebar_Ardan_Tutorial2A*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tutorial2A.def"
+ },
+ {
+  "pair_index": 592,
+  "entity_type_id": 596,
+  "name": "*Sidebar_Ardan_Tutorial2B*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tutorial2B.def"
+ },
+ {
+  "pair_index": 593,
+  "entity_type_id": 597,
+  "name": "*Sidebar_Ardan_Tutorial2B_2*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tutorial2B_2.def"
+ },
+ {
+  "pair_index": 594,
+  "entity_type_id": 598,
+  "name": "*Sidebar_Ardan_Tutorial2C*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tutorial2C.def"
+ },
+ {
+  "pair_index": 595,
+  "entity_type_id": 599,
+  "name": "*Sidebar_Ardan_Tutorial2_Armory*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tutorial2_Armory.def"
+ },
+ {
+  "pair_index": 596,
+  "entity_type_id": 600,
+  "name": "*Sidebar_Ardan_Tutorial2_Bush*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tutorial2_Bush.def"
+ },
+ {
+  "pair_index": 597,
+  "entity_type_id": 601,
+  "name": "*Sidebar_Ardan_Tutorial2_Dragon*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tutorial2_Dragon.def"
+ },
+ {
+  "pair_index": 598,
+  "entity_type_id": 602,
+  "name": "*Sidebar_Ardan_Tutorial2_EndGame*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tutorial2_EndGame.def"
+ },
+ {
+  "pair_index": 599,
+  "entity_type_id": 603,
+  "name": "*Sidebar_Ardan_Tutorial2_Health*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tutorial2_Health.def"
+ },
+ {
+  "pair_index": 600,
+  "entity_type_id": 604,
+  "name": "*Sidebar_Ardan_Tutorial2_Items*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tutorial2_Items.def"
+ },
+ {
+  "pair_index": 601,
+  "entity_type_id": 605,
+  "name": "*Sidebar_Ardan_Tutorial2_Jungle*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tutorial2_Jungle.def"
+ },
+ {
+  "pair_index": 602,
+  "entity_type_id": 606,
+  "name": "*Sidebar_Ardan_Tutorial2_Killed*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tutorial2_Killed.def"
+ },
+ {
+  "pair_index": 603,
+  "entity_type_id": 607,
+  "name": "*Sidebar_Ardan_Tutorial2_Path*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tutorial2_Path.def"
+ },
+ {
+  "pair_index": 604,
+  "entity_type_id": 608,
+  "name": "*Sidebar_Ardan_Tutorial2_River*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tutorial2_River.def"
+ },
+ {
+  "pair_index": 605,
+  "entity_type_id": 609,
+  "name": "*Sidebar_Ardan_Tutorial2_RiverShop*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tutorial2_RiverShop.def"
+ },
+ {
+  "pair_index": 606,
+  "entity_type_id": 610,
+  "name": "*Sidebar_Ardan_Tutorial2_ScoutCam*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tutorial2_ScoutCam.def"
+ },
+ {
+  "pair_index": 607,
+  "entity_type_id": 611,
+  "name": "*Sidebar_Ardan_Tutorial2_Turret*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tutorial2_Turret.def"
+ },
+ {
+  "pair_index": 608,
+  "entity_type_id": 612,
+  "name": "*Sidebar_Ardan_Tutorial2_TuretFirst*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tutorial2_TurretFirst.def"
+ },
+ {
+  "pair_index": 609,
+  "entity_type_id": 613,
+  "name": "*Sidebar_Ardan_Tutorial2_TurretLast*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tutorial2_TurretLast.def"
+ },
+ {
+  "pair_index": 610,
+  "entity_type_id": 614,
+  "name": "*Sidebar_Ardan_Tutorial2_Upgrade*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tutorial2_Upgrade.def"
+ },
+ {
+  "pair_index": 611,
+  "entity_type_id": 615,
+  "name": "*Sidebar_Ardan_Tutorial2_VainCrystal*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tutorial2_VainCrystal.def"
+ },
+ {
+  "pair_index": 612,
+  "entity_type_id": 616,
+  "name": "*Sidebar_Ardan_Tutorial2_VainCrystalB*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tutorial2_VainCrystalB.def"
+ },
+ {
+  "pair_index": 613,
+  "entity_type_id": 617,
+  "name": "*Sidebar_Ardan_PC_Tutorial1A*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_PC_Tutorial1A.def"
+ },
+ {
+  "pair_index": 614,
+  "entity_type_id": 618,
+  "name": "*Sidebar_Ardan_PC_Tutorial1B*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_PC_Tutorial1B.def"
+ },
+ {
+  "pair_index": 615,
+  "entity_type_id": 619,
+  "name": "*Sidebar_Ardan_PC_Tutorial1C*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_PC_Tutorial1C.def"
+ },
+ {
+  "pair_index": 616,
+  "entity_type_id": 620,
+  "name": "*Sidebar_Ardan_PC_Tutorial1D*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_PC_Tutorial1D.def"
+ },
+ {
+  "pair_index": 617,
+  "entity_type_id": 621,
+  "name": "*Sidebar_Ardan_PC_Tutorial1E*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_PC_Tutorial1E.def"
+ },
+ {
+  "pair_index": 618,
+  "entity_type_id": 622,
+  "name": "*Sidebar_Ardan_PC_Tutorial1F*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_PC_Tutorial1F.def"
+ },
+ {
+  "pair_index": 619,
+  "entity_type_id": 623,
+  "name": "*Sidebar_Ardan_PC_Tutorial1G*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_PC_Tutorial1G.def"
+ },
+ {
+  "pair_index": 620,
+  "entity_type_id": 624,
+  "name": "*Sidebar_Ardan_PC_Tutorial1H*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_PC_Tutorial1H.def"
+ },
+ {
+  "pair_index": 621,
+  "entity_type_id": 625,
+  "name": "*Sidebar_Ardan_PC_Tutorial1I*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_PC_Tutorial1I.def"
+ },
+ {
+  "pair_index": 622,
+  "entity_type_id": 626,
+  "name": "*Sidebar_Ardan_PC_Tutorial1J*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_PC_Tutorial1J.def"
+ },
+ {
+  "pair_index": 623,
+  "entity_type_id": 627,
+  "name": "*Sidebar_Ardan_PC_Tutorial1K*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_PC_Tutorial1K.def"
+ },
+ {
+  "pair_index": 624,
+  "entity_type_id": 628,
+  "name": "*Sidebar_Ardan_PC_Tutorial1L*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_PC_Tutorial1L.def"
+ },
+ {
+  "pair_index": 625,
+  "entity_type_id": 629,
+  "name": "*Sidebar_Ardan_PC_Tutorial1M*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_PC_Tutorial1M.def"
+ },
+ {
+  "pair_index": 626,
+  "entity_type_id": 630,
+  "name": "*Sidebar_Ardan_PC_Tutorial1N*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_PC_Tutorial1N.def"
+ },
+ {
+  "pair_index": 627,
+  "entity_type_id": 631,
+  "name": "*Sidebar_Ardan_PC_Tutorial1O*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_PC_Tutorial1O.def"
+ },
+ {
+  "pair_index": 628,
+  "entity_type_id": 632,
+  "name": "*Sidebar_Ardan_PC_Tutorial1P*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_PC_Tutorial1P.def"
+ },
+ {
+  "pair_index": 629,
+  "entity_type_id": 633,
+  "name": "*Cutscene_Ardan_PC_Tutorial1A*",
+  "path": "build://Characters/Tutorial/Cutscenes/Cutscene_Ardan_PC_Tutorial1A.def"
+ },
+ {
+  "pair_index": 630,
+  "entity_type_id": 634,
+  "name": "*Cutscene_Ardan_PC_Tutorial1B*",
+  "path": "build://Characters/Tutorial/Cutscenes/Cutscene_Ardan_PC_Tutorial1B.def"
+ },
+ {
+  "pair_index": 631,
+  "entity_type_id": 635,
+  "name": "*Cutscene_Ardan_PC_Tutorial1C*",
+  "path": "build://Characters/Tutorial/Cutscenes/Cutscene_Ardan_PC_Tutorial1C.def"
+ },
+ {
+  "pair_index": 632,
+  "entity_type_id": 636,
+  "name": "*Cutscene_Ardan_PC_Tutorial1D*",
+  "path": "build://Characters/Tutorial/Cutscenes/Cutscene_Ardan_PC_Tutorial1D.def"
+ },
+ {
+  "pair_index": 633,
+  "entity_type_id": 637,
+  "name": "*Cutscene_Ardan_PC_Tutorial1E*",
+  "path": "build://Characters/Tutorial/Cutscenes/Cutscene_Ardan_PC_Tutorial1E.def"
+ },
+ {
+  "pair_index": 634,
+  "entity_type_id": 638,
+  "name": "*Cutscene_Ardan_PC_Tutorial1F*",
+  "path": "build://Characters/Tutorial/Cutscenes/Cutscene_Ardan_PC_Tutorial1F.def"
+ },
+ {
+  "pair_index": 635,
+  "entity_type_id": 639,
+  "name": "*Cutscene_Ardan_PC_Tutorial1G*",
+  "path": "build://Characters/Tutorial/Cutscenes/Cutscene_Ardan_PC_Tutorial1G.def"
+ },
+ {
+  "pair_index": 636,
+  "entity_type_id": 640,
+  "name": "*Cutscene_Ardan_PC_Tutorial1H*",
+  "path": "build://Characters/Tutorial/Cutscenes/Cutscene_Ardan_PC_Tutorial1H.def"
+ },
+ {
+  "pair_index": 637,
+  "entity_type_id": 641,
+  "name": "*Cutscene_Ardan_PC_Tutorial1I*",
+  "path": "build://Characters/Tutorial/Cutscenes/Cutscene_Ardan_PC_Tutorial1I.def"
+ },
+ {
+  "pair_index": 638,
+  "entity_type_id": 642,
+  "name": "*Cutscene_Ardan_PC_Tutorial1J*",
+  "path": "build://Characters/Tutorial/Cutscenes/Cutscene_Ardan_PC_Tutorial1J.def"
+ },
+ {
+  "pair_index": 639,
+  "entity_type_id": 643,
+  "name": "*Cutscene_Ardan_PC_Tutorial1K*",
+  "path": "build://Characters/Tutorial/Cutscenes/Cutscene_Ardan_PC_Tutorial1K.def"
+ },
+ {
+  "pair_index": 640,
+  "entity_type_id": 644,
+  "name": "*Cutscene_Ardan_PC_Tutorial1L*",
+  "path": "build://Characters/Tutorial/Cutscenes/Cutscene_Ardan_PC_Tutorial1L.def"
+ },
+ {
+  "pair_index": 641,
+  "entity_type_id": 645,
+  "name": "*Cutscene_Ardan_PC_Tutorial1M*",
+  "path": "build://Characters/Tutorial/Cutscenes/Cutscene_Ardan_PC_Tutorial1M.def"
+ },
+ {
+  "pair_index": 642,
+  "entity_type_id": 646,
+  "name": "*Cutscene_Ardan_PC_Tutorial1N*",
+  "path": "build://Characters/Tutorial/Cutscenes/Cutscene_Ardan_PC_Tutorial1N.def"
+ },
+ {
+  "pair_index": 643,
+  "entity_type_id": 647,
+  "name": "*Cutscene_Ardan_PC_Tutorial1O*",
+  "path": "build://Characters/Tutorial/Cutscenes/Cutscene_Ardan_PC_Tutorial1O.def"
+ },
+ {
+  "pair_index": 644,
+  "entity_type_id": 648,
+  "name": "*Cutscene_Ardan_PC_Tutorial1P*",
+  "path": "build://Characters/Tutorial/Cutscenes/Cutscene_Ardan_PC_Tutorial1P.def"
+ },
+ {
+  "pair_index": 645,
+  "entity_type_id": 649,
+  "name": "*Sidebar_Ardan_Tap_Tutorial1A*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tap_Tutorial1A.def"
+ },
+ {
+  "pair_index": 646,
+  "entity_type_id": 650,
+  "name": "*Sidebar_Ardan_Tap_Tutorial1B*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tap_Tutorial1B.def"
+ },
+ {
+  "pair_index": 647,
+  "entity_type_id": 651,
+  "name": "*Sidebar_Ardan_Tap_Tutorial1C*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tap_Tutorial1C.def"
+ },
+ {
+  "pair_index": 648,
+  "entity_type_id": 652,
+  "name": "*Sidebar_Ardan_Tap_Tutorial1D*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tap_Tutorial1D.def"
+ },
+ {
+  "pair_index": 649,
+  "entity_type_id": 653,
+  "name": "*Sidebar_Ardan_Tap_Tutorial1E*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tap_Tutorial1E.def"
+ },
+ {
+  "pair_index": 650,
+  "entity_type_id": 654,
+  "name": "*Sidebar_Ardan_Tap_Tutorial1F*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tap_Tutorial1F.def"
+ },
+ {
+  "pair_index": 651,
+  "entity_type_id": 655,
+  "name": "*Sidebar_Ardan_Tap_Tutorial1G*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tap_Tutorial1G.def"
+ },
+ {
+  "pair_index": 652,
+  "entity_type_id": 656,
+  "name": "*Sidebar_Ardan_Tap_Tutorial1H*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tap_Tutorial1H.def"
+ },
+ {
+  "pair_index": 653,
+  "entity_type_id": 657,
+  "name": "*Sidebar_Ardan_Tap_Tutorial1N*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tap_Tutorial1N.def"
+ },
+ {
+  "pair_index": 654,
+  "entity_type_id": 658,
+  "name": "*Sidebar_Ardan_Tap_Tutorial1P*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tap_Tutorial1P.def"
+ },
+ {
+  "pair_index": 655,
+  "entity_type_id": 659,
+  "name": "*Sidebar_Ardan_Tap_Tutorial1_TurretFirstRule*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Ardan_Tap_Tutorial1_TurretFirstRule.def"
+ },
+ {
+  "pair_index": 656,
+  "entity_type_id": 660,
+  "name": "*Cutscene_KoshkaCatherine_Tutorial2A*",
+  "path": "build://Characters/Tutorial/Cutscenes/Cutscene_KoshkaCatherine_Tutorial2A.def"
+ },
+ {
+  "pair_index": 657,
+  "entity_type_id": 661,
+  "name": "*Cutscene_KoshkaCatherine_Tutorial2A_2*",
+  "path": "build://Characters/Tutorial/Cutscenes/Cutscene_KoshkaCatherine_Tutorial2A_2.def"
+ },
+ {
+  "pair_index": 658,
+  "entity_type_id": 662,
+  "name": "*Cutscene_KoshkaCatherine_Tutorial2B*",
+  "path": "build://Characters/Tutorial/Cutscenes/Cutscene_KoshkaCatherine_Tutorial2B.def"
+ },
+ {
+  "pair_index": 659,
+  "entity_type_id": 663,
+  "name": "*Cutscene_KoshkaCatherine_Tutorial2B_2*",
+  "path": "build://Characters/Tutorial/Cutscenes/Cutscene_KoshkaCatherine_Tutorial2B_2.def"
+ },
+ {
+  "pair_index": 660,
+  "entity_type_id": 664,
+  "name": "*Sidebar_KoshkaCatherine_Tutorial2A*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_KoshkaCatherine_Tutorial2A.def"
+ },
+ {
+  "pair_index": 661,
+  "entity_type_id": 665,
+  "name": "*Sidebar_KoshkaCatherine_Tutorial2B*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_KoshkaCatherine_Tutorial2B.def"
+ },
+ {
+  "pair_index": 662,
+  "entity_type_id": 666,
+  "name": "*Sidebar_KoshkaCatherine_Tutorial2B_2*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_KoshkaCatherine_Tutorial2B_2.def"
+ },
+ {
+  "pair_index": 663,
+  "entity_type_id": 667,
+  "name": "*Sidebar_KoshkaCatherine_Tutorial2C*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_KoshkaCatherine_Tutorial2C.def"
+ },
+ {
+  "pair_index": 664,
+  "entity_type_id": 668,
+  "name": "*Sidebar_KoshkaCatherine_Tutorial2D*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_KoshkaCatherine_Tutorial2D.def"
+ },
+ {
+  "pair_index": 665,
+  "entity_type_id": 669,
+  "name": "*Sidebar_KoshkaCatherine_Tutorial2E*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_KoshkaCatherine_Tutorial2E.def"
+ },
+ {
+  "pair_index": 666,
+  "entity_type_id": 670,
+  "name": "*Sidebar_KoshkaCatherine_Tutorial2E_2*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_KoshkaCatherine_Tutorial2E_2.def"
+ },
+ {
+  "pair_index": 667,
+  "entity_type_id": 671,
+  "name": "*Sidebar_KoshkaCatherine_Tutorial2F*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_KoshkaCatherine_Tutorial2F.def"
+ },
+ {
+  "pair_index": 668,
+  "entity_type_id": 672,
+  "name": "*Cutscene_KoshkaCatherine_Tutorial3A*",
+  "path": "build://Characters/Tutorial/Cutscenes/Cutscene_KoshkaCatherine_Tutorial3A.def"
+ },
+ {
+  "pair_index": 669,
+  "entity_type_id": 673,
+  "name": "*Cutscene_KoshkaCatherine_Tutorial3A_2*",
+  "path": "build://Characters/Tutorial/Cutscenes/Cutscene_KoshkaCatherine_Tutorial3A_2.def"
+ },
+ {
+  "pair_index": 670,
+  "entity_type_id": 674,
+  "name": "*Cutscene_KoshkaCatherine_Tutorial3_InShop*",
+  "path": "build://Characters/Tutorial/Cutscenes/Cutscene_KoshkaCatherine_Tutorial3_InShop.def"
+ },
+ {
+  "pair_index": 671,
+  "entity_type_id": 675,
+  "name": "*Cutscene_KoshkaCatherine_Tutorial3B*",
+  "path": "build://Characters/Tutorial/Cutscenes/Cutscene_KoshkaCatherine_Tutorial3B.def"
+ },
+ {
+  "pair_index": 672,
+  "entity_type_id": 676,
+  "name": "*Cutscene_KoshkaCatherine_Tutorial3C*",
+  "path": "build://Characters/Tutorial/Cutscenes/Cutscene_KoshkaCatherine_Tutorial3C.def"
+ },
+ {
+  "pair_index": 673,
+  "entity_type_id": 677,
+  "name": "*Sidebar_KoshkaCatherine_Tutorial3A*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_KoshkaCatherine_Tutorial3A.def"
+ },
+ {
+  "pair_index": 674,
+  "entity_type_id": 678,
+  "name": "*Sidebar_KoshkaCatherine_Tutorial3B*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_KoshkaCatherine_Tutorial3B.def"
+ },
+ {
+  "pair_index": 675,
+  "entity_type_id": 679,
+  "name": "*Sidebar_KoshkaCatherine_Tutorial3C*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_KoshkaCatherine_Tutorial3C.def"
+ },
+ {
+  "pair_index": 676,
+  "entity_type_id": 680,
+  "name": "*Sidebar_KoshkaCatherine_Tutorial3D*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_KoshkaCatherine_Tutorial3D.def"
+ },
+ {
+  "pair_index": 677,
+  "entity_type_id": 681,
+  "name": "*Sidebar_KoshkaCatherine_Tutorial3E*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_KoshkaCatherine_Tutorial3E.def"
+ },
+ {
+  "pair_index": 678,
+  "entity_type_id": 682,
+  "name": "*Sidebar_KoshkaCatherine_Tutorial3F*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_KoshkaCatherine_Tutorial3F.def"
+ },
+ {
+  "pair_index": 679,
+  "entity_type_id": 683,
+  "name": "*Sidebar_KoshkaCatherine_Tutorial3G*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_KoshkaCatherine_Tutorial3H.def"
+ },
+ {
+  "pair_index": 680,
+  "entity_type_id": 684,
+  "name": "*Sidebar_KoshkaCatherine_Tutorial3H*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_KoshkaCatherine_Tutorial3I.def"
+ },
+ {
+  "pair_index": 681,
+  "entity_type_id": 685,
+  "name": "*Sidebar_KoshkaCatherine_Tutorial3I*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_KoshkaCatherine_Tutorial3I.def"
+ },
+ {
+  "pair_index": 682,
+  "entity_type_id": 686,
+  "name": "*Sidebar_KoshkaCatherine_Tutorial3J*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_KoshkaCatherine_Tutorial3J.def"
+ },
+ {
+  "pair_index": 683,
+  "entity_type_id": 687,
+  "name": "*Sidebar_Tutorial05_3v3_Intro*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Tutorial05_3v3_Intro.def"
+ },
+ {
+  "pair_index": 684,
+  "entity_type_id": 688,
+  "name": "*Cutscene_Tutorial05_3v3_Intro*",
+  "path": "build://Characters/Tutorial/Cutscenes/Cutscene_Tutorial05_3v3_Intro.def"
+ },
+ {
+  "pair_index": 685,
+  "entity_type_id": 689,
+  "name": "*Cutscene_Tutorial05_Intro*",
+  "path": "build://Characters/Tutorial/Cutscenes/Cutscene_Tutorial05_Intro.def"
+ },
+ {
+  "pair_index": 686,
+  "entity_type_id": 690,
+  "name": "*Cutscene_Tutorial05_ExplainBlackclaw*",
+  "path": "build://Characters/Tutorial/Cutscenes/Cutscene_Tutorial05_ExplainBlackclaw.def"
+ },
+ {
+  "pair_index": 687,
+  "entity_type_id": 691,
+  "name": "*Sidebar_Tutorial05_ExplainBrush*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Tutorial05_ExplainBrush.def"
+ },
+ {
+  "pair_index": 688,
+  "entity_type_id": 692,
+  "name": "*Sidebar_Tutorial05_ExplainBrush_2*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Tutorial05_ExplainBrush_2.def"
+ },
+ {
+  "pair_index": 689,
+  "entity_type_id": 693,
+  "name": "*Cutscene_Tutorial05_ExplainEnemyBase*",
+  "path": "build://Characters/Tutorial/Cutscenes/Cutscene_Tutorial05_ExplainEnemyBase.def"
+ },
+ {
+  "pair_index": 690,
+  "entity_type_id": 694,
+  "name": "*Cutscene_Tutorial05_ExplainDeath*",
+  "path": "build://Characters/Tutorial/Cutscenes/Cutscene_Tutorial05_ExplainDeath.def"
+ },
+ {
+  "pair_index": 691,
+  "entity_type_id": 695,
+  "name": "*Cutscene_Tutorial05_ExplainDeath_2*",
+  "path": "build://Characters/Tutorial/Cutscenes/Cutscene_Tutorial05_ExplainDeath_2.def"
+ },
+ {
+  "pair_index": 692,
+  "entity_type_id": 696,
+  "name": "*Cutscene_Tutorial05_ExplainGhostwing*",
+  "path": "build://Characters/Tutorial/Cutscenes/Cutscene_Tutorial05_ExplainGhostwing.def"
+ },
+ {
+  "pair_index": 693,
+  "entity_type_id": 697,
+  "name": "*Sidebar_Tutorial05_ExplainRiver*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Tutorial05_ExplainRiver.def"
+ },
+ {
+  "pair_index": 694,
+  "entity_type_id": 698,
+  "name": "*Sidebar_Tutorial05_ExplainRiver_2*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Tutorial05_ExplainRiver_2.def"
+ },
+ {
+  "pair_index": 695,
+  "entity_type_id": 699,
+  "name": "*Sidebar_Tutorial05_ExplainVisionItems*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Tutorial05_ExplainVisionItems.def"
+ },
+ {
+  "pair_index": 696,
+  "entity_type_id": 700,
+  "name": "*Sidebar_Tutorial05_ExplainVisionItems_2*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Tutorial05_ExplainVisionItems_2.def"
+ },
+ {
+  "pair_index": 697,
+  "entity_type_id": 701,
+  "name": "*Sidebar_Tutorial05_ExplainJungleShop*",
+  "path": "build://Characters/Tutorial/Cutscenes/Sidebar_Tutorial05_ExplainJungleShop.def"
+ },
+ {
+  "pair_index": 698,
+  "entity_type_id": 702,
+  "name": "*Ability__Withdraw*",
+  "path": "build://Abilities/Common/Ability__Withdraw.def"
+ },
+ {
+  "pair_index": 699,
+  "entity_type_id": 703,
+  "name": "*Ability__Die*",
+  "path": "build://Abilities/Common/Ability__Die.def"
+ },
+ {
+  "pair_index": 700,
+  "entity_type_id": 704,
+  "name": "*Ability__DefaultAttack*",
+  "path": "build://Abilities/Common/Ability__DefaultAttack.def"
+ },
+ {
+  "pair_index": 701,
+  "entity_type_id": 705,
+  "name": "*Ability__Emote_Dance*",
+  "path": "build://Abilities/Common/Ability__Emote_Dance.def"
+ },
+ {
+  "pair_index": 702,
+  "entity_type_id": 706,
+  "name": "*Ability__Emote_Taunt*",
+  "path": "build://Abilities/Common/Ability__Emote_Taunt.def"
+ },
+ {
+  "pair_index": 703,
+  "entity_type_id": 707,
+  "name": "*Ability__Item__ReflexBlock*",
+  "path": "build://Abilities/Items/Ability__Item__ReflexBlock.def"
+ },
+ {
+  "pair_index": 704,
+  "entity_type_id": 708,
+  "name": "*Ability__Item__UpgradedReflexBlock*",
+  "path": "build://Abilities/Items/Ability__Item__UpgradedReflexBlock.def"
+ },
+ {
+  "pair_index": 705,
+  "entity_type_id": 709,
+  "name": "*Ability__Debug__CustomEventFromItemName*",
+  "path": "build://Abilities/Debug/Ability__Debug__CustomEventFromItemName.def"
+ },
+ {
+  "pair_index": 706,
+  "entity_type_id": 710,
+  "name": "*Talent_BonusAttackSpeed*",
+  "path": "build://Talents/Common/Talent_BonusAttackSpeed.def"
+ },
+ {
+  "pair_index": 707,
+  "entity_type_id": 711,
+  "name": "*Talent_BonusMovementSpeed*",
+  "path": "build://Talents/Common/Talent_BonusMovementSpeed.def"
+ },
+ {
+  "pair_index": 708,
+  "entity_type_id": 712,
+  "name": "*Talent_BonusAttackRange*",
+  "path": "build://Talents/Common/Talent_BonusAttackRange.def"
+ },
+ {
+  "pair_index": 709,
+  "entity_type_id": 713,
+  "name": "*Talent_BonusDefense*",
+  "path": "build://Talents/Common/Talent_BonusDefense.def"
+ },
+ {
+  "pair_index": 710,
+  "entity_type_id": 714,
+  "name": "*Talent_BonusCooldown*",
+  "path": "build://Talents/Common/Talent_BonusCooldown.def"
+ },
+ {
+  "pair_index": 711,
+  "entity_type_id": 715,
+  "name": "*Talent_BonusDamageAttackSpeed*",
+  "path": "build://Talents/Common/Talent_BonusDamageAttackSpeed.def"
+ },
+ {
+  "pair_index": 712,
+  "entity_type_id": 716,
+  "name": "*Talent_BonusWeapon*",
+  "path": "build://Talents/Common/Talent_BonusWeapon.def"
+ },
+ {
+  "pair_index": 713,
+  "entity_type_id": 717,
+  "name": "*Talent_BonusCrystal*",
+  "path": "build://Talents/Common/Talent_BonusCrystal.def"
+ },
+ {
+  "pair_index": 714,
+  "entity_type_id": 718,
+  "name": "*Talent_BonusCrystalPierce*",
+  "path": "build://Talents/Common/Talent_BonusCrystalPierce.def"
+ },
+ {
+  "pair_index": 715,
+  "entity_type_id": 719,
+  "name": "*Talent_BonusWeaponPierce*",
+  "path": "build://Talents/Common/Talent_BonusWeaponPierce.def"
+ },
+ {
+  "pair_index": 716,
+  "entity_type_id": 720,
+  "name": "*Talent_BonusWeaponVamp*",
+  "path": "build://Talents/Common/Talent_BonusWeaponVamp.def"
+ },
+ {
+  "pair_index": 717,
+  "entity_type_id": 721,
+  "name": "*Talent_BonusCrystalVamp*",
+  "path": "build://Talents/Common/Talent_BonusCrystalVamp.def"
+ },
+ {
+  "pair_index": 718,
+  "entity_type_id": 722,
+  "name": "*Talent_BonusCritChance*",
+  "path": "build://Talents/Common/Talent_BonusCritChance.def"
+ },
+ {
+  "pair_index": 719,
+  "entity_type_id": 723,
+  "name": "*Talent_BonusCritDamage*",
+  "path": "build://Talents/Common/Talent_BonusCritDamage.def"
+ },
+ {
+  "pair_index": 720,
+  "entity_type_id": 724,
+  "name": "*Talent_BonusCritChanceDamage*",
+  "path": "build://Talents/Common/Talent_BonusCritChanceDamage.def"
+ },
+ {
+  "pair_index": 721,
+  "entity_type_id": 725,
+  "name": "*Talent_BonusRegen*",
+  "path": "build://Talents/Common/Talent_BonusRegen.def"
+ },
+ {
+  "pair_index": 722,
+  "entity_type_id": 726,
+  "name": "*Talent_BonusAttackSpeedCooldown*",
+  "path": "build://Talents/Common/Talent_BonusAttackSpeedCooldown.def"
+ },
+ {
+  "pair_index": 723,
+  "entity_type_id": 727,
+  "name": "*Talent_Adagio_AvengingWrath*",
+  "path": "build://Talents/Talent_Adagio_AvengingWrath.def"
+ },
+ {
+  "pair_index": 724,
+  "entity_type_id": 728,
+  "name": "*Talent_Adagio_GiftOfLife*",
+  "path": "build://Talents/Talent_Adagio_GiftOfLife.def"
+ },
+ {
+  "pair_index": 725,
+  "entity_type_id": 729,
+  "name": "*Talent_Adagio_HealingVerse*",
+  "path": "build://Talents/Talent_Adagio_HealingVerse.def"
+ },
+ {
+  "pair_index": 726,
+  "entity_type_id": 730,
+  "name": "*Talent_Alpha_Acceleration*",
+  "path": "build://Talents/Talent_Alpha_Acceleration.def"
+ },
+ {
+  "pair_index": 727,
+  "entity_type_id": 731,
+  "name": "*Talent_Alpha_PrimeTime*",
+  "path": "build://Talents/Talent_Alpha_PrimeTime.def"
+ },
+ {
+  "pair_index": 728,
+  "entity_type_id": 732,
+  "name": "*Talent_Alpha_CoreOverclock*",
+  "path": "build://Talents/Talent_Alpha_CoreOverclock.def"
+ },
+ {
+  "pair_index": 729,
+  "entity_type_id": 733,
+  "name": "*Talent_Ardan_KnockoutPunch*",
+  "path": "build://Talents/Talent_Ardan_KnockoutPunch.def"
+ },
+ {
+  "pair_index": 730,
+  "entity_type_id": 734,
+  "name": "*Talent_Ardan_Vanguardian*",
+  "path": "build://Talents/Talent_Ardan_Vanguardian.def"
+ },
+ {
+  "pair_index": 731,
+  "entity_type_id": 735,
+  "name": "*Talent_Ardan_HeavyHitter*",
+  "path": "build://Talents/Talent_Ardan_HeavyHitter.def"
+ },
+ {
+  "pair_index": 732,
+  "entity_type_id": 736,
+  "name": "*Talent_Baron_TurboJets*",
+  "path": "build://Talents/Talent_Baron_TurboJets.def"
+ },
+ {
+  "pair_index": 733,
+  "entity_type_id": 737,
+  "name": "*Talent_Baron_TrionCannon*",
+  "path": "build://Talents/Talent_Baron_TrionCannon.def"
+ },
+ {
+  "pair_index": 734,
+  "entity_type_id": 738,
+  "name": "*Talent_Baron_EndlessMortars*",
+  "path": "build://Talents/Talent_Baron_EndlessMortars.def"
+ },
+ {
+  "pair_index": 735,
+  "entity_type_id": 739,
+  "name": "*Talent_Blackfeather_PointGuard*",
+  "path": "build://Talents/Talent_Blackfeather_PointGuard.def"
+ },
+ {
+  "pair_index": 736,
+  "entity_type_id": 740,
+  "name": "*Talent_Blackfeather_HummingbirdHeart*",
+  "path": "build://Talents/Talent_Blackfeather_HummingbirdHeart.def"
+ },
+ {
+  "pair_index": 737,
+  "entity_type_id": 741,
+  "name": "*Talent_Blackfeather_Elusiveness*",
+  "path": "build://Talents/Talent_Blackfeather_Elusiveness.def"
+ },
+ {
+  "pair_index": 738,
+  "entity_type_id": 742,
+  "name": "*Talent_Catherine_AdvancingGuard*",
+  "path": "build://Talents/Talent_Catherine_AdvancingGuard.def"
+ },
+ {
+  "pair_index": 739,
+  "entity_type_id": 743,
+  "name": "*Talent_Catherine_QuickPursuit*",
+  "path": "build://Talents/Talent_Catherine_QuickPursuit.def"
+ },
+ {
+  "pair_index": 740,
+  "entity_type_id": 744,
+  "name": "*Talent_Catherine_Shockwave*",
+  "path": "build://Talents/Talent_Catherine_Shockwave.def"
+ },
+ {
+  "pair_index": 741,
+  "entity_type_id": 745,
+  "name": "*Talent_Celeste_CoreLeafClover*",
+  "path": "build://Talents/Talent_Celeste_CoreLeafClover.def"
+ },
+ {
+  "pair_index": 742,
+  "entity_type_id": 746,
+  "name": "*Talent_Celeste_YoungStar*",
+  "path": "build://Talents/Talent_Celeste_YoungStar.def"
+ },
+ {
+  "pair_index": 743,
+  "entity_type_id": 747,
+  "name": "*Talent_Celeste_GalaxyCollapse*",
+  "path": "build://Talents/Talent_Celeste_GalaxyCollapse.def"
+ },
+ {
+  "pair_index": 744,
+  "entity_type_id": 748,
+  "name": "*Talent_Flicker_BindingDust*",
+  "path": "build://Talents/Talent_Flicker_BindingDust.def"
+ },
+ {
+  "pair_index": 745,
+  "entity_type_id": 749,
+  "name": "*Talent_Flicker_FairyHealing*",
+  "path": "build://Talents/Talent_Flicker_FairyHealing.def"
+ },
+ {
+  "pair_index": 746,
+  "entity_type_id": 750,
+  "name": "*Talent_Flicker_SwarmingLight*",
+  "path": "build://Talents/Talent_Flicker_SwarmingLight.def"
+ },
+ {
+  "pair_index": 747,
+  "entity_type_id": 751,
+  "name": "*Talent_Fortress_FlankAttack*",
+  "path": "build://Talents/Talent_Fortress_FlankAttack.def"
+ },
+ {
+  "pair_index": 748,
+  "entity_type_id": 752,
+  "name": "*Talent_Fortress_CriticalWounds*",
+  "path": "build://Talents/Talent_Fortress_CriticalWounds.def"
+ },
+ {
+  "pair_index": 749,
+  "entity_type_id": 753,
+  "name": "*Talent_Fortress_Longtooth*",
+  "path": "build://Talents/Talent_Fortress_Longtooth.def"
+ },
+ {
+  "pair_index": 750,
+  "entity_type_id": 754,
+  "name": "*Talent_Glaive_StunningBloodsong*",
+  "path": "build://Talents/Talent_Glaive_StunningBloodsong.def"
+ },
+ {
+  "pair_index": 751,
+  "entity_type_id": 755,
+  "name": "*Talent_Glaive_TwistedPursuit*",
+  "path": "build://Talents/Talent_Glaive_TwistedPursuit.def"
+ },
+ {
+  "pair_index": 752,
+  "entity_type_id": 756,
+  "name": "*Talent_Glaive_ViolentAfterburn*",
+  "path": "build://Talents/Talent_Glaive_ViolentAfterburn.def"
+ },
+ {
+  "pair_index": 753,
+  "entity_type_id": 757,
+  "name": "*Talent_Grumpjaw_BigAppetite*",
+  "path": "build://Talents/Talent_Grumpjaw_BigAppetite.def"
+ },
+ {
+  "pair_index": 754,
+  "entity_type_id": 758,
+  "name": "*Talent_Grumpjaw_Reconstitution*",
+  "path": "build://Talents/Talent_Grumpjaw_Reconstitution.def"
+ },
+ {
+  "pair_index": 755,
+  "entity_type_id": 759,
+  "name": "*Talent_Grumpjaw_Rampage*",
+  "path": "build://Talents/Talent_Grumpjaw_Rampage.def"
+ },
+ {
+  "pair_index": 756,
+  "entity_type_id": 760,
+  "name": "*Talent_Gwen_Skedaddling*",
+  "path": "build://Talents/Talent_Gwen_Skedaddling.def"
+ },
+ {
+  "pair_index": 757,
+  "entity_type_id": 761,
+  "name": "*Talent_Gwen_SpeedLoader*",
+  "path": "build://Talents/Talent_Gwen_SpeedLoader.def"
+ },
+ {
+  "pair_index": 758,
+  "entity_type_id": 762,
+  "name": "*Talent_Gwen_ThreeOfAKind*",
+  "path": "build://Talents/Talent_Gwen_ThreeOfAKind.def"
+ },
+ {
+  "pair_index": 759,
+  "entity_type_id": 763,
+  "name": "*Talent_Idris_ShimmerHeal*",
+  "path": "build://Talents/Talent_Idris_ShimmerHeal.def"
+ },
+ {
+  "pair_index": 760,
+  "entity_type_id": 764,
+  "name": "*Talent_Idris_ChaChaChakram*",
+  "path": "build://Talents/Talent_Idris_ChaChaChakram.def"
+ },
+ {
+  "pair_index": 761,
+  "entity_type_id": 765,
+  "name": "*Talent_Idris_PathOfTheSeeker*",
+  "path": "build://Talents/Talent_Idris_PathOfTheSeeker.def"
+ },
+ {
+  "pair_index": 762,
+  "entity_type_id": 766,
+  "name": "*Talent_Koshka_TwirlyLife*",
+  "path": "build://Talents/Talent_Koshka_TwirlyLife.def"
+ },
+ {
+  "pair_index": 763,
+  "entity_type_id": 767,
+  "name": "*Talent_Koshka_SlashyPlayTime*",
+  "path": "build://Talents/Talent_Koshka_SlashyPlayTime.def"
+ },
+ {
+  "pair_index": 764,
+  "entity_type_id": 768,
+  "name": "*Talent_Koshka_Frenzied*",
+  "path": "build://Talents/Talent_Koshka_Frenzied.def"
+ },
+ {
+  "pair_index": 765,
+  "entity_type_id": 769,
+  "name": "*Talent_Joule_ThunderingSteps*",
+  "path": "build://Talents/Talent_Joule_ThunderingSteps.def"
+ },
+ {
+  "pair_index": 766,
+  "entity_type_id": 770,
+  "name": "*Talent_Joule_RocketLeapfrog*",
+  "path": "build://Talents/Talent_Joule_RocketLeapfrog.def"
+ },
+ {
+  "pair_index": 767,
+  "entity_type_id": 771,
+  "name": "*Talent_Joule_BackupButton*",
+  "path": "build://Talents/Talent_Joule_BackupButton.def"
+ },
+ {
+  "pair_index": 768,
+  "entity_type_id": 772,
+  "name": "*Talent_Kestrel_PiercingShot*",
+  "path": "build://Talents/Talent_Kestrel_PiercingShot.def"
+ },
+ {
+  "pair_index": 769,
+  "entity_type_id": 773,
+  "name": "*Talent_Kestrel_GlimmerVolley*",
+  "path": "build://Talents/Talent_Kestrel_GlimmerVolley.def"
+ },
+ {
+  "pair_index": 770,
+  "entity_type_id": 774,
+  "name": "*Talent_Kestrel_ActiveReload*",
+  "path": "build://Talents/Talent_Kestrel_ActiveReload.def"
+ },
+ {
+  "pair_index": 771,
+  "entity_type_id": 775,
+  "name": "*Talent_Krul_HealingSmite*",
+  "path": "build://Talents/Talent_Krul_HealingSmite.def"
+ },
+ {
+  "pair_index": 772,
+  "entity_type_id": 776,
+  "name": "*Talent_Krul_DeadMansBarrier*",
+  "path": "build://Talents/Talent_Krul_DeadMansBarrier.def"
+ },
+ {
+  "pair_index": 773,
+  "entity_type_id": 777,
+  "name": "*Talent_Krul_CursedBlade*",
+  "path": "build://Talents/Talent_Krul_CursedBlade.def"
+ },
+ {
+  "pair_index": 774,
+  "entity_type_id": 778,
+  "name": "*Talent_Lance_Striker*",
+  "path": "build://Talents/Talent_Lance_Striker.def"
+ },
+ {
+  "pair_index": 775,
+  "entity_type_id": 779,
+  "name": "*Talent_Lance_ReinforcedWalls*",
+  "path": "build://Talents/Talent_Lance_ReinforcedWalls.def"
+ },
+ {
+  "pair_index": 776,
+  "entity_type_id": 780,
+  "name": "*Talent_Lance_Rollout*",
+  "path": "build://Talents/Talent_Lance_Rollout.def"
+ },
+ {
+  "pair_index": 777,
+  "entity_type_id": 781,
+  "name": "*Talent_Lyra_MobileBulwark*",
+  "path": "build://Talents/Talent_Lyra_MobileBulwark.def"
+ },
+ {
+  "pair_index": 778,
+  "entity_type_id": 782,
+  "name": "*Talent_Lyra_TwinMissiles*",
+  "path": "build://Talents/Talent_Lyra_TwinMissiles.def"
+ },
+ {
+  "pair_index": 779,
+  "entity_type_id": 783,
+  "name": "*Talent_Lyra_GythianWard*",
+  "path": "build://Talents/Talent_Lyra_GythianWard.def"
+ },
+ {
+  "pair_index": 780,
+  "entity_type_id": 784,
+  "name": "*Talent_Ozo_RingLeader*",
+  "path": "build://Talents/Talent_Ozo_RingLeader.def"
+ },
+ {
+  "pair_index": 781,
+  "entity_type_id": 785,
+  "name": "*Talent_Ozo_SecondWind*",
+  "path": "build://Talents/Talent_Ozo_SecondWind.def"
+ },
+ {
+  "pair_index": 782,
+  "entity_type_id": 786,
+  "name": "*Talent_Ozo_Bangarangarang*",
+  "path": "build://Talents/Talent_Ozo_Bangarangarang.def"
+ },
+ {
+  "pair_index": 783,
+  "entity_type_id": 787,
+  "name": "*Talent_Petal_KaboomSeeds*",
+  "path": "build://Talents/Talent_Petal_KaboomSeeds.def"
+ },
+ {
+  "pair_index": 784,
+  "entity_type_id": 788,
+  "name": "*Talent_Petal_Bouncer*",
+  "path": "build://Talents/Talent_Petal_Bouncer.def"
+ },
+ {
+  "pair_index": 785,
+  "entity_type_id": 789,
+  "name": "*Talent_Petal_ExplosionForce*",
+  "path": "build://Talents/Talent_Petal_ExplosionForce.def"
+ },
+ {
+  "pair_index": 786,
+  "entity_type_id": 790,
+  "name": "*Talent_Phinn_Phaster*",
+  "path": "build://Talents/Talent_Phinn_Phaster.def"
+ },
+ {
+  "pair_index": 787,
+  "entity_type_id": 791,
+  "name": "*Talent_Phinn_RaidBoss*",
+  "path": "build://Talents/Talent_Phinn_RaidBoss.def"
+ },
+ {
+  "pair_index": 788,
+  "entity_type_id": 792,
+  "name": "*Talent_Phinn_FriendlyCavil*",
+  "path": "build://Talents/Talent_Phinn_FriendlyCavil.def"
+ },
+ {
+  "pair_index": 789,
+  "entity_type_id": 793,
+  "name": "*Talent_Reim_CreepingCold*",
+  "path": "build://Talents/Talent_Reim_CreepingCold.def"
+ },
+ {
+  "pair_index": 790,
+  "entity_type_id": 794,
+  "name": "*Talent_Reim_LongWinter*",
+  "path": "build://Talents/Talent_Reim_LongWinter.def"
+ },
+ {
+  "pair_index": 791,
+  "entity_type_id": 795,
+  "name": "*Talent_Reim_Revenant*",
+  "path": "build://Talents/Talent_Reim_Revenant.def"
+ },
+ {
+  "pair_index": 792,
+  "entity_type_id": 796,
+  "name": "*Talent_Ringo_BulletSplit*",
+  "path": "build://Talents/Talent_Ringo_BulletSplit.def"
+ },
+ {
+  "pair_index": 793,
+  "entity_type_id": 797,
+  "name": "*Talent_Ringo_SpikedBrew*",
+  "path": "build://Talents/Talent_Ringo_SpikedBrew.def"
+ },
+ {
+  "pair_index": 794,
+  "entity_type_id": 798,
+  "name": "*Talent_Ringo_AnotherRound*",
+  "path": "build://Talents/Talent_Ringo_AnotherRound.def"
+ },
+ {
+  "pair_index": 795,
+  "entity_type_id": 799,
+  "name": "*Talent_Ringo_LongShot*",
+  "path": "build://Talents/Talent_Ringo_LongShot.def"
+ },
+ {
+  "pair_index": 796,
+  "entity_type_id": 800,
+  "name": "*Talent_Rona_MOARRage*",
+  "path": "build://Talents/Talent_Rona_MOARRage.def"
+ },
+ {
+  "pair_index": 797,
+  "entity_type_id": 801,
+  "name": "*Talent_Rona_HeroicBrawler*",
+  "path": "build://Talents/Talent_Rona_HeroicBrawler.def"
+ },
+ {
+  "pair_index": 798,
+  "entity_type_id": 802,
+  "name": "*Talent_Rona_FastWhirlwind*",
+  "path": "build://Talents/Talent_Rona_FastWhirlwind.def"
+ },
+ {
+  "pair_index": 799,
+  "entity_type_id": 803,
+  "name": "*Talent_Samuel_UnwakingNightmare*",
+  "path": "build://Talents/Talent_Samuel_UnwakingNightmare.def"
+ },
+ {
+  "pair_index": 800,
+  "entity_type_id": 804,
+  "name": "*Talent_Samuel_PowerSiphon*",
+  "path": "build://Talents/Talent_Samuel_PowerSiphon.def"
+ },
+ {
+  "pair_index": 801,
+  "entity_type_id": 805,
+  "name": "*Talent_Samuel_ViscousDarkness*",
+  "path": "build://Talents/Talent_Samuel_ViscousDarkness.def"
+ },
+ {
+  "pair_index": 802,
+  "entity_type_id": 806,
+  "name": "*Talent_SAW_SpeedySpinUp*",
+  "path": "build://Talents/Talent_SAW_SpeedySpinUp.def"
+ },
+ {
+  "pair_index": 803,
+  "entity_type_id": 807,
+  "name": "*Talent_SAW_PiercingBullets*",
+  "path": "build://Talents/Talent_SAW_PiercingBullets.def"
+ },
+ {
+  "pair_index": 804,
+  "entity_type_id": 808,
+  "name": "*Talent_SAW_RoadRage*",
+  "path": "build://Talents/Talent_SAW_RoadRage.def"
+ },
+ {
+  "pair_index": 805,
+  "entity_type_id": 809,
+  "name": "*Talent_Skaarf_Splitfire*",
+  "path": "build://Talents/Talent_Skaarf_Splitfire.def"
+ },
+ {
+  "pair_index": 806,
+  "entity_type_id": 810,
+  "name": "*Talent_Skaarf_FlashFire*",
+  "path": "build://Talents/Talent_Skaarf_FlashFire.def"
+ },
+ {
+  "pair_index": 807,
+  "entity_type_id": 811,
+  "name": "*Talent_Skaarf_FlamingSludge*",
+  "path": "build://Talents/Talent_Skaarf_FlamingSludge.def"
+ },
+ {
+  "pair_index": 808,
+  "entity_type_id": 812,
+  "name": "*Talent_Skye_RainingDeath*",
+  "path": "build://Talents/Talent_Skye_RainingDeath.def"
+ },
+ {
+  "pair_index": 809,
+  "entity_type_id": 813,
+  "name": "*Talent_Skye_PiercingBarrage*",
+  "path": "build://Talents/Talent_Skye_PiercingBarrage.def"
+ },
+ {
+  "pair_index": 810,
+  "entity_type_id": 814,
+  "name": "*Talent_Skye_EnhancedThrusters*",
+  "path": "build://Talents/Talent_Skye_EnhancedThrusters.def"
+ },
+ {
+  "pair_index": 811,
+  "entity_type_id": 815,
+  "name": "*Talent_Taka_XXXRetsu*",
+  "path": "build://Talents/Talent_Taka_XXXRetsu.def"
+ },
+ {
+  "pair_index": 812,
+  "entity_type_id": 816,
+  "name": "*Talent_Taka_ProtectiveDecoy*",
+  "path": "build://Talents/Talent_Taka_ProtectiveDecoy.def"
+ },
+ {
+  "pair_index": 813,
+  "entity_type_id": 817,
+  "name": "*Talent_Taka_RangedKaiten*",
+  "path": "build://Talents/Talent_Taka_RangedKaiten.def"
+ },
+ {
+  "pair_index": 814,
+  "entity_type_id": 818,
+  "name": "*Talent_Vox_SoundBarrier*",
+  "path": "build://Talents/Talent_Vox_SoundBarrier.def"
+ },
+ {
+  "pair_index": 815,
+  "entity_type_id": 819,
+  "name": "*Talent_Vox_DeepDash*",
+  "path": "build://Talents/Talent_Vox_DeepDash.def"
+ },
+ {
+  "pair_index": 816,
+  "entity_type_id": 820,
+  "name": "*Talent_Vox_EchoChamber*",
+  "path": "build://Talents/Talent_Vox_EchoChamber.def"
+ },
+ {
+  "pair_index": 817,
+  "entity_type_id": 821,
+  "name": "*Talent_Baptiste_TheReaper*",
+  "path": "build://Talents/Talent_Baptiste_TheReaper.def"
+ },
+ {
+  "pair_index": 818,
+  "entity_type_id": 822,
+  "name": "*Talent_Baptiste_BadBadMojo*",
+  "path": "build://Talents/Talent_Baptiste_BadBadMojo.def"
+ },
+ {
+  "pair_index": 819,
+  "entity_type_id": 823,
+  "name": "*Talent_Baptiste_ArmyOfSouls*",
+  "path": "build://Talents/Talent_Baptiste_ArmyOfSouls.def"
+ },
+ {
+  "pair_index": 820,
+  "entity_type_id": 824,
+  "name": "*Talent_Grace_SealOfRetribution*",
+  "path": "build://Talents/Talent_Grace_SealOfRetribution.def"
+ },
+ {
+  "pair_index": 821,
+  "entity_type_id": 825,
+  "name": "*Talent_Grace_DoubleBenediction*",
+  "path": "build://Talents/Talent_Grace_DoubleBenediction.def"
+ },
+ {
+  "pair_index": 822,
+  "entity_type_id": 826,
+  "name": "*Talent_Grace_UnitedFront*",
+  "path": "build://Talents/Talent_Grace_UnitedFront.def"
+ },
+ {
+  "pair_index": 823,
+  "entity_type_id": 827,
+  "name": "*Talent_Reza_BurningBarrier*",
+  "path": "build://Talents/Talent_Reza_BurningBarrier.def"
+ },
+ {
+  "pair_index": 824,
+  "entity_type_id": 828,
+  "name": "*Talent_Reza_Firemaker*",
+  "path": "build://Talents/Talent_Reza_Firemaker.def"
+ },
+ {
+  "pair_index": 825,
+  "entity_type_id": 829,
+  "name": "*Talent_Reza_NetherRage*",
+  "path": "build://Talents/Talent_Reza_NetherRage.def"
+ },
+ {
+  "pair_index": 826,
+  "entity_type_id": 830,
+  "name": "*Talent_Churnwalker_TalentA*",
+  "path": "build://Talents/Talent_Churnwalker_TalentA.def"
+ },
+ {
+  "pair_index": 827,
+  "entity_type_id": 831,
+  "name": "*Talent_Churnwalker_TalentB*",
+  "path": "build://Talents/Talent_Churnwalker_TalentB.def"
+ },
+ {
+  "pair_index": 828,
+  "entity_type_id": 832,
+  "name": "*Talent_Churnwalker_TalentC*",
+  "path": "build://Talents/Talent_Churnwalker_TalentC.def"
+ },
+ {
+  "pair_index": 829,
+  "entity_type_id": 833,
+  "name": "*Talent_Lorelai_TalentA*",
+  "path": "build://Talents/Talent_Lorelai_TalentA.def"
+ },
+ {
+  "pair_index": 830,
+  "entity_type_id": 834,
+  "name": "*Talent_Lorelai_TalentB*",
+  "path": "build://Talents/Talent_Lorelai_TalentB.def"
+ },
+ {
+  "pair_index": 831,
+  "entity_type_id": 835,
+  "name": "*Talent_Lorelai_TalentC*",
+  "path": "build://Talents/Talent_Lorelai_TalentC.def"
+ },
+ {
+  "pair_index": 832,
+  "entity_type_id": 836,
+  "name": "*Talent_Varya_TalentA*",
+  "path": "build://Talents/Talent_Varya_TalentA.def"
+ },
+ {
+  "pair_index": 833,
+  "entity_type_id": 837,
+  "name": "*Talent_Varya_TalentB*",
+  "path": "build://Talents/Talent_Varya_TalentB.def"
+ },
+ {
+  "pair_index": 834,
+  "entity_type_id": 838,
+  "name": "*Talent_Varya_TalentC*",
+  "path": "build://Talents/Talent_Varya_TalentC.def"
+ },
+ {
+  "pair_index": 835,
+  "entity_type_id": 839,
+  "name": "*Talent_Tony_TalentA*",
+  "path": "build://Talents/Talent_Tony_TalentA.def"
+ },
+ {
+  "pair_index": 836,
+  "entity_type_id": 840,
+  "name": "*Talent_Tony_TalentB*",
+  "path": "build://Talents/Talent_Tony_TalentB.def"
+ },
+ {
+  "pair_index": 837,
+  "entity_type_id": 841,
+  "name": "*Talent_Tony_TalentC*",
+  "path": "build://Talents/Talent_Tony_TalentC.def"
+ },
+ {
+  "pair_index": 838,
+  "entity_type_id": 842,
+  "name": "*Talent_Malene_TalentA*",
+  "path": "build://Talents/Talent_Malene_TalentA.def"
+ },
+ {
+  "pair_index": 839,
+  "entity_type_id": 843,
+  "name": "*Talent_Malene_TalentA*",
+  "path": "build://Talents/Talent_Malene_TalentA.def"
+ },
+ {
+  "pair_index": 840,
+  "entity_type_id": 844,
+  "name": "*Talent_Malene_TalentB*",
+  "path": "build://Talents/Talent_Malene_TalentB.def"
+ },
+ {
+  "pair_index": 841,
+  "entity_type_id": 845,
+  "name": "*Talent_Malene_TalentC*",
+  "path": "build://Talents/Talent_Malene_TalentC.def"
+ },
+ {
+  "pair_index": 842,
+  "entity_type_id": 846,
+  "name": "*Talent_Kensei_TalentA*",
+  "path": "build://Talents/Talent_Kensei_TalentA.def"
+ },
+ {
+  "pair_index": 843,
+  "entity_type_id": 847,
+  "name": "*Talent_Kensei_TalentB*",
+  "path": "build://Talents/Talent_Kensei_TalentB.def"
+ },
+ {
+  "pair_index": 844,
+  "entity_type_id": 848,
+  "name": "*Talent_Kensei_TalentC*",
+  "path": "build://Talents/Talent_Kensei_TalentC.def"
+ },
+ {
+  "pair_index": 845,
+  "entity_type_id": 849,
+  "name": "*Talent_Kinetic_TalentA*",
+  "path": "build://Talents/Talent_Kinetic_TalentA.def"
+ },
+ {
+  "pair_index": 846,
+  "entity_type_id": 850,
+  "name": "*Talent_Kinetic_TalentB*",
+  "path": "build://Talents/Talent_Kinetic_TalentB.def"
+ },
+ {
+  "pair_index": 847,
+  "entity_type_id": 851,
+  "name": "*Talent_Kinetic_TalentC*",
+  "path": "build://Talents/Talent_Kinetic_TalentC.def"
+ },
+ {
+  "pair_index": 848,
+  "entity_type_id": 852,
+  "name": "*Talent_Anka_TalentA*",
+  "path": "build://Talents/Talent_Anka_TalentA.def"
+ },
+ {
+  "pair_index": 849,
+  "entity_type_id": 853,
+  "name": "*Talent_Anka_TalentB*",
+  "path": "build://Talents/Talent_Anka_TalentB.def"
+ },
+ {
+  "pair_index": 850,
+  "entity_type_id": 854,
+  "name": "*Talent_Anka_TalentC*",
+  "path": "build://Talents/Talent_Anka_TalentC.def"
+ },
+ {
+  "pair_index": 851,
+  "entity_type_id": 855,
+  "name": "*Talent_Silvernail_TalentA*",
+  "path": "build://Talents/Talent_Silvernail_TalentA.def"
+ },
+ {
+  "pair_index": 852,
+  "entity_type_id": 856,
+  "name": "*Talent_Silvernail_TalentB*",
+  "path": "build://Talents/Talent_Silvernail_TalentB.def"
+ },
+ {
+  "pair_index": 853,
+  "entity_type_id": 857,
+  "name": "*Talent_Silvernail_TalentC*",
+  "path": "build://Talents/Talent_Silvernail_TalentC.def"
+ },
+ {
+  "pair_index": 854,
+  "entity_type_id": 858,
+  "name": "*Talent_Yates_TalentA*",
+  "path": "build://Talents/Talent_Yates_TalentA.def"
+ },
+ {
+  "pair_index": 855,
+  "entity_type_id": 859,
+  "name": "*Talent_Yates_TalentB*",
+  "path": "build://Talents/Talent_Yates_TalentB.def"
+ },
+ {
+  "pair_index": 856,
+  "entity_type_id": 860,
+  "name": "*Talent_Yates_TalentC*",
+  "path": "build://Talents/Talent_Yates_TalentC.def"
+ },
+ {
+  "pair_index": 857,
+  "entity_type_id": 861,
+  "name": "*Talent_Ylva_TalentA*",
+  "path": "build://Talents/Talent_Ylva_TalentA.def"
+ },
+ {
+  "pair_index": 858,
+  "entity_type_id": 862,
+  "name": "*Talent_Ylva_TalentB*",
+  "path": "build://Talents/Talent_Ylva_TalentB.def"
+ },
+ {
+  "pair_index": 859,
+  "entity_type_id": 863,
+  "name": "*Talent_Ylva_TalentB*",
+  "path": "build://Talents/Talent_Ylva_TalentC.def"
+ },
+ {
+  "pair_index": 860,
+  "entity_type_id": 864,
+  "name": "*Talent_Inara_TalentA*",
+  "path": "build://Talents/Talent_Inara_TalentA.def"
+ },
+ {
+  "pair_index": 861,
+  "entity_type_id": 865,
+  "name": "*Talent_Inara_TalentB*",
+  "path": "build://Talents/Talent_Inara_TalentB.def"
+ },
+ {
+  "pair_index": 862,
+  "entity_type_id": 866,
+  "name": "*Talent_Inara_TalentC*",
+  "path": "build://Talents/Talent_Inara_TalentC.def"
+ },
+ {
+  "pair_index": 863,
+  "entity_type_id": 867,
+  "name": "*Talent_Magnus_TalentA*",
+  "path": "build://Talents/Talent_Magnus_TalentA.def"
+ },
+ {
+  "pair_index": 864,
+  "entity_type_id": 868,
+  "name": "*Talent_Magnus_TalentB*",
+  "path": "build://Talents/Talent_Magnus_TalentB.def"
+ },
+ {
+  "pair_index": 865,
+  "entity_type_id": 869,
+  "name": "*Talent_Magnus_TalentC*",
+  "path": "build://Talents/Talent_Magnus_TalentC.def"
+ },
+ {
+  "pair_index": 866,
+  "entity_type_id": 870,
+  "name": "*Talent_Sanfeng_TalentA*",
+  "path": "build://Talents/Talent_Sanfeng_TalentA.def"
+ },
+ {
+  "pair_index": 867,
+  "entity_type_id": 871,
+  "name": "*Talent_Sanfeng_TalentB*",
+  "path": "build://Talents/Talent_Sanfeng_TalentB.def"
+ },
+ {
+  "pair_index": 868,
+  "entity_type_id": 872,
+  "name": "*Talent_Sanfeng_TalentC*",
+  "path": "build://Talents/Talent_Sanfeng_TalentC.def"
+ },
+ {
+  "pair_index": 869,
+  "entity_type_id": 873,
+  "name": "*Talent_Caine_TalentA*",
+  "path": "build://Talents/Talent_Caine_TalentA.def"
+ },
+ {
+  "pair_index": 870,
+  "entity_type_id": 874,
+  "name": "*Talent_Caine_TalentB*",
+  "path": "build://Talents/Talent_Caine_TalentB.def"
+ },
+ {
+  "pair_index": 871,
+  "entity_type_id": 875,
+  "name": "*Talent_Caine_TalentC*",
+  "path": "build://Talents/Talent_Caine_TalentC.def"
+ },
+ {
+  "pair_index": 872,
+  "entity_type_id": 876,
+  "name": "*Talent_Leo_TalentA*",
+  "path": "build://Talents/Talent_Leo_TalentA.def"
+ },
+ {
+  "pair_index": 873,
+  "entity_type_id": 877,
+  "name": "*Talent_Leo_TalentB*",
+  "path": "build://Talents/Talent_Leo_TalentB.def"
+ },
+ {
+  "pair_index": 874,
+  "entity_type_id": 878,
+  "name": "*Talent_Leo_TalentC*",
+  "path": "build://Talents/Talent_Leo_TalentC.def"
+ },
+ {
+  "pair_index": 875,
+  "entity_type_id": 879,
+  "name": "*Talent_Warhawk_TalentA*",
+  "path": "build://Talents/Talent_Warhawk_TalentA.def"
+ },
+ {
+  "pair_index": 876,
+  "entity_type_id": 880,
+  "name": "*Talent_Warhawk_TalentB*",
+  "path": "build://Talents/Talent_Warhawk_TalentB.def"
+ },
+ {
+  "pair_index": 877,
+  "entity_type_id": 881,
+  "name": "*Talent_Warhawk_TalentC*",
+  "path": "build://Talents/Talent_Warhawk_TalentC.def"
+ },
+ {
+  "pair_index": 878,
+  "entity_type_id": 882,
+  "name": "*Talent_Miho_TalentA*",
+  "path": "build://Talents/Talent_Miho_TalentA.def"
+ },
+ {
+  "pair_index": 879,
+  "entity_type_id": 883,
+  "name": "*Talent_Miho_TalentB*",
+  "path": "build://Talents/Talent_Miho_TalentB.def"
+ },
+ {
+  "pair_index": 880,
+  "entity_type_id": 884,
+  "name": "*Talent_Miho_TalentC*",
+  "path": "build://Talents/Talent_Miho_TalentC.def"
+ },
+ {
+  "pair_index": 881,
+  "entity_type_id": 885,
+  "name": "*Talent_Ishtar_TalentA*",
+  "path": "build://Talents/Talent_Ishtar_TalentA.def"
+ },
+ {
+  "pair_index": 882,
+  "entity_type_id": 886,
+  "name": "*Talent_Ishtar_TalentB*",
+  "path": "build://Talents/Talent_Ishtar_TalentB.def"
+ },
+ {
+  "pair_index": 883,
+  "entity_type_id": 887,
+  "name": "*Talent_Ishtar_TalentC*",
+  "path": "build://Talents/Talent_Ishtar_TalentC.def"
+ },
+ {
+  "pair_index": 884,
+  "entity_type_id": 888,
+  "name": "*Talent_Viola_TalentA*",
+  "path": "build://Talents/Talent_Viola_TalentA.def"
+ },
+ {
+  "pair_index": 885,
+  "entity_type_id": 889,
+  "name": "*Talent_Viola_TalentB*",
+  "path": "build://Talents/Talent_Viola_TalentB.def"
+ },
+ {
+  "pair_index": 886,
+  "entity_type_id": 890,
+  "name": "*Talent_Viola_TalentC*",
+  "path": "build://Talents/Talent_Viola_TalentC.def"
+ },
+ {
+  "pair_index": 887,
+  "entity_type_id": 891,
+  "name": "*Talent_Karas_TalentA*",
+  "path": "build://Talents/Talent_Karas_TalentA.def"
+ },
+ {
+  "pair_index": 888,
+  "entity_type_id": 892,
+  "name": "*Talent_Karas_TalentB*",
+  "path": "build://Talents/Talent_Karas_TalentB.def"
+ },
+ {
+  "pair_index": 889,
+  "entity_type_id": 893,
+  "name": "*Talent_Karas_TalentC*",
+  "path": "build://Talents/Talent_Karas_TalentC.def"
+ },
+ {
+  "pair_index": 890,
+  "entity_type_id": 894,
+  "name": "*Talent_Shin_TalentA*",
+  "path": "build://Talents/Talent_Shin_TalentA.def"
+ },
+ {
+  "pair_index": 891,
+  "entity_type_id": 895,
+  "name": "*Talent_Shin_TalentB*",
+  "path": "build://Talents/Talent_Shin_TalentB.def"
+ },
+ {
+  "pair_index": 892,
+  "entity_type_id": 896,
+  "name": "*Talent_Shin_TalentC*",
+  "path": "build://Talents/Talent_Shin_TalentC.def"
+ },
+ {
+  "pair_index": 893,
+  "entity_type_id": 897,
+  "name": "*Talent_Amael_TalentA*",
+  "path": "build://Talents/Talent_Amael_TalentA.def"
+ },
+ {
+  "pair_index": 894,
+  "entity_type_id": 898,
+  "name": "*Talent_Amael_TalentB*",
+  "path": "build://Talents/Talent_Amael_TalentB.def"
+ },
+ {
+  "pair_index": 895,
+  "entity_type_id": 899,
+  "name": "*Talent_Amael_TalentC*",
+  "path": "build://Talents/Talent_Amael_TalentC.def"
+ },
+ {
+  "pair_index": 896,
+  "entity_type_id": 900,
+  "name": "*GlassesNYE2019*",
+  "path": "build://Characters/Attachments/Glasses/GlassesNYE2019/GlassesNYE2019.def"
+ },
+ {
+  "pair_index": 897,
+  "entity_type_id": 901,
+  "name": "*RoyaleCrown2018*",
+  "path": "build://Characters/Attachments/Hats/RoyalCrown2018/RoyalCrown2018.def"
+ },
+ {
+  "pair_index": 898,
+  "entity_type_id": 902,
+  "name": "*SantaHat2018*",
+  "path": "build://Characters/Attachments/Hats/SantaHat2018/SantaHat2018.def"
+ },
+ {
+  "pair_index": 899,
+  "entity_type_id": 903,
+  "name": "*Halo2018_Normal*",
+  "path": "build://Characters/Attachments/Hats/Halo2018/Halo2018_Normal.def"
+ },
+ {
+  "pair_index": 900,
+  "entity_type_id": 904,
+  "name": "*Halo2018_Fire*",
+  "path": "build://Characters/Attachments/Hats/Halo2018/Halo2018_Fire.def"
+ },
+ {
+  "pair_index": 901,
+  "entity_type_id": 905,
+  "name": "*Halo2018_Electric*",
+  "path": "build://Characters/Attachments/Hats/Halo2018/Halo2018_Electric.def"
+ },
+ {
+  "pair_index": 902,
+  "entity_type_id": 906,
+  "name": "*PartyHat2018_PolkaDot*",
+  "path": "build://Characters/Attachments/Hats/PartyHat2018/PartyHat2018_PolkaDot.def"
+ },
+ {
+  "pair_index": 903,
+  "entity_type_id": 907,
+  "name": "*PartyHat2018_Gold*",
+  "path": "build://Characters/Attachments/Hats/PartyHat2018/PartyHat2018_Gold.def"
+ },
+ {
+  "pair_index": 904,
+  "entity_type_id": 908,
+  "name": "*PartyHat2018_Stripe*",
+  "path": "build://Characters/Attachments/Hats/PartyHat2018/PartyHat2018_Stripe.def"
+ },
+ {
+  "pair_index": 905,
+  "entity_type_id": 909,
+  "name": "*WizardHat2018*",
+  "path": "build://Characters/Attachments/Hats/Wizard2018/Wizard2018.def"
+ },
+ {
+  "pair_index": 906,
+  "entity_type_id": 910,
+  "name": "*PirateHat2018*",
+  "path": "build://Characters/Attachments/Hats/Pirate2018/Pirate2018.def"
+ },
+ {
+  "pair_index": 907,
+  "entity_type_id": 911,
+  "name": "*PumpkinHat2018*",
+  "path": "build://Characters/Attachments/Hats/Pumpkin2018/Pumpkin2018.def"
+ },
+ {
+  "pair_index": 908,
+  "entity_type_id": 912,
+  "name": "*Hero062*",
+  "path": "build://Characters/Hero062/Hero062.def"
+ },
+ {
+  "pair_index": 909,
+  "entity_type_id": 913,
+  "name": "*Leo*",
+  "path": "build://Characters/Hero063/Leo.def"
+ },
+ {
+  "pair_index": 910,
+  "entity_type_id": 914,
+  "name": "*Hero999*",
+  "path": "build://Characters/Hero999/Hero999.def"
+ },
+ {
+  "pair_index": 911,
+  "entity_type_id": 915,
+  "name": "*Caine*",
+  "path": "build://Characters/Hero064/Caine.def"
+ },
+ {
+  "pair_index": 912,
+  "entity_type_id": 916,
+  "name": "*Warhawk*",
+  "path": "build://Characters/Hero065/Warhawk.def"
+ },
+ {
+  "pair_index": 913,
+  "entity_type_id": 917,
+  "name": "*Warhawk_Grenade*",
+  "path": "build://Characters/Hero065/Warhawk_Grenade.def"
+ },
+ {
+  "pair_index": 914,
+  "entity_type_id": 918,
+  "name": "*Warhawk_C_Warning*",
+  "path": "build://Characters/Hero065/Warhawk_C_Warning.def"
+ },
+ {
+  "pair_index": 915,
+  "entity_type_id": 919,
+  "name": "*Miho*",
+  "path": "build://Characters/Hero066/Miho.def"
+ },
+ {
+  "pair_index": 916,
+  "entity_type_id": 920,
+  "name": "*Miho_B_Wave*",
+  "path": "build://Characters/Hero066/Miho_B_Wave.def"
+ },
+ {
+  "pair_index": 917,
+  "entity_type_id": 921,
+  "name": "*Miho_C_CenterWave*",
+  "path": "build://Characters/Hero066/Miho_C_CenterWave.def"
+ },
+ {
+  "pair_index": 918,
+  "entity_type_id": 922,
+  "name": "*Ishtar*",
+  "path": "build://Characters/Hero067/Ishtar.def"
+ },
+ {
+  "pair_index": 919,
+  "entity_type_id": 923,
+  "name": "*Ishtar_Minion*",
+  "path": "build://Characters/Hero067/Ishtar_Minion.def"
+ },
+ {
+  "pair_index": 920,
+  "entity_type_id": 924,
+  "name": "*Viola*",
+  "path": "build://Characters/Hero068/Viola.def"
+ },
+ {
+  "pair_index": 921,
+  "entity_type_id": 925,
+  "name": "*Amael*",
+  "path": "build://Characters/Hero069/Amael.def"
+ },
+ {
+  "pair_index": 922,
+  "entity_type_id": 926,
+  "name": "*Karas*",
+  "path": "build://Characters/Hero071/Karas.def"
+ },
+ {
+  "pair_index": 923,
+  "entity_type_id": 927,
+  "name": "*Shin*",
+  "path": "build://Characters/Hero070/Shin.def"
+ },
+ {
+  "pair_index": 924,
+  "entity_type_id": 928,
+  "name": "*Shin_Sash*",
+  "path": "build://Characters/Hero070/Shin_Sash.def"
+ },
+ {
+  "pair_index": 925,
+  "entity_type_id": 929,
+  "name": "*Maaya*",
+  "path": "build://Characters/Hero072/Maaya.def"
+ },
+ {
+  "pair_index": 926,
+  "entity_type_id": 930,
+  "name": "*Maaya_GravityBall*",
+  "path": "build://Characters/Hero072/Maaya_GravityBall.def"
+ },
+ {
+  "pair_index": 927,
+  "entity_type_id": 931,
+  "name": "*Maaya_GravityDisc*",
+  "path": "build://Characters/Hero072/Maaya_GravityDisc.def"
+ }
+]

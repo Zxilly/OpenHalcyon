@@ -905,17 +905,14 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires local delivery and A001/server_data_extra map assets"]
     fn blitz_loads_a001_navmesh_blitz_store_sentries_and_modeled_talents() {
-        let base = std::env::var_os("HALCYON_DELIVERY").unwrap();
-        let extra = std::path::PathBuf::from(std::env::var_os("HALCYON_DATA_EXTRA").unwrap());
-        let data = GameData::load_with_extra(base, Some(&extra)).unwrap();
-        let mut w = World::from_data(9, 6, &data).unwrap();
+        let data = GameData::builtin();
+        let mut w = World::from_data(9, 6, data).unwrap();
         w.use_six_human_roster().unwrap();
         w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
-        w.select_hero(0, "Ringo", &data).unwrap();
-        w.select_hero(1, "Lyra", &data).unwrap();
-        w.select_hero(2, "Baron", &data).unwrap();
+        w.select_hero(0, "Ringo", data).unwrap();
+        w.select_hero(1, "Lyra", data).unwrap();
+        w.select_hero(2, "Baron", data).unwrap();
         w.use_blitz().unwrap();
         w.use_catalog_store(halcyon_data::items::StoreSettings::BlitzRevamp);
         if let Some(entries) =
@@ -923,7 +920,7 @@ mod tests {
         {
             w.use_item_store(entries);
         }
-        w.install_map_data(&data).unwrap();
+        w.install_map_data(data).unwrap();
         assert!(matches!(w.layout, Layout::Blitz { .. }));
         assert!(w.native_navigation.is_some());
         assert_eq!(w.entities[0].level, BLITZ_START_LEVEL);
@@ -939,13 +936,13 @@ mod tests {
 
         // Equip Ringo LongShot (Slot0, Lv5) + Lyra MobileBulwark (Slot1, Lv10) + Baron Epic (Slot1, Lv10).
         let baron_wp_before = w.entities[2].weapon_power();
-        w.equip_blitz_talent(1, BlitzTalentSlot::Slot0, 5, Some(&data))
+        w.equip_blitz_talent(1, BlitzTalentSlot::Slot0, 5, Some(data))
             .unwrap();
         assert!(w.entities.long_shot(0).is_some());
-        w.equip_blitz_talent(2, BlitzTalentSlot::Slot1, 10, Some(&data))
+        w.equip_blitz_talent(2, BlitzTalentSlot::Slot1, 10, Some(data))
             .unwrap();
         assert!(w.entities.mobile_bulwark(1).is_some());
-        w.equip_blitz_talent(3, BlitzTalentSlot::Slot1, 10, Some(&data))
+        w.equip_blitz_talent(3, BlitzTalentSlot::Slot1, 10, Some(data))
             .unwrap();
         assert_eq!(
             w.entities

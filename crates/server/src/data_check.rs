@@ -4,18 +4,19 @@ use serde::Serialize;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct Report<'a> {
+pub(super) struct Report {
+    rules_version: &'static str,
     rules_digest: String,
-    content_digest: &'a str,
+    content_digest: &'static str,
     draft_heroes: usize,
     draft_skins: usize,
-    supplemental: Option<Supplement<'a>>,
+    supplemental: Option<Supplement>,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Supplement<'a> {
-    reference_digest: &'a str,
+struct Supplement {
+    reference_digest: &'static str,
     heroes: usize,
     abilities: usize,
     talents: usize,
@@ -33,7 +34,7 @@ struct Supplement<'a> {
     tiles: usize,
 }
 
-pub(super) fn inspect(data: &GameData) -> Result<Report<'_>> {
+pub(super) fn inspect(data: &GameData) -> Result<Report> {
     let rules = halcyon_sim::WorldRules::load(data).map_err(anyhow::Error::msg)?;
     let mut solo = rules.world(0, 1);
     for hero in &data.hero_names {
@@ -52,7 +53,7 @@ pub(super) fn inspect(data: &GameData) -> Result<Report<'_>> {
         .map_err(anyhow::Error::msg)
         .context("preparing native ARAL scene")?;
     let supplemental = if let Some(reference) = data.references() {
-        let combat = data.extra.combat_content();
+        let combat = data.combat_content();
         let items = data
             .item_catalog()
             .context("supplement missing item catalog")?;
@@ -70,7 +71,7 @@ pub(super) fn inspect(data: &GameData) -> Result<Report<'_>> {
             }
         }
         Some(Supplement {
-            reference_digest: &reference.digest,
+            reference_digest: halcyon_data::RULES_VERSION,
             heroes: combat.heroes().len(),
             abilities: combat.heroes().map(|hero| hero.abilities.len()).sum(),
             talents: combat.talents().len(),
@@ -95,8 +96,9 @@ pub(super) fn inspect(data: &GameData) -> Result<Report<'_>> {
         None
     };
     Ok(Report {
+        rules_version: halcyon_sim::rules_version(),
         rules_digest: halcyon_sim::rules_digest(Some(data)),
-        content_digest: &data.content_digest,
+        content_digest: halcyon_data::RULES_VERSION,
         draft_heroes: data.hero_names.len(),
         draft_skins: data.skin_names.len(),
         supplemental,

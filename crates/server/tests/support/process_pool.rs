@@ -1,7 +1,6 @@
 //! Run the subprocess scenarios with
 //! `cargo test -p openhalcyon --test peer_play subprocess_ -- --ignored --nocapture --test-threads=1`.
 //! The long scenario waits up to 45 minutes of real time for the simulated match to finish.
-//! The supplemental data case also needs HALCYON_DELIVERY and HALCYON_DATA_EXTRA.
 //! All credentials, pool certificates, binaries and SQLite files are scoped to a temporary directory.
 use super::RpcEnvelope;
 use super::{echo_clock, login, pool, until};
@@ -183,13 +182,7 @@ async fn get(client: &Client, n: &Node, cookie: &str, path: &str) -> Value {
         .await
         .unwrap()
 }
-#[derive(Clone, Copy)]
-struct ServerData<'a> {
-    base: &'a Path,
-    extra: &'a Path,
-}
-
-fn spawn_nodes(dir: &Path, data: Option<[ServerData<'_>; 3]>) -> Vec<Node> {
+fn spawn_nodes(dir: &Path, free_aral_reroll: [bool; 3]) -> Vec<Node> {
     // Each pool restarts its original executable even if the workspace rebuilds.
     let binary = dir.join(format!("pool-server{}", std::env::consts::EXE_SUFFIX));
     fs::copy(env!("CARGO_BIN_EXE_openhalcyon"), &binary).unwrap();
@@ -225,14 +218,13 @@ fn spawn_nodes(dir: &Path, data: Option<[ServerData<'_>; 3]>) -> Vec<Node> {
             platform_listen: web,
             notify_listen: notify,
             game_bind: "127.0.0.1",
+            free_aral_reroll: free_aral_reroll[i],
             max_rooms: 8,
             seats_per_match: 2,
             database: "platform.sqlite",
             jwt_secret: "secret",
             certificate: &f.cert,
             private_key: &f.key,
-            data_dir: data.map(|assets| assets[i].base),
-            data_extra_dir: data.map(|assets| assets[i].extra),
             admin: PoolAdmin {
                 origin: &origin,
                 username: "operator",
@@ -281,9 +273,9 @@ fn build_client(dir: &Path) -> Client {
 
 async fn start_cluster(
     dir: &Path,
-    data: Option<[ServerData<'_>; 3]>,
+    free_aral_reroll: [bool; 3],
 ) -> (Vec<Node>, Client, Vec<String>) {
-    let nodes = spawn_nodes(dir, data);
+    let nodes = spawn_nodes(dir, free_aral_reroll);
     let client = build_client(dir);
     let mut cookies = Vec::with_capacity(nodes.len());
     for n in &nodes {
@@ -375,15 +367,15 @@ struct RunningPool {
     _drains: tokio::task::JoinSet<()>,
 }
 async fn running_pool(dir: &Path) -> RunningPool {
-    running_pool_with_data(dir, None, None).await
+    running_pool_with_selection(dir, [false; 3], None).await
 }
 
-async fn running_pool_with_data(
+async fn running_pool_with_selection(
     dir: &Path,
-    data: Option<[ServerData<'_>; 3]>,
+    free_aral_reroll: [bool; 3],
     selection: Option<[u16; 2]>,
 ) -> RunningPool {
-    let (nodes, client, cookies) = start_cluster(dir, data).await;
+    let (nodes, client, cookies) = start_cluster(dir, free_aral_reroll).await;
     let mut identities = vec![];
     for n in &nodes[..2] {
         identities.push(session(&client, n).await);
@@ -671,16 +663,13 @@ struct PoolServerConfig<'a> {
     platform_listen: std::net::SocketAddr,
     notify_listen: std::net::SocketAddr,
     game_bind: &'a str,
+    free_aral_reroll: bool,
     max_rooms: u32,
     seats_per_match: u32,
     database: &'a str,
     jwt_secret: &'a str,
     certificate: &'a Path,
     private_key: &'a Path,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    data_dir: Option<&'a Path>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    data_extra_dir: Option<&'a Path>,
     admin: PoolAdmin<'a>,
     federation: PoolFederation<'a>,
 }
@@ -698,20 +687,6 @@ struct PoolFederation<'a> {
     max_latency_ms: u32,
 }
 
-fn copy_data_tree(source: &Path, destination: &Path) {
-    fs::create_dir(destination).unwrap();
-    for item in fs::read_dir(source).unwrap() {
-        let item = item.unwrap();
-        let path = destination.join(item.file_name());
-        let kind = item.file_type().unwrap();
-        if kind.is_dir() {
-            copy_data_tree(&item.path(), &path);
-        } else if kind.is_file() {
-            fs::copy(item.path(), path).unwrap();
-        }
-    }
-}
-
 fn read_only(path: &Path) -> rusqlite::Connection {
     let connection =
         rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
@@ -721,61 +696,17 @@ fn read_only(path: &Path) -> rusqlite::Connection {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "starts three local OS processes using HALCYON_DELIVERY and HALCYON_DATA_EXTRA"]
+#[ignore = "starts three local OS processes using built-in game data and rules gating"]
 async fn subprocess_supplement_rules_gate_cross_home_matching() {
-    use halcyon_data::GameData;
-    use std::collections::BTreeMap;
+    use halcyon_data::{GameData, RULES_VERSION};
 
-    let base = PathBuf::from(std::env::var_os("HALCYON_DELIVERY").unwrap())
-        .canonicalize()
-        .unwrap();
-    let supplement = PathBuf::from(std::env::var_os("HALCYON_DATA_EXTRA").unwrap())
-        .canonicalize()
-        .unwrap();
+    let builtin = GameData::builtin();
+    let expected_rules = halcyon_sim::rules_digest(Some(builtin));
+    assert_eq!(expected_rules, RULES_VERSION);
+
     let directory = tempfile::tempdir().unwrap();
-    let localized = directory.path().join("localized");
-    let different = directory.path().join("different-rules");
-    copy_data_tree(&supplement, &localized);
-    write_mutated_bear_extra(&supplement, &different);
-
-    let dictionary = localized.join("localization/en.json");
-    let mut text: BTreeMap<String, String> =
-        serde_json::from_slice(&fs::read(&dictionary).unwrap()).unwrap();
-    text.insert(
-        "RETRIEVE_CREDENTIALS_DESCRIPTION".into(),
-        "Pool test translation".into(),
-    );
-    fs::write(dictionary, serde_json::to_vec(&text).unwrap()).unwrap();
-
-    let original = GameData::load_with_extra(&base, Some(&supplement)).unwrap();
-    let translation = GameData::load_with_extra(&base, Some(&localized)).unwrap();
-    let changed = GameData::load_with_extra(&base, Some(&different)).unwrap();
-    let original_rules = halcyon_sim::rules_digest(Some(&original));
-    let changed_rules = halcyon_sim::rules_digest(Some(&changed));
-    assert_eq!(
-        halcyon_sim::rules_digest(Some(&translation)),
-        original_rules
-    );
-    assert_ne!(changed_rules, original_rules);
-    assert!(
-        changed.full_unit("5v5_BigBear").unwrap().gold_bounty
-            > original.full_unit("5v5_BigBear").unwrap().gold_bounty
-    );
-    assert_ne!(
-        translation.references().unwrap().digest,
-        original.references().unwrap().digest
-    );
-    assert_eq!(
-        changed.references().unwrap().digest,
-        original.references().unwrap().digest
-    );
-
     let fleet = directory.path().join("fleet");
     fs::create_dir(&fleet).unwrap();
-    let common = ServerData {
-        base: &base,
-        extra: &supplement,
-    };
     let RunningPool {
         mut nodes,
         client,
@@ -783,67 +714,63 @@ async fn subprocess_supplement_rules_gate_cross_home_matching() {
         room_id,
         _drains,
         ..
-    } = running_pool_with_data(
+    } = running_pool_with_selection(
         &fleet,
+        [true, true, true],
         Some([
-            common,
-            common,
-            ServerData {
-                base: &base,
-                extra: &localized,
-            },
-        ]),
-        Some([
-            original.type_id("Idris").unwrap(),
-            original.type_id("Lorelai").unwrap(),
+            builtin.type_id("Idris").unwrap(),
+            builtin.type_id("Lorelai").unwrap(),
         ]),
     )
     .await;
 
     let content = get(&client, &nodes[0], &cookies[0], "content").await;
     let host_content = get(&client, &nodes[2], &cookies[2], "content").await;
+    assert_eq!(content["installed"], true);
+    assert_eq!(content["rulesContentDigest"], RULES_VERSION);
+    assert_eq!(content["referenceDigest"], RULES_VERSION);
     assert_eq!(
         content["rulesContentDigest"],
         host_content["rulesContentDigest"]
     );
-    assert_eq!(
-        host_content["referenceDigest"],
-        translation.references().unwrap().digest
-    );
-    assert_ne!(content["referenceDigest"], host_content["referenceDigest"]);
+    assert_eq!(content["referenceDigest"], host_content["referenceDigest"]);
     assert!(!room_id.is_empty());
 
-    // Change just one home's installed gameplay file while the same quorum,
-    // host eligibility and established match stay intact.
-    let replaced = update_data_extra_dir(&mut nodes[1], &client, &different).await;
+    // Change one home's ARAL reroll policy while the same quorum,
+    // host eligibility and established 5v5 match stay intact.
+    let replaced = update_free_aral_reroll(&mut nodes[1], &client, false).await;
     let altered_content = get(&client, &nodes[1], &replaced, "content").await;
-    assert_ne!(
+    assert_eq!(
         altered_content["rulesContentDigest"],
         content["rulesContentDigest"]
     );
-    assert_eq!(
-        altered_content["referenceDigest"],
-        content["referenceDigest"]
+
+    let negative = join_aral_on_homes(&client, [&nodes[0], &nodes[1]], [3, 3]).await;
+    let ticket_nodes = [
+        &nodes[0], &nodes[0], &nodes[0], &nodes[1], &nodes[1], &nodes[1],
+    ];
+    let committed = wait_committed_queued_tickets(&ticket_nodes, &negative).await;
+
+    let reroll_rules = format!(
+        "{}free-aral-reroll:{RULES_VERSION}",
+        halcyon_data::ARAL_TALENT_RULES_PREFIX,
     );
-
-    let negative = join_5v5_casual_on_homes(&client, &nodes[..2]).await;
-    let committed = wait_committed_queued_tickets(&nodes[..2], &negative).await;
-
+    let standard_rules = format!("{}{RULES_VERSION}", halcyon_data::ARAL_TALENT_RULES_PREFIX);
     for (index, id) in committed.iter().enumerate() {
-        let ticket = read_frozen_ticket(&nodes[index], id);
+        let ticket = read_frozen_ticket(ticket_nodes[index], id);
         assert_eq!(
             ticket.queue.rules_digest.as_str(),
-            if index == 0 {
-                original_rules.as_str()
+            if index < 3 {
+                reroll_rules.as_str()
             } else {
-                changed_rules.as_str()
+                standard_rules.as_str()
             }
         );
         assert_eq!(ticket.latency_ms.len(), 1);
         assert_eq!(ticket.latency_ms.values().next(), Some(&5));
     }
     // Multiple worker cycles with both homes queued and the host still healthy.
-    assert_stays_pending_auto(&client, &nodes[..2], &negative, Duration::from_secs(3)).await;
+    assert_stays_pending_auto(&client, &ticket_nodes, &negative, Duration::from_secs(3)).await;
     assert_eq!(
         get(
             &client,
@@ -861,32 +788,45 @@ async fn subprocess_supplement_rules_gate_cross_home_matching() {
     );
 }
 
-fn write_mutated_bear_extra(supplement: &Path, destination: &Path) {
-    copy_data_tree(supplement, destination);
-    let units = destination.join("units_full.json");
-    let mut defs: Vec<Value> = serde_json::from_slice(&fs::read(&units).unwrap()).unwrap();
-    let bear = defs
-        .iter_mut()
-        .find(|row| row["name"] == "5v5_BigBear")
-        .unwrap();
-    bear["gold_bounty"] = Value::from(bear["gold_bounty"].as_f64().unwrap() + 1.);
-    fs::write(units, serde_json::to_vec(&defs).unwrap()).unwrap();
-}
-
-async fn update_data_extra_dir(node: &mut Node, client: &Client, extra: &Path) -> String {
+async fn update_free_aral_reroll(node: &mut Node, client: &Client, enabled: bool) -> String {
     node.stop();
     let mut config: toml::Table = fs::read_to_string(&node.path).unwrap().parse().unwrap();
-    config.insert(
-        "data_extra_dir".into(),
-        toml::Value::String(extra.to_str().unwrap().into()),
-    );
+    config.insert("free_aral_reroll".into(), toml::Value::Boolean(enabled));
     fs::write(&node.path, toml::to_string(&config).unwrap()).unwrap();
     node.start();
     admin(client, node).await
 }
 
+async fn join_aral_on_homes(
+    client: &Client,
+    home_nodes: [&Node; 2],
+    counts: [usize; 2],
+) -> Vec<(Uuid, Value)> {
+    let mut players = Vec::with_capacity(counts[0] + counts[1]);
+    for (home_idx, count) in counts.into_iter().enumerate() {
+        for _ in 0..count {
+            let (id, token) = session(client, home_nodes[home_idx]).await;
+            rpc(
+                client,
+                home_nodes[home_idx],
+                RpcMethod::JoinLobby.as_str(),
+                (
+                    &token,
+                    LobbyJoin {
+                        lobby: "casual_aral",
+                    },
+                    "147219",
+                ),
+            )
+            .await;
+            players.push((id, token));
+        }
+    }
+    players
+}
+
 async fn wait_committed_queued_tickets(
-    home_nodes: &[Node],
+    home_nodes: &[&Node],
     players: &[(Uuid, Value)],
 ) -> Vec<String> {
     timeout(Duration::from_secs(30), async {
@@ -925,7 +865,7 @@ fn read_frozen_ticket(node: &Node, ticket_id: &str) -> halcyon_matchmaking::Tick
 
 async fn assert_stays_pending_auto(
     client: &Client,
-    home_nodes: &[Node],
+    home_nodes: &[&Node],
     players: &[(Uuid, Value)],
     duration: Duration,
 ) {
@@ -1204,7 +1144,7 @@ impl LiveClockPumps {
 #[ignore = "three local OS processes; deterministic leader failover in Preparing and Running plus minority quorum loss"]
 async fn subprocess_leader_failover_during_prepare_and_running_preserves_room() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut nodes, client, mut cookies) = start_cluster(dir.path(), None).await;
+    let (mut nodes, client, mut cookies) = start_cluster(dir.path(), [false; 3]).await;
     let host_id = nodes[2].id;
     let initial_leader = ensure_initial_non_host_leader(&mut nodes, &client, &mut cookies).await;
 
@@ -1455,7 +1395,7 @@ async fn until_within(
 }
 
 async fn start_aral_match(dir: &Path) -> RunningAral {
-    let (nodes, client, cookies) = start_cluster(dir, None).await;
+    let (nodes, client, cookies) = start_cluster(dir, [false; 3]).await;
     let mut sessions = Vec::with_capacity(6);
     for index in 0..6 {
         let home = index % 2;
@@ -1823,66 +1763,42 @@ async fn subprocess_settlement_outbox_persists_across_quorum_loss() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "three local OS processes using HALCYON_DELIVERY and HALCYON_DATA_EXTRA"]
+#[ignore = "three local OS processes using built-in game data and rules gating"]
 async fn subprocess_host_rules_mismatch_blocks_allocation() {
-    use halcyon_data::GameData;
+    use halcyon_data::RULES_VERSION;
 
-    let base = PathBuf::from(std::env::var_os("HALCYON_DELIVERY").unwrap())
-        .canonicalize()
-        .unwrap();
-    let supplement = PathBuf::from(std::env::var_os("HALCYON_DATA_EXTRA").unwrap())
-        .canonicalize()
-        .unwrap();
     let directory = tempfile::tempdir().unwrap();
-    let different = directory.path().join("different-host-rules");
-    write_mutated_bear_extra(&supplement, &different);
-
-    let original = GameData::load_with_extra(&base, Some(&supplement)).unwrap();
-    let changed = GameData::load_with_extra(&base, Some(&different)).unwrap();
-    let original_rules = halcyon_sim::rules_digest(Some(&original));
-    let changed_rules = halcyon_sim::rules_digest(Some(&changed));
-    assert_ne!(changed_rules, original_rules);
-    assert_eq!(
-        changed.references().unwrap().digest,
-        original.references().unwrap().digest
-    );
-
     let fleet = directory.path().join("fleet");
     fs::create_dir(&fleet).unwrap();
-    let common = ServerData {
-        base: &base,
-        extra: &supplement,
-    };
-    let (mut nodes, client, mut cookies) = start_cluster(
-        &fleet,
-        Some([
-            common,
-            common,
-            ServerData {
-                base: &base,
-                extra: &different,
-            },
-        ]),
-    )
-    .await;
+    let (mut nodes, client, mut cookies) = start_cluster(&fleet, [true, true, false]).await;
 
     let home0 = admin_content(&client, &nodes[0], &cookies[0]).await;
     let home1 = admin_content(&client, &nodes[1], &cookies[1]).await;
     let host = admin_content(&client, &nodes[2], &cookies[2]).await;
+    assert_eq!(home0.rules_content_digest.as_deref(), Some(RULES_VERSION));
     assert_eq!(home0.rules_content_digest, home1.rules_content_digest);
+    assert_eq!(home0.rules_content_digest, host.rules_content_digest);
     assert_eq!(home0.reference_digest, host.reference_digest);
-    assert_ne!(host.rules_content_digest, home0.rules_content_digest);
 
-    let queued = join_5v5_casual_on_homes(&client, &nodes[..2]).await;
-    let committed = wait_committed_queued_tickets(&nodes[..2], &queued).await;
-    let first_ticket = read_frozen_ticket(&nodes[0], &committed[0]);
-    let second_ticket = read_frozen_ticket(&nodes[1], &committed[1]);
-    assert_eq!(first_ticket.queue, second_ticket.queue);
-    assert_eq!(first_ticket.queue.rules_digest, original_rules);
-    assert_eq!(first_ticket.latency_ms, BTreeMap::from([(nodes[2].id, 5)]));
+    let queued = join_aral_on_homes(&client, [&nodes[0], &nodes[1]], [3, 3]).await;
+    {
+        let ticket_nodes = [
+            &nodes[0], &nodes[0], &nodes[0], &nodes[1], &nodes[1], &nodes[1],
+        ];
+        let committed = wait_committed_queued_tickets(&ticket_nodes, &queued).await;
+        let expected_rules = format!(
+            "{}free-aral-reroll:{RULES_VERSION}",
+            halcyon_data::ARAL_TALENT_RULES_PREFIX,
+        );
+        let first_ticket = read_frozen_ticket(&nodes[0], &committed[0]);
+        let second_ticket = read_frozen_ticket(&nodes[1], &committed[3]);
+        assert_eq!(first_ticket.queue, second_ticket.queue);
+        assert_eq!(first_ticket.queue.rules_digest, expected_rules);
+        assert_eq!(first_ticket.latency_ms, BTreeMap::from([(nodes[2].id, 5)]));
 
-    // Compatible homes remain queued while the rules-mismatched host is never allocated.
-    assert_stays_pending_auto(&client, &nodes[..2], &queued, Duration::from_secs(3)).await;
+        // Compatible homes remain queued while the rules-mismatched host is never allocated.
+        assert_stays_pending_auto(&client, &ticket_nodes, &queued, Duration::from_secs(3)).await;
+    }
     assert_eq!(hosted_count(&nodes[2]), 0);
     assert!(
         admin_matches(&client, &nodes[2], &cookies[2])
@@ -1892,19 +1808,20 @@ async fn subprocess_host_rules_mismatch_blocks_allocation() {
     );
 
     // Aligning only the host's rules immediately lets the exact queued tickets allocate.
-    cookies[2] = update_data_extra_dir(&mut nodes[2], &client, &supplement).await;
+    cookies[2] = update_free_aral_reroll(&mut nodes[2], &client, true).await;
     let aligned_host = admin_content(&client, &nodes[2], &cookies[2]).await;
     assert_eq!(
         aligned_host.rules_content_digest,
         home0.rules_content_digest
     );
 
-    for (node, (_, token)) in nodes[..2].iter().zip(&queued) {
-        state(&client, node, token, LobbyState::MatchPending).await;
+    for (index, (_, token)) in queued.iter().enumerate() {
+        let node = if index < 3 { &nodes[0] } else { &nodes[1] };
+        state(&client, node, token, LobbyState::MatchedPartners).await;
         rpc(&client, node, RpcMethod::AcceptMatch.as_str(), (token,)).await;
     }
     let a = state(&client, &nodes[0], &queued[0].1, LobbyState::Playing).await;
-    let b = state(&client, &nodes[1], &queued[1].1, LobbyState::Playing).await;
+    let b = state(&client, &nodes[1], &queued[3].1, LobbyState::Playing).await;
     assert_eq!(a["matchId"], b["matchId"]);
     assert_eq!(hosted_count(&nodes[2]), 1);
 }

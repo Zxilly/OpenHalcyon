@@ -1,0 +1,80 @@
+{
+  "client": "4.13.4 Community Edition",
+  "last_balance_patch": "4.13, 2020-03-13, https://www.vainglorygame.com/news/update-413-hero-balance-changes/",
+  "note": "Hero base stats in units.json match 4.13 (Ringo weapon 74 + 6/level = 74-140). Economy numbers below are the last SEMC patch-note values, applied in order. A number is omitted when SEMC never printed it.",
+  "damage": {
+    "semc_patch_note": null,
+    "status": "SEMC never published this formula. Public guides used the same expression from 2015 through 2020 and SEMC never published a replacement.",
+    "sources": [
+      "https://www.vaingloryfire.com/vainglory/guide/a-beginners-guide-to-math-and-calculations-in-vainglory-with-updated-stats-for-objectives-creatures-and-minions-19763",
+      "https://www.vaingloryfire.com/vainglory/guide/complete-guide-to-vainglorys-hidden-stats-and-calculations-by-an-engineer-4311"
+    ],
+    "weapon_uses": "armor",
+    "crystal_uses": "shield",
+    "true_damage": "ignores armor and shield",
+    "formula": "dealt = raw * 100 / (defense + 100)",
+    "with_pierce": "dealt = raw * (pierce * defense + 100) / (defense + 100)",
+    "pierce_unit": "fraction, 0.10 means 10%. Matches item passives in items.json (Piercing Spear 0.1, Tension Bow 0.3).",
+    "shred": "Multiply the defender's armor or shield by (1 - shred) before the formula. Shred applies to every attacker; pierce applies only to the attacker who has it."
+  },
+  "five_v_five": {
+    "waves": {
+      "first_spawn_s": 45,
+      "interval_s": 30,
+      "start_level": 2,
+      "level_start": "3.9 moved the level-up window from 4:00-26:00 to 2:00-24:00. 3.0 rate was +0.5 level per minute, cap 12. Later notes did not replace the rate.",
+      "composition": "2 melee, 1 ranged, 1 siege. Every 4th wave the captain replaces the siege.",
+      "source": "3.0 encyclopedia, 2018-02. No later 5v5 note changed the 30s interval. First entities in the local 5v5 replay appear at 44s.",
+      "url": "https://www.vainglorygame.com/news/update-3-0-sovereigns-rise/"
+    },
+    "bounties_last_printed": {
+      "as_of": "3.10, 2019-01-22",
+      "url": "https://www.vainglorygame.com/news/update-3-10-hero-item-balance-changes/",
+      "lane_gold": {"melee": 35, "siege": 60, "captain": 100, "ranged": "not restated in 3.10; last explicit 5v5 number is 25 from the 3.0 encyclopedia"},
+      "lane_xp": "3.0 printed melee 6, ranged 6, siege 12, captain 12. 3.10 said lane and jungle XP were increased to pay for a 25% trickle cut, but did not print the new per-minion XP.",
+      "ambient_gold": {"lane": 0.5, "jungle": 0.0, "non_hero_last_hit": "3.8 added 30% of the bounty as ambient gold when a non-hero gets the last hit. 3.10 did not repeal that line."},
+      "hero_kill": {"base": 250, "minimum": 25, "first_blood_bonus": 125, "increase_per_kill": 125, "scope": "3.10 GENERAL META, before the 3v3/5v5 split"},
+      "turret_local": {"value": 300, "as_of": "3.9, 2018-12-10", "url": "https://www.vainglorygame.com/news/update-3-9-magnus-arcane-prince/"},
+      "farm_bounty_increase": {"value": 3, "as_of": "3.9"}
+    },
+    "experience": {
+      "trickle_start_s": 35,
+      "trickle_per_second": "3.0 printed 0.6. 3.9 only moved the start from 45s to 35s. 3.10 cut 5v5 trickle by 25% without printing the result, so 0.45 only if 0.6 was still in force.",
+      "xp_to_next_level": "3.0 5v5: 90 + 8 per additional level. The 68 + 16 curve in 3.10 is under 3v3 only.",
+      "share_3_0": {"1": [1.0], "2": [0.85, 0.75], "3": [0.60, 0.50, 0.50], "4": [0.46, 0.38, 0.38, 0.38], "5": [0.36, 0.31, 0.31, 0.31, 0.31]},
+      "non_hero_kill_share_3_0": {"one_hero": 1.0, "more_than_one": 1.6},
+      "shared_non_jungle_total": "3.10 GENERAL: 125% → 120%"
+    },
+    "jungle_last_printed": {
+      "spawn_s": 35,
+      "note": "3.9 moved jungle and trickle start from 45s to 35s. 3.0 camp table (0:55 orbs, 1:05 other camps) was not reprinted.",
+      "respawn_s": {"normal": 105, "guardian": 125, "as_of": "3.9"},
+      "first_level_up": "4:00",
+      "xp_share": "3.10: experience is no longer shared from slain jungle monsters",
+      "goldoak_gold": 220,
+      "big_bear_gold": 90
+    },
+    "structures_later_than_3_0": {
+      "vain_crystal_health": {"value": 20000, "as_of": "3.9", "was": 13500},
+      "vain_no_longer_reduces_damage_per_armory": "3.9",
+      "halcyon_missile_4_6": {"max_health_damage_per_shot": 0.04, "slow": 0.6, "as_of": "4.6, 2019-08-16", "url": "https://www.vainglorygame.com/news/update-46-hero-item-balance-changes/"}
+    },
+    "hero_respawn": "No 5v5 death-timer table was published. 4.0's 0/24/60 at 0/12/24 minutes is the 3v3 timer only."
+  },
+  "patch_413_ability_deltas": {
+    "url": "https://www.vainglorygame.com/news/update-413-hero-balance-changes/",
+    "note": "Full rank tables were not republished. Wiki copies still show Ringo weapon 71-130; 4.13 and the client both say 74-140. Do not backfill cooldowns from those wikis.",
+    "changes": [
+      {"hero": "Adagio", "ability": "A", "cooldown_s": [12, 11, 10, 9, 8], "slow_duration_s": 0.9, "burst_heal_health_ratio": 0.09},
+      {"hero": "Adagio", "ability": "B", "empowered_attacks": [5, 5, 5, 5, 7]},
+      {"hero": "Idris", "armor": "30-80", "A_cooldown_s": [13, 12, 11, 10, 8], "B_weapon_ratio": 0.8},
+      {"hero": "Karas", "basic_crystal_ratio": 0.6, "A_crystal_ratio": 1.2, "B_damage": [100, 120, 140, 160, 200]},
+      {"hero": "Lyra", "A_heal_per_second": [25, 35, 45, 55, 75], "A_cooldown_s": [14, 13, 12, 11, 10], "A_hot_health_ratio": 0.15},
+      {"hero": "Ozo", "perk_heal_amp": "17%-30%"},
+      {"hero": "Ringo", "weapon": "74-140"},
+      {"hero": "SAW", "perk_ms_reduction_per_stack": 0.09, "B_dps": [140, 175, 210, 245, 315], "B_cooldown_s": [15, 15, 15, 15, 13]},
+      {"hero": "Shin", "C_damage_per_hit": 200, "C_hits": 3},
+      {"hero": "Viola", "C_cooldown_s": [22, 18, 14], "C3_burst": [150, 250, 350], "C3_dot": [30, 60, 90]}
+    ]
+  }
+}

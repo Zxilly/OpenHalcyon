@@ -1801,15 +1801,13 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the operator's delivery and supplement directories"]
     fn original_supplement_supplies_verified_nonflat_item_bonuses() {
-        let delivery = std::env::var_os("HALCYON_DELIVERY").expect("HALCYON_DELIVERY");
-        let extra = std::env::var_os("HALCYON_DATA_EXTRA").expect("HALCYON_DATA_EXTRA");
-        let mut data =
-            GameData::load_with_extra(delivery, Some(std::path::Path::new(&extra))).unwrap();
+        let data = GameData::builtin();
         // A legacy operator extension may supply the CFF0 attack-range column.
         // Neither the wire selector 18 nor Pulseweave's movement may read it.
-        let pulse_row = data
+        let mut mutated = GameData::default();
+        mutated.items = data.items.clone();
+        let pulse_row = mutated
             .items
             .iter_mut()
             .find(|r| r.id == Pulseweave.definition().name)
@@ -1821,7 +1819,12 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .push(serde_json::from_str(r#"{"stat_id":18,"value":123.0}"#).unwrap());
-        let shop = Shop::load(&data).unwrap();
+        let mutated_shop = Shop::load(&mutated).unwrap();
+        assert_eq!(
+            mutated_shop.offers[Pulseweave as usize].bonuses,
+            vec![(Health, 600.), (MoveSpeedAmplifier, 0.08)]
+        );
+        let shop = Shop::load(data).unwrap();
         assert_eq!(shop.attacks, crate::items::attack_items::Rules::default());
         assert_eq!(shop.vision, crate::items::vision_devices::Rules::default());
         let catalog = data.item_catalog().unwrap();

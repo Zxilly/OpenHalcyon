@@ -117,16 +117,9 @@ mod tests {
     use crate::Command;
     use crate::World;
     #[test]
-    #[ignore = "requires original delivery and supplementary combat data"]
     fn original_verse_channels_fortifies_and_stuns_only_burning_targets() {
-        let data = GameData::load_with_extra(
-            std::env::var_os("HALCYON_DELIVERY").unwrap(),
-            Some(std::path::Path::new(
-                &std::env::var_os("HALCYON_DATA_EXTRA").unwrap(),
-            )),
-        )
-        .unwrap();
-        let rules = Rules::load(&data).unwrap().unwrap();
+        let data = GameData::builtin();
+        let rules = Rules::load(data).unwrap().unwrap();
         for (rank, (cost, cooldown, damage, fortified, stun)) in [
             (140., 100., 820., 300., 32),
             (190., 80., 1020., 550., 46),
@@ -140,9 +133,9 @@ mod tests {
             assert_eq!(rules.fortified[rank], fortified);
             assert_eq!(ticks(rules.stun[rank]), stun);
         }
-        let mut w = World::from_data(12, 6, &data).unwrap();
+        let mut w = World::from_data(12, 6, data).unwrap();
         w.use_six_human_roster().unwrap();
-        w.select_hero(0, "Adagio", &data).unwrap();
+        w.select_hero(0, "Adagio", data).unwrap();
         w.use_aral_lane().unwrap();
         for (i, x) in [0., 1., -1., 9., -12., 9.01].into_iter().enumerate() {
             let e = &mut w.entities[i];

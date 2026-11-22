@@ -1,11 +1,9 @@
 //! Operator equipment definitions and ordered native store catalogs.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::Sha256;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
-    path::Path,
 };
 
 use halcyon_types::ce::NativeMode;
@@ -334,9 +332,14 @@ pub struct ItemCatalog {
     standard_five: BTreeSet<String>,
 }
 impl ItemCatalog {
-    pub(crate) fn load(dir: &Path, hash: &mut Sha256) -> io::Result<Self> {
-        let rows: Vec<FullItem> = super::read(dir, "items_full.json", hash)?;
-        let mut stores: BTreeMap<String, Vec<String>> = super::read(dir, "item_stores.json", hash)?;
+    pub(crate) fn load_builtin() -> io::Result<Self> {
+        Self::from_bytes(crate::assets::ITEMS_FULL, crate::assets::ITEM_STORES)
+    }
+
+    pub(crate) fn from_bytes(items_bytes: &[u8], stores_bytes: &[u8]) -> io::Result<Self> {
+        let rows: Vec<FullItem> = crate::parse_json(items_bytes, "extra/items_full.json")?;
+        let mut stores: BTreeMap<String, Vec<String>> =
+            crate::parse_json(stores_bytes, "extra/item_stores.json")?;
         let mut items = BTreeMap::new();
         for row in rows {
             if items.insert(row.id.clone(), row).is_some() {
@@ -547,13 +550,8 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "requires original HALCYON_DATA_EXTRA"]
     fn supplemental_catalog_includes_halcyon_potion_and_restored_store_items() {
-        let data = crate::GameData::load_with_extra(
-            std::env::var_os("HALCYON_DELIVERY").unwrap(),
-            Some(Path::new(&std::env::var_os("HALCYON_DATA_EXTRA").unwrap())),
-        )
-        .unwrap();
+        let data = crate::GameData::builtin();
         let catalog = data.item_catalog().unwrap();
         let potion = catalog.item("Item_HalcyonPotion").unwrap();
         assert_eq!(

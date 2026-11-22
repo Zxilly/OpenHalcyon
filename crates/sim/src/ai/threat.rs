@@ -506,15 +506,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires native ARAL brush geometry"]
     fn threat_map_bush_concealment_reduces_threat_on_native_map() {
-        let base = std::env::var_os("HALCYON_DELIVERY").unwrap();
-        let extra = std::path::PathBuf::from(std::env::var_os("HALCYON_DATA_EXTRA").unwrap());
-        let data = GameData::load_with_extra(base, Some(&extra)).unwrap();
-        let mut w = World::from_data(0, 6, &data).unwrap();
+        let data = GameData::builtin();
+        let mut w = World::from_data(0, 6, data).unwrap();
         w.use_six_human_roster().unwrap();
         w.use_aral_lane().unwrap();
-        w.install_map_data(&data).unwrap();
+        w.install_map_data(data).unwrap();
         for idx in 2..w.entities.len() {
             w.entities[idx].hp = 0.0;
         }

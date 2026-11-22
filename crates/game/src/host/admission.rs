@@ -820,16 +820,7 @@ mod tests {
 
     #[tokio::test]
     async fn ownership_enabled_room_enforces_owned_rotation_and_reverts_unowned_skin() {
-        let delivery = std::env::var_os("HALCYON_DELIVERY");
-        let extra = std::env::var_os("HALCYON_DATA_EXTRA");
-        let data = delivery.and_then(|d| {
-            halcyon_data::GameData::load_with_extra(
-                std::path::Path::new(&d),
-                extra.as_deref().map(std::path::Path::new),
-            )
-            .ok()
-            .map(Arc::new)
-        });
+        let data = Some(Arc::clone(halcyon_data::GameData::builtin()));
         let rooms = Rooms::new(
             IpAddr::from([127, 0, 0, 1]),
             "127.0.0.1".into(),

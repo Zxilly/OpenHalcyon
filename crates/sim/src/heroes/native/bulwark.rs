@@ -268,18 +268,12 @@ mod tests {
     use crate::CastTarget;
     use crate::Command;
     use crate::World;
-    use std::path::Path;
     #[test]
-    #[ignore = "requires original delivery and supplemental combat data"]
     fn only_level_ten_mobile_field_announces_one_timed_anchor() {
-        let data = GameData::load_with_extra(
-            std::env::var_os("HALCYON_DELIVERY").unwrap(),
-            Some(Path::new(&std::env::var_os("HALCYON_DATA_EXTRA").unwrap())),
-        )
-        .unwrap();
-        let mut w = World::from_data(42, 6, &data).unwrap();
+        let data = GameData::builtin();
+        let mut w = World::from_data(42, 6, data).unwrap();
         w.use_six_human_roster().unwrap();
-        w.select_hero(0, "Lyra", &data).unwrap();
+        w.select_hero(0, "Lyra", data).unwrap();
         w.use_aral_lane().unwrap();
         let mut events = vec![];
         w.entities.status_mut(0).motion_heading = Some(0.3);
@@ -316,17 +310,12 @@ mod tests {
         assert_eq!(ending, Some((id, start + 160)));
     }
     #[test]
-    #[ignore = "requires original delivery and supplemental combat data"]
     fn start_boundary_immunity_fixed_center_and_leap_gate_share_three_second_clock() {
-        let d = GameData::load_with_extra(
-            std::env::var_os("HALCYON_DELIVERY").unwrap(),
-            Some(Path::new(&std::env::var_os("HALCYON_DATA_EXTRA").unwrap())),
-        )
-        .unwrap();
-        let mut w = World::from_data(42, 6, &d).unwrap();
+        let d = GameData::builtin();
+        let mut w = World::from_data(42, 6, d).unwrap();
         w.use_six_human_roster().unwrap();
-        w.select_hero(0, "Lyra", &d).unwrap();
-        w.select_hero(1, "Yates", &d).unwrap();
+        w.select_hero(0, "Lyra", d).unwrap();
+        w.select_hero(1, "Yates", d).unwrap();
         w.use_aral_lane().unwrap();
         for idx in 0..w.entities.len().min(6) {
             let e = &mut w.entities[idx];
@@ -395,7 +384,7 @@ mod tests {
                 "Talent_Lyra_MobileBulwark",
                 std::num::NonZeroU8::new(10).unwrap(),
             )),
-            &d,
+            d,
         )
         .unwrap();
         w.entities.cooldown_mut(0)[1] = 0;
@@ -409,7 +398,7 @@ mod tests {
         w.tick = 77;
         w.advance_spell_family::<Field>(&mut out);
         assert_eq!(w.entities[3].hp, outside - 92.);
-        w.set_named_talent(1, None, &d).unwrap();
+        w.set_named_talent(1, None, d).unwrap();
         assert!(w.entities.mobile_bulwark(0).is_none());
     }
 }

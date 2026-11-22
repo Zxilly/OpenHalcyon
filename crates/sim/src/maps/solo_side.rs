@@ -321,12 +321,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the operator's local F002 navmesh"]
     fn recorded_flank_centrelines_are_inside_imported_f002_ground() {
-        let directory = std::path::PathBuf::from(std::env::var_os("HALCYON_DATA_EXTRA").unwrap())
-            .join("maps/navmesh");
-        let file = std::fs::read(directory.join("F002__F002_navMesh.navmesh")).unwrap();
-        let mesh = halcyon_data::NavMesh::parse(&file).unwrap();
+        let maps = halcyon_data::GameData::builtin().native_maps().unwrap();
+        let mesh = maps
+            .mesh("build://Environment/F002/F002_navMesh.navmesh")
+            .unwrap()
+            .unwrap();
         for side in [-1, 1] {
             for index in 0..=LAST {
                 let position = point(index, 0, side);

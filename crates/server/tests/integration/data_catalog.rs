@@ -1,23 +1,10 @@
-use halcyon_data::GameData;
+use halcyon_data::{GameData, RULES_VERSION};
 use halcyon_protocol::wire_opcode;
 use std::{fs, process::Command};
 
 #[test]
-fn exported_catalog_loads_on_a_peer_without_the_trace() {
+fn exported_catalog_and_builtin_check_data_report_embedded_catalog() {
     let root = tempfile::tempdir().unwrap();
-    let dir = root.path().join("data");
-    fs::create_dir(&dir).unwrap();
-    for name in [
-        "units",
-        "items",
-        "entity_manifest",
-        "rules",
-        "ability_raw",
-        "official_rules",
-        "combat_constants",
-    ] {
-        fs::write(dir.join(format!("{name}.json")), "[]").unwrap();
-    }
     let catalog_record = |name: &str| {
         let field = format!(
             "{:0<76}",
@@ -55,7 +42,6 @@ fn exported_catalog_loads_on_a_peer_without_the_trace() {
         .join("\n"),
     )
     .unwrap();
-    let original = GameData::load(&dir).unwrap();
     let export = Command::new(env!("CARGO_BIN_EXE_openhalcyon"))
         .arg("export-catalog")
         .arg("--trace")
@@ -71,12 +57,30 @@ fn exported_catalog_loads_on_a_peer_without_the_trace() {
         serde_json::from_slice::<Vec<String>>(&export.stdout).unwrap(),
         ["*Hero*", "Hero_Skin_Snow"]
     );
-    fs::write(dir.join("catalog.json"), export.stdout).unwrap();
-    fs::remove_file(trace).unwrap();
-    let peer = GameData::load(&dir).unwrap();
-    assert_eq!(peer.content_digest, original.content_digest);
-    assert_eq!(peer.hero_names, ["Hero"]);
-    assert_eq!(peer.skin_names, ["Hero_Skin_Snow"]);
+
+    let builtin = GameData::builtin();
+    assert_eq!(builtin.hero_names.len(), 57);
+    assert_eq!(builtin.skin_names.len(), 218);
+    assert!(builtin.hero_names.iter().any(|h| h == "Ringo"));
+
+    let check = Command::new(env!("CARGO_BIN_EXE_openhalcyon"))
+        .arg("check-data")
+        .output()
+        .unwrap();
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&check.stdout).unwrap();
+    assert_eq!(report["rulesVersion"], RULES_VERSION);
+    assert_eq!(report["rulesDigest"], RULES_VERSION);
+    assert_eq!(report["contentDigest"], RULES_VERSION);
+    assert_eq!(report["draftHeroes"], 57);
+    assert_eq!(report["draftSkins"], 218);
+    assert_eq!(report["supplemental"]["referenceDigest"], RULES_VERSION);
+    assert_eq!(report["supplemental"]["meshes"], 16);
+    assert_eq!(report["supplemental"]["tiles"], 8059);
 }
 
 #[derive(serde::Serialize)]

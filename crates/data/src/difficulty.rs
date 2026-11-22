@@ -226,19 +226,12 @@ impl BotBehaviorProfile {
     }
 }
 
-/// Bind a rules variant to the existing federation compatibility digest.
+/// Bind a rules variant to the existing federation compatibility version.
 pub fn bot_difficulty_rules_digest(difficulty: BotDifficulty, base: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let mut hash = Sha256::new();
-    hash.update(b"openhalcyon/hero-bot-cadence/v1\0");
-    hash.update(difficulty.as_str().as_bytes());
-    hash.update(b"\0");
-    hash.update(difficulty.decision_ticks().to_be_bytes());
-    hash.update(base.as_bytes());
-    format!("{:x}", hash.finalize())
+    format!("{base}:bot-{}", difficulty.as_str())
 }
 
-/// Extension trait preserving `BotDifficulty::rules_digest` without pulling `sha2` into `halcyon-types`,
+/// Extension trait preserving `BotDifficulty::rules_digest` on `halcyon_types::BotDifficulty`,
 /// while exposing deterministic behavioral parameter profiles for `halcyon-sim`.
 pub trait BotDifficultyExt {
     fn rules_digest(self, base: &str) -> String;
@@ -307,5 +300,18 @@ mod tests {
         assert_eq!(very_hard.active_item_usage_pct, 100);
         assert!(!very_easy.smart_recall);
         assert!(very_hard.smart_recall);
+    }
+
+    #[test]
+    fn bot_difficulty_rules_digest_uses_explicit_version_suffix() {
+        let base = crate::RULES_VERSION;
+        assert_eq!(
+            bot_difficulty_rules_digest(BotDifficulty::VeryEasy, base),
+            "openhalcyon-ce-4.13.4-v1:bot-very_easy"
+        );
+        assert_eq!(
+            BotDifficulty::VeryHard.rules_digest(base),
+            "openhalcyon-ce-4.13.4-v1:bot-very_hard"
+        );
     }
 }

@@ -26,9 +26,7 @@ Android 147219 receiver disassembly corroborates this encoding: `0x82d1e0 -> 0x8
 Snapshots use the observed neutral full-state compact shape, with the world position and current/max health and the room's stable actor slot. A recipient sees the corresponding snapshot when the room can disclose that actor. The current compact profile uses a project-default facing, and the server does not synthesize any unresolved neutral attack animation variants.
 
 ```powershell
-$env:HALCYON_DELIVERY = (Resolve-Path ../vg/_ana/delivery).Path
-$env:HALCYON_DATA_EXTRA = (Resolve-Path ../vg/server_data_extra).Path
-cargo test -p halcyon-sim solo_camps -- --ignored
-cargo test -p halcyon-game solo_camp_snapshot -- --ignored
-cargo run --release -p halcyon-sim --example solo_sides -- $env:HALCYON_DELIVERY --native-map-diagnostics $env:HALCYON_DATA_EXTRA
+cargo test -p halcyon-sim solo_camps
+cargo test -p halcyon-game solo_camp_snapshot
+cargo run --release -p halcyon-sim --example solo_sides -- --native-map-diagnostics
 ```
