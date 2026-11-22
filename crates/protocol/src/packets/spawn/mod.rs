@@ -3,5 +3,5 @@
 mod entity_spawn;
 mod hero_spawn;
 
-pub use entity_spawn::{EntitySpawnBody, EntityStatMask, WireTeam};
-pub use hero_spawn::{HeroSpawnBody, HeroSpawnPrefix};
+pub use entity_spawn::{EntityLifeState, EntitySpawnBody, EntityStatMask, WireTeam};
+pub use hero_spawn::{HeroDeathState, HeroSpawnBody, HeroSpawnPrefix};

@@ -56,8 +56,8 @@ pub use packets::lobby::{
     self, AralRerollStateBody, AralRoster, ConfirmSceneOwnerBody, DraftCatalogEntryBody,
     DraftModeAnnouncementBody, DraftPreferenceFlags, DraftRoster, DraftRosterBody, DraftSlot,
     DraftSlotBody, MatchSettingsBody, MatchSettingsPrefix, PlayerInfoBody, PlayerInfoPrefix,
-    PlayerInfoSummaryPrefix, PlayerLoadedSceneBody, RegisterPlayerUuidBody, SceneReadinessRow,
-    SceneReadinessRowsBody, SceneSettingsBody,
+    PlayerInfoSummaryPrefix, PlayerLoadedSceneBody, RecallRank, RegisterPlayerUuidBody,
+    SceneReadinessRow, SceneReadinessRowsBody, SceneSettingsBody,
 };
 pub use packets::match_ui::{
     AnnouncementBody, AnnouncementKey, AralSurrenderBoard, ClockSyncBody, CrystalShatteredBody,
@@ -71,5 +71,6 @@ pub use packets::match_ui::{
     VGR_HEADER_EXTENSION_OPCODE, VgrHeaderFrame, WorldClockBody,
 };
 pub use packets::spawn::{
-    EntitySpawnBody, EntityStatMask, HeroSpawnBody, HeroSpawnPrefix, WireTeam,
+    EntityLifeState, EntitySpawnBody, EntityStatMask, HeroDeathState, HeroSpawnBody,
+    HeroSpawnPrefix, WireTeam,
 };

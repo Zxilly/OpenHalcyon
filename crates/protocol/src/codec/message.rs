@@ -319,7 +319,7 @@ impl Message {
                     state_input: prefix.state_input,
                     word8: prefix.hero_template,
                     word12: prefix.skin_hash,
-                    word96: prefix.word96,
+                    bot_difficulty: prefix.bot_difficulty,
                     mode: &b[32..32 + mode_len],
                     remaining: &b[MatchSettingsBody::PREFIX_LEN..],
                 }
@@ -771,7 +771,7 @@ pub enum Fields<'a> {
         state_input: u32,
         word8: u32,
         word12: u32,
-        word96: u32,
+        bot_difficulty: f32,
         mode: &'a [u8],
         remaining: &'a [u8],
     },
@@ -1084,7 +1084,7 @@ mod tests {
                     state_input,
                     word8: 0x01234567,
                     word12: 0x89abcdef,
-                    word96: 0x3f800000,
+                    bot_difficulty: 1.0,
                     mode: b"mode",
                     remaining: &[7, 8]
                 }

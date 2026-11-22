@@ -13,10 +13,14 @@ pub struct AralRerollStateBody {
     pub cost: u32,
     pub limit: u32,
     pub used: u32,
+    /// Dead/unconsumed legacy gap in CE 4.13.x: `0x82d890` swaps only offsets `+0x00`, `+0x04`,
+    /// `+0x08`, and `+0x4d`, and UI handler `0xad4250..0xad42bc` reads only `cost`, `limit`, `used`,
+    /// `allow_override`, `balance`, and `locked`.
     pub reserved_12: [u8; 64],
     pub allow_override: u8,
     pub balance: u32,
     pub locked: u8,
+    /// Four-byte cipher tail padding when serialized in padded 86-byte form (`NATIVE_LEN = 82`).
     pub reserved_tail: [u8; 4],
 }
 
@@ -148,6 +152,8 @@ impl SceneReadinessRowsBody {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BinRead, BinWrite)]
 #[brw(big)]
 pub struct DraftPreferenceFlags {
+    /// Unconsumed legacy byte at slot+12 (`occupied+4`): CE 4.13.x (`0x8e07c4..0x8e1200`,
+    /// `0xad39c0..0xad4240`, `0xad5900..0xad6100`) never reads `[occupied+4]`.
     pub reserved_12: u8,
     pub position: u8,
     pub build_path: u8,
@@ -194,17 +200,28 @@ pub struct DraftSlotBody {
     pub slot: u8,
     pub selected: u8,
     pub locked: u8,
+    /// Unconsumed legacy byte (`occupied+4`): never loaded in CE 4.13.x draft handlers.
     pub reserved_12: u8,
     pub position: u8,
     pub build_path: u8,
-    pub reserved_15: u8,
+    /// Non-zero when the player is in the local player's party (`0xad59f0`/`0xad5c94` `ldrb w9, [x20, #7]`,
+    /// selecting deep blue party color tint `[6, 97, 181, 255]`; set to `1` in mock draft `0x8fcf5c`).
+    pub in_party: u8,
     pub team: u8,
     pub template: u16,
     pub entity: u16,
+    /// Server-populated skin hash; note CE 4.13.x `0x82cedc` does not byte-swap or read `+21..25`.
     pub skin: u32,
-    pub display_name: FixedAscii<32>,
-    pub reserved_57: [u8; 48],
+    /// Fixed 64-byte ASCII display name (`[occupied+0x11]`, copied `mov w2, #0x40` at `0x8fdce4`/`0x8fcf48`,
+    /// read at `0xad5ab4`).
+    pub display_name: FixedAscii<64>,
+    /// Fixed 8-byte club tag formatted as `"{club_tag}-{name}"` (`0xad5ab8` -> `0xad5ce4` -> `0xad5db8`).
+    pub club_tag: FixedAscii<8>,
+    /// Fixed 8-byte guild tag formatted as `"{guild_tag}_{name}"` (`0xad5abc` -> `0xad5ce4` -> `0xad5df4`).
+    pub guild_tag: FixedAscii<8>,
     pub identity: FixedAscii<36>,
+    /// Dead/unconsumed trailing bytes (`141..161`): zero loads in CE 4.13.x draft handlers
+    /// (`0x82cedc`, `0x8e07c4..0x8e1200`, `0xad39c0..0xad6100`).
     pub reserved_141: [u8; 20],
 }
 
@@ -224,13 +241,14 @@ impl DraftSlotBody {
             reserved_12: u8::MAX,
             position: u8::MAX,
             build_path: u8::MAX,
-            reserved_15: 0,
+            in_party: 0,
             team: 0,
             template: u16::MAX,
             entity: u16::MAX,
             skin,
             display_name: FixedAscii::default(),
-            reserved_57: [0; 48],
+            club_tag: FixedAscii::default(),
+            guild_tag: FixedAscii::default(),
             identity: FixedAscii::default(),
             reserved_141: [0; 20],
         }
@@ -415,7 +433,7 @@ impl DraftRosterBody {
         }
     }
 
-    /// Clears display names and UUID identities on all non-bot slots (replay recording sanitization).
+    /// Clears display names, social tags, and UUID identities on all non-bot slots (replay recording sanitization).
     pub fn redact_non_bots(&mut self) {
         for slot in &mut self.slots {
             if !slot
@@ -424,6 +442,8 @@ impl DraftRosterBody {
                 .starts_with(b"__Kindred_Player_Bot__")
             {
                 slot.display_name = FixedAscii::default();
+                slot.club_tag = FixedAscii::default();
+                slot.guild_tag = FixedAscii::default();
                 slot.identity = FixedAscii::default();
             }
         }
@@ -489,11 +509,14 @@ pub struct DraftSlot<'a> {
     pub slot: u8,
     pub selected: bool,
     pub locked: bool,
+    pub in_party: bool,
     pub team: u8,
     pub template: u16,
     pub entity: u16,
     pub skin: u32,
     pub display_name: &'a [u8],
+    pub club_tag: &'a [u8],
+    pub guild_tag: &'a [u8],
 }
 
 fn decode_slot_view<'a>(wire: &'a [u8], index: usize) -> Option<DraftSlot<'a>> {
@@ -501,16 +524,21 @@ fn decode_slot_view<'a>(wire: &'a [u8], index: usize) -> Option<DraftSlot<'a>> {
     let raw = wire.get(offset..offset + DraftSlotBody::BODY_LEN)?;
     let slot = DraftSlotBody::read_body(raw).ok()?;
     let name_len = slot.display_name.trimmed_bytes().len();
+    let club_len = slot.club_tag.trimmed_bytes().len();
+    let guild_len = slot.guild_tag.trimmed_bytes().len();
     Some(DraftSlot {
         occupied: slot.occupied != 0,
         slot: slot.slot,
         selected: slot.selected != 0,
         locked: slot.locked != 0,
+        in_party: slot.in_party != 0,
         team: slot.team,
         template: slot.template,
         entity: slot.entity,
         skin: slot.skin,
         display_name: &wire[offset + 25..offset + 25 + name_len],
+        club_tag: &wire[offset + 89..offset + 89 + club_len],
+        guild_tag: &wire[offset + 97..offset + 97 + guild_len],
     })
 }
 
@@ -855,5 +883,43 @@ mod tests {
         assert_eq!(view.as_bytes(), body);
         assert!(AralRoster::new(&body[..2584]).unwrap().padding().is_empty());
         assert!(AralRoster::new(&body[..2589]).is_err());
+    }
+
+    #[test]
+    fn draft_slot_decodes_in_party_extended_name_club_and_guild_tags() {
+        let mut slot = DraftSlotBody::empty(0);
+        slot.occupied = 1;
+        slot.selected = 1;
+        slot.in_party = 1;
+        slot.team = 1;
+        slot.template = 0xffff;
+        slot.entity = 1500;
+        let long_name = "LongPlayerNameOver32Chars_1234567890";
+        slot.display_name = FixedAscii::from_str_trunc(long_name);
+        slot.club_tag = FixedAscii::from_str_trunc("VG");
+        slot.guild_tag = FixedAscii::from_str_trunc("SEMC");
+        slot.identity = FixedAscii::from_str_trunc("c65272bb-6664-4a74-942f-691b6039e437");
+
+        let mut buf = [0u8; DraftSlotBody::BODY_LEN];
+        slot.write_body(&mut buf).unwrap();
+        assert_eq!(buf[15], 1);
+        assert_eq!(&buf[25..25 + long_name.len()], long_name.as_bytes());
+        assert_eq!(&buf[89..97], b"VG\0\0\0\0\0\0");
+        assert_eq!(&buf[97..105], b"SEMC\0\0\0\0");
+        assert_eq!(&buf[105..141], b"c65272bb-6664-4a74-942f-691b6039e437");
+        assert_eq!(DraftSlotBody::read_body(&buf).unwrap(), slot);
+
+        let mut slots = std::array::from_fn(|i| DraftSlotBody::empty(i as u8));
+        slots[0] = slot;
+        let roster = DraftRosterBody::full(298.55396, 300.0, slots);
+        let msg = roster.encode_full();
+        let Fields::DraftRoster(view) = msg.fields().unwrap() else {
+            panic!("expected DraftRoster")
+        };
+        let slot_view = view.slot(0).unwrap();
+        assert!(slot_view.in_party);
+        assert_eq!(slot_view.display_name, long_name.as_bytes());
+        assert_eq!(slot_view.club_tag, b"VG");
+        assert_eq!(slot_view.guild_tag, b"SEMC");
     }
 }
