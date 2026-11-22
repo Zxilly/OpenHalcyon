@@ -502,6 +502,11 @@ struct PlayPfxWire {
     effect_key: u32,
     actor: u32,
     position: [f32; 3],
+    /// Raw IEEE-754 big-endian `f32` bits of Y-axis rotation in radians (`yaw_rad`).
+    ///
+    /// CE 4.13.x (`0x82cc0c` swaps 6 words; `0x82870c` reads `[x0+0x14]` as `f32` ->
+    /// `0x884978` -> `0x8d3950`) stores `yaw_rad` at `[pfx+0xa8]` and builds a Y-axis
+    /// rotation matrix (`cosf`/`sinf`) when applying the effect transform.
     unknown_word: u32,
 }
 
@@ -511,11 +516,32 @@ pub struct PlayPfxAtLocation {
     pub effect_key: u32,
     pub actor: u32,
     pub position: [f32; 3],
+    /// Raw IEEE-754 bits for `yaw_rad` (`f32` Y-axis rotation in radians; `0x82870c` -> `0x8d3950`).
+    /// Retained as `u32` bits for lossless roundtrip and external caller compatibility;
+    /// use [`Self::yaw_rad`], [`Self::set_yaw_rad`], or [`Self::with_yaw_rad`].
     pub unknown_word: u32,
     pub padding: Option<[u8; 6]>,
 }
 
 impl PlayPfxAtLocation {
+    /// Decoded Y-axis effect rotation in radians (`f32` bits stored in [`Self::unknown_word`]).
+    #[must_use]
+    pub const fn yaw_rad(&self) -> f32 {
+        f32::from_bits(self.unknown_word)
+    }
+
+    /// Sets [`Self::unknown_word`] to the IEEE-754 bit representation of `yaw_rad`.
+    pub fn set_yaw_rad(&mut self, yaw_rad: f32) {
+        self.unknown_word = yaw_rad.to_bits();
+    }
+
+    /// Returns a copy with [`Self::unknown_word`] set to `yaw_rad.to_bits()`.
+    #[must_use]
+    pub const fn with_yaw_rad(mut self, yaw_rad: f32) -> Self {
+        self.unknown_word = yaw_rad.to_bits();
+        self
+    }
+
     pub fn to_message(&self) -> Message {
         let wire = PlayPfxWire {
             effect_key: self.effect_key,
@@ -781,6 +807,37 @@ mod tests {
                 .play_pfx_at_location()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn play_pfx_at_location_vgr_chunk_round_trip_and_yaw_accessor() {
+        // Observed in `vgr_decoded.jsonl` chunk 12 (`op=1049 / 0x0419`, `len=32`).
+        let wire: [u8; 32] = [
+            0x04, 0x19, 0x48, 0xd9, 0x53, 0x53, 0x00, 0x00, 0x05, 0xee, 0xc2, 0xbc, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x40, 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00,
+        ];
+        let msg = Message::from_plain(&wire).unwrap();
+        let parsed = msg.play_pfx_at_location().unwrap();
+        assert_eq!(parsed.effect_key, 0x48d9_5353);
+        assert_eq!(parsed.actor, 0x05ee);
+        assert_eq!(parsed.position, [-94.0, 0.0, 6.0]);
+        assert_eq!(parsed.yaw_rad(), 0.0);
+        assert_eq!(parsed.padding, Some([0; 6]));
+        assert_eq!(parsed.to_message(), msg);
+
+        let mut rotated = parsed.with_yaw_rad(std::f32::consts::FRAC_PI_2);
+        assert_eq!(rotated.yaw_rad(), std::f32::consts::FRAC_PI_2);
+        assert_eq!(
+            rotated
+                .to_message()
+                .play_pfx_at_location()
+                .unwrap()
+                .yaw_rad(),
+            std::f32::consts::FRAC_PI_2
+        );
+        rotated.set_yaw_rad(-std::f32::consts::PI);
+        assert_eq!(rotated.unknown_word, (-std::f32::consts::PI).to_bits());
     }
 
     #[test]

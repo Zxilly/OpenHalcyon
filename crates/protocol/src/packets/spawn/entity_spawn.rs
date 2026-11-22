@@ -98,7 +98,78 @@ impl From<WireTeam> for u8 {
     }
 }
 
+/// Closed lossless enum for byte `118` (`flag118` / initial life state) in `0x03F2`.
+///
+/// CE 4.13.x (`0x8289b8` -> `0xc55ac4` -> `0xc55dd4` -> `0xc5538c`) maps `0 => state 1`
+/// (`Alive`) and `1 | 2 => state 3` (`Dead`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntityLifeState {
+    /// Active living actor (`0`, initialized to internal state `1`).
+    Alive,
+    /// Dead actor (`1`, initialized to internal state `3`).
+    Dead,
+    /// Corpse / pending-despawn dead actor (`2`, also mapped to internal state `3`).
+    CorpseOrPending,
+    /// Unobserved wire life-state byte preserved losslessly.
+    Unknown(u8),
+}
+
+impl EntityLifeState {
+    #[must_use]
+    pub const fn from_wire(raw: u8) -> Self {
+        match raw {
+            0 => Self::Alive,
+            1 => Self::Dead,
+            2 => Self::CorpseOrPending,
+            other => Self::Unknown(other),
+        }
+    }
+
+    #[must_use]
+    pub const fn raw(self) -> u8 {
+        match self {
+            Self::Alive => 0,
+            Self::Dead => 1,
+            Self::CorpseOrPending => 2,
+            Self::Unknown(other) => other,
+        }
+    }
+}
+
+impl From<u8> for EntityLifeState {
+    fn from(raw: u8) -> Self {
+        Self::from_wire(raw)
+    }
+}
+
+impl From<EntityLifeState> for u8 {
+    fn from(state: EntityLifeState) -> Self {
+        state.raw()
+    }
+}
+
+#[inline]
+const fn read_be_f32(bytes: &[u8], offset: usize) -> f32 {
+    f32::from_be_bytes([
+        bytes[offset],
+        bytes[offset + 1],
+        bytes[offset + 2],
+        bytes[offset + 3],
+    ])
+}
+
+#[inline]
+fn write_be_f32(dst: &mut [u8], offset: usize, value: f32) {
+    dst[offset..offset + 4].copy_from_slice(&value.to_be_bytes());
+}
+
 /// Exact 122-byte `0x03F2` (`Opcode::EntitySpawn`) body preserving all reserved bytes.
+///
+/// Field names `reserved_44`, `radius`, `reserved_56`, `word64`, `reserved_68`, `word84`,
+/// `word112`, and `flag118` are retained verbatim for workspace source compatibility; use the
+/// typed semantic accessors/mutators (such as [`Self::max_hp_bonus`], [`Self::move_speed`],
+/// [`Self::attack_speed`], [`Self::barrier`], [`Self::stat_level`], [`Self::owner_actor`], and
+/// [`Self::life_state`]) for CE 4.13.x meanings.
 #[derive(Clone, Debug, PartialEq, BinRead, BinWrite)]
 #[brw(big)]
 pub struct EntitySpawnBody {
@@ -112,21 +183,30 @@ pub struct EntitySpawnBody {
     pub position: [f32; 3],
     /// Facing/forward vector `[fx, fy, fz]` (`24..36`).
     pub forward: [f32; 3],
-    /// Current HP (`36..40`).
+    /// Current HP (`36..40`, `StatBlock.resources[0]`).
     pub hp: f32,
-    /// Maximum HP (`40..44`).
+    /// Maximum HP base (`40..44`, `StatBlock.stat[0]` layer `0`).
     pub max_hp: f32,
-    /// Unverified/reserved bytes (`44..52`).
+    /// `max_hp` modifier layers `[max_hp_bonus: f32, max_hp_pct: f32]` (`44..52`, `StatBlock.stat[0]`
+    /// layers `1..2`, read at `0x82896c` / `0xc021b0`). Retained as raw bytes for compatibility; use
+    /// [`Self::max_hp_bonus`] / [`Self::max_hp_pct`].
     pub reserved_44: [u8; 8],
-    /// Collision/interaction radius (`52..56`).
+    /// Movement speed base (`52..56`, `StatBlock.stat[18]` layer `0`, read at `0x828980` /
+    /// `0xc021dc`; historically named `radius`). Use [`Self::move_speed`].
     pub radius: f32,
-    /// Unverified/reserved bytes (`56..64`).
+    /// `move_speed` modifier layers `[move_speed_bonus: f32, move_speed_pct: f32]` (`56..64`,
+    /// `StatBlock.stat[18]` layers `1..2`, `0xc021dc`). Use [`Self::move_speed_bonus`] /
+    /// [`Self::move_speed_pct`].
     pub reserved_56: [u8; 8],
-    /// Descriptor float word at offset `64` (`64..68`).
+    /// Attack speed base (`64..68`, `StatBlock.stat[15]` layer `0`, `0xc0220c`, `1.0` default).
+    /// Use [`Self::attack_speed`].
     pub word64: f32,
-    /// Unverified/reserved bytes (`68..84`).
+    /// `[attack_speed_bonus: f32 (68..72), attack_speed_pct: f32 (72..76), barrier: f32 (76..80),
+    /// max_barrier: f32 (80..84)]` (`StatBlock.stat[15]` layers `1..2`, `resources[4]`, `stat[32]`
+    /// layer `0`; `0xc0220c..0xc02290`). Use the typed barrier / attack-speed accessors.
     pub reserved_68: [u8; 16],
-    /// Descriptor float word at offset `84` (`84..88`).
+    /// Float stat level (`84..88`, `StatBlock.stat[40]` layer `0`, `0xc02294`, distinct from byte
+    /// [`Self::level`] at `119`). Use [`Self::stat_level`].
     pub word84: f32,
     /// Per-viewer initial visibility required flags (`88..96`).
     pub visibility_required: [u8; 8],
@@ -134,15 +214,17 @@ pub struct EntitySpawnBody {
     pub visibility_mask: [u8; 8],
     /// Per-viewer auxiliary visibility flags (`104..112`).
     pub visibility_aux: [u8; 8],
-    /// Owner/parent actor reference or `u32::MAX` sentinel (`112..116`).
+    /// Owner/parent actor reference or `u32::MAX` sentinel (`112..116`, `0x8289ac` -> `0xc5daec`).
+    /// Use [`Self::owner_actor`].
     pub word112: u32,
     /// Scene actor registration slot (`116`).
     pub slot: u8,
     /// Stat presence selector (`117`: `0` full stats, `1` pristine template-default birth).
     pub flag117: u8,
-    /// Additional spawn flag byte (`118`).
+    /// Initial life/death state (`118`, `0x8289b8` -> `0xc55ac4`: `0` Alive, `1 | 2` Dead).
+    /// Use [`Self::life_state`].
     pub flag118: u8,
-    /// Entity level (`119`).
+    /// Entity level (`119`, upgrade loop `0xc02580`).
     pub level: u8,
     /// Lane/route index (`120`, `255` when unassigned).
     pub lane_index: u8,
@@ -257,6 +339,153 @@ impl EntitySpawnBody {
     /// Sets `team_index` from [`WireTeam`].
     pub fn set_wire_team(&mut self, team: WireTeam) {
         self.team_index = team.raw();
+    }
+
+    /// Flat maximum HP bonus (`reserved_44[0..4]`, `StatBlock.stat[0]` layer `1`).
+    #[must_use]
+    pub const fn max_hp_bonus(&self) -> f32 {
+        read_be_f32(&self.reserved_44, 0)
+    }
+
+    /// Sets `max_hp` flat bonus (`reserved_44[0..4]`).
+    pub fn set_max_hp_bonus(&mut self, value: f32) {
+        write_be_f32(&mut self.reserved_44, 0, value);
+    }
+
+    /// Percentage maximum HP multiplier (`reserved_44[4..8]`, `StatBlock.stat[0]` layer `2`).
+    #[must_use]
+    pub const fn max_hp_pct(&self) -> f32 {
+        read_be_f32(&self.reserved_44, 4)
+    }
+
+    /// Sets `max_hp` percentage modifier (`reserved_44[4..8]`).
+    pub fn set_max_hp_pct(&mut self, value: f32) {
+        write_be_f32(&mut self.reserved_44, 4, value);
+    }
+
+    /// Movement speed base (`StatBlock.stat[18]` layer `0`, stored in `self.radius`).
+    #[must_use]
+    pub const fn move_speed(&self) -> f32 {
+        self.radius
+    }
+
+    /// Sets movement speed base (`self.radius`).
+    pub fn set_move_speed(&mut self, value: f32) {
+        self.radius = value;
+    }
+
+    /// Flat movement speed bonus (`reserved_56[0..4]`, `StatBlock.stat[18]` layer `1`).
+    #[must_use]
+    pub const fn move_speed_bonus(&self) -> f32 {
+        read_be_f32(&self.reserved_56, 0)
+    }
+
+    /// Sets movement speed flat bonus (`reserved_56[0..4]`).
+    pub fn set_move_speed_bonus(&mut self, value: f32) {
+        write_be_f32(&mut self.reserved_56, 0, value);
+    }
+
+    /// Percentage movement speed modifier (`reserved_56[4..8]`, `StatBlock.stat[18]` layer `2`).
+    #[must_use]
+    pub const fn move_speed_pct(&self) -> f32 {
+        read_be_f32(&self.reserved_56, 4)
+    }
+
+    /// Sets movement speed percentage modifier (`reserved_56[4..8]`).
+    pub fn set_move_speed_pct(&mut self, value: f32) {
+        write_be_f32(&mut self.reserved_56, 4, value);
+    }
+
+    /// Attack speed base (`StatBlock.stat[15]` layer `0`, stored in `self.word64`).
+    #[must_use]
+    pub const fn attack_speed(&self) -> f32 {
+        self.word64
+    }
+
+    /// Sets attack speed base (`self.word64`).
+    pub fn set_attack_speed(&mut self, value: f32) {
+        self.word64 = value;
+    }
+
+    /// Flat attack speed bonus (`reserved_68[0..4]`, `StatBlock.stat[15]` layer `1`).
+    #[must_use]
+    pub const fn attack_speed_bonus(&self) -> f32 {
+        read_be_f32(&self.reserved_68, 0)
+    }
+
+    /// Sets attack speed flat bonus (`reserved_68[0..4]`).
+    pub fn set_attack_speed_bonus(&mut self, value: f32) {
+        write_be_f32(&mut self.reserved_68, 0, value);
+    }
+
+    /// Percentage attack speed modifier (`reserved_68[4..8]`, `StatBlock.stat[15]` layer `2`).
+    #[must_use]
+    pub const fn attack_speed_pct(&self) -> f32 {
+        read_be_f32(&self.reserved_68, 4)
+    }
+
+    /// Sets attack speed percentage modifier (`reserved_68[4..8]`).
+    pub fn set_attack_speed_pct(&mut self, value: f32) {
+        write_be_f32(&mut self.reserved_68, 4, value);
+    }
+
+    /// Current barrier shield resource (`reserved_68[8..12]`, `StatBlock.resources[4]`).
+    #[must_use]
+    pub const fn barrier(&self) -> f32 {
+        read_be_f32(&self.reserved_68, 8)
+    }
+
+    /// Sets current barrier shield (`reserved_68[8..12]`).
+    pub fn set_barrier(&mut self, value: f32) {
+        write_be_f32(&mut self.reserved_68, 8, value);
+    }
+
+    /// Maximum barrier shield (`reserved_68[12..16]`, `StatBlock.stat[32]` layer `0`).
+    #[must_use]
+    pub const fn max_barrier(&self) -> f32 {
+        read_be_f32(&self.reserved_68, 12)
+    }
+
+    /// Sets maximum barrier shield (`reserved_68[12..16]`).
+    pub fn set_max_barrier(&mut self, value: f32) {
+        write_be_f32(&mut self.reserved_68, 12, value);
+    }
+
+    /// Floating-point stat level (`StatBlock.stat[40]` layer `0`, stored in `self.word84`).
+    #[must_use]
+    pub const fn stat_level(&self) -> f32 {
+        self.word84
+    }
+
+    /// Sets floating-point stat level (`self.word84`).
+    pub fn set_stat_level(&mut self, value: f32) {
+        self.word84 = value;
+    }
+
+    /// Optional owner/summoner actor ID (`None` when `word112 == u32::MAX`).
+    #[must_use]
+    pub const fn owner_actor(&self) -> Option<u32> {
+        if self.word112 == u32::MAX {
+            None
+        } else {
+            Some(self.word112)
+        }
+    }
+
+    /// Sets [`Self::word112`] (`u32::MAX` when `None`).
+    pub fn set_owner_actor(&mut self, owner: Option<u32>) {
+        self.word112 = owner.unwrap_or(u32::MAX);
+    }
+
+    /// Typed representation of [`Self::flag118`].
+    #[must_use]
+    pub const fn life_state(&self) -> EntityLifeState {
+        EntityLifeState::from_wire(self.flag118)
+    }
+
+    /// Sets [`Self::flag118`] from [`EntityLifeState`].
+    pub fn set_life_state(&mut self, state: EntityLifeState) {
+        self.flag118 = state.raw();
     }
 
     /// Reads an exact 122-byte `0x03F2` body in big-endian order.
@@ -402,5 +631,72 @@ mod tests {
         assert_eq!(WireTeam::from_sim_team(0), WireTeam::Blue);
         assert_eq!(WireTeam::from_sim_team(1), WireTeam::Red);
         assert_eq!(WireTeam::from_sim_team(2), WireTeam::Neutral);
+
+        assert_eq!(EntityLifeState::from_wire(0), EntityLifeState::Alive);
+        assert_eq!(EntityLifeState::from_wire(1), EntityLifeState::Dead);
+        assert_eq!(
+            EntityLifeState::from_wire(2),
+            EntityLifeState::CorpseOrPending
+        );
+        assert_eq!(EntityLifeState::from_wire(9), EntityLifeState::Unknown(9));
+        assert_eq!(EntityLifeState::Unknown(9).raw(), 9);
+    }
+
+    #[test]
+    fn vgr_chunk0_turret_and_semantic_stat_accessors_round_trip() {
+        // Exact 126-byte body observed in `vgr_decoded.jsonl` chunk 0 (`op=1010 / 0x03F2`, `len=128`).
+        let mut wire = [0u8; EntitySpawnBody::PADDED_LEN];
+        wire[0..4].copy_from_slice(&0x0000_0155u32.to_be_bytes());
+        wire[4..8].copy_from_slice(&0xc10b_41dau32.to_be_bytes());
+        wire[8..12].copy_from_slice(&0x0000_0849u32.to_be_bytes());
+        wire[12..16].copy_from_slice(&0x427c_0000u32.to_be_bytes());
+        wire[16..20].copy_from_slice(&0x3d75_be29u32.to_be_bytes());
+        wire[20..24].copy_from_slice(&0x41b3_47aeu32.to_be_bytes());
+        wire[24..28].copy_from_slice(&0xbf35_04f4u32.to_be_bytes());
+        wire[32..36].copy_from_slice(&0x3f35_04f2u32.to_be_bytes());
+        wire[36..40].copy_from_slice(&0x459c_4000u32.to_be_bytes());
+        wire[40..44].copy_from_slice(&0x459c_4000u32.to_be_bytes());
+        wire[64..68].copy_from_slice(&0x3f80_0000u32.to_be_bytes());
+        wire[84..88].copy_from_slice(&0x3f80_0000u32.to_be_bytes());
+        wire[88..96].copy_from_slice(&[1; 8]);
+        wire[96..104].copy_from_slice(&[1, 1, 15, 1, 1, 1, 1, 1]);
+        wire[112..116].copy_from_slice(&u32::MAX.to_be_bytes());
+        wire[116..122].copy_from_slice(&[0x23, 0x00, 0x00, 0x01, 0xff, 0x02]);
+
+        let (mut parsed, tail) = EntitySpawnBody::read_padded(&wire).unwrap();
+        assert_eq!(tail, &[0, 0, 0, 0]);
+        assert_eq!(parsed.attack_speed(), 1.0);
+        assert_eq!(parsed.stat_level(), 1.0);
+        assert_eq!(parsed.owner_actor(), None);
+        assert_eq!(parsed.life_state(), EntityLifeState::Alive);
+
+        parsed.set_max_hp_bonus(250.0);
+        parsed.set_max_hp_pct(0.15);
+        parsed.set_move_speed(3.3);
+        parsed.set_move_speed_bonus(0.4);
+        parsed.set_move_speed_pct(0.1);
+        parsed.set_attack_speed(1.05);
+        parsed.set_attack_speed_bonus(0.25);
+        parsed.set_attack_speed_pct(0.12);
+        parsed.set_barrier(150.0);
+        parsed.set_max_barrier(300.0);
+        parsed.set_stat_level(6.0);
+        parsed.set_owner_actor(Some(1500));
+        parsed.set_life_state(EntityLifeState::Dead);
+
+        let rt = EntitySpawnBody::read_body(&parsed.to_bytes()).unwrap();
+        assert_eq!(rt.max_hp_bonus(), 250.0);
+        assert_eq!(rt.max_hp_pct(), 0.15);
+        assert_eq!(rt.move_speed(), 3.3);
+        assert_eq!(rt.move_speed_bonus(), 0.4);
+        assert_eq!(rt.move_speed_pct(), 0.1);
+        assert_eq!(rt.attack_speed(), 1.05);
+        assert_eq!(rt.attack_speed_bonus(), 0.25);
+        assert_eq!(rt.attack_speed_pct(), 0.12);
+        assert_eq!(rt.barrier(), 150.0);
+        assert_eq!(rt.max_barrier(), 300.0);
+        assert_eq!(rt.stat_level(), 6.0);
+        assert_eq!(rt.owner_actor(), Some(1500));
+        assert_eq!(rt.life_state(), EntityLifeState::Dead);
     }
 }

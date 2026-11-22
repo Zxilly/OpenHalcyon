@@ -11,7 +11,7 @@ pub use roster::{
 };
 pub use session::{
     ConfirmSceneOwnerBody, PlayerInfoBody, PlayerInfoPrefix, PlayerInfoSummaryPrefix,
-    PlayerLoadedSceneBody, RegisterPlayerUuidBody,
+    PlayerLoadedSceneBody, RecallRank, RegisterPlayerUuidBody,
 };
 pub use settings::{
     DraftCatalogEntryBody, DraftModeAnnouncementBody, MatchSettingsBody, MatchSettingsPrefix,

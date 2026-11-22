@@ -3,7 +3,71 @@ use super::entity_spawn::EntitySpawnBody;
 use crate::codec::invalid;
 use crate::{Message, Opcode};
 use binrw::{BinRead, BinWrite};
-use std::io::{self, Cursor};
+use std::io::{self, Cursor, Read, Seek, Write};
+
+/// Closed lossless enum for bytes `330..334` (`death_state`) in `0x03F3` (`HeroSpawn`).
+///
+/// CE 4.13.x (`0x828bd0` -> `0xc55ac4` -> `0xc55dd4` -> `0xc5538c`, shared with `EntitySpawn`
+/// byte `118`) maps `0 => Alive (state 1)` and `1 | 2 => Dead (state 3)`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HeroDeathState {
+    /// Active living hero (`0`).
+    #[default]
+    Alive,
+    /// Dead hero (`1`).
+    Dead,
+    /// Dead / pending-respawn sentinel (`2`, observed during death transitions).
+    CorpseOrPending,
+    /// Unobserved 32-bit wire state preserved losslessly.
+    Unknown(u32),
+}
+
+impl HeroDeathState {
+    #[must_use]
+    pub const fn from_wire(raw: u32) -> Self {
+        match raw {
+            0 => Self::Alive,
+            1 => Self::Dead,
+            2 => Self::CorpseOrPending,
+            other => Self::Unknown(other),
+        }
+    }
+
+    #[must_use]
+    pub const fn raw(self) -> u32 {
+        match self {
+            Self::Alive => 0,
+            Self::Dead => 1,
+            Self::CorpseOrPending => 2,
+            Self::Unknown(other) => other,
+        }
+    }
+}
+
+impl BinRead for HeroDeathState {
+    type Args<'a> = ();
+
+    fn read_options<R: Read + Seek>(
+        reader: &mut R,
+        endian: binrw::Endian,
+        args: Self::Args<'_>,
+    ) -> binrw::BinResult<Self> {
+        u32::read_options(reader, endian, args).map(Self::from_wire)
+    }
+}
+
+impl BinWrite for HeroDeathState {
+    type Args<'a> = ();
+
+    fn write_options<W: Write + Seek>(
+        &self,
+        writer: &mut W,
+        endian: binrw::Endian,
+        args: Self::Args<'_>,
+    ) -> binrw::BinResult<()> {
+        self.raw().write_options(writer, endian, args)
+    }
+}
 
 /// 50-byte core prefix of `0x03F3` (`Opcode::HeroSpawn`) up through `max_hp`.
 #[derive(Clone, Copy, Debug, PartialEq, BinRead, BinWrite)]
@@ -20,8 +84,11 @@ pub struct HeroSpawnPrefix {
     pub max_hp: f32,
 }
 
-/// Exact 750-byte `0x03F3` (`Opcode::HeroSpawn`) body preserving all reserved intervals
-/// and the 4-byte alignment tail at `746..750`.
+/// Exact 750-byte `0x03F3` (`Opcode::HeroSpawn`) body (746-byte CE 4.13.x copy + 4-byte Blowfish tail).
+///
+/// Field `word226` retains its legacy field name for workspace source compatibility (`crates/game`);
+/// it holds `StatBlock.stat[31]` layer `0` (`crit_damage_base`, default `0.5`) — use
+/// [`Self::crit_damage_base`] / [`Self::set_crit_damage_base`].
 #[derive(Clone, Debug, PartialEq, BinRead, BinWrite)]
 #[brw(big)]
 pub struct HeroSpawnBody {
@@ -39,60 +106,182 @@ pub struct HeroSpawnBody {
     pub position: [f32; 3],
     /// Facing/forward vector `[fx, fy, fz]` (`30..42`; `34..38` carries `-0.0` on Solo opening).
     pub forward: [f32; 3],
-    /// Current HP (`42..46`).
+    /// Current HP (`42..46`, `StatBlock.resources[0]`).
     pub hp: f32,
-    /// Maximum HP (`46..50`).
+    /// Maximum HP base (`46..50`, `StatBlock.stat[0]` layer `0`).
     pub max_hp: f32,
-    /// Unverified/reserved interval (`50..74`).
-    pub reserved_50: [u8; 24],
-    /// Movement speed (`74..78`).
+    /// Maximum HP flat bonus (`50..54`, `StatBlock.stat[0]` layer `1`).
+    pub max_hp_bonus: f32,
+    /// Maximum HP percentage modifier (`54..58`, `StatBlock.stat[0]` layer `2`).
+    pub max_hp_pct: f32,
+    /// Alternate HP resource pool (`58..62`, `StatBlock.resources[1]`; e.g., Alpha Reboot HP).
+    pub alt_hp: f32,
+    /// Alternate HP maximum base (`62..66`, `StatBlock.stat[44]` layer `0`; `600.0` on Alpha).
+    pub max_alt_hp: f32,
+    /// Alternate HP maximum flat bonus (`66..70`, `StatBlock.stat[44]` layer `1`).
+    pub max_alt_hp_bonus: f32,
+    /// Alternate HP maximum percentage modifier (`70..74`, `StatBlock.stat[44]` layer `2`).
+    pub max_alt_hp_pct: f32,
+    /// Movement speed base (`74..78`, `StatBlock.stat[18]` layer `0`).
     pub move_speed: f32,
-    /// Unverified/reserved interval (`78..98`).
-    pub reserved_78: [u8; 20],
-    /// Attack speed (`98..102`).
+    /// Movement speed flat bonus (`78..82`, `StatBlock.stat[18]` layer `1`).
+    pub move_speed_bonus: f32,
+    /// Movement speed percentage modifier (`82..86`, `StatBlock.stat[18]` layer `2`).
+    pub move_speed_pct: f32,
+    /// Dead/unconsumed gap in CE 4.13.x (`86..98`): `0x828a10` never reads offsets `0x56..0x62`.
+    pub reserved_86: [u8; 12],
+    /// Attack speed base (`98..102`, `StatBlock.stat[15]` layer `0`).
     pub attack_speed: f32,
-    /// Unverified/reserved interval (`102..122`).
-    pub reserved_102: [u8; 20],
-    /// Current energy (`122..126`).
+    /// Attack speed flat bonus (`102..106`, `StatBlock.stat[15]` layer `1`).
+    pub attack_speed_bonus: f32,
+    /// Attack speed percentage modifier (`106..110`, `StatBlock.stat[15]` layer `2`).
+    pub attack_speed_pct: f32,
+    /// Critical strike chance base (`110..114`, `StatBlock.stat[30]` layer `0`).
+    pub crit_chance: f32,
+    /// Critical strike chance flat bonus (`114..118`, `StatBlock.stat[30]` layer `1`).
+    pub crit_chance_bonus: f32,
+    /// Critical strike chance percentage modifier (`118..122`, `StatBlock.stat[30]` layer `2`).
+    pub crit_chance_pct: f32,
+    /// Current energy (`122..126`, `StatBlock.resources[2]`).
     pub energy: f32,
-    /// Maximum energy (`126..130`).
+    /// Maximum energy base (`126..130`, `StatBlock.stat[2]` layer `0`).
     pub max_energy: f32,
-    /// Unverified/reserved interval (`130..190`).
-    pub reserved_130: [u8; 60],
-    /// Effective armor (`190..194`).
+    /// Maximum energy flat bonus (`130..134`, `StatBlock.stat[2]` layer `1`).
+    pub max_energy_bonus: f32,
+    /// Maximum energy percentage modifier (`134..138`, `StatBlock.stat[2]` layer `2`).
+    pub max_energy_pct: f32,
+    /// Current alternate energy / secondary hero bar (`138..142`, `StatBlock.resources[3]`; e.g.,
+    /// Idris Stamina/Focus, Alpha Core Overload, Rage/Energy).
+    pub alt_energy: f32,
+    /// Alternate energy maximum base (`142..146`, `StatBlock.stat[43]` layer `0`).
+    pub max_alt_energy: f32,
+    /// Alternate energy maximum flat bonus (`146..150`, `StatBlock.stat[43]` layer `1`).
+    pub max_alt_energy_bonus: f32,
+    /// Alternate energy maximum percentage modifier (`150..154`, `StatBlock.stat[43]` layer `2`).
+    pub max_alt_energy_pct: f32,
+    /// Crystal power base (`154..158`, `StatBlock.stat[5]` layer `0`).
+    pub crystal_power: f32,
+    /// Crystal power flat bonus (`158..162`, `StatBlock.stat[5]` layer `1`).
+    pub crystal_power_bonus: f32,
+    /// Crystal power percentage modifier (`162..166`, `StatBlock.stat[5]` layer `2`).
+    pub crystal_power_pct: f32,
+    /// Stat 6 base (`166..170`, `StatBlock.stat[6]` layer `0`; note `0x82c318..0x82c330` omits byte
+    /// swap on `+0xa6..+0xb2` even though `0x828b24` reads it).
+    pub stat6_base: f32,
+    /// Stat 6 flat bonus (`170..174`, `StatBlock.stat[6]` layer `1`).
+    pub stat6_bonus: f32,
+    /// Stat 6 percentage modifier (`174..178`, `StatBlock.stat[6]` layer `2`).
+    pub stat6_pct: f32,
+    /// Cooldown speed base (`178..182`, `StatBlock.stat[25]` layer `0`).
+    pub cooldown_speed: f32,
+    /// Cooldown speed flat bonus (`182..186`, `StatBlock.stat[25]` layer `1`).
+    pub cooldown_speed_bonus: f32,
+    /// Cooldown speed percentage modifier (`186..190`, `StatBlock.stat[25]` layer `2`).
+    pub cooldown_speed_pct: f32,
+    /// Armor base (`190..194`, `StatBlock.stat[7]` layer `0`).
     pub armor: f32,
-    /// Unverified/reserved interval (`194..202`).
-    pub reserved_194: [u8; 8],
-    /// Effective shield (`202..206`).
+    /// Armor flat bonus (`194..198`, `StatBlock.stat[7]` layer `1`).
+    pub armor_bonus: f32,
+    /// Armor percentage modifier (`198..202`, `StatBlock.stat[7]` layer `2`).
+    pub armor_pct: f32,
+    /// Shield base (`202..206`, `StatBlock.stat[8]` layer `0`).
     pub shield: f32,
-    /// Unverified/reserved interval (`206..214`).
-    pub reserved_206: [u8; 8],
-    /// Effective weapon power (`214..218`).
+    /// Shield flat bonus (`206..210`, `StatBlock.stat[8]` layer `1`).
+    pub shield_bonus: f32,
+    /// Shield percentage modifier (`210..214`, `StatBlock.stat[8]` layer `2`).
+    pub shield_pct: f32,
+    /// Weapon power base (`214..218`, `StatBlock.stat[4]` layer `0`).
     pub weapon_power: f32,
-    /// Unverified/reserved interval (`218..226`).
-    pub reserved_218: [u8; 8],
-    /// Unit spawn descriptor word (`226..230`, `0.5` when unit metadata is populated).
+    /// Weapon power flat bonus (`218..222`, `StatBlock.stat[4]` layer `1`).
+    pub weapon_power_bonus: f32,
+    /// Weapon power percentage modifier (`222..226`, `StatBlock.stat[4]` layer `2`).
+    pub weapon_power_pct: f32,
+    /// Crit damage base (`226..230`, `StatBlock.stat[31]` layer `0`; `0.5` default = +50% crit damage,
+    /// `STAT_TABLE_CRIT_D_SMALL`). Retained as `word226` for external compatibility; use
+    /// [`Self::crit_damage_base`] / [`Self::set_crit_damage_base`].
     pub word226: f32,
-    /// Unverified/reserved interval (`230..286`).
-    pub reserved_230: [u8; 56],
-    /// Spendable gold baseline, resource `6` (`286..290`).
+    /// Crit damage flat bonus (`230..234`, `StatBlock.stat[31]` layer `1`).
+    pub crit_damage_bonus: f32,
+    /// Crit damage percentage modifier (`234..238`, `StatBlock.stat[31]` layer `2`).
+    pub crit_damage_pct: f32,
+    /// Armor pierce base (`238..242`, `StatBlock.stat[9]` layer `0`).
+    pub armor_pierce: f32,
+    /// Armor pierce flat bonus (`242..246`, `StatBlock.stat[9]` layer `1`).
+    pub armor_pierce_bonus: f32,
+    /// Armor pierce percentage modifier (`246..250`, `StatBlock.stat[9]` layer `2`).
+    pub armor_pierce_pct: f32,
+    /// Stat 10 base (`250..254`, `StatBlock.stat[10]` layer `0`).
+    pub stat10_base: f32,
+    /// Stat 10 flat bonus (`254..258`, `StatBlock.stat[10]` layer `1`).
+    pub stat10_bonus: f32,
+    /// Stat 10 percentage modifier (`258..262`, `StatBlock.stat[10]` layer `2`).
+    pub stat10_pct: f32,
+    /// Shield pierce base (`262..266`, `StatBlock.stat[11]` layer `0`).
+    pub shield_pierce: f32,
+    /// Shield pierce flat bonus (`266..270`, `StatBlock.stat[11]` layer `1`).
+    pub shield_pierce_bonus: f32,
+    /// Shield pierce percentage modifier (`270..274`, `StatBlock.stat[11]` layer `2`).
+    pub shield_pierce_pct: f32,
+    /// Stat 12 base (`274..278`, `StatBlock.stat[12]` layer `0`).
+    pub stat12_base: f32,
+    /// Stat 12 flat bonus (`278..282`, `StatBlock.stat[12]` layer `1`).
+    pub stat12_bonus: f32,
+    /// Stat 12 percentage modifier (`282..286`, `StatBlock.stat[12]` layer `2`).
+    pub stat12_pct: f32,
+    /// Spendable gold baseline, `StatBlock.resources[6]` (`286..290`).
     pub gold: f32,
-    /// Cumulative earned gold baseline, resource `7` (`290..294`).
+    /// Cumulative earned gold baseline, `StatBlock.resources[7]` (`290..294`).
     pub cumulative_gold: f32,
-    /// Hero level, actor attribute `40` (`294..298`, `0x126`).
+    /// Hero level, `StatBlock.stat[40]` (`294..298`, `0x126`).
     pub level: f32,
-    /// Unverified/reserved interval (`298..314`).
-    pub reserved_298: [u8; 16],
-    /// Unspent ability upgrade points, actor attribute `29` (`314..318`, `0x13a`).
+    /// Hero kills count, `StatBlock.stat[41]` (`298..302`, `0x12a`, scoreboard/kill feed).
+    pub kills: f32,
+    /// Hero deaths count, `StatBlock.stat[42]` (`302..306`, `0x12e`).
+    pub deaths: f32,
+    /// Hero assists count, `StatBlock.resources[11]` (`306..310`, `0x132`).
+    pub assists: f32,
+    /// Hero creep score, `StatBlock.resources[14]` (`310..314`, `0x136`).
+    pub creep_score: f32,
+    /// Unspent ability upgrade points, `StatBlock.stat[29]` (`314..318`, `0x13a`).
     pub skill_points: f32,
-    /// Current XP, actor resource `8` (`318..322`, `0x13e`).
+    /// Current XP, `StatBlock.resources[8]` (`318..322`, `0x13e`).
     pub xp: f32,
-    /// XP required for next level, actor attribute `39` (`322..326`, `0x142`).
+    /// XP required for next level, `StatBlock.stat[39]` (`322..326`, `0x142`).
     pub xp_required: f32,
     /// Alternate stat table selector mask (`326..330`, `0x146`); must stay `0` for standard stats.
     pub alt_stat_mask: u32,
-    /// Unverified/reserved interval (`330..597`).
-    pub reserved_330: [u8; 267],
+    /// Initial life/death state (`330..334`, `0x14a`, `0x828bd0` -> `0xc55ac4`: `0` Alive, `1 | 2` Dead).
+    pub death_state: HeroDeathState,
+    /// Remaining respawn timer in seconds (`334..338`, `0x14e`, `-1.0` when alive, `0xc79b54`).
+    pub respawn_seconds: f32,
+    /// Current barrier shield, `StatBlock.resources[4]` (`338..342`, `0x152`, `0x94058c`).
+    pub barrier: f32,
+    /// Maximum barrier shield, `StatBlock.stat[32]` layer `0` (`342..346`, `0x156`).
+    pub max_barrier: f32,
+    /// Current fortified health, `StatBlock.resources[5]` (`346..350`, `0x15a`, `0x94050c`).
+    pub fortified_health: f32,
+    /// Populated inventory slot count (`350..354`, `0x15e`, big-endian `0..=10`).
+    pub item_count: u32,
+    /// Equipped item template IDs (`354..394`, `0x162..0x18a`, 10 entries).
+    pub item_ids: [u32; 10],
+    /// Equipped item instance handles (`394..434`, `0x18a..0x1b2`, 10 entries).
+    pub item_handles: [u32; 10],
+    /// Equipped item stack counts (`434..474`, `0x1b2..0x1da`, 10 entries).
+    pub item_stacks: [u32; 10],
+    /// Equipped item remaining cooldown seconds (`474..514`, `0x1da..0x202`, 10 entries).
+    pub item_cooldowns: [f32; 10],
+    /// Equipped item remaining charges (`514..554`, `0x202..0x22a`, 10 entries).
+    pub item_charges: [u32; 10],
+    /// Ability slot indices (`554..566`, `0x22a..0x236`, `[0, 1, 2]` on heroes).
+    pub ability_slots: [u32; 3],
+    /// Ability upgrade ranks (`566..578`, `0x236..0x242`, A/B/C ranks).
+    pub ability_levels: [u32; 3],
+    /// Ability remaining cooldown seconds (`578..590`, `0x242..0x24e`).
+    pub ability_cooldowns: [f32; 3],
+    /// Ability cooldown ready flags (`590..593`, `0x24e..0x251`; `1` when rank >= 1 and ready).
+    pub ability_cooldown_flags: [u8; 3],
+    /// Populated ability count (`593..597`, `0x251..0x255`, big-endian `0..=3`).
+    pub ability_count: u32,
     /// Number of populated talent slots (`597..601`, `0x255`, little-endian on wire).
     #[brw(little)]
     pub talent_count: u32,
@@ -116,13 +305,13 @@ pub struct HeroSpawnBody {
     pub visibility_mask: [u8; 8],
     /// Per-viewer auxiliary visibility flags (`729..737`, `0x2d9..0x2e1`).
     pub visibility_aux: [u8; 8],
-    /// Unverified/reserved interval (`737..741`, `0x2e1..0x2e5`).
-    pub reserved_737: [u8; 4],
-    /// Trailing descriptor word (`741..745`, `0x2e5..0x2e9`, `u32::MAX` in Solo).
-    pub word741: u32,
+    /// Navigation/terrain layer index (`737..741`, `0x2e1..0x2e5`, `0..7` passed to `0xdf0108`/`0xc5fe08`).
+    pub nav_layer: u32,
+    /// Owner/parent actor reference or `u32::MAX` when unowned (`741..745`, `0x2e5..0x2e9`, `0xc5daec`).
+    pub owner_actor: u32,
     /// Scene actor registration slot (`745`).
     pub slot: u8,
-    /// Trailing 4-byte Blowfish alignment tail (`746..750`).
+    /// Trailing 4-byte Blowfish alignment tail (`746..750`, outside CE 4.13.x `0x2ea = 746B` copy).
     pub reserved_746: [u8; 4],
 }
 
@@ -138,31 +327,90 @@ impl Default for HeroSpawnBody {
             forward: [0.0; 3],
             hp: 0.0,
             max_hp: 0.0,
-            reserved_50: [0; 24],
+            max_hp_bonus: 0.0,
+            max_hp_pct: 0.0,
+            alt_hp: 0.0,
+            max_alt_hp: 0.0,
+            max_alt_hp_bonus: 0.0,
+            max_alt_hp_pct: 0.0,
             move_speed: 0.0,
-            reserved_78: [0; 20],
+            move_speed_bonus: 0.0,
+            move_speed_pct: 0.0,
+            reserved_86: [0; 12],
             attack_speed: 0.0,
-            reserved_102: [0; 20],
+            attack_speed_bonus: 0.0,
+            attack_speed_pct: 0.0,
+            crit_chance: 0.0,
+            crit_chance_bonus: 0.0,
+            crit_chance_pct: 0.0,
             energy: 0.0,
             max_energy: 0.0,
-            reserved_130: [0; 60],
+            max_energy_bonus: 0.0,
+            max_energy_pct: 0.0,
+            alt_energy: 0.0,
+            max_alt_energy: 0.0,
+            max_alt_energy_bonus: 0.0,
+            max_alt_energy_pct: 0.0,
+            crystal_power: 0.0,
+            crystal_power_bonus: 0.0,
+            crystal_power_pct: 0.0,
+            stat6_base: 0.0,
+            stat6_bonus: 0.0,
+            stat6_pct: 0.0,
+            cooldown_speed: 0.0,
+            cooldown_speed_bonus: 0.0,
+            cooldown_speed_pct: 0.0,
             armor: 0.0,
-            reserved_194: [0; 8],
+            armor_bonus: 0.0,
+            armor_pct: 0.0,
             shield: 0.0,
-            reserved_206: [0; 8],
+            shield_bonus: 0.0,
+            shield_pct: 0.0,
             weapon_power: 0.0,
-            reserved_218: [0; 8],
+            weapon_power_bonus: 0.0,
+            weapon_power_pct: 0.0,
             word226: 0.0,
-            reserved_230: [0; 56],
+            crit_damage_bonus: 0.0,
+            crit_damage_pct: 0.0,
+            armor_pierce: 0.0,
+            armor_pierce_bonus: 0.0,
+            armor_pierce_pct: 0.0,
+            stat10_base: 0.0,
+            stat10_bonus: 0.0,
+            stat10_pct: 0.0,
+            shield_pierce: 0.0,
+            shield_pierce_bonus: 0.0,
+            shield_pierce_pct: 0.0,
+            stat12_base: 0.0,
+            stat12_bonus: 0.0,
+            stat12_pct: 0.0,
             gold: 0.0,
             cumulative_gold: 0.0,
             level: 0.0,
-            reserved_298: [0; 16],
+            kills: 0.0,
+            deaths: 0.0,
+            assists: 0.0,
+            creep_score: 0.0,
             skill_points: 0.0,
             xp: 0.0,
             xp_required: 0.0,
             alt_stat_mask: 0,
-            reserved_330: [0; 267],
+            death_state: HeroDeathState::Alive,
+            respawn_seconds: 0.0,
+            barrier: 0.0,
+            max_barrier: 0.0,
+            fortified_health: 0.0,
+            item_count: 0,
+            item_ids: [0; 10],
+            item_handles: [0; 10],
+            item_stacks: [0; 10],
+            item_cooldowns: [0.0; 10],
+            item_charges: [0; 10],
+            ability_slots: [0; 3],
+            ability_levels: [0; 3],
+            ability_cooldowns: [0.0; 3],
+            ability_cooldown_flags: [0; 3],
+            ability_count: 0,
             talent_count: 0,
             talent_hashes: [0; 8],
             talent_levels: [0; 8],
@@ -174,8 +422,8 @@ impl Default for HeroSpawnBody {
             visibility_required: [0; 8],
             visibility_mask: [0; 8],
             visibility_aux: [0; 8],
-            reserved_737: [0; 4],
-            word741: 0,
+            nav_layer: 0,
+            owner_actor: 0,
             slot: 0,
             reserved_746: [0; 4],
         }
@@ -286,10 +534,37 @@ impl HeroSpawnBody {
         Ok(())
     }
 
+    /// Critical damage base modifier (`StatBlock.stat[31]` layer `0`, stored in `self.word226`).
+    #[must_use]
+    pub const fn crit_damage_base(&self) -> f32 {
+        self.word226
+    }
+
+    /// Sets critical damage base modifier (`self.word226`).
+    pub fn set_crit_damage_base(&mut self, value: f32) {
+        self.word226 = value;
+    }
+
+    /// Optional owner/summoner actor ID (`None` when `owner_actor == u32::MAX`).
+    #[must_use]
+    pub const fn owner(&self) -> Option<u32> {
+        if self.owner_actor == u32::MAX {
+            None
+        } else {
+            Some(self.owner_actor)
+        }
+    }
+
+    /// Sets [`Self::owner_actor`] (`u32::MAX` when `None`).
+    pub fn set_owner(&mut self, owner: Option<u32>) {
+        self.owner_actor = owner.unwrap_or(u32::MAX);
+    }
+
     /// Applies Android Solo full-declaration selectors and opening visibility flags.
     pub fn apply_solo_profile(&mut self, bot: bool, sim_team: u8, tick: u64) {
         self.selector = if bot { u32::from(sim_team) } else { u32::MAX };
-        self.word741 = u32::MAX;
+        self.owner_actor = u32::MAX;
+        self.respawn_seconds = -1.0;
         if tick == 0 {
             self.position[1] = f32::from_bits(Self::GROUND_HEIGHT_BITS);
             self.forward[1] = -0.0_f32;
@@ -387,6 +662,7 @@ mod tests {
         assert_eq!(parsed.shield, 21.0);
         assert_eq!(parsed.weapon_power, 71.0);
         assert_eq!(parsed.word226, 0.5);
+        assert_eq!(parsed.crit_damage_base(), 0.5);
         assert_eq!(parsed.gold_baseline(), Some((600.0, 600.0)));
         assert_eq!(parsed.level, 1.0);
         assert_eq!(parsed.skill_points, 1.0);
@@ -395,7 +671,8 @@ mod tests {
         assert_eq!(parsed.alt_stat_mask, 0);
         assert_eq!(parsed.active_flag, 1);
         assert_eq!(parsed.selector, 1);
-        assert_eq!(parsed.word741, u32::MAX);
+        assert_eq!(parsed.owner_actor, u32::MAX);
+        assert_eq!(parsed.owner(), None);
         assert_eq!(parsed.slot, 23);
         assert_eq!(parsed.encode().body, raw);
 
@@ -443,7 +720,8 @@ mod tests {
         let mut opening_human = HeroSpawnBody::new(261, 0x5b65_dad4, 1500, 1, 14);
         opening_human.apply_solo_profile(false, 0, 0);
         assert_eq!(opening_human.selector, u32::MAX);
-        assert_eq!(opening_human.word741, u32::MAX);
+        assert_eq!(opening_human.owner_actor, u32::MAX);
+        assert_eq!(opening_human.respawn_seconds, -1.0);
         assert_eq!(
             opening_human.position[1].to_bits(),
             HeroSpawnBody::GROUND_HEIGHT_BITS
@@ -458,7 +736,7 @@ mod tests {
         let mut late_bot = HeroSpawnBody::new(261, 0x5b65_dad4, 1501, 2, 19);
         late_bot.apply_solo_profile(true, 1, 90);
         assert_eq!(late_bot.selector, 1);
-        assert_eq!(late_bot.word741, u32::MAX);
+        assert_eq!(late_bot.owner_actor, u32::MAX);
         assert_eq!(late_bot.visibility_required, [0; 8]);
         assert_eq!(late_bot.visibility_required, [0; 8]);
         assert_eq!(late_bot.visibility_mask, [0; 8]);
@@ -515,5 +793,119 @@ mod tests {
         assert_eq!(decoded.talent_unlocked[..3], [1, 1, 1]);
         assert_eq!(decoded.equipped_talent_hash, 0xd652_0ef8);
         assert_eq!(decoded.equipped_talent_level, 5);
+    }
+
+    #[test]
+    fn vgr_chunk10_stats_items_abilities_resources_and_death_state_round_trip() {
+        // Reconstruct the exact observed fields from `vgr_decoded.jsonl` chunk 10 Amael (`tmpl=925`,
+        // `actor=1500`) plus Alpha/Idris/Skye/Ringo stat, KDA/CS, barrier, and death_state slots.
+        let mut raw = [0u8; HeroSpawnBody::UNPADDED_LEN];
+        raw[0..4].copy_from_slice(&925u32.to_be_bytes());
+        raw[4..8].copy_from_slice(&0x4260_123eu32.to_be_bytes());
+        raw[8..12].copy_from_slice(&1500u32.to_be_bytes());
+        raw[12..16].copy_from_slice(&1u32.to_be_bytes());
+        raw[16..18].copy_from_slice(&0xffffu16.to_be_bytes());
+        raw[18..22].copy_from_slice(&(-90.0f32).to_be_bytes());
+        raw[22..26].copy_from_slice(&HeroSpawnBody::GROUND_HEIGHT_BITS.to_be_bytes());
+        raw[30..34].copy_from_slice(&1.0f32.to_be_bytes());
+        raw[42..46].copy_from_slice(&830.0f32.to_be_bytes());
+        raw[46..50].copy_from_slice(&830.0f32.to_be_bytes());
+        raw[58..62].copy_from_slice(&781.8182f32.to_be_bytes()); // alt_hp
+        raw[62..66].copy_from_slice(&600.0f32.to_be_bytes()); // max_alt_hp
+        raw[74..78].copy_from_slice(&3.9f32.to_be_bytes());
+        raw[98..102].copy_from_slice(&1.0f32.to_be_bytes());
+        raw[110..114].copy_from_slice(&0.2f32.to_be_bytes()); // crit_chance
+        raw[122..126].copy_from_slice(&275.0f32.to_be_bytes());
+        raw[126..130].copy_from_slice(&275.0f32.to_be_bytes());
+        raw[138..142].copy_from_slice(&62.887_367_f32.to_be_bytes()); // alt_energy
+        raw[142..146].copy_from_slice(&100.0f32.to_be_bytes()); // max_alt_energy
+        raw[154..158].copy_from_slice(&30.0f32.to_be_bytes()); // crystal_power
+        raw[178..182].copy_from_slice(&0.15f32.to_be_bytes()); // cooldown_speed
+        raw[190..194].copy_from_slice(&30.0f32.to_be_bytes());
+        raw[202..206].copy_from_slice(&20.0f32.to_be_bytes());
+        raw[214..218].copy_from_slice(&86.0f32.to_be_bytes());
+        raw[222..226].copy_from_slice(&0.1f32.to_be_bytes()); // weapon_power_pct
+        raw[226..230].copy_from_slice(&0.5f32.to_be_bytes()); // word226 / crit_damage_base
+        raw[238..242].copy_from_slice(&0.12f32.to_be_bytes()); // armor_pierce
+        raw[262..266].copy_from_slice(&0.08f32.to_be_bytes()); // shield_pierce
+        raw[286..290].copy_from_slice(&765.0f32.to_be_bytes());
+        raw[290..294].copy_from_slice(&765.0f32.to_be_bytes());
+        raw[294..298].copy_from_slice(&1.0f32.to_be_bytes());
+        raw[298..302].copy_from_slice(&2.0f32.to_be_bytes()); // kills
+        raw[302..306].copy_from_slice(&1.0f32.to_be_bytes()); // deaths
+        raw[306..310].copy_from_slice(&3.0f32.to_be_bytes()); // assists
+        raw[310..314].copy_from_slice(&9.0f32.to_be_bytes()); // creep_score
+        raw[314..318].copy_from_slice(&1.0f32.to_be_bytes());
+        raw[318..322].copy_from_slice(&33.0f32.to_be_bytes());
+        raw[322..326].copy_from_slice(&68.0f32.to_be_bytes());
+        raw[330..334].copy_from_slice(&2u32.to_be_bytes()); // death_state = CorpseOrPending
+        raw[334..338].copy_from_slice(&1.61f32.to_be_bytes()); // respawn_seconds
+        raw[338..342].copy_from_slice(&107.836_73_f32.to_be_bytes()); // barrier
+        raw[342..346].copy_from_slice(&107.836_73_f32.to_be_bytes()); // max_barrier
+        raw[346..350].copy_from_slice(&50.0f32.to_be_bytes()); // fortified_health
+        raw[350..354].copy_from_slice(&2u32.to_be_bytes());
+        raw[354..358].copy_from_slice(&457u32.to_be_bytes());
+        raw[358..362].copy_from_slice(&526u32.to_be_bytes());
+        raw[394..398].copy_from_slice(&2000u32.to_be_bytes());
+        raw[398..402].copy_from_slice(&2001u32.to_be_bytes());
+        raw[434..438].copy_from_slice(&1u32.to_be_bytes());
+        raw[438..442].copy_from_slice(&1u32.to_be_bytes());
+        raw[514..518].copy_from_slice(&1u32.to_be_bytes());
+        raw[518..522].copy_from_slice(&2u32.to_be_bytes());
+        raw[554..558].copy_from_slice(&0u32.to_be_bytes());
+        raw[558..562].copy_from_slice(&1u32.to_be_bytes());
+        raw[562..566].copy_from_slice(&2u32.to_be_bytes());
+        raw[566..570].copy_from_slice(&2u32.to_be_bytes());
+        raw[578..582].copy_from_slice(&4.44f32.to_be_bytes());
+        raw[590..593].copy_from_slice(&[0, 1, 0]);
+        raw[593..597].copy_from_slice(&3u32.to_be_bytes());
+        raw[705..709].copy_from_slice(&1u32.to_be_bytes());
+        raw[709..713].copy_from_slice(&u32::MAX.to_be_bytes());
+        raw[737..741].copy_from_slice(&3u32.to_be_bytes()); // nav_layer
+        raw[741..745].copy_from_slice(&1499u32.to_be_bytes()); // owner_actor
+        raw[745] = 14;
+
+        let parsed = HeroSpawnBody::read_unpadded_or_padded(&raw).unwrap();
+        assert_eq!(parsed.alt_hp, 781.8182);
+        assert_eq!(parsed.max_alt_hp, 600.0);
+        assert_eq!(parsed.crit_chance, 0.2);
+        assert_eq!(parsed.alt_energy, 62.887_367);
+        assert_eq!(parsed.max_alt_energy, 100.0);
+        assert_eq!(parsed.crystal_power, 30.0);
+        assert_eq!(parsed.cooldown_speed, 0.15);
+        assert_eq!(parsed.weapon_power_pct, 0.1);
+        assert_eq!(parsed.crit_damage_base(), 0.5);
+        assert_eq!(parsed.armor_pierce, 0.12);
+        assert_eq!(parsed.shield_pierce, 0.08);
+        assert_eq!(
+            (
+                parsed.kills,
+                parsed.deaths,
+                parsed.assists,
+                parsed.creep_score
+            ),
+            (2.0, 1.0, 3.0, 9.0)
+        );
+        assert_eq!(parsed.death_state, HeroDeathState::CorpseOrPending);
+        assert_eq!(parsed.respawn_seconds, 1.61);
+        assert_eq!(parsed.barrier, 107.836_73);
+        assert_eq!(parsed.max_barrier, 107.836_73);
+        assert_eq!(parsed.fortified_health, 50.0);
+        assert_eq!(parsed.item_count, 2);
+        assert_eq!(&parsed.item_ids[..2], &[457, 526]);
+        assert_eq!(&parsed.item_handles[..2], &[2000, 2001]);
+        assert_eq!(&parsed.item_stacks[..2], &[1, 1]);
+        assert_eq!(&parsed.item_charges[..2], &[1, 2]);
+        assert_eq!(parsed.ability_slots, [0, 1, 2]);
+        assert_eq!(parsed.ability_levels, [2, 0, 0]);
+        assert_eq!(parsed.ability_cooldowns[0], 4.44);
+        assert_eq!(parsed.ability_cooldown_flags, [0, 1, 0]);
+        assert_eq!(parsed.ability_count, 3);
+        assert_eq!(parsed.nav_layer, 3);
+        assert_eq!(parsed.owner(), Some(1499));
+        assert_eq!(&parsed.to_vec()[..746], &raw[..]);
+
+        assert_eq!(HeroDeathState::from_wire(77), HeroDeathState::Unknown(77));
+        assert_eq!(HeroDeathState::Unknown(77).raw(), 77);
     }
 }

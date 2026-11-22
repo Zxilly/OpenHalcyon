@@ -149,47 +149,165 @@ impl ConfirmSceneOwnerBody {
     }
 }
 
+/// Rank-based recall effect selector at offset `208` inside `0x03EE` (`PlayerInfo`).
+///
+/// CE 4.13.x (`0xc43ae4` + string table `0x271b798`) maps `0..=2` -> `"Effect_Nothing"`,
+/// `3` -> `"Effect_Recall_Rank_Gold"`, `4` -> `"Effect_Recall_Rank_Plat"`,
+/// `5` -> `"Effect_Recall_Rank_Diamond"`, `6` -> `"Effect_Recall_Rank_VG"`.
+/// Unrecognized values roundtrip losslessly via [`Self::Unknown`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RecallRank {
+    #[default]
+    None0,
+    None1,
+    None2,
+    Gold,
+    Platinum,
+    Diamond,
+    Vainglorious,
+    Unknown(u8),
+}
+
+impl RecallRank {
+    #[must_use]
+    pub const fn from_wire(raw: u8) -> Self {
+        match raw {
+            0 => Self::None0,
+            1 => Self::None1,
+            2 => Self::None2,
+            3 => Self::Gold,
+            4 => Self::Platinum,
+            5 => Self::Diamond,
+            6 => Self::Vainglorious,
+            other => Self::Unknown(other),
+        }
+    }
+
+    #[must_use]
+    pub const fn wire(self) -> u8 {
+        match self {
+            Self::None0 => 0,
+            Self::None1 => 1,
+            Self::None2 => 2,
+            Self::Gold => 3,
+            Self::Platinum => 4,
+            Self::Diamond => 5,
+            Self::Vainglorious => 6,
+            Self::Unknown(raw) => raw,
+        }
+    }
+}
+
+impl BinRead for RecallRank {
+    type Args<'a> = ();
+
+    fn read_options<R: Read + Seek>(
+        reader: &mut R,
+        endian: binrw::Endian,
+        args: Self::Args<'_>,
+    ) -> binrw::BinResult<Self> {
+        u8::read_options(reader, endian, args).map(Self::from_wire)
+    }
+}
+
+impl BinWrite for RecallRank {
+    type Args<'a> = ();
+
+    fn write_options<W: Write + Seek>(
+        &self,
+        writer: &mut W,
+        endian: binrw::Endian,
+        args: Self::Args<'_>,
+    ) -> binrw::BinResult<()> {
+        self.wire().write_options(writer, endian, args)
+    }
+}
+
 /// 172-byte identity & hero summary prefix of `0x03EE` (`Opcode::PlayerInfo`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BinRead, BinWrite)]
 #[brw(big)]
 pub struct PlayerInfoSummaryPrefix {
     pub player_name: FixedAscii<64>,
     pub player_uuid: FixedAscii<64>,
-    pub reserved_128: [u8; 32],
+    /// Guild/team logo asset suffix formatted as `"logo_%s"` on the loading card
+    /// (`[x19+0x80]`, `0x82998c`/`0x829b38` -> `[player+0x40]` -> `0xbeca10` -> `0xb2e89c`).
+    pub logo_tag: FixedAscii<16>,
+    /// Guild tag formatted as `"{guild_tag}_{name}"` (`[x19+0x90]`, `0x82991c` -> `[player+0x30]`
+    /// -> `0xbec9a0` -> `0xb1266c`). Note `0x03EE` places guild before club (`0x0459` reverses them).
+    pub guild_tag: FixedAscii<8>,
+    /// Club tag formatted as `"{club_tag}-{name}"` (`[x19+0x98]`, `0x829908` -> `[player+0x20]`
+    /// -> `0xbec930` -> `0xb12638`).
+    pub club_tag: FixedAscii<8>,
     pub actor_id: u32,
     pub hero_template: u32,
     pub skin_hash: u32,
 }
 
 /// Common 216-byte prefix of `0x03EE` (`Opcode::PlayerInfo`).
+///
+/// CE 4.13.x `0x82bf08` copies a fixed `0xd8` (`216`) bytes; any 6-byte trailer in 222-byte
+/// `Full` frames is unconsumed transport alignment padding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BinRead, BinWrite)]
 #[brw(big)]
 pub struct PlayerInfoPrefix {
     pub player_name: FixedAscii<64>,
     pub player_uuid: FixedAscii<64>,
-    pub reserved_128: [u8; 32],
+    /// Guild/team logo asset suffix (`"logo_%s"`, `0x82998c` -> `0xb2e89c`).
+    pub logo_tag: FixedAscii<16>,
+    /// Guild tag formatted as `"{guild_tag}_{name}"` (`0x82991c` -> `0xb1266c`).
+    pub guild_tag: FixedAscii<8>,
+    /// Club tag formatted as `"{club_tag}-{name}"` (`0x829908` -> `0xb12638`).
+    pub club_tag: FixedAscii<8>,
     pub actor_id: u32,
     pub hero_template: u32,
     pub skin_hash: u32,
-    pub word_172: u32,
-    pub fnv_words_176: [u32; 7],
-    pub flags_204: [u8; 4],
-    pub reserved_208: u8,
-    pub mode_tag_209: u8,
+    /// FNV-1a cosmetic hash for `SocialPingPackEquipped` (`0x829a40` -> slot 0, default `0x9241_f10e`).
+    pub social_ping_pack_hash: u32,
+    /// FNV-1a cosmetic hash for `HatEquipped` (`0x829a58` -> slot 1).
+    pub hat_hash: u32,
+    /// FNV-1a cosmetic hash for `PlayerTitleEquipped` (`0x829a70` -> slot 2).
+    pub title_hash: u32,
+    /// FNV-1a cosmetic hash for `PlayerAvatarEquipped` (`0x829a88` -> slot 3).
+    pub avatar_hash: u32,
+    /// FNV-1a cosmetic hash for `AnnouncerVOPackEquipped` (`0x829aa0` -> slot 4).
+    pub announcer_vo_hash: u32,
+    /// FNV-1a cosmetic hash for `CharmVOLineEquipped` (`0x829ab8` -> slot 7; wire order `0,1,2,3,4,7,6,5`).
+    pub charm_vo_hash: u32,
+    /// FNV-1a cosmetic hash for `CharmEmojiEquipped` (`0x829ad0` -> slot 6).
+    pub charm_emoji_hash: u32,
+    /// FNV-1a cosmetic hash for `CharmAnimationEquipped` (`0x829ae8` -> slot 5).
+    pub charm_animation_hash: u32,
+    /// Brawl rating (`[x19+0xcc]`, `0xbec198`/`0xbecf20` `sxth`; `-1` when unset, displayed next to
+    /// `'brawl_trophy'` at `0x8fbff8..0xb2e9a0`).
+    pub brawl_rating: i16,
+    /// 3v3 skill tier (`-1` when unranked, `0..29` via `0xa1d77c`).
+    pub skill_tier_3v3: i8,
+    /// 5v5 skill tier (`-1` when unranked, shown on 5v5 loading card at `0x8fbfb8`).
+    pub skill_tier_5v5: i8,
+    /// Recall rank visual selector (`0xc43ae4` + table `0x271b798`).
+    pub recall_rank: RecallRank,
+    /// VOIP tier gate (`0x80ec54`: requires `mgr[0x174] > voip_tier_gate`; `2` in captures).
+    pub voip_tier_gate: u8,
     pub team: u8,
-    pub reserved_211: u8,
+    /// Non-zero when the player is in the local player's party (`0x8299b4` -> bit 53 `0xbed528` ->
+    /// `LoadingCard + 0xcd` / HUD party list `0x8bca64` / nameplate tint `0x8d50b0`).
+    pub in_party: u8,
     pub is_bot: u8,
-    pub reserved_213: [u8; 2],
+    /// Secondary bot flag (`0x8299cc` -> bit 58 `0xbed608` / `0xbec260`).
+    pub alt_bot_flag: u8,
+    /// Controls `'inventory_hero_portrait_frame_glow'` on the loading card
+    /// (`0x829a00` -> bit 59 `0xbedf84` -> `LoadingCard + 0xd0` -> `0xb2e888`).
+    pub portrait_frame_glow: u8,
     pub is_human: u8,
 }
 
 impl PlayerInfoPrefix {
     pub const BODY_LEN: usize = 216;
-    pub const CONST_WORD_172: u32 = 0x9241_f10e;
-    pub const FNV_WORD_176: u32 = 0x811c_9dc5;
-    pub const DEFAULT_MODE_TAG: u8 = 2;
+    pub const DEFAULT_SOCIAL_PING_PACK_HASH: u32 = 0x9241_f10e;
+    pub const EMPTY_FNV1A_HASH: u32 = 0x811c_9dc5;
+    pub const DEFAULT_VOIP_TIER_GATE: u8 = 2;
 
-    /// Builds a compact `PlayerInfoPrefix` (zeroed FNV words and UUID) matching `messages::info`.
+    /// Builds a compact `PlayerInfoPrefix` (zeroed FNV hashes and UUID) matching `messages::info`.
     pub fn compact(
         player_name: &str,
         actor_id: u32,
@@ -201,19 +319,30 @@ impl PlayerInfoPrefix {
         Self {
             player_name: FixedAscii::from_str_trunc(player_name),
             player_uuid: FixedAscii::default(),
-            reserved_128: [0; 32],
+            logo_tag: FixedAscii::default(),
+            guild_tag: FixedAscii::default(),
+            club_tag: FixedAscii::default(),
             actor_id,
             hero_template,
             skin_hash,
-            word_172: Self::CONST_WORD_172,
-            fnv_words_176: [0; 7],
-            flags_204: [0; 4],
-            reserved_208: 0,
-            mode_tag_209: Self::DEFAULT_MODE_TAG,
+            social_ping_pack_hash: Self::DEFAULT_SOCIAL_PING_PACK_HASH,
+            hat_hash: 0,
+            title_hash: 0,
+            avatar_hash: 0,
+            announcer_vo_hash: 0,
+            charm_vo_hash: 0,
+            charm_emoji_hash: 0,
+            charm_animation_hash: 0,
+            brawl_rating: 0,
+            skill_tier_3v3: 0,
+            skill_tier_5v5: 0,
+            recall_rank: RecallRank::None0,
+            voip_tier_gate: Self::DEFAULT_VOIP_TIER_GATE,
             team,
-            reserved_211: 0,
+            in_party: 0,
             is_bot: u8::from(bot),
-            reserved_213: [0; 2],
+            alt_bot_flag: 0,
+            portrait_frame_glow: 0,
             is_human: u8::from(!bot),
         }
     }
@@ -230,8 +359,16 @@ impl PlayerInfoPrefix {
     ) -> Self {
         let mut prefix = Self::compact(player_name, actor_id, hero_template, skin_hash, team, bot);
         prefix.player_uuid = FixedAscii::from_str_trunc(player_uuid);
-        prefix.fnv_words_176 = [Self::FNV_WORD_176; 7];
-        prefix.flags_204 = [0xff, 0xff, if bot { 0xff } else { 0 }, 0xff];
+        prefix.hat_hash = Self::EMPTY_FNV1A_HASH;
+        prefix.title_hash = Self::EMPTY_FNV1A_HASH;
+        prefix.avatar_hash = Self::EMPTY_FNV1A_HASH;
+        prefix.announcer_vo_hash = Self::EMPTY_FNV1A_HASH;
+        prefix.charm_vo_hash = Self::EMPTY_FNV1A_HASH;
+        prefix.charm_emoji_hash = Self::EMPTY_FNV1A_HASH;
+        prefix.charm_animation_hash = Self::EMPTY_FNV1A_HASH;
+        prefix.brawl_rating = -1;
+        prefix.skill_tier_3v3 = if bot { -1 } else { 0 };
+        prefix.skill_tier_5v5 = -1;
         prefix
     }
 }
@@ -494,5 +631,75 @@ mod tests {
         for bad_len in [215, 217, 221, 223] {
             assert!(PlayerInfoBody::read_body(&vec![0u8; bad_len]).is_err());
         }
+    }
+
+    #[test]
+    fn player_info_vgr_tail_cosmetics_social_tags_and_recall_rank_round_trip() {
+        // Exact 128..216 bytes observed in `vgr_decoded.jsonl` chunk 0 for Guest (`actor=1500 / 0x05dc`).
+        let vgr_tail: [u8; 88] = [
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, // 128..144 logo_tag
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // 144..152 guild_tag
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // 152..160 club_tag
+            0x00, 0x00, 0x05, 0xdc, // 160..164 actor_id
+            0x00, 0x00, 0x03, 0x9d, // 164..168 hero_template
+            0x42, 0x60, 0x12, 0x3e, // 168..172 skin_hash
+            0x92, 0x41, 0xf1, 0x0e, // 172..176 social_ping_pack_hash
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, // 204..208 brawl_rating=0, tiers=0,0
+            0x00, 0x02, 0x01, 0x00, 0x00, 0x00, 0x00, 0x01,
+        ];
+        let mut wire = [0u8; PlayerInfoBody::COMPACT_LEN];
+        wire[..6].copy_from_slice(b"Guest\0");
+        wire[128..].copy_from_slice(&vgr_tail);
+        let decoded = PlayerInfoBody::read_body(&wire).unwrap();
+        let prefix = decoded.prefix();
+        assert_eq!(prefix.actor_id, 1500);
+        assert_eq!(prefix.hero_template, 0x039d);
+        assert_eq!(prefix.skin_hash, 0x4260_123e);
+        assert_eq!(prefix.social_ping_pack_hash, 0x9241_f10e);
+        assert_eq!(prefix.voip_tier_gate, 2);
+        assert_eq!(prefix.team, 1);
+        assert_eq!(prefix.recall_rank, RecallRank::None0);
+        assert_eq!(prefix.is_human, 1);
+        assert_eq!(decoded.encode().body.as_slice(), &wire);
+
+        let mut full = *prefix;
+        full.logo_tag = FixedAscii::from_str_trunc("semc_logo");
+        full.guild_tag = FixedAscii::from_str_trunc("SEMC");
+        full.club_tag = FixedAscii::from_str_trunc("VG");
+        full.hat_hash = 1;
+        full.title_hash = 2;
+        full.avatar_hash = 3;
+        full.announcer_vo_hash = 4;
+        full.charm_vo_hash = 7;
+        full.charm_emoji_hash = 6;
+        full.charm_animation_hash = 5;
+        full.brawl_rating = 2450;
+        full.skill_tier_3v3 = 28;
+        full.skill_tier_5v5 = -1;
+        full.recall_rank = RecallRank::Vainglorious;
+        full.in_party = 1;
+        full.alt_bot_flag = 1;
+        full.portrait_frame_glow = 1;
+        let round = PlayerInfoBody::Full {
+            info: full,
+            trailer: [1, 2, 3, 4, 5, 6],
+        };
+        let encoded = round.encode();
+        assert_eq!(&encoded.body[128..144], b"semc_logo\0\0\0\0\0\0\0");
+        assert_eq!(&encoded.body[144..152], b"SEMC\0\0\0\0");
+        assert_eq!(&encoded.body[152..160], b"VG\0\0\0\0\0\0");
+        assert_eq!(&encoded.body[192..196], &7u32.to_be_bytes());
+        assert_eq!(&encoded.body[196..200], &6u32.to_be_bytes());
+        assert_eq!(&encoded.body[200..204], &5u32.to_be_bytes());
+        assert_eq!(&encoded.body[204..206], &2450i16.to_be_bytes());
+        assert_eq!(encoded.body[207], 0xff);
+        assert_eq!(encoded.body[208], 6);
+        assert_eq!(PlayerInfoBody::read_body(&encoded.body).unwrap(), round);
+
+        assert_eq!(RecallRank::from_wire(99), RecallRank::Unknown(99));
+        assert_eq!(RecallRank::Unknown(99).wire(), 99);
     }
 }
