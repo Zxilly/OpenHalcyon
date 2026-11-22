@@ -2389,12 +2389,17 @@ impl Room<'_> {
     /// Hook called inside `apply_damage` for HeroKit fortified HP absorption & perk reactions.
     pub(crate) fn kit_modify_incoming_damage(
         &mut self,
-        source_id: u32,
-        target_idx: usize,
-        raw: f32,
-        school: DamageSchool,
+        damage: crate::items::actives::DamageContext,
+        tether_share: bool,
         events: &mut Vec<Event>,
     ) -> f32 {
+        let crate::items::actives::DamageContext {
+            src: source_id,
+            target_idx,
+            amount: raw,
+            school,
+            ..
+        } = damage;
         if target_idx >= self.entities.len() || raw <= 0.0 {
             return raw;
         }
@@ -2502,14 +2507,14 @@ impl Room<'_> {
         }
 
         // Churnwalker Futility of Life: heal Churnwalker & share damage with other tethered enemies.
-        if self.hero_kit_enabled()
+        if !tether_share
+            && self.hero_kit_enabled()
             && let Some(cw_id) = self
                 .entities
                 .hero_kit(target_idx)
                 .and_then(|k| k.marks.get(&marks::CHURNWALKER_TETHER).copied())
                 .filter(|m| self.tick < m.until)
                 .map(|m| m.source_id)
-            && source_id != cw_id
             && let Some(cw_idx) = self.index(cw_id)
             && self.entities.hp(cw_idx) > 0.0
         {
@@ -2538,14 +2543,7 @@ impl Room<'_> {
                 .collect();
             for oj in other_chained {
                 let team = self.entities[cw_idx].team;
-                self.hurt(
-                    cw_id,
-                    team,
-                    oj,
-                    amount * share_ratio,
-                    DamageSchool::True,
-                    events,
-                );
+                self.hurt_tether_share(cw_id, team, oj, amount * share_ratio, events);
             }
         }
 

@@ -20,6 +20,7 @@ struct DamageSpec {
     effect: ImpactEffect,
     origin: crate::items::actives::DamageOrigin,
     critical: bool,
+    tether_share: bool,
 }
 
 impl Room<'_> {
@@ -173,6 +174,7 @@ impl Room<'_> {
                 school,
                 effect: ImpactEffect::Standard,
                 critical,
+                tether_share: false,
                 origin: crate::items::actives::DamageOrigin::Ability,
             },
             events,
@@ -209,6 +211,7 @@ impl Room<'_> {
                 school,
                 effect: ImpactEffect::Standard,
                 critical,
+                tether_share: false,
                 origin: crate::items::actives::DamageOrigin::BasicAttack,
             },
             events,
@@ -232,6 +235,7 @@ impl Room<'_> {
                 school,
                 effect: ImpactEffect::Standard,
                 critical: false,
+                tether_share: false,
                 origin: crate::items::actives::DamageOrigin::ItemProc,
             },
             events,
@@ -255,11 +259,36 @@ impl Room<'_> {
                 school,
                 effect,
                 critical: false,
+                tether_share: false,
                 origin: crate::items::actives::DamageOrigin::Ability,
             },
             events,
         );
     }
+    pub(crate) fn hurt_tether_share(
+        &mut self,
+        src: u32,
+        team: u8,
+        target_idx: usize,
+        amount: f32,
+        events: &mut Vec<Event>,
+    ) {
+        self.hurt_with_origin(
+            DamageSpec {
+                src,
+                team,
+                target_idx,
+                amount,
+                school: DamageSchool::True,
+                effect: ImpactEffect::Standard,
+                critical: false,
+                tether_share: true,
+                origin: crate::items::actives::DamageOrigin::Ability,
+            },
+            events,
+        );
+    }
+
     fn hurt_with_origin(&mut self, mut spec: DamageSpec, events: &mut Vec<Event>) {
         if matches!(spec.school, DamageSchool::Crystal)
             && spec.src != self.entities[spec.target_idx].id
@@ -294,6 +323,7 @@ impl Room<'_> {
                 school,
                 effect,
                 critical: false,
+                tether_share: false,
                 origin: crate::items::actives::DamageOrigin::Ability,
             },
             events,
@@ -309,6 +339,7 @@ impl Room<'_> {
             effect,
             origin,
             critical,
+            tether_share,
         } = spec;
         let t = &self.entities[i];
         if self.entities.hp(i) <= 0.
@@ -385,7 +416,14 @@ impl Room<'_> {
             ),
         };
         let remaining = if self.hero_kit_enabled() || self.entities.hero_kit(i).is_some() {
-            self.kit_modify_incoming_damage(src, i, remaining, school, events)
+            self.kit_modify_incoming_damage(
+                crate::items::actives::DamageContext {
+                    amount: remaining,
+                    ..ctx
+                },
+                tether_share,
+                events,
+            )
         } else {
             remaining
         };

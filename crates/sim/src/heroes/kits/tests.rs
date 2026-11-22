@@ -2682,3 +2682,67 @@ fn ozo_recovery_amplifies_external_and_ability_healing_once() {
         assert!((world.entities.shield_state(0).barrier - expected).abs() < 0.001);
     }
 }
+
+#[test]
+fn churnwalker_heals_from_own_hits_and_only_shares_damage_once() {
+    let spec = kit_spec_by_hero_id("Churnwalker").unwrap();
+    let (mut world, source, _, first) = prepare_hero_matchup(spec, 89);
+    let second = world.entities[3].id;
+    let origin = Position { x: 24., y: 0. };
+    let first_pos = Position { x: 25., y: 0. };
+    let second_pos = Position { x: 29., y: 0. };
+    for (index, position) in [(0, origin), (1, first_pos), (3, second_pos)] {
+        world.entities[index].bot = false;
+        world.entities.set_position(index, position);
+        let mut vitals = world.entities.vitals(index);
+        vitals.max_hp = 4000.;
+        vitals.hp = 3000.;
+        world.entities.set_vitals(index, vitals);
+    }
+    assert_eq!(world.entities[1].id, first);
+    world
+        .command(source, Command::Learn(AbilitySlot::A))
+        .unwrap();
+    for point in [first_pos, second_pos] {
+        world
+            .command(
+                source,
+                Command::Cast {
+                    slot: AbilitySlot::A,
+                    target: CastTarget::Point(point),
+                },
+            )
+            .unwrap();
+        step_ticks(&mut world, 24);
+    }
+    assert_eq!(world.kit_mark_stacks(first, marks::CHURNWALKER_TETHER), 1);
+    assert_eq!(world.kit_mark_stacks(second, marks::CHURNWALKER_TETHER), 1);
+
+    world.command(source, Command::Attack(first)).unwrap();
+    let events = (0..40)
+        .find_map(|_| {
+            let events = world.step();
+            events.iter().any(|event| matches!(event,
+                Event::Combat(CombatEvent::Damage { source: actor, target, presentation: Some(presentation), .. })
+                    if *actor == source && *target == first && presentation.school == crate::DamageSchool::Weapon))
+                .then_some(events)
+        })
+        .expect("Churnwalker's own basic must land");
+    for (target, school) in [
+        (first, crate::DamageSchool::Weapon),
+        (second, crate::DamageSchool::True),
+    ] {
+        assert_eq!(events.iter().filter(|event| matches!(event,
+            Event::Combat(CombatEvent::Damage { source: actor, target: victim, presentation: Some(presentation), .. })
+                if *actor == source && *victim == target && presentation.school == school)).count(), 1);
+    }
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event,
+        Event::Combat(CombatEvent::Heal { source: actor, target, amount, .. })
+            if *actor == source && *target == source && *amount > 0.))
+            .count(),
+        1
+    );
+}
