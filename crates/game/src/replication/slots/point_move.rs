@@ -1,8 +1,8 @@
-use halcyon_protocol::{HeroSpawnBody, Message};
+use halcyon_protocol::Message;
 use halcyon_sim::{Command, Entity, Kind, Position, World};
 
 use crate::modes::aral;
-use crate::replication::{hero_progress, messages};
+use crate::replication::messages;
 use crate::transport;
 use crate::{Pick, Room};
 
@@ -64,9 +64,7 @@ pub(crate) fn full_spawn(
     data: Option<&halcyon_data::GameData>,
     legacy_aral: bool,
 ) -> Message {
-    let raw = messages::spawn(actor, picks, data);
-    let mut body =
-        HeroSpawnBody::read_body(&raw.body).expect("messages::spawn emits 750B HeroSpawn");
+    let mut body = messages::hero_spawn_body(Some(world), actor, picks, data);
     if legacy_aral && let Some(slot) = aral_slot(actor) {
         body.slot = slot;
         let (height, heading) = if actor.team == 0 {
@@ -77,6 +75,5 @@ pub(crate) fn full_spawn(
         body.position[1] = height;
         body.forward[0] = heading;
     }
-    hero_progress::set_spawn(world, &mut body, actor);
     body.encode()
 }

@@ -4,7 +4,7 @@ use crate::host::admin_views::{self, Channel, EventDetail, EventKind, RoomEndRea
 use crate::modes::{aral, draft_5v5::DraftTimeoutOutcome, fold_blitz, scene};
 use crate::replication::{
     self,
-    messages::{self, setup, snapshot, world_header},
+    messages::{self, snapshot},
     result_frames,
     slots::{actor_slots, point_move},
 };
@@ -173,8 +173,14 @@ impl Room {
                 },
             )
         } else if game {
-            let mut header =
-                world_header(&self.world, &self.players, &self.picks, &self.queue, idx);
+            let mut header = messages::world_header_at(
+                &self.world,
+                &self.players,
+                &self.picks,
+                &self.queue,
+                idx,
+                self.difficulty,
+            );
             reconnect::populate_world_header(
                 &mut header,
                 &self.world.entities[idx],
@@ -182,13 +188,14 @@ impl Room {
             );
             header
         } else {
-            let mut out = setup(
+            let mut out = messages::setup_with_difficulty(
                 &self.world,
                 &self.players,
                 &self.catalog,
                 idx,
                 &self.queue,
                 &self.picks,
+                self.difficulty,
             );
             if let Some(d) = self.draft_5v5.as_ref().filter(|d| d.is_ranked()) {
                 out.push(d.ranked_packet(&self.world, &self.picks).encode());
@@ -207,14 +214,12 @@ impl Room {
             let team = self.world.entities[idx].team;
             if fold_blitz::is_managed(self.known_queue) {
                 let declared = fold_blitz::append_opening(self, Some(team), false, &mut batch);
-                for e in &self.world.entities {
-                    if e.hp > 0.0 && declared.contains(&e.id) && self.world.visible(team, e) {
-                        self.visible[usize::from(team)].insert(e.id);
-                        if replication::uses_visibility_toggle(team, e) {
-                            batch.push(replication::actor_visibility_message(e.id, team, true));
-                        }
-                    }
-                }
+                scene::spawn_common::sync_opening_visibility(
+                    self,
+                    team,
+                    Some(&declared),
+                    &mut batch,
+                );
             } else {
                 batch.extend(self.spawn_view(Some(team)));
             }

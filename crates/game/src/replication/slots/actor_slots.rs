@@ -1,8 +1,8 @@
-use halcyon_protocol::{EntitySpawnBody, HeroSpawnBody, Message};
+use halcyon_protocol::{EntitySpawnBody, Message};
 use halcyon_sim::{Entity, Kind, World};
 
 use crate::Pick;
-use crate::replication::{compact, hero_progress, messages};
+use crate::replication::{compact, messages};
 
 const FIRST_MINION_SLOT: u8 = 52;
 const ACTOR_SLOTS: u8 = 200;
@@ -15,13 +15,6 @@ pub(crate) struct ActorSlots {
     minions: [Option<u32>; (ACTOR_SLOTS - FIRST_MINION_SLOT) as usize],
     awaiting_destroy: [bool; (ACTOR_SLOTS - FIRST_MINION_SLOT) as usize],
     reported_full: bool,
-}
-
-fn spawn_with_slot(message: &Message, slot: u8) -> Message {
-    let mut body =
-        HeroSpawnBody::read_body(&message.body).expect("messages::spawn emits 750B HeroSpawn");
-    body.slot = slot;
-    body.encode()
 }
 
 impl ActorSlots {
@@ -79,8 +72,9 @@ impl ActorSlots {
                     return compact::camp_unit(entity, slot);
                 }
                 return Some(compact::minion(entity, slot, fresh).unwrap_or_else(|| {
-                    let message = messages::spawn(entity, picks, data);
-                    spawn_with_slot(&message, slot)
+                    let mut body = messages::hero_spawn_body(Some(world), entity, picks, data);
+                    body.slot = slot;
+                    body.encode()
                 }));
             }
             if !std::mem::replace(&mut self.reported_full, true) {
@@ -90,9 +84,7 @@ impl ActorSlots {
         }
         let slot = self.fixed(entity)?;
         Some(compact::structure(world.tick, entity).unwrap_or_else(|| {
-            let raw = messages::spawn(entity, picks, data);
-            let mut body =
-                HeroSpawnBody::read_body(&raw.body).expect("messages::spawn emits 750B HeroSpawn");
+            let mut body = messages::hero_spawn_body(Some(world), entity, picks, data);
             if entity.kind == Kind::Tower {
                 // Use the stationary tower skin and terrain height. Dynamic aim
                 // and timer words from replay snapshots are not authoritative here.
@@ -110,7 +102,7 @@ impl ActorSlots {
             }
             if entity.kind == Kind::Hero {
                 body.apply_solo_profile(entity.bot, entity.team, world.tick);
-                hero_progress::set_spawn(world, &mut body, entity);
+                messages::populate_hero_world_fields(Some(world), entity, &mut body);
             }
             body.slot = slot;
             body.encode()

@@ -1,7 +1,7 @@
-//! Shopkeeper authorization sync, 0x041F mode variables, Blitz tick updates,
-//! and Blitz talent equip handling for 3v3 Halcyon Fold and `Blitz`.
+//! Mode variables (`0x041F`), Blitz flyouts/talents, and tick updates for
+//! 3v3 Halcyon Fold and `Blitz`.
 
-use super::setup::{is_blitz, is_managed};
+use super::setup::is_blitz;
 use crate::RoomPhase;
 use crate::modes::scene::mode_variables::{
     COUNTDOWN_DO_ROUNDING_KEY, COUNTDOWN_DURATION_KEY, COUNTDOWN_PAUSED_KEY, COUNTDOWN_START_KEY,
@@ -10,91 +10,8 @@ use crate::modes::scene::mode_variables::{
 use crate::replication::{Batch, messages};
 use crate::room::{Room, Seat, authorize_talent_level};
 use crate::transport;
-use halcyon_protocol::{BuffChange, BuffMutation, Flyout, FlyoutText, Message, SoloStructure};
-use halcyon_sim::{BlitzTalentSlot, Event, Kind, TICK_HZ, World, map_blitz::BLITZ_DURATION_TICKS};
-
-/// Keeps `Buff_Shop_CanShopIcon` (`173`) and `Buff_Shop_AllowStorePurchase` (`174`, operand `452`
-/// for 3v3 HF or `453` for Blitz) synchronized across human seats on both `ch == 0` solo and
-/// `ch == 1` PvP connections.
-pub(crate) fn sync_shops(room: &mut Room) {
-    if !is_managed(room.known_queue) {
-        return;
-    }
-    let store_operand = if is_blitz(room.known_queue) {
-        SoloStructure::STORE_BLITZ_OPERAND
-    } else {
-        SoloStructure::STORE_3V3_OPERAND
-    };
-    for seat_idx in 0..room.seats.len() {
-        let peer_ch = if room.seats[seat_idx].peers[1].is_some() {
-            Some(1usize)
-        } else if room.seats[seat_idx].peers[0].is_some()
-            && room.seats[seat_idx].world_actor_written
-            && room.seats[seat_idx].preamble.confirmed()
-        {
-            Some(0usize)
-        } else {
-            None
-        };
-        let Some(ch) = peer_ch else {
-            continue;
-        };
-        let Some(actor_id) = room
-            .world
-            .entities
-            .get(seat_idx)
-            .filter(|e| e.kind == Kind::Hero)
-            .map(|e| e.id)
-        else {
-            continue;
-        };
-        let mut batch = Vec::new();
-        let wire_actor = u32::from(messages::wire_id(actor_id));
-        if !room.scene_views[seat_idx].shop_can_icon_sent {
-            batch.push(SoloStructure::shop_can_icon_message(
-                wire_actor,
-                0x10_0000 + seat_idx as u32,
-            ));
-            room.scene_views[seat_idx].shop_can_icon_sent = true;
-        }
-        if let Some(keeper_actor) = room.world.shop_3v3_blitz_keeper_for_actor(actor_id) {
-            let due = room.scene_views[seat_idx].shop_allow_next_tick;
-            if due.is_none_or(|tick| room.world.tick >= tick) {
-                let seq = room.scene_views[seat_idx].shop_allow_seq;
-                room.scene_views[seat_idx].shop_allow_seq = seq.wrapping_add(1);
-                let instance = 0x20_0000 + (seat_idx as u32) * 0x1_0000 + (seq & 0xFFFF);
-                batch.push(SoloStructure::shop_allow_purchase_for_store(
-                    wire_actor,
-                    keeper_actor,
-                    instance,
-                    store_operand,
-                ));
-                room.scene_views[seat_idx].shop_allow_active_instance = Some(instance);
-                room.scene_views[seat_idx].shop_allow_next_tick =
-                    Some(room.world.tick + halcyon_sim::TICK_HZ);
-            }
-        } else if let Some(active_instance) =
-            room.scene_views[seat_idx].shop_allow_active_instance.take()
-        {
-            room.scene_views[seat_idx].shop_allow_next_tick = None;
-            if let Ok(cancel) = (BuffMutation {
-                target: wire_actor,
-                instance: active_instance,
-                change: BuffChange::Cancel,
-                padding: &[],
-            })
-            .to_message()
-            {
-                batch.push(cancel);
-            }
-        }
-        if !batch.is_empty()
-            && let Some(peer) = &room.seats[seat_idx].peers[ch]
-        {
-            peer.send(transport::Delivery::Private(batch));
-        }
-    }
-}
+use halcyon_protocol::{Flyout, FlyoutText, Message};
+use halcyon_sim::{BlitzTalentSlot, Event, TICK_HZ, World, map_blitz::BLITZ_DURATION_TICKS};
 
 pub(crate) fn mode_var_message(key: u32, word: u32) -> Message {
     halcyon_protocol::ModifyGameModeVarBody { key, value: word }.encode_padded()

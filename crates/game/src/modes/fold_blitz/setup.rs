@@ -6,8 +6,6 @@ use halcyon_data::EntityTemplate;
 use halcyon_protocol::{EntitySpawnBody, ce::KnownQueue};
 use halcyon_sim::{Entity, Kind, World};
 
-pub(super) const SCENERY_ACTOR_BASE: u32 = 2000;
-pub(super) const JUNGLE_SHOP_SLOT: u8 = 16;
 pub(super) const FIRST_HERO_SLOT: u8 = 17;
 pub(super) const FIRST_DYNAMIC_SLOT: u8 = 52;
 pub(super) const ACTOR_SLOT_LIMIT: u8 = 200;

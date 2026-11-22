@@ -1,13 +1,14 @@
 //! Native scene negotiation on an authenticated control stream.
 pub(crate) mod mode_variables;
 pub(crate) mod solo_bot_paths;
+pub(crate) mod spawn_common;
 use crate::abilities::cooldowns as native_cooldown;
 use crate::modes::fold_blitz as modes_3v3_blitz;
-use crate::replication::{
-    Batch, actor_visibility_message, compact, messages, structure_effects, uses_visibility_toggle,
-};
+use crate::replication::{Batch, compact, messages, structure_effects};
+use crate::room::{Room, Seat};
 use crate::transport;
-use crate::{Message, Room, RoomPhase};
+use crate::{Message, RoomPhase};
+use halcyon_protocol::{BuffChange, BuffMutation, SoloStructure, ce::KnownQueue};
 #[derive(Default)]
 pub(crate) struct Preamble {
     stage: usize,
@@ -165,7 +166,7 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Batc
             .map_err(std::io::Error::other)?;
     }
     let mut out = vec![
-        messages::scene_mode(&room.queue, 1),
+        messages::scene_mode_at(&room.queue, 1, room.world.tick),
         Message::known(crate::Opcode::SceneLoadedDismiss, [0]),
     ];
     out.extend(players(room));
@@ -174,30 +175,37 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Batc
     if !initial {
         room.solo_slots.retain_living(&room.world.entities);
     }
-    for e in &room.world.entities {
-        if e.hp <= 0. {
+    for idx in 0..room.world.entities.len() {
+        let (e_hp, visible, is_hero) = {
+            let e = &room.world.entities[idx];
+            (
+                e.hp,
+                room.world.visible(team, e),
+                e.kind == halcyon_sim::Kind::Hero,
+            )
+        };
+        if e_hp <= 0. {
             continue;
         }
-        let visible = room.world.visible(team, e);
         // The recorded initial scene declares all ten starting heroes. On reconnect
         // live opposing positions are subject to the team's usual visibility.
-        if (initial && e.kind == halcyon_sim::Kind::Hero) || (!initial && visible) {
-            let Some(message) =
-                room.solo_slots
-                    .declaration(&room.world, e, &room.picks, room.data.as_deref())
-            else {
+        if (initial && is_hero) || (!initial && visible) {
+            let Some(message) = room.solo_slots.declaration(
+                &room.world,
+                &room.world.entities[idx],
+                &room.picks,
+                room.data.as_deref(),
+            ) else {
                 continue;
             };
-            out.push(message);
+            let e = &room.world.entities[idx];
+            out.push(crate::room::populate_hero_spawn(room, e, message));
             if initial {
                 native_cooldown::opening(&mut out, e, halcyon_protocol::ce::NativeMode::SoloBots);
             }
             messages::append_inventory(&mut out, &room.world, e);
             if visible {
-                room.visible[team as usize].insert(e.id);
-                if uses_visibility_toggle(team, e) {
-                    out.push(actor_visibility_message(e.id, team, true));
-                }
+                spawn_common::record_visible_declaration(&mut room.visible, team, e, &mut out);
             }
         }
     }
@@ -252,32 +260,54 @@ pub(crate) fn initial_structures(room: &mut Room) {
     }
 }
 
-/// Keeps 5v5 base/river shopkeepers (`329`/`330`) and `Buff_Shop_AllowStorePurchase` (`174`)
-/// synchronized on confirmed human seats across both `5v5_bots_solo` and 5v5 PvP.
-pub(crate) fn sync_5v5_shops(room: &mut Room) {
-    if modes_3v3_blitz::is_managed(room.known_queue)
-        || room.known_queue == Some(halcyon_protocol::ce::KnownQueue::BattleRoyaleBotsSolo)
-    {
-        return;
+/// Closed per-mode configuration for shopkeeper declarations and purchase authorization buffs.
+enum ShopSyncMode {
+    /// 5v5 Sovereign's Rise (`base_shopkeeper` / `river_shopkeeper` declarations + operand `451`).
+    Sovereigns5v5 { river_ready: bool },
+    /// 3v3 Halcyon Fold (`452`) or Blitz (`453`) fixed-scenery shopkeepers.
+    FoldOrBlitz { store_operand: u32 },
+}
+
+fn shop_sync_mode(room: &Room) -> Option<ShopSyncMode> {
+    if modes_3v3_blitz::is_managed(room.known_queue) {
+        let store_operand = if modes_3v3_blitz::is_blitz(room.known_queue) {
+            SoloStructure::STORE_BLITZ_OPERAND
+        } else {
+            SoloStructure::STORE_3V3_OPERAND
+        };
+        return Some(ShopSyncMode::FoldOrBlitz { store_operand });
+    }
+    if room.known_queue == Some(KnownQueue::BattleRoyaleBotsSolo) {
+        return None;
     }
     let solo_active = room.solo_scene() && room.seats[0].control_world;
     if !solo_active && !room.world.is_5v5_enabled() {
-        return;
+        return None;
     }
     let river_ready = room.world.is_5v5_enabled()
         && room.world.tick >= halcyon_sim::map_5v5::RIVER_SHOP_SPAWN_TICK;
+    Some(ShopSyncMode::Sovereigns5v5 { river_ready })
+}
+
+fn shop_peer_channel(seat: &Seat) -> Option<usize> {
+    if seat.peers[1].is_some() {
+        Some(1)
+    } else if seat.peers[0].is_some() && seat.world_actor_written && seat.preamble.confirmed() {
+        Some(0)
+    } else {
+        None
+    }
+}
+
+/// Synchronizes shopkeeper declarations (`329`/`330` on 5v5), `Buff_Shop_CanShopIcon` (`173`),
+/// and `Buff_Shop_AllowStorePurchase` (`174`) across confirmed human seats in 5v5, 3v3 Fold,
+/// and Blitz (both `ch == 0` solo and `ch == 1` PvP streams).
+pub(crate) fn sync_shops(room: &mut Room) {
+    let Some(mode) = shop_sync_mode(room) else {
+        return;
+    };
     for seat_idx in 0..room.seats.len() {
-        let peer_ch = if room.seats[seat_idx].peers[1].is_some() {
-            Some(1usize)
-        } else if room.seats[seat_idx].peers[0].is_some()
-            && room.seats[seat_idx].world_actor_written
-            && room.seats[seat_idx].preamble.confirmed()
-        {
-            Some(0usize)
-        } else {
-            None
-        };
-        let Some(ch) = peer_ch else {
+        let Some(ch) = shop_peer_channel(&room.seats[seat_idx]) else {
             continue;
         };
         let Some((actor_id, team)) = room
@@ -290,57 +320,69 @@ pub(crate) fn sync_5v5_shops(room: &mut Room) {
             continue;
         };
         let mut batch = Vec::new();
-        if !room.scene_views[seat_idx].shop_base_declared
-            && let Some((actor, _, message)) =
-                halcyon_protocol::SoloStructure::base_shopkeeper(team)
-        {
-            let mut decl = vec![message];
-            decl.extend(halcyon_protocol::SoloStructure::shopkeeper_opening_buffs(
-                actor,
-            ));
-            room.scene_views[seat_idx].declarations(&decl);
-            room.scene_views[seat_idx].shop_base_declared = true;
-            batch.extend(decl);
-        }
-        if river_ready && !room.scene_views[seat_idx].shop_river_declared {
-            let mut decl = Vec::new();
-            for right in [false, true] {
-                if let Some(slot) = room.solo_slots.river_shop_slot(right) {
-                    let (actor, message) =
-                        halcyon_protocol::SoloStructure::river_shopkeeper(right, slot);
-                    decl.push(message);
-                    decl.extend(halcyon_protocol::SoloStructure::shopkeeper_opening_buffs(
-                        actor,
-                    ));
-                }
-            }
-            if !decl.is_empty() {
+        if let ShopSyncMode::Sovereigns5v5 { river_ready } = mode {
+            if !room.scene_views[seat_idx].shop_base_declared
+                && let Some((actor, _, message)) = SoloStructure::base_shopkeeper(team)
+            {
+                let mut decl = vec![message];
+                decl.extend(SoloStructure::shopkeeper_opening_buffs(actor));
                 room.scene_views[seat_idx].declarations(&decl);
-                room.scene_views[seat_idx].shop_river_declared = true;
+                room.scene_views[seat_idx].shop_base_declared = true;
                 batch.extend(decl);
+            }
+            if river_ready && !room.scene_views[seat_idx].shop_river_declared {
+                let mut decl = Vec::new();
+                for right in [false, true] {
+                    if let Some(slot) = room.solo_slots.river_shop_slot(right) {
+                        let (actor, message) = SoloStructure::river_shopkeeper(right, slot);
+                        decl.push(message);
+                        decl.extend(SoloStructure::shopkeeper_opening_buffs(actor));
+                    }
+                }
+                if !decl.is_empty() {
+                    room.scene_views[seat_idx].declarations(&decl);
+                    room.scene_views[seat_idx].shop_river_declared = true;
+                    batch.extend(decl);
+                }
             }
         }
         let wire_actor = u32::from(messages::wire_id(actor_id));
         if !room.scene_views[seat_idx].shop_can_icon_sent {
-            batch.push(halcyon_protocol::SoloStructure::shop_can_icon_message(
+            batch.push(SoloStructure::shop_can_icon_message(
                 wire_actor,
                 0x10_0000 + seat_idx as u32,
             ));
             room.scene_views[seat_idx].shop_can_icon_sent = true;
         }
-        if let Some(keeper_actor) = room.world.shop_5v5_keeper_for_actor(actor_id) {
+        let allow_msg = match mode {
+            ShopSyncMode::Sovereigns5v5 { .. } => room
+                .world
+                .shop_5v5_keeper_for_actor(actor_id)
+                .map(|keeper| (keeper, None)),
+            ShopSyncMode::FoldOrBlitz { store_operand } => room
+                .world
+                .shop_3v3_blitz_keeper_for_actor(actor_id)
+                .map(|keeper| (keeper, Some(store_operand))),
+        };
+        if let Some((keeper_actor, store_operand)) = allow_msg {
             let due = room.scene_views[seat_idx].shop_allow_next_tick;
             if due.is_none_or(|tick| room.world.tick >= tick) {
                 let seq = room.scene_views[seat_idx].shop_allow_seq;
                 room.scene_views[seat_idx].shop_allow_seq = seq.wrapping_add(1);
                 let instance = 0x20_0000 + (seat_idx as u32) * 0x1_0000 + (seq & 0xFFFF);
-                batch.push(
-                    halcyon_protocol::SoloStructure::shop_allow_purchase_message(
+                batch.push(match store_operand {
+                    Some(op) => SoloStructure::shop_allow_purchase_for_store(
+                        wire_actor,
+                        keeper_actor,
+                        instance,
+                        op,
+                    ),
+                    None => SoloStructure::shop_allow_purchase_message(
                         wire_actor,
                         keeper_actor,
                         instance,
                     ),
-                );
+                });
                 room.scene_views[seat_idx].shop_allow_active_instance = Some(instance);
                 room.scene_views[seat_idx].shop_allow_next_tick =
                     Some(room.world.tick + halcyon_sim::TICK_HZ);
@@ -349,10 +391,10 @@ pub(crate) fn sync_5v5_shops(room: &mut Room) {
             room.scene_views[seat_idx].shop_allow_active_instance.take()
         {
             room.scene_views[seat_idx].shop_allow_next_tick = None;
-            if let Ok(cancel) = (halcyon_protocol::BuffMutation {
+            if let Ok(cancel) = (BuffMutation {
                 target: wire_actor,
                 instance: active_instance,
-                change: halcyon_protocol::BuffChange::Cancel,
+                change: BuffChange::Cancel,
                 padding: &[],
             })
             .to_message()

@@ -69,6 +69,7 @@ impl Room {
             scene::initial_structures(self);
         }
         let events = self.world.step();
+        let actor_deltas = self.world.take_actor_deltas();
         self.practice.observe_tick(&mut self.world, &events);
         fun_modes::on_tick(self, &events);
         fold_blitz::publish_tick(self, &events);
@@ -89,15 +90,14 @@ impl Room {
         }
         self.record_combat_metrics(&events);
         abilities::publish_before_impacts(self, &events);
-        self.replicate_with_camps(&events, &team_camps);
+        self.replicate_with_camps(&events, &actor_deltas, &team_camps);
         if legacy || self.solo_scene() {
             npc_projectile::publish(self, &events);
         }
         if legacy {
             aral::announcements::publish(self, &events);
         }
-        scene::sync_5v5_shops(self);
-        fold_blitz::sync_shops(self);
+        scene::sync_shops(self);
         if legacy || self.solo_scene() {
             self.flush_scene_views();
         }

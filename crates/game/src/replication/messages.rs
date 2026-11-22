@@ -1,37 +1,89 @@
 //! CE server messages. Unidentified fields use zero defaults.
+use super::hero_progress;
 use crate::Pick;
+use halcyon_data::BotDifficulty;
 use halcyon_protocol::{
     ActorRespawnBody, ConsumeItemBody, DraftCatalogEntryBody, DraftModeAnnouncementBody,
-    DraftRosterBody, DraftSlotBody, EntitySpawnBody, FixedAscii, HeroSpawnBody, ItemGrantBody,
-    LevelUpBody, MatchSettingsBody, Message, PlayerInfoBody, PlayerInfoPrefix, SceneSettingsBody,
-    WorldClockBody,
+    DraftRosterBody, DraftSlotBody, EntitySpawnBody, FixedAscii, HeroDeathState, HeroSpawnBody,
+    ItemGrantBody, LevelUpBody, MatchSettingsBody, Message, PlayerInfoBody, PlayerInfoPrefix,
+    RecallRank, SceneSettingsBody, WorldClockBody,
     ce::{KnownQueue, NativeMode},
 };
-use halcyon_sim::{Entity, World};
+use halcyon_sim::{ActorReplicatedStats, Entity, Kind, TICK_HZ, World};
 use uuid::Uuid;
 
 pub(crate) const GUEST_HANDLE: &str = "Guest";
+pub(crate) const BOT_IDENTITY: &str = "__Kindred_Player_Bot__";
 
 pub(crate) fn wire_id(id: u32) -> u16 {
     u16::try_from(1499 + id).unwrap_or(0xffff)
 }
+
 fn mode_name(queue: &str) -> &'static str {
     // Operator queues retain their original IDs but use the registered scene asset.
     KnownQueue::parse(queue).map_or(NativeMode::CasualFive.asset(), KnownQueue::asset)
 }
-pub(crate) fn scene_mode(queue: &str, flag: u8) -> Message {
-    SceneSettingsBody::new(mode_name(queue), flag).encode()
-}
-fn settings(seat: usize, mode: &str, draft: bool) -> MatchSettingsBody {
-    let local_actor = u32::from(wire_id(seat as u32 + 1));
-    if draft {
-        MatchSettingsBody::draft_five(local_actor, mode)
-    } else {
-        MatchSettingsBody::world(local_actor, mode)
+
+/// Maps optional [`BotDifficulty`] onto the `0x03E9 MatchSettings` `bot_difficulty` wire scalar.
+pub(crate) fn bot_difficulty_wire(difficulty: Option<BotDifficulty>, fallback: f32) -> f32 {
+    match difficulty {
+        Some(BotDifficulty::VeryEasy) => 1.0,
+        Some(BotDifficulty::Easy) => 2.0,
+        Some(BotDifficulty::Medium) => 3.0,
+        Some(BotDifficulty::Hard) => 4.0,
+        Some(BotDifficulty::VeryHard) => 5.0,
+        None => fallback,
     }
 }
+
+/// Encodes `0x046F` (`SceneSettings`) with elapsed world time derived from `tick`.
+pub(crate) fn scene_mode_at(queue: &str, flag: u8, tick: u64) -> Message {
+    SceneSettingsBody::new(mode_name(queue), flag)
+        .with_elapsed_seconds(tick as f32 / TICK_HZ as f32)
+        .encode()
+}
+
+fn settings(
+    seat: usize,
+    mode: &str,
+    draft: bool,
+    difficulty: Option<BotDifficulty>,
+) -> MatchSettingsBody {
+    let local_actor = u32::from(wire_id(seat as u32 + 1));
+    if draft {
+        let mut body = MatchSettingsBody::draft_five(local_actor, mode);
+        body.bot_difficulty = bot_difficulty_wire(difficulty, body.bot_difficulty);
+        body
+    } else {
+        let mut body = MatchSettingsBody::world(local_actor, mode);
+        body.bot_difficulty = bot_difficulty_wire(difficulty, body.bot_difficulty);
+        body
+    }
+}
+
+/// Encodes 3-per-side draft `0x03E9` (`MatchSettings`) with optional bot difficulty scaling.
+pub(crate) fn draft_three_settings(
+    seat: usize,
+    queue: &str,
+    team_wire: u8,
+    difficulty: Option<BotDifficulty>,
+) -> Message {
+    let local_actor = u32::from(wire_id(seat as u32 + 1));
+    let mut body = MatchSettingsBody::draft_three(local_actor, mode_name(queue), team_wire);
+    body.bot_difficulty = bot_difficulty_wire(difficulty, body.bot_difficulty);
+    body.encode()
+}
+
+pub(crate) fn world_settings_with_difficulty(
+    seat: usize,
+    queue: &str,
+    difficulty: Option<BotDifficulty>,
+) -> Message {
+    settings(seat, mode_name(queue), false, difficulty).encode()
+}
+
 pub(crate) fn world_settings(seat: usize, queue: &str) -> Message {
-    settings(seat, mode_name(queue), false).encode()
+    world_settings_with_difficulty(seat, queue, None)
 }
 
 /// The catalog is immutable across rooms on a host. Prepare the exact draft payloads once.
@@ -50,15 +102,17 @@ pub(crate) fn catalog_entries(data: Option<&halcyon_data::GameData>) -> std::syn
     }
 }
 
-pub(crate) fn setup(
+/// Builds initial `MatchSettings` + draft catalog + roster snapshot with bot difficulty metadata.
+pub(crate) fn setup_with_difficulty(
     world: &World,
     players: &[Uuid],
     catalog: &[[u8; 32]],
     seat: usize,
     mode: &str,
     picks: &[Pick],
+    difficulty: Option<BotDifficulty>,
 ) -> Vec<Message> {
-    let mut config = settings(seat, mode_name(mode), true);
+    let mut config = settings(seat, mode_name(mode), true, difficulty);
     if matches!(
         KnownQueue::parse(mode).map(KnownQueue::mode),
         Some(
@@ -70,6 +124,7 @@ pub(crate) fn setup(
             mode_name(mode),
             world.entities[seat].team + 1,
         );
+        config.bot_difficulty = bot_difficulty_wire(difficulty, config.bot_difficulty);
     }
     let mut out = vec![config.encode()];
     out.extend(draft_catalog(world, players, catalog, mode, picks));
@@ -105,6 +160,74 @@ pub(crate) fn draft_catalog(
     out.push(snapshot(world, players, picks));
     out
 }
+
+/// Mode-specific wire slot formatting for `0x0459` / `0x045A` draft rosters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DraftRosterKind {
+    /// Standard 3v3 / 5v5 draft roster (`0x0459`).
+    Standard,
+    /// ARAL roster (`0x045A`) with human-only populated slots and private identity redaction.
+    Aral { private: bool },
+}
+
+/// Populates one `DraftSlotBody` (`0x0459` / `0x045A`) entry with unified identity, tag, and
+/// pick state across ARAL and standard draft rosters.
+pub(crate) fn draft_slot_entry(
+    world: &World,
+    players: &[Uuid],
+    picks: &[Pick],
+    idx: usize,
+    kind: DraftRosterKind,
+) -> DraftSlotBody {
+    let mut slot = match kind {
+        DraftRosterKind::Standard => DraftSlotBody::empty(idx as u8),
+        DraftRosterKind::Aral { .. } => {
+            DraftSlotBody::empty_with_skin(idx as u8, DraftSlotBody::ARAL_EMPTY_SKIN)
+        }
+    };
+    let Some((e, pick)) = world
+        .entities
+        .get(idx)
+        .filter(|e| e.kind == Kind::Hero)
+        .zip(picks.get(idx))
+    else {
+        return slot;
+    };
+    if matches!(kind, DraftRosterKind::Aral { .. }) && idx >= players.len() {
+        return slot;
+    }
+    let require_selected = kind == DraftRosterKind::Standard;
+    let include_identity = match kind {
+        DraftRosterKind::Standard => true,
+        DraftRosterKind::Aral { private } => !private,
+    };
+    slot.occupied = 1;
+    slot.set_preferences(pick.preferences.to_wire());
+    if !require_selected || pick.selected {
+        slot.selected = u8::from(pick.selected);
+        slot.locked = u8::from(pick.locked);
+        slot.template = e.type_id;
+        slot.skin = pick.skin;
+    }
+    slot.team = e.team + 1;
+    slot.entity = wire_id(e.id);
+    slot.in_party = 0;
+    slot.club_tag = FixedAscii::default();
+    slot.guild_tag = FixedAscii::default();
+    if let Some(uuid) = players.get(idx) {
+        slot.display_name = FixedAscii::from_str_trunc(GUEST_HANDLE);
+        if include_identity {
+            slot.identity = FixedAscii::from_str_trunc(&uuid.to_string());
+        }
+    } else {
+        slot.display_name = FixedAscii::from_str_trunc(&format!("{} Bot", pick.name));
+        if include_identity {
+            slot.identity = FixedAscii::from_str_trunc(BOT_IDENTITY);
+        }
+    }
+    slot
+}
+
 pub(crate) fn snapshot_with_timers(
     world: &World,
     players: &[Uuid],
@@ -113,32 +236,7 @@ pub(crate) fn snapshot_with_timers(
     allotted_seconds: f32,
 ) -> Message {
     let slots = std::array::from_fn(|idx| {
-        let mut slot = DraftSlotBody::empty(idx as u8);
-        if let Some((e, pick)) = world
-            .entities
-            .get(idx)
-            .filter(|e| e.kind == halcyon_sim::Kind::Hero)
-            .zip(picks.get(idx))
-        {
-            slot.occupied = 1;
-            slot.set_preferences(pick.preferences.to_wire());
-            if pick.selected {
-                slot.selected = 1;
-                slot.locked = u8::from(pick.locked);
-                slot.template = e.type_id;
-                slot.skin = pick.skin;
-            }
-            slot.team = e.team + 1;
-            slot.entity = wire_id(e.id);
-            if let Some(uuid) = players.get(idx) {
-                slot.display_name = FixedAscii::from_str_trunc(GUEST_HANDLE);
-                slot.identity = FixedAscii::from_str_trunc(&uuid.to_string());
-            } else {
-                slot.display_name = FixedAscii::from_str_trunc(&format!("{} Bot", pick.name));
-                slot.identity = FixedAscii::from_str_trunc("__Kindred_Player_Bot__");
-            }
-        }
-        slot
+        draft_slot_entry(world, players, picks, idx, DraftRosterKind::Standard)
     });
     DraftRosterBody::full(remaining_seconds, allotted_seconds, slots).encode_full()
 }
@@ -151,8 +249,62 @@ pub(crate) fn snapshot(world: &World, players: &[Uuid], picks: &[Pick]) -> Messa
         300.,
     )
 }
-pub(crate) fn spawn(e: &Entity, picks: &[Pick], data: Option<&halcyon_data::GameData>) -> Message {
-    let hero = if e.kind == halcyon_sim::Kind::Hero {
+
+/// Populates `0x03F3` combat progression, death/respawn state, ability slots/cooldowns,
+/// and secondary resource defaults when `world` context is available.
+pub(crate) fn populate_hero_world_fields(
+    world: Option<&World>,
+    e: &Entity,
+    body: &mut HeroSpawnBody,
+) {
+    if e.kind != Kind::Hero {
+        return;
+    }
+    body.set_crit_damage_base(0.5);
+    body.set_owner(None);
+    body.nav_layer = 0;
+    if e.hp > 0.0 {
+        body.death_state = HeroDeathState::Alive;
+        body.respawn_seconds = -1.0;
+    } else {
+        body.death_state = HeroDeathState::Dead;
+        body.respawn_seconds = world.and_then(|w| w.respawn_seconds(e.id)).unwrap_or(0.0);
+    }
+    body.ability_slots = [0, 1, 2];
+    body.ability_count = 3;
+    let ranks = e.ability_ranks;
+    body.ability_levels = ranks.map(u32::from);
+    if let Some(w) = world {
+        if let Some(score) = w.player_score(e.id) {
+            body.creep_score = (score.lane_last_hits + score.jungle_last_hits) as f32;
+        }
+        if let Some(cooldowns) = w.actor_cooldowns(e.id) {
+            for slot in 0..3 {
+                let remaining = cooldowns[slot].saturating_sub(w.tick);
+                body.ability_cooldowns[slot] = remaining as f32 / TICK_HZ as f32;
+                body.ability_cooldown_flags[slot] = u8::from(ranks[slot] >= 1 && remaining == 0);
+            }
+        } else {
+            for slot in 0..3 {
+                body.ability_cooldown_flags[slot] = u8::from(ranks[slot] >= 1);
+            }
+        }
+        hero_progress::set_spawn(w, body, e);
+    } else {
+        for slot in 0..3 {
+            body.ability_cooldown_flags[slot] = u8::from(ranks[slot] >= 1);
+        }
+    }
+}
+
+/// Builds a typed `HeroSpawnBody` (`0x03F3`) using optional ECS/world state and hero unit data.
+pub(crate) fn hero_spawn_body(
+    world: Option<&World>,
+    e: &Entity,
+    picks: &[Pick],
+    data: Option<&halcyon_data::GameData>,
+) -> HeroSpawnBody {
+    let hero = if e.kind == Kind::Hero {
         picks.get(e.id as usize - 1)
     } else {
         None
@@ -168,10 +320,22 @@ pub(crate) fn spawn(e: &Entity, picks: &[Pick], data: Option<&halcyon_data::Game
     body.hp = e.hp;
     body.max_hp = e.max_hp;
     let unit = data.and_then(|d| hero.and_then(|p| d.unit(&p.name)));
+    let ecs_stats = world.and_then(|w| {
+        w.entities
+            .binary_search_by_key(&e.id, |a| a.id)
+            .ok()
+            .and_then(|idx| w.entities.component::<ActorReplicatedStats>(idx))
+    });
     if let Some(unit) = unit {
         body.move_speed = unit.move_speed;
         body.attack_speed = unit.attack_speed;
-        body.word226 = 0.5;
+        body.set_crit_damage_base(0.5);
+    } else if hero.is_some()
+        && let Some(stats) = ecs_stats
+        && e.inventory.is_empty()
+    {
+        body.move_speed = stats.move_speed;
+        body.attack_speed = stats.attack_speed;
     }
     if hero.is_some() {
         body.energy = e.energy;
@@ -180,25 +344,36 @@ pub(crate) fn spawn(e: &Entity, picks: &[Pick], data: Option<&halcyon_data::Game
         body.shield = e.shield();
         body.weapon_power = e.weapon_power();
     }
-    body.encode()
+    populate_hero_world_fields(world, e, &mut body);
+    body
+}
+
+#[cfg(test)]
+pub(crate) fn spawn(e: &Entity, picks: &[Pick], data: Option<&halcyon_data::GameData>) -> Message {
+    hero_spawn_body(None, e, picks, data).encode()
 }
 
 /// Android Solo full declarations keep these selectors for the hero's lifetime.
+#[cfg(test)]
 pub(crate) fn solo_hero_profile(message: &mut Message, entity: &Entity, tick: u64) {
     let mut body =
         HeroSpawnBody::read_body(&message.body).expect("solo_hero_profile expects 750B HeroSpawn");
     body.apply_solo_profile(entity.bot, entity.team, tick);
+    if entity.hp <= 0.0 {
+        body.death_state = HeroDeathState::Dead;
+    }
     body.write_body(&mut message.body)
         .expect("HeroSpawnBody fits 750B buffer");
 }
 
-pub(crate) fn info(
+/// Builds a typed `PlayerInfoPrefix` (`0x03EE`) with safe guest/bot cosmetic and tier defaults.
+pub(crate) fn player_info_prefix(
     world: &World,
     players: &[Uuid],
     picks: &[Pick],
     i: usize,
     full: bool,
-) -> Message {
+) -> PlayerInfoPrefix {
     let e = &world.entities[i];
     let p = &picks[i];
     let bot = i >= players.len();
@@ -212,29 +387,37 @@ pub(crate) fn info(
     let actor_id = u32::from(wire_id(e.id));
     let hero_template = u32::from(e.type_id);
     let team = e.team + 1;
-    if full {
+    let mut prefix = if full {
         let uuid = players
             .get(i)
             .map(ToString::to_string)
-            .unwrap_or_else(|| "__Kindred_Player_Bot__".to_owned());
-        PlayerInfoBody::full(PlayerInfoPrefix::full(
-            &name,
-            &uuid,
-            actor_id,
-            hero_template,
-            p.skin,
-            team,
-            bot,
-        ))
+            .unwrap_or_else(|| BOT_IDENTITY.to_owned());
+        PlayerInfoPrefix::full(&name, &uuid, actor_id, hero_template, p.skin, team, bot)
     } else {
-        PlayerInfoBody::compact(PlayerInfoPrefix::compact(
-            &name,
-            actor_id,
-            hero_template,
-            p.skin,
-            team,
-            bot,
-        ))
+        PlayerInfoPrefix::compact(&name, actor_id, hero_template, p.skin, team, bot)
+    };
+    prefix.logo_tag = FixedAscii::default();
+    prefix.guild_tag = FixedAscii::default();
+    prefix.club_tag = FixedAscii::default();
+    prefix.recall_rank = RecallRank::None0;
+    prefix.in_party = 0;
+    prefix.alt_bot_flag = 0;
+    prefix.portrait_frame_glow = 0;
+    prefix
+}
+
+pub(crate) fn info(
+    world: &World,
+    players: &[Uuid],
+    picks: &[Pick],
+    i: usize,
+    full: bool,
+) -> Message {
+    let prefix = player_info_prefix(world, players, picks, i, full);
+    if full {
+        PlayerInfoBody::full(prefix)
+    } else {
+        PlayerInfoBody::compact(prefix)
     }
     .encode()
 }
@@ -305,21 +488,23 @@ pub(crate) fn world_clock(tick: u64) -> Message {
     .encode()
 }
 
-/// Replay chunks contain both roster forms before the first world spawn.
-pub(crate) fn world_header(
+/// Replay chunks contain both roster forms before the first world spawn, wiring room
+/// difficulty (`0x03E9`) and elapsed scene seconds (`0x046F`).
+pub(crate) fn world_header_at(
     world: &World,
     players: &[Uuid],
     picks: &[Pick],
     mode: &str,
     seat: usize,
+    difficulty: Option<BotDifficulty>,
 ) -> Vec<Message> {
     let seats = picks.len().min(10);
     let mut out: Vec<_> = (0..seats)
         .map(|i| info(world, players, picks, i, false))
         .collect();
-    out.push(world_settings(seat, mode));
+    out.push(world_settings_with_difficulty(seat, mode, difficulty));
     out.push(Message::known(crate::Opcode::DraftTransitionToLoading, [0]));
-    out.push(scene_mode(mode, 1));
+    out.push(scene_mode_at(mode, 1, world.tick));
     out.push(Message::known(crate::Opcode::SceneLoadedDismiss, [0]));
     out.extend((0..seats).map(|i| info(world, players, picks, i, true)));
     out.push(world_clock(world.tick));
@@ -793,5 +978,157 @@ mod mode_tests {
             15
         );
         assert_eq!(&msg.body[0x2e5..0x2e9], &u32::MAX.to_be_bytes());
+    }
+
+    #[tokio::test]
+    async fn unified_hero_spawn_player_info_draft_slot_and_scene_settings_fields() {
+        use crate::{host::manager::Rooms, modes::aral};
+        use halcyon_data::BotDifficulty;
+        use halcyon_protocol::{
+            DraftRosterBody, FixedAscii, HeroDeathState, MatchSettingsBody, PlayerInfoBody,
+            RecallRank, SceneSettingsBody,
+        };
+        use halcyon_types::{MatchHost, Reservation};
+        use uuid::Uuid;
+
+        let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 2, None);
+        let match_id = Uuid::new_v4();
+        let player = Uuid::new_v4();
+        rooms
+            .reserve(Reservation {
+                talent_levels: Vec::new(),
+                match_id,
+                players: vec![player],
+                teams: vec![0],
+                mode: "5v5_bots_solo".into(),
+                difficulty: Some(BotDifficulty::Hard),
+            })
+            .unwrap();
+        let shared = rooms.room(match_id).unwrap();
+        let mut room = shared.lock().unwrap();
+        room.combat[0].kills = 3;
+        room.combat[0].deaths = 1;
+        room.world.tick = 120;
+        room.world.entities[0].ability_ranks = [2, 1, 0];
+
+        let mut living = super::hero_spawn_body(
+            Some(&room.world),
+            &room.world.entities[0],
+            &room.picks,
+            room.data.as_deref(),
+        );
+        crate::room::populate_hero_spawn_body(&room, &room.world.entities[0], &mut living);
+        assert_eq!(living.kills, 3.0);
+        assert_eq!(living.deaths, 1.0);
+        assert_eq!(living.assists, 0.0);
+        assert_eq!(living.creep_score, 0.0);
+        assert_eq!(living.death_state, HeroDeathState::Alive);
+        assert_eq!(living.respawn_seconds, -1.0);
+        assert_eq!(living.crit_damage_base(), 0.5);
+        assert_eq!(living.ability_slots, [0, 1, 2]);
+        assert_eq!(living.ability_count, 3);
+        assert_eq!(living.ability_levels, [2, 1, 0]);
+        assert_eq!(living.ability_cooldown_flags, [1, 1, 0]);
+        assert_eq!(living.nav_layer, 0);
+        assert_eq!(living.owner(), None);
+        assert_eq!(living.alt_hp, 0.0);
+        assert_eq!(living.max_alt_hp, 0.0);
+        assert_eq!(living.alt_energy, 0.0);
+        assert_eq!(living.max_alt_energy, 0.0);
+
+        room.world.entities[0].hp = 0.0;
+        let mut dead = super::hero_spawn_body(
+            Some(&room.world),
+            &room.world.entities[0],
+            &room.picks,
+            room.data.as_deref(),
+        );
+        crate::room::populate_hero_spawn_body(&room, &room.world.entities[0], &mut dead);
+        assert_eq!(dead.death_state, HeroDeathState::Dead);
+        assert!(dead.respawn_seconds >= 0.0);
+
+        let human_info = PlayerInfoBody::read_body(
+            &super::info(&room.world, &room.players, &room.picks, 0, true).body,
+        )
+        .unwrap();
+        let PlayerInfoBody::Full { info: human, .. } = human_info else {
+            panic!("expected full PlayerInfo");
+        };
+        assert_eq!(
+            human.player_name,
+            FixedAscii::from_str_trunc(super::GUEST_HANDLE)
+        );
+        assert_eq!(human.recall_rank, RecallRank::None0);
+        assert_eq!(human.brawl_rating, -1);
+        assert_eq!(human.skill_tier_5v5, -1);
+        assert_eq!(human.in_party, 0);
+        assert_eq!(human.alt_bot_flag, 0);
+        assert_eq!(human.portrait_frame_glow, 0);
+        assert_eq!(human.logo_tag, FixedAscii::default());
+        assert_eq!(human.guild_tag, FixedAscii::default());
+        assert_eq!(human.club_tag, FixedAscii::default());
+
+        let bot_info = PlayerInfoBody::read_body(
+            &super::info(&room.world, &room.players, &room.picks, 1, true).body,
+        )
+        .unwrap();
+        let PlayerInfoBody::Full { info: bot, .. } = bot_info else {
+            panic!("expected full PlayerInfo for bot");
+        };
+        assert_eq!(bot.is_bot, 1);
+        assert_eq!(bot.skill_tier_3v3, -1);
+
+        let draft = super::setup_with_difficulty(
+            &room.world,
+            &room.players,
+            &room.catalog,
+            0,
+            &room.queue,
+            &room.picks,
+            room.difficulty,
+        );
+        let settings = MatchSettingsBody::read_body(&draft[0].body).unwrap();
+        assert_eq!(settings.bot_difficulty, 4.0);
+
+        let roster = DraftRosterBody::read_body(&draft.last().unwrap().body).unwrap();
+        assert_eq!(
+            roster.slots[0].display_name,
+            FixedAscii::from_str_trunc(super::GUEST_HANDLE)
+        );
+        assert_eq!(roster.slots[0].in_party, 0);
+        assert_eq!(roster.slots[0].club_tag, FixedAscii::default());
+        assert_eq!(roster.slots[0].guild_tag, FixedAscii::default());
+        assert_eq!(
+            roster.slots[1].display_name,
+            FixedAscii::from_str_trunc(&format!("{} Bot", room.picks[1].name))
+        );
+
+        let aral_msg = aral::roster(&room, 12.0, true);
+        let aral_roster = DraftRosterBody::read_body(&aral_msg.body).unwrap();
+        assert_eq!(
+            aral_roster.slots[0].display_name,
+            FixedAscii::from_str_trunc(super::GUEST_HANDLE)
+        );
+        assert_eq!(aral_roster.slots[0].identity, FixedAscii::default());
+        assert_eq!(aral_roster.slots[1].occupied, 0);
+
+        let header = super::world_header_at(
+            &room.world,
+            &room.players,
+            &room.picks,
+            &room.queue,
+            0,
+            room.difficulty,
+        );
+        let header_settings = header
+            .iter()
+            .find_map(|m| MatchSettingsBody::read_body(&m.body).ok())
+            .unwrap();
+        assert_eq!(header_settings.bot_difficulty, 4.0);
+        let scene_settings = header
+            .iter()
+            .find_map(|m| SceneSettingsBody::read_body(&m.body).ok())
+            .unwrap();
+        assert!((scene_settings.elapsed_seconds - 6.0).abs() < 1e-4);
     }
 }

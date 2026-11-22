@@ -3,21 +3,22 @@
 
 use super::setup::{
     ACTOR_SLOT_LIMIT, BUFF_GLOBALLY_VISIBLE, BUFF_INVULNERABLE, BUFF_SHOP_GRANT_BASE_3V3,
-    BUFF_SHOP_GRANT_JUNGLE, FIRST_DYNAMIC_SLOT, JUNGLE_SHOP_SLOT, PERMANENT_DURATION_BITS,
-    SCENERY_ACTOR_BASE, hero_slot, is_blitz, is_halcyon_fold, is_managed, non_hero_skin,
-    prepare_world,
+    BUFF_SHOP_GRANT_JUNGLE, FIRST_DYNAMIC_SLOT, PERMANENT_DURATION_BITS, hero_slot, is_blitz,
+    is_halcyon_fold, is_managed, non_hero_skin, prepare_world,
 };
 use super::tick_sync::blitz_mode_var_snapshot;
 use crate::abilities::cooldowns as native_cooldown;
-use crate::modes::{aral, scene};
-use crate::replication::{
-    Batch, actor_visibility_message, messages, slots::point_move, uses_visibility_toggle,
+use crate::modes::{
+    aral, scene,
+    scene::spawn_common::{
+        SceneryVariant, ThreeLaneStructureMode, dynamic_entity_spawn, record_visible_declaration,
+        sync_opening_visibility, three_lane_scenery, three_lane_structure_spawn,
+    },
 };
+use crate::replication::{Batch, messages, slots::point_move};
 use crate::{Opcode, Room, RoomPhase};
 use halcyon_data::EntityTemplate;
-use halcyon_protocol::{
-    BuffApplication, BuffPrefix, EntitySpawnBody, HeroSpawnBody, Message, ce::KnownQueue,
-};
+use halcyon_protocol::{BuffApplication, BuffPrefix, Message, ce::KnownQueue};
 use halcyon_sim::{Entity, Kind, World};
 
 /// Builds the single-channel `solo_opening` (`0x046E`) batch when a 3v3 Fold, Blitz, or ARAL
@@ -31,7 +32,7 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Opti
     let team = room.world.entities[seat].team;
     let initial = room.phase == RoomPhase::Loading && room.world.tick == 0;
     let mut out = vec![
-        messages::scene_mode(&room.queue, 1),
+        messages::scene_mode_at(&room.queue, 1, room.world.tick),
         Message::known(Opcode::SceneLoadedDismiss, [0]),
     ];
     out.extend(scene::players(room));
@@ -43,14 +44,7 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Opti
     if is_managed(room.known_queue) {
         let view_team = (!initial).then_some(team);
         let declared = append_opening(room, view_team, true, &mut out);
-        for e in &room.world.entities {
-            if e.hp > 0.0 && declared.contains(&e.id) && room.world.visible(team, e) {
-                room.visible[usize::from(team)].insert(e.id);
-                if uses_visibility_toggle(team, e) {
-                    out.push(actor_visibility_message(e.id, team, true));
-                }
-            }
-        }
+        sync_opening_visibility(room, team, Some(&declared), &mut out);
         out.extend(room.recommended_paths(Some(team)));
     } else {
         out.extend(aral::spawn::scenery());
@@ -89,10 +83,7 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Opti
                 declared = true;
             }
             if visible && declared {
-                room.visible[usize::from(team)].insert(e.id);
-                if uses_visibility_toggle(team, e) {
-                    out.push(actor_visibility_message(e.id, team, true));
-                }
+                record_visible_declaration(&mut room.visible, team, e, &mut out);
             }
         }
         out.extend(scene::mode_variables::Opening::Aral.messages());
@@ -104,153 +95,17 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Opti
 
 /// Generates a 122-byte `EntitySpawn` (`0x03F2`) frame for a Halcyon Fold or Blitz structure.
 pub(crate) fn structure_spawn(world: &World, entity: &Entity) -> Option<Message> {
-    let slot = world
-        .halcyon_fold_structure_slot(entity.id)
-        .or_else(|| world.blitz_structure_slot(entity.id))?;
-    let template = EntityTemplate::from_raw(entity.type_id)?;
-    let (height, forward, profile_word84) = match (entity.kind, template, slot % 8) {
-        (Kind::Crystal, EntityTemplate::VainCrystalHome3v3, 1) => (0.0, [0.0, 0.0, 1.0], 12.0),
-        (Kind::Crystal, EntityTemplate::VainCrystalAway3v3, 1) => {
-            (0.1, [0.104_528_464, 0.0, 0.994_521_9], 12.0)
-        }
-        (Kind::Tower, _, 5) => {
-            let x = if entity.team == 0 {
-                0.965_925_8
-            } else {
-                -0.965_925_8
-            };
-            (0.0, [x, 0.0, 0.258_819_07], 1.0)
-        }
-        (Kind::Tower, _, 6 | 7) => {
-            let x = if entity.team == 0 { 1.0 } else { -1.0 };
-            (0.0, [x, 0.0, 0.0], 1.0)
-        }
-        (Kind::Tower, _, 3 | 4) => {
-            let x = if entity.team == 0 {
-                0.766_044_44
-            } else {
-                -0.766_044_44
-            };
-            (0.0, [x, 0.0, -0.642_787_64], 1.0)
-        }
-        _ => return None,
-    };
-    if !entity.hp.is_finite() || !entity.max_hp.is_finite() || entity.hp <= 0.0 {
-        return None;
-    }
-    let mut body = EntitySpawnBody::new(
-        u32::from(entity.type_id),
-        EntitySpawnBody::STRUCTURE_SKIN,
-        u32::from(messages::wire_id(entity.id)),
-        slot,
-        entity.team + 1,
-    );
-    body.position = [entity.position.x, height, entity.position.y];
-    body.forward = forward;
-    body.hp = entity.hp;
-    body.max_hp = entity.max_hp;
-    if entity.kind == Kind::Tower {
-        body.word64 = 1.0;
-    }
-    body.word84 = profile_word84;
-    body.set_team_visibility(1, EntitySpawnBody::VISIBILITY_ACTIVE_MASK);
-    Some(body.encode())
-}
-
-struct ScenerySpec {
-    slot: u8,
-    template: EntityTemplate,
-    position: [f32; 3],
-    direction: [f32; 3],
-    hp: f32,
+    three_lane_structure_spawn(world, entity, ThreeLaneStructureMode::FoldOrBlitz)
 }
 
 /// Generates static scenery `0x03F2` declarations (base shops, vision beacons, Jungle Shop).
 pub(crate) fn scenery(blitz: bool) -> Vec<Message> {
-    let mut out = Vec::with_capacity(5);
-    let specs = [
-        ScenerySpec {
-            slot: 0,
-            template: EntityTemplate::NeutralJungleMinionStore,
-            position: [-88.5, 0.89, 2.0],
-            direction: [0.766_044_44, 0.0, -0.642_787_64],
-            hp: 868.0,
-        },
-        ScenerySpec {
-            slot: 8,
-            template: EntityTemplate::NeutralJungleMinionStore,
-            position: [88.565, 1.8, 0.51],
-            direction: [0.0, 0.0, 1.0],
-            hp: 868.0,
-        },
-        ScenerySpec {
-            slot: 2,
-            template: EntityTemplate::VisionBeacon,
-            position: [-76.12, 0.0, 19.9],
-            direction: [0.0, 0.0, 1.0],
-            hp: 9999.0,
-        },
-        ScenerySpec {
-            slot: 10,
-            template: EntityTemplate::VisionBeacon,
-            position: [76.12, 0.1, 19.9],
-            direction: [0.104_528_464, 0.0, 0.994_521_9],
-            hp: 9999.0,
-        },
-        ScenerySpec {
-            slot: JUNGLE_SHOP_SLOT,
-            template: if blitz {
-                EntityTemplate::BlitzJungleShopCenter
-            } else {
-                EntityTemplate::JungleShopCenter
-            },
-            position: [0.2, 0.0, 42.0],
-            direction: [0.0, 0.0, -1.0],
-            hp: 450.0,
-        },
-    ];
-    for spec in specs {
-        let ScenerySpec {
-            slot,
-            template,
-            position,
-            direction,
-            hp,
-        } = spec;
-        let team_index = if slot == JUNGLE_SHOP_SLOT {
-            0
-        } else {
-            slot / 8 + 1
-        };
-        let skin = non_hero_skin(template).unwrap_or(EntitySpawnBody::STRUCTURE_SKIN);
-        let mut body = EntitySpawnBody::new(
-            u32::from(template.as_raw()),
-            skin,
-            SCENERY_ACTOR_BASE + u32::from(slot),
-            slot,
-            team_index,
-        );
-        body.position = position;
-        body.forward = direction;
-        body.hp = hp;
-        body.max_hp = hp;
-        body.word84 = 12.0;
-        let mask_fill = if matches!(
-            template,
-            EntityTemplate::NeutralJungleMinionStore
-                | EntityTemplate::JungleShopCenter
-                | EntityTemplate::BlitzJungleShopCenter
-        ) {
-            body.radius = 2.5;
-            body.word64 = 1.0;
-            3
-        } else {
-            0
-        };
-        body.set_team_visibility(mask_fill, EntitySpawnBody::VISIBILITY_ACTIVE_MASK);
-        out.push(body.encode());
-    }
-    out
+    let variant = if blitz {
+        SceneryVariant::Blitz
+    } else {
+        SceneryVariant::Fold
+    };
+    three_lane_scenery(variant, non_hero_skin)
 }
 
 /// Opening shopkeeper access, invulnerability, and visibility buffs for base shops (`2000`, `2008`)
@@ -311,74 +166,19 @@ pub(crate) fn shopkeeper_opening_buffs() -> Vec<Message> {
 /// Builds a compact 122-byte `EntitySpawn` (`0x03F2`) frame with verified CFF0 skin hashes for
 /// every live non-hero unit (minions, jungle camps, miners, Blitz sentries, captured Kraken).
 pub(crate) fn entity_spawn(slot: u8, entity: &Entity) -> Option<Message> {
-    if entity.kind == Kind::Hero
-        || !(FIRST_DYNAMIC_SLOT..ACTOR_SLOT_LIMIT).contains(&slot)
-        || !(1..=u32::from(u16::MAX) - 1500).contains(&entity.id)
-        || !entity.position.x.is_finite()
-        || !entity.position.y.is_finite()
-        || !entity.hp.is_finite()
-        || !entity.max_hp.is_finite()
-        || entity.hp <= 0.0
-        || entity.max_hp <= 0.0
-    {
-        return None;
-    }
     let template = EntityTemplate::from_raw(entity.type_id)?;
     let skin = non_hero_skin(template)?;
-    let hp = entity.hp.min(entity.max_hp);
-    let forward = match entity.team {
-        0 => [1.0, 0.0, 0.0],
-        1 => [-1.0, 0.0, 0.0],
-        _ => [0.0, 0.0, 1.0],
-    };
-    let radius = if entity.kind == Kind::Minion {
-        3.5
-    } else {
-        3.6
-    };
-    let team_index = if entity.team < 2 { entity.team + 1 } else { 0 };
-    let mut body = EntitySpawnBody::new(
-        u32::from(template.as_raw()),
-        skin,
-        u32::from(messages::wire_id(entity.id)),
-        slot,
-        team_index,
-    );
-    body.position = [
-        entity.position.x,
-        f32::from_bits(EntitySpawnBody::GROUND_HEIGHT_BITS),
-        entity.position.y,
-    ];
-    body.forward = forward;
-    body.hp = hp;
-    body.max_hp = entity.max_hp;
-    body.radius = radius;
-    body.word64 = 1.0;
-    body.word84 = 1.0;
-    body.lane_index = if entity.team < 2 && entity.kind == Kind::Minion {
-        1 + 3 * entity.team
-    } else {
-        EntitySpawnBody::NO_LANE_INDEX
-    };
-    body.set_team_visibility(0, EntitySpawnBody::VISIBILITY_ACTIVE_MASK);
-    Some(body.encode())
+    dynamic_entity_spawn(slot, entity, skin, FIRST_DYNAMIC_SLOT, ACTOR_SLOT_LIMIT)
 }
 
 fn hero_spawn(room: &Room, entity: &Entity, slot: u8, solo: bool) -> Message {
-    let mut decl = point_move::full_spawn(
-        &room.world,
-        entity,
-        &room.picks,
-        room.data.as_deref(),
-        false,
-    );
-    if solo {
-        messages::solo_hero_profile(&mut decl, entity, room.world.tick);
-    }
     let mut body =
-        HeroSpawnBody::read_body(&decl.body).expect("full_spawn produces 750B HeroSpawn");
+        messages::hero_spawn_body(Some(&room.world), entity, &room.picks, room.data.as_deref());
+    if solo {
+        body.apply_solo_profile(entity.bot, entity.team, room.world.tick);
+    }
     body.slot = slot;
-    crate::room::populate_hero_talents(room, entity, &mut body);
+    crate::room::populate_hero_spawn_body(room, entity, &mut body);
     body.encode()
 }
 
