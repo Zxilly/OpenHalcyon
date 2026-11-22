@@ -24,6 +24,93 @@ fn six_players() -> Vec<Uuid> {
 }
 
 #[tokio::test]
+async fn blitz_reconnect_only_registers_hidden_roster_members_at_settlement() {
+    let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
+    let id = Uuid::new_v4();
+    let player = Uuid::new_v4();
+    rooms
+        .reserve(Reservation {
+            talent_levels: Vec::new(),
+            match_id: id,
+            players: vec![player],
+            teams: vec![],
+            mode: "blitz_bots_solo".into(),
+            difficulty: None,
+        })
+        .unwrap();
+    let shared = rooms.room(id).unwrap();
+    let mut room = shared.lock().unwrap();
+    let (tx, _rx) = mpsc::channel(32);
+    let (_, _, generation, _) = room.attach(player, tx, watch::channel(false).0).unwrap();
+    room.receive(0, 0, Message::known(crate::Opcode::DraftLockHero, []))
+        .unwrap();
+    room.phase(crate::RoomPhase::Running);
+    room.world.tick = 200;
+    room.seats[0].control_world = true;
+    room.detach(0, 0, generation);
+
+    let (tx, mut rx) = mpsc::channel(32);
+    let (_, channel, _, _) = room.attach(player, tx, watch::channel(false).0).unwrap();
+    assert_eq!(channel, 0);
+    room.seats[0].world_actor_written = true;
+    let snap = Message::known(crate::Opcode::RequestSceneSnapshot, [0; 6]);
+    let owner = Message::known(crate::Opcode::ConfirmSceneOwner, [0, 0, 5, 220, 1, 0]);
+    let ready = Message::known(crate::Opcode::SceneReadyConfirm, [0; 6]);
+    room.receive(0, 0, snap).unwrap();
+    let opening = room.receive(0, 0, owner).unwrap();
+    room.receive(0, 0, ready).unwrap();
+    assert!(room.seats[0].preamble.confirmed());
+    let hero_declarations = |batch: &[Message]| {
+        batch
+            .iter()
+            .filter(|m| m.is(crate::Opcode::HeroSpawn))
+            .map(|m| {
+                let body =
+                    halcyon_protocol::HeroSpawnBody::read_unpadded_or_padded(&m.body).unwrap();
+                (body.actor, body.slot)
+            })
+            .collect::<Vec<_>>()
+    };
+    let known = hero_declarations(&opening);
+    assert!(!known.is_empty());
+    let hidden: Vec<_> = room
+        .world
+        .entities
+        .iter_views()
+        .filter(|hero| hero.kind == Kind::Hero)
+        .map(|hero| {
+            (
+                u32::from(messages::wire_id(hero.id)),
+                hero_slot(&hero).unwrap(),
+            )
+        })
+        .filter(|hero| !known.contains(hero))
+        .collect();
+    assert!(!hidden.is_empty(), "the reconnect must omit enemies in fog");
+    assert!(solo_settlement_roster(&room, 0).is_empty());
+    while rx.try_recv().is_ok() {}
+
+    room.world.winner = Some(0);
+    room.phase(crate::RoomPhase::Ending);
+    room.finish_world();
+    let settlement = rx.try_recv().unwrap().into_records();
+    assert_eq!(hero_declarations(&settlement), hidden);
+    assert!(
+        settlement[..hidden.len()]
+            .iter()
+            .all(|m| m.is(crate::Opcode::HeroSpawn))
+    );
+    assert!(settlement[hidden.len()].is(crate::Opcode::PostMatchStats));
+    assert!(settlement[hidden.len() + 1].is(crate::Opcode::EndMatch));
+    let Fields::MatchStatistics(stats) = settlement[hidden.len()].fields().unwrap() else {
+        panic!("expected terminal statistics");
+    };
+    for index in 0..6 {
+        assert_eq!(stats.slot(index).unwrap().player, 1500 + index as u32);
+    }
+}
+
+#[tokio::test]
 async fn casual_3v3_full_room_lifecycle_draft_opening_jungle_shop_and_victory() {
     let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
     let id = Uuid::new_v4();

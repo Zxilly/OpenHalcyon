@@ -190,6 +190,23 @@ fn hero_spawn(room: &Room, entity: ActorView<'_>, slot: u8, solo: bool) -> Messa
     body.encode()
 }
 
+pub(crate) fn solo_settlement_roster(room: &Room, seat: usize) -> Batch {
+    if room.known_queue != Some(KnownQueue::BlitzBotsSolo)
+        || room.phase != RoomPhase::Ending
+        || room.world.winner.is_none()
+    {
+        return Vec::new();
+    }
+    let view = &room.scene_views[seat];
+    room.world
+        .entities
+        .iter_views()
+        .take(room.picks.len())
+        .filter(|hero| hero.kind == Kind::Hero && !view.knows(hero.id))
+        .filter_map(|hero| hero_slot(&hero).map(|slot| hero_spawn(room, hero, slot, true)))
+        .collect()
+}
+
 fn append_opening_with_slot(
     room: &Room,
     team: Option<u8>,

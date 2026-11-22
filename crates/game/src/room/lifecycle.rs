@@ -584,8 +584,17 @@ impl Room {
             final_batch.push(result);
             self.publish_observers(&final_batch);
             let delivery = transport::TeamBatch::new(final_batch);
-            for peer in self.seats.iter().filter_map(Seat::gameplay_peer) {
-                peer.send(transport::Delivery::Team(delivery.clone()));
+            for (seat, state) in self.seats.iter().enumerate() {
+                let Some(peer) = state.gameplay_peer() else {
+                    continue;
+                };
+                let mut missing = fold_blitz::solo_settlement_roster(self, seat);
+                if missing.is_empty() {
+                    peer.send(transport::Delivery::Team(delivery.clone()));
+                } else {
+                    missing.extend_from_slice(delivery.messages());
+                    peer.send(transport::Delivery::Private(missing));
+                }
             }
         }
         self.stop.send_replace(true);
