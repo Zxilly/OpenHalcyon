@@ -2694,6 +2694,9 @@ impl Room<'_> {
 
         let tick = self.tick;
         self.break_stealth(attacker, false);
+        if type_id == halcyon_data::EntityTemplate::Ishtar.as_raw() {
+            self.entities.hero_kit_or_insert(attacker);
+        }
         if let Some(k) = self.entities.hero_kit_mut(attacker) {
             k.last_attack_tick = tick;
             if k.lock_target_id == 0 || k.lock_target_id != target_id || tick >= k.lock_target_until

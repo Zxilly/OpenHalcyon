@@ -255,7 +255,7 @@ static ISHTAR_A_EFFS: &[PrimitiveEffect] = &[
         ValueSpec::var_cp("PET_DAMAGE", [10.0; 5], 0.3),
         DamageKind::Crystal,
     )
-    .with_pet_opts(3, false, 2),
+    .with_pet_opts(4, false, 2),
 ];
 
 static ISHTAR_C_EFFS: &[PrimitiveEffect] = &[
@@ -264,10 +264,10 @@ static ISHTAR_C_EFFS: &[PrimitiveEffect] = &[
         4,
         ValueSpec::var3("C_DURATION", [8.0, 10.0, 12.0]),
         ValueSpec::constant(400.0),
-        ValueSpec::constant(25.0),
+        ValueSpec::var_cp("PET_DAMAGE", [10.0; 5], 0.3),
         DamageKind::Crystal,
     )
-    .with_pet_opts(3, true, 2),
+    .with_pet_opts(4, true, 2),
     PrimitiveEffect::self_buff(
         BuffStatKind::Lifesteal,
         ValueSpec::var3("BONUS_LIFESTEAL", [0.05, 0.1, 0.15]),

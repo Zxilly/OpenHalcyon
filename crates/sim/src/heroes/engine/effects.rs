@@ -7,6 +7,7 @@ use crate::combat::{AbilitySlot, CastTarget};
 use crate::ecs::score::DamageSchool;
 use crate::heroes::talents::TalentSpecial;
 use crate::{Event, Kind, Position, Room, TICK_HZ};
+use halcyon_data::EntityTemplate;
 
 impl TimedSpell for KitEffect {
     fn expired_before_step(&self, tick: u64) -> bool {
@@ -708,6 +709,21 @@ impl TimedSpell for KitEffect {
                         && world.visible_index(self.team, j)
                         && !world.is_untargetable(j)
                 };
+                if world.entities[owner_idx].type_id == EntityTemplate::Ishtar.as_raw() {
+                    let Some(kit) = world.entities.hero_kit(owner_idx).filter(|kit| {
+                        kit.last_attack_tick != 0 && kit.last_attack_tick >= *next_attack
+                    }) else {
+                        return true;
+                    };
+                    *next_attack = kit.last_attack_tick + 1;
+                    if let Some(target) = world.index(kit.lock_target_id).filter(|&j| can_target(j))
+                        && self.position.dist(world.entities.position(target)) <= 2.2
+                    {
+                        let mut ctx = HeroKitContext::new(world, events, owner_idx);
+                        ctx.deal_damage(target, *damage, *school, 0.0, false);
+                    }
+                    return true;
+                }
                 let target_idx =
                     world
                         .index(*locked_target)
@@ -1537,10 +1553,17 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                 let dur = self.eval_var(ability_id, rank, duration).max(1.0);
                 let hp = self.eval_var(ability_id, rank, pet_hp).max(100.0);
                 let dmg = self.eval_var(ability_id, rank, pet_damage);
+                let ishtar =
+                    self.room.entities[self.caster].type_id == EntityTemplate::Ishtar.as_raw();
                 for offset in 0..spawn_n {
-                    let spawn_pos = Position {
-                        x: origin.x + (offset as f32 - 1.0) * 0.8,
-                        y: origin.y + 0.5,
+                    let spawn_pos = if ishtar && slot == AbilitySlot::A {
+                        let range = self.var(ability_id, rank, "Range", [8.0; 5]);
+                        self.resolve_target_pos(target, range)
+                    } else {
+                        Position {
+                            x: origin.x + (offset as f32 - 1.0) * 0.8,
+                            y: origin.y + 0.5,
+                        }
                     };
                     self.spawn_effect(
                         KitEffectKind::SummonPet {
@@ -1551,7 +1574,11 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                             damage: dmg,
                             school: school.school(),
                             attack_interval: TICK_HZ / 2,
-                            next_attack: self.tick + TICK_HZ / 2,
+                            next_attack: if ishtar {
+                                self.tick + 1
+                            } else {
+                                self.tick + TICK_HZ / 2
+                            },
                             end_tick: self.tick + seconds_to_ticks(dur),
                             applies_mark: applies_mark
                                 .map(|(m, add, sec)| (m.id(), add, seconds_to_ticks(sec))),

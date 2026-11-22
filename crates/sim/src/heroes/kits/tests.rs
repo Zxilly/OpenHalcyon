@@ -2344,3 +2344,65 @@ fn flicker_perk_requires_brush_and_true_sight_can_reveal_it() {
     assert!(world.visible_index(1, 0));
     assert!(world.is_stealthed(0));
 }
+
+#[test]
+fn ishtar_living_blades_attack_with_their_owner() {
+    let data = GameData::builtin();
+    for (slot, aim, expected_blades) in [
+        (
+            AbilitySlot::A,
+            CastTarget::Point(Position { x: 25., y: 0. }),
+            1,
+        ),
+        (AbilitySlot::C, CastTarget::SelfCast, 4),
+    ] {
+        let mut world = World::from_data(77, 2, data).unwrap();
+        world.assign_teams(&[0, 1]).unwrap();
+        world.enable_builtin_hero_kits();
+        world.select_hero(0, "Ishtar", data).unwrap();
+        world.entities[0].bot = false;
+        world.entities[1].bot = false;
+        world.entities.set_ability_ranks(0, [1, 0, 1]);
+        world.entities.set_position(0, Position { x: 24., y: 0. });
+        world.entities.set_position(1, Position { x: 25., y: 0. });
+        let source = world.entities[0].id;
+        let target = world.entities[1].id;
+        world
+            .command(source, Command::Cast { slot, target: aim })
+            .unwrap();
+
+        let is_blade_damage = |event: &Event| {
+            matches!(event, Event::Combat(CombatEvent::Damage {
+                source: attacker, target: victim, amount, ..
+            }) if *attacker == source && *victim == target && (*amount - 10. / 1.2).abs() < 0.001)
+        };
+        assert_eq!(
+            step_ticks(&mut world, 30)
+                .iter()
+                .filter(|e| is_blade_damage(e))
+                .count(),
+            0
+        );
+        world.command(source, Command::Attack(target)).unwrap();
+        let mut observed = 0;
+        let mut released = false;
+        for _ in 0..15 {
+            for event in world.step() {
+                if matches!(event, Event::Combat(CombatEvent::Attack {
+                    source: attacker, target: victim
+                }) if attacker == source && victim == target)
+                {
+                    assert!(!released);
+                    released = true;
+                    world.command(source, Command::Stop).unwrap();
+                }
+                if is_blade_damage(&event) {
+                    assert!(released);
+                    observed += 1;
+                }
+            }
+        }
+        assert!(released);
+        assert_eq!(observed, expected_blades, "{slot:?}");
+    }
+}
