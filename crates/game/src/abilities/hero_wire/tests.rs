@@ -254,13 +254,22 @@ async fn all_57_playable_heroes_emit_authentic_typed_wire_packets_for_abc() {
                         .world
                         .command(hero_id, halcyon_sim::Command::Attack(enemy_id));
                 }
-                for _ in 0..25 {
+                let charge_bloodrage = type_id == EntityTemplate::Rona.as_raw();
+                let window = if charge_bloodrage { 240 } else { 25 };
+                for _ in 0..window {
                     let mut room = shared.lock().unwrap();
                     room.world.entities.set_hp(5, 3000.0);
-                    room.world
-                        .entities
-                        .set_position(5, Position { x: 13.0, y: 0.0 });
+                    room.world.entities.set_position(
+                        5,
+                        Position {
+                            x: if charge_bloodrage { 11.0 } else { 13.0 },
+                            y: 0.0,
+                        },
+                    );
                     room.tick();
+                    if charge_bloodrage && room.world.kit_resource(hero_id) >= 60.0 {
+                        break;
+                    }
                 }
                 let _ = drain_deliveries(&mut rx0);
                 let _ = drain_deliveries(&mut rx1);

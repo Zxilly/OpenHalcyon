@@ -2121,6 +2121,7 @@ fn rona_a_cast(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
+    ctx.end_rona_whirlwind();
     let d_mult = ctx.talent_dmg_mult(slot);
     let (range, impact_dmg, rage_hit, fort, rup_dmg) = {
         let v = ctx.vars("Ability__Rona__A", rank);
@@ -2173,6 +2174,7 @@ fn rona_b_cast(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
+    ctx.end_rona_whirlwind();
     let tj = ctx.resolve_target_idx(target);
     let d_mult = ctx.talent_dmg_mult(slot);
     let (dmg, rage, win) = {
@@ -2203,6 +2205,7 @@ fn rona_b_followup(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
+    ctx.end_rona_whirlwind();
     ctx.clear_recast(AbilitySlot::B);
     let rage_frac = (ctx.resource() / ctx.resource_max().max(1.0)).clamp(0.25, 1.0);
     let spent = ctx.resource();
@@ -2256,20 +2259,25 @@ fn rona_c_cast(
         let ms = ctx.talent_mod("BONUS_MOVESPEED_STRENGTH").unwrap_or(1.2);
         ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, ms, 3.5);
     }
-    let spend = ctx.resource().min(75.0);
-    ctx.spend_resource(spend);
+    ctx.kit_or_insert().recast_until[AbilitySlot::C.idx()] = u64::MAX;
     let pos = ctx.caster_pos();
     ctx.spawn_effect(
         KitEffectKind::ground_zone(
             slot.idx() as u8,
             rad.max(2.3),
-            TICK_HZ / 2,
+            crate::heroes::engine::RONA_WHIRLWIND_PULSE_TICKS,
             ctx.tick,
-            ctx.tick + seconds_to_ticks(3.5),
+            u64::MAX,
             dps,
             DamageSchool::Weapon,
         )
-        .with_zone_opts(42, 0.0, 0.0, true, (0.0, 0.0))
+        .with_zone_opts(
+            crate::heroes::engine::RONA_WHIRLWIND_ZONE,
+            0.0,
+            0.0,
+            true,
+            (0.0, 0.0),
+        )
         .with_minion_mult(0.8),
         pos,
         pos,
@@ -2277,14 +2285,31 @@ fn rona_c_cast(
     Ok(true)
 }
 
-static RONA_VARIANTS: &[AbilityVariantSpec] = &[variant(
-    HeroSlot::B2,
-    sub(
-        "Ability__Rona__B_FollowUp",
-        CastTargeting::TargetLocationOrEntity,
-    )
-    .with_exec(rona_b_followup),
-)];
+fn rona_cancel_whirlwind(
+    ctx: &mut HeroKitContext<'_, '_>,
+    _slot: AbilitySlot,
+    _rank: u8,
+    _target: CastTarget,
+) -> Result<bool, &'static str> {
+    Ok(ctx.end_rona_whirlwind())
+}
+
+static RONA_VARIANTS: &[AbilityVariantSpec] = &[
+    variant(
+        HeroSlot::B2,
+        sub(
+            "Ability__Rona__B_FollowUp",
+            CastTargeting::TargetLocationOrEntity,
+        )
+        .with_exec(rona_b_followup),
+    ),
+    variant(
+        HeroSlot::C2,
+        sub("Ability__Rona__CancelWhirlwind", CastTargeting::InstantSelf)
+            .with_cd(ValueSpec::constant(10.0))
+            .with_exec(rona_cancel_whirlwind),
+    ),
+];
 
 pub(super) static RONA: HeroKitSpec = HeroKitSpec::new(
     T::Rona,
@@ -2302,6 +2327,7 @@ pub(super) static RONA: HeroKitSpec = HeroKitSpec::new(
         .with_range(ValueSpec::var("Range", [5.0; 5]))
         .with_exec(rona_b_cast),
     slot(T::Rona, S::C, CastTargeting::InstantSelf)
+        .with_gate(CastGate::RequiresMinimumResource(50))
         .with_startup(ValueSpec::constant(0.1))
         .with_range(ValueSpec::var3("DamageRadius", [1.9; 3]))
         .with_exec(rona_c_cast),

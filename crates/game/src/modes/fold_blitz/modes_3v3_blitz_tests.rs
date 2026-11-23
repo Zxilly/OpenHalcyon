@@ -2089,7 +2089,7 @@ async fn blitz_03f3_talents_idris_reversed_slots_and_passive_attributes() {
 #[tokio::test]
 async fn rona_bloodrage_is_replicated_once_and_restored_by_reconnect() {
     use halcyon_protocol::{
-        ActorResource, HeroSpawnBody, RequestTargetAbilityBody, ResourceChange,
+        ActorResource, HeroSpawnBody, RequestTargetAbilityBody, ResourceChange, ZoneAction,
     };
     use halcyon_sim::{AbilitySlot, ActorVitals, CombatEvent, Position};
 
@@ -2248,17 +2248,61 @@ async fn rona_bloodrage_is_replicated_once_and_restored_by_reconnect() {
     )
     .unwrap();
     for _ in 0..10 {
-        let events = room.world.step();
-        room.replicate(&events);
+        room.tick();
     }
-    let cast_updates: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+    let cast_frames: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
         .flat_map(|batch| batch.into_records())
-        .filter_map(|message| resource(&message))
         .collect();
+    let zone = cast_frames
+        .iter()
+        .find_map(|message| {
+            if let Some(ZoneAction::Create { id, source, .. }) = message.zone_action()
+                && source == wire_source
+            {
+                return Some(id);
+            }
+            None
+        })
+        .expect("Red Mist creates a channel zone");
+    let cast_updates: Vec<_> = cast_frames.iter().filter_map(resource).collect();
     assert_eq!(
-        cast_updates.iter().filter(|row| row.value == -75.0).count(),
+        cast_updates.iter().filter(|row| row.value == -12.5).count(),
         1
     );
     assert!(cast_updates.iter().all(|row| row.set_mode == 0));
     assert!(room.world.kit_resource(source) > 0.0);
+    assert!(room.world.rona_whirlwind_active(source));
+
+    let mut cancelled = room
+        .receive(
+            0,
+            0,
+            RequestTargetAbilityBody {
+                target: u32::MAX,
+                selector: 5,
+            }
+            .encode_padded(),
+        )
+        .unwrap();
+    for _ in 0..24 {
+        room.tick();
+    }
+    cancelled
+        .extend(std::iter::from_fn(|| rx.try_recv().ok()).flat_map(|batch| batch.into_records()));
+    assert!(!room.world.rona_whirlwind_active(source));
+    assert_eq!(
+        cancelled
+            .iter()
+            .filter(|message| matches!(
+                message.zone_action(), Some(ZoneAction::Destroy { id, .. }) if id == zone
+            ))
+            .count(),
+        1
+    );
+    assert!(
+        cancelled
+            .iter()
+            .filter_map(resource)
+            .all(|row| row.value != -12.5)
+    );
 }

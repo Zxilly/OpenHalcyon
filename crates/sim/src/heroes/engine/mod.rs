@@ -155,6 +155,7 @@ pub(crate) enum CastGate {
     RequiresTetheredTarget,
     RequiresLockedTarget,
     RequiresFullResource,
+    RequiresMinimumResource(u8),
     RequiresRebootReady,
     RequiresNotRecentlyDamaged,
     RequiresMusicalChord3,
@@ -1989,6 +1990,10 @@ pub struct ActiveStealth {
 pub(crate) const MISTRAL_SPEED_PER_STACK: f32 = 0.4;
 
 const MISTRAL_SPEED_STACK_CAP: usize = 3;
+
+pub(crate) const RONA_WHIRLWIND_ZONE: u8 = 42;
+pub(crate) const RONA_WHIRLWIND_PULSE_TICKS: u64 = crate::TICK_HZ / 2;
+pub(crate) const RONA_WHIRLWIND_PULSE_COST: f32 = 12.5;
 
 /// Sparse boxed state on `Entity::hero_kit` (`Option<Box<HeroKitState>>`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]

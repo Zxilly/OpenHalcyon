@@ -1,6 +1,7 @@
 use super::{
     BuffStatKind, DamageKind, HeroKitContext, KitEffect, KitEffectKind, PrimitiveEffect,
-    clamp_map_pos, dir_between, marks, point_to_segment_dist, seconds_to_ticks, slot_from_idx,
+    RONA_WHIRLWIND_PULSE_COST, RONA_WHIRLWIND_ZONE, clamp_map_pos, dir_between, marks,
+    point_to_segment_dist, seconds_to_ticks, slot_from_idx,
 };
 use crate::combat::persistent_spells::TimedSpell;
 use crate::combat::{AbilitySlot, CastTarget};
@@ -42,6 +43,15 @@ impl TimedSpell for KitEffect {
                 KitEffectKind::DelayedBlast { .. } | KitEffectKind::DoT { .. }
             )
         {
+            if matches!(
+                self.kind,
+                KitEffectKind::GroundZone {
+                    zone_kind: RONA_WHIRLWIND_ZONE,
+                    ..
+                }
+            ) {
+                HeroKitContext::new(world, events, owner_idx).clear_recast(AbilitySlot::C);
+            }
             return false;
         }
 
@@ -255,7 +265,7 @@ impl TimedSpell for KitEffect {
             }
             KitEffectKind::GroundZone {
                 ability_slot,
-                zone_kind: _,
+                zone_kind,
                 radius,
                 ticks_interval,
                 next_tick,
@@ -299,6 +309,12 @@ impl TimedSpell for KitEffect {
                     }
                 }
                 if tick >= *next_tick {
+                    if *zone_kind == RONA_WHIRLWIND_ZONE
+                        && !ctx.spend_resource(RONA_WHIRLWIND_PULSE_COST)
+                    {
+                        ctx.clear_recast(AbilitySlot::C);
+                        return false;
+                    }
                     *next_tick = tick + (*ticks_interval).max(1);
                     let per_tick = (*tick_damage)
                         * ((*ticks_interval).max(1) as f32 / TICK_HZ as f32)

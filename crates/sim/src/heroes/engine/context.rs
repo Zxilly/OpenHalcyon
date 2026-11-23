@@ -1,7 +1,8 @@
 use super::{
     AbilityKitSpec, BuffStatKind, CastGate, CastTargeting, EvalInputs, HeroKitBook, HeroKitSpec,
-    HeroKitState, HeroSlot, KitEffect, KitEffectKind, KitStatBonus, MarkInstance, ResourceKind,
-    TimedBuff, ValueSpec, apply_stat_to_bonus, clamp_map_pos, dir_between, marks, seconds_to_ticks,
+    HeroKitState, HeroSlot, KitEffect, KitEffectKind, KitStatBonus, MarkInstance,
+    RONA_WHIRLWIND_ZONE, ResourceKind, TimedBuff, ValueSpec, apply_stat_to_bonus, clamp_map_pos,
+    dir_between, marks, seconds_to_ticks,
 };
 use crate::combat::{AbilitySlot, CastTarget};
 use crate::ecs::score::DamageSchool;
@@ -977,6 +978,22 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         }
     }
 
+    pub(crate) fn end_rona_whirlwind(&mut self) -> bool {
+        let removed = self.remove_owned_effects(|effect| {
+            matches!(
+                effect.kind,
+                KitEffectKind::GroundZone {
+                    zone_kind: RONA_WHIRLWIND_ZONE,
+                    ..
+                }
+            )
+        });
+        if removed != 0 {
+            self.clear_recast(AbilitySlot::C);
+        }
+        removed != 0
+    }
+
     pub(crate) fn swap_form(&mut self, new_form: u8) {
         let k = self.kit_or_insert();
         k.form = if new_form == 0xFF {
@@ -1598,6 +1615,11 @@ impl Room<'_> {
             CastGate::None => {}
             CastGate::RequiresFullResource => {
                 if self.kit_resource_value(i) + 0.01 < self.kit_resource_max(i) {
+                    return Err("insufficient resource");
+                }
+            }
+            CastGate::RequiresMinimumResource(minimum) => {
+                if self.kit_resource_value(i) < f32::from(minimum) {
                     return Err("insufficient resource");
                 }
             }
@@ -2653,6 +2675,29 @@ impl Room<'_> {
     pub fn kit_resource(&self, actor_id: u32) -> f32 {
         self.index(actor_id)
             .map_or(0.0, |i| self.kit_resource_value(i))
+    }
+
+    /// Whether Rona is still channeling Red Mist.
+    pub fn rona_whirlwind_active(&self, actor_id: u32) -> bool {
+        self.index(actor_id).is_some_and(|i| {
+            self.entities[i].type_id == halcyon_data::EntityTemplate::Rona.as_raw()
+                && self.entities.hp(i) > 0.0
+                && self
+                    .entities
+                    .hero_kit(i)
+                    .is_some_and(|kit| kit.recast_until[AbilitySlot::C.idx()] == u64::MAX)
+        })
+    }
+
+    /// Stop Rona's active Red Mist when the native client sends its cancel selector.
+    pub fn cancel_rona_whirlwind(&mut self, actor_id: u32) -> bool {
+        let Some(i) = self.index(actor_id) else {
+            return false;
+        };
+        if self.entities[i].type_id != halcyon_data::EntityTemplate::Rona.as_raw() {
+            return false;
+        }
+        HeroKitContext::new(self, &mut Vec::new(), i).end_rona_whirlwind()
     }
 
     /// The current Bloodrage and its capacity for a hero with the active Rona kit.

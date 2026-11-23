@@ -1321,6 +1321,10 @@ mod batch_b_tests {
                     let k = w.entities.hero_kit_or_insert(0);
                     k.musical_notes = [1, 2, 2];
                     k.musical_note_count = 3;
+                } else if spec.type_id == halcyon_data::EntityTemplate::Rona.as_raw() {
+                    let k = w.entities.hero_kit_or_insert(0);
+                    k.resource = 75.0;
+                    k.resource_initialized = true;
                 }
 
                 let enemy_pos = w.entities.position(
@@ -3357,4 +3361,101 @@ fn rona_bloodrage_decays_after_combat_and_a_hit_at_cap_refreshes_the_delay() {
     step_ticks(&mut world, (5 * crate::TICK_HZ + 4) as usize);
     assert_eq!(world.entities.hp(0), 0.0);
     assert!(world.kit_resource(source) < death_rage);
+}
+
+#[test]
+fn rona_red_mist_requires_fifty_and_drains_each_active_half_second() {
+    use crate::ProgressionEvent;
+
+    let data = GameData::builtin();
+    for (interruption, dies) in [
+        (None, false),
+        (Some(AbilitySlot::C), false),
+        (Some(AbilitySlot::A), false),
+        (None, true),
+    ] {
+        let mut world = World::from_data(260, 2, data).unwrap();
+        world.assign_teams(&[0, 1]).unwrap();
+        world.enable_builtin_hero_kits();
+        world.select_hero(0, "Hero016", data).unwrap();
+        world.entities[0].bot = false;
+        world.entities[1].bot = false;
+        world.entities.set_level(0, 12);
+        world.entities.set_skill_points(0, 12);
+        let location = Position { x: 24., y: 0. };
+        world.entities.set_position(0, location);
+        world.entities.set_position(1, Position { x: 25.5, y: 0. });
+        let source = world.entities[0].id;
+        for slot in [AbilitySlot::A, AbilitySlot::C] {
+            world.command(source, Command::Learn(slot)).unwrap();
+            world.step();
+        }
+        let activate = Command::Cast {
+            slot: AbilitySlot::C,
+            target: CastTarget::SelfCast,
+        };
+        let rage = world.entities.hero_kit_or_insert(0);
+        rage.resource_initialized = true;
+        rage.resource = 49.0;
+        assert!(world.command(source, activate).is_err());
+
+        world.entities.hero_kit_or_insert(0).resource = 60.0;
+        let is_whirlwind_cost = |event: &Event| {
+            matches!(
+                event, Event::Progression(ProgressionEvent::Bloodrage { id, delta })
+                    if *id == source && (*delta + 12.5).abs() < 0.001
+            )
+        };
+        world.command(source, activate).unwrap();
+        let start = (0..10)
+            .find_map(|_| {
+                world
+                    .step()
+                    .iter()
+                    .any(&is_whirlwind_cost)
+                    .then_some(world.tick)
+            })
+            .expect("Red Mist spends the first pulse at activation");
+        world
+            .command(source, Command::MoveTo(Position { x: 23.5, y: 0. }))
+            .unwrap();
+        let next = (0..15)
+            .find_map(|_| {
+                world
+                    .step()
+                    .iter()
+                    .any(&is_whirlwind_cost)
+                    .then_some(world.tick)
+            })
+            .expect("Red Mist spends a second pulse");
+        assert_eq!(next - start, crate::TICK_HZ / 2);
+        assert_ne!(world.entities.position(0), location);
+
+        if dies {
+            world.apply_true_damage(source, f32::MAX);
+            assert_eq!(world.entities.hp(0), 0.0);
+            assert!(!step_ticks(&mut world, 30).iter().any(&is_whirlwind_cost));
+            assert_eq!(world.entities.hero_kit(0).unwrap().recast_until[2], 0);
+        } else if let Some(slot) = interruption {
+            let target = if slot == AbilitySlot::C {
+                CastTarget::SelfCast
+            } else {
+                CastTarget::Point(location)
+            };
+            world
+                .command(source, Command::Cast { slot, target })
+                .unwrap();
+            assert!(!step_ticks(&mut world, 80).iter().any(&is_whirlwind_cost));
+        } else {
+            assert_eq!(
+                step_ticks(&mut world, 80)
+                    .iter()
+                    .filter(|event| is_whirlwind_cost(event))
+                    .count(),
+                2,
+                "four affordable pulses total before Red Mist exhausts Bloodrage"
+            );
+        }
+        assert!(!world.cancel_rona_whirlwind(source));
+    }
 }

@@ -1051,6 +1051,13 @@ pub(super) fn on_cast(
     let Some(actor) = room.world.entities.get_view(idx) else {
         return;
     };
+    if actor.type_id == halcyon_data::EntityTemplate::Rona.as_raw()
+        && slot == AbilitySlot::C
+        && !room.world.rona_whirlwind_active(source)
+    {
+        on_cancel(room, source);
+        return;
+    }
     let Some(profile) = hero_wire_profile(actor.type_id) else {
         return;
     };
@@ -1378,6 +1385,7 @@ pub(super) fn on_cast(
 
 /// Handle explicit player cast/channel cancellation (`0x0414`).
 pub(crate) fn on_cancel(room: &mut Room, caster_id: u32) {
+    room.world.cancel_rona_whirlwind(caster_id);
     let mut batch = Vec::new();
     let caster_wire = u32::from(wire_id(caster_id));
     with_tracker(room, |tracker| {
@@ -1659,7 +1667,15 @@ pub(crate) fn end_of_tick(room: &mut Room) {
         let mut detonated_proj_ids = Vec::new();
         let mut keep_zones = Vec::with_capacity(tracker.zones.len());
         for z in tracker.zones.drain(..) {
-            if z.end_tick <= tick {
+            let expired = if z.is_channel
+                && z.slot == AbilitySlot::C
+                && room.world.actor_bloodrage(z.caster_id).is_some()
+            {
+                !room.world.rona_whirlwind_active(z.caster_id)
+            } else {
+                z.end_tick <= tick
+            };
+            if expired {
                 let batch = per_source_batches.entry(z.caster_id).or_default();
                 if z.delayed_blast {
                     batch.push(packets::play_pfx(
