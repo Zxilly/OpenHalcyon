@@ -6,9 +6,24 @@ use super::messages::{append_combat, wire_id};
 
 const ATTRIBUTE_XP_REQUIRED: u8 = 39;
 
+pub(crate) fn bloodrage_change(id: u32, value: f32, absolute: bool) -> Message {
+    ResourceChange {
+        actor: u32::from(wire_id(id)),
+        value,
+        index: ActorResource::SecondaryResource.raw(),
+        set_mode: u8::from(absolute),
+        flags: [1, 0],
+    }
+    .message()
+}
+
 pub(crate) fn set_spawn(world: &World, body: &mut HeroSpawnBody, actor: ActorView<'_>) {
     if actor.kind != Kind::Hero {
         return;
+    }
+    if let Some((rage, maximum)) = world.actor_bloodrage(actor.id) {
+        body.alt_energy = rage;
+        body.max_alt_energy = maximum;
     }
     let Some(required) = world.native_xp_required(actor.level()) else {
         return;
@@ -38,6 +53,11 @@ pub(crate) fn append(
     previously_declared: impl Fn(u32) -> bool,
 ) -> bool {
     match *event {
+        Event::Progression(ProgressionEvent::Bloodrage { id, delta }) => {
+            if previously_declared(id) {
+                out.push(bloodrage_change(id, delta, false));
+            }
+        }
         Event::Progression(ProgressionEvent::XpGain { id, amount, reward }) => {
             if previously_declared(id) {
                 out.push(reward_change(id, amount, ActorResource::Experience, reward));

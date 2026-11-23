@@ -1357,7 +1357,9 @@ pub(super) fn on_cast(
         new_form,
     );
 
-    if slot == AbilitySlot::C || actor.energy() < actor.max_energy() {
+    if actor.type_id != halcyon_data::EntityTemplate::Rona.as_raw()
+        && (slot == AbilitySlot::C || actor.energy() < actor.max_energy())
+    {
         batch.push(packets::resource_set(
             caster_wire,
             halcyon_protocol::ActorResource::SecondaryResource,

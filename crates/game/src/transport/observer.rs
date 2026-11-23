@@ -776,6 +776,14 @@ impl Room {
                 );
             }
             batch.retain(|m| {
+                if o.scene.is_some()
+                    && let Some(resource) = halcyon_protocol::ResourceChange::read(m)
+                    && resource.index == halcyon_protocol::ActorResource::SecondaryResource.raw()
+                    && let Some(id) = resource.actor.checked_sub(u32::from(wire_id(0)))
+                    && self.world.actor_bloodrage(id).is_some()
+                {
+                    return o.view.knows(id);
+                }
                 npc_attack::actors(m).is_none()
                     || o.scene.is_some() && npc_attack::registered(&o.view, m)
             });

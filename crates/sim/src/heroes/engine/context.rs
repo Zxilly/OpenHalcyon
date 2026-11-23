@@ -998,9 +998,8 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         let max = self.resource_max();
         let cur = self.resource();
         let next = (cur + delta).clamp(0.0, max);
-        let k = self.kit_or_insert();
-        k.resource = next;
-        k.resource_initialized = true;
+        self.room
+            .set_kit_resource(self.caster, cur, next, self.events);
     }
 
     pub(crate) fn spend_resource(&mut self, amount: f32) -> bool {
@@ -1008,9 +1007,8 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         if cur + 0.001 < amount {
             return false;
         }
-        let k = self.kit_or_insert();
-        k.resource = (cur - amount).max(0.0);
-        k.resource_initialized = true;
+        self.room
+            .set_kit_resource(self.caster, cur, (cur - amount).max(0.0), self.events);
         true
     }
 
@@ -1315,6 +1313,23 @@ impl Room<'_> {
             AbilitySlot::B => &spec.b,
             AbilitySlot::C => &spec.c,
         }))
+    }
+
+    fn set_kit_resource(&mut self, i: usize, previous: f32, next: f32, events: &mut Vec<Event>) {
+        let k = self.entities.hero_kit_or_insert(i);
+        k.resource = next;
+        k.resource_initialized = true;
+        if next != previous
+            && self.entities[i].type_id == halcyon_data::EntityTemplate::Rona.as_raw()
+        {
+            events.push(
+                crate::ProgressionEvent::Bloodrage {
+                    id: self.entities[i].id,
+                    delta: next - previous,
+                }
+                .into(),
+            );
+        }
     }
 
     pub(crate) fn kit_resource_max(&self, i: usize) -> f32 {
@@ -1885,9 +1900,7 @@ impl Room<'_> {
             _ => {
                 let max = self.kit_resource_max(i);
                 let cur = self.kit_resource_value(i);
-                let k = self.entities.hero_kit_or_insert(i);
-                k.resource = (cur - cost).clamp(0.0, max);
-                k.resource_initialized = true;
+                self.set_kit_resource(i, cur, (cur - cost).clamp(0.0, max), events);
             }
         }
 
@@ -2149,9 +2162,7 @@ impl Room<'_> {
                     let delta = regen / TICK_HZ as f32;
                     let next = (cur_r + delta).clamp(0.0, max_r);
                     if (next - cur_r).abs() > 1e-5 {
-                        let k = self.entities.hero_kit_or_insert(i);
-                        k.resource = next;
-                        k.resource_initialized = true;
+                        self.set_kit_resource(i, cur_r, next, events);
                     }
                 }
             }
@@ -2634,6 +2645,14 @@ impl Room<'_> {
     pub fn kit_resource(&self, actor_id: u32) -> f32 {
         self.index(actor_id)
             .map_or(0.0, |i| self.kit_resource_value(i))
+    }
+
+    /// The current Bloodrage and its capacity for a hero with the active Rona kit.
+    pub fn actor_bloodrage(&self, actor_id: u32) -> Option<(f32, f32)> {
+        let i = self.index(actor_id)?;
+        (self.hero_kit_enabled()
+            && self.entities[i].type_id == halcyon_data::EntityTemplate::Rona.as_raw())
+        .then(|| (self.kit_resource_value(i), self.kit_resource_max(i)))
     }
 
     /// Telemetry helper: query active mark stacks on an actor.

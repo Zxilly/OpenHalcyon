@@ -464,6 +464,7 @@ impl Room {
             .map(|&seat| (seat, Vec::new()))
             .collect();
         let mut newly_declared = HashSet::new();
+        let mut bloodrage_redeclared = HashSet::new();
         let mut guard_deaths = Vec::new();
         // Compute new team visibility into `self.next_visible[team]` without aliasing `self`.
         let mut current = std::mem::take(&mut self.next_visible[team]);
@@ -532,6 +533,16 @@ impl Room {
                     messages::append_hero_snapshot(&mut out, &self.world, e);
                     fold_blitz::append_blitz_score_snapshot(&mut out, e);
                 } else {
+                    // A private declaration already carries post-tick Bloodrage.
+                    let bloodrage = self.world.actor_bloodrage(id).map(|(current, _)| current);
+                    if bloodrage.is_some() {
+                        bloodrage_redeclared.insert(id);
+                    }
+                    let bloodrage_changed = !self.visible[team].contains(&id)
+                        || frame.events.iter().any(|event| matches!(
+                            event,
+                            Event::Progression(ProgressionEvent::Bloodrage { id: actor, .. }) if *actor == id
+                        ));
                     for (seat, decls) in &mut per_seat_decls {
                         if !self.scene_views[*seat].knows(id) {
                             decls.push(message.clone());
@@ -551,6 +562,8 @@ impl Room {
                                     }
                                 }
                             }
+                        } else if bloodrage_changed && let Some(value) = bloodrage {
+                            decls.push(hero_progress::bloodrage_change(id, value, true));
                         }
                     }
                 }
@@ -702,8 +715,25 @@ impl Room {
         let known = |actor: u32| {
             current.contains(&actor) || (frame.fallen.contains(&actor) && previous.contains(&actor))
         };
+        for &id in current.difference(previous) {
+            if !newly_declared.contains(&id)
+                && !bloodrage_redeclared.contains(&id)
+                && let Some((value, _)) = self.world.actor_bloodrage(id)
+            {
+                out.push(hero_progress::bloodrage_change(id, value, true));
+            }
+        }
         let mut has_attack_release = false;
         for (ev_idx, ev) in frame.events.iter().enumerate() {
+            if let Event::Progression(ProgressionEvent::Bloodrage { id, .. }) = *ev {
+                hero_progress::append(&self.world, &mut out, ev, |_| {
+                    current.contains(&id)
+                        && previous.contains(&id)
+                        && !newly_declared.contains(&id)
+                        && !bloodrage_redeclared.contains(&id)
+                });
+                continue;
+            }
             let before = out.len();
             if legacy_aral
                 && ringo::append(&mut out, ev, |id| {

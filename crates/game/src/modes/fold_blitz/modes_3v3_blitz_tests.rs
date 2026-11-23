@@ -2085,3 +2085,180 @@ async fn blitz_03f3_talents_idris_reversed_slots_and_passive_attributes() {
         )
     }));
 }
+
+#[tokio::test]
+async fn rona_bloodrage_is_replicated_once_and_restored_by_reconnect() {
+    use halcyon_protocol::{
+        ActorResource, HeroSpawnBody, RequestTargetAbilityBody, ResourceChange,
+    };
+    use halcyon_sim::{AbilitySlot, ActorVitals, CombatEvent, Position};
+
+    let rooms = Rooms::new(
+        "127.0.0.1".parse().unwrap(),
+        "127.0.0.1".into(),
+        1,
+        Some(std::sync::Arc::clone(halcyon_data::GameData::builtin())),
+    );
+    let id = Uuid::new_v4();
+    let player = Uuid::new_v4();
+    rooms
+        .reserve(Reservation {
+            talent_levels: Vec::new(),
+            match_id: id,
+            players: vec![player],
+            teams: vec![],
+            mode: "blitz_bots_solo".into(),
+            difficulty: None,
+        })
+        .unwrap();
+    let shared = rooms.room(id).unwrap();
+    let (tx, mut rx) = mpsc::channel(128);
+    let enter_world = |room: &mut crate::Room| {
+        room.seats[0].loading_roster_sent = true;
+        let mut opening = Vec::new();
+        for (opcode, body) in [
+            (crate::Opcode::RequestSceneSnapshot, [0; 6]),
+            (crate::Opcode::ConfirmSceneOwner, [0, 0, 5, 220, 1, 0]),
+            (crate::Opcode::SceneReadyConfirm, [0; 6]),
+        ] {
+            opening.extend(room.receive(0, 0, Message::known(opcode, body)).unwrap());
+        }
+        room.seats[0].world_actor_written = true;
+        opening
+    };
+    let generation = {
+        let mut room = shared.lock().unwrap();
+        let (_, _, generation, _) = room.attach(player, tx, watch::channel(false).0).unwrap();
+        room.world
+            .select_hero(0, "Hero016", halcyon_data::GameData::builtin())
+            .unwrap();
+        room.picks[0].name = "Hero016".into();
+        room.receive(0, 0, Message::known(crate::Opcode::DraftLockHero, []))
+            .unwrap();
+        enter_world(&mut room);
+        generation
+    };
+    let (_, observer) = rooms.observe(id, Uuid::new_v4()).unwrap();
+    let (spectator_tx, mut spectator_rx) = mpsc::channel(128);
+
+    let mut room = shared.lock().unwrap();
+    room.observers.get_mut(&observer).unwrap().live = Some(spectator_tx);
+    room.world.tick = 16 * TICK_HZ;
+    for index in 0..6 {
+        room.world.entities[index].bot = false;
+    }
+    room.world
+        .entities
+        .set_position(0, Position { x: -1., y: 0. });
+    room.world
+        .entities
+        .set_position(1, Position { x: 0., y: 0. });
+    room.replicate(&[]);
+    while rx.try_recv().is_ok() {}
+
+    let source = room.world.entities[0].id;
+    let target = room.world.entities[1].id;
+    let wire_source = u32::from(messages::wire_id(source));
+    assert_eq!(room.world.actor_bloodrage(source), Some((0., 100.)));
+    room.world.command(source, Command::Attack(target)).unwrap();
+    assert!((0..12).any(|_| {
+        let events = room.world.step();
+        room.replicate(&events);
+        room.tick_observers(&events);
+        events.iter().any(|event| {
+            matches!(
+                event, Event::Combat(CombatEvent::Damage { source: a, target: b, .. })
+                    if *a == source && *b == target
+            )
+        })
+    }));
+    let resource = |message: &Message| {
+        ResourceChange::read(message).filter(|row| {
+            row.actor == wire_source && row.index == ActorResource::SecondaryResource.raw()
+        })
+    };
+    let owner_updates: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+        .flat_map(|batch| batch.into_records())
+        .filter_map(|message| resource(&message))
+        .collect();
+    let spectator_updates: Vec<_> = std::iter::from_fn(|| spectator_rx.try_recv().ok())
+        .flatten()
+        .filter_map(|message| resource(&message))
+        .collect();
+    let (current, cap) = room.world.actor_bloodrage(source).unwrap();
+    assert!(current > 0.);
+    assert_eq!(owner_updates.len(), 1);
+    assert_eq!(owner_updates[0].set_mode, 0);
+    assert_eq!(owner_updates[0].flags, [1, 0]);
+    assert_eq!(owner_updates[0].value, current);
+    assert_eq!(spectator_updates, owner_updates);
+
+    room.detach(0, 0, generation);
+    let (tx, mut rx) = mpsc::channel(128);
+    room.attach(player, tx, watch::channel(false).0).unwrap();
+    let mut reconnect = enter_world(&mut room);
+    room.replicate(&[]);
+    reconnect
+        .extend(std::iter::from_fn(|| rx.try_recv().ok()).flat_map(|batch| batch.into_records()));
+    let body = reconnect
+        .iter()
+        .find_map(|message| {
+            if !message.is(crate::Opcode::HeroSpawn) {
+                return None;
+            }
+            HeroSpawnBody::read_unpadded_or_padded(&message.body)
+                .ok()
+                .filter(|body| body.actor == wire_source)
+        })
+        .expect("Rona is declared with the reconnect snapshot");
+    assert_eq!((body.alt_energy, body.max_alt_energy), (current, cap));
+    assert!(reconnect.iter().all(|message| resource(message).is_none()));
+
+    room.world.entities.set_vitals(
+        1,
+        ActorVitals {
+            hp: 10_000.,
+            max_hp: 10_000.,
+            energy: 0.,
+            max_energy: 0.,
+        },
+    );
+    room.world.command(source, Command::Attack(target)).unwrap();
+    assert!((0..480).any(|_| {
+        let events = room.world.step();
+        room.replicate(&events);
+        while rx.try_recv().is_ok() {}
+        room.world.kit_resource(source) > 92.0
+    }));
+    room.world.command(source, Command::Stop).unwrap();
+    if room.world.entities.view(0).ability_ranks()[2] == 0 {
+        room.world
+            .command(source, Command::Learn(AbilitySlot::C))
+            .unwrap();
+        room.world.step();
+    }
+    room.receive(
+        0,
+        0,
+        RequestTargetAbilityBody {
+            target: u32::MAX,
+            selector: 2,
+        }
+        .encode_padded(),
+    )
+    .unwrap();
+    for _ in 0..10 {
+        let events = room.world.step();
+        room.replicate(&events);
+    }
+    let cast_updates: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+        .flat_map(|batch| batch.into_records())
+        .filter_map(|message| resource(&message))
+        .collect();
+    assert_eq!(
+        cast_updates.iter().filter(|row| row.value == -75.0).count(),
+        1
+    );
+    assert!(cast_updates.iter().all(|row| row.set_mode == 0));
+    assert!(room.world.kit_resource(source) > 0.0);
+}

@@ -161,6 +161,10 @@ pub enum ProgressionEvent {
         id: u32,
         level: u8,
     },
+    Bloodrage {
+        id: u32,
+        delta: f32,
+    },
     Learned {
         source: u32,
         slot: AbilitySlot,
