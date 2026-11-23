@@ -725,7 +725,29 @@ impl Room {
         }
         let mut has_attack_release = false;
         for (ev_idx, ev) in frame.events.iter().enumerate() {
-            if let Event::Progression(ProgressionEvent::Bloodrage { id, .. }) = *ev {
+            if let Event::Progression(ProgressionEvent::Bloodrage { id, delta }) = *ev {
+                if !current.contains(&id)
+                    && let Some(actor) = self.world.entities.gameplay_index(id)
+                    && usize::from(self.world.entities[actor].team) == team
+                    && self.world.entities.hp(actor) <= 0.0
+                {
+                    // Allies can follow Bloodrage decay after a known Rona dies.
+                    for ((seat, viewer), scene) in self
+                        .seats
+                        .iter()
+                        .zip(&self.world.entities)
+                        .zip(&self.scene_views)
+                    {
+                        if usize::from(viewer.team) == team
+                            && scene.knows(id)
+                            && let Some(peer) = seat.gameplay_peer()
+                        {
+                            peer.send(transport::Delivery::Private(vec![
+                                hero_progress::bloodrage_change(id, delta, false),
+                            ]));
+                        }
+                    }
+                }
                 hero_progress::append(&self.world, &mut out, ev, |_| {
                     current.contains(&id)
                         && previous.contains(&id)

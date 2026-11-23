@@ -419,3 +419,98 @@ mod tests {
         assert_eq!(relevant[2].body[12..], [39, 0, 1, 0, 0, 0, 0, 0, 0, 0]);
     }
 }
+
+#[cfg(test)]
+mod dead_bloodrage_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn dead_rona_bloodrage_goes_once_to_registered_allies_only() {
+        use crate::{Peer, RoomPhase, Rooms};
+        use halcyon_types::{MatchHost, Reservation};
+        use tokio::sync::{mpsc, watch};
+        use uuid::Uuid;
+
+        let data = halcyon_data::GameData::builtin();
+        let rooms = Rooms::new(
+            "127.0.0.1".parse().unwrap(),
+            "127.0.0.1".into(),
+            1,
+            Some(std::sync::Arc::clone(data)),
+        );
+        let match_id = Uuid::new_v4();
+        rooms
+            .reserve(Reservation {
+                match_id,
+                players: (0..6).map(|_| Uuid::new_v4()).collect(),
+                teams: vec![0, 1, 0, 1, 0, 1],
+                talent_levels: vec![],
+                mode: "blitz_3v3".into(),
+                difficulty: None,
+            })
+            .unwrap();
+        let shared = rooms.room(match_id).unwrap();
+        let mut room = shared.lock().unwrap();
+        room.phase(RoomPhase::Running);
+        room.world.select_hero(0, "Hero016", data).unwrap();
+        let source = room.world.entities[0].id;
+        let wire_source = u32::from(wire_id(source));
+        let declaration =
+            super::super::messages::spawn(room.world.entities.view(0), &room.picks, Some(data));
+        let mut body = HeroSpawnBody::read_unpadded_or_padded(&declaration.body).unwrap();
+        body.slot = 16;
+        let declaration = body.encode();
+        let mut receivers = Vec::new();
+        for (seat, registered, should_receive) in [
+            (0, true, true),
+            (2, true, true),
+            (1, true, false),
+            (4, false, false),
+        ] {
+            let (tx, rx) = mpsc::channel(128);
+            room.seats[seat].peers[1] = Some(Peer {
+                generation: 1,
+                tx,
+                stalled: watch::channel(false).0,
+            });
+            if registered {
+                room.scene_views[seat].declarations(std::slice::from_ref(&declaration));
+                assert!(room.scene_views[seat].knows(source));
+            }
+            assert_eq!(
+                room.world.entities[seat].team == room.world.entities[0].team,
+                seat != 1
+            );
+            receivers.push((seat, should_receive, rx));
+        }
+
+        let death = room.world.apply_true_damage(source, f32::MAX);
+        room.replicate(&death);
+        assert_eq!(room.world.entities.hp(0), 0.0);
+        for (_, _, rx) in &mut receivers {
+            while rx.try_recv().is_ok() {}
+        }
+        room.replicate(&[ProgressionEvent::Bloodrage {
+            id: source,
+            delta: -1.2,
+        }
+        .into()]);
+        for (seat, should_receive, mut rx) in receivers {
+            let updates: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+                .flat_map(|delivery| delivery.into_records())
+                .filter_map(|message| ResourceChange::read(&message))
+                .filter(|resource| {
+                    resource.actor == wire_source
+                        && resource.resource() == ActorResource::SecondaryResource
+                })
+                .collect();
+            assert_eq!(updates.len(), usize::from(should_receive), "seat {seat}");
+            if let Some(change) = updates.first() {
+                assert_eq!(
+                    (change.value, change.set_mode, change.flags),
+                    (-1.2, 0, [1, 0])
+                );
+            }
+        }
+    }
+}
