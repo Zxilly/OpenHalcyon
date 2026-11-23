@@ -3128,3 +3128,57 @@ fn karas_mistral_layers_expire_independently_and_allow_a_later_cast() {
     cast(&mut world, source, AbilitySlot::A);
     bonus(&mut world, 0.4);
 }
+#[test]
+fn kinetic_dash_charges_one_plasma_driver_and_survives_an_ordinary_attack() {
+    let spec = kit_spec_by_hero_id("Kinetic").unwrap();
+    let (mut world, kinetic, _, enemy) = prepare_hero_matchup(spec, 223);
+    let target = world.index(enemy).unwrap();
+    world.entities[0].bot = false;
+    world.entities[target].bot = false;
+    let aim = CastTarget::Point(world.entities.position(target));
+    for slot in [AbilitySlot::A, AbilitySlot::B] {
+        world.command(kinetic, Command::Learn(slot)).unwrap();
+    }
+    let cast_plasma = |world: &mut World| {
+        world
+            .command(
+                kinetic,
+                Command::Cast {
+                    slot: AbilitySlot::A,
+                    target: aim,
+                },
+            )
+            .unwrap();
+        step_ticks(world, 10)
+            .iter()
+            .find_map(|e| match e {
+                Event::Combat(CombatEvent::Damage {
+                    source,
+                    target,
+                    amount,
+                    ..
+                }) if *source == kinetic && *target == enemy => Some(*amount),
+                _ => None,
+            })
+            .expect("Plasma Driver damage")
+    };
+    let normal = cast_plasma(&mut world);
+    world
+        .command(
+            kinetic,
+            Command::Cast {
+                slot: AbilitySlot::B,
+                target: aim,
+            },
+        )
+        .unwrap();
+    step_ticks(&mut world, 5);
+    assert_eq!(world.kit_mark_stacks(kinetic, marks::CHARGED_KINETIC), 1);
+    world.command(kinetic, Command::Attack(enemy)).unwrap();
+    let events = step_ticks(&mut world, 10);
+    assert!(events.iter().any(|e| matches!(e, Event::Combat(CombatEvent::Attack { source, target, .. }) if *source == kinetic && *target == enemy)));
+    assert_eq!(world.kit_mark_stacks(kinetic, marks::CHARGED_KINETIC), 1);
+    let charged = cast_plasma(&mut world);
+    assert!((charged - normal * 1.30).abs() < 0.001);
+    assert_eq!(world.kit_mark_stacks(kinetic, marks::CHARGED_KINETIC), 0);
+}

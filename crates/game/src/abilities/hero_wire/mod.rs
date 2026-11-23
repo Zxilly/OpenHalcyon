@@ -81,7 +81,7 @@ struct ActiveZone {
 struct ActiveWireBuff {
     target_id: u32,
     target_wire: u32,
-    instance: u32,
+    instance: Option<u32>,
     expires_tick: u64,
     stat_undo: Option<(u32, NativeItemStat, f32)>,
 }
@@ -820,21 +820,21 @@ fn emit_motion(batch: &mut Vec<Message>, ctx: &CastEmitCtx<'_>, motion: MotionWi
     }
 }
 
-const fn buff_kind_definition(kind: BuffKind) -> BuffDefinition {
+const fn buff_kind_definition(kind: BuffKind) -> Option<BuffDefinition> {
     match kind {
-        BuffKind::Speed => BuffDefinition::FlatSpeedBoost,
-        BuffKind::Stealth => BuffDefinition::Stealth,
-        BuffKind::Untargetable => BuffDefinition::Untargetable,
-        BuffKind::Stasis => BuffDefinition::Stasis,
-        BuffKind::CleanseImmune => BuffDefinition::Cleanse,
-        BuffKind::AttackSpeed | BuffKind::EmpowerAttacks | BuffKind::StatBoost => {
-            BuffDefinition::WeaponInfusion
-        }
-        BuffKind::Barrier
+        BuffKind::Speed => Some(BuffDefinition::FlatSpeedBoost),
+        BuffKind::Stealth => Some(BuffDefinition::Stealth),
+        BuffKind::Untargetable => Some(BuffDefinition::Untargetable),
+        BuffKind::Stasis => Some(BuffDefinition::Stasis),
+        BuffKind::CleanseImmune => Some(BuffDefinition::Cleanse),
+        BuffKind::AttackSpeed
+        | BuffKind::EmpowerAttacks
+        | BuffKind::StatBoost
+        | BuffKind::Barrier
         | BuffKind::FortifiedHealth
         | BuffKind::HealOverTime
         | BuffKind::DamageReduction
-        | BuffKind::FormSwap => BuffDefinition::CrystalInfusion,
+        | BuffKind::FormSwap => None,
     }
 }
 
@@ -879,21 +879,27 @@ fn emit_buffs(
             }
         }
         for (recv_id, recv_wire) in recipients {
-            let instance = tracker.alloc_buff();
-            if let Some(m) =
-                packets::apply_buff(recv_wire, ctx.caster_wire, instance, def, b.duration)
-            {
-                batch.push(m);
-                let stat_undo = b.stat.map(|(stat, delta)| {
-                    let native_stat = profiles::to_native_stat(stat);
-                    batch.push(packets::attribute_delta(
-                        recv_wire,
-                        ctx.caster_wire,
-                        native_stat,
-                        delta,
-                    ));
-                    (recv_wire, native_stat, -delta)
-                });
+            let instance = def.and_then(|def| {
+                let instance = tracker.alloc_buff();
+                let applied =
+                    packets::apply_buff(recv_wire, ctx.caster_wire, instance, def, b.duration)?;
+                batch.push(applied);
+                Some(instance)
+            });
+            let stat_undo =
+                b.stat
+                    .filter(|_| def.is_none() || instance.is_some())
+                    .map(|(stat, delta)| {
+                        let native_stat = profiles::to_native_stat(stat);
+                        batch.push(packets::attribute_delta(
+                            recv_wire,
+                            ctx.caster_wire,
+                            native_stat,
+                            delta,
+                        ));
+                        (recv_wire, native_stat, -delta)
+                    });
+            if instance.is_some() || stat_undo.is_some() {
                 tracker.buffs.push(ActiveWireBuff {
                     target_id: recv_id,
                     target_wire: recv_wire,
@@ -948,7 +954,7 @@ fn apply_hit_effects(
             tracker.buffs.push(ActiveWireBuff {
                 target_id: ctx.victim_id,
                 target_wire: ctx.victim_wire,
-                instance,
+                instance: Some(instance),
                 expires_tick: ctx.tick + seconds_to_ticks(secs),
                 stat_undo: None,
             });
@@ -1307,6 +1313,30 @@ pub(super) fn on_cast(
         ));
     }
 
+    let observed_resets: &[AbilitySlot] =
+        match (halcyon_data::EntityTemplate::from_raw(actor.type_id), slot) {
+            (Some(halcyon_data::EntityTemplate::Caine), AbilitySlot::B) => {
+                &[AbilitySlot::A, AbilitySlot::C]
+            }
+            (Some(halcyon_data::EntityTemplate::Kinetic), AbilitySlot::B) => &[AbilitySlot::A],
+            _ => &[],
+        };
+    if !observed_resets.is_empty()
+        && let Some(cooldowns) = room.world.actor_cooldowns(source)
+    {
+        for &reset in observed_resets {
+            if cooldowns[sim_slot_idx(reset)] == tick {
+                let ability = ability_id_for_hero_slot(actor.type_id, data_slot(reset), new_form);
+                batch.push(packets::modify_cooldown(
+                    caster_wire,
+                    fnv1a_32(ability),
+                    0.,
+                    CooldownMode::Set,
+                ));
+            }
+        }
+    }
+
     if let Some(ammo) = ammo_now {
         tracker
             .last_ammo
@@ -1508,7 +1538,9 @@ pub(crate) fn on_combat_event(room: &mut Room, event: &Event) {
                 let mut keep_buffs = Vec::with_capacity(tracker.buffs.len());
                 for b in tracker.buffs.drain(..) {
                     if b.target_id == id {
-                        if let Some(m) = packets::end_buff(b.target_wire, b.instance, false) {
+                        if let Some(instance) = b.instance
+                            && let Some(m) = packets::end_buff(b.target_wire, instance, false)
+                        {
                             batch.push(m);
                         }
                         if let Some((actor, stat, delta)) = b.stat_undo {
@@ -1663,7 +1695,9 @@ pub(crate) fn end_of_tick(room: &mut Room) {
         for b in tracker.buffs.drain(..) {
             if b.expires_tick <= tick {
                 let batch = per_source_batches.entry(b.target_id).or_default();
-                if let Some(m) = packets::end_buff(b.target_wire, b.instance, true) {
+                if let Some(instance) = b.instance
+                    && let Some(m) = packets::end_buff(b.target_wire, instance, true)
+                {
                     batch.push(m);
                 }
                 if let Some((actor, stat, delta)) = b.stat_undo {

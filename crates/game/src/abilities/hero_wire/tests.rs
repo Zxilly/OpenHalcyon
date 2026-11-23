@@ -436,12 +436,22 @@ async fn all_57_playable_heroes_emit_authentic_typed_wire_packets_for_abc() {
                     "{hero_name} {slot:?} missing motion packet {expected_op:?}"
                 );
             }
-            if !slot_spec.buffs.is_empty() {
+            if slot_spec
+                .buffs
+                .iter()
+                .any(|buff| buff_kind_definition(buff.kind).is_some())
+            {
                 assert!(
                     caster_msgs.iter().any(|m| m.is(Opcode::ApplyBuffCompact)),
                     "{hero_name} {slot:?} missing ApplyBuffCompact"
                 );
             }
+            assert!(!caster_msgs.iter().any(|m| matches!(
+                m.fields(),
+                Ok(Fields::BuffApplication(buff))
+                    if [BuffDefinition::WeaponInfusion.as_raw(), BuffDefinition::CrystalInfusion.as_raw()]
+                        .contains(&buff.prefix.definition)
+            )), "{hero_name} {slot:?} used an item infusion as an ability buff");
             if slot_spec.has_charges {
                 assert!(
                     caster_msgs.iter().any(|m| {
@@ -1220,4 +1230,129 @@ async fn smoke_bomb_uses_native_buff_and_both_allied_cloak_rows() {
         msg.is(Opcode::CancelBuff)
             && matches!(msg.fields(), Ok(Fields::BuffAction { key: id, .. }) if id == instance)
     }));
+}
+#[tokio::test]
+async fn caine_and_kinetic_b_publish_actual_resets_without_infusion_or_attack_speed() {
+    use halcyon_data::EntityTemplate;
+    use halcyon_sim::Command;
+
+    for (template, reset_slots) in [
+        (EntityTemplate::Caine, &[AbilitySlot::A, AbilitySlot::C][..]),
+        (EntityTemplate::Kinetic, &[AbilitySlot::A][..]),
+    ] {
+        let (shared, mut caster, _, _) = setup_5v5_room_with_two_peers(template.as_raw(), 244, 243);
+        let mut room = shared.lock().unwrap();
+        let aim = CastTarget::Point(Position { x: 13., y: 0. });
+        for slot in ALL_SLOTS {
+            room.world.command(1, Command::Learn(slot)).unwrap();
+        }
+        for &slot in reset_slots {
+            room.world
+                .command(1, Command::Cast { slot, target: aim })
+                .unwrap();
+            for _ in 0..20 {
+                let events = room.world.step();
+                crate::abilities::publish(&mut room, &events);
+            }
+            assert!(
+                room.world
+                    .command(1, Command::Cast { slot, target: aim })
+                    .is_err()
+            );
+        }
+        let ammo = room.world.kit_ammo(1, AbilitySlot::A);
+        if template == EntityTemplate::Caine {
+            assert_eq!(ammo, 3);
+        }
+        drain_deliveries(&mut caster);
+
+        room.world
+            .command(
+                1,
+                Command::Cast {
+                    slot: AbilitySlot::B,
+                    target: aim,
+                },
+            )
+            .unwrap();
+        for _ in 0..12 {
+            let events = room.world.step();
+            crate::abilities::publish(&mut room, &events);
+        }
+        let records = drain_deliveries(&mut caster);
+        assert!(records.iter().any(|m| {
+            m.forced_move()
+                .is_some_and(|m| m.actor == 1500 && m.mode == ForcedMoveMode::Dash)
+        }));
+        assert!(!records.iter().any(|m| matches!(m.fields(), Ok(Fields::BuffApplication(buff)) if buff.prefix.definition == 283)));
+        assert!(!records.iter().any(|m| {
+            m.is(Opcode::ModifyActorAttribute)
+                && AttributeChange::read_exact_or_padded(&m.body)
+                    .is_ok_and(|a| a.actor == 1500 && a.index == NativeItemStat::AttackSpeed as u8)
+        }));
+        for &slot in reset_slots {
+            let key = fnv1a_32(ability_id_for_hero_slot(
+                template.as_raw(),
+                data_slot(slot),
+                0,
+            ));
+            assert!(records.iter().any(|m| m.is(Opcode::ModifyCooldown)
+                && ModifyCooldownBody::read_exact_or_padded(&m.body).is_ok_and(|cd| cd.owner
+                    == 1500
+                    && cd.key == key
+                    && cd.value == 0.
+                    && cd.cooldown_mode() == Some(CooldownMode::Set))));
+        }
+        if template == EntityTemplate::Caine {
+            assert_eq!(room.world.kit_ammo(1, AbilitySlot::A), 5);
+            assert!(records.iter().any(|m| {
+                m.is(Opcode::ModifyAbilityCharges)
+                    && ModifyAbilityChargesBody::read_exact_or_padded(&m.body)
+                        .is_ok_and(|c| c.owner == 1500 && c.ability_slot == 0 && c.operand == 5)
+            }));
+        }
+    }
+}
+
+#[tokio::test]
+async fn adagio_cast_weapon_attribute_expires_without_item_infusion_or_buff_timeout() {
+    use halcyon_data::EntityTemplate;
+    use halcyon_sim::Command;
+
+    let (shared, mut caster, _, _) =
+        setup_5v5_room_with_two_peers(EntityTemplate::Adagio.as_raw(), 242, 243);
+    let mut room = shared.lock().unwrap();
+    room.world
+        .command(1, Command::Learn(AbilitySlot::B))
+        .unwrap();
+    room.world
+        .command(
+            1,
+            Command::Cast {
+                slot: AbilitySlot::B,
+                target: CastTarget::SelfCast,
+            },
+        )
+        .unwrap();
+    for _ in 0..10 {
+        let events = room.world.step();
+        crate::abilities::publish(&mut room, &events);
+    }
+    let weapon_deltas = |records: &[Message]| {
+        records
+            .iter()
+            .filter(|m| m.is(Opcode::ModifyActorAttribute))
+            .filter_map(|m| AttributeChange::read_exact_or_padded(&m.body).ok())
+            .filter(|a| a.actor == 1500 && a.index == NativeItemStat::WeaponPower as u8)
+            .map(|a| a.value)
+            .collect::<Vec<_>>()
+    };
+    let cast = drain_deliveries(&mut caster);
+    assert_eq!(weapon_deltas(&cast), [35.]);
+    assert!(cast.iter().all(|m| !matches!(m.fields(), Ok(Fields::BuffApplication(buff)) if matches!(buff.prefix.definition, 283 | 284))));
+    room.world.tick += 6 * halcyon_sim::TICK_HZ;
+    end_of_tick(&mut room);
+    let expired = drain_deliveries(&mut caster);
+    assert_eq!(weapon_deltas(&expired), [-35.]);
+    assert!(!expired.iter().any(|m| m.is(Opcode::TimeoutBuff)));
 }

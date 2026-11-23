@@ -837,15 +837,12 @@ static PROFILES: [HeroAbilityProfile; 61] = [
             .zone(ZoneKind::ChannelZone, 3.5, 0.5, false)
             .hit(hit_cc(CcKind::Slow, 1.2, Some(FlyoutKind::Slowed)))
             .charges(),
-        SlotWireSpec::new("Ability__Caine__B", [18.0, 17.0, 16.0, 15.0, 12.0])
-            .motion(MotionKind::Dash, 3.9, 18.0, 0.0)
-            .buffs(&[buff_stat(
-                BuffTarget::SelfCaster,
-                BuffKind::AttackSpeed,
-                3.0,
-                StatModKind::AttackSpeed,
-                0.3,
-            )]),
+        SlotWireSpec::new("Ability__Caine__B", [18.0, 17.0, 16.0, 15.0, 12.0]).motion(
+            MotionKind::Dash,
+            3.9,
+            18.0,
+            0.0,
+        ),
         SlotWireSpec::new("Ability__Caine__C", cd3(20.0, 18.0, 16.0))
             .proj(DIR, 36.0, 10.0, 1.2)
             .hit(hit_cc(CcKind::MortalWound, 2.0, Some(FlyoutKind::Executed))),
@@ -939,9 +936,12 @@ static PROFILES: [HeroAbilityProfile; 61] = [
         SlotWireSpec::new("Ability__Kinetic__A", [3.0, 2.8, 2.6, 2.4, 2.0])
             .proj(DIR, 26.0, 11.0, 0.9)
             .hit(hit_cc(CcKind::Slow, 1.2, Some(FlyoutKind::Slowed))),
-        SlotWireSpec::new("Ability__Kinetic__B", [20.0, 18.0, 16.0, 14.0, 12.0])
-            .motion(MotionKind::Dash, 4.5, 20.0, 0.0)
-            .buffs(&[buff(BuffTarget::SelfCaster, BuffKind::EmpowerAttacks, 3.0)]),
+        SlotWireSpec::new("Ability__Kinetic__B", [20.0, 18.0, 16.0, 14.0, 12.0]).motion(
+            MotionKind::Dash,
+            4.5,
+            20.0,
+            0.0,
+        ),
         SlotWireSpec::new("Ability__Kinetic__C", cd3(80.0, 70.0, 60.0))
             .proj(DIR, 32.0, 20.0, 1.2)
             .channel(),
@@ -986,18 +986,12 @@ static PROFILES: [HeroAbilityProfile; 61] = [
             )]),
         SlotWireSpec::new("Ability__Miho__B", [12.0, 11.0, 10.0, 9.0, 5.0])
             .proj(PIERCE, 22.0, 9.0, 1.5)
-            .recast(
-                RecastWireSpec::new(3.0, 3)
-                    .cd_on_recast()
-                    .motion(MotionKind::Dash, 9.0, 26.0, 0.0)
-                    .buffs(&[buff_stat(
-                        BuffTarget::SelfCaster,
-                        BuffKind::AttackSpeed,
-                        3.0,
-                        StatModKind::AttackSpeed,
-                        0.3,
-                    )]),
-            ),
+            .recast(RecastWireSpec::new(3.0, 3).cd_on_recast().motion(
+                MotionKind::Dash,
+                9.0,
+                26.0,
+                0.0,
+            )),
         SlotWireSpec::new("Ability__Miho__C", cd3(90.0, 80.0, 70.0))
             .proj(PIERCE, 26.0, 25.0, 2.0)
             .hit(hit_cc(CcKind::Stun, 1.5, None)),
@@ -2014,13 +2008,6 @@ static PROFILES: [HeroAbilityProfile; 61] = [
             .hit(hit_cc(CcKind::Slow, 1.5, Some(FlyoutKind::Slowed))),
         SlotWireSpec::new("Ability__Rona__B", [14.0, 14.0, 14.0, 14.0, 12.0])
             .motion(MotionKind::Dash, 5.0, 22.0, 0.0)
-            .buffs(&[buff_stat(
-                BuffTarget::SelfCaster,
-                BuffKind::AttackSpeed,
-                3.0,
-                StatModKind::AttackSpeed,
-                0.4,
-            )])
             .recast(
                 RecastWireSpec::new(3.0, 4)
                     .zone(ZoneKind::GroundAoE, 3.0, 0.25, true)
