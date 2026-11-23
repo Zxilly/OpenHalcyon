@@ -977,6 +977,87 @@ async fn blitz_draft_0459_and_refresh_include_300s_timer_and_all_six_seats() {
 }
 
 #[tokio::test]
+async fn blitz_solo_ready_cannot_lock_a_hero_already_held_by_an_ally_bot() {
+    let data = halcyon_data::GameData::builtin();
+    let rooms = Rooms::new(
+        "127.0.0.1".parse().unwrap(),
+        "127.0.0.1".into(),
+        1,
+        Some(data.clone()),
+    );
+    let match_id = Uuid::new_v4();
+    let player = Uuid::new_v4();
+    rooms
+        .reserve(Reservation {
+            talent_levels: Vec::new(),
+            match_id,
+            players: vec![player],
+            teams: Vec::new(),
+            mode: "blitz_bots_solo".into(),
+            difficulty: Some(halcyon_data::BotDifficulty::VeryEasy),
+        })
+        .unwrap();
+    let shared = rooms.room(match_id).unwrap();
+    let mut room = shared.lock().unwrap();
+    let ally = (1..room.picks.len())
+        .find(|&index| room.world.entities[index].team == room.world.entities[0].team)
+        .unwrap();
+    room.world.select_hero(ally, "Baron", data).unwrap();
+    room.picks[ally].name = "Baron".into();
+    let (tx, _rx) = mpsc::channel(32);
+    room.attach(player, tx, watch::channel(false).0).unwrap();
+
+    let original = room.picks[0].name.clone();
+    let mut select = Vec::from(u32::from(EntityTemplate::Baron.as_raw()).to_be_bytes());
+    select.extend_from_slice(&0u16.to_be_bytes());
+    let rejected = room
+        .receive(0, 0, Message::known(crate::Opcode::DraftSelectHero, select))
+        .unwrap();
+    assert_eq!(room.phase, crate::RoomPhase::HeroSelect);
+    assert!(
+        rejected
+            .iter()
+            .any(|message| message.is(crate::Opcode::DraftRosterFull))
+    );
+    assert!(
+        !rejected
+            .iter()
+            .any(|message| message.is(crate::Opcode::DraftSelectHero))
+    );
+    assert_eq!(room.picks[0].name, original);
+
+    // A conflict can already exist when the initial default hero was assigned to a bot.
+    room.world.select_hero(0, "Baron", data).unwrap();
+    room.picks[0].name = "Baron".into();
+    let manual = room
+        .receive(0, 0, Message::known(crate::Opcode::DraftLockHero, []))
+        .unwrap();
+    assert_eq!(room.phase, crate::RoomPhase::HeroSelect);
+    assert!(
+        !manual
+            .iter()
+            .any(|message| message.is(crate::Opcode::DraftLockHero))
+    );
+
+    let locked = room
+        .receive(0, 0, Message::known(crate::Opcode::DraftReadyAccept, [0]))
+        .unwrap();
+    assert_eq!(room.phase, crate::RoomPhase::Loading);
+    assert_eq!(room.picks[ally].name, "Baron");
+    assert_ne!(room.picks[0].name, "Baron");
+    assert!(room.picks[0].locked);
+    assert_ne!(
+        room.world.entities[0].type_id,
+        EntityTemplate::Baron.as_raw()
+    );
+    assert!(
+        locked
+            .iter()
+            .any(|message| message.is(crate::Opcode::DraftRosterFull))
+    );
+}
+
+#[tokio::test]
 async fn round3_cff0_skins_zero_non_hero_03f3_and_shopkeeper_buffs_across_ticks() {
     let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 8, None);
     for (queue, expected_jungle_shop, expected_store_operand) in [

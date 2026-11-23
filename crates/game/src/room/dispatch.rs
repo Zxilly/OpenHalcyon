@@ -646,8 +646,46 @@ impl Room {
         }
     }
 
+    fn blitz_solo_ally_pick_taken(&self, seat: usize, hero: &str) -> bool {
+        self.known_queue == Some(KnownQueue::BlitzBotsSolo)
+            && self.data.is_some()
+            && self
+                .picks
+                .iter()
+                .enumerate()
+                .skip(self.players.len())
+                .any(|(i, pick)| {
+                    pick.locked
+                        && pick.name == hero
+                        && self.world.entities[i].team == self.world.entities[seat].team
+                })
+    }
+
     fn handle_hero_lock(&mut self, i: usize, m: Message, out: &mut Batch) {
         let op = m.opcode;
+        if !self.seats[i].locked && self.blitz_solo_ally_pick_taken(i, &self.picks[i].name) {
+            // ReadyAccept may arrive with a default selection that an ally bot already holds.
+            // Preserve the bot roster shown in draft and choose an available starting hero.
+            let Some(data) = self
+                .data
+                .as_ref()
+                .filter(|_| op == wire_opcode::DraftReadyAccept)
+            else {
+                out.push(self.roster_update(Some(i)));
+                return;
+            };
+            let fallback = std::iter::once("Ringo")
+                .chain(data.hero_names.iter().map(String::as_str))
+                .find(|name| !self.blitz_solo_ally_pick_taken(i, name))
+                .map(str::to_owned);
+            let Some(name) = fallback.filter(|name| self.world.select_hero(i, name, data).is_ok())
+            else {
+                out.push(self.roster_update(Some(i)));
+                return;
+            };
+            self.picks[i].skin = self.validated_skin(&name, 0);
+            self.picks[i].name = name;
+        }
         out.push(m);
         if !self.seats[i].locked {
             self.seats[i].locked = true;
@@ -691,6 +729,10 @@ impl Room {
     ) {
         let name = draft_5v5::hero_name_for_template(self.data.as_deref(), template);
         if let Some(name) = name {
+            if self.blitz_solo_ally_pick_taken(i, &name) {
+                out.push(self.roster_update(Some(i)));
+                return;
+            }
             let valid = if let Some(d) = &self.data {
                 self.world.select_hero(i, &name, d).is_ok()
             } else {
