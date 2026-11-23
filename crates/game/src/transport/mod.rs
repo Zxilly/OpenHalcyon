@@ -179,6 +179,71 @@ pub(super) async fn close_clients<T: Send + 'static>(tasks: &mut JoinSet<T>, com
 }
 
 struct Connected(Shared, usize, usize, u64);
+#[derive(Debug, PartialEq, Eq)]
+enum StreamExit {
+    PeerEof,
+    ReadFailure,
+    WriteDrained,
+    WriteFailure,
+    Backpressure,
+    PeerWatchClosed,
+    RoomStopped,
+    FinalWriteDrained,
+    FinalWriteFailure,
+}
+
+impl StreamExit {
+    fn read(result: &io::Result<()>) -> Self {
+        match result {
+            Ok(()) => Self::PeerEof,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Self::Backpressure,
+            Err(_) => Self::ReadFailure,
+        }
+    }
+
+    fn slow_watch(changed: bool) -> Self {
+        if changed {
+            Self::Backpressure
+        } else {
+            Self::PeerWatchClosed
+        }
+    }
+
+    fn write(result: &io::Result<()>, final_flush: bool) -> Self {
+        match (result.is_ok(), final_flush) {
+            (true, false) => Self::WriteDrained,
+            (false, false) => Self::WriteFailure,
+            (true, true) => Self::FinalWriteDrained,
+            (false, true) => Self::FinalWriteFailure,
+        }
+    }
+}
+
+impl Connected {
+    fn finish(&self, reason: StreamExit, result: io::Result<()>) -> io::Result<()> {
+        const TARGET: &str = "openhalcyon::game_stream";
+        if tracing::enabled!(target: TARGET, tracing::Level::DEBUG) {
+            let room = self.0.lock().unwrap();
+            tracing::debug!(
+                target: TARGET,
+                room = %room.id,
+                seat = self.1,
+                channel = self.2,
+                generation = self.3,
+                current_generation = room.seats[self.1].peers[self.2]
+                    .as_ref()
+                    .is_some_and(|peer| peer.generation == self.3),
+                phase = ?room.phase,
+                tick = room.world.tick,
+                ?reason,
+                error_kind = ?result.as_ref().err().map(io::Error::kind),
+                "authenticated game stream ended"
+            );
+        }
+        result
+    }
+}
+
 impl Drop for Connected {
     fn drop(&mut self) {
         self.0.lock().unwrap().detach(self.1, self.2, self.3);
@@ -254,7 +319,7 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
     .then(|| manager.0.replay_directory.lock().unwrap().clone())
     .flatten();
     let mut recording = None;
-    let _connected = Connected(room.clone(), seat, ch, generation);
+    let connected = Connected(room.clone(), seat, ch, generation);
     let (mut rd, mut wr) = sock.into_split();
     let write_loop = async {
         let mut next = Some(Delivery::Private(initial));
@@ -509,7 +574,7 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
             };
             if !out.is_empty() {
                 tx.try_send(Delivery::Private(out))
-                    .map_err(|_| bad("output queue full"))?;
+                    .map_err(|_| io::Error::new(io::ErrorKind::WouldBlock, "output queue full"))?;
             }
         }
     };
@@ -517,15 +582,19 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
     // Stop reading on normal completion so a late input/EOF cannot cancel a partial write.
     tokio::select! {
         biased;
-        _=slow.changed()=>return Err(bad("output queue full")),
+        changed=slow.changed()=>return connected.finish(StreamExit::slow_watch(changed.is_ok()), Err(bad("output queue full"))),
         _=handshake_stop.wait_for(|done|*done)=>{},
-        r=&mut write_loop=>return r,
-        r=read_loop=>return r,
+        result=&mut write_loop=>return connected.finish(StreamExit::write(&result, false), result),
+        result=read_loop=>return connected.finish(StreamExit::read(&result), result),
     }
     if !allows_final_flush(room.lock().unwrap().reason) {
-        return Ok(());
+        return connected.finish(StreamExit::RoomStopped, Ok(()));
     }
-    tokio::select! {biased; _=slow.changed()=>Err(bad("output queue full")),r=&mut write_loop=>r}
+    tokio::select! {
+        biased;
+        changed=slow.changed()=>connected.finish(StreamExit::slow_watch(changed.is_ok()), Err(bad("output queue full"))),
+        result=&mut write_loop=>connected.finish(StreamExit::write(&result, true), result),
+    }
 }
 fn kick(player: Uuid) -> Message {
     let mut uuid = Uuid::encode_buffer();

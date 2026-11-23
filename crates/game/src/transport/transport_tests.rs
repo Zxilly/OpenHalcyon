@@ -3,7 +3,7 @@ use crate::{Peer, Room};
 use halcyon_sim::{Event, Position};
 use halcyon_sim::{ItemEvent, LifecycleEvent, ProgressionEvent};
 use halcyon_types::{MatchHost, Reservation};
-use std::sync::atomic::AtomicBool;
+use std::sync::{Mutex, atomic::AtomicBool};
 use tokio::io::AsyncReadExt;
 
 async fn identified(addr: &str, identity: Uuid, cipher: &MatchCipher) -> TcpStream {
@@ -42,6 +42,80 @@ async fn final_frames(mut stream: TcpStream, cipher: &MatchCipher) -> Vec<Messag
         received.push(cipher.decode(&body).unwrap());
     }
     received
+}
+
+#[tokio::test]
+async fn authenticated_peer_eof_records_a_reason_without_client_identity() {
+    use tracing::{
+        Event as TraceEvent, Metadata, Subscriber,
+        field::{Field, Visit},
+        span::{Attributes, Id, Record},
+    };
+
+    struct Capture(Arc<Mutex<Vec<(String, bool)>>>);
+    #[derive(Default)]
+    struct FieldsSeen {
+        reason: String,
+        client_identity: bool,
+    }
+    impl Visit for FieldsSeen {
+        fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+            if field.name() == "reason" {
+                self.reason = format!("{value:?}");
+            }
+            if matches!(field.name(), "player" | "player_id" | "peer" | "error") {
+                self.client_identity = true;
+            }
+        }
+    }
+    impl Subscriber for Capture {
+        fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+            metadata.target() == "openhalcyon::game_stream"
+        }
+        fn new_span(&self, _: &Attributes<'_>) -> Id {
+            Id::from_u64(1)
+        }
+        fn record(&self, _: &Id, _: &Record<'_>) {}
+        fn record_follows_from(&self, _: &Id, _: &Id) {}
+        fn event(&self, event: &TraceEvent<'_>) {
+            let mut fields = FieldsSeen::default();
+            event.record(&mut fields);
+            self.0
+                .lock()
+                .unwrap()
+                .push((fields.reason, fields.client_identity));
+        }
+        fn enter(&self, _: &Id) {}
+        fn exit(&self, _: &Id) {}
+    }
+
+    let reasons = Arc::new(Mutex::new(Vec::new()));
+    let dispatch = tracing::Dispatch::new(Capture(reasons.clone()));
+    let _capturing = tracing::dispatcher::set_default(&dispatch);
+    let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
+    let id = Uuid::new_v4();
+    let player = Uuid::new_v4();
+    let hosted = rooms
+        .reserve(Reservation {
+            talent_levels: Vec::new(),
+            match_id: id,
+            players: vec![player],
+            teams: Vec::new(),
+            mode: "blitz_bots_solo".into(),
+            difficulty: None,
+        })
+        .unwrap();
+    let cipher = MatchCipher::new(&id.to_string());
+    let mut client = identified(&hosted.address, player, &cipher).await;
+    client.shutdown().await.unwrap();
+    timeout(Duration::from_secs(2), async {
+        while reasons.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(*reasons.lock().unwrap(), [("PeerEof".into(), false)]);
 }
 
 #[tokio::test]
