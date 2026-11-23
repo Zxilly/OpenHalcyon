@@ -2267,7 +2267,7 @@ static RONA_VARIANTS: &[AbilityVariantSpec] = &[variant(
 pub(super) static RONA: HeroKitSpec = HeroKitSpec::new(
     T::Rona,
     HeroicPerkSpec::new("Perk__Rona")
-        .with_cleave(2.0, 0.5)
+        .with_aa_mult(0.9)
         .on_attack(rona_perk_attack)
         .on_damaged(rona_perk_damaged),
     slot(T::Rona, S::A, CastTargeting::Directional)

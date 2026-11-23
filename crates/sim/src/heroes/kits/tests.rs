@@ -3182,3 +3182,58 @@ fn kinetic_dash_charges_one_plasma_driver_and_survives_an_ordinary_attack() {
     assert!((charged - normal * 1.30).abs() < 0.001);
     assert_eq!(world.kit_mark_stacks(kinetic, marks::CHARGED_KINETIC), 0);
 }
+
+#[test]
+fn rona_basic_hits_one_target_and_builds_bloodrage() {
+    let data = GameData::builtin();
+    for aral in [true, false] {
+        let mut world = World::from_data(260, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.enable_builtin_hero_kits();
+        if aral {
+            world.use_aral_lane().unwrap();
+        } else {
+            world.use_blitz().unwrap();
+        }
+        world.select_hero(0, "Hero016", data).unwrap();
+        if !aral {
+            world.tick = crate::map_blitz::BLITZ_PREP_TICKS;
+        }
+        let source = world.entities[0].id;
+        world.entities[0].bot = false;
+        world.entities.set_position(0, Position { x: 24., y: 0. });
+        let primary = world.spawn(1, Kind::Minion, 1, Position { x: 25., y: 0. }, false);
+        let adjacent = world.spawn(1, Kind::Minion, 1, Position { x: 25., y: 1. }, false);
+        let primary_idx = world.index(primary).unwrap();
+        let adjacent_idx = world.index(adjacent).unwrap();
+        world.entities[primary_idx].stats.armor = 0.0;
+        world.entities[primary_idx].stats.weapon = 0.0;
+        world.entities[adjacent_idx].stats.weapon = 0.0;
+        let expected = world.entities[0].weapon_power() * 0.9;
+        let primary_hp = world.entities.hp(primary_idx);
+        let adjacent_hp = world.entities.hp(adjacent_idx);
+        assert!(world.entities[0].inventory.is_empty());
+        assert_eq!(world.kit_resource_value(0), 0.0);
+
+        world.command(source, Command::Attack(primary)).unwrap();
+        let events = step_ticks(&mut world, 10);
+        assert!(events.iter().any(|event| matches!(
+            event,
+            Event::Combat(CombatEvent::Damage { source: actor, target, amount, .. })
+                if *actor == source && *target == primary && (*amount - expected).abs() < 0.001
+        )));
+        assert!(!events.iter().any(|event| matches!(
+            event,
+            Event::Combat(CombatEvent::Damage { source: actor, target, .. })
+                if *actor == source && *target == adjacent
+        )));
+        assert!(world.entities.hp(primary_idx) < primary_hp);
+        assert_eq!(world.entities.hp(adjacent_idx), adjacent_hp);
+        assert!(!events.iter().any(|event| matches!(
+            event, Event::Combat(CombatEvent::Damage { target, amount, .. })
+                 if *target == source && *amount > 0.
+        )));
+        assert!(world.kit_resource_value(0) > 0.0);
+    }
+}
