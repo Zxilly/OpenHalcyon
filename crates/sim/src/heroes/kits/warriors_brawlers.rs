@@ -1118,12 +1118,35 @@ pub(super) static GRUMPJAW: HeroKitSpec = HeroKitSpec::new(
 // ============================================================================
 
 fn joule_on_take_damage(
-    _ctx: &mut HeroKitContext<'_, '_>,
-    _src: Option<usize>,
-    _dmg: f32,
+    ctx: &mut HeroKitContext<'_, '_>,
+    source: Option<usize>,
+    _damage: f32,
     _school: DamageSchool,
 ) -> f32 {
-    0.75
+    const LEGACY_MULTIPLIER: f32 = 0.75;
+    let (Some(source), Some(heading)) =
+        (source, ctx.room.entities.status(ctx.caster).motion_heading)
+    else {
+        return LEGACY_MULTIPLIER;
+    };
+    let origin = ctx.caster_pos();
+    let attacker = ctx.room.entities.position(source);
+    let distance = origin.dist(attacker);
+    if distance <= f32::EPSILON {
+        return LEGACY_MULTIPLIER;
+    }
+    let forward = ((attacker.x - origin.x) * heading.cos()
+        + (attacker.y - origin.y) * heading.sin())
+        / distance;
+    // The panel confirms front and directly lateral coverage. The boundary between
+    // rear-side hits and a directly rear hit is not established.
+    if forward >= -f32::EPSILON {
+        0.70
+    } else if forward <= -1.0 + f32::EPSILON {
+        1.0
+    } else {
+        LEGACY_MULTIPLIER
+    }
 }
 
 fn joule_a_cast(

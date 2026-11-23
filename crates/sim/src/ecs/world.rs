@@ -1474,6 +1474,8 @@ impl Room<'_> {
             }
             if e.type_id == EntityTemplate::Reim.as_raw()
                 || (e.type_id == EntityTemplate::Lyra.as_raw() && has_bulwark_5)
+                || (e.type_id == EntityTemplate::Joule.as_raw()
+                    && state.abilities.hero_kits.is_some())
             {
                 status.motion_heading = Some((pos.y - old_pos.y).atan2(pos.x - old_pos.x));
             }
@@ -2046,6 +2048,13 @@ impl Room<'_> {
                         continue;
                     }
                     if e_clock.winding.is_none() {
+                        if e.type_id == EntityTemplate::Joule.as_raw()
+                            && self.hero_kit_enabled()
+                            && t_pos != e_pos
+                        {
+                            self.entities.status_mut(i).motion_heading =
+                                Some((t_pos.y - e_pos.y).atan2(t_pos.x - e_pos.x));
+                        }
                         self.entities.combat_clock_mut(i).winding = Some((self.tick + 3, id));
                         continue;
                     }

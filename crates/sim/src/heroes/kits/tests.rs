@@ -69,6 +69,57 @@ fn prepare_hero_matchup(spec: &HeroKitSpec, seed: u64) -> (World, u32, u32, u32)
 }
 
 #[test]
+fn joule_heavy_plating_follows_walk_and_basic_attack_facing() {
+    let spec = kit_spec_by_hero_id("Joule").unwrap();
+    let (mut world, joule, _, enemy) = prepare_hero_matchup(spec, 156);
+    let enemy_index = world.index(enemy).unwrap();
+    world.entities[0].bot = false;
+    world.entities[enemy_index].bot = false;
+    world.entities[0].stats.range = 2.;
+    world
+        .command(joule, Command::MoveTo(Position { x: 25., y: 0. }))
+        .unwrap();
+    world.step();
+    world.command(joule, Command::Stop).unwrap();
+    let origin = world.entities.position(0);
+    assert!(origin.x > 24.);
+    let front = Position {
+        x: origin.x + 1.,
+        y: origin.y,
+    };
+    let side = Position {
+        x: origin.x,
+        y: origin.y + 1.,
+    };
+    let rear = Position {
+        x: origin.x - 1.,
+        y: origin.y,
+    };
+    let rear_side = Position {
+        x: origin.x - 1.,
+        y: origin.y + 1.,
+    };
+    let hit_from = |world: &mut World, point, school, expected: f32| {
+        world.entities.set_position(enemy_index, point);
+        let before = world.entities.hp(0);
+        let mut events = Vec::new();
+        world.hurt(enemy, 1, 0, 100., school, &mut events);
+        assert!((before - world.entities.hp(0) - expected).abs() < 0.001);
+    };
+    use crate::DamageSchool::{Crystal, True, Weapon};
+    hit_from(&mut world, front, Weapon, 70.);
+    hit_from(&mut world, side, Crystal, 70.);
+    hit_from(&mut world, rear_side, Weapon, 75.);
+    hit_from(&mut world, origin, True, 75.);
+    hit_from(&mut world, rear, Weapon, 100.);
+    world.command(joule, Command::Attack(enemy)).unwrap();
+    world.step();
+    world.command(joule, Command::Stop).unwrap();
+    hit_from(&mut world, rear, Weapon, 70.);
+    hit_from(&mut world, front, Weapon, 100.);
+}
+
+#[test]
 fn baron_rocket_launcher_uses_distinct_primary_and_splash_weapon_ratios() {
     let data = GameData::builtin();
     let mut world = World::from_data(77, 6, data).unwrap();
