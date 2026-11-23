@@ -26,8 +26,15 @@ pub(crate) struct Grants(Mutex<GrantIndex>);
 #[derive(Default)]
 struct GrantIndex {
     sessions: HashMap<String, Uuid>,
-    grants: HashMap<Uuid, (String, u64)>,
+    grants: HashMap<Uuid, Grant>,
     deadlines: BinaryHeap<Reverse<(u64, Uuid)>>,
+}
+
+#[derive(Clone)]
+struct Grant {
+    session: String,
+    player: Uuid,
+    expires: u64,
 }
 
 impl GrantIndex {
@@ -37,44 +44,49 @@ impl GrantIndex {
                 break;
             }
             self.deadlines.pop();
-            if let Some((_, expires)) = self.grants.get(&id)
-                && *expires > current
+            if let Some(grant) = self.grants.get(&id)
+                && grant.expires > current
             {
                 // Each capability occupies exactly one timer entry even when renewed.
-                self.deadlines.push(Reverse((*expires, id)));
-            } else if let Some((key, _)) = self.grants.remove(&id) {
-                self.sessions.remove(&key);
+                self.deadlines.push(Reverse((grant.expires, id)));
+            } else if let Some(grant) = self.grants.remove(&id) {
+                self.sessions.remove(&grant.session);
             }
         }
     }
 }
 impl Grants {
-    pub fn issue(&self, session: &str) -> Result<Uuid, Error> {
+    pub fn issue(&self, session: &str, player: Uuid) -> Result<Uuid, Error> {
         let mut grants = self.0.lock().map_err(|_| Error::Internal)?;
         let current = now();
         grants.expire(current);
         if let Some(id) = grants.sessions.get(session).copied()
-            && let Some((_, expiry)) = grants.grants.get_mut(&id)
+            && let Some(grant) = grants.grants.get_mut(&id)
         {
-            *expiry = current + 86400;
+            grant.expires = current + 86400;
             return Ok(id);
         }
         let id = Uuid::new_v4();
         grants.sessions.insert(session.to_owned(), id);
-        grants
-            .grants
-            .insert(id, (session.to_owned(), current + 86400));
+        grants.grants.insert(
+            id,
+            Grant {
+                session: session.to_owned(),
+                player,
+                expires: current + 86400,
+            },
+        );
         grants.deadlines.push(Reverse((current + 86400, id)));
         Ok(id)
     }
-    fn resolve(&self, id: Uuid) -> Option<String> {
+    fn resolve(&self, id: Uuid) -> Option<Grant> {
         self.0
             .lock()
             .ok()?
             .grants
             .get(&id)
-            .filter(|(_, expires)| *expires > now())
-            .map(|(session, _)| session.clone())
+            .filter(|grant| grant.expires > now())
+            .cloned()
     }
 }
 
@@ -183,12 +195,12 @@ fn serialize_party_marker<S: serde::Serializer>(
 
 async fn update(
     s: &Platform,
-    key: &str,
+    grant: &Grant,
     old: Position,
 ) -> Result<(Position, Notification), StatusCode> {
     let event = s
         .app
-        .next_notification(key, old.after, old.initial)
+        .next_notification(&grant.session, old.after, old.initial)
         .await
         .map_err(platform_status)?;
     if event.is_none() && !old.initial {
@@ -221,9 +233,16 @@ async fn update(
     } else if let Some(notice) = kind.and_then(|raw| raw.parse::<PartyNotice>().ok()) {
         NotificationText::Party(PartyNotification { code: 0, notice })
     } else {
-        let profile = s.app.profile(key).await.map_err(platform_status)?;
+        // The cursor read may wait for an event. Only serialize projection,
+        // after the event has arrived, with queue RPCs for this player.
+        let _turn = s.queue_order.lock(grant.player).await;
+        let profile = s
+            .app
+            .profile(&grant.session)
+            .await
+            .map_err(platform_status)?;
         let mut state = s
-            .projected_state(key, &profile)
+            .projected_state(&grant.session, &profile)
             .await
             .map_err(platform_status)?;
         state.version = tag;
@@ -270,10 +289,10 @@ async fn poll(
     Path(id): Path<Uuid>,
     Query(cursor): Query<Cursor>,
 ) -> Result<impl IntoResponse, StatusCode> {
-    let key = s.grants.resolve(id).ok_or(StatusCode::UNAUTHORIZED)?;
+    let grant = s.grants.resolve(id).ok_or(StatusCode::UNAUTHORIZED)?;
     Ok((
         [(header::CACHE_CONTROL, "no-store")],
-        CompactJson(update(&s, &key, cursor.position()?).await?.1),
+        CompactJson(update(&s, &grant, cursor.position()?).await?.1),
     ))
 }
 
@@ -298,14 +317,17 @@ async fn socket(
                 .into_response());
         }
     };
-    let key = s.grants.resolve(id).ok_or(StatusCode::UNAUTHORIZED)?;
+    let grant = s.grants.resolve(id).ok_or(StatusCode::UNAUTHORIZED)?;
     let after = cursor.position()?;
-    s.app.profile(&key).await.map_err(platform_status)?;
+    s.app
+        .profile(&grant.session)
+        .await
+        .map_err(platform_status)?;
     Ok(ws.max_message_size(4096).on_upgrade(move |mut socket| async move {
         let mut cursor=after;
         loop {
             tokio::select!{
-                res=update(&s,&key,cursor)=>{
+                res=update(&s,&grant,cursor)=>{
                     let Ok((seq,v))=res else {break};
                     let Ok(payload) = serde_json::to_string(&v) else {break};
                     if !send(&mut socket,Message::Text(payload.into())).await {break}
@@ -333,7 +355,11 @@ async fn chat(
     Path(id): Path<Uuid>,
     ws: WebSocketUpgrade,
 ) -> Result<Response, StatusCode> {
-    let key = s.grants.resolve(id).ok_or(StatusCode::UNAUTHORIZED)?;
+    let key = s
+        .grants
+        .resolve(id)
+        .ok_or(StatusCode::UNAUTHORIZED)?
+        .session;
     s.app.profile(&key).await.map_err(platform_status)?;
     Ok(ws.max_message_size(4096).on_upgrade(move |mut sock|async move{
         let mut cursor=0;

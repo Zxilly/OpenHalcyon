@@ -101,6 +101,7 @@ pub struct Platform {
     pub(crate) xmpp: social::xmpp::Chat,
     pub(crate) sites: match_flow::ping::Sites,
     pub(crate) versions: Mutex<HashMap<Uuid, (Uuid, u64)>>,
+    pub(crate) queue_order: rpc::queue_order::QueueOrder,
     pub(crate) meta: Meta,
     pub(crate) provider: Option<auth::provider::Verifier>,
     pub(crate) community: halcyon_community::Community,
@@ -282,6 +283,101 @@ mod rate_limit_tests {
     }
 
     #[tokio::test]
+    async fn post_match_acknowledgement_precedes_waiting_update_and_requeue() {
+        use std::{future::Future, pin::pin, task::Context};
+
+        #[derive(Serialize)]
+        struct Lobby {
+            lobby: &'static str,
+            difficulty: &'static str,
+        }
+        #[derive(Serialize)]
+        struct ResultBody {
+            winner: u8,
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let platform = test_platform(dir.path());
+        let guest = platform.app.create_guest("CeA".into()).await.unwrap();
+        let token = platform
+            .tokens
+            .sign(guest.player_id, &guest.session_token, Scope::Session)
+            .unwrap();
+        let invoke = |method: RpcMethod, body: Vec<u8>| {
+            let request = rpc::dispatch::rpc(
+                axum::extract::State(platform.clone()),
+                axum::extract::Path(method.as_str().to_owned()),
+                body.into(),
+            );
+            async move { serde_json::to_value(request.await.0).unwrap() }
+        };
+        let token_body = |method: RpcMethod| {
+            serde_json::to_vec(&RpcCallBody {
+                method: method.as_str(),
+                params: (&token,),
+            })
+            .unwrap()
+        };
+        let join = || {
+            let method = RpcMethod::JoinLobby;
+            invoke(
+                method,
+                serde_json::to_vec(&RpcCallBody {
+                    method: method.as_str(),
+                    params: (
+                        &token,
+                        Lobby {
+                            lobby: "blitz_bots_solo",
+                            difficulty: "very_easy",
+                        },
+                        "147219",
+                    ),
+                })
+                .unwrap(),
+            )
+        };
+        let poll = || invoke(RpcMethod::Update, token_body(RpcMethod::Update));
+        assert_eq!(join().await["code"], 0);
+        assert_eq!(poll().await["returnValue"]["state"], "match_pending");
+        let playing = poll().await["returnValue"].clone();
+        let previous = playing["matchId"].as_str().unwrap();
+        platform
+            .app
+            .finish_match(
+                previous.parse().unwrap(),
+                serde_json::to_value(ResultBody { winner: 0 }).unwrap(),
+            )
+            .unwrap();
+        let old = poll().await["returnValue"].clone();
+        assert_eq!(old["state"], "post_match");
+
+        // Queue requests at the first snapshot-read boundary in actual arrival order.
+        // Holding the lane makes the overlap deterministic without sleeping.
+        let lane = platform.queue_order.lock(guest.player_id).await;
+        let exit_method = RpcMethod::NotifyExitPostMatch;
+        let mut acknowledgement = pin!(invoke(exit_method, token_body(exit_method)));
+        let mut update = pin!(poll());
+        let mut requeue = pin!(join());
+        let mut context = Context::from_waker(std::task::Waker::noop());
+        assert!(acknowledgement.as_mut().poll(&mut context).is_pending());
+        assert!(update.as_mut().poll(&mut context).is_pending());
+        assert!(requeue.as_mut().poll(&mut context).is_pending());
+        drop(lane);
+        let (acknowledgement, update, requeue) = tokio::join!(acknowledgement, update, requeue);
+        assert_eq!(acknowledgement["returnValue"]["success"], true);
+        let menus = &update["returnValue"];
+        assert_eq!(menus["state"], "menus");
+        assert_eq!(menus["lastVersion"], old["version"]);
+        assert_eq!(requeue["code"], 0);
+        let offer = poll().await["returnValue"].clone();
+        assert_eq!(offer["state"], "match_pending");
+        assert_eq!(offer["lastVersion"], menus["version"]);
+        let current = poll().await["returnValue"].clone();
+        assert_eq!(current["state"], "playing");
+        assert_ne!(current["matchId"].as_str(), Some(previous));
+    }
+
+    #[tokio::test]
     async fn configure_rate_limit_applies_to_bootstrap_rpc_and_ws_chat_handshakes() {
         let dir = tempfile::tempdir().unwrap();
         let mut platform = test_platform(dir.path());
@@ -415,7 +511,10 @@ mod rate_limit_tests {
 
         // 3. Notifications / chat WS handshake throttling (ws_burst = 1).
         let notify = platform.notifications();
-        let grant = platform.grants.issue(&guest_a.session_token).unwrap();
+        let grant = platform
+            .grants
+            .issue(&guest_a.session_token, guest_a.player_id)
+            .unwrap();
         let ws_chat_req = |grant: Uuid, ip: SocketAddr| {
             let mut req = Request::get(format!("/chat/{grant}"))
                 .header(header::UPGRADE, "websocket")

@@ -91,6 +91,7 @@ pub(crate) fn create_platform(
         xmpp: Default::default(),
         sites: Default::default(),
         versions: Default::default(),
+        queue_order: Default::default(),
         community,
         meta,
         provider: None,
@@ -185,9 +186,10 @@ pub(crate) async fn rpc(
 ) -> CompactJson<RpcResponse> {
     let rpc_method = RpcMethod::from_wire(&method);
     let diagnostic = queue_diagnostic::begin(rpc_method);
+    let mut turn = None;
     let result = match serde_json::from_slice::<Request>(&body) {
         Ok(request) if request.method == method => {
-            dispatch(&s, rpc_method, &request.params, diagnostic).await
+            dispatch(&s, rpc_method, &request.params, diagnostic, &mut turn).await
         }
         _ => Err(Error::Invalid),
     };
@@ -258,11 +260,12 @@ fn local_credentials(params: &[Value]) -> Result<(&str, String), Error> {
     }
 }
 
-async fn dispatch(
-    s: &Platform,
+async fn dispatch<'a>(
+    s: &'a Platform,
     m: RpcMethod,
     params: &[Value],
     diagnostic: Option<u64>,
+    turn: &mut Option<tokio::sync::MutexGuard<'a, ()>>,
 ) -> Result<(String, Value), Error> {
     if m == RpcMethod::CreateGuestPlayer {
         if params.len() != 13 || arg(params, 0)? != "kindred" || arg(params, 8)? != "147219" {
@@ -277,6 +280,7 @@ async fn dispatch(
     if m == RpcMethod::Authenticate && params.first().is_some_and(Value::is_object) {
         let (name, password) = local_credentials(params)?;
         let guest = s.app.login_account(name, password).await?;
+        *turn = Some(s.queue_order.lock(guest.player_id).await);
         let profile = s.app.profile(&guest.session_token).await?;
         s.community
             .observe_player(profile.player_id, profile.name.clone(), true)
@@ -302,14 +306,33 @@ async fn dispatch(
         let guest = s.app.resume_guest(claims.credential).await?;
         return s.guest_response(guest, Some(token));
     }
-    let session = match s.tokens.verify(token, Scope::Session) {
-        Ok(claims) => claims.credential,
+    let (session, player) = match s.tokens.verify(token, Scope::Session) {
+        Ok(claims) => (claims.credential, claims.player_id),
         Err(_) if m == RpcMethod::StartSessionForPlayer || m == RpcMethod::Authenticate => {
             let resume = s.tokens.verify(token, Scope::Guest)?;
-            s.app.resume_guest(resume.credential).await?.session_token
+            let guest = s.app.resume_guest(resume.credential).await?;
+            (guest.session_token, guest.player_id)
         }
         Err(err) => return Err(err),
     };
+    // A parallel Update must read through the same ordering boundary as the
+    // acknowledgement. Otherwise it can mint a fresh version for an old result.
+    if matches!(
+        m,
+        RpcMethod::Update
+            | RpcMethod::NotifyExitPostMatch
+            | RpcMethod::JoinLobby
+            | RpcMethod::ExitLobby
+            | RpcMethod::QueryPendingMatch
+            | RpcMethod::AcceptMatch
+            | RpcMethod::RejectMatch
+            | RpcMethod::StartSessionForPlayer
+            | RpcMethod::Authenticate
+            | RpcMethod::EndSession
+    ) {
+        // Keep this through response construction in the caller.
+        *turn = Some(s.queue_order.lock(player).await);
+    }
     let profile = s.app.profile(&session).await?;
     if let Some(request) = diagnostic {
         queue_diagnostic::profile_read(request, &profile);
@@ -705,7 +728,7 @@ impl Platform {
         } else {
             None
         };
-        let grant = self.grants.issue(session)?;
+        let grant = self.grants.issue(session, p.player_id)?;
         let origin = &self.config.notify_authority;
         let json_chat = format!("ws://{origin}/chat/{grant}");
         let xmpp = self.xmpp.fields(session, p)?;
