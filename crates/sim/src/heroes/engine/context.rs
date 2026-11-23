@@ -2812,18 +2812,26 @@ impl Room<'_> {
                 }
             }
             if spec.perk.basic_cleave_radius > 0.0 && spec.perk.basic_cleave_fraction > 0.0 {
+                let origin = ctx.room.entities.position(attacker);
                 let center = ctx.room.entities.position(target_idx);
+                let direction_x = center.x - origin.x;
+                let direction_y = center.y - origin.y;
                 let cleave_dmg = base_damage * spec.perk.basic_cleave_fraction;
                 let nearby = ctx.enemies_in_radius(center, spec.perk.basic_cleave_radius, false);
-                for oj in nearby {
-                    if oj != target_idx {
-                        let m = if ctx.room.entities[oj].kind == Kind::Hero {
-                            1.0
-                        } else {
-                            0.5
-                        };
-                        ctx.deal_damage(oj, cleave_dmg * m, DamageSchool::Weapon, 0.0, false);
+                for oj in nearby.into_iter().filter(|&index| index != target_idx) {
+                    let position = ctx.room.entities.position(oj);
+                    let along_attack = (position.x - origin.x) * direction_x
+                        + (position.y - origin.y) * direction_y;
+                    // Lance's thrust and Leo's sweep extend forward from the attacker.
+                    if along_attack < 0.0 {
+                        continue;
                     }
+                    let m = if ctx.room.entities[oj].kind == Kind::Hero {
+                        1.0
+                    } else {
+                        0.5
+                    };
+                    ctx.deal_damage(oj, cleave_dmg * m, DamageSchool::Weapon, 0.0, false);
                 }
             }
         }

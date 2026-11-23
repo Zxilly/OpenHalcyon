@@ -288,6 +288,55 @@ fn amael_pump_it_up_boosts_weapon_and_stuns_on_the_next_ability_hit() {
 }
 
 #[test]
+fn lance_and_leo_basic_cleave_stays_in_front_of_the_attack() {
+    let data = GameData::builtin();
+    for (hero, direction) in [("Lance", 1.0), ("Leo", -1.0)] {
+        let mut world = World::from_data(421, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.enable_builtin_hero_kits();
+        world.use_aral_lane().unwrap();
+        world.select_hero(0, hero, data).unwrap();
+        world.entities[0].bot = false;
+        world.entities.set_position(0, Position { x: 24., y: 0. });
+        let source = world.entities[0].id;
+        let mut spawn_target = |offset: f32| {
+            let pos = Position {
+                x: 24. + offset * direction,
+                y: 0.,
+            };
+            let id = world.spawn(1, Kind::Minion, 1, pos, false);
+            let index = world.index(id).unwrap();
+            world.entities[index].stats.weapon = 0.;
+            id
+        };
+        let primary = spawn_target(1.0);
+        let ahead = spawn_target(1.6);
+        let behind = spawn_target(-0.8);
+
+        world.command(source, Command::Attack(primary)).unwrap();
+        let events = step_ticks(&mut world, 10);
+        let damaged: BTreeSet<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Combat(CombatEvent::Damage {
+                    source: attacker,
+                    target,
+                    amount,
+                    ..
+                }) if *attacker == source && *amount > 0. => Some(*target),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            !damaged.contains(&behind),
+            "{hero} cleaved behind the attacker"
+        );
+        assert_eq!(damaged, BTreeSet::from([primary, ahead]), "{hero}");
+    }
+}
+
+#[test]
 fn anka_execute_scales_with_missing_health_and_recharges_in_eight_seconds() {
     use crate::ecs::score::DamageSchool;
 
