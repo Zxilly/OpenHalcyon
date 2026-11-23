@@ -10,7 +10,7 @@ use crate::ecs::score::DamageSchool;
 use crate::heroes::engine::{
     AbilityKitSpec, AbilityVariantSpec, BuffStatKind, CastGate, CastTargeting, DamageKind,
     HeroKitContext, HeroKitSpec, HeroSlot, HeroicPerkSpec, KitEffect, KitEffectKind, MarkKind,
-    PrimitiveEffect, ResourceKind, ValueSpec, marks, seconds_to_ticks,
+    PrimitiveEffect, ResourceKind, ValueSpec, clamp_map_pos, marks, seconds_to_ticks,
 };
 #[allow(unused_imports)]
 use crate::heroes::talents::TalentSpecial;
@@ -1427,6 +1427,38 @@ fn skye_perk_attack(
     (0.0, DamageSchool::Weapon)
 }
 
+/// Native `Ability__Skye__A` Forward Barrage channel layout on `HeroKitState`:
+/// `timers[0]` holds the channel end tick, `timers[1]` the next shot tick,
+/// `counters[0]` the shots still to fire, `counters[1]` the shot interval in
+/// ticks, and `values` the per-shot damage, aim direction, and slow ticks.
+/// The channel re-arms slot A until its end tick, so pressing A again resolves
+/// the `A_Cancel` variant and stops the remaining shots.
+fn skye_spawn_barrage_shot(
+    ctx: &mut HeroKitContext<'_, '_>,
+    slot: AbilitySlot,
+    rank: u8,
+    per_shot: f32,
+    slow_ticks: u64,
+    origin: Position,
+    end: Position,
+) {
+    let mut p = KitEffectKind::projectile(
+        slot.idx() as u8,
+        rank,
+        (16.0 / TICK_HZ as f32).max(0.5),
+        1.3,
+        per_shot,
+        DamageSchool::Crystal,
+    )
+    .with_repeat_mult(0.75)
+    .with_slow(0.2, slow_ticks)
+    .with_minion_mult(0.7);
+    if ctx.talent_special() == TalentSpecial::SkyePiercingBarrage {
+        p = p.with_piercing();
+    }
+    ctx.spawn_effect(p, origin, end);
+}
+
 fn skye_a_cast(
     ctx: &mut HeroKitContext<'_, '_>,
     slot: AbilitySlot,
@@ -1447,33 +1479,102 @@ fn skye_a_cast(
         .kit()
         .is_some_and(|k| ctx.tick < k.lock_target_until && k.lock_target_id != 0);
     let dur = v.var("Duration", [3.0; 5]);
+    let shots_per_second = v.var("ShotsPerSecond", [10.0; 5]);
     let mult = if locked {
         v.var("LOCKED_TARGET_PERCENT", [1.25; 5])
     } else {
         1.0
     };
-    let (origin, _, end) = ctx.aim_ray(target, range);
-    let tick_dmg = (dps * mult) / 4.0;
-    let piercing = ctx.talent_special() == TalentSpecial::SkyePiercingBarrage;
-    let speed_ticks = (16.0 / TICK_HZ as f32).max(0.5);
-    for wave in 0..4_u64 {
-        let mut p = KitEffectKind::projectile(
-            slot.idx() as u8,
-            rank,
-            speed_ticks + 0.02 * wave as f32,
-            1.3,
-            tick_dmg,
-            DamageSchool::Crystal,
-        )
-        .with_repeat_mult(0.75)
-        .with_slow(0.2, seconds_to_ticks(dur * 0.5))
-        .with_minion_mult(0.7);
-        if piercing {
-            p = p.with_piercing();
-        }
-        ctx.spawn_effect(p, origin, end);
+    let slow_ticks = seconds_to_ticks(dur * 0.5);
+    let interval = ((TICK_HZ as f32 / shots_per_second.max(1.0)).round() as u64).max(1);
+    let shots = ((shots_per_second * dur).round() as u32).max(1);
+    let per_shot = dps * mult / shots_per_second.max(1.0);
+    let (origin, dir, end) = ctx.aim_ray(target, range);
+    skye_spawn_barrage_shot(ctx, slot, rank, per_shot, slow_ticks, origin, end);
+    let tick = ctx.tick;
+    let k = ctx.kit_or_insert();
+    k.timers[0] = tick + seconds_to_ticks(dur);
+    k.timers[1] = tick + interval;
+    k.counters[0] = shots.saturating_sub(1);
+    k.counters[1] = u32::try_from(interval).unwrap_or(2);
+    k.values[0] = per_shot;
+    k.values[1] = dir.0;
+    k.values[2] = dir.1;
+    k.values[3] = slow_ticks as f32;
+    k.recast_until[AbilitySlot::A.idx()] = k.timers[0];
+    Ok(true)
+}
+
+/// Pressing A again stops the pending shots. The channel's recast window is kept
+/// open on purpose so the generic recast release path does not restart slot A's
+/// already-running cast cooldown.
+fn skye_a_cancel(
+    ctx: &mut HeroKitContext<'_, '_>,
+    _slot: AbilitySlot,
+    _rank: u8,
+    _target: CastTarget,
+) -> Result<bool, &'static str> {
+    let tick = ctx.tick;
+    if let Some(k) = ctx.kit_mut()
+        && k.counters[0] > 0
+        && tick < k.timers[0]
+    {
+        k.counters[0] = 0;
+        k.timers[0] = 0;
+        k.timers[1] = 0;
     }
     Ok(true)
+}
+
+/// Per-tick Forward Barrage upkeep: fire the next bullet from the current
+/// position along the locked aim direction at the native shot cadence.
+fn skye_barrage_tick(ctx: &mut HeroKitContext<'_, '_>) {
+    let tick = ctx.tick;
+    let Some((end, next, remaining, interval)) = ctx
+        .kit()
+        .map(|k| (k.timers[0], k.timers[1], k.counters[0], k.counters[1]))
+    else {
+        return;
+    };
+    if end == 0 {
+        return;
+    }
+    if tick >= end {
+        if let Some(k) = ctx.kit_mut() {
+            k.timers[0] = 0;
+            k.counters[0] = 0;
+        }
+        ctx.clear_recast(AbilitySlot::A);
+        return;
+    }
+    if remaining == 0 || tick < next {
+        return;
+    }
+    let (per_shot, dx, dy, slow_ticks) = {
+        let Some(k) = ctx.kit() else {
+            return;
+        };
+        (k.values[0], k.values[1], k.values[2], k.values[3])
+    };
+    let rank = ctx.room.entities.ability_ranks(ctx.caster)[AbilitySlot::A.idx()].max(1);
+    let range = 9.0 + ctx.talent_mod("BONUS_RANGE").unwrap_or(0.0);
+    let origin = ctx.caster_pos();
+    let end = clamp_map_pos(Position {
+        x: origin.x + dx * range,
+        y: origin.y + dy * range,
+    });
+    skye_spawn_barrage_shot(
+        ctx,
+        AbilitySlot::A,
+        rank,
+        per_shot,
+        slow_ticks as u64,
+        origin,
+        end,
+    );
+    let k = ctx.kit_or_insert();
+    k.counters[0] = remaining.saturating_sub(1);
+    k.timers[1] = tick + u64::from(interval).max(1);
 }
 
 fn skye_b_cast(
@@ -1559,9 +1660,20 @@ fn skye_c_cast(
     Ok(true)
 }
 
+static SKYE_VARIANTS: &[AbilityVariantSpec] = &[variant(
+    HeroSlot::A2,
+    // The stop variant keeps slot A's own range so post-cast readers (bot audits,
+    // catalog clamps) still resolve the barrage's aim domain, not a shrunken default.
+    sub("Ability__Skye__A_Cancel", CastTargeting::InstantSelf)
+        .with_range(ValueSpec::constant(9.0))
+        .with_exec(skye_a_cancel),
+)];
+
 pub(super) static SKYE: HeroKitSpec = HeroKitSpec::new(
     T::Skye,
-    HeroicPerkSpec::new("Perk__Skye").on_attack(skye_perk_attack),
+    HeroicPerkSpec::new("Perk__Skye")
+        .on_attack(skye_perk_attack)
+        .on_tick(skye_barrage_tick),
     slot(T::Skye, S::A, CastTargeting::Directional)
         .with_startup(ValueSpec::constant(0.15))
         .with_range(ValueSpec::constant(9.0))
@@ -1585,7 +1697,8 @@ pub(super) static SKYE: HeroKitSpec = HeroKitSpec::new(
         )
         .with_gate(CastGate::RequiresLockedTarget)
         .with_exec(skye_c_cast),
-);
+)
+.with_variants(SKYE_VARIANTS);
 
 // ============================================================================
 // 51. Varya (tid=413)

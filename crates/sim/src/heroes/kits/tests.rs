@@ -3485,3 +3485,286 @@ fn rona_red_mist_requires_fifty_and_drains_each_active_half_second() {
         }
     }
 }
+#[test]
+fn skye_forward_barrage_damages_at_the_native_shot_cadence() {
+    let spec = kit_spec_by_hero_id("Skye").unwrap();
+    let (mut world, skye, _, target) = prepare_hero_matchup(spec, 412);
+    world.command(skye, Command::Learn(AbilitySlot::A)).unwrap();
+    let aim = world.entities.position(world.index(target).unwrap());
+    world
+        .command(
+            skye,
+            Command::Cast {
+                slot: AbilitySlot::A,
+                target: CastTarget::Point(aim),
+            },
+        )
+        .unwrap();
+    let mut cast_tick = None;
+    let mut damage: Vec<(u64, f32)> = Vec::new();
+    for _ in 0..4 * crate::TICK_HZ {
+        for event in world.step() {
+            match event {
+                Event::Combat(CombatEvent::Cast { source, slot, .. })
+                    if source == skye && slot == AbilitySlot::A =>
+                {
+                    cast_tick = Some(world.tick);
+                }
+                Event::Combat(CombatEvent::Damage {
+                    source,
+                    target: victim,
+                    amount,
+                    ..
+                }) if source == skye && victim == target => {
+                    damage.push((world.tick, amount));
+                }
+                _ => {}
+            }
+        }
+    }
+    let cast_tick = cast_tick.expect("Forward Barrage releases through the cast pipeline");
+    let cadence = crate::TICK_HZ / 10;
+    assert_eq!(damage.len(), 30, "{damage:?}");
+    assert!(
+        damage.iter().all(|(tick, _)| *tick > cast_tick),
+        "shots land after their launch tick {cast_tick}: {damage:?}"
+    );
+    assert!(
+        damage
+            .windows(2)
+            .all(|pair| pair[1].0 - pair[0].0 == cadence),
+        "30 native shots arrive at the {cadence}-tick cadence: {damage:?}"
+    );
+    assert_eq!(
+        damage[29].0 - damage[0].0,
+        29 * cadence,
+        "the full 3-second barrage spans 29 shot intervals: {damage:?}"
+    );
+    let per_shot = damage[0].1;
+    assert!(
+        damage
+            .iter()
+            .all(|(_, amount)| (*amount - per_shot).abs() < 0.001),
+        "the per-second damage converts to uniform per-shot damage: {damage:?}"
+    );
+    let kit = world.entities.hero_kit(world.index(skye).unwrap()).unwrap();
+    assert_eq!(kit.counters[0], 0, "every native shot has fired");
+    assert_eq!(kit.timers[0], 0, "the channel has closed");
+    assert!(world.tick >= kit.recast_until[0], "slot A is armed again");
+}
+
+#[test]
+fn skye_forward_barrage_keeps_firing_from_the_current_position() {
+    let spec = kit_spec_by_hero_id("Skye").unwrap();
+    let (mut world, skye, _, target) = prepare_hero_matchup(spec, 412);
+    world.command(skye, Command::Learn(AbilitySlot::A)).unwrap();
+    let aim = world.entities.position(world.index(target).unwrap());
+    world
+        .command(
+            skye,
+            Command::Cast {
+                slot: AbilitySlot::A,
+                target: CastTarget::Point(aim),
+            },
+        )
+        .unwrap();
+    let skye_idx = world.index(skye).unwrap();
+    let mut hits = 0;
+    let mut late_hits = 0;
+    for _ in 0..4 * crate::TICK_HZ {
+        let tick = world.tick;
+        let events = world.step();
+        if tick == 12 {
+            world
+                .command(
+                    skye,
+                    Command::MoveTo(Position {
+                        x: world.entities.position(skye_idx).x,
+                        y: 3.5,
+                    }),
+                )
+                .unwrap();
+        }
+        if events.iter().any(|event| {
+            matches!(
+                event,
+                Event::Combat(CombatEvent::Damage { source, target: victim, .. })
+                    if *source == skye && *victim == target
+            )
+        }) {
+            hits += 1;
+            if tick > 12 + 30 {
+                late_hits += 1;
+            }
+        }
+    }
+    assert!(hits > 0 && hits < 30, "early shots hit, {hits} of 30");
+    assert_eq!(
+        late_hits, 0,
+        "shots from the moved position miss the aim line"
+    );
+    let kit = world.entities.hero_kit(skye_idx).unwrap();
+    assert_eq!(kit.counters[0], 0, "the barrage kept firing after the move");
+    assert_eq!(kit.timers[0], 0);
+}
+
+#[test]
+fn skye_forward_barrage_stops_on_the_second_press_without_resetting_the_cooldown() {
+    let spec = kit_spec_by_hero_id("Skye").unwrap();
+    let (mut world, skye, _, target) = prepare_hero_matchup(spec, 412);
+    world.command(skye, Command::Learn(AbilitySlot::A)).unwrap();
+    let aim = world.entities.position(world.index(target).unwrap());
+    world
+        .command(
+            skye,
+            Command::Cast {
+                slot: AbilitySlot::A,
+                target: CastTarget::Point(aim),
+            },
+        )
+        .unwrap();
+    let skye_idx = world.index(skye).unwrap();
+    let mut hits = 0;
+    let mut cast_ready = None;
+    let mut stopped_at = None;
+    for _ in 0..4 * crate::TICK_HZ {
+        let tick = world.tick;
+        let events = world.step();
+        if cast_ready.is_none()
+            && events.iter().any(|event| {
+                matches!(
+                    event,
+                    Event::Combat(CombatEvent::Cast { source, slot, .. })
+                        if *source == skye && *slot == AbilitySlot::A
+                )
+            })
+        {
+            cast_ready = Some(world.entities.cooldown(skye_idx)[0]);
+        }
+        if events.iter().any(|event| {
+            matches!(
+                event,
+                Event::Combat(CombatEvent::Damage { source, target: victim, .. })
+                    if *source == skye && *victim == target
+            )
+        }) {
+            hits += 1;
+        }
+        if hits == 8 && stopped_at.is_none() {
+            world
+                .command(
+                    skye,
+                    Command::Cast {
+                        slot: AbilitySlot::A,
+                        target: CastTarget::Point(aim),
+                    },
+                )
+                .unwrap();
+            stopped_at = Some(tick);
+        }
+        if let Some(stop_tick) = stopped_at
+            && tick > stop_tick + 5
+            && events.iter().any(|event| {
+                matches!(
+                    event,
+                    Event::Combat(CombatEvent::Damage { source, target: victim, .. })
+                        if *source == skye && *victim == target
+                )
+            })
+        {
+            panic!("no further shots after the second A press at tick {stop_tick}");
+        }
+    }
+    let Some(stop_tick) = stopped_at else {
+        panic!("the barrage never landed 8 shots");
+    };
+    assert!(hits < 30, "the stop ended the barrage after {hits} shots");
+    let kit = world.entities.hero_kit(skye_idx).unwrap();
+    assert_eq!(kit.counters[0], 0);
+    assert_eq!(kit.timers[0], 0);
+    assert_eq!(
+        world.entities.cooldown(skye_idx)[0],
+        cast_ready.expect("the initial cast armed slot A"),
+        "the stop must not restart the cast cooldown armed at release (stopped at {stop_tick})"
+    );
+    assert!(!world.cancel_skye_barrage(skye));
+}
+
+#[test]
+fn skye_forward_barrage_locks_onto_the_perk_target_for_full_damage() {
+    fn cast_a(world: &mut World, skye: u32, aim: Position) {
+        world
+            .command(
+                skye,
+                Command::Cast {
+                    slot: AbilitySlot::A,
+                    target: CastTarget::Point(aim),
+                },
+            )
+            .unwrap();
+    }
+    // The barrage repeats one uniform per-shot amount far more often than any
+    // stray basic-attack damage, so the modal amount is the per-shot damage.
+    fn modal_barrage_amount(world: &mut World, skye: u32, target: u32, window: usize) -> f32 {
+        let mut counts: std::collections::BTreeMap<u32, (f32, u32)> =
+            std::collections::BTreeMap::new();
+        for _ in 0..window {
+            for event in world.step() {
+                if let Event::Combat(CombatEvent::Damage {
+                    source,
+                    target: victim,
+                    amount,
+                    ..
+                }) = event
+                    && source == skye
+                    && victim == target
+                {
+                    let row = counts.entry(amount.to_bits()).or_insert((amount, 0));
+                    row.1 += 1;
+                }
+            }
+        }
+        let (amount, seen) = counts
+            .into_values()
+            .max_by_key(|(_, seen)| *seen)
+            .expect("the barrage lands its shots");
+        assert!(
+            seen >= 20,
+            "the modal amount is a barrage shot, {seen} hits"
+        );
+        amount
+    }
+    let spec = kit_spec_by_hero_id("Skye").unwrap();
+    let (mut world, skye, _, target) = prepare_hero_matchup(spec, 412);
+    world.command(skye, Command::Learn(AbilitySlot::A)).unwrap();
+    let skye_idx = world.index(skye).unwrap();
+    let aim = world.entities.position(world.index(target).unwrap());
+    cast_a(&mut world, skye, aim);
+    let base_per_shot = modal_barrage_amount(&mut world, skye, target, 4 * crate::TICK_HZ as usize);
+    assert!(
+        (0..10 * crate::TICK_HZ).any(|_| {
+            world.step();
+            world.entities.cooldown(skye_idx)[0] <= world.tick
+        }),
+        "slot A becomes castable again after its cooldown"
+    );
+    world.command(skye, Command::Attack(target)).unwrap();
+    let locked = (0..4 * crate::TICK_HZ).any(|_| {
+        let events = world.step();
+        events.iter().any(|event| {
+            matches!(
+                event,
+                Event::Combat(CombatEvent::Attack { source, target: victim })
+                    if *source == skye && *victim == target
+            )
+        })
+    });
+    assert!(locked, "the basic attack executes and locks the target");
+    cast_a(&mut world, skye, aim);
+    let locked_per_shot =
+        modal_barrage_amount(&mut world, skye, target, 4 * crate::TICK_HZ as usize);
+    assert!(
+        (locked_per_shot / base_per_shot - 1.25).abs() < 0.001,
+        "locked shots deal LOCKED_TARGET_PERCENT damage: base {base_per_shot}, locked {locked_per_shot}"
+    );
+}

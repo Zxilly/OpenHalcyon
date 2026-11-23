@@ -1033,6 +1033,22 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         removed != 0
     }
 
+    /// Stop Skye's active Forward Barrage channel, clearing its pending shots.
+    pub(crate) fn end_skye_barrage(&mut self) -> bool {
+        let tick = self.tick;
+        let Some(k) = self.kit_mut() else {
+            return false;
+        };
+        let active = k.counters[0] > 0 && tick < k.timers[0];
+        if active {
+            k.counters[0] = 0;
+            k.timers[0] = 0;
+            k.timers[1] = 0;
+            self.clear_recast(AbilitySlot::A);
+        }
+        active
+    }
+
     pub(crate) fn swap_form(&mut self, new_form: u8) {
         let k = self.kit_or_insert();
         k.form = if new_form == 0xFF {
@@ -2783,6 +2799,17 @@ impl Room<'_> {
             return false;
         }
         HeroKitContext::new(self, &mut Vec::new(), i).end_rona_whirlwind()
+    }
+
+    /// Stop Skye's active Forward Barrage when the native client sends its stop selector.
+    pub fn cancel_skye_barrage(&mut self, actor_id: u32) -> bool {
+        let Some(i) = self.index(actor_id) else {
+            return false;
+        };
+        if self.entities[i].type_id != halcyon_data::EntityTemplate::Skye.as_raw() {
+            return false;
+        }
+        HeroKitContext::new(self, &mut Vec::new(), i).end_skye_barrage()
     }
 
     /// The current Bloodrage and its capacity for a hero with the active Rona kit.
