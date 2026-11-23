@@ -256,6 +256,113 @@ async fn solo_5v5_running_reconnect_populates_match_settings_and_restores_world(
 }
 
 #[tokio::test]
+async fn blitz_late_reconnect_gets_terminal_frames_only_after_scene_delivery() {
+    for scene_delivered in [false, true] {
+        let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
+        let player = Uuid::new_v4();
+        let id = Uuid::new_v4();
+        let cipher = MatchCipher::new(&id.to_string());
+        let hosted = rooms
+            .reserve(Reservation {
+                talent_levels: Vec::new(),
+                match_id: id,
+                players: vec![player],
+                teams: vec![0],
+                mode: "blitz_bots_solo".into(),
+                difficulty: None,
+            })
+            .unwrap();
+        let shared = rooms.room(id).unwrap();
+
+        let mut client = login(&hosted.address, player, &cipher).await;
+        read_until(&mut client, &cipher, wire_opcode::DraftRosterFull).await;
+        send(
+            &mut client,
+            &cipher,
+            Message::known(Opcode::DraftLockHero, [0; 6]),
+        )
+        .await;
+        read_until(&mut client, &cipher, wire_opcode::DraftLockHero).await;
+        shared.lock().unwrap().phase_start = Instant::now() - Duration::from_secs(8);
+        read_until(&mut client, &cipher, wire_opcode::DraftTransitionToLoading).await;
+        let request = Message::known(Opcode::RequestSceneSnapshot, [0; 6]);
+        let owner = Message::known(Opcode::ConfirmSceneOwner, [0, 0, 5, 220, 1, 0]);
+        send(&mut client, &cipher, request.clone()).await;
+        send(&mut client, &cipher, owner.clone()).await;
+        read_until(&mut client, &cipher, wire_opcode::SceneReadinessRows).await;
+        send(
+            &mut client,
+            &cipher,
+            Message::known(Opcode::SceneReadyConfirm, [0; 6]),
+        )
+        .await;
+        read_until(&mut client, &cipher, wire_opcode::StartMatch).await;
+        disconnect_and_wait(client, &shared, 0).await;
+
+        let mut client = login(&hosted.address, player, &cipher).await;
+        read_until(&mut client, &cipher, wire_opcode::DraftTransitionToLoading).await;
+        if scene_delivered {
+            send(&mut client, &cipher, request).await;
+            send(&mut client, &cipher, owner).await;
+            read_until(&mut client, &cipher, wire_opcode::SceneReadinessRows).await;
+            timeout(Duration::from_secs(2), async {
+                while !shared.lock().unwrap().seats[0].scene_written {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+        }
+
+        {
+            let mut room = shared.lock().unwrap();
+            let seat = &room.seats[0];
+            assert_eq!(seat.scene_written, scene_delivered);
+            assert!(seat.peers[0].is_some());
+            assert!(seat.gameplay_peer().is_none());
+            assert!(!seat.preamble.confirmed());
+            for _ in 0..3 {
+                room.tick();
+            }
+            assert_eq!(room.phase, crate::RoomPhase::Running);
+            room.world.winner = Some(1);
+            room.reason = Some(crate::RoomEndReason::Completed);
+            room.phase(crate::RoomPhase::Ending);
+            room.finish_world();
+        }
+        let mut remaining = Vec::new();
+        timeout(Duration::from_secs(2), client.read_to_end(&mut remaining))
+            .await
+            .unwrap()
+            .unwrap();
+        let mut wire = remaining.as_slice();
+        let mut messages = Vec::new();
+        while let Some(body) = halcyon_protocol::read_frame(&mut wire).unwrap() {
+            messages.push(cipher.decode(&body).unwrap());
+        }
+        let opcodes: Vec<_> = messages.iter().map(|message| message.opcode).collect();
+        if scene_delivered {
+            assert!(opcodes.ends_with(&[wire_opcode::PostMatchStats, wire_opcode::EndMatch]));
+            let ending = messages.last().unwrap();
+            let (body, _) =
+                halcyon_protocol::EndMatchBody::read_with_padding(&ending.body).unwrap();
+            assert_eq!(body.team_word, 2);
+            assert_eq!(
+                body.reason,
+                halcyon_protocol::EndMatchReason::ScoreOrTimeLimit
+            );
+            assert!(
+                opcodes[..opcodes.len() - 2]
+                    .iter()
+                    .all(|opcode| *opcode == wire_opcode::HeroSpawn)
+            );
+        } else {
+            assert!(opcodes.is_empty());
+        }
+    }
+}
+
+#[tokio::test]
 async fn solo_5v5_loading_reconnect_before_and_after_preamble_restores_without_draft_race() {
     for (after_7s, after_preamble) in [(false, false), (true, false), (true, true)] {
         let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);

@@ -10,7 +10,7 @@ use crate::replication::{
 };
 use crate::transport::{self, reconnect};
 use chrono::Utc;
-use halcyon_protocol::Message;
+use halcyon_protocol::{Message, ce::KnownQueue};
 use std::time::Instant;
 use tokio::sync::watch;
 use uuid::Uuid;
@@ -585,7 +585,17 @@ impl Room {
             self.publish_observers(&final_batch);
             let delivery = transport::TeamBatch::new(final_batch);
             for (seat, state) in self.seats.iter().enumerate() {
-                let Some(peer) = state.gameplay_peer() else {
+                // A late Blitz reconnect can already have a scene, but the
+                // client has not yet confirmed it for live updates or input.
+                // Deliver the public result on that same authenticated stream.
+                let peer = state.gameplay_peer().or_else(|| {
+                    if self.known_queue == Some(KnownQueue::BlitzBotsSolo) && state.scene_written {
+                        state.peers[0].as_ref()
+                    } else {
+                        None
+                    }
+                });
+                let Some(peer) = peer else {
                     continue;
                 };
                 let mut missing = fold_blitz::solo_settlement_roster(self, seat);
