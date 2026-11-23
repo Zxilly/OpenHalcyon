@@ -2125,6 +2125,13 @@ impl Room<'_> {
                 k.buffs.retain(|b| b.until > tick);
                 k.mistral_stacks_until.retain(|until| tick < *until);
                 k.marks.retain(|_, m| m.until > tick);
+                if type_id == halcyon_data::EntityTemplate::Ishtar.as_raw()
+                    && k.empowered_until <= tick
+                {
+                    k.empowered_attacks = 0;
+                    k.empowered_until = 0;
+                    k.empowered_bonus_damage = 0.;
+                }
                 if is_stopped {
                     k.stationary_ticks = k.stationary_ticks.saturating_add(1);
                 } else {
@@ -2692,10 +2699,12 @@ impl Room<'_> {
             }
             k.lock_target_until = tick + TICK_HZ * 4;
         }
-        // Consume empowered basic attack charge if active.
+        // A charge tracks the active effect for Ishtar; only time ends her C empowerment.
         let emp = self.entities.hero_kit_mut(attacker).and_then(|k| {
             if k.empowered_attacks > 0 && tick < k.empowered_until {
-                k.empowered_attacks -= 1;
+                if type_id != halcyon_data::EntityTemplate::Ishtar.as_raw() {
+                    k.empowered_attacks -= 1;
+                }
                 Some((
                     k.empowered_bonus_damage,
                     k.empowered_is_crystal,

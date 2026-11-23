@@ -2638,6 +2638,71 @@ fn flicker_perk_requires_brush_and_true_sight_can_reveal_it() {
 }
 
 #[test]
+fn ishtar_c_empowered_damage_scales_with_level_and_persists_beyond_eight_attacks() {
+    let spec = kit_spec_by_hero_id("Ishtar").unwrap();
+    for (level, expected) in [(6, 135.), (12, 159.)] {
+        let (mut world, ishtar, _, enemy) = prepare_hero_matchup(spec, 128);
+        let enemy_index = world.index(enemy).unwrap();
+        world.entities[0].bot = false;
+        world.entities[enemy_index].bot = false;
+        world.entities.set_level(0, level);
+        world.entities[0].stats.weapon = 100.;
+        world.entities[0].stats.range = 5.;
+        world.entities[0].item_stats.crystal = 50.;
+        world.entities[0].item_stats.attack_speed = 2.;
+        world.entities[enemy_index].stats.armor = 0.;
+        let mut vitals = world.entities.vitals(enemy_index);
+        vitals.hp = 20_000.;
+        vitals.max_hp = 20_000.;
+        world.entities.set_vitals(enemy_index, vitals);
+        world
+            .entities
+            .set_position(enemy_index, Position { x: 28., y: 0. });
+        world
+            .command(ishtar, Command::Learn(AbilitySlot::C))
+            .unwrap();
+        world
+            .command(
+                ishtar,
+                Command::Cast {
+                    slot: AbilitySlot::C,
+                    target: CastTarget::SelfCast,
+                },
+            )
+            .unwrap();
+        world.step();
+        let end = world.entities.hero_kit(0).unwrap().empowered_until;
+        assert!(end > world.tick);
+        world.command(ishtar, Command::Attack(enemy)).unwrap();
+        let mut hits = Vec::new();
+        while world.tick < end + 20 {
+            hits.extend(world.step().into_iter().filter_map(|event| match event {
+                Event::Combat(CombatEvent::Damage {
+                    source,
+                    target,
+                    amount,
+                    presentation: Some(presentation),
+                    ..
+                }) if source == ishtar
+                    && target == enemy
+                    && presentation.school == crate::DamageSchool::Weapon =>
+                {
+                    Some((world.tick, amount))
+                }
+                _ => None,
+            }));
+        }
+        assert_eq!(world.entities.hero_kit(0).unwrap().empowered_attacks, 0);
+        assert!(hits.len() >= 9, "level={level} hits={hits:?}");
+        assert!(
+            hits.iter()
+                .all(|&(tick, amount)| tick < end && (amount - expected).abs() < 0.001),
+            "{hits:?}"
+        );
+    }
+}
+
+#[test]
 fn ishtar_living_blades_attack_with_their_owner() {
     let data = GameData::builtin();
     for (slot, aim, expected_blades) in [

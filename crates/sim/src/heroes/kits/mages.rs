@@ -209,6 +209,28 @@ pub(super) static CELESTE: HeroKitSpec = HeroKitSpec::new(
 
 const ISHTAR_BLADE_KIND: u8 = 2;
 
+fn ishtar_on_cast(
+    ctx: &mut HeroKitContext<'_, '_>,
+    slot: AbilitySlot,
+    rank: u8,
+    _target: CastTarget,
+) {
+    if slot != AbilitySlot::C {
+        return;
+    }
+    let inputs = ctx.eval_inputs();
+    let levels = f32::from(ctx.room.entities.level(ctx.caster).saturating_sub(1));
+    let damage =
+        (50.0 + 4.0 * levels + 0.20 * inputs.cp + 0.55 * inputs.wp) * ctx.talent_dmg_mult(slot);
+    let duration = ctx.var(
+        "Ability__Ishtar__C",
+        rank,
+        "C_DURATION",
+        [8., 10., 12., 12., 12.],
+    );
+    ctx.empower_next_attacks(1, damage, false, 0., 0., 0., 0., duration);
+}
+
 fn ishtar_b_cast(
     ctx: &mut HeroKitContext<'_, '_>,
     slot: AbilitySlot,
@@ -302,8 +324,7 @@ static ISHTAR_C_EFFS: &[PrimitiveEffect] = &[
         BuffStatKind::Lifesteal,
         ValueSpec::var3("BONUS_LIFESTEAL", [0.05, 0.1, 0.15]),
         ValueSpec::var3("C_DURATION", [8.0, 10.0, 12.0]),
-    )
-    .with_empowered(8, ValueSpec::dmg3(0, [50.0; 3], 0.2, 0.55, 0.0)),
+    ),
     PrimitiveEffect::self_buff(
         BuffStatKind::MoveSpeedFlat,
         ValueSpec::var3("BONUS_MOVESPEED", [1.0; 3]),
@@ -313,7 +334,9 @@ static ISHTAR_C_EFFS: &[PrimitiveEffect] = &[
 
 pub(super) static ISHTAR: HeroKitSpec = HeroKitSpec::new(
     T::Ishtar,
-    HeroicPerkSpec::new("Demonic Decree").crystal_aa(),
+    HeroicPerkSpec::new("Demonic Decree")
+        .crystal_aa()
+        .on_cast(ishtar_on_cast),
     slot(T::Ishtar, S::A, CastTargeting::Directional)
         .with_range(ValueSpec::var("Range", [8.0; 5]))
         .with_cost(ValueSpec::var(
