@@ -2120,13 +2120,21 @@ impl Room<'_> {
         }
         let actor_count = self.entities.len();
         for i in 0..actor_count {
-            if self.entities.hp(i) <= 0.0 || self.entities[i].kind != Kind::Hero {
+            if self.entities[i].kind != Kind::Hero {
                 continue;
             }
             let type_id = self.entities[i].type_id;
             let Some(spec) = crate::heroes::kits::kit_spec(type_id) else {
                 continue;
             };
+            if self.entities.hp(i) <= 0.0 {
+                if spec.resource == ResourceKind::Bloodrage
+                    && let Some(decay) = spec.perk.on_tick
+                {
+                    decay(&mut HeroKitContext::new(self, events, i));
+                }
+                continue;
+            }
 
             // Prune expired buffs/marks cleanly.
             let tick = self.tick;

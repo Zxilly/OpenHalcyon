@@ -3300,3 +3300,61 @@ fn rona_basic_hits_one_target_and_builds_bloodrage() {
         assert_eq!(world.kit_resource_value(0), 8.0);
     }
 }
+
+#[test]
+fn rona_bloodrage_decays_after_combat_and_a_hit_at_cap_refreshes_the_delay() {
+    let data = GameData::builtin();
+    let mut world = World::from_data(260, 2, data).unwrap();
+    world.assign_teams(&[0, 1]).unwrap();
+    world.enable_builtin_hero_kits();
+    world.select_hero(0, "Hero016", data).unwrap();
+    for index in 0..2 {
+        world.entities[index].bot = false;
+        world.entities.set_position(
+            index,
+            Position {
+                x: index as f32,
+                y: 20.,
+            },
+        );
+    }
+    world.entities.set_vitals(
+        1,
+        crate::ActorVitals {
+            hp: 10_000.,
+            max_hp: 10_000.,
+            energy: 0.,
+            max_energy: 0.,
+        },
+    );
+    let source = world.entities[0].id;
+    let target = world.entities[1].id;
+    world.command(source, Command::Attack(target)).unwrap();
+    assert!((0..640).any(|_| {
+        let full_before_hit = world.kit_resource(source) == 100.0;
+        let events = world.step();
+        full_before_hit
+            && events.iter().any(|event| {
+                matches!(
+                    event, Event::Combat(CombatEvent::Damage { source: actor, target: victim, .. })
+                        if *actor == source && *victim == target
+                )
+            })
+    }));
+    world.command(source, Command::Stop).unwrap();
+    step_ticks(&mut world, (5 * crate::TICK_HZ + 1) as usize);
+    assert_eq!(world.kit_resource(source), 100.);
+    world.step();
+    assert!((world.kit_resource(source) - 98.8).abs() < 0.001);
+    world.step();
+    assert!((world.kit_resource(source) - 98.8).abs() < 0.001);
+    world.step();
+    assert!((world.kit_resource(source) - 97.6).abs() < 0.001);
+
+    world.apply_true_damage(source, f32::MAX);
+    assert_eq!(world.entities.hp(0), 0.0);
+    let death_rage = world.kit_resource(source);
+    step_ticks(&mut world, (5 * crate::TICK_HZ + 4) as usize);
+    assert_eq!(world.entities.hp(0), 0.0);
+    assert!(world.kit_resource(source) < death_rage);
+}

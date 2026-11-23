@@ -2066,8 +2066,30 @@ pub(super) static REIM: HeroKitSpec = HeroKitSpec::new(
 );
 
 // ============================================================================
-// 41. Hero016 / Rona (tid=260) — Bloodrage resource + Cleave basics + Red Mist
+// 41. Hero016 / Rona (tid=260) — Bloodrage resource + Red Mist
 // ============================================================================
+
+const BLOODRAGE_COMBAT_DELAY: u64 = 5 * TICK_HZ;
+const BLOODRAGE_DECAY_INTERVAL: u64 = TICK_HZ / 10;
+const BLOODRAGE_DECAY: f32 = 1.2;
+
+fn rona_gain_bloodrage(ctx: &mut HeroKitContext<'_, '_>, amount: f32) {
+    ctx.add_resource(amount);
+    if amount > 0.0 {
+        let decay_at = ctx.tick + BLOODRAGE_COMBAT_DELAY + BLOODRAGE_DECAY_INTERVAL;
+        ctx.kit_or_insert().bloodrage_decay_at = Some(decay_at);
+    }
+}
+
+fn rona_decay_bloodrage(ctx: &mut HeroKitContext<'_, '_>) {
+    if let Some(decay_at) = ctx.kit().and_then(|kit| kit.bloodrage_decay_at)
+        && ctx.tick >= decay_at
+    {
+        ctx.add_resource(-BLOODRAGE_DECAY);
+        let next = (ctx.resource() > 0.0).then_some(ctx.tick + BLOODRAGE_DECAY_INTERVAL);
+        ctx.kit_or_insert().bloodrage_decay_at = next;
+    }
+}
 
 fn rona_perk_attack(
     ctx: &mut HeroKitContext<'_, '_>,
@@ -2075,7 +2097,7 @@ fn rona_perk_attack(
     _base_damage: f32,
     _was_crit: bool,
 ) -> (f32, DamageSchool) {
-    ctx.add_resource(8.0);
+    rona_gain_bloodrage(ctx, 8.0);
     if ctx.talent_special() == TalentSpecial::RonaAttacksReduceA {
         ctx.reduce_slot_cd(AbilitySlot::A, 1.0);
     }
@@ -2089,7 +2111,7 @@ fn rona_perk_damaged(
     _amount: f32,
     _school: DamageSchool,
 ) -> f32 {
-    ctx.add_resource(5.0);
+    rona_gain_bloodrage(ctx, 5.0);
     1.0
 }
 
@@ -2123,7 +2145,7 @@ fn rona_a_cast(
         ctx.deal_damage(j, impact_dmg, DamageSchool::Weapon, 0.0, false);
     }
     if hero_hits > 0 {
-        ctx.add_resource(rage_hit * hero_hits as f32);
+        rona_gain_bloodrage(ctx, rage_hit * hero_hits as f32);
         ctx.grant_fortified(ctx.caster, fort * hero_hits as f32, 4.0);
     }
     ctx.spawn_effect(
@@ -2167,7 +2189,7 @@ fn rona_b_cast(
             ctx.caster_pos().advance(ctx.room.entities.position(j), 2.5),
         );
         ctx.deal_damage(j, dmg, DamageSchool::Weapon, 0.0, true);
-        ctx.add_resource(rage);
+        rona_gain_bloodrage(ctx, rage);
     }
     ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, 1.5, 3.0);
     let target_id = tj.map_or(0, |j| ctx.room.entities[j].id);
@@ -2268,6 +2290,7 @@ pub(super) static RONA: HeroKitSpec = HeroKitSpec::new(
     T::Rona,
     HeroicPerkSpec::new("Perk__Rona")
         .with_aa_mult(0.9)
+        .on_tick(rona_decay_bloodrage)
         .on_attack(rona_perk_attack)
         .on_damaged(rona_perk_damaged),
     slot(T::Rona, S::A, CastTargeting::Directional)
@@ -2283,7 +2306,7 @@ pub(super) static RONA: HeroKitSpec = HeroKitSpec::new(
         .with_range(ValueSpec::var3("DamageRadius", [1.9; 3]))
         .with_exec(rona_c_cast),
 )
-.with_resource(ResourceKind::Bloodrage, 100.0, 0.0, -2.0)
+.with_resource(ResourceKind::Bloodrage, 100.0, 0.0, 0.0)
 .with_variants(RONA_VARIANTS);
 
 // ============================================================================

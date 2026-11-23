@@ -1995,6 +1995,8 @@ const MISTRAL_SPEED_STACK_CAP: usize = 3;
 pub(crate) struct HeroKitState {
     pub resource: f32,
     pub resource_initialized: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bloodrage_decay_at: Option<u64>,
     pub form: u8,
     pub step_stage: [u8; 3],
     pub recast_until: [u64; 3],
@@ -2048,6 +2050,7 @@ impl HeroKitState {
     pub(crate) fn is_inert_default(&self) -> bool {
         !self.resource_initialized
             && self.resource == 0.0
+            && self.bloodrage_decay_at.is_none()
             && self.form == 0
             && self.step_stage == [0; 3]
             && self.recast_until == [0; 3]
