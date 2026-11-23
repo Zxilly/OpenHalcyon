@@ -2075,7 +2075,7 @@ fn rona_perk_attack(
     _base_damage: f32,
     _was_crit: bool,
 ) -> (f32, DamageSchool) {
-    ctx.add_resource(10.0);
+    ctx.add_resource(8.0);
     if ctx.talent_special() == TalentSpecial::RonaAttacksReduceA {
         ctx.reduce_slot_cd(AbilitySlot::A, 1.0);
     }

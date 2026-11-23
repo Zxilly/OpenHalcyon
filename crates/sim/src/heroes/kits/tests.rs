@@ -3217,7 +3217,21 @@ fn rona_basic_hits_one_target_and_builds_bloodrage() {
         assert_eq!(world.kit_resource_value(0), 0.0);
 
         world.command(source, Command::Attack(primary)).unwrap();
-        let events = step_ticks(&mut world, 10);
+        let mut events = Vec::new();
+        for _ in 0..10 {
+            let frame = world.step();
+            let landed = frame.iter().any(|event| {
+                matches!(
+                    event,
+                    Event::Combat(CombatEvent::Damage { source: actor, target, .. })
+                        if *actor == source && *target == primary
+                )
+            });
+            events.extend(frame);
+            if landed {
+                break;
+            }
+        }
         assert!(events.iter().any(|event| matches!(
             event,
             Event::Combat(CombatEvent::Damage { source: actor, target, amount, .. })
@@ -3234,6 +3248,6 @@ fn rona_basic_hits_one_target_and_builds_bloodrage() {
             event, Event::Combat(CombatEvent::Damage { target, amount, .. })
                  if *target == source && *amount > 0.
         )));
-        assert!(world.kit_resource_value(0) > 0.0);
+        assert_eq!(world.kit_resource_value(0), 8.0);
     }
 }
