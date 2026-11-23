@@ -2,6 +2,7 @@ use halcyon_platform::{EventKind, PlayerProfile};
 use halcyon_types::ce::RpcMethod;
 use serde_json::Value;
 use std::sync::atomic::{AtomicU64, Ordering};
+use uuid::Uuid;
 
 const TARGET: &str = "openhalcyon::ce_queue";
 static NEXT_REQUEST: AtomicU64 = AtomicU64::new(1);
@@ -52,6 +53,10 @@ pub(super) fn respond(request: u64, method: RpcMethod, code: i32, data: &Value) 
         success = data["success"].as_bool(),
         "CE queue response constructed"
     );
+}
+
+pub(super) fn post_match_rechecked(request: u64, room: Uuid) {
+    tracing::debug!(target: TARGET, request, %room, "CE queue discarded an obsolete result projection");
 }
 
 pub(crate) fn notification(

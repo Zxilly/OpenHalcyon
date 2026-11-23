@@ -348,7 +348,10 @@ mod rate_limit_tests {
                 serde_json::to_value(ResultBody { winner: 0 }).unwrap(),
             )
             .unwrap();
-        let old = poll().await["returnValue"].clone();
+        let old = tokio::time::timeout(Duration::from_secs(2), poll())
+            .await
+            .expect("post-match query finishes without an acknowledgement")["returnValue"]
+            .clone();
         assert_eq!(old["state"], "post_match");
 
         // Queue requests at the first snapshot-read boundary in actual arrival order.
@@ -375,6 +378,70 @@ mod rate_limit_tests {
         let current = poll().await["returnValue"].clone();
         assert_eq!(current["state"], "playing");
         assert_ne!(current["matchId"].as_str(), Some(previous));
+
+        let current_room = current["matchId"].as_str().unwrap().parse().unwrap();
+        platform
+            .app
+            .finish_match(
+                current_room,
+                serde_json::to_value(ResultBody { winner: 0 }).unwrap(),
+            )
+            .unwrap();
+        let previous = platform.app.profile(&guest.session_token).await.unwrap();
+        let mut turn = Some(platform.queue_order.lock(guest.player_id).await);
+        let mut acknowledgement = pin!(invoke(exit_method, token_body(exit_method)));
+        let mut requeue = pin!(join());
+        assert!(acknowledgement.as_mut().poll(&mut context).is_pending());
+        assert!(requeue.as_mut().poll(&mut context).is_pending());
+        let projection = platform.projected_state(&guest.session_token, &previous);
+        let validation = rpc::dispatch::recheck_post_match(
+            &platform,
+            &guest.session_token,
+            guest.player_id,
+            current_room,
+            &mut turn,
+            projection,
+        );
+        let (validation, acknowledgement, requeue) =
+            tokio::join!(validation, acknowledgement, requeue);
+        assert_eq!(acknowledgement["returnValue"]["success"], true);
+        assert_eq!(requeue["code"], 0);
+        let (fresh, cached) = validation.unwrap();
+        assert!(cached.is_none(), "the old result was acknowledged");
+        let fresh = fresh.lobby.unwrap();
+        assert_eq!(
+            fresh.phase_kind(),
+            Some(halcyon_platform::LobbyPhase::Offered)
+        );
+        let fresh_room = fresh.match_id.unwrap();
+        assert_ne!(fresh_room, current_room);
+        drop(turn);
+
+        let other = platform.app.create_guest("CeB".into()).await.unwrap();
+        let other_token = platform
+            .tokens
+            .sign(other.player_id, &other.session_token, Scope::Session)
+            .unwrap();
+        let other_update = invoke(
+            RpcMethod::Update,
+            serde_json::to_vec(&RpcCallBody {
+                method: RpcMethod::Update.as_str(),
+                params: (&other_token,),
+            })
+            .unwrap(),
+        );
+        let (duplicate, other_update) =
+            tokio::join!(invoke(exit_method, token_body(exit_method)), other_update);
+        assert_eq!(
+            duplicate["code"], -2,
+            "a duplicate exit preserves the new offer"
+        );
+        assert_eq!(other_update["returnValue"]["state"], "menus");
+        assert_eq!(poll().await["returnValue"]["state"], "match_pending");
+        assert_eq!(
+            poll().await["returnValue"]["matchId"],
+            fresh_room.to_string()
+        );
     }
 
     #[tokio::test]

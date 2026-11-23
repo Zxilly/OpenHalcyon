@@ -334,6 +334,26 @@ async fn dispatch<'a>(
         *turn = Some(s.queue_order.lock(player).await);
     }
     let profile = s.app.profile(&session).await?;
+    let (profile, post_match) =
+        if let (RpcMethod::Update, Some(room)) = (m, finished_room(&profile)) {
+            let refreshed = recheck_post_match(
+                s,
+                &session,
+                profile.player_id,
+                room,
+                turn,
+                s.projected_state(&session, &profile),
+            )
+            .await?;
+            if let Some(request) = diagnostic
+                && refreshed.1.is_none()
+            {
+                queue_diagnostic::post_match_rechecked(request, room);
+            }
+            refreshed
+        } else {
+            (profile, None)
+        };
     if let Some(request) = diagnostic {
         queue_diagnostic::profile_read(request, &profile);
     }
@@ -390,7 +410,9 @@ async fn dispatch<'a>(
         RpcMethod::GetTalentsData => s.talents_for(id).await?,
         RpcMethod::QueryPendingMatch => s.pending_match(&session, &profile).await?,
         RpcMethod::Update => {
-            if let Some(lobby) = &profile.lobby {
+            if let Some(snapshot) = post_match {
+                s.state_response(id, snapshot)?
+            } else if let Some(lobby) = &profile.lobby {
                 if KnownQueue::parse(&lobby.mode).is_some_and(KnownQueue::is_single_human)
                     && lobby.phase_kind() == Some(LobbyPhase::Offered)
                 {
@@ -633,6 +655,42 @@ async fn dispatch<'a>(
         }
     };
     Ok((s.tokens.sign(id, &session, Scope::Session)?, rv))
+}
+
+fn finished_room(profile: &PlayerProfile) -> Option<Uuid> {
+    profile
+        .lobby
+        .as_ref()
+        .filter(|lobby| {
+            matches!(
+                lobby.phase_kind(),
+                Some(LobbyPhase::Finished | LobbyPhase::PostMatch)
+            )
+        })
+        .and_then(|lobby| lobby.match_id)
+}
+
+/// Revalidate a finished room after building its projection. An acknowledgement
+/// already queued for this player can commit while the projection is in flight.
+pub(crate) async fn recheck_post_match<'a>(
+    s: &'a Platform,
+    session: &str,
+    player: Uuid,
+    room: Uuid,
+    turn: &mut Option<tokio::sync::MutexGuard<'a, ()>>,
+    projection: impl std::future::Future<Output = Result<StateSnapshot, PlatformError>>,
+) -> Result<(PlayerProfile, Option<StateSnapshot>), Error> {
+    drop(turn.take());
+    let snapshot = projection.await;
+    *turn = Some(s.queue_order.lock(player).await);
+    let current = s.app.profile(session).await?;
+    if current.player_id != player {
+        return Err(Error::Unauthorized);
+    }
+    let snapshot = (finished_room(&current) == Some(room))
+        .then_some(snapshot)
+        .transpose()?;
+    Ok((current, snapshot))
 }
 
 impl Platform {
