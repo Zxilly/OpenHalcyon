@@ -204,6 +204,7 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Batc
             out.push(crate::room::populate_hero_spawn(room, e, message));
             if is_hero {
                 spawn_stage::opening(&room.world, e.id, &mut out);
+                crate::abilities::hero_wire::rona_whirlwind_opening(room, e.id, &mut out);
             }
             if initial {
                 native_cooldown::opening(&mut out, &e, halcyon_protocol::ce::NativeMode::SoloBots);

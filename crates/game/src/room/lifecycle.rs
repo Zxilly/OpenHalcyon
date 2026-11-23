@@ -278,6 +278,7 @@ impl Room {
             messages::append_hero_snapshot(&mut out, &self.world, e);
             if e.kind == halcyon_sim::Kind::Hero {
                 scene::spawn_stage::opening(&self.world, e.id, &mut out);
+                crate::abilities::hero_wire::rona_whirlwind_opening(self, e.id, &mut out);
             }
             if let Some(viewer_team) = team
                 && replication::uses_visibility_toggle(viewer_team, &e)

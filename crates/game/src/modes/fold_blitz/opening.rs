@@ -260,6 +260,7 @@ fn append_opening_with_slot(
                 declared.insert(e.id);
                 messages::append_hero_snapshot(batch, &room.world, e);
                 super::tick_sync::append_blitz_score_snapshot(batch, e);
+                crate::abilities::hero_wire::rona_whirlwind_opening(room, e.id, batch);
             }
             continue;
         }

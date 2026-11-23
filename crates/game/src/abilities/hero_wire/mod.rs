@@ -1401,6 +1401,7 @@ pub(super) fn on_cast(
 /// Handle explicit player cast/channel cancellation (`0x0414`).
 pub(crate) fn on_cancel(room: &mut Room, caster_id: u32) {
     let cancelled_whirlwind = room.world.cancel_rona_whirlwind(caster_id);
+    room.world.cancel_skye_barrage(caster_id);
     let mut batch = Vec::new();
     let caster_wire = u32::from(wire_id(caster_id));
     let whirlwind_tail = room.world.rona_whirlwind_buffs(caster_id);
@@ -1686,6 +1687,56 @@ fn sync_rona_whirlwind(
             .to_message()
             .ok(),
         );
+    }
+}
+
+/// Restore a visible Rona's active Red Mist buffs for a fresh viewer snapshot.
+///
+/// Mirrors `sync_rona_whirlwind`'s live emission using the tracker's stable instances so a
+/// reconnecting seat re-declares the hero first and then re-applies the channeling whirlwind,
+/// the fortification tail with its remaining time, and the current stack count. Expired or
+/// cancelled channels restore nothing, and hidden Rona heroes never reach this call.
+pub(crate) fn rona_whirlwind_opening(room: &Room, hero: u32, batch: &mut Vec<Message>) {
+    let Some((stacks, tail)) = room.world.rona_whirlwind_buffs(hero) else {
+        return;
+    };
+    let Some(active) = room
+        .seats
+        .first()
+        .and_then(|seat| seat.native_abilities.kit_wire.rona_whirlwinds.get(&hero))
+    else {
+        return;
+    };
+    let wire = u32::from(wire_id(hero));
+    if active.channeling
+        && let Some(m) = packets::apply_buff(
+            wire,
+            wire,
+            active.whirlwind,
+            BuffDefinition::RonaWhirlwind,
+            -1.0,
+        )
+    {
+        batch.push(m);
+    }
+    if let Some(m) = packets::apply_buff(
+        wire,
+        wire,
+        active.fortification,
+        BuffDefinition::RonaWhirlwindFortification,
+        tail.unwrap_or(-1.0),
+    ) {
+        batch.push(m);
+    }
+    if let Ok(m) = (BuffStack {
+        target: wire,
+        instance: active.fortification,
+        count: stacks,
+        suffix: &[],
+    })
+    .to_message()
+    {
+        batch.push(m);
     }
 }
 

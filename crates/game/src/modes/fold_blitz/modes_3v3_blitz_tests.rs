@@ -2196,7 +2196,7 @@ async fn rona_bloodrage_is_replicated_once_and_restored_by_reconnect() {
 
     room.detach(0, 0, generation);
     let (tx, mut rx) = mpsc::channel(128);
-    room.attach(player, tx, watch::channel(false).0).unwrap();
+    let (_, _, generation, _) = room.attach(player, tx, watch::channel(false).0).unwrap();
     let mut reconnect = enter_world(&mut room);
     room.replicate(&[]);
     reconnect
@@ -2298,6 +2298,34 @@ async fn rona_bloodrage_is_replicated_once_and_restored_by_reconnect() {
     assert!(room.world.kit_resource(source) > 0.0);
     assert!(room.world.rona_whirlwind_active(source));
 
+    room.detach(0, 0, generation);
+    let (tx, mut rx) = mpsc::channel(128);
+    let (_, _, generation, _) = room.attach(player, tx, watch::channel(false).0).unwrap();
+    let reconnect = enter_world(&mut room);
+    let restored = |batch: &[Message]| {
+        batch
+            .iter()
+            .filter_map(|message| match message.fields() {
+                Ok(Fields::BuffApplication(buff))
+                    if buff.prefix.target == wire_source
+                        && [whirlwind, fortified].contains(&buff.prefix.instance) =>
+                {
+                    Some((buff.prefix.instance, buff.prefix.duration()))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(restored(&reconnect), [(whirlwind, -1.0), (fortified, -1.0)]);
+    assert!(
+        reconnect
+            .iter()
+            .filter_map(Message::buff_stack)
+            .any(|stack| {
+                stack.target == wire_source && stack.instance == fortified && stack.count == 2
+            })
+    );
+
     let mut cancelled = room
         .receive(
             0,
@@ -2309,9 +2337,6 @@ async fn rona_bloodrage_is_replicated_once_and_restored_by_reconnect() {
             .encode_padded(),
         )
         .unwrap();
-    for _ in 0..24 {
-        room.tick();
-    }
     cancelled
         .extend(std::iter::from_fn(|| rx.try_recv().ok()).flat_map(|batch| batch.into_records()));
     assert!(!room.world.rona_whirlwind_active(source));
@@ -2330,7 +2355,27 @@ async fn rona_bloodrage_is_replicated_once_and_restored_by_reconnect() {
             (fortified, BuffChange::Duration(1.0)),
         ]
     );
+    for _ in 0..4 {
+        room.tick();
+    }
+    room.detach(0, 0, generation);
+    let (tx, mut rx) = mpsc::channel(128);
+    let (_, _, generation, _) = room.attach(player, tx, watch::channel(false).0).unwrap();
+    let reconnect = enter_world(&mut room);
+    let remaining = restored(&reconnect);
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].0, fortified);
+    assert!((remaining[0].1 - 0.8).abs() < 0.001);
+
+    for _ in 0..20 {
+        room.tick();
+        while rx.try_recv().is_ok() {}
+    }
     assert_eq!(room.world.entities.shield_state(0).fortified_health, 0.0);
+    room.detach(0, 0, generation);
+    let (tx, _rx) = mpsc::channel(128);
+    room.attach(player, tx, watch::channel(false).0).unwrap();
+    assert!(restored(&enter_world(&mut room)).is_empty());
     assert!(
         cancelled
             .iter()
