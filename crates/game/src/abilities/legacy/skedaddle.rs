@@ -22,10 +22,11 @@ pub(crate) fn publish(room: &mut Room, event: &Event) {
     else {
         return;
     };
-    let Some(hero) = source
-        .checked_sub(1)
-        .and_then(|i| room.world.entities.get_view(i as usize))
-        .filter(|actor| actor.id == source && actor.type_id == EntityTemplate::Gwen.as_raw())
+    let Some(hero) = room
+        .world
+        .entities
+        .iter_views()
+        .find(|actor| actor.id == source && actor.type_id == EntityTemplate::Gwen.as_raw())
     else {
         return;
     };
@@ -40,8 +41,13 @@ pub(crate) fn publish(room: &mut Room, event: &Event) {
     ) else {
         return;
     };
-    deliver_registered(room, source, enemy, None, &batch);
-    room.publish_observer_actor(source, &batch);
+    if room.legacy_aral() {
+        deliver_registered(room, source, enemy, None, &batch);
+        room.publish_observer_actor(source, &batch);
+    } else {
+        // The catalog carries the existing release notice and B cooldown in modern rooms.
+        crate::abilities::publish_visible(room, &[source], &batch[1..]);
+    }
 }
 
 fn observed_batch(
@@ -94,8 +100,8 @@ pub(crate) fn recordable(m: &Message) -> bool {
         Ok(halcyon_protocol::Fields::BuffApplication(buff)) => {
             matches!(
                 buff.prefix,
-                BuffPrefix { target: 1500..=1505, source, duration_bits: 0x3800, instance: 1500.., definition: SELF_CLEANSE }
-                | BuffPrefix { target: 1500..=1505, source, duration_bits: 0x4066, instance: 1500.., definition: ACTIVE_SPEED } if source == buff.prefix.target
+                BuffPrefix { target: 1500..=1509, source, duration_bits: 0x3800, instance: 1500.., definition: SELF_CLEANSE }
+                | BuffPrefix { target: 1500..=1509, source, duration_bits: 0x4066, instance: 1500.., definition: ACTIVE_SPEED } if source == buff.prefix.target
             ) && buff.extras.is_none()
                 && buff.suffix == [0; 6]
         }
@@ -103,7 +109,7 @@ pub(crate) fn recordable(m: &Message) -> bool {
             matches!(
                 halcyon_protocol::ModifyCooldownBody::read_exact(&m.body),
                 Ok(body)
-                    if (1500..=1505).contains(&body.owner)
+                    if (1500..=1509).contains(&body.owner)
                         && body.key == BUCKSHOT_BONANZA
                         && body.value.to_bits() == 0.0f32.to_bits()
                         && body.cooldown_mode() == Some(CooldownMode::Set)
@@ -111,7 +117,7 @@ pub(crate) fn recordable(m: &Message) -> bool {
         }
         _ => m.flyout().is_some_and(|flyout| {
             flyout.text() == Some(FlyoutText::Cleansed)
-                && (1500..=1505).contains(&flyout.actor)
+                && (1500..=1509).contains(&flyout.actor)
                 && flyout.parameter == u32::MAX
                 && flyout.padding.is_none()
         }),

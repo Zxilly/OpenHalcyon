@@ -474,6 +474,15 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
         catalog::tick_tripwires(room);
     }
     for (event_index, event) in events.iter().enumerate() {
+        if !aral
+            && matches!(
+                event,
+                Event::HeroAbility(HeroAbilityEvent::Skedaddle { .. })
+            )
+        {
+            skedaddle::publish(room, event);
+            continue;
+        }
         if let Event::HeroAbility(HeroAbilityEvent::RebootRecovered {
             actor,
             instance,

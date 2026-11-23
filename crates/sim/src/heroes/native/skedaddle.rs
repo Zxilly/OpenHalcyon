@@ -96,6 +96,23 @@ impl Room<'_> {
             rt.cooldown[AbilitySlot::A.idx()] = tick;
         }
 
+        self.emit_skedaddle(
+            actor_id,
+            immunity_seconds,
+            speed_seconds,
+            talent_reset,
+            events,
+        );
+    }
+
+    pub(crate) fn emit_skedaddle(
+        &mut self,
+        actor_id: u32,
+        immunity_seconds: f32,
+        speed_seconds: f32,
+        talent_reset: bool,
+        events: &mut Vec<Event>,
+    ) {
         let immunity_instance = self.state.next_id;
         let speed_instance = immunity_instance + 1;
         self.state.next_id = speed_instance + 1;

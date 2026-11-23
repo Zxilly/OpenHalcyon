@@ -858,21 +858,7 @@ static PROFILES: [HeroAbilityProfile; 61] = [
             .proj(PIERCE, 26.0, 10.0, 2.0)
             .zone(ZoneKind::GroundAoE, 3.5, 0.25, false)
             .hit(hit_cc(CcKind::Slow, 2.0, Some(FlyoutKind::Slowed))),
-        SlotWireSpec::new("Ability__Gwen__B", [19.0, 17.0, 15.0, 13.0, 10.0]).buffs(&[
-            buff_fly(
-                BuffTarget::SelfCaster,
-                BuffKind::CleanseImmune,
-                1.0,
-                FlyoutKind::Cleansed,
-            ),
-            buff_stat(
-                BuffTarget::SelfCaster,
-                BuffKind::Speed,
-                3.6,
-                StatModKind::MoveSpeedAmplifier,
-                0.35,
-            ),
-        ]),
+        SlotWireSpec::new("Ability__Gwen__B", [19.0, 17.0, 15.0, 13.0, 10.0]),
         SlotWireSpec::new("Ability__Gwen__C", cd3(90.0, 75.0, 60.0))
             .proj(DIR, 22.0, 14.0, 1.3)
             .hit(hit_cc(CcKind::Stun, 1.5, None)),

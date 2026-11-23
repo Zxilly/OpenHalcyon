@@ -793,3 +793,256 @@ async fn spectator_pause_speed_and_seek_are_isolated_from_live_simulation() {
     assert_eq!(r.world.entities.position(0), pos_before);
     assert!(!r.tutorial_paused);
 }
+#[tokio::test]
+async fn gwen_blitz_b_delivers_native_effects_and_only_earned_cooldown_reset() {
+    use halcyon_data::{EntityTemplate, GameData};
+    use halcyon_protocol::{
+        CooldownMode, Fields, FlyoutText, ModifyCooldownBody, RequestTargetAbilityBody,
+        RequestUpgradeAbilityBody,
+    };
+    use halcyon_sim::AbilitySlot;
+    use halcyon_types::KnownQueue;
+    use std::num::NonZeroU8;
+
+    let data = GameData::builtin();
+    for speed_loader in [false, true] {
+        let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
+        let id = Uuid::new_v4();
+        let (queue, teams, channel, indices): (_, _, _, &[usize]) = if speed_loader {
+            (KnownQueue::BlitzBotsSolo, vec![0], 0, &[0])
+        } else {
+            (
+                KnownQueue::BlitzPvpPure,
+                vec![0, 0, 0, 1, 1, 1],
+                1,
+                &[0, 1, 3],
+            )
+        };
+        rooms
+            .reserve(Reservation {
+                talent_levels: Vec::new(),
+                match_id: id,
+                players: teams.iter().map(|_| Uuid::new_v4()).collect(),
+                mode: queue.as_str().into(),
+                teams,
+                difficulty: None,
+            })
+            .unwrap();
+        let shared = rooms.room(id).unwrap();
+        let mut room = shared.lock().unwrap();
+        room.phase(crate::RoomPhase::Running);
+        room.world.use_blitz().unwrap();
+        room.world.tick = room.world.blitz_prep_remaining_ticks() + 1;
+        room.world.enable_builtin_hero_kits();
+        room.world.entities[0].type_id = EntityTemplate::Gwen.as_raw();
+        room.world.entities[0].bot = false;
+        room.world.entities.set_level(0, 6);
+        room.world.entities.set_skill_points(0, 3);
+        room.world.entities.set_max_energy(0, 1000.);
+        room.world.entities.set_energy(0, 1000.);
+        if speed_loader {
+            let seat = &mut room.seats[0];
+            seat.control_world = true;
+            seat.loading_roster_sent = true;
+            seat.world_actor_written = true;
+            seat.preamble
+                .observe(&Message::known(Opcode::RequestSceneSnapshot, [0; 6]), 1500);
+            seat.preamble.observe(
+                &Message::known(Opcode::ConfirmSceneOwner, [0, 0, 5, 220, 1, 0]),
+                1500,
+            );
+            seat.preamble
+                .observe(&Message::known(Opcode::SceneReadyConfirm, [0; 6]), 1500);
+            room.world
+                .set_named_talent(
+                    1,
+                    Some(("Talent_Gwen_SpeedLoader", NonZeroU8::new(1).unwrap())),
+                    data,
+                )
+                .unwrap();
+        }
+        for team in &mut room.visible {
+            team.insert(1);
+        }
+        let mut caster = messages::spawn(room.world.entities.view(0), &room.picks, None);
+        caster.body[745] = 16;
+        let mut players = Vec::new();
+        for &index in indices {
+            let (tx, rx) = mpsc::channel(64);
+            room.seats[index].peers[channel] = Some(Peer {
+                generation: 1,
+                tx,
+                stalled: watch::channel(false).0,
+            });
+            room.scene_views[index].declarations(std::slice::from_ref(&caster));
+            players.push(rx);
+        }
+        let mut observers = Vec::new();
+        for declared in [true, false].into_iter().filter(|_| speed_loader) {
+            let (tx, rx) = mpsc::channel(64);
+            let mut view = tower_aggro::View::default();
+            if declared {
+                view.declarations(std::slice::from_ref(&caster));
+            }
+            let scene = tower_aggro::ObserverScene::new(&room);
+            assert!(scene.is_some());
+            room.observers.insert(
+                Uuid::new_v4(),
+                Observer {
+                    view,
+                    scene,
+                    exit: None,
+                    viewer: Uuid::new_v4(),
+                    address: String::new(),
+                    stop: watch::channel(false).0,
+                    live: Some(tx),
+                    history: Arc::default(),
+                    notify: Arc::default(),
+                    expires: Instant::now() + Duration::from_secs(60),
+                },
+            );
+            observers.push(rx);
+        }
+        for ability_slot in [0, 1] {
+            room.receive(
+                0,
+                channel,
+                RequestUpgradeAbilityBody { ability_slot }.encode_padded(),
+            )
+            .unwrap();
+            let learned = room.world.step();
+            abilities::publish(&mut room, &learned);
+        }
+        assert_eq!(room.world.entities.view(0).ability_ranks()[..2], [1, 1]);
+        let origin = room.world.entities.position(0);
+        let a = halcyon_sim::Command::Cast {
+            slot: AbilitySlot::A,
+            target: halcyon_sim::CastTarget::Point(Position {
+                x: origin.x + 1.,
+                y: origin.y,
+            }),
+        };
+        room.world.command(1, a).unwrap();
+        for _ in 0..10 {
+            let events = room.world.step();
+            abilities::publish(&mut room, &events);
+        }
+        assert!(room.world.command(1, a).is_err());
+        for rx in &mut players {
+            while rx.try_recv().is_ok() {}
+        }
+        for rx in &mut observers {
+            while rx.try_recv().is_ok() {}
+        }
+        let request = RequestTargetAbilityBody {
+            target: u32::MAX,
+            selector: 2,
+        }
+        .encode_padded();
+        room.receive(0, channel, request).unwrap();
+        let mut release_cooldowns = Vec::new();
+        for _ in 0..8 {
+            let events = room.world.step();
+            for event in &events {
+                if matches!(
+                    event,
+                    Event::HeroAbility(HeroAbilityEvent::Skedaddle { source: 1, .. })
+                ) {
+                    let deadline = room.world.actor_cooldowns(1).unwrap()[AbilitySlot::B as usize];
+                    release_cooldowns
+                        .push((deadline - room.world.tick) as f32 / halcyon_sim::TICK_HZ as f32);
+                }
+            }
+            abilities::publish(&mut room, &events);
+        }
+        let [b_seconds] = release_cooldowns[..] else {
+            panic!("expected one Gwen B in {queue:?}")
+        };
+        assert!(b_seconds > 0.);
+        assert_eq!(room.world.command(1, a).is_ok(), speed_loader);
+        assert!(
+            room.world
+                .command(
+                    1,
+                    halcyon_sim::Command::Cast {
+                        slot: AbilitySlot::B,
+                        target: halcyon_sim::CastTarget::SelfCast
+                    }
+                )
+                .is_err()
+        );
+
+        let check_effects = |records: &[Message]| {
+            let buffs = records
+                .iter()
+                .filter_map(|message| match message.fields() {
+                    Ok(Fields::BuffApplication(buff)) if buff.prefix.target == 1500 => Some((
+                        buff.prefix.source,
+                        buff.prefix.definition,
+                        buff.prefix.duration_bits,
+                    )),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                buffs,
+                [(1500, 806, 0x3800), (1500, 813, 0x4066)],
+                "records {:?}",
+                records
+                    .iter()
+                    .map(|m| (m.known_opcode(), m.body.len()))
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(
+                records
+                    .iter()
+                    .filter_map(Message::flyout)
+                    .filter(|flyout| flyout.actor == 1500
+                        && flyout.text() == Some(FlyoutText::Cleansed)
+                        && flyout.parameter == u32::MAX)
+                    .count(),
+                1
+            );
+        };
+        for player in &mut players {
+            let mut records = Vec::new();
+            while let Ok(delivery) = player.try_recv() {
+                records.extend(delivery.into_records());
+            }
+            check_effects(&records);
+            assert_eq!(
+                records
+                    .iter()
+                    .filter(|message| **message == Message::ability_target_used(1500, u32::MAX, 2))
+                    .count(),
+                1
+            );
+            let cooldowns = records
+                .iter()
+                .filter(|m| m.is(crate::Opcode::ModifyCooldown))
+                .filter_map(|m| ModifyCooldownBody::read_exact_or_padded(&m.body).ok())
+                .filter(|cd| cd.owner == 1500)
+                .collect::<Vec<_>>();
+            assert!(cooldowns.iter().any(|cd| cd.key == 0x364220ee
+                && (cd.value - b_seconds).abs() <= 0.05
+                && cd.cooldown_mode() == Some(CooldownMode::Set)));
+            assert_eq!(
+                cooldowns
+                    .iter()
+                    .any(|cd| cd.key == 0x35421f5b && cd.value == 0.),
+                speed_loader
+            );
+        }
+        if !speed_loader {
+            continue;
+        }
+        let mut seen = Vec::new();
+        while let Ok(batch) = observers[0].try_recv() {
+            seen.extend(batch);
+        }
+        check_effects(&seen);
+        while let Ok(batch) = observers[1].try_recv() {
+            assert!(batch.iter().all(|message| !matches!(message.fields(), Ok(Fields::BuffApplication(buff)) if matches!(buff.prefix.definition, 806 | 813))));
+        }
+    }
+}
