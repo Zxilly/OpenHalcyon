@@ -229,6 +229,13 @@ async fn update(
         state.version = tag;
         state.last_version = Uuid::from_u128(old.after as u128);
         state.spectator_id = None;
+        crate::rpc::queue_diagnostic::notification(
+            old.initial,
+            old.after,
+            next.after,
+            event.as_ref().and_then(|event| event.kind()),
+            &state,
+        );
         let state = serde_json::to_value(state).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         let states = state
             .as_object()

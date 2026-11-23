@@ -37,6 +37,133 @@ async fn rpc(router: &Router, method: &str, args: impl serde::Serialize) -> Valu
 }
 
 #[tokio::test]
+async fn blitz_postmatch_acknowledgement_and_parallel_updates_keep_the_new_room() {
+    let dir = tempfile::tempdir().unwrap();
+    let database = dir.path().join("platform.sqlite");
+    let app = AppState::open(
+        PlatformConfig {
+            database_path: database.clone(),
+            public_address: "localhost:8443".into(),
+            seats_per_match: 10,
+        },
+        Arc::new(Host),
+    )
+    .unwrap();
+    let adapter = Platform::new(
+        app.clone(),
+        Config {
+            authority: "localhost:8443".into(),
+            notify_authority: "localhost:2112".into(),
+        },
+        &[72; 32],
+        &database,
+        None,
+    )
+    .unwrap();
+    let api = adapter.rpc();
+    let guest = rpc(
+        &api,
+        RpcMethod::CreateGuestPlayer.as_str(),
+        android_guest("device", "0"),
+    )
+    .await;
+    let start = rpc(
+        &api,
+        RpcMethod::StartSessionForPlayer.as_str(),
+        (&guest["returnValue"]["playerUUID"],),
+    )
+    .await;
+    let token = &start["sessionToken"];
+    let invite = LobbyDifficulty {
+        lobby: "blitz_bots_solo",
+        difficulty: "very_easy",
+    };
+    let fallback = start["returnValue"]["notifyFallbackUrl"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("http://localhost:2112")
+        .unwrap();
+    let notification = |uri: String| {
+        let adapter = adapter.clone();
+        async move {
+            let response = adapter
+                .notifications()
+                .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            serde_json::from_slice::<Value>(&to_bytes(response.into_body(), 4096).await.unwrap())
+                .unwrap()
+        }
+    };
+    let join = || {
+        rpc(
+            &api,
+            RpcMethod::JoinLobby.as_str(),
+            (token, &invite, "147219"),
+        )
+    };
+    let poll = || rpc(&api, RpcMethod::Update.as_str(), (token,));
+    assert_eq!(join().await["code"], 0);
+    assert_eq!(poll().await["returnValue"]["state"], "match_pending");
+    let playing = poll().await;
+    let previous = playing["returnValue"]["matchId"].as_str().unwrap();
+    app.finish_match(
+        previous.parse().unwrap(),
+        serde_json::to_value(Winner { winner: 0 }).unwrap(),
+    )
+    .unwrap();
+    let old = poll().await;
+    assert_eq!(old["returnValue"]["state"], "post_match");
+    let old_notice = notification(fallback.to_owned()).await;
+    assert_eq!(old_notice["text"]["states"]["state"], "post_match");
+    let (raced, exit) = tokio::join!(
+        poll(),
+        rpc(&api, RpcMethod::NotifyExitPostMatch.as_str(), (token,)),
+    );
+    assert_eq!(raced["code"], 0);
+    assert!(matches!(
+        raced["returnValue"]["state"].as_str(),
+        Some("post_match" | "menus")
+    ));
+    assert_eq!(exit["code"], 0);
+    assert_eq!(exit["returnValue"], sample("success"));
+    let menus = poll().await;
+    assert_eq!(menus["returnValue"]["state"], "menus");
+    assert_eq!(
+        menus["returnValue"]["lastVersion"],
+        raced["returnValue"]["version"]
+    );
+    assert_eq!(join().await["code"], 0);
+    let (one, two) = tokio::join!(poll(), poll());
+    for response in [one, two] {
+        assert_eq!(response["code"], 0);
+        let state = &response["returnValue"];
+        assert!(matches!(
+            state["state"].as_str(),
+            Some("match_pending" | "playing")
+        ));
+        assert_ne!(state["matchId"].as_str(), Some(previous));
+    }
+    let next = poll().await;
+    assert_eq!(next["returnValue"]["state"], "playing");
+    let current = next["returnValue"]["matchId"].as_str().unwrap();
+    assert_ne!(current, previous);
+    let offer = rpc(&api, RpcMethod::QueryPendingMatch.as_str(), (token,)).await;
+    assert_eq!(offer["returnValue"]["isValid"], false);
+    assert_eq!(offer["returnValue"]["matchId"], "");
+
+    let notice = notification(format!(
+        "{fallback}?tag={}&time={}",
+        old_notice["tag"].as_str().unwrap(),
+        old_notice["time"].as_str().unwrap(),
+    ))
+    .await;
+    assert_eq!(notice["text"]["states"]["state"], "playing");
+    assert_eq!(notice["text"]["states"]["matchId"], current);
+    assert_eq!(notice["text"]["states"]["lastVersion"], old_notice["tag"]);
+}
+
+#[tokio::test]
 async fn supplement_serves_native_manifests_and_local_session_settings() {
     let data = halcyon_data::GameData::builtin();
     check_native_manifests(data, None).await;

@@ -21,7 +21,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::wire::{CompactJson, Empty, PlayerHandle, Seconds, StateSnapshot, Success};
+use super::{
+    queue_diagnostic,
+    wire::{CompactJson, Empty, PlayerHandle, Seconds, StateSnapshot, Success},
+};
 use crate::{
     Config, Error, Platform, RateLimitConfig,
     auth::{Scope, Tokens, profile, provider},
@@ -180,9 +183,11 @@ pub(crate) async fn rpc(
     Path(method): Path<String>,
     body: Bytes,
 ) -> CompactJson<RpcResponse> {
+    let rpc_method = RpcMethod::from_wire(&method);
+    let diagnostic = queue_diagnostic::begin(rpc_method);
     let result = match serde_json::from_slice::<Request>(&body) {
         Ok(request) if request.method == method => {
-            dispatch(&s, RpcMethod::from_wire(&method), &request.params).await
+            dispatch(&s, rpc_method, &request.params, diagnostic).await
         }
         _ => Err(Error::Invalid),
     };
@@ -227,6 +232,9 @@ pub(crate) async fn rpc(
             }
         }
     };
+    if let Some(request) = diagnostic {
+        queue_diagnostic::respond(request, rpc_method, value.code, &value.return_value);
+    }
     CompactJson(value)
 }
 
@@ -250,7 +258,12 @@ fn local_credentials(params: &[Value]) -> Result<(&str, String), Error> {
     }
 }
 
-async fn dispatch(s: &Platform, m: RpcMethod, params: &[Value]) -> Result<(String, Value), Error> {
+async fn dispatch(
+    s: &Platform,
+    m: RpcMethod,
+    params: &[Value],
+    diagnostic: Option<u64>,
+) -> Result<(String, Value), Error> {
     if m == RpcMethod::CreateGuestPlayer {
         if params.len() != 13 || arg(params, 0)? != "kindred" || arg(params, 8)? != "147219" {
             return Err(Error::Invalid);
@@ -298,6 +311,9 @@ async fn dispatch(s: &Platform, m: RpcMethod, params: &[Value]) -> Result<(Strin
         Err(err) => return Err(err),
     };
     let profile = s.app.profile(&session).await?;
+    if let Some(request) = diagnostic {
+        queue_diagnostic::profile_read(request, &profile);
+    }
     let id = profile.player_id;
     let rv = match m {
         RpcMethod::LinkAccount | RpcMethod::CreateAccountForPlayer => {
