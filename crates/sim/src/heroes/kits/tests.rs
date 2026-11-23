@@ -3334,17 +3334,35 @@ fn rona_bloodrage_decays_after_combat_and_a_hit_at_cap_refreshes_the_delay() {
     let source = world.entities[0].id;
     let target = world.entities[1].id;
     world.command(source, Command::Attack(target)).unwrap();
+    let mut hit_near_cap = false;
     assert!((0..640).any(|_| {
-        let full_before_hit = world.kit_resource(source) == 100.0;
+        let rage_before_hit = world.kit_resource(source);
         let events = world.step();
-        full_before_hit
-            && events.iter().any(|event| {
-                matches!(
-                    event, Event::Combat(CombatEvent::Damage { source: actor, target: victim, .. })
-                        if *actor == source && *victim == target
-                )
-            })
+        let hit = events.iter().any(|event| {
+            matches!(
+                event, Event::Combat(CombatEvent::Damage { source: actor, target: victim, .. })
+                    if *actor == source && *victim == target
+            )
+        });
+        if hit && rage_before_hit > 92.0 {
+            assert_eq!(
+                events
+                    .iter()
+                    .filter_map(|event| match event {
+                        Event::Progression(crate::ProgressionEvent::Bloodrage { id, delta })
+                            if *id == source =>
+                            Some(*delta),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>(),
+                [8.0],
+            );
+            assert_eq!(world.kit_resource(source), 100.0);
+            hit_near_cap |= rage_before_hit < 100.0;
+        }
+        hit && rage_before_hit == 100.0
     }));
+    assert!(hit_near_cap);
     world.command(source, Command::Stop).unwrap();
     step_ticks(&mut world, (5 * crate::TICK_HZ + 1) as usize);
     assert_eq!(world.kit_resource(source), 100.);

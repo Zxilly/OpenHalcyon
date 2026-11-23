@@ -2076,9 +2076,13 @@ const BLOODRAGE_DECAY: f32 = 1.2;
 fn rona_gain_bloodrage(ctx: &mut HeroKitContext<'_, '_>, amount: f32) {
     ctx.add_resource(amount);
     if amount > 0.0 {
-        let decay_at = ctx.tick + BLOODRAGE_COMBAT_DELAY + BLOODRAGE_DECAY_INTERVAL;
-        ctx.kit_or_insert().bloodrage_decay_at = Some(decay_at);
+        rona_refresh_bloodrage_decay(ctx);
     }
+}
+
+fn rona_refresh_bloodrage_decay(ctx: &mut HeroKitContext<'_, '_>) {
+    let decay_at = ctx.tick + BLOODRAGE_COMBAT_DELAY + BLOODRAGE_DECAY_INTERVAL;
+    ctx.kit_or_insert().bloodrage_decay_at = Some(decay_at);
 }
 
 fn rona_decay_bloodrage(ctx: &mut HeroKitContext<'_, '_>) {
@@ -2097,7 +2101,8 @@ fn rona_perk_attack(
     _base_damage: f32,
     _was_crit: bool,
 ) -> (f32, DamageSchool) {
-    rona_gain_bloodrage(ctx, 8.0);
+    ctx.add_rona_basic_bloodrage(8.0);
+    rona_refresh_bloodrage_decay(ctx);
     if ctx.talent_special() == TalentSpecial::RonaAttacksReduceA {
         ctx.reduce_slot_cd(AbilitySlot::A, 1.0);
     }

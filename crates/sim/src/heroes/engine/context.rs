@@ -1055,7 +1055,14 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         let cur = self.resource();
         let next = (cur + delta).clamp(0.0, max);
         self.room
-            .set_kit_resource(self.caster, cur, next, self.events);
+            .set_kit_resource(self.caster, next, next - cur, self.events);
+    }
+
+    /// The native ADD frame carries the basic attack reward before the client clamps its meter.
+    pub(crate) fn add_rona_basic_bloodrage(&mut self, amount: f32) {
+        let next = (self.resource() + amount).min(self.resource_max());
+        self.room
+            .set_kit_resource(self.caster, next, amount, self.events);
     }
 
     pub(crate) fn spend_resource(&mut self, amount: f32) -> bool {
@@ -1063,8 +1070,9 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         if cur + 0.001 < amount {
             return false;
         }
+        let next = (cur - amount).max(0.0);
         self.room
-            .set_kit_resource(self.caster, cur, (cur - amount).max(0.0), self.events);
+            .set_kit_resource(self.caster, next, next - cur, self.events);
         true
     }
 
@@ -1371,17 +1379,15 @@ impl Room<'_> {
         }))
     }
 
-    fn set_kit_resource(&mut self, i: usize, previous: f32, next: f32, events: &mut Vec<Event>) {
+    fn set_kit_resource(&mut self, i: usize, next: f32, delta: f32, events: &mut Vec<Event>) {
         let k = self.entities.hero_kit_or_insert(i);
         k.resource = next;
         k.resource_initialized = true;
-        if next != previous
-            && self.entities[i].type_id == halcyon_data::EntityTemplate::Rona.as_raw()
-        {
+        if delta != 0.0 && self.entities[i].type_id == halcyon_data::EntityTemplate::Rona.as_raw() {
             events.push(
                 crate::ProgressionEvent::Bloodrage {
                     id: self.entities[i].id,
-                    delta: next - previous,
+                    delta,
                 }
                 .into(),
             );
@@ -1961,7 +1967,8 @@ impl Room<'_> {
             _ => {
                 let max = self.kit_resource_max(i);
                 let cur = self.kit_resource_value(i);
-                self.set_kit_resource(i, cur, (cur - cost).clamp(0.0, max), events);
+                let next = (cur - cost).clamp(0.0, max);
+                self.set_kit_resource(i, next, next - cur, events);
             }
         }
 
@@ -2243,7 +2250,7 @@ impl Room<'_> {
                     let delta = regen / TICK_HZ as f32;
                     let next = (cur_r + delta).clamp(0.0, max_r);
                     if (next - cur_r).abs() > 1e-5 {
-                        self.set_kit_resource(i, cur_r, next, events);
+                        self.set_kit_resource(i, next, next - cur_r, events);
                     }
                 }
             }
