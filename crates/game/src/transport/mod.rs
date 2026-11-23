@@ -1,9 +1,10 @@
+mod draft_diagnostic;
 pub(crate) mod observer;
 pub(crate) mod playback;
 pub(crate) mod reconnect;
 pub(crate) mod recording;
 
-use crate::host::admin_views::{DraftDeliveryStage, EventDetail, EventKind};
+use crate::host::admin_views::{EventDetail, EventKind};
 use crate::host::manager::{Manager, Rooms, Shared};
 use crate::modes::aral::inventory as aral_inventory;
 use crate::replication::{Batch, messages::wire_id};
@@ -29,27 +30,6 @@ use uuid::Uuid;
 
 fn bad(msg: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, msg)
-}
-
-#[derive(Default)]
-struct DraftDeliveries {
-    seen: [bool; 4],
-}
-
-impl DraftDeliveries {
-    fn observe(&mut self, messages: &[Message]) -> Option<DraftDeliveryStage> {
-        let stage = messages
-            .iter()
-            .find_map(|message| match message.known_opcode() {
-                Some(Opcode::MatchSettings) => Some(DraftDeliveryStage::Setup),
-                Some(Opcode::DraftRefreshRequest) => Some(DraftDeliveryStage::Refresh),
-                Some(Opcode::DraftReadyControl) => Some(DraftDeliveryStage::Ready),
-                Some(Opcode::DraftSelectHero) => Some(DraftDeliveryStage::Selection),
-                _ => None,
-            })?;
-        let seen = &mut self.seen[stage as usize];
-        (!std::mem::replace(seen, true)).then_some(stage)
-    }
 }
 
 pub(crate) enum Delivery {
@@ -297,7 +277,7 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
             let draft_deliveries = (solo
                 && state.phase == crate::RoomPhase::HeroSelect
                 && state.known_queue == Some(halcyon_types::KnownQueue::BlitzBotsSolo))
-            .then(DraftDeliveries::default);
+            .then(draft_diagnostic::DraftDeliveries::default);
             (solo, registration, aral_owner, draft_deliveries)
         };
         let mut aral_inventory_known = false;
@@ -326,6 +306,7 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
                         .take(16)
                         .map(|m| m.opcode.into())
                         .collect();
+                    let fingerprint = draft_diagnostic::fingerprint(messages);
                     room.lock().unwrap().event(
                         EventKind::Protocol,
                         "Draft batch written",
@@ -336,6 +317,7 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
                             opcodes,
                             message_count: messages.len(),
                             wire_bytes: wire.len(),
+                            fingerprint,
                         },
                     );
                 }

@@ -18,13 +18,13 @@ halcyon-types = { path = "../types" }
 memory-stats = { version = "1.2", features = ["always_use_statm"] }
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.10"
 tokio = { workspace = true, features = ["fs"] }
 tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
 halcyon-platform = { path = "../platform" }
-sha2 = "0.10"
 tempfile="3"
 
 [lints]

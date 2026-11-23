@@ -142,6 +142,7 @@ pub(crate) enum EventDetail {
         opcodes: Vec<EventOpcode>,
         message_count: usize,
         wire_bytes: usize,
+        fingerprint: DraftFingerprint,
     },
     ReplayStopped {
         generation: u64,
@@ -166,6 +167,44 @@ pub(crate) enum DraftDeliveryStage {
     Refresh,
     Ready,
     Selection,
+    Countdown,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DraftFingerprint {
+    pub normalized_sha256: String,
+    pub frames: Vec<DraftFrameFingerprint>,
+    pub roster: Option<DraftRosterFingerprint>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DraftFrameFingerprint {
+    pub index: usize,
+    #[serde(flatten)]
+    pub opcode: EventOpcode,
+    pub body_bytes: usize,
+    pub normalized_sha256: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DraftRosterFingerprint {
+    pub remaining_seconds: f32,
+    pub allotted_seconds: f32,
+    pub slots: Vec<DraftSlotFingerprint>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DraftSlotFingerprint {
+    pub slot: u8,
+    pub team: u8,
+    pub template: u16,
+    pub skin: u32,
+    pub selected: u8,
+    pub locked: u8,
 }
 
 #[derive(Clone, Debug, Serialize)]

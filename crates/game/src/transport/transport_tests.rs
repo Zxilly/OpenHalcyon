@@ -85,7 +85,9 @@ async fn blitz_control_records_only_first_written_draft_batches() {
                 .as_array()
                 .unwrap()
                 .iter()
-                .filter(|event| event["message"] == "Draft batch written")
+                .filter(|event| {
+                    event["message"] == "Draft batch written" && event["stage"] != "countdown"
+                })
                 .cloned()
                 .collect();
             if observed.iter().any(|event| event["stage"] == "ready") {
@@ -104,8 +106,127 @@ async fn blitz_control_records_only_first_written_draft_batches() {
         && event.get("playerId").is_none()));
     assert_eq!(events[0]["opcodes"][0]["opcodeName"], "ActionMatchSettings");
     assert_eq!(
+        events[0]["fingerprint"]["roster"]["remainingSeconds"],
+        300.0
+    );
+    assert_eq!(events[0]["fingerprint"]["roster"]["allottedSeconds"], 300.0);
+    assert_eq!(
+        events[0]["fingerprint"]["normalizedSha256"]
+            .as_str()
+            .unwrap()
+            .len(),
+        64
+    );
+    assert_eq!(
         events[1]["opcodes"].as_array().unwrap().last().unwrap()["opcode"],
         "0x0458"
+    );
+}
+
+#[tokio::test]
+async fn blitz_draft_compares_initial_and_rejoined_control_generations() {
+    let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
+    let id = Uuid::new_v4();
+    let player = Uuid::new_v4();
+    let hosted = rooms
+        .reserve(Reservation {
+            talent_levels: Vec::new(),
+            match_id: id,
+            players: vec![player],
+            teams: Vec::new(),
+            mode: "blitz_bots_solo".into(),
+            difficulty: None,
+        })
+        .unwrap();
+    let cipher = MatchCipher::new(&id.to_string());
+    let refresh = Message::known(Opcode::DraftRefreshRequest, [0; 6]);
+    let ready = Message::known(Opcode::DraftReadyControl, [0; 6]);
+    let ringo = halcyon_data::EntityTemplate::Ringo as u32;
+    let mut pick = ringo.to_be_bytes().to_vec();
+    pick.extend([0; 2]);
+    let pick = Message::known(Opcode::DraftSelectHero, pick);
+
+    for generation in 1..=2 {
+        let mut client = identified(&hosted.address, player, &cipher).await;
+        for request in [&refresh, &ready, &pick] {
+            client
+                .write_all(&cipher.encode(request).unwrap())
+                .await
+                .unwrap();
+            timeout(Duration::from_secs(2), async {
+                loop {
+                    let message = cipher.decode(&frame(&mut client).await.unwrap()).unwrap();
+                    if message == *request {
+                        break;
+                    }
+                }
+            })
+            .await
+            .unwrap();
+        }
+        timeout(Duration::from_secs(2), async {
+            loop {
+                let events = rooms.events(id, 0, 100).unwrap();
+                if events["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|event| event["generation"] == generation && event["stage"] == "selection")
+                {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        drop(client);
+        timeout(Duration::from_secs(2), async {
+            loop {
+                let events = rooms.events(id, 0, 100).unwrap();
+                if events["items"].as_array().unwrap().iter().any(|event| {
+                    event["generation"] == generation && event["message"] == "Disconnected"
+                }) {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        rooms.room(id).unwrap().lock().unwrap().phase_start -= Duration::from_secs(30);
+    }
+
+    let events = rooms.events(id, 0, 100).unwrap();
+    let fingerprint = |generation: u64, stage: &str| {
+        &events["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|event| event["generation"] == generation && event["stage"] == stage)
+            .unwrap()["fingerprint"]
+    };
+    let setup_first = fingerprint(1, "setup");
+    let setup_rejoin = fingerprint(2, "setup");
+    assert_eq!(setup_first["roster"]["remainingSeconds"], 300.0);
+    assert_eq!(setup_rejoin["roster"]["remainingSeconds"], 300.0);
+    assert_eq!(setup_first["roster"]["slots"][0]["selected"], 0);
+    assert_eq!(setup_rejoin["roster"]["slots"][0]["selected"], 1);
+    assert_ne!(
+        setup_first["normalizedSha256"],
+        setup_rejoin["normalizedSha256"]
+    );
+    assert_eq!(fingerprint(1, "ready"), fingerprint(2, "ready"));
+    let pick_first = fingerprint(1, "selection");
+    let pick_rejoin = fingerprint(2, "selection");
+    assert_eq!(
+        pick_first["normalizedSha256"],
+        pick_rejoin["normalizedSha256"]
+    );
+    assert!(
+        pick_first["roster"]["remainingSeconds"].as_f64().unwrap()
+            - pick_rejoin["roster"]["remainingSeconds"].as_f64().unwrap()
+            >= 30.0
     );
 }
 
