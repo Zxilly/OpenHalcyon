@@ -333,7 +333,16 @@ async fn dispatch<'a>(
         // Keep this through response construction in the caller.
         *turn = Some(s.queue_order.lock(player).await);
     }
-    let profile = s.app.profile(&session).await?;
+    let mut profile = s.app.profile(&session).await?;
+    if matches!(
+        m,
+        RpcMethod::Update
+            | RpcMethod::JoinLobby
+            | RpcMethod::StartSessionForPlayer
+            | RpcMethod::Authenticate
+    ) {
+        profile = expire_post_match(s, &session, profile).await?;
+    }
     let (profile, post_match) =
         if let (RpcMethod::Update, Some(room)) = (m, finished_room(&profile)) {
             let refreshed = recheck_post_match(
@@ -670,6 +679,25 @@ fn finished_room(profile: &PlayerProfile) -> Option<Uuid> {
         .and_then(|lobby| lobby.match_id)
 }
 
+async fn expire_post_match(
+    s: &Platform,
+    session: &str,
+    profile: PlayerProfile,
+) -> Result<PlayerProfile, Error> {
+    let cutoff = chrono::Utc::now().timestamp_millis() - super::wire::POST_MATCH_TTL_MS;
+    if let Some(room) = finished_room(&profile)
+        && profile
+            .lobby
+            .as_ref()
+            .and_then(|lobby| lobby.settled_at_ms)
+            .is_some_and(|settled| settled <= cutoff)
+    {
+        s.app.expire_post_match(session, room, cutoff).await?;
+        return Ok(s.app.profile(session).await?);
+    }
+    Ok(profile)
+}
+
 /// Revalidate a finished room after building its projection. An acknowledgement
 /// already queued for this player can commit while the projection is in flight.
 pub(crate) async fn recheck_post_match<'a>(
@@ -687,6 +715,7 @@ pub(crate) async fn recheck_post_match<'a>(
     if current.player_id != player {
         return Err(Error::Unauthorized);
     }
+    let current = expire_post_match(s, session, current).await?;
     let snapshot = (finished_room(&current) == Some(room))
         .then_some(snapshot)
         .transpose()?;

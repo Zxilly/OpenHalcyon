@@ -10,7 +10,7 @@ use crate::{
     AbortReason, EventBody, LobbyPhase, PlatformError, Result,
     events::orm_schema::{
         community_party_queues, events, federated_queue, federated_queue_members, matches,
-        spectator_sessions, tickets,
+        native_settlements, spectator_sessions, tickets,
     },
     service::{AppState, MatchEventObserver, digest, parse_id},
 };
@@ -63,6 +63,22 @@ impl AppState {
         let key = digest(token);
         self.run(move |state| state.write_settlement_as(&key, acknowledge))
             .await
+    }
+
+    /// Release only this participant's finished room if its stored settlement has expired.
+    pub async fn expire_post_match(
+        &self,
+        token: &str,
+        room: Uuid,
+        settled_before_ms: i64,
+    ) -> Result<()> {
+        let key = digest(token);
+        self.run(move |state| {
+            state.write_settlement_as(&key, |db, player| {
+                expire_post_match(db, player, &room.to_string(), settled_before_ms)
+            })
+        })
+        .await
     }
 
     /// Apply an observed state from a committed federation record.
@@ -481,6 +497,44 @@ fn release_federated(db: &mut SqliteConnection, ticket_uuid: Uuid) -> Result<boo
     }
 }
 
+fn expire_post_match(
+    db: &mut SqliteConnection,
+    player: &str,
+    room: &str,
+    settled_before_ms: i64,
+) -> Result<bool> {
+    let expired = native_settlements::table
+        .find(room)
+        .select(native_settlements::at_ms)
+        .first::<i64>(db)
+        .optional()?
+        .is_some_and(|settled| settled <= settled_before_ms);
+    if !expired {
+        return Ok(false);
+    }
+    if let Some((ticket, phase, current_room)) = active_federated_ticket(db, player)? {
+        if current_room.as_deref() == Some(room)
+            && LobbyPhase::parse(&phase) == Some(LobbyPhase::Finished)
+        {
+            return acknowledge_federated(db, &ticket, player, Some(room));
+        }
+        return Ok(false);
+    }
+    let still_finished = tickets::table
+        .inner_join(matches::table)
+        .filter(tickets::player.eq(player))
+        .filter(matches::id.eq(room))
+        .filter(matches::phase.eq(LobbyPhase::Finished.as_str()))
+        .select(matches::id)
+        .first::<String>(db)
+        .optional()?
+        .is_some();
+    if !still_finished {
+        return Ok(false);
+    }
+    acknowledge_local(db, player, room)
+}
+
 fn acknowledge(db: &mut SqliteConnection, player: &str) -> Result<bool> {
     let conflict = || PlatformError::Conflict("no finished match to acknowledge");
     if let Some((ticket, phase, room)) = active_federated_ticket(db, player)? {
@@ -507,8 +561,12 @@ fn acknowledge(db: &mut SqliteConnection, player: &str) -> Result<bool> {
     let Some(room) = room else {
         return Err(conflict());
     };
+    acknowledge_local(db, player, &room)
+}
+
+fn acknowledge_local(db: &mut SqliteConnection, player: &str, room: &str) -> Result<bool> {
     diesel::delete(tickets::table.filter(tickets::player.eq(player))).execute(db)?;
-    post_match_left(db, player, Some(&room))?;
+    post_match_left(db, player, Some(room))?;
     Ok(true)
 }
 

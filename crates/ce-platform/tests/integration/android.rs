@@ -1352,8 +1352,21 @@ async fn aral_offer_projection_is_private_read_only_and_survives_reopen() {
     )
     .unwrap();
     let expired = rpc(&r, RpcMethod::Update.as_str(), (&tokens[2],)).await;
-    assert_eq!(expired["returnValue"]["state"], "post_match");
-    assert_eq!(expired["returnValue"]["ttl"], 0);
+    assert_eq!(expired["returnValue"]["state"], "menus");
+    assert_eq!(expired["returnValue"]["ttl"], 100);
+    let still_assigned: i64 = dbw
+        .query_row(
+            "SELECT count(*) FROM tickets WHERE player=? AND match_id=?",
+            rusqlite::params![players[3].as_str().unwrap(), room.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        still_assigned, 1,
+        "polling cannot clear another participant"
+    );
+    let resume_expired = rpc(&r, RpcMethod::StartSessionForPlayer.as_str(), (&tokens[3],)).await;
+    assert_eq!(resume_expired["returnValue"]["state"], "menus");
     let metrics = rpc(
         &r,
         "recordMatchExperienceMetrics",
@@ -1372,6 +1385,19 @@ async fn aral_offer_projection_is_private_read_only_and_survives_reopen() {
         rpc(&r, RpcMethod::Update.as_str(), (&tokens[2],)).await["returnValue"]["state"],
         "menus"
     );
+    for event in ["match_finished", "post_match_left"] {
+        let count: i64 = dbw
+            .query_row(
+                "SELECT count(*) FROM events WHERE player=? AND json_extract(body,'$.type')=? AND json_extract(body,'$.matchId')=?",
+                rusqlite::params![players[2].as_str().unwrap(), event, room.to_string()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            count, 1,
+            "expected one {event} after automatic and late exits"
+        );
+    }
 }
 
 #[tokio::test]

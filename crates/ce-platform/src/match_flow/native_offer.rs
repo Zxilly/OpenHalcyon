@@ -43,7 +43,7 @@ impl Platform {
             && let Some(settled) = p.lobby.as_ref().and_then(|l| l.settled_at_ms)
             && let Some(stamp) = chrono::DateTime::from_timestamp_millis(settled)
         {
-            let expiry_ms = settled + 100_000;
+            let expiry_ms = settled + wire::POST_MATCH_TTL_MS;
             let remaining_ms = (expiry_ms - chrono::Utc::now().timestamp_millis()).max(0);
             rv.ttl = Seconds::Whole(((remaining_ms + 999) / 1000).min(100));
             rv.expiry = Seconds::Fraction(expiry_ms as f64 / 1000.0);

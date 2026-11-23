@@ -105,6 +105,8 @@ pub(crate) struct StateSnapshot {
     pub prev_state: Option<LobbyState>,
 }
 
+pub(crate) const POST_MATCH_TTL_MS: i64 = 100_000;
+
 impl StateSnapshot {
     pub fn from_profile(profile: &PlayerProfile) -> Self {
         let lobby = profile.lobby.as_ref();
