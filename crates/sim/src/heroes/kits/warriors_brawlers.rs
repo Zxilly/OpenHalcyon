@@ -2245,15 +2245,16 @@ fn rona_c_cast(
     _target: CastTarget,
 ) -> Result<bool, &'static str> {
     let d_mult = ctx.talent_dmg_mult(slot);
-    let (dps, fort, rad) = {
+    let (dps, fort, fort_duration, rad) = {
         let v = ctx.vars("Ability__Rona__C", rank);
         (
             v.dmg3(0, [250.0, 350.0, 450.0], 1.2, 1.7, 0.0) * d_mult,
             v.var3("FortifiedHealthStrength", [50.0, 100.0, 150.0]),
+            v.var3("FortifiedHealthDuration", [1.0; 3]),
             v.var3("DamageRadius", [1.9; 3]),
         )
     };
-    ctx.grant_fortified(ctx.caster, fort, 3.5);
+    ctx.start_rona_fortification(fort, fort_duration);
     ctx.set_unstoppable(ctx.caster, 3.0);
     if ctx.talent_special() == TalentSpecial::RonaWhirlwindMoveSpeed {
         let ms = ctx.talent_mod("BONUS_MOVESPEED_STRENGTH").unwrap_or(1.2);

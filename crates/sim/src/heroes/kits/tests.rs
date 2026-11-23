@@ -3416,6 +3416,7 @@ fn rona_red_mist_requires_fifty_and_drains_each_active_half_second() {
                     .then_some(world.tick)
             })
             .expect("Red Mist spends the first pulse at activation");
+        assert_eq!(world.entities.shield_state(0).fortified_health, 100.0);
         world
             .command(source, Command::MoveTo(Position { x: 23.5, y: 0. }))
             .unwrap();
@@ -3447,15 +3448,22 @@ fn rona_red_mist_requires_fifty_and_drains_each_active_half_second() {
                 .unwrap();
             assert!(!step_ticks(&mut world, 80).iter().any(&is_whirlwind_cost));
         } else {
+            step_ticks(&mut world, crate::TICK_HZ as usize / 2);
+            assert_eq!(world.entities.shield_state(0).fortified_health, 150.0);
+            assert_eq!(world.rona_whirlwind_buffs(source), Some((3, None)));
             assert_eq!(
                 step_ticks(&mut world, 80)
                     .iter()
                     .filter(|event| is_whirlwind_cost(event))
                     .count(),
-                2,
+                1,
                 "four affordable pulses total before Red Mist exhausts Bloodrage"
             );
         }
         assert!(!world.cancel_rona_whirlwind(source));
+        assert!(world.rona_whirlwind_buffs(source).is_none());
+        if interruption != Some(AbilitySlot::A) {
+            assert_eq!(world.entities.shield_state(0).fortified_health, 0.0);
+        }
     }
 }

@@ -309,11 +309,12 @@ impl TimedSpell for KitEffect {
                     }
                 }
                 if tick >= *next_tick {
-                    if *zone_kind == RONA_WHIRLWIND_ZONE
-                        && !ctx.spend_resource(RONA_WHIRLWIND_PULSE_COST)
-                    {
-                        ctx.clear_recast(AbilitySlot::C);
-                        return false;
+                    if *zone_kind == RONA_WHIRLWIND_ZONE {
+                        ctx.pulse_rona_fortification();
+                        if !ctx.spend_resource(RONA_WHIRLWIND_PULSE_COST) {
+                            ctx.finish_rona_whirlwind();
+                            return false;
+                        }
                     }
                     *next_tick = tick + (*ticks_interval).max(1);
                     let per_tick = (*tick_damage)

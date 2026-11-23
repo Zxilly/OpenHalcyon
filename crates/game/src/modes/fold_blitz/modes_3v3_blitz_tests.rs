@@ -2089,7 +2089,8 @@ async fn blitz_03f3_talents_idris_reversed_slots_and_passive_attributes() {
 #[tokio::test]
 async fn rona_bloodrage_is_replicated_once_and_restored_by_reconnect() {
     use halcyon_protocol::{
-        ActorResource, HeroSpawnBody, RequestTargetAbilityBody, ResourceChange, ZoneAction,
+        ActorResource, BuffApplication, BuffDefinition, HeroSpawnBody, RequestTargetAbilityBody,
+        ResourceChange,
     };
     use halcyon_sim::{AbilitySlot, ActorVitals, CombatEvent, Position};
 
@@ -2253,17 +2254,41 @@ async fn rona_bloodrage_is_replicated_once_and_restored_by_reconnect() {
     let cast_frames: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
         .flat_map(|batch| batch.into_records())
         .collect();
-    let zone = cast_frames
-        .iter()
-        .find_map(|message| {
-            if let Some(ZoneAction::Create { id, source, .. }) = message.zone_action()
-                && source == wire_source
-            {
-                return Some(id);
-            }
-            None
-        })
-        .expect("Red Mist creates a channel zone");
+    let find_buff = |definition: BuffDefinition| {
+        cast_frames
+            .iter()
+            .find_map(|message| {
+                if let Ok(Fields::BuffApplication(buff)) = message.fields()
+                    && buff.prefix.target == wire_source
+                    && buff.prefix.source == wire_source
+                    && buff.prefix.definition == definition.as_raw()
+                {
+                    assert_eq!(
+                        buff.prefix.duration_bits,
+                        BuffApplication::INFINITE_DURATION_BITS
+                    );
+                    return Some(buff.prefix.instance);
+                }
+                None
+            })
+            .expect("native Red Mist buff")
+    };
+    let whirlwind = find_buff(BuffDefinition::RonaWhirlwind);
+    let fortified = find_buff(BuffDefinition::RonaWhirlwindFortification);
+    assert_ne!(whirlwind, fortified);
+    assert!(
+        cast_frames.iter().any(|message| message
+            .buff_stack()
+            .is_some_and(|stack| stack.target == wire_source
+                && stack.instance == fortified
+                && stack.count == 2))
+    );
+    assert!(
+        cast_frames
+            .iter()
+            .all(|message| !message.is(crate::Opcode::CreateZoneOfControl))
+    );
+    assert_eq!(room.world.entities.shield_state(0).fortified_health, 100.0);
     let cast_updates: Vec<_> = cast_frames.iter().filter_map(resource).collect();
     assert_eq!(
         cast_updates.iter().filter(|row| row.value == -12.5).count(),
@@ -2290,15 +2315,22 @@ async fn rona_bloodrage_is_replicated_once_and_restored_by_reconnect() {
     cancelled
         .extend(std::iter::from_fn(|| rx.try_recv().ok()).flat_map(|batch| batch.into_records()));
     assert!(!room.world.rona_whirlwind_active(source));
+    let changed: Vec<_> = cancelled
+        .iter()
+        .filter_map(Message::buff_mutation)
+        .filter(|mutation| {
+            mutation.target == wire_source && [whirlwind, fortified].contains(&mutation.instance)
+        })
+        .map(|mutation| (mutation.instance, mutation.change))
+        .collect();
     assert_eq!(
-        cancelled
-            .iter()
-            .filter(|message| matches!(
-                message.zone_action(), Some(ZoneAction::Destroy { id, .. }) if id == zone
-            ))
-            .count(),
-        1
+        changed,
+        [
+            (whirlwind, BuffChange::Cancel),
+            (fortified, BuffChange::Duration(1.0)),
+        ]
     );
+    assert_eq!(room.world.entities.shield_state(0).fortified_health, 0.0);
     assert!(
         cancelled
             .iter()

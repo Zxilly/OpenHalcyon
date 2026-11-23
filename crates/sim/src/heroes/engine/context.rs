@@ -1,8 +1,8 @@
 use super::{
     AbilityKitSpec, BuffStatKind, CastGate, CastTargeting, EvalInputs, HeroKitBook, HeroKitSpec,
     HeroKitState, HeroSlot, KitEffect, KitEffectKind, KitStatBonus, MarkInstance,
-    RONA_WHIRLWIND_ZONE, ResourceKind, TimedBuff, ValueSpec, apply_stat_to_bonus, clamp_map_pos,
-    dir_between, marks, seconds_to_ticks,
+    RONA_WHIRLWIND_ZONE, ResourceKind, RonaWhirlwindFortification, TimedBuff, ValueSpec,
+    apply_stat_to_bonus, clamp_map_pos, dir_between, marks, seconds_to_ticks,
 };
 use crate::combat::{AbilitySlot, CastTarget};
 use crate::ecs::score::DamageSchool;
@@ -978,6 +978,45 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         }
     }
 
+    pub(crate) fn start_rona_fortification(&mut self, strength: f32, duration: f32) {
+        let layer = strength.max(0.0);
+        let tick = self.tick;
+        self.kit_or_insert().rona_whirlwind_fortification = Some(RonaWhirlwindFortification {
+            amount: layer * 2.0,
+            per_layer: layer,
+            stacks: 2,
+            next_layer_at: tick + TICK_HZ,
+            tail_ticks: seconds_to_ticks(duration),
+            expires_at: None,
+        });
+        self.room.entities.sync_shield_state(self.caster, tick);
+    }
+
+    pub(crate) fn pulse_rona_fortification(&mut self) {
+        let tick = self.tick;
+        if let Some(state) = self
+            .kit_mut()
+            .and_then(|k| k.rona_whirlwind_fortification.as_mut())
+            && tick >= state.next_layer_at
+        {
+            state.next_layer_at = tick + TICK_HZ;
+            state.amount += state.per_layer;
+            state.stacks += 1;
+            self.room.entities.sync_shield_state(self.caster, tick);
+        }
+    }
+
+    pub(crate) fn finish_rona_whirlwind(&mut self) {
+        self.clear_recast(AbilitySlot::C);
+        let tick = self.tick;
+        if let Some(state) = self
+            .kit_mut()
+            .and_then(|k| k.rona_whirlwind_fortification.as_mut())
+        {
+            state.expires_at = Some(tick + state.tail_ticks);
+        }
+    }
+
     pub(crate) fn end_rona_whirlwind(&mut self) -> bool {
         let removed = self.remove_owned_effects(|effect| {
             matches!(
@@ -989,7 +1028,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
             )
         });
         if removed != 0 {
-            self.clear_recast(AbilitySlot::C);
+            self.finish_rona_whirlwind();
         }
         removed != 0
     }
@@ -2164,9 +2203,17 @@ impl Room<'_> {
             if is_stopped && spec.perk.on_tick.is_some() {
                 self.entities.hero_kit_or_insert(i);
             }
+            let mut expired_rona_fortification = false;
             if let Some(k) = self.entities.hero_kit_mut(i) {
                 k.buffs.retain(|b| b.until > tick);
                 k.mistral_stacks_until.retain(|until| tick < *until);
+                if k.rona_whirlwind_fortification
+                    .as_ref()
+                    .is_some_and(|state| state.expired(tick))
+                {
+                    k.rona_whirlwind_fortification = None;
+                    expired_rona_fortification = true;
+                }
                 k.marks.retain(|_, m| m.until > tick);
                 if type_id == halcyon_data::EntityTemplate::Ishtar.as_raw()
                     && k.empowered_until <= tick
@@ -2180,6 +2227,10 @@ impl Room<'_> {
                 } else {
                     k.stationary_ticks = 0;
                 }
+            }
+
+            if expired_rona_fortification {
+                self.entities.sync_shield_state(i, tick);
             }
 
             // Regenerate non-Energy resources (Focus / Stamina / Vengeance / Bloodrage decay).
@@ -2541,13 +2592,24 @@ impl Room<'_> {
 
         // Fortified Health absorbs 50% of remaining damage.
         let tick = self.tick;
-        if let Some(k) = self.entities.hero_kit_mut(target_idx)
-            && tick < k.fortified_until
-            && k.fortified_health > 0.0
-        {
-            let saved = k.fortified_health.min(amount * 0.5);
-            k.fortified_health -= saved;
-            amount -= saved;
+        if let Some(k) = self.entities.hero_kit_mut(target_idx) {
+            let cap = amount * 0.5;
+            let other_saved = if tick < k.fortified_until && k.fortified_health > 0.0 {
+                let saved = k.fortified_health.min(cap);
+                k.fortified_health -= saved;
+                saved
+            } else {
+                0.0
+            };
+            let mut total_saved = other_saved;
+            if let Some(state) = k.rona_whirlwind_fortification.as_mut()
+                && !state.expired(tick)
+            {
+                let saved = state.amount.min(cap - other_saved);
+                state.amount -= saved;
+                total_saved += saved;
+            }
+            amount -= total_saved;
         }
 
         // Record combat timestamp & trigger on_take_damage perk.
@@ -2686,6 +2748,22 @@ impl Room<'_> {
                     .entities
                     .hero_kit(i)
                     .is_some_and(|kit| kit.recast_until[AbilitySlot::C.idx()] == u64::MAX)
+        })
+    }
+
+    /// Red Mist's granted layers and the optional one-channel-tail duration in seconds.
+    pub fn rona_whirlwind_buffs(&self, actor_id: u32) -> Option<(u32, Option<f32>)> {
+        let i = self.index(actor_id)?;
+        let state = self
+            .entities
+            .hero_kit(i)?
+            .rona_whirlwind_fortification
+            .as_ref()?;
+        (!state.expired(self.tick)).then(|| {
+            let remaining = state
+                .expires_at
+                .map(|end| end.saturating_sub(self.tick) as f32 / TICK_HZ as f32);
+            (state.stacks, remaining)
         })
     }
 
@@ -3129,6 +3207,7 @@ impl Room<'_> {
         k.untargetable_until = 0;
         k.fortified_health = 0.0;
         k.fortified_until = 0;
+        k.rona_whirlwind_fortification = None;
         k.mortal_wound_until = 0;
         k.empowered_attacks = 0;
         k.empowered_until = 0;

@@ -64,6 +64,8 @@ pub enum BuffDefinition {
     WeaponInfusion = 283,
     CrystalInfusion = 284,
     TakaSmokeBombInvisibility = 507,
+    RonaWhirlwind = 579,
+    RonaWhirlwindFortification = 580,
     KestrelStealth = 676,
     Rebooting = 683,
     RebootCooldown = 684,

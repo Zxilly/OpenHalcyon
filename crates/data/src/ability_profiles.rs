@@ -2013,13 +2013,7 @@ static PROFILES: [HeroAbilityProfile; 61] = [
                     .zone(ZoneKind::GroundAoE, 3.0, 0.25, true)
                     .hit(hit_cc(CcKind::MortalWound, 2.5, None)),
             ),
-        SlotWireSpec::new("Ability__Rona__C", cd3(10.0, 10.0, 10.0))
-            .zone(ZoneKind::ChannelZone, 3.2, 4.0, true)
-            .buffs(&[
-                buff(BuffTarget::SelfCaster, BuffKind::FortifiedHealth, 4.0),
-                buff(BuffTarget::SelfCaster, BuffKind::DamageReduction, 4.0),
-            ])
-            .channel(),
+        SlotWireSpec::new("Ability__Rona__C", cd3(10.0, 10.0, 10.0)).channel(),
     ),
     HeroAbilityProfile::new(
         EntityTemplate::Sanfeng,

@@ -12,7 +12,9 @@ use halcyon_data::{
     archetype_pfx, hero_ability_pfx, hero_projectile_def_idx, lookup_hero_ability_slots_by_raw,
     resolve_slot_pfx,
 };
-use halcyon_protocol::{BuffDefinition, CooldownMode, ForcedMoveMode, Message};
+use halcyon_protocol::{
+    BuffChange, BuffDefinition, BuffMutation, BuffStack, CooldownMode, ForcedMoveMode, Message,
+};
 use halcyon_sim::{
     AbilitySlot, Actors, CastTarget, Event, Kind, NativeItemStat, Position, TICK_HZ,
 };
@@ -109,6 +111,13 @@ struct ActiveHitWindow {
     hit_targets: BTreeSet<u32>,
 }
 
+struct RonaWhirlwindWire {
+    whirlwind: u32,
+    fortification: u32,
+    stacks: u32,
+    channeling: bool,
+}
+
 /// Room-wide runtime HeroKit wire replication state (stored on seat 0's `NativeAbilities`).
 pub(crate) struct HeroWireTracker {
     next_projectile_id: u32,
@@ -123,6 +132,7 @@ pub(crate) struct HeroWireTracker {
     zones: Vec<ActiveZone>,
     buffs: Vec<ActiveWireBuff>,
     stealth_buffs: BTreeMap<u32, stealth::WireStealth>,
+    rona_whirlwinds: BTreeMap<u32, RonaWhirlwindWire>,
     recasts: Vec<ActiveRecast>,
     hit_windows: Vec<ActiveHitWindow>,
 }
@@ -142,6 +152,7 @@ impl Default for HeroWireTracker {
             zones: Vec::new(),
             buffs: Vec::new(),
             stealth_buffs: BTreeMap::new(),
+            rona_whirlwinds: BTreeMap::new(),
             recasts: Vec::new(),
             hit_windows: Vec::new(),
         }
@@ -1183,12 +1194,16 @@ pub(super) fn on_cast(
         emit_motion(&mut batch, &cast_ctx, motion);
     }
 
-    let stealth_cast = matches!(
+    let buff_visual_cast = matches!(
         (EntityTemplate::from_raw(actor.type_id), slot),
         (Some(EntityTemplate::Sayoc), AbilitySlot::B)
             | (Some(EntityTemplate::Flicker), AbilitySlot::C)
+            | (Some(EntityTemplate::Rona), AbilitySlot::C)
     );
-    if !stealth_cast && parts.projectile.is_none() && parts.zone.is_none() && parts.motion.is_none()
+    if !buff_visual_cast
+        && parts.projectile.is_none()
+        && parts.zone.is_none()
+        && parts.motion.is_none()
     {
         let cast_pfx = resolve_pfx_hash(
             actor.type_id,
@@ -1385,10 +1400,14 @@ pub(super) fn on_cast(
 
 /// Handle explicit player cast/channel cancellation (`0x0414`).
 pub(crate) fn on_cancel(room: &mut Room, caster_id: u32) {
-    room.world.cancel_rona_whirlwind(caster_id);
+    let cancelled_whirlwind = room.world.cancel_rona_whirlwind(caster_id);
     let mut batch = Vec::new();
     let caster_wire = u32::from(wire_id(caster_id));
+    let whirlwind_tail = room.world.rona_whirlwind_buffs(caster_id);
     with_tracker(room, |tracker| {
+        if cancelled_whirlwind {
+            sync_rona_whirlwind(tracker, &mut batch, caster_id, whirlwind_tail);
+        }
         let mut keep_recasts = Vec::with_capacity(tracker.recasts.len());
         for rec in tracker.recasts.drain(..) {
             if rec.caster_id == caster_id {
@@ -1593,6 +1612,83 @@ pub(crate) fn on_combat_event(room: &mut Room, event: &Event) {
     }
 }
 
+fn sync_rona_whirlwind(
+    tracker: &mut HeroWireTracker,
+    batch: &mut Vec<Message>,
+    id: u32,
+    state: Option<(u32, Option<f32>)>,
+) {
+    let wire = u32::from(wire_id(id));
+    let Some((stacks, tail)) = state else {
+        if let Some(previous) = tracker.rona_whirlwinds.remove(&id)
+            && previous.channeling
+        {
+            batch.extend(packets::end_buff(wire, previous.whirlwind, false));
+            batch.extend(packets::end_buff(wire, previous.fortification, false));
+        }
+        return;
+    };
+    if !tracker.rona_whirlwinds.contains_key(&id) {
+        let whirlwind = tracker.alloc_buff();
+        let fortification = tracker.alloc_buff();
+        if tail.is_none() {
+            batch.extend(packets::apply_buff(
+                wire,
+                wire,
+                whirlwind,
+                BuffDefinition::RonaWhirlwind,
+                -1.0,
+            ));
+        }
+        batch.extend(packets::apply_buff(
+            wire,
+            wire,
+            fortification,
+            BuffDefinition::RonaWhirlwindFortification,
+            tail.unwrap_or(-1.0),
+        ));
+        tracker.rona_whirlwinds.insert(
+            id,
+            RonaWhirlwindWire {
+                whirlwind,
+                fortification,
+                stacks: 1,
+                channeling: tail.is_none(),
+            },
+        );
+    }
+    let previous = tracker.rona_whirlwinds.get_mut(&id).unwrap();
+    if stacks != previous.stacks {
+        previous.stacks = stacks;
+        batch.extend(
+            BuffStack {
+                target: wire,
+                instance: previous.fortification,
+                count: stacks,
+                suffix: &[],
+            }
+            .to_message()
+            .ok(),
+        );
+    }
+    if previous.channeling
+        && let Some(secs) = tail
+    {
+        previous.channeling = false;
+        batch.extend(packets::end_buff(wire, previous.whirlwind, false));
+        batch.extend(
+            BuffMutation {
+                target: wire,
+                instance: previous.fortification,
+                change: BuffChange::Duration(secs),
+                padding: &[],
+            }
+            .to_message()
+            .ok(),
+        );
+    }
+}
+
 /// Expire timed projectiles/zones/blasts/buffs/recasts and synchronize form/ammo/resource deltas.
 pub(crate) fn end_of_tick(room: &mut Room) {
     if room.seats.is_empty() {
@@ -1667,15 +1763,7 @@ pub(crate) fn end_of_tick(room: &mut Room) {
         let mut detonated_proj_ids = Vec::new();
         let mut keep_zones = Vec::with_capacity(tracker.zones.len());
         for z in tracker.zones.drain(..) {
-            let expired = if z.is_channel
-                && z.slot == AbilitySlot::C
-                && room.world.actor_bloodrage(z.caster_id).is_some()
-            {
-                !room.world.rona_whirlwind_active(z.caster_id)
-            } else {
-                z.end_tick <= tick
-            };
-            if expired {
+            if z.end_tick <= tick {
                 let batch = per_source_batches.entry(z.caster_id).or_default();
                 if z.delayed_blast {
                     batch.push(packets::play_pfx(
@@ -1726,6 +1814,16 @@ pub(crate) fn end_of_tick(room: &mut Room) {
             }
         }
         tracker.buffs = keep_buffs;
+        for actor in entities
+            .iter_views()
+            .filter(|actor| actor.type_id == EntityTemplate::Rona.as_raw())
+        {
+            let state = room.world.rona_whirlwind_buffs(actor.id);
+            if state.is_some() || tracker.rona_whirlwinds.contains_key(&actor.id) {
+                let batch = per_source_batches.entry(actor.id).or_default();
+                sync_rona_whirlwind(tracker, batch, actor.id, state);
+            }
+        }
 
         // 4. Recast window expirations.
         let mut keep_recasts = Vec::with_capacity(tracker.recasts.len());

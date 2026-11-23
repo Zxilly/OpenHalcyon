@@ -363,20 +363,21 @@ async fn all_57_playable_heroes_emit_authentic_typed_wire_packets_for_abc() {
                 );
             }
 
-            let stealth_buff = match (EntityTemplate::from_raw(type_id), slot) {
+            let native_cast_buff = match (EntityTemplate::from_raw(type_id), slot) {
                 (Some(EntityTemplate::Sayoc), AbilitySlot::B) => {
                     Some(BuffDefinition::TakaSmokeBombInvisibility)
                 }
                 (Some(EntityTemplate::Flicker), AbilitySlot::C) => {
                     Some(BuffDefinition::FlickerCStealth)
                 }
+                (Some(EntityTemplate::Rona), AbilitySlot::C) => Some(BuffDefinition::RonaWhirlwind),
                 _ => None,
             };
-            if let Some(definition) = stealth_buff {
+            if let Some(definition) = native_cast_buff {
                 assert!(caster_msgs.iter().any(|m| matches!(
                     m.fields(),
                     Ok(Fields::BuffApplication(buff)) if buff.prefix.definition == definition.as_raw()
-                )), "{hero_name} {slot:?} missing native stealth buff");
+                )), "{hero_name} {slot:?} missing native cast buff");
             } else {
                 assert!(
                     caster_msgs.iter().any(|m| m.is(Opcode::PlayPfxAtLocation)),

@@ -920,10 +920,15 @@ impl Actors<'_> {
         {
             fortified_health += rt.0.slumbering_fortified;
         }
-        if let Some(kit) = kit
-            && tick < kit.0.fortified_until
-        {
-            fortified_health += kit.0.fortified_health;
+        if let Some(kit) = kit {
+            if tick < kit.0.fortified_until {
+                fortified_health += kit.0.fortified_health;
+            }
+            if let Some(state) = kit.0.rona_whirlwind_fortification.as_ref()
+                && !state.expired(tick)
+            {
+                fortified_health += state.amount;
+            }
         }
         self.set_shield_state(
             index,

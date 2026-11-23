@@ -1995,6 +1995,22 @@ pub(crate) const RONA_WHIRLWIND_ZONE: u8 = 42;
 pub(crate) const RONA_WHIRLWIND_PULSE_TICKS: u64 = crate::TICK_HZ / 2;
 pub(crate) const RONA_WHIRLWIND_PULSE_COST: f32 = 12.5;
 
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct RonaWhirlwindFortification {
+    pub amount: f32,
+    pub per_layer: f32,
+    pub stacks: u32,
+    pub next_layer_at: u64,
+    pub tail_ticks: u64,
+    pub expires_at: Option<u64>,
+}
+
+impl RonaWhirlwindFortification {
+    pub(crate) fn expired(&self, tick: u64) -> bool {
+        self.expires_at.is_some_and(|expires| tick >= expires)
+    }
+}
+
 /// Sparse boxed state on `Entity::hero_kit` (`Option<Box<HeroKitState>>`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub(crate) struct HeroKitState {
@@ -2015,6 +2031,8 @@ pub(crate) struct HeroKitState {
     pub mistral_stacks_until: Vec<u64>,
     pub fortified_health: f32,
     pub fortified_until: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rona_whirlwind_fortification: Option<RonaWhirlwindFortification>,
     pub unstoppable_until: u64,
     pub untargetable_until: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2068,6 +2086,7 @@ impl HeroKitState {
             && self.mistral_stacks_until.is_empty()
             && self.fortified_health == 0.0
             && self.fortified_until == 0
+            && self.rona_whirlwind_fortification.is_none()
             && self.unstoppable_until == 0
             && self.untargetable_until == 0
             && self.stealth_source.is_none()
