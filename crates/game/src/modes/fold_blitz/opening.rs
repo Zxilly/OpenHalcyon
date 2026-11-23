@@ -45,6 +45,17 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Opti
     if is_managed(room.known_queue) {
         let view_team = (!initial).then_some(team);
         let declared = append_opening(room, view_team, true, &mut out);
+        if !initial && room.known_queue == Some(KnownQueue::BlitzBotsSolo) {
+            let owner = room.world.entities.view(seat);
+            if owner.hp() <= 0.0
+                && let Some(slot) = hero_slot(&owner)
+            {
+                // A fresh scene needs its owned actor even during the respawn countdown.
+                out.push(hero_spawn(room, owner, slot, true));
+                messages::append_hero_snapshot(&mut out, &room.world, owner);
+                super::tick_sync::append_blitz_score_snapshot(&mut out, owner);
+            }
+        }
         sync_opening_visibility(room, team, Some(&declared), &mut out);
         out.extend(room.recommended_paths(Some(team)));
     } else {
