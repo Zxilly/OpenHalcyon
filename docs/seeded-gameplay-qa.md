@@ -164,3 +164,56 @@ PID at or just before selecting **Replay**. Keep the observation open until you 
 terminal scene or independently check the device's process exit history. Use an empty UTF-8
 `frames.jsonl` if no image was captured. The receipt identifies a matched exit as `loading`
 or `playback` based on the first replay HUD. A missing frame alone yields an unknown outcome.
+
+## Run a normal replay campaign unattended
+
+With Python 3.11+, provide an immutable completed seeded Blitz campaign, a local
+device runner and an independent acceptance script. The same command works from
+a regular terminal or an OS-managed task. No model runs on the normal path.
+The host reads existing rooms in manifest order, skips the already validated
+`f4faff7c` sample, exports and verifies the continuous ZIP, and compares typed
+terminal data with the selected campaign and bundle before launching the runner.
+
+```powershell
+python scripts/run_native_replay_campaign.py --corpus $seededCampaign --seed 20261125 `
+  --output $persistentRunDirectory --runner $deviceRunner --acceptor $independentAcceptor --limit 2
+```
+
+Repeat `--corpus` or `--seed` to include more completed campaigns. Without
+`--limit`, the command runs the available queue. `--follow` polls the given
+corpus paths for additions, and requires an operator-managed process. Add only
+complete, trusted ordinary campaign outputs. The host does not generate
+variations from a failure or attempt a failed room again.
+
+Both subprocesses receive `--job <absolute job.json>`. That version 1 record
+binds `room`, `seed`, `world_seed`, `bundle`, `bundle_sha256`, `host_expected`,
+`device_directory`, `device_result` and `acceptance`. All its paths are absolute.
+The typed host witness contains the terminal tick, score, winner and six actor
+rows with equipment and individual points. The runner creates the device
+directory and writes a receipt with `version: 1`, the exact `room` and
+`status: completed` on success. The acceptance subprocess uses the report,
+ZIP and capture, writes its receipt with `status: accepted`, and returns zero
+only on acceptance. It can write compact evidence to an `evidence` directory
+adjacent to `acceptance.json` for retention. The device adapter is responsible
+for its own exclusive device lock and must not leave background device work
+after it exits.
+
+A single locked output root keeps `progress.json`, deduplicates UUIDs after a
+restart, and preserves complete failed attempts. An interrupted attempt stops
+the queue for review even if the phone appears to have finished. After resolving
+it, pass `--acknowledge <failed-room>` to continue with a different item. Successful
+runs preserve receipts, typed expectations and compact evidence by default.
+`--keep-accepted` retains the full capture. Total and per-job quotas plus a
+disk free-space floor apply at job boundaries, and an over-budget job is
+retained and stops further launches. Runner capture should be bounded
+independently during the job.
+
+A failed job writes `failure.json` and exits nonzero. Optionally,
+`--failure-callback <trusted-local-script.py>` starts a Python callback with that
+file as its only argument. The host records the claim before launching it, logs
+output in the failed job, and gives it one attempt even across restarts. If a
+process stops between claiming and launching, inspect the claim manually.
+The callback can notify a local operator or run a local diagnostic limited to
+saved evidence and first-party source. It must not operate the device, replay
+the failed input, restart this campaign or send reports externally. A local
+callback does not by itself send a message to an already open Codex chat.

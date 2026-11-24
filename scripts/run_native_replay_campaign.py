@@ -1,0 +1,267 @@
+"""Run ordinary, preverified native replay QA on one device adapter at a time."""
+
+import argparse
+from contextlib import contextmanager
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import time
+from uuid import UUID
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parent
+F4FA = "f4faff7c-6ff9-fff7-831b-d68f294cff41"
+MIB = 1024 * 1024
+
+
+def read(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def save(path, value):
+    temporary = path.with_suffix(".tmp")
+    with temporary.open("w", encoding="utf-8") as output:
+        json.dump(value, output, ensure_ascii=False, indent=2)
+        output.write("\n")
+        output.flush()
+        os.fsync(output.fileno())
+    temporary.replace(path)
+
+
+@contextmanager
+def exclusive(root):
+    with (root / "campaign.lock").open("a+b") as lock:
+        lock.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
+def corpus(roots, seeds):
+    for root in sorted(roots):
+        campaign = read(root / "campaign.json")
+        if campaign.get("complete") is not True or campaign["mode"] != "blitz_bots_solo":
+            raise ValueError(f"incomplete or unsupported campaign: {root}")
+        if seeds and campaign["seed"] not in seeds:
+            continue
+        for match in campaign["matches"]:
+            outcome = match["outcome"]
+            room = outcome["room"]
+            if str(UUID(room)) != room:
+                raise ValueError(f"noncanonical room UUID in {root}")
+            if room != F4FA:
+                yield room, root / room, campaign, outcome
+
+
+def invoke(command, log, timeout):
+    with log.open("xb") as output:
+        subprocess.run(command, cwd=REPO, stdout=output, stderr=subprocess.STDOUT,
+                       timeout=timeout, check=True, shell=False)
+
+
+def verify_expected(terminal, outcome, bundle):
+    roster = [(row["hero"], row["team"]) for row in terminal["actors"]]
+    expected_roster = [(row["hero"], row["team"] + 1) for row in outcome["heroes"]]
+    bundle_roster = [(row["hero"], row["team"] + 1) for row in bundle["heroes"]]
+    if (terminal["room"] != outcome["room"] or terminal["room"] != bundle["match_uuid"]
+            or terminal["terminal_tick"] != outcome["final_tick"]
+            or terminal["terminal_tick"] != bundle["terminal_tick"]
+            or terminal["team_points"] != bundle["team_points"]
+            or terminal["winning_wire_team"] != bundle["winning_wire_team"]
+            or terminal["winning_wire_team"] != outcome["winner"] + 1
+            or roster != expected_roster or roster != bundle_roster):
+        raise ValueError("typed terminal, seed outcome or replay bundle do not agree")
+
+
+def classify(result, room, expected_status):
+    if result.get("version") != 1 or result.get("room") != room or result.get("status") != expected_status:
+        raise ValueError(f"missing {expected_status} receipt bound to {room}")
+
+
+def run_job(args, job_dir, room, source, campaign, outcome, transition):
+    job_dir.mkdir(exist_ok=False)
+    bundle_path = job_dir / "replay.ohreplay.zip"
+    typed_path = job_dir / "host-expected.json"
+    device_dir = job_dir / "device"
+    native = [sys.executable, str(HERE / "export_native_replay.py")]
+    invoke([*native, "export", str(source), str(bundle_path)], job_dir / "export.log", args.host_timeout)
+    invoke([*native, "verify", str(source), str(bundle_path)], job_dir / "verify.log", args.host_timeout)
+    invoke(["cargo", "+1.100.0", "run", "--quiet", "--locked", "-p", "halcyon-protocol",
+            "--example", "campaign_replay_check", "--", str(source)],
+           job_dir / "typed-terminal.log", args.host_timeout)
+    terminal, = read(job_dir / "typed-terminal.log")
+    bundle = read(job_dir / "verify.log")
+    verify_expected(terminal, outcome, bundle)
+    save(typed_path, terminal)
+    with bundle_path.open("rb") as archive:
+        bundle_sha256 = hashlib.file_digest(archive, "sha256").hexdigest()
+    job = job_dir / "job.json"
+    save(job, {
+        "version": 1, "room": room, "seed": campaign["seed"], "world_seed": outcome["world_seed"],
+        "bundle": str(bundle_path), "bundle_sha256": bundle_sha256,
+        "host_expected": str(typed_path), "device_directory": str(device_dir),
+        "device_result": str(device_dir / "device-result.json"),
+        "acceptance": str(job_dir / "acceptance.json"),
+    })
+    transition("device")
+    invoke([sys.executable, str(args.runner), "--job", str(job)], job_dir / "runner.log", args.device_timeout)
+    classify(read(device_dir / "device-result.json"), room, "completed")
+    transition("acceptance")
+    invoke([sys.executable, str(args.acceptor), "--job", str(job)], job_dir / "acceptor.log", args.host_timeout)
+    classify(read(job_dir / "acceptance.json"), room, "accepted")
+    if tree_bytes(job_dir) > args.job_mib * MIB:
+        raise ValueError("job evidence exceeded the configured limit; retained for review")
+    transition("accepted")
+
+
+def tree_bytes(root):
+    return sum(path.stat().st_size for path in root.rglob("*") if path.is_file())
+
+
+def prune(job_dir):
+    # The source corpus is immutable. Accepted receipts remain available after
+    # cleanup; any interrupted or failed case retains its full job directory.
+    for name in ["replay.ohreplay.zip", "export.log", "verify.log", "typed-terminal.log"]:
+        (job_dir / name).unlink(missing_ok=True)
+    device = job_dir / "device"
+    for entry in device.iterdir():
+        if entry.name == "device-result.json":
+            continue
+        if entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(entry)
+        else:
+            entry.unlink()
+
+
+def publish_failure(args, root, room, record):
+    job_dir = root / room
+    job_dir.mkdir(exist_ok=True)
+    receipt = job_dir / "failure.json"
+    if not receipt.exists():
+        save(receipt, {"version": 1, "room": room, **record})
+    callback = getattr(args, "failure_callback", None)
+    if callback is None:
+        return
+    # Commit the one-shot claim before launch. A worker loss after claiming is
+    # intentionally ambiguous and never launches the callback again.
+    claim = job_dir / "failure-callback.json"
+    if claim.exists():
+        return
+    save(claim, {"status": "claimed"})
+    try:
+        invoke([sys.executable, str(callback), str(receipt)],
+               job_dir / "failure-callback.log", args.callback_timeout)
+    except (OSError, subprocess.SubprocessError) as error:
+        save(claim, {"status": "failed", "reason": str(error)})
+    else:
+        save(claim, {"status": "finished"})
+
+
+def run(args):
+    root = args.output.resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    state_path = root / "progress.json"
+    with exclusive(root):
+        state = read(state_path) if state_path.exists() else {"version": 1, "jobs": {}}
+        if state.get("version") != 1:
+            raise ValueError("unsupported progress version")
+        jobs = state["jobs"]
+        failed = []
+        for room, record in jobs.items():
+            if record["status"] not in {"accepted", "failed", "acknowledged"}:
+                record.update(status="failed", reason=f"interrupted in {record['status']}; inspect evidence before proceeding")
+                save(state_path, state)
+            if record["status"] == "failed":
+                publish_failure(args, root, room, record)
+                failed.append(room)
+        if failed:
+            if failed != [args.acknowledge]:
+                raise ValueError(f"paused after failed job(s): {', '.join(failed)}")
+            jobs[failed[0]]["status"] = "acknowledged"
+            save(state_path, state)
+        elif args.acknowledge:
+            raise ValueError("no matching failed job to acknowledge")
+
+        completed = 0
+        while args.limit is None or completed < args.limit:
+            available = next((row for row in corpus(args.corpus, args.seed) if row[0] not in jobs), None)
+            if available is None:
+                if not args.follow:
+                    return completed
+                time.sleep(args.poll_seconds)
+                continue
+            if tree_bytes(root) + args.job_mib * MIB > args.retain_mib * MIB:
+                raise ValueError("retention budget cannot reserve space for the next job")
+            if shutil.disk_usage(root).free < (args.job_mib + args.free_mib) * MIB:
+                raise ValueError("disk free space cannot safely reserve the next job")
+
+            room, source, campaign, outcome = available
+            job_dir = root / room
+            record = {"seed": campaign["seed"], "world_seed": outcome["world_seed"]}
+            jobs[room] = record
+
+            def transition(status, **details):
+                record.update(status=status, **details)
+                save(state_path, state)
+
+            transition("preparing")
+            print(f"{room} seed={campaign['seed']} world_seed={outcome['world_seed']}", flush=True)
+            try:
+                run_job(args, job_dir, room, source, campaign, outcome, transition)
+            except (OSError, KeyError, ValueError, KeyboardInterrupt, subprocess.SubprocessError) as error:
+                phase = record["status"]
+                transition("failed", phase=phase, reason=str(error) or type(error).__name__)
+                publish_failure(args, root, room, record)
+                raise ValueError(f"{room} failed in {phase}: {error}; evidence retained at {job_dir}") from error
+            if not args.keep_accepted:
+                prune(job_dir)
+            completed += 1
+        return completed
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--corpus", type=lambda path: Path(path).resolve(), action="append", required=True)
+    parser.add_argument("--seed", type=int, action="append")
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--runner", type=lambda path: Path(path).resolve(), required=True)
+    parser.add_argument("--acceptor", type=lambda path: Path(path).resolve(), required=True)
+    parser.add_argument("--limit", type=int)
+    parser.add_argument("--follow", action="store_true")
+    parser.add_argument("--poll-seconds", type=int, default=60)
+    parser.add_argument("--host-timeout", type=int, default=300)
+    parser.add_argument("--device-timeout", type=int, default=1200)
+    parser.add_argument("--job-mib", type=int, default=256)
+    parser.add_argument("--free-mib", type=int, default=1024)
+    parser.add_argument("--retain-mib", type=int, default=2048)
+    parser.add_argument("--keep-accepted", action="store_true")
+    parser.add_argument("--acknowledge", metavar="FAILED_ROOM")
+    parser.add_argument("--failure-callback", type=lambda path: Path(path).resolve(),
+                        help="optional local Python script, invoked once with the persisted failure JSON path")
+    parser.add_argument("--callback-timeout", type=int, default=180)
+    args = parser.parse_args()
+    values = [args.poll_seconds, args.host_timeout, args.device_timeout, args.job_mib, args.free_mib, args.retain_mib, args.callback_timeout]
+    if any(value <= 0 for value in values) or (args.limit is not None and args.limit <= 0):
+        parser.error("limits and timeouts must be positive")
+    if not args.runner.is_file() or not args.acceptor.is_file():
+        parser.error("both the runner and acceptance script must exist")
+    if args.failure_callback is not None and not args.failure_callback.is_file():
+        parser.error("failure callback script must exist")
+    try:
+        completed = run(args)
+    except (OSError, ValueError, KeyError) as error:
+        parser.exit(1, f"Replay campaign stopped: {error}\n")
+    print(f"Accepted {completed} new job(s).")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,116 @@
+"""Host-only tests for the unattended native replay campaign."""
+
+from argparse import Namespace
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import run_native_replay_campaign as campaign
+
+ROOM_A = "10000000-0000-0000-0000-000000000001"
+ROOM_B = "10000000-0000-0000-0000-000000000002"
+
+
+class CampaignTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        base = Path(temporary.name)
+        self.output = base / "output"
+        self.corpus = base / "source"
+        self.corpus.mkdir()
+        archive = {"seed": 20261125, "mode": "blitz_bots_solo", "complete": True,
+                   "matches": [{"outcome": {"room": room, "world_seed": seed}}
+                               for seed, room in enumerate((campaign.F4FA, ROOM_A, ROOM_B))]}
+        campaign.save(self.corpus / "campaign.json", archive)
+        self.args = Namespace(output=self.output, corpus=[self.corpus, self.corpus],
+                              seed=[20261125], limit=1, follow=False, job_mib=1, free_mib=1,
+                              retain_mib=100, keep_accepted=False, acknowledge=None)
+
+    def finish(self, args, job_dir, room, source, archive, outcome, transition):
+        self.assertFalse(job_dir.exists())
+        job_dir.mkdir()
+        capture = job_dir / "device"
+        capture.mkdir()
+        (capture / "raw.tmp").write_bytes(b"retention fixture")
+        (capture / "device-result.json").touch()
+        (job_dir / "acceptance.json").touch()
+        transition("device")
+        transition("acceptance")
+        transition("accepted")
+
+    def test_deduplicates_rooms_and_prunes_only_after_acceptance(self):
+        with patch.object(campaign, "run_job", side_effect=self.finish) as run_job:
+            self.assertEqual(campaign.run(self.args), 1)
+            self.assertEqual(campaign.run(self.args), 1)
+            self.assertEqual(campaign.run(self.args), 0)
+        self.assertEqual([args[2] for (args, _) in run_job.call_args_list], [ROOM_A, ROOM_B])
+        rooms = campaign.read(self.output / "progress.json")["jobs"]
+        self.assertEqual({room: row["status"] for room, row in rooms.items()},
+                         {ROOM_A: "accepted", ROOM_B: "accepted"})
+        self.assertTrue((self.output / ROOM_A / "device/device-result.json").is_file())
+        self.assertFalse((self.output / ROOM_A / "device/raw.tmp").exists())
+
+    def test_failure_stops_and_never_replays_the_same_room(self):
+        def fail(args, job_dir, room, source, archive, outcome, transition):
+            job_dir.mkdir()
+            (job_dir / "failure.txt").touch()
+            transition("device")
+            raise ValueError("device lost")
+
+        with patch.object(campaign, "run_job", side_effect=fail):
+            with self.assertRaisesRegex(ValueError, "failed in device"):
+                campaign.run(self.args)
+        with patch.object(campaign, "run_job", side_effect=self.finish) as run_job:
+            with self.assertRaisesRegex(ValueError, "paused"):
+                campaign.run(self.args)
+            run_job.assert_not_called()
+            self.args.acknowledge = ROOM_A
+            self.assertEqual(campaign.run(self.args), 1)
+            self.assertEqual(run_job.call_args.args[2], ROOM_B)
+        self.assertTrue((self.output / ROOM_A / "failure.txt").is_file())
+
+    def test_unclean_restart_pauses_before_device(self):
+        self.output.mkdir()
+        campaign.save(self.output / "progress.json",
+                      {"version": 1, "jobs": {ROOM_A: {"status": "device"}}})
+        with patch.object(campaign, "run_job") as run_job:
+            with self.assertRaisesRegex(ValueError, "paused"):
+                campaign.run(self.args)
+            run_job.assert_not_called()
+        record = campaign.read(self.output / "progress.json")["jobs"][ROOM_A]
+        self.assertEqual(record["status"], "failed")
+        self.assertIn("interrupted in device", record["reason"])
+
+    def test_failure_callback_claim_is_durable_and_never_retried(self):
+        self.output.mkdir()
+        self.args.failure_callback = self.corpus / "trusted callback.py"
+        self.args.callback_timeout = 10
+        record = {"status": "failed", "reason": "load did not complete"}
+        with patch.object(campaign, "invoke", side_effect=OSError("callback launch failed")) as invoke:
+            campaign.publish_failure(self.args, self.output, ROOM_A, record)
+            campaign.publish_failure(self.args, self.output, ROOM_A, record)
+        invoke.assert_called_once()
+        command, log, _ = invoke.call_args.args
+        receipt = self.output / ROOM_A / "failure.json"
+        self.assertEqual(command[-2:], [str(self.args.failure_callback), str(receipt)])
+        self.assertEqual(log.name, "failure-callback.log")
+        self.assertEqual(campaign.read(receipt)["room"], ROOM_A)
+        self.assertEqual(campaign.read(receipt.parent / "failure-callback.json")["status"], "failed")
+
+    def test_limit_prevents_launch(self):
+        self.args.retain_mib = 1
+        self.args.job_mib = 2
+        with patch.object(campaign, "run_job") as run_job:
+            with self.assertRaisesRegex(ValueError, "retention budget"):
+                campaign.run(self.args)
+            run_job.assert_not_called()
+
+    def test_acceptance_must_be_bound(self):
+        with self.assertRaisesRegex(ValueError, "missing accepted receipt"):
+            campaign.classify({"version": 1, "status": "accepted", "room": ROOM_B}, ROOM_A, "accepted")
+
+
+if __name__ == "__main__":
+    unittest.main()
