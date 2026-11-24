@@ -45,6 +45,9 @@ async fn layer4_all_57_playable_heroes_blitz_soak_passes_protocol_and_range_inva
     assert_eq!(seen.len(), 57);
 
     for (match_idx, roster) in matches.into_iter().enumerate() {
+        // Actor wire IDs and relative ticks restart in every independent room.
+        totals.visibility_toggles.clear();
+        totals.visibility_last_mask.clear();
         let label = format!("soak_blitz_{match_idx}");
         let (_rooms, _id, shared, mut rx, opening) =
             confirm_solo_room("blitz_bots_solo", Some(roster), Some(BotDifficulty::Medium));
