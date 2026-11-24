@@ -246,24 +246,59 @@ async fn blitz_reconnect_only_registers_hidden_roster_members_at_settlement() {
     assert!(solo_settlement_roster(&room, 0).is_empty());
     while rx.try_recv().is_ok() {}
 
+    let buyer = hidden[0].0 - 1499;
+    let known_buyer = known[0].0 - 1499;
+    let item = halcyon_sim::BasicItem::WeaponBlade;
+    let receipt = room.world.purchase(buyer, item).unwrap();
+    room.world.purchase(known_buyer, item).unwrap();
+    let scores = [2, 7, 0, 0, 4, 0];
+    for (index, value) in scores.into_iter().enumerate() {
+        room.world.entities.set_mode_score(index, value);
+    }
     room.world.winner = Some(0);
     room.phase(crate::RoomPhase::Ending);
     room.finish_world();
     let settlement = rx.try_recv().unwrap().into_records();
     assert_eq!(hero_declarations(&settlement), hidden);
-    assert!(
-        settlement[..hidden.len()]
-            .iter()
-            .all(|m| m.is(crate::Opcode::HeroSpawn))
-    );
-    assert!(settlement[hidden.len()].is(crate::Opcode::PostMatchStats));
-    assert!(settlement[hidden.len() + 1].is(crate::Opcode::EndMatch));
-    let Fields::MatchStatistics(stats) = settlement[hidden.len()].fields().unwrap() else {
+    let roster_end = hidden.len() + 1;
+    let grant = halcyon_protocol::ItemGrantBody::read_exact(&settlement[1].body).unwrap();
+    assert!(settlement[1].is(crate::Opcode::ItemGrant));
+    assert!(crate::transport::recording::is_recordable_message(
+        settlement[1].clone()
+    ));
+    assert_eq!(grant.actor, hidden[0].0);
+    assert_eq!(grant.item, item.template());
+    assert_eq!(grant.instance, receipt.granted.instance);
+    let result_start = roster_end + scores.len();
+    for (index, frame) in settlement[roster_end..result_start].iter().enumerate() {
+        let score = halcyon_protocol::AttributeChange::read(frame).unwrap();
+        assert_eq!(score.actor, 1500 + index as u32);
+        assert_eq!(score.value, scores[index] as f32);
+        assert_eq!(
+            score.index,
+            halcyon_protocol::AttributeChange::BLITZ_POINTS_INDEX
+        );
+        assert_eq!(score.set_mode, 1);
+        assert!(crate::transport::recording::is_recordable_message(
+            frame.clone()
+        ));
+    }
+    assert!(settlement[result_start].is(crate::Opcode::PostMatchStats));
+    assert!(settlement[result_start + 1].is(crate::Opcode::EndMatch));
+    let Fields::MatchStatistics(stats) = settlement[result_start].fields().unwrap() else {
         panic!("expected terminal statistics");
     };
     for index in 0..6 {
         assert_eq!(stats.slot(index).unwrap().player, 1500 + index as u32);
     }
+    assert_eq!(
+        stats.slot((buyer - 1) as usize).unwrap().items[0],
+        item.template(),
+    );
+    assert_eq!(
+        stats.slot((known_buyer - 1) as usize).unwrap().items[0],
+        item.template(),
+    );
 }
 
 #[tokio::test]

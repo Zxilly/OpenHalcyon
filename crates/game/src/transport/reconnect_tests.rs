@@ -420,12 +420,24 @@ async fn blitz_late_reconnect_gets_terminal_frames_only_after_scene_delivery() {
                 body.reason,
                 halcyon_protocol::EndMatchReason::ScoreOrTimeLimit
             );
-            if !owner_is_dead {
-                assert!(
-                    opcodes[..opcodes.len() - 2]
-                        .iter()
-                        .all(|opcode| *opcode == wire_opcode::HeroSpawn)
+            let scores_start = messages.len() - 8;
+            for (index, message) in messages[scores_start..messages.len() - 2]
+                .iter()
+                .enumerate()
+            {
+                let score = halcyon_protocol::AttributeChange::read(message).unwrap();
+                assert_eq!(score.actor, 1500 + index as u32);
+                assert_eq!(
+                    score.index,
+                    halcyon_protocol::AttributeChange::BLITZ_POINTS_INDEX
                 );
+                assert_eq!(score.set_mode, 1);
+            }
+            if !owner_is_dead {
+                assert!(opcodes[..scores_start].iter().all(|opcode| matches!(
+                    *opcode,
+                    wire_opcode::HeroSpawn | wire_opcode::ItemGrant
+                )));
             }
         } else {
             assert!(opcodes.is_empty());

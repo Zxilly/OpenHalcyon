@@ -53,6 +53,19 @@ pub(crate) fn append_blitz_score_snapshot(out: &mut Batch, actor: ActorView<'_>)
     }
 }
 
+/// Publishes the completed scoreboard independently of earlier score deltas.
+pub(crate) fn append_blitz_settlement_scores(out: &mut Batch, world: &World) {
+    if world.blitz_state().is_some() {
+        out.extend(
+            world
+                .entities
+                .iter_views()
+                .filter(|actor| actor.kind == Kind::Hero)
+                .map(|actor| blitz_player_score(actor.id, actor.mode_score(), true)),
+        );
+    }
+}
+
 /// Emits live `0x041F` team score / pause updates and `0x0440` Blitz score/gameover flyouts.
 pub(crate) fn publish_tick(room: &mut Room, events: &[Event]) {
     if super::is_managed(room.known_queue) {

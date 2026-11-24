@@ -210,13 +210,26 @@ pub(crate) fn solo_settlement_roster(room: &Room, seat: usize) -> Batch {
         return Vec::new();
     }
     let view = &room.scene_views[seat];
-    room.world
+    let mut out = Vec::new();
+    for hero in room
+        .world
         .entities
         .iter_views()
         .take(room.picks.len())
         .filter(|hero| hero.kind == Kind::Hero && !view.knows(hero.id))
-        .filter_map(|hero| hero_slot(&hero).map(|slot| hero_spawn(room, hero, slot, true)))
-        .collect()
+    {
+        let Some(slot) = hero_slot(&hero) else {
+            continue;
+        };
+        out.push(hero_spawn(room, hero, slot, true));
+        let actor = u32::from(messages::wire_id(hero.id));
+        out.extend(
+            hero.inventory
+                .iter()
+                .map(|held| messages::item_grant(actor, held.kind.template(), held.instance)),
+        );
+    }
+    out
 }
 
 fn append_opening_with_slot(

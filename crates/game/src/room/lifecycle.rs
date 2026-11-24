@@ -576,6 +576,7 @@ impl Room {
         };
         if let Some(result) = result {
             let mut final_batch = Vec::with_capacity(2);
+            fold_blitz::append_blitz_settlement_scores(&mut final_batch, &self.world);
             match result_frames::statistics_snapshot(&self.world) {
                 Ok(report) => final_batch.push(report),
                 Err(error) => {
