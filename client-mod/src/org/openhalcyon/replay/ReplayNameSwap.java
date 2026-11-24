@@ -21,6 +21,10 @@ final class ReplayNameSwap {
         void sync(File directory) throws Exception;
     }
 
+    static final class DirectorySyncUnavailable extends IOException {
+        DirectorySyncUnavailable(Throwable cause) { super(cause); }
+    }
+
     ReplayNameSwap(File cache, File files, ReplaySelection.AtomicMove rename, DirectorySync sync) {
         this.cache = cache;
         this.files = files;
@@ -90,7 +94,7 @@ final class ReplayNameSwap {
         }
     }
 
-    void restore() throws Exception {
+    boolean restore() throws Exception {
         State state = load();
         assertSelector(state);
         verifyInventory(state, true);
@@ -112,8 +116,21 @@ final class ReplayNameSwap {
             }
         }
         verifyInventory(state, false);
+        try {
+            sync.sync(cache);
+        } catch (DirectorySyncUnavailable ignored) {
+            // External cache may not support directory fsync. Keep both the private original
+            // bytes and their recovery index without blocking subsequent replay use.
+            File backup = new File(files, state.backupName);
+            rename.replace(journal, new File(backup, "recovery-record"));
+            sync.sync(backup);
+            sync.sync(files);
+            return false;
+        }
         ReplayBundle.require(journal.delete(), "Could not clear the completed recovery record.");
+        sync.sync(files);
         removeBackup(state);
+        return true;
     }
 
     private void verifyInventory(State state, boolean allowMounted) throws Exception {

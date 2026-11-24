@@ -82,8 +82,27 @@ public final class ReplayNameSwapTest {
                 transaction(cache, files, MOVE).restore();
                 verify(cache, original);
             });
+            cases(archive, bundle, imports, 3, (cache, files, original, row) -> {
+                ReplayNameSwap swap = transaction(cache, files, MOVE);
+                swap.mount(archive, bundle, row);
+                ReplayNameSwap fuse = new ReplayNameSwap(cache.toFile(), files.toFile(), MOVE, directory -> {
+                    if (directory.toPath().equals(cache)) {
+                        throw new ReplayNameSwap.DirectorySyncUnavailable(new IOException("Directory sync unsupported"));
+                    }
+                });
+                check(!fuse.restore() && !fuse.active(), "unsupported Android cache sync cannot block use");
+                verify(cache, original);
+                try (java.util.stream.Stream<Path> paths = Files.list(files)) {
+                    Path backup = paths.filter(Files::isDirectory).findFirst().orElseThrow();
+                    check(Files.isRegularFile(backup.resolve("recovery-record")) &&
+                            Arrays.equals(Files.readAllBytes(backup.resolve("0.vgr")), original.get(0)),
+                            "private backup and recovery index retained");
+                }
+                swap.mount(archive, bundle, row);
+                check(swap.restore(), "next recording can be mounted and restored normally");
+            });
         }
-        System.out.println("Original-name swap: all 20 mount interruptions, shorter/longer lengths, interrupted restore, conflict, and journal sync passed.");
+        System.out.println("Original-name swap: 20 mount interruptions, length changes, interrupted restore, conflict and sync fallback passed.");
     }
 
     private interface Case {

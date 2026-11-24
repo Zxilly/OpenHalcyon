@@ -53,8 +53,8 @@ public final class ReplayPickerActivity extends Activity {
                 .setPositiveButton("Restore", (dialog, action) -> runAction(() -> {
             ReplayReadObservation.stop();
             if (swap.active()) {
-                swap.restore();
-                return "Original recording restored.";
+                return swap.restore() ? "Original recording restored."
+                        : "Original recording restored. The private backup was kept because the cache directory could not be flushed.";
             }
             ReplaySelection.RestoreOutcome outcome = selection.restore();
             if (outcome == ReplaySelection.RestoreOutcome.RESTORED) return "Original recording restored.";

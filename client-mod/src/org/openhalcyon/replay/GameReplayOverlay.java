@@ -19,11 +19,19 @@ public final class GameReplayOverlay {
     }
 
     static ReplayNameSwap originalNameSwap(Activity game) {
-        return new ReplayNameSwap(game.getExternalCacheDir(), game.getFilesDir(), atomicMove(), directory -> {
+        java.io.File cache = game.getExternalCacheDir();
+        return new ReplayNameSwap(cache, game.getFilesDir(), atomicMove(), directory -> {
             java.io.FileDescriptor fd = android.system.Os.open(directory.getAbsolutePath(),
                     android.system.OsConstants.O_RDONLY, 0);
             try {
                 android.system.Os.fsync(fd);
+            } catch (android.system.ErrnoException failure) {
+                if (directory.equals(cache) && (failure.errno == android.system.OsConstants.EINVAL
+                        || failure.errno == android.system.OsConstants.EOPNOTSUPP
+                        || failure.errno == android.system.OsConstants.ENOSYS)) {
+                    throw new ReplayNameSwap.DirectorySyncUnavailable(failure);
+                }
+                throw failure;
             } finally {
                 android.system.Os.close(fd);
             }
@@ -165,8 +173,12 @@ public final class GameReplayOverlay {
                     PendingReplay.IO.execute(() -> {
                         try {
                             ReplayReadObservation.stop();
-                            swap.restore();
-                            game.runOnUiThread(() -> refresh(game));
+                            boolean flushed = swap.restore();
+                            game.runOnUiThread(() -> {
+                                refresh(game);
+                                if (!flushed && visible(game)) message(game, "Original replay restored",
+                                        "Android could not flush the cache directory. The private backup was kept.");
+                            });
                         } catch (Exception failure) {
                             game.runOnUiThread(() -> {
                                 entry.setEnabled(true);

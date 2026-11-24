@@ -56,7 +56,10 @@ Tap the game's **Replay** button. When finished, close Replay and tap
 picker. On a new game process the picker also attempts recovery when the
 game first resumes. If another game changes the selector or any mapped file,
 the tool stops and retains both the changed game files and the private
-backup. This requires operator review; it never overwrites the conflict.
+backup. This requires operator review; it never overwrites the conflict. Restoration
+attempts to flush the cache directory before discarding recovery data. If
+Android does not support that operation, the verified original and recovery
+index stay in app-private storage.
 
 The standalone picker displays chunk-open and access counts, the first
 observed chunk indices, and elapsed times. The original filenames contain
