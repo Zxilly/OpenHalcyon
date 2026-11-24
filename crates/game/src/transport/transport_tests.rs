@@ -627,6 +627,61 @@ async fn teammates_share_ciphertext_while_opponents_and_reconnects_keep_their_vi
 }
 
 #[tokio::test]
+async fn unavailable_data_peer_can_rejoin_without_replacing_a_healthy_control_peer() {
+    let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
+    let id = Uuid::new_v4();
+    let player = Uuid::new_v4();
+    let hosted = rooms
+        .reserve(Reservation {
+            talent_levels: Vec::new(),
+            match_id: id,
+            players: vec![player],
+            teams: vec![0],
+            mode: "5v5_bots_solo".into(),
+            difficulty: None,
+        })
+        .unwrap();
+    let shared = rooms.room(id).unwrap();
+    let cipher = MatchCipher::new(&id.to_string());
+    let control = identified(&hosted.address, player, &cipher).await;
+    let (control_generation, data_generation) = {
+        let mut room = shared.lock().unwrap();
+        room.seats[0].locked = true;
+        let (data_tx, data_rx) = mpsc::channel(8);
+        let (_, channel, generation, _) = room
+            .attach(player, data_tx, watch::channel(false).0)
+            .unwrap();
+        assert_eq!(channel, 1);
+        let current_control = room.seats[0].peers[0].as_ref().unwrap().generation;
+
+        let (duplicate, _rx) = mpsc::channel(8);
+        assert!(
+            room.attach(player, duplicate, watch::channel(false).0)
+                .is_none()
+        );
+        drop(data_rx);
+        (current_control, generation)
+    };
+    // The old receiver has closed, but its asynchronous detach has not run.
+    let replacement = identified(&hosted.address, player, &cipher).await;
+    let mut room = shared.lock().unwrap();
+    let current_data = room.seats[0].peers[1].as_ref().unwrap().generation;
+    assert!(current_data > data_generation);
+    room.detach(0, 1, data_generation);
+    assert_eq!(
+        room.seats[0].peers[0].as_ref().unwrap().generation,
+        control_generation
+    );
+    assert_eq!(
+        room.seats[0].peers[1].as_ref().unwrap().generation,
+        current_data
+    );
+    drop(room);
+    drop(replacement);
+    drop(control);
+}
+
+#[tokio::test]
 async fn stalled_control_peer_allows_authenticated_replacement_while_healthy_peer_rejects() {
     let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
     let id = Uuid::new_v4();

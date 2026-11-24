@@ -98,11 +98,13 @@ impl Room {
         let game = !legacy_aral
             && !self.seats[idx].control_world
             && self.seats[idx].locked
-            && self.seats[idx].peers[1].is_none()
+            && self.seats[idx].peers[1]
+                .as_ref()
+                .is_none_or(Peer::unavailable)
             && (self.seats[idx].peers[0].is_some() || self.phase == RoomPhase::Running);
         let ch = usize::from(game);
         if let Some(existing) = &self.seats[idx].peers[ch] {
-            if ch == 0 && (*existing.stalled.borrow() || existing.tx.is_closed()) {
+            if existing.unavailable() {
                 let generation = existing.generation;
                 self.detach(idx, ch, generation);
             } else {

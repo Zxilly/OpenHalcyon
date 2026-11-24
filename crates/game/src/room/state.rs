@@ -32,6 +32,10 @@ pub(crate) struct Peer {
 }
 
 impl Peer {
+    pub(crate) fn unavailable(&self) -> bool {
+        *self.stalled.borrow() || self.tx.is_closed()
+    }
+
     pub(crate) fn send(&self, batch: transport::Delivery) {
         if self.tx.try_send(batch).is_err() {
             self.stalled.send_replace(true);
