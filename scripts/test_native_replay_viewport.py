@@ -1,3 +1,4 @@
+import importlib.util
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -7,7 +8,7 @@ from PIL import Image, ImageChops
 
 from native_replay_viewport import (
     CONTENT_WIDTH, SCREEN, SIDE_INSET, align, compare_native_region,
-    native_inset, open_rgb, physical_click,
+    draft_start_offset, native_inset, open_rgb, physical_click,
 )
 from native_replay_visuals import board, replay_clock
 
@@ -17,6 +18,34 @@ def with_inset(image, origin):
     result = Image.new("RGB", SCREEN)
     result.paste(canonical.crop((0, 0, CONTENT_WIDTH, SCREEN[1])), (origin, 0))
     return result
+
+
+@unittest.skipUnless(importlib.util.find_spec("msvcrt"), "requires Windows controller")
+class DraftResumeTests(unittest.TestCase):
+    def test_requires_exact_draft_receipt_room_hash_and_single_carrier(self):
+        from native_replay_runner import draft_resume_carrier
+
+        room = "747b7ffd-efeb-ef7f-7635-80a8319456f1"
+        carrier = "57f897c9-f8ea-4f5c-9efa-4b2c4e2ff1c8"
+        digest = "a" * 64
+        prior = dict(status="failed", room=room, archive_sha256=digest, carrier_room=carrier,
+                     error="unexpected screen draft difference 52.05")
+        self.assertEqual(draft_resume_carrier(prior, room, digest, [carrier], carrier), carrier)
+        for negative in (dict(prior, error="game process changed"), dict(prior, archive_sha256="b" * 64)):
+            with self.assertRaises(ValueError):
+                draft_resume_carrier(negative, room, digest, [carrier], carrier)
+        for active, current in (([], carrier), ([carrier, room], carrier), ([carrier], room)):
+            with self.assertRaises(ValueError):
+                draft_resume_carrier(prior, room, digest, active, current)
+
+    def test_verifies_same_pid_across_receipt_and_controller_schema(self):
+        from native_replay_runner import can_resume_process
+
+        context = dict(expected_pid=2453, observed_pid=2453, exit_census_available=True, exits=[])
+        self.assertTrue(can_resume_process(context, {"pid": "2453"}))
+        self.assertFalse(can_resume_process(context, {"pid": "11478"}))
+        self.assertFalse(can_resume_process(dict(context, exits=[{"status": 11}]), {"pid": "2453"}))
+        self.assertFalse(can_resume_process(dict(context, exit_census_available=False), {"pid": "2453"}))
 
 
 class ViewportTests(unittest.TestCase):
@@ -57,6 +86,24 @@ class ArchivedViewportTests(unittest.TestCase):
         difference, offset = compare_native_region(a, b, (1730, 860, 2208, 1029))
         self.assertLess(difference, 5)
         self.assertEqual(offset, -90)
+
+    def test_draft_start_accepts_both_insets_and_animated_fill(self):
+        current = self.control.parent / "unattended-replay-flicker-corrected-api1125"
+        draft = next(current.rglob("draft.png"), None)
+        if draft is None:
+            self.skipTest("requires actual animated draft fixture")
+        reference = open_rgb(self.control / "ui-linear-pick-screen.png")
+        observed = open_rgb(draft)
+        self.assertEqual(draft_start_offset(observed, reference), -90)
+        self.assertEqual(draft_start_offset(reference, observed), 90)
+        for wrong in ("home.png", "difficulty.png"):
+            with self.assertRaisesRegex(ValueError, "not recognized"):
+                draft_start_offset(open_rgb(draft.with_name(wrong)), reference)
+        for box in ((1080, 926, 1160, 1001), (1040, 1002, 1210, 1044), (952, 940, 959, 1025)):
+            invalid = observed.copy()
+            invalid.paste((0, 138, 0), box)
+            with self.assertRaisesRegex(ValueError, "not recognized"):
+                draft_start_offset(invalid, reference)
 
     def test_real_terminal_and_hud_survive_both_insets(self):
         samples = self.control / "frames-linear-live"

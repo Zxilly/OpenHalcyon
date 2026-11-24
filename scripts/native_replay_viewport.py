@@ -49,6 +49,35 @@ def compare_native_region(actual, reference, physical_box):
     return sum(ImageStat.Stat(difference).mean) / 3, delta
 
 
+def bright_neutral_pixels(image, box, origin):
+    left, top, right, bottom = box
+    rgb = image.crop((left + origin, top, right + origin, bottom)).tobytes()
+    channels = zip(rgb[::3], rgb[1::3], rgb[2::3])
+    return {index for index, pixel in enumerate(channels)
+            if min(pixel) >= 180 and max(pixel) - min(pixel) < 65}
+
+
+def draft_start_offset(actual, reference):
+    """Recognize the bright glyphs and border of the native Start Game control."""
+    actual_origin = native_inset(actual)
+    reference_origin = native_inset(reference)
+    if actual_origin is None or reference_origin is None:
+        raise ValueError("could not locate a unique draft viewport")
+
+    # Canonical regions contain the checkmark, Start Game text and left border.
+    # The green fill and illuminating animation are intentionally ignored.
+    for label, box in (
+        ("checkmark", (1080, 926, 1160, 1001)),
+        ("text", (1040, 1002, 1210, 1044)),
+        ("border", (952, 940, 959, 1025)),
+    ):
+        expected = bright_neutral_pixels(reference, box, reference_origin)
+        observed = bright_neutral_pixels(actual, box, actual_origin)
+        if not expected or len(expected & observed) / len(expected | observed) < 0.65:
+            raise ValueError(f"draft Start Game {label} not recognized")
+    return actual_origin - reference_origin
+
+
 def physical_click(x, y, offset):
     """Map a reference-profile native tap into the current physical frame."""
     physical_x = x + offset

@@ -6,7 +6,7 @@ from native_crash_evidence import (
 )
 from native_replay_failure_context import failure_context
 from native_replay_viewport import (
-    SIDE_INSET, compare_native_region, native_inset, open_rgb, physical_click,
+    SIDE_INSET, compare_native_region, draft_start_offset, native_inset, open_rgb, physical_click,
 )
 
 ROOT = Path(os.environ.get('OH_NATIVE_REPLAY_QA_ROOT', Path(__file__).resolve().parent)).resolve()
@@ -17,6 +17,24 @@ def now(): return datetime.now().astimezone().isoformat(timespec='milliseconds')
 def dbrows():
     with sqlite3.connect(DB.as_uri() + '?mode=ro', uri=True, timeout=3) as db:
         return db.execute("select id,phase from matches where mode='blitz_bots_solo' order by offered_at desc limit 20").fetchall()
+
+def draft_resume_carrier(previous, room, digest, active, mounted_room):
+    if (previous.get("status") != "failed" or previous.get("room") != room
+            or previous.get("archive_sha256") != digest
+            or not previous.get("error", "").startswith("unexpected screen draft difference ")):
+        raise ValueError("previous job did not stop at the draft check")
+    carrier = str(uuid.UUID(previous["carrier_room"]))
+    if active != [carrier] or mounted_room != carrier:
+        raise ValueError("previous carrier is no longer the unique active room")
+    return carrier
+
+
+def can_resume_process(context, status):
+    pid = status.get("pid")
+    return (pid is not None and str(pid).isdigit()
+            and context.get("expected_pid") == int(pid) == context.get("observed_pid")
+            and context.get("exit_census_available") is True and context.get("exits") == [])
+
 
 def command(action, owned=None, timeout_seconds=120, **fields):
     label = "job" + uuid.uuid4().hex[:12]
@@ -83,7 +101,7 @@ def cleanup(jobpath):
             (root / f"staged-owned-{expected}").unlink(missing_ok=True)
 
 
-def main(jobpath):
+def main(jobpath, resume_draft=None):
     job = json.loads(Path(jobpath).read_text(encoding='utf-8-sig'))
     room = str(uuid.UUID(job['room']))
     assert job['version'] == 1
@@ -142,55 +160,77 @@ def main(jobpath):
                 chunks=expected['chunks']; chunks = len(chunks) if isinstance(chunks,list) else int(chunks)
                 if not 1 <= chunks <= 10000: raise ValueError('invalid chunk count')
                 result['archive_sha256']=digest
-                if any(p not in ('finished','aborted') for _,p in dbrows()): raise RuntimeError('host is not idle')
+                if not resume_draft and any(p not in ('finished','aborted') for _,p in dbrows()): raise RuntimeError('host is not idle')
                 atomic_write(priority, json.dumps({"token": token, "until": time.time() + RUNNER_PRIORITY_SECONDS}))
                 staged = request("stage-job-file", source=str(archive), sha256=digest,
                                  reuse_verified=job.get("reuse_verified_staging") is True)
                 if staged.get("sha256") != digest or staged.get("filename") != digest + ".zip":
                     raise RuntimeError("controller did not confirm staging ownership and digest")
                 result["owns_staged_archive"] = staged.get("owned_by_this_job", True)
-                request('launch-replay-picker'); time.sleep(2)
-                # The picker retains scroll; move to top and demand its real labels.
-                request('scroll-landscape-up'); time.sleep(1)
-                t=texts()
-                if any('A replay is mounted' in s for s in t): raise RuntimeError('previous recording still mounted')
-                tap_text('Choose and stage replay ZIP'); time.sleep(1)
-                # Normal SAF is expected to reopen the previously chosen folder.
-                for attempt in range(4):
-                    available = texts()
-                    if digest+'.zip' in available:
-                        break
-                    if attempt == 3: raise RuntimeError('archive not visible in SAF after bounded scrolling')
-                    request('scroll-landscape')
-                tap_text(digest+'.zip'); time.sleep(2)
-                t=texts()
-                if not any('Archive verified and staged ('+str(chunks)+' chunks)' in s for s in t): raise RuntimeError('staging not confirmed')
-                screenshot('staged')
-                request('launch-game'); time.sleep(5)
-                status=request('game-status'); pid=status['pid']
-                expected_pid = pid
-                if not pid: raise RuntimeError('game process absent')
-                old_exits={(x['pid'],x['time']) for x in status['exit_info']}
-                offset = require_screen('home','ui-linear-home.png',(1730,860,2208,1029),25)
-                tap_native(1940, 944, offset); time.sleep(2)
-                offset = require_screen('modes','ui-qa-mode.png',(1612,607,2052,960),20)
-                tap_native(1840, 750, offset); time.sleep(2)
-                offset = require_screen('solo','ui-qa-solo-screen.png',(995,225,1434,963),20)
-                tap_native(1210, 550, offset); time.sleep(2)
-                offset = require_screen('difficulty','ui-qa-difficulty.png',(1025,550,1404,655),20)
-                before={i for i,_ in dbrows()}; tap_native(1210, 604, offset)
-                deadline=time.monotonic()+50; carrier=None
-                while time.monotonic()<deadline:
-                    new=[i for i,_ in dbrows() if i not in before]
-                    if len(new)>1: raise RuntimeError('multiple new carrier rooms')
-                    if new: carrier=str(uuid.UUID(new[0])); break
-                    time.sleep(1)
-                if not carrier: raise RuntimeError('carrier room not found')
-                result['carrier_room']=carrier
-                phase = "carrier"
-                (CONTROL/'auto-mount-room.txt').write_text(carrier, encoding='ascii')
-                time.sleep(4)
-                offset = require_screen('draft','ui-linear-pick-screen.png',(1040,905,1385,1060),25)
+                if not resume_draft:
+                    request('launch-replay-picker'); time.sleep(2)
+                    # The picker retains scroll; move to top and demand its real labels.
+                    request('scroll-landscape-up'); time.sleep(1)
+                    t=texts()
+                    if any('A replay is mounted' in s for s in t): raise RuntimeError('previous recording still mounted')
+                    tap_text('Choose and stage replay ZIP'); time.sleep(1)
+                    # Normal SAF is expected to reopen the previously chosen folder.
+                    for attempt in range(4):
+                        available = texts()
+                        if digest+'.zip' in available:
+                            break
+                        if attempt == 3: raise RuntimeError('archive not visible in SAF after bounded scrolling')
+                        request('scroll-landscape')
+                    tap_text(digest+'.zip'); time.sleep(2)
+                    t=texts()
+                    if not any('Archive verified and staged ('+str(chunks)+' chunks)' in s for s in t): raise RuntimeError('staging not confirmed')
+                    screenshot('staged')
+                    request('launch-game'); time.sleep(5)
+                    status=request('game-status'); pid=status['pid']
+                    expected_pid = pid
+                    if not pid: raise RuntimeError('game process absent')
+                    old_exits={(x['pid'],x['time']) for x in status['exit_info']}
+                    offset = require_screen('home','ui-linear-home.png',(1730,860,2208,1029),25)
+                    tap_native(1940, 944, offset); time.sleep(2)
+                    offset = require_screen('modes','ui-qa-mode.png',(1612,607,2052,960),20)
+                    tap_native(1840, 750, offset); time.sleep(2)
+                    offset = require_screen('solo','ui-qa-solo-screen.png',(995,225,1434,963),20)
+                    tap_native(1210, 550, offset); time.sleep(2)
+                    offset = require_screen('difficulty','ui-qa-difficulty.png',(1025,550,1404,655),20)
+                    before={i for i,_ in dbrows()}; tap_native(1210, 604, offset)
+                    deadline=time.monotonic()+50; carrier=None
+                    while time.monotonic()<deadline:
+                        new=[i for i,_ in dbrows() if i not in before]
+                        if len(new)>1: raise RuntimeError('multiple new carrier rooms')
+                        if new: carrier=str(uuid.UUID(new[0])); break
+                        time.sleep(1)
+                    if not carrier: raise RuntimeError('carrier room not found')
+                    result['carrier_room']=carrier
+                    phase = "carrier"
+                    (CONTROL/'auto-mount-room.txt').write_text(carrier, encoding='ascii')
+                    time.sleep(4)
+                else:
+                    previous = json.loads(Path(resume_draft).read_text(encoding="utf-8"))
+                    active = [identifier for identifier, state in dbrows()
+                              if state not in ("finished", "aborted")]
+                    mount_room = (CONTROL / "auto-mount-room.txt").read_text(encoding="ascii")
+                    carrier = draft_resume_carrier(previous, room, digest, active, mount_room)
+                    if staged.get("owned_by_this_job") is not False:
+                        raise ValueError("previously staged archive was not preserved")
+                    evidence = Path(resume_draft).with_name("failure-context.json")
+                    context = json.loads(evidence.read_text(encoding="utf-8"))
+                    status = request("game-status")
+                    pid = status["pid"]
+                    if not can_resume_process(context, status):
+                        raise ValueError("previous carrier game process continuity unverified")
+                    expected_pid = pid
+                    old_exits = {(x["pid"], x["time"]) for x in status["exit_info"]}
+                    shutil.copy2(Path(resume_draft).with_name("staged.png"), dest / "staged.png")
+                    result["carrier_room"] = carrier
+                    result["previous_draft_attempt"] = str(Path(resume_draft).resolve())
+                    phase = "carrier"
+                draft = screenshot("draft")
+                offset = draft_start_offset(open_rgb(draft), open_rgb(CONTROL / "ui-linear-pick-screen.png"))
                 tap_native(1210, 980, offset)
                 row=request('observe-match',auto_mount=True,chunks=chunks,pid=pid)
                 frame_dir=CONTROL/row['frames']
@@ -292,8 +332,9 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--job")
     mode.add_argument("--cleanup-job")
+    parser.add_argument("--resume-draft")
     args = parser.parse_args()
     if args.cleanup_job:
         cleanup(args.cleanup_job)
     else:
-        raise SystemExit(main(args.job))
+        raise SystemExit(main(args.job, args.resume_draft))
