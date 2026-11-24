@@ -143,6 +143,7 @@ def run_job(args, job_dir, room, source, campaign, outcome, transition):
     job = job_dir / "job.json"
     save(job, {
         "version": 1, "room": room, "seed": campaign["seed"], "world_seed": outcome["world_seed"],
+        "reuse_verified_staging": bool(getattr(args, "reuse_verified_staging", False)),
         "bundle": str(bundle_path), "bundle_sha256": bundle_sha256,
         "host_expected": str(typed_path), "device_directory": str(device_dir),
         "device_result": str(device_dir / "device-result.json"),
@@ -462,6 +463,8 @@ def main():
                         help="require a byte-distinct regenerated bundle before dispatch")
     parser.add_argument("--expect-bundle-sha256", type=str.lower, metavar="VALIDATED_SHA256",
                         help="require the independently audited regression archive digest")
+    parser.add_argument("--reuse-verified-staging", action="store_true",
+                        help="allow this exact regression to read a preserved same-hash transfer copy")
     parser.add_argument("--exclude-room", type=lambda value: str(UUID(value)), action="append",
                         help="skip a room independently witnessed outside this output root")
     parser.add_argument("--output", type=Path, required=True)
@@ -499,6 +502,8 @@ def main():
     if args.expect_bundle_sha256 is not None and (args.room is None or not
             re.fullmatch(r"[0-9a-f]{64}", args.expect_bundle_sha256)):
         parser.error("--expect-bundle-sha256 requires --room and a 64-digit validated bundle SHA-256")
+    if args.reuse_verified_staging and args.expect_bundle_sha256 is None:
+        parser.error("--reuse-verified-staging requires an independently pinned archive")
     if args.produce_from is not None and not 0 <= args.produce_from <= 2**64 - 1:
         parser.error("producer seed must fit in an unsigned 64-bit integer")
     failed_trial = False

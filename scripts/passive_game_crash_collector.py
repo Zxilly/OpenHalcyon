@@ -307,14 +307,20 @@ def process_ui_command():
         exists = subprocess.run(["adb", "-s", qa.SERIAL, "shell", "test", "-e", path], timeout=20, capture_output=True)
         if exists.returncode not in (0, 1):
             raise ValueError("could not check staged path")
-        if exists.returncode == 0:
+        marker = OUT / ("staged-owned-" + expected)
+        reusable = (command.get("reuse_verified") is True and marker.is_file()
+                    and marker.read_text(encoding="ascii") == path)
+        if exists.returncode == 0 and not reusable:
             raise ValueError("staged path already exists; refusing overwrite")
-        call("push", str(source), path, timeout=120)
+        if exists.returncode == 1:
+            call("push", str(source), path, timeout=120)
         result["sha256"] = call("shell", "sha256sum", path).split()[0]
         result["filename"] = expected + ".zip"
         if result["sha256"] != expected:
             raise ValueError("device archive hash mismatch")
-        (OUT / ("staged-owned-" + expected)).write_text(path, encoding="ascii")
+        result["owned_by_this_job"] = exists.returncode == 1
+        if result["owned_by_this_job"]:
+            marker.write_text(path, encoding="ascii")
     elif command.get("action") == "remove-job-file":
         expected = command.get("sha256", "").lower()
         if not re.fullmatch(r"[0-9a-f]{64}", expected):
@@ -603,6 +609,15 @@ def selftest():
     print("synthetic parser: PASS", flush=True)
 
 
+def is_ui_priority():
+    try:
+        marker = json.loads((OUT / "native-replay-priority.json").read_text(encoding="utf-8"))
+        return 0 < float(marker["until"]) - time.time() <= 1800
+    except (OSError, KeyError, TypeError, ValueError):
+        return False
+
+
+
 def main():
     selftest()
     OUT.mkdir(exist_ok=True)
@@ -674,23 +689,32 @@ def main():
         threading.Thread(target=watch_app_exit_history, args=(stop,), daemon=True).start()
         print("READY", str(OUT), flush=True)
         reports_inflight = set()
+        watermark_lock = threading.Lock()
+
+        def mark_known(key):
+            with watermark_lock:
+                known.add(key)
+                atomic_write(watermark, json.dumps(sorted(known)))
+
         def finish_report(row, folder, stage_file, stage):
             key = row["pid"], row["time"]
             try:
                 stored = folder / "system-bugreport.zip"
                 if stored.is_file():
                     inspect_report(stored, folder, row)
-                elif not stage.get("report_complete"):
+                elif (not stage.get("report_complete")
+                      and abs((datetime.now() - datetime.fromisoformat(row["time"])).total_seconds()) <= 300):
                     with TemporaryDirectory(prefix="openhalcyon-android-report-") as temporary:
                         report = Path(temporary) / "bugreport.zip"
                         subprocess.run(["adb", "-s", qa.SERIAL, "bugreport", str(report)],
                                        timeout=600, check=True)
                         inspect_report(report, folder, row)
                     print("BUGREPORT_FILTERED", row["pid"], flush=True)
+                elif not stage.get("report_complete"):
+                    stage["report_status"] = "outside_fresh_capture_window"
                 stage["report_complete"] = True
                 atomic_write(stage_file, json.dumps(stage))
-                known.add(key)
-                atomic_write(watermark, json.dumps(sorted(known)))
+                mark_known(key)
             except (subprocess.SubprocessError, OSError, ValueError) as error:
                 print("REPORT_RETRY", row["pid"], type(error).__name__, flush=True)
             finally:
@@ -704,8 +728,7 @@ def main():
                     key = row["pid"], row["time"]
                     if key in known: continue
                     if row["reason"] not in (2, 4, 5):
-                        known.add(key)
-                        atomic_write(watermark, json.dumps(sorted(known)))
+                        mark_known(key)
                         continue
                     folder = OUT / safe_name(row)
                     folder.mkdir(exist_ok=True)
@@ -724,7 +747,7 @@ def main():
                     if not (folder / "device-clock.txt").exists():
                         (folder / "device-clock.txt").write_text(call("shell", "date", "+%Y-%m-%dT%H:%M:%S%z"), encoding="utf-8")
                     for delay in (3, 12, 20)[stage["scans"]:]:
-                        priority = (OUT / "ui-priority").exists()
+                        priority = is_ui_priority()
                         if priority and stage["scans"] > 0:
                             break
                         if not priority:
@@ -742,9 +765,9 @@ def main():
                         stage["scans"] += 1
                         atomic_write(stage_file, json.dumps(stage))
                         print("MATCHED", row["pid"], len(selected), "lines", "scan",stage["scans"],flush=True)
-                    if (OUT / "ui-priority").exists():
+                    if is_ui_priority():
                         continue
-                    if key not in reports_inflight:
+                    if not reports_inflight:
                         reports_inflight.add(key)
                         threading.Thread(target=finish_report, args=(row, folder, stage_file, stage), daemon=True).start()
                 print("HEALTH", datetime.now().isoformat(timespec="seconds"), "buffered",len(ring),flush=True)

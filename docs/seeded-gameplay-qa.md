@@ -387,3 +387,10 @@ storage. Local full retention is opt-in through
 `OH_NATIVE_REPLAY_RETAIN_API_TRACE=1` and stays in the event folder. A small
 background poll rechecks history at bounded intervals on a normal game
 process start. The failure sidecar points only to the matching event folder.
+
+A directed replay regression can reuse a preserved transfer copy only when
+the archive is independently pinned and its controller ownership and
+on-device hash match. That attempt has no authority to remove the earlier
+copy. New jobs publish an owned, expiring priority marker. This yields
+collector background work to active UI operations without leaving future
+native diagnostic requests disabled after a runner exits.

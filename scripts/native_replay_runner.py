@@ -67,15 +67,17 @@ def cleanup(jobpath):
         lock.seek(0)
         msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
         response_files = []
-        response = command("remove-job-file", owned=response_files, sha256=expected)
-        if not isinstance(response.get("removed"), bool):
-            raise RuntimeError("controller did not confirm cleanup of this staged archive")
+        if receipt.get("owns_staged_archive", True):
+            response = command("remove-job-file", owned=response_files, sha256=expected)
+            if not isinstance(response.get("removed"), bool):
+                raise RuntimeError("controller did not confirm cleanup of this staged archive")
         for path in [*entries, *(root / name for name in response_files)]:
             if path.is_dir():
                 shutil.rmtree(path)
             else:
                 path.unlink(missing_ok=True)
-        (root / f"staged-owned-{expected}").unlink(missing_ok=True)
+        if receipt.get("owns_staged_archive", True):
+            (root / f"staged-owned-{expected}").unlink(missing_ok=True)
 
 
 def main(jobpath):
@@ -91,6 +93,8 @@ def main(jobpath):
     frame_dir = None
     expected_pid = None
     phase = "prepare"
+    priority = CONTROL / "native-replay-priority.json"
+    token = uuid.uuid4().hex
 
     def save():
         result["controller_files"] = owned
@@ -136,10 +140,12 @@ def main(jobpath):
                 if not 1 <= chunks <= 10000: raise ValueError('invalid chunk count')
                 result['archive_sha256']=digest
                 if any(p not in ('finished','aborted') for _,p in dbrows()): raise RuntimeError('host is not idle')
-                (CONTROL/'ui-priority').touch()
-                staged = request("stage-job-file", source=str(archive), sha256=digest)
+                priority.write_text(json.dumps({"token": token, "until": time.time() + 1800}), encoding="utf-8")
+                staged = request("stage-job-file", source=str(archive), sha256=digest,
+                                 reuse_verified=job.get("reuse_verified_staging") is True)
                 if staged.get("sha256") != digest or staged.get("filename") != digest + ".zip":
                     raise RuntimeError("controller did not confirm staging ownership and digest")
+                result["owns_staged_archive"] = staged.get("owned_by_this_job", True)
                 request('launch-replay-picker'); time.sleep(2)
                 # The picker retains scroll; move to top and demand its real labels.
                 request('scroll-landscape-up'); time.sleep(1)
@@ -210,6 +216,7 @@ def main(jobpath):
                 if terminal_origin is None:
                     raise RuntimeError("unable to locate settlement viewport for safe exit")
                 tap_native(2130, 850, terminal_origin - SIDE_INSET)
+                result["owns_staged_archive"] = staged.get("owned_by_this_job", True)
                 request('launch-replay-picker'); time.sleep(2)
                 observer_xml=request('inspect-dialog')['ui']
                 (dest/'native-chunk-access.xml').write_text(observer_xml,encoding='utf-8')
@@ -231,6 +238,11 @@ def main(jobpath):
                 if 'Original recording restored.' not in restore_xml: raise RuntimeError('restoration message missing')
                 result['status']='completed'; result['ended_at']=now(); save(); return 0
             finally:
+                try:
+                    if json.loads(priority.read_text(encoding="utf-8")).get("token") == token:
+                        priority.unlink()
+                except (OSError, ValueError):
+                    pass
                 lock.seek(0); msvcrt.locking(lock.fileno(),msvcrt.LK_UNLCK,1)
     except Exception as error:
         result["error"] = str(error)
