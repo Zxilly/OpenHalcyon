@@ -107,6 +107,7 @@ fn all_61_heroes_wire_selectors_convert_0411_0412_to_0415_0416_043c() {
                 assert_eq!(
                     intent,
                     CatalogCastIntent::Cancel {
+                        slot: entry.role.slot(),
                         reply: cancel_message(1500, entry.selector, true),
                     },
                     "hero {} cancel selector {}",

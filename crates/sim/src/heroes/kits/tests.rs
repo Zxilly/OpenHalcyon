@@ -3768,3 +3768,165 @@ fn skye_forward_barrage_locks_onto_the_perk_target_for_full_damage() {
         "locked shots deal LOCKED_TARGET_PERCENT damage: base {base_per_shot}, locked {locked_per_shot}"
     );
 }
+
+#[test]
+fn skye_barrage_cooldown_enforces_each_native_rank() {
+    let spec = kit_spec_by_hero_id("Skye").unwrap();
+    for (rank, seconds) in [6, 6, 6, 6, 5].into_iter().enumerate() {
+        let (mut world, skye, _, target) = prepare_hero_matchup(spec, 412);
+        for _ in 0..=rank {
+            world.command(skye, Command::Learn(AbilitySlot::A)).unwrap();
+        }
+        let cast = Command::Cast {
+            slot: AbilitySlot::A,
+            target: CastTarget::Point(world.entities.position(world.index(target).unwrap())),
+        };
+        world.command(skye, cast).unwrap();
+        let source = world.index(skye).unwrap();
+        let release = world.entities.cast(source).unwrap().release;
+        while world.tick < release {
+            world.step();
+        }
+        let ready = release + seconds * crate::TICK_HZ;
+        assert_eq!(
+            world.entities.cooldown(source)[0],
+            ready,
+            "rank {}",
+            rank + 1
+        );
+        while world.tick + 1 < ready {
+            world.step();
+        }
+        assert!(world.command(skye, cast).is_err());
+        world.step();
+        world.command(skye, cast).unwrap();
+    }
+}
+
+#[test]
+fn skye_barrage_lock_bonus_only_applies_to_the_enemy_it_hits() {
+    fn barrage(pierces: bool, lock_far: bool) -> [Vec<f32>; 2] {
+        let spec = kit_spec_by_hero_id("Skye").unwrap();
+        let (mut world, skye, near, far) = prepare_hero_matchup(spec, 412);
+        let near_idx = world.index(near).unwrap();
+        let far_idx = world.index(far).unwrap();
+        world.entities[near_idx].team = world.entities[far_idx].team;
+        world
+            .entities
+            .set_position(near_idx, Position { x: 26.5, y: 0. });
+        world
+            .entities
+            .set_position(far_idx, Position { x: 29.5, y: 0. });
+        if pierces {
+            let state = world.entities.hero_kit_or_insert(0);
+            state.talent = Some(ActiveTalentState {
+                id: "Talent_Skye_PiercingBarrage".to_owned(),
+                level: NonZeroU8::new(1).unwrap(),
+            });
+        }
+        if lock_far {
+            world.command(skye, Command::Learn(AbilitySlot::B)).unwrap();
+            world.command(skye, Command::Attack(far)).unwrap();
+            assert!(
+                (0..crate::TICK_HZ).any(|_| world.step().iter().any(|event| {
+                    matches!(event, Event::Combat(CombatEvent::Attack { source, target })
+                    if *source == skye && *target == far)
+                }))
+            );
+            world.command(skye, Command::Stop).unwrap();
+            step_ticks(&mut world, 10);
+        }
+        world.command(skye, Command::Learn(AbilitySlot::A)).unwrap();
+        let aim = world.entities.position(far_idx);
+        world
+            .command(
+                skye,
+                Command::Cast {
+                    slot: AbilitySlot::A,
+                    target: CastTarget::Point(aim),
+                },
+            )
+            .unwrap();
+        let mut hits = [Vec::new(), Vec::new()];
+        for event in step_ticks(&mut world, 64) {
+            if let Event::Combat(CombatEvent::Damage {
+                source,
+                target,
+                amount,
+                ..
+            }) = event
+                && source == skye
+            {
+                if target == near {
+                    hits[0].push(amount);
+                } else if target == far {
+                    hits[1].push(amount);
+                }
+            }
+        }
+        hits
+    }
+    for pierces in [false, true] {
+        let base = barrage(pierces, false);
+        let locked = barrage(pierces, true);
+        assert!(!base[0].is_empty());
+        assert_eq!(base[0], locked[0], "the near enemy was never locked");
+        if pierces {
+            assert!(!base[1].is_empty());
+            assert_eq!(base[1].len(), locked[1].len());
+            assert!(
+                base[1]
+                    .iter()
+                    .zip(&locked[1])
+                    .all(|(base, locked)| { (locked / base - 1.25).abs() < 0.001 })
+            );
+        } else {
+            assert!(
+                base[1].is_empty() && locked[1].is_empty(),
+                "a normal shot stops at the near enemy"
+            );
+        }
+    }
+}
+
+#[test]
+fn skye_barrage_death_ends_the_channel_without_restarting_cooldown() {
+    let spec = kit_spec_by_hero_id("Skye").unwrap();
+    let (mut world, skye, _, target) = prepare_hero_matchup(spec, 412);
+    let source = world.index(skye).unwrap();
+    let target_idx = world.index(target).unwrap();
+    world.command(skye, Command::Learn(AbilitySlot::A)).unwrap();
+    let aim = world.entities.position(target_idx);
+    world
+        .command(
+            skye,
+            Command::Cast {
+                slot: AbilitySlot::A,
+                target: CastTarget::Point(aim),
+            },
+        )
+        .unwrap();
+    assert!(step_ticks(&mut world, 12).iter().any(|event| {
+        matches!(event, Event::Combat(CombatEvent::Damage { source, target: victim, .. })
+            if *source == skye && *victim == target)
+    }));
+    let ready = world.entities.cooldown(source)[0];
+    let enemy_team = world.entities[target_idx].team;
+    world.apply_damage(
+        target,
+        enemy_team,
+        source,
+        10000.0,
+        (crate::DamageSchool::True, crate::ImpactEffect::Standard),
+        &mut Vec::new(),
+    );
+    assert_eq!(world.entities.hp(source), 0.0);
+    let state = world.entities.hero_kit(source).unwrap();
+    assert_eq!(state.counters[0], 0);
+    assert_eq!(state.recast_until[AbilitySlot::A.idx()], 0);
+    assert_eq!(world.entities.cooldown(source)[0], ready);
+    assert!(!step_ticks(&mut world, 12).iter().any(|event| {
+        matches!(event, Event::Combat(CombatEvent::Damage { source, target: victim, .. })
+            if *source == skye && *victim == target)
+    }));
+}

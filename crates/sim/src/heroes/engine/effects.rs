@@ -122,7 +122,7 @@ impl TimedSpell for KitEffect {
             }
             KitEffectKind::Projectile {
                 ability_slot,
-                rank: _,
+                rank,
                 speed_per_tick,
                 radius,
                 damage,
@@ -199,6 +199,19 @@ impl TimedSpell for KitEffect {
                         let kind = ctx.room.entities[j].kind;
                         let is_hero = kind == Kind::Hero;
                         let mut raw = *damage * dmg_mult;
+                        if owner_tid == EntityTemplate::Skye.as_raw()
+                            && slot == AbilitySlot::A
+                            && ctx.kit().is_some_and(|kit| {
+                                kit.lock_target_id == target_id && tick < kit.lock_target_until
+                            })
+                        {
+                            raw *= ctx.var(
+                                "Ability__Skye__A",
+                                *rank,
+                                "LOCKED_TARGET_PERCENT",
+                                [1.25; 5],
+                            );
+                        }
                         if kind == Kind::Tower {
                             raw *= ctx.talent_mod("TURRET_DAMAGE").unwrap_or(0.2);
                         } else if !is_hero {

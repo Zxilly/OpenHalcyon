@@ -1366,3 +1366,91 @@ async fn adagio_cast_weapon_attribute_expires_without_item_infusion_or_buff_time
     assert_eq!(weapon_deltas(&expired), [-35.]);
     assert!(!expired.iter().any(|m| m.is(Opcode::TimeoutBuff)));
 }
+
+#[tokio::test]
+async fn skye_native_cancel_only_stops_the_barrage_on_its_own_selector() {
+    use halcyon_protocol::RequestCancelAbilityBody;
+    let skye = halcyon_data::EntityTemplate::Skye.as_raw();
+    for explicit_cancel in [false, true] {
+        let (shared, _owner, _ally, _enemy) = setup_5v5_room_with_two_peers(skye, 244, 243);
+        let mut room = shared.lock().unwrap();
+        let learn = RequestUpgradeAbilityBody { ability_slot: 0 }.encode_padded();
+        room.receive(0, 1, learn).unwrap();
+        let cast = RequestPointAbilityBody {
+            coordinates: [13.0, 0.0, 0.0],
+            selector: catalog::primary_selector(skye, AbilitySlot::A).unwrap(),
+        }
+        .encode_padded();
+        if explicit_cancel {
+            room.receive(0, 1, cast.clone()).unwrap();
+            room.receive(
+                0,
+                1,
+                RequestCancelAbilityBody {
+                    ability_slot: 0,
+                    cancel_flag: 0,
+                }
+                .encode_padded(),
+            )
+            .unwrap();
+            for _ in 0..12 {
+                room.tick();
+            }
+            assert_eq!(
+                room.world.entities.hp(5),
+                3000.0,
+                "cancelled windup deals no damage"
+            );
+        }
+        room.receive(0, 1, cast).unwrap();
+        for _ in 0..12 {
+            room.tick();
+        }
+        let before = room.world.entities.hp(5);
+        assert!(before < 3000.0);
+        let unrelated = RequestCancelAbilityBody {
+            ability_slot: catalog::primary_selector(skye, AbilitySlot::B).unwrap(),
+            cancel_flag: 0,
+        }
+        .encode_padded();
+        let messages = room.receive(0, 1, unrelated).unwrap();
+        let cancel = messages
+            .iter()
+            .find(|m| m.is(Opcode::CancelAbility))
+            .unwrap();
+        let cancel = halcyon_protocol::CancelAbilityBody::read_body(&cancel.body).unwrap();
+        let b_operand = catalog::learn_operand(skye, AbilitySlot::B).unwrap();
+        assert_eq!(cancel.reference, u32::from(b_operand));
+        for _ in 0..12 {
+            room.tick();
+        }
+        assert!(room.world.entities.hp(5) < before);
+        let stop = if explicit_cancel {
+            RequestCancelAbilityBody {
+                ability_slot: 0,
+                cancel_flag: 0,
+            }
+            .encode_padded()
+        } else {
+            RequestTargetAbilityBody {
+                target: u32::MAX,
+                selector: 1,
+            }
+            .encode_padded()
+        };
+        assert!(
+            room.receive(0, 1, stop)
+                .unwrap()
+                .iter()
+                .any(|m| m.is(Opcode::CancelAbility))
+        );
+        for _ in 0..12 {
+            room.tick();
+        }
+        let stopped = room.world.entities.hp(5);
+        for _ in 0..12 {
+            room.tick();
+        }
+        assert!(room.world.entities.hp(5) >= stopped);
+    }
+}

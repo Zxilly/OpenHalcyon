@@ -2801,13 +2801,21 @@ impl Room<'_> {
         HeroKitContext::new(self, &mut Vec::new(), i).end_rona_whirlwind()
     }
 
-    /// Stop Skye's active Forward Barrage when the native client sends its stop selector.
+    /// Cancel Skye's Forward Barrage windup or stop an active channel.
     pub fn cancel_skye_barrage(&mut self, actor_id: u32) -> bool {
         let Some(i) = self.index(actor_id) else {
             return false;
         };
         if self.entities[i].type_id != halcyon_data::EntityTemplate::Skye.as_raw() {
             return false;
+        }
+        if self
+            .entities
+            .cast(i)
+            .is_some_and(|cast| cast.slot == AbilitySlot::A)
+        {
+            self.entities.take_cast(i, self.state.tick);
+            return true;
         }
         HeroKitContext::new(self, &mut Vec::new(), i).end_skye_barrage()
     }
@@ -3250,6 +3258,10 @@ impl Room<'_> {
         k.step_stage = [0; 3];
         k.buffs.retain(|b| b.until >= tick + TICK_HZ * 600);
         k.mistral_stacks_until.clear();
+        if type_id == halcyon_data::EntityTemplate::Skye.as_raw() {
+            k.timers[..2].fill(0);
+            k.counters[..2].fill(0);
+        }
         if crate::heroes::kits::kit_spec(type_id).is_some_and(|s| s.hero_id == "Ishtar")
             && let Some(m) = k.marks.get_mut(&marks::ISHTAR_INDOMITABLE)
         {

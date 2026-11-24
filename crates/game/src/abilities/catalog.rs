@@ -71,6 +71,7 @@ pub(super) enum CatalogCastIntent {
         reply: Message,
     },
     Cancel {
+        slot: AbilitySlot,
         reply: Message,
     },
 }
@@ -1234,6 +1235,7 @@ pub(super) fn decode_cast_intent(
             let spec = selector_spec(hero, selector)?;
             if matches!(spec.role, CatalogSlotRole::Cancel(_)) {
                 return Some(CatalogCastIntent::Cancel {
+                    slot: spec.role.slot(),
                     reply: cancel_message(wire, selector, true),
                 });
             }
@@ -1268,6 +1270,7 @@ pub(super) fn decode_cast_intent(
             let spec = selector_spec(hero, selector)?;
             if matches!(spec.role, CatalogSlotRole::Cancel(_)) {
                 return Some(CatalogCastIntent::Cancel {
+                    slot: spec.role.slot(),
                     reply: cancel_message(wire, selector, true),
                 });
             }
@@ -1331,6 +1334,26 @@ pub(crate) fn receive(room: &mut Room, seat: usize, m: Message) -> Vec<Message> 
     let wire = u32::from(wire_id(id));
 
     match m.known_opcode() {
+        Some(Opcode::RequestCancelAbility)
+            if hero == halcyon_data::EntityTemplate::Skye.as_raw() =>
+        {
+            let Ok(request) = halcyon_protocol::RequestCancelAbilityBody::read_padded_zero(&m.body)
+            else {
+                return Vec::new();
+            };
+            let Some(spec) = selector_spec(hero, request.ability_slot) else {
+                return Vec::new();
+            };
+            let slot = spec.role.slot();
+            if slot == AbilitySlot::A && room.world.cancel_skye_barrage(id) {
+                room.seats[seat].native_abilities.catalog_cast = None;
+                native_abilities::hero_wire::on_cancel(room, id);
+            }
+            let selector = learn_operand(hero, slot).unwrap_or(request.ability_slot);
+            let cancel = cancel_message(wire, selector, false);
+            native_abilities::witness(room, id, None, &cancel, None);
+            vec![m, cancel]
+        }
         Some(Opcode::RequestCancelAbility) => {
             let selector = room.seats[seat]
                 .native_abilities
@@ -1391,7 +1414,11 @@ pub(crate) fn receive(room: &mut Room, seat: usize, m: Message) -> Vec<Message> 
                 return Vec::new();
             };
             match intent {
-                CatalogCastIntent::Cancel { reply } => {
+                CatalogCastIntent::Cancel { slot, reply } => {
+                    if hero == halcyon_data::EntityTemplate::Skye.as_raw() && slot == AbilitySlot::A
+                    {
+                        room.world.cancel_skye_barrage(id);
+                    }
                     room.seats[seat].native_abilities.catalog_cast = None;
                     native_abilities::witness(room, id, None, &reply, None);
                     native_abilities::hero_wire::on_cancel(room, id);

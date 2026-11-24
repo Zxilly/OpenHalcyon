@@ -1401,7 +1401,6 @@ pub(super) fn on_cast(
 /// Handle explicit player cast/channel cancellation (`0x0414`).
 pub(crate) fn on_cancel(room: &mut Room, caster_id: u32) {
     let cancelled_whirlwind = room.world.cancel_rona_whirlwind(caster_id);
-    room.world.cancel_skye_barrage(caster_id);
     let mut batch = Vec::new();
     let caster_wire = u32::from(wire_id(caster_id));
     let whirlwind_tail = room.world.rona_whirlwind_buffs(caster_id);

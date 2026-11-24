@@ -1475,20 +1475,12 @@ fn skye_a_cast(
         0.0,
         0.0,
     ) * ctx.talent_dmg_mult(slot);
-    let locked = ctx
-        .kit()
-        .is_some_and(|k| ctx.tick < k.lock_target_until && k.lock_target_id != 0);
     let dur = v.var("Duration", [3.0; 5]);
     let shots_per_second = v.var("ShotsPerSecond", [10.0; 5]);
-    let mult = if locked {
-        v.var("LOCKED_TARGET_PERCENT", [1.25; 5])
-    } else {
-        1.0
-    };
     let slow_ticks = seconds_to_ticks(dur * 0.5);
     let interval = ((TICK_HZ as f32 / shots_per_second.max(1.0)).round() as u64).max(1);
     let shots = ((shots_per_second * dur).round() as u32).max(1);
-    let per_shot = dps * mult / shots_per_second.max(1.0);
+    let per_shot = dps / shots_per_second.max(1.0);
     let (origin, dir, end) = ctx.aim_ray(target, range);
     skye_spawn_barrage_shot(ctx, slot, rank, per_shot, slow_ticks, origin, end);
     let tick = ctx.tick;
@@ -1675,6 +1667,7 @@ pub(super) static SKYE: HeroKitSpec = HeroKitSpec::new(
         .on_attack(skye_perk_attack)
         .on_tick(skye_barrage_tick),
     slot(T::Skye, S::A, CastTargeting::Directional)
+        .with_cd(ValueSpec::var("Cooldown", [6.0, 6.0, 6.0, 6.0, 5.0]))
         .with_startup(ValueSpec::constant(0.15))
         .with_range(ValueSpec::constant(9.0))
         .with_cost(ValueSpec::var(
