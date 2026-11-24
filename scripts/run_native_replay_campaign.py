@@ -61,10 +61,10 @@ def corpus(roots, seeds):
                 yield room, root / room, campaign, outcome
 
 
-def invoke(command, log, timeout):
+def invoke(command, log, timeout, environment=None):
     with log.open("xb") as output:
         subprocess.run(command, cwd=REPO, stdout=output, stderr=subprocess.STDOUT,
-                       timeout=timeout, check=True, shell=False)
+                       timeout=timeout, check=True, shell=False, env=environment)
 
 
 def verify_expected(terminal, outcome, bundle):
@@ -145,8 +145,9 @@ def publish_failure(args, root, room, record):
     job_dir = root / room
     job_dir.mkdir(exist_ok=True)
     receipt = job_dir / "failure.json"
-    if not receipt.exists():
-        save(receipt, {"version": 1, "room": room, **record})
+    if receipt.exists():
+        return
+    save(receipt, {"version": 1, "room": room, **record})
     callback = getattr(args, "failure_callback", None)
     if callback is None:
         return
@@ -165,14 +166,97 @@ def publish_failure(args, root, room, record):
         save(claim, {"status": "finished"})
 
 
+def reserve(args, root, budget):
+    if tree_bytes(root) + budget * MIB > args.retain_mib * MIB:
+        raise ValueError("retention budget cannot reserve the next operation")
+    if shutil.disk_usage(root).free < (budget + args.free_mib) * MIB:
+        raise ValueError("disk free space cannot safely reserve the next operation")
+
+
+def generated_roots(root):
+    generated = root / "generated"
+    return sorted(path for path in generated.glob("seed-*") if path.is_dir())
+
+
+def retire_generated(root, jobs):
+    for source in generated_roots(root):
+        rooms = [room for _, room, _, _ in corpus([source], None)]
+        if not all(jobs.get(room.name, {}).get("status") in {"accepted", "acknowledged"} for room in rooms):
+            continue
+        for room in rooms:
+            if jobs[room.name]["status"] == "acknowledged" and room.exists():
+                room.replace(root / room.name / "failed-source")
+        provenance = root / "seeds"
+        provenance.mkdir(exist_ok=True)
+        manifest = read(source / "campaign.json")
+        save(provenance / f"{source.name}.json", {
+            "seed": manifest["seed"],
+            "rooms": [room.name for room in rooms],
+        })
+        shutil.rmtree(source)
+
+
+def produce(args, root, state, state_path):
+    reserve(args, root, args.producer_mib)
+    seed = state.get("next_seed", args.produce_from)
+    used_seeds = {read(path / "campaign.json")["seed"] for path in args.corpus}
+    while seed in used_seeds:
+        seed += 1
+    if seed > 2**64 - 1:
+        raise ValueError("ordinary campaign seed range exhausted")
+    parent = root / "generated"
+    parent.mkdir(exist_ok=True)
+    staging = parent / f"pending-{seed}"
+    published = parent / f"seed-{seed}"
+    state["production"] = {"seed": seed, "status": "generating"}
+    state["next_seed"] = seed + 1
+    save(state_path, state)
+    environment = dict(os.environ, HALCYON_QA_HERO_CAMPAIGN_DIR=str(staging),
+                       HALCYON_QA_HERO_CAMPAIGN_SEED=str(seed))
+    invoke(["cargo", "+1.100.0", "test", "--locked", "-p", "halcyon-game", "--lib",
+            "seeded_hero_gameplay_campaign", "--", "--ignored", "--nocapture"],
+           parent / f"seed-{seed}-generate.log", args.producer_timeout, environment)
+    verification = parent / f"seed-{seed}-verify.log"
+    invoke([sys.executable, str(HERE / "verify_hero_campaign.py"), str(staging)],
+           verification, args.host_timeout)
+    report = read(verification)
+    manifest = read(staging / "campaign.json")
+    existing_rooms = {room for room, *_ in corpus(args.corpus, None)}
+    new_rooms = {room for room, *_ in corpus([staging], None)}
+    if not new_rooms or new_rooms & (existing_rooms | state["jobs"].keys()):
+        raise ValueError("producer generated an empty or repeated room set")
+    if report.get("seed") != seed or manifest.get("seed") != seed:
+        raise ValueError("producer verified a different seed")
+    if tree_bytes(staging) > args.producer_mib * MIB:
+        raise ValueError(f"generated seed {seed} exceeded the configured budget; retained for review")
+    staging.replace(published)
+    state["production"]["status"] = "published"
+    save(state_path, state)
+    for path in [parent / f"seed-{seed}-generate.log", verification]:
+        path.unlink()
+
+
+def stop(root, reason):
+    root.mkdir(parents=True, exist_ok=True)
+    try:
+        with exclusive(root):
+            save(root / "stop.json", {"version": 1, "status": "stopped", "reason": reason})
+    except OSError as error:
+        print(f"Could not write stop receipt: {error}", file=sys.stderr)
+
+
 def run(args):
     root = args.output.resolve()
     root.mkdir(parents=True, exist_ok=True)
     state_path = root / "progress.json"
     with exclusive(root):
+        (root / "stop.json").unlink(missing_ok=True)
         state = read(state_path) if state_path.exists() else {"version": 1, "jobs": {}}
         if state.get("version") != 1:
             raise ValueError("unsupported progress version")
+        production = state.get("production", {})
+        if production.get("status") == "generating":
+            raise ValueError(f"producer seed {production['seed']} was interrupted or failed; retained for review")
         jobs = state["jobs"]
         failed = []
         for room, record in jobs.items():
@@ -192,16 +276,19 @@ def run(args):
 
         completed = 0
         while args.limit is None or completed < args.limit:
+            retire_generated(root, jobs)
             available = next((row for row in corpus(args.corpus, args.seed) if row[0] not in jobs), None)
+            if available is None:
+                available = next((row for row in corpus(generated_roots(root), None) if row[0] not in jobs), None)
+            if available is None and getattr(args, "produce_from", None) is not None:
+                produce(args, root, state, state_path)
+                continue
             if available is None:
                 if not args.follow:
                     return completed
                 time.sleep(args.poll_seconds)
                 continue
-            if tree_bytes(root) + args.job_mib * MIB > args.retain_mib * MIB:
-                raise ValueError("retention budget cannot reserve space for the next job")
-            if shutil.disk_usage(root).free < (args.job_mib + args.free_mib) * MIB:
-                raise ValueError("disk free space cannot safely reserve the next job")
+            reserve(args, root, args.job_mib)
 
             room, source, campaign, outcome = available
             job_dir = root / room
@@ -235,7 +322,12 @@ def main():
     parser.add_argument("--runner", type=lambda path: Path(path).resolve(), required=True)
     parser.add_argument("--acceptor", type=lambda path: Path(path).resolve(), required=True)
     parser.add_argument("--limit", type=int)
-    parser.add_argument("--follow", action="store_true")
+    inventory = parser.add_mutually_exclusive_group()
+    inventory.add_argument("--follow", action="store_true")
+    inventory.add_argument("--produce-from", type=int, metavar="SEED",
+                           help="generate and verify one new ordinary seed when the queue needs more")
+    parser.add_argument("--producer-timeout", type=int, default=1800)
+    parser.add_argument("--producer-mib", type=int, default=384)
     parser.add_argument("--poll-seconds", type=int, default=60)
     parser.add_argument("--host-timeout", type=int, default=300)
     parser.add_argument("--device-timeout", type=int, default=1200)
@@ -248,17 +340,25 @@ def main():
                         help="optional local Python script, invoked once with the persisted failure JSON path")
     parser.add_argument("--callback-timeout", type=int, default=180)
     args = parser.parse_args()
-    values = [args.poll_seconds, args.host_timeout, args.device_timeout, args.job_mib, args.free_mib, args.retain_mib, args.callback_timeout]
+    values = [args.poll_seconds, args.host_timeout, args.device_timeout, args.job_mib, args.free_mib, args.retain_mib, args.callback_timeout,
+              args.producer_timeout, args.producer_mib]
     if any(value <= 0 for value in values) or (args.limit is not None and args.limit <= 0):
         parser.error("limits and timeouts must be positive")
+    if args.produce_from is not None and not 0 <= args.produce_from <= 2**64 - 1:
+        parser.error("producer seed must fit in an unsigned 64-bit integer")
     if not args.runner.is_file() or not args.acceptor.is_file():
-        parser.error("both the runner and acceptance script must exist")
+        reason = "both the runner and acceptance script must exist"
+        stop(args.output.resolve(), reason)
+        parser.exit(1, f"Replay campaign stopped: {reason}\n")
     if args.failure_callback is not None and not args.failure_callback.is_file():
         parser.error("failure callback script must exist")
     try:
         completed = run(args)
-    except (OSError, ValueError, KeyError) as error:
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        stop(args.output.resolve(), str(error))
         parser.exit(1, f"Replay campaign stopped: {error}\n")
+    stop(args.output.resolve(), "requested job limit reached" if completed == args.limit
+         else "all available compatible captures were processed")
     print(f"Accepted {completed} new job(s).")
     return 0
 

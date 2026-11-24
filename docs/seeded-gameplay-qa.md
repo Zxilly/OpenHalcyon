@@ -181,9 +181,14 @@ python scripts/run_native_replay_campaign.py --corpus $seededCampaign --seed 202
 
 Repeat `--corpus` or `--seed` to include more completed campaigns. Without
 `--limit`, the command runs the available queue. `--follow` polls the given
-corpus paths for additions, and requires an operator-managed process. Add only
-complete, trusted ordinary campaign outputs. The host does not generate
-variations from a failure or attempt a failed room again.
+corpus paths for additions, and requires an operator-managed process. For continuous local operation, use `--produce-from 20261126` in place of
+`--follow`. After the verified corpus is exhausted, the standard offline
+generator and independent verifier produce one fresh ordinary seed at a time.
+Validated seeds publish atomically. Consumed generated seeds retain a compact
+provenance index and any failed room's full source. Interrupted production
+preserves staging and logs and stops for review. The host never generates
+variations from a failure or attempts a failed room again. See `stop.json`
+for the last reason the host stopped.
 
 Both subprocesses receive `--job <absolute job.json>`. That version 1 record
 binds `room`, `seed`, `world_seed`, `bundle`, `bundle_sha256`, `host_expected`,

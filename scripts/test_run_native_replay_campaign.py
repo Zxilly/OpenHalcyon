@@ -99,6 +99,38 @@ class CampaignTests(unittest.TestCase):
         self.assertEqual(campaign.read(receipt)["room"], ROOM_A)
         self.assertEqual(campaign.read(receipt.parent / "failure-callback.json")["status"], "failed")
 
+    def test_producer_publishes_only_after_verification_and_retires(self):
+        self.output.mkdir()
+        self.args.produce_from = 20261125
+        self.args.producer_mib = 1
+        self.args.producer_timeout = 1
+        self.args.host_timeout = 1
+        state = {"jobs": {}}
+        state_file = self.output / "progress.json"
+        new_room = "10000000-0000-0000-0000-000000000003"
+
+        def producer(command, log, timeout, environment=None):
+            if environment:
+                self.assertEqual(environment["HALCYON_QA_HERO_CAMPAIGN_SEED"], "20261126")
+                staging = Path(environment["HALCYON_QA_HERO_CAMPAIGN_DIR"])
+                (staging / new_room).mkdir(parents=True)
+                campaign.save(staging / "campaign.json",
+                              {"seed": 20261126, "complete": True, "mode": "blitz_bots_solo",
+                               "matches": [{"outcome": {"room": new_room}}]})
+                log.touch()
+            else:
+                self.assertFalse(campaign.generated_roots(self.output))
+                campaign.save(log, {"seed": 20261126})
+
+        with patch.object(campaign, "invoke", side_effect=producer):
+            campaign.produce(self.args, self.output, state, state_file)
+        published, = campaign.generated_roots(self.output)
+        self.assertEqual(published.name, "seed-20261126")
+        self.assertEqual(state["next_seed"], 20261127)
+        campaign.retire_generated(self.output, {new_room: {"status": "accepted"}})
+        self.assertFalse(published.exists())
+        self.assertEqual(campaign.read(self.output / "seeds/seed-20261126.json")["rooms"], [new_room])
+
     def test_limit_prevents_launch(self):
         self.args.retain_mib = 1
         self.args.job_mib = 2
