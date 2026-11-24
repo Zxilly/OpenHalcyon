@@ -131,6 +131,24 @@ class NativeEvidenceTests(unittest.TestCase):
             self.assertEqual(unrelated.read_text(encoding="utf8"), "untouched")
 
     @unittest.skipUnless(os.environ.get("HALCYON_QA_VISUAL_FIXTURE_DIR"), "requires captured device evidence")
+    def test_actual_app_history_readback_matches_two_prior_signals(self):
+        root = Path(os.environ["HALCYON_QA_VISUAL_FIXTURE_DIR"])
+        report = root / "ui-exit-v2-read.json"
+        if not report.exists():
+            self.skipTest("requires archived ApplicationExitInfo readback")
+        observed = json.loads(report.read_text(encoding="utf8"))
+        self.assertTrue(observed["reporter-status.json"]["crittercism_ndk_installed"])
+        blob = json.dumps(observed["summary.json"]).encode()
+        for stamp, victim in (("2026-11-24 23:56:47.244", "9182"), ("2026-11-24 23:57:48.161", "11478")):
+            folder = root / (stamp.replace(" ", "_").replace(":", "-") + "-pid" + victim)
+            event = json.loads((folder / "exit.json").read_text(encoding="utf8"))
+            clock = (folder / "device-clock.txt").read_text(encoding="utf8")
+            evidence = select_api_exit(blob, event, clock)
+            self.assertEqual((evidence["status"], evidence["pid"], evidence["signal_status"]),
+                             ("attributed", int(victim), 11))
+            self.assertEqual(evidence["trace_status"], "not_retained_by_android")
+
+    @unittest.skipUnless(os.environ.get("HALCYON_QA_VISUAL_FIXTURE_DIR"), "requires captured device evidence")
     def test_known_carrier_signal_lines_do_not_invent_tombstone(self):
         folder = Path(os.environ["HALCYON_QA_VISUAL_FIXTURE_DIR"])
         for stamp, victim in (("2026-11-24 23:56:47.244", "9182"), ("2026-11-24 23:57:48.161", "11478")):
