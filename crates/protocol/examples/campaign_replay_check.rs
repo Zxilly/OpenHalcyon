@@ -1,3 +1,4 @@
+use halcyon_protocol::ce::KnownQueue;
 use halcyon_protocol::{
     AttributeChange, ConsumeItemBody, DestroyEntityBody, EndMatchBody, EndMatchReason,
     HeroSpawnBody, ItemGrantBody, ModifyGameModeVarBody, Opcode, ReplayManifest, ReplayReader,
@@ -59,7 +60,7 @@ fn inspect(root: &Path) -> io::Result<ReplaySummary> {
         "room directory differs from manifest",
     )?;
     require(
-        manifest.queue == "blitz_bots_solo"
+        KnownQueue::parse(&manifest.queue) == Some(KnownQueue::BlitzBotsSolo)
             && manifest.participants.len() == HERO_COUNT
             && manifest.chunk_count == manifest.chunks.len() as u64
             && !manifest.chunks.is_empty(),
