@@ -1496,6 +1496,177 @@ async fn play_six_seats(scenario: Scenario) {
 }
 
 #[tokio::test]
+async fn aral_red_mist_is_published_and_restored_on_a_fresh_control_stream() {
+    use crate::Opcode;
+    use halcyon_protocol::{BuffChange, BuffDefinition, RequestTargetAbilityBody};
+    use halcyon_sim::{ActorVitals, Command, Position};
+    use tokio::sync::{mpsc, watch};
+
+    let data = halcyon_data::GameData::builtin();
+    let rooms = Rooms::new(
+        "127.0.0.1".parse().unwrap(),
+        "127.0.0.1".into(),
+        2,
+        Some(data.clone()),
+    );
+    let draw = |batch: &[Message]| {
+        batch
+            .iter()
+            .filter_map(|message| match message.fields() {
+                Ok(Fields::BuffApplication(buff))
+                    if buff.prefix.target == 1500
+                        && [
+                            BuffDefinition::RonaWhirlwind.as_raw(),
+                            BuffDefinition::RonaWhirlwindFortification.as_raw(),
+                        ]
+                        .contains(&buff.prefix.definition) =>
+                {
+                    Some((
+                        buff.prefix.instance,
+                        buff.prefix.definition,
+                        buff.prefix.duration(),
+                    ))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    for (mode, player_count) in [("casual_aral", SEATS), ("battle_royale_bots_solo", 1)] {
+        let players: Vec<_> = (0..player_count).map(|_| Uuid::new_v4()).collect();
+        let id = Uuid::new_v4();
+        rooms
+            .reserve(Reservation {
+                talent_levels: Vec::new(),
+                match_id: id,
+                players: players.clone(),
+                teams: (0..player_count).map(|index| (index % 2) as u8).collect(),
+                mode: mode.into(),
+                difficulty: None,
+            })
+            .unwrap();
+        let shared = rooms.room(id).unwrap();
+        let mut room = shared.lock().unwrap();
+        let enter = |room: &mut Room| {
+            room.seats[0].loading_roster_sent = true;
+            let mut out = Vec::new();
+            for msg in [
+                Message::known(Opcode::RequestSceneSnapshot, [0; 6]),
+                Message::known(Opcode::ConfirmSceneOwner, [0, 0, 5, 220, 1, 0]),
+                Message::known(Opcode::SceneReadyConfirm, [0; 6]),
+            ] {
+                out.extend(room.receive(0, 0, msg).unwrap());
+            }
+            room.seats[0].world_actor_written = true;
+            out
+        };
+        let cast = |selector| {
+            RequestTargetAbilityBody {
+                target: u32::MAX,
+                selector,
+            }
+            .encode_padded()
+        };
+        let (tx, mut rx) = mpsc::channel(128);
+        let (_, _, generation, _) = room
+            .attach(players[0], tx, watch::channel(false).0)
+            .unwrap();
+        room.world.select_hero(0, "Hero016", data).unwrap();
+        room.picks[0].name = "Hero016".into();
+        room.phase(crate::RoomPhase::Loading);
+        enter(&mut room);
+        room.phase(crate::RoomPhase::Running);
+        for seat in 0..SEATS {
+            room.world.entities[seat].bot = false;
+        }
+        room.world.entities.set_ability_ranks(0, [0, 0, 1]);
+        let source = room.world.entities[0].id;
+        let target = room.world.entities[1].id;
+        let start = room.world.entities.position(0);
+        room.world.entities.set_position(
+            1,
+            Position {
+                x: start.x + 1.0,
+                y: start.y,
+            },
+        );
+        room.world.entities.set_vitals(
+            1,
+            ActorVitals {
+                hp: 10_000.,
+                max_hp: 10_000.,
+                energy: 0.,
+                max_energy: 0.,
+            },
+        );
+        room.world.command(source, Command::Attack(target)).unwrap();
+        assert!(
+            (0..400).any(|_| {
+                room.tick();
+                while rx.try_recv().is_ok() {}
+                room.world.kit_resource(source) >= 60.0
+            }),
+            "{mode}"
+        );
+        room.world.command(source, Command::Stop).unwrap();
+
+        room.receive(0, 0, cast(2)).unwrap();
+        for _ in 0..6 {
+            room.tick();
+        }
+        assert!(room.world.rona_whirlwind_active(source), "{mode}");
+        let live: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+            .flat_map(transport::Delivery::into_records)
+            .collect();
+        let initial = draw(&live);
+        assert_eq!(
+            initial
+                .iter()
+                .map(|&(_, definition, seconds)| (definition, seconds))
+                .collect::<Vec<_>>(),
+            [
+                (BuffDefinition::RonaWhirlwind.as_raw(), -1.0),
+                (BuffDefinition::RonaWhirlwindFortification.as_raw(), -1.0),
+            ],
+            "{mode}"
+        );
+        assert!(
+            live.iter()
+                .filter_map(Message::buff_stack)
+                .any(|stack| stack.instance == initial[1].0 && stack.count == 2),
+            "{mode}"
+        );
+
+        room.detach(0, 0, generation);
+        let (tx, mut rx) = mpsc::channel(128);
+        let (_, _, _, _) = room
+            .attach(players[0], tx, watch::channel(false).0)
+            .unwrap();
+        let fresh = enter(&mut room);
+        assert_eq!(draw(&fresh), initial, "{mode}");
+
+        room.receive(0, 0, cast(5)).unwrap();
+        assert!(!room.world.rona_whirlwind_active(source), "{mode}");
+        let updates: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+            .flat_map(transport::Delivery::into_records)
+            .filter_map(|message| {
+                message
+                    .buff_mutation()
+                    .map(|mutation| (mutation.instance, mutation.change))
+            })
+            .filter(|(instance, _)| initial.iter().any(|&(id, _, _)| id == *instance))
+            .collect();
+        assert_eq!(
+            updates,
+            [
+                (initial[0].0, BuffChange::Cancel),
+                (initial[1].0, BuffChange::Duration(1.0))
+            ],
+            "{mode}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn dead_hero_aral_reconnect_clears_afk_and_sets_world_actor_written() {
     let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
     let id = Uuid::new_v4();

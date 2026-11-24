@@ -1690,6 +1690,42 @@ fn sync_rona_whirlwind(
     }
 }
 
+fn collect_rona_whirlwinds(
+    world: &halcyon_sim::World,
+    tracker: &mut HeroWireTracker,
+    batches: &mut BTreeMap<u32, Vec<Message>>,
+) {
+    for actor in world
+        .entities
+        .iter_views()
+        .filter(|actor| actor.type_id == EntityTemplate::Rona.as_raw())
+    {
+        let state = world.rona_whirlwind_buffs(actor.id);
+        if state.is_some() || tracker.rona_whirlwinds.contains_key(&actor.id) {
+            sync_rona_whirlwind(
+                tracker,
+                batches.entry(actor.id).or_default(),
+                actor.id,
+                state,
+            );
+        }
+    }
+}
+
+/// Casual ARAL uses its own ability publisher. Only Red Mist uses this tracker there.
+pub(super) fn publish_rona_whirlwinds(room: &mut Room) {
+    let Some(seat) = room.seats.first_mut() else {
+        return;
+    };
+    let mut batches = BTreeMap::new();
+    let tracker = &mut seat.native_abilities.kit_wire;
+    tracker.maybe_reset_for_tick(room.world.tick);
+    collect_rona_whirlwinds(&room.world, tracker, &mut batches);
+    for (source, batch) in batches {
+        deliver_hero_batch(room, source, None, &batch);
+    }
+}
+
 /// Restore a visible Rona's active Red Mist buffs for a fresh viewer snapshot.
 ///
 /// Mirrors `sync_rona_whirlwind`'s live emission using the tracker's stable instances so a
@@ -1865,16 +1901,7 @@ pub(crate) fn end_of_tick(room: &mut Room) {
             }
         }
         tracker.buffs = keep_buffs;
-        for actor in entities
-            .iter_views()
-            .filter(|actor| actor.type_id == EntityTemplate::Rona.as_raw())
-        {
-            let state = room.world.rona_whirlwind_buffs(actor.id);
-            if state.is_some() || tracker.rona_whirlwinds.contains_key(&actor.id) {
-                let batch = per_source_batches.entry(actor.id).or_default();
-                sync_rona_whirlwind(tracker, batch, actor.id, state);
-            }
-        }
+        collect_rona_whirlwinds(&room.world, tracker, &mut per_source_batches);
 
         // 4. Recast window expirations.
         let mut keep_recasts = Vec::with_capacity(tracker.recasts.len());

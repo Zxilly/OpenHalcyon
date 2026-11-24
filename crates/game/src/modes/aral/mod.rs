@@ -289,6 +289,7 @@ pub(crate) fn opening(room: &mut Room, team: Option<u8>) -> Batch {
                         );
                     }
                     messages::append_hero_snapshot(&mut batch, &room.world, actor);
+                    crate::abilities::hero_wire::rona_whirlwind_opening(room, actor.id, &mut batch);
                 }
                 halcyon_sim::Kind::Minion => lane_minions.push(declaration),
                 _ => map_objects.push(declaration),

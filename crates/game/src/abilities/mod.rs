@@ -54,6 +54,27 @@ struct PendingCast {
     interrupted_walk: Option<Position>,
 }
 
+fn is_aral_red_mist_request(hero: u16, message: &Message) -> bool {
+    if hero != EntityTemplate::Rona.as_raw() {
+        return false;
+    }
+    match message.known_opcode() {
+        Some(crate::Opcode::RequestUpgradeAbility) => {
+            halcyon_protocol::RequestUpgradeAbilityBody::read_padded_zero(&message.body)
+                .ok()
+                .and_then(|request| catalog::learn_request(hero, request.ability_slot))
+                .is_some_and(|(slot, _)| slot == AbilitySlot::C)
+        }
+        Some(crate::Opcode::RequestTargetAbility) => {
+            halcyon_protocol::RequestTargetAbilityBody::read_padded_zero(&message.body)
+                .ok()
+                .and_then(|request| catalog::selector_spec(hero, request.selector))
+                .is_some_and(|spec| spec.role.slot() == AbilitySlot::C)
+        }
+        _ => false,
+    }
+}
+
 pub(crate) fn receive(room: &mut Room, seat: usize, channel: usize, m: Message) -> Batch {
     let actor = room.world.entities.view(seat);
     let connection = &room.seats[seat];
@@ -74,6 +95,9 @@ pub(crate) fn receive(room: &mut Room, seat: usize, channel: usize, m: Message) 
     }
     if channel != 0 || !connection.world_actor_written {
         return Vec::new();
+    }
+    if is_aral_red_mist_request(actor.type_id, &m) {
+        return catalog::receive(room, seat, m);
     }
     let generation = peer.generation;
     let id = actor.id;
@@ -597,6 +621,12 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
         };
         let hero = actor.type_id;
         let actor_wire = u32::from(wire_id(source));
+        if aral && hero == EntityTemplate::Rona.as_raw() && slot == AbilitySlot::C {
+            if matches!(event, Event::Combat(CombatEvent::Cast { .. })) {
+                catalog::publish_event(room, event);
+            }
+            continue;
+        }
         // Reim is evidenced only on another ARAL seat. There is no verified originating input.
         if aral
             && hero == EntityTemplate::Reim.as_raw()
@@ -768,7 +798,9 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
             witness(room, source, target_id, &message, ally_release);
         }
     }
-    if !aral {
+    if aral {
+        hero_wire::publish_rona_whirlwinds(room);
+    } else {
         hero_wire::end_of_tick(room);
     }
 }

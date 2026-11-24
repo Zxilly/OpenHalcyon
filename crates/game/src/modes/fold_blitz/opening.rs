@@ -88,6 +88,7 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Opti
                     native_cooldown::opening(&mut out, &e, halcyon_protocol::ce::NativeMode::Aral);
                 }
                 messages::append_hero_snapshot(&mut out, &room.world, e);
+                crate::abilities::hero_wire::rona_whirlwind_opening(room, e.id, &mut out);
             } else if let Some(slot) = room.solo_slots.alloc_dynamic(e.id)
                 && let Some(msg) = entity_spawn(&room.world, slot, e)
             {
