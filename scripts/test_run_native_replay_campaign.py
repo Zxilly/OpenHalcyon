@@ -77,6 +77,28 @@ class CampaignTests(unittest.TestCase):
             self.assertEqual(campaign.run(self.args), 1)
             self.assertEqual(run_job.call_args.args[2], ROOM_B)
 
+    def test_adopts_evidenced_job_without_device_launch(self):
+        job_dir = self.output / ROOM_A
+        (job_dir / "device").mkdir(parents=True)
+        (job_dir / "device/device-result.json").touch()
+        self.args.adopt_job = job_dir / "job.json"
+        self.args.keep_accepted = True
+
+        def accept(args, adopted, room, source, archive, outcome, transition):
+            self.assertEqual(adopted, job_dir)
+            transition("acceptance")
+            transition("accepted")
+
+        with patch.object(campaign, "adopt_job", side_effect=accept) as adopt:
+            with patch.object(campaign, "run_job") as run_job:
+                self.assertEqual(campaign.run(self.args), 1)
+                adopt.assert_called_once()
+                run_job.assert_not_called()
+                with self.assertRaisesRegex(ValueError, "already has persisted campaign state"):
+                    campaign.run(self.args)
+        record = campaign.read(self.output / "progress.json")["jobs"][ROOM_A]
+        self.assertEqual(record["status"], "accepted")
+
     def test_unclean_restart_pauses_before_device(self):
         self.output.mkdir()
         campaign.save(self.output / "progress.json",
@@ -144,6 +166,27 @@ class CampaignTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "retention budget"):
                 campaign.run(self.args)
             run_job.assert_not_called()
+
+    def test_compacts_accepted_visual_evidence(self):
+        device = self.output / "device"
+        device.mkdir(parents=True)
+        for filename in ("first.png", "last.png", "settled.png", "recovery.png"):
+            (device / filename).write_bytes(filename.encode())
+        (device / "frames.jsonl").write_text(
+            '{"scene":"hud","image":"first.png"}\n'
+            '{"scene":"hud","image":"last.png"}\n'
+            '{"scene":"settled","image":"settled.png"}\n', encoding="utf-8")
+        campaign.keep_visual_evidence(self.output, {
+            "playback_frames": "frames.jsonl",
+            "restore": "recovery.png",
+        })
+        evidence = self.output / "evidence"
+        self.assertEqual((evidence / "playback-first-hud.png").read_bytes(), b"first.png")
+        self.assertEqual((evidence / "playback-last-hud.png").read_bytes(), b"last.png")
+        self.assertEqual((evidence / "playback-settlement.png").read_bytes(), b"settled.png")
+        self.assertEqual((evidence / "restore.png").read_bytes(), b"recovery.png")
+        with self.assertRaisesRegex(ValueError, "outside the capture"):
+            campaign.keep_visual_evidence(self.output, {"restore": "../evidence/restore.png"})
 
     def test_acceptance_must_be_bound(self):
         with self.assertRaisesRegex(ValueError, "missing accepted receipt"):

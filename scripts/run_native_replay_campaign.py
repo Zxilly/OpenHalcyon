@@ -86,6 +86,35 @@ def classify(result, room, expected_status):
         raise ValueError(f"missing {expected_status} receipt bound to {room}")
 
 
+def keep_visual_evidence(job_dir, result):
+    device = job_dir / "device"
+    evidence = job_dir / "evidence"
+
+    def safe_path(relative):
+        source = (device / relative).resolve()
+        if not source.is_relative_to(device.resolve()) or not source.is_file():
+            raise ValueError("device evidence path is outside the capture or missing")
+        return source
+
+    def keep(relative, name):
+        if relative:
+            evidence.mkdir(exist_ok=True)
+            shutil.copyfile(safe_path(relative), evidence / name)
+
+    if result.get("playback_frames"):
+        frames = [json.loads(line) for line in safe_path(result["playback_frames"])
+                  .read_text(encoding="utf-8").splitlines()]
+        hud = [frame["image"] for frame in frames if frame["scene"] == "hud"]
+        if not hud or not frames or frames[-1]["scene"] != "settled":
+            raise ValueError("complete capture lacks an initial HUD or final scoreboard")
+        keep(hud[0], "playback-first-hud.png")
+        keep(hud[-1], "playback-last-hud.png")
+        keep(frames[-1]["image"], "playback-settlement.png")
+    keep(result.get("carrier_settlement"), "carrier-settlement.png")
+    keep(result.get("native_chunk_access"), "native-chunk-access.png")
+    keep(result.get("restore"), "restore.png")
+
+
 def run_job(args, job_dir, room, source, campaign, outcome, transition):
     job_dir.mkdir(exist_ok=False)
     bundle_path = job_dir / "replay.ohreplay.zip"
@@ -113,13 +142,47 @@ def run_job(args, job_dir, room, source, campaign, outcome, transition):
     })
     transition("device")
     invoke([sys.executable, str(args.runner), "--job", str(job)], job_dir / "runner.log", args.device_timeout)
-    classify(read(device_dir / "device-result.json"), room, "completed")
+    accept_job(args, job_dir, room, transition)
+
+
+def accept_job(args, job_dir, room, transition):
+    job = job_dir / "job.json"
+    device_result = read(job_dir / "device" / "device-result.json")
+    classify(device_result, room, "completed")
     transition("acceptance")
     invoke([sys.executable, str(args.acceptor), "--job", str(job)], job_dir / "acceptor.log", args.host_timeout)
     classify(read(job_dir / "acceptance.json"), room, "accepted")
+    if not args.keep_accepted:
+        keep_visual_evidence(job_dir, device_result)
     if tree_bytes(job_dir) > args.job_mib * MIB:
         raise ValueError("job evidence exceeded the configured limit; retained for review")
     transition("accepted")
+
+
+def adopt_job(args, job_dir, room, source, campaign, outcome, transition):
+    job = read(job_dir / "job.json")
+    expected = job_dir / "host-expected.json"
+    bundle = job_dir / "replay.ohreplay.zip"
+    paths = {"bundle": bundle, "host_expected": expected, "device_directory": job_dir / "device",
+             "device_result": job_dir / "device" / "device-result.json",
+             "acceptance": job_dir / "acceptance.json"}
+    if (job.get("version") != 1 or job.get("room") != room or job.get("seed") != campaign["seed"]
+            or job.get("world_seed") != outcome["world_seed"]
+            or any(Path(job[key]).resolve() != value for key, value in paths.items())):
+        raise ValueError("existing job identity or paths differ from campaign output")
+    with bundle.open("rb") as archive:
+        if hashlib.file_digest(archive, "sha256").hexdigest() != job["bundle_sha256"]:
+            raise ValueError("existing job bundle hash changed")
+    invoke([sys.executable, str(HERE / "export_native_replay.py"), "verify", str(source), str(bundle)],
+           job_dir / "adopt-verify.log", args.host_timeout)
+    invoke(["cargo", "+1.100.0", "run", "--quiet", "--locked", "-p", "halcyon-protocol",
+            "--example", "campaign_replay_check", "--", str(source)],
+           job_dir / "adopt-terminal.log", args.host_timeout)
+    terminal, = read(job_dir / "adopt-terminal.log")
+    verify_expected(terminal, outcome, read(job_dir / "adopt-verify.log"))
+    if terminal != read(expected):
+        raise ValueError("existing typed witness does not match the source")
+    accept_job(args, job_dir, room, transition)
 
 
 def tree_bytes(root):
@@ -278,9 +341,24 @@ def run(args):
 
         excluded = set(getattr(args, "exclude_room", None) or ())
         completed = 0
+        adopt = getattr(args, "adopt_job", None)
+        if adopt is not None:
+            room = str(UUID(adopt.parent.name))
+            if adopt != root / room / "job.json":
+                raise ValueError("adopted job.json must be in its room directory within --output")
+            if room in jobs:
+                raise ValueError(f"room {room} already has persisted campaign state")
+            ready = next((row for row in corpus(args.corpus, args.seed) if row[0] == room), None)
+            if ready is None:
+                raise ValueError("adopted room is absent from the source corpus")
+            if not (root / room / "device" / "device-result.json").is_file():
+                raise ValueError("adopted room has no final device receipt")
+        else:
+            ready = None
         while args.limit is None or completed < args.limit:
             retire_generated(root, jobs, excluded)
-            available = next((row for row in corpus(args.corpus, args.seed) if row[0] not in jobs and row[0] not in excluded), None)
+            available = ready or next((row for row in corpus(args.corpus, args.seed)
+                                       if row[0] not in jobs and row[0] not in excluded), None)
             if available is None:
                 available = next((row for row in corpus(generated_roots(root), None) if row[0] not in jobs and row[0] not in excluded), None)
             if available is None and getattr(args, "produce_from", None) is not None:
@@ -291,8 +369,8 @@ def run(args):
                     return completed
                 time.sleep(args.poll_seconds)
                 continue
-            reserve(args, root, args.job_mib)
-
+            if ready is None:
+                reserve(args, root, args.job_mib)
             room, source, campaign, outcome = available
             job_dir = root / room
             record = {"seed": campaign["seed"], "world_seed": outcome["world_seed"]}
@@ -305,7 +383,11 @@ def run(args):
             transition("preparing")
             print(f"{room} seed={campaign['seed']} world_seed={outcome['world_seed']}", flush=True)
             try:
-                run_job(args, job_dir, room, source, campaign, outcome, transition)
+                if ready is not None:
+                    adopt_job(args, job_dir, room, source, campaign, outcome, transition)
+                    ready = None
+                else:
+                    run_job(args, job_dir, room, source, campaign, outcome, transition)
             except (OSError, KeyError, ValueError, KeyboardInterrupt, subprocess.SubprocessError) as error:
                 phase = record["status"]
                 transition("failed", phase=phase, reason=str(error) or type(error).__name__)
@@ -324,6 +406,8 @@ def main():
     parser.add_argument("--exclude-room", type=lambda value: str(UUID(value)), action="append",
                         help="skip a room independently witnessed outside this output root")
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--adopt-job", type=lambda path: Path(path).resolve(),
+                        help="verify an existing room and device receipt without rerunning it")
     parser.add_argument("--runner", type=lambda path: Path(path).resolve(), required=True)
     parser.add_argument("--acceptor", type=lambda path: Path(path).resolve(), required=True)
     parser.add_argument("--limit", type=int)

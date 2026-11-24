@@ -204,11 +204,17 @@ adjacent to `acceptance.json` for retention. The device adapter is responsible
 for its own exclusive device lock and must not leave background device work
 after it exits.
 
+Use `--adopt-job PATH` once to record a previously run device adapter trial.
+The job must be under the same output root and have a final device receipt.
+The host revalidates the exact ZIP and typed witness and runs the independent
+acceptor without launching the device adapter again.
+
 A single locked output root keeps `progress.json`, deduplicates UUIDs after a
 restart, and preserves complete failed attempts. An interrupted attempt stops
 the queue for review even if the phone appears to have finished. After resolving
 it, pass `--acknowledge <failed-room>` to continue with a different item. Successful
-runs preserve receipts, typed expectations and compact evidence by default.
+runs preserve receipts, typed expectations, first and last HUD frames, both
+terminal frames, chunk-access and restore evidence when supplied.
 `--keep-accepted` retains the full capture. Total and per-job quotas plus a
 disk free-space floor apply at job boundaries, and an over-budget job is
 retained and stops further launches. Runner capture should be bounded
