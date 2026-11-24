@@ -377,3 +377,13 @@ Run the independent archived-evidence regression with
 The fixture from the carrier SIGSEGV has PID/time/signal evidence but no
 native stack. Synthetic writer-interleaving and minidump tests demonstrate
 the parsing contracts without producing a new device crash.
+
+When the signed game exposes its own `ApplicationExitInfo` summary, the host
+controller checks its exact package, PID, exit timestamp, reason and status
+before retaining an event's `app-exit-metadata.json`. A matched trace filename
+must have the bound PID and timestamp, a bounded length and the declared
+SHA-256. The default receipt verifies the trace and leaves the bytes in app
+storage. Local full retention is opt-in through
+`OH_NATIVE_REPLAY_RETAIN_API_TRACE=1` and stays in the event folder. A small
+background poll rechecks history at bounded intervals on a normal game
+process start. The failure sidecar points only to the matching event folder.

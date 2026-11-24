@@ -3,6 +3,7 @@ import collections
 from datetime import datetime
 import io
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -14,7 +15,8 @@ from PIL import Image
 
 import adb_match_qa as qa
 from native_crash_evidence import (
-    MAX_SDK_BYTES, NativeCrashes, NativeSpool, atomic_write, native_lines, report_lines, sdk_metadata,
+    API_TRACE_ROOT, MAX_API_SUMMARY, MAX_API_TRACE, MAX_SDK_BYTES, NativeCrashes, NativeSpool,
+    atomic_write, native_lines, report_lines, sdk_metadata, select_api_exit, verify_api_trace,
 )
 
 OUT = qa.ROOT / "passive-game-crashes-20261124"
@@ -119,11 +121,22 @@ def app_reports(folder, row):
     for directory in ("ndk_crashes", "dumps", "exceptions"):
         base = "files/com.crittercism/" + directory
         try:
-            listing = call("shell", "run-as", qa.PACKAGE, "ls", "-1", base)
+            listing = subprocess.run(
+                ["adb", "-s", qa.SERIAL, "shell", "run-as", qa.PACKAGE, "ls", "-1", base],
+                timeout=5, capture_output=True, text=True, encoding="utf-8", errors="replace",
+            )
         except subprocess.SubprocessError:
             statuses["directory_unavailable"] += 1
             locations[directory] = "unavailable"
             continue
+        if listing.returncode:
+            error = listing.stderr.casefold()
+            status = ("permission_denied" if "permission denied" in error or "not debuggable" in error
+                      else "missing" if "no such file" in error else "unavailable")
+            statuses["directory_" + status] += 1
+            locations[directory] = status
+            continue
+        listing = listing.stdout
         locations[directory] = "listed" if listing.strip() else "empty"
         for name in listing.splitlines()[-8:]:
             if not re.fullmatch(r"[A-Za-z0-9._-]{1,150}", name) or name in (".", ".."):
@@ -147,6 +160,72 @@ def app_reports(folder, row):
         earlier = json.loads(output.read_text(encoding="utf-8"))
         attributed = earlier["attributed"] + [row for row in attributed if row not in earlier["attributed"]]
     atomic_write(output, json.dumps({"directories": locations, "observed_statuses": counts, "attributed": attributed}, indent=2) + "\n")
+
+
+def private_bytes(relative, maximum):
+    try:
+        return subprocess.check_output(
+            ["adb", "-s", qa.SERIAL, "exec-out", "run-as", qa.PACKAGE,
+             "head", "-c", str(maximum + 1), relative],
+            timeout=5, stderr=subprocess.DEVNULL,
+        )
+    except subprocess.SubprocessError:
+        return b""
+
+
+def collect_app_exit_history():
+    summary = private_bytes(API_TRACE_ROOT + "summary.json", MAX_API_SUMMARY)
+    candidates = sorted(OUT.glob("*/exit.json"))[-12:]
+    for candidate in candidates:
+        folder = candidate.parent
+        clock = folder / "device-clock.txt"
+        if not clock.exists():
+            continue
+        row = json.loads(candidate.read_text(encoding="utf-8"))
+        output = folder / "app-exit-metadata.json"
+        previous = json.loads(output.read_text(encoding="utf-8")) if output.is_file() else {}
+        if previous.get("trace_verified"):
+            continue
+        evidence = select_api_exit(summary, row, clock.read_text(encoding="utf-8"))
+        if previous.get("status") == "attributed" and evidence["status"] != "attributed":
+            continue
+        if evidence.get("trace_status") == "saved":
+            trace = private_bytes(API_TRACE_ROOT + evidence["trace_file"], MAX_API_TRACE)
+            evidence["trace_verified"] = verify_api_trace(trace, evidence)
+            if evidence["trace_verified"] and os.environ.get("OH_NATIVE_REPLAY_RETAIN_API_TRACE") == "1":
+                destination = folder / evidence["trace_file"]
+                if not destination.exists():
+                    with destination.open("xb") as handle:
+                        handle.write(trace)
+                        handle.flush()
+                        os.fsync(handle.fileno())
+                evidence["retained_local_trace"] = destination.name
+        if evidence != previous:
+            atomic_write(output, json.dumps(evidence, indent=2) + "\n")
+
+
+def watch_app_exit_history(stop):
+    pid = None
+    checkpoints = collections.deque()
+    while not stop.is_set():
+        try:
+            current = call("shell", "pidof", qa.PACKAGE, timeout=5).strip()
+        except subprocess.SubprocessError:
+            current = None
+        now = time.monotonic()
+        if current != pid:
+            pid = current
+            checkpoints.clear()
+            if current:
+                checkpoints.extend(now + delay for delay in (0, 5, 20, 60, 180))
+        if checkpoints and checkpoints[0] <= now:
+            checkpoints.popleft()
+            try:
+                collect_app_exit_history()
+            except (OSError, ValueError) as error:
+                print("APP_EXIT_HISTORY_RETRY", type(error).__name__, flush=True)
+        stop.wait(5 if checkpoints else 25)
+
 
 
 def inspect_report(report, folder, row):
@@ -592,6 +671,7 @@ def main():
                 stop.wait(3)
 
         threading.Thread(target=stream, daemon=True).start()
+        threading.Thread(target=watch_app_exit_history, args=(stop,), daemon=True).start()
         print("READY", str(OUT), flush=True)
         reports_inflight = set()
         def finish_report(row, folder, stage_file, stage):

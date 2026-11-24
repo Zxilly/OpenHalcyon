@@ -1,5 +1,6 @@
 from datetime import datetime
 import base64
+import hashlib
 import json
 import os
 import struct
@@ -7,7 +8,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from native_crash_evidence import NativeCrashes, NativeSpool, native_lines, report_lines, sdk_metadata
+from native_crash_evidence import (
+    NativeCrashes, NativeSpool, native_lines, report_lines, sdk_metadata, select_api_exit, verify_api_trace,
+)
 
 STAMP = "2026-11-24 23:56:47.244"
 HEADER = "pid: 9182, tid: 9187, name: GLThread"
@@ -78,6 +81,29 @@ class NativeEvidenceTests(unittest.TestCase):
         self.assertEqual(sdk_metadata(binary, {"pid": "9182", "time": "2026-11-25 01:00:00"}, clock)["status"],
                          "outside_exit_window")
         self.assertNotEqual(sdk_metadata(binary[:70], victim, clock)["status"], "attributed")
+
+    def test_api_summary_private_metadata_has_exact_victim_and_digest(self):
+        stamp = int(datetime.fromisoformat("2026-11-24T23:56:47.244+08:00").timestamp() * 1000)
+        trace = b"opaque local Android evidence"
+        digest = hashlib.sha256(trace).hexdigest()
+        record = {"pid": 9182, "timestamp_ms": stamp, "process": "com.superevilmegacorp.game",
+                  "reason": 2, "status": 11, "trace_status": "saved",
+                  "trace_file": f"exit-9182-{stamp}.pb", "trace_bytes": len(trace),
+                  "trace_sha256": digest, "trace_format": "android_debuggerd_tombstone_protobuf"}
+        wrapper = {"version": 1, "package": record["process"], "api": 34, "query_status": "ok",
+                   "captured_at_ms": stamp + 60000, "records": [record, {**record, "pid": 17}]}
+        victim = {"pid": "9182", "time": STAMP, "reason": 2, "status": 11}
+        def select():
+            return select_api_exit(json.dumps(wrapper).encode(), victim, "2026-11-24T23:56:47+0800")
+        evidence = select()
+        self.assertEqual(evidence["status"], "attributed")
+        self.assertTrue(verify_api_trace(trace, evidence))
+        self.assertFalse(verify_api_trace(trace + b"wrong", evidence))
+        self.assertNotIn("records", evidence)
+        record["trace_file"] = "../external.pb"
+        self.assertEqual(select()["trace_status"], "invalid_trace_metadata")
+        record["process"] = "com.other.app"
+        self.assertEqual(select()["status"], "no_unique_matching_api_exit")
 
     @unittest.skipUnless(os.environ.get("HALCYON_QA_VISUAL_FIXTURE_DIR"), "requires captured device evidence")
     def test_known_carrier_signal_lines_do_not_invent_tombstone(self):

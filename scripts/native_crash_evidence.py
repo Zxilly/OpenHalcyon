@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import base64
 import binascii
+import hashlib
 import json
 import os
 import re
@@ -293,3 +294,63 @@ def sdk_metadata(blob, row, device_clock):
         return result
     except (OSError, OverflowError, ValueError, struct.error, UnicodeError):
         return {"status": "invalid_or_incomplete_metadata"}
+
+
+MAX_API_SUMMARY = 128 * 1024
+MAX_API_TRACE = 4 * 1024 * 1024
+API_TRACE_ROOT = "files/oh-exit-history/"
+
+
+def select_api_exit(blob, event, device_clock):
+    if not blob:
+        return {"status": "summary_unavailable"}
+    if len(blob) > MAX_API_SUMMARY:
+        return {"status": "summary_size_limit"}
+    try:
+        summary = json.loads(blob)
+        offset = datetime.fromisoformat(device_clock.strip()).tzinfo
+        if offset is None:
+            return {"status": "unknown_clock_offset"}
+        time_ms = int(datetime.fromisoformat(event["time"]).replace(tzinfo=offset).timestamp() * 1000)
+        if (summary["version"] != 1 or summary["package"] != PACKAGE
+                or summary["query_status"] != "ok" or int(summary["api"]) < 30
+                or not isinstance(summary["records"], list) or len(summary["records"]) > 32):
+            return {"status": "invalid_api_summary"}
+        matches = [record for record in summary["records"] if isinstance(record, dict)
+                   and record.get("process") == PACKAGE and record.get("pid") == int(event["pid"])
+                   and abs(int(record["timestamp_ms"]) - time_ms) <= 1000
+                   and record.get("reason") == event["reason"] and record.get("status") == event["status"]]
+        if len(matches) != 1:
+            return {"status": "no_unique_matching_api_exit"}
+        record, = matches
+        stamp = int(record["timestamp_ms"])
+        captured = int(summary["captured_at_ms"])
+        if captured < stamp:
+            return {"status": "invalid_api_summary"}
+        evidence = {"status": "attributed", "source": "ApplicationExitInfo", "package": PACKAGE,
+                    "pid": record["pid"], "timestamp_ms": stamp, "reason": record["reason"],
+                    "signal_status": record["status"], "api": int(summary["api"]),
+                    "captured_at_ms": captured}
+        trace_status = record.get("trace_status")
+        known = {"saved", "not_native_candidate", "native_trace_api_unavailable", "not_retained_by_android",
+                 "size_limit", "identity_mismatch", "unrecognized_trace", "trace_io_error"}
+        evidence["trace_status"] = trace_status if trace_status in known else "unknown"
+        if evidence["trace_status"] == "saved":
+            name = f"exit-{record['pid']}-{stamp}.pb"
+            digest = record.get("trace_sha256")
+            size = record.get("trace_bytes")
+            if (record.get("trace_file") != name or not isinstance(digest, str)
+                    or not re.fullmatch(r"[0-9a-f]{64}", digest)
+                    or type(size) is not int or not 0 < size <= MAX_API_TRACE
+                    or record.get("trace_format") != "android_debuggerd_tombstone_protobuf"):
+                evidence["trace_status"] = "invalid_trace_metadata"
+            else:
+                evidence.update(trace_file=name, trace_sha256=digest, trace_bytes=size)
+        return evidence
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+        return {"status": "invalid_api_summary"}
+
+
+def verify_api_trace(blob, evidence):
+    return bool(blob and len(blob) == evidence["trace_bytes"]
+                and hashlib.sha256(blob).hexdigest() == evidence["trace_sha256"])

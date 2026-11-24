@@ -265,6 +265,12 @@ def main(jobpath):
                 pass
         context = failure_context(phase, expected_pid, result["started_at"], result["ended_at"],
                                   phase_marker, watchdog, snapshot, last_passive)
+        evidence_paths = []
+        for exit_row in context["exits"]:
+            stamp = datetime.fromisoformat(exit_row["timestamp"]).strftime("%Y-%m-%d_%H-%M-%S.%f")[:-3]
+            evidence_paths.append(str(CONTROL / f"{stamp}-pid{exit_row['pid']}"))
+        if evidence_paths:
+            context["native_evidence_directories"] = evidence_paths
         (dest / "failure-context.json").write_text(json.dumps(context, indent=2) + "\n", encoding="utf-8")
         result["failure_context"] = "failure-context.json"
         save()
