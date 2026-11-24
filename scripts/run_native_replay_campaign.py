@@ -141,17 +141,28 @@ def run_job(args, job_dir, room, source, campaign, outcome, transition):
         "acceptance": str(job_dir / "acceptance.json"),
     })
     transition("device")
-    invoke([sys.executable, str(args.runner), "--job", str(job)], job_dir / "runner.log", args.device_timeout)
+    try:
+        invoke([sys.executable, str(args.runner), "--job", str(job)], job_dir / "runner.log", args.device_timeout)
+    except subprocess.CalledProcessError:
+        receipt = device_dir / "device-result.json"
+        if receipt.is_file():
+            reject_device_failure(read(receipt), room)
+        raise
     accept_job(args, job_dir, room, transition)
+
+
+def reject_device_failure(device_result, room):
+    if (device_result.get("version") == 1 and device_result.get("room") == room
+            and device_result.get("status") == "failed"):
+        raise ValueError(f"device adapter failed: {device_result.get('error', 'see device receipt')}")
 
 
 def accept_job(args, job_dir, room, transition):
     job = job_dir / "job.json"
     device_result = read(job_dir / "device" / "device-result.json")
-    if (device_result.get("version") == 1 and device_result.get("room") == room
-            and device_result.get("status") == "failed"):
+    if device_result.get("status") == "failed":
         transition("device")
-        raise ValueError(f"device adapter failed: {device_result.get('error', 'see device receipt')}")
+        reject_device_failure(device_result, room)
     classify(device_result, room, "completed")
     transition("acceptance")
     invoke([sys.executable, str(args.acceptor), "--job", str(job)], job_dir / "acceptor.log", args.host_timeout)
