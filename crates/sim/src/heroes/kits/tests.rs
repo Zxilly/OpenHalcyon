@@ -4071,3 +4071,170 @@ fn skye_barrage_death_ends_the_channel_without_restarting_cooldown() {
             if *source == skye && *victim == target)
     }));
 }
+
+mod directed_b_slots {
+    use super::*;
+    use crate::heroes::engine::BuffStatKind;
+
+    fn setup(hero: &str) -> (World, u32, usize, u32) {
+        let spec = kit_spec_by_hero_id(hero).unwrap();
+        let (mut world, source, _, target) = prepare_hero_matchup(spec, 20261124);
+        let target_index = world.index(target).unwrap();
+        world
+            .command(source, Command::Learn(AbilitySlot::B))
+            .unwrap();
+        world.step();
+        (world, source, target_index, target)
+    }
+
+    fn b(target: CastTarget) -> Command {
+        Command::Cast {
+            slot: AbilitySlot::B,
+            target,
+        }
+    }
+
+    fn cast_b(world: &mut World, actor: u32, target: CastTarget) -> Vec<Event> {
+        world.command(actor, b(target)).unwrap();
+        let events = step_ticks(world, 16);
+        assert!(events.iter().any(|event| matches!(event,
+            Event::Combat(CombatEvent::Cast { source, slot: AbilitySlot::B, .. }) if *source == actor
+        )));
+        events
+    }
+
+    fn hit(events: &[Event], actor: u32, victim: u32) -> bool {
+        events.iter().any(|event| {
+            matches!(event,
+                Event::Combat(CombatEvent::Damage { source, target, amount, .. })
+                    if *source == actor && *target == victim && *amount > 0.0
+            )
+        })
+    }
+
+    #[test]
+    fn kensei_b_hits_and_grants_fortification_and_stance() {
+        let (mut world, actor, enemy_index, enemy) = setup("Kensei");
+        let aim = world.entities.position(enemy_index);
+        assert_eq!(world.entities.shield_state(0).fortified_health, 0.0);
+        assert_eq!(world.kit_mark_stacks(actor, marks::KENSHO_STANCE), 0);
+        let events = cast_b(&mut world, actor, CastTarget::Point(aim));
+        assert!(hit(&events, actor, enemy));
+        assert!(world.entities.shield_state(0).fortified_health > 0.0);
+        assert_eq!(world.kit_mark_stacks(actor, marks::KENSHO_STANCE), 1);
+    }
+
+    #[test]
+    fn sanfeng_b_damages_enemy_and_leaves_ally_inside_impact_unharmed() {
+        let (mut world, actor, enemy_index, enemy) = setup("Sanfeng");
+        let aim = world.entities.position(enemy_index);
+        let ally = world
+            .entities
+            .iter()
+            .find(|other| {
+                other.kind == Kind::Hero
+                    && other.team == world.entities[0].team
+                    && other.id != actor
+            })
+            .unwrap()
+            .id;
+        assert!(
+            world
+                .entities
+                .position(world.index(ally).unwrap())
+                .dist(aim)
+                < 3.2
+        );
+        let events = cast_b(&mut world, actor, CastTarget::Point(aim));
+        assert!(hit(&events, actor, enemy));
+        assert!(!hit(&events, actor, ally));
+    }
+
+    #[test]
+    fn skye_b_rejects_unlocked_cast_then_dashes_and_hits_the_locked_target() {
+        let (mut world, actor, enemy_index, enemy) = setup("Skye");
+        let origin = world.entities.position(0);
+        let dest = Position {
+            x: origin.x + 1.0,
+            y: origin.y - 1.0,
+        };
+        assert!(world.command(actor, b(CastTarget::Point(dest))).is_err());
+        world.command(actor, Command::Attack(enemy)).unwrap();
+        assert!((0..80).any(|_| world.step().iter().any(|event| matches!(event,
+            Event::Combat(CombatEvent::Attack { source, target }) if *source == actor && *target == enemy
+        ))));
+        world.command(actor, Command::Stop).unwrap();
+        let hp = world.entities.hp(enemy_index);
+        let events = cast_b(&mut world, actor, CastTarget::Point(dest));
+        assert!(hit(&events, actor, enemy));
+        assert!(world.entities.hp(enemy_index) < hp);
+        assert!(world.entities.position(0).dist(dest) < 0.1);
+    }
+
+    #[test]
+    fn grumpjaw_b_leaps_and_empowers_a_followup_basic_attack() {
+        let (mut world, actor, enemy_index, enemy) = setup("Grumpjaw");
+        let aim = world.entities.position(enemy_index);
+        let (mut unbuffed, _, _, _) = setup("Grumpjaw");
+        let events = cast_b(&mut world, actor, CastTarget::Entity(enemy));
+        assert!(!hit(&events, actor, enemy));
+        assert!(world.entities.position(0).dist(aim) < 0.1);
+        assert_eq!(world.entities.hero_kit(0).unwrap().empowered_attacks, 5);
+
+        let first_basic = |world: &mut World| {
+            world.command(actor, Command::Attack(enemy)).unwrap();
+            (0..80).find_map(|_| {
+                let events = world.step();
+                events.iter().any(|event| matches!(event, Event::Combat(CombatEvent::Attack {source,..}) if *source == actor)).then_some(())
+            }).expect("released basic attack");
+            step_ticks(world, 8);
+            world.entities.hp(enemy_index)
+        };
+        step_ticks(&mut unbuffed, 16);
+        unbuffed.entities.set_position(0, aim);
+        assert!(first_basic(&mut world) < first_basic(&mut unbuffed));
+        assert_eq!(world.entities.hero_kit(0).unwrap().empowered_attacks, 4);
+    }
+
+    #[test]
+    fn ardan_b_earns_full_vengeance_then_spends_it_on_lunge_and_hit() {
+        let (mut world, actor, enemy_index, enemy) = setup("Ardan");
+        let aim = world.entities.position(enemy_index);
+        assert!(world.command(actor, b(CastTarget::Entity(enemy))).is_err());
+        world.command(actor, Command::Attack(enemy)).unwrap();
+        assert!((0..300).any(|_| {
+            world.step();
+            world.kit_resource(actor) >= 100.0
+        }));
+        world.command(actor, Command::Stop).unwrap();
+        let events = cast_b(&mut world, actor, CastTarget::Entity(enemy));
+        assert!(hit(&events, actor, enemy));
+        assert!(world.entities.position(0).dist(aim) < 0.1);
+        assert!(world.kit_resource(actor) < 10.0);
+    }
+
+    #[test]
+    fn petal_b_jumps_and_applies_three_offensive_buffs() {
+        let (mut world, actor, _, _) = setup("Petal");
+        let origin = world.entities.position(0);
+        let aim = Position {
+            x: origin.x - 3.0,
+            y: origin.y,
+        };
+        cast_b(&mut world, actor, CastTarget::Point(aim));
+        assert!(world.entities.position(0).x < origin.x - 2.0);
+        let buffs = &world.entities.hero_kit(0).unwrap().buffs;
+        for stat in [
+            BuffStatKind::AttackRange,
+            BuffStatKind::CrystalPowerPct,
+            BuffStatKind::WeaponPowerPct,
+        ] {
+            assert!(
+                buffs
+                    .iter()
+                    .any(|buff| buff.stat == stat && buff.amount > 0.0 && buff.until > world.tick),
+                "{stat:?}"
+            );
+        }
+    }
+}
