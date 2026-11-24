@@ -1,8 +1,8 @@
 use halcyon_protocol::ce::KnownQueue;
 use halcyon_protocol::{
     AttributeChange, ConsumeItemBody, DestroyEntityBody, EndMatchBody, EndMatchReason,
-    HeroSpawnBody, ItemGrantBody, ModifyGameModeVarBody, Opcode, ReplayManifest, ReplayReader,
-    StatisticsWireBody, VgrHeaderFrame,
+    HeroSpawnBody, ItemGrantBody, ModifyGameModeVarBody, Opcode, REPLAY_FORMAT_VERSION,
+    ReplayManifest, ReplayReader, StatisticsWireBody, VGR_HEADER_EXTENSION_OPCODE, VgrHeaderFrame,
 };
 use serde::Serialize;
 use std::{
@@ -32,6 +32,8 @@ struct TerminalHero {
 struct ReplaySummary {
     room: Uuid,
     queue: String,
+    generation: u64,
+    first_tick: u64,
     chunks: usize,
     records: u64,
     terminal_tick: u64,
@@ -60,7 +62,8 @@ fn inspect(root: &Path) -> io::Result<ReplaySummary> {
         "room directory differs from manifest",
     )?;
     require(
-        KnownQueue::parse(&manifest.queue) == Some(KnownQueue::BlitzBotsSolo)
+        manifest.version == REPLAY_FORMAT_VERSION
+            && KnownQueue::parse(&manifest.queue) == Some(KnownQueue::BlitzBotsSolo)
             && manifest.participants.len() == HERO_COUNT
             && manifest.chunk_count == manifest.chunks.len() as u64
             && !manifest.chunks.is_empty(),
@@ -91,7 +94,8 @@ fn inspect(root: &Path) -> io::Result<ReplaySummary> {
         .ok_or_else(|| io::Error::other("missing VGR segment header"))?;
     let header = VgrHeaderFrame::from_message(&header_record.message)?;
     require(
-        header.match_id == *room.as_bytes()
+        header.version == REPLAY_FORMAT_VERSION
+            && header.match_id == *room.as_bytes()
             && header.queue.trimmed_str() == Some(manifest.queue.as_str())
             && header.generation > 0
             && header.first_tick == manifest.chunks[0].first_tick
@@ -106,7 +110,7 @@ fn inspect(root: &Path) -> io::Result<ReplaySummary> {
     let mut terminal = None;
     let mut previous_stats: Option<(f32, StatisticsWireBody)> = None;
     let mut team_points = [None, None];
-    let mut all_spawned = BTreeSet::new();
+    let mut all_spawned = BTreeMap::new();
     for (index, chunk) in manifest.chunks.iter().enumerate() {
         let filename = format!("{:08}.vgr", chunk.index);
         require(
@@ -133,13 +137,27 @@ fn inspect(root: &Path) -> io::Result<ReplaySummary> {
                 record.time.is_finite() && record.time >= previous_time,
                 "invalid or regressing replay time",
             )?;
+            if count == 0 {
+                require(
+                    (record.time * TICK_HZ).round() as u64 == chunk.first_tick,
+                    "first frame tick differs from manifest",
+                )?;
+            }
             previous_time = record.time;
             count += 1;
             let message = &record.message;
+            require(
+                message.opcode != VGR_HEADER_EXTENSION_OPCODE,
+                "host VGR header found inside gameplay chunk",
+            )?;
             match message.known_opcode() {
                 Some(Opcode::HeroSpawn) => {
                     let spawn = HeroSpawnBody::read_unpadded_or_padded(&message.body)?;
-                    all_spawned.insert(spawn.actor);
+                    let identity = (spawn.team, spawn.skin);
+                    require(
+                        *all_spawned.entry(spawn.actor).or_insert(identity) == identity,
+                        "hero changed team or skin between snapshots",
+                    )?;
                     actors.entry(spawn.actor).or_default();
                 }
                 Some(Opcode::DestroyEntity) => {
@@ -193,8 +211,11 @@ fn inspect(root: &Path) -> io::Result<ReplaySummary> {
                             .slot(slot)
                             .ok_or_else(|| io::Error::other("missing statistics slot"))?;
                         require(
-                            participant.slot as usize == slot && actor.team == participant.team + 1,
-                            "statistics team differs from manifest",
+                            participant.slot as usize == slot
+                                && actor.team == participant.team + 1
+                                && all_spawned.get(&actor.player)
+                                    == Some(&(u32::from(actor.team), participant.skin)),
+                            "hero team or skin differs from manifest",
                         )?;
                         let known = actors.get(&actor.player).ok_or_else(|| {
                             io::Error::other("hero not declared in terminal chunk")
@@ -255,8 +276,10 @@ fn inspect(root: &Path) -> io::Result<ReplaySummary> {
             };
         }
         require(
-            count == chunk.record_count,
-            "record count differs from manifest",
+            count > 0
+                && count == chunk.record_count
+                && (previous_time * TICK_HZ).round() as u64 == chunk.last_tick,
+            "record count or final frame tick differs from manifest",
         )?;
         record_count += count;
     }
@@ -267,9 +290,18 @@ fn inspect(root: &Path) -> io::Result<ReplaySummary> {
     )?;
     let (terminal_tick, winning_wire_team, actors) =
         terminal.ok_or_else(|| io::Error::other("missing natural Blitz terminal frame"))?;
+    require(
+        terminal_tick
+            .checked_sub(header.first_tick)
+            .and_then(|ticks| ticks.checked_add(1))
+            == Some(manifest.duration_ticks),
+        "replay duration differs from manifest",
+    )?;
     Ok(ReplaySummary {
         room,
         queue: manifest.queue,
+        generation: header.generation,
+        first_tick: header.first_tick,
         chunks: manifest.chunks.len(),
         records: record_count,
         terminal_tick,

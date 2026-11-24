@@ -35,6 +35,37 @@ To inspect one complete server archive independently, pass its UUID directory to
 cargo +1.100.0 run --quiet --locked -p halcyon-protocol --example campaign_replay_check -- D:/Temp/gameplay-campaign-20261124/MATCH_UUID
 ```
 
+## Export a completed host match for the replay QA mod
+
+Use a trusted OpenHalcyon room archive from this test or a supervised local match. The exporter
+accepts one complete, initial seat-zero stream for Blitz Solo and checks the source's two
+manifests, typed header, frame order, roster, final inventory, score snapshots, and natural result.
+The source is read-only. Use a new output filename.
+
+```powershell
+$room = 'D:/Temp/gameplay-campaign-20261124/f4faff7c-6ff9-fff7-831b-d68f294cff41'
+python scripts/export_native_replay.py export $room D:/Temp/generated-blitz.ohreplay.zip
+python scripts/export_native_replay.py verify $room D:/Temp/generated-blitz.ohreplay.zip
+```
+
+The exported ZIP contains `replay.json` and ordered chunks named `0.vgr`, `1.vgr`, and so on.
+The JSON contains schema `version: 1`, canonical `match_uuid` and `stream_uuid`, `mode`, `seat`,
+`terminal_tick`, `team_points` in blue/red order, `winning_wire_team` (1 or 2), six `heroes`
+in manifest slot order (`hero`, `team` with blue/red as 0/1), and `chunks` with `index`, `name`,
+uncompressed `size` in bytes and SHA-256 for each member. Independent verification compares the
+ZIP entries, embedded manifest and every byte with the original typed-checked source. Hashes
+are integrity checks. Obtain bundles from a trusted local exporter.
+
+The native cache fixture for this client uses `<match_uuid>-<stream_uuid>.<index>.vgr` names
+and a plain-text manifest containing the UUID pair followed by one LF. The mod owns cache
+installation and the user-visible playback operation. The host's standalone `header.vgr`
+(`VGRH`) and JSON manifests are omitted. The final host `.vgr.partial` is a numbered chunk
+when its typed terminal pair is present. Each chunk preserves all recorded bytes and boundaries,
+including the server's synthetic seek keyframes. Native self-recorded chunks share the frame
+envelope, but the observed opening roster and game setup records differ. Compatibility with the
+mod's real playback remains a device observation and should be recorded against the exported
+match UUID, heroes and final score.
+
 ## Verify a normal replay recorded by the original client
 
 The server exposes host-side replay archives at `GET /replays/{match_id}`, its chunk endpoint,
