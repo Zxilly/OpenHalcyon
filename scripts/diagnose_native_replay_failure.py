@@ -43,7 +43,7 @@ def main(receipt):
     subprocess.run(["git", "-C", str(REPOSITORY), "worktree", "add", "--detach",
                     str(worktree), "HEAD"], check=True, shell=False, timeout=120)
     phase = failure.get("phase")
-    phase = phase if phase in {"preparing", "device", "acceptance"} else "interrupted"
+    phase = phase if phase in {"preparing", "device", "acceptance", "cleanup"} else "interrupted"
     brief = {"room": room, "seed": int(failure["seed"]), "phase": phase,
              "saved_job_directory": str(receipt.parent)}
     command = [str(executable), "--ask-for-approval", "never",

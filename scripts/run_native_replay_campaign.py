@@ -5,6 +5,7 @@ from contextlib import contextmanager
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -171,6 +172,10 @@ def accept_job(args, job_dir, room, transition):
         keep_visual_evidence(job_dir, device_result)
     if tree_bytes(job_dir) > args.job_mib * MIB:
         raise ValueError("job evidence exceeded the configured limit; retained for review")
+    if device_result.get("controller_files"):
+        transition("cleanup")
+        invoke([sys.executable, str(args.runner), "--cleanup-job", str(job)],
+               job_dir / "cleanup.log", args.host_timeout)
     transition("accepted")
 
 
@@ -244,8 +249,18 @@ def publish_failure(args, root, room, record):
         save(claim, {"status": "finished"})
 
 
+def controller_bytes():
+    profile = os.environ.get("OH_NATIVE_REPLAY_QA_ROOT")
+    if not profile:
+        return 0
+    control = Path(profile) / "passive-game-crashes-20261124"
+    artifacts = (path for path in control.iterdir()
+                 if re.fullmatch(r"(?:ui-job[0-9a-f]{12}\.(?:json|png)|frames-job[0-9a-f]{12})", path.name))
+    return sum(tree_bytes(path) if path.is_dir() else path.stat().st_size for path in artifacts)
+
+
 def reserve(args, root, budget):
-    if tree_bytes(root) + budget * MIB > args.retain_mib * MIB:
+    if tree_bytes(root) + controller_bytes() + budget * MIB > args.retain_mib * MIB:
         raise ValueError("retention budget cannot reserve the next operation")
     if shutil.disk_usage(root).free < (budget + args.free_mib) * MIB:
         raise ValueError("disk free space cannot safely reserve the next operation")

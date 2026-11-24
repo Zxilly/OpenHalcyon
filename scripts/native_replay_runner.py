@@ -14,6 +14,67 @@ def dbrows():
     with sqlite3.connect(DB.as_uri() + '?mode=ro', uri=True, timeout=3) as db:
         return db.execute("select id,phase from matches where mode='blitz_bots_solo' order by offered_at desc limit 20").fetchall()
 
+def command(action, owned=None, **fields):
+    label = "job" + uuid.uuid4().hex[:12]
+    request = {"id": label, "action": action, **fields}
+    pending = CONTROL / "ui-request.json"
+    if pending.exists():
+        raise RuntimeError("UI queue already occupied")
+    temporary = CONTROL / ("request-" + label + ".tmp")
+    temporary.write_text(json.dumps(request), encoding="utf-8")
+    os.replace(temporary, pending)
+    result = CONTROL / ("ui-" + label + ".json")
+    for _ in range(240):
+        if result.exists():
+            response = json.loads(result.read_text(encoding="utf-8"))
+            if response.get("id") != label:
+                raise RuntimeError("controller response identity mismatch")
+            if owned is not None:
+                owned.append(result.name)
+                for name in (response.get("capture"), response.get("frames")):
+                    if name in {f"ui-{label}.png", f"frames-{label}"}:
+                        owned.append(name)
+            return response
+        time.sleep(.5)
+    raise TimeoutError("controller did not acknowledge " + action)
+
+
+def cleanup(jobpath):
+    """Retire only assets proven created by an independently accepted job."""
+    job = json.loads(Path(jobpath).read_text(encoding="utf-8-sig"))
+    room = str(uuid.UUID(job["room"]))
+    expected = job["bundle_sha256"].lower()
+    receipt = json.loads(Path(job["device_result"]).read_text(encoding="utf-8"))
+    accepted = json.loads(Path(job["acceptance"]).read_text(encoding="utf-8"))
+    if not (re.fullmatch(r"[0-9a-f]{64}", expected)
+            and receipt.get("status") == "completed" and accepted.get("status") == "accepted"
+            and receipt.get("room") == accepted.get("room") == room
+            and receipt.get("archive_sha256") == expected):
+        raise ValueError("cleanup requires exact independent acceptance and device archive digest")
+    root = CONTROL.resolve(strict=True)
+    owned = set(receipt["controller_files"])
+    entries = []
+    for name in sorted(owned):
+        if not re.fullmatch(r"(?:ui-job[0-9a-f]{12}\.(?:json|png)|frames-job[0-9a-f]{12})", name):
+            raise ValueError("invalid controller-owned evidence name")
+        path = root / name
+        if path.is_symlink() or path.resolve().parent != root:
+            raise ValueError("controller-owned evidence escaped its root")
+        entries.append(path)
+    with (ROOT / "native-replay-runner.lock").open("a+b") as lock:
+        lock.seek(0)
+        msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        response_files = []
+        response = command("remove-job-file", owned=response_files, sha256=expected)
+        if not response.get("removed_job_archive"):
+            raise RuntimeError("controller did not confirm cleanup of this staged archive")
+        for path in [*entries, *(root / name for name in response_files)]:
+            if path.is_dir():
+                shutil.rmtree(path)
+            else:
+                path.unlink(missing_ok=True)
+
+
 def main(jobpath):
     job = json.loads(Path(jobpath).read_text(encoding='utf-8-sig'))
     room = str(uuid.UUID(job['room']))
@@ -23,32 +84,25 @@ def main(jobpath):
     resultfile = Path(job['device_result']).resolve()
     if resultfile.parent != dest: raise ValueError('device_result must be inside output directory')
     result = {'version': 1, 'room': room, 'status': 'failed', 'started_at': now()}
-    seq = 0
+    owned = []
     frame_dir = None
-    def save(): resultfile.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding='utf-8')
-    def command(action, **kw):
-        nonlocal seq
-        seq += 1
-        label = 'job' + uuid.uuid4().hex[:12]
-        req = {'id': label, 'action': action, **kw}
-        tmp = CONTROL / ('request-' + label + '.tmp')
-        if (CONTROL/'ui-request.json').exists(): raise RuntimeError('UI queue already occupied')
-        tmp.write_text(json.dumps(req), encoding='utf-8')
-        os.replace(tmp, CONTROL/'ui-request.json')
-        out = CONTROL / ('ui-' + label + '.json')
-        for _ in range(240):
-            if out.exists(): return json.loads(out.read_text(encoding='utf-8'))
-            time.sleep(.5)
-        raise TimeoutError('controller did not acknowledge ' + action)
+
+    def save():
+        result["controller_files"] = owned
+        resultfile.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    def request(action, **fields):
+        return command(action, owned=owned, **fields)
+
     def screenshot(name):
-        row=command('capture'); source=CONTROL/row['capture']; target=dest/(name+'.png'); shutil.copy2(source,target); return target
-    def tree(): return ET.fromstring(command('inspect-dialog')['ui'])
+        row=request('capture'); source=CONTROL/row['capture']; target=dest/(name+'.png'); shutil.copy2(source,target); return target
+    def tree(): return ET.fromstring(request('inspect-dialog')['ui'])
     def tap_text(text, contains=False):
         root=tree(); nodes=[n for n in root.iter('node') if ((text in n.get('text','')) if contains else n.get('text','').strip().casefold()==text.casefold())]
         if len(nodes)!=1: raise RuntimeError('expected one UI element: '+text+' found '+str(len(nodes)))
         m=re.fullmatch(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]',nodes[0].get('bounds',''))
         if not m: raise RuntimeError('UI element missing bounds')
-        a,b,c,d=map(int,m.groups()); command('tap',x=(a+c)//2,y=(b+d)//2)
+        a,b,c,d=map(int,m.groups()); request('tap',x=(a+c)//2,y=(b+d)//2)
     def texts(): return [n.get('text','') for n in tree().iter('node')]
     def require_screen(name, reference, box, threshold=18):
         raw = screenshot(name)
@@ -63,7 +117,7 @@ def main(jobpath):
     def tap_native(x, y, offset):
         # Accessibility XML is already physical and continues through tap_text.
         x, y = physical_click(x, y, offset)
-        command("tap", x=x, y=y)
+        request("tap", x=x, y=y)
 
     try:
         with (ROOT/'native-replay-runner.lock').open('a+b') as lock:
@@ -78,10 +132,10 @@ def main(jobpath):
                 result['archive_sha256']=digest
                 if any(p not in ('finished','aborted') for _,p in dbrows()): raise RuntimeError('host is not idle')
                 (CONTROL/'ui-priority').touch()
-                command('stage-job-file',source=str(archive),sha256=digest)
-                command('launch-replay-picker'); time.sleep(2)
+                request('stage-job-file',source=str(archive),sha256=digest)
+                request('launch-replay-picker'); time.sleep(2)
                 # The picker retains scroll; move to top and demand its real labels.
-                command('scroll-landscape-up'); time.sleep(1)
+                request('scroll-landscape-up'); time.sleep(1)
                 t=texts()
                 if any('A replay is mounted' in s for s in t): raise RuntimeError('previous recording still mounted')
                 tap_text('Choose and stage replay ZIP'); time.sleep(1)
@@ -91,13 +145,13 @@ def main(jobpath):
                     if digest+'.zip' in available:
                         break
                     if attempt == 3: raise RuntimeError('archive not visible in SAF after bounded scrolling')
-                    command('scroll-landscape')
+                    request('scroll-landscape')
                 tap_text(digest+'.zip'); time.sleep(2)
                 t=texts()
                 if not any('Archive verified and staged ('+str(chunks)+' chunks)' in s for s in t): raise RuntimeError('staging not confirmed')
                 screenshot('staged')
-                command('launch-game'); time.sleep(5)
-                status=command('game-status'); pid=status['pid']
+                request('launch-game'); time.sleep(5)
+                status=request('game-status'); pid=status['pid']
                 if not pid: raise RuntimeError('game process absent')
                 old_exits={(x['pid'],x['time']) for x in status['exit_info']}
                 offset = require_screen('home','ui-linear-home.png',(1730,860,2208,1029),25)
@@ -120,7 +174,7 @@ def main(jobpath):
                 time.sleep(4)
                 offset = require_screen('draft','ui-linear-pick-screen.png',(1040,905,1385,1060),25)
                 tap_native(1210, 980, offset)
-                row=command('observe-match',auto_mount=True,chunks=chunks,pid=pid)
+                row=request('observe-match',auto_mount=True,chunks=chunks,pid=pid)
                 frame_dir=CONTROL/row['frames']
                 deadline=time.monotonic()+750
                 while time.monotonic()<deadline:
@@ -129,7 +183,7 @@ def main(jobpath):
                     time.sleep(1)
                 else: raise TimeoutError('match or playback did not finish')
                 # A changed process or any new package exit is never accepted.
-                final=command('game-status')
+                final=request('game-status')
                 new_exits=[x for x in final['exit_info'] if (x['pid'],x['time']) not in old_exits]
                 result['process_exits']=new_exits
                 if final['pid']!=pid or new_exits: raise RuntimeError('new process exit during capture')
@@ -145,13 +199,13 @@ def main(jobpath):
                 if terminal_origin is None:
                     raise RuntimeError("unable to locate settlement viewport for safe exit")
                 tap_native(2130, 850, terminal_origin - SIDE_INSET)
-                command('launch-replay-picker'); time.sleep(2)
-                observer_xml=command('inspect-dialog')['ui']
+                request('launch-replay-picker'); time.sleep(2)
+                observer_xml=request('inspect-dialog')['ui']
                 (dest/'native-chunk-access.xml').write_text(observer_xml,encoding='utf-8')
                 result['native_chunk_access_ui']='native-chunk-access.xml'
                 if not re.search(r'\b\d+ chunks? opened, \d+ accessed\.', observer_xml): raise RuntimeError('chunk observation missing')
                 screenshot('native-chunk-access'); result['native_chunk_access']='native-chunk-access.png'
-                command('scroll-landscape'); tap_text('Restore original recording'); time.sleep(1)
+                request('scroll-landscape'); tap_text('Restore original recording'); time.sleep(1)
                 t=texts()
                 if 'Restore original recording?' not in t or 'Close Replay in the game first.' not in t: raise RuntimeError('restore confirmation mismatch')
                 tap_text('Restore'); time.sleep(2)
@@ -159,8 +213,8 @@ def main(jobpath):
                 r=tree(); restore=[n for n in r.iter('node') if n.get('text','')=='Restore original recording']
                 if len(restore)!=1 or restore[0].get('enabled')!='false': raise RuntimeError('restore not confirmed')
                 screenshot('restore'); result['restore']='restore.png'
-                command('scroll-landscape-up')
-                restore_xml=command('inspect-dialog')['ui']
+                request('scroll-landscape-up')
+                restore_xml=request('inspect-dialog')['ui']
                 (dest/'restore.xml').write_text(restore_xml,encoding='utf-8')
                 result['restore_ui']='restore.xml'
                 if 'Original recording restored.' not in restore_xml: raise RuntimeError('restoration message missing')
@@ -174,6 +228,13 @@ def main(jobpath):
             except OSError: pass
         result['error']=str(e); result['ended_at']=now(); save(); return 1
 
-if __name__=='__main__':
-    parser=argparse.ArgumentParser(); parser.add_argument('--job',required=True); args=parser.parse_args()
-    raise SystemExit(main(args.job))
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--job")
+    mode.add_argument("--cleanup-job")
+    args = parser.parse_args()
+    if args.cleanup_job:
+        cleanup(args.cleanup_job)
+    else:
+        raise SystemExit(main(args.job))

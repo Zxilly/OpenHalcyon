@@ -195,6 +195,31 @@ class CampaignTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "outside the capture"):
             campaign.keep_visual_evidence(self.output, {"restore": "../evidence/restore.png"})
 
+    def test_cleanup_is_only_scheduled_after_independent_acceptance(self):
+        device = self.output / "device"
+        device.mkdir(parents=True)
+        campaign.save(device / "device-result.json", {
+            "version": 1, "room": ROOM_A, "status": "completed", "controller_files": ["owned"],
+        })
+        self.args.keep_accepted = True
+        self.args.runner = Path("runner.py")
+        self.args.acceptor = Path("acceptor.py")
+        self.args.host_timeout = 1
+        phases = []
+
+        def accept(command, log, timeout):
+            if "--job" in command:
+                campaign.save(self.output / "acceptance.json", {
+                    "version": 1, "room": ROOM_A, "status": "accepted",
+                })
+            else:
+                self.assertEqual(phases, ["acceptance", "cleanup"])
+
+        with patch.object(campaign, "invoke", side_effect=accept) as invoke:
+            campaign.accept_job(self.args, self.output, ROOM_A, phases.append)
+            self.assertEqual([call.args[0][-2] for call in invoke.call_args_list], ["--job", "--cleanup-job"])
+            self.assertEqual(phases, ["acceptance", "cleanup", "accepted"])
+
     def test_acceptance_must_be_bound(self):
         with self.assertRaisesRegex(ValueError, "missing accepted receipt"):
             campaign.classify({"version": 1, "status": "accepted", "room": ROOM_B}, ROOM_A, "accepted")

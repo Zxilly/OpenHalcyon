@@ -326,3 +326,12 @@ process with separate stdout/stderr logs. Create `pause-requested` in the
 campaign output root to pause at the next job boundary. A pause preserves
 the current capture and never interrupts a native match or replay. Clear the
 request before restarting from the same output root.
+
+After independent acceptance, the runner retires only audited mailbox replies,
+screenshots and frame-copy directories named by that job's controller replies.
+It also asks the lock-owning controller to remove that job's own staged copy
+from the dedicated transfer folder, with a hash check. The original recording,
+other cache files, other device downloads and earlier failed jobs stay in place.
+The host accounts for uniquely named runner artifacts in the shared controller
+directory when reserving room for another run. If cleanup cannot be verified,
+the campaign stops and keeps the completed job's evidence.
