@@ -75,6 +75,39 @@ matched the host report.
 Use the continuous export for sequential playback. The original host archive retains its seek
 checkpoints. Keep the original client files backed up until the mod reports restoration.
 
+## Verify an unattended generated replay capture
+
+Run the host verifier after a normal device adapter has captured the match and restored the
+original recording. It uses Python 3.11 or later and Pillow. Use the campaign runner's version 1
+job JSON and a fresh `acceptance` path for the result.
+
+```powershell
+python scripts/check_generated_native_playback.py --job D:/Temp/replay-run/MATCH_UUID/job.json
+```
+
+The job supplies the trusted typed `host_expected` result, ZIP digest and device directory. The
+adapter receipt supplies the carrier UUID, original settlement screenshot, time-stamped replay
+PNG files and process history, plus the original Android UI hierarchy XML and screenshots for
+native chunk accesses and restoration. Use relative artifact paths within the device directory.
+The verifier reads the scoreboard and an increasing native replay clock from the screenshot
+pixels. Its calibrated layout covers the tested 2340×1080 Android 147219 LAN UI. The visual
+profile is calibrated from the prior observed carrier, genuine generated replay and ordinary
+client replay images. It contains numeric glyph masks and a replay control profile.
+
+The final score and clock must distinguish the generated replay from the carrier. Each team's
+three `(Blitz points, visible equipment count)` pairs must match the trusted result as an
+unordered multiset. The result reports hero-name recognition as `unverified`. Missing pixels,
+ambiguous digits, incompatible layouts, matching carrier score and clock, sampling gaps and
+incomplete mount or restore evidence yield `inconclusive`. A readable mismatch, confirmed PID
+change or recorded exit yields `failed`. `accepted` requires exit code 0 and the matching room
+UUID in the acceptance JSON. Exit codes 1 and 2 stop the campaign for failed and inconclusive
+jobs, respectively. Use the existing device bundle and process evidence for diagnosis.
+
+To exercise the real screenshot reader against the prior genuine, wrong-room and inflated-item
+fixtures, set `HALCYON_QA_VISUAL_FIXTURE_DIR` to the archived device capture directory and run
+`python -m unittest discover -s scripts -p test_generated_native_playback.py`. The archived
+fixtures validate pixels, and the isolated receipt tests exercise decision and stop rules.
+
 ## Verify a normal replay recorded by the original client
 
 The server exposes host-side replay archives at `GET /replays/{match_id}`, its chunk endpoint,
