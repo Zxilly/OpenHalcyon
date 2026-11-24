@@ -133,6 +133,9 @@ def run_job(args, job_dir, room, source, campaign, outcome, transition):
     save(typed_path, terminal)
     with bundle_path.open("rb") as archive:
         bundle_sha256 = hashlib.file_digest(archive, "sha256").hexdigest()
+    preverified_sha = getattr(args, "expect_bundle_sha256", None)
+    if preverified_sha is not None and preverified_sha != bundle_sha256:
+        raise ValueError("regression bundle does not match the independently validated candidate")
     if getattr(args, "different_from", None) == bundle_sha256:
         raise ValueError("regression bundle is unchanged from the known failing archive")
     job = job_dir / "job.json"
@@ -455,6 +458,8 @@ def main():
                         help="run only an explicitly selected ordinary source room")
     parser.add_argument("--different-from", type=str.lower, metavar="PRIOR_BUNDLE_SHA256",
                         help="require a byte-distinct regenerated bundle before dispatch")
+    parser.add_argument("--expect-bundle-sha256", type=str.lower, metavar="VALIDATED_SHA256",
+                        help="require the independently audited regression archive digest")
     parser.add_argument("--exclude-room", type=lambda value: str(UUID(value)), action="append",
                         help="skip a room independently witnessed outside this output root")
     parser.add_argument("--output", type=Path, required=True)
@@ -489,6 +494,9 @@ def main():
         parser.error("an explicit room requires a finite fresh attempt without a producer")
     if args.different_from is not None and (args.room is None or not re.fullmatch(r"[0-9a-f]{64}", args.different_from)):
         parser.error("--different-from requires --room and a 64-digit previous bundle SHA-256")
+    if args.expect_bundle_sha256 is not None and (args.room is None or not
+            re.fullmatch(r"[0-9a-f]{64}", args.expect_bundle_sha256)):
+        parser.error("--expect-bundle-sha256 requires --room and a 64-digit validated bundle SHA-256")
     if args.produce_from is not None and not 0 <= args.produce_from <= 2**64 - 1:
         parser.error("producer seed must fit in an unsigned 64-bit integer")
     failed_trial = False
