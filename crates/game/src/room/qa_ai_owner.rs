@@ -55,7 +55,7 @@ mod tests {
     async fn qa_ai_controls_one_opted_in_owner_without_replacing_the_player() {
         let (_rooms, id, shared, mut deliveries, _) = confirm_solo_room(
             "blitz_bots_solo",
-            Some(["Ringo", "Gwen", "Koshka", "Reza", "Rona", "Kestrel"]),
+            Some(["Ringo", "Gwen", "Koshka", "Reza", "Hero016", "Kestrel"]),
             Some(BotDifficulty::Medium),
         );
         let mut room = shared.lock().unwrap();
