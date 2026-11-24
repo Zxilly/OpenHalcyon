@@ -1,0 +1,96 @@
+# Seeded gameplay QA and original-client replay evidence
+
+## Generate and verify
+
+Use a new absolute output directory under an existing parent. The ignored test runs ten six-seat
+Blitz Solo matches with the standard AI. The default seed is 20261124. Every playable hero appears
+in the roster. Each match runs twice to compare authoritative outcomes and replay record payloads.
+
+```powershell
+$env:HALCYON_QA_HERO_CAMPAIGN_DIR = 'D:/Temp/gameplay-campaign-20261124'
+$env:HALCYON_QA_HERO_CAMPAIGN_SEED = '20261124'
+cargo +1.100.0 test --locked -p halcyon-game --lib seeded_hero_gameplay_campaign -- --ignored --nocapture
+python scripts/verify_hero_campaign.py $env:HALCYON_QA_HERO_CAMPAIGN_DIR > D:/Temp/gameplay-campaign-inventory.json
+```
+
+The output contains `campaign.json` and one UUID directory per match. Preserve each directory's
+manifest, seat-zero stream manifest, header, and numbered VGR chunks together. The final
+`.vgr.partial` can contain a complete natural ending because the game ended before the next
+rotation boundary. The verifier recomputes ordered VGR payload SHA-256, checks the manifest and
+header, and reads the final Blitz score sets, hero inventory and result using the Rust protocol
+types. Its JSON includes an inventory of all ten rooms and the natural A/B/C coverage by layer.
+A typed simulation effect is a separate criterion from a cast attempt, acceptance or execution.
+The report keeps the missing hero/slot pairs for each criterion.
+
+To compare a separate run of the same seed, set a second fresh directory and run the generator
+again, then pass `--compare D:/Temp/gameplay-campaign-repeat` to the verification script. Both
+archives are verified independently and their campaign results and VGR payload digests must
+agree. Wall-clock start metadata, stream-directory UUIDs and the header record are excluded from
+the equality check. Header identity and format are validated per archive.
+
+To inspect one complete server archive independently, pass its UUID directory to the Rust example.
+
+```powershell
+cargo +1.100.0 run --quiet --locked -p halcyon-protocol --example campaign_replay_check -- D:/Temp/gameplay-campaign-20261124/MATCH_UUID
+```
+
+## Verify a normal replay recorded by the original client
+
+The server exposes host-side replay archives at `GET /replays/{match_id}`, its chunk endpoint,
+and its HTTP/WebSocket stream. The original client's supported workflow available in this project
+is **Replay** on the same match's settlement page. No normal import or URL entry for the generated
+archive has been verified. The authorized live spectator history is connected to a running room.
+An offline campaign contributes host coverage. A separate originally played, self-recorded room
+can contribute a native playback observation.
+
+Keep the operator's room UUID, trusted same-room host witness, and observations together. Start the
+capture after selecting Replay, then annotate early and later replay HUD clocks and the first
+terminal screen. The verifier consumes the ordinary capture directory directly. Its `frames.jsonl`
+rows have `index`, ISO 8601 `time` with offset, and `scene`; recognised scenes are `hud`,
+`loading`, `reconnect`, and `settled`. Keep the numbered JPEGs referenced by the clocks and
+`settlement.png`. Sample `context.jsonl` around the same window with `time`, `game_pid`, and
+`game_activity_visible`. Only a positively witnessed loading or reconnect scene can establish
+a reload. Lack of a gameplay TCP connection is normal during local playback.
+
+Supply a JSON receipt alongside the capture. For example:
+
+```json
+{
+  "room": "09e259a2-4977-465e-b6a8-3cba262da9c6",
+  "origin": "native_self_recorded",
+  "frames_dir": "frames-final-playback",
+  "operator_confirmed_replay": true,
+  "clock_samples": [{"index": 0, "seconds": 1}, {"index": 55, "seconds": 147}],
+  "scoreboard": {
+    "team_points": [4, 15],
+    "seconds": 155,
+    "actors": {
+      "Amael": [0, 0], "Viola": [0, 5], "Inara": [4, 5],
+      "Blackfeather": [5, 4], "Grumpjaw": [0, 3], "Lance": [10, 4]
+    }
+  }
+}
+```
+
+Scoreboard values are operator transcriptions from the same-room replay screenshot, with
+`[individual Blitz points, equipment item count]` per hero. The operator attests the origin
+and same-room selection. The checker does not perform OCR or interpret bytes as physical-client
+observations. The host witness is the matching Rust example result (a single object from the
+printed array), or an equivalent same-room witness with `room`, `terminal_seconds`,
+`team_points`, and `actors` containing `hero`, `points` and `equipment`.
+
+```powershell
+python scripts/check_native_playback.py --room 09e259a2-4977-465e-b6a8-3cba262da9c6 --host host.json receipt.json
+```
+
+A completed uninterrupted observation requires witnessed replay clock progress, a terminal
+screenshot, the same visible process, no frame gap over 15 seconds and no context gap over 20
+seconds before the first ending. The receipt reports a terminal screenshot independently from
+this continuity verdict. A receipt labeled `generated_host` has no physical coverage.
+Optional `process_exits` rows have timestamp `time`, `pid`, exact `package`, and normalized
+`reason`. Use only independently confirmed process exits. The verifier accepts
+`native_crash`, `application_crash`, `exit_signal`, `anr`, `normal_exit`, `user_requested`,
+`low_memory`, or `other_confirmed_exit`. A matching PID, package and timestamp must fall in
+the observed replay window before the first terminal or reload. Only the two explicit crash
+reasons classify a crash. An unrelated exit, context gap or missed end leaves the outcome
+uncertain. An observed reload before settlement cannot count as an uninterrupted pass.

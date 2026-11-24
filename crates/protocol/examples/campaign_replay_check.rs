@@ -1,0 +1,300 @@
+use halcyon_protocol::{
+    AttributeChange, ConsumeItemBody, DestroyEntityBody, EndMatchBody, EndMatchReason,
+    HeroSpawnBody, ItemGrantBody, ModifyGameModeVarBody, Opcode, ReplayManifest, ReplayReader,
+    StatisticsWireBody, VgrHeaderFrame,
+};
+use serde::Serialize;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    env, fs,
+    io::{self, BufReader},
+    path::Path,
+};
+use uuid::Uuid;
+
+const TICK_HZ: f32 = 20.0;
+const EMPTY_ITEM: u32 = 0xffff;
+const HERO_COUNT: usize = 6;
+const BLUE_SCORE_KEY: u32 = 0x7c9d_df52;
+const RED_SCORE_KEY: u32 = 0xe674_f03d;
+
+#[derive(Serialize)]
+struct TerminalHero {
+    actor: u32,
+    team: u8,
+    hero: String,
+    points: f32,
+    equipment: Vec<u32>,
+}
+
+#[derive(Serialize)]
+struct ReplaySummary {
+    room: Uuid,
+    queue: String,
+    chunks: usize,
+    records: u64,
+    terminal_tick: u64,
+    terminal_seconds: f32,
+    team_points: [u32; 2],
+    winning_wire_team: u32,
+    actors: Vec<TerminalHero>,
+}
+
+fn require(condition: bool, reason: &str) -> io::Result<()> {
+    if condition {
+        Ok(())
+    } else {
+        Err(io::Error::other(reason))
+    }
+}
+
+fn inspect(root: &Path) -> io::Result<ReplaySummary> {
+    let manifest: ReplayManifest = serde_json::from_reader(BufReader::new(fs::File::open(
+        root.join("replay_manifest.json"),
+    )?))?;
+    let room = Uuid::parse_str(&manifest.match_id).map_err(io::Error::other)?;
+    require(
+        root.file_name()
+            .is_some_and(|name| name == room.to_string().as_str()),
+        "room directory differs from manifest",
+    )?;
+    require(
+        manifest.queue == "blitz_bots_solo"
+            && manifest.participants.len() == HERO_COUNT
+            && manifest.chunk_count == manifest.chunks.len() as u64
+            && !manifest.chunks.is_empty(),
+        "expected a six-seat Blitz manifest",
+    )?;
+    let segments = fs::read_dir(root)?
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("seat-0-"))
+        .collect::<Vec<_>>();
+    require(
+        segments.len() == 1,
+        "expected one seat-zero recording generation",
+    )?;
+    let segment = segments[0].path();
+    let segment_manifest: ReplayManifest = serde_json::from_reader(BufReader::new(
+        fs::File::open(segment.join("replay_manifest.json"))?,
+    ))?;
+    require(
+        segment_manifest == manifest,
+        "room and segment manifests differ",
+    )?;
+
+    let mut header_reader =
+        ReplayReader::new(BufReader::new(fs::File::open(segment.join("header.vgr"))?));
+    let header_record = header_reader
+        .next_record()?
+        .ok_or_else(|| io::Error::other("missing VGR segment header"))?;
+    let header = VgrHeaderFrame::from_message(&header_record.message)?;
+    require(
+        header.match_id == *room.as_bytes()
+            && header.queue.trimmed_str() == Some(manifest.queue.as_str())
+            && header.generation > 0
+            && header.first_tick == manifest.chunks[0].first_tick
+            && header.participant_count == HERO_COUNT as u8
+            && header.tick_hz == TICK_HZ as u16
+            && header_reader.next_record()?.is_none(),
+        "invalid VGR segment header",
+    )?;
+
+    let mut previous_time = 0.0;
+    let mut record_count = 0u64;
+    let mut terminal = None;
+    let mut previous_stats: Option<(f32, StatisticsWireBody)> = None;
+    let mut team_points = [None, None];
+    let mut all_spawned = BTreeSet::new();
+    for (index, chunk) in manifest.chunks.iter().enumerate() {
+        let filename = format!("{:08}.vgr", chunk.index);
+        require(
+            chunk.index == index as u64
+                && (chunk.file_name == filename
+                    || chunk.file_name == format!("{filename}.partial")),
+            "non-contiguous or unexpected chunk filename",
+        )?;
+        let file = fs::File::open(segment.join(&chunk.file_name))?;
+        require(
+            file.metadata()?.len() == chunk.bytes,
+            "chunk size differs from manifest",
+        )?;
+        let mut reader = ReplayReader::new(BufReader::new(file));
+        let mut count = 0;
+        let mut actors = BTreeMap::<u32, BTreeMap<u32, u32>>::new();
+        let mut points = BTreeMap::new();
+        while let Some(record) = reader.next_record()? {
+            require(
+                terminal.is_none(),
+                "gameplay records follow the terminal frame",
+            )?;
+            require(
+                record.time.is_finite() && record.time >= previous_time,
+                "invalid or regressing replay time",
+            )?;
+            previous_time = record.time;
+            count += 1;
+            let message = &record.message;
+            match message.known_opcode() {
+                Some(Opcode::HeroSpawn) => {
+                    let spawn = HeroSpawnBody::read_unpadded_or_padded(&message.body)?;
+                    all_spawned.insert(spawn.actor);
+                    actors.entry(spawn.actor).or_default();
+                }
+                Some(Opcode::DestroyEntity) => {
+                    let (body, _) = DestroyEntityBody::read_with_padding(&message.body)?;
+                    actors.remove(&body.actor);
+                }
+                Some(Opcode::ItemGrant) => {
+                    let (item, _) = ItemGrantBody::read_with_padding(&message.body)?;
+                    if let Some(known) = actors.get_mut(&item.actor) {
+                        known.insert(item.instance, item.item);
+                    }
+                }
+                Some(Opcode::ConsumeItem) => {
+                    let (item, _) = ConsumeItemBody::read_with_padding(&message.body)?;
+                    if let Some(known) = actors.get_mut(&item.actor) {
+                        known.remove(&item.instance);
+                    }
+                }
+                Some(Opcode::ModifyActorAttribute) => {
+                    let (change, _) = AttributeChange::read_with_padding(&message.body)?;
+                    if change.index == AttributeChange::BLITZ_POINTS_INDEX && change.set_mode != 0 {
+                        points.insert(change.actor, (record.time, change.value));
+                    }
+                }
+                Some(Opcode::ModifyGameModeVar) => {
+                    let (mode, _) = ModifyGameModeVarBody::read_with_padding(&message.body)?;
+                    match mode.key {
+                        BLUE_SCORE_KEY => team_points[0] = Some(mode.value),
+                        RED_SCORE_KEY => team_points[1] = Some(mode.value),
+                        _ => {}
+                    }
+                }
+                Some(Opcode::EndMatch) => {
+                    let (body, pad) = EndMatchBody::read_with_padding(&message.body)?;
+                    require(
+                        pad.iter().all(|&byte| byte == 0)
+                            && body.reason == EndMatchReason::ScoreOrTimeLimit
+                            && matches!(body.team_word, 1 | 2),
+                        "invalid Blitz terminal frame",
+                    )?;
+                    let Some((time, report)) = previous_stats.take() else {
+                        return Err(io::Error::other("typed statistics must precede EndMatch"));
+                    };
+                    require(
+                        time == record.time,
+                        "statistics timestamp differs from result",
+                    )?;
+                    let mut final_actors = Vec::new();
+                    for (slot, participant) in manifest.participants.iter().enumerate() {
+                        let actor = report
+                            .slot(slot)
+                            .ok_or_else(|| io::Error::other("missing statistics slot"))?;
+                        require(
+                            participant.slot as usize == slot && actor.team == participant.team + 1,
+                            "statistics team differs from manifest",
+                        )?;
+                        let known = actors.get(&actor.player).ok_or_else(|| {
+                            io::Error::other("hero not declared in terminal chunk")
+                        })?;
+                        let &(at, score) = points
+                            .get(&actor.player)
+                            .ok_or_else(|| io::Error::other("missing terminal points snapshot"))?;
+                        require(
+                            at == record.time
+                                && score.is_finite()
+                                && score >= 0.0
+                                && score.fract() == 0.0,
+                            "invalid terminal points snapshot",
+                        )?;
+                        let equipment = actor
+                            .items
+                            .into_iter()
+                            .filter(|&item| item != EMPTY_ITEM)
+                            .collect::<Vec<_>>();
+                        let mut expected = equipment.clone();
+                        expected.sort_unstable();
+                        let mut observed = known.values().copied().collect::<Vec<_>>();
+                        observed.sort_unstable();
+                        require(
+                            expected == observed,
+                            "terminal inventory differs from typed statistics",
+                        )?;
+                        final_actors.push(TerminalHero {
+                            actor: actor.player,
+                            team: actor.team,
+                            hero: participant.hero.clone(),
+                            points: score,
+                            equipment,
+                        });
+                    }
+                    require(
+                        final_actors
+                            .iter()
+                            .map(|actor| actor.actor)
+                            .collect::<BTreeSet<_>>()
+                            .len()
+                            == HERO_COUNT,
+                        "duplicate hero in terminal statistics",
+                    )?;
+                    let tick = (record.time * TICK_HZ).round() as u64;
+                    require(
+                        tick == chunk.last_tick,
+                        "terminal tick differs from manifest",
+                    )?;
+                    terminal = Some((tick, body.team_word, final_actors));
+                }
+                _ => {}
+            }
+            previous_stats = if message.is(Opcode::PostMatchStats) {
+                Some((record.time, StatisticsWireBody::read_exact(&message.body)?))
+            } else {
+                None
+            };
+        }
+        require(
+            count == chunk.record_count,
+            "record count differs from manifest",
+        )?;
+        record_count += count;
+    }
+    require(all_spawned.len() >= HERO_COUNT, "incomplete hero coverage")?;
+    require(
+        manifest.total_bytes == manifest.chunks.iter().map(|chunk| chunk.bytes).sum::<u64>(),
+        "sum of manifest chunk sizes differs",
+    )?;
+    let (terminal_tick, winning_wire_team, actors) =
+        terminal.ok_or_else(|| io::Error::other("missing natural Blitz terminal frame"))?;
+    Ok(ReplaySummary {
+        room,
+        queue: manifest.queue,
+        chunks: manifest.chunks.len(),
+        records: record_count,
+        terminal_tick,
+        terminal_seconds: previous_time,
+        team_points: [
+            team_points[0].ok_or_else(|| io::Error::other("missing blue team points"))?,
+            team_points[1].ok_or_else(|| io::Error::other("missing red team points"))?,
+        ],
+        winning_wire_team,
+        actors,
+    })
+}
+
+fn main() -> io::Result<()> {
+    let paths = env::args_os().skip(1).collect::<Vec<_>>();
+    require(
+        !paths.is_empty(),
+        "usage: campaign_replay_check <room-directory>...",
+    )?;
+    let reports = paths
+        .iter()
+        .map(|path| {
+            inspect(Path::new(path)).map_err(|error| {
+                io::Error::other(format!("{}: {error}", Path::new(path).display()))
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    serde_json::to_writer_pretty(io::stdout(), &reports).map_err(io::Error::other)
+}

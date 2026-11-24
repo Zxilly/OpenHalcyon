@@ -85,3 +85,4 @@ The TCP codec and replay parser live in `crates/protocol`, the CE JSON-RPC and n
 - [Load test](tools/bench/README.md)
 - [CE protocol coverage and client verification](docs/protocol-coverage.md)
 - [Game messages and known fields](docs/game-wire.md)
+- [Seeded gameplay QA and original-client replay evidence](docs/seeded-gameplay-qa.md)
