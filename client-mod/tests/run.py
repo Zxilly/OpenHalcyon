@@ -20,6 +20,7 @@ with TemporaryDirectory(prefix="oh-replay-tests-") as temp:
         target = temp / path.name
         target.write_text(source, encoding="utf-8")
         sources.append(target)
-    sources.extend([ROOT / "src/org/openhalcyon/replay/ReplayBundle.java", ROOT / "src/org/openhalcyon/replay/ReplaySelection.java", ROOT / "src/org/openhalcyon/replay/PendingReplay.java", ROOT / "tests/ReplayBundleTest.java"])
+    sources.extend([ROOT / "src/org/openhalcyon/replay/ReplayBundle.java", ROOT / "src/org/openhalcyon/replay/ReplaySelection.java", ROOT / "src/org/openhalcyon/replay/PendingReplay.java", ROOT / "src/org/openhalcyon/replay/ReplayNameSwap.java", ROOT / "tests/ReplayBundleTest.java", ROOT / "tests/ReplayNameSwapTest.java"])
     subprocess.run(["javac", "-encoding", "UTF-8", "-d", temp, *sources], check=True)
     subprocess.run(["java", "-classpath", temp, "org.openhalcyon.replay.ReplayBundleTest", bundle, *native_caches], check=True)
+    subprocess.run(["java", "-classpath", temp, "org.openhalcyon.replay.ReplayNameSwapTest", bundle], check=True)

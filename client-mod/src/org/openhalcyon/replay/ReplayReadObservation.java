@@ -4,8 +4,7 @@ import android.content.Context;
 import android.os.FileObserver;
 import android.os.SystemClock;
 import java.io.File;
-import java.util.HashSet;
-import java.util.Set;
+import java.util.BitSet;
 
 final class ReplayReadObservation {
     private static final String STORE = "openhalcyon-replay-observation";
@@ -14,12 +13,12 @@ final class ReplayReadObservation {
 
     private ReplayReadObservation() {}
 
-    static synchronized void arm(Context context, String original, String mounted) {
+    static synchronized void arm(Context context, String nativePair, int chunkCount) {
         stop();
         Context app = context.getApplicationContext();
         File cache = app.getExternalCacheDir();
         if (cache == null) return;
-        active = new Watch(app, cache, original, mounted);
+        active = new Watch(app, cache, nativePair, chunkCount);
         active.save();
         active.startWatching();
     }
@@ -37,44 +36,49 @@ final class ReplayReadObservation {
 
     @SuppressWarnings("deprecation")
     private static final class Watch extends FileObserver {
+        private static final int CHANGED = MODIFY | DELETE | MOVED_FROM | MOVED_TO | CREATE | CLOSE_WRITE;
         private final Context context;
-        private final String original;
-        private final String mounted;
+        private final String prefix;
+        private final int chunkCount;
         private final long start = SystemClock.elapsedRealtime();
-        private final Set<Integer> originalOpened = new HashSet<>();
-        private final Set<Integer> mountedOpened = new HashSet<>();
-        private final Set<Integer> originalRead = new HashSet<>();
-        private final Set<Integer> mountedRead = new HashSet<>();
-        private long firstOriginalOpen = -1;
-        private long firstMountedOpen = -1;
-        private long firstOriginalRead = -1;
-        private long firstMountedRead = -1;
+        private final BitSet opened = new BitSet();
+        private final BitSet accessed = new BitSet();
+        private long firstOpen = -1;
+        private long firstAccess = -1;
+        private int firstOpenedChunk = -1;
+        private int firstAccessedChunk = -1;
+        private boolean changed;
 
-        Watch(Context context, File cache, String original, String mounted) {
-            super(cache.getAbsolutePath(), OPEN | ACCESS | CLOSE_NOWRITE);
+        Watch(Context context, File cache, String nativePair, int chunkCount) {
+            super(cache.getAbsolutePath(), OPEN | ACCESS | CLOSE_NOWRITE | CHANGED);
             this.context = context;
-            this.original = original + ".";
-            this.mounted = mounted + ".";
+            this.prefix = nativePair + ".";
+            this.chunkCount = chunkCount;
         }
 
         @Override public void onEvent(int event, String path) {
-            if (path == null) return;
+            if (path == null || !path.startsWith(prefix)) return;
             synchronized (ReplayReadObservation.class) {
-                if (active != this) return;
-                boolean old = path.startsWith(original);
-                if (!old && !path.startsWith(mounted)) return;
-                String file = path.substring((old ? original : mounted).length());
-                if (!file.matches("[0-9]{1,3}\\.vgr")) return;
-                int index = Integer.parseInt(file.substring(0, file.length() - 4));
-                long elapsed = SystemClock.elapsedRealtime() - start;
-                if ((event & OPEN) != 0) {
-                    if (!(old ? originalOpened : mountedOpened).add(index)) return;
-                    if (old && firstOriginalOpen < 0) firstOriginalOpen = elapsed;
-                    if (!old && firstMountedOpen < 0) firstMountedOpen = elapsed;
-                } else if ((event & ACCESS) != 0) {
-                    if (!(old ? originalRead : mountedRead).add(index)) return;
-                    if (old && firstOriginalRead < 0) firstOriginalRead = elapsed;
-                    if (!old && firstMountedRead < 0) firstMountedRead = elapsed;
+                if (active != this || changed) return;
+                String name = path.substring(prefix.length());
+                if (!name.matches("(0|[1-9][0-9]{0,2})\\.vgr")) return;
+                int index = Integer.parseInt(name.substring(0, name.length() - 4));
+                if ((event & CHANGED) != 0) {
+                    changed = true;
+                } else if (index < chunkCount && (event & OPEN) != 0) {
+                    if (opened.get(index)) return;
+                    opened.set(index);
+                    if (firstOpen < 0) {
+                        firstOpen = SystemClock.elapsedRealtime() - start;
+                        firstOpenedChunk = index;
+                    }
+                } else if (index < chunkCount && (event & ACCESS) != 0) {
+                    if (accessed.get(index)) return;
+                    accessed.set(index);
+                    if (firstAccess < 0) {
+                        firstAccess = SystemClock.elapsedRealtime() - start;
+                        firstAccessedChunk = index;
+                    }
                 } else {
                     return;
                 }
@@ -83,17 +87,13 @@ final class ReplayReadObservation {
         }
 
         void save() {
-            String value = "Observed replay access since mounting:\n"
-                    + describe("Original", originalOpened.size(), originalRead.size(), firstOriginalOpen, firstOriginalRead)
-                    + "\n" + describe("Mounted", mountedOpened.size(), mountedRead.size(), firstMountedOpen, firstMountedRead)
+            String value = "Native filenames contained verified imported bytes at mount."
+                    + "\n" + opened.cardinality() + " chunks opened, " + accessed.cardinality() + " accessed."
+                    + (firstOpen < 0 ? "" : "\nFirst open chunk " + firstOpenedChunk + " at +" + firstOpen + " ms.")
+                    + (firstAccess < 0 ? "" : "\nFirst access chunk " + firstAccessedChunk + " at +" + firstAccess + " ms.")
+                    + (changed ? "\nFiles changed while observed. Later reads are unattributed." : "")
                     + "\nNo event leaves playback source undetermined.";
             context.getSharedPreferences(STORE, Context.MODE_PRIVATE).edit().putString(SUMMARY, value).apply();
-        }
-
-        private String describe(String label, int opened, int read, long firstOpen, long firstRead) {
-            return label + ": " + opened + " chunks opened, " + read + " chunks accessed"
-                    + (firstOpen < 0 ? "" : "; first open +" + firstOpen + " ms")
-                    + (firstRead < 0 ? "" : "; first access +" + firstRead + " ms") + ".";
         }
     }
 }

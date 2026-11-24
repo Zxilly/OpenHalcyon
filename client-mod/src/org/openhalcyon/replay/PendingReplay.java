@@ -40,11 +40,11 @@ final class PendingReplay {
         ReplayBundle.require(!exists() || archive.delete(), "Could not clear the staged archive.");
     }
 
-    ReplayBundle mount(ReplaySelection selection, ReplaySelection.NativeRecording recording) throws Exception {
+    ReplayBundle mount(ReplayNameSwap swap, ReplaySelection.NativeRecording recording) throws Exception {
         ReplayBundle.require(exists(), "There is no staged archive.");
         try (ZipFile zip = new ZipFile(archive)) {
             ReplayBundle bundle = ReplayBundle.validate(zip);
-            selection.select(zip, bundle, recording);
+            swap.mount(zip, bundle, recording);
             return bundle;
         }
     }

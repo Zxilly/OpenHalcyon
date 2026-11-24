@@ -17,6 +17,7 @@ public final class ReplayPickerActivity extends Activity {
     private Button cancel;
     private Button restore;
     private ReplaySelection selection;
+    private ReplayNameSwap swap;
     private PendingReplay pending;
     private boolean busy;
 
@@ -24,6 +25,7 @@ public final class ReplayPickerActivity extends Activity {
         super.onCreate(savedState);
         pending = new PendingReplay(getFilesDir(), GameReplayOverlay.atomicMove());
         selection = new ReplaySelection(getExternalCacheDir(), getFilesDir(), true, GameReplayOverlay.atomicMove());
+        swap = GameReplayOverlay.originalNameSwap(this);
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
         int inset = Math.round(24 * getResources().getDisplayMetrics().density);
@@ -44,13 +46,21 @@ public final class ReplayPickerActivity extends Activity {
             pending.cancel();
             return "Staged archive cleared.";
         }));
-        restore = button(panel, "Restore original recording", view -> runAction(() -> {
+        restore = button(panel, "Restore original recording", view -> new android.app.AlertDialog.Builder(this)
+                .setTitle("Restore original recording?")
+                .setMessage("Close Replay in the game first.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Restore", (dialog, action) -> runAction(() -> {
             ReplayReadObservation.stop();
+            if (swap.active()) {
+                swap.restore();
+                return "Original recording restored.";
+            }
             ReplaySelection.RestoreOutcome outcome = selection.restore();
             if (outcome == ReplaySelection.RestoreOutcome.RESTORED) return "Original recording restored.";
             if (outcome == ReplaySelection.RestoreOutcome.GAME_SELECTION_CHANGED) return "The game’s later selection was kept.";
             return "The original recording is no longer in the cache. Saved selection cleared.";
-        }));
+        })).show());
         button(panel, "Back", view -> finish());
         ScrollView scroll = new ScrollView(this);
         scroll.addView(panel);
@@ -120,7 +130,7 @@ public final class ReplayPickerActivity extends Activity {
     }
 
     private void refresh(String message) {
-        boolean mounted = selection.hasSelection();
+        boolean mounted = selection.hasSelection() || swap.active();
         boolean staged = pending.exists();
         status.setText((message.isEmpty() ? "" : message + "\n") + (mounted
                 ? "A replay is mounted. Restore it when done."

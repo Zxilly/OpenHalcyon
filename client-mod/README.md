@@ -44,21 +44,30 @@ Activity and process recreation. A failed replacement preserves the previously
 staged file. Use **Cancel staged replay** to clear it.
 
 Finish a native match and leave its results open with Replay closed. Tap
-**已备录像** in the game itself, choose the matching native session, and confirm
-mounting. Then tap the game's **Replay** button. The mount dialog stays within
-the game Activity. Open the standalone picker after viewing to inspect the
-original-versus-mounted chunk access counts and to restore the original
-recording. Access observation records only counts and first elapsed times.
-An absence of recorded events leaves the playback source undetermined.
+**已备录像** in the game, choose the native session for that exact match, and
+confirm mounting. The game reads its original chunk filenames even when the
+selector text points elsewhere. The picker therefore saves a byte-for-byte
+private copy and SHA-256 inventory of the originals before publishing
+verified imported chunks at those names. It leaves the native selector
+untouched. The recovery journal covers old and imported chunk counts.
 
-The picker lists the current alias and session-named manifests. Timestamps are
-for display. A selectable recording needs a complete native chunk set and the
-paired-UUID text format. The picker keeps the original native session UUID
-first and uses the imported match UUID second. It stages new or byte-identical
-chunks and backs up the selector before replacing it. Restore preserves any
-later native selection. An alias can be selected when a verified named
-session selector has the same contents. Android playback still requires
+Tap the game's **Replay** button. When finished, close Replay and tap
+**恢复原录像** in game or **Restore original recording** in the standalone
+picker. On a new game process the picker also attempts recovery when the
+game first resumes. If another game changes the selector or any mapped file,
+the tool stops and retains both the changed game files and the private
+backup. This requires operator review; it never overwrites the conflict.
+
+The standalone picker displays chunk-open and access counts, the first
+observed chunk indices, and elapsed times. The original filenames contain
+verified imported bytes when the observer starts. A later observed change
+ends attribution. An absence of events leaves the playback source
+undetermined. Android playback with mapped filenames still requires
 device verification.
+
+The picker lists the current alias and session-named manifests. Timestamps
+are only displayed. An alias is selectable when a verified named session
+selector has identical bytes.
 
 The notification overlay gives all three local notification PendingIntents
 `FLAG_IMMUTABLE`. Broadcast creation retains `FLAG_UPDATE_CURRENT`.
@@ -66,6 +75,3 @@ Cancellation looks up the same component, action and request ID with
 `FLAG_NO_CREATE`, then cancels any matching alarm and token. The content tap
 still opens the same game Activity. Other PendingIntent users are outside this
 change.
-
-The current alias is selectable when its contents match the verified named
-session selector byte for byte. A standalone alias remains read-only.
