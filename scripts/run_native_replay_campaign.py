@@ -166,8 +166,18 @@ def accept_job(args, job_dir, room, transition):
         reject_device_failure(device_result, room)
     classify(device_result, room, "completed")
     transition("acceptance")
-    invoke([sys.executable, str(args.acceptor), "--job", str(job)], job_dir / "acceptor.log", args.host_timeout)
-    classify(read(job_dir / "acceptance.json"), room, "accepted")
+    acceptance = job_dir / "acceptance.json"
+    try:
+        invoke([sys.executable, str(args.acceptor), "--job", str(job)], job_dir / "acceptor.log", args.host_timeout)
+    except subprocess.CalledProcessError:
+        if acceptance.is_file():
+            rejected = read(acceptance)
+            if rejected.get("version") == 1 and rejected.get("room") == room:
+                verdict = rejected.get("status")
+                if verdict in {"failed", "inconclusive"}:
+                    raise ValueError(f"independent acceptance {verdict}: {rejected.get('reason', 'see acceptance receipt')}")
+        raise
+    classify(read(acceptance), room, "accepted")
     if not args.keep_accepted:
         keep_visual_evidence(job_dir, device_result)
     if tree_bytes(job_dir) > args.job_mib * MIB:
