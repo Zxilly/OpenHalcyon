@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+qa-ai-owner = ["halcyon-game/qa-ai-owner"]
+
 [dependencies]
 anyhow = "1"
 argon2 = "0.5"

@@ -61,7 +61,7 @@ impl Tracker {
 
 pub(crate) fn append_movement(
     world: &World,
-    viewer: u32,
+    predicting_actor: Option<u32>,
     view: &mut View,
     visible: &HashSet<u32>,
     native_lane_routes: bool,
@@ -89,7 +89,7 @@ pub(crate) fn append_movement(
             .movement_step(index, tick)
             .filter(|(_, target)| target.is_none_or(|id| visible.contains(&id) && view.knows(id)));
         if let Some((point, target)) = step {
-            let owner = viewer == id;
+            let predicts_movement = predicting_actor == Some(id);
             let native_route = native_lane_routes
                 && actor.kind == Kind::Minion
                 && halcyon_data::EntityTemplate::from_raw(actor.type_id)
@@ -110,7 +110,7 @@ pub(crate) fn append_movement(
                         tick,
                     },
                 );
-                if !(native_route || native_bot || owner && target.is_none()) {
+                if !(native_route || native_bot || predicts_movement && target.is_none()) {
                     out.push(if target.is_some() {
                         pursue(slot, point)
                     } else {
@@ -118,7 +118,7 @@ pub(crate) fn append_movement(
                     });
                 }
             }
-            if !owner && tick >= TICK_HZ && tick % TICK_HZ == u64::from(id) % TICK_HZ {
+            if !predicts_movement && tick >= TICK_HZ && tick % TICK_HZ == u64::from(id) % TICK_HZ {
                 let pos = actor.position();
                 out.push(Message::position(wire, pos.x, pos.y));
             }
@@ -259,14 +259,14 @@ mod tests {
         let mut out = Vec::new();
         for _ in 0..5 {
             world.step();
-            append_movement(&world, 1, &mut view, &visible, false, false, &mut out);
+            append_movement(&world, Some(1), &mut view, &visible, false, false, &mut out);
         }
         assert!(world.entities.position(0).x > 0.);
         assert!(out.is_empty());
 
         world.command(1, halcyon_sim::Command::Stop).unwrap();
         world.step();
-        append_movement(&world, 1, &mut view, &visible, false, false, &mut out);
+        append_movement(&world, Some(1), &mut view, &visible, false, false, &mut out);
         assert_eq!(
             out.iter()
                 .filter_map(Message::known_opcode)

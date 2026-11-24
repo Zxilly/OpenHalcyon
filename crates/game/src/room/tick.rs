@@ -86,7 +86,17 @@ impl Room {
                 self, 0, next_tick,
             ));
         }
+        #[cfg(feature = "qa-ai-owner")]
+        let automate_owner = crate::room::qa_ai_owner::activate(self);
+        #[cfg(feature = "qa-ai-owner")]
+        if automate_owner {
+            self.world.entities[0].bot = true;
+        }
         let events = self.world.step();
+        #[cfg(feature = "qa-ai-owner")]
+        if automate_owner {
+            self.world.entities[0].bot = false;
+        }
         let actor_deltas = self.world.take_actor_deltas();
         self.practice.observe_tick(&mut self.world, &events);
         fun_modes::on_tick(self, &events);

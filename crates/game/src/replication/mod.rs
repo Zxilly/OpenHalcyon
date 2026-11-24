@@ -1041,10 +1041,14 @@ impl Room {
                 && seat.world_actor_written
                 && seat.preamble.confirmed()
                 && seat.peers[1].is_none();
+            let predicting_actor = Some(viewer.id);
+            #[cfg(feature = "qa-ai-owner")]
+            let predicting_actor =
+                predicting_actor.filter(|_| !crate::room::qa_ai_owner::owns_match(self.id));
             let mut movement = Batch::new();
             slots::point_move::append_movement(
                 &self.world,
-                viewer.id,
+                predicting_actor,
                 view,
                 &self.visible[team],
                 native_lane_routes,
