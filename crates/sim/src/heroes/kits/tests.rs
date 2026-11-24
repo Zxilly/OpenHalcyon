@@ -2853,6 +2853,147 @@ fn ozo_recovery_amplifies_external_and_ability_healing_once() {
 }
 
 #[test]
+fn churnwalker_rejects_repeat_hooks_and_clears_broken_links() {
+    use crate::heroes::engine::{KitEffect, KitEffectKind};
+
+    let spec = kit_spec_by_hero_id("Churnwalker").unwrap();
+    let (mut world, source, _, first) = prepare_hero_matchup(spec, 89);
+    let second = world.entities[3].id;
+    let first_pos = Position { x: 25., y: 0. };
+    let second_pos = Position { x: 29., y: 0. };
+    for (index, position) in [
+        (0, Position { x: 24., y: 0. }),
+        (1, first_pos),
+        (3, second_pos),
+    ] {
+        world.entities[index].bot = false;
+        world.entities.set_position(index, position);
+        let mut vitals = world.entities.vitals(index);
+        vitals.max_hp = 4000.;
+        vitals.hp = 3000.;
+        world.entities.set_vitals(index, vitals);
+    }
+    world
+        .command(source, Command::Learn(AbilitySlot::A))
+        .unwrap();
+    for point in [first_pos, second_pos] {
+        world
+            .command(
+                source,
+                Command::Cast {
+                    slot: AbilitySlot::A,
+                    target: CastTarget::Point(point),
+                },
+            )
+            .unwrap();
+        step_ticks(&mut world, 24);
+    }
+    let links = |world: &crate::World| {
+        world
+            .entities
+            .spells::<KitEffect>()
+            .filter_map(|effect| match effect.kind {
+                KitEffectKind::Tether {
+                    required_mark: Some(marks::CHURNWALKER_TETHER),
+                    target_id,
+                    ..
+                } if effect.owner_id == source => Some(target_id),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(links(&world), [first, second]);
+    let before = world.entities.hero_kit(1).unwrap().marks[&marks::CHURNWALKER_TETHER];
+    world
+        .command(
+            source,
+            Command::Cast {
+                slot: AbilitySlot::A,
+                target: CastTarget::Point(first_pos),
+            },
+        )
+        .unwrap();
+    for _ in 0..12 {
+        let events = world.step();
+        assert!(events.iter().all(|event| !matches!(event,
+            Event::Combat(CombatEvent::Damage { source: actor, target, amount, .. })
+                if *actor == source && *target == first && *amount > 30.0
+        )));
+    }
+    assert!(world.entities.cooldown(0)[0] > world.tick);
+    assert_eq!(links(&world), [first, second]);
+    assert_eq!(
+        world.entities.hero_kit(1).unwrap().marks[&marks::CHURNWALKER_TETHER].until,
+        before.until
+    );
+
+    world.entities.set_position(1, Position { x: 40., y: 0. });
+    world.step();
+    assert_eq!(links(&world), [second]);
+    assert_eq!(world.kit_mark_stacks(first, marks::CHURNWALKER_TETHER), 0);
+    assert_eq!(world.kit_mark_stacks(second, marks::CHURNWALKER_TETHER), 1);
+
+    world
+        .command(source, Command::Learn(AbilitySlot::B))
+        .unwrap();
+    world
+        .command(
+            source,
+            Command::Cast {
+                slot: AbilitySlot::B,
+                target: CastTarget::SelfCast,
+            },
+        )
+        .unwrap();
+    step_ticks(&mut world, 12);
+    assert_eq!(links(&world), [second]);
+
+    // Generic LungeHook effects have no required mark, even from the same caster.
+    world.entities.spawn_spell(KitEffect {
+        owner_id: source,
+        team: world.entities[0].team,
+        position: second_pos,
+        goal: second_pos,
+        kind: KitEffectKind::Tether {
+            required_mark: None,
+            ability_slot: 0,
+            target_id: second,
+            anchor_pos: second_pos,
+            break_range: 20.0,
+            dps_pct_hp: 0.02,
+            break_damage: 0.0,
+            break_stun_ticks: 0,
+            anchor_follows_caster: false,
+            next_tick: world.tick + 20,
+            end_tick: world.tick + 60,
+        },
+    });
+    world
+        .command(source, Command::Learn(AbilitySlot::C))
+        .unwrap();
+    world
+        .command(
+            source,
+            Command::Cast {
+                slot: AbilitySlot::C,
+                target: CastTarget::Point(second_pos),
+            },
+        )
+        .unwrap();
+    step_ticks(&mut world, 16);
+    assert!(links(&world).is_empty());
+    assert_eq!(world.kit_mark_stacks(second, marks::CHURNWALKER_TETHER), 0);
+    let generic_tether_pulses = (0..8).flat_map(|_| world.step()).any(|event| {
+        matches!(
+            event,
+            Event::Combat(CombatEvent::Damage { source: actor, target, .. })
+                if actor == source && target == second
+        )
+    });
+    assert!(generic_tether_pulses);
+}
+
+#[test]
 fn churnwalker_heals_from_own_hits_and_only_shares_damage_once() {
     let spec = kit_spec_by_hero_id("Churnwalker").unwrap();
     let (mut world, source, _, first) = prepare_hero_matchup(spec, 89);

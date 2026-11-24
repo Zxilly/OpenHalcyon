@@ -798,6 +798,7 @@ impl TimedSpell for KitEffect {
                 true
             }
             KitEffectKind::Tether {
+                required_mark,
                 ability_slot: _,
                 target_id,
                 anchor_pos,
@@ -815,7 +816,17 @@ impl TimedSpell for KitEffect {
                 let Some(tj) = world.index(*target_id) else {
                     return false;
                 };
-                if world.entities.hp(tj) <= 0.0 {
+                if world.entities.hp(tj) <= 0.0
+                    || required_mark.is_some_and(|kind| {
+                        !world
+                            .entities
+                            .hero_kit(tj)
+                            .and_then(|kit| kit.marks.get(&kind))
+                            .is_some_and(|mark| {
+                                mark.source_id == self.owner_id && tick < mark.until
+                            })
+                    })
+                {
                     return false;
                 }
                 if *anchor_follows_caster {
@@ -824,6 +835,9 @@ impl TimedSpell for KitEffect {
                 let dist = world.entities.position(tj).dist(*anchor_pos);
                 if dist > *break_range {
                     let mut ctx = HeroKitContext::new(world, events, owner_idx);
+                    if let Some(kind) = required_mark {
+                        ctx.consume_mark(tj, *kind);
+                    }
                     if *break_damage > 0.0 {
                         ctx.deal_damage(tj, *break_damage, DamageSchool::Crystal, 0.0, false);
                     }
@@ -1361,6 +1375,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                         let anchor = self.room.entities.position(tj);
                         self.spawn_effect(
                             KitEffectKind::Tether {
+                                required_mark: None,
                                 ability_slot: slot.idx() as u8,
                                 target_id: host_id,
                                 anchor_pos: anchor,

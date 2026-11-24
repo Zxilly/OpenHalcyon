@@ -12,7 +12,7 @@ use crate::ecs::score::DamageSchool;
 #[allow(unused_imports)]
 use crate::heroes::engine::{
     AbilityKitSpec, AbilityVariantSpec, BuffStatKind, CastGate, CastTargeting, DamageKind,
-    HeroKitContext, HeroKitSpec, HeroSlot, HeroicPerkSpec, KitEffectKind, MarkKind,
+    HeroKitContext, HeroKitSpec, HeroSlot, HeroicPerkSpec, KitEffect, KitEffectKind, MarkKind,
     PrimitiveEffect, ResourceKind, ValueSpec, marks, seconds_to_ticks,
 };
 #[allow(unused_imports)]
@@ -523,14 +523,19 @@ fn churnwalker_a_cast(
         )
     };
     let aim = ctx.resolve_target_pos(target, range);
-    if let Some(&j) = ctx.enemies_in_radius(aim, 2.5, true).first() {
+    let target = ctx
+        .enemies_in_radius(aim, 2.5, true)
+        .into_iter()
+        .find(|&j| ctx.mark_stacks(j, marks::CHURNWALKER_TETHER) == 0);
+    if let Some(j) = target {
         let t_id = ctx.room.entities[j].id;
         ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);
         ctx.add_mark(j, marks::CHURNWALKER_TETHER, 1, 1, 8.0);
         let tether_r = 9.5 + ctx.talent_mod("BONUS_TETHER_RANGE").unwrap_or(0.0);
         let anchor = ctx.caster_pos();
         ctx.spawn_effect(
-            KitEffectKind::tether(
+            KitEffectKind::marked_tether(
+                marks::CHURNWALKER_TETHER,
                 0,
                 t_id,
                 anchor,
@@ -629,6 +634,21 @@ fn churnwalker_c_cast(
                     .is_some_and(|m| ctx.tick < m.until && m.source_id == owner_id)
         })
         .collect();
+    while ctx
+        .room
+        .entities
+        .remove_spell::<KitEffect>(|effect| {
+            effect.owner_id == owner_id
+                && matches!(
+                    effect.kind,
+                    KitEffectKind::Tether {
+                        required_mark: Some(marks::CHURNWALKER_TETHER),
+                        ..
+                    }
+                )
+        })
+        .is_some()
+    {}
     for j in targets {
         ctx.consume_mark(j, marks::CHURNWALKER_TETHER);
         ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);

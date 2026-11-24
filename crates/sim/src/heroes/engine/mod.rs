@@ -2319,6 +2319,7 @@ pub(crate) enum KitEffectKind {
         locked_target: u32,
     },
     Tether {
+        required_mark: Option<u8>,
         ability_slot: u8,
         target_id: u32,
         anchor_pos: Position,
@@ -2550,7 +2551,8 @@ impl KitEffectKind {
         }
     }
 
-    pub(crate) fn tether(
+    pub(crate) fn marked_tether(
+        required_mark: u8,
         ability_slot: u8,
         target_id: u32,
         anchor_pos: Position,
@@ -2559,6 +2561,7 @@ impl KitEffectKind {
         timing: (u64, u64),
     ) -> Self {
         Self::Tether {
+            required_mark: Some(required_mark),
             ability_slot,
             target_id,
             anchor_pos,
