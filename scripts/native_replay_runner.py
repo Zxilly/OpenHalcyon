@@ -1,0 +1,164 @@
+import argparse, hashlib, json, msvcrt, os, re, shutil, sqlite3, time, uuid, xml.etree.ElementTree as ET
+from datetime import datetime
+from pathlib import Path
+from PIL import Image, ImageChops, ImageStat
+
+ROOT = Path(os.environ.get('OH_NATIVE_REPLAY_QA_ROOT', Path(__file__).resolve().parent)).resolve()
+CONTROL = ROOT / 'passive-game-crashes-20261124'
+DB = ROOT.parent / 'platform.sqlite'
+
+def now(): return datetime.now().astimezone().isoformat(timespec='milliseconds')
+def dbrows():
+    with sqlite3.connect(DB.as_uri() + '?mode=ro', uri=True, timeout=3) as db:
+        return db.execute("select id,phase from matches where mode='blitz_bots_solo' order by offered_at desc limit 20").fetchall()
+
+def main(jobpath):
+    job = json.loads(Path(jobpath).read_text(encoding='utf-8-sig'))
+    room = str(uuid.UUID(job['room']))
+    assert job['version'] == 1
+    dest = Path(job['device_directory']).resolve()
+    dest.mkdir(parents=True, exist_ok=False)
+    resultfile = Path(job['device_result']).resolve()
+    if resultfile.parent != dest: raise ValueError('device_result must be inside output directory')
+    result = {'version': 1, 'room': room, 'status': 'failed', 'started_at': now()}
+    seq = 0
+    frame_dir = None
+    def save(): resultfile.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding='utf-8')
+    def command(action, **kw):
+        nonlocal seq
+        seq += 1
+        label = 'job' + uuid.uuid4().hex[:12]
+        req = {'id': label, 'action': action, **kw}
+        tmp = CONTROL / ('request-' + label + '.tmp')
+        if (CONTROL/'ui-request.json').exists(): raise RuntimeError('UI queue already occupied')
+        tmp.write_text(json.dumps(req), encoding='utf-8')
+        os.replace(tmp, CONTROL/'ui-request.json')
+        out = CONTROL / ('ui-' + label + '.json')
+        for _ in range(240):
+            if out.exists(): return json.loads(out.read_text(encoding='utf-8'))
+            time.sleep(.5)
+        raise TimeoutError('controller did not acknowledge ' + action)
+    def screenshot(name):
+        row=command('capture'); source=CONTROL/row['capture']; target=dest/(name+'.png'); shutil.copy2(source,target); return target
+    def tree(): return ET.fromstring(command('inspect-dialog')['ui'])
+    def tap_text(text, contains=False):
+        root=tree(); nodes=[n for n in root.iter('node') if ((text in n.get('text','')) if contains else n.get('text','').strip().casefold()==text.casefold())]
+        if len(nodes)!=1: raise RuntimeError('expected one UI element: '+text+' found '+str(len(nodes)))
+        m=re.fullmatch(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]',nodes[0].get('bounds',''))
+        if not m: raise RuntimeError('UI element missing bounds')
+        a,b,c,d=map(int,m.groups()); command('tap',x=(a+c)//2,y=(b+d)//2)
+    def texts(): return [n.get('text','') for n in tree().iter('node')]
+    def require_screen(name, reference, box, threshold=18):
+        shot=screenshot(name)
+        a=Image.open(shot).convert('RGB'); b=Image.open(CONTROL/reference).convert('RGB')
+        if a.size != b.size: raise RuntimeError('unexpected screen dimensions '+name)
+        diff=sum(ImageStat.Stat(ImageChops.difference(a.crop(box),b.crop(box))).mean)/3
+        if diff>threshold: raise RuntimeError('unexpected screen '+name+' difference '+str(round(diff,2)))
+    try:
+        with (ROOT/'native-replay-runner.lock').open('a+b') as lock:
+            lock.seek(0); msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
+            try:
+                archive=Path(job['bundle']).resolve(strict=True); digest=hashlib.sha256(archive.read_bytes()).hexdigest()
+                if digest!=job['bundle_sha256'].lower(): raise ValueError('archive hash mismatch')
+                expected=json.loads(Path(job['host_expected']).read_text(encoding='utf-8-sig'))
+                if str(uuid.UUID(expected['room']))!=room: raise ValueError('host witness room mismatch')
+                chunks=expected['chunks']; chunks = len(chunks) if isinstance(chunks,list) else int(chunks)
+                if not 1 <= chunks <= 10000: raise ValueError('invalid chunk count')
+                result['archive_sha256']=digest
+                if any(p not in ('finished','aborted') for _,p in dbrows()): raise RuntimeError('host is not idle')
+                (CONTROL/'ui-priority').touch()
+                command('stage-job-file',source=str(archive),sha256=digest)
+                command('launch-replay-picker'); time.sleep(2)
+                # The picker retains scroll; move to top and demand its real labels.
+                command('scroll-landscape-up'); time.sleep(1)
+                t=texts()
+                if any('A replay is mounted' in s for s in t): raise RuntimeError('previous recording still mounted')
+                tap_text('Choose and stage replay ZIP'); time.sleep(1)
+                # Normal SAF is expected to reopen the previously chosen folder.
+                for attempt in range(4):
+                    available = texts()
+                    if digest+'.zip' in available:
+                        break
+                    if attempt == 3: raise RuntimeError('archive not visible in SAF after bounded scrolling')
+                    command('scroll-landscape')
+                tap_text(digest+'.zip'); time.sleep(2)
+                t=texts()
+                if not any('Archive verified and staged ('+str(chunks)+' chunks)' in s for s in t): raise RuntimeError('staging not confirmed')
+                screenshot('staged')
+                command('launch-game'); time.sleep(5)
+                status=command('game-status'); pid=status['pid']
+                if not pid: raise RuntimeError('game process absent')
+                old_exits={(x['pid'],x['time']) for x in status['exit_info']}
+                require_screen('home','ui-linear-home.png',(1730,860,2208,1029),25)
+                command('tap',x=1940,y=944); time.sleep(2)
+                require_screen('modes','ui-qa-mode.png',(1612,607,2052,960),20)
+                command('tap',x=1840,y=750); time.sleep(2)
+                require_screen('solo','ui-qa-solo-screen.png',(995,225,1434,963),20)
+                command('tap',x=1210,y=550); time.sleep(2)
+                require_screen('difficulty','ui-qa-difficulty.png',(1025,550,1404,655),20)
+                before={i for i,_ in dbrows()}; command('tap',x=1210,y=604)
+                deadline=time.monotonic()+50; carrier=None
+                while time.monotonic()<deadline:
+                    new=[i for i,_ in dbrows() if i not in before]
+                    if len(new)>1: raise RuntimeError('multiple new carrier rooms')
+                    if new: carrier=str(uuid.UUID(new[0])); break
+                    time.sleep(1)
+                if not carrier: raise RuntimeError('carrier room not found')
+                result['carrier_room']=carrier
+                (CONTROL/'auto-mount-room.txt').write_text(carrier, encoding='ascii')
+                time.sleep(4)
+                require_screen('draft','ui-linear-pick-screen.png',(1040,905,1385,1060),25)
+                command('tap',x=1210,y=980)
+                row=command('observe-match',auto_mount=True,chunks=chunks,pid=pid)
+                frame_dir=CONTROL/row['frames']
+                deadline=time.monotonic()+750
+                while time.monotonic()<deadline:
+                    if (frame_dir/'failure.json').exists(): raise RuntimeError((frame_dir/'failure.json').read_text())
+                    if (frame_dir/'complete.json').exists(): break
+                    time.sleep(1)
+                else: raise TimeoutError('match or playback did not finish')
+                # A changed process or any new package exit is never accepted.
+                final=command('game-status')
+                new_exits=[x for x in final['exit_info'] if (x['pid'],x['time']) not in old_exits]
+                result['process_exits']=new_exits
+                if final['pid']!=pid or new_exits: raise RuntimeError('new process exit during capture')
+                shutil.copytree(frame_dir,dest/'frames')
+                frames=[]
+                for line in (dest/'frames'/'playback.jsonl').read_text(encoding='utf-8').splitlines():
+                    entry=json.loads(line); entry['image']='frames/playback-%04d.png'%entry['index']; frames.append(entry)
+                if not any(x['scene']=='hud' for x in frames) or frames[-1]['scene']!='settled': raise RuntimeError('playback not observed through terminal')
+                (dest/'playback-frames.jsonl').write_text(''.join(json.dumps(x)+'\n' for x in frames),encoding='utf-8')
+                result.update(carrier_settlement='frames/settlement.png',playback_frames='playback-frames.jsonl',process_samples='frames/context.jsonl',playback_selected_at=frames[0]['time'],observation_ended_at=frames[-1]['time'])
+                # Close completed playback before reading observer and restoring.
+                command('tap',x=2130,y=850); command('launch-replay-picker'); time.sleep(2)
+                observer_xml=command('inspect-dialog')['ui']
+                (dest/'native-chunk-access.xml').write_text(observer_xml,encoding='utf-8')
+                result['native_chunk_access_ui']='native-chunk-access.xml'
+                if not re.search(r'\b\d+ chunks? opened, \d+ accessed\.', observer_xml): raise RuntimeError('chunk observation missing')
+                screenshot('native-chunk-access'); result['native_chunk_access']='native-chunk-access.png'
+                command('scroll-landscape'); tap_text('Restore original recording'); time.sleep(1)
+                t=texts()
+                if 'Restore original recording?' not in t or 'Close Replay in the game first.' not in t: raise RuntimeError('restore confirmation mismatch')
+                tap_text('Restore'); time.sleep(2)
+                # Snapshot the restored control state; normal picker must disable restore.
+                r=tree(); restore=[n for n in r.iter('node') if n.get('text','')=='Restore original recording']
+                if len(restore)!=1 or restore[0].get('enabled')!='false': raise RuntimeError('restore not confirmed')
+                screenshot('restore'); result['restore']='restore.png'
+                command('scroll-landscape-up')
+                restore_xml=command('inspect-dialog')['ui']
+                (dest/'restore.xml').write_text(restore_xml,encoding='utf-8')
+                result['restore_ui']='restore.xml'
+                if 'Original recording restored.' not in restore_xml: raise RuntimeError('restoration message missing')
+                result['status']='completed'; result['ended_at']=now(); save(); return 0
+            finally:
+                lock.seek(0); msvcrt.locking(lock.fileno(),msvcrt.LK_UNLCK,1)
+    except Exception as e:
+        if frame_dir and frame_dir.exists():
+            (frame_dir/'stop').touch()
+            try: shutil.copytree(frame_dir,dest/'failure-frames',dirs_exist_ok=True)
+            except OSError: pass
+        result['error']=str(e); result['ended_at']=now(); save(); return 1
+
+if __name__=='__main__':
+    parser=argparse.ArgumentParser(); parser.add_argument('--job',required=True); args=parser.parse_args()
+    raise SystemExit(main(args.job))

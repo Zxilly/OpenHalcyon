@@ -249,3 +249,32 @@ failure if the local CLI, credentials or model are unavailable. The model may
 read relevant excerpts under that directory. It does not receive full private
 logs as prompt content. Use the local handoff for a failure already assigned in
 an active conversation.
+
+### Windows device adapter deployment
+
+The repo's `native_replay_runner.py` uses Python 3.11 and Pillow. It submits
+normal UI requests to a separately started, authorized local device controller.
+Set `OH_NATIVE_REPLAY_QA_ROOT` to the controller's QA directory and install the
+same-signed replay picker build on the test phone. Keep the ordinary LAN Blitz
+host running with its read-only `platform.sqlite` one directory above QA.
+Use the controller's own exclusive device session. Keep other device clients
+and manual UI interactions out of that session while a job runs.
+
+The first deployment uses the existing `passive_game_crash_collector.py` and
+its local `adb_match_qa.py` dependency in the QA directory. The controller owns
+all device I/O. Start it from that directory once, before the campaign, and
+retain a single instance. The controller and device owner must support the
+job staging flow and the normal match/replay observation commands. Its
+mailbox and profile assets live in `passive-game-crashes-20261124` within QA:
+`ui-linear-home.png`, `ui-qa-mode.png`, `ui-qa-solo-screen.png`,
+`ui-qa-difficulty.png`, and `ui-linear-pick-screen.png`. These are
+layout witnesses for this 2340×1080 LAN client fixture. The shared mailbox
+must be empty before launch. The runner stops if the observed layout,
+host idleness, exact document, room or result cannot be established.
+
+Run the orchestrator with the repo's `scripts/native_replay_runner.py` and
+`scripts/check_generated_native_playback.py` as adapter and independent
+acceptor. The acceptor also needs Pillow and its versioned visual profile.
+A completed device receipt records actual UI/PNG evidence. An acceptance
+receipt separately reports the checks it could establish. Keep the external
+controller log and the failing job directory if the run stops.
