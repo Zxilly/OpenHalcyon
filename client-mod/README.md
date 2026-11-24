@@ -30,6 +30,31 @@ alignment. It compares the re-disassembled primary dex against the expected
 class listings after applying the notification compatibility change. JVM tests also require Android SDK sources for API 36. They use the
 `f4faff7c-generated-blitz-linear.ohreplay.zip` fixture produced by OpenHalcyon.
 
+## Android exit evidence
+
+On Android 11 and later, opening the game or the picker queries the current
+package's historical main-process exits once per process on a background
+thread. It writes `files/oh-exit-history/summary.json` in app-private storage.
+The summary includes the collector PID and time, package, exit PID, epoch
+milliseconds, Android reason/status, and an explicit trace status. A normal
+game resume also writes `reporter-status.json` with the public Crittercism NDK
+installation flag for the new process at that point, or null if unreadable.
+This runtime observation does not identify which reporter handled a past exit.
+
+On Android 12 and later the collector asks Android for an associated trace when
+the reason is native crash or when Android recorded SIGABRT or SIGSEGV. It saves
+the raw debuggerd protobuf only when the process name, UID, PID, signal where
+known, and timestamp match. Each saved file is bounded to 4 MiB and recorded
+with its SHA-256. Android may return null when no associated trace is retained.
+A returned stream that cannot be verified is reported without attaching it
+as a native tombstone. Files are local to the app and limited to the retained
+query window of at most 32 records.
+
+Use the package's existing QA `run-as` access to read the two JSON files after
+a normal launch. Use the listed file name and SHA-256 to copy a saved trace
+only when its PID **and** timestamp match the incident. Raw tombstones can
+contain process details, so use the summary for the ordinary evidence receipt.
+
 ## Replay scope
 
 The picker accepts the version 1 OpenHalcyon seat-zero Blitz ZIP exported by

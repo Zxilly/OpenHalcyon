@@ -39,6 +39,7 @@ public final class GameReplayOverlay {
     }
 
     public static void refresh(Activity game) {
+        ExitHistory.start(game, true);
         if (android.os.Build.VERSION.SDK_INT < 21) return;
         try {
             View decor = game.getWindow().getDecorView();
