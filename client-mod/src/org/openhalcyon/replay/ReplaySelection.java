@@ -112,43 +112,72 @@ final class ReplaySelection {
                 "The game selected a different recording. Check its results screen again.");
         assertCompletedNativeRecording(oldStem);
         ReplayBundle.require(!oldStem.equals(bundle.stem), "This recording is already selected.");
-        File[] existing = cache.listFiles((directory, name) -> name.startsWith(bundle.stem + "."));
-        ReplayBundle.require(existing != null && existing.length == 0, "This recording pair already exists.");
-        java.util.List<File> staged = new java.util.ArrayList<>();
-        try {
-            // The selector stays on the original recording until every chunk is durable.
-            for (ReplayBundle.Chunk chunk : bundle.chunks) {
-                File destination = new File(cache, bundle.stem + "." + chunk.name);
-                ReplayBundle.require(destination.createNewFile(), "Replay chunk already exists.");
-                staged.add(destination);
-                try (InputStream input = zip.getInputStream(zip.getEntry(chunk.name));
-                     FileOutputStream output = new FileOutputStream(destination)) {
-                    ReplayBundle.copyBounded(input, output, chunk.size);
-                    output.getFD().sync();
-                }
-                ReplayBundle.require(destination.length() == chunk.size, "Replay chunk changed after verification.");
-            }
-            byte[] replacement = replacement(bundle.stem, original);
-            ByteArrayOutputStream state = new ByteArrayOutputStream();
-            state.write(selected.selector.getBytes(StandardCharsets.US_ASCII));
-            state.write(0);
-            state.write(replacement);
-            state.write(0);
-            state.write(original);
-            atomicReplace(journal, state.toByteArray());
-            ReplayBundle.require(java.util.Arrays.equals(original, readSmall(selector)),
-                    "Game changed the replay selection. Restore the pending selection before trying again.");
-            atomicReplace(selector, replacement);
-        } catch (Exception failure) {
-            if (!hasSelection()) {
-                for (File chunk : staged) chunk.delete();
-            }
-            throw failure;
+        verifyImportedPair(bundle);
+        for (ReplayBundle.Chunk chunk : bundle.chunks) {
+            File destination = new File(cache, bundle.stem + "." + chunk.name);
+            if (!destination.exists()) publishChunk(zip, chunk, destination);
+        }
+        byte[] replacement = replacement(bundle.stem, original);
+        ByteArrayOutputStream state = new ByteArrayOutputStream();
+        state.write(selected.selector.getBytes(StandardCharsets.US_ASCII));
+        state.write(0);
+        state.write(replacement);
+        state.write(0);
+        state.write(original);
+        atomicReplace(journal, state.toByteArray());
+        ReplayBundle.require(java.util.Arrays.equals(original, readSmall(selector)),
+                "Game changed the replay selection. Restore the pending selection before trying again.");
+        atomicReplace(selector, replacement);
+    }
+
+    private void verifyImportedPair(ReplayBundle bundle) throws Exception {
+        String prefix = bundle.stem + ".";
+        File[] existing = cache.listFiles((directory, name) -> name.startsWith(prefix));
+        ReplayBundle.require(existing != null, "Game replay cache is unreadable.");
+        java.util.Map<String, ReplayBundle.Chunk> expected = new java.util.HashMap<>();
+        for (ReplayBundle.Chunk chunk : bundle.chunks) expected.put(chunk.name, chunk);
+        for (File file : existing) {
+            ReplayBundle.Chunk chunk = expected.get(file.getName().substring(prefix.length()));
+            ReplayBundle.require(chunk != null && matchesChunk(file, chunk),
+                    "This recording pair contains a different or incomplete chunk.");
         }
     }
 
-    void restore() throws Exception {
-        ReplayBundle.require(cache != null && cache.isDirectory(), "Game replay cache is unavailable.");
+    private void publishChunk(ZipFile zip, ReplayBundle.Chunk chunk, File destination) throws Exception {
+        // A process interruption can leave an unreferenced temporary file or a verified
+        // immutable chunk. It cannot expose a partially written numbered chunk.
+        File temp = File.createTempFile("openhalcyon-", ".tmp", cache);
+        try {
+            try (InputStream input = zip.getInputStream(zip.getEntry(chunk.name));
+                 FileOutputStream output = new FileOutputStream(temp)) {
+                ReplayBundle.copyBounded(input, output, chunk.size);
+                output.getFD().sync();
+            }
+            ReplayBundle.require(matchesChunk(temp, chunk), "Replay chunk changed after verification.");
+            if (destination.exists()) {
+                ReplayBundle.require(matchesChunk(destination, chunk), "Replay chunk already exists with different contents.");
+            } else {
+                rename.replace(temp, destination);
+            }
+        } finally {
+            temp.delete();
+        }
+    }
+
+    private static boolean matchesChunk(File file, ReplayBundle.Chunk chunk) throws Exception {
+        if (!file.isFile() || file.length() != chunk.size) return false;
+        java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+        try (InputStream input = new FileInputStream(file)) {
+            byte[] buffer = new byte[8192];
+            int read;
+            while ((read = input.read(buffer)) != -1) digest.update(buffer, 0, read);
+        }
+        return ReplayBundle.hex(digest.digest()).equals(chunk.sha);
+    }
+
+    enum RestoreOutcome { RESTORED, GAME_SELECTION_CHANGED, RECORDING_RECLAIMED }
+
+    RestoreOutcome restore() throws Exception {
         byte[] state = readSmall(journal);
         int filenameEnd = separator(state, 0);
         int split = separator(state, filenameEnd + 1);
@@ -158,14 +187,30 @@ final class ReplaySelection {
         byte[] original = java.util.Arrays.copyOfRange(state, split + 1, state.length);
         String prior = stem(original);
         stem(selected);
-        File selector = new File(cache, name);
-        byte[] current = readSmall(selector);
-        if (java.util.Arrays.equals(current, selected)) {
-            assertCompletedNativeRecording(prior);
-            atomicReplace(selector, original);
+        File selector = cache == null ? null : new File(cache, name);
+        RestoreOutcome outcome = RestoreOutcome.RECORDING_RECLAIMED;
+        if (selector != null && selector.isFile()) {
+            byte[] current = readSmall(selector);
+            if (java.util.Arrays.equals(current, selected)) {
+                if (completedRecordingExists(prior)) {
+                    atomicReplace(selector, original);
+                    outcome = RestoreOutcome.RESTORED;
+                }
+            } else {
+                outcome = RestoreOutcome.GAME_SELECTION_CHANGED;
+            }
         }
-        // A newer ordinary game selection remains intact.
-        ReplayBundle.require(journal.delete(), "Restored selection could not be cleared.");
+        ReplayBundle.require(journal.delete(), "Saved selection could not be cleared.");
+        return outcome;
+    }
+
+    private boolean completedRecordingExists(String pair) {
+        try {
+            assertCompletedNativeRecording(pair);
+            return true;
+        } catch (IOException missing) {
+            return false;
+        }
     }
 
     private static int separator(byte[] bytes, int offset) throws IOException {

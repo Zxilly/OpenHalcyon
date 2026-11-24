@@ -22,6 +22,14 @@ public final class ReplayBundleTest {
             reject(zip, (json, files) -> json.put("match_uuid", "../unrelated"));
         }
         System.out.println("1 real archive accepted; 6 invalid bundles rejected; cache transaction passed.");
+        if (args.length > 1) {
+            File nativeCache = new File(args[1]);
+            ReplaySelection reader = new ReplaySelection(nativeCache, nativeCache, false,
+                    (source, destination) -> { throw new AssertionError("Read-only native fixture"); });
+            ReplaySelection.Discovery discovery = reader.discover();
+            check(discovery.candidates >= 1 && !discovery.recordings.isEmpty());
+            System.out.println("Archived native cache: " + discovery.recordings.size() + " complete selection(s).");
+        }
     }
 
     private static void exerciseSelection(ZipFile archive, ReplayBundle bundle) throws Exception {
@@ -77,22 +85,54 @@ public final class ReplayBundleTest {
                     check(Arrays.equals(input.readAllBytes(), Files.readAllBytes(cache.resolve(bundle.stem + "." + chunk.name))));
                 }
             }
-            confirmed.restore();
+            check(confirmed.restore() == ReplaySelection.RestoreOutcome.RESTORED);
             check(!confirmed.hasSelection() && Files.readString(sessionSelector).equals(initial));
+            confirmed.select(archive, bundle, current);
+            check(confirmed.restore() == ReplaySelection.RestoreOutcome.RESTORED);
+
+            java.nio.file.Path collision = cache.resolve(bundle.stem + ".0.vgr");
+            byte[] fullChunk = Files.readAllBytes(collision);
+            Files.write(collision, new byte[1]);
             try {
                 confirmed.select(archive, bundle, current);
-                throw new AssertionError("Existing imported pair should never be overwritten");
+                throw new AssertionError("A different existing chunk must never be overwritten");
             } catch (IOException expected) {
-                check(!confirmed.hasSelection() && Files.readString(selector).equals(initial));
+                check(!confirmed.hasSelection() && Files.readString(sessionSelector).equals(initial));
+                check(Files.size(collision) == 1);
             }
-            for (ReplayBundle.Chunk chunk : bundle.chunks) {
-                Files.delete(cache.resolve(bundle.stem + "." + chunk.name));
-            }
+            Files.write(collision, fullChunk);
             confirmed.select(archive, bundle, current);
             String newer = "33333333-3333-3333-3333-333333333333-44444444-4444-4444-4444-444444444444";
             Files.writeString(sessionSelector, newer);
-            confirmed.restore();
+            check(confirmed.restore() == ReplaySelection.RestoreOutcome.GAME_SELECTION_CHANGED);
             check(!confirmed.hasSelection() && Files.readString(sessionSelector).equals(newer));
+
+            Files.writeString(sessionSelector, initial);
+            for (ReplayBundle.Chunk chunk : bundle.chunks) {
+                Files.delete(cache.resolve(bundle.stem + "." + chunk.name));
+            }
+            ReplaySelection interrupted = new ReplaySelection(cache.toFile(), internal.toFile(), true, (source, destination) -> {
+                if (destination.getName().endsWith(".1.vgr")) throw new IOException("Interrupted during staging");
+                rename.replace(source, destination);
+            });
+            try {
+                interrupted.select(archive, bundle, current);
+                throw new AssertionError("Expected staging interruption");
+            } catch (IOException expected) {
+                check(!interrupted.hasSelection() && Files.readString(sessionSelector).equals(initial));
+                check(Arrays.equals(Files.readAllBytes(collision), fullChunk));
+                check(!Files.exists(cache.resolve(bundle.stem + ".1.vgr")));
+            }
+            confirmed.select(archive, bundle, current);
+            Files.delete(sessionSelector);
+            check(confirmed.restore() == ReplaySelection.RestoreOutcome.RECORDING_RECLAIMED);
+            check(!confirmed.hasSelection() && !Files.exists(sessionSelector));
+
+            Files.writeString(sessionSelector, initial);
+            confirmed.select(archive, bundle, current);
+            Files.delete(nativeChunk);
+            check(confirmed.restore() == ReplaySelection.RestoreOutcome.RECORDING_RECLAIMED);
+            check(!confirmed.hasSelection() && Files.readString(sessionSelector).equals(bundle.stem + "\r\n"));
         } finally {
             try (java.util.stream.Stream<java.nio.file.Path> paths = Files.walk(root)) {
                 for (java.nio.file.Path path : paths.sorted(Comparator.reverseOrder()).toArray(java.nio.file.Path[]::new)) {

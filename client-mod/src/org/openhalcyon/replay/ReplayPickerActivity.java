@@ -64,9 +64,13 @@ public final class ReplayPickerActivity extends Activity {
                     }
                 });
         restore = button(panel, "Restore original recording", view -> runAction(() -> {
-            selection.restore();
+            ReplaySelection.RestoreOutcome outcome = selection.restore();
             nativeRecording = null;
-            return "Original selection restored, or a newer recording was already selected.";
+            switch (outcome) {
+                case RESTORED: return "Original recording restored.";
+                case GAME_SELECTION_CHANGED: return "The game’s later selection was kept.";
+                default: return "The original recording is no longer in the cache. Saved selection cleared.";
+            }
         }));
         button(panel, "Back", view -> finish());
         ScrollView scroll = new ScrollView(this);

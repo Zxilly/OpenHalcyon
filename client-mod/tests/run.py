@@ -5,7 +5,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
-sdk, bundle = map(Path, sys.argv[1:])
+sdk, bundle, *native_caches = map(Path, sys.argv[1:])
 json_sources = sdk / "sources" / "android-36" / "org" / "json"
 if not (json_sources / "JSONObject.java").is_file():
     raise SystemExit("Android SDK sources/android-36 are required for host tests.")
@@ -22,4 +22,4 @@ with TemporaryDirectory(prefix="oh-replay-tests-") as temp:
         sources.append(target)
     sources.extend([ROOT / "src/org/openhalcyon/replay/ReplayBundle.java", ROOT / "src/org/openhalcyon/replay/ReplaySelection.java", ROOT / "tests/ReplayBundleTest.java"])
     subprocess.run(["javac", "-encoding", "UTF-8", "-d", temp, *sources], check=True)
-    subprocess.run(["java", "-classpath", temp, "org.openhalcyon.replay.ReplayBundleTest", bundle], check=True)
+    subprocess.run(["java", "-classpath", temp, "org.openhalcyon.replay.ReplayBundleTest", bundle, *native_caches], check=True)
