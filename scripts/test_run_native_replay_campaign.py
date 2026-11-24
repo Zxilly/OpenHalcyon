@@ -185,7 +185,7 @@ class CampaignTests(unittest.TestCase):
     def test_compacts_accepted_visual_evidence(self):
         device = self.output / "device"
         device.mkdir(parents=True)
-        for filename in ("first.png", "last.png", "settled.png", "recovery.png"):
+        for filename in ("first.png", "last.png", "settled.png", "recovery.png", "recovery.xml"):
             (device / filename).write_bytes(filename.encode())
         (device / "frames.jsonl").write_text(
             '{"scene":"hud","image":"first.png"}\n'
@@ -194,12 +194,14 @@ class CampaignTests(unittest.TestCase):
         campaign.keep_visual_evidence(self.output, {
             "playback_frames": "frames.jsonl",
             "restore": "recovery.png",
+            "restore_ui": "recovery.xml",
         })
         evidence = self.output / "evidence"
         self.assertEqual((evidence / "playback-first-hud.png").read_bytes(), b"first.png")
         self.assertEqual((evidence / "playback-last-hud.png").read_bytes(), b"last.png")
         self.assertEqual((evidence / "playback-settlement.png").read_bytes(), b"settled.png")
         self.assertEqual((evidence / "restore.png").read_bytes(), b"recovery.png")
+        self.assertEqual((evidence / "restore.xml").read_bytes(), b"recovery.xml")
         with self.assertRaisesRegex(ValueError, "outside the capture"):
             campaign.keep_visual_evidence(self.output, {"restore": "../evidence/restore.png"})
 

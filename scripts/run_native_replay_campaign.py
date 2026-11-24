@@ -114,6 +114,8 @@ def keep_visual_evidence(job_dir, result):
     keep(result.get("carrier_settlement"), "carrier-settlement.png")
     keep(result.get("native_chunk_access"), "native-chunk-access.png")
     keep(result.get("restore"), "restore.png")
+    keep(result.get("native_chunk_access_ui"), "native-chunk-access.xml")
+    keep(result.get("restore_ui"), "restore.xml")
 
 
 def run_job(args, job_dir, room, source, campaign, outcome, transition):
