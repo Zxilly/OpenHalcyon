@@ -65,8 +65,13 @@ The standalone picker displays chunk-open and access counts, the first
 observed chunk indices, and elapsed times. The original filenames contain
 verified imported bytes when the observer starts. A later observed change
 ends attribution. An absence of events leaves the playback source
-undetermined. Android playback with mapped filenames still requires
-device verification.
+undetermined.
+
+On the tested Android 147219 LAN package, the native Replay UI played the generated seat-zero
+Blitz sample `f4faff7c` through its 15–14 settlement at 3:11. The generated roster and six
+individual Blitz point totals matched the host report. Five heroes displayed more equipment
+icons than the host's typed terminal report. Other archives, game modes and client builds have
+no physical playback observation in this test.
 
 The picker lists the current alias and session-named manifests. Timestamps
 are only displayed. An alias is selectable when a verified named session

@@ -64,10 +64,12 @@ the client reads, with a private journal and byte-for-byte backups for restorati
 `stream_uuid` remains in the ZIP as provenance. The host's standalone `header.vgr`
 (`VGRH`) and JSON manifests are omitted. The final host `.vgr.partial` is a numbered chunk
 when its typed terminal pair is present. Each chunk preserves all recorded bytes and boundaries,
-including the server's synthetic seek keyframes. Native self-recorded chunks share the frame
-envelope, but the observed opening roster and game setup records differ. Compatibility with the
-mod's real playback remains a device observation and should be recorded against the exported
-match UUID, heroes and final score.
+including the server's synthetic seek keyframes. The modified Android 147219 LAN build played
+the generated Blitz sample `f4faff7c` through the native Replay UI. The HUD showed the generated
+six heroes, and the final screen matched the generated 15–14 score, 3:11 clock, and six individual
+Blitz point totals. Five heroes displayed more equipment icons than the host's typed terminal
+report. Scope this result to the observed seat-zero sample and client build. Keep the original
+chunks backed up until the mod reports restoration.
 
 ## Verify a normal replay recorded by the original client
 
