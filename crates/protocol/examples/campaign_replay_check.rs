@@ -1,3 +1,6 @@
+#[path = "support/continuous_inventory.rs"]
+mod continuous_inventory;
+
 use halcyon_protocol::ce::KnownQueue;
 use halcyon_protocol::{
     AttributeChange, ConsumeItemBody, DestroyEntityBody, EndMatchBody, EndMatchReason,
@@ -19,7 +22,7 @@ const HERO_COUNT: usize = 6;
 const BLUE_SCORE_KEY: u32 = 0x7c9d_df52;
 const RED_SCORE_KEY: u32 = 0xe674_f03d;
 
-#[derive(Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 struct TerminalHero {
     actor: u32,
     team: u8,
@@ -51,7 +54,7 @@ fn require(condition: bool, reason: &str) -> io::Result<()> {
     }
 }
 
-fn inspect(root: &Path) -> io::Result<ReplaySummary> {
+fn inspect(root: &Path, continuous: bool) -> io::Result<ReplaySummary> {
     let manifest: ReplayManifest = serde_json::from_reader(BufReader::new(fs::File::open(
         root.join("replay_manifest.json"),
     )?))?;
@@ -111,6 +114,7 @@ fn inspect(root: &Path) -> io::Result<ReplaySummary> {
     let mut previous_stats: Option<(f32, StatisticsWireBody)> = None;
     let mut team_points = [None, None];
     let mut all_spawned = BTreeMap::new();
+    let mut actors = BTreeMap::<u32, BTreeMap<u32, u32>>::new();
     for (index, chunk) in manifest.chunks.iter().enumerate() {
         let filename = format!("{:08}.vgr", chunk.index);
         require(
@@ -126,7 +130,9 @@ fn inspect(root: &Path) -> io::Result<ReplaySummary> {
         )?;
         let mut reader = ReplayReader::new(BufReader::new(file));
         let mut count = 0;
-        let mut actors = BTreeMap::<u32, BTreeMap<u32, u32>>::new();
+        if !continuous {
+            actors.clear();
+        }
         let mut points = BTreeMap::new();
         while let Some(record) = reader.next_record()? {
             require(
@@ -167,7 +173,10 @@ fn inspect(root: &Path) -> io::Result<ReplaySummary> {
                 Some(Opcode::ItemGrant) => {
                     let (item, _) = ItemGrantBody::read_with_padding(&message.body)?;
                     if let Some(known) = actors.get_mut(&item.actor) {
-                        known.insert(item.instance, item.item);
+                        require(
+                            known.insert(item.instance, item.item).is_none() || !continuous,
+                            "duplicate item instance in continuous replay",
+                        )?;
                     }
                 }
                 Some(Opcode::ConsumeItem) => {
@@ -317,14 +326,65 @@ fn inspect(root: &Path) -> io::Result<ReplaySummary> {
 
 fn main() -> io::Result<()> {
     let paths = env::args_os().skip(1).collect::<Vec<_>>();
+    if let [flag, source, destination, segment] = paths.as_slice()
+        && flag == "--continuous-output"
+    {
+        let source = Path::new(source);
+        let destination = Path::new(destination);
+        let original = inspect(source, false)?;
+        let segment = segment
+            .to_str()
+            .ok_or_else(|| io::Error::other("invalid stream name"))?;
+        require(
+            segment
+                .strip_prefix("seat-0-1-")
+                .is_some_and(|uuid| Uuid::parse_str(uuid).is_ok()),
+            "invalid stream name",
+        )?;
+        require(
+            !destination.exists(),
+            "choose a fresh projected room directory",
+        )?;
+        continuous_inventory::project(source, destination, segment)?;
+        let projected = inspect(destination, true)?;
+        require(
+            (
+                original.room,
+                original.queue,
+                original.generation,
+                original.first_tick,
+                original.chunks,
+                original.terminal_tick,
+                original.team_points,
+                original.winning_wire_team,
+                original.actors,
+            ) == (
+                projected.room,
+                projected.queue.clone(),
+                projected.generation,
+                projected.first_tick,
+                projected.chunks,
+                projected.terminal_tick,
+                projected.team_points,
+                projected.winning_wire_team,
+                projected.actors.clone(),
+            ),
+            "continuous replay changed authoritative terminal data",
+        )?;
+        return serde_json::to_writer_pretty(io::stdout(), &[projected]).map_err(io::Error::other);
+    }
+    let (continuous, paths) = match paths.split_first() {
+        Some((flag, rest)) if flag == "--continuous" => (true, rest),
+        _ => (false, paths.as_slice()),
+    };
     require(
         !paths.is_empty(),
-        "usage: campaign_replay_check <room-directory>...",
+        "usage: campaign_replay_check [--continuous] <room-directory>...",
     )?;
     let reports = paths
         .iter()
         .map(|path| {
-            inspect(Path::new(path)).map_err(|error| {
+            inspect(Path::new(path), continuous).map_err(|error| {
                 io::Error::other(format!("{}: {error}", Path::new(path).display()))
             })
         })

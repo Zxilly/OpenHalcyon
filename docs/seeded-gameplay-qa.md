@@ -52,24 +52,26 @@ The exported ZIP contains `replay.json` and ordered chunks named `0.vgr`, `1.vgr
 The JSON contains schema `version: 1`, canonical `match_uuid` and `stream_uuid`, `mode`, `seat`,
 `terminal_tick`, `team_points` in blue/red order, `winning_wire_team` (1 or 2), six `heroes`
 in manifest slot order (`hero`, `team` with blue/red as 0/1), and `chunks` with `index`, `name`,
-uncompressed `size` in bytes and SHA-256 for each member. Independent verification compares the
-ZIP entries, embedded manifest and every byte with the original typed-checked source. Hashes
-are integrity checks. Obtain bundles from a trusted local exporter.
+uncompressed `size` in bytes and SHA-256 for each member. Verification reruns the deterministic
+export from the typed host source and compares each ZIP member. Hashes are integrity checks.
+Obtain bundles from a trusted local exporter.
 
 The Android LAN client uses a session-named `replayManifest-<session_uuid>.txt` with a paired
 session and match UUID. In the tested session, the native Replay button read the live match's
 existing `<session_uuid>-<match_uuid>.<index>.vgr` files even after the selector text changed.
 The mod's compatibility path preserves that selector and stages verified chunks at the filenames
 the client reads, with a private journal and byte-for-byte backups for restoration. The host
-`stream_uuid` remains in the ZIP as provenance. The host's standalone `header.vgr`
-(`VGRH`) and JSON manifests are omitted. The final host `.vgr.partial` is a numbered chunk
-when its typed terminal pair is present. Each chunk preserves all recorded bytes and boundaries,
-including the server's synthetic seek keyframes. The modified Android 147219 LAN build played
-the generated Blitz sample `f4faff7c` through the native Replay UI. The HUD showed the generated
-six heroes, and the final screen matched the generated 15–14 score, 3:11 clock, and six individual
-Blitz point totals. Five heroes displayed more equipment icons than the host's typed terminal
-report. Scope this result to the observed seat-zero sample and client build. Keep the original
-chunks backed up until the mod reports restoration.
+`stream_uuid` remains in the ZIP as provenance. The host's standalone `header.vgr` (`VGRH`) and
+JSON manifests are omitted. The final host `.vgr.partial` is exported as a numbered chunk when its
+typed terminal pair is present.
+
+The modified Android 147219 LAN build played the generated seat-zero Blitz sample `f4faff7c`
+through its 15–14 settlement at 3:11, with all six heroes and their Blitz points matching the host.
+Five heroes displayed extra equipment icons in the initial export. The continuous export preserves
+chunk boundaries and all non-inventory frame bytes and timestamps, omits repeated grants for an
+already held item instance, and reconciles inventory to the validated checkpoint before settlement.
+Use the continuous export for sequential playback. The original host archive retains its seek
+checkpoints. Keep the original client files backed up until the mod reports restoration.
 
 ## Verify a normal replay recorded by the original client
 

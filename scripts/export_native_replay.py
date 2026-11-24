@@ -9,7 +9,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from uuid import UUID
-from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile
+from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile, ZipInfo
 
 MANIFEST = "replay_manifest.json"
 BUNDLE_MANIFEST = "replay.json"
@@ -83,7 +83,7 @@ def capture(room):
 
 def validated_source(room, toolchain):
     room_id, stream_id, segment_name, manifest, header, payloads = capture(room)
-    # Run the typed check on the same immutable bytes that will be archived.
+    # Validate the immutable source and emit a separately validated native view.
     with TemporaryDirectory(prefix="oh-native-replay-") as temporary:
         staged_room = Path(temporary) / room_id
         staged_segment = staged_room / segment_name
@@ -94,9 +94,12 @@ def validated_source(room, toolchain):
         for name, data in payloads.items():
             (staged_segment / name).write_bytes(data)
         repository = Path(__file__).resolve().parents[1]
+        continuous_room = Path(temporary) / "continuous" / room_id
         command = ["cargo", "+" + toolchain, "run", "--quiet", "--locked", "-p", "halcyon-protocol",
-                   "--example", "campaign_replay_check", "--", str(staged_room)]
+                   "--example", "campaign_replay_check", "--", "--continuous-output",
+                   str(staged_room), str(continuous_room), segment_name]
         (checked,) = json.loads(subprocess.check_output(command, cwd=repository, text=True))
+        _, _, _, _, _, payloads = capture(continuous_room)
     require(checked["generation"] == 1 and checked["first_tick"] == 0,
             "expected a complete initial seat-zero stream")
     heroes = [{"hero": row["hero"], "team": row["team"] - 1} for row in checked["actors"]]
@@ -127,7 +130,7 @@ def check_bundle(path, metadata, payloads):
         require(json.loads(archive.read(BUNDLE_MANIFEST)) == metadata,
                 "ZIP manifest differs from typed source evidence")
         for name, data in payloads.items():
-            require(archive.read(name) == data, f"ZIP chunk bytes differ from source: {name}")
+            require(archive.read(name) == data, f"ZIP chunk bytes differ from validated native export: {name}")
 
 
 def main():
@@ -143,9 +146,9 @@ def main():
         if args.operation == "export":
             with args.bundle.open("xb") as destination:
                 with ZipFile(destination, "w", ZIP_DEFLATED) as archive:
-                    archive.writestr(BUNDLE_MANIFEST, json.dumps(metadata, indent=2) + "\n")
+                    archive.writestr(ZipInfo(BUNDLE_MANIFEST), json.dumps(metadata, indent=2) + "\n", ZIP_DEFLATED)
                     for name, data in payloads.items():
-                        archive.writestr(name, data)
+                        archive.writestr(ZipInfo(name), data, ZIP_DEFLATED)
         check_bundle(args.bundle, metadata, payloads)
     except (OSError, ValueError, TypeError, KeyError, BadZipFile, subprocess.CalledProcessError) as error:
         parser.exit(1, f"replay {args.operation} failed: {error}\n")
