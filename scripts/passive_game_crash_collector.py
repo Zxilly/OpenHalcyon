@@ -645,7 +645,7 @@ def main():
                 folder.mkdir(exist_ok=True)
                 merge_lines(folder / "matched-native.log", evidence)
             if selected:
-                (OUT / (safe_name(row) + "-existing.log")).write_text("\n".join(selected)+"\n", encoding="utf-8")
+                merge_lines(OUT / (safe_name(row) + "-existing.log"), selected)
             print("EXISTING", row["pid"], "matched_lines", len(selected), flush=True)
         del old
 
