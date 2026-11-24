@@ -99,6 +99,14 @@ class CampaignTests(unittest.TestCase):
         record = campaign.read(self.output / "progress.json")["jobs"][ROOM_A]
         self.assertEqual(record["status"], "accepted")
 
+    def test_explicit_room_in_fresh_regression_root(self):
+        self.args.room = ROOM_B
+        self.args.limit = None
+        with patch.object(campaign, "run_job", side_effect=self.finish) as run_job:
+            self.assertEqual(campaign.run(self.args), 1)
+            self.assertEqual(run_job.call_args.args[2], ROOM_B)
+        self.assertNotIn(ROOM_A, campaign.read(self.output / "progress.json")["jobs"])
+
     def test_unclean_restart_pauses_before_device(self):
         self.output.mkdir()
         campaign.save(self.output / "progress.json",

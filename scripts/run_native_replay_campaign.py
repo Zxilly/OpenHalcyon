@@ -133,6 +133,8 @@ def run_job(args, job_dir, room, source, campaign, outcome, transition):
     save(typed_path, terminal)
     with bundle_path.open("rb") as archive:
         bundle_sha256 = hashlib.file_digest(archive, "sha256").hexdigest()
+    if getattr(args, "different_from", None) == bundle_sha256:
+        raise ValueError("regression bundle is unchanged from the known failing archive")
     job = job_dir / "job.json"
     save(job, {
         "version": 1, "room": room, "seed": campaign["seed"], "world_seed": outcome["world_seed"],
@@ -380,6 +382,11 @@ def run(args):
             raise ValueError("no matching failed job to acknowledge")
 
         excluded = set(getattr(args, "exclude_room", None) or ())
+        selected_room = getattr(args, "room", None)
+
+        def eligible(row):
+            return row[0] not in jobs and row[0] not in excluded and (
+                selected_room is None or row[0] == selected_room)
         completed = 0
         adopt = getattr(args, "adopt_job", None)
         if adopt is not None:
@@ -399,10 +406,9 @@ def run(args):
             if (root / "pause-requested").is_file():
                 return completed
             retire_generated(root, jobs, excluded)
-            available = ready or next((row for row in corpus(args.corpus, args.seed)
-                                       if row[0] not in jobs and row[0] not in excluded), None)
+            available = ready or next(filter(eligible, corpus(args.corpus, args.seed)), None)
             if available is None:
-                available = next((row for row in corpus(generated_roots(root), None) if row[0] not in jobs and row[0] not in excluded), None)
+                available = next(filter(eligible, corpus(generated_roots(root), None)), None)
             if available is None and getattr(args, "produce_from", None) is not None:
                 produce(args, root, state, state_path)
                 continue
@@ -445,6 +451,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--corpus", type=lambda path: Path(path).resolve(), action="append", required=True)
     parser.add_argument("--seed", type=int, action="append")
+    parser.add_argument("--room", type=lambda value: str(UUID(value)),
+                        help="run only an explicitly selected ordinary source room")
+    parser.add_argument("--different-from", type=str.lower, metavar="PRIOR_BUNDLE_SHA256",
+                        help="require a byte-distinct regenerated bundle before dispatch")
     parser.add_argument("--exclude-room", type=lambda value: str(UUID(value)), action="append",
                         help="skip a room independently witnessed outside this output root")
     parser.add_argument("--output", type=Path, required=True)
@@ -475,6 +485,10 @@ def main():
               args.producer_timeout, args.producer_mib]
     if any(value <= 0 for value in values) or (args.limit is not None and args.limit <= 0):
         parser.error("limits and timeouts must be positive")
+    if args.room is not None and (args.follow or args.produce_from is not None or args.adopt_job is not None):
+        parser.error("an explicit room requires a finite fresh attempt without a producer")
+    if args.different_from is not None and (args.room is None or not re.fullmatch(r"[0-9a-f]{64}", args.different_from)):
+        parser.error("--different-from requires --room and a 64-digit previous bundle SHA-256")
     if args.produce_from is not None and not 0 <= args.produce_from <= 2**64 - 1:
         parser.error("producer seed must fit in an unsigned 64-bit integer")
     failed_trial = False

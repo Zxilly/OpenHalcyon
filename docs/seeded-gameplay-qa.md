@@ -337,3 +337,10 @@ other cache files, other device downloads and earlier failed jobs stay in place.
 The host accounts for uniquely named runner artifacts in the shared controller
 directory when reserving room for another run. If cleanup cannot be verified,
 the campaign stops and keeps the completed job's evidence.
+
+To validate a corrected exporter on a specific previously failed ordinary
+room, use a fresh output root with `--room <UUID> --different-from <prior SHA-256>`.
+The host regenerates and independently verifies the replay from the original
+authoritative corpus. An unchanged bundle stops before any device command.
+The previous failure's immutable receipts and queue history stay in their
+separate output directory.
