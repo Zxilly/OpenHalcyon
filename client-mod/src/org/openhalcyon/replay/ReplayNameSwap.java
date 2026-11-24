@@ -4,7 +4,9 @@ import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.*;
+import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
+import java.util.zip.ZipOutputStream;
 
 final class ReplayNameSwap {
     private static final String JOURNAL = "openhalcyon-original-name-transaction";
@@ -77,7 +79,7 @@ final class ReplayNameSwap {
                 if (index < targetCount) {
                     ReplayBundle.Chunk chunk = bundle.chunks.get(index);
                     try (InputStream input = archive.getInputStream(archive.getEntry(chunk.name))) {
-                        replace(input, path, chunk.size, chunk.sha);
+                        replace(input, path, chunk.size, chunk.sha, at(state.original, index));
                     }
                 } else {
                     ReplayBundle.require(path.delete(), "Could not hide an original surplus chunk.");
@@ -96,31 +98,34 @@ final class ReplayNameSwap {
 
     boolean restore() throws Exception {
         State state = load();
-        assertSelector(state);
+        boolean preserveBackup = !selectorMatches(state);
         verifyInventory(state, true);
         for (int index = 0; index < state.width(); index++) {
-            assertSelector(state);
+            preserveBackup |= !selectorMatches(state);
             File path = nativeChunk(state, index);
             String original = at(state.original, index);
             String current = digest(path);
             if (Objects.equals(current, original)) continue;
-            ReplayBundle.require(Objects.equals(current, at(state.mounted, index)),
-                    "A native recording changed. Its files and the original backup were kept.");
+            requireRecoverable(current, original, at(state.mounted, index));
             if (original == null) {
                 ReplayBundle.require(path.delete(), "Could not remove an imported surplus chunk.");
             } else {
                 File backup = backupChunk(state, index);
                 try (InputStream input = new FileInputStream(backup)) {
-                    replace(input, path, backup.length(), original);
+                    replace(input, path, backup.length(), original, current);
                 }
             }
         }
         verifyInventory(state, false);
+        preserveBackup |= !selectorMatches(state);
         try {
             sync.sync(cache);
         } catch (DirectorySyncUnavailable ignored) {
-            // External cache may not support directory fsync. Keep both the private original
-            // bytes and their recovery index without blocking subsequent replay use.
+            preserveBackup = true;
+        }
+        if (preserveBackup) {
+            // Retain the original bytes and index when external storage cannot confirm durability
+            // or the game moved on to another selection.
             File backup = new File(files, state.backupName);
             rename.replace(journal, new File(backup, "recovery-record"));
             sync.sync(backup);
@@ -133,8 +138,33 @@ final class ReplayNameSwap {
         return true;
     }
 
+    void exportOriginal(OutputStream destination) throws Exception {
+        State state = load();
+        verifyBackup(state);
+        try (ZipOutputStream zip = new ZipOutputStream(destination)) {
+            zip.putNextEntry(new ZipEntry(state.selector));
+            zip.write(state.selectorBytes);
+            zip.closeEntry();
+            for (int index = 0; index < state.original.length; index++) {
+                File backup = backupChunk(state, index);
+                zip.putNextEntry(new ZipEntry(state.pair + "." + index + ".vgr"));
+                try (InputStream input = new FileInputStream(backup)) {
+                    ReplayBundle.copyBounded(input, zip, backup.length());
+                }
+                zip.closeEntry();
+            }
+        }
+    }
+
+    private void verifyBackup(State state) throws Exception {
+        for (int index = 0; index < state.original.length; index++) {
+            ReplayBundle.require(state.original[index].equals(digest(backupChunk(state, index))),
+                    "Original backup verification failed.");
+        }
+    }
+
     private void verifyInventory(State state, boolean allowMounted) throws Exception {
-        assertSelector(state);
+        requireCache();
         String[] names = cache.list((directory, name) -> name.startsWith(state.pair + ".") && name.endsWith(".vgr"));
         ReplayBundle.require(names != null, "The game cache is unavailable.");
         for (String name : names) {
@@ -142,27 +172,44 @@ final class ReplayNameSwap {
             ReplayBundle.require(index.matches("0|[1-9][0-9]{0,2}") && Integer.parseInt(index) < state.width(),
                     "The game added replay chunks. Its files and the original backup were kept.");
         }
+        verifyBackup(state);
         for (int index = 0; index < state.width(); index++) {
             String original = at(state.original, index);
-            if (original != null) {
-                ReplayBundle.require(original.equals(digest(backupChunk(state, index))), "Original backup verification failed.");
-            }
             String current = digest(nativeChunk(state, index));
-            ReplayBundle.require(Objects.equals(current, original) || (allowMounted && Objects.equals(current, at(state.mounted, index))),
-                    "A native recording changed. Its files and the original backup were kept.");
+            if (allowMounted) requireRecoverable(current, original, at(state.mounted, index));
+            else ReplayBundle.require(Objects.equals(current, original), "Replay inventory verification failed.");
         }
     }
 
+    private void requireCache() throws IOException {
+        ReplayBundle.require(cache != null && cache.isDirectory(),
+                "The game cache is unavailable. The original backup was kept.");
+    }
+
     private void assertSelector(State state) throws IOException {
-        ReplayBundle.require(cache != null && cache.isDirectory(), "The game cache is unavailable. The original backup was kept.");
+        ReplayBundle.require(selectorMatches(state),
+                "The game changed its recording selection. The original backup was kept.");
+    }
+
+    private boolean selectorMatches(State state) throws IOException {
+        requireCache();
         File selector = new File(cache, state.selector);
-        ReplayBundle.require(selector.isFile(), "The game changed its recording selection. The original backup was kept.");
+        if (!selector.isFile() || selector.length() != state.selectorBytes.length) return false;
         try (InputStream input = new FileInputStream(selector)) {
-            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-            ReplayBundle.copyBounded(input, bytes, 512);
-            ReplayBundle.require(Arrays.equals(state.selectorBytes, bytes.toByteArray()),
-                    "The game changed its recording selection. The original backup was kept.");
+            for (byte expected : state.selectorBytes) {
+                if (input.read() != (expected & 0xff)) return false;
+            }
+            return input.read() == -1;
+        } catch (FileNotFoundException gone) {
+            if (!selector.exists()) return false;
+            throw gone;
         }
+    }
+
+    private static void requireRecoverable(String current, String original, String mounted) throws IOException {
+        ReplayBundle.require(current == null || current.equals(original) || current.equals(mounted),
+                "The game wrote different replay data. The originals are still backed up. "
+                        + "Use Save original backup in OpenHalcyon Replay.");
     }
 
     private int originalChunkCount(String pair) throws IOException {
@@ -186,11 +233,13 @@ final class ReplayNameSwap {
         new File(files, state.backupName).delete();
     }
 
-    private void replace(InputStream input, File path, long size, String expected) throws Exception {
+    private void replace(InputStream input, File path, long size, String expected, String previous) throws Exception {
         File temp = File.createTempFile("oh-replay-transfer-", ".tmp", cache);
         try {
             write(input, temp, size);
             ReplayBundle.require(temp.length() == size && expected.equals(digest(temp)), "Replay chunk did not match its hash.");
+            ReplayBundle.require(Objects.equals(previous, digest(path)),
+                    "Replay data changed during recovery. The original backup was kept.");
             rename.replace(temp, path);
         } finally {
             temp.delete();

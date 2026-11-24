@@ -64,13 +64,41 @@ public final class ReplayNameSwapTest {
                 check(swap.active() && Arrays.equals(Files.readAllBytes(changed), foreign)
                         && Arrays.equals(Files.readAllBytes(cache.resolve(chunk(0))), imports.get(0)),
                         "conflicting recording and other files preserved");
-                Files.write(changed, imports.get(1));
+                ByteArrayOutputStream saved = new ByteArrayOutputStream();
+                swap.exportOriginal(saved);
+                try (java.util.zip.ZipInputStream zip = new java.util.zip.ZipInputStream(
+                        new ByteArrayInputStream(saved.toByteArray()))) {
+                    check(zip.getNextEntry().getName().equals(SELECTOR) && Arrays.equals(zip.readAllBytes(), TEXT),
+                            "saved exact selector");
+                    for (int index = 0; index < original.size(); index++) {
+                        check(zip.getNextEntry().getName().equals(chunk(index)) &&
+                                Arrays.equals(zip.readAllBytes(), original.get(index)), "saved exact original chunk");
+                    }
+                    check(zip.getNextEntry() == null && swap.active(), "export preserves the conflict journal");
+                }
+                Files.delete(changed);
+                check(swap.restore(), "missing original chunk can be restored");
+                verify(cache, original);
+            });
+            cases(archive, bundle, imports, 3, (cache, files, original, row) -> {
+                ReplayNameSwap swap = transaction(cache, files, MOVE);
+                swap.mount(archive, bundle, row);
+                Files.delete(cache.resolve(chunk(0)));
                 Files.writeString(cache.resolve(SELECTOR), "newer selector");
-                expectError(() -> swap.restore());
-                check(swap.active() && Files.readString(cache.resolve(SELECTOR)).equals("newer selector"),
-                        "newer selection preserved");
+                check(!swap.restore() && !swap.active() && Files.readString(cache.resolve(SELECTOR)).equals("newer selector"),
+                        "old pair restored while newer selector and private backup are preserved");
+                check(Arrays.equals(Files.readAllBytes(cache.resolve(chunk(0))), original.get(0)), "restored missing old chunk");
                 Files.write(cache.resolve(SELECTOR), TEXT);
-                swap.restore();
+                verify(cache, original);
+            });
+            cases(archive, bundle, imports, 3, (cache, files, original, row) -> {
+                ReplayNameSwap swap = transaction(cache, files, MOVE);
+                swap.mount(archive, bundle, row);
+                Files.delete(cache.resolve(chunk(0)));
+                Files.delete(cache.resolve(SELECTOR));
+                check(!swap.restore() && !swap.active() && !Files.exists(cache.resolve(SELECTOR)),
+                        "old pair restored without resurrecting a missing selector");
+                Files.write(cache.resolve(SELECTOR), TEXT);
                 verify(cache, original);
             });
             cases(archive, bundle, imports, 3, (cache, files, original, row) -> {

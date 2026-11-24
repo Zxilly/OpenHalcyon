@@ -173,11 +173,11 @@ public final class GameReplayOverlay {
                     PendingReplay.IO.execute(() -> {
                         try {
                             ReplayReadObservation.stop();
-                            boolean flushed = swap.restore();
+                            boolean backupReleased = swap.restore();
                             game.runOnUiThread(() -> {
                                 refresh(game);
-                                if (!flushed && visible(game)) message(game, "Original replay restored",
-                                        "Android could not flush the cache directory. The private backup was kept.");
+                                if (!backupReleased && visible(game)) message(game, "Original replay restored",
+                                        "The original recording was restored and its private backup was kept.");
                             });
                         } catch (Exception failure) {
                             game.runOnUiThread(() -> {

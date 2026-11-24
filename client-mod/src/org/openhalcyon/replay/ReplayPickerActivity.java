@@ -9,13 +9,16 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import java.io.InputStream;
+import java.io.OutputStream;
 
 public final class ReplayPickerActivity extends Activity {
     private static final int DOCUMENT_REQUEST = 742;
+    private static final int BACKUP_REQUEST = 743;
     private TextView status;
     private Button choose;
     private Button cancel;
     private Button restore;
+    private Button saveBackup;
     private ReplaySelection selection;
     private ReplayNameSwap swap;
     private PendingReplay pending;
@@ -54,13 +57,24 @@ public final class ReplayPickerActivity extends Activity {
             ReplayReadObservation.stop();
             if (swap.active()) {
                 return swap.restore() ? "Original recording restored."
-                        : "Original recording restored. The private backup was kept because the cache directory could not be flushed.";
+                        : "Original recording restored. The private backup was also kept.";
             }
             ReplaySelection.RestoreOutcome outcome = selection.restore();
             if (outcome == ReplaySelection.RestoreOutcome.RESTORED) return "Original recording restored.";
             if (outcome == ReplaySelection.RestoreOutcome.GAME_SELECTION_CHANGED) return "The game’s later selection was kept.";
             return "The original recording is no longer in the cache. Saved selection cleared.";
         })).show());
+        saveBackup = button(panel, "Save original backup", view -> {
+            Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("application/zip");
+            intent.putExtra(Intent.EXTRA_TITLE, "original-game-replay-backup.zip");
+            try {
+                startActivityForResult(intent, BACKUP_REQUEST);
+            } catch (android.content.ActivityNotFoundException exception) {
+                refresh("No document picker is available.");
+            }
+        });
         button(panel, "Back", view -> finish());
         ScrollView scroll = new ScrollView(this);
         scroll.addView(panel);
@@ -96,9 +110,18 @@ public final class ReplayPickerActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if (request == DOCUMENT_REQUEST && result == RESULT_OK && data != null
-                && data.getData() != null && "content".equals(data.getData().getScheme())) {
-            Uri uri = data.getData();
+        if (result != RESULT_OK || data == null || data.getData() == null
+                || !"content".equals(data.getData().getScheme())) return;
+        Uri uri = data.getData();
+        if (request == BACKUP_REQUEST) {
+            runAction(() -> {
+                try (OutputStream destination = getContentResolver().openOutputStream(uri, "w")) {
+                    if (destination == null) throw new java.io.IOException("Could not open the backup destination.");
+                    swap.exportOriginal(destination);
+                    return "Original replay backup ZIP saved. The recovery record remains active.";
+                }
+            });
+        } else if (request == DOCUMENT_REQUEST) {
             runAction(() -> {
                 try (InputStream source = getContentResolver().openInputStream(uri)) {
                     ReplayBundle bundle = pending.stage(source);
@@ -140,5 +163,6 @@ public final class ReplayPickerActivity extends Activity {
         choose.setEnabled(!busy && !mounted);
         cancel.setEnabled(!busy && staged);
         restore.setEnabled(!busy && mounted);
+        saveBackup.setEnabled(!busy && swap.active());
     }
 }

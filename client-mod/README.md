@@ -54,12 +54,16 @@ untouched. The recovery journal covers old and imported chunk counts.
 Tap the game's **Replay** button. When finished, close Replay and tap
 **恢复原录像** in game or **Restore original recording** in the standalone
 picker. On a new game process the picker also attempts recovery when the
-game first resumes. If another game changes the selector or any mapped file,
-the tool stops and retains both the changed game files and the private
-backup. This requires operator review; it never overwrites the conflict. Restoration
-attempts to flush the cache directory before discarding recovery data. If
-Android does not support that operation, the verified original and recovery
-index stay in app-private storage.
+game first resumes. Recovery verifies the saved original and restores missing
+or known imported chunks under the original session and match filenames.
+If the native selector has changed or disappeared, recovery leaves it as it
+is and retains the private original and recovery index. If the game writes
+different data under one of those chunk names, recovery keeps the new data
+and the active recovery record. Use **Save original backup** in the standalone
+picker to save a verified ZIP of the original selector and chunks for manual
+review. That export leaves the pending recovery record in place. If Android
+cannot flush the cache directory after a successful restore, the private
+original and recovery index are also retained.
 
 The standalone picker displays chunk-open and access counts, the first
 observed chunk indices, and elapsed times. The original filenames contain
