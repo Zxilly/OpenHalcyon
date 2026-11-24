@@ -329,6 +329,16 @@ campaign output root to pause at the next job boundary. A pause preserves
 the current capture and never interrupts a native match or replay. Clear the
 request before restarting from the same output root.
 
+An older runner may stop on a visible Blitz draft because its Start Game button
+pulses. The current runner checks the button text, checkmark and border at the
+observed screen inset. If that specific older draft check failed and the same
+room is still waiting on the draft screen, the operator can put the same job
+in a fresh output directory and use
+`native_replay_runner.py --job <new-job.json> --resume-draft <old-device-result.json>`.
+The archive hash, already staged copy, only active carrier, and unchanged game
+PID must agree. This option does not queue another match. Run the independent
+acceptor with the new job and retain the prior failure receipt.
+
 After independent acceptance, the runner retires only audited mailbox replies,
 screenshots and frame-copy directories named by that job's controller replies.
 It also asks the lock-owning controller to remove that job's own staged copy
