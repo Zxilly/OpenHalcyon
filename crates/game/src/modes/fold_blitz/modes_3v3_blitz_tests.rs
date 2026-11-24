@@ -2297,6 +2297,7 @@ async fn rona_bloodrage_is_replicated_once_and_restored_by_reconnect() {
     assert!(cast_updates.iter().all(|row| row.set_mode == 0));
     assert!(room.world.kit_resource(source) > 0.0);
     assert!(room.world.rona_whirlwind_active(source));
+    while spectator_rx.try_recv().is_ok() {}
 
     room.detach(0, 0, generation);
     let (tx, mut rx) = mpsc::channel(128);
@@ -2316,14 +2317,55 @@ async fn rona_bloodrage_is_replicated_once_and_restored_by_reconnect() {
             })
             .collect::<Vec<_>>()
     };
-    assert_eq!(restored(&reconnect), [(whirlwind, -1.0), (fortified, -1.0)]);
-    assert!(
-        reconnect
+    let assert_active = |batch: &[Message]| {
+        let spawn = batch
             .iter()
-            .filter_map(Message::buff_stack)
-            .any(|stack| {
-                stack.target == wire_source && stack.instance == fortified && stack.count == 2
+            .position(|message| {
+                message.is(crate::Opcode::HeroSpawn)
+                    && HeroSpawnBody::read_unpadded_or_padded(&message.body)
+                        .is_ok_and(|body| body.actor == wire_source)
             })
+            .expect("Rona must be declared before her buffs");
+        assert!(restored(&batch[..spawn]).is_empty());
+        assert_eq!(restored(batch), [(whirlwind, -1.0), (fortified, -1.0)]);
+        assert_eq!(
+            batch
+                .iter()
+                .filter_map(Message::buff_stack)
+                .filter(|stack| {
+                    stack.target == wire_source && stack.instance == fortified && stack.count == 2
+                })
+                .count(),
+            1
+        );
+    };
+    assert_active(&reconnect);
+    assert_active(&room.spawn_view(None));
+    let visibility = room.world.entities.visibility_state(0);
+    let team = room.world.entities[0].team;
+    room.world.entities.set_visibility_state(
+        0,
+        halcyon_sim::ActorVisibilityState {
+            stealthed: true,
+            attack_revealed_mask: 0,
+            ..visibility
+        },
+    );
+    assert!(!room.world.visible_index(1 - team, 0));
+    assert!(restored(&room.spawn_view(Some(1 - team))).is_empty());
+    assert_active(&room.spawn_view(Some(team)));
+    room.world.entities.set_visibility_state(0, visibility);
+    let repeated = room
+        .receive(
+            0,
+            0,
+            Message::known(crate::Opcode::RequestSceneSnapshot, [0; 6]),
+        )
+        .unwrap();
+    assert!(restored(&repeated).is_empty());
+    assert!(
+        std::iter::from_fn(|| spectator_rx.try_recv().ok())
+            .all(|batch| restored(&batch).is_empty())
     );
 
     let mut cancelled = room
