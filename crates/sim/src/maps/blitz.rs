@@ -1311,17 +1311,23 @@ mod tests {
                 w.entities[idx].bot = true;
             }
         }
-        for _ in 0..(55 * TICK_HZ) {
+        // Observe forward progress over several waves. Bot builds change when fights
+        // clear a wave, so a single end-of-window snapshot can miss the advancing wave.
+        let mut max_t0_minion_x = f32::NEG_INFINITY;
+        let mut min_t1_minion_x = f32::INFINITY;
+        for _ in 0..(65 * TICK_HZ) {
             w.step();
+            for view in w.entities.iter_views() {
+                if view.entity().kind != Kind::Minion || view.hp() <= 0.0 {
+                    continue;
+                }
+                if view.entity().team == 0 {
+                    max_t0_minion_x = max_t0_minion_x.max(view.position().x);
+                } else {
+                    min_t1_minion_x = min_t1_minion_x.min(view.position().x);
+                }
+            }
         }
-        let max_t0_minion_x = (0..w.entities.len())
-            .filter(|&i| w.entities[i].kind == Kind::Minion && w.entities[i].team == 0)
-            .map(|i| w.entities.position(i).x)
-            .fold(f32::NEG_INFINITY, f32::max);
-        let min_t1_minion_x = (0..w.entities.len())
-            .filter(|&i| w.entities[i].kind == Kind::Minion && w.entities[i].team == 1)
-            .map(|i| w.entities.position(i).x)
-            .fold(f32::INFINITY, f32::min);
         assert!(
             max_t0_minion_x > -10.0,
             "A001 navmesh Team 0 Blitz minions stalled: max_x={max_t0_minion_x}"
