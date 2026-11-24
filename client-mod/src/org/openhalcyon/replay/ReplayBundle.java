@@ -18,12 +18,12 @@ final class ReplayBundle {
     private static final int TEAM_ONE_SCORE = 0x7c9ddf52;
     private static final int TEAM_TWO_SCORE = 0xe674f03d;
     private static final int OWNER_ACTOR = 1500;
-    final String stem;
+    final String matchUuid;
     final int terminalTick;
     final List<Chunk> chunks;
 
-    private ReplayBundle(String stem, int terminalTick, List<Chunk> chunks) {
-        this.stem = stem;
+    private ReplayBundle(String matchUuid, int terminalTick, List<Chunk> chunks) {
+        this.matchUuid = matchUuid;
         this.terminalTick = terminalTick;
         this.chunks = chunks;
     }
@@ -114,7 +114,7 @@ final class ReplayBundle {
         int winningPoints = score.getInt(audit.winner - 1);
         int otherPoints = score.getInt(2 - audit.winner);
         require(winningPoints > otherPoints, "Replay winner and score disagree.");
-        return new ReplayBundle(match + "-" + stream, terminal, parsed);
+        return new ReplayBundle(match, terminal, parsed);
     }
 
     private static final class FrameAudit {

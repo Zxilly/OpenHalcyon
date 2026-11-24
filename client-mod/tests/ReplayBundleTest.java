@@ -46,14 +46,15 @@ public final class ReplayBundleTest {
             }
             Files.write(nativeChunk, nativeBytes);
             String initial = nativeStem + "\r\n";
+            String importedPair = "11111111-1111-1111-1111-111111111111-" + bundle.matchUuid;
             Files.writeString(selector, initial);
             ReplaySelection.AtomicMove rename = (source, destination) -> Files.move(
                     source.toPath(), destination.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING,
                     java.nio.file.StandardCopyOption.ATOMIC_MOVE);
-            String sessionSelectorName = "replayManifest-22222222-2222-2222-2222-222222222222.txt";
+            String sessionSelectorName = "replayManifest-11111111-1111-1111-1111-111111111111.txt";
             java.nio.file.Path sessionSelector = cache.resolve(sessionSelectorName);
             Files.writeString(sessionSelector, initial);
-            Files.writeString(cache.resolve("replayManifest-66666666-6666-6666-6666-666666666666.txt"), initial);
+            Files.writeString(cache.resolve("replayManifest-22222222-2222-2222-2222-222222222222.txt"), initial);
             Files.writeString(cache.resolve("replayManifest-99999999-9999-9999-9999-999999999999.txt"), "unknown layout");
             ReplaySelection blocked = new ReplaySelection(cache.toFile(), internal.toFile(), false, rename);
             ReplaySelection.Discovery discovery = blocked.discover();
@@ -69,7 +70,7 @@ public final class ReplayBundleTest {
             ReplaySelection confirmed = new ReplaySelection(cache.toFile(), internal.toFile(), true, rename);
             check(current.pair.equals(nativeStem));
             try {
-                Files.writeString(sessionSelector, bundle.stem);
+                Files.writeString(sessionSelector, importedPair);
                 confirmed.select(archive, bundle, current);
                 throw new AssertionError("Select must bind the original room shown for confirmation");
             } catch (IOException expected) {
@@ -77,20 +78,27 @@ public final class ReplayBundleTest {
             }
             Files.writeString(sessionSelector, initial);
             confirmed.select(archive, bundle, current);
-            check(confirmed.hasSelection() && Files.readString(sessionSelector).equals(bundle.stem + "\r\n"));
+            check(confirmed.hasSelection() && Files.readString(sessionSelector).equals(importedPair + "\r\n"));
             check(Files.readString(selector).equals(initial));
             check(Arrays.equals(nativeBytes, Files.readAllBytes(nativeChunk)));
             for (ReplayBundle.Chunk chunk : bundle.chunks) {
                 try (InputStream input = archive.getInputStream(archive.getEntry(chunk.name))) {
-                    check(Arrays.equals(input.readAllBytes(), Files.readAllBytes(cache.resolve(bundle.stem + "." + chunk.name))));
+                    check(Arrays.equals(input.readAllBytes(), Files.readAllBytes(cache.resolve(importedPair + "." + chunk.name))));
                 }
             }
             check(confirmed.restore() == ReplaySelection.RestoreOutcome.RESTORED);
             check(!confirmed.hasSelection() && Files.readString(sessionSelector).equals(initial));
             confirmed.select(archive, bundle, current);
             check(confirmed.restore() == ReplaySelection.RestoreOutcome.RESTORED);
+            ReplaySelection.NativeRecording alias = confirmed.discover().recordings.stream()
+                    .filter(recording -> recording.selector.equals("replayManifest.txt")).findFirst().orElseThrow();
+            confirmed.select(archive, bundle, alias);
+            check(Files.readString(selector).equals(importedPair + "\r\n"));
+            check(Files.readString(sessionSelector).equals(initial));
+            check(confirmed.restore() == ReplaySelection.RestoreOutcome.RESTORED);
+            check(Files.readString(selector).equals(initial));
 
-            java.nio.file.Path collision = cache.resolve(bundle.stem + ".0.vgr");
+            java.nio.file.Path collision = cache.resolve(importedPair + ".0.vgr");
             byte[] fullChunk = Files.readAllBytes(collision);
             Files.write(collision, new byte[1]);
             try {
@@ -109,7 +117,7 @@ public final class ReplayBundleTest {
 
             Files.writeString(sessionSelector, initial);
             for (ReplayBundle.Chunk chunk : bundle.chunks) {
-                Files.delete(cache.resolve(bundle.stem + "." + chunk.name));
+                Files.delete(cache.resolve(importedPair + "." + chunk.name));
             }
             ReplaySelection interrupted = new ReplaySelection(cache.toFile(), internal.toFile(), true, (source, destination) -> {
                 if (destination.getName().endsWith(".1.vgr")) throw new IOException("Interrupted during staging");
@@ -121,7 +129,7 @@ public final class ReplayBundleTest {
             } catch (IOException expected) {
                 check(!interrupted.hasSelection() && Files.readString(sessionSelector).equals(initial));
                 check(Arrays.equals(Files.readAllBytes(collision), fullChunk));
-                check(!Files.exists(cache.resolve(bundle.stem + ".1.vgr")));
+                check(!Files.exists(cache.resolve(importedPair + ".1.vgr")));
             }
             confirmed.select(archive, bundle, current);
             Files.delete(sessionSelector);
@@ -132,7 +140,7 @@ public final class ReplayBundleTest {
             confirmed.select(archive, bundle, current);
             Files.delete(nativeChunk);
             check(confirmed.restore() == ReplaySelection.RestoreOutcome.RECORDING_RECLAIMED);
-            check(!confirmed.hasSelection() && Files.readString(sessionSelector).equals(bundle.stem + "\r\n"));
+            check(!confirmed.hasSelection() && Files.readString(sessionSelector).equals(importedPair + "\r\n"));
         } finally {
             try (java.util.stream.Stream<java.nio.file.Path> paths = Files.walk(root)) {
                 for (java.nio.file.Path path : paths.sorted(Comparator.reverseOrder()).toArray(java.nio.file.Path[]::new)) {

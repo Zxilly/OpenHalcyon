@@ -46,6 +46,10 @@ final class ReplaySelection {
             this.lastModified = lastModified;
         }
 
+        String session() {
+            return pair.substring(0, 36);
+        }
+
         String label() {
             String identity = selector.equals(SELECTOR) ? "current alias" : "session " + selector.substring(NAMED_PREFIX.length(), NAMED_PREFIX.length() + 8);
             String date = new java.text.SimpleDateFormat("MMM d HH:mm", java.util.Locale.getDefault())
@@ -78,7 +82,7 @@ final class ReplaySelection {
                 pair = stem(contents);
                 if (!name.equals(SELECTOR)) {
                     String identity = name.substring(NAMED_PREFIX.length(), name.length() - NAMED_SUFFIX.length());
-                    ReplayBundle.require(pair.substring(0, 36).equals(identity) || pair.substring(37).equals(identity),
+                    ReplayBundle.require(pair.substring(0, 36).equals(identity),
                             "Session name does not identify this recording.");
                 }
             } catch (IOException invalid) {
@@ -111,13 +115,14 @@ final class ReplaySelection {
         ReplayBundle.require(java.util.Arrays.equals(original, selected.contents) && oldStem.equals(selected.pair),
                 "The game selected a different recording. Check its results screen again.");
         assertCompletedNativeRecording(oldStem);
-        ReplayBundle.require(!oldStem.equals(bundle.stem), "This recording is already selected.");
-        verifyImportedPair(bundle);
+        String importedPair = selected.session() + "-" + bundle.matchUuid;
+        ReplayBundle.require(!oldStem.equals(importedPair), "This recording is already selected.");
+        verifyImportedPair(bundle, importedPair);
         for (ReplayBundle.Chunk chunk : bundle.chunks) {
-            File destination = new File(cache, bundle.stem + "." + chunk.name);
+            File destination = new File(cache, importedPair + "." + chunk.name);
             if (!destination.exists()) publishChunk(zip, chunk, destination);
         }
-        byte[] replacement = replacement(bundle.stem, original);
+        byte[] replacement = replacement(importedPair, original);
         ByteArrayOutputStream state = new ByteArrayOutputStream();
         state.write(selected.selector.getBytes(StandardCharsets.US_ASCII));
         state.write(0);
@@ -130,8 +135,8 @@ final class ReplaySelection {
         atomicReplace(selector, replacement);
     }
 
-    private void verifyImportedPair(ReplayBundle bundle) throws Exception {
-        String prefix = bundle.stem + ".";
+    private void verifyImportedPair(ReplayBundle bundle, String importedPair) throws Exception {
+        String prefix = importedPair + ".";
         File[] existing = cache.listFiles((directory, name) -> name.startsWith(prefix));
         ReplayBundle.require(existing != null, "Game replay cache is unreadable.");
         java.util.Map<String, ReplayBundle.Chunk> expected = new java.util.HashMap<>();
