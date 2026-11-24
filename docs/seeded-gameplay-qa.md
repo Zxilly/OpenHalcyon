@@ -57,10 +57,11 @@ ZIP entries, embedded manifest and every byte with the original typed-checked so
 are integrity checks. Obtain bundles from a trusted local exporter.
 
 The Android LAN client uses a session-named `replayManifest-<session_uuid>.txt` with a paired
-session and match UUID. The mod keeps the selected native session UUID and its position in the
-pair, then substitutes the archive's match UUID. The numbered cache files use the resulting pair
-followed by `.<index>.vgr`. The host `stream_uuid` remains in the ZIP as provenance. The mod owns
-cache installation and the user-visible playback operation. The host's standalone `header.vgr`
+session and match UUID. In the tested session, the native Replay button read the live match's
+existing `<session_uuid>-<match_uuid>.<index>.vgr` files even after the selector text changed.
+The mod's compatibility path preserves that selector and stages verified chunks at the filenames
+the client reads, with a private journal and byte-for-byte backups for restoration. The host
+`stream_uuid` remains in the ZIP as provenance. The host's standalone `header.vgr`
 (`VGRH`) and JSON manifests are omitted. The final host `.vgr.partial` is a numbered chunk
 when its typed terminal pair is present. Each chunk preserves all recorded bytes and boundaries,
 including the server's synthetic seek keyframes. Native self-recorded chunks share the frame
