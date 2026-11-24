@@ -1350,24 +1350,17 @@ impl Shop {
     }
 }
 
-impl Room<'_> {
-    pub(crate) fn bot_shop_purchase(&self, i: usize) -> Option<BasicItem> {
-        let actor = &self.entities[i];
-        let gold = self.entities.gold(i);
-        let solo = matches!(self.layout, Layout::SoloMid { .. });
-        if !self.at_item_shop(i) {
-            return None;
-        }
-        if !self.uses_modern_ai()
-            || !self.shop.catalog_loaded
-            || matches!(self.layout, Layout::Aral { .. })
-        {
-            return (actor.inventory.len() < 6)
-                .then(|| self.shop.bot_item(actor.inventory.len(), gold, solo))
-                .flatten();
-        }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BotBuild {
+    Weapon,
+    Crystal,
+    Captain,
+}
+
+impl BotBuild {
+    fn for_template(template: u16) -> Self {
         use EntityTemplate as Hero;
-        let goals = match EntityTemplate::from_raw(actor.type_id) {
+        match EntityTemplate::from_raw(template) {
             Some(
                 Hero::Catherine
                 | Hero::Phinn
@@ -1380,13 +1373,13 @@ impl Room<'_> {
                 | Hero::Yates
                 | Hero::Churnwalker
                 | Hero::Adagio
-                | Hero::Sanfeng,
-            ) => [FountainOfRenewal, WarTreads, Crucible, AtlasPauldron],
+                | Hero::Sanfeng
+                | Hero::Viola,
+            ) => Self::Captain,
             Some(
                 Hero::Celeste
                 | Hero::Ishtar
                 | Hero::Varya
-                | Hero::Viola
                 | Hero::Karas
                 | Hero::Malene
                 | Hero::Skaarf
@@ -1394,9 +1387,79 @@ impl Room<'_> {
                 | Hero::Magnus
                 | Hero::Reim
                 | Hero::Skye,
-            ) => [Shatterglass, HalcyonChargers, BrokenMyth, Aegis],
-            _ => [Sorrowblade, JourneyBoots, BreakingPoint, Aegis],
+            ) => Self::Crystal,
+            _ => Self::Weapon,
+        }
+    }
+}
+
+impl Room<'_> {
+    fn bot_build_goals(&self, i: usize) -> [BasicItem; 6] {
+        let actor = &self.entities[i];
+        let mut draft = [0; 3];
+        let mut visible = [0; 3];
+        for (index, enemy) in self.entities.iter().enumerate() {
+            if enemy.kind == Kind::Hero && enemy.team != actor.team {
+                let role = BotBuild::for_template(enemy.type_id) as usize;
+                draft[role] += 1;
+                if self.visible_index(actor.team, index) {
+                    visible[role] += 1;
+                }
+            }
+        }
+        let (weapon, crystal) = (BotBuild::Weapon as usize, BotBuild::Crystal as usize);
+        let observed = if visible[weapon] + visible[crystal] > 0 {
+            visible
+        } else {
+            draft
         };
+        let [defense, other_defense] = if observed[crystal] > observed[weapon] {
+            [Aegis, MetalJacket]
+        } else {
+            [MetalJacket, Aegis]
+        };
+        let frontline = draft[BotBuild::Captain as usize] >= 2;
+        match BotBuild::for_template(actor.type_id) {
+            BotBuild::Captain => [
+                FountainOfRenewal,
+                WarTreads,
+                Crucible,
+                CapacitorPlate,
+                defense,
+                other_defense,
+            ],
+            BotBuild::Crystal => [
+                Shatterglass,
+                HalcyonChargers,
+                BrokenMyth,
+                if frontline { Spellfire } else { EveOfHarvest },
+                defense,
+                other_defense,
+            ],
+            BotBuild::Weapon => [
+                Sorrowblade,
+                JourneyBoots,
+                BreakingPoint,
+                if frontline { Bonesaw } else { SerpentMask },
+                defense,
+                other_defense,
+            ],
+        }
+    }
+
+    pub(crate) fn bot_shop_purchase(&self, i: usize) -> Option<BasicItem> {
+        let actor = &self.entities[i];
+        let gold = self.entities.gold(i);
+        let solo = matches!(self.layout, Layout::SoloMid { .. });
+        if !self.at_item_shop(i) {
+            return None;
+        }
+        if !self.uses_modern_ai() || !self.shop.catalog_loaded {
+            return (actor.inventory.len() < 6)
+                .then(|| self.shop.bot_item(actor.inventory.len(), gold, solo))
+                .flatten();
+        }
+        let goals = self.bot_build_goals(i);
         let goal = goals.into_iter().find(|&item| {
             self.shop.offers_item(item, solo) && !actor.inventory.iter().any(|h| h.kind == item)
         })?;
@@ -1799,6 +1862,34 @@ mod tests {
                 if receipt.actor == 2 && receipt.paid == u32::try_from(crystal_price).unwrap()
                     && receipt.granted.kind == Shatterglass && receipt.consumed == [bit])
         }));
+    }
+
+    #[test]
+    fn bot_build_fills_final_slots_and_orders_defense_by_opposing_roster() {
+        use crate::{Command, World};
+
+        let data = GameData::builtin();
+        let mut world = World::from_data(33, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.use_halcyon_fold().unwrap();
+        world.install_map_data(data).unwrap();
+        for (seat, hero) in [(0, "Viola"), (1, "Celeste"), (3, "Skaarf"), (5, "Ishtar")] {
+            world.select_hero(seat, hero, data).unwrap();
+        }
+        world.entities.set_gold(0, 50_000);
+        let goals = world.bot_build_goals(0);
+        assert_eq!(goals[0], FountainOfRenewal);
+        assert_eq!(goals[4..], [Aegis, MetalJacket]);
+        for goal in goals {
+            assert_eq!(world.bot_shop_purchase(0), Some(goal));
+            world.command(1, Command::Buy(goal)).unwrap();
+        }
+        assert_eq!(world.entities[0].inventory.len(), 6);
+        assert_eq!(world.bot_shop_purchase(0), None);
+        for (seat, hero) in [(1, "Ringo"), (3, "Gwen"), (5, "Kestrel")] {
+            world.select_hero(seat, hero, data).unwrap();
+        }
+        assert_eq!(world.bot_build_goals(0)[4..], [MetalJacket, Aegis]);
     }
 
     #[test]
