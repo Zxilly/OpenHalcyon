@@ -108,6 +108,32 @@ class PlaybackEvidenceTests(unittest.TestCase):
         self.receipt["origin"] = "generated_host"
         self.assertFalse(self.check()["physical_coverage"])
 
+    def test_selected_replay_crash_during_initial_loading(self):
+        self.frames(["loading"], [2])
+        self.receipt.update(playback_selected_at=timestamp(1), observation_ended_at=timestamp(8))
+        self.receipt["process_exits"] = [{
+            "time": timestamp(6), "package": "com.superevilmegacorp.game",
+            "pid": 27797, "reason": "native_crash",
+        }]
+        result = self.check()
+        self.assertEqual(result["outcome"], "matching_process_crash")
+        self.assertEqual(result["exit_phase"], "loading")
+        self.receipt["process_exits"][0]["time"] = timestamp(9)
+        self.assertEqual(self.check()["outcome"], "gap_or_unknown")
+
+    def test_confirmed_exit_after_last_sample_before_capture_end(self):
+        self.frames(["hud", "hud"], [2, 5])
+        self.receipt.update(playback_selected_at=timestamp(1), observation_ended_at=timestamp(10))
+        self.receipt["process_exits"] = [{
+            "time": timestamp(9), "package": "com.superevilmegacorp.game",
+            "pid": 27797, "reason": "exit_signal",
+        }]
+        result = self.check()
+        self.assertEqual(result["outcome"], "matching_process_exit")
+        self.assertEqual(result["exit_phase"], "playback")
+        self.context([27797, 30000], [0, 8])
+        self.assertEqual(self.check()["outcome"], "gap_or_unknown")
+
 
 if __name__ == "__main__":
     unittest.main()

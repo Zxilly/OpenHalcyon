@@ -16,7 +16,8 @@ python scripts/verify_hero_campaign.py $env:HALCYON_QA_HERO_CAMPAIGN_DIR > D:/Te
 The output contains `campaign.json` and one UUID directory per match. Preserve each directory's
 manifest, seat-zero stream manifest, header, and numbered VGR chunks together. The final
 `.vgr.partial` can contain a complete natural ending because the game ended before the next
-rotation boundary. The verifier recomputes ordered VGR payload SHA-256, checks the manifest and
+rotation boundary. Verify archives with `complete: true` in `campaign.json`. The verifier
+recomputes ordered VGR payload SHA-256, checks the manifest and
 header, and reads the final Blitz score sets, hero inventory and result using the Rust protocol
 types. Its JSON includes an inventory of all ten rooms and the natural A/B/C coverage by layer.
 A typed simulation effect is a separate criterion from a cast attempt, acceptance or execution.
@@ -116,3 +117,10 @@ Optional `process_exits` rows have timestamp `time`, `pid`, exact `package`, and
 the observed replay window before the first terminal or reload. Only the two explicit crash
 reasons classify a crash. An unrelated exit, context gap or missed end leaves the outcome
 uncertain. An observed reload before settlement cannot count as an uninterrupted pass.
+
+To record an exit during initial loading or after the last screenshot, include both optional
+ISO 8601 timestamps `playback_selected_at` and `observation_ended_at`. Sample the visible game
+PID at or just before selecting **Replay**. Keep the observation open until you record the
+terminal scene or independently check the device's process exit history. Use an empty UTF-8
+`frames.jsonl` if no image was captured. The receipt identifies a matched exit as `loading`
+or `playback` based on the first replay HUD. A missing frame alone yields an unknown outcome.

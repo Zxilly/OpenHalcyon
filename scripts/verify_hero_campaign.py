@@ -42,7 +42,8 @@ def verify_archive(room_dir, entry):
 def verify(root, toolchain):
     campaign = load(root / "campaign.json")
     matches = campaign["matches"]
-    if (not campaign["repeat_verified"] or campaign["mode"] != "blitz_bots_solo"
+    if (campaign.get("complete") is not True or not campaign["repeat_verified"]
+            or campaign["mode"] != "blitz_bots_solo"
             or campaign["distinct_heroes"] != HEROES or len(matches) != 10
             or campaign["ability_order"] != ["A", "B", "C"]):
         raise ValueError("expected the completed deterministic 57-hero Blitz campaign")

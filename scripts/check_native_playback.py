@@ -32,6 +32,29 @@ def read_rows(path):
     return rows
 
 
+def matching_exit(receipt, context, start, end):
+    baseline = next((row for row in reversed(context) if time_of(row) <= start), None)
+    if (baseline is None or not baseline.get("game_activity_visible")
+            or not baseline.get("game_pid")
+            or (start - time_of(baseline)).total_seconds() > MAX_CONTEXT_GAP_SECONDS):
+        return None
+    pid = str(baseline["game_pid"])
+    for row in sorted(receipt.get("process_exits", []), key=time_of):
+        when = time_of(row)
+        if (row["package"] != GAME_PACKAGE or str(row["pid"]) != pid
+                or not start <= when <= end
+                or any(str(sample.get("game_pid")) not in ("None", pid)
+                       for sample in context if start < time_of(sample) <= when)):
+            continue
+        reason = row.get("reason")
+        if reason in CRASH_REASONS:
+            return "matching_process_crash", when
+        if reason in EXIT_REASONS:
+            return "matching_process_exit", when
+        return "gap_or_unknown", when
+    return None
+
+
 def verify(receipt, path, expected_room, host):
     room = UUID(receipt["room"])
     if room != UUID(expected_room) or room != UUID(host["room"]):
@@ -46,6 +69,14 @@ def verify(receipt, path, expected_room, host):
     directory = path.parent / receipt["frames_dir"]
     frames = read_rows(directory / "frames.jsonl")
     context = read_rows(directory / "context.jsonl")
+    explicit_window = ("playback_selected_at" in receipt, "observation_ended_at" in receipt)
+    if any(explicit_window):
+        if not all(explicit_window):
+            raise ValueError("an explicit observation requires selection and ending timestamps")
+        start = time_of({"time": receipt["playback_selected_at"]})
+        end = time_of({"time": receipt["observation_ended_at"]})
+        if end < start or any(not start <= time_of(row) <= end for row in frames):
+            raise ValueError("playback frame outside the selected observation window")
     observed = next((i for i, row in enumerate(frames) if row["scene"] == "hud"), None)
     outcome, scoreboard = "gap_or_unknown", "not_checked"
     screenshot_observed = False
@@ -62,10 +93,25 @@ def verify(receipt, path, expected_room, host):
             }
             scoreboard = "matched" if receipt["scoreboard"] == expected else "mismatch"
 
+    exit_phase = None
+    if all(explicit_window) and receipt.get("operator_confirmed_replay") is True:
+        boundary = next((row for index, row in enumerate(frames)
+                         if row["scene"] in ("settled", "reconnect")
+                         or (row["scene"] == "loading" and observed is not None and index > observed)), None)
+        exit_result = matching_exit(receipt, context, start, time_of(boundary) if boundary else end)
+        if exit_result is not None:
+            outcome, exit_time = exit_result
+            if outcome.startswith("matching_process_"):
+                hud_time = time_of(frames[observed]) if observed is not None else None
+                exit_phase = "loading" if hud_time is None or exit_time < hud_time else "playback"
+        elif boundary is not None and boundary["scene"] in ("loading", "reconnect"):
+            outcome = "connection_reload"
+
     return dict(room=str(room), origin=origin, outcome=outcome, scoreboard=scoreboard,
                 end_screenshot_observed=screenshot_observed,
                 physical_coverage=outcome == "observed_completion",
                 frames=len(frames), context_samples=len(context),
+                exit_phase=exit_phase,
                 identity_basis="operator-selected same-room replay",
                 scoreboard_basis="operator transcription" if scoreboard != "not_checked" else None)
 
@@ -90,19 +136,9 @@ def verify_observations(receipt, directory, frames, context):
 
     reload = next((row for row in after[1:] if row["scene"] in ("loading", "reconnect")), None)
     first_boundary = time_of(reload) if reload is not None else end
-    exits = sorted(receipt.get("process_exits", []), key=time_of)
-    for exit_row in exits:
-        when = time_of(exit_row)
-        if (exit_row["package"] == GAME_PACKAGE and str(exit_row["pid"]) == str(pid)
-                and start <= when <= first_boundary
-                and not any(str(row.get("game_pid")) not in ("None", str(pid))
-                            for row in recent if time_of(row) < when)):
-            reason = exit_row.get("reason")
-            if reason in CRASH_REASONS:
-                return "matching_process_crash", screenshot_observed
-            if reason in EXIT_REASONS:
-                return "matching_process_exit", screenshot_observed
-            return "gap_or_unknown", screenshot_observed
+    exit_result = matching_exit(receipt, context, start, first_boundary)
+    if exit_result is not None:
+        return exit_result[0], screenshot_observed
 
     if reload is not None:
         return "connection_reload", screenshot_observed
