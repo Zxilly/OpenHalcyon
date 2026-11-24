@@ -1,6 +1,7 @@
 import argparse, hashlib, json, msvcrt, os, re, shutil, sqlite3, time, uuid, xml.etree.ElementTree as ET
 from datetime import datetime
 from pathlib import Path
+from native_replay_failure_context import failure_context
 from native_replay_viewport import (
     SIDE_INSET, compare_native_region, native_inset, open_rgb, physical_click,
 )
@@ -14,7 +15,7 @@ def dbrows():
     with sqlite3.connect(DB.as_uri() + '?mode=ro', uri=True, timeout=3) as db:
         return db.execute("select id,phase from matches where mode='blitz_bots_solo' order by offered_at desc limit 20").fetchall()
 
-def command(action, owned=None, **fields):
+def command(action, owned=None, timeout_seconds=120, **fields):
     label = "job" + uuid.uuid4().hex[:12]
     request = {"id": label, "action": action, **fields}
     pending = CONTROL / "ui-request.json"
@@ -24,7 +25,8 @@ def command(action, owned=None, **fields):
     temporary.write_text(json.dumps(request), encoding="utf-8")
     os.replace(temporary, pending)
     result = CONTROL / ("ui-" + label + ".json")
-    for _ in range(240):
+    deadline = time.monotonic() + timeout_seconds
+    while time.monotonic() < deadline:
         if result.exists():
             response = json.loads(result.read_text(encoding="utf-8"))
             if response.get("id") != label:
@@ -87,6 +89,8 @@ def main(jobpath):
     result = {'version': 1, 'room': room, 'status': 'failed', 'started_at': now()}
     owned = []
     frame_dir = None
+    expected_pid = None
+    phase = "prepare"
 
     def save():
         result["controller_files"] = owned
@@ -155,6 +159,7 @@ def main(jobpath):
                 screenshot('staged')
                 request('launch-game'); time.sleep(5)
                 status=request('game-status'); pid=status['pid']
+                expected_pid = pid
                 if not pid: raise RuntimeError('game process absent')
                 old_exits={(x['pid'],x['time']) for x in status['exit_info']}
                 offset = require_screen('home','ui-linear-home.png',(1730,860,2208,1029),25)
@@ -173,12 +178,14 @@ def main(jobpath):
                     time.sleep(1)
                 if not carrier: raise RuntimeError('carrier room not found')
                 result['carrier_room']=carrier
+                phase = "carrier"
                 (CONTROL/'auto-mount-room.txt').write_text(carrier, encoding='ascii')
                 time.sleep(4)
                 offset = require_screen('draft','ui-linear-pick-screen.png',(1040,905,1385,1060),25)
                 tap_native(1210, 980, offset)
                 row=request('observe-match',auto_mount=True,chunks=chunks,pid=pid)
                 frame_dir=CONTROL/row['frames']
+                phase = "observing"
                 deadline=time.monotonic()+750
                 while time.monotonic()<deadline:
                     if (frame_dir/'failure.json').exists(): raise RuntimeError((frame_dir/'failure.json').read_text())
@@ -197,6 +204,7 @@ def main(jobpath):
                 if not any(x['scene']=='hud' for x in frames) or frames[-1]['scene']!='settled': raise RuntimeError('playback not observed through terminal')
                 (dest/'playback-frames.jsonl').write_text(''.join(json.dumps(x)+'\n' for x in frames),encoding='utf-8')
                 result.update(carrier_settlement='frames/settlement.png',playback_frames='playback-frames.jsonl',process_samples='frames/context.jsonl',playback_selected_at=frames[0]['time'],observation_ended_at=frames[-1]['time'])
+                phase = "restore"
                 # Close completed playback before reading observer and restoring.
                 terminal_origin = native_inset(open_rgb(dest / frames[-1]["image"]))
                 if terminal_origin is None:
@@ -224,12 +232,43 @@ def main(jobpath):
                 result['status']='completed'; result['ended_at']=now(); save(); return 0
             finally:
                 lock.seek(0); msvcrt.locking(lock.fileno(),msvcrt.LK_UNLCK,1)
-    except Exception as e:
+    except Exception as error:
+        result["error"] = str(error)
+        result["ended_at"] = now()
+        phase_marker = None
+        watchdog = None
+        last_passive = None
         if frame_dir and frame_dir.exists():
-            (frame_dir/'stop').touch()
-            try: shutil.copytree(frame_dir,dest/'failure-frames',dirs_exist_ok=True)
-            except OSError: pass
-        result['error']=str(e); result['ended_at']=now(); save(); return 1
+            (frame_dir / "stop").touch()
+            try:
+                shutil.copytree(frame_dir, dest / "failure-frames", dirs_exist_ok=True)
+                phase_path = frame_dir / "capture-phase.json"
+                if phase_path.is_file():
+                    phase_marker = json.loads(phase_path.read_text(encoding="utf-8"))
+                failure_path = frame_dir / "failure-context.json"
+                if failure_path.is_file():
+                    watchdog = json.loads(failure_path.read_text(encoding="utf-8"))
+                context_path = frame_dir / "context.jsonl"
+                if context_path.is_file():
+                    last_passive = json.loads(context_path.read_text(encoding="utf-8").splitlines()[-1])
+            except (OSError, ValueError, IndexError):
+                pass
+        snapshot = None
+        if expected_pid:
+            try:
+                # The lock-owning controller reads package/PID status only.
+                with (ROOT / "native-replay-runner.lock").open("a+b") as lock:
+                    lock.seek(0)
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                    snapshot = command("game-status", owned=owned, timeout_seconds=25)
+            except (OSError, ValueError, RuntimeError):
+                pass
+        context = failure_context(phase, expected_pid, result["started_at"], result["ended_at"],
+                                  phase_marker, watchdog, snapshot, last_passive)
+        (dest / "failure-context.json").write_text(json.dumps(context, indent=2) + "\n", encoding="utf-8")
+        result["failure_context"] = "failure-context.json"
+        save()
+        return 1
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()

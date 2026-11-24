@@ -344,3 +344,10 @@ The host regenerates and independently verifies the replay from the original
 authoritative corpus. An unchanged bundle stops before any device command.
 The previous failure's immutable receipts and queue history stay in their
 separate output directory.
+
+A stopped device job writes `device/failure-context.json` with the last
+verified phase, expected and observed PID, and the same-package Android
+exit census limited to the job's time interval. The context also preserves
+the last passive sample when available. An unavailable PID or phase is
+explicitly unknown. A PID change during the ordinary carrier match remains
+a carrier failure even though a different replay ZIP was already staged.
