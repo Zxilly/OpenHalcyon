@@ -5,7 +5,7 @@ param(
     [Parameter(Mandatory)][string]$KeyAlias,
     [string]$AndroidSdk = "$env:LOCALAPPDATA/Android/Sdk",
     [string]$ApkTool = 'apktool',
-    [string]$BuildToolsVersion = '34.0.0'
+    [string]$BuildToolsVersion = '36.0.0'
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest

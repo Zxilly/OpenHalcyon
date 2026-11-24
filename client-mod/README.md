@@ -10,7 +10,7 @@ The picker is available on Android 5.0 and newer.
 ## Build and test on Windows
 
 Use JDK 17 or newer, Python 3, Apktool 3.0.3, Android SDK platform 34 and build
-tools 34.0.0. The input is the original LAN package with SHA-256
+tools 36.0.0. The input is the original LAN package with SHA-256
 `4332c5fbb2d36a1896e41e4acbbedd8b2156686ec686020a207df5f0594d109f`.
 Provide the existing signing key and its alias. Pass the passwords via
 `OH_ANDROID_KEYSTORE_PASS` and `OH_ANDROID_KEY_PASS` in the build process
