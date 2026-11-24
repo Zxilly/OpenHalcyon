@@ -16,7 +16,7 @@ from PIL import Image
 import adb_match_qa as qa
 from native_crash_evidence import (
     API_TRACE_ROOT, MAX_API_SUMMARY, MAX_API_TRACE, MAX_SDK_BYTES, NativeCrashes, NativeSpool,
-    atomic_write, native_lines, report_lines, sdk_metadata, select_api_exit, verify_api_trace,
+    atomic_write, native_lines, report_lines, sdk_metadata, select_api_exit, ui_priority_active, verify_api_trace,
 )
 
 OUT = qa.ROOT / "passive-game-crashes-20261124"
@@ -609,15 +609,6 @@ def selftest():
     print("synthetic parser: PASS", flush=True)
 
 
-def is_ui_priority():
-    try:
-        marker = json.loads((OUT / "native-replay-priority.json").read_text(encoding="utf-8"))
-        return 0 < float(marker["until"]) - time.time() <= 1800
-    except (OSError, KeyError, TypeError, ValueError):
-        return False
-
-
-
 def main():
     selftest()
     OUT.mkdir(exist_ok=True)
@@ -747,7 +738,7 @@ def main():
                     if not (folder / "device-clock.txt").exists():
                         (folder / "device-clock.txt").write_text(call("shell", "date", "+%Y-%m-%dT%H:%M:%S%z"), encoding="utf-8")
                     for delay in (3, 12, 20)[stage["scans"]:]:
-                        priority = is_ui_priority()
+                        priority = ui_priority_active(OUT, time.time())
                         if priority and stage["scans"] > 0:
                             break
                         if not priority:
@@ -765,7 +756,7 @@ def main():
                         stage["scans"] += 1
                         atomic_write(stage_file, json.dumps(stage))
                         print("MATCHED", row["pid"], len(selected), "lines", "scan",stage["scans"],flush=True)
-                    if is_ui_priority():
+                    if ui_priority_active(OUT, time.time()):
                         continue
                     if not reports_inflight:
                         reports_inflight.add(key)

@@ -354,3 +354,36 @@ def select_api_exit(blob, event, device_clock):
 def verify_api_trace(blob, evidence):
     return bool(blob and len(blob) == evidence["trace_bytes"]
                 and hashlib.sha256(blob).hexdigest() == evidence["trace_sha256"])
+
+
+RUNNER_PRIORITY_FILENAME = "native-replay-priority.json"
+MANUAL_PRIORITY_FILENAME = "ui-priority"
+RUNNER_PRIORITY_SECONDS = 1800
+MANUAL_PRIORITY_SECONDS = 120
+
+
+def ui_priority_active(root, now):
+    root = Path(root)
+    runner = root / RUNNER_PRIORITY_FILENAME
+    try:
+        marker = json.loads(runner.read_text(encoding="utf-8"))
+        if (re.fullmatch(r"[0-9a-f]{32}", marker["token"])
+                and 0 < float(marker["until"]) - now <= RUNNER_PRIORITY_SECONDS):
+            return True
+    except (OSError, KeyError, TypeError, ValueError):
+        pass
+    try:
+        elapsed = now - (root / MANUAL_PRIORITY_FILENAME).stat().st_mtime
+        return 0 <= elapsed <= MANUAL_PRIORITY_SECONDS
+    except OSError:
+        return False
+
+
+def release_runner_priority(root, token):
+    path = Path(root) / RUNNER_PRIORITY_FILENAME
+    try:
+        marker = json.loads(path.read_text(encoding="utf-8"))
+        if marker.get("token") == token:
+            path.unlink()
+    except (OSError, AttributeError, ValueError):
+        pass

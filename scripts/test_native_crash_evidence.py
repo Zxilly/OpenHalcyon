@@ -10,6 +10,7 @@ import unittest
 
 from native_crash_evidence import (
     NativeCrashes, NativeSpool, native_lines, report_lines, sdk_metadata, select_api_exit, verify_api_trace,
+    release_runner_priority, ui_priority_active,
 )
 
 STAMP = "2026-11-24 23:56:47.244"
@@ -104,6 +105,30 @@ class NativeEvidenceTests(unittest.TestCase):
         self.assertEqual(select()["trace_status"], "invalid_trace_metadata")
         record["process"] = "com.other.app"
         self.assertEqual(select()["status"], "no_unique_matching_api_exit")
+
+    def test_priority_expiry_is_bounded_and_clears_only_runner_owner(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            manual = root / "ui-priority"
+            unrelated = root / "ui-priority.unrelated"
+            runner = root / "native-replay-priority.json"
+            now = 1000
+            manual.touch()
+            unrelated.write_text("untouched", encoding="utf8")
+            os.utime(manual, (now - 121, now - 121))
+            self.assertFalse(ui_priority_active(root, now))
+            os.utime(manual, (now - 119, now - 119))
+            self.assertTrue(ui_priority_active(root, now))
+            self.assertFalse(ui_priority_active(root, now + 2))
+            runner.write_text(json.dumps({"token": "a" * 32, "until": now + 180}), encoding="utf8")
+            release_runner_priority(root, "b" * 32)
+            self.assertTrue(runner.exists())
+            self.assertTrue(ui_priority_active(root, now + 2))
+            self.assertFalse(ui_priority_active(root, now + 181))
+            release_runner_priority(root, "a" * 32)
+            self.assertFalse(runner.exists())
+            self.assertTrue(manual.exists())
+            self.assertEqual(unrelated.read_text(encoding="utf8"), "untouched")
 
     @unittest.skipUnless(os.environ.get("HALCYON_QA_VISUAL_FIXTURE_DIR"), "requires captured device evidence")
     def test_known_carrier_signal_lines_do_not_invent_tombstone(self):

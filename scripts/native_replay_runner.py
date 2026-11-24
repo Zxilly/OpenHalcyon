@@ -1,6 +1,9 @@
 import argparse, hashlib, json, msvcrt, os, re, shutil, sqlite3, time, uuid, xml.etree.ElementTree as ET
 from datetime import datetime
 from pathlib import Path
+from native_crash_evidence import (
+    RUNNER_PRIORITY_FILENAME, RUNNER_PRIORITY_SECONDS, atomic_write, release_runner_priority,
+)
 from native_replay_failure_context import failure_context
 from native_replay_viewport import (
     SIDE_INSET, compare_native_region, native_inset, open_rgb, physical_click,
@@ -93,7 +96,7 @@ def main(jobpath):
     frame_dir = None
     expected_pid = None
     phase = "prepare"
-    priority = CONTROL / "native-replay-priority.json"
+    priority = CONTROL / RUNNER_PRIORITY_FILENAME
     token = uuid.uuid4().hex
 
     def save():
@@ -140,7 +143,7 @@ def main(jobpath):
                 if not 1 <= chunks <= 10000: raise ValueError('invalid chunk count')
                 result['archive_sha256']=digest
                 if any(p not in ('finished','aborted') for _,p in dbrows()): raise RuntimeError('host is not idle')
-                priority.write_text(json.dumps({"token": token, "until": time.time() + 1800}), encoding="utf-8")
+                atomic_write(priority, json.dumps({"token": token, "until": time.time() + RUNNER_PRIORITY_SECONDS}))
                 staged = request("stage-job-file", source=str(archive), sha256=digest,
                                  reuse_verified=job.get("reuse_verified_staging") is True)
                 if staged.get("sha256") != digest or staged.get("filename") != digest + ".zip":
@@ -238,11 +241,7 @@ def main(jobpath):
                 if 'Original recording restored.' not in restore_xml: raise RuntimeError('restoration message missing')
                 result['status']='completed'; result['ended_at']=now(); save(); return 0
             finally:
-                try:
-                    if json.loads(priority.read_text(encoding="utf-8")).get("token") == token:
-                        priority.unlink()
-                except (OSError, ValueError):
-                    pass
+                release_runner_priority(CONTROL, token)
                 lock.seek(0); msvcrt.locking(lock.fileno(),msvcrt.LK_UNLCK,1)
     except Exception as error:
         result["error"] = str(error)
