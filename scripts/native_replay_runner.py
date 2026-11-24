@@ -66,13 +66,14 @@ def cleanup(jobpath):
         msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
         response_files = []
         response = command("remove-job-file", owned=response_files, sha256=expected)
-        if not response.get("removed_job_archive"):
+        if not isinstance(response.get("removed"), bool):
             raise RuntimeError("controller did not confirm cleanup of this staged archive")
         for path in [*entries, *(root / name for name in response_files)]:
             if path.is_dir():
                 shutil.rmtree(path)
             else:
                 path.unlink(missing_ok=True)
+        (root / f"staged-owned-{expected}").unlink(missing_ok=True)
 
 
 def main(jobpath):
@@ -132,7 +133,9 @@ def main(jobpath):
                 result['archive_sha256']=digest
                 if any(p not in ('finished','aborted') for _,p in dbrows()): raise RuntimeError('host is not idle')
                 (CONTROL/'ui-priority').touch()
-                request('stage-job-file',source=str(archive),sha256=digest)
+                staged = request("stage-job-file", source=str(archive), sha256=digest)
+                if staged.get("sha256") != digest or staged.get("filename") != digest + ".zip":
+                    raise RuntimeError("controller did not confirm staging ownership and digest")
                 request('launch-replay-picker'); time.sleep(2)
                 # The picker retains scroll; move to top and demand its real labels.
                 request('scroll-landscape-up'); time.sleep(1)

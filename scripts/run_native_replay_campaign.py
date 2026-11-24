@@ -255,7 +255,7 @@ def controller_bytes():
         return 0
     control = Path(profile) / "passive-game-crashes-20261124"
     artifacts = (path for path in control.iterdir()
-                 if re.fullmatch(r"(?:ui-job[0-9a-f]{12}\.(?:json|png)|frames-job[0-9a-f]{12})", path.name))
+                 if re.fullmatch(r"(?:ui-job[0-9a-f]{12}\.(?:json|png)|frames-job[0-9a-f]{12}|staged-owned-[0-9a-f]{64})", path.name))
     return sum(tree_bytes(path) if path.is_dir() else path.stat().st_size for path in artifacts)
 
 
