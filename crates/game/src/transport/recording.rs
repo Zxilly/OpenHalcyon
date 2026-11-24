@@ -1401,3 +1401,236 @@ mod tests {
         assert!(reader.next_record().unwrap().is_none());
     }
 }
+
+#[cfg(test)]
+mod offline_ai_replay {
+    use super::*;
+    use crate::protocol_invariants_tests::confirm_solo_room;
+    use crate::replication::messages::wire_id;
+    use halcyon_protocol::{Fields, HealthImpactType, HeroSpawnBody, ReplayParticipantSummary};
+    use halcyon_sim::{CombatEvent, Event, LifecycleEvent, TICK_HZ};
+    use halcyon_types::BotDifficulty;
+    use std::time::Duration;
+
+    /// The seat-zero client connection is represented by the same private delivery queue used by
+    /// the socket writer. Bot control begins after the normal draft/scene preamble, before tick 1.
+    #[tokio::test]
+    #[ignore = "explicit offline QA artifact; set HALCYON_QA_AI_REPLAY_DIR to a separate output directory"]
+    async fn offline_ai_blitz_generates_native_owner_replay() {
+        let root = PathBuf::from(
+            std::env::var_os("HALCYON_QA_AI_REPLAY_DIR")
+                .expect("set HALCYON_QA_AI_REPLAY_DIR for this explicit offline run"),
+        );
+        assert!(
+            root.is_absolute(),
+            "use an absolute, separate QA output directory"
+        );
+        let (rooms, id, shared, mut rx, opening) =
+            confirm_solo_room("blitz_bots_solo", None, Some(BotDifficulty::Medium));
+        std::fs::create_dir(&root).expect("choose a fresh QA output directory");
+        rooms.set_replay_directory(&root).unwrap();
+
+        let (owner_wire, tick, winner, metadata, batches) = {
+            // Run synchronously under the room lock. The regular socket tick task cannot race
+            // this test's clock, and no wall-time pacing is fed to game AI.
+            let mut room = shared.lock().unwrap();
+            assert_eq!(room.world.tick, 0);
+            assert!(!room.world.entities[0].bot);
+            room.world.entities[0].bot = true;
+            let id = room.world.entities[0].id;
+            let mut movements = 0;
+            let mut attacks = 0;
+            let mut casts = 0;
+            let mut damage = 0;
+            let mut batches = vec![(0, opening, Some(keyframe::Snapshot::capture(&room, 0, 0)))];
+            while room.world.winner.is_none() && room.world.tick < 900 * TICK_HZ {
+                let next = room.world.tick + 1;
+                let checkpoint = next
+                    .is_multiple_of(CHUNK_TICKS)
+                    .then(|| keyframe::Snapshot::capture(&room, 0, next));
+                for event in room.tick_capturing_events() {
+                    match event {
+                        Event::Combat(CombatEvent::Attack { source, .. }) if source == id => {
+                            attacks += 1
+                        }
+                        Event::Combat(CombatEvent::Cast { source, .. }) if source == id => {
+                            casts += 1
+                        }
+                        Event::Combat(CombatEvent::Damage { source, amount, .. })
+                            if source == id && amount > 0.0 =>
+                        {
+                            damage += 1
+                        }
+                        Event::Lifecycle(LifecycleEvent::Move { id: actor, .. }) if actor == id => {
+                            movements += 1
+                        }
+                        _ => {}
+                    }
+                }
+                let mut messages = Vec::new();
+                while let Ok(delivery) = rx.try_recv() {
+                    messages.extend(delivery.into_records());
+                }
+                if checkpoint.is_some() || !messages.is_empty() {
+                    batches.push((room.world.tick, messages, checkpoint));
+                }
+            }
+            assert!(
+                movements > 0 && attacks > 0 && casts > 0 && damage > 0,
+                "seat 0 sim movement={movements} attacks={attacks} casts={casts} damage={damage}"
+            );
+            let metadata = RecordingMetadata {
+                queue: room.queue.clone(),
+                started_at: room.created.to_rfc3339(),
+                participants: room
+                    .picks
+                    .iter()
+                    .enumerate()
+                    .map(|(slot, pick)| {
+                        let actor = room.world.entities.view(slot);
+                        ReplayParticipantSummary {
+                            slot: u8::try_from(slot).unwrap(),
+                            team: actor.team,
+                            hero: pick.name.clone(),
+                            skin: pick.skin,
+                            bot: actor.bot,
+                        }
+                    })
+                    .collect(),
+            };
+            (
+                u32::from(wire_id(id)),
+                room.world.tick,
+                room.world.winner.expect("natural result"),
+                metadata,
+                batches,
+            )
+        };
+
+        let mut recorder =
+            Recorder::start_with_metadata(root.clone(), id, 1, 0, Arc::default(), metadata);
+        // The recorder rejects excessive producer backlog during live play. An offline producer
+        // may run faster than the disk, so wait for room in that same bounded queue.
+        for (tick, messages, checkpoint) in batches {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while recorder.queued_bytes.load(Ordering::Relaxed) > QUEUE_BYTE_LIMIT / 2
+                    || recorder.tx.capacity() == 0
+                {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            })
+            .await
+            .expect("native replay writer drains its queue");
+            recorder
+                .record_scene(tick, messages, checkpoint.as_ref())
+                .unwrap();
+        }
+        // Closing the sender lets the regular writer finish the final partial chunk and header.
+        drop(recorder);
+        let manifest = tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                if let Ok(manifest) = rooms.replay_manifest(id)
+                    && manifest
+                        .chunks
+                        .last()
+                        .is_some_and(|chunk| chunk.last_tick == tick)
+                    && rooms
+                        .read_replay_header(id)
+                        .is_ok_and(|header| header.is_some())
+                {
+                    break manifest;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("native replay is readable through the existing playback API");
+        let owner = &manifest.participants[0];
+        assert_eq!(
+            (owner.slot, owner.team, owner.hero.as_str(), owner.bot),
+            (0, 0, "Ringo", true)
+        );
+        let records: Vec<_> = manifest
+            .chunks
+            .iter()
+            .flat_map(|chunk| rooms.read_replay_chunk(id, chunk.index).unwrap())
+            .collect();
+        assert!(records.windows(2).all(|pair| pair[0].time <= pair[1].time));
+        assert!(records.iter().any(|record| {
+            record.time == 0.0
+                && record.message.is(Opcode::HeroSpawn)
+                && HeroSpawnBody::read_unpadded_or_padded(&record.message.body)
+                    .is_ok_and(|body| body.actor == owner_wire)
+        }));
+        let ringo = halcyon_data::hero_basic_attack_profile_by_raw(
+            halcyon_data::EntityTemplate::Ringo.as_raw(),
+        )
+        .expect("Ringo basic-attack profile");
+        let selectors = [
+            ringo.selector_for_swing(false),
+            ringo.selector_for_swing(true),
+        ];
+        let (attack_time, target, impact_time, damage) = records
+            .iter()
+            .enumerate()
+            .find_map(|(index, record)| {
+                let Ok(Fields::AbilityAction {
+                    actor,
+                    reference: target,
+                    selector,
+                    ..
+                }) = record.message.fields()
+                else {
+                    return None;
+                };
+                if !record.message.is(Opcode::PlayTargetAbility)
+                    || actor != owner_wire
+                    || !selectors.contains(&selector)
+                {
+                    return None;
+                }
+                records[index + 1..]
+                    .iter()
+                    .take_while(|impact| impact.time <= record.time + 0.4)
+                    .find_map(|impact| match impact.message.fields() {
+                        Ok(Fields::HealthImpact {
+                            source,
+                            target: victim,
+                            operand,
+                            byte,
+                            ..
+                        }) if source == owner_wire
+                            && victim == target
+                            && operand < 0.0
+                            && HealthImpactType::from_raw(byte) == HealthImpactType::Weapon =>
+                        {
+                            Some((record.time, target, impact.time, -operand))
+                        }
+                        _ => None,
+                    })
+            })
+            .expect("Ringo basic attack and same-target weapon impact on the owner wire");
+        assert!(
+            records
+                .iter()
+                .any(|record| record.message.is(Opcode::PostMatchStats))
+        );
+        let game_over = records.last().expect("final VGR record");
+        assert_eq!(game_over.time, tick as f32 / TICK_HZ as f32);
+        assert!(game_over.message.is(Opcode::EndMatch));
+        assert_eq!(
+            game_over.message.body[..4],
+            (u32::from(winner) + 1).to_be_bytes()
+        );
+        println!(
+            "AI owner replay {id}, tick {tick}, winner {winner}, {} chunks, {} records, owner attack at {:.2}s on target {}, impact at {:.2}s for {:.2}, path {}",
+            manifest.chunk_count,
+            records.len(),
+            attack_time,
+            target,
+            impact_time,
+            damage,
+            root.join(id.to_string()).display()
+        );
+    }
+}

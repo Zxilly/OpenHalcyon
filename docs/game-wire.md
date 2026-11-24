@@ -333,3 +333,14 @@ Every action has a big-endian 32-bit key and value, then six zero alignment byte
 
 The Android scoreboard uses `03EA` for AFK and `03EB` for deserter. A `03EC` reconnect clears both flags. The nine TCP captures contain ten AFK sets, six reconnects and zero deserter sets. The host emits AFK when a player's last established world channel closes during play, and reconnect after the replacement stream receives its world declaration. In running ARAL rooms, five uninterrupted minutes of absence on the 20 Hz simulation clock add the deserter flag once. This is a host scoreboard rule and has no account or currency consequences. Late participants and authorized observers receive AFK followed by deserter for each applicable seat. Reconnecting clears both flags and restarts the clock for any later disconnect. A stale close from a previous socket generation has no effect.
 [First setter](https://github.com/TurnaboutHero/vainglory-replay-decoder/blob/f4743be743564e3aadef1566499fe25d9d0f9ffc/vg/docs/evidence/2026-09-09-binary-events/branches/03ea.c.txt) · [Second setter](https://github.com/TurnaboutHero/vainglory-replay-decoder/blob/f4743be743564e3aadef1566499fe25d9d0f9ffc/vg/docs/evidence/2026-09-09-binary-events/branches/03eb.c.txt) · [Clear](https://github.com/TurnaboutHero/vainglory-replay-decoder/blob/f4743be743564e3aadef1566499fe25d9d0f9ffc/vg/docs/evidence/2026-09-09-binary-events/branches/03ec.c.txt)
+
+## Offline AI player-view replay
+
+Run the ignored game test with an absolute path to a new directory whose parent already exists.
+
+```powershell
+$env:HALCYON_QA_AI_REPLAY_DIR = 'D:/Temp/openhalcyon-ai-blitz'
+cargo test --locked -p halcyon-game offline_ai_blitz_generates_native_owner_replay -- --ignored --nocapture
+```
+
+The fixture runs a seeded Blitz Solo room to its natural result. The stock AI drives player-team seat 0, and the standard recorder writes that seat's private view. The manifest marks seat 0 as a bot. The test prints the match UUID, the time and target of a recorded Ringo basic attack and its matching weapon impact, and the artifact path. Keep the match directory together with its manifest, seat header and VGR chunks for the host playback API.
