@@ -161,6 +161,10 @@ impl Room<'_> {
             return self.nav_move_to(e_pos, home);
         }
 
+        if let Some(target) = self.safe_lane_last_hit(i, bb.mode, threat) {
+            return Command::Attack(target);
+        }
+
         let turret_hp_caution = (0.55 * profile.turret_caution).clamp(0.20, 0.58);
         if let Some(ti) = self.choose_target_modern(i, bb.mode, bb.focus_entity, threat) {
             let t = &self.entities[ti];

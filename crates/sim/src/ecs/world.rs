@@ -26,6 +26,12 @@ pub fn rules_digest(_data: Option<&GameData>) -> String {
 }
 
 pub const TICK_HZ: u64 = 20;
+pub(crate) const BASIC_ATTACK_WINDUP_TICKS: u64 = 3;
+
+pub(crate) fn basic_attack_travel_ticks(distance: f32) -> u64 {
+    (distance * TICK_HZ as f32 / 18.0).ceil() as u64
+}
+
 pub(crate) const SIGHT: f32 = 14.;
 pub(crate) const LANE: f32 = 60.;
 pub(crate) const RESPAWN: u64 = 240;
@@ -135,7 +141,7 @@ pub(crate) struct Physiology {
     pub(crate) xp_bounty: f32,
 }
 
-fn basic_attack_collision_radius(actor: &Entity) -> f32 {
+pub(crate) fn basic_attack_collision_radius(actor: &Entity) -> f32 {
     const HERO_RADIUS: f32 = 0.7;
     const UNIT_RADIUS: f32 = 0.5;
     const TOWER_RADIUS: f32 = 2.15;
@@ -2048,7 +2054,8 @@ impl Room<'_> {
                             self.entities.status_mut(i).motion_heading =
                                 Some((t_pos.y - e_pos.y).atan2(t_pos.x - e_pos.x));
                         }
-                        self.entities.combat_clock_mut(i).winding = Some((self.tick + 3, id));
+                        self.entities.combat_clock_mut(i).winding =
+                            Some((self.tick + BASIC_ATTACK_WINDUP_TICKS, id));
                         continue;
                     }
                     if e_clock.winding.unwrap().0 > self.tick {
@@ -2232,7 +2239,7 @@ impl Room<'_> {
                     let impact_basic = item_attack || t_rt.is_some();
                     let npc_launch = self.npc_launch_delay(e, t);
                     let ranged = e.kind == Kind::Hero && e.stats.range >= 4.;
-                    let travel = (e_pos.dist(t_pos) * TICK_HZ as f32 / 18.).ceil() as u64;
+                    let travel = basic_attack_travel_ticks(e_pos.dist(t_pos));
                     let interval = self.basic_attack_interval(i, kit_atk.attack_speed);
                     {
                         let next_attack = self.tick + interval;

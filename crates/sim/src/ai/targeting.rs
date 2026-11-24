@@ -80,6 +80,129 @@ impl Room<'_> {
         candidate.and_then(|id| self.index(id))
     }
 
+    /// Prefer a reachable lane kill before choosing another farming target. Keep combat,
+    /// objectives, escape and utility actions in their own decision paths.
+    pub(crate) fn safe_lane_last_hit(
+        &self,
+        caster: usize,
+        mode: MacroMode,
+        threat: &ThreatAssessment,
+    ) -> Option<u32> {
+        use crate::ecs::rules::Layout;
+        use crate::ecs::world::{
+            BASIC_ATTACK_WINDUP_TICKS, basic_attack_collision_radius, basic_attack_travel_ticks,
+        };
+        use halcyon_data::EntityTemplate;
+
+        if !matches!(
+            self.layout,
+            Layout::HalcyonFold { .. } | Layout::Blitz { .. } | Layout::SoloMid { .. }
+        ) || !matches!(mode, MacroMode::LanePush | MacroMode::Teamfight)
+            || threat.nearby_enemy_heroes > 0
+            || threat.in_enemy_turret_range
+            || threat.hazard_threat > 0.0
+        {
+            return None;
+        }
+        let actor = &self.entities[caster];
+        let clock = self.entities.combat_clock(caster);
+        let status = self.entities.status(caster);
+        if actor.kind != Kind::Hero
+            || !actor.bot
+            || self.entities.hp(caster) <= 0.0
+            || clock.next_attack > self.tick
+            || clock.winding.is_some()
+            || status.stun_until > self.tick
+            || status.channel_until >= self.tick
+            || self.entities.cast(caster).is_some()
+            || self.entities.hero_kit(caster).is_some_and(|kit| {
+                [kit.sleep_until, kit.fear_until, kit.taunt_until]
+                    .into_iter()
+                    .any(|until| until > self.tick)
+            })
+        {
+            return None;
+        }
+
+        let position = self.entities.position(caster);
+        let range = self.entity_attack_range(caster);
+        let kit = self.kit_bonus_stats(caster);
+        let perk = self
+            .hero_kit_enabled()
+            .then(|| crate::heroes::kits::kit_spec(actor.type_id))
+            .flatten()
+            .map(|spec| &spec.perk);
+        let basic = self.abilities.crystal_basic_attack(actor.type_id);
+        let crystal = basic.is_some() || perk.is_some_and(|perk| perk.basic_attack_is_crystal);
+        let base = (actor.stats.weapon + kit.weapon_flat)
+            * (1.0 + kit.weapon_pct)
+            * perk.map_or(1.0, |perk| perk.basic_attack_damage_mult)
+            + basic.map_or(0.0, |attack| {
+                attack.at(self.entities.level(caster), actor.item_stats.crystal)
+            });
+        self.entities
+            .iter_views()
+            .enumerate()
+            .filter_map(|(index, view)| {
+                let target = view.entity();
+                if target.team == actor.team
+                    || target.kind != Kind::Minion
+                    || view.hp() <= 0.0
+                    || !EntityTemplate::from_raw(target.type_id).is_some_and(|template| {
+                        template.is_aral_lane_minion() || template.is_solo_lane_minion()
+                    })
+                {
+                    return None;
+                }
+                let distance = position.dist(view.position());
+                if distance - basic_attack_collision_radius(target) > range
+                    || !self.visible_index(actor.team, index)
+                    || self.is_untargetable(index)
+                    || !self.combat_clear(actor.kind, position, target.kind, view.position())
+                {
+                    return None;
+                }
+                let travel = if actor.stats.range >= 4.0 {
+                    basic_attack_travel_ticks(distance)
+                } else {
+                    0
+                };
+                let impact = self.tick + BASIC_ATTACK_WINDUP_TICKS + travel;
+                let hp = self.predicted_hp_for(target.id, view.hp(), impact);
+                let defenses = self.entities.shield_state(index);
+                let (raw, defense, pierce) = if actor.type_id == EntityTemplate::Lorelai.as_raw() {
+                    (
+                        base + 10.0,
+                        target.stats.shield,
+                        actor.item_stats.shield_pierce + kit.shield_pierce,
+                    )
+                } else if crystal {
+                    (
+                        base,
+                        target.stats.shield,
+                        actor.item_stats.shield_pierce + kit.shield_pierce,
+                    )
+                } else {
+                    (
+                        base,
+                        target.stats.armor,
+                        actor.item_stats.armor_pierce + kit.armor_pierce,
+                    )
+                };
+                // Use ordinary damage only. Crits, procs and extra damage can still improve a shot.
+                let damage =
+                    crate::items::shop::mitigated(raw * (1.0 + kit.damage_amp), defense, pierce);
+                (hp > 0.0 && hp + defenses.barrier + defenses.fortified_health <= damage)
+                    .then_some((impact, view.hp(), target.id))
+            })
+            .min_by(|a, b| {
+                a.0.cmp(&b.0)
+                    .then_with(|| a.1.total_cmp(&b.1))
+                    .then_with(|| a.2.cmp(&b.2))
+            })
+            .map(|(_, _, target)| target)
+    }
+
     /// Macro-mode and threat-aware target selection for Layer 3 + Layer 4 hero bots.
     /// Guarantees deterministic `entity.id` tie-breaking across all candidate targets.
     pub(crate) fn choose_target_modern(
@@ -294,5 +417,115 @@ mod tests {
         assert!(!world.visible_index(0, 1));
         world.entities.set_position(1, Position { x: 1., y: 0. });
         assert!(world.visible_index(0, 1));
+    }
+}
+
+#[cfg(test)]
+mod last_hit_tests {
+    use super::*;
+    use crate::{
+        DamageSchool, Position, World, ai::macro_bt::MacroBlackboard, combat::SpellEffect,
+    };
+    use halcyon_data::{EntityTemplate, GameData};
+
+    #[test]
+    fn safe_lane_last_hit_preempts_a_healthier_minion_only_when_the_attack_can_land() {
+        let data = GameData::builtin();
+        let mut world = World::from_data(27, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.use_halcyon_fold().unwrap();
+        world.install_map_data(data).unwrap();
+        world.select_hero(0, "Ringo", data).unwrap();
+        world.entities[0].bot = true;
+        world.entities[0].stats.weapon = 156.0;
+        world.tick = 10_504;
+        let origin = Position { x: -18.0, y: 7.0 };
+        world.entities.set_position(0, origin);
+        let low = world.spawn(1, Kind::Minion, 4, Position { x: -16.4, y: 7.0 }, false);
+        let other = world.spawn(1, Kind::Minion, 4, Position { x: -17.0, y: 7.0 }, false);
+        let low_index = world.index(low).unwrap();
+        let other_index = world.index(other).unwrap();
+        world.entities[low_index].type_id = EntityTemplate::RangedMinion.as_raw();
+        world.entities[other_index].type_id = EntityTemplate::RangedMinion.as_raw();
+        world.entities.set_hp(low_index, 36.5);
+        world.entities.set_hp(other_index, 543.5);
+        assert!(world.visible_index(0, low_index));
+
+        let threat = ThreatAssessment {
+            probe: origin,
+            lowest_ally_hp_ratio: 0.0763,
+            ..ThreatAssessment::default()
+        };
+        let blackboard = MacroBlackboard {
+            mode: MacroMode::Teamfight,
+            focus_entity: None,
+            anchor: origin,
+            mode_entered_tick: 10_500,
+            recall_started_tick: None,
+            retreat_committed: false,
+            last_step_tick: 10_504,
+        };
+        assert_eq!(
+            world.choose_target_modern(0, blackboard.mode, None, &threat),
+            Some(other_index),
+            "old teamfight ranking prefers the nearer healthy minion when an ally is hurt"
+        );
+        assert_eq!(
+            world.decide_with_context(0, &blackboard, &threat),
+            Command::Attack(low)
+        );
+
+        let enemy_threat = ThreatAssessment {
+            nearby_enemy_heroes: 1,
+            ..threat
+        };
+        let tower_threat = ThreatAssessment {
+            in_enemy_turret_range: true,
+            ..threat
+        };
+        for unsafe_context in [enemy_threat, tower_threat] {
+            assert_eq!(
+                world.safe_lane_last_hit(0, blackboard.mode, &unsafe_context),
+                None
+            );
+        }
+        assert_eq!(
+            world.safe_lane_last_hit(0, MacroMode::ObjectiveContest, &threat),
+            None
+        );
+        world.entities.combat_clock_mut(0).next_attack = 10_505;
+        assert_eq!(world.safe_lane_last_hit(0, blackboard.mode, &threat), None);
+        world.entities.combat_clock_mut(0).next_attack = 0;
+        world.entities.status_mut(0).stun_until = 10_505;
+        assert_eq!(world.safe_lane_last_hit(0, blackboard.mode, &threat), None);
+        world.entities.status_mut(0).stun_until = 0;
+        world
+            .entities
+            .set_position(low_index, Position { x: -10.0, y: 7.0 });
+        assert_eq!(world.safe_lane_last_hit(0, blackboard.mode, &threat), None);
+        world
+            .entities
+            .set_position(low_index, Position { x: -16.4, y: 7.0 });
+        world.entities.spawn_spell(SpellEffect::impact(
+            10_512,
+            3,
+            0,
+            low,
+            50.0,
+            DamageSchool::Weapon,
+        ));
+        assert_eq!(
+            world.safe_lane_last_hit(0, blackboard.mode, &threat),
+            Some(low)
+        );
+        world.entities.spawn_spell(SpellEffect::impact(
+            10_508,
+            3,
+            0,
+            low,
+            50.0,
+            DamageSchool::Weapon,
+        ));
+        assert_eq!(world.safe_lane_last_hit(0, blackboard.mode, &threat), None);
     }
 }
