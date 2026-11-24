@@ -1,7 +1,7 @@
 use super::{HERO_COUNT, TICK_HZ, require};
 use halcyon_protocol::{
-    ConsumeItemBody, DestroyEntityBody, HeroSpawnBody, ItemGrantBody, Opcode, ReplayManifest,
-    ReplayReader, ReplayRecord, ReplayWriter, StatisticsWireBody, WorldClockBody,
+    AttributeChange, ConsumeItemBody, DestroyEntityBody, HeroSpawnBody, ItemGrantBody, Opcode,
+    ReplayManifest, ReplayReader, ReplayRecord, ReplayWriter, StatisticsWireBody, WorldClockBody,
 };
 use std::{collections::BTreeMap, fs, io, path::Path};
 
@@ -53,9 +53,28 @@ fn project_chunk(
     continuous: &mut Inventory,
 ) -> io::Result<Vec<ReplayRecord>> {
     let checkpoint = opening_checkpoint(&original)?;
+    let settlement = settlement_inventory_range(&original);
+    let mut terminal = Inventory::new();
+    if let Some(range) = &settlement {
+        for record in &original[..range.end] {
+            observe_inventory(record, &mut terminal)?;
+        }
+    }
     let mut local = Inventory::new();
     let mut projected = Vec::new();
     for (index, record) in original.into_iter().enumerate() {
+        if settlement
+            .as_ref()
+            .is_some_and(|range| range.contains(&index))
+            && record.message.is(Opcode::ItemGrant)
+        {
+            let (grant, _) = ItemGrantBody::read_with_padding(&record.message.body)?;
+            if let Some(held) = terminal.get(&grant.actor)
+                && held.get(&grant.instance) == Some(&grant.item)
+            {
+                remove_stale(record.time, grant.actor, held, continuous, &mut projected);
+            }
+        }
         if apply(&record, &mut local, continuous, &mut projected)? {
             let time = record.time;
             projected.push(record);
@@ -63,16 +82,7 @@ fn project_chunk(
                 .as_ref()
                 .and_then(|snapshot| snapshot.get(&index))
             {
-                continuous
-                    .entry(*actor)
-                    .or_default()
-                    .retain(|instance, item| {
-                        let keep = items.get(instance) == Some(item);
-                        if !keep {
-                            projected.push(remove(time, *actor, *instance));
-                        }
-                        keep
-                    });
+                remove_stale(time, *actor, items, continuous, &mut projected);
             }
         }
     }
@@ -146,29 +156,112 @@ fn opening_checkpoint(records: &[ReplayRecord]) -> io::Result<Option<OpeningChec
     Ok(Some(checkpoint))
 }
 
+// The recorder inserts terminal equipment immediately before the absolute
+// Blitz points for all six heroes. Keep earlier same-tick gameplay independent.
+fn settlement_inventory_range(records: &[ReplayRecord]) -> Option<std::ops::Range<usize>> {
+    let stats = records
+        .iter()
+        .rposition(|record| record.message.is(Opcode::PostMatchStats))?;
+    let time = records[stats].time;
+    let score_start = stats.checked_sub(HERO_COUNT)?;
+    let report = StatisticsWireBody::read_exact(&records[stats].message.body).ok()?;
+    let mut expected = report.players[..HERO_COUNT].to_vec();
+    let mut actors = Vec::with_capacity(HERO_COUNT);
+    for record in &records[score_start..stats] {
+        let change = AttributeChange::read(&record.message)?;
+        if record.time != time
+            || change.index != AttributeChange::BLITZ_POINTS_INDEX
+            || change.layer != AttributeChange::BLITZ_POINTS_LAYER
+            || change.set_mode == 0
+        {
+            return None;
+        }
+        actors.push(change.actor);
+    }
+    actors.sort_unstable();
+    expected.sort_unstable();
+    if actors != expected {
+        return None;
+    }
+    let equipment_count = records[..score_start]
+        .iter()
+        .rev()
+        .take_while(|record| {
+            record.time == time
+                && matches!(
+                    record.message.known_opcode(),
+                    Some(Opcode::HeroSpawn | Opcode::ItemGrant | Opcode::ConsumeItem)
+                )
+        })
+        .count();
+    Some(score_start - equipment_count..score_start)
+}
+
+fn remove_stale(
+    time: f32,
+    actor: u32,
+    held: &BTreeMap<u32, u32>,
+    continuous: &mut Inventory,
+    projected: &mut Vec<ReplayRecord>,
+) {
+    if let Some(live) = continuous.get_mut(&actor) {
+        live.retain(|instance, item| {
+            let keep = held.get(instance) == Some(item);
+            if !keep {
+                projected.push(remove(time, actor, *instance));
+            }
+            keep
+        });
+    }
+}
+
+fn observe_inventory(record: &ReplayRecord, inventory: &mut Inventory) -> io::Result<()> {
+    let message = &record.message;
+    match message.known_opcode() {
+        Some(Opcode::HeroSpawn) => {
+            let spawn = HeroSpawnBody::read_unpadded_or_padded(&message.body)?;
+            inventory.entry(spawn.actor).or_default();
+        }
+        Some(Opcode::DestroyEntity) => {
+            let (body, _) = DestroyEntityBody::read_with_padding(&message.body)?;
+            inventory.remove(&body.actor);
+        }
+        Some(Opcode::ItemGrant) => {
+            let (body, _) = ItemGrantBody::read_with_padding(&message.body)?;
+            if let Some(items) = inventory.get_mut(&body.actor) {
+                items.insert(body.instance, body.item);
+            }
+        }
+        Some(Opcode::ConsumeItem) => {
+            let (body, _) = ConsumeItemBody::read_with_padding(&message.body)?;
+            if let Some(items) = inventory.get_mut(&body.actor) {
+                items.remove(&body.instance);
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 fn apply(
     record: &ReplayRecord,
     local: &mut Inventory,
     continuous: &mut Inventory,
     projected: &mut Vec<ReplayRecord>,
 ) -> io::Result<bool> {
+    observe_inventory(record, local)?;
     let message = &record.message;
     match message.known_opcode() {
         Some(Opcode::HeroSpawn) => {
             let spawn = HeroSpawnBody::read_unpadded_or_padded(&message.body)?;
-            local.entry(spawn.actor).or_default();
             continuous.entry(spawn.actor).or_default();
         }
         Some(Opcode::DestroyEntity) => {
             let (body, _) = DestroyEntityBody::read_with_padding(&message.body)?;
-            local.remove(&body.actor);
             continuous.remove(&body.actor);
         }
         Some(Opcode::ItemGrant) => {
             let (body, _) = ItemGrantBody::read_with_padding(&message.body)?;
-            if let Some(items) = local.get_mut(&body.actor) {
-                items.insert(body.instance, body.item);
-            }
             if let Some(items) = continuous.get_mut(&body.actor) {
                 if items.get(&body.instance) == Some(&body.item) {
                     return Ok(false);
@@ -180,9 +273,6 @@ fn apply(
         }
         Some(Opcode::ConsumeItem) => {
             let (body, _) = ConsumeItemBody::read_with_padding(&message.body)?;
-            if let Some(items) = local.get_mut(&body.actor) {
-                items.remove(&body.instance);
-            }
             if let Some(items) = continuous.get_mut(&body.actor) {
                 return Ok(items.remove(&body.instance).is_some());
             }
@@ -340,7 +430,7 @@ mod tests {
         );
         let non_items = |records: &[ReplayRecord]| {
             records
-                .into_iter()
+                .iter()
                 .filter(|record| {
                     !matches!(
                         record.message.known_opcode(),
@@ -351,6 +441,81 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(non_items(&projected), non_items(&original));
+    }
+
+    #[test]
+    fn terminal_grant_clears_stale_slot_before_grant_without_double_consume() {
+        let actor = 1500;
+        let time = 296.25;
+        let mut report = StatisticsWireBody::default();
+        let mut original = Vec::new();
+        let mut continuous = Inventory::new();
+        let mut push = |message| original.push(ReplayRecord { time, message });
+        for slot in 0..HERO_COUNT {
+            let id = actor + slot as u32;
+            report.players[slot] = id;
+            continuous.insert(id, BTreeMap::new());
+            push(HeroSpawnBody::new(925, 0x4260_123e, id, 2, slot as u8).encode());
+        }
+        let grant = |instance| {
+            ItemGrantBody {
+                actor,
+                instance,
+                item: 465,
+            }
+            .encode()
+        };
+        // Continuous playback has one extra item omitted from this chunk.
+        continuous.get_mut(&actor).unwrap().insert(7, 465);
+        for instance in 1..=5 {
+            push(grant(instance));
+        }
+        let gameplay = Message::new(0xff11, [1]);
+        push(gameplay.clone());
+        push(grant(6));
+        // This duplicate cleanup is consumed once, before the new grant fills the sixth slot.
+        push(remove(time, actor, 7).message);
+        let score_messages = (0..HERO_COUNT)
+            .map(|slot| {
+                AttributeChange {
+                    actor: actor + slot as u32,
+                    source: u32::MAX,
+                    value: 1.0,
+                    index: AttributeChange::BLITZ_POINTS_INDEX,
+                    layer: AttributeChange::BLITZ_POINTS_LAYER,
+                    set_mode: 1,
+                }
+                .message()
+            })
+            .collect::<Vec<_>>();
+        for score in &score_messages {
+            push(score.clone());
+        }
+        push(report.encode());
+        let mut observed = continuous.clone();
+        let projected = project_chunk(original, &mut continuous).unwrap();
+        for record in &projected {
+            observe_inventory(record, &mut observed).unwrap();
+            assert!(observed.values().all(|items| items.len() <= 6));
+        }
+        assert_eq!(
+            observed[&actor].keys().copied().collect::<Vec<_>>(),
+            [1, 2, 3, 4, 5, 6]
+        );
+        let suffix = projected
+            .iter()
+            .skip(HERO_COUNT + 5)
+            .map(|record| &record.message)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            &suffix[..3],
+            [&gameplay, &remove(time, actor, 7).message, &grant(6)]
+        );
+        assert_eq!(
+            &suffix[3..3 + HERO_COUNT],
+            score_messages.iter().collect::<Vec<_>>()
+        );
+        assert_eq!(suffix.last(), Some(&&report.encode()));
     }
 
     #[test]
