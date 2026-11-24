@@ -288,21 +288,17 @@ pub(crate) fn populate_hero_world_fields(
             body.creep_score = (score.lane_last_hits + score.jungle_last_hits) as f32;
         }
         if let Some(cooldowns) = w.actor_cooldowns(e.id) {
-            for slot in 0..3 {
+            for (slot, rank) in ranks.into_iter().enumerate() {
                 let remaining = cooldowns[slot].saturating_sub(w.tick);
                 body.ability_cooldowns[slot] = remaining as f32 / TICK_HZ as f32;
-                body.ability_cooldown_flags[slot] = u8::from(ranks[slot] >= 1 && remaining == 0);
+                body.ability_cooldown_flags[slot] = u8::from(rank >= 1 && remaining == 0);
             }
         } else {
-            for slot in 0..3 {
-                body.ability_cooldown_flags[slot] = u8::from(ranks[slot] >= 1);
-            }
+            body.ability_cooldown_flags = ranks.map(|rank| u8::from(rank >= 1));
         }
         hero_progress::set_spawn(w, body, e);
     } else {
-        for slot in 0..3 {
-            body.ability_cooldown_flags[slot] = u8::from(ranks[slot] >= 1);
-        }
+        body.ability_cooldown_flags = ranks.map(|rank| u8::from(rank >= 1));
     }
 }
 
