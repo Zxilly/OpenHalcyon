@@ -28,7 +28,7 @@ The build works on a temporary copy, requires a new output path, checks that
 the original APK certificate matches the output certificate and verifies APK
 alignment. It compares the re-disassembled primary dex against the expected
 class listings after applying the notification compatibility change. JVM tests also require Android SDK sources for API 36. They use the
-`f4faff7c-generated-blitz.ohreplay.zip` fixture produced by OpenHalcyon.
+`f4faff7c-generated-blitz-linear.ohreplay.zip` fixture produced by OpenHalcyon.
 
 ## Replay scope
 
@@ -77,10 +77,10 @@ ends attribution. An absence of events leaves the playback source
 undetermined.
 
 On the tested Android 147219 LAN package, the native Replay UI played the generated seat-zero
-Blitz sample `f4faff7c` through its 15–14 settlement at 3:11. The generated roster and six
-individual Blitz point totals matched the host report. Five heroes displayed more equipment
-icons than the host's typed terminal report. Other archives, game modes and client builds have
-no physical playback observation in this test.
+Blitz sample `f4faff7c` through its 15–14 settlement at 3:11. With the continuous export, the
+generated roster, six individual Blitz point totals, and six terminal equipment counts matched
+the host report. The asset is designed for sequential playback from the start. This test covers
+that archive and build.
 
 The picker lists the current alias and session-named manifests. Timestamps
 are only displayed. An alias is selectable when a verified named session

@@ -44,8 +44,8 @@ The source is read-only. Use a new output filename.
 
 ```powershell
 $room = 'D:/Temp/gameplay-campaign-20261124/f4faff7c-6ff9-fff7-831b-d68f294cff41'
-python scripts/export_native_replay.py export $room D:/Temp/generated-blitz.ohreplay.zip
-python scripts/export_native_replay.py verify $room D:/Temp/generated-blitz.ohreplay.zip
+python scripts/export_native_replay.py export $room D:/Temp/generated-blitz-linear.ohreplay.zip
+python scripts/export_native_replay.py verify $room D:/Temp/generated-blitz-linear.ohreplay.zip
 ```
 
 The exported ZIP contains `replay.json` and ordered chunks named `0.vgr`, `1.vgr`, and so on.
@@ -70,6 +70,8 @@ through its 15–14 settlement at 3:11, with all six heroes and their Blitz poin
 Five heroes displayed extra equipment icons in the initial export. The continuous export preserves
 chunk boundaries and all non-inventory frame bytes and timestamps, omits repeated grants for an
 already held item instance, and reconciles inventory to the validated checkpoint before settlement.
+The same sample played to completion with this export, and all six terminal equipment counts
+matched the host report.
 Use the continuous export for sequential playback. The original host archive retains its seek
 checkpoints. Keep the original client files backed up until the mod reports restoration.
 
