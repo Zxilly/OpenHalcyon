@@ -4,9 +4,9 @@ This directory builds the source-owned Android activity into a copy of the
 Vainglory CE 4.13.4 LAN APK. The added launcher icon is **OpenHalcyon Replay**.
 It accepts a local replay bundle through Android's document picker. The original
 game and its launcher still use the existing package. The overlay preserves the native libraries, game assets, SDK metadata and
-permissions. The primary dex changes only the stock local-notification class
-and its receiver so Android 12+ can suspend the game without an invalid
-PendingIntent.
+permissions. The primary dex changes only the stock local-notification class,
+its receiver and the game Activity. The game Activity refreshes the staged-replay
+button after its ordinary resume callback, on API 21 and later.
 The picker is available on Android 5.0 and newer.
 
 ## Build and test on Windows
@@ -38,16 +38,27 @@ record times, opening mode, terminal tick, final team scores and winner. The
 hashes provide an integrity check against the bundle's manifest. Obtain the
 bundle from a trusted exporter.
 
-Selection is experimental. Finish a native match and leave its results screen
-open with Replay closed. Open the separate picker from the launcher, choose the
-ZIP and confirm the current recording shown by the picker. Return to the game
-through Recents and open Replay. Use **Restore original recording** when done.
-The picker lists the current alias and session-named manifests. Pick the exact match shown on the results screen. Timestamps are display only. The picker requires a paired-UUID text selector and a complete current native
-recording. It keeps the selected native session UUID first and uses the
-imported match UUID second. Its write targets are new or byte-identical
-chunks. It backs up the active selector before replacing it. Restore
-preserves a later native selection. Android playback still requires device
-verification.
+Before playing, open **OpenHalcyon Replay** and choose the ZIP. It copies and
+verifies the archive into app-private storage, so the staged file survives
+Activity and process recreation. A failed replacement preserves the previously
+staged file. Use **Cancel staged replay** to clear it.
+
+Finish a native match and leave its results open with Replay closed. Tap
+**已备录像** in the game itself, choose the matching native session, and confirm
+mounting. Then tap the game's **Replay** button. The mount dialog stays within
+the game Activity. Open the standalone picker after viewing to inspect the
+original-versus-mounted chunk access counts and to restore the original
+recording. Access observation records only counts and first elapsed times.
+An absence of recorded events leaves the playback source undetermined.
+
+The picker lists the current alias and session-named manifests. Timestamps are
+for display. A selectable recording needs a complete native chunk set and the
+paired-UUID text format. The picker keeps the original native session UUID
+first and uses the imported match UUID second. It stages new or byte-identical
+chunks and backs up the selector before replacing it. Restore preserves any
+later native selection. An alias can be selected when a verified named
+session selector has the same contents. Android playback still requires
+device verification.
 
 The notification overlay gives all three local notification PendingIntents
 `FLAG_IMMUTABLE`. Broadcast creation retains `FLAG_UPDATE_CURRENT`.

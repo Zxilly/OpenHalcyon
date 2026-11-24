@@ -31,3 +31,23 @@ with TemporaryDirectory(prefix="oh-notification-overlay-test-") as folder:
     else:
         raise AssertionError("A modified base must not be accepted a second time")
 print("Three immutable notification operations checked against the stock smali fixture.")
+
+with TemporaryDirectory(prefix="oh-game-entry-overlay-test-") as folder:
+    staged = Path(folder)
+    game = overlay.NOTIFICATION.with_name("NuoActivityGame.smali")
+    target = staged / game
+    target.parent.mkdir(parents=True, exist_ok=True)
+    baseline = (base / game).read_text(encoding="utf-8")
+    target.write_text(baseline, encoding="utf-8")
+    overlay.game_replay_entry(staged)
+    result = target.read_text(encoding="utf-8")
+    first = baseline.index(".method protected onResume()V")
+    last = baseline.index(".end method", first)
+    new_last = result.index(".end method", first)
+    assert baseline[:first] == result[:first]
+    assert baseline[last:] == result[new_last:]
+    method = result[first:new_last]
+    assert method.count("GameReplayOverlay;->refresh") == 1
+    assert method.index("INuoLifecycleListener;->onResume") < method.index("GameReplayOverlay;->refresh")
+    assert method.index("SDK_INT") < method.index("GameReplayOverlay;->refresh")
+print("Stock game Activity preserved except the API-gated view refresh on normal resume.")

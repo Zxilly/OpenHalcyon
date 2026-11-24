@@ -9,7 +9,19 @@ import org.json.JSONObject;
 
 public final class ReplayBundleTest {
     public static void main(String[] args) throws Exception {
+        if (args[0].equals("--check-staged")) {
+            File directory = new File(args[1]);
+            PendingReplay pending = new PendingReplay(directory, (source, destination) -> {
+                throw new AssertionError("Read-only subprocess");
+            });
+            check(pending.exists());
+            try (ZipFile zip = new ZipFile(new File(directory, "openhalcyon-pending-replay.zip"))) {
+                check(ReplayBundle.validate(zip).terminalTick == 3830);
+            }
+            return;
+        }
         File real = new File(args[0]);
+        exerciseStaging(real);
         try (ZipFile zip = new ZipFile(real)) {
             ReplayBundle bundle = ReplayBundle.validate(zip);
             check(bundle.chunks.size() == 20 && bundle.terminalTick == 3830);
@@ -29,6 +41,39 @@ public final class ReplayBundleTest {
             ReplaySelection.Discovery discovery = reader.discover();
             check(discovery.candidates >= 1 && (!discovery.recordings.isEmpty() || discovery.unconfirmedAlias == 1));
             System.out.println("Archived native cache: " + discovery.recordings.size() + " complete selection(s), " + discovery.unconfirmedAlias + " read-only alias.");
+        }
+    }
+
+    private static void exerciseStaging(File fixture) throws Exception {
+        java.nio.file.Path directory = Files.createTempDirectory("oh-staged-replay-");
+        try {
+            ReplaySelection.AtomicMove rename = (source, destination) -> Files.move(
+                    source.toPath(), destination.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            PendingReplay first = new PendingReplay(directory.toFile(), rename);
+            check(!first.exists());
+            try (InputStream archive = new FileInputStream(fixture)) {
+                check(first.stage(archive).chunks.size() == 20);
+            }
+            try {
+                first.stage(new ByteArrayInputStream(new byte[]{1}));
+                throw new AssertionError("Invalid replacement must leave the staged archive intact");
+            } catch (IOException invalid) {
+                check(first.exists());
+            }
+            String java = new File(System.getProperty("java.home"), "bin/java").getPath();
+            int result = new ProcessBuilder(java, "-classpath", System.getProperty("java.class.path"),
+                    ReplayBundleTest.class.getName(), "--check-staged", directory.toString()).inheritIO().start().waitFor();
+            check(result == 0);
+            new PendingReplay(directory.toFile(), rename).cancel();
+            check(!first.exists());
+            System.out.println("Verified archive survives a new process; invalid replacement and explicit cancellation passed.");
+        } finally {
+            try (java.util.stream.Stream<java.nio.file.Path> paths = Files.walk(directory)) {
+                for (java.nio.file.Path path : paths.sorted(Comparator.reverseOrder()).toArray(java.nio.file.Path[]::new)) {
+                    Files.delete(path);
+                }
+            }
         }
     }
 

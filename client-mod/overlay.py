@@ -91,6 +91,24 @@ def notifications(root):
     publisher.write_text(text, encoding="utf-8", newline="\n")
 
 
+def game_replay_entry(root):
+    game = root / NOTIFICATION.with_name("NuoActivityGame.smali")
+    text = game.read_text(encoding="utf-8")
+    start = text.index(".method protected onResume()V")
+    end = text.index(".end method", start)
+    method = replace_once(
+        text[start:end],
+        "    return-void",
+        "    sget v0, Landroid/os/Build$VERSION;->SDK_INT:I\n\n"
+        "    const/16 v1, 0x15\n\n"
+        "    if-lt v0, v1, :cond_1\n\n"
+        "    invoke-static {p0}, Lorg/openhalcyon/replay/GameReplayOverlay;->refresh(Landroid/app/Activity;)V\n\n"
+        "    :cond_1\n"
+        "    return-void",
+    )
+    game.write_text(text[:start] + method + text[end:], encoding="utf-8", newline="\n")
+
+
 def smali_hashes(root):
     import hashlib
 
@@ -134,6 +152,8 @@ if __name__ == "__main__":
         manifest(*map(Path, args))
     elif operation == "notification":
         notifications(*map(Path, args))
+    elif operation == "game-replay-entry":
+        game_replay_entry(*map(Path, args))
     elif operation == "verify-smali":
         verify_smali(*map(Path, args))
     elif operation == "dex":

@@ -51,6 +51,7 @@ $signed = Join-Path $work 'signed.apk'
 try {
     Invoke-Checked $ApkTool @('d', '-o', $decoded, $base)
     Invoke-Checked 'python' @((Join-Path $PSScriptRoot 'overlay.py'), 'notification', $decoded)
+    Invoke-Checked 'python' @((Join-Path $PSScriptRoot 'overlay.py'), 'game-replay-entry', $decoded)
     Invoke-Checked 'python' @((Join-Path $PSScriptRoot 'overlay.py'), 'manifest', $decoded)
     New-Item -ItemType Directory -Path $classes,$dex | Out-Null
     $sources = @(Get-ChildItem (Join-Path $PSScriptRoot 'src') -Filter '*.java' -Recurse |
