@@ -350,3 +350,22 @@ The fixture runs a seeded Blitz Solo room to its natural result. The stock AI dr
 The opt-in build is `cargo build --locked --release --bin openhalcyon --features qa-ai-owner`. During an isolated QA window, set the `HALCYON_QA_AI_OWNER` environment variable to the authenticated QA player's UUID. The first matching Blitz Solo room claims the opt-in only after the owner finishes loading the world. Subsequent rooms and other accounts retain ordinary control. The room event **QA AI controls authenticated owner** identifies the match that consumed the opt-in.
 
 Enter the selected room from the original client and leave gameplay controls idle after loading. The stock controller drives the selected actor on the authoritative simulation tick. Authentication, visibility, roster and settlement continue using that player's normal seat. The host sends authoritative movement for the AI-driven actor because that client has no local input to predict. At the natural settlement scoreboard, select **Replay** without leaving the app or starting another match. Correlate the original client playback with the matching private replay manifest and an observed action's actor ID, time and effect. Restore the ordinary server build after the QA window.
+
+Run the full offline behavior suite with
+`cargo test --locked -p halcyon-game offline_ai_behavior_batch -- --ignored --nocapture`.
+It runs six Halcyon Fold 3v3 and six Blitz rooms, including a same-difficulty roster side swap.
+The swapped roster generates a new seed. The other cases vary the roster and the bot difficulty.
+Each command needs its own fresh absolute `HALCYON_QA_AI_REPLAY_DIR`.
+
+The per-match replay remains the seat-zero client view. The accompanying `audit.jsonl` comes from
+the authoritative Room and includes both teams. Event rows retain the tick and original intra-tick
+sequence. Actor context gives the tick-end state (or the tick-start state for a removed actor).
+The damage row preserves the simulation's damage school, critical, absorbed and projectile fields
+alongside the HP before and after the individual effective HP impact. Fully absorbed attacks
+without a simulation damage event are outside that HP-loss count. Death rows carry the credited
+killer, and native lane-minion templates exclude summoned units from that denominator. The summary scores
+distinguish credited last-hit gold, proximity gold, and passive gold. Camp rows report actual
+member IDs and scheduled spawns. An emptied camp is a kill-based clear only if the corresponding
+member deaths support that interpretation. Hero samples preserve positions and active orders once
+per second. The summary records the exact decimal simulation seed, difficulty, actual roster,
+team stats and natural outcome. Every populated seat was controlled by the existing AI.

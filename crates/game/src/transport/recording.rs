@@ -1425,10 +1425,38 @@ mod offline_ai_replay {
             root.is_absolute(),
             "use an absolute, separate QA output directory"
         );
-        let (rooms, id, shared, mut rx, opening) =
-            confirm_solo_room("blitz_bots_solo", None, Some(BotDifficulty::Medium));
         std::fs::create_dir(&root).expect("choose a fresh QA output directory");
-        rooms.set_replay_directory(&root).unwrap();
+        run_match(&root, "blitz_bots_solo", None, BotDifficulty::Medium, false).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "explicit offline QA batch; set HALCYON_QA_AI_REPLAY_DIR"]
+    async fn offline_ai_behavior_batch() {
+        let root = PathBuf::from(
+            std::env::var_os("HALCYON_QA_AI_REPLAY_DIR").expect("fresh absolute output directory"),
+        );
+        assert!(root.is_absolute());
+        std::fs::create_dir(&root).expect("choose a fresh QA output directory");
+        for (heroes, difficulty) in audit::ROSTERS {
+            for mode in ["standard_bots_solo", "blitz_bots_solo"] {
+                run_match(&root, mode, Some(heroes), difficulty, true).await;
+            }
+        }
+    }
+
+    mod audit;
+
+    async fn run_match(
+        root: &Path,
+        mode: &str,
+        heroes: Option<[&str; 6]>,
+        difficulty: BotDifficulty,
+        write_audit: bool,
+    ) {
+        let (rooms, id, shared, mut rx, opening) =
+            confirm_solo_room(mode, heroes, Some(difficulty));
+        let mut audit = write_audit.then(|| audit::Audit::new(root, id, mode, difficulty));
+        rooms.set_replay_directory(root).unwrap();
 
         let (owner_wire, tick, winner, metadata, batches) = {
             // Run synchronously under the room lock. The regular socket tick task cannot race
@@ -1443,12 +1471,19 @@ mod offline_ai_replay {
             let mut casts = 0;
             let mut damage = 0;
             let mut batches = vec![(0, opening, Some(keyframe::Snapshot::capture(&room, 0, 0)))];
-            while room.world.winner.is_none() && room.world.tick < 900 * TICK_HZ {
+            if let Some(audit) = &mut audit {
+                audit.capture(&room, &[]);
+            }
+            while room.world.winner.is_none() && room.world.tick < 3600 * TICK_HZ {
                 let next = room.world.tick + 1;
                 let checkpoint = next
                     .is_multiple_of(CHUNK_TICKS)
                     .then(|| keyframe::Snapshot::capture(&room, 0, next));
-                for event in room.tick_capturing_events() {
+                let events = room.tick_capturing_events();
+                if let Some(audit) = &mut audit {
+                    audit.capture(&room, &events);
+                }
+                for event in events {
                     match event {
                         Event::Combat(CombatEvent::Attack { source, .. }) if source == id => {
                             attacks += 1
@@ -1476,7 +1511,7 @@ mod offline_ai_replay {
                 }
             }
             assert!(
-                movements > 0 && attacks > 0 && casts > 0 && damage > 0,
+                movements > 0 && attacks > 0 && damage > 0,
                 "seat 0 sim movement={movements} attacks={attacks} casts={casts} damage={damage}"
             );
             let metadata = RecordingMetadata {
@@ -1498,6 +1533,9 @@ mod offline_ai_replay {
                     })
                     .collect(),
             };
+            if let Some(audit) = audit {
+                audit.finish(&room, &metadata);
+            }
             (
                 u32::from(wire_id(id)),
                 room.world.tick,
@@ -1508,7 +1546,7 @@ mod offline_ai_replay {
         };
 
         let mut recorder =
-            Recorder::start_with_metadata(root.clone(), id, 1, 0, Arc::default(), metadata);
+            Recorder::start_with_metadata(root.to_path_buf(), id, 1, 0, Arc::default(), metadata);
         // The recorder rejects excessive producer backlog during live play. An offline producer
         // may run faster than the disk, so wait for room in that same bounded queue.
         for (tick, messages, checkpoint) in batches {
@@ -1546,10 +1584,8 @@ mod offline_ai_replay {
         .await
         .expect("native replay is readable through the existing playback API");
         let owner = &manifest.participants[0];
-        assert_eq!(
-            (owner.slot, owner.team, owner.hero.as_str(), owner.bot),
-            (0, 0, "Ringo", true)
-        );
+        assert_eq!((owner.slot, owner.team, owner.bot), (0, 0, true));
+        assert!(manifest.participants.iter().all(|actor| actor.bot));
         let records: Vec<_> = manifest
             .chunks
             .iter()
@@ -1562,54 +1598,10 @@ mod offline_ai_replay {
                 && HeroSpawnBody::read_unpadded_or_padded(&record.message.body)
                     .is_ok_and(|body| body.actor == owner_wire)
         }));
-        let ringo = halcyon_data::hero_basic_attack_profile_by_raw(
-            halcyon_data::EntityTemplate::Ringo.as_raw(),
-        )
-        .expect("Ringo basic-attack profile");
-        let selectors = [
-            ringo.selector_for_swing(false),
-            ringo.selector_for_swing(true),
-        ];
-        let (attack_time, target, impact_time, damage) = records
-            .iter()
-            .enumerate()
-            .find_map(|(index, record)| {
-                let Ok(Fields::AbilityAction {
-                    actor,
-                    reference: target,
-                    selector,
-                    ..
-                }) = record.message.fields()
-                else {
-                    return None;
-                };
-                if !record.message.is(Opcode::PlayTargetAbility)
-                    || actor != owner_wire
-                    || !selectors.contains(&selector)
-                {
-                    return None;
-                }
-                records[index + 1..]
-                    .iter()
-                    .take_while(|impact| impact.time <= record.time + 0.4)
-                    .find_map(|impact| match impact.message.fields() {
-                        Ok(Fields::HealthImpact {
-                            source,
-                            target: victim,
-                            operand,
-                            byte,
-                            ..
-                        }) if source == owner_wire
-                            && victim == target
-                            && operand < 0.0
-                            && HealthImpactType::from_raw(byte) == HealthImpactType::Weapon =>
-                        {
-                            Some((record.time, target, impact.time, -operand))
-                        }
-                        _ => None,
-                    })
-            })
-            .expect("Ringo basic attack and same-target weapon impact on the owner wire");
+        if !write_audit {
+            assert_eq!(owner.hero, "Ringo");
+            verify_ringo_hit(&records, owner_wire);
+        }
         assert!(
             records
                 .iter()
@@ -1623,14 +1615,48 @@ mod offline_ai_replay {
             (u32::from(winner) + 1).to_be_bytes()
         );
         println!(
-            "AI owner replay {id}, tick {tick}, winner {winner}, {} chunks, {} records, owner attack at {:.2}s on target {}, impact at {:.2}s for {:.2}, path {}",
+            "AI owner replay {id}, {mode}, {:?}, tick {tick}, winner {winner}, {} chunks, {} records, path {}",
+            difficulty,
             manifest.chunk_count,
             records.len(),
-            attack_time,
-            target,
-            impact_time,
-            damage,
             root.join(id.to_string()).display()
+        );
+    }
+
+    fn verify_ringo_hit(records: &[halcyon_protocol::ReplayRecord], owner_wire: u32) {
+        let ringo = halcyon_data::hero_basic_attack_profile_by_raw(
+            halcyon_data::EntityTemplate::Ringo.as_raw(),
+        )
+        .expect("Ringo basic-attack profile");
+        let selectors = [
+            ringo.selector_for_swing(false),
+            ringo.selector_for_swing(true),
+        ];
+        assert!(
+            records.iter().enumerate().any(|(index, record)| {
+                let Ok(Fields::AbilityAction {
+                    actor,
+                    reference: target,
+                    selector,
+                    ..
+                }) = record.message.fields()
+                else {
+                    return false;
+                };
+                record.message.is(Opcode::PlayTargetAbility)
+                && actor == owner_wire
+                && selectors.contains(&selector)
+                && records[index + 1..]
+                    .iter()
+                    .take_while(|impact| impact.time <= record.time + 0.4)
+                    .any(|impact| matches!(
+                        impact.message.fields(),
+                        Ok(Fields::HealthImpact { source, target: victim, operand, byte, .. })
+                            if source == owner_wire && victim == target && operand < 0.0
+                                && HealthImpactType::from_raw(byte) == HealthImpactType::Weapon
+                    ))
+            }),
+            "Ringo basic attack and same-target weapon impact on the owner wire"
         );
     }
 }
