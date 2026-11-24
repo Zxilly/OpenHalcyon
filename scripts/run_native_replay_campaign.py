@@ -461,7 +461,7 @@ def main():
     parser.add_argument("--producer-mib", type=int, default=384)
     parser.add_argument("--poll-seconds", type=int, default=60)
     parser.add_argument("--host-timeout", type=int, default=300)
-    parser.add_argument("--device-timeout", type=int, default=1200)
+    parser.add_argument("--device-timeout", type=int, default=1800)
     parser.add_argument("--job-mib", type=int, default=256)
     parser.add_argument("--free-mib", type=int, default=1024)
     parser.add_argument("--retain-mib", type=int, default=2048)

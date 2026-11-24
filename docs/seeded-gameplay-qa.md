@@ -250,8 +250,10 @@ runs preserve receipts, typed expectations, first and last HUD frames, both
 terminal frames, chunk-access and restore evidence when supplied.
 `--keep-accepted` retains the full capture. Total and per-job quotas plus a
 disk free-space floor apply at job boundaries, and an over-budget job is
-retained and stops further launches. Runner capture should be bounded
-independently during the job.
+retained and stops further launches. Runner capture is bounded independently during the job. The outer
+`--device-timeout` defaults to 30 minutes to include staging, an ordinary
+carrier match, full playback and restoration; each in-game observation
+has a separate shorter limit.
 
 A failed job writes `failure.json` and exits nonzero. Optionally,
 `--failure-callback <trusted-local-script.py>` starts a Python callback with that
