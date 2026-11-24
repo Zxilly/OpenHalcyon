@@ -42,23 +42,35 @@ public final class ReplayBundleTest {
             ReplaySelection.AtomicMove rename = (source, destination) -> Files.move(
                     source.toPath(), destination.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING,
                     java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            String sessionSelectorName = "replayManifest-22222222-2222-2222-2222-222222222222.txt";
+            java.nio.file.Path sessionSelector = cache.resolve(sessionSelectorName);
+            Files.writeString(sessionSelector, initial);
+            Files.writeString(cache.resolve("replayManifest-66666666-6666-6666-6666-666666666666.txt"), initial);
+            Files.writeString(cache.resolve("replayManifest-99999999-9999-9999-9999-999999999999.txt"), "unknown layout");
             ReplaySelection blocked = new ReplaySelection(cache.toFile(), internal.toFile(), false, rename);
+            ReplaySelection.Discovery discovery = blocked.discover();
+            check(discovery.candidates == 4 && discovery.recordings.size() == 2 && discovery.badFormat == 2);
+            ReplaySelection.NativeRecording current = discovery.recordings.stream()
+                    .filter(recording -> recording.selector.equals(sessionSelectorName)).findFirst().orElseThrow();
             try {
-                blocked.select(archive, bundle, nativeStem);
+                blocked.select(archive, bundle, current);
                 throw new AssertionError("An unconfirmed native selector must stay untouched");
             } catch (IOException expected) {
                 check(!blocked.hasSelection() && Files.readString(selector).equals(initial));
             }
             ReplaySelection confirmed = new ReplaySelection(cache.toFile(), internal.toFile(), true, rename);
-            check(confirmed.currentRecording().equals(nativeStem));
+            check(current.pair.equals(nativeStem));
             try {
-                confirmed.select(archive, bundle, bundle.stem);
+                Files.writeString(sessionSelector, bundle.stem);
+                confirmed.select(archive, bundle, current);
                 throw new AssertionError("Select must bind the original room shown for confirmation");
             } catch (IOException expected) {
                 check(!confirmed.hasSelection() && Files.readString(selector).equals(initial));
             }
-            confirmed.select(archive, bundle, nativeStem);
-            check(confirmed.hasSelection() && Files.readString(selector).equals(bundle.stem + "\r\n"));
+            Files.writeString(sessionSelector, initial);
+            confirmed.select(archive, bundle, current);
+            check(confirmed.hasSelection() && Files.readString(sessionSelector).equals(bundle.stem + "\r\n"));
+            check(Files.readString(selector).equals(initial));
             check(Arrays.equals(nativeBytes, Files.readAllBytes(nativeChunk)));
             for (ReplayBundle.Chunk chunk : bundle.chunks) {
                 try (InputStream input = archive.getInputStream(archive.getEntry(chunk.name))) {
@@ -66,9 +78,9 @@ public final class ReplayBundleTest {
                 }
             }
             confirmed.restore();
-            check(!confirmed.hasSelection() && Files.readString(selector).equals(initial));
+            check(!confirmed.hasSelection() && Files.readString(sessionSelector).equals(initial));
             try {
-                confirmed.select(archive, bundle, nativeStem);
+                confirmed.select(archive, bundle, current);
                 throw new AssertionError("Existing imported pair should never be overwritten");
             } catch (IOException expected) {
                 check(!confirmed.hasSelection() && Files.readString(selector).equals(initial));
@@ -76,11 +88,11 @@ public final class ReplayBundleTest {
             for (ReplayBundle.Chunk chunk : bundle.chunks) {
                 Files.delete(cache.resolve(bundle.stem + "." + chunk.name));
             }
-            confirmed.select(archive, bundle, nativeStem);
+            confirmed.select(archive, bundle, current);
             String newer = "33333333-3333-3333-3333-333333333333-44444444-4444-4444-4444-444444444444";
-            Files.writeString(selector, newer);
+            Files.writeString(sessionSelector, newer);
             confirmed.restore();
-            check(!confirmed.hasSelection() && Files.readString(selector).equals(newer));
+            check(!confirmed.hasSelection() && Files.readString(sessionSelector).equals(newer));
         } finally {
             try (java.util.stream.Stream<java.nio.file.Path> paths = Files.walk(root)) {
                 for (java.nio.file.Path path : paths.sorted(Comparator.reverseOrder()).toArray(java.nio.file.Path[]::new)) {

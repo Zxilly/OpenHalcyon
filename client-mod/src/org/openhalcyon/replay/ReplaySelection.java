@@ -8,8 +8,11 @@ import java.util.zip.ZipFile;
 
 final class ReplaySelection {
     private static final String SELECTOR = "replayManifest.txt";
-    private static final String PAIR = "[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}-"
-            + "[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}";
+    private static final String NAMED_PREFIX = "replayManifest-";
+    private static final String NAMED_SUFFIX = ".txt";
+    private static final String UUID = "[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}";
+    private static final String PAIR = UUID + "-" + UUID;
+    private static final Pattern NAMED_SELECTOR = Pattern.compile(NAMED_PREFIX + UUID + "\\.txt");
     private final File cache;
     private final File journal;
     private final boolean nativeSelectorVerified;
@@ -30,21 +33,83 @@ final class ReplaySelection {
         return journal.isFile();
     }
 
-    String currentRecording() throws IOException {
-        ReplayBundle.require(cache != null && cache.isDirectory(), "Game replay cache is unavailable.");
-        String current = stem(readSmall(new File(cache, SELECTOR)));
-        assertCompletedNativeRecording(current);
-        return current;
+    static final class NativeRecording {
+        final String selector;
+        final String pair;
+        final byte[] contents;
+        final long lastModified;
+
+        NativeRecording(String selector, String pair, byte[] contents, long lastModified) {
+            this.selector = selector;
+            this.pair = pair;
+            this.contents = contents;
+            this.lastModified = lastModified;
+        }
+
+        String label() {
+            String identity = selector.equals(SELECTOR) ? "current alias" : "session " + selector.substring(NAMED_PREFIX.length(), NAMED_PREFIX.length() + 8);
+            String date = new java.text.SimpleDateFormat("MMM d HH:mm", java.util.Locale.getDefault())
+                    .format(new java.util.Date(lastModified));
+            return pair.substring(0, 8) + " / " + pair.substring(37, 45) + " · " + identity + " · " + date;
+        }
     }
 
-    void select(ZipFile zip, ReplayBundle bundle, String requestedCurrent) throws Exception {
+    static final class Discovery {
+        final java.util.List<NativeRecording> recordings = new java.util.ArrayList<>();
+        int badFormat;
+        int incomplete;
+        int candidates;
+    }
+
+    Discovery discover() throws IOException {
+        ReplayBundle.require(cache != null && cache.isDirectory(), "Game replay cache is unavailable.");
+        String[] names = cache.list((directory, name) -> selectorName(name));
+        ReplayBundle.require(names != null, "Game replay cache is unreadable.");
+        ReplayBundle.require(names.length <= 128, "Game cache has too many replay manifest candidates.");
+        java.util.Arrays.sort(names);
+        Discovery result = new Discovery();
+        result.candidates = names.length;
+        for (String name : names) {
+            File path = new File(cache, name);
+            byte[] contents;
+            String pair;
+            try {
+                contents = readSmall(path);
+                pair = stem(contents);
+                if (!name.equals(SELECTOR)) {
+                    String identity = name.substring(NAMED_PREFIX.length(), name.length() - NAMED_SUFFIX.length());
+                    ReplayBundle.require(pair.substring(0, 36).equals(identity) || pair.substring(37).equals(identity),
+                            "Session name does not identify this recording.");
+                }
+            } catch (IOException invalid) {
+                result.badFormat++;
+                continue;
+            }
+            try {
+                assertCompletedNativeRecording(pair);
+            } catch (IOException invalid) {
+                result.incomplete++;
+                continue;
+            }
+            result.recordings.add(new NativeRecording(name, pair, contents, path.lastModified()));
+        }
+        return result;
+    }
+
+    private static boolean selectorName(String name) {
+        return name.equals(SELECTOR) || NAMED_SELECTOR.matcher(name).matches();
+    }
+
+    void select(ZipFile zip, ReplayBundle bundle, NativeRecording selected) throws Exception {
         ReplayBundle.require(nativeSelectorVerified, "This game build has no verified replay selector.");
         ReplayBundle.require(cache != null && cache.isDirectory(), "Game replay cache is unavailable.");
         ReplayBundle.require(!hasSelection(), "Restore the previous recording before selecting another.");
-        File selector = new File(cache, SELECTOR);
+        ReplayBundle.require(selected != null && selectorName(selected.selector), "Choose a native recording first.");
+        File selector = new File(cache, selected.selector);
         byte[] original = readSmall(selector);
         String oldStem = stem(original);
-        ReplayBundle.require(oldStem.equals(requestedCurrent), "The game selected a different recording. Check its results screen again.");
+        ReplayBundle.require(java.util.Arrays.equals(original, selected.contents) && oldStem.equals(selected.pair),
+                "The game selected a different recording. Check its results screen again.");
         assertCompletedNativeRecording(oldStem);
         ReplayBundle.require(!oldStem.equals(bundle.stem), "This recording is already selected.");
         File[] existing = cache.listFiles((directory, name) -> name.startsWith(bundle.stem + "."));
@@ -65,6 +130,8 @@ final class ReplaySelection {
             }
             byte[] replacement = replacement(bundle.stem, original);
             ByteArrayOutputStream state = new ByteArrayOutputStream();
+            state.write(selected.selector.getBytes(StandardCharsets.US_ASCII));
+            state.write(0);
             state.write(replacement);
             state.write(0);
             state.write(original);
@@ -83,14 +150,15 @@ final class ReplaySelection {
     void restore() throws Exception {
         ReplayBundle.require(cache != null && cache.isDirectory(), "Game replay cache is unavailable.");
         byte[] state = readSmall(journal);
-        int split = 0;
-        while (split < state.length && state[split] != 0) split++;
-        ReplayBundle.require(split > 0 && split < state.length - 1, "Invalid saved replay selection.");
-        byte[] selected = java.util.Arrays.copyOfRange(state, 0, split);
+        int filenameEnd = separator(state, 0);
+        int split = separator(state, filenameEnd + 1);
+        String name = new String(state, 0, filenameEnd, StandardCharsets.US_ASCII);
+        ReplayBundle.require(selectorName(name) && split < state.length - 1, "Invalid saved replay selection.");
+        byte[] selected = java.util.Arrays.copyOfRange(state, filenameEnd + 1, split);
         byte[] original = java.util.Arrays.copyOfRange(state, split + 1, state.length);
         String prior = stem(original);
         stem(selected);
-        File selector = new File(cache, SELECTOR);
+        File selector = new File(cache, name);
         byte[] current = readSmall(selector);
         if (java.util.Arrays.equals(current, selected)) {
             assertCompletedNativeRecording(prior);
@@ -98,6 +166,11 @@ final class ReplaySelection {
         }
         // A newer ordinary game selection remains intact.
         ReplayBundle.require(journal.delete(), "Restored selection could not be cleared.");
+    }
+
+    private static int separator(byte[] bytes, int offset) throws IOException {
+        for (int i = offset; i < bytes.length; i++) if (bytes[i] == 0) return i;
+        throw new IOException("Invalid saved replay selection.");
     }
 
     private static String stem(byte[] manifest) throws IOException {

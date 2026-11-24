@@ -38,7 +38,7 @@ Selection is experimental. Finish a native match and leave its results screen
 open with Replay closed. Open the separate picker from the launcher, choose the
 ZIP and confirm the current recording shown by the picker. Return to the game
 through Recents and open Replay. Use **Restore original recording** when done.
-The picker requires the observed paired-UUID text selector, a complete current
+The picker lists the current alias and session-named manifests. Pick the exact match shown on the results screen. Timestamps are display only. The picker requires a paired-UUID text selector, a complete current
 native recording and a fresh imported pair. It writes new chunks under the
 imported pair and preserves the current selector before replacing it. Restore
 preserves a later native selection. Android playback still requires device

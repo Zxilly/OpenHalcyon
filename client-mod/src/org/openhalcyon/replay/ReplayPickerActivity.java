@@ -21,6 +21,8 @@ public final class ReplayPickerActivity extends Activity {
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
     private TextView status;
     private Button choose;
+    private Button inspect;
+    private ReplaySelection.NativeRecording nativeRecording;
     private Button apply;
     private Button restore;
     private ReplaySelection selection;
@@ -41,7 +43,7 @@ public final class ReplayPickerActivity extends Activity {
         panel.addView(title);
         TextView guidance = new TextView(this);
         guidance.setText("First finish a match in the game and leave its results screen open. "
-                + "Choose an OpenHalcyon replay ZIP, then select it before returning to the game. "
+                +  "Choose the native recording from that match and an OpenHalcyon replay ZIP. "
                 + "Open Replay on the results screen. Use Restore after viewing.");
         if (!ENABLE_NATIVE_SELECTION) {
             guidance.setText("Choose an OpenHalcyon replay ZIP to verify its contents. "
@@ -51,6 +53,7 @@ public final class ReplayPickerActivity extends Activity {
         status = new TextView(this);
         status.setPadding(0, inset, 0, inset);
         panel.addView(status);
+        inspect = button(panel, "Choose current native recording", view -> inspectNative());
         choose = button(panel, "Choose replay ZIP", view -> openDocument());
         apply = button(panel, ENABLE_NATIVE_SELECTION ? "Validate and select replay" : "Validate replay archive",
                 view -> {
@@ -62,6 +65,7 @@ public final class ReplayPickerActivity extends Activity {
                 });
         restore = button(panel, "Restore original recording", view -> runAction(() -> {
             selection.restore();
+            nativeRecording = null;
             return "Original selection restored, or a newer recording was already selected.";
         }));
         button(panel, "Back", view -> finish());
@@ -102,26 +106,55 @@ public final class ReplayPickerActivity extends Activity {
         }
     }
 
+    private void inspectNative() {
+        if (busy) return;
+        busy = true;
+        refresh("Inspecting the game cache…");
+        IO.submit(() -> {
+            try {
+                ReplaySelection.Discovery found = selection.discover();
+                runOnUiThread(() -> {
+                    busy = false;
+                    if (isDestroyed()) return;
+                    String counts = "Game cache: " + found.candidates + " manifests, " + found.recordings.size()
+                            + " eligible, " + found.badFormat + " unsupported format, " + found.incomplete + " incomplete.";
+                    refresh(counts);
+                    if (found.recordings.isEmpty()) return;
+                    CharSequence[] labels = new CharSequence[found.recordings.size()];
+                    for (int i = 0; i < labels.length; i++) labels[i] = found.recordings.get(i).label();
+                    new AlertDialog.Builder(this)
+                            .setTitle("Choose the open match’s recording")
+                            .setItems(labels, (dialog, pick) -> {
+                                nativeRecording = found.recordings.get(pick);
+                                refresh("Selected " + nativeRecording.label() + ". Choose a replay ZIP if needed.");
+                            })
+                            .setNegativeButton("Cancel", null)
+                            .show();
+                });
+            } catch (IOException failure) {
+                runOnUiThread(() -> {
+                    busy = false;
+                    if (!isDestroyed()) refresh(failure.getMessage());
+                });
+            }
+        });
+    }
+
     private void confirmSelection() {
         if (document == null) return;
         Uri uri = document;
-        final String current;
-        try {
-            current = selection.currentRecording();
-        } catch (IOException failure) {
-            refresh(failure.getMessage());
-            return;
-        }
+        ReplaySelection.NativeRecording current = nativeRecording;
+        if (current == null) return;
         new AlertDialog.Builder(this)
                 .setTitle("Select imported replay?")
-                .setMessage("The game currently selects recording " + current.substring(0, 8)
+                .setMessage("The game currently selects recording " + current.label()
                         + ". Confirm it is the match on the open results screen and Replay is closed.")
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Validate and select", (dialog, which) -> runAction(() -> importDocument(uri, current)))
                 .show();
     }
 
-    private String importDocument(Uri uri, String current) throws Exception {
+    private String importDocument(Uri uri, ReplaySelection.NativeRecording current) throws Exception {
         File local = File.createTempFile("openhalcyon-import-", ".zip", getCacheDir());
         try {
             try (InputStream input = getContentResolver().openInputStream(uri);
@@ -170,8 +203,9 @@ public final class ReplayPickerActivity extends Activity {
     private void refresh(String message) {
         status.setText(message);
         boolean pending = selection.hasSelection();
+        inspect.setEnabled(!busy && !pending && ENABLE_NATIVE_SELECTION);
         choose.setEnabled(!busy && !pending);
-        apply.setEnabled(!busy && !pending && document != null);
+        apply.setEnabled(!busy && !pending && document != null && (!ENABLE_NATIVE_SELECTION || nativeRecording != null));
         restore.setEnabled(!busy && pending);
     }
 }
