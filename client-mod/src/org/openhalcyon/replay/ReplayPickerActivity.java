@@ -19,6 +19,8 @@ public final class ReplayPickerActivity extends Activity {
     private Button cancel;
     private Button restore;
     private Button saveBackup;
+    private Button diagnose;
+    private Button archive;
     private ReplaySelection selection;
     private ReplayNameSwap swap;
     private PendingReplay pending;
@@ -75,6 +77,17 @@ public final class ReplayPickerActivity extends Activity {
                 refresh("No document picker is available.");
             }
         });
+        diagnose = button(panel, "Check recovery files", view -> runAction(() -> swap.diagnose(pending.stagedBundle())));
+        archive = button(panel, "Keep current files and archive backup", view ->
+                new android.app.AlertDialog.Builder(this)
+                        .setTitle("End this recovery without restoring?")
+                        .setMessage("Existing game files stay as they are, including imported or changed chunks. "
+                                + "The original is kept privately. Save a copy of the backup first if you need it outside the app.")
+                        .setNegativeButton("Cancel", null)
+                        .setPositiveButton("Keep files and archive", (dialog, action) -> runAction(() -> {
+                            swap.archiveWithoutRestoring();
+                            return "Recovery archived without restoring. Current game files were kept.";
+                        })).show());
         button(panel, "Back", view -> finish());
         ScrollView scroll = new ScrollView(this);
         scroll.addView(panel);
@@ -164,5 +177,7 @@ public final class ReplayPickerActivity extends Activity {
         cancel.setEnabled(!busy && staged);
         restore.setEnabled(!busy && mounted);
         saveBackup.setEnabled(!busy && swap.active());
+        diagnose.setEnabled(!busy && swap.active());
+        archive.setEnabled(!busy && swap.active());
     }
 }

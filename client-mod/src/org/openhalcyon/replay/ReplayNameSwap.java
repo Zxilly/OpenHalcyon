@@ -126,16 +126,86 @@ final class ReplayNameSwap {
         if (preserveBackup) {
             // Retain the original bytes and index when external storage cannot confirm durability
             // or the game moved on to another selection.
-            File backup = new File(files, state.backupName);
-            rename.replace(journal, new File(backup, "recovery-record"));
-            sync.sync(backup);
-            sync.sync(files);
+            archiveJournal(state);
             return false;
         }
         ReplayBundle.require(journal.delete(), "Could not clear the completed recovery record.");
         sync.sync(files);
         removeBackup(state);
         return true;
+    }
+
+    String diagnose(ReplayBundle staged) throws Exception {
+        State state = load();
+        requireCache();
+        verifyBackup(state);
+        int original = 0;
+        int mounted = 0;
+        int missing = 0;
+        int unknown = 0;
+        int originalPrefix = 0;
+        int mountedPrefix = 0;
+        boolean mountedLengths = staged != null && staged.chunks.size() == state.mounted.length;
+        for (int index = 0; mountedLengths && index < state.mounted.length; index++) {
+            mountedLengths = state.mounted[index].equals(staged.chunks.get(index).sha);
+        }
+        for (int index = 0; index < state.width(); index++) {
+            File path = nativeChunk(state, index);
+            String current = digest(path);
+            if (current == null) missing++;
+            else if (current.equals(at(state.original, index))) original++;
+            else if (current.equals(at(state.mounted, index))) mounted++;
+            else {
+                unknown++;
+                if (index < state.original.length) {
+                    long size = backupChunk(state, index).length();
+                    if (path.length() > size && state.original[index].equals(digestPrefix(path, size))) {
+                        originalPrefix++;
+                    }
+                }
+                if (mountedLengths && index < state.mounted.length) {
+                    long size = staged.chunks.get(index).size;
+                    if (path.length() > size && state.mounted[index].equals(digestPrefix(path, size))) {
+                        mountedPrefix++;
+                    }
+                }
+            }
+        }
+        String[] names = replayChunkNames(state);
+        int extra = 0;
+        for (String name : names) if (!expectedName(state, name)) extra++;
+        return "Original: " + original + " · Mounted: " + mounted + " · Missing: " + missing
+                + " · Unknown: " + (unknown + extra) + " (includes " + extra + " unexpected filenames)"
+                + "\nUnknown chunks with a verified original prefix and extra bytes: " + originalPrefix
+                + (mountedLengths ? "\nUnknown chunks with a verified mounted prefix and extra bytes: " + mountedPrefix
+                        : "\nMounted prefix lengths require the matching staged ZIP.");
+    }
+
+    void archiveWithoutRestoring() throws Exception {
+        State state = load();
+        verifyBackup(state);
+        archiveJournal(state);
+    }
+
+    private void archiveJournal(State state) throws Exception {
+        File backup = new File(files, state.backupName);
+        rename.replace(journal, new File(backup, "recovery-record"));
+        sync.sync(backup);
+        sync.sync(files);
+    }
+
+    private static String digestPrefix(File file, long remaining) throws Exception {
+        MessageDigest hash = MessageDigest.getInstance("SHA-256");
+        try (InputStream input = new FileInputStream(file)) {
+            byte[] buffer = new byte[8192];
+            while (remaining > 0) {
+                int count = input.read(buffer, 0, (int) Math.min(buffer.length, remaining));
+                if (count < 0) return null;
+                hash.update(buffer, 0, count);
+                remaining -= count;
+            }
+        }
+        return ReplayBundle.hex(hash.digest());
     }
 
     void exportOriginal(OutputStream destination) throws Exception {
@@ -165,11 +235,8 @@ final class ReplayNameSwap {
 
     private void verifyInventory(State state, boolean allowMounted) throws Exception {
         requireCache();
-        String[] names = cache.list((directory, name) -> name.startsWith(state.pair + ".") && name.endsWith(".vgr"));
-        ReplayBundle.require(names != null, "The game cache is unavailable.");
-        for (String name : names) {
-            String index = name.substring(state.pair.length() + 1, name.length() - 4);
-            ReplayBundle.require(index.matches("0|[1-9][0-9]{0,2}") && Integer.parseInt(index) < state.width(),
+        for (String name : replayChunkNames(state)) {
+            ReplayBundle.require(expectedName(state, name),
                     "The game added replay chunks. Its files and the original backup were kept.");
         }
         verifyBackup(state);
@@ -179,6 +246,17 @@ final class ReplayNameSwap {
             if (allowMounted) requireRecoverable(current, original, at(state.mounted, index));
             else ReplayBundle.require(Objects.equals(current, original), "Replay inventory verification failed.");
         }
+    }
+
+    private String[] replayChunkNames(State state) throws IOException {
+        String[] names = cache.list((directory, name) -> name.startsWith(state.pair + ".") && name.endsWith(".vgr"));
+        ReplayBundle.require(names != null, "The game cache is unavailable.");
+        return names;
+    }
+
+    private static boolean expectedName(State state, String name) {
+        String index = name.substring(state.pair.length() + 1, name.length() - 4);
+        return index.matches("0|[1-9][0-9]{0,2}") && Integer.parseInt(index) < state.width();
     }
 
     private void requireCache() throws IOException {

@@ -61,7 +61,12 @@ is and retains the private original and recovery index. If the game writes
 different data under one of those chunk names, recovery keeps the new data
 and the active recovery record. Use **Save original backup** in the standalone
 picker to save a verified ZIP of the original selector and chunks for manual
-review. That export leaves the pending recovery record in place. If Android
+review. That export leaves the pending recovery record in place. **Check
+recovery files** reports which files are still original, mounted, missing or
+unrecognized. If you need to use another match without resolving a conflict,
+**Keep current files and archive backup** ends the active recovery and leaves
+all game files untouched. The original stays in private storage. Save a copy
+first if you need the archive outside the app. If Android
 cannot flush the cache directory after a successful restore, the private
 original and recovery index are also retained.
 

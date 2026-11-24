@@ -102,6 +102,30 @@ public final class ReplayNameSwapTest {
                 verify(cache, original);
             });
             cases(archive, bundle, imports, 3, (cache, files, original, row) -> {
+                ReplayNameSwap swap = transaction(cache, files, MOVE);
+                swap.mount(archive, bundle, row);
+                Path changed = cache.resolve(chunk(0));
+                Files.write(changed, original.get(0));
+                Files.writeString(changed, "additional bytes", StandardOpenOption.APPEND);
+                byte[] conflict = Files.readAllBytes(changed);
+                Files.writeString(cache.resolve(chunk(1)), "additional bytes", StandardOpenOption.APPEND);
+                String diagnostic = swap.diagnose(bundle);
+                check(diagnostic.contains("Unknown: 2")
+                        && diagnostic.contains("verified original prefix and extra bytes: 1")
+                        && diagnostic.contains("verified mounted prefix and extra bytes: 1")
+                        && Arrays.equals(Files.readAllBytes(changed), conflict), "diagnosis is read-only");
+                expectError(() -> swap.restore());
+                swap.archiveWithoutRestoring();
+                check(!swap.active() && Arrays.equals(Files.readAllBytes(changed), conflict),
+                        "archiving leaves conflicting bytes untouched");
+                try (java.util.stream.Stream<Path> paths = Files.list(files)) {
+                    Path backup = paths.filter(Files::isDirectory).findFirst().orElseThrow();
+                    check(Files.isRegularFile(backup.resolve("recovery-record")) &&
+                            Arrays.equals(Files.readAllBytes(backup.resolve("0.vgr")), original.get(0)),
+                            "archiving preserves the original and recovery record");
+                }
+            });
+            cases(archive, bundle, imports, 3, (cache, files, original, row) -> {
                 ReplayNameSwap swap = new ReplayNameSwap(cache.toFile(), files.toFile(), MOVE, directory -> {
                     if (directory.toPath().equals(files)) throw new IOException("Journal directory sync failed.");
                 });
