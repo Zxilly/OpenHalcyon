@@ -1821,6 +1821,9 @@ mod tests {
 
         let data = GameData::builtin();
         let mut world = World::from_data(27, 6, data).unwrap();
+        let store = halcyon_data::items::StoreSettings::HalcyonFold;
+        world.use_catalog_store(store);
+        world.use_item_store(data.store_for_settings(store.key()).unwrap());
         world.use_six_human_roster().unwrap();
         world.use_halcyon_fold().unwrap();
         world.install_map_data(data).unwrap();
@@ -1870,6 +1873,9 @@ mod tests {
 
         let data = GameData::builtin();
         let mut world = World::from_data(33, 6, data).unwrap();
+        let store = halcyon_data::items::StoreSettings::HalcyonFold;
+        world.use_catalog_store(store);
+        world.use_item_store(data.store_for_settings(store.key()).unwrap());
         world.use_six_human_roster().unwrap();
         world.use_halcyon_fold().unwrap();
         world.install_map_data(data).unwrap();
