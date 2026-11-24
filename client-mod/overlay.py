@@ -41,12 +41,83 @@ def manifest(root):
         )
 
 
+NOTIFICATION = Path("smali/com/superevilmegacorp/nuogameentry/NuoLocalNotification.smali")
+PUBLISHER = NOTIFICATION.with_name("NuoLocalNotification$NotificationPublisher.smali")
+PENDING_INTENT = "Landroid/app/PendingIntent;"
+
+
+def replace_once(text, before, after):
+    if text.count(before) != 1:
+        raise ValueError("The checked notification method changed in the base APK")
+    return text.replace(before, after)
+
+
+def notifications(root):
+    outer = root / NOTIFICATION
+    text = outer.read_text(encoding="utf-8")
+    text = replace_once(
+        text,
+        "    invoke-direct {v2}, Landroid/content/Intent;-><init>()V",
+        """    sget-object v3, Lcom/superevilmegacorp/nuogameentry/NuoLocalNotification;->mActivity:Landroid/app/Activity;
+
+    const-class v4, Lcom/superevilmegacorp/nuogameentry/NuoLocalNotification$NotificationPublisher;
+
+    invoke-direct {v2, v3, v4}, Landroid/content/Intent;-><init>(Landroid/content/Context;Ljava/lang/Class;)V
+
+    sget-object v3, Lcom/superevilmegacorp/nuogameentry/NuoLocalNotification;->LOCAL_NOTIFICATION_ACTION:Ljava/lang/String;
+
+    invoke-virtual {v2, v3}, Landroid/content/Intent;->setAction(Ljava/lang/String;)Landroid/content/Intent;""",
+    )
+    text = replace_once(
+        text,
+        "    const/high16 v6, 0x8000000",
+        "    # FLAG_NO_CREATE | FLAG_IMMUTABLE\n    const/high16 v6, 0x24000000",
+    )
+    text = replace_once(
+        text,
+        "    const/high16 v2, 0x8000000",
+        "    # FLAG_UPDATE_CURRENT | FLAG_IMMUTABLE\n    const/high16 v2, 0xc000000",
+    )
+    outer.write_text(text, encoding="utf-8", newline="\n")
+    publisher = root / PUBLISHER
+    text = publisher.read_text(encoding="utf-8")
+    args = "Landroid/content/Context;ILandroid/content/Intent;I"
+    text = replace_once(
+        text,
+        f"    invoke-static {{p1, v1, v0, v1}}, {PENDING_INTENT}->getActivity({args}){PENDING_INTENT}",
+        f"    # FLAG_IMMUTABLE\n    const/high16 v3, 0x4000000\n\n"
+        f"    invoke-static {{p1, v1, v0, v3}}, {PENDING_INTENT}->getActivity({args}){PENDING_INTENT}",
+    )
+    publisher.write_text(text, encoding="utf-8", newline="\n")
+
+
+def smali_hashes(root):
+    import hashlib
+
+    def semantic_hash(path):
+        lines = (line.strip() for line in path.read_text(encoding="utf-8").splitlines())
+        normalized = "\n".join(line for line in lines if line and not line.startswith("#"))
+        return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+    return {path.relative_to(root): semantic_hash(path) for path in root.glob("smali*/**/*.smali")}
+
+
+def verify_smali(before, after):
+    initial = smali_hashes(before)
+    rebuilt = smali_hashes(after)
+    if initial != rebuilt:
+        mismatch = sorted(set(initial) ^ set(rebuilt) | {
+            key for key in initial.keys() & rebuilt.keys() if initial[key] != rebuilt[key]
+        })
+        raise ValueError(f"Reconstruction changed {len(mismatch)} class listings: {mismatch[:4]}")
+    print(f"Verified canonical smali for {len(initial)} classes.")
+
+
 def dex(base, rebuilt, compiled_dex, target):
     with ZipFile(base) as original, ZipFile(rebuilt) as source, ZipFile(target, "x") as output:
         if "classes2.dex" in source.namelist():
             raise ValueError("The supported base has a single dex")
-        unchanged = ["classes.dex"]
-        unchanged.extend(n for n in original.namelist() if n.startswith(("lib/", "assets/")))
+        unchanged = [name for name in original.namelist() if name.startswith(("lib/", "assets/"))]
         for name in unchanged:
             if original.read(name) != source.read(name):
                 raise ValueError(f"Rebuild modified existing payload: {name}")
@@ -61,6 +132,10 @@ if __name__ == "__main__":
     operation, *args = sys.argv[1:]
     if operation == "manifest":
         manifest(*map(Path, args))
+    elif operation == "notification":
+        notifications(*map(Path, args))
+    elif operation == "verify-smali":
+        verify_smali(*map(Path, args))
     elif operation == "dex":
         dex(*map(Path, args))
     else:

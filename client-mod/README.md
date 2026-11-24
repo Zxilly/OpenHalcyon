@@ -3,8 +3,10 @@
 This directory builds the source-owned Android activity into a copy of the
 Vainglory CE 4.13.4 LAN APK. The added launcher icon is **OpenHalcyon Replay**.
 It accepts a local replay bundle through Android's document picker. The original
-game and its launcher still use the existing package. The overlay does not
-change the original dex, native libraries, assets, SDK baseline or permissions.
+game and its launcher still use the existing package. The overlay preserves the native libraries, game assets, SDK metadata and
+permissions. The primary dex changes only the stock local-notification class
+and its receiver so Android 12+ can suspend the game without an invalid
+PendingIntent.
 The picker is available on Android 5.0 and newer.
 
 ## Build and test on Windows
@@ -19,11 +21,13 @@ environment.
 ```powershell
 ./client-mod/build.ps1 -BaseApk $base -OutputApk $output -Keystore $store -KeyAlias $alias
 python ./client-mod/tests/run.py "$env:LOCALAPPDATA/Android/Sdk" $bundle
+python -B ./client-mod/tests/test_overlay.py $decodedStockApk
 ```
 
 The build works on a temporary copy, requires a new output path, checks that
 the original APK certificate matches the output certificate and verifies APK
-alignment. JVM tests also require Android SDK sources for API 36. They use the
+alignment. It compares the re-disassembled primary dex against the expected
+class listings after applying the notification compatibility change. JVM tests also require Android SDK sources for API 36. They use the
 `f4faff7c-generated-blitz.ohreplay.zip` fixture produced by OpenHalcyon.
 
 ## Replay scope
@@ -43,3 +47,10 @@ native recording and a fresh imported pair. It writes new chunks under the
 imported pair and preserves the current selector before replacing it. Restore
 preserves a later native selection. Android playback still requires device
 verification.
+
+The notification overlay gives all three local notification PendingIntents
+`FLAG_IMMUTABLE`. Broadcast creation retains `FLAG_UPDATE_CURRENT`.
+Cancellation looks up the same component, action and request ID with
+`FLAG_NO_CREATE`, then cancels any matching alarm and token. The content tap
+still opens the same game Activity. Other PendingIntent users are outside this
+change.

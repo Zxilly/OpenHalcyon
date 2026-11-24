@@ -49,7 +49,8 @@ $merged = Join-Path $work 'merged.apk'
 $aligned = Join-Path $work 'aligned.apk'
 $signed = Join-Path $work 'signed.apk'
 try {
-    Invoke-Checked $ApkTool @('d', '--no-src', '-o', $decoded, $base)
+    Invoke-Checked $ApkTool @('d', '-o', $decoded, $base)
+    Invoke-Checked 'python' @((Join-Path $PSScriptRoot 'overlay.py'), 'notification', $decoded)
     Invoke-Checked 'python' @((Join-Path $PSScriptRoot 'overlay.py'), 'manifest', $decoded)
     New-Item -ItemType Directory -Path $classes,$dex | Out-Null
     $sources = @(Get-ChildItem (Join-Path $PSScriptRoot 'src') -Filter '*.java' -Recurse |
@@ -58,6 +59,9 @@ try {
     $classFiles = @(Get-ChildItem $classes -Filter '*.class' -Recurse | ForEach-Object FullName)
     Invoke-Checked (Join-Path $tools 'd8.bat') (@('--min-api', '21', '--lib', $platform, '--output', $dex) + $classFiles)
     Invoke-Checked $ApkTool @('b', '-o', $unsigned, $decoded)
+    $roundtrip = Join-Path $work 'roundtrip'
+    Invoke-Checked $ApkTool @('d', '--no-res', '-o', $roundtrip, $unsigned)
+    Invoke-Checked 'python' @((Join-Path $PSScriptRoot 'overlay.py'), 'verify-smali', $decoded, $roundtrip)
     Invoke-Checked 'python' @((Join-Path $PSScriptRoot 'overlay.py'), 'dex', $base, $unsigned, (Join-Path $dex 'classes.dex'), $merged)
     Invoke-Checked (Join-Path $tools 'zipalign.exe') @('-f', '4', $merged, $aligned)
     Invoke-Checked $signer @('sign', '--ks', $key, '--ks-key-alias', $KeyAlias,
