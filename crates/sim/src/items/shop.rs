@@ -1873,7 +1873,7 @@ mod tests {
         world.use_six_human_roster().unwrap();
         world.use_halcyon_fold().unwrap();
         world.install_map_data(data).unwrap();
-        for (seat, hero) in [(0, "Viola"), (1, "Celeste"), (3, "Skaarf"), (5, "Ishtar")] {
+        for (seat, hero) in [(0, "Viola"), (1, "Celeste"), (3, "Varya"), (5, "Ishtar")] {
             world.select_hero(seat, hero, data).unwrap();
         }
         world.entities.set_gold(0, 50_000);
