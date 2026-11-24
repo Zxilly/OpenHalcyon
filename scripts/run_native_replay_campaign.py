@@ -178,13 +178,14 @@ def generated_roots(root):
     return sorted(path for path in generated.glob("seed-*") if path.is_dir())
 
 
-def retire_generated(root, jobs):
+def retire_generated(root, jobs, excluded=()):
     for source in generated_roots(root):
         rooms = [room for _, room, _, _ in corpus([source], None)]
-        if not all(jobs.get(room.name, {}).get("status") in {"accepted", "acknowledged"} for room in rooms):
+        if not all(room.name in excluded or jobs.get(room.name, {}).get("status")
+                   in {"accepted", "acknowledged"} for room in rooms):
             continue
         for room in rooms:
-            if jobs[room.name]["status"] == "acknowledged" and room.exists():
+            if jobs.get(room.name, {}).get("status") == "acknowledged" and room.exists():
                 room.replace(root / room.name / "failed-source")
         provenance = root / "seeds"
         provenance.mkdir(exist_ok=True)
@@ -192,6 +193,7 @@ def retire_generated(root, jobs):
         save(provenance / f"{source.name}.json", {
             "seed": manifest["seed"],
             "rooms": [room.name for room in rooms],
+            "excluded": [room.name for room in rooms if room.name in excluded],
         })
         shutil.rmtree(source)
 
@@ -274,12 +276,13 @@ def run(args):
         elif args.acknowledge:
             raise ValueError("no matching failed job to acknowledge")
 
+        excluded = set(getattr(args, "exclude_room", None) or ())
         completed = 0
         while args.limit is None or completed < args.limit:
-            retire_generated(root, jobs)
-            available = next((row for row in corpus(args.corpus, args.seed) if row[0] not in jobs), None)
+            retire_generated(root, jobs, excluded)
+            available = next((row for row in corpus(args.corpus, args.seed) if row[0] not in jobs and row[0] not in excluded), None)
             if available is None:
-                available = next((row for row in corpus(generated_roots(root), None) if row[0] not in jobs), None)
+                available = next((row for row in corpus(generated_roots(root), None) if row[0] not in jobs and row[0] not in excluded), None)
             if available is None and getattr(args, "produce_from", None) is not None:
                 produce(args, root, state, state_path)
                 continue
@@ -318,6 +321,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--corpus", type=lambda path: Path(path).resolve(), action="append", required=True)
     parser.add_argument("--seed", type=int, action="append")
+    parser.add_argument("--exclude-room", type=lambda value: str(UUID(value)), action="append",
+                        help="skip a room independently witnessed outside this output root")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--runner", type=lambda path: Path(path).resolve(), required=True)
     parser.add_argument("--acceptor", type=lambda path: Path(path).resolve(), required=True)
@@ -354,6 +359,9 @@ def main():
         parser.error("failure callback script must exist")
     try:
         completed = run(args)
+    except KeyboardInterrupt:
+        stop(args.output.resolve(), "stopped by operator")
+        parser.exit(130, "Replay campaign stopped by operator.\n")
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         stop(args.output.resolve(), str(error))
         parser.exit(1, f"Replay campaign stopped: {error}\n")

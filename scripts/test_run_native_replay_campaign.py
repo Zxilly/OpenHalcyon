@@ -71,6 +71,12 @@ class CampaignTests(unittest.TestCase):
             self.assertEqual(run_job.call_args.args[2], ROOM_B)
         self.assertTrue((self.output / ROOM_A / "failure.txt").is_file())
 
+    def test_skips_room_previously_witnessed_elsewhere(self):
+        self.args.exclude_room = [ROOM_A]
+        with patch.object(campaign, "run_job", side_effect=self.finish) as run_job:
+            self.assertEqual(campaign.run(self.args), 1)
+            self.assertEqual(run_job.call_args.args[2], ROOM_B)
+
     def test_unclean_restart_pauses_before_device(self):
         self.output.mkdir()
         campaign.save(self.output / "progress.json",

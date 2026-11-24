@@ -179,7 +179,8 @@ python scripts/run_native_replay_campaign.py --corpus $seededCampaign --seed 202
   --output $persistentRunDirectory --runner $deviceRunner --acceptor $independentAcceptor --limit 2
 ```
 
-Repeat `--corpus` or `--seed` to include more completed campaigns. Without
+Repeat `--corpus` or `--seed` to include more completed campaigns. Use
+`--exclude-room` for a previously witnessed room from another output root. Without
 `--limit`, the command runs the available queue. `--follow` polls the given
 corpus paths for additions, and requires an operator-managed process. For continuous local operation, use `--produce-from 20261126` in place of
 `--follow`. After the verified corpus is exhausted, the standard offline
