@@ -229,3 +229,10 @@ The callback can notify a local operator or run a local diagnostic limited to
 saved evidence and first-party source. It must not operate the device, replay
 the failed input, restart this campaign or send reports externally. A local
 callback does not by itself send a message to an already open Codex chat.
+
+For an active terminal session, pass
+`--failure-callback scripts/report_native_replay_failure.py`. This built-in
+handoff writes a local summary in the failed job's `failure-callback.log`.
+The foreground process also returns nonzero. An active operator watching
+that process can take the saved receipt into the current conversation. This
+configuration starts no model on either the ordinary path or the handoff.
