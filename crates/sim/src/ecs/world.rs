@@ -1872,15 +1872,8 @@ impl Room<'_> {
                 }
             }
             let e = &self.entities[i];
-            let gold = self.entities.gold(i);
             if automated && e.bot && offset.is_multiple_of(5) {
-                if e.inventory.len() < 6
-                    && self.at_item_shop(i)
-                    && let Some(item) = self.shop.bot_item(
-                        e.inventory.len(),
-                        gold,
-                        matches!(self.layout, Layout::SoloMid { .. }),
-                    )
+                if let Some(item) = self.bot_shop_purchase(i)
                     && let Ok(receipt) = self.buy(i, item)
                 {
                     events.push(ItemEvent::Purchase(receipt).into());

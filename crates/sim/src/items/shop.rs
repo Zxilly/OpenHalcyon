@@ -1081,6 +1081,52 @@ impl Shop {
             })
     }
 
+    fn offers_item(&self, item: BasicItem, solo: bool) -> bool {
+        let offer = &self.offers[item as usize];
+        self.permitted[item as usize]
+            && offer.combine > 0
+            && (!solo
+                || (offer.standard_5v5
+                    && (self.catalog_loaded
+                        || !matches!(item, Flare | ScoutTrap | Flaregun | Contraption))))
+    }
+
+    fn purchase_quote(&self, item: BasicItem, held: &[HeldItem]) -> (u64, Vec<HeldItem>) {
+        let mut consumed = Vec::new();
+        for &part in &self.offers[item as usize].components {
+            self.consume_branch(part, held, &mut consumed);
+        }
+        let price = self.cost(item) - consumed.iter().map(|h| self.cost(h.kind)).sum::<u64>();
+        (price, consumed)
+    }
+
+    fn affordable_build_part(
+        &self,
+        item: BasicItem,
+        held: &[HeldItem],
+        covered: &mut Vec<HeldItem>,
+        gold: u32,
+        solo: bool,
+    ) -> Option<BasicItem> {
+        if let Some(&owned) = held.iter().find(|h| h.kind == item && !covered.contains(h)) {
+            covered.push(owned);
+            return None;
+        }
+        if self.offers_item(item, solo) {
+            let (price, consumed) = self.purchase_quote(item, held);
+            if price <= u64::from(gold)
+                && held.len() - consumed.len() < 6
+                && consumed.iter().all(|h| !covered.contains(h))
+            {
+                return Some(item);
+            }
+        }
+        self.offers[item as usize]
+            .components
+            .iter()
+            .find_map(|&part| self.affordable_build_part(part, held, covered, gold, solo))
+    }
+
     fn boot_speed(&self, inventory: &[HeldItem]) -> f32 {
         inventory
             .iter()
@@ -1305,6 +1351,59 @@ impl Shop {
 }
 
 impl Room<'_> {
+    pub(crate) fn bot_shop_purchase(&self, i: usize) -> Option<BasicItem> {
+        let actor = &self.entities[i];
+        let gold = self.entities.gold(i);
+        let solo = matches!(self.layout, Layout::SoloMid { .. });
+        if !self.at_item_shop(i) {
+            return None;
+        }
+        if !self.uses_modern_ai()
+            || !self.shop.catalog_loaded
+            || matches!(self.layout, Layout::Aral { .. })
+        {
+            return (actor.inventory.len() < 6)
+                .then(|| self.shop.bot_item(actor.inventory.len(), gold, solo))
+                .flatten();
+        }
+        use EntityTemplate as Hero;
+        let goals = match EntityTemplate::from_raw(actor.type_id) {
+            Some(
+                Hero::Catherine
+                | Hero::Phinn
+                | Hero::Ardan
+                | Hero::Fortress
+                | Hero::Lance
+                | Hero::Grace
+                | Hero::Lorelai
+                | Hero::Lyra
+                | Hero::Yates
+                | Hero::Churnwalker
+                | Hero::Adagio
+                | Hero::Sanfeng,
+            ) => [FountainOfRenewal, WarTreads, Crucible, AtlasPauldron],
+            Some(
+                Hero::Celeste
+                | Hero::Ishtar
+                | Hero::Varya
+                | Hero::Viola
+                | Hero::Karas
+                | Hero::Malene
+                | Hero::Skaarf
+                | Hero::Petal
+                | Hero::Magnus
+                | Hero::Reim
+                | Hero::Skye,
+            ) => [Shatterglass, HalcyonChargers, BrokenMyth, Aegis],
+            _ => [Sorrowblade, JourneyBoots, BreakingPoint, Aegis],
+        };
+        let goal = goals.into_iter().find(|&item| {
+            self.shop.offers_item(item, solo) && !actor.inventory.iter().any(|h| h.kind == item)
+        })?;
+        self.shop
+            .affordable_build_part(goal, &actor.inventory, &mut Vec::new(), gold, solo)
+    }
+
     pub(crate) fn acquisition_value(&self, item: BasicItem) -> u64 {
         self.shop.cost(item)
     }
@@ -1343,22 +1442,13 @@ impl Room<'_> {
         if h.kind != Kind::Hero || !self.at_item_shop(i) {
             return Err("outside base shop");
         }
-        let offer = &self.shop.offers[item as usize];
-        let solo_blocked = !offer.standard_5v5
-            || (!self.shop.catalog_loaded
-                && matches!(item, Flare | ScoutTrap | Flaregun | Contraption));
-        if !self.shop.permitted[item as usize]
-            || offer.combine == 0
-            || (matches!(self.layout, Layout::SoloMid { .. }) && solo_blocked)
+        if !self
+            .shop
+            .offers_item(item, matches!(self.layout, Layout::SoloMid { .. }))
         {
             return Err("item unavailable");
         }
-        let mut consumed = Vec::new();
-        for &part in &self.shop.offers[item as usize].components {
-            self.shop.consume_branch(part, &h.inventory, &mut consumed);
-        }
-        let price =
-            self.shop.cost(item) - consumed.iter().map(|h| self.shop.cost(h.kind)).sum::<u64>();
+        let (price, consumed) = self.shop.purchase_quote(item, &h.inventory);
         let gold = self.entities.gold(i);
         if h.inventory.len() - consumed.len() >= 6 || u64::from(gold) < price {
             return Ok(None);
@@ -1662,6 +1752,77 @@ pub(crate) fn mitigated(raw: f32, defense: f32, pierce: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fold_ai_buys_distinct_role_items_and_consumes_paid_components_at_its_shop() {
+        use crate::{Command, Event, Position, World};
+
+        let data = GameData::builtin();
+        let mut world = World::from_data(27, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.use_halcyon_fold().unwrap();
+        world.install_map_data(data).unwrap();
+        for (seat, hero, part) in [(0, "Ringo", WeaponBlade), (1, "Celeste", CrystalBit)] {
+            world.select_hero(seat, hero, data).unwrap();
+            world.entities.set_gold(seat, 7000);
+            let id = world.entities[seat].id;
+            world.command(id, Command::Buy(part)).unwrap();
+            world.entities[seat].bot = true;
+        }
+        let blade = world.entities[0].inventory[0];
+        let bit = world.entities[1].inventory[0];
+        let weapon_price = world.shop.cost(Sorrowblade) - world.shop.cost(WeaponBlade);
+        let crystal_price = world.shop.cost(Shatterglass) - world.shop.cost(CrystalBit);
+        let shop = world.entities.position(1);
+        world.entities.set_position(1, Position { x: 0.0, y: 0.0 });
+        assert!(!world.at_item_shop(1));
+
+        let mut receipts = Vec::new();
+        for _ in 0..5 {
+            receipts.extend(world.step().into_iter().filter_map(|event| match event {
+                Event::Item(ItemEvent::Purchase(receipt)) => Some(receipt),
+                _ => None,
+            }));
+        }
+        assert!(receipts.iter().any(|receipt| {
+            receipt.actor == 1
+                && receipt.paid == u32::try_from(weapon_price).unwrap()
+                && receipt.granted.kind == Sorrowblade
+                && receipt.consumed == [blade]
+        }));
+        assert_eq!(world.entities[1].inventory, [bit]);
+        assert!(receipts.iter().all(|receipt| receipt.actor != 2));
+
+        world.entities.set_position(1, shop);
+        assert!(world.at_item_shop(1));
+        assert!((0..5).flat_map(|_| world.step()).any(|event| {
+            matches!(event, Event::Item(ItemEvent::Purchase(receipt))
+                if receipt.actor == 2 && receipt.paid == u32::try_from(crystal_price).unwrap()
+                    && receipt.granted.kind == Shatterglass && receipt.consumed == [bit])
+        }));
+    }
+
+    #[test]
+    fn affordable_bot_recipe_buys_missing_parts_and_upgrades_a_full_inventory() {
+        let shop = Shop::load(GameData::builtin()).unwrap();
+        let mut held = vec![HeldItem {
+            kind: WeaponBlade,
+            instance: 1,
+        }];
+        let gold = u32::try_from(shop.cost(HeavySteel)).unwrap();
+        let choice = shop.affordable_build_part(Sorrowblade, &held, &mut Vec::new(), gold, false);
+        assert!(matches!(choice, Some(SixSins | HeavySteel)));
+        held.extend((2..=6).map(|instance| HeldItem {
+            kind: LightArmor,
+            instance,
+        }));
+        let (price, _) = shop.purchase_quote(Sorrowblade, &held);
+        let gold = u32::try_from(price).unwrap();
+        assert_eq!(
+            shop.affordable_build_part(Sorrowblade, &held, &mut Vec::new(), gold, false),
+            Some(Sorrowblade)
+        );
+    }
+
     use crate::Event;
     use crate::{CombatEvent, ItemEvent, ProgressionEvent};
 
