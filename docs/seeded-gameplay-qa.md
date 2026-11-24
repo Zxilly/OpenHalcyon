@@ -311,3 +311,18 @@ acceptor. The acceptor also needs Pillow and its versioned visual profile.
 A completed device receipt records actual UI/PNG evidence. An acceptance
 receipt separately reports the checks it could establish. Keep the external
 controller log and the failing job directory if the run stops.
+
+For the two witnessed landscape orientations the native content viewport is
+2250×1080 with a 90-pixel black side inset. The runner measures the inset
+before comparing native template regions or converting native tap coordinates.
+The acceptor reads HUD and scoreboard pixels in a common coordinate space.
+Raw evidence PNGs stay untouched. Android accessibility bounds are already
+physical coordinates. Unknown viewport geometry stops native coordinate taps.
+Use `HALCYON_QA_VISUAL_FIXTURE_DIR` to run the archived orientation and results
+checks alongside the synthetic geometry tests.
+
+For a fresh long-lived launch, run the host command in a detached Windows
+process with separate stdout/stderr logs. Create `pause-requested` in the
+campaign output root to pause at the next job boundary. A pause preserves
+the current capture and never interrupts a native match or replay. Clear the
+request before restarting from the same output root.

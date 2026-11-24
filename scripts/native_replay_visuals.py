@@ -3,9 +3,9 @@ import json
 from functools import lru_cache
 from pathlib import Path
 
-from PIL import Image, ImageStat
+from PIL import Image
 
-SCREEN = (2340, 1080)
+from native_replay_viewport import align, native_inset, open_rgb
 GLYPH_SIZE = (16, 24)
 PROFILE = Path(__file__).with_name("native_replay_digits.json")
 
@@ -16,17 +16,8 @@ def profile():
 
 
 def screen(path):
-    with Image.open(path) as source:
-        if source.size != SCREEN:
-            raise ValueError("unrecognized 147219 capture size")
-        image = source.convert("RGB")
-    left = max(ImageStat.Stat(image.crop((0, 150, 70, 930))).mean)
-    right = max(ImageStat.Stat(image.crop((2270, 150, 2340, 930))).mean)
-    if left < 3 and right > 9:
-        result = Image.new("RGB", SCREEN)
-        result.paste(image.crop((90, 0, 2340, 1080)), (0, 0))
-        return result
-    return image
+    image = open_rgb(path)
+    return align(image, native_inset(image))
 
 
 def bright(pixel, tone, level):

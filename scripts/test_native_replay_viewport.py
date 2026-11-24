@@ -1,0 +1,76 @@
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from PIL import Image, ImageChops
+
+from native_replay_viewport import (
+    CONTENT_WIDTH, SCREEN, SIDE_INSET, align, compare_native_region,
+    native_inset, open_rgb, physical_click,
+)
+from native_replay_visuals import board, replay_clock
+
+
+def with_inset(image, origin):
+    canonical = align(image, native_inset(image))
+    result = Image.new("RGB", SCREEN)
+    result.paste(canonical.crop((0, 0, CONTENT_WIDTH, SCREEN[1])), (origin, 0))
+    return result
+
+
+class ViewportTests(unittest.TestCase):
+    def test_native_region_and_tap_translate_in_both_directions(self):
+        left = Image.new("RGB", SCREEN)
+        left.paste((70, 99, 123), (90, 0, 2340, 1080))
+        right = with_inset(left, 0)
+        self.assertEqual((native_inset(left), native_inset(right)), (90, 0))
+        self.assertIsNone(ImageChops.difference(align(left, 90), align(right, 0)).getbbox())
+        box = (1600, 860, 2208, 1029)
+        self.assertEqual(compare_native_region(right, left, box), (0, -90))
+        self.assertEqual(compare_native_region(left, right, box), (0, 90))
+        self.assertEqual(physical_click(1940, 944, -90), (1850, 944))
+        self.assertEqual(physical_click(1850, 944, 90), (1940, 944))
+
+    def test_refuses_ambiguous_or_unrecognized_native_viewport(self):
+        tiny = Image.new("RGB", (30, 40))
+        blank = Image.new("RGB", SCREEN)
+        self.assertIsNone(native_inset(blank))
+        with self.assertRaises(ValueError):
+            native_inset(tiny)
+        with self.assertRaisesRegex(ValueError, "unique"):
+            compare_native_region(blank, blank, (1600, 860, 2208, 1029))
+
+
+@unittest.skipUnless(os.environ.get("HALCYON_QA_VISUAL_FIXTURE_DIR"), "requires archived Android captures")
+class ArchivedViewportTests(unittest.TestCase):
+    control = Path(os.environ.get("HALCYON_QA_VISUAL_FIXTURE_DIR", "."))
+
+    def test_real_opposite_inset_home_frames_match(self):
+        home = (self.control.parent / "unattended-device-adapter-trial1125"
+                / "5276efff-ef6d-ffff-45b3-45f21fa6584c" / "device" / "home.png")
+        if not home.is_file():
+            self.skipTest("requires actual right-inset home fixture")
+        a = open_rgb(home)
+        b = open_rgb(self.control / "ui-linear-home.png")
+        self.assertEqual((native_inset(a), native_inset(b)), (0, 90))
+        difference, offset = compare_native_region(a, b, (1730, 860, 2208, 1029))
+        self.assertLess(difference, 5)
+        self.assertEqual(offset, -90)
+
+    def test_real_terminal_and_hud_survive_both_insets(self):
+        samples = self.control / "frames-linear-live"
+        terminal = samples / "playback-0085.png"
+        hud = next(path for path in sorted(samples.glob("playback-*.png")) if replay_clock(path) is not None)
+        with TemporaryDirectory() as folder:
+            for origin in (0, SIDE_INSET):
+                for path, recognition in ((terminal, board), (hud, replay_clock)):
+                    shifted = Path(folder) / path.name
+                    with_inset(open_rgb(path), origin).save(shifted)
+                    self.assertEqual(native_inset(open_rgb(shifted)), origin)
+                    self.assertIsNotNone(recognition(path))
+                    self.assertEqual(recognition(path), recognition(shifted))
+
+
+if __name__ == "__main__":
+    unittest.main()

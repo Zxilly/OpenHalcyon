@@ -1,7 +1,9 @@
 import argparse, hashlib, json, msvcrt, os, re, shutil, sqlite3, time, uuid, xml.etree.ElementTree as ET
 from datetime import datetime
 from pathlib import Path
-from PIL import Image, ImageChops, ImageStat
+from native_replay_viewport import (
+    SIDE_INSET, compare_native_region, native_inset, open_rgb, physical_click,
+)
 
 ROOT = Path(os.environ.get('OH_NATIVE_REPLAY_QA_ROOT', Path(__file__).resolve().parent)).resolve()
 CONTROL = ROOT / 'passive-game-crashes-20261124'
@@ -49,11 +51,20 @@ def main(jobpath):
         a,b,c,d=map(int,m.groups()); command('tap',x=(a+c)//2,y=(b+d)//2)
     def texts(): return [n.get('text','') for n in tree().iter('node')]
     def require_screen(name, reference, box, threshold=18):
-        shot=screenshot(name)
-        a=Image.open(shot).convert('RGB'); b=Image.open(CONTROL/reference).convert('RGB')
-        if a.size != b.size: raise RuntimeError('unexpected screen dimensions '+name)
-        diff=sum(ImageStat.Stat(ImageChops.difference(a.crop(box),b.crop(box))).mean)/3
-        if diff>threshold: raise RuntimeError('unexpected screen '+name+' difference '+str(round(diff,2)))
+        raw = screenshot(name)
+        try:
+            diff, offset = compare_native_region(open_rgb(raw), open_rgb(CONTROL / reference), box)
+        except ValueError as error:
+            raise RuntimeError(f"unexpected screen {name}: {error}") from error
+        if diff > threshold:
+            raise RuntimeError(f"unexpected screen {name} difference {diff:.2f}")
+        return offset
+
+    def tap_native(x, y, offset):
+        # Accessibility XML is already physical and continues through tap_text.
+        x, y = physical_click(x, y, offset)
+        command("tap", x=x, y=y)
+
     try:
         with (ROOT/'native-replay-runner.lock').open('a+b') as lock:
             lock.seek(0); msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
@@ -89,14 +100,14 @@ def main(jobpath):
                 status=command('game-status'); pid=status['pid']
                 if not pid: raise RuntimeError('game process absent')
                 old_exits={(x['pid'],x['time']) for x in status['exit_info']}
-                require_screen('home','ui-linear-home.png',(1730,860,2208,1029),25)
-                command('tap',x=1940,y=944); time.sleep(2)
-                require_screen('modes','ui-qa-mode.png',(1612,607,2052,960),20)
-                command('tap',x=1840,y=750); time.sleep(2)
-                require_screen('solo','ui-qa-solo-screen.png',(995,225,1434,963),20)
-                command('tap',x=1210,y=550); time.sleep(2)
-                require_screen('difficulty','ui-qa-difficulty.png',(1025,550,1404,655),20)
-                before={i for i,_ in dbrows()}; command('tap',x=1210,y=604)
+                offset = require_screen('home','ui-linear-home.png',(1730,860,2208,1029),25)
+                tap_native(1940, 944, offset); time.sleep(2)
+                offset = require_screen('modes','ui-qa-mode.png',(1612,607,2052,960),20)
+                tap_native(1840, 750, offset); time.sleep(2)
+                offset = require_screen('solo','ui-qa-solo-screen.png',(995,225,1434,963),20)
+                tap_native(1210, 550, offset); time.sleep(2)
+                offset = require_screen('difficulty','ui-qa-difficulty.png',(1025,550,1404,655),20)
+                before={i for i,_ in dbrows()}; tap_native(1210, 604, offset)
                 deadline=time.monotonic()+50; carrier=None
                 while time.monotonic()<deadline:
                     new=[i for i,_ in dbrows() if i not in before]
@@ -107,8 +118,8 @@ def main(jobpath):
                 result['carrier_room']=carrier
                 (CONTROL/'auto-mount-room.txt').write_text(carrier, encoding='ascii')
                 time.sleep(4)
-                require_screen('draft','ui-linear-pick-screen.png',(1040,905,1385,1060),25)
-                command('tap',x=1210,y=980)
+                offset = require_screen('draft','ui-linear-pick-screen.png',(1040,905,1385,1060),25)
+                tap_native(1210, 980, offset)
                 row=command('observe-match',auto_mount=True,chunks=chunks,pid=pid)
                 frame_dir=CONTROL/row['frames']
                 deadline=time.monotonic()+750
@@ -130,7 +141,11 @@ def main(jobpath):
                 (dest/'playback-frames.jsonl').write_text(''.join(json.dumps(x)+'\n' for x in frames),encoding='utf-8')
                 result.update(carrier_settlement='frames/settlement.png',playback_frames='playback-frames.jsonl',process_samples='frames/context.jsonl',playback_selected_at=frames[0]['time'],observation_ended_at=frames[-1]['time'])
                 # Close completed playback before reading observer and restoring.
-                command('tap',x=2130,y=850); command('launch-replay-picker'); time.sleep(2)
+                terminal_origin = native_inset(open_rgb(dest / frames[-1]["image"]))
+                if terminal_origin is None:
+                    raise RuntimeError("unable to locate settlement viewport for safe exit")
+                tap_native(2130, 850, terminal_origin - SIDE_INSET)
+                command('launch-replay-picker'); time.sleep(2)
                 observer_xml=command('inspect-dialog')['ui']
                 (dest/'native-chunk-access.xml').write_text(observer_xml,encoding='utf-8')
                 result['native_chunk_access_ui']='native-chunk-access.xml'
