@@ -151,14 +151,17 @@ def app_reports(folder, row):
 
 def inspect_report(report, folder, row):
     with zipfile.ZipFile(report) as archive:
+        target = folder / "matched-report-diagnostic.txt"
         for item in archive.infolist():
-            name = item.filename.lower()
-            if (not any(term in name for term in ("tombstone", "dropbox", "bugreport-"))
-                    or not name.endswith(".txt") or item.file_size > 32_000_000):
-                continue
-            content = archive.read(item).decode("utf-8", "replace")
-            merge_lines(folder / "matched-report-diagnostic.txt",
-                        report_lines(content.splitlines(), row["pid"], row["time"]))
+            name = Path(item.filename).name.lower()
+            if name.startswith("bugreport-") and name.endswith(".txt") and item.file_size <= 240_000_000:
+                with archive.open(item) as stream:
+                    lines = (line.rstrip("\n") for line in io.TextIOWrapper(stream, encoding="utf-8", errors="replace"))
+                    merge_lines(target, native_lines(lines, row["pid"], row["time"]))
+            elif (re.fullmatch(r"tombstone_\d+(?:\.txt)?", name)
+                  or ("dropbox" in item.filename.lower() and name.endswith(".txt"))) and item.file_size <= 8_000_000:
+                content = archive.read(item).decode("utf-8", "replace")
+                merge_lines(target, report_lines(content.splitlines(), row["pid"], row["time"]))
 
 
 def process_ui_command():

@@ -82,9 +82,23 @@ class NativeEvidenceTests(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("HALCYON_QA_VISUAL_FIXTURE_DIR"), "requires captured device evidence")
     def test_known_carrier_signal_lines_do_not_invent_tombstone(self):
         folder = Path(os.environ["HALCYON_QA_VISUAL_FIXTURE_DIR"])
-        rows = (folder / "2026-11-24_23-56-47.244-pid9182" / "matched-system.log").read_text().splitlines()
-        self.assertTrue(any("signal 11" in row for row in rows))
-        self.assertFalse(native_lines(rows, "9182", STAMP))
+        for stamp, victim in (("2026-11-24 23:56:47.244", "9182"), ("2026-11-24 23:57:48.161", "11478")):
+            name = stamp.replace(" ", "_").replace(":", "-") + "-pid" + victim
+            rows = (folder / name / "matched-system.log").read_text().splitlines()
+            self.assertTrue(any("signal 11" in row for row in rows))
+            self.assertFalse(native_lines(rows, victim, stamp))
+
+    @unittest.skipUnless(os.environ.get("HALCYON_QA_VISUAL_FIXTURE_DIR"), "requires captured device evidence")
+    def test_actual_notification_abort_has_token_and_native_frames(self):
+        folder = Path(os.environ["HALCYON_QA_VISUAL_FIXTURE_DIR"])
+        source = folder / "2026-11-24_19-25-04.229-pid27797" / "matched-system.log"
+        selected = native_lines(source.read_text(encoding="utf8").splitlines(),
+                                "27797", "2026-11-24 19:25:04.229")
+        self.assertTrue(any("JNI DETECTED ERROR" in line and "FLAG_IMMUTABLE" in line for line in selected))
+        self.assertTrue(any("Runtime aborting" in line for line in selected))
+        self.assertTrue(any("native: #00 pc" in line and "27797 27904" in line for line in selected))
+        self.assertTrue(any("libGameKindred.so" in line for line in selected))
+
 
 
 if __name__ == "__main__":

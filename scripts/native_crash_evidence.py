@@ -17,6 +17,7 @@ CMDLINE = re.compile(r"^Cmdline:\s*(\S+)\s*$")
 FATAL = re.compile(r"^Fatal signal \d+ .*?\(.*?\).*?\bpid\s+(\d+)\s+\(")
 SIGNAL = re.compile(r"^signal\s+\d+\s+\(")
 FRAME = re.compile(r"^#\d+\s+pc\s+[0-9a-f]+\b", re.I)
+ART_TAGS = {"art", "AndroidRuntime", "ilmegacorp.game"}
 TAGS = {"DEBUG", "debuggerd", "crash_dump32", "crash_dump64", "tombstoned"}
 PROCESS = re.compile(r"(?<![\w.])" + re.escape(PACKAGE) + r"(?:\:[\w.-]+)?(?![\w.])")
 WINDOW = timedelta(seconds=15)
@@ -64,6 +65,7 @@ class NativeCrashes:
         self.clock = clock
         self.blocks = {}
         self.anchors = {}
+        self.art_threads = {}
 
     def anchor(self, when, pid):
         if len(self.anchors) >= MAX_WRITERS:
@@ -78,7 +80,7 @@ class NativeCrashes:
             return
         stamp, writer, tid, tag, body = match.groups()
         tag = tag.strip()
-        if tag != "libc" and tag not in TAGS:
+        if tag != "libc" and tag not in TAGS and tag not in ART_TAGS:
             return
         when = time_at(stamp, self.clock())
         if when is None:
@@ -87,6 +89,18 @@ class NativeCrashes:
         if fatal and fatal[1] == writer and PROCESS.search(body):
             self.anchor(when, writer)
             self.sink(writer, when, [line])
+        if tag in ART_TAGS:
+            key = writer, tid
+            if "JNI DETECTED ERROR IN APPLICATION" in body and PROCESS.search(body):
+                self.anchor(when, writer)
+                if len(self.art_threads) >= MAX_WRITERS:
+                    del self.art_threads[min(self.art_threads, key=self.art_threads.get)]
+                self.art_threads[key] = when
+                self.sink(writer, when, [line])
+            elif (start := self.art_threads.get(key)) is not None and abs(when - start) <= WINDOW:
+                if re.search(r"Runtime aborting|\bnative:\s+#\d+\s+pc\s+[0-9a-f]+|\bat com\.superevilmegacorp\.", body):
+                    self.sink(writer, start, [line])
+            return
         if tag not in TAGS:
             return
         key = writer, tid, tag
