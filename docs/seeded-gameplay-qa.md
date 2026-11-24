@@ -236,3 +236,16 @@ handoff writes a local summary in the failed job's `failure-callback.log`.
 The foreground process also returns nonzero. An active operator watching
 that process can take the saved receipt into the current conversation. This
 configuration starts no model on either the ordinary path or the handoff.
+
+For unattended, failure-only Codex triage, use
+`--failure-callback scripts/diagnose_native_replay_failure.py --callback-timeout 1200`.
+Set `OH_NATIVE_REPLAY_CODEX_EXE` to an absolute native Codex executable and
+`OH_NATIVE_REPLAY_TRIAGE_WORKTREES` to a precreated local folder for diagnostic
+checkouts. This callback starts a detached worktree at the controller's
+revision and requests `gpt-6.2-sol` with workspace-write sandbox, shell network
+disabled and no approval escalation. It supplies only room, seed, phase and
+the local evidence directory. It leaves any repair in that worktree and logs
+failure if the local CLI, credentials or model are unavailable. The model may
+read relevant excerpts under that directory. It does not receive full private
+logs as prompt content. Use the local handoff for a failure already assigned in
+an active conversation.
