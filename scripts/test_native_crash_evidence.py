@@ -1,0 +1,91 @@
+from datetime import datetime
+import base64
+import json
+import os
+import struct
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from native_crash_evidence import NativeCrashes, NativeSpool, native_lines, report_lines, sdk_metadata
+
+STAMP = "2026-11-24 23:56:47.244"
+HEADER = "pid: 9182, tid: 9187, name: GLThread"
+OWNER = "Cmdline: com.superevilmegacorp.game"
+
+
+def line(body, writer=8111, millis="020", tag="DEBUG"):
+    return f"11-24 23:56:47.{millis} {writer} {writer} F {tag}: {body}"
+
+
+class NativeEvidenceTests(unittest.TestCase):
+    def test_realistic_writer_interleaving_and_restart(self):
+        rows = [line("*** *** ***"), line(OWNER), line(HEADER),
+                line("Cmdline: com.other.app", 7888), line("pid: 19, tid: 21, name: other", 7888),
+                line("signal 11 (SIGSEGV), code 1"), line("#00 pc fff1 libThirdParty.so", 7888),
+                line("Abort message: gl failure"), line("backtrace:"), line("#00 pc 001234 libGameKindred.so")]
+        with TemporaryDirectory() as directory:
+            spool = NativeSpool(directory)
+            parser = NativeCrashes(spool.persist, clock=lambda: datetime.fromisoformat(STAMP))
+            for row in rows:
+                parser.feed(row)
+            reread = NativeSpool(directory).attach({"pid": "9182", "time": STAMP})
+            self.assertEqual(reread, [row for row in rows if "8111" in row])
+            self.assertEqual(len(list(Path(directory).glob("*.log"))), 1)
+
+    def test_padded_explicit_victim_and_exit_time_anchor(self):
+        rows = [line(HEADER, writer=8113), line("#01 pc 00aa libGameKindred.so", writer=8113),
+                line("payload mentions PID 9182 and com.superevilmegacorp.game", writer=8117),
+                line("#12 pc aabb libOther.so", writer=8117)]
+        self.assertEqual(native_lines(rows, "9182", STAMP), rows[:2])
+        self.assertFalse(native_lines(rows, "9182", "2026-11-25 23:56:47.244"))
+
+    def test_plain_bugreport_matches_one_explicit_subject(self):
+        rows = ["*** *** ***", "Timestamp: " + STAMP, OWNER, HEADER,
+                "signal 11 (SIGSEGV)", "Abort message: surface", "#00 pc 1234 libGameKindred.so",
+                "memory near registers: unrelated", "*** *** ***", "Timestamp: " + STAMP,
+                "Cmdline: com.other.app", "pid: 9183, tid: 9187, name: other", "#00 pc aaaa libOther.so"]
+        text = "\n".join(report_lines(rows, "9182", STAMP))
+        self.assertIn("#00 pc 1234 libGameKindred.so", text)
+        self.assertNotIn("unrelated", text)
+        self.assertNotIn("libOther.so", text)
+
+    def test_sdk_binary_and_wrapper_expose_only_bound_native_metadata(self):
+        binary = bytearray(256)
+        binary[:4] = b"MDMP"
+        struct.pack_into("<5I", binary, 4, 0xA793, 4, 32, 0, int(datetime.fromisoformat("2026-11-24T23:56:47+08:00").timestamp()))
+        for index, stream in enumerate(((15, 12, 80), (6, 32, 92), (7, 2, 124), (4, 112, 128))):
+            struct.pack_into("<3I", binary, 32 + index * 12, *stream)
+        struct.pack_into("<3I", binary, 80, 12, 1, 9182)
+        struct.pack_into("<3I", binary, 92, 9187, 0, 11)
+        struct.pack_into("<Q", binary, 116, 0x11234)
+        struct.pack_into("<H", binary, 124, 12)
+        module = "/app/libGameKindred.so".encode("utf-16-le")
+        binary.extend(struct.pack("<I", len(module)) + module)
+        struct.pack_into("<IQ4I", binary, 128, 1, 0x10000, 0x10000, 0, 0, 256)
+        clock = "2026-11-24T23:56:47+0800"
+        victim = {"pid": "9182", "time": STAMP}
+        wrapper = json.dumps({"base64EncodedCrash": base64.b64encode(binary).decode(),
+                              "crashDumpFileName": "example.dmp", "breadcrumbs": ["private"]}).encode()
+        projected = sdk_metadata(binary, victim, clock)
+        self.assertEqual(projected, sdk_metadata(wrapper, victim, clock))
+        self.assertEqual(projected["status"], "attributed")
+        self.assertEqual((projected["module"], projected["module_offset"], projected["abi"]),
+                         ("libGameKindred.so", "0x1234", "arm64"))
+        self.assertNotIn("breadcrumbs", projected)
+        self.assertEqual(sdk_metadata(binary, {"pid": "9183", "time": STAMP}, clock)["status"],
+                         "different_process")
+        self.assertEqual(sdk_metadata(binary, {"pid": "9182", "time": "2026-11-25 01:00:00"}, clock)["status"],
+                         "outside_exit_window")
+        self.assertNotEqual(sdk_metadata(binary[:70], victim, clock)["status"], "attributed")
+
+    @unittest.skipUnless(os.environ.get("HALCYON_QA_VISUAL_FIXTURE_DIR"), "requires captured device evidence")
+    def test_known_carrier_signal_lines_do_not_invent_tombstone(self):
+        folder = Path(os.environ["HALCYON_QA_VISUAL_FIXTURE_DIR"])
+        rows = (folder / "2026-11-24_23-56-47.244-pid9182" / "matched-system.log").read_text().splitlines()
+        self.assertTrue(any("signal 11" in row for row in rows))
+        self.assertFalse(native_lines(rows, "9182", STAMP))
+
+
+if __name__ == "__main__":
+    unittest.main()

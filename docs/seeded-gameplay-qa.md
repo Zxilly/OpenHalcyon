@@ -351,3 +351,29 @@ exit census limited to the job's time interval. The context also preserves
 the last passive sample when available. An unavailable PID or phase is
 explicitly unknown. A PID change during the ordinary carrier match remains
 a carrier failure even though a different replay ZIP was already staged.
+
+### Passive native crash evidence
+
+The deployable controller uses `scripts/passive_game_crash_collector.py` and
+`scripts/native_crash_evidence.py` alongside the configured local device
+helper. It keeps unfiltered stdout in bounded memory. It atomically spools
+only crash fields with an explicit game PID and package, or with a
+time-correlated known game exit. A debugger can emit those fields under a
+different writer PID. The late exit census attaches the spooled lines to the
+event even if the collector restarted or the event was already watermarked.
+A filtered bugreport is a fallback when a real exit occurs. A newly acquired
+temporary report is discarded after extraction; prior user artifacts stay
+in place.
+
+Crittercism native reports may contain a binary minidump or a Base64 native
+record. The collector reads bounded metadata and checks the standard process
+ID and capture time against the matching exit. It saves only the exception
+code/thread, ABI and module-relative exception address when available, along
+with typed results for inaccessible, empty or unusable sources. It discards
+raw dumps, memory, breadcrumbs and unrelated package logs.
+
+Run the independent archived-evidence regression with
+`HALCYON_QA_VISUAL_FIXTURE_DIR` set to the existing controller evidence directory.
+The fixture from the carrier SIGSEGV has PID/time/signal evidence but no
+native stack. Synthetic writer-interleaving and minidump tests demonstrate
+the parsing contracts without producing a new device crash.
