@@ -1,6 +1,7 @@
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import overlay
@@ -51,3 +52,43 @@ with TemporaryDirectory(prefix="oh-game-entry-overlay-test-") as folder:
     assert method.index("INuoLifecycleListener;->onResume") < method.index("GameReplayOverlay;->refresh")
     assert method.index("SDK_INT") < method.index("GameReplayOverlay;->refresh")
 print("Stock game Activity preserved except the API-gated view refresh on normal resume.")
+
+with TemporaryDirectory(prefix="oh-crittercism-assets-test-") as folder:
+    root = Path(folder)
+    stock = root / "stock.apk"
+    rebuilt = root / "rebuilt.apk"
+    secondary = root / "classes2.dex"
+    normal = root / "normal.apk"
+    diagnostic = root / "diagnostic.apk"
+    secondary.write_bytes(b"second dex")
+    shared = {
+        "assets/example": b"asset",
+        "classes.dex": b"primary dex",
+        "lib/arm64-v8a/libGameKindred.so": b"engine",
+    }
+    optional = {name: (base / name).read_bytes() for name in overlay.CRITTERCISM_NDK_ASSETS}
+
+    def write_apk(path, ndk_assets):
+        with ZipFile(path, "w") as apk:
+            for name, content in (shared | ndk_assets).items():
+                apk.writestr(name, content)
+
+    write_apk(stock, optional)
+    write_apk(rebuilt, optional)
+    overlay.dex(stock, rebuilt, secondary, normal)
+    overlay.dex(stock, rebuilt, secondary, diagnostic, standard_crittercism=True)
+    with ZipFile(normal) as default, ZipFile(diagnostic) as standard:
+        assert set(default.namelist()) - set(standard.namelist()) == optional.keys()
+        assert set(standard.namelist()) == shared.keys() | {"classes2.dex"}
+        assert all(default.read(name) == standard.read(name) for name in standard.namelist())
+
+    unexpected = optional | {next(iter(optional)): b"not the published dependency"}
+    write_apk(stock, unexpected)
+    write_apk(rebuilt, unexpected)
+    try:
+        overlay.dex(stock, rebuilt, secondary, root / "unexpected.apk", standard_crittercism=True)
+    except ValueError as error:
+        assert "Expected official optional Crittercism NDK asset" in str(error)
+    else:
+        raise AssertionError("Unknown optional asset content was accepted")
+print("Standard Crittercism packaging checked against official optional asset hashes.")

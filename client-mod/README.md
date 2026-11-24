@@ -55,6 +55,22 @@ a normal launch. Use the listed file name and SHA-256 to copy a saved trace
 only when its PID **and** timestamp match the incident. Raw tombstones can
 contain process details, so use the summary for the ordinary evidence receipt.
 
+### Standard Crittercism diagnostic build
+
+For an opt-in local comparison, pass `-DiagnosticStandardCrittercism` to
+`build.ps1`. This selects the asset composition of the vendor's standard
+Crittercism Android agent 5.8.1. It omits only the three hash-verified optional
+Crittercism NDK assets. The vendor's standard and NDK artifacts have identical
+shared Java files. The game libraries, Java SDK, APK signer and normal default
+build remain unchanged.
+[Standard artifact](https://repo.maven.apache.org/maven2/com/crittercism/crittercism-android-agent/5.8.1/)
+[NDK artifact](https://repo.maven.apache.org/maven2/com/crittercism/crittercism-android-ndk-agent/5.8.1/)
+
+After a normal in-place installation and cold launch, verify the new game PID
+in `reporter-status.json`, phase `after_game_activity_resume` and
+`crittercism_ndk_installed: false`. This verifies the current SDK state.
+Any future native tombstone still depends on what Android retains.
+
 ## Replay scope
 
 The picker accepts the version 1 OpenHalcyon seat-zero Blitz ZIP exported by

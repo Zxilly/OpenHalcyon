@@ -131,7 +131,18 @@ def verify_smali(before, after):
     print(f"Verified canonical smali for {len(initial)} classes.")
 
 
-def dex(base, rebuilt, compiled_dex, target):
+# The official Crittercism 5.8.1 standard and NDK JARs differ in these
+# optional ABI assets (and the NDK distribution's license file).
+CRITTERCISM_NDK_ASSETS = {
+    "assets/arm64-v8a/lib64libcrittercism-v3.crt": "054380e94973e4f97c9a7a4c2963e2b8960ef2569994c3316ad6cd2e2a78c52f",
+    "assets/armeabi-v7a/lib64libcrittercism-v3.crt": "b93ebb6b2f8bb804ec24917921065c80caaecd1d37b2bb45f3a89da81bb269e3",
+    "assets/armeabi/lib64libcrittercism-v3.crt": "85547fb1cb2453686dec86dff4f3a2f547a20904b1202915441b42a1b5f571e6",
+}
+
+
+def dex(base, rebuilt, compiled_dex, target, standard_crittercism=False):
+    from hashlib import sha256
+
     with ZipFile(base) as original, ZipFile(rebuilt) as source, ZipFile(target, "x") as output:
         if "classes2.dex" in source.namelist():
             raise ValueError("The supported base has a single dex")
@@ -139,7 +150,13 @@ def dex(base, rebuilt, compiled_dex, target):
         for name in unchanged:
             if original.read(name) != source.read(name):
                 raise ValueError(f"Rebuild modified existing payload: {name}")
+        omitted = CRITTERCISM_NDK_ASSETS if standard_crittercism else {}
+        for name, digest in omitted.items():
+            if name not in unchanged or sha256(original.read(name)).hexdigest() != digest:
+                raise ValueError(f"Expected official optional Crittercism NDK asset: {name}")
         for entry in source.infolist():
+            if entry.filename in omitted:
+                continue
             if entry.filename.startswith("META-INF/") and entry.filename.endswith((".RSA", ".DSA", ".SF", "MANIFEST.MF")):
                 continue
             output.writestr(entry, source.read(entry))
@@ -156,7 +173,7 @@ if __name__ == "__main__":
         game_replay_entry(*map(Path, args))
     elif operation == "verify-smali":
         verify_smali(*map(Path, args))
-    elif operation == "dex":
-        dex(*map(Path, args))
+    elif operation in ("dex", "dex-standard-crittercism"):
+        dex(*map(Path, args), standard_crittercism=operation == "dex-standard-crittercism")
     else:
         raise ValueError("Unknown overlay operation")

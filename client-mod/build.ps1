@@ -5,7 +5,8 @@ param(
     [Parameter(Mandatory)][string]$KeyAlias,
     [string]$AndroidSdk = "$env:LOCALAPPDATA/Android/Sdk",
     [string]$ApkTool = 'apktool',
-    [string]$BuildToolsVersion = '36.0.0'
+    [string]$BuildToolsVersion = '36.0.0',
+    [switch]$DiagnosticStandardCrittercism
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -63,7 +64,9 @@ try {
     $roundtrip = Join-Path $work 'roundtrip'
     Invoke-Checked $ApkTool @('d', '--no-res', '-o', $roundtrip, $unsigned)
     Invoke-Checked 'python' @((Join-Path $PSScriptRoot 'overlay.py'), 'verify-smali', $decoded, $roundtrip)
-    Invoke-Checked 'python' @((Join-Path $PSScriptRoot 'overlay.py'), 'dex', $base, $unsigned, (Join-Path $dex 'classes.dex'), $merged)
+    $dexOperation = 'dex'
+    if ($DiagnosticStandardCrittercism) { $dexOperation = 'dex-standard-crittercism' }
+    Invoke-Checked 'python' @((Join-Path $PSScriptRoot 'overlay.py'), $dexOperation, $base, $unsigned, (Join-Path $dex 'classes.dex'), $merged)
     Invoke-Checked (Join-Path $tools 'zipalign.exe') @('-f', '4', $merged, $aligned)
     Invoke-Checked $signer @('sign', '--ks', $key, '--ks-key-alias', $KeyAlias,
         '--ks-pass', 'env:OH_ANDROID_KEYSTORE_PASS', '--key-pass', 'env:OH_ANDROID_KEY_PASS',
