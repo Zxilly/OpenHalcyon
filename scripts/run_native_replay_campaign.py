@@ -148,6 +148,10 @@ def run_job(args, job_dir, room, source, campaign, outcome, transition):
 def accept_job(args, job_dir, room, transition):
     job = job_dir / "job.json"
     device_result = read(job_dir / "device" / "device-result.json")
+    if (device_result.get("version") == 1 and device_result.get("room") == room
+            and device_result.get("status") == "failed"):
+        transition("device")
+        raise ValueError(f"device adapter failed: {device_result.get('error', 'see device receipt')}")
     classify(device_result, room, "completed")
     transition("acceptance")
     invoke([sys.executable, str(args.acceptor), "--job", str(job)], job_dir / "acceptor.log", args.host_timeout)
@@ -435,7 +439,16 @@ def main():
         parser.error("limits and timeouts must be positive")
     if args.produce_from is not None and not 0 <= args.produce_from <= 2**64 - 1:
         parser.error("producer seed must fit in an unsigned 64-bit integer")
-    if not args.runner.is_file() or not args.acceptor.is_file():
+    failed_trial = False
+    if args.adopt_job is not None:
+        try:
+            prior = read(args.adopt_job.parent / "device" / "device-result.json")
+            failed_trial = (prior.get("version") == 1
+                            and prior.get("room") == args.adopt_job.parent.name
+                            and prior.get("status") == "failed")
+        except (OSError, ValueError):
+            pass
+    if not failed_trial and (not args.runner.is_file() or not args.acceptor.is_file()):
         reason = "both the runner and acceptance script must exist"
         stop(args.output.resolve(), reason)
         parser.exit(1, f"Replay campaign stopped: {reason}\n")
