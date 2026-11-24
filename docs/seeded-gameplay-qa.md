@@ -52,6 +52,28 @@ rows have `index`, ISO 8601 `time` with offset, and `scene`; recognised scenes a
 `game_activity_visible`. Only a positively witnessed loading or reconnect scene can establish
 a reload. Lack of a gameplay TCP connection is normal during local playback.
 
+To prepare a receipt manually, create a fresh folder per replay and keep a copy of the live
+settlement screen outside that folder. Select **Replay** and save the replay HUD as `0000.jpg`.
+Continue capturing real screenshots about every 5–10 seconds with increasing file numbers.
+Save the first replay settlement as `settlement.png` and add a `settled` row with its capture
+time. Use `Get-Date -Format o` on Windows for offset timestamps and record the acquisition time
+of each image. Keep the match's in-game clock in `clock_samples`, using seconds from the HUD.
+For example, `frames.jsonl` can start with this UTF-8 line:
+
+```json
+{"index":0,"time":"2026-11-24T18:53:23.070+08:00","scene":"hud"}
+```
+
+Use a trusted read-only device diagnostics view to record the visible game activity and PID at
+the first frame, every 5–10 seconds, and at the terminal frame. Each `context.jsonl` line takes
+the form below. Where activity or PID cannot be observed, leave the sample absent. The checker
+can still report an observed terminal screen with continuity left unknown. If a collector already
+owns the device, use its output and keep a single capture session for that replay.
+
+```json
+{"time":"2026-11-24T18:53:23.070+08:00","game_pid":12345,"game_activity_visible":true}
+```
+
 Supply a JSON receipt alongside the capture. For example:
 
 ```json
