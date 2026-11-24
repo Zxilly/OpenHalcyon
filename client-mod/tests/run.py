@@ -1,0 +1,25 @@
+from pathlib import Path
+import re
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+ROOT = Path(__file__).resolve().parents[1]
+sdk, bundle = map(Path, sys.argv[1:])
+json_sources = sdk / "sources" / "android-36" / "org" / "json"
+if not (json_sources / "JSONObject.java").is_file():
+    raise SystemExit("Android SDK sources/android-36 are required for host tests.")
+
+with TemporaryDirectory(prefix="oh-replay-tests-") as temp:
+    temp = Path(temp)
+    sources = []
+    for path in sorted(json_sources.glob("*.java")):
+        # SDK implementations use Android build annotations unavailable to desktop javac.
+        source = re.sub(r"^import (?:static )?(?:android|libcore)\.[^;]+;\s*", "", path.read_text(), flags=re.M)
+        source = re.sub(r"@(?:UnsupportedAppUsage|SystemApi|NonNull|Nullable)(?:\([^)]*\))?\s*", "", source)
+        target = temp / path.name
+        target.write_text(source, encoding="utf-8")
+        sources.append(target)
+    sources.extend([ROOT / "src/org/openhalcyon/replay/ReplayBundle.java", ROOT / "src/org/openhalcyon/replay/ReplaySelection.java", ROOT / "tests/ReplayBundleTest.java"])
+    subprocess.run(["javac", "-encoding", "UTF-8", "-d", temp, *sources], check=True)
+    subprocess.run(["java", "-classpath", temp, "org.openhalcyon.replay.ReplayBundleTest", bundle], check=True)

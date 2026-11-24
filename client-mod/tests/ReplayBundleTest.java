@@ -1,0 +1,130 @@
+package org.openhalcyon.replay;
+
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.*;
+import java.util.zip.*;
+import org.json.JSONObject;
+
+public final class ReplayBundleTest {
+    public static void main(String[] args) throws Exception {
+        File real = new File(args[0]);
+        try (ZipFile zip = new ZipFile(real)) {
+            ReplayBundle bundle = ReplayBundle.validate(zip);
+            check(bundle.chunks.size() == 20 && bundle.terminalTick == 3830);
+            exerciseSelection(zip, bundle);
+            reject(zip, (json, files) -> json.put("terminal_tick", 3831));
+            reject(zip, (json, files) -> json.put("team_points", new org.json.JSONArray("[16,14]")));
+            reject(zip, (json, files) -> json.getJSONArray("chunks").getJSONObject(0).put("sha256", "0".repeat(64)));
+            reject(zip, (json, files) -> files.remove("19.vgr"));
+            reject(zip, (json, files) -> files.put("../foreign.vgr", new byte[]{1}));
+            reject(zip, (json, files) -> json.put("match_uuid", "../unrelated"));
+        }
+        System.out.println("1 real archive accepted; 6 invalid bundles rejected; cache transaction passed.");
+    }
+
+    private static void exerciseSelection(ZipFile archive, ReplayBundle bundle) throws Exception {
+        java.nio.file.Path root = Files.createTempDirectory("oh-selection-tests-");
+        try {
+            java.nio.file.Path cache = Files.createDirectory(root.resolve("cache"));
+            java.nio.file.Path internal = Files.createDirectory(root.resolve("files"));
+            java.nio.file.Path selector = cache.resolve("replayManifest.txt");
+            String nativeStem = "11111111-1111-1111-1111-111111111111-22222222-2222-2222-2222-222222222222";
+            java.nio.file.Path nativeChunk = cache.resolve(nativeStem + ".0.vgr");
+            byte[] nativeBytes;
+            try (InputStream input = archive.getInputStream(archive.getEntry("19.vgr"))) {
+                nativeBytes = input.readAllBytes();
+            }
+            Files.write(nativeChunk, nativeBytes);
+            String initial = nativeStem + "\r\n";
+            Files.writeString(selector, initial);
+            ReplaySelection.AtomicMove rename = (source, destination) -> Files.move(
+                    source.toPath(), destination.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            ReplaySelection blocked = new ReplaySelection(cache.toFile(), internal.toFile(), false, rename);
+            try {
+                blocked.select(archive, bundle, nativeStem);
+                throw new AssertionError("An unconfirmed native selector must stay untouched");
+            } catch (IOException expected) {
+                check(!blocked.hasSelection() && Files.readString(selector).equals(initial));
+            }
+            ReplaySelection confirmed = new ReplaySelection(cache.toFile(), internal.toFile(), true, rename);
+            check(confirmed.currentRecording().equals(nativeStem));
+            try {
+                confirmed.select(archive, bundle, bundle.stem);
+                throw new AssertionError("Select must bind the original room shown for confirmation");
+            } catch (IOException expected) {
+                check(!confirmed.hasSelection() && Files.readString(selector).equals(initial));
+            }
+            confirmed.select(archive, bundle, nativeStem);
+            check(confirmed.hasSelection() && Files.readString(selector).equals(bundle.stem + "\r\n"));
+            check(Arrays.equals(nativeBytes, Files.readAllBytes(nativeChunk)));
+            for (ReplayBundle.Chunk chunk : bundle.chunks) {
+                try (InputStream input = archive.getInputStream(archive.getEntry(chunk.name))) {
+                    check(Arrays.equals(input.readAllBytes(), Files.readAllBytes(cache.resolve(bundle.stem + "." + chunk.name))));
+                }
+            }
+            confirmed.restore();
+            check(!confirmed.hasSelection() && Files.readString(selector).equals(initial));
+            try {
+                confirmed.select(archive, bundle, nativeStem);
+                throw new AssertionError("Existing imported pair should never be overwritten");
+            } catch (IOException expected) {
+                check(!confirmed.hasSelection() && Files.readString(selector).equals(initial));
+            }
+            for (ReplayBundle.Chunk chunk : bundle.chunks) {
+                Files.delete(cache.resolve(bundle.stem + "." + chunk.name));
+            }
+            confirmed.select(archive, bundle, nativeStem);
+            String newer = "33333333-3333-3333-3333-333333333333-44444444-4444-4444-4444-444444444444";
+            Files.writeString(selector, newer);
+            confirmed.restore();
+            check(!confirmed.hasSelection() && Files.readString(selector).equals(newer));
+        } finally {
+            try (java.util.stream.Stream<java.nio.file.Path> paths = Files.walk(root)) {
+                for (java.nio.file.Path path : paths.sorted(Comparator.reverseOrder()).toArray(java.nio.file.Path[]::new)) {
+                    Files.delete(path);
+                }
+            }
+        }
+    }
+
+    private interface Edit {
+        void apply(JSONObject metadata, Map<String, byte[]> files) throws Exception;
+    }
+
+    private static void reject(ZipFile original, Edit edit) throws Exception {
+        Map<String, byte[]> contents = new LinkedHashMap<>();
+        for (ZipEntry entry : Collections.list(original.entries())) {
+            try (InputStream input = original.getInputStream(entry)) {
+                contents.put(entry.getName(), input.readAllBytes());
+            }
+        }
+        JSONObject json = new JSONObject(new String(contents.remove("replay.json"), StandardCharsets.UTF_8));
+        edit.apply(json, contents);
+        contents.put("replay.json", json.toString().getBytes(StandardCharsets.UTF_8));
+        File temp = Files.createTempFile("oh-replay-test-", ".zip").toFile();
+        try {
+            try (ZipOutputStream out = new ZipOutputStream(new FileOutputStream(temp))) {
+                for (Map.Entry<String, byte[]> file : contents.entrySet()) {
+                    out.putNextEntry(new ZipEntry(file.getKey()));
+                    out.write(file.getValue());
+                    out.closeEntry();
+                }
+            }
+            try (ZipFile zip = new ZipFile(temp)) {
+                ReplayBundle.validate(zip);
+                throw new AssertionError("Unexpectedly accepted invalid replay bundle");
+            } catch (IOException expected) {
+                // Expected contract rejection.
+            }
+        } finally {
+            Files.delete(temp.toPath());
+        }
+    }
+
+    private static void check(boolean condition) {
+        if (!condition) throw new AssertionError("Unexpected archive witness");
+    }
+}
