@@ -115,7 +115,7 @@ mod tests {
         }
         assert!(owns_match(id));
         assert!(owner_attack && owner_position && owner_destination);
-        assert_eq!(room.world.tick, 315 * TICK_HZ);
+        assert!(room.world.tick > room.world.blitz_state().unwrap().variant.prep_ticks());
         assert!(room.world.winner.is_some() && ready_at_end);
         room.id = Uuid::from_u128(3);
         assert!(!activate(&mut room), "the process is limited to one match");

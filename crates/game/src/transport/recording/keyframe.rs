@@ -5,7 +5,8 @@ use crate::modes::{
 };
 use crate::replication::{self, Batch, compact, messages, slots::actor_slots::ActorSlots};
 use halcyon_protocol::{
-    BuffApplication, BuffChange, BuffExtras, BuffPrefix, CooldownMode, Fields, InitCooldownBody,
+    AttributeChange, BuffApplication, BuffChange, BuffExtras, BuffPrefix, ConsumeItemBody,
+    CooldownMode, DestroyEntityBody, Fields, HeroSpawnBody, InitCooldownBody, ItemGrantBody,
     Message, ModifyCooldownBody, Opcode, PlayerInfoBody,
 };
 use halcyon_sim::{Kind, TICK_HZ};
@@ -183,6 +184,141 @@ impl Snapshot {
         effects.append(self.tick, &self.visible, &mut out);
         out.push(Message::known(Opcode::SceneLoadedDismiss, [0]));
         out
+    }
+}
+
+/// Public inventory and roster for a completed Blitz replay.
+pub(crate) struct BlitzSettlement {
+    heroes: Vec<(u32, Message, Vec<ItemGrantBody>)>,
+}
+
+impl BlitzSettlement {
+    pub(crate) fn capture(room: &Room, seat: usize) -> Option<Self> {
+        room.world.blitz_state()?;
+        room.world.winner?;
+        let heroes = room
+            .world
+            .entities
+            .iter_views()
+            .filter(|actor| actor.kind == Kind::Hero)
+            .filter_map(|actor| {
+                let mut body = messages::hero_spawn_body(
+                    Some(&room.world),
+                    actor,
+                    &room.picks,
+                    room.data.as_deref(),
+                );
+                body.slot = room.hero_slot(&actor)?;
+                if room.solo_scene() && room.seats[seat].control_world {
+                    body.apply_solo_profile(actor.bot, actor.team, room.world.tick);
+                }
+                crate::room::populate_hero_spawn_body(room, actor, &mut body);
+                let wire = body.actor;
+                let items = actor
+                    .inventory
+                    .iter()
+                    .map(|held| ItemGrantBody {
+                        actor: wire,
+                        item: held.kind.template(),
+                        instance: held.instance,
+                    })
+                    .collect();
+                Some((wire, body.encode(), items))
+            })
+            .collect();
+        Some(Self { heroes })
+    }
+}
+
+/// Tracks actors and item instances delivered to one Blitz scene or replay chunk.
+#[derive(Default)]
+pub(crate) struct BlitzInventory(BTreeMap<u32, BTreeMap<u32, u32>>);
+
+impl BlitzInventory {
+    pub(crate) fn observe(&mut self, records: &[Message]) {
+        for frame in records {
+            match frame.known_opcode() {
+                Some(Opcode::HeroSpawn) => {
+                    if let Ok(spawn) = HeroSpawnBody::read_unpadded_or_padded(&frame.body) {
+                        self.0.entry(spawn.actor).or_default();
+                    }
+                }
+                Some(Opcode::DestroyEntity) => {
+                    if let Ok((body, _)) = DestroyEntityBody::read_with_padding(&frame.body) {
+                        self.0.remove(&body.actor);
+                    }
+                }
+                Some(Opcode::ItemGrant) => {
+                    if let Ok((item, _)) = ItemGrantBody::read_with_padding(&frame.body)
+                        && let Some(items) = self.0.get_mut(&item.actor)
+                    {
+                        items.insert(item.instance, item.item);
+                    }
+                }
+                Some(Opcode::ConsumeItem) => {
+                    if let Ok((item, _)) = ConsumeItemBody::read_with_padding(&frame.body)
+                        && let Some(items) = self.0.get_mut(&item.actor)
+                    {
+                        items.remove(&item.instance);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub(crate) fn reconcile_terminal(&mut self, batch: &mut Batch, settlement: &BlitzSettlement) {
+        let Some(statistics) = batch
+            .iter()
+            .rposition(|frame| frame.is(Opcode::PostMatchStats))
+        else {
+            self.observe(batch);
+            return;
+        };
+        let score_count = batch[..statistics]
+            .iter()
+            .rev()
+            .take_while(|frame| {
+                AttributeChange::read(frame).is_some_and(|change| {
+                    change.index == AttributeChange::BLITZ_POINTS_INDEX && change.set_mode != 0
+                })
+            })
+            .count();
+        let start = statistics - score_count;
+        self.observe(&batch[..start]);
+        let mut missing = Vec::new();
+        for (actor, spawn, held) in &settlement.heroes {
+            if let Some(items) = self.0.get(actor) {
+                missing.extend(
+                    items
+                        .iter()
+                        .filter(|(instance, template)| {
+                            !held
+                                .iter()
+                                .any(|item| item.instance == **instance && item.item == **template)
+                        })
+                        .map(|(&instance, _)| {
+                            ConsumeItemBody {
+                                actor: *actor,
+                                instance,
+                                flags: 0,
+                            }
+                            .encode()
+                        }),
+                );
+                missing.extend(
+                    held.iter()
+                        .filter(|item| items.get(&item.instance) != Some(&item.item))
+                        .map(|item| item.encode()),
+                );
+            } else {
+                missing.push(spawn.clone());
+                missing.extend(held.iter().map(|item| item.encode()));
+            }
+        }
+        self.observe(&missing);
+        self.observe(&batch[start..]);
+        batch.splice(start..start, missing);
     }
 }
 
@@ -424,6 +560,89 @@ mod tests {
     };
     use halcyon_types::{MatchHost, Reservation};
     use uuid::Uuid;
+
+    #[tokio::test]
+    async fn blitz_seek_reconciles_public_items_without_regranting_known_instances() {
+        let (_rooms, _, shared, _rx, _) =
+            crate::protocol_invariants_tests::confirm_solo_room("blitz_bots_solo", None, None);
+        let mut room = shared.lock().unwrap();
+        let item = halcyon_sim::BasicItem::WeaponBlade;
+        let friendly = room.world.purchase(1, item).unwrap().granted;
+        let enemy = room.world.purchase(2, item).unwrap().granted;
+        let destroyed = room.world.purchase(4, item).unwrap().granted;
+        assert!(BlitzSettlement::capture(&room, 0).is_none());
+        room.world.winner = Some(0);
+        let settlement = BlitzSettlement::capture(&room, 0).unwrap();
+
+        let mut inventory = BlitzInventory::default();
+        let (known, owner_spawn, owner_items) = &settlement.heroes[0];
+        let stale = ItemGrantBody {
+            actor: *known,
+            item: item.template(),
+            instance: friendly.instance + 1_000,
+        };
+        let (known_enemy, enemy_spawn, _) = &settlement.heroes[1];
+        let (hidden, destroyed_spawn, _) = &settlement.heroes[3];
+        inventory.observe(&[
+            owner_spawn.clone(),
+            owner_items[0].encode(),
+            stale.encode(),
+            enemy_spawn.clone(),
+            destroyed_spawn.clone(),
+            DestroyEntityBody { actor: *hidden }.encode(),
+        ]);
+        let mut batch = vec![
+            crate::replication::result_frames::statistics_snapshot(&room.world).unwrap(),
+            crate::replication::result_frames::score_or_time_end(&room.queue, &room.world).unwrap(),
+        ];
+        inventory.reconcile_terminal(&mut batch, &settlement);
+
+        assert_eq!(inventory.0.len(), 6);
+        assert_eq!(
+            inventory.0[known],
+            BTreeMap::from([(friendly.instance, item.template())])
+        );
+        assert_eq!(
+            inventory.0[known_enemy],
+            BTreeMap::from([(enemy.instance, item.template())])
+        );
+        assert_eq!(
+            inventory.0[hidden],
+            BTreeMap::from([(destroyed.instance, item.template())])
+        );
+        let grants: Vec<_> = batch
+            .iter()
+            .filter(|frame| frame.is(Opcode::ItemGrant))
+            .map(|frame| ItemGrantBody::read_exact(&frame.body).unwrap())
+            .collect();
+        assert!(!grants.iter().any(|grant| grant.actor == *known));
+        assert_eq!(
+            grants
+                .iter()
+                .filter(|grant| grant.actor == *known_enemy)
+                .count(),
+            1
+        );
+        assert!(!batch.iter().any(|frame| {
+            frame.is(Opcode::HeroSpawn)
+                && HeroSpawnBody::read_unpadded_or_padded(&frame.body)
+                    .is_ok_and(|spawn| spawn.actor == *known_enemy)
+        }));
+        assert!(batch[0].is(Opcode::ConsumeItem));
+        let spawn = batch
+            .iter()
+            .position(|frame| {
+                frame.is(Opcode::HeroSpawn)
+                    && HeroSpawnBody::read_unpadded_or_padded(&frame.body)
+                        .is_ok_and(|spawn| spawn.actor == *hidden)
+            })
+            .unwrap();
+        assert!(batch[spawn + 1].is(Opcode::ItemGrant));
+        let grant = ItemGrantBody::read_exact(&batch[spawn + 1].body).unwrap();
+        assert_eq!((grant.actor, grant.instance), (*hidden, destroyed.instance));
+        assert!(batch[batch.len() - 2].is(Opcode::PostMatchStats));
+        assert!(batch.last().unwrap().is(Opcode::EndMatch));
+    }
 
     #[test]
     fn map_sourced_effects_survive_seeking_to_a_visible_target() {

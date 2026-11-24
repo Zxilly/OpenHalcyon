@@ -102,6 +102,7 @@ pub(crate) struct Recorder {
     queued_bytes: Arc<AtomicUsize>,
     last_chunk: Option<u64>,
     effects: keyframe::SharedEffects,
+    chunk_inventory: Option<keyframe::BlitzInventory>,
 }
 impl Recorder {
     #[cfg_attr(not(test), allow(dead_code))]
@@ -131,6 +132,10 @@ impl Recorder {
         metadata: RecordingMetadata,
     ) -> Self {
         let (tx, rx) = mpsc::channel(QUEUE_DEPTH);
+        let chunk_inventory = crate::modes::fold_blitz::is_blitz(
+            halcyon_protocol::ce::KnownQueue::parse(&metadata.queue),
+        )
+        .then(keyframe::BlitzInventory::default);
         tokio::spawn(async move {
             let match_dir = root.join(room_id.to_string());
             let directory = match_dir.join(format!("seat-0-{generation}-{}", Uuid::new_v4()));
@@ -150,6 +155,7 @@ impl Recorder {
             queued_bytes: Arc::default(),
             last_chunk: None,
             effects: keyframe::SharedEffects::default(),
+            chunk_inventory,
         }
     }
 
@@ -171,11 +177,22 @@ impl Recorder {
         self.record_scene(tick, batch, None).is_ok()
     }
 
+    #[cfg(test)]
     pub fn record_scene(
+        &mut self,
+        tick: u64,
+        batch: Batch,
+        snapshot: Option<&keyframe::Snapshot>,
+    ) -> Result<(), ReplayStopReason> {
+        self.record_scene_with_settlement(tick, batch, snapshot, None)
+    }
+
+    pub(crate) fn record_scene_with_settlement(
         &mut self,
         tick: u64,
         mut batch: Batch,
         snapshot: Option<&keyframe::Snapshot>,
+        settlement: Option<&keyframe::BlitzSettlement>,
     ) -> Result<(), ReplayStopReason> {
         batch.retain_mut(sanitize);
         let mut effects = self.effects.lock();
@@ -201,6 +218,20 @@ impl Recorder {
             });
         if batch.is_empty() && checkpoint.is_none() {
             return Ok(());
+        }
+        let reset_inventory = self.wants_checkpoint(tick);
+        if let Some(inventory) = &mut self.chunk_inventory {
+            if reset_inventory {
+                *inventory = keyframe::BlitzInventory::default();
+            }
+            if let Some((_, records)) = &checkpoint {
+                inventory.observe(records);
+            }
+            if let Some(settlement) = settlement {
+                inventory.reconcile_terminal(&mut batch, settlement);
+            } else {
+                inventory.observe(&batch);
+            }
         }
         let records = checkpoint
             .iter()
@@ -1020,6 +1051,7 @@ mod tests {
             queued_bytes: Arc::default(),
             last_chunk: None,
             effects: effects.clone(),
+            chunk_inventory: None,
         };
         let delta = Message::position(1500, 1., 2.);
         assert!(
@@ -1114,6 +1146,7 @@ mod tests {
             queued_bytes: Arc::default(),
             last_chunk: None,
             effects,
+            chunk_inventory: None,
         };
         assert!(
             reconnect
@@ -1162,6 +1195,7 @@ mod tests {
             queued_bytes: Arc::default(),
             last_chunk: None,
             effects: keyframe::SharedEffects::default(),
+            chunk_inventory: None,
         };
         assert!(r.record(0, vec![Message::position(1, 0., 0.)]));
         assert_eq!(
@@ -1175,6 +1209,7 @@ mod tests {
             queued_bytes: Arc::default(),
             last_chunk: None,
             effects: keyframe::SharedEffects::default(),
+            chunk_inventory: None,
         };
         assert_eq!(
             r.record_scene(2, vec![Message::position(3, 0., 0.)], None),
@@ -1201,6 +1236,7 @@ mod tests {
             queued_bytes: Arc::default(),
             last_chunk: None,
             effects: keyframe::SharedEffects::default(),
+            chunk_inventory: None,
         };
         for sequence in 0..8 {
             old_queue
@@ -1225,6 +1261,7 @@ mod tests {
             queued_bytes: queued_bytes.clone(),
             last_chunk: None,
             effects: keyframe::SharedEffects::default(),
+            chunk_inventory: None,
         };
         // Feed the burst before polling the disk receiver. The old eight-item
         // channel stopped here even though these messages use a few KiB.
@@ -1458,7 +1495,7 @@ mod offline_ai_replay {
         let mut audit = write_audit.then(|| audit::Audit::new(root, id, mode, difficulty));
         rooms.set_replay_directory(root).unwrap();
 
-        let (owner_wire, tick, winner, metadata, batches) = {
+        let (owner_wire, tick, winner, metadata, batches, settlement) = {
             // Run synchronously under the room lock. The regular socket tick task cannot race
             // this test's clock, and no wall-time pacing is fed to game AI.
             let mut room = shared.lock().unwrap();
@@ -1542,6 +1579,7 @@ mod offline_ai_replay {
                 room.world.winner.expect("natural result"),
                 metadata,
                 batches,
+                keyframe::BlitzSettlement::capture(&room, 0),
             )
         };
 
@@ -1559,8 +1597,14 @@ mod offline_ai_replay {
             })
             .await
             .expect("native replay writer drains its queue");
+            let ends_match = messages.iter().any(|frame| frame.is(Opcode::EndMatch));
             recorder
-                .record_scene(tick, messages, checkpoint.as_ref())
+                .record_scene_with_settlement(
+                    tick,
+                    messages,
+                    checkpoint.as_ref(),
+                    settlement.as_ref().filter(|_| ends_match),
+                )
                 .unwrap();
         }
         // Closing the sender lets the regular writer finish the final partial chunk and header.
@@ -1601,6 +1645,10 @@ mod offline_ai_replay {
         if !write_audit {
             assert_eq!(owner.hero, "Ringo");
             verify_ringo_hit(&records, owner_wire);
+            let last_chunk = rooms
+                .read_replay_chunk(id, manifest.chunks.last().unwrap().index)
+                .unwrap();
+            verify_blitz_terminal_chunk(&last_chunk);
         }
         assert!(
             records
@@ -1621,6 +1669,60 @@ mod offline_ai_replay {
             records.len(),
             root.join(id.to_string()).display()
         );
+    }
+
+    fn verify_blitz_terminal_chunk(records: &[halcyon_protocol::ReplayRecord]) {
+        let mut actors: BTreeMap<u32, BTreeMap<u32, u32>> = BTreeMap::new();
+        for record in records {
+            let message = &record.message;
+            match message.known_opcode() {
+                Some(Opcode::HeroSpawn) => {
+                    let spawn = HeroSpawnBody::read_unpadded_or_padded(&message.body).unwrap();
+                    actors.entry(spawn.actor).or_default();
+                }
+                Some(Opcode::ItemGrant) => {
+                    let (grant, _) =
+                        halcyon_protocol::ItemGrantBody::read_with_padding(&message.body).unwrap();
+                    if let Some(items) = actors.get_mut(&grant.actor) {
+                        items.insert(grant.instance, grant.item);
+                    }
+                }
+                Some(Opcode::ConsumeItem) => {
+                    let (consume, _) =
+                        halcyon_protocol::ConsumeItemBody::read_with_padding(&message.body)
+                            .unwrap();
+                    if let Some(items) = actors.get_mut(&consume.actor) {
+                        items.remove(&consume.instance);
+                    }
+                }
+                Some(Opcode::PostMatchStats) => {
+                    let Fields::MatchStatistics(stats) = message.fields().unwrap() else {
+                        panic!("expected terminal statistics");
+                    };
+                    assert_eq!(actors.len(), 6);
+                    for slot in 0..6 {
+                        let hero = stats.slot(slot).unwrap();
+                        let mut visible_items =
+                            actors[&hero.player].values().copied().collect::<Vec<_>>();
+                        let mut authoritative_items = hero
+                            .items
+                            .into_iter()
+                            .filter(|&item| item != 0xffff)
+                            .collect::<Vec<_>>();
+                        visible_items.sort_unstable();
+                        authoritative_items.sort_unstable();
+                        assert_eq!(
+                            visible_items, authoritative_items,
+                            "terminal actor {}",
+                            hero.player
+                        );
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+        panic!("missing terminal statistics");
     }
 
     fn verify_ringo_hit(records: &[halcyon_protocol::ReplayRecord], owner_wire: u32) {

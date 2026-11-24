@@ -324,7 +324,13 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
     let write_loop = async {
         let mut next = Some(Delivery::Private(initial));
         let mut bytes = Vec::new();
-        let (mut waiting_for_scene, mut registration, aral_owner, mut draft_deliveries) = {
+        let (
+            mut waiting_for_scene,
+            mut registration,
+            aral_owner,
+            mut draft_deliveries,
+            mut blitz_inventory,
+        ) = {
             let state = room.lock().unwrap();
             let solo = ch == 0 && state.solo_scene();
             let actor = state.world.entities.view(seat);
@@ -339,11 +345,18 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
             } else {
                 None
             };
-            let draft_deliveries = (solo
-                && state.phase == crate::RoomPhase::HeroSelect
-                && state.known_queue == Some(halcyon_types::KnownQueue::BlitzBotsSolo))
-            .then(draft_diagnostic::DraftDeliveries::default);
-            (solo, registration, aral_owner, draft_deliveries)
+            let blitz_solo =
+                solo && state.known_queue == Some(halcyon_types::KnownQueue::BlitzBotsSolo);
+            let draft_deliveries = (blitz_solo && state.phase == crate::RoomPhase::HeroSelect)
+                .then(draft_diagnostic::DraftDeliveries::default);
+            let blitz_inventory = blitz_solo.then(recording::keyframe::BlitzInventory::default);
+            (
+                solo,
+                registration,
+                aral_owner,
+                draft_deliveries,
+                blitz_inventory,
+            )
         };
         let mut aral_inventory_known = false;
         let mut data_header = ch == 1;
@@ -356,8 +369,35 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
             {
                 batch = Delivery::Private(filtered);
             }
+            let settlement = batch
+                .contains(crate::wire_opcode::EndMatch)
+                .then(|| {
+                    let state = room.lock().unwrap();
+                    state.seats[seat].peers[ch]
+                        .as_ref()
+                        .filter(|peer| peer.generation == generation)
+                        .and_then(|_| recording::keyframe::BlitzSettlement::capture(&state, seat))
+                })
+                .flatten();
+            // The replay reconciles against its own checkpoint rather than this connection.
+            let mut replay_terminal = None;
+            if let Some(inventory) = &mut blitz_inventory
+                && let Some(settlement) = &settlement
+            {
+                if recording.is_some() || replay_root.is_some() {
+                    replay_terminal = Some(batch.messages().to_vec());
+                }
+                let mut terminal = batch.into_records();
+                inventory.reconcile_terminal(&mut terminal, settlement);
+                batch = Delivery::Private(terminal);
+            }
             let wire = batch.bytes(&cipher, &mut bytes)?;
             write(&mut wr, &manager.0, wire).await?;
+            if let Some(inventory) = &mut blitz_inventory
+                && settlement.is_none()
+            {
+                inventory.observe(batch.messages());
+            }
             if let Some(observation) = draft_deliveries.as_mut() {
                 if batch.contains(crate::wire_opcode::DraftLockHero)
                     || batch.contains(crate::wire_opcode::SceneSettings)
@@ -502,9 +542,12 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
                     } else {
                         None
                     };
-                    if let Err(reason) =
-                        recorder.record_scene(tick, batch.into_records(), checkpoint)
-                    {
+                    if let Err(reason) = recorder.record_scene_with_settlement(
+                        tick,
+                        replay_terminal.unwrap_or_else(|| batch.into_records()),
+                        checkpoint,
+                        settlement.as_ref(),
+                    ) {
                         tracing::warn!(room=%state.id, generation, tick, ?reason, "replay recorder stopped");
                         state.event(
                             EventKind::Protocol,
