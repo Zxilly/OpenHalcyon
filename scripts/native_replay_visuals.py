@@ -111,7 +111,15 @@ def board(path, include_seats=True):
     scores = [number(recognize(image, box, tone, levels, 44, max_height=55))
               for box, tone, levels in (((1004, 191, 1110, 255), "blue", (95, 105, 115)),
                                          ((1147, 191, 1234, 255), "red", (150, 160, 170)))]
-    duration = timer(recognize(image, (1077, 263, 1178, 297), "white", (125, 135, 145), 12, colon=True))
+    clock_box = (1077, 263, 1178, 297)
+    duration = timer(recognize(image, clock_box, "white", (125, 135, 145), 12, colon=True))
+    if duration is None and not include_seats:
+        # The live carrier's terrain can dim a clock stroke beneath its overlay.
+        # Require two separate masks to yield the same complete value.
+        dimmed = [timer(recognize(image, clock_box, "white", (level,), 12, colon=True))
+                  for level in (105, 115)]
+        if dimmed[0] == dimmed[1]:
+            duration = dimmed[0]
     # A native results board has a wide bottom confirmation control and this fixed numeric layout.
     if not results_control(image) or any(n is None for n in (*scores, duration)):
         return None

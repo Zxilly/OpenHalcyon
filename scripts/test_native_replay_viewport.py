@@ -105,6 +105,19 @@ class ArchivedViewportTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "not recognized"):
                 draft_start_offset(invalid, reference)
 
+    def test_reads_dimmed_native_carrier_duration_at_both_insets(self):
+        carrier = self.control / "frames-job5cdad7cd4531" / "settlement.png"
+        if not carrier.is_file():
+            self.skipTest("requires the captured dimmed carrier timer")
+        image = open_rgb(carrier)
+        with TemporaryDirectory() as folder:
+            for origin in (0, SIDE_INSET):
+                shifted = Path(folder) / f"dimmed-{origin}.png"
+                with_inset(image, origin).save(shifted)
+                self.assertEqual(board(shifted, include_seats=False),
+                                 dict(team_points=[2, 15], seconds=170, rows=[[], []]))
+                self.assertIsNone(board(shifted, include_seats=True))
+
     def test_real_terminal_and_hud_survive_both_insets(self):
         samples = self.control / "frames-linear-live"
         terminal = samples / "playback-0085.png"
