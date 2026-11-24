@@ -130,9 +130,20 @@ def board(path, include_seats=True):
 
 
 def results_control(image):
-    # The button outline is almost white and occupies the same normalized bottom-right bar.
-    return any(sum(min(image.getpixel((x, y))) >= 140 for x in range(1900, 2110, 6)) >= 29
-               for y in range(805, 896))
+    # Once enabled, the native Finish button has a bright horizontal outline.
+    if any(sum(min(image.getpixel((x, y))) >= 140 for x in range(1900, 2110, 6)) >= 29
+           for y in range(805, 896)):
+        return True
+    # The first settled frame may still have Finish disabled. The independent
+    # Share rectangle is already fully drawn and bounded on all four sides.
+    def bright(x, y):
+        return min(image.getpixel((x, y))) >= 140
+
+    top = any(sum(bright(x, y) for x in range(2115, 2205, 3)) >= 27 for y in range(182, 189))
+    bottom = any(sum(bright(x, y) for x in range(2115, 2205, 3)) >= 27 for y in range(264, 272))
+    left = any(sum(bright(x, y) for y in range(197, 255, 3)) >= 17 for x in range(2098, 2105))
+    right = any(sum(bright(x, y) for y in range(197, 255, 3)) >= 17 for x in range(2223, 2230))
+    return top and bottom and left and right
 
 
 def replay_clock(path):

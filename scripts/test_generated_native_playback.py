@@ -135,6 +135,17 @@ class ArchivedCaptureTests(unittest.TestCase):
         earlier = board(self.root / "frames-dura-live/playback-0086.png")
         self.assertEqual([row[1] for team in earlier["rows"] for row in team], [6] * 6)
 
+    def test_initial_settlement_with_disabled_finish_has_complete_native_board(self):
+        captures = self.root.parent / "native-replay-747b-terminal-fixture1125"
+        if not captures.is_dir():
+            self.skipTest("requires archived disabled-Finish native terminal")
+        self.assertIsNone(board(captures / "playback-0108.png"))
+        self.assertEqual(board(captures / "playback-0109.png"), {
+            "team_points": [17, 14],
+            "seconds": 296,
+            "rows": [[[2, 5], [6, 5], [7, 5]], [[1, 4], [9, 5], [4, 5]]],
+        })
+
     def test_real_hud_clock_advances(self):
         folder = self.root / "frames-linear-live"
         frames = verifier.read_rows(folder / "playback.jsonl")
