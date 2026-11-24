@@ -74,12 +74,14 @@ async fn seeded_hero_gameplay_campaign() {
         std::env::var_os("HALCYON_QA_HERO_CAMPAIGN_DIR").expect("fresh absolute output directory"),
     );
     assert!(root.is_absolute());
-    let mut directory = std::fs::DirBuilder::new();
+    let directory = std::fs::DirBuilder::new();
     #[cfg(unix)]
-    {
+    let directory = {
         use std::os::unix::fs::DirBuilderExt;
+        let mut directory = directory;
         directory.mode(0o700);
-    }
+        directory
+    };
     directory
         .create(&root)
         .expect("choose a fresh QA output directory");
