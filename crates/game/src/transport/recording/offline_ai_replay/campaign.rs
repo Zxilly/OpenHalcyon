@@ -1,0 +1,496 @@
+use super::*;
+use crate::protocol_invariants_tests::confirm_seeded_solo_room;
+use halcyon_data::{EntityTemplate, playable_hero_ability_profiles};
+use halcyon_sim::{AbilitySlot, BotDiagnostics, CastTarget, HeroAbilityEvent, Kind};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+
+const MODE: &str = "blitz_bots_solo";
+const DIFFICULTY: BotDifficulty = BotDifficulty::Medium;
+const MAX_TICKS: u64 = 3600 * TICK_HZ;
+
+#[derive(Default, Debug, PartialEq, Eq, Serialize)]
+struct SlotCoverage {
+    attempts: u64,
+    accepted: u64,
+    rejected: u64,
+    executed: u64,
+    releases_with_active_cooldown: u64,
+    typed_effects: u64,
+    effect: Option<&'static str>,
+    gap: Option<&'static str>,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+struct HeroCoverage {
+    hero: &'static str,
+    seat: u8,
+    team: u8,
+    initial_hp: f32,
+    initial_energy: f32,
+    initial_gold: u32,
+    abilities: [SlotCoverage; 3],
+    attacks: u64,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+struct Outcome {
+    room: Uuid,
+    seed_offset: u64,
+    world_seed: u64,
+    winner: u8,
+    final_tick: u64,
+    event_digest: String,
+    state_digest: String,
+    heroes: Vec<HeroCoverage>,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+struct MatchEvidence {
+    outcome: Outcome,
+    replay_chunks: u64,
+    replay_records: usize,
+    replay_payload_digest: String,
+}
+
+#[derive(Serialize)]
+struct Campaign {
+    seed: u64,
+    mode: &'static str,
+    difficulty: BotDifficulty,
+    distinct_heroes: usize,
+    expected_matches: usize,
+    complete: bool,
+    repeat_verified: bool,
+    replay_metadata_excluded: [&'static str; 3],
+    ability_order: [&'static str; 3],
+    matches: Vec<MatchEvidence>,
+}
+
+#[tokio::test]
+#[ignore = "explicit offline QA campaign; set HALCYON_QA_HERO_CAMPAIGN_DIR"]
+async fn seeded_hero_gameplay_campaign() {
+    let root = PathBuf::from(
+        std::env::var_os("HALCYON_QA_HERO_CAMPAIGN_DIR").expect("fresh absolute output directory"),
+    );
+    assert!(root.is_absolute());
+    let mut directory = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        directory.mode(0o700);
+    }
+    directory
+        .create(&root)
+        .expect("choose a fresh QA output directory");
+    let seed = std::env::var("HALCYON_QA_HERO_CAMPAIGN_SEED")
+        .map(|value| value.parse::<u64>().expect("decimal 64-bit seed"))
+        .unwrap_or(20_261_124);
+    let mut profiles: Vec<_> = playable_hero_ability_profiles().collect();
+    assert_eq!(profiles.len(), 57);
+    assert_eq!(
+        profiles
+            .iter()
+            .map(|p| p.template.as_raw())
+            .collect::<std::collections::BTreeSet<_>>()
+            .len(),
+        profiles.len()
+    );
+    // Deterministic seeded order changes both team assignments and room seeds.
+    profiles.sort_by_key(|p| {
+        let mut hash = Sha256::new();
+        hash.update(seed.to_be_bytes());
+        hash.update(p.hero_id.as_bytes());
+        hash.finalize()
+    });
+    let mut campaign = Campaign {
+        seed,
+        mode: MODE,
+        difficulty: DIFFICULTY,
+        distinct_heroes: profiles.len(),
+        expected_matches: profiles.len().div_ceil(6),
+        complete: false,
+        repeat_verified: false,
+        replay_metadata_excluded: ["wall-clock started_at", "stream UUID", "VGR header"],
+        ability_order: ["A", "B", "C"],
+        matches: Vec::new(),
+    };
+    campaign.save(&root);
+    for (index, chunk) in profiles.chunks(6).enumerate() {
+        let roster =
+            std::array::from_fn(|seat| chunk.get(seat).copied().unwrap_or(profiles[seat]).hero_id);
+        let match_seed = seed.wrapping_add(index as u64);
+        let first = run(root.as_path(), roster, match_seed).await;
+        let repeat_root = tempfile::tempdir().unwrap();
+        let repeat = run(repeat_root.path(), roster, match_seed).await;
+        assert_eq!(
+            first.outcome, repeat.outcome,
+            "seed {seed}, match {index}, roster {roster:?}"
+        );
+        assert_eq!(
+            first.replay_payload_digest, repeat.replay_payload_digest,
+            "serialized VGR record payload diverges for {roster:?}"
+        );
+        assert_eq!(first.replay_chunks, repeat.replay_chunks);
+        assert_eq!(first.replay_records, repeat.replay_records);
+        println!(
+            "{}: {:?}, {} ticks, winner {}, {} replay records (repeat verified)",
+            first.outcome.room,
+            roster,
+            first.outcome.final_tick,
+            first.outcome.winner,
+            first.replay_records
+        );
+        assert!(
+            campaign
+                .matches
+                .iter()
+                .all(|m| m.outcome.room != first.outcome.room)
+        );
+        campaign.matches.push(first);
+        campaign.save(&root);
+    }
+    campaign.complete = true;
+    campaign.repeat_verified = true;
+    campaign.save(&root);
+}
+
+impl Campaign {
+    fn save(&self, root: &Path) {
+        serde_json::to_writer_pretty(
+            std::fs::File::create(root.join("campaign.json")).unwrap(),
+            self,
+        )
+        .unwrap();
+    }
+}
+
+async fn run(root: &Path, roster: [&'static str; 6], seed: u64) -> MatchEvidence {
+    let (rooms, id, shared, mut rx, opening) =
+        confirm_seeded_solo_room(MODE, Some(roster), Some(DIFFICULTY), Some(seed));
+    println!("{id}: seed offset {seed}, roster {roster:?}");
+    rooms.set_replay_directory(root).unwrap();
+    let (outcome, batches, metadata, settlement, owner_wire) = {
+        let mut room = shared.lock().unwrap();
+        assert_eq!(room.world.tick, 0);
+        assert!(
+            room.world.blitz_state().is_some(),
+            "{id}: native Blitz world"
+        );
+        let actors: [u32; 6] = std::array::from_fn(|seat| {
+            room.world.entities[seat].bot = true;
+            let actor = &room.world.entities[seat];
+            let profile = halcyon_data::hero_ability_profile_by_id(roster[seat]).unwrap();
+            assert_eq!(actor.type_id, profile.template.as_raw());
+            assert_eq!(actor.kind, Kind::Hero);
+            actor.id
+        });
+        assert_eq!(
+            actors
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            6
+        );
+        let mut diagnostics = BotDiagnostics::new(&room.world);
+        let mut coverage = roster
+            .into_iter()
+            .enumerate()
+            .map(|(seat, hero)| HeroCoverage {
+                hero,
+                seat: seat as u8,
+                team: room.world.entities[seat].team,
+                initial_hp: room.world.entities.hp(seat),
+                initial_energy: room.world.entities.energy(seat),
+                initial_gold: room.world.entities.view(seat).gold(),
+                abilities: Default::default(),
+                attacks: 0,
+            })
+            .collect::<Vec<_>>();
+        let mut digest = Sha256::new();
+        let mut batches = vec![(0, opening, Some(keyframe::Snapshot::capture(&room, 0, 0)))];
+        while room.world.winner.is_none() && room.world.tick < MAX_TICKS {
+            let tick = room.world.tick + 1;
+            let snapshot = tick
+                .is_multiple_of(CHUNK_TICKS)
+                .then(|| keyframe::Snapshot::capture(&room, 0, tick));
+            let events = room.tick_with_bot_diagnostics(&mut diagnostics);
+            assert_eq!(room.world.tick, tick, "{id}: Room must advance one tick");
+            digest.update(tick.to_be_bytes());
+            serde_json::to_writer(&mut digest, &events).unwrap();
+            for event in events {
+                observe(&event, &actors, &mut coverage, &room.world, id);
+            }
+            for (seat, actor) in actors.iter().enumerate() {
+                let view = room.world.entities.view(seat);
+                assert_eq!(room.world.entities[seat].id, *actor);
+                let (hp, energy) = (view.hp(), view.energy());
+                assert!(
+                    hp.is_finite() && hp >= 0.0 && view.max_hp().is_finite() && view.max_hp() > 0.0,
+                    "{id} tick {tick} {} hp={hp} max={}",
+                    roster[seat],
+                    view.max_hp()
+                );
+                assert!(
+                    energy.is_finite()
+                        && energy >= -0.001
+                        && view.max_energy().is_finite()
+                        && view.max_energy() >= 0.0,
+                    "{id} tick {tick} {} energy={energy} max={}",
+                    roster[seat],
+                    view.max_energy()
+                );
+            }
+            let mut messages = Vec::new();
+            while let Ok(delivery) = rx.try_recv() {
+                messages.extend(delivery.into_records());
+            }
+            if snapshot.is_some() || !messages.is_empty() {
+                batches.push((tick, messages, snapshot));
+            }
+        }
+        for (row, actor) in coverage.iter_mut().zip(actors) {
+            let orders = &diagnostics.heroes()[&actor];
+            for (index, slot) in row.abilities.iter_mut().enumerate() {
+                slot.attempts = orders.cast_attempts[index];
+                slot.accepted = orders.cast_accepted[index];
+                slot.rejected = slot.attempts.checked_sub(slot.accepted).unwrap();
+                slot.gap = if slot.attempts == 0 {
+                    Some("bot did not propose this ability in this match")
+                } else if slot.accepted == 0 {
+                    Some("no accepted cast order")
+                } else if slot.executed == 0 {
+                    Some("no authoritative cast release followed")
+                } else if slot.typed_effects == 0 {
+                    Some("release observed; no independently attributable typed effect measured")
+                } else {
+                    None
+                };
+            }
+        }
+        let participants = coverage
+            .iter()
+            .map(|row| {
+                let index = usize::from(row.seat);
+                ReplayParticipantSummary {
+                    slot: row.seat,
+                    team: room.world.entities[index].team,
+                    hero: row.hero.into(),
+                    skin: room.picks[index].skin,
+                    bot: true,
+                }
+            })
+            .collect();
+        assert!(
+            batches.last().is_some_and(|(tick, messages, _)| {
+                *tick == room.world.tick
+                    && messages.iter().any(|message| message.is(Opcode::EndMatch))
+            }),
+            "{id}: no native terminal delivery for {roster:?} at tick {}",
+            room.world.tick
+        );
+        let metadata = RecordingMetadata {
+            queue: room.queue.clone(),
+            started_at: room.created.to_rfc3339(),
+            participants,
+        };
+        (
+            Outcome {
+                room: id,
+                seed_offset: seed,
+                world_seed: id.as_u128() as u64,
+                winner: room
+                    .world
+                    .winner
+                    .unwrap_or_else(|| panic!("{id}: {roster:?} has no natural result at tick {}; scores {:?}; attacks {:?}; decisions {:?}", room.world.tick, room.world.team_scores(), coverage.iter().map(|row| row.attacks).collect::<Vec<_>>(), diagnostics.heroes().values().map(|row| row.decisions).collect::<Vec<_>>())),
+                final_tick: room.world.tick,
+                event_digest: format!("{:x}", digest.finalize()),
+                state_digest: room.world.state_digest(),
+                heroes: coverage,
+            },
+            batches,
+            metadata,
+            keyframe::BlitzSettlement::capture(&room, 0),
+            u32::from(wire_id(actors[0])),
+        )
+    };
+    let (manifest, records) = record_replay(
+        &rooms,
+        root,
+        id,
+        outcome.final_tick,
+        metadata,
+        batches,
+        settlement,
+    )
+    .await;
+    assert_eq!(manifest.participants.len(), 6);
+    assert!(
+        manifest
+            .participants
+            .iter()
+            .zip(roster)
+            .all(|(participant, hero)| participant.bot && participant.hero == hero)
+    );
+    assert!(records.windows(2).all(|pair| pair[0].time <= pair[1].time));
+    assert!(records.iter().any(|record| {
+        record.message.is(Opcode::HeroSpawn)
+            && HeroSpawnBody::read_unpadded_or_padded(&record.message.body)
+                .is_ok_and(|body| body.actor == owner_wire)
+    }));
+    let terminal = records.last().expect("native VGR terminal");
+    assert!(terminal.message.is(Opcode::EndMatch));
+    assert_eq!(terminal.time, outcome.final_tick as f32 / TICK_HZ as f32);
+    assert_eq!(
+        terminal.message.body[..4],
+        (u32::from(outcome.winner) + 1).to_be_bytes()
+    );
+    let last = manifest.chunks.last().unwrap();
+    verify_blitz_terminal_chunk(&rooms.read_replay_chunk(id, last.index).unwrap());
+    let mut payload = ReplayWriter::new(Sha256::new());
+    for record in &records {
+        payload.write_record(record.time, &record.message).unwrap();
+    }
+    MatchEvidence {
+        outcome,
+        replay_chunks: manifest.chunk_count,
+        replay_records: records.len(),
+        replay_payload_digest: format!("{:x}", payload.into_inner().finalize()),
+    }
+}
+
+fn observe(
+    event: &Event,
+    actors: &[u32; 6],
+    coverage: &mut [HeroCoverage],
+    world: &halcyon_sim::World,
+    room: Uuid,
+) {
+    let tick = world.tick;
+    use AbilitySlot::{B, C};
+    let row = |source| actors.iter().position(|&id| id == source);
+    let witness = match event {
+        Event::Combat(CombatEvent::Cast {
+            source,
+            slot,
+            target,
+        }) => {
+            match target {
+                CastTarget::Entity(target) => {
+                    assert_ne!(*target, 0, "{room} tick {tick}: invalid actor")
+                }
+                CastTarget::Point(point) => assert!(
+                    point.x.is_finite() && point.y.is_finite(),
+                    "{room} tick {tick}: non-finite cast point"
+                ),
+                CastTarget::SelfCast => {}
+            }
+            if let Some(index) = row(*source) {
+                let coverage = &mut coverage[index].abilities[*slot as usize];
+                coverage.executed += 1;
+                let cooldown = world.actor_cooldowns(*source).unwrap()[*slot as usize];
+                coverage.releases_with_active_cooldown += u64::from(cooldown > tick);
+            }
+            None
+        }
+        Event::Combat(CombatEvent::Attack { source, target }) => {
+            assert_ne!(source, target, "{room} tick {tick}: self-attack");
+            if let Some(index) = row(*source) {
+                coverage[index].attacks += 1;
+            }
+            None
+        }
+        Event::Combat(
+            CombatEvent::Damage { amount, hp, .. } | CombatEvent::Heal { amount, hp, .. },
+        ) => {
+            assert!(
+                amount.is_finite() && *amount >= 0.0 && hp.is_finite() && *hp >= 0.0,
+                "{room} tick {tick}: {event:?}"
+            );
+            None
+        }
+        Event::HeroAbility(HeroAbilityEvent::Skedaddle {
+            source,
+            immunity_seconds,
+            speed_seconds,
+            ..
+        }) => {
+            assert!(*immunity_seconds > 0.0 && *speed_seconds > 0.0);
+            Some((
+                *source,
+                EntityTemplate::Gwen,
+                B,
+                "debuff immunity and movement speed granted",
+            ))
+        }
+        Event::HeroAbility(HeroAbilityEvent::AmaelLunge {
+            source,
+            target,
+            goal,
+            speed,
+        }) => {
+            assert!(source != target && goal.x.is_finite() && goal.y.is_finite() && *speed > 0.0);
+            Some((*source, EntityTemplate::Amael, C, "lunge started"))
+        }
+        Event::HeroAbility(HeroAbilityEvent::ChillWindsRoot {
+            source,
+            target,
+            instance,
+        }) => {
+            assert!(source != target && *instance != 0);
+            Some((*source, EntityTemplate::Reim, B, "Chill Winds root applied"))
+        }
+        Event::HeroAbility(HeroAbilityEvent::ChakramLaunch {
+            source,
+            id,
+            origin,
+            aim,
+        }) => {
+            assert!(
+                *id != 0
+                    && origin.x.is_finite()
+                    && origin.y.is_finite()
+                    && aim.x.is_finite()
+                    && aim.y.is_finite()
+            );
+            Some((
+                *source,
+                EntityTemplate::Idris,
+                B,
+                "Chakram projectile launched",
+            ))
+        }
+        Event::HeroAbility(HeroAbilityEvent::TwisterDash {
+            source,
+            goal,
+            speed,
+        }) => {
+            assert!(goal.x.is_finite() && goal.y.is_finite() && *speed > 0.0);
+            Some((
+                *source,
+                EntityTemplate::Karas,
+                B,
+                "Twister movement started",
+            ))
+        }
+        Event::HeroAbility(HeroAbilityEvent::WaterwallApplied { source, target, id }) => {
+            assert_ne!(*target, 0);
+            assert_ne!(*id, 0);
+            Some((*source, EntityTemplate::Lorelai, C, "Waterwall applied"))
+        }
+        _ => None,
+    };
+    if let Some((source, template, slot, effect)) = witness
+        && let Some(index) = row(source)
+    {
+        assert_eq!(
+            halcyon_data::hero_ability_profile_by_id(coverage[index].hero)
+                .unwrap()
+                .template,
+            template
+        );
+        let slot = &mut coverage[index].abilities[slot as usize];
+        slot.typed_effects += 1;
+        slot.effect = Some(effect);
+    }
+}

@@ -39,17 +39,28 @@ fn drain(rx: &mut mpsc::Receiver<Delivery>) -> Vec<Message> {
     out
 }
 
-pub(crate) fn confirm_solo_room(
-    mode: &str,
-    team_heroes: Option<[&str; 6]>,
-    difficulty: Option<BotDifficulty>,
-) -> (
+type ConfirmedRoom = (
     Rooms,
     Uuid,
     Arc<Mutex<Room>>,
     mpsc::Receiver<Delivery>,
     Vec<Message>,
-) {
+);
+
+pub(crate) fn confirm_solo_room(
+    mode: &str,
+    team_heroes: Option<[&str; 6]>,
+    difficulty: Option<BotDifficulty>,
+) -> ConfirmedRoom {
+    confirm_seeded_solo_room(mode, team_heroes, difficulty, None)
+}
+
+pub(crate) fn confirm_seeded_solo_room(
+    mode: &str,
+    team_heroes: Option<[&str; 6]>,
+    difficulty: Option<BotDifficulty>,
+    seed_offset: Option<u64>,
+) -> ConfirmedRoom {
     let rooms = Rooms::new(
         "127.0.0.1".parse().unwrap(),
         "127.0.0.1".into(),
@@ -64,7 +75,10 @@ pub(crate) fn confirm_solo_room(
                 .wrapping_add(u128::from(halcyon_data::fnv1a_32_const(h)));
         }
     }
-    let id = Uuid::from_u128(0x5072_6f74_6f49_6e76_0000_0000_0000_0000 | seed);
+    let id = Uuid::from_u128(
+        (0x5072_6f74_6f49_6e76_0000_0000_0000_0000 | seed)
+            ^ u128::from(seed_offset.unwrap_or_default()),
+    );
     let player = Uuid::from_u128(0x506c_6179_6572_3030_0000_0000_0000_0001 ^ seed);
     rooms
         .reserve(Reservation {
@@ -82,13 +96,37 @@ pub(crate) fn confirm_solo_room(
         let mut room = shared.lock().unwrap();
         room.admitted = true;
         room.attach(player, tx, watch::channel(false).0).unwrap();
+        if let Some(heroes) = team_heroes.filter(|_| seed_offset.is_some()) {
+            let data = room.data.clone().unwrap();
+            // The fixture supplies bot picks before the owner's ordinary selection and lock.
+            // Updating afterward can leave the original random owner pick blocked by an ally.
+            for (seat, &hero) in heroes.iter().enumerate().skip(1) {
+                room.world.select_hero(seat, hero, &data).unwrap();
+                room.picks[seat].name = hero.into();
+                room.picks[seat].skin = data
+                    .indexed_skin(hero, None)
+                    .unwrap_or_else(|| halcyon_data::skins::default_skin_hash(hero));
+            }
+            let hero = halcyon_data::hero_ability_profile_by_id(heroes[0]).unwrap();
+            room.receive(
+                0,
+                0,
+                DraftAction::SelectHero {
+                    hero_id: u32::from(hero.template.as_raw()),
+                    flags: 0,
+                }
+                .encode(),
+            )
+            .unwrap();
+            assert_eq!(room.picks[0].name, heroes[0]);
+        }
         let lock_msg = if room.world.is_5v5_enabled() {
             DraftAction::LockHero { confirm: 1 }.encode()
         } else {
             Message::known(Opcode::DraftLockHero, [])
         };
         let _ = room.receive(0, 0, lock_msg);
-        if let Some(heroes) = team_heroes {
+        if let Some(heroes) = team_heroes.filter(|_| seed_offset.is_none()) {
             if room.world.entities.len() < 6 {
                 let _ = crate::modes::fun_modes::prepare_world(&mut room);
             }
@@ -113,7 +151,17 @@ pub(crate) fn confirm_solo_room(
         let _ = room.receive(0, 0, Message::known(Opcode::SceneReadyConfirm, [0; 6]));
         room.seats[0].world_actor_written = true;
         room.seats[0].control_world = true;
-        if room.phase != RoomPhase::Running {
+        if seed_offset.is_some() {
+            assert_eq!(
+                room.phase,
+                RoomPhase::Running,
+                "native scene did not start for {id}"
+            );
+            assert!(
+                room.seats[0].preamble.confirmed(),
+                "native scene not confirmed for {id}"
+            );
+        } else if room.phase != RoomPhase::Running {
             room.phase(RoomPhase::Running);
         }
         opening

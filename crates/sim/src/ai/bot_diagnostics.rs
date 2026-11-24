@@ -1,4 +1,4 @@
-use crate::{Entity, Position, TICK_HZ};
+use crate::{Command, Entity, Position, TICK_HZ};
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -11,6 +11,8 @@ pub struct BotHeroDiagnostics {
     pub decision_time: Duration,
     pub max_decision_time: Duration,
     pub rejected_orders: BTreeMap<&'static str, u64>,
+    pub cast_attempts: [u64; 3],
+    pub cast_accepted: [u64; 3],
     pub walk_attempt_ticks: u64,
     pub stalled_walk_ticks: u64,
     pub longest_stall_ticks: u64,
@@ -50,10 +52,15 @@ impl BotDiagnostics {
         &mut self,
         actor: &Entity,
         elapsed: Duration,
+        command: Command,
         result: Result<(), &'static str>,
     ) {
         let hero = self.hero(actor);
         hero.decisions += 1;
+        if let Command::Cast { slot, .. } = command {
+            hero.cast_attempts[slot.idx()] += 1;
+            hero.cast_accepted[slot.idx()] += u64::from(result.is_ok());
+        }
         hero.decision_time += elapsed;
         hero.max_decision_time = hero.max_decision_time.max(elapsed);
         if let Err(reason) = result {
@@ -108,8 +115,13 @@ mod tests {
             y: before.y,
         };
         let mut diagnostics = BotDiagnostics::new(&world);
-        diagnostics.decision(actor, Duration::from_nanos(10), Ok(()));
-        diagnostics.decision(actor, Duration::from_nanos(30), Err("invalid target"));
+        diagnostics.decision(actor, Duration::from_nanos(10), Command::Stop, Ok(()));
+        diagnostics.decision(
+            actor,
+            Duration::from_nanos(30),
+            Command::Stop,
+            Err("invalid target"),
+        );
         for tick in 1..TICK_HZ {
             diagnostics.walk(actor, before, tick, before, goal);
         }

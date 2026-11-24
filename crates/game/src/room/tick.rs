@@ -12,15 +12,26 @@ use std::time::{Duration, Instant};
 
 impl Room {
     pub(crate) fn tick(&mut self) {
-        let _ = self.tick_inner();
+        let _ = self.tick_inner(halcyon_sim::World::step);
     }
 
     #[cfg(test)]
     pub(crate) fn tick_capturing_events(&mut self) -> Vec<Event> {
-        self.tick_inner()
+        self.tick_inner(halcyon_sim::World::step)
     }
 
-    fn tick_inner(&mut self) -> Vec<Event> {
+    #[cfg(test)]
+    pub(crate) fn tick_with_bot_diagnostics(
+        &mut self,
+        diagnostics: &mut halcyon_sim::BotDiagnostics,
+    ) -> Vec<Event> {
+        self.tick_inner(|world| world.step_diagnosed(diagnostics))
+    }
+
+    fn tick_inner(
+        &mut self,
+        step: impl FnOnce(&mut halcyon_sim::World) -> Vec<Event>,
+    ) -> Vec<Event> {
         if !self.admitted {
             return Vec::new();
         }
@@ -92,7 +103,7 @@ impl Room {
         if automate_owner {
             self.world.entities[0].bot = true;
         }
-        let events = self.world.step();
+        let events = step(&mut self.world);
         #[cfg(feature = "qa-ai-owner")]
         if automate_owner {
             self.world.entities[0].bot = false;

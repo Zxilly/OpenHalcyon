@@ -1482,6 +1482,7 @@ mod offline_ai_replay {
     }
 
     mod audit;
+    mod campaign;
 
     async fn run_match(
         root: &Path,
@@ -1583,6 +1584,58 @@ mod offline_ai_replay {
             )
         };
 
+        let (manifest, records) =
+            record_replay(&rooms, root, id, tick, metadata, batches, settlement).await;
+        let owner = &manifest.participants[0];
+        assert_eq!((owner.slot, owner.team, owner.bot), (0, 0, true));
+        assert!(manifest.participants.iter().all(|actor| actor.bot));
+        assert!(records.windows(2).all(|pair| pair[0].time <= pair[1].time));
+        assert!(records.iter().any(|record| {
+            record.time == 0.0
+                && record.message.is(Opcode::HeroSpawn)
+                && HeroSpawnBody::read_unpadded_or_padded(&record.message.body)
+                    .is_ok_and(|body| body.actor == owner_wire)
+        }));
+        if !write_audit {
+            assert_eq!(owner.hero, "Ringo");
+            verify_ringo_hit(&records, owner_wire);
+            let last_chunk = rooms
+                .read_replay_chunk(id, manifest.chunks.last().unwrap().index)
+                .unwrap();
+            verify_blitz_terminal_chunk(&last_chunk);
+        }
+        assert!(
+            records
+                .iter()
+                .any(|record| record.message.is(Opcode::PostMatchStats))
+        );
+        let game_over = records.last().expect("final VGR record");
+        assert_eq!(game_over.time, tick as f32 / TICK_HZ as f32);
+        assert!(game_over.message.is(Opcode::EndMatch));
+        assert_eq!(
+            game_over.message.body[..4],
+            (u32::from(winner) + 1).to_be_bytes()
+        );
+        println!(
+            "AI owner replay {id}, {mode}, {:?}, tick {tick}, winner {winner}, {} chunks, {} records, path {}",
+            difficulty,
+            manifest.chunk_count,
+            records.len(),
+            root.join(id.to_string()).display()
+        );
+    }
+
+    type TickBatch = (u64, Vec<Message>, Option<keyframe::Snapshot>);
+
+    async fn record_replay(
+        rooms: &Rooms,
+        root: &Path,
+        id: Uuid,
+        tick: u64,
+        metadata: RecordingMetadata,
+        batches: Vec<TickBatch>,
+        settlement: Option<keyframe::BlitzSettlement>,
+    ) -> (ReplayManifest, Vec<halcyon_protocol::ReplayRecord>) {
         let mut recorder =
             Recorder::start_with_metadata(root.to_path_buf(), id, 1, 0, Arc::default(), metadata);
         // The recorder rejects excessive producer backlog during live play. An offline producer
@@ -1627,48 +1680,12 @@ mod offline_ai_replay {
         })
         .await
         .expect("native replay is readable through the existing playback API");
-        let owner = &manifest.participants[0];
-        assert_eq!((owner.slot, owner.team, owner.bot), (0, 0, true));
-        assert!(manifest.participants.iter().all(|actor| actor.bot));
         let records: Vec<_> = manifest
             .chunks
             .iter()
             .flat_map(|chunk| rooms.read_replay_chunk(id, chunk.index).unwrap())
             .collect();
-        assert!(records.windows(2).all(|pair| pair[0].time <= pair[1].time));
-        assert!(records.iter().any(|record| {
-            record.time == 0.0
-                && record.message.is(Opcode::HeroSpawn)
-                && HeroSpawnBody::read_unpadded_or_padded(&record.message.body)
-                    .is_ok_and(|body| body.actor == owner_wire)
-        }));
-        if !write_audit {
-            assert_eq!(owner.hero, "Ringo");
-            verify_ringo_hit(&records, owner_wire);
-            let last_chunk = rooms
-                .read_replay_chunk(id, manifest.chunks.last().unwrap().index)
-                .unwrap();
-            verify_blitz_terminal_chunk(&last_chunk);
-        }
-        assert!(
-            records
-                .iter()
-                .any(|record| record.message.is(Opcode::PostMatchStats))
-        );
-        let game_over = records.last().expect("final VGR record");
-        assert_eq!(game_over.time, tick as f32 / TICK_HZ as f32);
-        assert!(game_over.message.is(Opcode::EndMatch));
-        assert_eq!(
-            game_over.message.body[..4],
-            (u32::from(winner) + 1).to_be_bytes()
-        );
-        println!(
-            "AI owner replay {id}, {mode}, {:?}, tick {tick}, winner {winner}, {} chunks, {} records, path {}",
-            difficulty,
-            manifest.chunk_count,
-            records.len(),
-            root.join(id.to_string()).display()
-        );
+        (manifest, records)
     }
 
     fn verify_blitz_terminal_chunk(records: &[halcyon_protocol::ReplayRecord]) {

@@ -1962,6 +1962,7 @@ impl Room<'_> {
                     diagnostics.as_deref_mut().unwrap().decision(
                         &self.entities[i],
                         elapsed,
+                        order,
                         result,
                     );
                 }
