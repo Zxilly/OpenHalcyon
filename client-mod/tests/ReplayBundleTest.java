@@ -27,8 +27,8 @@ public final class ReplayBundleTest {
             ReplaySelection reader = new ReplaySelection(nativeCache, nativeCache, false,
                     (source, destination) -> { throw new AssertionError("Read-only native fixture"); });
             ReplaySelection.Discovery discovery = reader.discover();
-            check(discovery.candidates >= 1 && !discovery.recordings.isEmpty());
-            System.out.println("Archived native cache: " + discovery.recordings.size() + " complete selection(s).");
+            check(discovery.candidates >= 1 && (!discovery.recordings.isEmpty() || discovery.unconfirmedAlias == 1));
+            System.out.println("Archived native cache: " + discovery.recordings.size() + " complete selection(s), " + discovery.unconfirmedAlias + " read-only alias.");
         }
     }
 
@@ -92,6 +92,15 @@ public final class ReplayBundleTest {
             check(confirmed.restore() == ReplaySelection.RestoreOutcome.RESTORED);
             ReplaySelection.NativeRecording alias = confirmed.discover().recordings.stream()
                     .filter(recording -> recording.selector.equals("replayManifest.txt")).findFirst().orElseThrow();
+            Files.delete(sessionSelector);
+            check(confirmed.discover().unconfirmedAlias == 1);
+            try {
+                confirmed.select(archive, bundle, alias);
+                throw new AssertionError("An alias without a named match must remain read-only");
+            } catch (IOException expected) {
+                check(!confirmed.hasSelection() && Files.readString(selector).equals(initial));
+            }
+            Files.writeString(sessionSelector, initial);
             confirmed.select(archive, bundle, alias);
             check(Files.readString(selector).equals(importedPair + "\r\n"));
             check(Files.readString(sessionSelector).equals(initial));

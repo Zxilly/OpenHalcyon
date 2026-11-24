@@ -119,7 +119,8 @@ public final class ReplayPickerActivity extends Activity {
                     busy = false;
                     if (isDestroyed()) return;
                     String counts = "Game cache: " + found.candidates + " manifests, " + found.recordings.size()
-                            + " eligible, " + found.badFormat + " unsupported format, " + found.incomplete + " incomplete.";
+                            + " eligible, " + found.badFormat + " unsupported format, " + found.incomplete + " incomplete."
+                            + (found.unconfirmedAlias == 0 ? "" : " Current alias has no verified named session.");
                     refresh(counts);
                     if (found.recordings.isEmpty()) return;
                     CharSequence[] labels = new CharSequence[found.recordings.size()];

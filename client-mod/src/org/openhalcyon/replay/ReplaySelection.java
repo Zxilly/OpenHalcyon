@@ -63,6 +63,7 @@ final class ReplaySelection {
         int badFormat;
         int incomplete;
         int candidates;
+        int unconfirmedAlias;
     }
 
     Discovery discover() throws IOException {
@@ -89,6 +90,10 @@ final class ReplaySelection {
                 result.badFormat++;
                 continue;
             }
+            if (name.equals(SELECTOR) && !matchingNamedSelector(pair, contents)) {
+                result.unconfirmedAlias++;
+                continue;
+            }
             try {
                 assertCompletedNativeRecording(pair);
             } catch (IOException invalid) {
@@ -98,6 +103,15 @@ final class ReplaySelection {
             result.recordings.add(new NativeRecording(name, pair, contents, path.lastModified()));
         }
         return result;
+    }
+
+    private boolean matchingNamedSelector(String pair, byte[] content) {
+        File named = new File(cache, NAMED_PREFIX + pair.substring(0, 36) + NAMED_SUFFIX);
+        try {
+            return java.util.Arrays.equals(readSmall(named), content);
+        } catch (IOException missing) {
+            return false;
+        }
     }
 
     private static boolean selectorName(String name) {
@@ -114,6 +128,9 @@ final class ReplaySelection {
         String oldStem = stem(original);
         ReplayBundle.require(java.util.Arrays.equals(original, selected.contents) && oldStem.equals(selected.pair),
                 "The game selected a different recording. Check its results screen again.");
+        if (selected.selector.equals(SELECTOR)) {
+            ReplayBundle.require(matchingNamedSelector(oldStem, original), "This cache alias has no confirmed native session.");
+        }
         assertCompletedNativeRecording(oldStem);
         String importedPair = selected.session() + "-" + bundle.matchUuid;
         ReplayBundle.require(!oldStem.equals(importedPair), "This recording is already selected.");

@@ -55,3 +55,6 @@ Cancellation looks up the same component, action and request ID with
 `FLAG_NO_CREATE`, then cancels any matching alarm and token. The content tap
 still opens the same game Activity. Other PendingIntent users are outside this
 change.
+
+The current alias is selectable when its contents match the verified named
+session selector byte for byte. A standalone alias remains read-only.
