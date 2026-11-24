@@ -153,9 +153,9 @@ def validate(job, output):
                 "unsupported typed hero data", "failed")
         expected_rows[hero["team"] - 1][(hero["points"], len(hero["equipment"]))] += 1
     require(all(sum(team.values()) == 3 for team in expected_rows), "invalid six-seat host roster", "failed")
-    require([Counter(map(tuple, team)) for team in rows] == expected_rows,
-            "one or more teams' individual score/equipment pairs differ from the host", "failed")
-    output["roster_check"] = "per_team_unordered_score_equipment_pairs_matched"
+    equipment_matches = [Counter(map(tuple, team)) for team in rows] == expected_rows
+    output["roster_check"] = ("per_team_unordered_score_equipment_pairs_matched" if equipment_matches
+                              else "per_team_score_equipment_mismatch")
     output["hero_names"] = "unverified"
     images = [(row, artifact(directory, row["image"])) for row in frames[:-1] if row.get("scene") == "hud"]
     clocks = with_clock(images, actual[1])
@@ -178,6 +178,7 @@ def validate(job, output):
                 for line in restore.splitlines()),
             "original recording restoration unconfirmed")
     output.update(chunks_verified=chunk_count, restoration="verified")
+    require(equipment_matches, "one or more teams' individual score/equipment pairs differ from the host", "failed")
 
 
 def main():
