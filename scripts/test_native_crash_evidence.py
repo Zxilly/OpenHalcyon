@@ -10,7 +10,7 @@ import unittest
 
 from native_crash_evidence import (
     NativeCrashes, NativeSpool, native_lines, report_lines, sdk_metadata, select_api_exit, verify_api_trace,
-    release_runner_priority, ui_priority_active,
+    release_runner_priority, tombstone_projection, ui_priority_active,
 )
 
 STAMP = "2026-11-24 23:56:47.244"
@@ -105,6 +105,43 @@ class NativeEvidenceTests(unittest.TestCase):
         self.assertEqual(select()["trace_status"], "invalid_trace_metadata")
         record["process"] = "com.other.app"
         self.assertEqual(select()["status"], "no_unique_matching_api_exit")
+
+    def test_aosp_tombstone_projects_crash_thread_without_logs_or_memory(self):
+        def varint(value):
+            result = bytearray()
+            while value >= 128:
+                result.append((value & 127) | 128)
+                value >>= 7
+            result.append(value)
+            return bytes(result)
+
+        def number(field, value):
+            return varint(field * 8) + varint(value)
+
+        def message(field, contents):
+            if isinstance(contents, str):
+                contents = contents.encode()
+            return varint(field * 8 + 2) + varint(len(contents)) + contents
+
+        def thread(tid, name):
+            frame = (number(1, 0x1234) + message(4, name)
+                     + message(6, "/app/libGameKindred.so") + message(8, "0011223344556677"))
+            return message(16, number(1, tid) + message(2, number(1, tid) + message(4, frame)))
+        timestamp = "2026-11-24 23:56:47.244 +0800"
+        blob = (message(4, timestamp) + number(5, 9182) + number(6, 9187)
+                + message(9, "com.superevilmegacorp.game") + message(10, number(1, 11) + message(2, "SIGSEGV"))
+                + message(14, "owned abort") + thread(9187, "crashing_thread")
+                + thread(1111, "unrelated_thread") + message(18, "other log data"))
+        event = {"pid": 9182, "timestamp_ms": 1795535807244, "reason": 2, "signal_status": 11,
+                 "trace_bytes": len(blob), "trace_sha256": hashlib.sha256(blob).hexdigest()}
+        projected = tombstone_projection(blob, event)
+        self.assertEqual(projected, {"status": "attributed", "crashing_tid": 9187, "relative_ms": 0,
+                                     "signal": 11, "signal_name": "SIGSEGV", "abort_message": "owned abort",
+                                     "frames": [{"module": "libGameKindred.so", "build_id": "0011223344556677",
+                                                 "function": "crashing_thread", "relative_pc": "0x1234"}]})
+        self.assertEqual(tombstone_projection(blob, {**event, "pid": 11478})["status"], "identity_mismatch")
+        self.assertEqual(tombstone_projection(blob, {**event, "signal_status": 6})["status"], "signal_mismatch")
+        self.assertEqual(tombstone_projection(blob + b"x", event)["status"], "digest_mismatch")
 
     def test_priority_expiry_is_bounded_and_clears_only_runner_owner(self):
         with TemporaryDirectory() as directory:

@@ -16,7 +16,7 @@ from PIL import Image
 import adb_match_qa as qa
 from native_crash_evidence import (
     API_TRACE_ROOT, MAX_API_SUMMARY, MAX_API_TRACE, MAX_SDK_BYTES, NativeCrashes, NativeSpool,
-    atomic_write, native_lines, report_lines, sdk_metadata, select_api_exit, ui_priority_active, verify_api_trace,
+    atomic_write, native_lines, report_lines, sdk_metadata, select_api_exit, tombstone_projection, ui_priority_active, verify_api_trace,
 )
 
 OUT = qa.ROOT / "passive-game-crashes-20261124"
@@ -192,7 +192,9 @@ def collect_app_exit_history():
         if evidence.get("trace_status") == "saved":
             trace = private_bytes(API_TRACE_ROOT + evidence["trace_file"], MAX_API_TRACE)
             evidence["trace_verified"] = verify_api_trace(trace, evidence)
-            if evidence["trace_verified"] and os.environ.get("OH_NATIVE_REPLAY_RETAIN_API_TRACE") == "1":
+            if evidence["trace_verified"]:
+                evidence["trace_projection"] = tombstone_projection(trace, evidence)
+            if evidence.get("trace_projection", {}).get("status") == "attributed" and os.environ.get("OH_NATIVE_REPLAY_RETAIN_API_TRACE") == "1":
                 destination = folder / evidence["trace_file"]
                 if not destination.exists():
                     with destination.open("xb") as handle:

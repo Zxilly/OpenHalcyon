@@ -387,3 +387,101 @@ def release_runner_priority(root, token):
             path.unlink()
     except (OSError, AttributeError, ValueError):
         pass
+
+
+# Android 13 AOSP debuggerd/proto/tombstone.proto. Skip all unneeded fields,
+# including memory, register values, file descriptors, and log buffers.
+def protobuf_fields(data):
+    data = memoryview(data)
+    offset = 0
+
+    def varint():
+        nonlocal offset
+        value = 0
+        for shift in range(0, 64, 7):
+            if offset == len(data):
+                break
+            byte = data[offset]
+            offset += 1
+            if shift == 63 and byte > 1:
+                break
+            value |= (byte & 127) << shift
+            if byte < 128:
+                return value
+        raise ValueError("invalid protobuf varint")
+
+    while offset < len(data):
+        tag = varint()
+        field, kind = tag >> 3, tag & 7
+        if not 0 < field < 2**29:
+            raise ValueError("invalid protobuf field")
+        if kind == 0:
+            yield field, varint()
+            continue
+        if kind == 2:
+            size = varint()
+        elif kind in {1, 5}:
+            size = 8 if kind == 1 else 4
+        else:
+            raise ValueError("unsupported protobuf wire type")
+        if offset + size > len(data):
+            raise ValueError("truncated protobuf field")
+        if kind == 2:
+            yield field, data[offset:offset + size]
+        offset += size
+
+
+def tombstone_projection(trace, evidence):
+    if not verify_api_trace(trace, evidence):
+        return {"status": "digest_mismatch"}
+    try:
+        def text(value, maximum=512):
+            if not isinstance(value, memoryview):
+                return ""
+            return bytes(value[:maximum]).decode("utf-8", errors="replace").split("\x00", 1)[0]
+
+        selected = {4: "", 5: 0, 6: 0, 9: None, 10: None, 14: None}
+        threads = []
+        for field, value in protobuf_fields(trace):
+            if field == 16:
+                threads.append(value)
+            elif field in selected and (field != 9 or selected[field] is None):
+                selected[field] = value
+        timestamp = datetime.fromisoformat(re.sub(r" (?=[+-]\d{4}$)", "", text(selected[4])))
+        delta = round(timestamp.timestamp() * 1000) - evidence["timestamp_ms"]
+        if (timestamp.tzinfo is None or selected[5] != evidence["pid"] or not selected[6]
+                or text(selected[9]) != PACKAGE or abs(delta) > 30000 or selected[10] is None):
+            return {"status": "identity_mismatch"}
+        signal = dict(protobuf_fields(selected[10]))
+        number = signal.get(1, 0)
+        if not number or (evidence["reason"] == 2 and number != evidence["signal_status"]):
+            return {"status": "signal_mismatch"}
+        tid = selected[6]
+        records = [entry[2] for raw in threads if (entry := dict(protobuf_fields(raw))).get(1) == tid and 2 in entry]
+        output = {"status": "attributed", "crashing_tid": tid, "relative_ms": delta,
+                  "signal": number, "signal_name": text(signal.get(2), 40), "frames": []}
+        if abort := text(selected[14]):
+            output["abort_message"] = abort.replace("\r", " ").replace("\n", " ")
+        if len(records) != 1:
+            return output
+        backtrace = output["frames"]
+        for field, raw in protobuf_fields(records[0]):
+            if field != 4 or len(backtrace) >= 8:
+                continue
+            frame = dict(protobuf_fields(raw))
+            module = text(frame.get(6), 1024).rsplit("/", 1)[-1]
+            build_id = text(frame.get(8), 128)
+            entry = {}
+            if re.fullmatch(r"[A-Za-z0-9_.+-]{1,150}", module):
+                entry["module"] = module
+            if re.fullmatch(r"[0-9a-fA-F]{8,128}", build_id):
+                entry["build_id"] = build_id
+            if function := text(frame.get(4), 256):
+                entry["function"] = function.replace("\r", " ").replace("\n", " ")
+            if type(frame.get(1)) is int:
+                entry["relative_pc"] = hex(frame[1])
+            if entry:
+                backtrace.append(entry)
+        return output
+    except (TypeError, ValueError, OSError, OverflowError):
+        return {"status": "unrecognized_trace"}

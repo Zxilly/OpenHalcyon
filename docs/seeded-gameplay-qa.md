@@ -394,3 +394,11 @@ on-device hash match. That attempt has no authority to remove the earlier
 copy. New jobs publish an owned, expiring priority marker. This yields
 collector background work to active UI operations without leaving future
 native diagnostic requests disabled after a runner exits.
+
+When an app-owned native protobuf is available, the host verifies its digest
+and projects Android 13 AOSP Tombstone identity and crashing-thread fields
+into the receipt. It keeps the signal, bounded abort text, relative exit
+time, and up to eight frames with module basename, Build ID, function and
+module-relative PC. Registers, process mappings, memory and unrelated
+threads are skipped. The source contract is
+[Android 13 AOSP debuggerd Tombstone schema](https://raw.githubusercontent.com/aosp-mirror/platform_system_core/android-13.0.0_r1/debuggerd/proto/tombstone.proto).
