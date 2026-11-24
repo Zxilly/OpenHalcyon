@@ -371,6 +371,8 @@ def run(args):
         else:
             ready = None
         while args.limit is None or completed < args.limit:
+            if (root / "pause-requested").is_file():
+                return completed
             retire_generated(root, jobs, excluded)
             available = ready or next((row for row in corpus(args.corpus, args.seed)
                                        if row[0] not in jobs and row[0] not in excluded), None)
@@ -473,8 +475,14 @@ def main():
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         stop(args.output.resolve(), str(error))
         parser.exit(1, f"Replay campaign stopped: {error}\n")
-    stop(args.output.resolve(), "requested job limit reached" if completed == args.limit
-         else "all available compatible captures were processed")
+    root = args.output.resolve()
+    if (root / "pause-requested").is_file():
+        reason = "operator-requested pause at a job boundary"
+    elif completed == args.limit:
+        reason = "requested job limit reached"
+    else:
+        reason = "all available compatible captures were processed"
+    stop(root, reason)
     print(f"Accepted {completed} new job(s).")
     return 0
 

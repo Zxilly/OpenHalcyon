@@ -159,6 +159,13 @@ class CampaignTests(unittest.TestCase):
         self.assertFalse(published.exists())
         self.assertEqual(campaign.read(self.output / "seeds/seed-20261126.json")["rooms"], [new_room])
 
+    def test_pause_file_stops_at_boundary_without_scheduling(self):
+        self.output.mkdir()
+        (self.output / "pause-requested").touch()
+        with patch.object(campaign, "run_job") as run_job:
+            self.assertEqual(campaign.run(self.args), 0)
+            run_job.assert_not_called()
+
     def test_limit_prevents_launch(self):
         self.args.retain_mib = 1
         self.args.job_mib = 2
