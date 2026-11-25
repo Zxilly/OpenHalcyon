@@ -890,6 +890,36 @@ impl Room<'_> {
         e.stats.range + bonus
     }
 
+    pub(crate) fn basic_attack_collision_allowance(
+        &self,
+        attacker: &Entity,
+        target: &Entity,
+    ) -> f32 {
+        if attacker.kind != Kind::Hero || matches!(self.layout, Layout::Validation) {
+            return 0.;
+        }
+        let target_radius = basic_attack_collision_radius(target);
+        // A melee hero reaches the edge of a neutral camp target from its own
+        // collision edge, as witnessed in two native Standard Blitz recordings.
+        if attacker.stats.range < 4.
+            && target.kind == Kind::Neutral
+            && matches!(
+                EntityTemplate::from_raw(target.type_id),
+                Some(
+                    EntityTemplate::NeutralJungleMinionDefaultBig
+                        | EntityTemplate::JungleMinionTreeEnt
+                        | EntityTemplate::NeutralJungleMinionDefaultSmall
+                )
+            )
+            && self
+                .blitz_state()
+                .is_some_and(|blitz| blitz.variant == crate::map_blitz::BlitzVariant::Standard)
+        {
+            return target_radius + basic_attack_collision_radius(attacker);
+        }
+        target_radius
+    }
+
     pub(crate) fn reveal_attacker_to_team(&mut self, attacker_idx: usize, victim_team: u8) {
         if victim_team >= 2 || attacker_idx >= self.entities.len() {
             return;
@@ -2048,13 +2078,7 @@ impl Room<'_> {
                         p.armed_until > self.tick
                             && matches!(t.kind, Kind::Hero | Kind::Minion | Kind::Neutral)
                     });
-                    let target_radius =
-                        if e.kind == Kind::Hero && !matches!(self.layout, Layout::Validation) {
-                            basic_attack_collision_radius(t)
-                        } else {
-                            0.
-                        };
-                    if e_pos.dist(t_pos) - target_radius
+                    if e_pos.dist(t_pos) - self.basic_attack_collision_allowance(e, t)
                         > e.stats.range + kit_atk.attack_range + pursuit.map_or(0., |p| p.range)
                         || !self.combat_clear(e.kind, e_pos, t.kind, t_pos)
                     {
@@ -2580,6 +2604,56 @@ mod tests {
 
         assert_eq!(world.entities.position(0), origin);
         assert_eq!(world.entities.combat_clock(0).winding, Some((4, 2)));
+    }
+
+    #[test]
+    fn standard_blitz_melee_uses_both_collision_edges_for_camp_attacks() {
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(3, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 0, 0, 1, 1, 1]).unwrap();
+        world.select_hero(0, "Alpha", data).unwrap();
+        world.use_blitz().unwrap();
+        world.install_map_data(data).unwrap();
+        for _ in 0..(25 * TICK_HZ) {
+            world.step();
+        }
+        let center = Position {
+            x: -43.42,
+            y: 31.11,
+        };
+        let target = world
+            .entities
+            .iter_views()
+            .find(|actor| actor.kind == Kind::Neutral && actor.position().dist(center) < 0.02)
+            .expect("first native Blitz camp member");
+        let target_id = target.id;
+        let center = target.position();
+        let approach = |distance: f32| Position {
+            x: center.x + 0.733 * distance,
+            y: center.y - 0.680 * distance,
+        };
+        world.entities.set_position(0, approach(3.4));
+        world.step();
+        world.command(1, Command::Attack(target_id)).unwrap();
+        world.step();
+        assert!(world.entities.combat_clock(0).winding.is_none());
+
+        let melee_edge = approach(3.25);
+        world.entities.set_position(0, melee_edge);
+        let release = world.tick + 1 + BASIC_ATTACK_WINDUP_TICKS;
+        for _ in 0..BASIC_ATTACK_WINDUP_TICKS {
+            assert!(!world.step().iter().any(|event| matches!(
+                event,
+                Event::Combat(CombatEvent::Attack { source: 1, target }) if *target == target_id
+            )));
+            assert_eq!(world.entities.position(0), melee_edge);
+        }
+        assert!(world.step().iter().any(|event| matches!(
+            event,
+            Event::Combat(CombatEvent::Attack { source: 1, target }) if *target == target_id
+        )));
+        assert_eq!(world.tick, release);
     }
 
     #[test]

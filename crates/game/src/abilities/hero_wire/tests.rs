@@ -1256,6 +1256,47 @@ async fn smoke_bomb_uses_native_buff_and_both_allied_cloak_rows() {
     }));
 }
 #[tokio::test]
+async fn alpha_core_charge_dash_uses_world_standoff_endpoint() {
+    let (shared, mut caster, mut ally, _) =
+        setup_5v5_room_with_two_peers(EntityTemplate::Alpha.as_raw(), 244, 243);
+    let mut room = shared.lock().unwrap();
+    room.world
+        .command(1, halcyon_sim::Command::Learn(AbilitySlot::B))
+        .unwrap();
+    let origin = room.world.entities.position(0);
+    let target = room.world.entities.position(5);
+    let target_wire = u32::from(wire_id(room.world.entities[5].id));
+    room.receive(
+        0,
+        1,
+        RequestTargetAbilityBody {
+            target: target_wire,
+            selector: 1,
+        }
+        .encode_padded(),
+    )
+    .unwrap();
+    for _ in 0..12 {
+        room.tick();
+    }
+    let arrived = room.world.entities.position(0);
+    let distance = (target.x - arrived.x).hypot(target.y - arrived.y);
+    assert!((distance - 1.9).abs() < 0.001, "{origin:?} -> {arrived:?}");
+    for deliveries in [&mut caster, &mut ally] {
+        let dash = drain_deliveries(deliveries)
+            .iter()
+            .filter_map(Message::forced_move)
+            .find(|dash| dash.actor == 1500 && dash.mode == ForcedMoveMode::Dash)
+            .expect("Alpha B dash");
+        assert_eq!(dash.speed, 16.);
+        assert_eq!(
+            [dash.destination[0], dash.destination[2]],
+            [arrived.x, arrived.y]
+        );
+    }
+}
+
+#[tokio::test]
 async fn caine_and_kinetic_b_publish_actual_resets_without_infusion_or_attack_speed() {
     use halcyon_data::EntityTemplate;
     use halcyon_sim::Command;

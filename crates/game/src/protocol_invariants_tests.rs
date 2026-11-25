@@ -27,6 +27,236 @@ fn dist_2d(a: Position, b: Position) -> f32 {
     (a.x - b.x).hypot(b.y - a.y)
 }
 
+#[tokio::test]
+async fn blitz_alpha_owner_turn_attack_and_cast_match_world_and_wire_timing() {
+    use halcyon_protocol::{
+        ImpactBody, MovePointRequestBody, MoveToBody, RequestTargetAbilityBody,
+        RequestUpgradeAbilityBody,
+    };
+
+    let (_rooms, _, shared, mut rx, _) = confirm_seeded_solo_room(
+        "blitz_bots_solo",
+        Some(["Alpha", "Gwen", "Grace", "Petal", "Ozo", "Lyra"]),
+        None,
+        Some(83),
+    );
+    let mut room = shared.lock().unwrap();
+    for seat in 1..6 {
+        room.world.entities[seat].bot = false;
+    }
+    while room.world.tick < map_blitz::BLITZ_WAVE_START {
+        room.tick();
+        drain(&mut rx);
+    }
+    let camp_anchor = Position {
+        x: -43.42,
+        y: 31.11,
+    };
+    let neutral = room
+        .world
+        .entities
+        .iter_views()
+        .find(|actor| actor.kind == Kind::Neutral && dist_2d(actor.position(), camp_anchor) < 0.02)
+        .expect("western Blitz camp member");
+    let (target, center) = (neutral.id, neutral.position());
+    let target_index = room
+        .world
+        .entities
+        .iter_views()
+        .position(|actor| actor.id == target)
+        .unwrap();
+    let owner = room.world.entities[0].id;
+    let owner_wire = u32::from(wire_id(owner));
+    let target_wire = u32::from(wire_id(target));
+    let origin = Position {
+        x: center.x + 2.10,
+        y: center.y - 2.02,
+    };
+    // Start within the camp's approach corridor. Every later position is simulated.
+    room.world.entities.set_position(0, origin);
+    room.receive(
+        0,
+        0,
+        RequestUpgradeAbilityBody { ability_slot: 1 }.encode_padded(),
+    )
+    .unwrap();
+    let mut previous = origin;
+    for y_offset in [-0.5, 0.5] {
+        let tick = room.world.tick;
+        let destination = MovePointRequestBody {
+            x: origin.x,
+            y: origin.y + y_offset,
+        };
+        let reply = room.receive(0, 0, destination.encode_padded()).unwrap();
+        let ack = reply
+            .iter()
+            .filter(|msg| msg.is(Opcode::MoveTo))
+            .find_map(|msg| MoveToBody::read_exact_or_padded(&msg.body).ok())
+            .expect("MoveTo reply on the request tick");
+        assert_eq!(room.world.tick, tick);
+        assert_eq!((ack.x, ack.y), (destination.x, destination.y));
+        room.tick();
+        drain(&mut rx);
+        let moved = room.world.entities.position(0);
+        assert_eq!(room.world.tick, tick + 1);
+        let goal = Position {
+            x: destination.x,
+            y: destination.y,
+        };
+        assert!(dist_2d(moved, goal) < dist_2d(previous, goal));
+        assert!(
+            (moved.y - previous.y) * y_offset > 0.0,
+            "{previous:?} -> {moved:?}"
+        );
+        previous = moved;
+    }
+
+    let attack_input_tick = room.world.tick;
+    let reply = room
+        .receive(
+            0,
+            0,
+            RequestModifyBasicAttackTargetBody {
+                target: target_wire,
+                flag: 0,
+            }
+            .encode_padded(),
+        )
+        .unwrap();
+    assert!(reply.iter().any(|msg| {
+        msg.is(Opcode::ModifyBasicAttackTarget)
+            && ModifyBasicAttackTargetBody::read_exact(&msg.body)
+                .is_ok_and(|body| body.target == Some(target_wire))
+    }));
+    let mut world_releases = Vec::new();
+    let mut wire_releases = Vec::new();
+    let mut world_hits = Vec::new();
+    let mut wire_hits = Vec::new();
+    for _ in 0..4 {
+        let events = room.tick_capturing_events();
+        let tick = room.world.tick;
+        world_releases.extend(events.iter().filter_map(|event| match event {
+            Event::Combat(CombatEvent::Attack { source, target }) if *source == owner => {
+                Some((tick, *target))
+            }
+            _ => None,
+        }));
+        world_hits.extend(events.iter().filter_map(|event| match event {
+            Event::Combat(CombatEvent::Damage {
+                source,
+                target,
+                amount,
+                ..
+            }) if *source == owner => Some((tick, u32::from(wire_id(*target)), -*amount)),
+            _ => None,
+        }));
+        let messages = drain(&mut rx);
+        wire_releases.extend(
+            messages
+                .iter()
+                .filter(|msg| msg.is(Opcode::PlayTargetAbility))
+                .filter_map(|msg| PlayTargetAbilityBody::read_exact_or_padded(&msg.body).ok())
+                .filter(|body| body.actor == owner_wire && (9..=11).contains(&body.selector))
+                .map(|body| (tick, body.target)),
+        );
+        wire_hits.extend(
+            messages
+                .iter()
+                .filter(|msg| msg.is(Opcode::HealthImpact))
+                .filter_map(|msg| ImpactBody::read_body(&msg.body).ok())
+                .filter(|body| body.source == owner_wire && body.operand < 0.0)
+                .map(|body| (tick, body.target, body.operand)),
+        );
+    }
+    let matches_attack = |tick, target| {
+        world_releases == [(tick, target)] && wire_releases == [(tick, u32::from(wire_id(target)))]
+    };
+    assert!(
+        matches_attack(attack_input_tick + 4, target),
+        "World {world_releases:?}, wire {wire_releases:?}"
+    );
+    assert!(!matches_attack(attack_input_tick + 4, owner));
+    assert!(!matches_attack(attack_input_tick + 3, target));
+    assert_eq!(world_hits.len(), 1);
+    assert_eq!(
+        (world_hits[0].0, world_hits[0].1),
+        (attack_input_tick + 4, target_wire)
+    );
+    assert_eq!(wire_hits, world_hits);
+
+    let cast_input_tick = room.world.tick;
+    let cast_reply = room
+        .receive(
+            0,
+            0,
+            RequestTargetAbilityBody {
+                target: target_wire,
+                selector: 1,
+            }
+            .encode_padded(),
+        )
+        .unwrap();
+    assert!(
+        cast_reply
+            .iter()
+            .all(|msg| !msg.is(Opcode::PlayTargetAbility))
+    );
+    let mut world_casts = Vec::new();
+    let mut wire_casts = Vec::new();
+    let mut wire_dashes = Vec::new();
+    for _ in 0..8 {
+        let target_before = room.world.entities.position(target_index);
+        let events = room.tick_capturing_events();
+        let tick = room.world.tick;
+        world_casts.extend(events.iter().filter_map(|event| match event {
+            Event::Combat(CombatEvent::Cast {
+                source,
+                slot: AbilitySlot::B,
+                target,
+            }) if *source == owner => Some((
+                tick,
+                *target,
+                room.world.entities.position(0),
+                target_before,
+            )),
+            _ => None,
+        }));
+        for msg in drain(&mut rx) {
+            if msg.is(Opcode::PlayTargetAbility)
+                && let Ok(body) = PlayTargetAbilityBody::read_exact_or_padded(&msg.body)
+                && body.actor == owner_wire
+                && body.selector == 1
+            {
+                wire_casts.push((tick, body.target));
+            }
+            if let Some(dash) = msg.forced_move().filter(|dash| dash.actor == owner_wire) {
+                wire_dashes.push((
+                    tick,
+                    dash.speed,
+                    Position {
+                        x: dash.destination[0],
+                        y: dash.destination[2],
+                    },
+                ));
+            }
+        }
+    }
+    let cast_tick = cast_input_tick + 6;
+    let [(world_tick, world_target, endpoint, dash_target)] = world_casts.as_slice() else {
+        panic!("expected one World B: {world_casts:?}");
+    };
+    assert_eq!(
+        (*world_tick, *world_target),
+        (cast_tick, CastTarget::Entity(target))
+    );
+    assert_eq!(wire_casts, [(cast_tick, target_wire)]);
+    assert_eq!(wire_dashes, [(cast_tick, 16.0, *endpoint)]);
+    assert!(
+        (dist_2d(*endpoint, *dash_target) - 1.9).abs() < 0.001,
+        "endpoint {endpoint:?}, target {dash_target:?}"
+    );
+}
+
 fn test_data() -> Option<Arc<GameData>> {
     Some(Arc::clone(GameData::builtin()))
 }

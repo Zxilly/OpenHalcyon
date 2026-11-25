@@ -333,6 +333,9 @@ fn alpha_b_cast(
     // Two native camp captures independently show splash at a 2.389 m target distance.
     // The full radius is unknown; this bound covers that observed placement.
     const WITNESSED_SPLASH_RADIUS: f32 = 2.4;
+    // Native Core Charge dashes in both recorded rooms stop 1.9 units before
+    // a stationary target, including camp units of different templates.
+    const TARGET_STANDOFF: f32 = 1.9;
     let stacks = ctx.mark_stacks(ctx.caster, marks::CORE_OVERLOAD);
     let hp_cost_pct = 0.02 + 0.02 * f32::from(stacks);
     let cur_hp = ctx.room.entities.hp(ctx.caster);
@@ -341,7 +344,11 @@ fn alpha_b_cast(
         .set_hp(ctx.caster, (cur_hp - cur_hp * hp_cost_pct).max(1.0));
     if let Some(j) = ctx.resolve_target_idx(target) {
         let goal = ctx.room.entities.position(j);
-        ctx.move_self(goal);
+        let start = ctx.caster_pos();
+        let travel = start.dist(goal) - TARGET_STANDOFF;
+        if travel > 0. {
+            ctx.move_self(start.advance(goal, travel));
+        }
         let base_dmg = ctx.dmg(
             "Ability__Alpha__B",
             rank,

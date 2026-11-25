@@ -784,6 +784,14 @@ fn emit_motion(batch: &mut Vec<Message>, ctx: &CastEmitCtx<'_>, motion: MotionWi
     let aim = ctx.aim;
     let dir = ctx.dir;
     let dest = match motion.kind {
+        MotionKind::Dash
+            if ctx.caster_type_id == EntityTemplate::Alpha.as_raw()
+                && ctx.slot == AbilitySlot::B =>
+        {
+            // on_cast reads the authority's post-release position. Core Charge
+            // already placed Alpha at its standoff, so send that endpoint.
+            caster_pos
+        }
         MotionKind::BackwardHop => Position {
             x: caster_pos.x - dir.0 * motion.range.min(5.0),
             y: caster_pos.y - dir.1 * motion.range.min(5.0),
