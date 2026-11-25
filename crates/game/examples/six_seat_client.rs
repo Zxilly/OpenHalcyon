@@ -1,7 +1,7 @@
 use halcyon_game::Rooms;
 use halcyon_protocol::{
-    ACK_FRAME, EndMatchBody, EndMatchReason, HeroSpawnBody, ImpactBody, MatchCipher,
-    MatchSettingsBody, Message, MovePointRequestBody, Opcode, PlayTargetAbilityBody,
+    ACK_FRAME, DraftRosterBody, EndMatchBody, EndMatchReason, HeroSpawnBody, ImpactBody,
+    MatchCipher, MatchSettingsBody, Message, MovePointRequestBody, Opcode, PlayTargetAbilityBody,
     PlayerInfoBody, ReplayManifest, ReplayReader, RequestTargetAbilityBody,
     async_frame::FrameReader,
 };
@@ -177,6 +177,33 @@ impl Client {
                 self.received.last().map(|m| m.known_opcode())
             )
         });
+    }
+
+    async fn observe_loading(&mut self, cipher: &MatchCipher, budget: Duration) -> bool {
+        timeout(budget, async {
+            loop {
+                let Some(payload) = self.reader.next(&mut self.socket).await.unwrap() else {
+                    return false;
+                };
+                let message = cipher.decode(&payload).unwrap();
+                let loading = message.is(Opcode::DraftTransitionToLoading);
+                self.trace.received_ms.push(self.trace.elapsed_ms());
+                self.received.push(message);
+                if loading {
+                    return true;
+                }
+            }
+        })
+        .await
+        .unwrap_or(false)
+    }
+
+    async fn confirm_owner(&mut self, cipher: &MatchCipher, actor: u32) {
+        let mut owner = [0u8; 6];
+        owner[..4].copy_from_slice(&actor.to_be_bytes());
+        owner[4] = 1;
+        self.send(cipher, Message::known(Opcode::ConfirmSceneOwner, owner))
+            .await;
     }
 
     async fn wait_for_opcode(&mut self, cipher: &MatchCipher, opcode: Opcode) {
@@ -462,6 +489,12 @@ fn replay_matches_terminal(bytes: &[u8], terminal: &EndMatchBody) -> bool {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Transport {
+    NativeControl,
+    OpenHalcyonDual,
+}
+
 #[tokio::main]
 async fn main() {
     let mut args = std::env::args_os().skip(1);
@@ -469,9 +502,19 @@ async fn main() {
     let mut plan = None;
     let mut output = None;
     let mut self_host = false;
+    let mut resume_draft = false;
+    let mut transport = None;
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--self-host") if !self_host => self_host = true,
+            Some("--resume-draft") if !resume_draft => resume_draft = true,
+            Some("--transport") if transport.is_none() => {
+                transport = Some(match args.next().as_deref().and_then(|a| a.to_str()) {
+                    Some("native-control") => Transport::NativeControl,
+                    Some("openhalcyon-dual") => Transport::OpenHalcyonDual,
+                    _ => panic!("--transport expects native-control or openhalcyon-dual"),
+                });
+            }
             Some("--match") if descriptor.is_none() => {
                 descriptor = Some(PathBuf::from(args.next().expect("--match path")))
             }
@@ -490,6 +533,19 @@ async fn main() {
         self_host,
         descriptor.is_some(),
         "choose exactly one of --self-host or --match"
+    );
+    let transport = transport.unwrap_or(if self_host {
+        Transport::OpenHalcyonDual
+    } else {
+        Transport::NativeControl
+    });
+    assert!(
+        !self_host || transport == Transport::OpenHalcyonDual,
+        "self-host uses OpenHalcyon dual-stream transport"
+    );
+    assert!(
+        !resume_draft || (!self_host && transport == Transport::NativeControl),
+        "--resume-draft expects an existing native control match"
     );
     let output = output.expect("--output NEW_DIR");
     let plan_bytes = std::fs::read(plan.expect("--plan FILE")).unwrap();
@@ -589,17 +645,34 @@ async fn main() {
         "control_registration",
         &plan_sha256,
     );
-    let mut draft_peers = Vec::new();
+    let mut registrations = tokio::task::JoinSet::new();
     for (index, seat) in matched.seats.iter().enumerate() {
-        let mut client =
-            Client::connect(&address, seat.player_id, &cipher, trace(index, "control")).await;
-        client.wait_for_opcode(&cipher, Opcode::MatchSettings).await;
-        let (settings, _) = MatchSettingsBody::read_padded(&client.received.last().unwrap().body)
-            .expect("initial draft MatchSettings");
-        assert_eq!(settings.team_sizes, [3, 3]);
-        assert!((1..=2).contains(&settings.team));
-        draft_peers.push((settings, seat.player_id, client));
+        let address = address.clone();
+        let trace = trace(index, "control");
+        let room = matched.match_id;
+        let player = seat.player_id;
+        registrations.spawn(async move {
+            let cipher = MatchCipher::new(&room.to_string());
+            let mut client = Client::connect(&address, player, &cipher, trace).await;
+            client.wait_for_opcode(&cipher, Opcode::MatchSettings).await;
+            let (settings, _) =
+                MatchSettingsBody::read_padded(&client.received.last().unwrap().body)
+                    .expect("initial draft MatchSettings");
+            assert_eq!(
+                settings.state_input, 1,
+                "expected draft, not an active match"
+            );
+            assert_eq!(settings.team_sizes, [3, 3]);
+            assert!((1..=2).contains(&settings.team));
+            (index, (settings, player, client))
+        });
     }
+    let mut registered = Vec::new();
+    while let Some(joined) = registrations.join_next().await {
+        registered.push(joined.unwrap());
+    }
+    registered.sort_by_key(|(index, _)| *index);
+    let mut draft_peers: Vec<_> = registered.into_iter().map(|(_, peer)| peer).collect();
     if plan.seats[0].team.is_some() {
         draft_peers.sort_by_key(|(settings, _, _)| settings.local_actor);
     }
@@ -619,25 +692,114 @@ async fn main() {
         draft_actors.push(draft.local_actor);
         controls.push(client);
     }
+    let expected_roster: [(u32, u16); PLAYERS] =
+        std::array::from_fn(|index| (draft_actors[index], templates[index]));
     progress(&output, matched.match_id, "draft", &plan_sha256);
-    for (client, template) in controls.iter_mut().zip(templates) {
-        let mut select = Vec::from(u32::from(template).to_be_bytes());
-        select.extend_from_slice(&0u16.to_be_bytes());
-        client
-            .send(&cipher, Message::known(Opcode::DraftSelectHero, select))
-            .await;
-        client
-            .wait_for_opcode(&cipher, Opcode::DraftSelectHero)
-            .await;
-        client
-            .send(&cipher, Message::known(Opcode::DraftLockHero, []))
-            .await;
+    let mut draft_tasks = tokio::task::JoinSet::new();
+    for (index, (mut client, template)) in controls.into_iter().zip(templates).enumerate() {
+        let room = matched.match_id;
+        let skin = halcyon_data::skins::default_skin_hash(&plan.seats[index].hero);
+        draft_tasks.spawn(async move {
+            let cipher = MatchCipher::new(&room.to_string());
+            client.send(&cipher, Message::known(Opcode::DraftRefreshRequest, [0; 6])).await;
+            client.wait_for_opcode(&cipher, Opcode::DraftRefreshRequest).await;
+            assert!(client.received.iter().any(|m| m.is(Opcode::DraftRosterFull)),
+                "draft refresh produced no native roster");
+            if !resume_draft {
+                client.send(&cipher, Message::known(Opcode::DraftReadyControl, [0])).await;
+                client.wait_for_opcode(&cipher, Opcode::DraftReadyControl).await;
+                let select = [u32::from(template).to_be_bytes(), skin.to_be_bytes()].concat();
+                client.send(&cipher, Message::known(Opcode::DraftSelectHero, select)).await;
+                client.wait_for(&cipher, |message| {
+                    message.is(Opcode::DraftSelectHero) && matches!(message.fields(),
+                        Ok(Fields::HeroSelection { template: actual, .. }) if actual == u32::from(template))
+                }).await;
+                client.send(&cipher, Message::known(Opcode::DraftLockHero, [])).await;
+            }
+            let locked = |message: &Message| {
+                message.is(Opcode::DraftRosterFull)
+                    && DraftRosterBody::read_body(&message.body).is_ok_and(|roster| {
+                        expected_roster.iter().all(|&(actor, template)| roster.slots.iter().any(|seat| {
+                            seat.occupied != 0 && seat.selected != 0 && seat.locked != 0
+                                && u32::from(seat.entity) == actor && seat.template == template
+                        }))
+                    })
+            };
+            if !client.received.iter().any(locked) {
+                client.wait_for(&cipher, locked).await;
+            }
+            let remaining = client.received.iter().rev().find(|frame| frame.is(Opcode::DraftRosterFull))
+                .and_then(|frame| DraftRosterBody::read_body(&frame.body).ok())
+                .map_or(30.0, |roster| roster.remaining_seconds);
+            let budget = match transport {
+                Transport::OpenHalcyonDual => Duration::from_secs(3),
+                Transport::NativeControl => Duration::from_secs_f32(
+                    if remaining.is_finite() { remaining.clamp(0.0, 300.0) + 8.0 } else { 38.0 }
+                ),
+            };
+            let control_loading = client.received.iter().any(|frame| frame.is(Opcode::DraftTransitionToLoading))
+                || client.observe_loading(&cipher, budget).await;
+            (index, client, control_loading)
+        });
     }
-    let mut live = Vec::new();
+    let mut controls = Vec::new();
+    while let Some(joined) = draft_tasks.join_next().await {
+        controls.push(joined.unwrap());
+    }
+    controls.sort_by_key(|(index, _, _)| *index);
+    let control_launches = controls.iter().filter(|(_, _, loading)| *loading).count();
+    let use_control = transport == Transport::NativeControl;
+    if use_control {
+        assert_eq!(
+            control_launches, PLAYERS,
+            "not all control streams reached native loading"
+        );
+    }
+    let controls: Vec<_> = controls.into_iter().map(|(_, client, _)| client).collect();
+    let control_wire: Vec<_> = controls
+        .iter()
+        .map(|client| client.received.clone())
+        .collect();
+
     progress(&output, matched.match_id, "scene_opening", &plan_sha256);
-    for (index, &player) in players.iter().enumerate() {
-        live.push(Client::connect(&address, player, &cipher, trace(index, "game")).await);
-    }
+    let mut retained_controls = Vec::new();
+    let mut live: Vec<_> = if use_control {
+        let mut live = controls;
+        for (index, client) in live.iter_mut().enumerate() {
+            client.trace.stream = format!("seat-{index}-game");
+            client
+                .send(
+                    &cipher,
+                    Message::known(Opcode::RequestSceneSnapshot, [0; 6]),
+                )
+                .await;
+        }
+        for (client, &actor) in live.iter_mut().zip(&draft_actors) {
+            client.confirm_owner(&cipher, actor).await;
+        }
+        live
+    } else {
+        let mut scene_tasks = tokio::task::JoinSet::new();
+        for (index, &player) in players.iter().enumerate() {
+            let address = address.clone();
+            let trace = trace(index, "game");
+            let room = matched.match_id;
+            scene_tasks.spawn(async move {
+                let cipher = MatchCipher::new(&room.to_string());
+                (
+                    index,
+                    Client::connect(&address, player, &cipher, trace).await,
+                )
+            });
+        }
+        let mut connected = Vec::new();
+        while let Some(joined) = scene_tasks.join_next().await {
+            connected.push(joined.unwrap());
+        }
+        connected.sort_by_key(|(index, _)| *index);
+        retained_controls = controls;
+        connected.into_iter().map(|(_, client)| client).collect()
+    };
     for (client, &template) in live.iter_mut().zip(&templates) {
         client
             .wait_for(&cipher, |m| {
@@ -695,12 +857,9 @@ async fn main() {
         }
     }
     for (client, seat) in live.iter_mut().zip(&seats) {
-        let mut owner = [0u8; 6];
-        owner[..4].copy_from_slice(&seat.actor.to_be_bytes());
-        owner[4] = 1;
-        client
-            .send(&cipher, Message::known(Opcode::ConfirmSceneOwner, owner))
-            .await;
+        if !use_control {
+            client.confirm_owner(&cipher, seat.actor).await;
+        }
         client
             .send(&cipher, Message::known(Opcode::SceneReadyConfirm, [0; 6]))
             .await;
@@ -789,8 +948,9 @@ async fn main() {
         }
         write_messages(&output.join(&seat.wire), &client.received);
         write_messages(&output.join(&seat.inputs), &client.inputs);
-        write_messages(&output.join(&seat.control_wire), &controls[index].received);
+        write_messages(&output.join(&seat.control_wire), &control_wire[index]);
     }
+    drop(retained_controls);
     let result = result.unwrap();
     let reason = match result.reason {
         EndMatchReason::Surrender => "unanimous_surrender",
@@ -817,7 +977,11 @@ async fn main() {
         finish_tick: host.as_ref().map(|(_, tick)| *tick),
         winner: winner_wire_team - 1,
         winner_wire_team,
-        start_marker: "dual_channel_ready",
+        start_marker: if use_control {
+            "single_control_ready"
+        } else {
+            "dual_channel_ready"
+        },
         plan_sha256,
         capture_origin_utc,
         action_origin_capture_ms,

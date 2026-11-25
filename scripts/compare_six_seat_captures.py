@@ -22,6 +22,10 @@ def normalize(receipt, audit):
             raise ValueError("audit actor disagrees with receipt")
         events = []
         unknown = []
+        if view["status"] != "passed":
+            unknown.extend(f"independent audit: {failure}" for failure in view["failures"])
+        if not view.get("planned_action_coverage"):
+            unknown.append("no plan-specific coverage in observer audit")
         for stage in ("combat_playbacks", "hero_health_impact_inputs"):
             for event in view.get(stage, []):
                 if event["source"] not in actors or event["target"] not in actors:
@@ -57,8 +61,8 @@ def normalize(receipt, audit):
 
 
 def compare(left, left_audit, right, right_audit):
-    if any(report["status"] != "passed" for report in (left_audit, right_audit)):
-        raise ValueError("both independent observer audits must pass")
+    if any(report["status"] not in ("passed", "failed") for report in (left_audit, right_audit)):
+        raise ValueError("both inputs require structurally valid observer audits")
     if not left.get("plan_sha256") or left["plan_sha256"] != right.get("plan_sha256"):
         raise ValueError("plan SHA256s differ or are absent")
     if left["mode"] != right["mode"]:
@@ -104,6 +108,7 @@ def compare(left, left_audit, right, right_audit):
         "plan_sha256": left["plan_sha256"],
         "mode": left["mode"],
         "rooms": [left["room"], right["room"]],
+        "independent_audit_status": [left_audit["status"], right_audit["status"]],
         "first_observed_combat_difference": first_combat,
         "observer_comparisons": rows,
         "time_basis": "local script origin; capture time can include scheduler and network delay",
