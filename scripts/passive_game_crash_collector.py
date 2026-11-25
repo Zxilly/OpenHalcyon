@@ -14,6 +14,7 @@ import zipfile
 from PIL import Image
 
 import adb_match_qa as qa
+from native_replay_failure_context import guarded_ui_snapshot
 from native_crash_evidence import (
     API_TRACE_ROOT, MAX_API_SUMMARY, MAX_API_TRACE, MAX_SDK_BYTES, NativeCrashes, NativeSpool,
     atomic_write, native_lines, report_lines, sdk_metadata, select_api_exit, tombstone_projection, ui_priority_active, verify_api_trace,
@@ -409,8 +410,11 @@ def process_ui_command():
     elif command.get("action") == "observe-match":
         directory = OUT / ("frames-" + label)
         directory.mkdir(exist_ok=False)
-        def set_phase(phase):
-            (directory / "capture-phase.json").write_text(json.dumps({"phase": phase, "time": datetime.now().astimezone().isoformat(timespec="milliseconds")}), encoding="utf-8")
+        def set_phase(phase, step=None):
+            state = {"phase": phase, "time": datetime.now().astimezone().isoformat(timespec="milliseconds")}
+            if step is not None:
+                state["step"] = step
+            atomic_write(directory / "capture-phase.json", json.dumps(state))
         def failure_context(error):
             try: observed = call("shell", "pidof", qa.PACKAGE).strip() or None
             except subprocess.SubprocessError: observed = None
@@ -457,12 +461,14 @@ def process_ui_command():
                     with Image.open(io.BytesIO(raw)) as im:
                         origin = content_x_origin(im.convert("RGB"))
                     call("shell", "input", "tap", str(reference_x - 90 + origin), str(y))
-                def hierarchy():
+                def read_hierarchy():
                     tmp = "/sdcard/Download/000-OpenHalcyon/window.xml"
                     call("shell", "uiautomator", "dump", tmp, timeout=30)
                     data = call("shell", "cat", tmp, timeout=15)
                     call("shell", "rm", tmp, timeout=15)
                     return ET.fromstring(data)
+                def hierarchy():
+                    return guarded_ui_snapshot(ensure_process, read_hierarchy)
                 def choose(root, predicate):
                     found = [n for n in root.iter("node") if predicate(n.attrib.get("text", ""))]
                     if len(found) != 1:
@@ -470,9 +476,10 @@ def process_ui_command():
                     bounds = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", found[0].attrib.get("bounds", ""))
                     if not bounds: raise ValueError("missing bounds")
                     a,b,c,d = map(int, bounds.groups())
+                    ensure_process()
                     call("shell", "input", "tap", str((a+c)//2), str((b+d)//2))
                 ensure_process()
-                set_phase("mount")
+                set_phase("mount", "chooser")
                 game_tap(2090, 100)
                 time.sleep(.5)
                 snap("mount-chooser")
@@ -480,6 +487,7 @@ def process_ui_command():
                 if not any(n.attrib.get("text") == "Choose this match's recording" for n in tree.iter("node")):
                     raise ValueError("recording chooser absent")
                 choose(tree, lambda s: expected[:8] in s.lower())
+                set_phase("mount", "confirm")
                 time.sleep(.4)
                 snap("mount-confirm")
                 tree = hierarchy()
@@ -487,6 +495,7 @@ def process_ui_command():
                 if "Mount staged replay?" not in texts or not any(expected[:8] in s.lower() for s in texts):
                     raise ValueError("mount confirmation mismatch")
                 choose(tree, lambda s: s.strip().casefold() == "mount")
+                set_phase("mount", "result")
                 time.sleep(1)
                 snap("mount-result")
                 tree = hierarchy()
@@ -498,6 +507,7 @@ def process_ui_command():
                 time.sleep(.4)
                 if qa.scene(snap("before-replay"), refs) != "settled":
                     raise ValueError("settlement no longer visible")
+                ensure_process()
                 game_tap(200, 850)
                 set_phase("playback")
                 print("AUTO_REPLAY_STARTED", expected, datetime.now().isoformat(timespec="seconds"), flush=True)

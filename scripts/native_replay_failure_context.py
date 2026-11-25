@@ -32,6 +32,15 @@ def exit_window(records, start, stop):
     return result
 
 
+def guarded_ui_snapshot(check_process, read_snapshot):
+    """Preserve a process change as the primary failure during a UI read."""
+    check_process()
+    try:
+        return read_snapshot()
+    finally:
+        check_process()
+
+
 def failure_context(phase, expected_pid, start, stop, phase_marker=None, watchdog=None,
                     status_snapshot=None, last_passive=None):
     marker = phase_marker if isinstance(phase_marker, dict) else {}
@@ -61,6 +70,8 @@ def failure_context(phase, expected_pid, start, stop, phase_marker=None, watchdo
                "observed_at": observation_time, "window_start": start, "window_end": stop,
                "exit_census_available": isinstance(exits, list),
                "exits": exit_window(exits, start, stop) if isinstance(exits, list) else []}
+    if result_phase == "mount" and marker.get("step") in ("chooser", "confirm", "result"):
+        context["step"] = marker["step"]
     if isinstance(last_passive, dict) and last_passive:
         context["last_passive"] = {"time": last_passive.get("time"),
                                    "pid": pid(last_passive.get("game_pid")),

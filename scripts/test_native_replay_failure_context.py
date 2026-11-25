@@ -2,11 +2,34 @@ import json
 import os
 from pathlib import Path
 import unittest
+from unittest.mock import Mock
 
-from native_replay_failure_context import failure_context
+from native_replay_failure_context import failure_context, guarded_ui_snapshot
 
 
 class FailureContextTests(unittest.TestCase):
+    def test_process_change_wins_over_missing_or_failed_chooser_snapshot(self):
+        for snapshot in (Mock(return_value=None), Mock(side_effect=OSError("UI unavailable"))):
+            guard = Mock(side_effect=[None, ValueError("game process changed")])
+            with self.assertRaisesRegex(ValueError, "process changed"):
+                guarded_ui_snapshot(guard, snapshot)
+            snapshot.assert_called_once()
+        guard = Mock()
+        self.assertIsNone(guarded_ui_snapshot(guard, lambda: None))
+        self.assertEqual(guard.call_count, 2)
+
+    def test_mount_context_exposes_chooser_step_and_self_exit(self):
+        start = "2026-11-25T10:09:48+08:00"
+        stop = "2026-11-25T10:14:10+08:00"
+        watchdog = {"observed_pid": "4456", "time": stop,
+                    "exit_info": [{"pid": "2453", "time": "2026-11-25 10:14:03.327",
+                                   "reason": 1, "status": 0}]}
+        result = failure_context("observing", "2453", start, stop,
+                                 {"phase": "mount", "step": "chooser"}, watchdog)
+        self.assertEqual((result["phase"], result["step"]), ("mount", "chooser"))
+        self.assertEqual((result["expected_pid"], result["observed_pid"]), (2453, 4456))
+        self.assertEqual((result["exits"][0]["reason"], result["exits"][0]["status"]), (1, 0))
+
     def test_when_watchdog_has_no_phase_unknown_is_distinct_from_playback(self):
         result = failure_context("observing", "9182", "2026-11-24T23:54:32+08:00",
                                  "2026-11-24T23:56:48+08:00")
