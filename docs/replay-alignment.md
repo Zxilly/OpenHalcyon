@@ -23,6 +23,20 @@ python scripts/audit_replay_alignment.py suite.json --output alignment.json
 
 The Alpha preset scopes events to observed basic attacks and known A/B/C releases. It binds heroes by explicit roster seat and binds supported neutral targets using first-wave birth ticks, template and birth position, with camp and member roles established by explicit World metadata. Older reports support the two western-camp roles with position evidence. Unresolved targets or release selectors remain visible in the unknown count. A World trace that omits a B release target cannot earn a strict B match. Other combat effects stay outside this preset's scope.
 
+## Blitz score timeline and match result
+
+Extract the time-ordered score and EndMatch evidence from a directory of complete numbered VGR chunks. Repeat `--reference` for multiple recordings. The command also accepts verified ordered replay exports and needs only local files.
+
+```sh
+python scripts/audit_blitz_score.py --reference native-vgr-a --reference native-vgr-b --output scores.json
+python scripts/audit_blitz_score.py --pair observed-a world-a --pair observed-b world-b --output score-comparison.json
+python -m unittest discover -s scripts -p test_audit_blitz_score.py
+```
+
+The paired audit consumes each World run's `match-objectives.jsonl` and `local-semantic-run.json`. It uses the original StartMatch clock and defaults to one 20 Hz tick of tolerance for both score changes and EndMatch. It checks score order, known awards and attribution, terminal timing, winner, final score, and independently identified termination cause. A separate opening-lane check compares the first four births per side in team and template order. Its `--opening-lane-tolerance` defaults to 0.5 s to allow for the recorded spawn batches' timing granularity. An unobserved terminal or an ambiguous termination cause is reported as uncovered. The first observed score discrepancy does not identify its cause on its own.
+
+Exit code `0` means reference extraction succeeded or all comparisons passed, `1` means a discrepancy or uncovered terminal evidence blocked comparison, and `2` means invalid input or output could not be written. Choose an unused output path.
+
 ## Suite and record contract
 
 - A suite contains a `matches` list. Each case has a unique `id`, an inclusive `window_seconds`, a `reference`, a `candidate`, and a `policy`. File paths resolve relative to the suite.

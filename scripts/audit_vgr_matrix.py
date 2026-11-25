@@ -104,19 +104,32 @@ def iter_vgr_files(target: Path) -> List[Path]:
     return chunks
 
 
+def read_framed_records(path: Path, *, strict=False):
+    """Read native framing and retain the raw timestamp required for chunk snapshots."""
+    raw = path.read_bytes()
+    pos = 0
+    while pos < len(raw):
+        offset = pos
+        if pos + 8 > len(raw):
+            if strict:
+                raise ValueError(f"{path.name}: truncated record header at {offset}")
+            break
+        time_bits = raw[pos:pos + 4]
+        time_sec, length = struct.unpack_from(">fI", raw, pos)
+        pos += 8
+        if length < 2 or pos + length > len(raw):
+            if strict:
+                raise ValueError(f"{path.name}: invalid or truncated record at {offset}")
+            break
+        opcode = struct.unpack_from(">H", raw, pos)[0]
+        body = raw[pos + 2:pos + length]
+        pos += length
+        yield offset, time_bits, time_sec, opcode, body
+
+
 def read_records(files: Iterable[Path]) -> Iterable[Tuple[float, int, bytes]]:
     for path in files:
-        raw = path.read_bytes()
-        pos = 0
-        n = len(raw)
-        while pos + 8 <= n:
-            time_sec, length = struct.unpack_from(">fI", raw, pos)
-            pos += 8
-            if length < 2 or pos + length > n:
-                break
-            opcode = struct.unpack_from(">H", raw, pos)[0]
-            body = raw[pos + 2 : pos + length]
-            pos += length
+        for _, _, time_sec, opcode, body in read_framed_records(path):
             yield time_sec, opcode, body
 
 

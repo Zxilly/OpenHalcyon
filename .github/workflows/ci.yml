@@ -26,5 +26,7 @@ jobs:
       - run: cargo +stable test --locked --workspace --all-targets
       - name: Test offline replay alignment
         run: python -m unittest discover -s scripts -p test_audit_replay_alignment.py
+      - name: Test Blitz scoreboard audit
+        run: python -m unittest discover -s scripts -p test_audit_blitz_score.py
       - name: Test standalone replay driver
         run: python -m unittest discover -s scripts/replay_alpha_blitz -p "test_*.py"

@@ -6,8 +6,9 @@ import math
 import sys
 
 
-def extract(ordered, roster, until_seconds):
-    seats = {r["actor"]: slot for slot, r in enumerate(roster[1:3], 1)}
+def extract(ordered, roster, until_seconds, include_opposing_first_seat=False):
+    selected = (1, 2, 3) if include_opposing_first_seat else (1, 2)
+    seats = {roster[seat]["actor"]: seat for seat in selected}
     pending = {}
     births = set()
     checkpoints = {}
@@ -45,8 +46,10 @@ def extract(ordered, roster, until_seconds):
 
 
 if __name__ == "__main__":
-    ordered, roster, until, output = sys.argv[1:]
-    rows = extract(Path(ordered), json.loads(Path(roster).read_text(encoding="utf8")), float(until))
+    ordered, roster, until, output, *flags = sys.argv[1:]
+    if flags not in ([], ["--opposing-first-seat"]):
+        raise ValueError("unsupported purchase receipts selection")
+    rows = extract(Path(ordered), json.loads(Path(roster).read_text(encoding="utf8")), float(until), bool(flags))
     with Path(output).open("x", encoding="utf-8") as stream:
         for row in rows:
             stream.write(json.dumps(row, allow_nan=False) + "\n")

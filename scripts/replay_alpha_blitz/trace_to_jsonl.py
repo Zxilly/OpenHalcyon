@@ -7,6 +7,49 @@ from pathlib import Path
 TICK_HZ = 20
 
 
+def match_rows(lines):
+    for line in lines:
+        record, *fields = line.rstrip("\r\n").split("\t")
+        if record == "match_actor":
+            actor, team, kind, template = fields
+            yield dict(kind="actor", actor=int(actor), team=int(team),
+                       actor_kind=kind, template=int(template))
+        elif record == "match_score":
+            tick, ordinal, team, points, source, target, total, blue, red = map(int, fields)
+            yield dict(kind="score", tick=tick, ordinal=ordinal, team=team, points=points,
+                       source=source, target=target, total=total, score=[blue, red])
+        elif record == "match_death":
+            tick, ordinal, target, killer = map(int, fields)
+            yield dict(kind="death", tick=tick, ordinal=ordinal, target=target, killer=killer)
+        elif record == "match_camp_spawn":
+            tick, ordinal, actor, objective, x, z = fields
+            yield dict(kind="camp_spawn", tick=int(tick), ordinal=int(ordinal), actor=int(actor),
+                       objective=objective, anchor_xz=[float(x), float(z)])
+        elif record == "match_lane_spawn":
+            tick, ordinal, actor, team, template, lane_ordinal = map(int, fields)
+            yield dict(kind="lane_spawn", tick=tick, ordinal=ordinal, actor=actor,
+                       team=team, template=template, lane_ordinal=lane_ordinal)
+        elif record == "match_hero_state":
+            tick, actor, x, z, hp, order = fields
+            yield dict(kind="hero_state", tick=int(tick), actor=int(actor),
+                       xz=[float(x), float(z)], hp=float(hp), order=order)
+        elif record == "match_objective_probe":
+            tick, actor, target, visible, order = fields
+            yield dict(kind="objective_probe", tick=int(tick), actor=int(actor), target=int(target),
+                       visible=visible == "true", order=order)
+        elif record == "match_sudden_death":
+            tick, ordinal = map(int, fields)
+            yield dict(kind="sudden_death", tick=tick, ordinal=ordinal)
+        elif record == "match_end":
+            tick, ordinal, winner, reason, blue, red, remaining = fields
+            yield dict(kind="end", tick=int(tick), ordinal=int(ordinal), winner=int(winner),
+                       reason=reason, score=[int(blue), int(red)], remaining_ticks=int(remaining))
+        elif record == "match_source_window":
+            tick, world_tick, blue, red, winner = map(int, fields)
+            yield dict(kind="source_window", tick=tick, world_tick=world_tick,
+                       score=[blue, red], winner=winner if winner >= 0 else None)
+
+
 def convert(lines, start):
     if not math.isfinite(start):
         raise ValueError("StartMatch timestamp must be finite")
@@ -56,6 +99,7 @@ def main():
     parser.add_argument("start_match_seconds", type=float)
     parser.add_argument("output", type=Path)
     parser.add_argument("--postprocess-status", type=Path)
+    parser.add_argument("--match-only", action="store_true", help="write ordered match events into an existing run")
     args = parser.parse_args()
     start = args.start_match_seconds
     match_uuid = None
@@ -73,7 +117,14 @@ def main():
     # PowerShell redirection is UTF-16 LE in Windows PowerShell and UTF-8 in PowerShell 7.
     raw = args.trace.read_bytes()
     content = raw.decode("utf-16" if raw.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig")
-    rows_by_file, finish = convert(content.splitlines(), start)
+    lines = content.splitlines()
+    if args.match_only:
+        with (args.output / "match-objectives.jsonl").open("x", encoding="utf-8") as output:
+            for row in match_rows(lines):
+                output.write(json.dumps(row, allow_nan=False) + "\n")
+        return
+    rows_by_file, finish = convert(lines, start)
+    rows_by_file["match-objectives"] = match_rows(lines)
     args.output.mkdir()
     for name, rows in rows_by_file.items():
         with (args.output / (name + ".jsonl")).open("x", encoding="utf-8") as output:

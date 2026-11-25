@@ -4,6 +4,7 @@
 )]
 
 mod alpha_skill_dispatch;
+mod match_trace;
 
 use halcyon_data::items::StoreSettings;
 use halcyon_data::{EntityTemplate, GameData};
@@ -32,7 +33,9 @@ enum Target {
 enum Input<'a> {
     Move(Position),
     MoveAlly(Position, usize),
-    ReleaseAlly(usize),
+    AttackActor(Target, usize),
+    CastActorA(Target, usize),
+    ReleaseAlly(usize, Option<LaneMember>),
     MoveAssist(Position, u32),
     Attack(Target, Option<u32>),
     Skill {
@@ -46,6 +49,28 @@ enum Input<'a> {
         template: u32,
         seat: usize,
     },
+}
+
+#[derive(Clone, Copy)]
+struct LaneMember {
+    team: u8,
+    template: u16,
+    ordinal: usize,
+}
+
+fn lane_member(value: &str) -> Option<LaneMember> {
+    if value.is_empty() {
+        return None;
+    }
+    let fields: Vec<_> = value.split(':').collect();
+    let [team, template, ordinal] = fields[..] else {
+        panic!("invalid witnessed lane member")
+    };
+    Some(LaneMember {
+        team: team.parse().expect("lane team"),
+        template: template.parse().expect("lane template"),
+        ordinal: ordinal.parse().expect("lane member ordinal"),
+    })
 }
 
 fn point(x: &str, z: &str) -> Position {
@@ -105,15 +130,18 @@ fn witness_spawn(world: &World, key: CampMember) -> Result<Option<u32>, &'static
 
 type BirthMatches = Vec<(CampMember, Result<Option<u32>, &'static str>)>;
 
-fn bind(world: &World, target: Target, births: &BirthMatches) -> Result<u32, &'static str> {
+fn bind(
+    world: &World,
+    target: Target,
+    births: &BirthMatches,
+    team: u8,
+) -> Result<u32, &'static str> {
     let idx = match target {
         Target::Enemy(template) => {
             let matches: Vec<_> = (0..world.entities.len())
                 .filter(|&i| {
                     let actor = &world.entities[i];
-                    actor.kind == Kind::Hero
-                        && actor.team != world.entities[0].team
-                        && actor.type_id == template
+                    actor.kind == Kind::Hero && actor.team != team && actor.type_id == template
                 })
                 .collect();
             let [idx] = matches[..] else {
@@ -139,8 +167,8 @@ fn bind(world: &World, target: Target, births: &BirthMatches) -> Result<u32, &'s
     if world.entities.hp(idx) <= 0.0 {
         return Err("bound local target dead");
     }
-    if !world.visible_index(world.entities[0].team, idx) {
-        return Err("bound local target outside Alpha team vision");
+    if !world.visible_index(team, idx) {
+        return Err("bound local target outside commanding team vision");
     }
     Ok(world.entities[idx].id)
 }
@@ -229,7 +257,21 @@ fn record_attack_trace(world: &World, tick: u64) {
 
 fn main() {
     let args: Vec<_> = env::args().skip(1).collect();
-    let (plan, start_seconds, terminal_seconds, roster, defer_shop_until) = match args.as_slice() {
+    let (args, until_end) = if let [prefix @ .., flag, bound] = args.as_slice()
+        && flag == "--until-end"
+    {
+        (
+            prefix,
+            Some(
+                bound
+                    .parse::<u64>()
+                    .expect("continuation limit in world seconds"),
+            ),
+        )
+    } else {
+        (args.as_slice(), None)
+    };
+    let (plan, start_seconds, terminal_seconds, roster, defer_shop_until) = match args {
         [plan, start, terminal, roster] => (plan, start, terminal, roster, None),
         [plan, start, terminal, roster, until] => (
             plan,
@@ -244,7 +286,17 @@ fn main() {
     };
     let seconds: f64 = terminal_seconds.parse().expect("terminal time");
     let start: f64 = start_seconds.parse().expect("StartMatch time");
-    let ticks = ((seconds - start) * TICK_HZ as f64).ceil() as u64;
+    let source_ticks = ((seconds - start) * TICK_HZ as f64).ceil() as u64;
+    let ticks = match until_end {
+        Some(limit) => {
+            assert!(
+                limit <= 900 && limit * TICK_HZ >= source_ticks,
+                "invalid continuation limit"
+            );
+            limit * TICK_HZ
+        }
+        None => source_ticks,
+    };
     let plan = fs::read_to_string(plan).expect("read local candidate plan");
     let mut births = BirthMatches::new();
     let candidates: Vec<_> = plan
@@ -257,18 +309,31 @@ fn main() {
             let time: f64 = time.parse().expect("recording time");
             assert!(time >= start);
             let tick = ((time - start) * TICK_HZ as f64).ceil() as u64;
+            assert!(
+                tick <= source_ticks,
+                "observed action falls outside source window"
+            );
             let input = match (kind, first) {
                 ("move_to", x) => Input::Move(point(x, second)),
                 ("move_ally", coordinates) => {
                     let (x, z) = coordinates.split_once(':').expect("ally path XZ");
                     let seat = second.parse().expect("ally seat");
-                    assert!((1..=2).contains(&seat));
+                    assert!((1..=5).contains(&seat));
                     Input::MoveAlly(point(x, z), seat)
+                }
+                ("attack_actor" | "cast_actor_a", encoded) => {
+                    let seat = second.parse().expect("controlled seat");
+                    assert!((1..=5).contains(&seat));
+                    if kind == "attack_actor" {
+                        Input::AttackActor(target(encoded), seat)
+                    } else {
+                        Input::CastActorA(target(encoded), seat)
+                    }
                 }
                 ("release_ally", seat) => {
                     let seat = seat.parse().expect("ally seat");
-                    assert!((1..=2).contains(&seat));
-                    Input::ReleaseAlly(seat)
+                    assert!((1..=5).contains(&seat));
+                    Input::ReleaseAlly(seat, lane_member(second))
                 }
                 ("preserved_path_ablation", coordinates) => {
                     let (x, z) = coordinates
@@ -314,7 +379,7 @@ fn main() {
                     seat: if kind == "buy_ally" {
                         let seat = second.parse().expect("ally seat");
                         assert!(
-                            (1..=2).contains(&seat)
+                            (1..=5).contains(&seat)
                                 && defer_shop_until.is_some_and(|until| tick < until)
                         );
                         seat
@@ -325,7 +390,9 @@ fn main() {
                 _ => panic!("unknown action"),
             };
             let target = match &input {
-                Input::Attack(target, _) => Some(*target),
+                Input::Attack(target, _)
+                | Input::AttackActor(target, _)
+                | Input::CastActorA(target, _) => Some(*target),
                 Input::Skill { target, .. } => *target,
                 _ => None,
             };
@@ -354,7 +421,7 @@ fn main() {
     let handoff_seats: BTreeSet<_> = candidates
         .iter()
         .filter_map(|(_, _, _, input)| match input {
-            Input::ReleaseAlly(seat) => Some(*seat),
+            Input::ReleaseAlly(seat, _) => Some(*seat),
             _ => None,
         })
         .collect();
@@ -422,8 +489,16 @@ fn main() {
     let mut accepted_selections = BTreeSet::new();
     let mut selections_outside_vision = BTreeSet::new();
     let mut motion_epoch = 0;
+    let mut match_trace = match_trace::MatchTrace::default();
+    let mut pending_handoffs = BTreeSet::new();
     for tick in 0..=ticks {
+        if tick == source_ticks {
+            match_trace.source_window(&world, source_ticks);
+        }
         if tick > world.tick {
+            if tick > source_ticks {
+                break;
+            }
             while candidates.peek().is_some_and(|row| row.0 == tick) {
                 let (_, sequence, kind, _) = candidates.next().unwrap();
                 let position = world.entities.position(0);
@@ -476,11 +551,31 @@ fn main() {
             }
             let order_before = world.entities.order(0);
             let commanding_actor = match input {
-                Input::Buy { seat, .. } | Input::MoveAlly(_, seat) => world.entities[seat].id,
+                Input::Buy { seat, .. }
+                | Input::MoveAlly(_, seat)
+                | Input::AttackActor(_, seat)
+                | Input::CastActorA(_, seat) => world.entities[seat].id,
                 _ => self_id,
             };
-            if let Input::ReleaseAlly(seat) = input {
-                world.entities[seat].bot = true;
+            if let Input::ReleaseAlly(seat, first_attack) = input {
+                if let Some(key) = first_attack {
+                    let id = world.entities[seat].id;
+                    let result = match_trace
+                        .lane_actor(key.team, key.template, key.ordinal)
+                        .ok_or("witnessed lane member not yet spawned")
+                        .and_then(|target| world.command(id, Command::Attack(target)));
+                    let outcome = match result {
+                        Ok(()) => "accepted",
+                        Err(_) => "rejected",
+                    };
+                    println!(
+                        "handoff_attack\t{sequence}\t{id}\t{outcome}\t{}",
+                        result.err().unwrap_or("")
+                    );
+                    pending_handoffs.insert(seat);
+                } else {
+                    world.entities[seat].bot = true;
+                }
                 let position = world.entities.position(0);
                 println!(
                     "candidate\t{tick}\t{sequence}\t{kind}\taccepted\tally AI handoff\t{}\t{}\t{}",
@@ -494,7 +589,7 @@ fn main() {
                 Input::Move(destination) | Input::MoveAlly(destination, _) => {
                     Ok(Command::MoveTo(destination))
                 }
-                Input::ReleaseAlly(_) => unreachable!(),
+                Input::ReleaseAlly(_, _) => unreachable!(),
                 Input::MoveAssist(destination, earlier) => {
                     if !selections_outside_vision.contains(&earlier) {
                         Err("selection was not blocked by visibility")
@@ -507,14 +602,33 @@ fn main() {
                 Input::Attack(_, Some(earlier)) if accepted_selections.contains(&earlier) => {
                     Err("already submitted through corroborated selection")
                 }
-                Input::Attack(target, _) => bind(&world, target, &births).map(Command::Attack),
+                Input::Attack(target, _) => bind(&world, target, &births, world.entities[0].team)
+                    .map(Command::Attack)
+                    .map_err(|error| {
+                        if error == "bound local target outside commanding team vision" {
+                            "bound local target outside Alpha team vision"
+                        } else {
+                            error
+                        }
+                    }),
+                Input::AttackActor(target, seat) => {
+                    bind(&world, target, &births, world.entities[seat].team).map(Command::Attack)
+                }
+                Input::CastActorA(target, seat) => {
+                    bind(&world, target, &births, world.entities[seat].team).map(|target| {
+                        Command::Cast {
+                            slot: AbilitySlot::A,
+                            target: CastTarget::Entity(target),
+                        }
+                    })
+                }
                 Input::Skill {
                     slot,
                     point,
                     target,
                 } => {
                     let entity = target
-                        .map(|target| bind(&world, target, &births))
+                        .map(|target| bind(&world, target, &births, world.entities[0].team))
                         .transpose();
                     entity.and_then(|entity| alpha_skill_dispatch::command(slot, point, entity))
                 }
@@ -573,10 +687,14 @@ fn main() {
                 world.entities.hp(0)
             );
         }
-        if tick == ticks {
+        if tick == ticks || tick >= source_ticks && world.winner.is_some() {
             break;
         }
         let events = world.step();
+        for seat in std::mem::take(&mut pending_handoffs) {
+            world.entities[seat].bot = true;
+        }
+        match_trace.tick(&world, &events);
         if events.iter().any(|event| {
             matches!(event, Event::Lifecycle(LifecycleEvent::Death { id, .. }
                 | LifecycleEvent::Respawn { id, .. }
