@@ -3,6 +3,7 @@ pub(crate) mod observer;
 pub(crate) mod playback;
 pub(crate) mod reconnect;
 pub(crate) mod recording;
+mod zone_lifecycle;
 
 use crate::host::admin_views::{EventDetail, EventKind};
 use crate::host::manager::{Manager, Rooms, Shared};
@@ -358,6 +359,7 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
                 blitz_inventory,
             )
         };
+        let mut zones = zone_lifecycle::ZoneLifecycle::default();
         let mut aral_inventory_known = false;
         let mut data_header = ch == 1;
         while let Some(mut batch) = next {
@@ -390,6 +392,9 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
                 let mut terminal = batch.into_records();
                 inventory.reconcile_terminal(&mut terminal, settlement);
                 batch = Delivery::Private(terminal);
+            }
+            if let Some(filtered) = zones.project_delivery(batch.messages()) {
+                batch = Delivery::Private(filtered);
             }
             let wire = batch.bytes(&cipher, &mut bytes)?;
             write(&mut wr, &manager.0, wire).await?;

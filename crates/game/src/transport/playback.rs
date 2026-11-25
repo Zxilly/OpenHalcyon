@@ -603,9 +603,10 @@ async fn replay_observer_client(
 
     let outgoing = async {
         let mut bytes = Vec::new();
+        let mut zones = super::zone_lifecycle::ZoneLifecycle::default();
         while let Some(batch) = rx.recv().await {
             bytes.clear();
-            for message in &batch.messages {
+            for message in zones.messages(&batch.messages) {
                 cipher.encode_into(message, &mut bytes)?;
             }
             write(&mut wr, &manager.0, &bytes).await?;

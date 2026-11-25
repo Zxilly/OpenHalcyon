@@ -609,6 +609,16 @@ async fn projectiles_delayed_blasts_and_ardan_gauntlet_ring_complete_full_lifecy
             .is_some_and(|fm| fm.mode == ForcedMoveMode::Dash && fm.actor == 1500)
     }));
 
+    // A previously eligible witness can leave fog range before the timed
+    // expiry. It needs the teardowns without the now-hidden caster's other
+    // messages. The writer independently filters these against registration.
+    {
+        let mut room = shared.lock().unwrap();
+        let source = room.world.entities[0].id;
+        let team = room.world.entities[1].team;
+        room.visible[usize::from(team)].remove(&source);
+    }
+    let mut expire1 = Vec::new();
     // Tick past 3.5s (70 ticks) to observe all 9 ZoneAction::Destroy packets.
     let mut expire0 = Vec::new();
     for _ in 0..80 {
@@ -616,6 +626,7 @@ async fn projectiles_delayed_blasts_and_ardan_gauntlet_ring_complete_full_lifecy
         room.world.tick += 1;
         end_of_tick(&mut room);
         expire0.extend(drain_deliveries(&mut rx0));
+        expire1.extend(drain_deliveries(&mut rx1));
     }
     assert_eq!(
         expire0
@@ -624,6 +635,9 @@ async fn projectiles_delayed_blasts_and_ardan_gauntlet_ring_complete_full_lifecy
             .count(),
         9
     );
+
+    assert_eq!(expire1.len(), 9);
+    assert!(expire1.iter().all(|m| m.is(Opcode::DestroyZoneOfControl)));
 
     // 2. Baron A (261): Point projectile + delayed blast + hit detonation + charge regen.
     let (baron_shared, mut brx0, _brx1, _brx5) = setup_5v5_room_with_two_peers(261, 244, 243);

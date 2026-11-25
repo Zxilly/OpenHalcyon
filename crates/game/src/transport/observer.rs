@@ -399,8 +399,9 @@ async fn client(
     let outgoing_notify = notify.clone();
     let outgoing = async {
         let mut bytes = Vec::new();
-        for m in initial {
-            cipher.encode_into(&m, &mut bytes)?;
+        let mut zones = super::zone_lifecycle::ZoneLifecycle::default();
+        for m in zones.messages(&initial) {
+            cipher.encode_into(m, &mut bytes)?;
         }
         write(&mut wr, &manager.0, &bytes).await?;
         let mut last_replayed_time = Some(initial_tick as f32 / halcyon_sim::TICK_HZ as f32);
@@ -460,7 +461,7 @@ async fn client(
                     .encode();
                     cipher.encode_into(&clock, &mut bytes)?;
                 }
-                for m in &frame.batch {
+                for m in zones.messages(&frame.batch) {
                     cipher.encode_into(m, &mut bytes)?;
                 }
                 write(&mut wr, &manager.0, &bytes).await?;
@@ -528,7 +529,7 @@ async fn client(
             }
             last_replayed_time = Some(frame.seconds);
             bytes.clear();
-            for m in &frame.batch {
+            for m in zones.messages(&frame.batch) {
                 cipher.encode_into(m, &mut bytes)?;
             }
             write(&mut wr, &manager.0, &bytes).await?;

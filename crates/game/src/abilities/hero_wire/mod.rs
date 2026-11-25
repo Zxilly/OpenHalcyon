@@ -461,6 +461,23 @@ fn deliver_hero_cast_batch(
     }
     let needs_projection = pending_projectile.is_some() || needs_zone_gate;
     let caster_idx = room.world.entities.iter().position(|e| e.id == source);
+    // Losing sight of the caster must not leave earlier, locally created
+    // zones behind. The connection writer emits only registered teardowns.
+    let mut hidden_teardowns = None;
+    let mut send_hidden_teardowns = |seat: &crate::room::Seat| {
+        if let Some(peer) = seat.gameplay_peer() {
+            let teardowns = hidden_teardowns.get_or_insert_with(|| {
+                batch
+                    .iter()
+                    .filter(|m| m.is(crate::Opcode::DestroyZoneOfControl))
+                    .cloned()
+                    .collect::<Vec<_>>()
+            });
+            if !teardowns.is_empty() {
+                peer.send(Delivery::Private(teardowns.clone()));
+            }
+        }
+    };
     if !needs_projection {
         if let Some(idx) = caster_idx
             && let Some(seat) = room.seats.get(idx)
@@ -476,6 +493,7 @@ fn deliver_hero_cast_batch(
             }
             let visible = &room.visible[usize::from(actor.team)];
             if !visible.contains(&source) || !target.is_none_or(|id| visible.contains(&id)) {
+                send_hidden_teardowns(seat);
                 continue;
             }
             if let Some(peer) = seat.gameplay_peer() {
@@ -511,6 +529,7 @@ fn deliver_hero_cast_batch(
         }
         let visible = &room.visible[usize::from(actor.team)];
         if !visible.contains(&source) || !target.is_none_or(|id| visible.contains(&id)) {
+            send_hidden_teardowns(seat);
             continue;
         }
         if let Some(peer) = seat.gameplay_peer() {
