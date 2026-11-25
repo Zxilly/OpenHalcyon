@@ -9,8 +9,8 @@ mod match_trace;
 use halcyon_data::items::StoreSettings;
 use halcyon_data::{EntityTemplate, GameData};
 use halcyon_sim::{
-    AbilitySlot, BasicItem, CastTarget, CombatEvent, Command, Event, ItemEvent, Kind,
-    LifecycleEvent, Position, TICK_HZ, World,
+    AbilitySlot, BasicItem, BlitzTalentSlot, CastTarget, CombatEvent, Command, Event, ItemEvent,
+    Kind, LifecycleEvent, Position, TICK_HZ, World,
 };
 use std::collections::BTreeSet;
 use std::env;
@@ -45,6 +45,12 @@ enum Input<'a> {
     },
     BlockedSkill(&'a str),
     Learn(AbilitySlot),
+    EquipTalent {
+        seat: usize,
+        slot: BlitzTalentSlot,
+        level: u8,
+        buff: u16,
+    },
     Buy {
         template: u32,
         seat: usize,
@@ -376,6 +382,25 @@ fn main() {
                 ("learn", "A") => Input::Learn(AbilitySlot::A),
                 ("learn", "B") => Input::Learn(AbilitySlot::B),
                 ("learn", "C") => Input::Learn(AbilitySlot::C),
+                ("equip_observed_talent", proof) => {
+                    let mut fields = proof.split(':');
+                    let seat = fields.next().unwrap().parse().expect("talent seat");
+                    let slot = match fields.next() {
+                        Some("0") => BlitzTalentSlot::Slot0,
+                        Some("1") => BlitzTalentSlot::Slot1,
+                        Some("2") => BlitzTalentSlot::Slot2,
+                        _ => panic!("invalid observed talent slot"),
+                    };
+                    let buff = fields.next().unwrap().parse().expect("talent buff");
+                    let level = second.parse().expect("talent level");
+                    assert!(seat < 6 && level > 0 && fields.next().is_none());
+                    Input::EquipTalent {
+                        seat,
+                        slot,
+                        level,
+                        buff,
+                    }
+                }
                 ("buy" | "buy_ally", template) => Input::Buy {
                     template: template.parse().expect("item template"),
                     seat: if kind == "buy_ally" {
@@ -559,6 +584,33 @@ fn main() {
                 | Input::CastActorA(_, seat) => world.entities[seat].id,
                 _ => self_id,
             };
+            if let Input::EquipTalent {
+                seat,
+                slot,
+                level,
+                buff,
+            } = input
+            {
+                let hero = &world.entities[seat];
+                let expected = World::hero_talent_id(hero.type_id, slot as u8, Some(data))
+                    .and_then(halcyon_data::talent_buff_definition);
+                assert_eq!(
+                    expected,
+                    Some(buff),
+                    "source talent buff does not match roster seat {seat}"
+                );
+                world
+                    .equip_blitz_talent(hero.id, slot, level, Some(data))
+                    .expect("apply validated native talent evidence");
+                let position = world.entities.position(0);
+                println!(
+                    "candidate\t{tick}\t{sequence}\t{kind}\taccepted\t\t{}\t{}\t{}",
+                    position.x,
+                    position.y,
+                    world.entities.hp(0),
+                );
+                continue;
+            }
             if let Input::ReleaseAlly(seat, first_attack) = input {
                 if let Some(key) = first_attack {
                     let id = world.entities[seat].id;
@@ -636,6 +688,7 @@ fn main() {
                 }
                 Input::BlockedSkill(reason) => Err(reason),
                 Input::Learn(slot) => Ok(Command::Learn(slot)),
+                Input::EquipTalent { .. } => unreachable!("talent evidence already handled"),
                 Input::Buy { template, .. } => BasicItem::from_template(template)
                     .map(Command::Buy)
                     .ok_or("item template unsupported"),
