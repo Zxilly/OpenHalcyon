@@ -427,6 +427,10 @@ impl Room<'_> {
             let Some(kind) = Self::classify_objective(e.type_id) else {
                 continue;
             };
+            let visible = self.visible_index(hero.team, ei);
+            if kind == ObjectiveKind::Sentry && !visible {
+                continue;
+            }
             let e_pos = self.entities.position(ei);
             let dist = hero_pos.dist(e_pos);
             let is_captured_enemy_boss = e.team == 1 - hero.team
@@ -437,8 +441,7 @@ impl Room<'_> {
             if !self.is_position_reachable(hero_pos, e_pos) {
                 continue;
             }
-            let visible_or_global_boss =
-                self.visible_index(hero.team, ei) || is_captured_enemy_boss;
+            let visible_or_global_boss = visible || is_captured_enemy_boss;
             if !visible_or_global_boss && dist > 32.0 * profile.objective_search_radius_scale {
                 continue;
             }
@@ -476,7 +479,7 @@ impl Room<'_> {
                 if profile.objective_eagerness < 0.35 && dist > 12.0 && allies == 0 {
                     continue;
                 }
-                let max_range = if allies > 0 || self.visible_index(hero.team, ei) {
+                let max_range = if allies > 0 || visible {
                     42.0 * profile.objective_search_radius_scale
                 } else {
                     26.0 * profile.objective_search_radius_scale
@@ -870,6 +873,42 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn blitz_bots_only_contest_sentries_revealed_to_their_team() {
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(21, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 0, 0, 1, 1, 1]).unwrap();
+        world.select_hero(4, "Hero009", data).unwrap();
+        world.use_blitz().unwrap();
+        world.install_map_data(data).unwrap();
+        while world.tick < 30 * crate::TICK_HZ {
+            world.step();
+        }
+        let id = world.blitz_state().unwrap().objectives[0].members[0].unwrap();
+        let sentry = world.index(id).unwrap();
+        let hero = 4;
+        world
+            .entities
+            .set_position(hero, Position { x: -10.03, y: 4.87 });
+        world.step();
+        assert!(!world.visible_index(1, sentry));
+        assert_ne!(
+            world.best_objective_for(hero).map(|info| info.entity_id),
+            Some(id)
+        );
+
+        world
+            .entities
+            .set_position(hero, Position { x: -2.75, y: 25.65 });
+        world.step();
+        assert!(world.visible_index(1, sentry));
+        assert_eq!(
+            world.best_objective_for(hero).map(|info| info.entity_id),
+            Some(id)
+        );
     }
 
     #[test]
