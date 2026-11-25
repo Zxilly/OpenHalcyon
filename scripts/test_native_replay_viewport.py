@@ -54,6 +54,20 @@ class DraftResumeTests(unittest.TestCase):
 
 @unittest.skipUnless(importlib.util.find_spec("msvcrt"), "requires Windows controller")
 class PickerSelectionTests(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("HALCYON_QA_VISUAL_FIXTURE_DIR"), "requires archived lock screen")
+    def test_real_keyguard_stops_before_picker_input(self):
+        from native_replay_runner import behind_keyguard
+
+        control = Path(os.environ["HALCYON_QA_VISUAL_FIXTURE_DIR"])
+        lock_screen = control / "ui-job39d94929a724.json"
+        picker = control / "ui-job0af14c43523e.json"
+        if not lock_screen.is_file() or not picker.is_file():
+            self.skipTest("requires actual lock and picker hierarchies")
+        def tree(path):
+            return ET.fromstring(json.loads(path.read_text(encoding="utf-8-sig"))["ui"])
+        self.assertTrue(behind_keyguard(tree(lock_screen)))
+        self.assertFalse(behind_keyguard(tree(picker)))
+
     def test_intentional_cold_transition_requires_new_and_observed_pid(self):
         from native_replay_runner import fresh_session_pid
 

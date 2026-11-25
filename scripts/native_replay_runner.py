@@ -21,6 +21,14 @@ def dbrows():
 DOCUMENTS_PACKAGE = "com.google.android.documentsui"
 
 
+def behind_keyguard(root):
+    visible_lock_resources = {
+        "com.android.systemui:id/keyguard_message_area_container",
+        "com.android.systemui:id/miui_keyguard_clock_container",
+    }
+    return any(node.get("resource-id") in visible_lock_resources for node in root.iter("node"))
+
+
 def documents_open(root):
     return any(node.get("package") == DOCUMENTS_PACKAGE for node in root.iter("node"))
 
@@ -188,7 +196,15 @@ def main(jobpath, resume_draft=None):
 
     def screenshot(name):
         row=request('capture'); source=CONTROL/row['capture']; target=dest/(name+'.png'); shutil.copy2(source,target); return target
-    def tree(): return ET.fromstring(request('inspect-dialog')['ui'])
+    def tree(save_as=None):
+        raw = request("inspect-dialog")["ui"]
+        root = ET.fromstring(raw)
+        if behind_keyguard(root):
+            (dest / "blocked-keyguard.xml").write_text(raw, encoding="utf-8")
+            raise RuntimeError("Android device is locked; unlock it with its normal screen controls")
+        if save_as:
+            (dest / save_as).write_text(raw, encoding="utf-8")
+        return root
     def tap_text(text, contains=False):
         root=tree(); nodes=[n for n in root.iter('node') if ((text in n.get('text','')) if contains else n.get('text','').strip().casefold()==text.casefold())]
         if len(nodes)!=1: raise RuntimeError('expected one UI element: '+text+' found '+str(len(nodes)))
@@ -231,6 +247,7 @@ def main(jobpath, resume_draft=None):
                 result["owns_staged_archive"] = staged.get("owned_by_this_job", True)
                 if not resume_draft:
                     request('launch-replay-picker'); time.sleep(2)
+                    tree()
                     # The picker retains scroll; move to top and demand its real labels.
                     request('scroll-landscape-up'); time.sleep(1)
                     t=texts()
@@ -250,9 +267,7 @@ def main(jobpath, resume_draft=None):
                         request("tap", x=target[0], y=target[1])
                         for refresh in range(4):
                             time.sleep(1)
-                            reply = request("inspect-dialog")
-                            (dest / "staging-window.xml").write_text(reply["ui"], encoding="utf-8")
-                            window = ET.fromstring(reply["ui"])
+                            window = tree("staging-window.xml")
                             if staging_confirmation(window, chunks):
                                 break
                             if documents_open(window):
