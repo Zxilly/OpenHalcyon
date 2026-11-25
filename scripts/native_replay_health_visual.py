@@ -124,7 +124,7 @@ def associate(frames, seconds, team, maximum):
     if len(observations) != len(nearby) or not all(row["visible"] for row in observations):
         return None
     solo = all(not any(other["visible"] and other["actor"] != row["actor"]
-                       and dist(row["position"], other["position"]) < 4
+                       and dist(row["position"], other["position"]) < 12
                        for other in frame) for row, frame in zip(observations, nearby, strict=True))
     return observations, solo
 
@@ -165,11 +165,18 @@ def check_health(images, witness, expected_sha, host):
             sample = dict(seconds=seconds, actor=actor, panel=panel, displayed_hp=current,
                           displayed_max_hp=maximum, world_hp_range=[before, after], image=row["image"])
             bar = owner_head(image) if panel == 0 and actor == OWNER and solo else None
-            if current == 0 and before >= maximum * .30:
-                if bar is not None:
-                    sample["overhead"] = bar
-                disagreements.append(sample)
-                continue
+            if before >= maximum * .30:
+                problem = None
+                if current == 0:
+                    problem = "hud_zero"
+                elif bar is not None and bar["fill"] <= .02 and current >= maximum * .30:
+                    problem = "world_bar_empty"
+                if problem is not None:
+                    sample["mismatch"] = problem
+                    if bar is not None:
+                        sample["overhead"] = bar
+                    disagreements.append(sample)
+                    continue
             ratio = current / maximum
             if current <= 0 or not before / maximum - .15 <= ratio <= after / maximum + .15:
                 continue
@@ -179,7 +186,7 @@ def check_health(images, witness, expected_sha, host):
             head.append(dict(sample, overhead=bar))
         for actor in {point["actor"] for point in disagreements}:
             if len({point["seconds"] for point in disagreements if point["actor"] == actor}) >= 2:
-                return dict(status="failed", reason="zero displayed for healthy visible hero on multiple aligned frames",
+                return dict(status="failed", reason="empty native health display for a healthy visible hero on multiple aligned frames",
                             contradictions=disagreements)
     if len(head) >= 2 and checked == actors.keys():
         return dict(status="verified", hero_ids=sorted(checked), overhead_hero_ids=[OWNER], head_samples=head)

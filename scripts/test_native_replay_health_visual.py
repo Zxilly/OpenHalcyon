@@ -15,7 +15,7 @@ class NativeReplayHealthVisualTest(unittest.TestCase):
 
     def test_maximum_must_uniquely_identify_visible_seat_on_correct_team(self):
         owner = self.sample(1500, 1, 750, 1000, [0, 0])
-        ally = self.sample(1502, 1, 400, 1200, [9, 9])
+        ally = self.sample(1502, 1, 400, 1200, [15, 15])
         enemy = self.sample(1501, 2, 980, 1000, [20, 20])
         observations, isolated = associate([[owner, ally, enemy]] * 4, 0, 1, 1000)
         self.assertEqual(observations[0]["actor"], 1500)
