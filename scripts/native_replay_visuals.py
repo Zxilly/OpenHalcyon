@@ -126,12 +126,16 @@ def board(path, include_seats=True):
     rows = [[], []]
     if include_seats:
         for team in (0, 1):
-            tone, levels = ("blue", (95, 115)) if team == 0 else ("red", (150, 170))
             for y in (407, 574, 742):
                 x, point_x = (452, 673) if team == 0 else (1350, 1952)
-                top, bottom = {407: (271, 323), 574: (458, 490), 742: (625, 657)}[y]
-                points = number(recognize(image, (point_x, top, point_x + 41, bottom),
-                                          tone, levels, 17))
+                # A replay may position points above an absent name and use
+                # seat tint independently of the column's team score.
+                top, bottom = {407: (271, 323), 574: (440, 490), 742: (625, 657)}[y]
+                box = (point_x, top, point_x + 41, bottom)
+                readings = [number(recognize(image, box, tone, levels, 17, max_height=32))
+                            for tone, levels in (("blue", (95, 105, 115)), ("red", (150, 160, 170)))]
+                visible = [reading for reading in readings if reading is not None]
+                points = visible[0] if len(visible) == 1 else None
                 items = [equipment(image, x + 90 * i, y) for i in range(6)]
                 rows[team].append([points, sum(items) if None not in items else None])
     return dict(team_points=scores, seconds=duration, rows=rows)

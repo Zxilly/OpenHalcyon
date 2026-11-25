@@ -135,6 +135,20 @@ class ArchivedViewportTests(unittest.TestCase):
                                  dict(team_points=[2, 15], seconds=170, rows=[[], []]))
                 self.assertIsNone(board(shifted, include_seats=True))
 
+    def test_reads_raised_and_opposite_tint_points_from_native_replay(self):
+        terminal = self.control / "frames-job3d912d04478a" / "playback-0048.png"
+        if not terminal.is_file():
+            self.skipTest("requires the captured native replay terminal")
+        image = open_rgb(terminal)
+        with TemporaryDirectory() as folder:
+            for origin in (0, SIDE_INSET):
+                shifted = Path(folder) / f"mixed-tint-{origin}.png"
+                with_inset(image, origin).save(shifted)
+                self.assertEqual(board(shifted), {
+                    "team_points": [16, 3], "seconds": 118,
+                    "rows": [[[14, 5], [2, 4], [0, 6]], [[2, 3], [0, 3], [0, 4]]],
+                })
+
     def test_real_terminal_and_hud_survive_both_insets(self):
         samples = self.control / "frames-linear-live"
         terminal = samples / "playback-0085.png"
