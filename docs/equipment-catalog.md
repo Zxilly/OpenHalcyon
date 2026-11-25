@@ -4,7 +4,7 @@ An optional data supplement supplies 93 equipment definitions and five ordered s
 
 ## Store and price selection
 
-The host resolves a store through the gameplay settings record's entity references. Standard five-player-per-team queues and five-player practice use their 5v5 settings. Ranked Halcyon Fold uses Standard HF. The archive does not establish which settings identifier a native ARAL reservation selects. Its purchase policy therefore retains the existing ARAL rules. The complete catalog also exposes the dedicated revamp Blitz and both tutorial stores. The original unqualified Blitz settings reference the standard 3v3 store.
+The host resolves a store through the gameplay settings record's entity references. Standard five-player-per-team queues and five-player practice use their 5v5 settings. Ranked Halcyon Fold uses Standard HF. Blitz Solo Bots and Blitz Pure use the standard 3v3 store referenced by their original Blitz settings. Revamp uses its dedicated store. The archive does not establish which settings identifier a native ARAL reservation selects. Its purchase policy therefore retains the existing ARAL rules. The complete catalog also exposes both tutorial stores.
 
 For supported equipment the first price column is the combine charge. The full price adds the recursive cost of the component instances that a buyer still needs. Purchases consume each eligible held instance once. The loaded recipes must descend through at most three tiers. An unavailable component prevents purchasing an incomplete recipe. For the four archived ARAL sales, the second price column equals all four observed refunds.
 

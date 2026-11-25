@@ -6,7 +6,7 @@ use std::{
     io,
 };
 
-use halcyon_types::ce::NativeMode;
+use halcyon_types::ce::{KnownQueue, NativeMode};
 
 /// CFF0 stat IDs used by equipment. Native 041C attribute selectors use
 /// a separate namespace; notably, 18 here means attack range.
@@ -58,6 +58,8 @@ pub enum StoreSettings {
     Five,
     #[serde(rename = "Practice_5v5")]
     Practice,
+    #[serde(rename = "Blitz_3v3")]
+    BlitzStandard,
     #[serde(rename = "Blitz_3v3_Revamp")]
     BlitzRevamp,
 }
@@ -67,7 +69,14 @@ impl StoreSettings {
             Self::HalcyonFold => "Standard_HF",
             Self::Five => "Standard_5v5",
             Self::Practice => "Practice_5v5",
+            Self::BlitzStandard => "Blitz_3v3",
             Self::BlitzRevamp => "Blitz_3v3_Revamp",
+        }
+    }
+    pub const fn for_queue(queue: KnownQueue) -> Option<Self> {
+        match queue {
+            KnownQueue::BlitzBotsSolo | KnownQueue::BlitzPvpPure => Some(Self::BlitzStandard),
+            _ => Self::for_mode(queue.mode()),
         }
     }
     pub const fn for_mode(mode: NativeMode) -> Option<Self> {
@@ -91,6 +100,27 @@ impl StoreSettings {
             | NativeMode::Aram
             | NativeMode::Bravery => Some(Self::Five),
         }
+    }
+}
+
+#[cfg(test)]
+mod queue_store_tests {
+    use super::{KnownQueue, StoreSettings};
+
+    #[test]
+    fn blitz_queue_selects_standard_or_revamp_store() {
+        assert_eq!(
+            StoreSettings::for_queue(KnownQueue::BlitzBotsSolo),
+            Some(StoreSettings::BlitzStandard)
+        );
+        assert_eq!(
+            StoreSettings::for_queue(KnownQueue::BlitzPvpPure),
+            Some(StoreSettings::BlitzStandard)
+        );
+        assert_eq!(
+            StoreSettings::for_queue(KnownQueue::BlitzPvpRevamp),
+            Some(StoreSettings::BlitzRevamp)
+        );
     }
 }
 

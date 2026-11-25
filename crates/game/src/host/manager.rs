@@ -574,8 +574,7 @@ impl Rooms {
             Some(rules) => rules.world(seed, n),
             None => World::new(seed, n),
         };
-        if let Some(settings) =
-            known_queue.and_then(|q| halcyon_data::items::StoreSettings::for_mode(q.mode()))
+        if let Some(settings) = known_queue.and_then(halcyon_data::items::StoreSettings::for_queue)
         {
             world.use_catalog_store(settings);
             if let Some(entries) = self

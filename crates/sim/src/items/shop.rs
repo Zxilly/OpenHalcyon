@@ -766,7 +766,7 @@ impl BasicItem {
         use halcyon_data::items::StoreSettings::*;
         let allow = match self {
             Flare | ScoutTrap | Flaregun | Contraption => {
-                matches!(settings, None | Some(HalcyonFold))
+                matches!(settings, None | Some(HalcyonFold | BlitzStandard))
             }
             StormguardBanner | Stormcrown => !matches!(settings, Some(BlitzRevamp)),
             IronguardContract | MinionCandy | NullwaveGauntlet => {
@@ -2176,6 +2176,7 @@ mod tests {
                 (StoreSettings::Five, ItemStore::Standard5v5),
                 (StoreSettings::Practice, ItemStore::Standard5v5),
                 (StoreSettings::HalcyonFold, ItemStore::Standard3v3),
+                (StoreSettings::BlitzStandard, ItemStore::Standard3v3),
                 (StoreSettings::BlitzRevamp, ItemStore::Blitz3v3),
             ] {
                 let allowed = item
@@ -2196,6 +2197,7 @@ mod tests {
             StoreSettings::Five,
             StoreSettings::Practice,
             StoreSettings::HalcyonFold,
+            StoreSettings::BlitzStandard,
             StoreSettings::BlitzRevamp,
         ] {
             assert!(
@@ -2243,6 +2245,32 @@ mod tests {
             world.item_bonuses(BlazingSalvo).collect::<Vec<_>>(),
             [(15, 0.375)]
         );
+    }
+
+    #[test]
+    fn blitz_stores_apply_native_membership_and_rooks_decree_price() {
+        use halcyon_data::items::StoreSettings;
+
+        let data = GameData::builtin();
+        for (store, infusions) in [
+            (StoreSettings::BlitzStandard, true),
+            (StoreSettings::BlitzRevamp, false),
+        ] {
+            let mut world = World::from_data(1, 6, data).unwrap();
+            world.use_six_human_roster().unwrap();
+            world.assign_teams(&[0, 0, 0, 1, 1, 1]).unwrap();
+            if infusions {
+                world.use_blitz().unwrap();
+            } else {
+                world
+                    .use_blitz_variant(crate::map_blitz::BlitzVariant::Revamp)
+                    .unwrap();
+            }
+            world.use_catalog_store(store);
+            world.use_item_store(data.store_for_settings(store.key()).unwrap());
+            assert_eq!(world.purchase(1, RooksDecree).unwrap().paid, 2_000);
+            assert_eq!(world.purchase(1, WeaponInfusion).is_ok(), infusions);
+        }
     }
 
     #[test]
