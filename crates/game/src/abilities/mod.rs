@@ -85,8 +85,13 @@ pub(crate) fn receive(room: &mut Room, seat: usize, channel: usize, m: Message) 
         return Vec::new();
     }
     if !room.legacy_aral() {
-        let valid_channel =
-            channel == 1 || (channel == 0 && room.solo_scene() && connection.world_actor_written);
+        let blitz_control = room.blitz_pure_control_scene()
+            && connection.control_world
+            && connection.preamble.confirmed();
+        let valid_channel = channel == 1
+            || (channel == 0
+                && connection.world_actor_written
+                && (room.solo_scene() || blitz_control));
         if !valid_channel {
             return Vec::new();
         }
@@ -528,7 +533,9 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
             if let Some(i) = actor.checked_sub(1).map(|n| n as usize)
                 && let Some(seat) = room.seats.get(i)
                 && (seat.peers[1].is_some()
-                    || ((aral || room.solo_scene())
+                    || ((aral
+                        || room.solo_scene()
+                        || (room.blitz_pure_control_scene() && seat.control_world))
                         && seat.world_actor_written
                         && seat.preamble.confirmed()
                         && target.is_none_or(|id| room.scene_views[i].knows(id))))
