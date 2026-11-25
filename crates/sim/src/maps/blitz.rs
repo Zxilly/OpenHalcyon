@@ -1324,7 +1324,28 @@ mod tests {
     }
 
     #[test]
-    fn blitz_minions_and_bots_march_past_turrets_without_stalling() {
+    fn blitz_uncontested_lane_waves_march_past_turrets_to_mid() {
+        let mut w = blitz_world();
+        let mut furthest = [f32::NEG_INFINITY; 2];
+        for _ in 0..(55 * TICK_HZ) {
+            w.step();
+            for i in 0..w.entities.len() {
+                let actor = &w.entities[i];
+                if actor.kind == Kind::Minion && w.entities.hp(i) > 0.0 {
+                    let team = usize::from(actor.team);
+                    let x = w.entities.position(i).x;
+                    furthest[team] = furthest[team].max(if team == 0 { x } else { -x });
+                }
+            }
+        }
+        assert!(
+            furthest.iter().all(|x| *x > -8.0),
+            "Both Blitz waves must reach mid: {furthest:?}"
+        );
+    }
+
+    #[test]
+    fn blitz_bots_push_lane_and_minions_advance_until_hero_contact() {
         let mut w = blitz_world();
         w.set_modern_ai(true);
         for idx in 0..w.entities.len() {
@@ -1332,22 +1353,25 @@ mod tests {
                 w.entities[idx].bot = true;
             }
         }
-        // Step past BLITZ_WAVE_START (25s) + 30s of lane march, recording peak advance past turrets.
-        let mut max_t0_minion_x = f32::NEG_INFINITY;
-        let mut min_t1_minion_x = f32::INFINITY;
+        // An enemy hero can draw a wave back before the two waves meet.
+        let mut wave_reached_hero = [false; 2];
         let mut team0_primary_max_x = f32::NEG_INFINITY;
         let mut team1_primary_min_x = f32::INFINITY;
         for _ in 0..(55 * TICK_HZ) {
             w.step();
             for i in 0..w.entities.len() {
                 let e = &w.entities[i];
-                if e.kind == Kind::Minion && w.entities.hp(i) > 0.0 {
-                    let pos = w.entities.position(i);
-                    if e.team == 0 {
-                        max_t0_minion_x = max_t0_minion_x.max(pos.x);
-                    } else if e.team == 1 {
-                        min_t1_minion_x = min_t1_minion_x.min(pos.x);
-                    }
+                if e.kind == Kind::Minion
+                    && w.entities.hp(i) > 0.0
+                    && w.entities.position(i).x.abs() < BLITZ_TOWERS[3].2
+                    && let crate::Command::Attack(target) = w.entities.order(i)
+                    && let Some(enemy) = w.index(target)
+                    && w.entities[enemy].kind == Kind::Hero
+                    && w.entities[enemy].team != e.team
+                    && w.entities.hp(enemy) > 0.0
+                    && w.visible_index(e.team, enemy)
+                {
+                    wave_reached_hero[usize::from(e.team)] = true;
                 }
             }
             if let Some(p0_idx) = (0..w.entities.len())
@@ -1363,14 +1387,7 @@ mod tests {
                 team1_primary_min_x = team1_primary_min_x.min(w.entities.position(p1_idx).x);
             }
         }
-        assert!(
-            max_t0_minion_x > -8.0,
-            "Team 0 Blitz minions stalled before mid: max_x={max_t0_minion_x}"
-        );
-        assert!(
-            min_t1_minion_x < 8.0,
-            "Team 1 Blitz minions stalled before mid: min_x={min_t1_minion_x}"
-        );
+        assert_eq!(wave_reached_hero, [true; 2]);
 
         assert!(
             team0_primary_max_x > -25.0,
