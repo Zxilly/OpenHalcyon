@@ -95,10 +95,20 @@ def process_evidence(result, directory, frames):
     return {"pid": int(pid), "samples": len(relevant), "new_exits": 0}
 
 
+def verify_picker_capture(path):
+    # The ordinary picker may rotate to portrait. XML independently proves its controls.
+    from PIL import Image
+
+    with Image.open(path) as image:
+        require(image.format == "PNG" and sorted(image.size) in ([1080, 2250], [1080, 2340]),
+                "unrecognized replay picker capture geometry")
+        image.verify()
+
+
 def replay_access_evidence(result, directory, digest, carrier, room, process, chunk_count, tick):
     if "api_staging" not in result:
         for key in ("native_chunk_access", "restore"):
-            screen(artifact(directory, result[key]))
+            verify_picker_capture(artifact(directory, result[key]))
         access = ui_text(artifact(directory, result["native_chunk_access_ui"]))
         restoration = ui_text(artifact(directory, result["restore_ui"]))
         restored = any(line in ("Original recording restored.",

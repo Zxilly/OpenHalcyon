@@ -71,7 +71,7 @@ class VerdictTests(unittest.TestCase):
         output = {}
         with patch.object(verifier, "board", side_effect=[terminal, carrier]), \
              patch.object(verifier, "with_clock", return_value=[{"seconds": 2}] if clocks is None else clocks), \
-             patch.object(verifier, "screen"):
+             patch.object(verifier, "screen"), patch.object(verifier, "verify_picker_capture"):
             verifier.validate(self.job, output)
         return output
 
@@ -164,6 +164,7 @@ class ArchivedCaptureTests(unittest.TestCase):
                    "frames" / "playback-0050.png")
         if not capture.is_file():
             self.skipTest("requires the archived 75ff native terminal frame")
+        verifier.verify_picker_capture(capture.parent.parent / "restore.png")
         self.assertEqual(board(capture), {
             "team_points": [15, 6], "seconds": 126,
             "rows": [[[3, 5], [1, 3], [10, 4]], [[4, 5], [1, 3], [1, 3]]],
