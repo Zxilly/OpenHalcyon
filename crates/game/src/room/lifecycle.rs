@@ -59,6 +59,26 @@ impl Room {
         self.phase(RoomPhase::Running);
     }
 
+    pub(super) fn start_blitz_pure_world(&mut self, echo_seat: Option<usize>) -> bool {
+        if !self.blitz_pure_control_scene()
+            || self.phase != RoomPhase::Loading
+            || !self.seats.iter().all(|seat| seat.gameplay_peer().is_some())
+        {
+            return false;
+        }
+        let marker = transport::TeamBatch::new(vec![halcyon_protocol::StartMatchBody.encode()]);
+        for (index, seat) in self.seats.iter().enumerate() {
+            if echo_seat != Some(index)
+                && seat.control_world
+                && let Some(peer) = seat.gameplay_peer()
+            {
+                peer.send(transport::Delivery::Team(marker.clone()));
+            }
+        }
+        self.phase(RoomPhase::Running);
+        true
+    }
+
     pub(super) fn aral_progress(&mut self) {
         if !self.seats.iter().all(|seat| seat.peers[0].is_some()) {
             return;
@@ -207,7 +227,7 @@ impl Room {
         if !game
             && !self.solo_scene()
             && matches!(self.phase, RoomPhase::Loading | RoomPhase::Running)
-            && (legacy_aral || self.draft_5v5.is_some())
+            && (legacy_aral || self.blitz_pure_control_scene() || self.draft_5v5.is_some())
         {
             self.seats[idx].loading_roster_sent = true;
             batch.extend(scene::begin_loading(self));
@@ -250,6 +270,8 @@ impl Room {
                     });
             if self.seats.iter().all(|s| s.peers[1].is_some()) || ready_for_5v5 {
                 self.phase(RoomPhase::Running);
+            } else {
+                self.start_blitz_pure_world(None);
             }
         }
         if legacy_aral && first_registration && self.phase == RoomPhase::HeroSelect {

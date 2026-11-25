@@ -315,7 +315,7 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
     let mut replay_root = (seat == 0
         && (ch == 1 || {
             let state = room.lock().unwrap();
-            state.legacy_aral() || state.solo_scene()
+            state.legacy_aral() || state.solo_scene() || state.blitz_pure_control_scene()
         }))
     .then(|| manager.0.replay_directory.lock().unwrap().clone())
     .flatten();
@@ -334,8 +334,9 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
         ) = {
             let state = room.lock().unwrap();
             let solo = ch == 0 && state.solo_scene();
+            let blitz_pure_control = ch == 0 && state.blitz_pure_control_scene();
             let actor = state.world.entities.view(seat);
-            let slot = if (ch == 0 && state.legacy_aral()) || solo {
+            let slot = if (ch == 0 && state.legacy_aral()) || solo || blitz_pure_control {
                 state.hero_slot(&actor)
             } else {
                 None
@@ -352,7 +353,7 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
                 .then(draft_diagnostic::DraftDeliveries::default);
             let blitz_inventory = blitz_solo.then(recording::keyframe::BlitzInventory::default);
             (
-                solo,
+                solo || blitz_pure_control,
                 registration,
                 aral_owner,
                 draft_deliveries,

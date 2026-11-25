@@ -505,6 +505,10 @@ impl Room {
         self.players.len() == 1 && self.known_queue.is_some_and(KnownQueue::is_single_human)
     }
 
+    pub(crate) fn blitz_pure_control_scene(&self) -> bool {
+        self.known_queue == Some(KnownQueue::BlitzPvpPure)
+    }
+
     pub(crate) fn allows_talents(&self) -> bool {
         self.known_queue != Some(KnownQueue::BlitzPvpPure)
     }

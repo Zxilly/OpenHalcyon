@@ -7,7 +7,7 @@ mod tick_sync;
 
 pub(crate) use opening::{
     allocate_aral_solo_declaration, allocate_declaration, append_opening, append_opening_snapshot,
-    solo_opening, solo_settlement_roster,
+    control_opening, solo_opening, solo_settlement_roster,
 };
 pub(crate) use setup::{
     hero_slot, is_blitz, is_managed, non_hero_skin, prepare_world, trim_to_three_per_side_roster,

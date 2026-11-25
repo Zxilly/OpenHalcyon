@@ -24,6 +24,123 @@ fn six_players() -> Vec<Uuid> {
 }
 
 #[tokio::test]
+async fn pure_blitz_accepts_native_control_loading_and_existing_data_peers() {
+    use crate::{Opcode, RoomPhase};
+
+    for mixed_streams in [false, true] {
+        let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
+        let id = Uuid::new_v4();
+        let players = six_players();
+        rooms
+            .reserve(Reservation {
+                match_id: id,
+                players: players.clone(),
+                teams: vec![0, 1, 0, 1, 0, 1],
+                mode: "blitz_pvp_pure".into(),
+                talent_levels: Vec::new(),
+                difficulty: None,
+            })
+            .unwrap();
+        let shared = rooms.room(id).unwrap();
+        let mut room = shared.lock().unwrap();
+        let mut receivers = Vec::new();
+        for &player in &players {
+            let (tx, rx) = mpsc::channel(64);
+            assert_eq!(
+                room.attach(player, tx, watch::channel(false).0).unwrap().1,
+                0
+            );
+            receivers.push(rx);
+        }
+        for seat in 0..6 {
+            let out = room
+                .receive(seat, 0, Message::known(Opcode::DraftLockHero, []))
+                .unwrap();
+            assert_eq!(
+                out.iter().any(|m| m.is(Opcode::DraftTransitionToLoading)),
+                seat == 5
+            );
+        }
+        assert_eq!(room.phase, RoomPhase::Loading);
+        for rx in receivers.iter_mut().take(5) {
+            assert_eq!(
+                std::iter::from_fn(|| rx.try_recv().ok())
+                    .flat_map(transport::Delivery::into_records)
+                    .filter(|m| m.is(Opcode::DraftTransitionToLoading))
+                    .count(),
+                1
+            );
+        }
+        let control_count = if mixed_streams { 5 } else { 6 };
+        let mut owner_notices = vec![Vec::new(); control_count];
+        let owner_id = |m: &Message| {
+            m.is(Opcode::ConfirmSceneOwner).then(|| {
+                halcyon_protocol::ConfirmSceneOwnerBody::read_padded(&m.body)
+                    .unwrap()
+                    .0
+                    .actor
+            })
+        };
+        for (seat, notices) in owner_notices.iter_mut().enumerate() {
+            room.receive(
+                seat,
+                0,
+                Message::known(Opcode::RequestSceneSnapshot, [0; 6]),
+            )
+            .unwrap();
+            let mut owner = [0u8; 6];
+            owner[..4].copy_from_slice(&(1500 + seat as u32).to_be_bytes());
+            owner[4] = 1;
+            let opening = room
+                .receive(seat, 0, Message::known(Opcode::ConfirmSceneOwner, owner))
+                .unwrap();
+            assert!(opening.iter().any(|m| m.is(Opcode::SceneSettings)));
+            assert!(opening.iter().any(|m| m.is(Opcode::HeroSpawn)));
+            notices.extend(opening.iter().filter_map(owner_id));
+            assert_eq!(room.phase, RoomPhase::Loading);
+            let confirmed = room
+                .receive(seat, 0, Message::known(Opcode::SceneReadyConfirm, [0; 6]))
+                .unwrap();
+            if !mixed_streams && seat == 5 {
+                assert_eq!(
+                    confirmed
+                        .iter()
+                        .map(|m| m.known_opcode())
+                        .collect::<Vec<_>>(),
+                    [Some(Opcode::SceneReadyConfirm), Some(Opcode::StartMatch)]
+                );
+            }
+        }
+        if mixed_streams {
+            assert_eq!(room.phase, RoomPhase::Loading);
+            let (tx, _rx) = mpsc::channel(64);
+            let (_, channel, _, opening) = room
+                .attach(players[5], tx, watch::channel(false).0)
+                .unwrap();
+            assert_eq!(channel, 1);
+            assert!(opening.iter().any(|m| m.is(Opcode::SceneSettings)));
+        }
+        assert_eq!(room.phase, RoomPhase::Running);
+        assert!(room.seats.iter().all(|seat| seat.gameplay_peer().is_some()));
+        for (seat, (rx, mut notices)) in receivers.iter_mut().zip(owner_notices).enumerate() {
+            let messages: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+                .flat_map(transport::Delivery::into_records)
+                .collect();
+            notices.extend(messages.iter().filter_map(owner_id));
+            notices.sort_unstable();
+            assert_eq!(
+                notices,
+                (1500..1500 + control_count as u32).collect::<Vec<_>>()
+            );
+            assert_eq!(
+                messages.iter().filter(|m| m.is(Opcode::StartMatch)).count(),
+                usize::from(mixed_streams || seat != 5)
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_dead_hero_receives_only_its_observed_projectile_impact_on_a_visible_target() {
     use halcyon_sim::{CombatEvent, Position};
 

@@ -540,10 +540,6 @@ async fn main() {
         Transport::NativeControl
     });
     assert!(
-        !self_host || transport == Transport::OpenHalcyonDual,
-        "self-host uses OpenHalcyon dual-stream transport"
-    );
-    assert!(
         !resume_draft || (!self_host && transport == Transport::NativeControl),
         "--resume-draft expects an existing native control match"
     );
@@ -866,6 +862,13 @@ async fn main() {
         client
             .wait_for_opcode(&cipher, Opcode::SceneReadyConfirm)
             .await;
+    }
+    if use_control {
+        for client in &mut live {
+            if !client.received.iter().any(|m| m.is(Opcode::StartMatch)) {
+                client.wait_for_opcode(&cipher, Opcode::StartMatch).await;
+            }
+        }
     }
     let start = Instant::now();
     progress(&output, matched.match_id, "scripted_gameplay", &plan_sha256);

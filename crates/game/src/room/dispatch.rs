@@ -26,10 +26,15 @@ impl Room {
         let solo_scene = self.solo_scene()
             && self.seats[i].loading_roster_sent
             && self.seats[i].peers[1].is_none();
-        let preamble = self.observe_scene_preamble(i, ch, legacy, solo_scene, &m);
+        let blitz_control = self.blitz_pure_control_scene()
+            && self.seats[i].loading_roster_sent
+            && self.seats[i].peers[1].is_none();
+        let preamble = self.observe_scene_preamble(i, ch, legacy, solo_scene || blitz_control, &m);
         let game = self.phase == RoomPhase::Running
             && (ch == 1
-                || ((legacy || solo_scene) && ch == 0 && self.seats[i].preamble.confirmed()));
+                || ((legacy || solo_scene || blitz_control)
+                    && ch == 0
+                    && self.seats[i].preamble.confirmed()));
         let pending_world_input = solo_scene
             && ch == 0
             && self.seats[i].scene_written
@@ -281,7 +286,7 @@ impl Room {
             Fields::StaticAction(action) => {
                 out = self.handle_static_action(i, ch, game, &m, action);
             }
-            _ if (legacy || solo_scene)
+            _ if (legacy || solo_scene || blitz_control)
                 && matches!(
                     m.opcode,
                     wire_opcode::RequestSceneSnapshot
@@ -289,7 +294,8 @@ impl Room {
                         | wire_opcode::SceneReadyConfirm
                 ) =>
             {
-                out = self.handle_scene_preamble_message(i, solo_scene, &preamble, m)?;
+                out =
+                    self.handle_scene_preamble_message(i, solo_scene, blitz_control, &preamble, m)?;
             }
             _ if [
                 wire_opcode::DraftRefreshRequest,
@@ -337,12 +343,12 @@ impl Room {
         i: usize,
         ch: usize,
         legacy: bool,
-        solo_scene: bool,
+        single_stream: bool,
         m: &Message,
     ) -> PreambleStep {
         let mut scene_requested = false;
         let mut scene_confirmed = false;
-        if (legacy || solo_scene)
+        if (legacy || single_stream)
             && ch == 0
             && matches!(self.phase, RoomPhase::Loading | RoomPhase::Running)
             && !self.seats[i].preamble.confirmed()
@@ -352,7 +358,7 @@ impl Room {
             preamble.observe(m, u32::from(wire_id(self.world.entities[i].id)));
             scene_requested = preamble.scene_requested() && !requested;
             scene_confirmed = preamble.confirmed();
-            if solo_scene && scene_requested {
+            if single_stream && scene_requested {
                 self.seats[i].control_world = true;
             }
         }
@@ -706,6 +712,10 @@ impl Room {
                 out.push(roster);
             }
             if self.seats.iter().all(|s| s.locked) {
+                if self.blitz_pure_control_scene() {
+                    self.enter_5v5_loading(i, out);
+                    return;
+                }
                 let _ = fold_blitz::prepare_world(self);
                 let _ = fun_modes::prepare_world(self);
                 if self
@@ -764,6 +774,7 @@ impl Room {
         &mut self,
         i: usize,
         solo_scene: bool,
+        blitz_control: bool,
         preamble: &PreambleStep,
         m: Message,
     ) -> std::io::Result<Batch> {
@@ -780,6 +791,10 @@ impl Room {
             if solo_scene && preamble.scene_confirmed {
                 self.phase(RoomPhase::Running);
                 out.push(halcyon_protocol::StartMatchBody.encode());
+            } else if blitz_control && self.phase == RoomPhase::Loading {
+                if self.start_blitz_pure_world(Some(i)) {
+                    out.push(halcyon_protocol::StartMatchBody.encode());
+                }
             } else if !solo_scene && self.phase == RoomPhase::Running {
                 out.push(halcyon_protocol::StartMatchBody.encode());
             }
@@ -787,11 +802,33 @@ impl Room {
             let team = (self.phase == RoomPhase::Running).then_some(self.world.entities[i].team);
             out = if solo_scene {
                 scene::solo_opening(self, i)?
+            } else if blitz_control {
+                fold_blitz::control_opening(self, i)
             } else {
                 scene::announce_aral_entry(self, i, &m);
                 aral::opening(self, team)
             };
             out.push(Message::known(Opcode::RequestSceneSnapshot, [0; 6]));
+            if blitz_control && self.phase == RoomPhase::Loading {
+                for (other, seat) in self.seats.iter().enumerate() {
+                    if other != i
+                        && seat.control_world
+                        && seat.preamble.scene_requested()
+                        && let Some(peer) = &seat.peers[0]
+                    {
+                        // The draft already made these owners public. Send only the owner
+                        // readiness ID, with no actor state or world visibility data.
+                        peer.send(crate::transport::Delivery::Private(vec![m.clone()]));
+                        out.push(
+                            halcyon_protocol::ConfirmSceneOwnerBody {
+                                actor: u32::from(wire_id(self.world.entities[other].id)),
+                                flag: 1,
+                            }
+                            .encode_padded(),
+                        );
+                    }
+                }
+            }
             out.push(m);
             if solo_scene {
                 out.push(scene::solo_table(self));

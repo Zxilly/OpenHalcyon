@@ -21,6 +21,27 @@ use halcyon_data::EntityTemplate;
 use halcyon_protocol::{BuffApplication, BuffPrefix, Message, ce::KnownQueue};
 use halcyon_sim::{ActorView, Kind, World};
 
+/// Opens a Pure PvP scene over the authenticated control stream, using its regular
+/// team-filtered PvP declarations and slot numbering.
+pub(crate) fn control_opening(room: &mut Room, seat: usize) -> Batch {
+    let team = room.world.entities[seat].team;
+    let mut out = vec![messages::scene_mode_at(&room.queue, 1, room.world.tick)];
+    out.extend(scene::players(room));
+    out.push(messages::world_clock(room.world.tick));
+    let declared = append_opening(room, Some(team), false, &mut out);
+    let owner = room.world.entities.view(seat);
+    if owner.hp() <= 0.0
+        && let Some(slot) = hero_slot(&owner)
+    {
+        out.push(hero_spawn(room, owner, slot, false));
+        messages::append_hero_snapshot(&mut out, &room.world, owner);
+        super::tick_sync::append_blitz_score_snapshot(&mut out, owner);
+    }
+    sync_opening_visibility(room, team, Some(&declared), &mut out);
+    out.push(Message::known(Opcode::SceneLoadedDismiss, [0]));
+    out
+}
+
 /// Builds the single-channel `solo_opening` (`0x046E`) batch when a 3v3 Fold, Blitz, or ARAL
 /// solo-bots queue uses `ch == 0` solo control loading instead of opening a second stream.
 pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Option<Batch>> {
