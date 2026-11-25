@@ -257,33 +257,35 @@ fn record_attack_trace(world: &World, tick: u64) {
 
 fn main() {
     let args: Vec<_> = env::args().skip(1).collect();
-    let (args, until_end) = if let [prefix @ .., flag, bound] = args.as_slice()
-        && flag == "--until-end"
+    let [plan, start_seconds, terminal_seconds, roster, options @ ..] = args.as_slice() else {
+        panic!("expected plan TSV, StartMatch seconds, terminal seconds and roster TSV");
+    };
+    let mut options = options;
+    let mut defer_shop_until = None;
+    if let [deadline, rest @ ..] = options
+        && !deadline.starts_with("--")
     {
-        (
-            prefix,
-            Some(
-                bound
-                    .parse::<u64>()
-                    .expect("continuation limit in world seconds"),
-            ),
-        )
-    } else {
-        (args.as_slice(), None)
-    };
-    let (plan, start_seconds, terminal_seconds, roster, defer_shop_until) = match args {
-        [plan, start, terminal, roster] => (plan, start, terminal, roster, None),
-        [plan, start, terminal, roster, until] => (
-            plan,
-            start,
-            terminal,
-            roster,
-            Some(until.parse().expect("deferred shop world tick")),
-        ),
-        _ => panic!(
-            "expected plan TSV, StartMatch seconds, terminal seconds, roster TSV and optional shop deadline"
-        ),
-    };
+        defer_shop_until = Some(deadline.parse().expect("deferred shop world tick"));
+        options = rest;
+    }
+    let (mut until_end, mut damage_until_tick) = (None, None);
+    while let [flag, rest @ ..] = options {
+        let setting = match flag.as_str() {
+            "--until-end" => &mut until_end,
+            "--trace-damage-until-tick" => &mut damage_until_tick,
+            _ => panic!("unknown replay option: {flag}"),
+        };
+        assert!(setting.is_none(), "duplicate replay option: {flag}");
+        let [bound, remaining @ ..] = rest else {
+            panic!("missing value for replay option: {flag}");
+        };
+        *setting = Some(
+            bound
+                .parse::<u64>()
+                .unwrap_or_else(|_| panic!("invalid value for replay option: {flag}")),
+        );
+        options = remaining;
+    }
     let seconds: f64 = terminal_seconds.parse().expect("terminal time");
     let start: f64 = start_seconds.parse().expect("StartMatch time");
     let source_ticks = ((seconds - start) * TICK_HZ as f64).ceil() as u64;
@@ -489,7 +491,7 @@ fn main() {
     let mut accepted_selections = BTreeSet::new();
     let mut selections_outside_vision = BTreeSet::new();
     let mut motion_epoch = 0;
-    let mut match_trace = match_trace::MatchTrace::default();
+    let mut match_trace = match_trace::MatchTrace::new(damage_until_tick);
     let mut pending_handoffs = BTreeSet::new();
     for tick in 0..=ticks {
         if tick == source_ticks {

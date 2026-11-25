@@ -21,6 +21,10 @@ def match_rows(lines):
         elif record == "match_death":
             tick, ordinal, target, killer = map(int, fields)
             yield dict(kind="death", tick=tick, ordinal=ordinal, target=target, killer=killer)
+        elif record == "match_damage":
+            tick, ordinal, source, target, amount, hp = fields
+            yield dict(kind="damage", tick=int(tick), ordinal=int(ordinal), source=int(source),
+                       target=int(target), amount=float(amount), hp_after=float(hp))
         elif record == "match_camp_spawn":
             tick, ordinal, actor, objective, x, z = fields
             yield dict(kind="camp_spawn", tick=int(tick), ordinal=int(ordinal), actor=int(actor),

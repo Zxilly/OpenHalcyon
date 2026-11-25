@@ -30,4 +30,6 @@ The bounded route scenario also accepts `move_ally` with `x:z` and ally seat, fo
 
 The driver also writes both-side Blitz score deltas, actor identity, substantive deaths, camp and wave spawns, and terminal events in the raw trace. The converter stores them in `match-objectives.jsonl`. Team numbers in the World trace are zero-based and event ordinals preserve ordering within a tick.
 
+Append `--trace-damage-until-tick <tick>` to include World damage events from all actors through that inclusive tick. The converter includes the ordered source, target, amount and target HP after impact in `match-objectives.jsonl`. This option only adds observations. Both named options follow the positional arguments and can appear in either order. Each may appear once.
+
 To investigate the local natural result separately from the recorded window, append `--until-end 420` after the optional inventory deadline. The bound is in World seconds and must cover the existing source window. The source terminal argument stays unchanged. All planned commands are constrained to the source window. The trace records the World score at that cutoff and, if reached, a distinct natural local terminal reason. Behavior in the added interval is local continuation without new replay inputs.

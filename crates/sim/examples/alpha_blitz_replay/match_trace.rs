@@ -1,5 +1,5 @@
 use halcyon_data::EntityTemplate;
-use halcyon_sim::{Command, Event, Kind, LifecycleEvent, ObjectiveEvent, World};
+use halcyon_sim::{CombatEvent, Command, Event, Kind, LifecycleEvent, ObjectiveEvent, World};
 use std::collections::{BTreeMap, btree_map::Entry};
 
 #[derive(Default)]
@@ -7,10 +7,18 @@ pub(crate) struct MatchTrace {
     actors: BTreeMap<u32, Kind>,
     lane_births: BTreeMap<(u8, u16), Vec<u32>>,
     score: [u32; 2],
+    damage_until_tick: Option<u64>,
     observed_krul_objective: Option<(u32, bool, Command)>,
 }
 
 impl MatchTrace {
+    pub(crate) fn new(damage_until_tick: Option<u64>) -> Self {
+        Self {
+            damage_until_tick,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn source_window(&self, world: &World, source_tick: u64) {
         let [blue, red] = self.score;
         let winner = world.winner.map_or(-1, i16::from);
@@ -86,6 +94,15 @@ impl MatchTrace {
         for (ordinal, event) in events.iter().enumerate() {
             let tick = world.tick;
             match *event {
+                Event::Combat(CombatEvent::Damage {
+                    source,
+                    target,
+                    amount,
+                    hp,
+                    ..
+                }) if self.damage_until_tick.is_some_and(|last| tick <= last) => {
+                    println!("match_damage\t{tick}\t{ordinal}\t{source}\t{target}\t{amount}\t{hp}");
+                }
                 Event::Objective(ObjectiveEvent::BlitzPoints {
                     team,
                     points,
