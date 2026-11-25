@@ -1,0 +1,34 @@
+{
+  "matches": [
+    {
+      "id": "synthetic-alpha-margin",
+      "window_seconds": [0, 0.15],
+      "reference": {
+        "format": "normalized",
+        "file": "observed.jsonl",
+        "clock_origin_seconds": 10.0,
+        "position_provenance": "observed",
+        "actors": {
+          "10": {"role": "self", "template": 268, "team": "friendly"},
+          "11": {"role": "opponent", "template": 269, "team": "opposing"}
+        }
+      },
+      "candidate": {
+        "format": "normalized",
+        "file": "predicted.jsonl",
+        "clock_origin_seconds": 0,
+        "position_provenance": "free_prediction",
+        "actors": {
+          "50": {"role": "self", "template": 268, "team": "friendly"},
+          "51": {"role": "opponent", "template": 269, "team": "opposing"}
+        }
+      },
+      "policy": {
+        "position_limit": 0.25,
+        "max_position_step_units": 1.5,
+        "min_position_pairs_by_role": {"self": 1},
+        "min_event_matches_by_kind": {"basic": 1}
+      }
+    }
+  ]
+}

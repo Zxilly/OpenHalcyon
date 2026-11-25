@@ -317,6 +317,7 @@ pub struct RoomState {
     pub(crate) seed: u64,
     pub(crate) crit_rng: u64,
     pub(crate) bot_difficulty: Option<halcyon_data::BotDifficulty>,
+    bot_shop_deferred_until: [u64; 10],
     pub(crate) modern_ai_override: Option<bool>,
     pub(crate) bot_brains: crate::ai::BotBrains,
     pub(crate) first_wave: u64,
@@ -473,6 +474,12 @@ impl Room<'_> {
         if let Some(difficulty) = self.bot_difficulty {
             hash.update(difficulty.as_str().as_bytes());
         }
+        if self.bot_shop_deferred_until.iter().any(|&tick| tick != 0) {
+            hash.update(b"bot-shop-deferred");
+            for tick in self.bot_shop_deferred_until {
+                hash.update(tick.to_le_bytes());
+            }
+        }
         if let Some(modern) = self.modern_ai_override {
             hash.update([u8::from(modern)]);
         }
@@ -550,6 +557,25 @@ impl Room<'_> {
     }
     pub fn set_bot_difficulty(&mut self, difficulty: Option<halcyon_data::BotDifficulty>) {
         self.bot_difficulty = difficulty;
+    }
+
+    /// Holds a hero bot's autonomous shopping until the given world tick.
+    /// Explicit purchase commands and all other decisions still run normally.
+    pub fn defer_bot_auto_shop(&mut self, actor: u32, until_tick: u64) -> Result<(), &'static str> {
+        if self.tick != 0 {
+            return Err("bot shopping policy requires an unstarted world");
+        }
+        let seat = actor
+            .checked_sub(1)
+            .filter(|&seat| seat < 10)
+            .ok_or("bot shopping policy requires a roster actor")? as usize;
+        if !self.index(actor).is_some_and(|index| {
+            self.entities[index].kind == Kind::Hero && self.entities[index].bot
+        }) {
+            return Err("bot shopping policy requires a hero bot");
+        }
+        self.bot_shop_deferred_until[seat] = until_tick;
+        Ok(())
     }
 
     /// Explicitly enable or disable deterministic Layer-2 ORCA steering.
@@ -736,6 +762,7 @@ impl Room<'_> {
                 seed,
                 crit_rng: seed,
                 bot_difficulty: None,
+                bot_shop_deferred_until: [0; 10],
                 modern_ai_override: None,
                 bot_brains: crate::ai::BotBrains::default(),
                 first_wave: rules.first_wave,
@@ -1927,7 +1954,12 @@ impl Room<'_> {
             }
             let e = &self.entities[i];
             if automated && e.bot && offset.is_multiple_of(5) {
-                if let Some(item) = self.bot_shop_purchase(i)
+                let shop_deferred =
+                    e.id.checked_sub(1)
+                        .and_then(|seat| self.bot_shop_deferred_until.get(seat as usize))
+                        .is_some_and(|&until| self.tick < until);
+                if !shop_deferred
+                    && let Some(item) = self.bot_shop_purchase(i)
                     && let Ok(receipt) = self.buy(i, item)
                 {
                     events.push(ItemEvent::Purchase(receipt).into());
@@ -2786,6 +2818,38 @@ mod tests {
         assert!(releases.len() >= 2);
         assert_eq!(releases[0], first_release);
         assert_eq!(Some(releases[1]), second_release);
+    }
+
+    #[test]
+    fn deferred_bot_shopping_preserves_explicit_buys_and_resumes() {
+        let data = halcyon_data::GameData::builtin();
+        let make_world = || {
+            let mut world = World::from_data(21, 6, data).unwrap();
+            world.use_six_human_roster().unwrap();
+            world.assign_teams(&[0, 0, 0, 1, 1, 1]).unwrap();
+            world.use_blitz().unwrap();
+            world.entities[1].bot = true;
+            world
+        };
+        let mut baseline = make_world();
+        let mut witnessed = make_world();
+        assert!(witnessed.defer_bot_auto_shop(1, 40).is_err());
+        witnessed.defer_bot_auto_shop(2, 40).unwrap();
+        let item = witnessed
+            .purchase(2, BasicItem::TravelBoots)
+            .unwrap()
+            .granted;
+        for _ in 0..39 {
+            baseline.step();
+            witnessed.step();
+        }
+        assert!(!baseline.entities[1].inventory.is_empty());
+        assert_eq!(witnessed.entities[1].inventory.as_slice(), &[item]);
+        for _ in 0..30 {
+            witnessed.step();
+        }
+        assert!(witnessed.entities[1].inventory.len() > 1);
+        assert!(witnessed.defer_bot_auto_shop(2, 100).is_err());
     }
 
     #[test]

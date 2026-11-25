@@ -1,0 +1,3 @@
+{"sequence":0,"seconds":0.0,"actor":"50","kind":"position","xz":[0.0,0.0],"segment":0}
+{"sequence":1,"seconds":0.05,"actor":"50","kind":"position","xz":[1.0,0.0],"segment":0}
+{"sequence":2,"seconds":0.125,"actor":"50","kind":"basic","target":"51"}
