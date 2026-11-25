@@ -15,6 +15,8 @@ final class PendingReplay {
         this.rename = rename;
     }
 
+    File file() { return archive; }
+
     boolean exists() { return archive.isFile(); }
 
     ReplayBundle stage(InputStream source) throws Exception {
@@ -25,15 +27,19 @@ final class PendingReplay {
                 ReplayBundle.copyBounded(source, output, ReplayBundle.MAX_BYTES);
                 output.getFD().sync();
             }
-            ReplayBundle bundle;
-            try (ZipFile zip = new ZipFile(temporary)) {
-                bundle = ReplayBundle.validate(zip);
-            }
-            rename.replace(temporary, archive);
-            return bundle;
+            return publish(temporary);
         } finally {
             temporary.delete();
         }
+    }
+
+    ReplayBundle publish(File temporary) throws Exception {
+        ReplayBundle bundle;
+        try (ZipFile zip = new ZipFile(temporary)) {
+            bundle = ReplayBundle.validate(zip);
+        }
+        rename.replace(temporary, archive);
+        return bundle;
     }
 
     void cancel() throws IOException {

@@ -113,6 +113,24 @@ public final class ReplayBundleTest {
                 check(!blocked.hasSelection() && Files.readString(selector).equals(initial));
             }
             ReplaySelection confirmed = new ReplaySelection(cache.toFile(), internal.toFile(), true, rename);
+            check(confirmed.current(confirmed.discover()).selector.equals("replayManifest.txt"));
+            Files.delete(selector);
+            check(confirmed.current(confirmed.discover()).selector.equals(sessionSelectorName));
+            check(confirmed.stillSelected(current));
+            java.nio.file.Path secondSelector = cache.resolve("replayManifest-33333333-3333-3333-3333-333333333333.txt");
+            String secondStem = "33333333-3333-3333-3333-333333333333-44444444-4444-4444-4444-444444444444";
+            java.nio.file.Path secondChunk = cache.resolve(secondStem + ".0.vgr");
+            Files.copy(nativeChunk, secondChunk);
+            Files.writeString(secondSelector, secondStem);
+            try {
+                confirmed.current(confirmed.discover());
+                throw new AssertionError("Multiple finished named recordings are ambiguous without a current alias");
+            } catch (IOException expected) {
+                check(confirmed.discover().recordings.size() == 2);
+            }
+            Files.delete(secondChunk);
+            Files.delete(secondSelector);
+            Files.writeString(selector, initial);
             check(current.pair.equals(nativeStem));
             try {
                 Files.writeString(sessionSelector, importedPair);

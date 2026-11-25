@@ -6,7 +6,8 @@ param(
     [string]$AndroidSdk = "$env:LOCALAPPDATA/Android/Sdk",
     [string]$ApkTool = 'apktool',
     [string]$BuildToolsVersion = '36.0.0',
-    [switch]$DiagnosticStandardCrittercism
+    [switch]$DiagnosticStandardCrittercism,
+    [switch]$EnableReplayHttpApi
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -57,6 +58,10 @@ try {
     New-Item -ItemType Directory -Path $classes,$dex | Out-Null
     $sources = @(Get-ChildItem (Join-Path $PSScriptRoot 'src') -Filter '*.java' -Recurse |
         ForEach-Object FullName)
+    $config = Join-Path $work 'ReplayHttpBuild.java'
+    $enabled = $EnableReplayHttpApi.IsPresent.ToString().ToLowerInvariant()
+    [IO.File]::WriteAllText($config, "package org.openhalcyon.replay; final class ReplayHttpBuild { static final boolean ENABLED = $enabled; }")
+    $sources += $config
     Invoke-Checked 'javac' (@('--release', '8', '-encoding', 'UTF-8', '-classpath', $platform, '-d', $classes) + $sources)
     $classFiles = @(Get-ChildItem $classes -Filter '*.class' -Recurse | ForEach-Object FullName)
     Invoke-Checked (Join-Path $tools 'd8.bat') (@('--min-api', '21', '--lib', $platform, '--output', $dex) + $classFiles)

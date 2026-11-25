@@ -29,6 +29,7 @@ public final class ReplayPickerActivity extends Activity {
     @Override protected void onCreate(Bundle savedState) {
         super.onCreate(savedState);
         ExitHistory.start(this, false);
+        ReplayHttpApi.start(this);
         pending = new PendingReplay(getFilesDir(), GameReplayOverlay.atomicMove());
         selection = new ReplaySelection(getExternalCacheDir(), getFilesDir(), true, GameReplayOverlay.atomicMove());
         swap = GameReplayOverlay.originalNameSwap(this);

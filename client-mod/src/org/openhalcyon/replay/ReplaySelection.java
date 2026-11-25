@@ -105,6 +105,25 @@ final class ReplaySelection {
         return result;
     }
 
+    NativeRecording current(Discovery discovery) throws IOException {
+        if (new File(cache, SELECTOR).exists()) {
+            String pair = stem(readSmall(new File(cache, SELECTOR)));
+            for (NativeRecording recording : discovery.recordings) {
+                if (recording.selector.equals(SELECTOR) && recording.pair.equals(pair)) return recording;
+            }
+        } else if (discovery.recordings.size() == 1) {
+            return discovery.recordings.get(0);
+        }
+        throw new IOException("The game has no unique verified current finished recording.");
+    }
+
+    boolean stillSelected(NativeRecording recording) throws IOException {
+        File alias = new File(cache, SELECTOR);
+        if (alias.exists() && !java.util.Arrays.equals(readSmall(alias), recording.contents)) return false;
+        byte[] latest = readSmall(new File(cache, recording.selector));
+        return java.util.Arrays.equals(latest, recording.contents);
+    }
+
     private boolean matchingNamedSelector(String pair, byte[] content) {
         File named = new File(cache, NAMED_PREFIX + pair.substring(0, 36) + NAMED_SUFFIX);
         try {

@@ -71,6 +71,48 @@ in `reporter-status.json`, phase `after_game_activity_resume` and
 `crittercism_ndk_installed: false`. This verifies the current SDK state.
 Any future native tombstone still depends on what Android retains.
 
+## Local replay HTTP API
+
+Build with `-EnableReplayHttpApi` to enable the diagnostic API. Open the game
+or the replay picker normally. The app binds TCP port 17851 on its IPv4
+loopback address and creates a random bearer credential in its private
+`files/openhalcyon-http-token`. Use the existing authorized device QA
+connection once to forward the port and retrieve the credential. Do not
+publish the credential or forward the port to another network.
+
+```powershell
+adb forward tcp:17851 tcp:17851
+$token = (adb shell run-as com.superevilmegacorp.game cat files/openhalcyon-http-token).Trim()
+$api = 'http://127.0.0.1:17851'
+$auth = "Authorization: Bearer $token"
+curl.exe -fsS -H $auth "$api/v1/state"
+$sha = (Get-FileHash $bundle -Algorithm SHA256).Hash.ToLowerInvariant()
+curl.exe -fsS -H $auth -T $bundle "$api/v1/staged/$sha"
+```
+
+| Method and path | Behavior |
+| --- | --- |
+| `GET /v1/state` | PID, foreground state, staged bundle identity, active recovery journal and replay read observation |
+| `GET /v1/recordings` | Verified native session and carrier UUIDs, with the uniquely current entry marked. Available before mounting |
+| `PUT /v1/staged/<sha256>` | Stage one complete, trusted Blitz ZIP. Fixed length, at most 64 MiB. Hash and replay checks precede atomic publication |
+| `GET /v1/staged/<sha256>`, `DELETE /v1/staged` | Download the matching staged ZIP or clear the staged slot |
+| `POST /v1/mount/<session>/<carrier>/<sha256>` | Back up and mount the staged ZIP at the exact current native recording after verifying its normal settlement screen |
+| `POST /v1/playback/play` | Activate the original game's Replay button for the verified HTTP mount on the foreground native settlement screen |
+| `GET /v1/playback/state` | Current recognized scene, whether Play was dispatched, and separately the observed original filename reads |
+| `POST /v1/restore` | Restore at the carrier settlement before playing, or at the verified replay settlement after observed reads. Call before leaving results |
+| `GET /v1/logs?after=0` | Last 200 replay API events in this process. Use `next` as the next cursor and `oldest` to check for a gap |
+| `GET /v1/exit-history`, `GET /v1/reporter-status` | App-specific Android exit summary and native reporter status when available |
+
+Control requests have empty bodies. HTTP errors use a bounded JSON error code.
+The API does not accept arbitrary file paths or control coordinates. Native
+screen actions currently support the verified Chinese layout on Android 8+
+at a 2250×1080 game surface, optionally with the observed 90px letterbox.
+An unavailable or unrecognized screen returns a conflict. Play dispatch,
+native file reads and terminal screen recognition are individually observable.
+The terminal screen flag does not verify scores or original file restoration
+by itself. The game and picker retain their ordinary controls when needed.
+The log cursor is process-scoped and independent of historical exit records.
+
 ## Replay scope
 
 The picker accepts the version 1 OpenHalcyon seat-zero Blitz ZIP exported by

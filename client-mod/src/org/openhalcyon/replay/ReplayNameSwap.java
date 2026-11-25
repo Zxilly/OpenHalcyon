@@ -37,6 +37,8 @@ final class ReplayNameSwap {
 
     boolean active() { return journal.isFile(); }
 
+    static boolean activeIn(File files) { return new File(files, JOURNAL).isFile(); }
+
     void mount(ZipFile archive, ReplayBundle bundle, ReplaySelection.NativeRecording recording) throws Exception {
         ReplayBundle.require(!active(), "Restore the original replay before mounting another.");
         State state = new State();

@@ -22,7 +22,11 @@ with TemporaryDirectory(prefix="oh-replay-tests-") as temp:
         sources.append(target)
     sources.extend([ROOT / "src/org/openhalcyon/replay/ReplayBundle.java", ROOT / "src/org/openhalcyon/replay/ReplaySelection.java", ROOT / "src/org/openhalcyon/replay/PendingReplay.java", ROOT / "src/org/openhalcyon/replay/ReplayNameSwap.java", ROOT / "tests/ReplayBundleTest.java", ROOT / "tests/ReplayNameSwapTest.java"])
     sources.extend([ROOT / "src/org/openhalcyon/replay/TombstoneIdentity.java", ROOT / "tests/TombstoneIdentityTest.java"])
+    for name in ("ReplayHttpServer", "ReplaySettlement"):
+        sources.extend([ROOT / "src/org/openhalcyon/replay" / (name + ".java"), ROOT / "tests" / (name + "Test.java")])
     subprocess.run(["javac", "-encoding", "UTF-8", "-d", temp, *sources], check=True)
     subprocess.run(["java", "-classpath", temp, "org.openhalcyon.replay.ReplayBundleTest", bundle, *native_caches], check=True)
     subprocess.run(["java", "-classpath", temp, "org.openhalcyon.replay.ReplayNameSwapTest", bundle], check=True)
     subprocess.run(["java", "-classpath", temp, "org.openhalcyon.replay.TombstoneIdentityTest"], check=True)
+    for name in ("ReplayHttpServer", "ReplaySettlement"):
+        subprocess.run(["java", "-classpath", temp, "org.openhalcyon.replay." + name + "Test"], check=True)

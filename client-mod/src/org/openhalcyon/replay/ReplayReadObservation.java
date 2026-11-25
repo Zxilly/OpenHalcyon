@@ -34,11 +34,31 @@ final class ReplayReadObservation {
         return context.getSharedPreferences(STORE, Context.MODE_PRIVATE).getString(SUMMARY, "");
     }
 
+    static final class Counts {
+        final String pair;
+        final int opened;
+        final int accessed;
+        final boolean changed;
+
+        Counts(String pair, int opened, int accessed, boolean changed) {
+            this.pair = pair;
+            this.opened = opened;
+            this.accessed = accessed;
+            this.changed = changed;
+        }
+    }
+
+    static synchronized Counts counts() {
+        return active == null ? new Counts(null, 0, 0, false)
+                : new Counts(active.pair, active.opened.cardinality(), active.accessed.cardinality(), active.changed);
+    }
+
     @SuppressWarnings("deprecation")
     private static final class Watch extends FileObserver {
         private static final int CHANGED = MODIFY | DELETE | MOVED_FROM | MOVED_TO | CREATE | CLOSE_WRITE;
         private final Context context;
         private final String prefix;
+        private final String pair;
         private final int chunkCount;
         private final long start = SystemClock.elapsedRealtime();
         private final BitSet opened = new BitSet();
@@ -52,6 +72,7 @@ final class ReplayReadObservation {
         Watch(Context context, File cache, String nativePair, int chunkCount) {
             super(cache.getAbsolutePath(), OPEN | ACCESS | CLOSE_NOWRITE | CHANGED);
             this.context = context;
+            this.pair = nativePair;
             this.prefix = nativePair + ".";
             this.chunkCount = chunkCount;
         }
