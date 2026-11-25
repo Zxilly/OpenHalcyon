@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from native_replay_health_visual import associate, owner_head, read_witness
+from native_replay_health_visual import associate, maximum_matches, owner_head, read_witness
 from PIL import Image
 
 
@@ -23,6 +23,12 @@ class NativeReplayHealthVisualTest(unittest.TestCase):
         self.assertIsNone(associate([[owner, {**ally, "max_hp": 1000}, enemy]] * 4, 0, 1, 1000))
         self.assertIsNone(associate([[{**owner, "visible": False}, ally, enemy]] * 4, 0, 1, 1000))
         self.assertFalse(associate([[owner, {**ally, "position": [2, 1]}, enemy]] * 4, 0, 1, 1000)[1])
+
+    def test_thin_one_over_a_filled_bar_cannot_widen_other_matching_digits(self):
+        self.assertTrue(maximum_matches("424", 4124.60))
+        self.assertFalse(maximum_matches("424", 4204.60))
+        self.assertFalse(maximum_matches("24", 4124.60))
+        self.assertFalse(maximum_matches("2609", 4409.30))
 
     def test_dark_frame_and_thin_resource_strip_are_not_hp_fill(self):
         image = Image.new("RGB", (2340, 1080), (18, 18, 18))

@@ -3,7 +3,7 @@ from collections import defaultdict
 from functools import lru_cache
 import hashlib
 import json
-from math import dist, isfinite
+from math import dist, floor, isfinite
 from pathlib import Path
 import re
 
@@ -29,7 +29,7 @@ def templates():
 def health_text(image, panel):
     x = HUD_HEALTH_X[panel]
     y = 876 if panel == 0 else 891
-    glyph_box = (x - 63, y - 13, x + 63, y + 13)
+    glyph_box = (x - 75, y - 13, x + 75, y + 13)
     outcomes = []
     for threshold in (133, 143, 153):
         text = ""
@@ -43,7 +43,7 @@ def health_text(image, panel):
             text += ranks[0][1]
         else:
             if match := HEALTH_TEXT.fullmatch(text):
-                outcomes.append(tuple(map(int, match.groups())))
+                outcomes.append((int(match[1]), match[2]))
     return outcomes[0] if len(outcomes) >= 2 and len(set(outcomes)) == 1 else None
 
 
@@ -65,12 +65,14 @@ def owner_head(image):
             elif start is not None:
                 if 130 <= x - start <= 205 and 960 <= start <= 1100:
                     if not resource((start + x) // 2, y - 4) and not resource((start + x) // 2, y + 7):
-                        above = [p[ix, iy] for iy in range(y - 15, y - 7, 2) for ix in range(start, x, 3)]
-                        dark = sum(max(rgb) < 49 for rgb in above)
-                        fill = sum(min(rgb) >= 115 or (rgb[1] >= 105 and rgb[2] >= 92 and rgb[0] + 29 < rgb[1])
-                                   for rgb in above)
-                        if (dark + fill) / len(above) >= .86:
-                            candidate = {"box": [start, y - 15, x, y + 1], "fill": round(fill / len(above), 3)}
+                        columns = [[p[ix, iy] for iy in range(y - 17, y - 5, 2)] for ix in range(start, x, 2)]
+                        def bright(rgb):
+                            return min(rgb) >= 115 or (rgb[1] >= 105 and rgb[2] >= 92 and rgb[0] + 29 < rgb[1])
+                        recognized = sum(any(bright(rgb) for rgb in col) or sum(max(rgb) < 49 for rgb in col) >= 4
+                                         for col in columns)
+                        fill = sum(sum(bright(rgb) for rgb in col) >= 2 for col in columns)
+                        if recognized / len(columns) >= .86:
+                            candidate = {"box": [start, y - 17, x, y + 1], "fill": round(fill / len(columns), 3)}
                             if not candidates or y - candidates[-1]["box"][3] > 7:
                                 candidates.append(candidate)
                 start = None
@@ -107,6 +109,20 @@ def read_witness(path, expected_sha, actors, duration):
     return frames
 
 
+def maximum_matches(observed, maximum):
+    text = str(observed)
+    for candidate in (str(floor(maximum)), str(round(maximum))):
+        if candidate == text:
+            return True
+        # The stock font's thin 1 can disappear over a bright filled bar.
+        # Demand 3 remaining digits and remove only that glyph, never an arbitrary digit.
+        if len(candidate) >= 4 and len(text) == len(candidate) - 1:
+            if any(value == "1" and candidate[:index] + candidate[index + 1:] == text
+                   for index, value in enumerate(candidate)):
+                return True
+    return False
+
+
 def associate(frames, seconds, team, maximum):
     # Native clock shows integer seconds. Verify across that entire time bucket.
     begin = seconds * TICKS_PER_SECOND // 5
@@ -116,7 +132,7 @@ def associate(frames, seconds, team, maximum):
     by_actor = defaultdict(list)
     for rows in nearby:
         for row in rows:
-            if row["team"] == team and abs(row["max_hp"] - maximum) <= 1.1:
+            if row["team"] == team and maximum_matches(maximum, row["max_hp"]):
                 by_actor[row["actor"]].append(row)
     if len(by_actor) != 1:
         return None
@@ -154,16 +170,18 @@ def check_health(images, witness, expected_sha, host):
             reading = health_text(image, panel)
             if reading is None:
                 continue
-            current, maximum = reading
-            found = associate(frames, seconds, 1 if panel < 3 else 2, maximum)
+            current, maximum_text = reading
+            found = associate(frames, seconds, 1 if panel < 3 else 2, maximum_text)
             if found is None:
                 continue
             observations, solo = found
             actor = observations[0]["actor"]
+            maximum = observations[0]["max_hp"]
             before = min(point["hp"] for point in observations)
             after = max(point["hp"] for point in observations)
             sample = dict(seconds=seconds, actor=actor, panel=panel, displayed_hp=current,
-                          displayed_max_hp=maximum, world_hp_range=[before, after], image=row["image"])
+                          displayed_max_hp_digits=maximum_text, world_max_hp=maximum,
+                          world_hp_range=[before, after], image=row["image"])
             bar = owner_head(image) if panel == 0 and actor == OWNER and solo else None
             if before >= maximum * .30:
                 problem = None
