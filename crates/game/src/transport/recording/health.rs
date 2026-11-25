@@ -2,10 +2,10 @@ use crate::Room;
 use crate::modes::fold_blitz;
 use crate::replication::{Batch, messages::wire_id};
 use halcyon_protocol::{
-    ActorResource, ActorRespawnBody, DeathBody, DestroyEntityBody, HeroSpawnBody, ImpactBody,
-    Opcode, ResourceChange,
+    ActorResource, ActorRespawnBody, AttributeChange, DeathBody, DestroyEntityBody, HeroSpawnBody,
+    ImpactBody, Opcode, ResourceChange,
 };
-use halcyon_sim::Kind;
+use halcyon_sim::{Kind, NativeItemStat};
 use std::collections::{HashMap, HashSet};
 
 /// Last authoritative HP written to this recording's visible hero instances.
@@ -14,6 +14,7 @@ use std::collections::{HashMap, HashSet};
 #[derive(Default)]
 pub(crate) struct ReplayHealth {
     last: HashMap<u32, f32>,
+    last_max: HashMap<u32, f32>,
     declared: HashSet<u32>,
 }
 
@@ -50,6 +51,7 @@ impl ReplayHealth {
                     if let Ok(spawn) = HeroSpawnBody::read_unpadded_or_padded(&message.body) {
                         self.declared.insert(spawn.actor);
                         self.last.remove(&spawn.actor);
+                        self.last_max.remove(&spawn.actor);
                     }
                     None
                 }
@@ -57,12 +59,27 @@ impl ReplayHealth {
                     if let Ok((end, _)) = DestroyEntityBody::read_with_padding(&message.body) {
                         self.declared.remove(&end.actor);
                         self.last.remove(&end.actor);
+                        self.last_max.remove(&end.actor);
                     }
                     None
                 }
-                Some(Opcode::ActorRespawn) => ActorRespawnBody::read_with_padding(&message.body)
-                    .ok()
-                    .map(|(m, _)| m.actor),
+                Some(Opcode::ActorRespawn) => {
+                    let actor = ActorRespawnBody::read_with_padding(&message.body)
+                        .ok()
+                        .map(|(m, _)| m.actor);
+                    if let Some(id) = actor {
+                        self.last_max.remove(&id);
+                    }
+                    actor
+                }
+                Some(Opcode::ModifyActorAttribute) => {
+                    if let Some(row) = AttributeChange::read(message)
+                        && row.index == u8::from(NativeItemStat::Health)
+                    {
+                        self.last_max.remove(&row.actor);
+                    }
+                    None
+                }
                 Some(Opcode::ModifyActorResource) => ResourceChange::read(message)
                     .filter(|m| m.resource() == ActorResource::Hp)
                     .map(|m| m.actor),
@@ -89,17 +106,41 @@ impl ReplayHealth {
                 || scene.knows(hero.id)
                 || (hero.id == viewer.id && room.hero_slot(&hero).is_some());
             if declared && (visible || witnessed_death) {
-                self.update(actor, hero.hp().max(0.0), checkpoint, batch);
+                self.update(actor, hero.hp().max(0.0), hero.max_hp(), checkpoint, batch);
             } else {
                 // No hidden HP updates. Reappearance gets a fresh value even
                 // if its HP happens to equal the last visible value.
                 self.last.remove(&actor);
+                self.last_max.remove(&actor);
             }
         }
     }
 
-    fn update(&mut self, actor: u32, hp: f32, checkpoint: bool, out: &mut Batch) {
-        if self.last.insert(actor, hp) != Some(hp) || checkpoint {
+    fn update(&mut self, actor: u32, hp: f32, max_hp: f32, checkpoint: bool, out: &mut Batch) {
+        let refresh_max = self.last_max.insert(actor, max_hp) != Some(max_hp) || checkpoint;
+        if refresh_max {
+            // HeroSpawnBody stores a base, flat bonus and percentage. Our full
+            // hero snapshot puts the effective World maximum into the base.
+            // Clear both stale item layers before setting current HP, which
+            // the client clamps to its local maximum.
+            const BASE: u8 = 0;
+            const FLAT_BONUS: u8 = 1;
+            const PERCENT_BONUS: u8 = 2;
+            for (layer, value) in [(FLAT_BONUS, 0.0), (PERCENT_BONUS, 0.0), (BASE, max_hp)] {
+                out.push(
+                    AttributeChange {
+                        actor,
+                        source: u32::MAX,
+                        value,
+                        index: u8::from(NativeItemStat::Health),
+                        layer,
+                        set_mode: 1,
+                    }
+                    .message(),
+                );
+            }
+        }
+        if self.last.insert(actor, hp) != Some(hp) || refresh_max {
             out.push(
                 ResourceChange {
                     actor,
@@ -177,13 +218,13 @@ mod tests {
         let mut health = ReplayHealth::default();
         let mut batch = Vec::new();
         for hp in [1800.0, 1257.5, 1257.5, 1500.0, 0.0, 1800.0] {
-            health.update(1500, hp, false, &mut batch);
+            health.update(1500, hp, 1800.0, false, &mut batch);
         }
-        health.update(1500, 1800.0, true, &mut batch);
+        health.update(1500, 1800.0, 1800.0, true, &mut batch);
         let values: Vec<_> = batch
             .iter()
-            .map(|message| {
-                let row = ResourceChange::read(message).unwrap();
+            .filter_map(ResourceChange::read)
+            .map(|row| {
                 assert_eq!(
                     (row.actor, row.resource(), row.set_mode),
                     (1500, ActorResource::Hp, 1)
@@ -192,5 +233,25 @@ mod tests {
             })
             .collect();
         assert_eq!(values, [1800.0, 1257.5, 1500.0, 0.0, 1800.0, 1800.0]);
+    }
+
+    #[test]
+    fn changing_the_maximum_resends_current_hp_after_setting_the_new_cap() {
+        let mut health = ReplayHealth::default();
+        let mut batch = Vec::new();
+        health.update(1501, 2000.0, 2437.0, false, &mut batch);
+        batch.clear();
+        health.update(1501, 2000.0, 4237.0, false, &mut batch);
+        let layers: Vec<_> = batch
+            .iter()
+            .filter_map(AttributeChange::read)
+            .map(|row| (row.index, row.layer, row.set_mode, row.value))
+            .collect();
+        assert_eq!(layers, [(0, 1, 1, 0.0), (0, 2, 1, 0.0), (0, 0, 1, 4237.0)]);
+        let current = ResourceChange::read(batch.last().unwrap()).unwrap();
+        assert_eq!(
+            (current.actor, current.value, current.resource()),
+            (1501, 2000.0, ActorResource::Hp)
+        );
     }
 }
