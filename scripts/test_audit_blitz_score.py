@@ -79,7 +79,8 @@ class BlitzScoreTests(unittest.TestCase):
 
     def test_terminal_time_and_score_and_known_cause_are_independent_checks(self):
         reference = {"end_match": {"winner": 1, "seconds": 200, "observed_score": [8, 5], "wire_reason": 3}}
-        correct = {"wire_equivalent_winner": 1, "seconds": 200, "score": [8, 5], "reason": "timer"}
+        correct = {"wire_equivalent_winner": 1, "seconds": 200, "score": [8, 5],
+                   "reason": "timer", "phase": "end_match_frame"}
         self.assertEqual(terminal_comparison(reference, {"end_match": correct}, 0.05)["failures"], [])
         mutations = (("seconds", 80, "terminal_time"), ("score", [8, 4], "terminal_score"),
                      ("reason", "surrender", "terminal_cause"))
@@ -91,6 +92,39 @@ class BlitzScoreTests(unittest.TestCase):
         summary = terminal_comparison(reference, {"end_match": correct}, 0.05)
         self.assertIn("terminal_cause_uncovered", summary["failures"])
         self.assertEqual(summary["reason_comparison"]["status"], "uncovered")
+
+    def test_gameplay_verdict_only_compares_against_source_bounds(self):
+        reference = {
+            "end_match": {"sequence": 30, "winner": 1, "seconds": 200,
+                          "observed_score": [8, 5], "wire_reason": 3},
+            "score_updates": [
+                {"sequence": 10, "seconds": 197, "points": 1},
+                {"sequence": 15, "seconds": 198.1, "points": 1, "checkpoint": True},
+            ],
+            "visible_end_markers": [
+                {"sequence": 20, "seconds": 198.2, "marker": "crystal_shattered"},
+                {"sequence": 25, "seconds": 199.9, "marker": "post_match_stats"},
+            ],
+        }
+        actual = {"phase": "gameplay_verdict", "seconds": 198, "score": [8, 5],
+                  "wire_equivalent_winner": 1, "reason": "timer"}
+        audit = terminal_comparison(reference, {"end_match": actual}, 0.05)
+        self.assertEqual(audit["delta_seconds"], -2)
+        self.assertEqual(audit["failures"], ["terminal_time_uncovered"])
+        self.assertEqual(audit["timing_comparison"]["status"], "inside_bounds_exact_time_unverified")
+        self.assertEqual(audit["timing_comparison"]["last_score_sequence"], 10)
+        for seconds in (196.99, 198.21):
+            compared = terminal_comparison(reference, {"end_match": {**actual, "seconds": seconds}}, 0.05)
+            self.assertEqual(compared["failures"], ["terminal_time_outside_bounds"])
+        reference["visible_end_markers"] = []
+        uncovered = terminal_comparison(reference, {"end_match": actual}, 0.05)
+        self.assertEqual(uncovered["timing_comparison"]["status"], "uncovered")
+        self.assertEqual(uncovered["failures"], ["terminal_time_uncovered"])
+        reference["visible_end_markers"] = [{"sequence": 5, "seconds": 196.0,
+                                             "marker": "crystal_shattered"}]
+        conflicting = terminal_comparison(reference, {"end_match": actual}, 0.05)
+        self.assertEqual(conflicting["timing_comparison"]["status"], "conflicting_bounds")
+        self.assertEqual(conflicting["failures"], ["terminal_time_uncovered"])
 
     def test_first_transition_keeps_cause_separate_from_timing(self):
         expected = {"seconds": 40, "score": [0, 1], "cause": "hero_kill"}

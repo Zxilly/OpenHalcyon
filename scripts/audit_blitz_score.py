@@ -223,7 +223,7 @@ def native_scoreboard(rows):
                 raise ValueError("invalid or repeated EndMatch")
             winner, reason = struct.unpack(">IB", prefix)
             end_chunk = row["chunk"]
-            end = {"sequence": sequence, "seconds": time, "recording_seconds": row["seconds"],
+            end = {"phase": "end_match_frame", "sequence": sequence, "seconds": time, "recording_seconds": row["seconds"],
                    "winner": winner if winner in (1, 2) else None,
                    "wire_winner_word": winner, "wire_reason": reason,
                    "wire_reason_name": KNOWN_END_REASON_CODES.get(reason),
@@ -338,7 +338,8 @@ def local_scoreboard(rows, reference):
     if end:
         if end["score"] != score:
             raise ValueError("local End does not reconcile with the objective ledger")
-        end = {**end, "seconds": end["tick"] / 20, "wire_equivalent_winner": world_team(end["winner"])}
+        end = {**end, "phase": "gameplay_verdict", "seconds": end["tick"] / 20,
+               "wire_equivalent_winner": world_team(end["winner"])}
     lane_births.sort(key=lambda row: (row["tick"], row["ordinal"]))
     return {"score_updates": transitions, "deaths": deaths, "end_match": end, "last_score": score,
             "opening_lane_births": opening_lane_births(lane_births), "source_window": source_window}
@@ -399,6 +400,30 @@ def attribution_difference(reference, candidate, tolerance):
     return None
 
 
+def gameplay_terminal_bounds(reference, expected, actual):
+    last_score = max((score for score in reference.get("score_updates", [])
+                      if not score.get("checkpoint") and score.get("points") in POINT_FLYOUTS.values()
+                      and score["sequence"] < expected["sequence"]),
+                     default=None, key=lambda row: row["sequence"])
+    first_presentation = min((marker for marker in reference.get("visible_end_markers", [])
+                              if marker["sequence"] < expected["sequence"]),
+                             default=None, key=lambda row: row["sequence"])
+    lower = None if last_score is None else last_score["seconds"]
+    upper = None if first_presentation is None else first_presentation["seconds"]
+    status = "uncovered"
+    if lower is not None and upper is not None and lower > upper:
+        status = "conflicting_bounds"
+    elif lower is not None and actual["seconds"] < lower or upper is not None and actual["seconds"] > upper:
+        status = "outside_bounds"
+    elif lower is not None and upper is not None:
+        status = "inside_bounds_exact_time_unverified"
+    return {"status": status, "basis": "cross_phase_bounds",
+            "time_provenance": "observed_publication_times_relative_to_start_match",
+            "lower_bound_seconds": lower, "upper_bound_seconds": upper,
+            "last_score_sequence": None if last_score is None else last_score["sequence"],
+            "first_presentation": first_presentation}
+
+
 def terminal_comparison(reference, candidate, tolerance):
     expected, actual = reference["end_match"], candidate["end_match"]
     fields = {"tolerance_seconds": tolerance, "reference_visible_markers": reference.get("visible_end_markers", [])}
@@ -411,8 +436,17 @@ def terminal_comparison(reference, candidate, tolerance):
     winner_equal = expected["winner"] is not None and expected["winner"] == actual["wire_equivalent_winner"]
     score_known = None not in expected["observed_score"]
     score_equal = score_known and expected["observed_score"] == actual["score"]
-    if abs(delta) > tolerance:
-        failures.append("terminal_time")
+    if actual.get("phase") == "end_match_frame":
+        timing = {"status": "different" if abs(delta) > tolerance else "matched",
+                  "basis": "same_phase_end_match", "applicable_tolerance_seconds": tolerance}
+        if timing["status"] == "different":
+            failures.append("terminal_time")
+    else:
+        timing = gameplay_terminal_bounds(reference, expected, actual)
+        # A bound can exclude a gameplay verdict. Inside it, the original
+        # verdict tick remains unobserved and cannot pass a timing assertion.
+        failures.append("terminal_time_outside_bounds" if timing["status"] == "outside_bounds"
+                        else "terminal_time_uncovered")
     if not winner_equal:
         failures.append("terminal_winner")
     if not score_equal:
@@ -431,7 +465,8 @@ def terminal_comparison(reference, candidate, tolerance):
         failures.append("terminal_cause")
     else:
         reason_status = "compatible"
-    return {**fields, "covered": True, "delta_seconds": delta, "winner_equal": winner_equal,
+    return {**fields, "covered": True, "delta_seconds": delta, "timing_comparison": timing,
+            "winner_equal": winner_equal,
             "score_equal": score_equal, "reason_comparison": {"status": reason_status,
                 "native_wire_reason": expected["wire_reason"], "local_cause": actual.get("reason"),
                 "native_independently_reported_causes": sorted(expected_causes) if expected_causes else None},
