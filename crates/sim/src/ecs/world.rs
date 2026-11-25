@@ -2565,6 +2565,57 @@ mod tests {
     }
 
     #[test]
+    fn alpha_attack_windup_survives_repeat_and_cancels_on_move() {
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(3, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 0, 1, 1]).unwrap();
+        world.select_hero(0, "Alpha", data).unwrap();
+        world.use_blitz().unwrap();
+        for _ in 0..crate::maps::blitz::BLITZ_PREP_TICKS {
+            world.step();
+        }
+        world.entities.set_position(0, Position { x: 0., y: 0. });
+        world.entities.set_position(1, Position { x: 0.5, y: 0. });
+        let target = world.entities[1].id;
+        let attack = Command::Attack(target);
+        let released = |events: Vec<Event>| {
+            events.iter().any(|event| {
+                matches!(event, Event::Combat(CombatEvent::Attack { source: 1, target: actual }) if *actual == target)
+            })
+        };
+        world.command(1, attack).unwrap();
+        assert!(!released(world.step()));
+        let original_release = world.entities.combat_clock(0).winding.unwrap().0;
+        world.command(1, attack).unwrap();
+        assert_eq!(
+            world.entities.combat_clock(0).winding,
+            Some((original_release, target))
+        );
+        world
+            .command(1, Command::MoveTo(Position { x: -0.25, y: 0. }))
+            .unwrap();
+        assert!(world.entities.combat_clock(0).winding.is_none());
+        assert!(!released(world.step()));
+
+        let first_release = world.tick + 1 + BASIC_ATTACK_WINDUP_TICKS;
+        let mut releases = Vec::new();
+        let mut second_release = None;
+        for _ in 0..(3 * TICK_HZ) {
+            world.command(1, attack).unwrap();
+            if released(world.step()) {
+                releases.push(world.tick);
+                second_release.get_or_insert(
+                    world.entities.combat_clock(0).next_attack + BASIC_ATTACK_WINDUP_TICKS,
+                );
+            }
+        }
+        assert!(releases.len() >= 2);
+        assert_eq!(releases[0], first_release);
+        assert_eq!(Some(releases[1]), second_release);
+    }
+
+    #[test]
     fn crystal_basic_attacks_scale_with_level_and_item_power() {
         let data = halcyon_data::GameData::builtin();
         for (hero, min_damage, max_damage, cp_ratio) in [
