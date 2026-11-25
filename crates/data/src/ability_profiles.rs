@@ -1773,7 +1773,7 @@ static PROFILES: [HeroAbilityProfile; 61] = [
         SlotWireSpec::new("Ability__Alpha__B", [5.0, 4.5, 4.0, 3.5, 3.0]).motion(
             MotionKind::Dash,
             5.0,
-            22.0,
+            16.0,
             0.0,
         ),
         SlotWireSpec::new("Ability__Alpha__C", cd3(85.0, 75.0, 65.0))
@@ -2144,6 +2144,20 @@ mod tests {
     use crate::all_hero_ability_slots;
     use crate::pfx_effects::{lookup_pfx_by_hash, pfx_hash};
     use std::collections::BTreeSet;
+
+    #[test]
+    fn alpha_core_charge_uses_the_native_dash_speed() {
+        let profile = hero_ability_profile_by_template(EntityTemplate::Alpha).unwrap();
+        let motion = profile.slot(AbilitySlot::B, 0).motion.unwrap();
+        // Native Blitz replays e9f74687 (#3894) and 2df0cbcd (#6541)
+        // both carry 0x41800000 as the 0x0403 dash speed.
+        assert_eq!(motion.kind, MotionKind::Dash);
+        assert_eq!(motion.speed.to_bits(), 0x4180_0000);
+        assert_eq!(
+            GameData::builtin().ability_ranks("Alpha", "Ability__Alpha__B", "Dash Speed"),
+            Some([motion.speed; 5].as_slice()),
+        );
+    }
 
     #[test]
     fn covers_all_61_heroes_and_matches_cff0_slot_ids() {

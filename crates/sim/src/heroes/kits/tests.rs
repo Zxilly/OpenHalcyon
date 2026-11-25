@@ -4113,6 +4113,144 @@ mod directed_b_slots {
     }
 
     #[test]
+    fn alpha_core_charge_has_one_primary_weapon_hit_and_separate_crystal_damage() {
+        let base = alpha_core_charge_hit_amounts(0., false);
+        let increased_weapon = alpha_core_charge_hit_amounts(80., false);
+        assert!(base[0] < increased_weapon[0]);
+        assert_eq!(base[1..], increased_weapon[1..]);
+        let one_stack = alpha_core_charge_hit_amounts(0., true);
+        for (before, after) in base.into_iter().zip(one_stack) {
+            assert!((before * 1.15 - after).abs() < 0.001);
+        }
+    }
+
+    fn alpha_core_charge_hit_amounts(extra_weapon: f32, stack: bool) -> Vec<f32> {
+        let (mut world, alpha, target_idx, target) = setup("Alpha");
+        world.entities[0].stats.weapon += extra_weapon;
+        for _ in 0..4 {
+            world
+                .command(alpha, Command::Learn(AbilitySlot::B))
+                .unwrap();
+        }
+        world
+            .entities
+            .set_hp(target_idx, world.entities.max_hp(target_idx));
+        let mut bystanders = world
+            .entities
+            .iter()
+            .enumerate()
+            .filter(|(index, actor)| {
+                *index != target_idx
+                    && actor.kind == Kind::Hero
+                    && actor.team != world.entities[0].team
+            })
+            .map(|(index, actor)| (index, actor.id));
+        let (near_idx, near) = bystanders.next().unwrap();
+        let (far_idx, far) = bystanders.next().unwrap();
+        let center = world.entities.position(target_idx);
+        world.entities.set_position(
+            near_idx,
+            Position {
+                x: center.x + 2.389,
+                y: center.y,
+            },
+        );
+        world.entities.set_position(
+            far_idx,
+            Position {
+                x: center.x + 12.,
+                y: center.y,
+            },
+        );
+        if stack {
+            cast_b(&mut world, alpha, CastTarget::Entity(target));
+            step_ticks(&mut world, 65);
+        }
+        let ordinary_damage = crate::items::shop::mitigated(
+            world.entities[0].stats.weapon,
+            world.entities[target_idx].stats.armor,
+            world.entities[0].item_stats.armor_pierce,
+        );
+        let events = cast_b(&mut world, alpha, CastTarget::Entity(target));
+        let hits: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Combat(CombatEvent::Damage {
+                    source,
+                    target: victim,
+                    amount,
+                    presentation: Some(presentation),
+                    ..
+                }) if *source == alpha && [target, near, far].contains(victim) => {
+                    Some(((*victim, presentation.school), *amount))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            hits.iter().map(|hit| hit.0).collect::<Vec<_>>(),
+            [
+                (target, crate::DamageSchool::Weapon),
+                (target, crate::DamageSchool::Crystal),
+                (near, crate::DamageSchool::Crystal)
+            ]
+        );
+        assert!(!events.iter().any(|event| matches!(
+            event,
+            Event::Combat(CombatEvent::Attack { source, .. }) if *source == alpha
+        )));
+        let expected_weapon = ordinary_damage * 1.1 * if stack { 1.15 } else { 1. };
+        assert!((hits[0].1 - expected_weapon).abs() < 0.001);
+        hits.into_iter().map(|hit| hit.1).collect()
+    }
+
+    #[test]
+    fn alpha_basic_refreshes_core_overload_and_only_lane_minions_reduce_healing() {
+        use crate::heroes::engine::marks;
+
+        let mut healing = Vec::new();
+        for kind in [Kind::Hero, Kind::Neutral, Kind::Minion] {
+            let (mut world, alpha, target_idx, target) = setup("Alpha");
+            let source = world.index(alpha).unwrap();
+            world.entities[target_idx].kind = kind;
+            cast_b(&mut world, alpha, CastTarget::Entity(target));
+            let initial = world.entities.hero_kit(source).unwrap().marks[&marks::CORE_OVERLOAD];
+            world
+                .entities
+                .set_hp(source, world.entities.max_hp(source) * 0.5);
+            world.command(alpha, Command::Attack(target)).unwrap();
+            let events = step_ticks(&mut world, 8);
+            assert!(
+                events.iter().any(|event| matches!(
+                    event,
+                    Event::Combat(CombatEvent::Attack { source, target: victim })
+                        if *source == alpha && *victim == target
+                )),
+                "{kind:?}"
+            );
+            let amount = events
+                .iter()
+                .find_map(|event| match event {
+                    Event::Combat(CombatEvent::Heal {
+                        source,
+                        target,
+                        amount,
+                        ..
+                    }) if *source == alpha && *target == alpha => Some(*amount),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("Alpha did not heal on hit against {kind:?}"));
+            assert!(amount > 0.0);
+            healing.push(amount);
+            let refreshed = world.entities.hero_kit(source).unwrap().marks[&marks::CORE_OVERLOAD];
+            assert_eq!(refreshed.stacks, initial.stacks);
+            assert!(refreshed.until > initial.until);
+        }
+        assert!((healing[0] - healing[1]).abs() < 0.001);
+        assert!((healing[0] * 0.25 - healing[2]).abs() < 0.001);
+    }
+
+    #[test]
     fn kensei_b_hits_and_grants_fortification_and_stance() {
         let (mut world, actor, enemy_index, enemy) = setup("Kensei");
         let aim = world.entities.position(enemy_index);

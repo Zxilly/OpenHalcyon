@@ -258,11 +258,21 @@ fn alpha_on_basic_attack(
                 0.0,
             ),
         );
-        let mult = if ctx.room.entities[target_idx].kind == Kind::Hero {
-            1.0
+        let mult = if ctx.room.entities[target_idx].kind == Kind::Minion {
+            ctx.eval_var(
+                "Ability__Alpha__B",
+                r,
+                ValueSpec::var("Minion Heal Reduction", [0.25; 5]),
+            )
         } else {
-            0.25
+            1.0
         };
+        let duration = ctx.eval_var(
+            "Ability__Alpha__B",
+            r,
+            ValueSpec::var("Stacks Duration", [8.0; 5]),
+        );
+        ctx.add_mark(ctx.caster, marks::CORE_OVERLOAD, 0, 4, duration);
         ctx.heal_unit(ctx.caster, heal_per * f32::from(stacks) * mult);
         let cdr = if r >= 5 { 1.2 } else { 1.0 };
         ctx.reduce_slot_cd(AbilitySlot::B, cdr);
@@ -320,6 +330,9 @@ fn alpha_b_cast(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
+    // Two native camp captures independently show splash at a 2.389 m target distance.
+    // The full radius is unknown; this bound covers that observed placement.
+    const WITNESSED_SPLASH_RADIUS: f32 = 2.4;
     let stacks = ctx.mark_stacks(ctx.caster, marks::CORE_OVERLOAD);
     let hp_cost_pct = 0.02 + 0.02 * f32::from(stacks);
     let cur_hp = ctx.room.entities.hp(ctx.caster);
@@ -332,18 +345,22 @@ fn alpha_b_cast(
         let base_dmg = ctx.dmg(
             "Ability__Alpha__B",
             rank,
-            0,
+            1,
             [20.0, 35.0, 50.0, 65.0, 80.0],
-            (1.0, 1.1, 0.0),
+            (1.0, 0.0, 0.0),
         );
         let stack_mult = 1.0 + f32::from(stacks) * if rank >= 5 { 0.15 } else { 0.11 };
-        ctx.deal_damage(
-            j,
-            base_dmg * stack_mult * ctx.talent_dmg_mult(AbilitySlot::B),
-            DamageSchool::Crystal,
-            0.0,
-            true,
-        );
+        let crystal = base_dmg * stack_mult * ctx.talent_dmg_mult(AbilitySlot::B);
+        // The primary strike uses the weapon coefficient from the first native
+        // damage block. The second block supplies the independent crystal term.
+        let weapon = 1.1 * ctx.eval_inputs().wp * stack_mult;
+        ctx.deal_damage(j, weapon, DamageSchool::Weapon, 0.0, true);
+        ctx.deal_damage(j, crystal, DamageSchool::Crystal, 0.0, false);
+        for nearby in ctx.enemies_in_radius(goal, WITNESSED_SPLASH_RADIUS, false) {
+            if nearby != j {
+                ctx.deal_damage(nearby, crystal, DamageSchool::Crystal, 0.0, false);
+            }
+        }
     }
     let new_stacks = ctx.add_mark(ctx.caster, marks::CORE_OVERLOAD, 1, 4, 8.0);
     if ctx.talent_special() == TalentSpecial::None && ctx.has_talent("Talent_Alpha_CoreOverclock") {
