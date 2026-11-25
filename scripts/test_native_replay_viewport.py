@@ -54,6 +54,19 @@ class DraftResumeTests(unittest.TestCase):
 
 @unittest.skipUnless(importlib.util.find_spec("msvcrt"), "requires Windows controller")
 class PickerSelectionTests(unittest.TestCase):
+    def test_intentional_cold_transition_requires_new_and_observed_pid(self):
+        from native_replay_runner import fresh_session_pid
+
+        restart = dict(intentional_restart=True, previous_pid="20018", pid="29362")
+        self.assertEqual(fresh_session_pid(restart, {"pid": "29362"}), "29362")
+        self.assertEqual(fresh_session_pid(dict(restart, pid=None), {"pid": "29362"}), "29362")
+        for bad in (dict(restart, intentional_restart=False), dict(restart, pid="20018"),
+                    dict(restart, previous_pid="29362")):
+            with self.assertRaisesRegex(ValueError, "fresh game session not verified"):
+                fresh_session_pid(bad, {"pid": "29362"})
+        with self.assertRaisesRegex(ValueError, "fresh game session not verified"):
+            fresh_session_pid(restart, {"pid": None})
+
     def test_file_selection_requires_enabled_documents_row_and_exact_name(self):
         from native_replay_runner import document_row_click, staging_confirmation
         directory = ET.fromstring(

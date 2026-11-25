@@ -67,6 +67,17 @@ def staging_confirmation(root, chunks):
     return False
 
 
+def fresh_session_pid(restart, status):
+    before = str(restart.get("previous_pid") or "")
+    launched = str(restart.get("pid") or "")
+    observed = str(status.get("pid") or "")
+    if (restart.get("intentional_restart") is not True or (before and not before.isdecimal())
+            or not observed.isdecimal() or observed == "0" or observed == before
+            or (launched and launched != observed)):
+        raise ValueError("fresh game session not verified")
+    return observed
+
+
 def draft_resume_carrier(previous, room, digest, active, mounted_room):
     error = previous.get("error", "")
     draft_rejected = error.startswith("unexpected screen draft difference ") or error == "draft Start Game text not recognized"
@@ -251,13 +262,31 @@ def main(jobpath, resume_draft=None):
                         target = document_row_click(window, filename)
                         if not target or selection == 1:
                             raise RuntimeError("staging not confirmed")
-                    screenshot('staged')
-                    request('launch-game'); time.sleep(5)
-                    status=request('game-status'); pid=status['pid']
+                    screenshot("staged")
+                    if any(state not in ("finished", "aborted") for _, state in dbrows()):
+                        raise RuntimeError("host became occupied before the intentional game restart")
+                    restart = request("fresh-game-session")
+                    result["intentional_session_restart"] = {
+                        "requested_at": restart.get("time"),
+                        "previous_pid": restart.get("previous_pid"),
+                        "launched_pid": restart.get("pid"),
+                        "confirmed": restart.get("intentional_restart") is True,
+                    }
+                    status = request("game-status")
+                    pid = fresh_session_pid(restart, status)
                     expected_pid = pid
-                    if not pid: raise RuntimeError('game process absent')
-                    old_exits={(x['pid'],x['time']) for x in status['exit_info']}
-                    offset = require_screen('home','ui-linear-home.png',(1730,860,2208,1029),25)
+                    result["intentional_session_restart"]["observed_pid"] = int(pid)
+                    old_exits = {(x["pid"], x["time"]) for x in status["exit_info"]}
+                    for attempt in range(6):
+                        try:
+                            offset = require_screen("home", "ui-linear-home.png", (1730, 860, 2208, 1029), 25)
+                            break
+                        except RuntimeError:
+                            if attempt == 5:
+                                raise
+                            time.sleep(1)
+                    if str(request("game-status").get("pid") or "") != pid:
+                        raise RuntimeError("fresh game session changed before opening the lobby")
                     tap_native(1940, 944, offset); time.sleep(2)
                     offset = require_screen('modes','ui-qa-mode.png',(1612,607,2052,960),20)
                     tap_native(1840, 750, offset); time.sleep(2)

@@ -329,6 +329,13 @@ campaign output root to pause at the next job boundary. A pause preserves
 the current capture and never interrupts a native match or replay. Clear the
 request before restarting from the same output root.
 
+After each newly staged archive, the adapter starts a fresh game process while
+the match database is idle. A package-scoped stop and normal launcher start
+is intentional and happens before the game opens a carrier room. The job
+keeps the original and observed PIDs in `intentional_session_restart`. The
+new PID must remain stable from the real lobby through playback and restoration.
+This isolates each independent replay from the previous playback session.
+
 An older runner may stop on a visible Blitz draft because its Start Game button
 pulses. The current runner checks the button text, checkmark and border at the
 observed screen inset. If that specific older draft check failed and the same
