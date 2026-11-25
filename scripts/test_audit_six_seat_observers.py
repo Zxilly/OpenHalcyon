@@ -60,5 +60,42 @@ class SixSeatObserversTests(unittest.TestCase):
         self.assertEqual(report["visibility_projection"]["hidden_enemy_move_leaks"], [4])
 
 
+class PublicCeObserversTests(unittest.TestCase):
+    def inspect(self, *, owner=ACTOR, include_final=True, leak_open=False, foreign=False):
+        original, inputs = positive_fixture()
+        prelude = [Frame(0, opcode, b"") for opcode in (
+            Opcode.SCENE_SETTINGS, Opcode.SCENE_READY_CONFIRM, Opcode.SCENE_LOADED_DISMISS)]
+        prelude.extend(frame(0, Opcode.CONFIRM_SCENE_OWNER, ">IB", actor, 1) for actor in ROSTER)
+        board = bytearray(158)
+        struct.pack_into(">f3I", board, 0, 35, 1501, 1503, 1505 if not foreign else 9999)
+        board[68:71] = bytes([1, 1, 1])
+        board[148:151] = bytes([2, 2, 3])
+        open_board = bytearray(board)
+        struct.pack_into(">II", open_board, 8, 0xFFFFFFFF, 0xFFFFFFFF)
+        open_board[68:71] = bytes([1, 0, 0])
+        open_board[149] = 1
+        gameplay = list(original[1:-2])
+        if include_final:
+            gameplay.append(Frame(0, Opcode.TEAM_SURRENDER_BOARD, bytes(board)))
+        if leak_open:
+            gameplay.insert(-1, Frame(0, Opcode.TEAM_SURRENDER_BOARD, bytes(open_board)))
+        frames = [Frame(seq, f.opcode, f.body)
+                  for seq, f in enumerate([*prelude, *gameplay, *original[-2:]])]
+        return inspect_seat(SEAT, frames, inputs, ROSTER, 1, finish_reason="unanimous_surrender",
+                            enemy_moves={}, start_marker="single_control_ready", profile="public_ce",
+                            native_owner_requests=[owner])
+
+    def test_public_broadcast_roster_still_requires_matching_own_request(self):
+        self.assertEqual(self.inspect()["status"], "passed")
+        bad = self.inspect(owner=1501)
+        self.assertEqual(bad["status"], "failed")
+        self.assertTrue(any("outgoing scene owner" in reason for reason in bad["failures"]))
+
+    def test_public_final_only_and_exact_voters(self):
+        for options in ({"include_final": False}, {"leak_open": True}, {"foreign": True}):
+            with self.subTest(options=options):
+                self.assertEqual(self.inspect(**options)["status"], "failed")
+
+
 if __name__ == "__main__":
     unittest.main()

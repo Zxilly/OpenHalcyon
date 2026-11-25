@@ -126,7 +126,8 @@ def read_up_timing(root, seat, inputs, plan):
 
 
 def inspect_seat(seat, frames, inputs, expected_roster, winning_wire_team, *, finish_reason, enemy_moves,
-                 plan=None, plan_actors=None, observer_expectations=None, start_marker="start_match"):
+                 plan=None, plan_actors=None, observer_expectations=None, start_marker="start_match",
+                 profile="local", native_owner_requests=None):
     actor = seat["actor"]
     destination = tuple(seat["destination"])
     start = tuple(seat["start"])
@@ -136,8 +137,13 @@ def inspect_seat(seat, frames, inputs, expected_roster, winning_wire_team, *, fi
         if not condition:
             failures.append(detail)
 
+    stock = profile == "public_ce"
     start_frames = select(frames, Opcode.START_MATCH)
-    ends = select(frames, Opcode.END_MATCH)
+    end_frames = select(frames, Opcode.END_MATCH)
+    draft_ends = [f for f in end_frames if f.unpack(">IB", (5, 6, 9)) == (0, 8)
+                  and start_frames and f.sequence < start_frames[0].sequence]
+    ends = [f for f in end_frames if f not in draft_ends]
+    ready_order = None
     if start_marker == "dual_channel_ready":
         ready = select(frames, Opcode.SCENE_READY_CONFIRM)
         dismiss = select(frames, Opcode.SCENE_LOADED_DISMISS)
@@ -148,7 +154,21 @@ def inspect_seat(seat, frames, inputs, expected_roster, winning_wire_team, *, fi
             check(settings[0].sequence < dismiss[-1].sequence < first,
                   "dual-channel readiness sequence is out of order")
     else:
-        check(start_marker == "start_match" and len(start_frames) == 1, "expected exactly one StartMatch")
+        check(start_marker in ("start_match", "single_control_ready") and len(start_frames) == 1,
+              "expected exactly one StartMatch")
+        if start_marker == "single_control_ready":
+            settings = select(frames, Opcode.SCENE_SETTINGS)
+            dismiss = select(frames, Opcode.SCENE_LOADED_DISMISS)
+            ready = select(frames, Opcode.SCENE_READY_CONFIRM)
+            complete = (bool(start_frames and settings and ready and dismiss)
+                        and settings[0].sequence < min(ready[0].sequence, dismiss[0].sequence)
+                        and dismiss[0].sequence < start_frames[0].sequence)
+            check(complete, "single-control scene readiness sequence missing or out of order")
+            if complete:
+                ready_order = ("ready_then_start" if ready[0].sequence < start_frames[0].sequence
+                               else "start_then_ready_echo")
+                if stock:
+                    check(ready_order == "ready_then_start", "public scene starts before readiness")
         first = start_frames[0].sequence if start_frames else math.inf
     check(len(ends) == 1, "expected exactly one EndMatch")
     last = ends[0].sequence if ends else -1
@@ -156,7 +176,15 @@ def inspect_seat(seat, frames, inputs, expected_roster, winning_wire_team, *, fi
 
     owner_frames = select(frames, Opcode.CONFIRM_SCENE_OWNER)
     owners = {frame.unpack(">IB", (5, 6))[0] for frame in owner_frames}
-    check(owners == {actor}, "scene owner is missing or belongs to another seat")
+    single_owner = owners == {actor} and len(owner_frames) == 1
+    full_owner_roster = owners == set(expected_roster) and len(owner_frames) == len(expected_roster)
+    if start_marker == "single_control_ready":
+        check(native_owner_requests == [actor], "outgoing scene owner is missing or belongs to another seat")
+        check(full_owner_roster or (not stock and single_owner),
+              "scene owner roster omits, duplicates or adds a player")
+    else:
+        check(not stock, "public CE evidence requires the native control stream")
+        check(single_owner, "scene owner is missing or belongs to another seat")
     hero_spawns = {}
     for frame in select(frames, Opcode.HERO_SPAWN):
         template, _, entity, team = frame.unpack(">IIII", (746, 750))
@@ -233,14 +261,22 @@ def inspect_seat(seat, frames, inputs, expected_roster, winning_wire_team, *, fi
             board_actors = frame.unpack(">f16I", (151, 155, 158))[1:4]
             votes = list(frame.body[68:71])
             team, phase, count = frame.body[148:151]
-            check(team == surrendering_team and count == 3 and set(board_actors) == voters,
-                  "team-private surrender board has wrong team or voter roster")
-            boards.append({"sequence": frame.sequence, "phase": phase, "votes": votes})
-        if on_surrendering_team:
-            check(any(row["phase"] == 2 and row["votes"] == [1, 1, 1] for row in boards),
-                  "surrendering observer did not receive the passed unanimous team board")
-        else:
-            check(not boards, "private surrender board leaked to the winning team")
+            if stock and phase != 2:
+                actors_match = all((who in voters if vote else who == UNUSED_STATS_ACTOR)
+                                   for who, vote in zip(board_actors, votes))
+                voted = [who for who, vote in zip(board_actors, votes) if vote]
+                actors_match = actors_match and len(set(voted)) == len(voted)
+            else:
+                actors_match = set(board_actors) == voters
+            check(team == surrendering_team and count == 3 and actors_match,
+                  "surrender board has wrong team or voter roster")
+            boards.append({"sequence": frame.sequence, "phase": phase, "votes": votes,
+                           "actors": list(board_actors)})
+        passed = [row for row in boards if row["phase"] == 2 and row["votes"] == [1, 1, 1]]
+        if on_surrendering_team or stock or start_marker == "single_control_ready":
+            check(len(passed) == 1, "observer did not receive exactly one passed unanimous team board")
+        if not on_surrendering_team:
+            check(all(row in passed for row in boards), "private surrender board leaked to the winning team")
 
     own_hp = own[5] if own else None
     maximum_hp = own[6] if own else None
@@ -260,6 +296,7 @@ def inspect_seat(seat, frames, inputs, expected_roster, winning_wire_team, *, fi
                   for entity, spawn in hero_spawns.items() if spawn[0] < first}
     hidden_covered = set()
     leaked_enemy_moves = []
+    unmatched_visibility_moves = []
     impacts, playbacks = [], []
     for frame in gameplay:
         if frame.opcode == Opcode.MODIFY_RESOURCE:
@@ -283,9 +320,13 @@ def inspect_seat(seat, frames, inputs, expected_roster, winning_wire_team, *, fi
         elif frame.opcode == Opcode.MOVE_TO:
             selector, x, z = frame.unpack(">Bff", (9, 14))
             enemy = enemy_moves.get(selector)
-            known_mask = visibility.get(enemy.get("actor"), {}).get("mask") if enemy else None
-            if enemy and known_mask in (None, 0) and math.dist((x, z), enemy["destination"]) <= POSITION_TOLERANCE:
-                leaked_enemy_moves.append(frame.sequence)
+            known_visibility = visibility.get(enemy.get("actor"), {}) if enemy else {}
+            if (enemy and known_visibility.get("mask") in (None, 0)
+                    and math.dist((x, z), enemy["destination"]) <= POSITION_TOLERANCE):
+                if stock and known_visibility.get("state") is None:
+                    unmatched_visibility_moves.append(frame.sequence)
+                else:
+                    leaked_enemy_moves.append(frame.sequence)
         elif frame.opcode == Opcode.PLAY_TARGET_ABILITY:
             source, target, selector = frame.unpack(">IIB", (9, 14))
             if source in expected_roster and target in expected_roster:
@@ -306,7 +347,8 @@ def inspect_seat(seat, frames, inputs, expected_roster, winning_wire_team, *, fi
                         own_hp = min(maximum_hp, max(0, before + value))
                         hp_impacts.append({"sequence": frame.sequence, "before": before, "after": own_hp})
         hidden_covered.update(enemy["actor"] for enemy in enemy_moves.values()
-                              if visibility.get(enemy.get("actor"), {}).get("mask") in (None, 0))
+                              if visibility.get(enemy["actor"], {}).get("mask") == 0
+                              and (not stock or visibility[enemy["actor"]]["state"] is not None))
     check(not leaked_enemy_moves, "fixed move from a hidden opposing spawn leaked to this observer")
 
     action_reports = []
@@ -333,12 +375,12 @@ def inspect_seat(seat, frames, inputs, expected_roster, winning_wire_team, *, fi
             if kind == "cast_target":
                 if (source_plan["hero"], action["selector"]) != ("Ringo", 0):
                     raise ValueError("no independent impact predicate for this fixed-plan skill")
-                hits = [row for row in same_pair if row["type"] == CRYSTAL_IMPACT and any(
-                    abs(row["capture_ms"] - play["capture_ms"]) <= CAST_IMPACT_TIME_NEIGHBORHOOD_MS
+                hits = [row for row in same_pair if (row["presentation"] == 8 if stock else row["type"] == CRYSTAL_IMPACT) and any(
+                    abs(row["capture_ms"] - play["capture_ms"]) <= (350 if stock else CAST_IMPACT_TIME_NEIGHBORHOOD_MS)
                     if row["capture_ms"] is not None and play["capture_ms"] is not None
                     else abs(row["sequence"] - play["sequence"]) <= CAST_IMPACT_NEIGHBORHOOD for play in released)]
             else:
-                hits = [row for row in same_pair if row["type"] == WEAPON_IMPACT
+                hits = [row for row in same_pair if (row["presentation"] == 5 if stock else row["type"] == WEAPON_IMPACT)
                         and released and row["sequence"] > released[0]["sequence"]]
             action_reports.append({"kind": kind, "source": source, "target": target,
                                    "playback_sequences": [row["sequence"] for row in released],
@@ -351,8 +393,10 @@ def inspect_seat(seat, frames, inputs, expected_roster, winning_wire_team, *, fi
         "seat": seat["seat"], "actor": actor, "status": "failed" if failures else "passed", "failures": failures,
         "frame_count": len(frames), "same_wire_seat_owner": sorted(owners), "spawn_slot": own[3] if own else None,
         "ready_marker": start_marker, "ready_sequence": first if math.isfinite(first) else None,
+        "ready_order": ready_order, "draft_only_end_sequences": [frame.sequence for frame in draft_ends],
         "move_destination_sequences": moves, "own_position_progress": closer,
         "visibility_projection": {"hero_masks": visibility, "hidden_enemy_move_leaks": leaked_enemy_moves,
+                                  "enemy_moves_without_bound_visibility_state": unmatched_visibility_moves,
                                   "enemies_observed_hidden": sorted(hidden_covered)},
         "combat_playbacks": playbacks, "hero_health_impact_inputs": impacts, "planned_action_coverage": action_reports,
         "own_hp_projection": {"initial": own[5] if own else None, "max_on_spawn": own[6] if own else None,
@@ -368,7 +412,7 @@ def inspect_seat(seat, frames, inputs, expected_roster, winning_wire_team, *, fi
     }
 
 
-def audit(receipt_path, plan_path=None):
+def audit(receipt_path, plan_path=None, profile="local"):
     root = receipt_path.resolve().parent
     receipt = json.loads(receipt_path.read_text(encoding="utf-8-sig"))
     seats = receipt["seats"]
@@ -419,10 +463,18 @@ def audit(receipt_path, plan_path=None):
         timed_commands = read_up_timing(root, seat, inputs, seat_plan)
         enemy_moves = {next(iter(slots[peer["actor"]])): peer for peer in seats
                        if expected_roster[peer["actor"]] != expected_roster[seat["actor"]]}
+        native_owner_requests = None
+        if receipt.get("start_marker") == "single_control_ready" and seat.get("game_up"):
+            native_outbound = json.loads(capture_path(root, seat["game_up"]).read_text(encoding="utf-8-sig"))
+            native_owner_requests = [
+                Frame(0, Opcode.CONFIRM_SCENE_OWNER, bytes.fromhex(row["body_hex"])).unpack(">IB", (5, 6))[0]
+                for row in native_outbound if row["opcode"] == Opcode.CONFIRM_SCENE_OWNER
+            ]
         report = inspect_seat(seat, frames, inputs, expected_roster, winner,
                               finish_reason=receipt["finish_reason"], enemy_moves=enemy_moves,
                               plan=seat_plan, plan_actors=actors,
                               observer_expectations=all_actions,
+                              profile=profile, native_owner_requests=native_owner_requests,
                               start_marker=receipt.get("start_marker", "dual_channel_ready" if "control_wire" in seat else "start_match"))
         report["wire_sha256"] = hashlib.sha256((root / seat["wire"]).read_bytes()).hexdigest()
         if timed_commands is not None:
@@ -431,7 +483,7 @@ def audit(receipt_path, plan_path=None):
                                                       for r in timed_commands]
         reports.append(report)
     return {"status": "passed" if all(r["status"] == "passed" for r in reports) else "failed",
-            "mode": receipt["mode"], "finish_tick": receipt["finish_tick"], "seats": reports,
+            "mode": receipt["mode"], "profile": profile, "finish_tick": receipt["finish_tick"], "seats": reports,
             "native_rendering": {"status": "uncovered", "reason": "capture includes wire but no native render frames"}}
 
 
@@ -439,10 +491,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("receipt", type=Path)
     parser.add_argument("--plan", type=Path)
+    parser.add_argument("--profile", choices=("local", "public_ce"), default="local")
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     try:
-        report = audit(args.receipt, args.plan)
+        report = audit(args.receipt, args.plan, args.profile)
     except (OSError, ValueError, KeyError, TypeError, struct.error) as error:
         report = {"status": "input_error", "error": str(error)}
     with args.output.open("x", encoding="utf-8") as output:

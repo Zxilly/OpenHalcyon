@@ -3,12 +3,12 @@
 The Cargo example opens a normal Standard Blitz Pure match with six separate identities. Each identity authenticates separately and opens the scene through the chosen transport contract. The client accepts either an existing matchmaking descriptor or an isolated loopback room.
 
 ```powershell
-cargo +1.100.0 run --locked -p halcyon-game --example six_seat_client -- --self-host --plan scripts/fixtures/six_seat_blitz_plan.json --output path/to/new-capture
+cargo +1.100.0 run --locked -p halcyon-game --example six_seat_client -- --self-host --transport native-control --plan scripts/fixtures/six_seat_blitz_plan.json --output path/to/new-capture
 cargo +1.100.0 run --locked -p halcyon-game --example six_seat_client -- --match path/to/match.json --transport native-control --plan scripts/fixtures/six_seat_blitz_plan.json --output path/to/new-capture
 python scripts/audit_six_seat_observers.py path/to/new-capture/receipt.json --plan scripts/fixtures/six_seat_blitz_plan.json --output path/to/new-audit.json
 ```
 
-In `--self-host` mode, OpenHalcyon reserves a loopback room and opens its dedicated data channel after the six draft locks. For a descriptor from a separate OpenHalcyon server, select `--transport openhalcyon-dual`. The `--match` default `native-control` keeps the six original draft sockets and waits for their native loading frames before issuing the paired scene request and owner confirmation. It uses the decoded draft countdown and observes all six roster locks. `--resume-draft` only continues the same native assignment if the roster confirms all six expected heroes already locked.
+In `--self-host` mode, OpenHalcyon reserves a loopback room. Select `--transport native-control` to use the same single-stream path as the public capture. The self-host default exercises the existing OpenHalcyon data-channel path after the six draft locks. For a descriptor from a separate OpenHalcyon server, select `--transport openhalcyon-dual`. The `--match` default `native-control` keeps the six original draft sockets and waits for their native loading frames before issuing the paired scene request and owner confirmation. It uses the decoded draft countdown and observes all six roster locks. `--resume-draft` only continues the same native assignment if the roster confirms all six expected heroes already locked.
 
 Use only rooms and accounts designated for the test. The match descriptor has version 1, mode `blitz_pvp_pure`, a `match_id` UUID, an `address` supplied by matchmaking, and six `seats` objects with a distinct `player_id` each. The bundled plan pins three seats per side with `team: 0` for west and `team: 1` for east. The client reads the server's native draft team and actor ID for each identity, then assigns the specified heroes and inputs by team and actor order. The world roster must confirm the same identity, actor, team, and hero. With team assignments omitted from all plan rows, the plan matches descriptor array order.
 
@@ -27,3 +27,27 @@ python scripts/compare_six_seat_captures.py --left left/receipt.json --left-audi
 ```
 
 The report includes the first observed sequence difference and the actual send offsets for both runs. Simultaneous script deadlines can still produce different socket order and receive times. Inspect the reported timing before attributing an ordering difference to gameplay. Missing score or timing evidence is listed explicitly. The comparison covers wire behavior. Native animation, pixel output and exact cross-server tick alignment require independent evidence.
+
+## Compare two completed six-seat captures
+
+Run the independent wire check with the matching protocol profile. Use
+`public_ce` for a stock CE recording and the default `local` for a self-hosted
+recording. Both profiles validate the scripted input, exact actor seat binding
+and the final result. Stock broadcasts a scene owner roster, so the stock check
+requires the correct outgoing owner declaration as well. Open surrender boards
+stay private. The final board in the verified native-control Blitz Pure flow
+reaches both teams.
+
+```powershell
+python scripts/audit_six_seat_observers.py public/receipt.json --profile public_ce --plan scripts/fixtures/six_seat_blitz_plan.json --output public-audit.json
+python scripts/audit_six_seat_observers.py local/receipt.json --plan scripts/fixtures/six_seat_blitz_plan.json --output local-audit.json
+python scripts/compare_public_blitz_capture.py --public public --local local --plan scripts/fixtures/six_seat_blitz_plan.json --output comparison.json
+```
+
+The comparison aligns observer streams by action plan seat and verifies the plan
+hash from both receipts. It retains native roster seats and actor IDs, packet
+sequence, host receive time, visible scores, and terminal evidence. The host
+clock does not measure server processing time. Damage in the same source/target
+window can include overlapping attacks. The wire check reports public opponent
+moves without an independently bound visibility state separately from a verified
+hidden movement disclosure. Native graphical output remains outside this capture.
