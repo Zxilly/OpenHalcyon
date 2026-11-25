@@ -962,7 +962,19 @@ impl Room<'_> {
                 .active_ability_spec(i, slot)
                 .is_some_and(|ab| ab.castable_during_movement);
             let tick = self.state.tick;
-            if !castable_during_move {
+            // Stock Standard Blitz Ringo continues an existing basic attack
+            // on Achilles Shot's target after the cast. The normal cast
+            // windup still suspends attacks and drops any pending windup.
+            let keeps_achilles_target = self.entities[i].type_id == EntityTemplate::Ringo.as_raw()
+                && slot == AbilitySlot::A
+                && matches!(
+                    (self.entities.order(i), target),
+                    (Command::Attack(ordered), CastTarget::Entity(aimed)) if ordered == aimed
+                )
+                && self.blitz_state().is_some_and(|blitz| {
+                    blitz.variant == crate::maps::blitz::BlitzVariant::Standard
+                });
+            if !castable_during_move && !keeps_achilles_target {
                 self.entities.set_order(i, Command::Stop);
             }
             self.entities.combat_clock_mut(i).winding = None;
@@ -2329,6 +2341,71 @@ mod tests {
         assert_eq!(w.command(actor, cast), Err("ability not ready"));
         w.tick = deadline;
         w.command(actor, cast).unwrap();
+    }
+
+    #[test]
+    fn standard_blitz_ringo_resumes_the_existing_basic_target_after_achilles() {
+        let data = GameData::builtin();
+        let mut world = World::from_data(3, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.enable_builtin_hero_kits();
+        world.select_hero(0, "Ringo", data).unwrap();
+        world.select_hero(1, "Gwen", data).unwrap();
+        world.use_blitz().unwrap();
+        world.install_map_data(data).unwrap();
+        for _ in 0..25 * TICK_HZ {
+            world.step();
+        }
+        world.entities.set_position(0, Position { x: -3., y: 4.5 });
+        world.entities.set_position(1, Position { x: 0., y: 4.5 });
+        world.step();
+        let source = world.entities[0].id;
+        let target = world.entities[1].id;
+        let is_basic = |event: &Event| {
+            matches!(event, Event::Combat(CombatEvent::Attack { source: actor, target: victim })
+                if (*actor, *victim) == (source, target))
+        };
+        world
+            .command(source, Command::Learn(AbilitySlot::A))
+            .unwrap();
+        world.command(source, Command::Attack(target)).unwrap();
+        assert!((0..TICK_HZ).any(|_| world.step().iter().any(is_basic)));
+
+        let cast_target = CastTarget::Entity(target);
+        world
+            .command(
+                source,
+                Command::Cast {
+                    slot: AbilitySlot::A,
+                    target: cast_target,
+                },
+            )
+            .unwrap();
+        let mut released = false;
+        let mut resumed = false;
+        for _ in 0..2 * TICK_HZ {
+            for event in world.step() {
+                if is_basic(&event) {
+                    assert!(
+                        released,
+                        "a new basic attack released during the cast windup"
+                    );
+                    resumed = true;
+                }
+                if matches!(event, Event::Combat(CombatEvent::Cast {
+                    source: actor, slot: AbilitySlot::A, target,
+                }) if actor == source && target == cast_target)
+                {
+                    released = true;
+                }
+            }
+        }
+        assert!(released);
+        assert!(
+            resumed,
+            "an accepted same-target attack must resume without another input"
+        );
     }
 
     #[test]
