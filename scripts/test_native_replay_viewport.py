@@ -61,8 +61,9 @@ class PickerSelectionTests(unittest.TestCase):
             'resource-id="com.google.android.documentsui:id/item_root" enabled="true" clickable="true" '
             'bounds="[0,90][2250,276]">'
             '<node package="com.google.android.documentsui" text="demo.zip" bounds="[198,116][1787,175]"/>'
-            '</node></hierarchy>')
-        self.assertEqual(document_row_click(directory, "demo.zip"), (900, 229))
+             '</node><node package="com.google.android.documentsui" resource-id="com.google.android.documentsui:id/collapsing_toolbar" '
+            'bounds="[0,90][2250,225]"/></hierarchy>')
+        self.assertEqual(document_row_click(directory, "demo.zip"), (900, 250))
         self.assertIsNone(document_row_click(directory, "other-demo.zip"))
         directory[0].set("enabled", "false")
         self.assertIsNone(document_row_click(directory, "demo.zip"))
@@ -76,7 +77,7 @@ class PickerSelectionTests(unittest.TestCase):
         from native_replay_runner import document_row_click, documents_open, staging_confirmation
 
         control = Path(os.environ["HALCYON_QA_VISUAL_FIXTURE_DIR"])
-        names = ("ui-job0af14c43523e.json", "ui-job4596bc3ed0f3.json")
+        names = ("ui-job0af14c43523e.json", "ui-job4596bc3ed0f3.json", "ui-staging-tree-75ff.json")
         if any(not (control / name).exists() for name in names):
             self.skipTest("missing exact 75ff SAF observations before and after the ignored tap")
         filename = "44948faf3024f72bcac1dd4071f9a8c9e9f4ee365e2a142e039ef216f3d55049.zip"
@@ -84,7 +85,7 @@ class PickerSelectionTests(unittest.TestCase):
             reply = json.loads((control / name).read_text(encoding="utf-8-sig"))
             directory = ET.fromstring(reply["ui"])
             self.assertTrue(documents_open(directory))
-            self.assertEqual(document_row_click(directory, filename), (900, 229))
+            self.assertEqual(document_row_click(directory, filename), (900, 250))
             self.assertFalse(staging_confirmation(directory, 13))
 
 

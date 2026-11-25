@@ -36,15 +36,27 @@ def document_row_click(root, filename):
         row = parents.get(row)
     if row is None or row.get("clickable") != "true" or row.get("enabled") != "true":
         return None
-    bounds = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", row.get("bounds", ""))
-    if not bounds:
+    bounds = ui_bounds(row)
+    if bounds is None:
         return None
-    left, top, right, bottom = map(int, bounds.groups())
+    left, top, right, bottom = bounds
+    # The scrolling list may report file text behind its sticky toolbar.
+    # Use only the uncovered part of the clickable row, away from Preview.
+    for node in root.iter("node"):
+        if node.get("package") != DOCUMENTS_PACKAGE or not node.get(
+                "resource-id", "").endswith(":id/collapsing_toolbar"):
+            continue
+        toolbar = ui_bounds(node)
+        if toolbar and top < toolbar[3] and left < toolbar[2] and toolbar[0] < right:
+            top = toolbar[3]
     if right - left < 48 or bottom - top < 48:
         return None
-    # A scrolled title can sit under the collapsing toolbar. Use the
-    # lower part of its clickable row, away from the trailing preview icon.
-    return left + (right - left) * 2 // 5, top + (bottom - top) * 3 // 4
+    return left + (right - left) * 2 // 5, (top + bottom) // 2
+
+
+def ui_bounds(node):
+    bounds = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.get("bounds", ""))
+    return tuple(map(int, bounds.groups())) if bounds else None
 
 
 def staging_confirmation(root, chunks):
