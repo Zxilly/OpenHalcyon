@@ -58,8 +58,8 @@ async fn layer4_all_57_playable_heroes_blitz_soak_passes_protocol_and_range_inva
             for seat in 0..6 {
                 room.world.entities[seat].bot = true;
             }
-            // Start cleanly at Blitz combat unlock + first wave skirmish so every hero clashes.
-            room.world.tick = map_blitz::BLITZ_WAVE_START - 10;
+            // Start just before the next post-prep wave so every hero clashes.
+            room.world.tick = map_blitz::BLITZ_WAVE_START + map_blitz::BLITZ_WAVE_INTERVAL - 10;
         }
         for _ in 0..450 {
             let mut room = shared.lock().unwrap();

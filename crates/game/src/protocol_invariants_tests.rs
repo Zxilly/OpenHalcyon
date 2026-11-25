@@ -44,7 +44,7 @@ async fn blitz_alpha_owner_turn_attack_and_cast_match_world_and_wire_timing() {
     for seat in 1..6 {
         room.world.entities[seat].bot = false;
     }
-    while room.world.tick < map_blitz::BLITZ_WAVE_START {
+    while room.world.tick < map_blitz::BLITZ_CAMP_START {
         room.tick();
         drain(&mut rx);
     }
@@ -853,7 +853,7 @@ async fn layer1_blitz_prep_lock_041f_flicker_range_baron_slots_and_0425_target_l
     {
         let mut room = shared.lock().unwrap();
         room.world.entities[0].bot = true;
-        room.world.tick = map_blitz::BLITZ_WAVE_START - 10;
+        room.world.tick = map_blitz::BLITZ_WAVE_START + map_blitz::BLITZ_WAVE_INTERVAL - 10;
     }
     for _ in 0..550 {
         let mut room = shared.lock().unwrap();

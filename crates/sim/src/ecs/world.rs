@@ -1359,11 +1359,16 @@ impl Room<'_> {
             crate::heroes::engine::KitStatBonus::default()
         };
         let move_5v5 = self.move_speed_5v5_bonus(self.entities[i].id);
-        let blitz_spawn_speed = if self.entities[i].kind == Kind::Hero
-            && self.entities.hp(i) > 0.
-            && self.blitz_spawn_speed_remaining_ticks(self.entities[i].id) > 0
-        {
-            crate::maps::blitz::BLITZ_STAGE_SPEED_BONUS
+        let blitz_spawn_speed = if self.entities[i].kind == Kind::Hero && self.entities.hp(i) > 0. {
+            use crate::maps::blitz::{BLITZ_STAGE_OVERLAP_SPEED_BONUS, BLITZ_STAGE_SPEED_BONUS};
+            let actor = self.entities[i].id;
+            if self.blitz_spawn_recharge_remaining_ticks(actor) > 0 {
+                BLITZ_STAGE_OVERLAP_SPEED_BONUS
+            } else if self.blitz_spawn_speed_remaining_ticks(actor) > 0 {
+                BLITZ_STAGE_SPEED_BONUS
+            } else {
+                0.
+            }
         } else {
             0.
         };
@@ -2720,13 +2725,26 @@ mod tests {
         world.command(1, Command::MoveTo(aim)).unwrap();
         world.step();
         let boosted = world.entities.position(0).dist(home) * TICK_HZ as f32;
-        assert!((boosted - 5.96).abs() < 0.001, "{boosted}");
+        assert!((boosted - 7.5).abs() < 0.001, "{boosted}");
+
+        world.entities.set_position(0, away);
+        world.tick = deadline - crate::maps::blitz::BLITZ_STAGE_SPEED_DURATION_TICKS
+            + crate::maps::blitz::BLITZ_STAGE_RECHARGE_DURATION_TICKS
+            - 2;
+        world.step();
+        let last_overlapping = world.entities.position(0);
+        assert!((last_overlapping.dist(away) * TICK_HZ as f32 - 7.5).abs() < 0.001);
+        world.step();
+        assert!(
+            (world.entities.position(0).dist(last_overlapping) * TICK_HZ as f32 - 6.4).abs()
+                < 0.001
+        );
 
         world.entities.set_position(0, away);
         world.tick = deadline - 2;
         world.step();
         let moving = world.entities.position(0);
-        assert!((moving.dist(away) * TICK_HZ as f32 - 5.96).abs() < 0.001);
+        assert!((moving.dist(away) * TICK_HZ as f32 - 6.4).abs() < 0.001);
         world.step();
         let expired = world.entities.position(0).dist(moving) * TICK_HZ as f32;
         assert!((expired - 4.).abs() < 0.001, "{expired}");

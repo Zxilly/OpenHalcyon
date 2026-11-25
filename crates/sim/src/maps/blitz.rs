@@ -17,15 +17,21 @@ use serde::Serialize;
 pub const BLITZ_PREP_TICKS: u64 = 15 * TICK_HZ;
 pub const BLITZ_STAGE_SPEED_PULSE_TICKS: u64 = TICK_HZ / 2;
 pub const BLITZ_STAGE_SPEED_DURATION_TICKS: u64 = 20 * TICK_HZ;
+pub const BLITZ_STAGE_RECHARGE_DURATION_TICKS: u64 = 3 * TICK_HZ / 2;
 // Flat, conservative approximation from a historical Malene run (2df0cbcd),
 // validated on Gwen's independently replayed path in e9f74687. The native
 // buff's exact coefficient is unknown.
-pub(crate) const BLITZ_STAGE_SPEED_BONUS: f32 = 1.96;
+// Same-route Gwen and Malene holdouts estimate +2.40 and +2.45 once
+// outside the short recharge overlap. The prior +3.5 approximates their
+// independent pad-to-first-pose segments while both states are active.
+pub(crate) const BLITZ_STAGE_SPEED_BONUS: f32 = 2.4;
+pub(crate) const BLITZ_STAGE_OVERLAP_SPEED_BONUS: f32 = 3.5;
 pub const BLITZ_DURATION_TICKS: u64 = 5 * 60 * TICK_HZ;
 pub const BLITZ_TARGET_POINTS: u32 = 15;
 pub const BLITZ_START_GOLD: u32 = 6000;
 pub const BLITZ_START_LEVEL: u8 = 9;
-pub const BLITZ_WAVE_START: u64 = BLITZ_PREP_TICKS + 10 * TICK_HZ;
+pub const BLITZ_WAVE_START: u64 = 5 * TICK_HZ;
+pub const BLITZ_CAMP_START: u64 = 25 * TICK_HZ;
 pub const BLITZ_WAVE_INTERVAL: u64 = 23 * TICK_HZ;
 pub const BLITZ_OBJECTIVE_RESPAWN_TICKS: u64 = 35 * TICK_HZ;
 
@@ -254,6 +260,13 @@ impl BlitzVariant {
         }
     }
 
+    const fn first_wave_tick(self) -> u64 {
+        match self {
+            Self::Standard => BLITZ_WAVE_START,
+            Self::Revamp => self.prep_ticks() + 10 * TICK_HZ,
+        }
+    }
+
     pub const fn start_level(self) -> u8 {
         match self {
             Self::Standard => BLITZ_START_LEVEL,
@@ -404,8 +417,22 @@ fn blitz_objectives(variant: BlitzVariant) -> [BlitzObjective; 11] {
             y: anchor.y + y,
         });
         let (initial, respawn_after) = match kind {
-            HealCamp => (if revamp { None } else { Some(25) }, 45 * TICK_HZ),
-            NeutralCamp => (if revamp { None } else { Some(25) }, 50 * TICK_HZ),
+            HealCamp => (
+                if revamp {
+                    None
+                } else {
+                    Some(BLITZ_CAMP_START / TICK_HZ)
+                },
+                45 * TICK_HZ,
+            ),
+            NeutralCamp => (
+                if revamp {
+                    None
+                } else {
+                    Some(BLITZ_CAMP_START / TICK_HZ)
+                },
+                50 * TICK_HZ,
+            ),
             _ => (Some(sentry_start), sentry_respawn),
         };
         let first_spawn_tick = initial.map(|seconds| seconds * TICK_HZ);
@@ -746,6 +773,11 @@ impl Room<'_> {
             .map_or(0, |until| until.saturating_sub(self.tick))
     }
 
+    pub fn blitz_spawn_recharge_remaining_ticks(&self, actor: u32) -> u64 {
+        self.blitz_spawn_speed_remaining_ticks(actor)
+            .saturating_sub(BLITZ_STAGE_SPEED_DURATION_TICKS - BLITZ_STAGE_RECHARGE_DURATION_TICKS)
+    }
+
     pub(crate) fn advance_blitz(&mut self, events: &mut Vec<Event>) {
         if !matches!(self.layout, Layout::Blitz { .. }) {
             return;
@@ -814,7 +846,7 @@ impl Room<'_> {
         let Some(blitz) = self.state.blitz.as_ref() else {
             return;
         };
-        let first_wave = blitz.variant.prep_ticks() + 10 * TICK_HZ;
+        let first_wave = blitz.variant.first_wave_tick();
         let Some(elapsed) = self.tick.checked_sub(first_wave) else {
             return;
         };
@@ -836,9 +868,30 @@ impl Room<'_> {
         let Some(mut blitz) = self.state.blitz.take() else {
             return;
         };
+        let level = (1 + tick / (60 * TICK_HZ)).min(12) as u8;
         for camp in &mut blitz.objectives {
+            let grow_in_place = blitz.variant == BlitzVariant::Standard
+                && matches!(
+                    camp.kind,
+                    BlitzObjectiveKind::MiddleSentry
+                        | BlitzObjectiveKind::AllySentryLeft
+                        | BlitzObjectiveKind::AllySentryRight
+                );
             for (index, member) in camp.members.into_iter().enumerate() {
                 if let Some(id) = member {
+                    // Standard sentries observed with the same actor ID gain health
+                    // tiers in play. Use the existing spawn-level cadence until
+                    // the native transition clock can be established.
+                    if grow_in_place
+                        && let Some(actor) = self.index(id)
+                        && self.entities.hp(actor) > 0.0
+                    {
+                        let levels = level.saturating_sub(self.entities.level(actor));
+                        if levels != 0 {
+                            self.entities.apply_growth(actor, levels);
+                            self.entities.set_level(actor, level);
+                        }
+                    }
                     self.leash_neutral_unit(
                         id,
                         camp.positions[index],
@@ -848,7 +901,6 @@ impl Room<'_> {
             }
             if camp.respawn_tick.is_some_and(|due| tick >= due) {
                 camp.respawn_tick = None;
-                let level = (1 + tick / (60 * TICK_HZ)).min(12) as u8;
                 let extra = f32::from(level - 1);
                 let mut stats = *blitz
                     .units
@@ -1028,6 +1080,56 @@ mod tests {
         w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
         w.use_blitz().unwrap();
         w
+    }
+
+    #[test]
+    fn standard_blitz_living_sentry_grows_to_spawn_level_without_full_heal() {
+        let mut w = blitz_world();
+        w.tick = 30 * TICK_HZ;
+        w.advance_blitz_objectives(&mut Vec::new());
+        let id = w.blitz_state().unwrap().objectives[0].members[0].unwrap();
+        let actor = w.index(id).unwrap();
+        let initial_hp = w.entities.view(actor).max_hp();
+        let neutral_id = w
+            .blitz_state()
+            .unwrap()
+            .objectives
+            .iter()
+            .find(|camp| camp.kind == BlitzObjectiveKind::NeutralCamp)
+            .unwrap()
+            .members[0]
+            .unwrap();
+        w.entities.set_hp(actor, initial_hp - 125.0);
+        w.tick = 60 * TICK_HZ;
+        w.state.blitz.as_mut().unwrap().objectives[0].last_combat_tick[0] = w.tick;
+        w.advance_blitz_objectives(&mut Vec::new());
+        let sentry = w.entities.view(actor);
+        assert_eq!(sentry.level(), 2);
+        assert_eq!(sentry.max_hp(), initial_hp + 700.0);
+        assert_eq!(sentry.hp(), sentry.max_hp() - 125.0);
+        assert_eq!(w.entities.level(w.index(neutral_id).unwrap()), 1);
+
+        w.apply_damage(
+            1,
+            0,
+            actor,
+            100_000.0,
+            (DamageSchool::True, crate::ImpactEffect::default()),
+            &mut Vec::new(),
+        );
+        let camp = &w.blitz_state().unwrap().objectives[0];
+        assert!(camp.members[0].is_none());
+        w.tick = camp.respawn_tick.unwrap();
+        w.advance_blitz_objectives(&mut Vec::new());
+        let new_id = w.blitz_state().unwrap().objectives[0].members[0].unwrap();
+        assert_ne!(new_id, id);
+        let respawned = w.entities.view(w.index(new_id).unwrap());
+        assert_eq!(respawned.level(), (1 + w.tick / (60 * TICK_HZ)) as u8);
+        assert_eq!(
+            respawned.max_hp(),
+            initial_hp + f32::from(respawned.level() - 1) * 700.0
+        );
+        assert_eq!(respawned.hp(), respawned.max_hp());
     }
 
     #[test]
@@ -1321,6 +1423,70 @@ mod tests {
             .unwrap();
         assert!((a.entities[0].weapon_power() - base_weapon).abs() < 0.001);
         assert!((a.entities.max_hp(0) - base_hp).abs() < 0.001);
+    }
+
+    #[test]
+    fn standard_blitz_lane_wave_spawns_and_marches_during_hero_prep() {
+        let mut world = blitz_world();
+        let mut births = Vec::new();
+        let mut first = None;
+        for _ in 0..31 * TICK_HZ {
+            for event in world.step() {
+                let Event::Lifecycle(LifecycleEvent::Spawn { id }) = event else {
+                    continue;
+                };
+                let index = world.index(id).unwrap();
+                let entity = &world.entities[index];
+                if entity.kind == Kind::Minion && entity.team == 0 {
+                    births.push((world.tick / TICK_HZ, entity.type_id));
+                    assert!(world.tick.is_multiple_of(TICK_HZ));
+                    first.get_or_insert((index, world.entities.position(index)));
+                }
+            }
+            if world.tick == 10 * TICK_HZ {
+                let (actor, start) = first.unwrap();
+                assert!(world.blitz_prep_active());
+                assert!(world.entities.position(actor).x > start.x + 5.);
+            }
+        }
+        // Original Solo Bots e9f74687 and 2df0cbcd both show 289/289/288/287
+        // at about 5/6/7/8 seconds and the same rotation 23 seconds later.
+        assert_eq!(
+            births,
+            [
+                (5, 289),
+                (6, 289),
+                (7, 288),
+                (8, 287),
+                (28, 289),
+                (29, 289),
+                (30, 288),
+                (31, 287)
+            ]
+        );
+
+        let mut revamp = World::new(21, 6);
+        revamp.use_six_human_roster().unwrap();
+        revamp.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        revamp.use_blitz_variant(BlitzVariant::Revamp).unwrap();
+        for _ in 0..20 * TICK_HZ - 1 {
+            revamp.step();
+        }
+        assert!(
+            !revamp
+                .entities
+                .iter()
+                .any(|entity| entity.kind == Kind::Minion)
+        );
+        revamp.step();
+        assert_eq!(
+            revamp
+                .entities
+                .iter()
+                .filter(|entity| entity.kind == Kind::Minion)
+                .count(),
+            2
+        );
     }
 
     #[test]

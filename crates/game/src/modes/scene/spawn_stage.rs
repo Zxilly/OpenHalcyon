@@ -46,6 +46,10 @@ fn instance(base: u32, hero: u32) -> u32 {
     base + hero - 1
 }
 
+fn periodic_instance(definition: BuffDefinition, hero: u32) -> u32 {
+    0x30_0000 + (hero << 12) + u32::from(definition.as_raw())
+}
+
 pub(crate) fn opening(world: &World, hero: u32, batch: &mut Vec<Message>) {
     let Some(end) = prep_ticks(world) else { return };
     let actor = u32::from(wire_id(hero));
@@ -76,6 +80,17 @@ pub(crate) fn opening(world: &World, hero: u32, batch: &mut Vec<Message>) {
             remaining,
             actor,
         ));
+        let recharge_ticks = world.blitz_spawn_recharge_remaining_ticks(hero);
+        if recharge_ticks > 0 {
+            let definition = BuffDefinition::SpawnStageRechargeAndAlwaysSpeedBoost;
+            batch.push(timed(
+                actor,
+                periodic_instance(definition, hero),
+                definition,
+                recharge_ticks as f32 / TICK_HZ as f32,
+                actor,
+            ));
+        }
     }
 }
 
@@ -135,17 +150,19 @@ pub(crate) fn publish(room: &mut Room) {
         }
         let mut pulse = |definition: BuffDefinition, duration, source| {
             // Each periodic definition refreshes its own instance on this hero.
-            let instance = 0x30_0000 + (id << 12) + u32::from(definition.as_raw());
+            let instance = periodic_instance(definition, id);
             frames.push(timed(actor, instance, definition, duration, source));
         };
         if room.world.in_spawn_stage(hero.team, hero.position()) {
-            if room.world.blitz_state().is_some() {
+            if room.world.blitz_state().is_some()
+                && (!refresh_match_start || room.world.blitz_prep_active())
+            {
                 pulse(
                     BuffDefinition::SpawnStageRechargeAndAlwaysSpeedBoost,
                     1.5,
                     actor,
                 );
-            } else {
+            } else if room.world.blitz_state().is_none() {
                 pulse(BuffDefinition::SpawnStageRecharge, 1.5, actor);
                 pulse(BuffDefinition::SpawnStageMidMatchSpeedBoost, 5., actor);
             }
@@ -243,6 +260,16 @@ mod tests {
         };
         assert_eq!(advance_to(&mut room, 40), [20.]);
         room.world.entities.set_position(0, away);
+        room.world.tick += TICK_HZ / 2;
+        let mut overlap_snapshot = Vec::new();
+        opening(&room.world, 1, &mut overlap_snapshot);
+        assert!(overlap_snapshot.iter().any(|message| matches!(
+            message.fields(),
+            Ok(Fields::BuffApplication(buff))
+                if buff.prefix.definition == BuffDefinition::SpawnStageRechargeAndAlwaysSpeedBoost.as_raw()
+                    && buff.prefix.instance == periodic_instance(BuffDefinition::SpawnStageRechargeAndAlwaysSpeedBoost, 1)
+                    && buff.prefix.duration() == 1.
+        )));
         assert!(advance_to(&mut room, 42).is_empty());
         let mut snapshot = Vec::new();
         opening(&room.world, 1, &mut snapshot);
@@ -250,11 +277,16 @@ mod tests {
             matches!(snapshot[0].fields(), Ok(Fields::BuffApplication(buff))
             if buff.prefix.instance == SPEED_BOOST_BASE_INSTANCE && buff.prefix.duration() == 18.)
         );
+        assert_eq!(snapshot.len(), 1);
         assert!(advance_to(&mut room, 60).is_empty());
         snapshot.clear();
         opening(&room.world, 1, &mut snapshot);
         assert!(snapshot.is_empty());
         room.world.entities.set_position(0, home);
         assert_eq!(advance_to(&mut room, 65), [20.]);
+        assert_eq!(
+            room.world.blitz_spawn_recharge_remaining_ticks(1),
+            3 * TICK_HZ / 2
+        );
     }
 }

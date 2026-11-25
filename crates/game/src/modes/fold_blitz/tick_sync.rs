@@ -98,22 +98,49 @@ pub(crate) fn publish_tick(room: &mut Room, events: &[Event]) {
         return;
     }
     let mut frames = Vec::new();
+    let mut visible_score_flyouts = Vec::new();
     for ev in events {
         match *ev {
             Event::Objective(ObjectiveEvent::BlitzPoints {
                 team,
                 points,
                 source,
+                target,
                 total,
-                ..
             }) => {
+                let hero_scorer = (1..=6).contains(&source)
+                    && room
+                        .world
+                        .entities
+                        .gameplay_index(source)
+                        .is_some_and(|idx| {
+                            let actor = &room.world.entities[idx];
+                            actor.kind == Kind::Hero && actor.team == team
+                        });
                 let text = match points {
                     1 => Some(FlyoutText::OnePoint),
                     2 => Some(FlyoutText::TwoPoints),
                     3 => Some(FlyoutText::ThreePoints),
                     _ => None,
                 };
-                if let Some(text) = text {
+                if let Some(text) = text
+                    && hero_scorer
+                    && room.world.blitz_state().is_some_and(|b| {
+                        b.variant == halcyon_sim::map_blitz::BlitzVariant::Standard
+                    })
+                {
+                    // In Standard Blitz the label is anchored to the defeated actor
+                    // and the parameter identifies the credited hero.
+                    visible_score_flyouts.push((
+                        [target, source],
+                        Flyout::new(
+                            u32::from(messages::wire_id(target)),
+                            text,
+                            u32::from(messages::wire_id(source)),
+                        )
+                        .to_message(),
+                    ));
+                } else if let Some(text) = text {
                     let anchor = if source > 0 { source } else { 1 };
                     frames.push(
                         Flyout::new(u32::from(messages::wire_id(anchor)), text, total).to_message(),
@@ -125,16 +152,7 @@ pub(crate) fn publish_tick(room: &mut Room, events: &[Event]) {
                     TEAM_2_SCORE_KEY
                 };
                 frames.push(mode_var_message(key, total));
-                if (1..=6).contains(&source)
-                    && room
-                        .world
-                        .entities
-                        .gameplay_index(source)
-                        .is_some_and(|idx| {
-                            let actor = &room.world.entities[idx];
-                            actor.kind == Kind::Hero && actor.team == team
-                        })
-                {
+                if hero_scorer {
                     frames.push(blitz_player_score(source, u32::from(points), false));
                 }
             }
@@ -165,6 +183,9 @@ pub(crate) fn publish_tick(room: &mut Room, events: &[Event]) {
         peer.send(transport::Delivery::Team(batch.clone()));
     }
     room.publish_observers(&frames);
+    for (actors, flyout) in visible_score_flyouts {
+        crate::abilities::publish_visible(room, &actors, &[flyout]);
+    }
 }
 
 /// Authorizes and applies a Blitz `0x0481` -> `0x0484` talent equip on either channel.
@@ -229,4 +250,57 @@ pub(crate) fn talent_response(
         room.publish_observers(&batch);
     }
     batch
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn standard_blitz_hero_score_flyout_names_victim_and_scorer() {
+        let (_rooms, _, shared, mut receiver, _) =
+            crate::protocol_invariants_tests::confirm_seeded_solo_room(
+                "blitz_bots_solo",
+                Some(["Alpha", "Gwen", "Grace", "Petal", "Ozo", "Lyra"]),
+                None,
+                Some(83),
+            );
+        let mut room = shared.lock().unwrap();
+        for peer in 1..6 {
+            room.world.entities[peer].bot = false;
+        }
+        let origin = room.world.entities.position(0);
+        room.world.entities.set_position(3, origin);
+        room.world.entities.set_hp(3, 1.0);
+        let victim = room.world.entities[3].id;
+        let scorer = room.world.entities[0].id;
+        room.world.tick = halcyon_sim::map_blitz::BLITZ_PREP_TICKS;
+        room.tick();
+        while receiver.try_recv().is_ok() {}
+        room.world
+            .command(scorer, halcyon_sim::Command::Attack(victim))
+            .unwrap();
+        for _ in 0..4 {
+            room.tick();
+        }
+        assert_eq!(room.world.blitz_state().unwrap().team_points, [1, 0]);
+        let mut score_flyouts = Vec::new();
+        while let Ok(delivery) = receiver.try_recv() {
+            score_flyouts.extend(
+                delivery
+                    .into_records()
+                    .iter()
+                    .filter_map(Message::flyout)
+                    .filter(|flyout| flyout.text() == Some(FlyoutText::OnePoint)),
+            );
+        }
+        assert_eq!(
+            score_flyouts,
+            [Flyout::new(
+                u32::from(messages::wire_id(victim)),
+                FlyoutText::OnePoint,
+                u32::from(messages::wire_id(scorer)),
+            )]
+        );
+    }
 }
