@@ -194,6 +194,9 @@ impl Room {
     }
 
     pub(crate) fn vote_surrender(&mut self, seat: usize, value: u8) {
+        if self.world.pending_blitz_surrender().is_some() {
+            return;
+        }
         let Some(actor) = self.world.entities.get(seat) else {
             return;
         };
@@ -219,7 +222,11 @@ impl Room {
         }
         self.send_surrender(team);
         if self.surrender[usize::from(team)].passed() {
-            self.world.winner = Some(1 - team);
+            if self.known_queue != Some(KnownQueue::BlitzPvpPure)
+                || !self.world.begin_blitz_surrender(1 - team)
+            {
+                self.world.winner = Some(1 - team);
+            }
             self.reason = Some(crate::RoomEndReason::Completed);
             self.phase(crate::RoomPhase::Ending);
         }
@@ -303,7 +310,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(room.world.winner, Some(0));
+        assert_eq!(room.world.pending_blitz_surrender(), Some(0));
     }
 
     #[test]

@@ -593,6 +593,7 @@ impl Room {
         if *self.stop.borrow() {
             return;
         }
+        self.world.finish_blitz_surrender();
         let result = match self.surrender.iter().position(surrender::Ballot::passed) {
             Some(loser) => Message::aral_surrender_result(2 - loser as u8).ok(),
             None => result_frames::crystal_end(&self.queue, &self.world)

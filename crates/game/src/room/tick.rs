@@ -32,14 +32,18 @@ impl Room {
         &mut self,
         step: impl FnOnce(&mut halcyon_sim::World) -> Vec<Event>,
     ) -> Vec<Event> {
-        if !self.admitted {
+        if !self.admitted || *self.stop.borrow() {
             return Vec::new();
         }
+        let surrender_tail =
+            self.phase == RoomPhase::Ending && self.world.pending_blitz_surrender().is_some();
         if self.phase == RoomPhase::Ending && self.reason == Some(RoomEndReason::Completed) {
             self.advance_ending();
-            return Vec::new();
+            if !surrender_tail || *self.stop.borrow() {
+                return Vec::new();
+            }
         }
-        if matches!(self.phase, RoomPhase::Ending | RoomPhase::Ended) {
+        if self.phase == RoomPhase::Ended || (self.phase == RoomPhase::Ending && !surrender_tail) {
             return Vec::new();
         }
         if self.last_active.elapsed().as_secs() > 300
@@ -82,7 +86,7 @@ impl Room {
         }
 
         // The world advances once the selected transport has confirmed admission.
-        if self.phase != RoomPhase::Running || self.tutorial_paused {
+        if !(self.phase == RoomPhase::Running || surrender_tail) || self.tutorial_paused {
             return Vec::new();
         }
         if self.world.tick == 0 && self.solo_scene() && self.seats[0].control_world {
@@ -114,7 +118,7 @@ impl Room {
         fold_blitz::publish_tick(self, &events);
         let (observer_camps, team_camps) = self.collect_camp_messages();
         self.solo_structure_snapshot.observe(&events);
-        if self.tracks_absences() && self.world.winner.is_none() {
+        if !surrender_tail && self.tracks_absences() && self.world.winner.is_none() {
             self.advance_absences();
         }
         aral::death::flush(self, self.world.tick);
@@ -146,7 +150,7 @@ impl Room {
             self.flush_scene_views();
         }
         abilities::publish(self, &events);
-        if self.world.winner.is_none() {
+        if !surrender_tail && self.world.winner.is_none() {
             self.advance_ballots();
         }
         if self.world.winner.is_some() {
@@ -160,7 +164,7 @@ impl Room {
     }
 
     fn advance_ending(&mut self) {
-        if !self.dead_actors.is_empty() {
+        if self.world.pending_blitz_surrender().is_none() && !self.dead_actors.is_empty() {
             let elapsed =
                 self.phase_start.elapsed().as_millis() * u128::from(halcyon_sim::TICK_HZ) / 1000;
             aral::death::flush(self, self.world.tick.saturating_add(elapsed as u64));
@@ -214,6 +218,129 @@ impl Room {
                     peer.send(transport::Delivery::Private(output));
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod surrender_tail_tests {
+    use super::*;
+    use crate::{Message, Opcode, Rooms};
+    use halcyon_protocol::{EndMatchBody, EndMatchReason};
+    use halcyon_sim::{Command, Position, TICK_HZ};
+    use halcyon_types::{MatchHost, Reservation};
+    use tokio::sync::{mpsc, watch};
+    use uuid::Uuid;
+
+    #[tokio::test]
+    async fn pure_blitz_surrender_keeps_running_combat_then_writes_one_locked_result() {
+        let rooms = Rooms::new(
+            "127.0.0.1".parse().unwrap(),
+            "127.0.0.1".into(),
+            1,
+            Some(std::sync::Arc::clone(halcyon_data::GameData::builtin())),
+        );
+        let id = Uuid::from_u128(21);
+        let players: Vec<_> = (0..6).map(|_| Uuid::new_v4()).collect();
+        rooms
+            .reserve(Reservation {
+                match_id: id,
+                players: players.clone(),
+                teams: vec![0, 1, 0, 1, 0, 1],
+                mode: "blitz_pvp_pure".into(),
+                talent_levels: Vec::new(),
+                difficulty: None,
+            })
+            .unwrap();
+        let shared = rooms.room(id).unwrap();
+        let mut room = shared.lock().unwrap();
+        let mut controls = Vec::new();
+        let mut clients = Vec::new();
+        for (seat, &player) in players.iter().enumerate() {
+            let (tx, rx) = mpsc::channel(64);
+            assert_eq!(
+                room.attach(player, tx, watch::channel(false).0).unwrap().1,
+                0
+            );
+            controls.push(rx);
+            room.receive(seat, 0, Message::known(Opcode::DraftLockHero, []))
+                .unwrap();
+        }
+        for &player in &players {
+            let (tx, rx) = mpsc::channel(512);
+            assert_eq!(
+                room.attach(player, tx, watch::channel(false).0).unwrap().1,
+                1
+            );
+            clients.push(rx);
+        }
+        room.world.tick = 16 * TICK_HZ;
+        room.world
+            .entities
+            .set_position(0, Position { x: -1., y: 0. });
+        room.world
+            .entities
+            .set_position(1, Position { x: 0., y: 0. });
+        room.world.entities.set_hp(0, 1.);
+        room.replicate(&[]);
+        room.world.command(2, Command::Attack(1)).unwrap();
+        for seat in [1, 3, 5] {
+            room.receive(seat, 1, Message::aral_surrender_request())
+                .unwrap();
+        }
+        assert_eq!(room.phase, RoomPhase::Ending);
+        assert_eq!(room.world.pending_blitz_surrender(), Some(0));
+        let vote_tick = room.world.tick;
+        let tail: Vec<_> = (0..20).flat_map(|_| room.tick_capturing_events()).collect();
+        assert!(room.world.tick > vote_tick);
+        assert!(tail.iter().any(|event| matches!(
+            event,
+            Event::Combat(CombatEvent::Attack {
+                source: 2,
+                target: 1
+            })
+        )));
+        assert!(tail.iter().any(|event| matches!(
+            event,
+            Event::Lifecycle(LifecycleEvent::Death { id: 1, killer: 2 })
+        )));
+        assert!(
+            tail.iter()
+                .all(|event| !matches!(event, Event::Lifecycle(LifecycleEvent::End { .. })))
+        );
+        assert_eq!(room.world.blitz_state().unwrap().team_points, [0, 1]);
+        assert!(!*room.stop.borrow());
+        assert_eq!(room.world.winner, None);
+
+        room.phase_start = Instant::now() - Duration::from_secs(15);
+        room.tick();
+        assert_eq!(room.world.winner, Some(0));
+        assert!(*room.stop.borrow());
+        let finish_tick = room.world.tick;
+        room.tick();
+        assert_eq!(room.world.tick, finish_tick);
+        for rx in &mut clients {
+            let received: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+                .flat_map(transport::Delivery::into_records)
+                .collect();
+            let stats = received
+                .iter()
+                .position(|m| m.is(Opcode::PostMatchStats))
+                .unwrap();
+            let end = received
+                .iter()
+                .position(|m| m.is(Opcode::EndMatch))
+                .unwrap();
+            assert!(stats < end);
+            assert_eq!(
+                received.iter().filter(|m| m.is(Opcode::EndMatch)).count(),
+                1
+            );
+            let terminal = EndMatchBody::read_exact_or_padded(&received[end].body).unwrap();
+            assert_eq!(
+                (terminal.team_word, terminal.reason),
+                (1, EndMatchReason::Surrender)
+            );
         }
     }
 }

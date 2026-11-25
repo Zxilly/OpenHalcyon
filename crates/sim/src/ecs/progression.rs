@@ -750,8 +750,10 @@ impl Room<'_> {
             }
         }
         if kind == Kind::Crystal {
-            self.winner = Some(team);
-            events.push(LifecycleEvent::End { winner: team }.into());
+            if self.pending_blitz_surrender().is_none() {
+                self.winner = Some(team);
+                events.push(LifecycleEvent::End { winner: team }.into());
+            }
             return;
         }
         if kind == Kind::Hero && team < 2 {

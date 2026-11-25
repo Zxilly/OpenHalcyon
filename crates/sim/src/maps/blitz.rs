@@ -464,6 +464,8 @@ pub struct BlitzState {
     pub sudden_death: bool,
     pub objectives: [BlitzObjective; 11],
     pub talents: [Option<BlitzTalentApplied>; 6],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    surrender_winner: Option<u8>,
     #[serde(skip_serializing_if = "no_spawn_speed_deadlines")]
     spawn_speed_until: [u64; 6],
 }
@@ -484,6 +486,7 @@ impl BlitzState {
             sudden_death: false,
             objectives: blitz_objectives(variant),
             talents: [None; 6],
+            surrender_winner: None,
             spawn_speed_until: [0; 6],
         }
     }
@@ -583,6 +586,36 @@ impl Room<'_> {
 
     pub fn blitz_state(&self) -> Option<&BlitzState> {
         self.state.blitz.as_deref()
+    }
+
+    /// Keep a Standard Blitz world live while its host delivers a passed ballot's
+    /// final combat window. Score and death still update, but the result is locked.
+    pub fn begin_blitz_surrender(&mut self, winner: u8) -> bool {
+        if winner > 1 || self.winner.is_some() {
+            return false;
+        }
+        let Some(blitz) = self.state.blitz.as_mut().filter(|blitz| {
+            blitz.variant == BlitzVariant::Standard && blitz.surrender_winner.is_none()
+        }) else {
+            return false;
+        };
+        blitz.surrender_winner = Some(winner);
+        true
+    }
+
+    pub fn pending_blitz_surrender(&self) -> Option<u8> {
+        self.blitz_state()?.surrender_winner
+    }
+
+    pub fn finish_blitz_surrender(&mut self) {
+        if let Some(winner) = self
+            .state
+            .blitz
+            .as_mut()
+            .and_then(|state| state.surrender_winner.take())
+        {
+            self.winner = Some(winner);
+        }
     }
 
     pub fn blitz_spawn_rotation(&self, id: u32) -> Option<f32> {
@@ -829,7 +862,7 @@ impl Room<'_> {
             return;
         }
         blitz.remaining_ticks -= 1;
-        if blitz.remaining_ticks == 0 {
+        if blitz.remaining_ticks == 0 && blitz.surrender_winner.is_none() {
             let [a, b] = blitz.team_points;
             if a != b {
                 let winner = u8::from(b > a);
@@ -968,7 +1001,10 @@ impl Room<'_> {
             }
             .into(),
         );
-        if (total >= target_points || (sudden_death && a != b)) && self.state.winner.is_none() {
+        if blitz.surrender_winner.is_none()
+            && (total >= target_points || (sudden_death && a != b))
+            && self.state.winner.is_none()
+        {
             self.state.winner = Some(team);
             events.push(LifecycleEvent::End { winner: team }.into());
         }
@@ -1080,6 +1116,33 @@ mod tests {
         w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
         w.use_blitz().unwrap();
         w
+    }
+
+    #[test]
+    fn passed_standard_blitz_ballot_locks_winner_across_score_cap_and_timer() {
+        let mut world = blitz_world();
+        world.tick = BLITZ_PREP_TICKS + 1;
+        assert!(world.begin_blitz_surrender(0));
+        assert!(!world.begin_blitz_surrender(1));
+        let mut events = Vec::new();
+        let target = world.blitz_state().unwrap().target_points as u8;
+        world.award_blitz_points(1, target, 2, 1, &mut events);
+        assert_eq!(
+            world.blitz_state().unwrap().team_points,
+            [0, u32::from(target)]
+        );
+        world.state.blitz.as_mut().unwrap().remaining_ticks = 1;
+        events.extend(world.step());
+        assert_eq!(world.blitz_state().unwrap().remaining_ticks, 0);
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Event::Lifecycle(LifecycleEvent::End { .. })))
+        );
+        assert_eq!(world.winner, None);
+        world.finish_blitz_surrender();
+        assert_eq!(world.winner, Some(0));
+        assert_eq!(world.pending_blitz_surrender(), None);
     }
 
     #[test]
