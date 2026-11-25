@@ -158,6 +158,16 @@ class VerdictTests(unittest.TestCase):
 class ArchivedCaptureTests(unittest.TestCase):
     root = Path(os.environ.get("HALCYON_QA_VISUAL_FIXTURE_DIR", "."))
 
+    def test_replay_with_blank_local_name_preserves_raise_of_its_point_label(self):
+        capture = (self.root.parent / "unattended-device-adapter-trial1125" /
+                   "daf2ff74-7f79-7eff-fdff-a39142e94d4a" / "device" / "frames" / "playback-0115.png")
+        if not capture.is_file():
+            self.skipTest("requires the archived daf2ff74 native terminal frame")
+        self.assertEqual(board(capture), {
+            "team_points": [8, 6], "seconds": 314,
+            "rows": [[[2, 5], [2, 5], [1, 5]], [[1, 5], [2, 5], [3, 5]]],
+        })
+
     def test_native_replay_terminal_with_dim_clock(self):
         capture = (self.root.parent / "unattended-device-adapter-trial1125" /
                    "75ff7fff-7ffb-eef7-3604-bb049b25d7f9" / "device-zone-fixed-unlocked1125" /

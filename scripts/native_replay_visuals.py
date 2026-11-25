@@ -132,6 +132,9 @@ def board(path, include_seats=True):
                 # A replay may position points above an absent name and use
                 # seat tint independently of the column's team score.
                 top, bottom = {407: (271, 323), 574: (440, 490), 742: (625, 657)}[y]
+                if team == 0 and y == 742:
+                    # In the owner row the blank player name can lift its point label.
+                    top = 605
                 box = (point_x, top, point_x + 41, bottom)
                 readings = [number(recognize(image, box, tone, levels, 17, max_height=32))
                             for tone, levels in (("blue", (95, 105, 115)), ("red", (150, 160, 170)))]
