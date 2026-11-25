@@ -39,6 +39,17 @@ Winner, final score, and independently identified termination cause are checked 
 
 Exit code `0` means reference extraction succeeded or all comparisons passed, `1` means a discrepancy or uncovered terminal evidence blocked comparison, and `2` means invalid input or output could not be written. Choose an unused output path.
 
+## Local six-seat wire verification
+
+Run the fixed six-seat fixture against the production localhost game transport. Its receipt links each observer to independently recorded outgoing commands and incoming frames. Use `--match` and a platform reservation descriptor for the [full platform path](six-seat-client.md).
+
+```sh
+cargo run --locked -p halcyon-game --example six_seat_client -- --self-host --plan scripts/fixtures/six_seat_blitz_plan.json --output <capture>
+python scripts/audit_six_seat_observers.py <capture>/receipt.json --plan scripts/fixtures/six_seat_blitz_plan.json --output <capture>/observer-audit.json
+```
+
+The auditor checks the bound scene owner, exact plan commands, each seat’s movement and position progress, hidden opponent route isolation, and the terminal winner and roster. The fixed combat fixture checks the ordinary attack playback and weapon hits for linked actors, as well as Ringo's targeted cast and the accompanying crystal impact. For the surrender fixture, the three voting seats must receive the private vote board. The report includes per-view health inputs and an HP projection anchored to the own hero declaration. Native rendered frames require a separate capture. Exit `1` indicates a failed observer check and `2` indicates an invalid capture.
+
 ## Suite and record contract
 
 - A suite contains a `matches` list. Each case has a unique `id`, an inclusive `window_seconds`, a `reference`, a `candidate`, and a `policy`. File paths resolve relative to the suite.
