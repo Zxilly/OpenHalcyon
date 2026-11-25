@@ -12,6 +12,7 @@ from zipfile import BadZipFile, ZipFile
 
 from check_native_playback import GAME_PACKAGE, MAX_CONTEXT_GAP_SECONDS, read_rows, time_of
 from native_replay_visuals import board, replay_clock, screen
+from native_replay_health_visual import check_health
 
 HUD_PROGRESS = 25
 MAX_CAPTURE_GAP = 15
@@ -188,6 +189,25 @@ def validate(job, output):
     carrier_board = board(artifact(directory, result["carrier_settlement"]), include_seats=False)
     require(terminal is not None and carrier_board is not None, "could not read both native results screens")
     output.update(terminal=terminal, carrier_terminal=carrier_board)
+    images = [(row, artifact(directory, row["image"])) for row in frames[:-1] if row.get("scene") == "hud"]
+    health_file = job.get("health_witness")
+    health_sha = job.get("health_witness_sha256")
+    if health_file is not None or health_sha is not None:
+        require(isinstance(health_file, str) and isinstance(health_sha, str)
+                and re.fullmatch(r"[0-9a-f]{64}", health_sha), "invalid sealed health witness", "failed")
+        try:
+            witness = Path(health_file).resolve()
+            if witness.parent != Path(job["host_expected"]).resolve().parent:
+                raise ValueError("health witness is not in the job directory")
+            health = check_health(images, witness, health_sha, host)
+        except (OSError, ValueError, TypeError, KeyError) as invalid:
+            raise Verdict("failed", "invalid sealed health witness or captured health evidence") from invalid
+        output["health_visual"] = health
+        require(health["status"] != "failed", health.get("reason"), "failed")
+        require(health["status"] == "verified", health.get("reason"))
+    else:
+        output["health_visual"] = {"status": "unverified", "reason": "legacy job lacks authoritative health witness"}
+
     expected = (host["team_points"], int(host["terminal_seconds"]))
     actual = (terminal["team_points"], terminal["seconds"])
     prior = (carrier_board["team_points"], carrier_board["seconds"])
@@ -207,7 +227,6 @@ def validate(job, output):
     output["roster_check"] = ("per_team_unordered_score_equipment_pairs_matched" if equipment_matches
                               else "per_team_score_equipment_mismatch")
     output["hero_names"] = "unverified"
-    images = [(row, artifact(directory, row["image"])) for row in frames[:-1] if row.get("scene") == "hud"]
     clocks = with_clock(images, actual[1])
     require(clocks, "could not establish start-to-end native replay HUD clock progression")
     output["replay_clock_samples"] = clocks
