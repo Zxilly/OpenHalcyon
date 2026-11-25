@@ -15,3 +15,13 @@ The sample pins six heroes, moves everyone into the contested lane, requests pai
 Each seat produces its own decoded payloads and input log. Control and game files are separate. The `game.down-ms.json` list is indexed by decoded S2C frame sequence. The `game.up.json` log carries the actual send completion timestamp and the planned millisecond for scripted moves, attacks, abilities and votes. Both use the capture origin documented in the receipt. Script time begins after all six ready confirmations, at `action_origin_capture_ms`. It is a local scheduling clock. Compare the server's own clock frames where exact World time matters. Network and host scheduling may shift received frame times between runs. The client has no graphical renderer.
 
 The program writes `receipt.json` only after confirming the six terminal frames. When a live TCP call or check fails, partial game/control logs are still written and the program exits unsuccessfully. The host's ordinary VGR recorder writes a separate seat-zero replay in self-host mode. The CLI checks that its last chunk decodes through the matching terminal frame before publishing the receipt and records its exact World tick. A last chunk shorter than ten seconds keeps the recorder's .partial filename even when it contains the complete match ending. The six socket transcripts preserve all six receiver perspectives.
+
+## Compare two servers
+
+Run the same plan through the same CLI and produce an independent observer audit for each capture. Use Standard Blitz Pure on both servers. The plan SHA256, the actual draft teams, the initial and planned positions, and the actor role bindings establish which actions are comparable. The comparison uses plan seat numbers as roles and ignores room and actor IDs when matching actions and health impacts. It compares what each of the six clients received.
+
+```powershell
+python scripts/compare_six_seat_captures.py --left left/receipt.json --left-audit left/audit.json --right right/receipt.json --right-audit right/audit.json --output comparison.json
+```
+
+The report includes the first observed sequence difference and the actual send offsets for both runs. Simultaneous script deadlines can still produce different socket order and receive times. Inspect the reported timing before attributing an ordering difference to gameplay. Missing score or timing evidence is listed explicitly. The comparison covers wire behavior. Native animation, pixel output and exact cross-server tick alignment require independent evidence.
