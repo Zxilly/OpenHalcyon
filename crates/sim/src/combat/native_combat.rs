@@ -479,6 +479,63 @@ mod tests {
         w
     }
     #[test]
+    fn kestrel_glimmershot_hits_the_first_actor_and_splashes_only_behind_it() {
+        kestrel_glimmershot_impacts(None, 1);
+    }
+
+    #[test]
+    fn kestrel_glimmer_volley_applies_both_complete_arrows_for_one_charge() {
+        kestrel_glimmershot_impacts(Some("Talent_Kestrel_GlimmerVolley"), 2);
+    }
+
+    fn kestrel_glimmershot_impacts(talent: Option<&str>, arrows: usize) {
+        let mut w = room(original(), "Kestrel");
+        w.set_named_talent(1, talent.map(|name| (name, NonZeroU8::MIN)), original())
+            .unwrap();
+        w.entities.set_skill_points(0, 1);
+        w.command(1, Command::Learn(AbilitySlot::A)).unwrap();
+        w.entities.set_position(1, Position { x: 5., y: 0. });
+        let primary = w.spawn(1, crate::Kind::Minion, 4, Position { x: 3., y: 0. }, false);
+        let off_axis = w.spawn(1, crate::Kind::Minion, 4, Position { x: 4., y: 1.8 }, false);
+        let beyond_splash = w.spawn(1, crate::Kind::Minion, 4, Position { x: 7., y: 0. }, false);
+        let ammo = w.kit_ammo_charges(0, AbilitySlot::A);
+        w.command(
+            1,
+            Command::Cast {
+                slot: AbilitySlot::A,
+                target: CastTarget::Point(Position { x: 9., y: 0. }),
+            },
+        )
+        .unwrap();
+        w.tick = 10;
+        let mut events = Vec::new();
+        w.advance_cast(0, &mut events);
+        assert_eq!(w.kit_ammo_charges(0, AbilitySlot::A), ammo - 1);
+        let impacts: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Combat(CombatEvent::Damage {
+                    source: 1,
+                    target,
+                    presentation: Some(presentation),
+                    ..
+                }) => Some((*target, presentation.school)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            impacts,
+            [
+                (primary, crate::DamageSchool::Weapon),
+                (primary, crate::DamageSchool::Crystal),
+                (2, crate::DamageSchool::Crystal),
+            ]
+            .repeat(arrows),
+            "off-axis actor {off_axis} and distant actor {beyond_splash} must not be hit"
+        );
+    }
+
+    #[test]
     fn named_talents_follow_the_selected_hero_and_clear_without_leaking_modifiers() {
         let d = original();
         let mut w = room(d, "Ringo");

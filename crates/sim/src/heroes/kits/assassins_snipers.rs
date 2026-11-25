@@ -921,21 +921,56 @@ fn kestrel_a_cast(
         * ctx.talent_dmg_mult(slot);
     let splash_dmg =
         v.dmg_cp(0, [40.0, 80.0, 120.0, 160.0, 200.0], 1.0) * ctx.talent_dmg_mult(slot);
-    let aim = ctx.resolve_target_pos(target, 10.0 + ctx.talent_mod("RANGE").unwrap_or(0.0));
-    if let Some(&j) = ctx.enemies_in_radius(aim, 2.5, false).first() {
-        ctx.deal_damage(j, impact_dmg, DamageSchool::Weapon, 0.0, true);
-        if ctx.room.entities[j].kind == Kind::Hero {
-            ctx.reduce_slot_cd(AbilitySlot::B, 1.5);
-        }
-        let p = ctx.room.entities.position(j);
-        for sj in ctx.enemies_in_radius(p, 3.0, false) {
-            ctx.deal_damage(sj, splash_dmg, DamageSchool::Crystal, 0.0, false);
-        }
+    let range = 10.0 + ctx.talent_mod("RANGE").unwrap_or(0.0);
+    let origin = ctx.caster_pos();
+    let aim = ctx.resolve_target_pos(target, range);
+    if origin.dist(aim) <= f32::EPSILON {
+        return Ok(true);
     }
-    if ctx.talent_special() == TalentSpecial::KestrelDoubleArrow
-        && let Some(&j) = ctx.enemies_in_radius(aim, 2.5, false).first()
-    {
-        ctx.deal_damage(j, impact_dmg, DamageSchool::Weapon, 0.0, false);
+    let (dx, dy) = unit_dir(origin, aim);
+    let splash_radius = v.var("SplashRadius", [1.0; 5]);
+    let splash_distance = v.var("SplashDistance", [3.0; 5]);
+    let targets = ctx.enemies_in_radius(origin, range + splash_distance + splash_radius, false);
+    let ray_coords = |point: Position| {
+        let (x, y) = (point.x - origin.x, point.y - origin.y);
+        (x * dx + y * dy, (x * dy - y * dx).abs())
+    };
+    let primary = targets
+        .iter()
+        .copied()
+        .filter_map(|j| {
+            let (along, lateral) = ray_coords(ctx.room.entities.position(j));
+            let radius = crate::ecs::world::basic_attack_collision_radius(&ctx.room.entities[j]);
+            if along <= 0.0 || lateral > radius {
+                return None;
+            }
+            let entry = (along - (radius * radius - lateral * lateral).sqrt()).max(0.0);
+            (entry <= range).then_some((j, along, entry))
+        })
+        .min_by(|a, b| a.2.total_cmp(&b.2));
+    if let Some((j, impact, _)) = primary {
+        let arrows = if ctx.talent_special() == TalentSpecial::KestrelDoubleArrow {
+            2
+        } else {
+            1
+        };
+        for _ in 0..arrows {
+            ctx.deal_damage(j, impact_dmg, DamageSchool::Weapon, 0.0, true);
+            if ctx.room.entities[j].kind == Kind::Hero {
+                ctx.reduce_slot_cd(AbilitySlot::B, 1.5);
+            }
+            ctx.deal_damage(j, splash_dmg, DamageSchool::Crystal, 0.0, false);
+            for &sj in &targets {
+                let (along, lateral) = ray_coords(ctx.room.entities.position(sj));
+                if sj != j
+                    && along > impact
+                    && along <= impact + splash_distance
+                    && lateral <= splash_radius
+                {
+                    ctx.deal_damage(sj, splash_dmg, DamageSchool::Crystal, 0.0, false);
+                }
+            }
+        }
     }
     Ok(true)
 }
