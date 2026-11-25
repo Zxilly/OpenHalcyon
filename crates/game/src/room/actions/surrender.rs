@@ -1,10 +1,10 @@
-//! Team-private surrender ballots across 3v3, 5v5, Blitz, ARAL, and Solo/Co-op bot modes.
+//! Surrender ballots across 3v3, 5v5, Blitz, ARAL, and Solo/Co-op bot modes.
 //! Timers run on the authoritative room clock.
 use crate::Message;
 use crate::replication::messages::wire_id;
 use crate::room::Room;
 use crate::transport::{Delivery, TeamBatch};
-use halcyon_protocol::MAX_SURRENDER_SLOTS;
+use halcyon_protocol::{MAX_SURRENDER_SLOTS, ce::KnownQueue};
 use halcyon_sim::{Kind, TICK_HZ};
 
 const OPEN: u8 = 1;
@@ -179,8 +179,12 @@ impl Room {
     fn send_surrender(&self, team: u8) {
         if let Some(message) = self.surrender_snapshot(team) {
             let delivery = TeamBatch::new(vec![message]);
+            // The six-player Blitz Pure client capture sends the passed board
+            // to both teams, with active and rejected ballots kept team-private.
+            let broadcast = self.known_queue == Some(KnownQueue::BlitzPvpPure)
+                && self.surrender[usize::from(team)].passed();
             for (seat, hero) in self.seats.iter().zip(&self.world.entities) {
-                if hero.team == team
+                if (broadcast || hero.team == team)
                     && let Some(peer) = seat.gameplay_peer()
                 {
                     peer.send(Delivery::Team(delivery.clone()));
@@ -233,6 +237,75 @@ impl Room {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn pure_blitz_broadcasts_only_the_passed_surrender_board() {
+        use crate::{Opcode, Rooms};
+        use halcyon_protocol::{Fields, LiveFields};
+        use halcyon_types::{MatchHost, Reservation};
+        use tokio::sync::{mpsc, watch};
+        use uuid::Uuid;
+
+        let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
+        let match_id = Uuid::new_v4();
+        let players: Vec<_> = (0..6).map(|_| Uuid::new_v4()).collect();
+        rooms
+            .reserve(Reservation {
+                match_id,
+                players: players.clone(),
+                teams: vec![0, 1, 0, 1, 0, 1],
+                mode: "blitz_pvp_pure".into(),
+                talent_levels: Vec::new(),
+                difficulty: None,
+            })
+            .unwrap();
+        let shared = rooms.room(match_id).unwrap();
+        let mut room = shared.lock().unwrap();
+        for (seat, &player) in players.iter().enumerate() {
+            let (tx, _rx) = mpsc::channel(64);
+            room.attach(player, tx, watch::channel(false).0).unwrap();
+            room.receive(seat, 0, Message::known(Opcode::DraftLockHero, []))
+                .unwrap();
+        }
+        let mut viewers: Vec<_> = players
+            .iter()
+            .map(|&player| {
+                let (tx, rx) = mpsc::channel(64);
+                assert_eq!(
+                    room.attach(player, tx, watch::channel(false).0).unwrap().1,
+                    1
+                );
+                rx
+            })
+            .collect();
+
+        for (step, voter) in [1, 3, 5].into_iter().enumerate() {
+            room.receive(voter, 1, Message::aral_surrender_request())
+                .unwrap();
+            for (seat, rx) in viewers.iter_mut().enumerate() {
+                let boards: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+                    .flat_map(Delivery::into_records)
+                    .filter(|msg| msg.is(Opcode::TeamSurrenderStateChanged))
+                    .collect();
+                assert_eq!(boards.len(), usize::from(seat % 2 == 1 || step == 2));
+                for message in boards {
+                    let Fields::Live(LiveFields::AralSurrenderBoard(board)) =
+                        message.fields().unwrap()
+                    else {
+                        panic!("expected native three-player board");
+                    };
+                    assert_eq!(board.wire_team, 2);
+                    assert_eq!(board.phase, if step == 2 { PASSED } else { OPEN });
+                    assert_eq!(board.actors, [1501, 1503, 1505]);
+                    assert_eq!(
+                        board.votes.iter().filter(|&&vote| vote == YES).count(),
+                        step + 1
+                    );
+                }
+            }
+        }
+        assert_eq!(room.world.winner, Some(0));
+    }
+
     #[test]
     fn each_seat_votes_once_and_cooldown_survives_closed_ballots() {
         let mut ballot = Ballot::default();
