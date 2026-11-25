@@ -19,9 +19,11 @@ def dbrows():
         return db.execute("select id,phase from matches where mode='blitz_bots_solo' order by offered_at desc limit 20").fetchall()
 
 def draft_resume_carrier(previous, room, digest, active, mounted_room):
+    error = previous.get("error", "")
+    draft_rejected = error.startswith("unexpected screen draft difference ") or error == "draft Start Game text not recognized"
     if (previous.get("status") != "failed" or previous.get("room") != room
             or previous.get("archive_sha256") != digest
-            or not previous.get("error", "").startswith("unexpected screen draft difference ")):
+            or not draft_rejected):
         raise ValueError("previous job did not stop at the draft check")
     carrier = str(uuid.UUID(previous["carrier_room"]))
     if active != [carrier] or mounted_room != carrier:

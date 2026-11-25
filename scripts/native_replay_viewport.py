@@ -49,12 +49,12 @@ def compare_native_region(actual, reference, physical_box):
     return sum(ImageStat.Stat(difference).mean) / 3, delta
 
 
-def bright_neutral_pixels(image, box, origin):
+def bright_neutral_pixels(image, box, origin, color_spread):
     left, top, right, bottom = box
     rgb = image.crop((left + origin, top, right + origin, bottom)).tobytes()
     channels = zip(rgb[::3], rgb[1::3], rgb[2::3])
     return {index for index, pixel in enumerate(channels)
-            if min(pixel) >= 180 and max(pixel) - min(pixel) < 65}
+            if min(pixel) >= 180 and max(pixel) - min(pixel) < color_spread}
 
 
 def draft_start_offset(actual, reference):
@@ -66,13 +66,15 @@ def draft_start_offset(actual, reference):
 
     # Canonical regions contain the checkmark, Start Game text and left border.
     # The green fill and illuminating animation are intentionally ignored.
-    for label, box in (
-        ("checkmark", (1080, 926, 1160, 1001)),
-        ("text", (1040, 1002, 1210, 1044)),
-        ("border", (952, 940, 959, 1025)),
+    for label, box, color_spread in (
+        ("checkmark", (1080, 926, 1160, 1001), 65),
+        # Text is white. At peak pulse the surrounding green becomes pale
+        # enough to leak into a wider mask. The other two features are tinted.
+        ("text", (1040, 1002, 1210, 1044), 28),
+        ("border", (952, 940, 959, 1025), 65),
     ):
-        expected = bright_neutral_pixels(reference, box, reference_origin)
-        observed = bright_neutral_pixels(actual, box, actual_origin)
+        expected = bright_neutral_pixels(reference, box, reference_origin, color_spread)
+        observed = bright_neutral_pixels(actual, box, actual_origin, color_spread)
         if not expected or len(expected & observed) / len(expected | observed) < 0.65:
             raise ValueError(f"draft Start Game {label} not recognized")
     return actual_origin - reference_origin

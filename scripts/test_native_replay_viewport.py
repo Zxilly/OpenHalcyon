@@ -31,6 +31,8 @@ class DraftResumeTests(unittest.TestCase):
         prior = dict(status="failed", room=room, archive_sha256=digest, carrier_room=carrier,
                      error="unexpected screen draft difference 52.05")
         self.assertEqual(draft_resume_carrier(prior, room, digest, [carrier], carrier), carrier)
+        text_rejection = dict(prior, error="draft Start Game text not recognized")
+        self.assertEqual(draft_resume_carrier(text_rejection, room, digest, [carrier], carrier), carrier)
         for negative in (dict(prior, error="game process changed"), dict(prior, archive_sha256="b" * 64)):
             with self.assertRaises(ValueError):
                 draft_resume_carrier(negative, room, digest, [carrier], carrier)
@@ -104,6 +106,21 @@ class ArchivedViewportTests(unittest.TestCase):
             invalid.paste((0, 138, 0), box)
             with self.assertRaisesRegex(ValueError, "not recognized"):
                 draft_start_offset(invalid, reference)
+
+    def test_peak_draft_pulse_preserves_start_text_at_both_insets(self):
+        folder = (self.control.parent / "unattended-device-adapter-trial1125"
+                  / "fffefff7-ffc9-effe-955a-ef49b61a2d05" / "device")
+        captured = folder / "draft.png"
+        if not captured.is_file():
+            self.skipTest("requires the archived peak-pulse draft")
+        reference = open_rgb(self.control / "ui-linear-pick-screen.png")
+        observed = open_rgb(captured)
+        for origin in (0, SIDE_INSET):
+            self.assertEqual(draft_start_offset(with_inset(observed, origin), reference),
+                             origin - native_inset(reference))
+        observed.paste((160, 200, 150), (1040, 1002, 1210, 1044))
+        with self.assertRaisesRegex(ValueError, "text not recognized"):
+            draft_start_offset(observed, reference)
 
     def test_reads_dimmed_native_carrier_duration_at_both_insets(self):
         carrier = self.control / "frames-job5cdad7cd4531" / "settlement.png"
