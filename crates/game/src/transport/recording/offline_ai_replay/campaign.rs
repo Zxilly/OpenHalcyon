@@ -1,13 +1,55 @@
 use super::*;
 use crate::protocol_invariants_tests::confirm_seeded_solo_room;
 use halcyon_data::{EntityTemplate, playable_hero_ability_profiles};
+use halcyon_protocol::{ActorResource, ResourceChange};
 use halcyon_sim::{AbilitySlot, BotDiagnostics, CastTarget, HeroAbilityEvent, Kind};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use std::io::{BufWriter, Write};
 
 const MODE: &str = "blitz_bots_solo";
 const DIFFICULTY: BotDifficulty = BotDifficulty::Medium;
 const MAX_TICKS: u64 = 3600 * TICK_HZ;
+const HEALTH_WITNESS_INTERVAL: u64 = TICK_HZ / 4;
+
+#[derive(Serialize)]
+struct HeroHealthWitness {
+    actor: u32,
+    team: u8,
+    visible: bool,
+    hp: f32,
+    max_hp: f32,
+    position: [f32; 2],
+}
+
+#[derive(Serialize)]
+struct HealthWitness {
+    tick: u64,
+    actors: Vec<HeroHealthWitness>,
+}
+
+fn health_witness(room: &crate::Room) -> HealthWitness {
+    let viewer_team = room.world.entities[0].team;
+    let actors = room
+        .world
+        .entities
+        .iter_views()
+        .enumerate()
+        .filter(|(_, actor)| actor.kind == Kind::Hero)
+        .map(|(index, actor)| HeroHealthWitness {
+            actor: u32::from(crate::replication::messages::wire_id(actor.id)),
+            team: actor.team + 1,
+            visible: actor.hp() > 0.0 && room.world.visible_index(viewer_team, index),
+            hp: actor.hp(),
+            max_hp: actor.max_hp(),
+            position: [actor.position().x, actor.position().y],
+        })
+        .collect();
+    HealthWitness {
+        tick: room.world.tick,
+        actors,
+    }
+}
 
 #[derive(Default, Debug, PartialEq, Eq, Serialize)]
 struct SlotCoverage {
@@ -51,6 +93,7 @@ struct MatchEvidence {
     replay_chunks: u64,
     replay_records: usize,
     replay_payload_digest: String,
+    health_witness_sha256: String,
 }
 
 #[derive(Serialize)]
@@ -135,6 +178,7 @@ async fn seeded_hero_gameplay_campaign() {
         );
         assert_eq!(first.replay_chunks, repeat.replay_chunks);
         assert_eq!(first.replay_records, repeat.replay_records);
+        assert_eq!(first.health_witness_sha256, repeat.health_witness_sha256);
         println!(
             "{}: {:?}, {} ticks, winner {}, {} replay records (repeat verified)",
             first.outcome.room,
@@ -168,10 +212,11 @@ impl Campaign {
 }
 
 async fn run(root: &Path, roster: [&'static str; 6], seed: u64) -> MatchEvidence {
-    let (rooms, id, shared, mut rx, opening) =
+    let (rooms, id, shared, mut rx, mut opening) =
         confirm_seeded_solo_room(MODE, Some(roster), Some(DIFFICULTY), Some(seed));
     println!("{id}: seed offset {seed}, roster {roster:?}");
     rooms.set_replay_directory(root).unwrap();
+    let mut health_timeline = Vec::new();
     let (outcome, batches, metadata, settlement, owner_wire) = {
         let mut room = shared.lock().unwrap();
         assert_eq!(room.world.tick, 0);
@@ -210,6 +255,9 @@ async fn run(root: &Path, roster: [&'static str; 6], seed: u64) -> MatchEvidence
             })
             .collect::<Vec<_>>();
         let mut digest = Sha256::new();
+        let mut replay_health = crate::transport::recording::health::ReplayHealth::default();
+        replay_health.append(&room, 0, &mut opening, true);
+        health_timeline.push(health_witness(&room));
         let mut batches = vec![(0, opening, Some(keyframe::Snapshot::capture(&room, 0, 0)))];
         while room.world.winner.is_none() && room.world.tick < MAX_TICKS {
             let tick = room.world.tick + 1;
@@ -246,6 +294,10 @@ async fn run(root: &Path, roster: [&'static str; 6], seed: u64) -> MatchEvidence
             let mut messages = Vec::new();
             while let Ok(delivery) = rx.try_recv() {
                 messages.extend(delivery.into_records());
+            }
+            replay_health.append(&room, 0, &mut messages, snapshot.is_some());
+            if tick.is_multiple_of(HEALTH_WITNESS_INTERVAL) {
+                health_timeline.push(health_witness(&room));
             }
             if snapshot.is_some() || !messages.is_empty() {
                 batches.push((tick, messages, snapshot));
@@ -349,6 +401,38 @@ async fn run(root: &Path, roster: [&'static str; 6], seed: u64) -> MatchEvidence
     );
     let last = manifest.chunks.last().unwrap();
     verify_blitz_terminal_chunk(&rooms.read_replay_chunk(id, last.index).unwrap());
+    let mut stream = records.iter().peekable();
+    let mut replay_hp = BTreeMap::new();
+    let health_path = root.join(id.to_string()).join("health-witness.jsonl");
+    let mut health_file = BufWriter::new(std::fs::File::create(&health_path).unwrap());
+    for sample in &health_timeline {
+        while let Some(frame) =
+            stream.next_if(|row| (row.time * TICK_HZ as f32).round() as u64 <= sample.tick)
+        {
+            if let Some(change) = ResourceChange::read(&frame.message)
+                && change.resource() == ActorResource::Hp
+                && change.set_mode != 0
+            {
+                replay_hp.insert(change.actor, change.value);
+            }
+        }
+        if sample.tick < outcome.final_tick {
+            for actor in sample.actors.iter().filter(|actor| actor.visible) {
+                assert_eq!(
+                    replay_hp.get(&actor.actor),
+                    Some(&actor.hp),
+                    "{id} tick {} actor {} HP projection",
+                    sample.tick,
+                    actor.actor
+                );
+            }
+        }
+        serde_json::to_writer(&mut health_file, sample).unwrap();
+        writeln!(health_file).unwrap();
+    }
+    health_file.flush().unwrap();
+    let health_witness_sha256 =
+        format!("{:x}", Sha256::digest(std::fs::read(health_path).unwrap()));
     let mut payload = ReplayWriter::new(Sha256::new());
     for record in &records {
         payload.write_record(record.time, &record.message).unwrap();
@@ -358,6 +442,7 @@ async fn run(root: &Path, roster: [&'static str; 6], seed: u64) -> MatchEvidence
         replay_chunks: manifest.chunk_count,
         replay_records: records.len(),
         replay_payload_digest: format!("{:x}", payload.into_inner().finalize()),
+        health_witness_sha256,
     }
 }
 

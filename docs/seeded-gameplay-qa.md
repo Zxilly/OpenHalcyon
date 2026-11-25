@@ -14,8 +14,14 @@ python scripts/verify_hero_campaign.py $env:HALCYON_QA_HERO_CAMPAIGN_DIR > D:/Te
 ```
 
 The output contains `campaign.json` and one UUID directory per match. Preserve each directory's
-manifest, seat-zero stream manifest, header, and numbered VGR chunks together. The final
-`.vgr.partial` can contain a complete natural ending because the game ended before the next
+manifest, seat-zero stream manifest, header, and numbered VGR chunks together.
+The room also contains `health-witness.jsonl`, an offline authority sample every 250 ms.
+Each sample contains the tick, actor wire ID, one-based team, seat-zero visibility, current
+and maximum health, and planar position. The witness stays on the host. Compare by room,
+actor ID and replay time before interpreting UI readings. Host packet checks do not certify the
+native overhead bar or spectator HUD; capture and verify those separately on the device.
+
+The final `.vgr.partial` can contain a complete natural ending because the game ended before the next
 rotation boundary. Verify archives with `complete: true` in `campaign.json`. The verifier
 recomputes ordered VGR payload SHA-256, checks the manifest and
 header, and reads the final Blitz score sets, hero inventory and result using the Rust protocol

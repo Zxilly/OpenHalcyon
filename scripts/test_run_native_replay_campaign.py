@@ -53,6 +53,22 @@ class CampaignTests(unittest.TestCase):
         self.assertTrue((self.output / ROOM_A / "device/device-result.json").is_file())
         self.assertFalse((self.output / ROOM_A / "device/raw.tmp").exists())
 
+    def test_health_witness_is_bound_to_the_room_and_exact_source_bytes(self):
+        source = self.corpus / ROOM_A
+        source.mkdir()
+        witness = source / "health-witness.jsonl"
+        witness.write_bytes(b'{"tick":0,"actors":[]}\n')
+        sha = hashlib.sha256(witness.read_bytes()).hexdigest()
+        manifest = {"matches": [{"outcome": {"room": ROOM_A}, "health_witness_sha256": sha}]}
+        self.output.mkdir()
+        self.assertEqual(campaign.bind_health_witness(manifest, ROOM_B, source, self.output), {})
+        receipt = campaign.bind_health_witness(manifest, ROOM_A, source, self.output)
+        self.assertEqual(receipt["health_witness_sha256"], sha)
+        self.assertEqual(Path(receipt["health_witness"]).read_bytes(), witness.read_bytes())
+        witness.write_bytes(b'{"tick":1,"actors":[]}\n')
+        with self.assertRaisesRegex(ValueError, "health witness hash mismatch"):
+            campaign.bind_health_witness(manifest, ROOM_A, source, self.output)
+
     def test_fixed_corpus_dispatches_only_the_reviewed_archive_bytes(self):
         audit = self.corpus / "audit.json"
         bundles = self.corpus / "bundles"

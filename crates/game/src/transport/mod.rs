@@ -360,6 +360,7 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
             )
         };
         let mut zones = zone_lifecycle::ZoneLifecycle::default();
+        let mut replay_health = recording::health::ReplayHealth::default();
         let mut aral_inventory_known = false;
         let mut data_header = ch == 1;
         while let Some(mut batch) = next {
@@ -547,9 +548,11 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
                     } else {
                         None
                     };
+                    let mut records = replay_terminal.unwrap_or_else(|| batch.into_records());
+                    replay_health.append(&state, seat, &mut records, checkpoint.is_some());
                     if let Err(reason) = recorder.record_scene_with_settlement(
                         tick,
-                        replay_terminal.unwrap_or_else(|| batch.into_records()),
+                        records,
                         checkpoint,
                         settlement.as_ref(),
                     ) {

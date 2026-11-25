@@ -1,5 +1,6 @@
 //! First-human data-channel recording. The socket writer offers bounded batches after a successful write.
 mod gameplay;
+pub(crate) mod health;
 pub(crate) mod keyframe;
 use crate::abilities;
 use crate::abilities::legacy::{mobile_bulwark, ringo};
@@ -1491,7 +1492,7 @@ mod offline_ai_replay {
         difficulty: BotDifficulty,
         write_audit: bool,
     ) {
-        let (rooms, id, shared, mut rx, opening) =
+        let (rooms, id, shared, mut rx, mut opening) =
             confirm_solo_room(mode, heroes, Some(difficulty));
         let mut audit = write_audit.then(|| audit::Audit::new(root, id, mode, difficulty));
         rooms.set_replay_directory(root).unwrap();
@@ -1508,6 +1509,8 @@ mod offline_ai_replay {
             let mut attacks = 0;
             let mut casts = 0;
             let mut damage = 0;
+            let mut replay_health = super::health::ReplayHealth::default();
+            replay_health.append(&room, 0, &mut opening, true);
             let mut batches = vec![(0, opening, Some(keyframe::Snapshot::capture(&room, 0, 0)))];
             if let Some(audit) = &mut audit {
                 audit.capture(&room, &[]);
@@ -1544,6 +1547,7 @@ mod offline_ai_replay {
                 while let Ok(delivery) = rx.try_recv() {
                     messages.extend(delivery.into_records());
                 }
+                replay_health.append(&room, 0, &mut messages, checkpoint.is_some());
                 if checkpoint.is_some() || !messages.is_empty() {
                     batches.push((room.world.tick, messages, checkpoint));
                 }

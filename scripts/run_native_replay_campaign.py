@@ -154,6 +154,24 @@ def prepare_bundle(args, room, source, bundle_path, native, log_path):
         save(log_path, {"reviewed_archive": str(original), "sha256": digest})
 
 
+def bind_health_witness(campaign, room, source, job_dir):
+    matches = [entry for entry in campaign.get("matches", []) if entry["outcome"]["room"] == room]
+    if not matches or "health_witness_sha256" not in matches[0]:
+        return {}
+    digest = matches[0]["health_witness_sha256"]
+    if len(matches) != 1 or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise ValueError("invalid authoritative replay health witness identity")
+    payload = (source / "health-witness.jsonl").read_bytes()
+    if hashlib.sha256(payload).hexdigest() != digest:
+        raise ValueError("authoritative replay health witness hash mismatch")
+    copy = job_dir / "health-witness.jsonl"
+    with copy.open("xb") as file:
+        file.write(payload)
+        file.flush()
+        os.fsync(file.fileno())
+    return {"health_witness": str(copy.resolve()), "health_witness_sha256": digest}
+
+
 def run_job(args, job_dir, room, source, campaign, outcome, transition):
     job_dir.mkdir(exist_ok=False)
     bundle_path = job_dir / "replay.ohreplay.zip"
@@ -184,6 +202,7 @@ def run_job(args, job_dir, room, source, campaign, outcome, transition):
         "host_expected": str(typed_path), "device_directory": str(device_dir),
         "device_result": str(device_dir / "device-result.json"),
         "acceptance": str(job_dir / "acceptance.json"),
+        **bind_health_witness(campaign, room, source, job_dir),
     })
     transition("device")
     try:
