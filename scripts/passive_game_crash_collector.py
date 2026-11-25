@@ -11,6 +11,7 @@ import threading
 from tempfile import TemporaryDirectory
 import time
 import zipfile
+import sqlite3
 from PIL import Image
 
 import adb_match_qa as qa
@@ -21,6 +22,7 @@ from native_crash_evidence import (
 )
 
 OUT = qa.ROOT / "passive-game-crashes-20261124"
+active_observer = None
 RECORD = re.compile(r"ApplicationExitInfo #\d+:(.*?)(?=\s*ApplicationExitInfo #\d+:|\Z)", re.S)
 PID = re.compile(r"\bpid=(\d+)")
 STAMP = re.compile(r"timestamp=([\d-]+ [\d:.]+)")
@@ -248,6 +250,7 @@ def inspect_report(report, folder, row):
 
 def process_ui_command():
     """Run only an explicit local capture/tap request in the lock-owning process."""
+    global active_observer
     request = OUT / "ui-request.json"
     if not request.exists(): return
     command = json.loads(request.read_text(encoding="utf-8"))
@@ -360,6 +363,27 @@ def process_ui_command():
         result["launch"] = call("shell", "am", "start", "-n", "com.superevilmegacorp.game/org.openhalcyon.replay.ReplayPickerActivity", timeout=30).strip()
     elif command.get("action") == "launch-game":
         result["launch"] = call("shell", "am", "start", "-n", qa.ACTIVITY, timeout=30).strip()
+    elif command.get("action") == "fresh-game-session":
+        if active_observer is not None and not active_observer.is_set():
+            raise ValueError("an observer is still running")
+        dbpath = qa.ROOT.parent / "platform.sqlite"
+        with sqlite3.connect(dbpath.as_uri() + "?mode=ro", uri=True, timeout=3) as db:
+            if db.execute("select 1 from matches where phase not in ('finished','aborted') limit 1").fetchone():
+                raise ValueError("host has an active match")
+        try: result["previous_pid"] = call("shell", "pidof", qa.PACKAGE).strip()
+        except subprocess.SubprocessError: result["previous_pid"] = ""
+        result["intentional_restart"] = True
+        result["stopped_at"] = datetime.now().astimezone().isoformat(timespec="milliseconds")
+        call("shell", "am", "force-stop", qa.PACKAGE, timeout=30)
+        result["launch"] = call("shell", "am", "start", "-n", qa.ACTIVITY, timeout=30).strip()
+        result["pid"] = ""
+        for _ in range(20):
+            try: result["pid"] = call("shell", "pidof", qa.PACKAGE).strip()
+            except subprocess.SubprocessError: pass
+            if result["pid"]: break
+            time.sleep(.5)
+        if not result["pid"] or result["pid"] == result["previous_pid"]:
+            raise ValueError("fresh game process not established")
     elif command.get("action") == "push-replay-bundle":
         bundle = qa.ROOT / "f4faff7c-generated-blitz.ohreplay.zip"
         result["push"] = call("push", str(bundle), "/sdcard/Download/f4faff7c-generated-blitz.ohreplay.zip", timeout=120).strip()
@@ -425,6 +449,7 @@ def process_ui_command():
             (directory / "failure-context.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
         set_phase("carrier")
         finished = threading.Event()
+        active_observer = finished
         def observe_context():
             while not finished.is_set():
                 state = {"time": datetime.now().astimezone().isoformat(timespec="milliseconds")}
