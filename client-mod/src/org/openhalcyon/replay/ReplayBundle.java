@@ -13,6 +13,7 @@ final class ReplayBundle {
     private static final int MAX_FRAME = 1024 * 1024;
     private static final int END_MATCH = 0x03f1;
     private static final int MATCH_SETTINGS = 0x03e9;
+    private static final int PLAYER_PREAMBLE = 0x03ee;
     private static final int POST_MATCH_STATS = 0x048d;
     private static final int MODE_VAR = 0x041f;
     private static final int TEAM_ONE_SCORE = 0x7c9ddf52;
@@ -60,8 +61,10 @@ final class ReplayBundle {
             copyBounded(input, output, 64 * 1024);
             json = new JSONObject(new String(output.toByteArray(), StandardCharsets.UTF_8));
         }
+        String queue = json.getString("mode");
+        boolean pvp = queue.equals("blitz_pvp_pure");
         require(json.getInt("version") == 1 && json.getInt("seat") == 0
-                && json.getString("mode").equals("blitz_bots_solo"), "Unsupported replay bundle type.");
+                && (queue.equals("blitz_bots_solo") || pvp), "Unsupported replay bundle type.");
         String match = uuid(json.getString("match_uuid"));
         String stream = uuid(json.getString("stream_uuid"));
         require(!match.equals(stream), "Replay match and stream identity must differ.");
@@ -86,7 +89,7 @@ final class ReplayBundle {
         require(chunks.length() > 0 && chunks.length() <= MAX_CHUNKS
                 && names.size() == chunks.length() + 1, "Replay chunk list is incomplete.");
         List<Chunk> parsed = new ArrayList<>();
-        FrameAudit audit = new FrameAudit();
+        FrameAudit audit = new FrameAudit(pvp);
         for (int i = 0; i < chunks.length(); i++) {
             JSONObject row = chunks.getJSONObject(i);
             String name = i + ".vgr";
@@ -113,11 +116,14 @@ final class ReplayBundle {
                 "Declared Blitz result does not match recorded team state.");
         int winningPoints = score.getInt(audit.winner - 1);
         int otherPoints = score.getInt(2 - audit.winner);
-        require(winningPoints > otherPoints, "Replay winner and score disagree.");
+        require(audit.surrender || winningPoints > otherPoints, "Replay winner and score disagree.");
         return new ReplayBundle(match, terminal, parsed);
     }
 
     private static final class FrameAudit {
+        final boolean pvp;
+        boolean surrender;
+        FrameAudit(boolean pvp) { this.pvp = pvp; }
         int lastTick = -1;
         int winner;
         int blueScore = -1;
@@ -139,7 +145,10 @@ final class ReplayBundle {
                         && length >= 2 && length <= MAX_FRAME && length <= remaining - 8,
                         "Invalid replay timestamp or frame size.");
                 if (lastTick == -1) {
-                    require(tick == 0 && opcode == MATCH_SETTINGS, "Missing initial match settings.");
+                    require(tick == 0 && (opcode == MATCH_SETTINGS || (pvp && opcode == PLAYER_PREAMBLE)), "Missing initial match settings.");
+                }
+                if (!settings && opcode != MATCH_SETTINGS) {
+                    require(pvp && tick == 0 && opcode == PLAYER_PREAMBLE, "Unexpected replay preamble.");
                 }
                 lastTick = tick;
                 remaining -= 8 + length;
@@ -152,7 +161,7 @@ final class ReplayBundle {
                     while (modeEnd < 96 && data[modeEnd] != 0) modeEnd++;
                     String mode = new String(data, 32, modeEnd - 32, StandardCharsets.US_ASCII);
                     require(java.nio.ByteBuffer.wrap(data).getInt() == OWNER_ACTOR, "Not the seat-zero recording.");
-                    require(mode.equals("*GameMode_Blitz_SoloBots*"), "Not a native Blitz record.");
+                    require(mode.equals(pvp ? "*GameMode_Blitz_Pure*" : "*GameMode_Blitz_SoloBots*"), "Not a native Blitz record.");
                     settings = true;
                 } else if (opcode == MODE_VAR) {
                     require(body == 8 || body == 14, "Invalid mode variable body.");
@@ -166,8 +175,10 @@ final class ReplayBundle {
                 } else if (opcode == END_MATCH) {
                     require((body == 5 || body == 6) && statistics, "Invalid terminal frame.");
                     winner = input.readInt();
-                    require((winner == 1 || winner == 2) && input.readUnsignedByte() == 3,
-                            "Replay must end by the Blitz score/time rule.");
+                    int reason = input.readUnsignedByte();
+                    surrender = pvp && reason == 2;
+                    require((winner == 1 || winner == 2) && (reason == 3 || surrender),
+                            "Unsupported Blitz terminal reason.");
                     if (body == 6) require(input.readUnsignedByte() == 0, "Invalid terminal padding.");
                     ended = true;
                 } else {

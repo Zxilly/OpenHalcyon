@@ -87,7 +87,10 @@ fn inspect(root: &Path, continuous: bool) -> io::Result<ReplaySummary> {
     )?;
     require(
         manifest.version == REPLAY_FORMAT_VERSION
-            && KnownQueue::parse(&manifest.queue) == Some(KnownQueue::BlitzBotsSolo)
+            && matches!(
+                KnownQueue::parse(&manifest.queue),
+                Some(KnownQueue::BlitzBotsSolo | KnownQueue::BlitzPvpPure)
+            )
             && manifest.participants.len() == HERO_COUNT
             && manifest.chunk_count == manifest.chunks.len() as u64
             && !manifest.chunks.is_empty(),
@@ -231,7 +234,10 @@ fn inspect(root: &Path, continuous: bool) -> io::Result<ReplaySummary> {
                     let (body, pad) = EndMatchBody::read_with_padding(&message.body)?;
                     require(
                         pad.iter().all(|&byte| byte == 0)
-                            && body.reason == EndMatchReason::ScoreOrTimeLimit
+                            && (body.reason == EndMatchReason::ScoreOrTimeLimit
+                                || (KnownQueue::parse(&manifest.queue)
+                                    == Some(KnownQueue::BlitzPvpPure)
+                                    && body.reason == EndMatchReason::Surrender))
                             && matches!(body.team_word, 1 | 2),
                         "invalid Blitz terminal frame",
                     )?;
@@ -365,8 +371,11 @@ fn main() -> io::Result<()> {
             .ok_or_else(|| io::Error::other("invalid stream name"))?;
         require(
             segment
-                .strip_prefix("seat-0-1-")
-                .is_some_and(|uuid| Uuid::parse_str(uuid).is_ok()),
+                .strip_prefix("seat-0-")
+                .and_then(|rest| rest.split_once('-'))
+                .is_some_and(|(generation, uuid)| {
+                    generation.parse::<u64>().is_ok_and(|n| n > 0) && Uuid::parse_str(uuid).is_ok()
+                }),
             "invalid stream name",
         )?;
         require(

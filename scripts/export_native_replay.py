@@ -14,7 +14,7 @@ from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile, ZipInfo
 MANIFEST = "replay_manifest.json"
 BUNDLE_MANIFEST = "replay.json"
 BUNDLE_SUFFIX = ".ohreplay.zip"
-MODE = "blitz_bots_solo"
+MODES = {"blitz_bots_solo", "blitz_pvp_pure"}
 MAX_CHUNKS = 64
 MAX_CHUNK_BYTES = 8 * 1024 * 1024
 MAX_TOTAL_BYTES = 64 * 1024 * 1024
@@ -45,15 +45,15 @@ def capture(room):
     require(room.is_dir() and not room.is_symlink(), "expected a recorded room directory")
     original_manifest = read_source(room / MANIFEST, MAX_MANIFEST_BYTES)
     manifest = json.loads(original_manifest)
-    require(manifest["match_id"] == room_id and manifest["queue"] == MODE,
+    require(manifest["match_id"] == room_id and manifest["queue"] in MODES,
             "expected the selected Blitz room manifest")
     segments = sorted(room.glob("seat-0-*"))
     require(len(segments) == 1, "expected exactly one seat-zero recording segment")
     segment = segments[0]
     require(segment.is_dir() and not segment.is_symlink(), "expected a regular stream directory")
-    match = re.fullmatch(r"seat-0-1-(.+)", segment.name)
-    require(match is not None, "expected the first seat-zero stream generation")
-    stream_id = canonical_uuid(match[1])
+    match = re.fullmatch(r"seat-0-([1-9][0-9]*)-(.+)", segment.name)
+    require(match is not None, "expected a positive seat-zero stream generation")
+    stream_id = canonical_uuid(match[2])
     require(stream_id != room_id, "stream and match identities must differ")
     require(json.loads(read_source(segment / MANIFEST, MAX_MANIFEST_BYTES)) == manifest,
             "room and stream manifest differ")
@@ -100,7 +100,7 @@ def validated_source(room, toolchain):
                    str(staged_room), str(continuous_room), segment_name]
         (checked,) = json.loads(subprocess.check_output(command, cwd=repository, text=True))
         _, _, _, _, _, payloads = capture(continuous_room)
-    require(checked["generation"] == 1 and checked["first_tick"] == 0,
+    require(checked["generation"] == int(segment_name.split("-", 3)[2]) and checked["first_tick"] == 0,
             "expected a complete initial seat-zero stream")
     heroes = [{"hero": row["hero"], "team": row["team"] - 1} for row in checked["actors"]]
     require(len({row["hero"] for row in heroes}) == 6
@@ -110,7 +110,7 @@ def validated_source(room, toolchain):
     numbered = {f"{index}.vgr": data for index, data in enumerate(payloads.values())}
     descriptors = [dict(index=index, name=name, size=len(data), sha256=hashlib.sha256(data).hexdigest())
                    for index, (name, data) in enumerate(numbered.items())]
-    return dict(version=1, match_uuid=room_id, stream_uuid=stream_id, mode=MODE, seat=0,
+    return dict(version=1, match_uuid=room_id, stream_uuid=stream_id, mode=checked["queue"], seat=0,
                 terminal_tick=checked["terminal_tick"], team_points=checked["team_points"],
                 winning_wire_team=checked["winning_wire_team"], heroes=heroes, chunks=descriptors), numbered
 
