@@ -1,0 +1,243 @@
+//! Drive native replay walking with the same route and stop packets as the live scene.
+use crate::Room;
+use crate::replication::{Batch, messages::wire_id, slots::point_move};
+use halcyon_protocol::{
+    ActorRespawnBody, DeathBody, HeroSpawnBody, MoveToBody, Opcode, PlayTargetAbilityBody,
+    PositionBody, ServerMoveBody, StopActorBody, TeleportToBody, ce::KnownQueue,
+};
+use halcyon_sim::{Kind, Position, TICK_HZ};
+use std::collections::{HashMap, HashSet};
+
+#[derive(Clone, Copy)]
+struct Route {
+    point: Position,
+    pursuit: bool,
+    sent_tick: u64,
+}
+
+#[derive(Default)]
+pub(crate) struct ReplayLocomotion {
+    routes: HashMap<u32, Route>,
+}
+
+impl ReplayLocomotion {
+    pub(crate) fn append(&mut self, room: &Room, seat: usize, batch: &mut Batch, checkpoint: bool) {
+        if room.known_queue != Some(KnownQueue::BlitzBotsSolo)
+            || batch
+                .iter()
+                .any(|m| m.is(Opcode::EndMatch) || m.is(Opcode::PostMatchStats))
+        {
+            return;
+        }
+        let Some(viewer) = room.world.entities.get(seat) else {
+            return;
+        };
+        let view = &room.scene_views[seat];
+        let tick = room.world.tick;
+        let mut routed = HashSet::new();
+        let mut placement = HashSet::new();
+        let mut action = HashSet::new();
+        let mut stopped = HashSet::new();
+        let mut declared = HashMap::new();
+        for message in batch.iter() {
+            match message.known_opcode() {
+                Some(Opcode::HeroSpawn) => {
+                    if let Ok(body) = HeroSpawnBody::read_unpadded_or_padded(&message.body) {
+                        declared.insert(body.actor, body.slot);
+                    }
+                }
+                Some(Opcode::MoveTo) => {
+                    if let Ok((body, _)) = MoveToBody::read_with_padding(&message.body) {
+                        routed.insert(body.selector);
+                    }
+                }
+                Some(Opcode::MoveToServerAuthoritative) => {
+                    if let Ok((body, _)) = ServerMoveBody::read_with_padding(&message.body) {
+                        routed.insert(body.selector);
+                    }
+                }
+                Some(Opcode::AutoMoveTo) => {
+                    if let Some(body) = message.forced_move() {
+                        placement.insert(body.actor);
+                    }
+                }
+                Some(Opcode::TeleportTo) => {
+                    if let Ok((body, _)) = TeleportToBody::read_with_padding(&message.body) {
+                        placement.insert(body.actor);
+                    }
+                }
+                Some(Opcode::ActorRespawn) => {
+                    if let Ok((body, _)) = ActorRespawnBody::read_with_padding(&message.body) {
+                        placement.insert(body.actor);
+                    }
+                }
+                Some(Opcode::ActorDeath) => {
+                    if let Ok(body) = DeathBody::read_body(&message.body) {
+                        placement.insert(body.victim);
+                    }
+                }
+                Some(Opcode::StopActor) => {
+                    if let Ok((body, _)) = StopActorBody::read_with_padding(&message.body) {
+                        stopped.insert(body.actor);
+                    }
+                }
+                Some(Opcode::PlayTargetAbility) => {
+                    if let Ok((body, _)) = PlayTargetAbilityBody::read_with_padding(&message.body) {
+                        action.insert(body.actor);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut walks = HashMap::new();
+        let mut changes = Vec::new();
+        for (index, hero) in room
+            .world
+            .entities
+            .iter_views()
+            .enumerate()
+            .filter(|(_, hero)| hero.kind == Kind::Hero)
+        {
+            let actor = u32::from(wire_id(hero.id));
+            let slot = declared.get(&actor).copied().or_else(|| view.slot(hero.id));
+            let Some(slot) = slot else {
+                self.routes.remove(&actor);
+                continue;
+            };
+            if hero.hp() <= 0.0
+                || !room.world.visible_index(viewer.team, index)
+                || placement.contains(&actor)
+            {
+                self.routes.remove(&actor);
+                continue;
+            }
+            if stopped.contains(&actor) {
+                self.routes.remove(&actor);
+                continue;
+            }
+            let step = room
+                .world
+                .entities
+                .movement_step(index, tick)
+                .filter(|(_, target)| {
+                    target.is_none_or(|id| {
+                        view.knows(id)
+                            && room
+                                .world
+                                .entities
+                                .gameplay_index(id)
+                                .is_some_and(|i| room.world.visible_index(viewer.team, i))
+                    })
+                });
+            let Some((point, target)) = step else {
+                if self.routes.remove(&actor).is_some()
+                    && !routed.contains(&slot)
+                    && room.world.entities.walked_position(index, tick).is_none()
+                {
+                    changes.push(point_move::stop(hero.id, hero.position()));
+                }
+                continue;
+            };
+            let already_sent = routed.contains(&slot);
+            let pursuit = target.is_some();
+            let requires_route = checkpoint
+                || declared.contains_key(&actor)
+                || self.routes.get(&actor).is_none_or(|old| {
+                    old.pursuit != pursuit
+                        || old.point != point
+                            && ((old.point.x - point.x).hypot(old.point.y - point.y) >= 0.5
+                                || tick.saturating_sub(old.sent_tick) >= TICK_HZ / 5)
+                });
+            if already_sent || requires_route && !action.contains(&actor) {
+                if !already_sent {
+                    changes.push(if pursuit {
+                        point_move::pursue(slot, point)
+                    } else {
+                        point_move::destination(slot, point)
+                    });
+                }
+                self.routes.insert(
+                    actor,
+                    Route {
+                        point,
+                        pursuit,
+                        sent_tick: tick,
+                    },
+                );
+            }
+            if !action.contains(&actor)
+                && !declared.contains_key(&actor)
+                && let Some(walked) = room.world.entities.walked_position(index, tick)
+                && walked == hero.position()
+            {
+                walks.insert(actor, walked);
+            }
+        }
+        batch.retain(|message| {
+            if !message.is(Opcode::MoveToCorrection) {
+                return true;
+            }
+            PositionBody::read_body(&message.body).map_or(true, |body| {
+                !walks
+                    .get(&body.actor)
+                    .is_some_and(|walked| walked.x == body.x && walked.y == body.y)
+            })
+        });
+        batch.extend(changes);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol_invariants_tests::confirm_seeded_solo_room;
+    use halcyon_protocol::Message;
+    use halcyon_types::BotDifficulty;
+
+    #[tokio::test]
+    async fn a_replay_drives_real_owner_walking_stops_and_keeps_forced_placement() {
+        let (_, _, shared, mut receiver, _) = confirm_seeded_solo_room(
+            "blitz_bots_solo",
+            None,
+            Some(BotDifficulty::Medium),
+            Some(20_261_280),
+        );
+        let mut room = shared.lock().unwrap();
+        room.world.entities[0].bot = true;
+        let holder = room.world.entities[0].id;
+        let wire = wire_id(holder);
+        let selector = room.hero_slot(&room.world.entities[0]).unwrap();
+        let mut replay = ReplayLocomotion::default();
+        for _ in 0..(50 * TICK_HZ) {
+            room.tick_capturing_events();
+            while receiver.try_recv().is_ok() {}
+            if let Some((point, None)) = room.world.entities.movement_step(0, room.world.tick) {
+                let position = room.world.entities.position(0);
+                let correction = Message::position(wire, position.x, position.y);
+                let mut wire_messages = vec![correction.clone()];
+                replay.append(&room, 0, &mut wire_messages, false);
+                assert!(wire_messages.contains(&point_move::destination(selector, point)));
+                assert!(!wire_messages.contains(&correction));
+                let placement =
+                    Message::actor_relocation(u32::from(wire), [position.x, 0.0, position.y], 1);
+                let mut wire_messages = vec![placement.clone(), correction.clone()];
+                let mut forced = ReplayLocomotion::default();
+                forced.append(&room, 0, &mut wire_messages, false);
+                assert!(wire_messages.starts_with(&[placement, correction]));
+                assert!(!wire_messages.contains(&point_move::destination(selector, point)));
+                for _ in 0..(30 * TICK_HZ) {
+                    room.tick_capturing_events();
+                    while receiver.try_recv().is_ok() {}
+                    let mut messages = vec![];
+                    replay.append(&room, 0, &mut messages, false);
+                    if messages.contains(&point_move::stop(holder, room.world.entities.position(0)))
+                    {
+                        return;
+                    }
+                }
+                panic!("the owner only received route starts, without its real stop");
+            }
+        }
+        panic!("the owner never reached ordinary legal walking");
+    }
+}

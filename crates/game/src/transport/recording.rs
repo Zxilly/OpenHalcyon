@@ -2,6 +2,7 @@
 mod gameplay;
 pub(crate) mod health;
 pub(crate) mod keyframe;
+pub(crate) mod locomotion;
 use crate::abilities;
 use crate::abilities::legacy::{mobile_bulwark, ringo};
 use crate::host::admin_views::ReplayStopReason;
@@ -1510,6 +1511,7 @@ mod offline_ai_replay {
             let mut casts = 0;
             let mut damage = 0;
             let mut replay_health = super::health::ReplayHealth::default();
+            let mut locomotion = super::locomotion::ReplayLocomotion::default();
             replay_health.append(&room, 0, &mut opening, true);
             let mut batches = vec![(0, opening, Some(keyframe::Snapshot::capture(&room, 0, 0)))];
             if let Some(audit) = &mut audit {
@@ -1548,6 +1550,7 @@ mod offline_ai_replay {
                     messages.extend(delivery.into_records());
                 }
                 replay_health.append(&room, 0, &mut messages, checkpoint.is_some());
+                locomotion.append(&room, 0, &mut messages, checkpoint.is_some());
                 if checkpoint.is_some() || !messages.is_empty() {
                     batches.push((room.world.tick, messages, checkpoint));
                 }

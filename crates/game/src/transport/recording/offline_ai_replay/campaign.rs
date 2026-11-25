@@ -1,7 +1,7 @@
 use super::*;
 use crate::protocol_invariants_tests::confirm_seeded_solo_room;
 use halcyon_data::{EntityTemplate, playable_hero_ability_profiles};
-use halcyon_protocol::{ActorResource, ResourceChange};
+use halcyon_protocol::{ActorResource, MoveToBody, ResourceChange, ServerMoveBody};
 use halcyon_sim::{AbilitySlot, BotDiagnostics, CastTarget, HeroAbilityEvent, Kind};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -20,6 +20,7 @@ struct HeroHealthWitness {
     hp: f32,
     max_hp: f32,
     position: [f32; 2],
+    walking_toward: Option<[f32; 2]>,
 }
 
 #[derive(Serialize)]
@@ -43,6 +44,11 @@ fn health_witness(room: &crate::Room) -> HealthWitness {
             hp: actor.hp(),
             max_hp: actor.max_hp(),
             position: [actor.position().x, actor.position().y],
+            walking_toward: room
+                .world
+                .entities
+                .movement_step(index, room.world.tick)
+                .map(|(point, _)| [point.x, point.y]),
         })
         .collect();
     HealthWitness {
@@ -256,6 +262,7 @@ async fn run(root: &Path, roster: [&'static str; 6], seed: u64) -> MatchEvidence
             .collect::<Vec<_>>();
         let mut digest = Sha256::new();
         let mut replay_health = crate::transport::recording::health::ReplayHealth::default();
+        let mut locomotion = crate::transport::recording::locomotion::ReplayLocomotion::default();
         replay_health.append(&room, 0, &mut opening, true);
         health_timeline.push(health_witness(&room));
         let mut batches = vec![(0, opening, Some(keyframe::Snapshot::capture(&room, 0, 0)))];
@@ -296,6 +303,7 @@ async fn run(root: &Path, roster: [&'static str; 6], seed: u64) -> MatchEvidence
                 messages.extend(delivery.into_records());
             }
             replay_health.append(&room, 0, &mut messages, snapshot.is_some());
+            locomotion.append(&room, 0, &mut messages, snapshot.is_some());
             if tick.is_multiple_of(HEALTH_WITNESS_INTERVAL) {
                 health_timeline.push(health_witness(&room));
             }
@@ -392,6 +400,25 @@ async fn run(root: &Path, roster: [&'static str; 6], seed: u64) -> MatchEvidence
             && HeroSpawnBody::read_unpadded_or_padded(&record.message.body)
                 .is_ok_and(|body| body.actor == owner_wire)
     }));
+    let owner_slot = records
+        .iter()
+        .filter(|record| record.message.is(Opcode::HeroSpawn))
+        .find_map(|record| {
+            let body = HeroSpawnBody::read_unpadded_or_padded(&record.message.body).ok()?;
+            (body.actor == owner_wire).then_some(body.slot)
+        })
+        .unwrap();
+    assert!(
+        records.iter().any(|record| {
+            (record.message.is(Opcode::MoveTo)
+                && MoveToBody::read_exact_or_padded(&record.message.body)
+                    .is_ok_and(|body| body.selector == owner_slot))
+                || (record.message.is(Opcode::MoveToServerAuthoritative)
+                    && ServerMoveBody::read_exact_or_padded(&record.message.body)
+                        .is_ok_and(|body| body.selector == owner_slot))
+        }),
+        "{id}: replay has no native movement order for the walking seat-zero hero"
+    );
     let terminal = records.last().expect("native VGR terminal");
     assert!(terminal.message.is(Opcode::EndMatch));
     assert_eq!(terminal.time, outcome.final_tick as f32 / TICK_HZ as f32);
