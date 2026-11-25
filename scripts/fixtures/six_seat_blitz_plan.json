@@ -1,0 +1,10 @@
+{
+  "seats": [
+    {"hero":"Ringo","team":0,"actions":[{"at_ms":16000,"kind":"move","x":-3.0,"z":4.5},{"at_ms":35000,"kind":"learn","selector":0},{"at_ms":36000,"kind":"attack","target_seat":1},{"at_ms":37300,"kind":"cast_target","selector":0,"target_seat":1}]},
+    {"hero":"Gwen","team":1,"actions":[{"at_ms":16000,"kind":"move","x":2.0,"z":4.5},{"at_ms":36000,"kind":"attack","target_seat":0},{"at_ms":41000,"kind":"surrender"}]},
+    {"hero":"Alpha","team":0,"actions":[{"at_ms":16000,"kind":"move","x":-1.0,"z":1.0},{"at_ms":36000,"kind":"attack","target_seat":3}]},
+    {"hero":"Kestrel","team":1,"actions":[{"at_ms":16000,"kind":"move","x":2.0,"z":1.0},{"at_ms":36000,"kind":"attack","target_seat":2},{"at_ms":41100,"kind":"surrender"}]},
+    {"hero":"Catherine","team":0,"actions":[{"at_ms":16000,"kind":"move","x":-1.0,"z":8.0},{"at_ms":36000,"kind":"attack","target_seat":5}]},
+    {"hero":"Baron","team":1,"actions":[{"at_ms":16000,"kind":"move","x":2.0,"z":8.0},{"at_ms":36000,"kind":"attack","target_seat":4},{"at_ms":41200,"kind":"surrender"}]}
+  ]
+}

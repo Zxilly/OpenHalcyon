@@ -1,0 +1,17 @@
+# Six-seat Blitz protocol client
+
+The Cargo example opens a normal Standard Blitz Pure match with six separate identities. Each identity uses the queue's control connection for draft and its data connection for play. The client accepts either an existing matchmaking descriptor or an isolated loopback room.
+
+```powershell
+cargo +1.100.0 run --locked -p halcyon-game --example six_seat_client -- --self-host --plan scripts/fixtures/six_seat_blitz_plan.json --output path/to/new-capture
+cargo +1.100.0 run --locked -p halcyon-game --example six_seat_client -- --match path/to/match.json --plan scripts/fixtures/six_seat_blitz_plan.json --output path/to/new-capture
+python scripts/audit_six_seat_observers.py path/to/new-capture/receipt.json --plan scripts/fixtures/six_seat_blitz_plan.json --output path/to/new-audit.json
+```
+
+Use only rooms and accounts designated for the test. The match descriptor has version 1, mode `blitz_pvp_pure`, a `match_id` UUID, an `address` supplied by matchmaking, and six `seats` objects with a distinct `player_id` each. The bundled plan pins three seats per side with `team: 0` for west and `team: 1` for east. The client reads the server's native draft team and actor ID for each identity, then assigns the specified heroes and inputs by team and actor order. The world roster must confirm the same identity, actor, team, and hero. With team assignments omitted from all plan rows, the plan matches descriptor array order.
+
+The sample pins six heroes, moves everyone into the contested lane, requests paired opposing attacks, and asks Ringo to learn and use A. All three east-side players then vote to surrender through the ordinary game protocol. The client verifies a server position update for each move, attacks with releases and health impacts on both ends, and each receiver's roster and terminal frame. The independent checker can examine the other four receivers' observations and team visibility.
+
+Each seat produces its own decoded payloads and input log. Control and game files are separate. The `game.down-ms.json` list is indexed by decoded S2C frame sequence. The `game.up.json` log carries the actual send completion timestamp and the planned millisecond for scripted moves, attacks, abilities and votes. Both use the capture origin documented in the receipt. Script time begins after all six ready confirmations, at `action_origin_capture_ms`. It is a local scheduling clock. Compare the server's own clock frames where exact World time matters. Network and host scheduling may shift received frame times between runs. The client has no graphical renderer.
+
+The program writes `receipt.json` only after confirming the six terminal frames. When a live TCP call or check fails, partial game/control logs are still written and the program exits unsuccessfully. The host's ordinary VGR recorder writes a separate seat-zero replay in self-host mode. The CLI checks that its last chunk decodes through the matching terminal frame before publishing the receipt and records its exact World tick. A last chunk shorter than ten seconds keeps the recorder's .partial filename even when it contains the complete match ending. The six socket transcripts preserve all six receiver perspectives.

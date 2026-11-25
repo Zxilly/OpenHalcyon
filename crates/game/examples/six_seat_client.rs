@@ -1,0 +1,837 @@
+use halcyon_game::Rooms;
+use halcyon_protocol::{
+    ACK_FRAME, EndMatchBody, EndMatchReason, HeroSpawnBody, ImpactBody, MatchCipher,
+    MatchSettingsBody, Message, MovePointRequestBody, Opcode, PlayTargetAbilityBody,
+    PlayerInfoBody, ReplayManifest, ReplayReader, RequestTargetAbilityBody,
+    async_frame::FrameReader,
+};
+use halcyon_protocol::{Fields, hello_with_port};
+use halcyon_types::{MatchHost, Reservation};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::fmt::Write as _;
+use std::path::Path;
+use std::{path::PathBuf, sync::Arc, time::Duration};
+use tokio::io::AsyncReadExt;
+use tokio::{
+    io::AsyncWriteExt,
+    net::TcpStream,
+    time::{Instant, timeout},
+};
+use uuid::Uuid;
+
+const PLAYERS: usize = 6;
+const MODE: &str = "blitz_pvp_pure";
+const TEAMS: [u8; PLAYERS] = [0, 1, 0, 1, 0, 1];
+
+struct Client {
+    socket: TcpStream,
+    reader: FrameReader,
+    received: Vec<Message>,
+    inputs: Vec<Message>,
+    trace: Trace,
+}
+
+struct Trace {
+    output: PathBuf,
+    stream: String,
+    origin: Instant,
+    received_ms: Vec<u64>,
+    sent: Vec<Sent>,
+}
+
+#[derive(Serialize)]
+struct Sent {
+    capture_ms: u64,
+    scheduled_ms: Option<u64>,
+    opcode: u16,
+    body_hex: String,
+}
+
+impl Trace {
+    fn elapsed_ms(&self) -> u64 {
+        u64::try_from(self.origin.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        let stem = self.trace.output.join(&self.trace.stream);
+        // These are evidence for an interrupted run. A complete receipt is written only
+        // after every participant has passed all terminal checks.
+        let result = (|| -> std::io::Result<()> {
+            write_message_rows(&stem.with_extension("down.tsv"), &self.received)?;
+            std::fs::write(
+                stem.with_extension("down-ms.json"),
+                serde_json::to_vec(&self.trace.received_ms)?,
+            )?;
+            std::fs::write(
+                stem.with_extension("up.json"),
+                serde_json::to_vec_pretty(&self.trace.sent)?,
+            )
+        })();
+        if let Err(error) = result {
+            eprintln!("failed to preserve {}: {error}", self.trace.stream);
+        }
+    }
+}
+
+impl Client {
+    async fn connect(address: &str, player: Uuid, cipher: &MatchCipher, trace: Trace) -> Self {
+        let (host, port) = address
+            .rsplit_once(':')
+            .expect("match address needs a port");
+        let port = port.parse::<u16>().expect("invalid match port");
+        let host = host
+            .strip_prefix('[')
+            .and_then(|h| h.strip_suffix(']'))
+            .unwrap_or(host);
+        assert!(!host.is_empty() && port > 0, "invalid match address");
+        let socket = timeout(Duration::from_secs(10), TcpStream::connect((host, port)))
+            .await
+            .expect("match address connect timed out")
+            .unwrap();
+        let mut client = Self {
+            socket,
+            reader: FrameReader::new(),
+            received: Vec::new(),
+            inputs: Vec::new(),
+            trace,
+        };
+        client
+            .socket
+            .write_all(&hello_with_port(host, port).unwrap())
+            .await
+            .unwrap();
+        let mut ack = [0; 5];
+        timeout(Duration::from_secs(10), client.socket.read_exact(&mut ack))
+            .await
+            .expect("socket handshake timed out")
+            .unwrap();
+        assert_eq!(ack, ACK_FRAME);
+        client
+            .send(
+                cipher,
+                Message::known(Opcode::RegisterPlayerUuid, player.to_string().as_bytes()),
+            )
+            .await;
+        client
+    }
+
+    async fn send(&mut self, cipher: &MatchCipher, message: Message) {
+        self.send_scheduled(cipher, message, None).await;
+    }
+
+    async fn send_scheduled(
+        &mut self,
+        cipher: &MatchCipher,
+        message: Message,
+        scheduled_ms: Option<u64>,
+    ) {
+        self.socket
+            .write_all(&cipher.encode(&message).unwrap())
+            .await
+            .unwrap();
+        let body_hex = message.body.iter().fold(String::new(), |mut text, byte| {
+            write!(&mut text, "{byte:02x}").unwrap();
+            text
+        });
+        self.trace.sent.push(Sent {
+            capture_ms: self.trace.elapsed_ms(),
+            scheduled_ms,
+            opcode: message.opcode,
+            body_hex,
+        });
+    }
+
+    async fn play(&mut self, cipher: &MatchCipher, scheduled_ms: u64, message: Message) {
+        self.send_scheduled(cipher, message.clone(), Some(scheduled_ms))
+            .await;
+        self.inputs.push(message);
+    }
+
+    async fn read(&mut self, cipher: &MatchCipher) -> Message {
+        let message = cipher
+            .decode(&self.reader.required(&mut self.socket).await.unwrap())
+            .unwrap();
+        self.trace.received_ms.push(self.trace.elapsed_ms());
+        message
+    }
+
+    async fn wait_for(&mut self, cipher: &MatchCipher, predicate: impl Fn(&Message) -> bool) {
+        timeout(Duration::from_secs(23), async {
+            loop {
+                let message = self.read(cipher).await;
+                let stop = predicate(&message);
+                self.received.push(message);
+                if stop {
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "{} expected wire event absent, last message {:?}",
+                self.trace.stream,
+                self.received.last().map(|m| m.known_opcode())
+            )
+        });
+    }
+
+    async fn wait_for_opcode(&mut self, cipher: &MatchCipher, opcode: Opcode) {
+        self.wait_for(cipher, |m| m.is(opcode)).await;
+    }
+}
+
+#[derive(Serialize)]
+struct SeatReceipt {
+    seat: usize,
+    plan_seat: usize,
+    team: u8,
+    actor: u32,
+    start: [f32; 2],
+    destination: [f32; 2],
+    wire: String,
+    control_wire: String,
+    inputs: String,
+    game_down_ms: String,
+    game_up: String,
+}
+
+#[derive(Serialize)]
+struct Receipt {
+    version: u8,
+    room: Uuid,
+    mode: &'static str,
+    finish_reason: &'static str,
+    finish_tick: Option<u64>,
+    winner_wire_team: u8,
+    winner: u8,
+    start_marker: &'static str,
+    plan_sha256: String,
+    capture_origin_utc: String,
+    action_origin_capture_ms: u64,
+    host_replay: Option<String>,
+    seats: Vec<SeatReceipt>,
+}
+
+#[derive(Serialize)]
+struct Progress<'a> {
+    room: Uuid,
+    stage: &'a str,
+    plan_sha256: &'a str,
+}
+
+fn progress(output: &Path, room: Uuid, stage: &str, plan_sha256: &str) {
+    let body = Progress {
+        room,
+        stage,
+        plan_sha256,
+    };
+    std::fs::write(
+        output.join("progress.json"),
+        serde_json::to_vec_pretty(&body).unwrap(),
+    )
+    .expect("write capture progress");
+}
+
+fn write_messages(path: &Path, messages: &[Message]) {
+    write_message_rows(path, messages).unwrap();
+}
+
+fn write_message_rows(path: &Path, messages: &[Message]) -> std::io::Result<()> {
+    let mut rows = String::from("sequence\topcode\tbody_hex\n");
+    for (sequence, message) in messages.iter().enumerate() {
+        write!(rows, "{sequence}\t{}\t", message.opcode).unwrap();
+        for byte in &message.body {
+            write!(rows, "{byte:02x}").unwrap();
+        }
+        rows.push('\n');
+    }
+    std::fs::write(path, rows)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MatchDescriptor {
+    version: u8,
+    mode: String,
+    match_id: Uuid,
+    address: String,
+    seats: [SeatIdentity; PLAYERS],
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SeatIdentity {
+    player_id: Uuid,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Plan {
+    seats: [SeatPlan; PLAYERS],
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SeatPlan {
+    hero: String,
+    team: Option<u8>,
+    actions: Vec<ScheduledAction>,
+}
+#[derive(Clone, Deserialize)]
+struct ScheduledAction {
+    at_ms: u64,
+    #[serde(flatten)]
+    action: Action,
+}
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Action {
+    Move { x: f32, z: f32 },
+    Attack { target_seat: usize },
+    Learn { selector: u8 },
+    CastTarget { selector: u8, target_seat: usize },
+    Surrender,
+}
+
+fn action_message(action: Action, actors: &[u32; PLAYERS]) -> Message {
+    match action {
+        Action::Move { x, z } => MovePointRequestBody { x, y: z }.encode(),
+        Action::Attack { target_seat } => {
+            let mut body = actors[target_seat].to_be_bytes().to_vec();
+            body.push(0);
+            Message::known(Opcode::RequestModifyBasicAttackTarget, body)
+        }
+        Action::Learn { selector } => Message::known(Opcode::RequestUpgradeAbility, [selector]),
+        Action::CastTarget {
+            selector,
+            target_seat,
+        } => RequestTargetAbilityBody {
+            target: actors[target_seat],
+            selector,
+        }
+        .encode(),
+        Action::Surrender => Message::aral_surrender_request(),
+    }
+}
+
+fn own_spawn(client: &Client, player: Uuid, template: u16) -> HeroSpawnBody {
+    let id = player.to_string();
+    let actor = client
+        .received
+        .iter()
+        .filter(|m| m.is(Opcode::PlayerInfo))
+        .filter_map(|m| PlayerInfoBody::read_summary_prefix(&m.body).ok())
+        .find(|info| info.player_uuid.trimmed_bytes() == id.as_bytes())
+        .expect("player identity missing from game roster")
+        .actor_id;
+    let hero = client
+        .received
+        .iter()
+        .filter(|m| m.is(Opcode::HeroSpawn))
+        .filter_map(|m| HeroSpawnBody::read_unpadded_or_padded(&m.body).ok())
+        .find(|hero| hero.actor == actor)
+        .expect("own hero missing from game opening");
+    assert_eq!(
+        hero.template,
+        u32::from(template),
+        "draft selected a different hero"
+    );
+    hero
+}
+
+async fn stream(
+    mut client: Client,
+    room: Uuid,
+    start: Instant,
+    actions: Vec<ScheduledAction>,
+    actors: [u32; PLAYERS],
+) -> Client {
+    let cipher = MatchCipher::new(&room.to_string());
+    let mut actions = actions.into_iter().peekable();
+    timeout(Duration::from_secs(360), async {
+        loop {
+            let due = actions.peek().map_or(start + Duration::from_secs(360), |a| start + Duration::from_millis(a.at_ms));
+            tokio::select! {
+                biased;
+                _ = tokio::time::sleep_until(due), if actions.peek().is_some() => {
+                    let action = actions.next().unwrap();
+                    client.play(&cipher, action.at_ms, action_message(action.action, &actors)).await;
+                }
+                message = client.read(&cipher) => {
+                    let ended = message.is(Opcode::EndMatch);
+                    client.received.push(message);
+                    if ended {
+                        assert!(actions.peek().is_none(), "match ended before scheduled inputs completed");
+                        break;
+                    }
+                }
+            }
+        }
+    }).await.expect("match did not end within QA observation window");
+    client
+}
+
+fn assert_attack_or_cast(messages: &[Message], source: u32, target: u32, selector: Option<u8>) {
+    assert!(
+        messages.iter().any(|m| {
+            m.is(Opcode::PlayTargetAbility)
+                && PlayTargetAbilityBody::read_padded_zero(&m.body).is_ok_and(|play| {
+                    play.actor == source
+                        && play.target == target
+                        && selector.map_or_else(
+                            || halcyon_data::is_valid_hero_basic_selector(play.selector),
+                            |expected| play.selector == expected,
+                        )
+                })
+        }),
+        "no authoritative release from actor {source} to {target} for {selector:?}"
+    );
+    assert!(
+        messages.iter().any(|m| m.is(Opcode::HealthImpact)
+            && ImpactBody::read_body(&m.body)
+                .is_ok_and(|hp| hp.source == source && hp.target == target && hp.operand < 0.0)),
+        "no authoritative damaging impact from actor {source} to {target}"
+    );
+}
+
+async fn finalized_host_replay(
+    output: &Path,
+    room: Uuid,
+    terminal: &EndMatchBody,
+) -> (String, u64) {
+    let room_dir = output.join("host-replay").join(room.to_string());
+    let (manifest, segment) = timeout(Duration::from_secs(15), async {
+        loop {
+            let mut segments = tokio::fs::read_dir(&room_dir)
+                .await
+                .expect("missing host replay room");
+            let mut candidate = None;
+            while let Some(entry) = segments.next_entry().await.unwrap() {
+                if entry.file_type().await.unwrap().is_dir()
+                    && entry.file_name().to_string_lossy().starts_with("seat-0-")
+                {
+                    assert!(
+                        candidate.replace(entry.path()).is_none(),
+                        "multiple replay generations"
+                    );
+                }
+            }
+            if let Some(segment) = candidate
+                && let Ok(bytes) = tokio::fs::read(segment.join("replay_manifest.json")).await
+                && let Ok(manifest) = serde_json::from_slice::<ReplayManifest>(&bytes)
+                && manifest.duration_ticks > 0
+                && let Some((chunk, earlier)) = manifest.chunks.split_last()
+                && earlier.iter().all(|entry| entry.complete)
+                && !chunk.file_name.contains(['/', '\\'])
+                && let Ok(bytes) = tokio::fs::read(segment.join(&chunk.file_name)).await
+                && u64::try_from(bytes.len()).is_ok_and(|size| size == chunk.bytes)
+                && replay_matches_terminal(&bytes, terminal)
+            {
+                break (manifest, segment);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("host VGR did not finalize after all six clients received settlement");
+    assert_eq!(manifest.match_id, room.to_string());
+    let name = format!(
+        "host-replay/{room}/{}/replay_manifest.json",
+        segment.file_name().unwrap().to_string_lossy()
+    );
+    (name, manifest.chunks.last().unwrap().last_tick)
+}
+
+fn replay_matches_terminal(bytes: &[u8], terminal: &EndMatchBody) -> bool {
+    let mut reader = ReplayReader::new(bytes);
+    let mut seen = None;
+    loop {
+        match reader.next_record() {
+            Ok(Some(record)) if record.message.is(Opcode::EndMatch) => {
+                if seen.is_some() {
+                    return false;
+                }
+                seen = EndMatchBody::read_exact_or_padded(&record.message.body).ok();
+            }
+            Ok(Some(_)) => {}
+            Ok(None) => return seen.as_ref() == Some(terminal),
+            Err(_) => return false,
+        }
+    }
+}
+
+#[tokio::main]
+async fn main() {
+    let mut args = std::env::args_os().skip(1);
+    let mut descriptor = None;
+    let mut plan = None;
+    let mut output = None;
+    let mut self_host = false;
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--self-host") if !self_host => self_host = true,
+            Some("--match") if descriptor.is_none() => {
+                descriptor = Some(PathBuf::from(args.next().expect("--match path")))
+            }
+            Some("--plan") if plan.is_none() => {
+                plan = Some(PathBuf::from(args.next().expect("--plan path")))
+            }
+            Some("--output") if output.is_none() => {
+                output = Some(PathBuf::from(args.next().expect("--output path")))
+            }
+            _ => panic!(
+                "usage: six_seat_client (--self-host | --match FILE) --plan FILE --output NEW_DIR"
+            ),
+        }
+    }
+    assert_ne!(
+        self_host,
+        descriptor.is_some(),
+        "choose exactly one of --self-host or --match"
+    );
+    let output = output.expect("--output NEW_DIR");
+    let plan_bytes = std::fs::read(plan.expect("--plan FILE")).unwrap();
+    let plan_sha256 = format!("{:x}", Sha256::digest(&plan_bytes));
+    let plan: Plan = serde_json::from_slice(&plan_bytes).unwrap();
+    assert!(
+        plan.seats.iter().all(|seat| seat.team.is_none())
+            || [0, 1].into_iter().all(|team| {
+                plan.seats
+                    .iter()
+                    .filter(|seat| seat.team == Some(team))
+                    .count()
+                    == 3
+            }),
+        "set three planned seats per team, or omit all team assignments"
+    );
+    let data = halcyon_data::GameData::builtin();
+    let templates = plan.seats.each_ref().map(|seat| {
+        assert!(!seat.actions.is_empty());
+        let mut last = 0;
+        for action in &seat.actions {
+            assert!(action.at_ms >= last && action.at_ms < 300_000);
+            last = action.at_ms;
+            match action.action {
+                Action::Move { x, z } => assert!(x.is_finite() && z.is_finite()),
+                Action::Attack { target_seat } | Action::CastTarget { target_seat, .. } => {
+                    assert!(target_seat < PLAYERS)
+                }
+                Action::Learn { .. } | Action::Surrender => {}
+            }
+        }
+        data.type_id(&seat.hero)
+            .unwrap_or_else(|| panic!("unknown hero {}", seat.hero))
+    });
+    std::fs::create_dir(&output).expect("create fresh output directory");
+    let capture_origin = Instant::now();
+    let capture_origin_utc = chrono::Utc::now().to_rfc3339();
+    let trace = |index, channel| Trace {
+        output: output.clone(),
+        stream: format!("seat-{index}-{channel}"),
+        origin: capture_origin,
+        received_ms: Vec::new(),
+        sent: Vec::new(),
+    };
+    let rooms = self_host.then(|| {
+        let rooms = Rooms::new(
+            "127.0.0.1".parse().unwrap(),
+            "127.0.0.1".into(),
+            1,
+            Some(Arc::clone(data)),
+        );
+        rooms
+            .set_replay_directory(&output.join("host-replay"))
+            .unwrap();
+        rooms
+    });
+    let matched: MatchDescriptor = if let Some(rooms) = &rooms {
+        let match_id = Uuid::new_v4();
+        let seats = std::array::from_fn(|_| SeatIdentity {
+            player_id: Uuid::new_v4(),
+        });
+        let hosted = rooms
+            .reserve(Reservation {
+                match_id,
+                players: seats.iter().map(|seat| seat.player_id).collect(),
+                teams: TEAMS.to_vec(),
+                mode: MODE.into(),
+                talent_levels: Vec::new(),
+                difficulty: None,
+            })
+            .unwrap();
+        MatchDescriptor {
+            version: 1,
+            mode: MODE.into(),
+            match_id,
+            address: hosted.address,
+            seats,
+        }
+    } else {
+        serde_json::from_slice(&std::fs::read(descriptor.unwrap()).unwrap()).unwrap()
+    };
+    assert_eq!(matched.version, 1);
+    assert_eq!(matched.mode, MODE);
+    for (i, seat) in matched.seats.iter().enumerate() {
+        assert!(
+            !matched.seats[..i]
+                .iter()
+                .any(|prev| prev.player_id == seat.player_id),
+            "duplicate seats"
+        );
+    }
+    let address = matched.address.to_string();
+    let cipher = MatchCipher::new(&matched.match_id.to_string());
+    progress(
+        &output,
+        matched.match_id,
+        "control_registration",
+        &plan_sha256,
+    );
+    let mut draft_peers = Vec::new();
+    for (index, seat) in matched.seats.iter().enumerate() {
+        let mut client =
+            Client::connect(&address, seat.player_id, &cipher, trace(index, "control")).await;
+        client.wait_for_opcode(&cipher, Opcode::MatchSettings).await;
+        let (settings, _) = MatchSettingsBody::read_padded(&client.received.last().unwrap().body)
+            .expect("initial draft MatchSettings");
+        assert_eq!(settings.team_sizes, [3, 3]);
+        assert!((1..=2).contains(&settings.team));
+        draft_peers.push((settings, seat.player_id, client));
+    }
+    if plan.seats[0].team.is_some() {
+        draft_peers.sort_by_key(|(settings, _, _)| settings.local_actor);
+    }
+    let mut players = Vec::new();
+    let mut controls = Vec::new();
+    let mut draft_actors = Vec::new();
+    for (index, plan) in plan.seats.iter().enumerate() {
+        let pick = plan.team.map_or(0, |team| {
+            draft_peers
+                .iter()
+                .position(|(draft, _, _)| draft.team == team + 1)
+                .expect("match assignment lacks a required team seat")
+        });
+        let (draft, player, mut client) = draft_peers.remove(pick);
+        client.trace.stream = format!("seat-{index}-control-confirmed");
+        players.push(player);
+        draft_actors.push(draft.local_actor);
+        controls.push(client);
+    }
+    progress(&output, matched.match_id, "draft", &plan_sha256);
+    for (client, template) in controls.iter_mut().zip(templates) {
+        let mut select = Vec::from(u32::from(template).to_be_bytes());
+        select.extend_from_slice(&0u16.to_be_bytes());
+        client
+            .send(&cipher, Message::known(Opcode::DraftSelectHero, select))
+            .await;
+        client
+            .wait_for_opcode(&cipher, Opcode::DraftSelectHero)
+            .await;
+        client
+            .send(&cipher, Message::known(Opcode::DraftLockHero, []))
+            .await;
+    }
+    let mut live = Vec::new();
+    progress(&output, matched.match_id, "scene_opening", &plan_sha256);
+    for (index, &player) in players.iter().enumerate() {
+        live.push(Client::connect(&address, player, &cipher, trace(index, "game")).await);
+    }
+    for (client, &template) in live.iter_mut().zip(&templates) {
+        client
+            .wait_for(&cipher, |m| {
+                m.is(Opcode::HeroSpawn)
+                    && HeroSpawnBody::read_summary_prefix(&m.body)
+                        .is_ok_and(|spawn| spawn.template == u32::from(template))
+            })
+            .await;
+    }
+    let mut actors = [0; PLAYERS];
+    let mut seats = Vec::new();
+    for (index, ((client, identity), plan)) in
+        live.iter().zip(&players).zip(&plan.seats).enumerate()
+    {
+        let hero = own_spawn(client, *identity, templates[index]);
+        assert_eq!(hero.actor, draft_actors[index]);
+        if let Some(team) = plan.team {
+            assert_eq!(hero.team, u32::from(team) + 1);
+        }
+        actors[index] = hero.actor;
+        let destination = plan
+            .actions
+            .iter()
+            .find_map(|a| match a.action {
+                Action::Move { x, z } => Some([x, z]),
+                _ => None,
+            })
+            .expect("each seat needs its first move destination");
+        seats.push(SeatReceipt {
+            // Fill from the actual settlement roster. Public gameplay actor IDs are not
+            // necessarily allocated from the local host's contiguous hero range.
+            seat: index,
+            plan_seat: index,
+            team: u8::try_from(hero.team - 1).unwrap(),
+            actor: hero.actor,
+            start: [hero.position[0], hero.position[2]],
+            destination,
+            wire: format!("seat-{index}-wire.tsv"),
+            control_wire: format!("seat-{index}-control-wire.tsv"),
+            inputs: format!("seat-{index}-inputs.tsv"),
+            game_down_ms: format!("seat-{index}-game.down-ms.json"),
+            game_up: format!("seat-{index}-game.up.json"),
+        });
+    }
+    for (index, plan) in plan.seats.iter().enumerate() {
+        for action in &plan.actions {
+            if let Action::Attack { target_seat } | Action::CastTarget { target_seat, .. } =
+                action.action
+            {
+                assert_ne!(
+                    seats[index].team, seats[target_seat].team,
+                    "plan seat {index} attacks its own team"
+                );
+            }
+        }
+    }
+    for (client, seat) in live.iter_mut().zip(&seats) {
+        let mut owner = [0u8; 6];
+        owner[..4].copy_from_slice(&seat.actor.to_be_bytes());
+        owner[4] = 1;
+        client
+            .send(&cipher, Message::known(Opcode::ConfirmSceneOwner, owner))
+            .await;
+        client
+            .send(&cipher, Message::known(Opcode::SceneReadyConfirm, [0; 6]))
+            .await;
+        client
+            .wait_for_opcode(&cipher, Opcode::SceneReadyConfirm)
+            .await;
+    }
+    let start = Instant::now();
+    progress(&output, matched.match_id, "scripted_gameplay", &plan_sha256);
+    let action_origin_capture_ms = u64::try_from((start - capture_origin).as_millis()).unwrap();
+    let mut tasks = tokio::task::JoinSet::new();
+    for (index, (client, plan)) in live.into_iter().zip(&plan.seats).enumerate() {
+        let actions = plan.actions.clone();
+        tasks.spawn(async move {
+            (
+                index,
+                stream(client, matched.match_id, start, actions, actors).await,
+            )
+        });
+    }
+    let mut result = None;
+    let mut settlement_seats = None;
+    while let Some(joined) = tasks.join_next().await {
+        let (index, client) = joined.unwrap();
+        let seat = &seats[index];
+        for (source, seat_plan) in plan.seats.iter().enumerate() {
+            for action in &seat_plan.actions {
+                let (target, selector) = match action.action {
+                    Action::Attack { target_seat } => (target_seat, None),
+                    Action::CastTarget {
+                        target_seat,
+                        selector,
+                    } => (target_seat, Some(selector)),
+                    _ => continue,
+                };
+                if index == source || index == target {
+                    assert_attack_or_cast(
+                        &client.received,
+                        actors[source],
+                        actors[target],
+                        selector,
+                    );
+                }
+            }
+        }
+        let stats = client
+            .received
+            .iter()
+            .find(|m| m.is(Opcode::PostMatchStats))
+            .expect("missing score report");
+        let Fields::MatchStatistics(report) = stats.fields().unwrap() else {
+            panic!("invalid score report")
+        };
+        let slots: Vec<_> = seats
+            .iter()
+            .map(|seat| {
+                (0..10)
+                    .find(|&slot| {
+                        report.slot(slot).is_some_and(|row| {
+                            (row.player, row.team) == (seat.actor, seat.team + 1)
+                        })
+                    })
+                    .expect("planned actor absent from settlement roster")
+            })
+            .collect();
+        if let Some(first) = &settlement_seats {
+            assert_eq!(first, &slots, "receiver settlement roster disagreement");
+        } else {
+            settlement_seats = Some(slots);
+        }
+        assert!(
+            client.received.iter().any(|m| matches!(m.fields(),
+            Ok(Fields::MoveAction { x, y, .. }) if [x, y] == seat.destination)),
+            "seat {} move not acknowledged",
+            seat.seat
+        );
+        assert!(client.received.iter().any(|m| matches!(m.fields(),
+            Ok(Fields::Position { entity, x, y }) if u32::from(entity) == seat.actor && (x-seat.start[0]).hypot(y-seat.start[1]) >= 0.2)),
+            "seat {} never moved", seat.seat);
+        let ending = EndMatchBody::read_padded_zero(&client.received.last().unwrap().body).unwrap();
+        assert!((1..=2).contains(&ending.team_word));
+        if let Some(first) = &result {
+            assert_eq!(first, &ending, "receiver terminal disagreement");
+        } else {
+            result = Some(ending);
+        }
+        write_messages(&output.join(&seat.wire), &client.received);
+        write_messages(&output.join(&seat.inputs), &client.inputs);
+        write_messages(&output.join(&seat.control_wire), &controls[index].received);
+    }
+    let result = result.unwrap();
+    let reason = match result.reason {
+        EndMatchReason::Surrender => "unanimous_surrender",
+        EndMatchReason::ScoreOrTimeLimit => "score_or_time",
+        EndMatchReason::CrystalShattered => "crystal",
+        _ => panic!("unexpected end reason {:?}", result.reason),
+    };
+    for (seat, slot) in seats.iter_mut().zip(settlement_seats.unwrap()) {
+        seat.seat = slot;
+    }
+    seats.sort_by_key(|seat| seat.seat);
+    let winner_wire_team = u8::try_from(result.team_word).unwrap();
+    progress(&output, matched.match_id, "checking_terminal", &plan_sha256);
+    let host = if self_host {
+        Some(finalized_host_replay(&output, matched.match_id, &result).await)
+    } else {
+        None
+    };
+    let receipt = Receipt {
+        version: 1,
+        room: matched.match_id,
+        mode: MODE,
+        finish_reason: reason,
+        finish_tick: host.as_ref().map(|(_, tick)| *tick),
+        winner: winner_wire_team - 1,
+        winner_wire_team,
+        start_marker: "dual_channel_ready",
+        plan_sha256,
+        capture_origin_utc,
+        action_origin_capture_ms,
+        host_replay: host.map(|(name, _)| name),
+        seats,
+    };
+    std::fs::write(
+        output.join("receipt.json"),
+        serde_json::to_vec_pretty(&receipt).unwrap(),
+    )
+    .unwrap();
+    progress(&output, matched.match_id, "complete", &receipt.plan_sha256);
+    println!(
+        "six-seat match {} ended via {reason}, winning wire team {winner_wire_team}",
+        matched.match_id
+    );
+}
