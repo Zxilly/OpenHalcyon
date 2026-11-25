@@ -231,6 +231,7 @@ impl Recorder {
             }
             if let Some(settlement) = settlement {
                 inventory.reconcile_terminal(&mut batch, settlement);
+                sync_terminal_clock(&mut batch, tick);
             } else {
                 inventory.observe(&batch);
             }
@@ -284,6 +285,24 @@ impl Recorder {
             _queued_bytes: Some(reservation),
         });
         Ok(())
+    }
+}
+
+/// Replay playback interpolates between periodic clock samples. Freeze it at
+/// the authoritative simulation tick before the ordered statistics/end group.
+fn sync_terminal_clock(batch: &mut Batch, tick: u64) {
+    if !batch.iter().any(|message| message.is(Opcode::EndMatch)) {
+        return;
+    }
+    let clock = crate::replication::messages::world_clock(tick);
+    if let Some(previous) = batch
+        .iter_mut()
+        .rev()
+        .find(|m| m.is(Opcode::SyncWorldClock))
+    {
+        *previous = clock;
+    } else {
+        batch.insert(0, clock);
     }
 }
 #[cfg(test)]
@@ -976,6 +995,29 @@ mod tests {
         assert_eq!(reader.next_record().unwrap().unwrap().time, 19.95);
         assert!(reader.next_record().unwrap().is_none());
     }
+    #[test]
+    fn blitz_terminal_clock_uses_the_last_simulation_tick() {
+        use halcyon_protocol::{EndMatchBody, EndMatchReason, WorldClockBody};
+        let end = EndMatchBody {
+            team_word: 1,
+            reason: EndMatchReason::ScoreOrTimeLimit,
+        }
+        .encode_padded();
+        for seconds in [315.0, 126.55] {
+            let tick = (seconds * halcyon_sim::TICK_HZ as f32).round() as u64;
+            let mut batch = vec![end.clone()];
+            sync_terminal_clock(&mut batch, tick);
+            sync_terminal_clock(&mut batch, tick);
+            assert_eq!(batch.len(), 2);
+            assert!(batch[0].is(Opcode::SyncWorldClock));
+            assert_eq!(
+                WorldClockBody::read_body(&batch[0].body).unwrap().seconds,
+                seconds
+            );
+            assert_eq!(batch[1], end);
+        }
+    }
+
     #[test]
     fn recording_keeps_blitz_score_or_time_limit_end_match() {
         use halcyon_protocol::{EndMatchBody, EndMatchReason};
