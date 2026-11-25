@@ -15,6 +15,12 @@ use serde::Deserialize;
 use serde::Serialize;
 
 pub const BLITZ_PREP_TICKS: u64 = 15 * TICK_HZ;
+pub const BLITZ_STAGE_SPEED_PULSE_TICKS: u64 = TICK_HZ / 2;
+pub const BLITZ_STAGE_SPEED_DURATION_TICKS: u64 = 20 * TICK_HZ;
+// Flat, conservative approximation from a historical Malene run (2df0cbcd),
+// validated on Gwen's independently replayed path in e9f74687. The native
+// buff's exact coefficient is unknown.
+pub(crate) const BLITZ_STAGE_SPEED_BONUS: f32 = 1.96;
 pub const BLITZ_DURATION_TICKS: u64 = 5 * 60 * TICK_HZ;
 pub const BLITZ_TARGET_POINTS: u32 = 15;
 pub const BLITZ_START_GOLD: u32 = 6000;
@@ -431,6 +437,12 @@ pub struct BlitzState {
     pub sudden_death: bool,
     pub objectives: [BlitzObjective; 11],
     pub talents: [Option<BlitzTalentApplied>; 6],
+    #[serde(skip_serializing_if = "no_spawn_speed_deadlines")]
+    spawn_speed_until: [u64; 6],
+}
+
+fn no_spawn_speed_deadlines(deadlines: &[u64; 6]) -> bool {
+    *deadlines == [0; 6]
 }
 
 impl BlitzState {
@@ -445,6 +457,7 @@ impl BlitzState {
             sudden_death: false,
             objectives: blitz_objectives(variant),
             talents: [None; 6],
+            spawn_speed_until: [0; 6],
         }
     }
 
@@ -726,6 +739,13 @@ impl Room<'_> {
         })
     }
 
+    pub fn blitz_spawn_speed_remaining_ticks(&self, actor: u32) -> u64 {
+        actor
+            .checked_sub(1)
+            .and_then(|seat| self.blitz_state()?.spawn_speed_until.get(seat as usize))
+            .map_or(0, |until| until.saturating_sub(self.tick))
+    }
+
     pub(crate) fn advance_blitz(&mut self, events: &mut Vec<Event>) {
         if !matches!(self.layout, Layout::Blitz { .. }) {
             return;
@@ -734,8 +754,30 @@ impl Room<'_> {
         if self.state.winner.is_some() {
             return;
         }
+        self.refresh_blitz_spawn_speed();
         self.spawn_blitz_wave(events);
         self.advance_blitz_objectives(events);
+    }
+
+    fn refresh_blitz_spawn_speed(&mut self) {
+        if self.blitz_prep_active()
+            || !self.tick.is_multiple_of(BLITZ_STAGE_SPEED_PULSE_TICKS)
+            || !self
+                .blitz_state()
+                .is_some_and(|blitz| blitz.variant == BlitzVariant::Standard)
+        {
+            return;
+        }
+        for slot in 0..self.entities.len().min(6) {
+            let hero = self.entities.view(slot);
+            if hero.kind == Kind::Hero
+                && hero.hp() > 0.
+                && self.in_spawn_stage(hero.team, hero.position())
+            {
+                self.state.blitz.as_mut().unwrap().spawn_speed_until[slot] =
+                    self.tick + BLITZ_STAGE_SPEED_DURATION_TICKS;
+            }
+        }
     }
 
     fn advance_blitz_timer(&mut self, events: &mut Vec<Event>) {

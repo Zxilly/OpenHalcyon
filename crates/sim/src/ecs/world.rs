@@ -1302,6 +1302,14 @@ impl Room<'_> {
             crate::heroes::engine::KitStatBonus::default()
         };
         let move_5v5 = self.move_speed_5v5_bonus(self.entities[i].id);
+        let blitz_spawn_speed = if self.entities[i].kind == Kind::Hero
+            && self.entities.hp(i) > 0.
+            && self.blitz_spawn_speed_remaining_ticks(self.entities[i].id) > 0
+        {
+            crate::maps::blitz::BLITZ_STAGE_SPEED_BONUS
+        } else {
+            0.
+        };
         let extra_ms = crate::items::actives::extra_move_speed(
             &self.entities[i],
             self.entities.item_runtime(i),
@@ -1321,10 +1329,19 @@ impl Room<'_> {
         if e.stats.speed <= 0. || status.root_until > state.tick {
             return;
         }
+        let exact_player_destination =
+            !e.bot && matches!(e_order, Command::MoveTo(destination) if destination == p);
         let next = if e.kind == Kind::Hero
             && let Some(map) = &mut state.native_navigation
         {
-            map.next(e.id, e_pos, state.tick, p, &mut state.nav_budget)
+            map.next(
+                e.id,
+                e_pos,
+                state.tick,
+                p,
+                &mut state.nav_budget,
+                exact_player_destination,
+            )
         } else {
             match &state.layout {
                 Layout::Validation => nav.path.next(e_pos, p, &mut state.nav_budget),
@@ -1405,6 +1422,7 @@ impl Room<'_> {
         };
         let move_speed = (e.stats.speed
             + move_5v5
+            + blitz_spawn_speed
             + crate::heroes::native::skedaddle::speed(status, state.tick)
             + status
                 .water_speed_bonus
@@ -2562,6 +2580,87 @@ mod tests {
 
         assert_eq!(world.entities.position(0), origin);
         assert_eq!(world.entities.combat_clock(0).winding, Some((4, 2)));
+    }
+
+    #[test]
+    fn standard_blitz_spawn_speed_persists_after_leaving_until_its_deadline() {
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(3, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 0, 0, 1, 1, 1]).unwrap();
+        world.select_hero(0, "Alpha", data).unwrap();
+        world.use_blitz().unwrap();
+        world.install_map_data(data).unwrap();
+        let home = Position { x: -78.18, y: 0.88 };
+        let away = Position { x: -64.18, y: 1.66 };
+        let aim = Position { x: -54., y: 3. };
+        world.entities.set_position(0, home);
+        for slot in 1..6 {
+            world.entities.set_position(
+                slot,
+                Position {
+                    x: 60.,
+                    y: slot as f32 * 3.,
+                },
+            );
+        }
+        let team = world.entities[0].team;
+        assert!(world.in_spawn_stage(team, home));
+        assert!(!world.in_spawn_stage(team, away));
+        world.tick = crate::maps::blitz::BLITZ_PREP_TICKS - 1;
+        assert!(world.command(1, Command::MoveTo(aim)).is_err());
+        world.step();
+        let deadline = world.tick + world.blitz_spawn_speed_remaining_ticks(1);
+        world.command(1, Command::MoveTo(aim)).unwrap();
+        world.step();
+        let boosted = world.entities.position(0).dist(home) * TICK_HZ as f32;
+        assert!((boosted - 5.96).abs() < 0.001, "{boosted}");
+
+        world.entities.set_position(0, away);
+        world.tick = deadline - 2;
+        world.step();
+        let moving = world.entities.position(0);
+        assert!((moving.dist(away) * TICK_HZ as f32 - 5.96).abs() < 0.001);
+        world.step();
+        let expired = world.entities.position(0).dist(moving) * TICK_HZ as f32;
+        assert!((expired - 4.).abs() < 0.001, "{expired}");
+    }
+
+    #[test]
+    fn standard_blitz_player_turns_toward_a_nearby_replacement_destination() {
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(3, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 0, 0, 1, 1, 1]).unwrap();
+        world.select_hero(0, "Alpha", data).unwrap();
+        world.use_blitz().unwrap();
+        world.install_map_data(data).unwrap();
+        for _ in 0..crate::maps::blitz::BLITZ_PREP_TICKS {
+            world.step();
+        }
+        let origin = Position { x: -78.18, y: 0.88 };
+        world.entities.set_position(0, origin);
+        for slot in 1..6 {
+            world.entities.set_position(
+                slot,
+                Position {
+                    x: 60.,
+                    y: slot as f32 * 3.,
+                },
+            );
+        }
+        let first = Position { x: -76., y: 0.38 };
+        let replacement = Position { x: -76., y: 1.38 };
+        let navigation = world.native_navigation.as_ref().unwrap();
+        assert!(navigation.ground_segment(origin, first));
+        assert!(navigation.ground_segment(origin, replacement));
+        world.command(1, Command::MoveTo(first)).unwrap();
+        world.step();
+        let first_step = world.entities.position(0);
+        assert!(first_step.y < origin.y);
+        world.command(1, Command::MoveTo(replacement)).unwrap();
+        world.step();
+        assert!(world.entities.position(0).y > first_step.y);
     }
 
     #[test]

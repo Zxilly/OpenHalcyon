@@ -656,17 +656,28 @@ impl NativeNavigation {
         tick: u64,
         goal: Position,
         budget: &mut u8,
+        exact_goal: bool,
     ) -> Option<Position> {
         if cache.expected.is_some_and(|expected| expected != pos) {
             cache.steps.clear();
             cache.goal = None;
         }
         cache.expected = Some(pos);
-        let changed = cache
-            .goal
-            .is_none_or(|old| old.dist(goal) > REPLAN_DISTANCE);
+        let changed = cache.goal.is_none_or(|old| {
+            if exact_goal {
+                old != goal
+            } else {
+                old.dist(goal) > REPLAN_DISTANCE
+            }
+        });
         if changed || (cache.steps.is_empty() && cache.goal != Some(goal) && tick >= cache.retry_at)
         {
+            if exact_goal && walk.ground_segment(horizontal(pos), horizontal(goal)) {
+                cache.goal = Some(goal);
+                cache.steps.clear();
+                cache.steps.push_back(goal);
+                return Some(goal);
+            }
             if *budget == 0 {
                 return cache.steps.front().copied();
             }
@@ -713,6 +724,7 @@ impl NativeNavigation {
         tick: u64,
         goal: Position,
         budget: &mut u8,
+        exact_goal: bool,
     ) -> Option<Position> {
         let cache = self.routes.get_mut(id.checked_sub(1)? as usize)?;
         Self::advance_cached_route(
@@ -724,6 +736,7 @@ impl NativeNavigation {
             tick,
             goal,
             budget,
+            exact_goal,
         )
     }
 
@@ -749,6 +762,7 @@ impl NativeNavigation {
             tick,
             goal,
             budget,
+            false,
         )
     }
 }

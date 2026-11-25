@@ -3,13 +3,19 @@ use crate::{Room, abilities, replication::messages::wire_id};
 use halcyon_protocol::{
     BuffApplication, BuffChange, BuffDefinition, BuffMutation, BuffPrefix, Message,
 };
+use halcyon_sim::map_blitz::{BLITZ_STAGE_SPEED_DURATION_TICKS, BLITZ_STAGE_SPEED_PULSE_TICKS};
 use halcyon_sim::{Kind, TICK_HZ, World};
 
 const SHOPPING_DELAY_BASE_INSTANCE: u32 = 2250;
 const SPEED_BOOST_BASE_INSTANCE: u32 = 2260;
 const FIVE_LANE_PREP_TICKS: u64 = 10 * TICK_HZ;
 const BOOST_TICKS: u64 = 20 * TICK_HZ;
-const STAGE_PULSE_TICKS: u64 = TICK_HZ / 2;
+
+fn refreshes_match_start_boost(world: &World) -> bool {
+    world
+        .blitz_state()
+        .is_some_and(|state| state.variant == halcyon_sim::map_blitz::BlitzVariant::Standard)
+}
 
 fn prep_ticks(world: &World) -> Option<u64> {
     world
@@ -53,8 +59,16 @@ pub(crate) fn opening(world: &World, hero: u32, batch: &mut Vec<Message>) {
             .to_message()
             .expect("extended shopping-delay buff"),
         );
-    } else if world.tick < end + BOOST_TICKS {
-        let remaining = (end + BOOST_TICKS - world.tick) as f32 / TICK_HZ as f32;
+    } else {
+        let ticks = if refreshes_match_start_boost(world) {
+            world.blitz_spawn_speed_remaining_ticks(hero)
+        } else {
+            (end + BOOST_TICKS).saturating_sub(world.tick)
+        };
+        let remaining = ticks as f32 / TICK_HZ as f32;
+        if remaining == 0. {
+            return;
+        }
         batch.push(timed(
             actor,
             instance(SPEED_BOOST_BASE_INSTANCE, hero),
@@ -86,12 +100,16 @@ pub(crate) fn recordable_shopping_delay(buff: BuffApplication<'_>) -> bool {
 }
 
 pub(crate) fn publish(room: &mut Room) {
-    if !room.world.tick.is_multiple_of(STAGE_PULSE_TICKS)
+    if !room
+        .world
+        .tick
+        .is_multiple_of(BLITZ_STAGE_SPEED_PULSE_TICKS)
         || (!super::modes_3v3_blitz::is_managed(room.known_queue) && !room.world.is_5v5_enabled())
     {
         return;
     }
     let unlock = prep_ticks(&room.world) == Some(room.world.tick);
+    let refresh_match_start = refreshes_match_start_boost(&room.world);
     for index in 0..room.world.entities.len() {
         let hero = room.world.entities.view(index);
         if hero.kind != Kind::Hero || hero.hp() <= 0. || hero.team > 1 {
@@ -111,7 +129,9 @@ pub(crate) fn publish(room: &mut Room) {
                 .to_message()
                 .expect("cancel shopping delay"),
             );
-            opening(&room.world, id, &mut frames);
+            if !refresh_match_start {
+                opening(&room.world, id, &mut frames);
+            }
         }
         let mut pulse = |definition: BuffDefinition, duration, source| {
             // Each periodic definition refreshes its own instance on this hero.
@@ -131,6 +151,11 @@ pub(crate) fn publish(room: &mut Room) {
             }
         } else if room.world.in_spawn_stage(1 - hero.team, hero.position()) {
             pulse(BuffDefinition::SpawnStageMurder, 0.5, u32::MAX);
+        }
+        if refresh_match_start
+            && room.world.blitz_spawn_speed_remaining_ticks(id) == BLITZ_STAGE_SPEED_DURATION_TICKS
+        {
+            opening(&room.world, id, &mut frames);
         }
         if !frames.is_empty() {
             abilities::publish_visible(room, &[id], &frames);
@@ -181,5 +206,55 @@ mod tests {
         assert!(
             matches!(rejoin[0].fields(), Ok(Fields::BuffApplication(b)) if b.prefix.duration() == 19.)
         );
+    }
+
+    #[tokio::test]
+    async fn standard_blitz_fountain_refreshes_and_rejoin_preserves_remaining_time() {
+        use halcyon_sim::Position;
+
+        let (_rooms, _id, shared, mut rx, _) = confirm_solo_room("blitz_bots_solo", None, None);
+        let mut room = shared.lock().unwrap();
+        let home = room.world.entities.position(0);
+        let away = Position { x: 0., y: 0. };
+        let team = room.world.entities[0].team;
+        assert!(room.world.in_spawn_stage(team, home));
+        assert!(!room.world.in_spawn_stage(team, away));
+
+        let mut advance_to = |room: &mut Room, seconds| {
+            room.world.tick = seconds * TICK_HZ - 1;
+            room.tick();
+            let mut visible_durations = Vec::new();
+            while let Ok(batch) = rx.try_recv() {
+                visible_durations.extend(batch.into_records().iter().filter_map(|message| {
+                    match message.fields() {
+                        Ok(Fields::BuffApplication(buff))
+                            if buff.prefix.target == 1500
+                                && buff.prefix.instance == SPEED_BOOST_BASE_INSTANCE
+                                && buff.prefix.definition
+                                    == BuffDefinition::SpawnStageMatchStartSpeedBoost.as_raw() =>
+                        {
+                            Some(buff.prefix.duration())
+                        }
+                        _ => None,
+                    }
+                }));
+            }
+            visible_durations
+        };
+        assert_eq!(advance_to(&mut room, 40), [20.]);
+        room.world.entities.set_position(0, away);
+        assert!(advance_to(&mut room, 42).is_empty());
+        let mut snapshot = Vec::new();
+        opening(&room.world, 1, &mut snapshot);
+        assert!(
+            matches!(snapshot[0].fields(), Ok(Fields::BuffApplication(buff))
+            if buff.prefix.instance == SPEED_BOOST_BASE_INSTANCE && buff.prefix.duration() == 18.)
+        );
+        assert!(advance_to(&mut room, 60).is_empty());
+        snapshot.clear();
+        opening(&room.world, 1, &mut snapshot);
+        assert!(snapshot.is_empty());
+        room.world.entities.set_position(0, home);
+        assert_eq!(advance_to(&mut room, 65), [20.]);
     }
 }
