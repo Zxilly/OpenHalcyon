@@ -393,10 +393,9 @@ fn blitz_objectives(variant: BlitzVariant) -> [BlitzObjective; 11] {
     .map(|(kind, team, template, (x, y), rotation, offsets)| {
         let anchor = Position { x, y };
         let member_count = if offsets.is_some() { 2 } else { 1 };
-        let (sin, cos) = f32::to_radians(rotation).sin_cos();
         let positions = offsets.unwrap_or([(0., 0.); 2]).map(|(x, y)| Position {
-            x: anchor.x + x * cos + y * sin,
-            y: anchor.y - x * sin + y * cos,
+            x: anchor.x + x,
+            y: anchor.y + y,
         });
         let (initial, respawn_after) = match kind {
             HealCamp => (if revamp { None } else { Some(25) }, 45 * TICK_HZ),
@@ -1015,6 +1014,48 @@ mod tests {
         w.tick = 30 * TICK_HZ;
         w.advance_blitz_objectives(&mut Vec::new());
         assert_eq!(w.entities.len(), 33);
+    }
+
+    #[test]
+    fn blitz_neutral_camps_spawn_at_native_world_coordinates() {
+        let mut world = blitz_world();
+        world.tick = 25 * TICK_HZ;
+        world.advance_blitz_objectives(&mut Vec::new());
+
+        // Native Blitz Bots Solo replay e9f74687, EntitySpawn records 3321–3370.
+        let expected = [
+            (303, -45.53, 32.23),
+            (303, -43.42, 31.11),
+            (308, -14.40, 37.67),
+            (308, -12.51, 37.67),
+            (303, 43.49, 31.28),
+            (303, 45.60, 32.40),
+            (308, 14.85, 38.12),
+            (308, 12.89, 36.74),
+        ];
+        let actual: Vec<_> = world
+            .blitz_state()
+            .unwrap()
+            .objectives
+            .iter()
+            .filter(|camp| camp.kind == BlitzObjectiveKind::NeutralCamp)
+            .flat_map(|camp| camp.members.iter())
+            .map(|member| {
+                let index = world
+                    .index(member.expect("camp spawned at 25 seconds"))
+                    .unwrap();
+                (
+                    world.entities[index].type_id,
+                    world.entities.position(index),
+                )
+            })
+            .collect();
+        assert_eq!(actual.len(), expected.len());
+        for ((template, position), (expected_template, x, y)) in actual.into_iter().zip(expected) {
+            assert_eq!(template, expected_template);
+            assert!((position.x - x).abs() < 0.001, "{position:?} vs ({x}, {y})");
+            assert!((position.y - y).abs() < 0.001, "{position:?} vs ({x}, {y})");
+        }
     }
 
     #[test]
