@@ -82,12 +82,19 @@ publish the credential or forward the port to another network.
 
 ```powershell
 adb forward tcp:17851 tcp:17851
-$token = (adb shell run-as com.superevilmegacorp.game cat files/openhalcyon-http-token).Trim()
+$tokenFile = Join-Path $env:LOCALAPPDATA 'OpenHalcyon-replay-http-token'
+adb shell run-as com.superevilmegacorp.game cat files/openhalcyon-http-token |
+    Set-Content -Encoding ascii $tokenFile
 $api = 'http://127.0.0.1:17851'
-$auth = "Authorization: Bearer $token"
-curl.exe -fsS -H $auth "$api/v1/state"
+function Invoke-ReplayCurl {
+    $secret = [IO.File]::ReadAllText($tokenFile).Trim()
+    if ($secret -cnotmatch '^[0-9a-f]{64}$') { throw 'Invalid local replay API credential' }
+    ('header = "Authorization: Bearer {0}"' -f $secret) |
+        curl.exe --disable --config - -fsS @args
+}
+Invoke-ReplayCurl "$api/v1/state"
 $sha = (Get-FileHash $bundle -Algorithm SHA256).Hash.ToLowerInvariant()
-curl.exe -fsS -H $auth -T $bundle "$api/v1/staged/$sha"
+Invoke-ReplayCurl -T $bundle "$api/v1/staged/$sha"
 ```
 
 | Method and path | Behavior |
@@ -112,6 +119,8 @@ native file reads and terminal screen recognition are individually observable.
 The terminal screen flag does not verify scores or original file restoration
 by itself. The game and picker retain their ordinary controls when needed.
 The log cursor is process-scoped and independent of historical exit records.
+Pass the same credential file to the host runner with its replay HTTP token
+option. The curl helper feeds the authorization header through stdin.
 
 ## Replay scope
 
