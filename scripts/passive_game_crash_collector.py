@@ -505,35 +505,54 @@ def process_ui_command():
                     call("shell", "input", "tap", str((a+c)//2), str((b+d)//2))
                 ensure_process()
                 set_phase("mount", "chooser")
-                game_tap(2090, 100)
-                time.sleep(.5)
-                snap("mount-chooser")
-                tree = hierarchy()
-                if not any(n.attrib.get("text") == "Choose this match's recording" for n in tree.iter("node")):
-                    raise ValueError("recording chooser absent")
-                choose(tree, lambda s: expected[:8] in s.lower())
-                set_phase("mount", "confirm")
-                time.sleep(.4)
-                snap("mount-confirm")
-                tree = hierarchy()
-                texts = [n.attrib.get("text", "") for n in tree.iter("node")]
-                if "Mount staged replay?" not in texts or not any(expected[:8] in s.lower() for s in texts):
-                    raise ValueError("mount confirmation mismatch")
-                choose(tree, lambda s: s.strip().casefold() == "mount")
-                set_phase("mount", "result")
-                time.sleep(1)
-                snap("mount-result")
-                tree = hierarchy()
-                texts = [n.attrib.get("text", "") for n in tree.iter("node")]
-                count = int(command.get("chunks", 20))
-                if "Replay mounted" not in texts or not any(re.search(r"\b" + str(count) + r" chunks?\b", s) for s in texts):
-                    raise ValueError("mount success not confirmed")
-                choose(tree, lambda s: s.strip().casefold() == "ok")
+                if command.get("api_mount") is True:
+                    from native_replay_http import ReplayHttp
+
+                    token_file = os.environ.get("OH_NATIVE_REPLAY_API_TOKEN_FILE")
+                    if not token_file:
+                        raise ValueError("this collector has no native replay API credential path")
+                    archive_sha = command.get("archive_sha256", "")
+                    api = ReplayHttp(token_file)
+                    mount = guarded_ui_snapshot(
+                        ensure_process, lambda: api.mount_current_recording(expected, archive_sha, command["pid"]),
+                    )
+                    atomic_write(directory / "mount.api.json", json.dumps(mount, indent=2))
+                else:
+                    game_tap(2090, 100)
+                    time.sleep(.5)
+                    snap("mount-chooser")
+                    tree = hierarchy()
+                    if not any(n.attrib.get("text") == "Choose this match's recording" for n in tree.iter("node")):
+                        raise ValueError("recording chooser absent")
+                    choose(tree, lambda s: expected[:8] in s.lower())
+                    set_phase("mount", "confirm")
+                    time.sleep(.4)
+                    snap("mount-confirm")
+                    tree = hierarchy()
+                    texts = [n.attrib.get("text", "") for n in tree.iter("node")]
+                    if "Mount staged replay?" not in texts or not any(expected[:8] in s.lower() for s in texts):
+                        raise ValueError("mount confirmation mismatch")
+                    choose(tree, lambda s: s.strip().casefold() == "mount")
+                    set_phase("mount", "result")
+                    time.sleep(1)
+                    snap("mount-result")
+                    tree = hierarchy()
+                    texts = [n.attrib.get("text", "") for n in tree.iter("node")]
+                    count = int(command.get("chunks", 20))
+                    if "Replay mounted" not in texts or not any(re.search(r"\b" + str(count) + r" chunks?\b", s) for s in texts):
+                        raise ValueError("mount success not confirmed")
+                    choose(tree, lambda s: s.strip().casefold() == "ok")
                 time.sleep(.4)
                 if qa.scene(snap("before-replay"), refs) != "settled":
                     raise ValueError("settlement no longer visible")
                 ensure_process()
-                game_tap(200, 850)
+                if command.get("api_mount") is True:
+                    playback = guarded_ui_snapshot(ensure_process, api.play)
+                    if playback.get("playback_requested") is not True:
+                        raise ValueError("native replay API did not request playback")
+                    atomic_write(directory / "playback-start.api.json", json.dumps(playback, indent=2))
+                else:
+                    game_tap(200, 850)
                 set_phase("playback")
                 print("AUTO_REPLAY_STARTED", expected, datetime.now().isoformat(timespec="seconds"), flush=True)
                 seen_hud = False

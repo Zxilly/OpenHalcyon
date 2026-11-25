@@ -86,6 +86,32 @@ class VerdictTests(unittest.TestCase):
         self.assertEqual(output["hero_names"], "unverified")
         self.assertEqual(output["restoration"], "verified")
 
+    def test_api_receipts_must_bind_mount_restore_and_actual_chunk_reads(self):
+        digest = self.job["bundle_sha256"]
+        staged = {"sha256": digest, "match_uuid": ROOM, "chunks": 1, "terminal_tick": 3830}
+        evidence = {"pid": 32, "staged": staged, "mounted": False}
+        mounted = dict(evidence, mounted=True)
+        observation = "Native filenames contained verified imported bytes at mount.\n"
+        observation += "1 chunk opened, 1 accessed.\nFirst open chunk 0 at +1 ms.\nFirst access chunk 0 at +1 ms."
+        access = dict(mounted, observation=observation, native_reads_observed=True,
+                      native_chunks_opened=1, native_chunks_accessed=1)
+        restore = {"response": {"mounted": False}, "state": evidence}
+        mount = {"archive_sha256": digest, "carrier_uuid": CARRIER,
+                 "session_uuid": "2855a219-f537-4441-a001-128b0382ba49", "state": mounted}
+        self.receipt.update(api_staging="stage.json", mount_api="mount.json", playback_request_api="start.json",
+                            native_chunk_access_api="access.json", restore_api="restore.json")
+        self.files("stage.json", [evidence])
+        self.files("mount.json", [mount])
+        self.files("start.json", [{"playback_requested": True}])
+        self.files("access.json", [access])
+        self.files("restore.json", [restore])
+        self.assertEqual(self.check()["chunks_verified"], 1)
+        self.files("access.json", [dict(access, observation="1 chunk opened, 1 accessed.")])
+        self.expect("inconclusive", "mounted filename digest evidence missing")
+        self.files("access.json", [access])
+        self.files("mount.json", [dict(mount, carrier_uuid=ROOM)])
+        self.expect("failed", "native replay API mount identity mismatch")
+
     def test_wrong_receipt_room_fails(self):
         self.receipt["room"] = CARRIER
         self.expect("failed", "room mismatch")

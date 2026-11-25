@@ -332,6 +332,19 @@ campaign output root to pause at the next job boundary. A pause preserves
 the current capture and never interrupts a native match or replay. Clear the
 request before restarting from the same output root.
 
+On a device with the opt-in replay HTTP build, the device operator can make its
+port 17851 available on the host loopback and load the app-generated bearer
+into a private host file. Set `OH_NATIVE_REPLAY_API_TOKEN_FILE` to that file
+for both the exclusive controller and the campaign runner. The Python adapter
+uses curl with the bearer in its stdin configuration. It uploads only the
+already verified ZIP and confirms the exact SHA, room, terminal tick and
+chunk count. The collector still requires a recognized native carrier
+settlement and its matching current recording before preparing the native
+replay. The acceptor keeps the API receipts alongside raw HUD/terminal
+screenshots and requires actual native reads, a stable game PID and restored
+files before acceptance. Without the variable, the ordinary picker workflow
+remains available.
+
 After each newly staged archive, the adapter starts a fresh game process while
 the match database is idle. A package-scoped stop and normal launcher start
 is intentional and happens before the game opens a carrier room. The job

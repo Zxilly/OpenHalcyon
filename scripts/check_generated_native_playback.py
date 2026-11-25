@@ -95,6 +95,43 @@ def process_evidence(result, directory, frames):
     return {"pid": int(pid), "samples": len(relevant), "new_exits": 0}
 
 
+def replay_access_evidence(result, directory, digest, carrier, room, process, chunk_count, tick):
+    if "api_staging" not in result:
+        for key in ("native_chunk_access", "restore"):
+            screen(artifact(directory, result[key]))
+        access = ui_text(artifact(directory, result["native_chunk_access_ui"]))
+        restoration = ui_text(artifact(directory, result["restore_ui"]))
+        restored = any(line in ("Original recording restored.",
+                       "Original recording restored. The private backup was also kept.")
+                       for line in restoration.splitlines())
+        return access, restored
+    staged = {"sha256": digest, "match_uuid": room, "chunks": chunk_count, "terminal_tick": tick}
+    staged_before = read(artifact(directory, result["api_staging"]))
+    require(staged_before["staged"] == staged and staged_before["mounted"] is False,
+            "native replay API staging identity mismatch", "failed")
+    mount = read(artifact(directory, result["mount_api"]))
+    require(mount["archive_sha256"] == digest and mount["carrier_uuid"] == carrier
+            and str(UUID(mount["session_uuid"])) == mount["session_uuid"],
+            "native replay API mount identity mismatch", "failed")
+    requested = read(artifact(directory, result["playback_request_api"]))
+    require(requested["playback_requested"] is True, "native replay API did not request playback")
+    access = read(artifact(directory, result["native_chunk_access_api"]))
+    require(access["native_reads_observed"] is True
+            and access["native_chunks_opened"] == chunk_count
+            and access["native_chunks_accessed"] == chunk_count,
+            "native replay API lacks independent chunk access evidence")
+    require(access["mounted"] is True and mount["state"]["mounted"] is True
+            and access["staged"] == mount["state"]["staged"] == staged
+            and int(access["pid"]) == int(mount["state"]["pid"]) == process["pid"],
+            "native replay API access evidence does not match the mounted archive", "failed")
+    restore = read(artifact(directory, result["restore_api"]))
+    restored = (restore["response"]["mounted"] is False and restore["state"]["mounted"] is False
+                and restore["state"]["staged"] == staged
+                and int(restore["state"]["pid"]) == process["pid"])
+    screen(artifact(directory, result["restore"]))
+    return access["observation"], restored
+
+
 def validate(job, output):
     room = str(UUID(job["room"]))
     require(job["version"] == 1 and job["room"] == room, "unsupported job schema", "failed")
@@ -163,20 +200,15 @@ def validate(job, output):
     output["replay_clock_samples"] = clocks
 
     output["process"] = process_evidence(result, directory, frames)
-    for key in ("native_chunk_access", "restore"):
-        screen(artifact(directory, result[key]))
-    access = ui_text(artifact(directory, result["native_chunk_access_ui"]))
+    access, restored = replay_access_evidence(result, directory, digest, carrier, job["room"],
+                                    output["process"], chunk_count, host["terminal_tick"])
     require("Native filenames contained verified imported bytes at mount." in access,
             "mounted filename digest evidence missing")
     matches = re.findall(r"\b(\d+) chunks? opened, (\d+) accessed\.", access)
     require(matches == [(str(chunk_count), str(chunk_count))], "chunk open/access counts are missing or incomplete")
     require("First open chunk 0 at +" in access and "First access chunk 0 at +" in access,
             "native archive was not observed reading its first chunk")
-    restore = ui_text(artifact(directory, result["restore_ui"]))
-    require(any(line in ("Original recording restored.",
-                "Original recording restored. The private backup was also kept.")
-                for line in restore.splitlines()),
-            "original recording restoration unconfirmed")
+    require(restored, "original recording restoration unconfirmed")
     output.update(chunks_verified=chunk_count, restoration="verified")
     require(equipment_matches, "one or more teams' individual score/equipment pairs differ from the host", "failed")
 

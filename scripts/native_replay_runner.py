@@ -5,6 +5,7 @@ from native_crash_evidence import (
     RUNNER_PRIORITY_FILENAME, RUNNER_PRIORITY_SECONDS, atomic_write, release_runner_priority,
 )
 from native_replay_failure_context import failure_context
+from native_replay_http import ReplayHttp
 from native_replay_viewport import (
     SIDE_INSET, compare_native_region, draft_start_offset, native_inset, open_rgb, physical_click,
 )
@@ -187,6 +188,9 @@ def main(jobpath, resume_draft=None):
     priority = CONTROL / RUNNER_PRIORITY_FILENAME
     token = uuid.uuid4().hex
 
+    token_file = os.environ.get("OH_NATIVE_REPLAY_API_TOKEN_FILE")
+    replay_api = ReplayHttp(token_file) if token_file and not resume_draft else None
+
     def save():
         result["controller_files"] = owned
         resultfile.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -240,44 +244,51 @@ def main(jobpath, resume_draft=None):
                 result['archive_sha256']=digest
                 if not resume_draft and any(p not in ('finished','aborted') for _,p in dbrows()): raise RuntimeError('host is not idle')
                 atomic_write(priority, json.dumps({"token": token, "until": time.time() + RUNNER_PRIORITY_SECONDS}))
-                staged = request("stage-job-file", source=str(archive), sha256=digest,
-                                 reuse_verified=job.get("reuse_verified_staging") is True)
-                if staged.get("sha256") != digest or staged.get("filename") != digest + ".zip":
-                    raise RuntimeError("controller did not confirm staging ownership and digest")
-                result["owns_staged_archive"] = staged.get("owned_by_this_job", True)
+                if replay_api is None:
+                    staged = request("stage-job-file", source=str(archive), sha256=digest,
+                                     reuse_verified=job.get("reuse_verified_staging") is True)
+                    if staged.get("sha256") != digest or staged.get("filename") != digest + ".zip":
+                        raise RuntimeError("controller did not confirm staging ownership and digest")
+                    result["owns_staged_archive"] = staged.get("owned_by_this_job", True)
+                else:
+                    stage = replay_api.stage_verified(archive, room, digest, chunks, expected["terminal_tick"])
+                    atomic_write(dest / "staged.api.json", json.dumps(stage, indent=2))
+                    result["api_staging"] = "staged.api.json"
+                    result["owns_staged_archive"] = False
                 if not resume_draft:
-                    request('launch-replay-picker'); time.sleep(2)
-                    tree()
-                    # The picker retains scroll; move to top and demand its real labels.
-                    request('scroll-landscape-up'); time.sleep(1)
-                    t=texts()
-                    if any('A replay is mounted' in s for s in t): raise RuntimeError('previous recording still mounted')
-                    tap_text('Choose and stage replay ZIP'); time.sleep(1)
-                    filename = digest + ".zip"
-                    for attempt in range(4):
-                        picker = tree()
-                        target = document_row_click(picker, filename)
-                        if target:
-                            break
-                        if attempt == 3:
-                            raise RuntimeError("archive has no visible file row in SAF after bounded scrolling")
-                        request("scroll-landscape")
+                    if replay_api is None:
+                        request('launch-replay-picker'); time.sleep(2)
+                        tree()
+                        # The picker retains scroll; move to top and demand its real labels.
+                        request('scroll-landscape-up'); time.sleep(1)
+                        t=texts()
+                        if any('A replay is mounted' in s for s in t): raise RuntimeError('previous recording still mounted')
+                        tap_text('Choose and stage replay ZIP'); time.sleep(1)
+                        filename = digest + ".zip"
+                        for attempt in range(4):
+                            picker = tree()
+                            target = document_row_click(picker, filename)
+                            if target:
+                                break
+                            if attempt == 3:
+                                raise RuntimeError("archive has no visible file row in SAF after bounded scrolling")
+                            request("scroll-landscape")
 
-                    for selection in range(2):
-                        request("tap", x=target[0], y=target[1])
-                        for refresh in range(4):
-                            time.sleep(1)
-                            window = tree("staging-window.xml")
+                        for selection in range(2):
+                            request("tap", x=target[0], y=target[1])
+                            for refresh in range(4):
+                                time.sleep(1)
+                                window = tree("staging-window.xml")
+                                if staging_confirmation(window, chunks):
+                                    break
+                                if documents_open(window):
+                                    break
                             if staging_confirmation(window, chunks):
                                 break
-                            if documents_open(window):
-                                break
-                        if staging_confirmation(window, chunks):
-                            break
-                        target = document_row_click(window, filename)
-                        if not target or selection == 1:
-                            raise RuntimeError("staging not confirmed")
-                    screenshot("staged")
+                            target = document_row_click(window, filename)
+                            if not target or selection == 1:
+                                raise RuntimeError("staging not confirmed")
+                        screenshot("staged")
                     if any(state not in ("finished", "aborted") for _, state in dbrows()):
                         raise RuntimeError("host became occupied before the intentional game restart")
                     restart = request("fresh-game-session")
@@ -302,6 +313,11 @@ def main(jobpath, resume_draft=None):
                             time.sleep(1)
                     if str(request("game-status").get("pid") or "") != pid:
                         raise RuntimeError("fresh game session changed before opening the lobby")
+                    if replay_api is not None:
+                        baseline = replay_api.verify_staged(
+                            room, digest, chunks, expected["terminal_tick"], pid=pid)
+                        atomic_write(dest / "fresh-session.api.json", json.dumps(baseline, indent=2))
+                        screenshot("staged")
                     tap_native(1940, 944, offset); time.sleep(2)
                     offset = require_screen('modes','ui-qa-mode.png',(1612,607,2052,960),20)
                     tap_native(1840, 750, offset); time.sleep(2)
@@ -343,7 +359,8 @@ def main(jobpath, resume_draft=None):
                 draft = screenshot("draft")
                 offset = draft_start_offset(open_rgb(draft), open_rgb(CONTROL / "ui-linear-pick-screen.png"))
                 tap_native(1210, 980, offset)
-                row=request('observe-match',auto_mount=True,chunks=chunks,pid=pid)
+                row=request('observe-match', auto_mount=True, chunks=chunks, pid=pid,
+                            api_mount=replay_api is not None, archive_sha256=digest)
                 frame_dir=CONTROL/row['frames']
                 phase = "observing"
                 deadline=time.monotonic()+750
@@ -370,26 +387,43 @@ def main(jobpath, resume_draft=None):
                 if terminal_origin is None:
                     raise RuntimeError("unable to locate settlement viewport for safe exit")
                 tap_native(2130, 850, terminal_origin - SIDE_INSET)
-                result["owns_staged_archive"] = staged.get("owned_by_this_job", True)
-                request('launch-replay-picker'); time.sleep(2)
-                observer_xml=request('inspect-dialog')['ui']
-                (dest/'native-chunk-access.xml').write_text(observer_xml,encoding='utf-8')
-                result['native_chunk_access_ui']='native-chunk-access.xml'
-                if not re.search(r'\b\d+ chunks? opened, \d+ accessed\.', observer_xml): raise RuntimeError('chunk observation missing')
-                screenshot('native-chunk-access'); result['native_chunk_access']='native-chunk-access.png'
-                request('scroll-landscape'); tap_text('Restore original recording'); time.sleep(1)
-                t=texts()
-                if 'Restore original recording?' not in t or 'Close Replay in the game first.' not in t: raise RuntimeError('restore confirmation mismatch')
-                tap_text('Restore'); time.sleep(2)
-                # Snapshot the restored control state; normal picker must disable restore.
-                r=tree(); restore=[n for n in r.iter('node') if n.get('text','')=='Restore original recording']
-                if len(restore)!=1 or restore[0].get('enabled')!='false': raise RuntimeError('restore not confirmed')
-                screenshot('restore'); result['restore']='restore.png'
-                request('scroll-landscape-up')
-                restore_xml=request('inspect-dialog')['ui']
-                (dest/'restore.xml').write_text(restore_xml,encoding='utf-8')
-                result['restore_ui']='restore.xml'
-                if 'Original recording restored.' not in restore_xml: raise RuntimeError('restoration message missing')
+                if replay_api is not None:
+                    mount_receipt = dest / "frames/mount.api.json"
+                    if not mount_receipt.is_file() or not (dest / "frames/playback-start.api.json").is_file():
+                        raise RuntimeError("native replay API mount or playback request receipt missing")
+                    observation = replay_api.mounted_state(digest, pid)
+                    atomic_write(dest / "native-chunk-access.api.json", json.dumps(observation, indent=2))
+                    result["native_chunk_access_api"] = "native-chunk-access.api.json"
+                    restored = replay_api.restore()
+                    if restored.get("mounted") is not False:
+                        raise RuntimeError("native replay API did not confirm restoration")
+                    state = replay_api.verify_staged(room, digest, chunks, expected["terminal_tick"], pid=pid)
+                    atomic_write(dest / "restore.api.json", json.dumps({"response": restored, "state": state}, indent=2))
+                    result["restore_api"] = "restore.api.json"
+                    result["mount_api"] = "frames/mount.api.json"
+                    result["playback_request_api"] = "frames/playback-start.api.json"
+                    screenshot("restore")
+                    result["restore"] = "restore.png"
+                else:
+                    request('launch-replay-picker'); time.sleep(2)
+                    observer_xml=request('inspect-dialog')['ui']
+                    (dest/'native-chunk-access.xml').write_text(observer_xml,encoding='utf-8')
+                    result['native_chunk_access_ui']='native-chunk-access.xml'
+                    if not re.search(r'\b\d+ chunks? opened, \d+ accessed\.', observer_xml): raise RuntimeError('chunk observation missing')
+                    screenshot('native-chunk-access'); result['native_chunk_access']='native-chunk-access.png'
+                    request('scroll-landscape'); tap_text('Restore original recording'); time.sleep(1)
+                    t=texts()
+                    if 'Restore original recording?' not in t or 'Close Replay in the game first.' not in t: raise RuntimeError('restore confirmation mismatch')
+                    tap_text('Restore'); time.sleep(2)
+                    # Snapshot the restored control state; normal picker must disable restore.
+                    r=tree(); restore=[n for n in r.iter('node') if n.get('text','')=='Restore original recording']
+                    if len(restore)!=1 or restore[0].get('enabled')!='false': raise RuntimeError('restore not confirmed')
+                    screenshot('restore'); result['restore']='restore.png'
+                    request('scroll-landscape-up')
+                    restore_xml=request('inspect-dialog')['ui']
+                    (dest/'restore.xml').write_text(restore_xml,encoding='utf-8')
+                    result['restore_ui']='restore.xml'
+                    if 'Original recording restored.' not in restore_xml: raise RuntimeError('restoration message missing')
                 result['status']='completed'; result['ended_at']=now(); save(); return 0
             finally:
                 release_runner_priority(CONTROL, token)
