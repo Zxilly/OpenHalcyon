@@ -18,6 +18,43 @@ def dbrows():
     with sqlite3.connect(DB.as_uri() + '?mode=ro', uri=True, timeout=3) as db:
         return db.execute("select id,phase from matches where mode='blitz_bots_solo' order by offered_at desc limit 20").fetchall()
 
+DOCUMENTS_PACKAGE = "com.google.android.documentsui"
+
+
+def documents_open(root):
+    return any(node.get("package") == DOCUMENTS_PACKAGE for node in root.iter("node"))
+
+
+def document_row_click(root, filename):
+    titles = [node for node in root.iter("node")
+              if node.get("package") == DOCUMENTS_PACKAGE and node.get("text") == filename]
+    if len(titles) != 1:
+        return None
+    parents = {child: parent for parent in root.iter() for child in parent}
+    row = titles[0]
+    while row is not None and not row.get("resource-id", "").endswith(":id/item_root"):
+        row = parents.get(row)
+    if row is None or row.get("clickable") != "true" or row.get("enabled") != "true":
+        return None
+    bounds = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", row.get("bounds", ""))
+    if not bounds:
+        return None
+    left, top, right, bottom = map(int, bounds.groups())
+    if right - left < 48 or bottom - top < 48:
+        return None
+    # A scrolled title can sit under the collapsing toolbar. Use the
+    # lower part of its clickable row, away from the trailing preview icon.
+    return left + (right - left) * 2 // 5, top + (bottom - top) * 3 // 4
+
+
+def staging_confirmation(root, chunks):
+    for node in root.iter("node"):
+        text = node.get("text", "")
+        if f"Archive verified and staged ({chunks} chunks)" in text:
+            return True
+    return False
+
+
 def draft_resume_carrier(previous, room, digest, active, mounted_room):
     error = previous.get("error", "")
     draft_rejected = error.startswith("unexpected screen draft difference ") or error == "draft Start Game text not recognized"
@@ -176,16 +213,32 @@ def main(jobpath, resume_draft=None):
                     t=texts()
                     if any('A replay is mounted' in s for s in t): raise RuntimeError('previous recording still mounted')
                     tap_text('Choose and stage replay ZIP'); time.sleep(1)
-                    # Normal SAF is expected to reopen the previously chosen folder.
+                    filename = digest + ".zip"
                     for attempt in range(4):
-                        available = texts()
-                        if digest+'.zip' in available:
+                        picker = tree()
+                        target = document_row_click(picker, filename)
+                        if target:
                             break
-                        if attempt == 3: raise RuntimeError('archive not visible in SAF after bounded scrolling')
-                        request('scroll-landscape')
-                    tap_text(digest+'.zip'); time.sleep(2)
-                    t=texts()
-                    if not any('Archive verified and staged ('+str(chunks)+' chunks)' in s for s in t): raise RuntimeError('staging not confirmed')
+                        if attempt == 3:
+                            raise RuntimeError("archive has no visible file row in SAF after bounded scrolling")
+                        request("scroll-landscape")
+
+                    for selection in range(2):
+                        request("tap", x=target[0], y=target[1])
+                        for refresh in range(4):
+                            time.sleep(1)
+                            reply = request("inspect-dialog")
+                            (dest / "staging-window.xml").write_text(reply["ui"], encoding="utf-8")
+                            window = ET.fromstring(reply["ui"])
+                            if staging_confirmation(window, chunks):
+                                break
+                            if documents_open(window):
+                                break
+                        if staging_confirmation(window, chunks):
+                            break
+                        target = document_row_click(window, filename)
+                        if not target or selection == 1:
+                            raise RuntimeError("staging not confirmed")
                     screenshot('staged')
                     request('launch-game'); time.sleep(5)
                     status=request('game-status'); pid=status['pid']

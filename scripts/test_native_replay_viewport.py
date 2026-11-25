@@ -1,4 +1,6 @@
 import importlib.util
+import json
+import xml.etree.ElementTree as ET
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -48,6 +50,42 @@ class DraftResumeTests(unittest.TestCase):
         self.assertFalse(can_resume_process(context, {"pid": "11478"}))
         self.assertFalse(can_resume_process(dict(context, exits=[{"status": 11}]), {"pid": "2453"}))
         self.assertFalse(can_resume_process(dict(context, exit_census_available=False), {"pid": "2453"}))
+
+
+@unittest.skipUnless(importlib.util.find_spec("msvcrt"), "requires Windows controller")
+class PickerSelectionTests(unittest.TestCase):
+    def test_file_selection_requires_enabled_documents_row_and_exact_name(self):
+        from native_replay_runner import document_row_click, staging_confirmation
+        directory = ET.fromstring(
+            '<hierarchy><node package="com.google.android.documentsui" '
+            'resource-id="com.google.android.documentsui:id/item_root" enabled="true" clickable="true" '
+            'bounds="[0,90][2250,276]">'
+            '<node package="com.google.android.documentsui" text="demo.zip" bounds="[198,116][1787,175]"/>'
+            '</node></hierarchy>')
+        self.assertEqual(document_row_click(directory, "demo.zip"), (900, 229))
+        self.assertIsNone(document_row_click(directory, "other-demo.zip"))
+        directory[0].set("enabled", "false")
+        self.assertIsNone(document_row_click(directory, "demo.zip"))
+        self.assertFalse(staging_confirmation(directory, 13))
+        picker = ET.fromstring('<hierarchy><node text="Archive verified and staged (12 chunks)."/></hierarchy>')
+        self.assertTrue(staging_confirmation(picker, 12))
+        self.assertFalse(staging_confirmation(picker, 13))
+
+    @unittest.skipUnless(os.environ.get("HALCYON_QA_VISUAL_FIXTURE_DIR"), "requires archived SAF hierarchy")
+    def test_archive_selection_uses_real_clickable_row_not_clipped_title(self):
+        from native_replay_runner import document_row_click, documents_open, staging_confirmation
+
+        control = Path(os.environ["HALCYON_QA_VISUAL_FIXTURE_DIR"])
+        names = ("ui-job0af14c43523e.json", "ui-job4596bc3ed0f3.json")
+        if any(not (control / name).exists() for name in names):
+            self.skipTest("missing exact 75ff SAF observations before and after the ignored tap")
+        filename = "44948faf3024f72bcac1dd4071f9a8c9e9f4ee365e2a142e039ef216f3d55049.zip"
+        for name in names:
+            reply = json.loads((control / name).read_text(encoding="utf-8-sig"))
+            directory = ET.fromstring(reply["ui"])
+            self.assertTrue(documents_open(directory))
+            self.assertEqual(document_row_click(directory, filename), (900, 229))
+            self.assertFalse(staging_confirmation(directory, 13))
 
 
 class ViewportTests(unittest.TestCase):
