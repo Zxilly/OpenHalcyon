@@ -4,8 +4,9 @@ mod continuous_inventory;
 use halcyon_protocol::ce::KnownQueue;
 use halcyon_protocol::{
     AttributeChange, ConsumeItemBody, DestroyEntityBody, EndMatchBody, EndMatchReason,
-    HeroSpawnBody, ItemGrantBody, ModifyGameModeVarBody, Opcode, REPLAY_FORMAT_VERSION,
+    HeroSpawnBody, ItemGrantBody, Message, ModifyGameModeVarBody, Opcode, REPLAY_FORMAT_VERSION,
     ReplayManifest, ReplayReader, StatisticsWireBody, VGR_HEADER_EXTENSION_OPCODE, VgrHeaderFrame,
+    ZoneAction,
 };
 use serde::Serialize;
 use std::{
@@ -51,6 +52,26 @@ fn require(condition: bool, reason: &str) -> io::Result<()> {
         Ok(())
     } else {
         Err(io::Error::other(reason))
+    }
+}
+
+fn track_zone(message: &Message, zones: &mut BTreeSet<u32>) -> io::Result<bool> {
+    if !matches!(
+        message.known_opcode(),
+        Some(
+            Opcode::CreateZoneOfControl
+                | Opcode::CreateRectZoneOfControl
+                | Opcode::DestroyZoneOfControl
+        )
+    ) {
+        return Ok(true);
+    }
+    match message.zone_action() {
+        Some(ZoneAction::Create { id, .. } | ZoneAction::Rectangle { id, .. }) => {
+            Ok(zones.insert(id))
+        }
+        Some(ZoneAction::Destroy { id, .. }) => Ok(zones.remove(&id)),
+        None => Err(io::Error::other("invalid replay zone action")),
     }
 }
 
@@ -115,6 +136,7 @@ fn inspect(root: &Path, continuous: bool) -> io::Result<ReplaySummary> {
     let mut team_points = [None, None];
     let mut all_spawned = BTreeMap::new();
     let mut actors = BTreeMap::<u32, BTreeMap<u32, u32>>::new();
+    let mut zones = BTreeSet::new();
     for (index, chunk) in manifest.chunks.iter().enumerate() {
         let filename = format!("{:08}.vgr", chunk.index);
         require(
@@ -156,6 +178,12 @@ fn inspect(root: &Path, continuous: bool) -> io::Result<ReplaySummary> {
                 message.opcode != VGR_HEADER_EXTENSION_OPCODE,
                 "host VGR header found inside gameplay chunk",
             )?;
+            if continuous {
+                require(
+                    track_zone(message, &mut zones)?,
+                    "unpaired or duplicate zone action in continuous replay",
+                )?;
+            }
             match message.known_opcode() {
                 Some(Opcode::HeroSpawn) => {
                     let spawn = HeroSpawnBody::read_unpadded_or_padded(&message.body)?;

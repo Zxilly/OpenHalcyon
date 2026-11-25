@@ -68,8 +68,11 @@ typed terminal pair is present.
 The modified Android 147219 LAN build played the generated seat-zero Blitz sample `f4faff7c`
 through its 15–14 settlement at 3:11, with all six heroes and their Blitz points matching the host.
 Five heroes displayed extra equipment icons in the initial export. The continuous export preserves
-chunk boundaries and all non-inventory frame bytes and timestamps, omits repeated grants for an
-already held item instance, and reconciles inventory to the validated checkpoint before settlement.
+chunk boundaries, omits repeated grants for an already held item instance, and reconciles inventory
+to the validated checkpoint before settlement. It also tracks zone IDs across all chunks and omits
+only duplicate active declarations and destroys with no preceding active declaration in this stream.
+An ID may be declared again after its destroy, and a zone may still be active at settlement. The
+export preserves valid zone frames and other gameplay frame bytes and timestamps.
 The same sample played to completion with this export, and all six terminal equipment counts
 matched the host report.
 Use the continuous export for sequential playback. The original host archive retains its seek

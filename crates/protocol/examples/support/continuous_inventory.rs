@@ -1,9 +1,13 @@
-use super::{HERO_COUNT, TICK_HZ, require};
+use super::{HERO_COUNT, TICK_HZ, require, track_zone};
 use halcyon_protocol::{
     AttributeChange, ConsumeItemBody, DestroyEntityBody, HeroSpawnBody, ItemGrantBody, Opcode,
     ReplayManifest, ReplayReader, ReplayRecord, ReplayWriter, StatisticsWireBody, WorldClockBody,
 };
-use std::{collections::BTreeMap, fs, io, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs, io,
+    path::Path,
+};
 
 type Inventory = BTreeMap<u32, BTreeMap<u32, u32>>;
 
@@ -15,6 +19,7 @@ pub(super) fn project(source: &Path, output: &Path, segment_name: &str) -> io::R
     fs::create_dir_all(&destination)?;
     fs::copy(source.join("header.vgr"), destination.join("header.vgr"))?;
     let mut continuous = Inventory::new();
+    let mut zones = BTreeSet::new();
     for chunk in &mut manifest.chunks {
         let bytes = fs::read(source.join(&chunk.file_name))?;
         let mut reader = ReplayReader::new(bytes.as_slice());
@@ -22,7 +27,7 @@ pub(super) fn project(source: &Path, output: &Path, segment_name: &str) -> io::R
         while let Some(record) = reader.next_record()? {
             original.push(record);
         }
-        let projected = project_chunk(original, &mut continuous)?;
+        let projected = project_chunk(original, &mut continuous, &mut zones)?;
         require(
             projected
                 .first()
@@ -30,7 +35,7 @@ pub(super) fn project(source: &Path, output: &Path, segment_name: &str) -> io::R
                 && projected.last().is_some_and(|record| {
                     (record.time * TICK_HZ).round() as u64 == chunk.last_tick
                 }),
-            "inventory projection changed the replay chunk boundaries",
+            "continuous projection changed the replay chunk boundaries",
         )?;
         let mut writer = ReplayWriter::new(Vec::new());
         for record in &projected {
@@ -51,6 +56,7 @@ pub(super) fn project(source: &Path, output: &Path, segment_name: &str) -> io::R
 fn project_chunk(
     original: Vec<ReplayRecord>,
     continuous: &mut Inventory,
+    zones: &mut BTreeSet<u32>,
 ) -> io::Result<Vec<ReplayRecord>> {
     let checkpoint = opening_checkpoint(&original)?;
     let settlement = settlement_inventory_range(&original);
@@ -63,6 +69,9 @@ fn project_chunk(
     let mut local = Inventory::new();
     let mut projected = Vec::new();
     for (index, record) in original.into_iter().enumerate() {
+        if !track_zone(&record.message, zones)? {
+            continue;
+        }
         if settlement
             .as_ref()
             .is_some_and(|range| range.contains(&index))
@@ -330,7 +339,52 @@ fn remove(time: f32, actor: u32, instance: u32) -> ReplayRecord {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use halcyon_protocol::Message;
+    use halcyon_protocol::{Message, ZoneAction};
+
+    #[test]
+    fn zone_projection_pairs_lifetimes_across_chunks() {
+        let create = |id| {
+            ZoneAction::Rectangle {
+                id,
+                owner: 1500,
+                p0_xz_bits: [0, 0],
+                p1_xz_bits: [1.0f32.to_bits(), 0],
+                suffix: &[],
+            }
+            .to_message()
+            .unwrap()
+        };
+        let destroy = |id| {
+            ZoneAction::Destroy { id, suffix: &[] }
+                .to_message()
+                .unwrap()
+        };
+        let record = |message| ReplayRecord {
+            time: 10.0,
+            message,
+        };
+        let mut inventory = Inventory::new();
+        let mut zones = BTreeSet::new();
+        let first = project_chunk(
+            vec![record(destroy(41)), record(create(42))],
+            &mut inventory,
+            &mut zones,
+        )
+        .unwrap();
+        assert_eq!(first, [record(create(42))]);
+        let second = project_chunk(
+            vec![
+                record(create(42)),
+                record(destroy(42)),
+                record(destroy(42)),
+                record(create(42)),
+            ],
+            &mut inventory,
+            &mut zones,
+        )
+        .unwrap();
+        assert_eq!(second, [record(destroy(42)), record(create(42))]);
+    }
 
     #[test]
     fn complete_checkpoint_discards_only_declared_stale_inventory_before_grants() {
@@ -390,6 +444,7 @@ mod tests {
                 })
                 .collect(),
             &mut continuous,
+            &mut BTreeSet::new(),
         )
         .unwrap();
         assert_eq!(
@@ -493,7 +548,7 @@ mod tests {
         }
         push(report.encode());
         let mut observed = continuous.clone();
-        let projected = project_chunk(original, &mut continuous).unwrap();
+        let projected = project_chunk(original, &mut continuous, &mut BTreeSet::new()).unwrap();
         for record in &projected {
             observe_inventory(record, &mut observed).unwrap();
             assert!(observed.values().all(|items| items.len() <= 6));
