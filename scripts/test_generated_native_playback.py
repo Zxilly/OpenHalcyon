@@ -158,6 +158,17 @@ class VerdictTests(unittest.TestCase):
 class ArchivedCaptureTests(unittest.TestCase):
     root = Path(os.environ.get("HALCYON_QA_VISUAL_FIXTURE_DIR", "."))
 
+    def test_native_replay_terminal_with_dim_clock(self):
+        capture = (self.root.parent / "unattended-device-adapter-trial1125" /
+                   "75ff7fff-7ffb-eef7-3604-bb049b25d7f9" / "device-zone-fixed-unlocked1125" /
+                   "frames" / "playback-0050.png")
+        if not capture.is_file():
+            self.skipTest("requires the archived 75ff native terminal frame")
+        self.assertEqual(board(capture), {
+            "team_points": [15, 6], "seconds": 126,
+            "rows": [[[3, 5], [1, 3], [10, 4]], [[4, 5], [1, 3], [1, 3]]],
+        })
+
     def test_real_generated_and_wrong_room_terminal(self):
         self.assertEqual(board(self.root / "frames-linear-live/playback-0085.png"), GENERATED)
         self.assertEqual(board(self.root / "frames-linear-live/settlement.png", False), CARRIER_BOARD)

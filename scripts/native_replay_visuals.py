@@ -113,8 +113,9 @@ def board(path, include_seats=True):
                                          ((1147, 191, 1234, 255), "red", (150, 160, 170)))]
     clock_box = (1077, 263, 1178, 297)
     duration = timer(recognize(image, clock_box, "white", (125, 135, 145), 12, colon=True))
-    if duration is None and not include_seats:
-        # The live carrier's terrain can dim a clock stroke beneath its overlay.
+    dim_clock = duration is None
+    if dim_clock:
+        # Terrain can dim the clock on either native results screen.
         # Require two separate masks to yield the same complete value.
         dimmed = [timer(recognize(image, clock_box, "white", (level,), 12, colon=True))
                   for level in (105, 115)]
@@ -138,6 +139,8 @@ def board(path, include_seats=True):
                 points = visible[0] if len(visible) == 1 else None
                 items = [equipment(image, x + 90 * i, y) for i in range(6)]
                 rows[team].append([points, sum(items) if None not in items else None])
+        if dim_clock and any(None in row for team in rows for row in team):
+            return None
     return dict(team_points=scores, seconds=duration, rows=rows)
 
 
