@@ -867,7 +867,7 @@ impl Room<'_> {
             match &mut self.layout {
                 Layout::Aral { hero_starts }
                 | Layout::HalcyonFold { hero_starts }
-                | Layout::Blitz { hero_starts } => {
+                | Layout::Blitz { hero_starts, .. } => {
                     *hero_starts = starts;
                 }
                 _ => {}

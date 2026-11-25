@@ -132,6 +132,7 @@ pub(crate) enum Layout {
     },
     Blitz {
         hero_starts: [Position; 6],
+        variant: crate::map_blitz::BlitzVariant,
     },
     SoloMid {
         hero_starts: [Position; 10],
@@ -152,6 +153,18 @@ impl Layout {
         match (self, level) {
             (Self::Aral { .. }, 4) => Some(90.),
             (Self::Aral { .. }, 5..=12) => Some(130. + 10. * f32::from(level - 5)),
+            (
+                Self::Blitz {
+                    variant: crate::map_blitz::BlitzVariant::Standard,
+                    ..
+                },
+                9..=12,
+            ) => Some(match level {
+                9 => 90.,
+                10 => 180.,
+                11 => 190.,
+                _ => 200.,
+            }),
             (Self::HalcyonFold { .. } | Self::Blitz { .. } | Self::SoloMid { .. }, 1..=12) => {
                 Some(68. + 16. * f32::from(level - 1))
             }
@@ -165,7 +178,7 @@ impl Layout {
             Self::SoloMid { .. } => point(team, 90., 0.),
             Self::Aral { hero_starts }
             | Self::HalcyonFold { hero_starts }
-            | Self::Blitz { hero_starts }
+            | Self::Blitz { hero_starts, .. }
                 if kind == Kind::Hero =>
             {
                 let idx = (id - 1) as usize;

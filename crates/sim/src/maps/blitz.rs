@@ -492,6 +492,7 @@ impl Room<'_> {
         }
         self.layout = Layout::Blitz {
             hero_starts: starts,
+            variant,
         };
         self.entities.retain(|actor| actor.kind == Kind::Hero);
         let units = BlitzUnits::default();
@@ -1014,6 +1015,52 @@ mod tests {
         w.tick = 30 * TICK_HZ;
         w.advance_blitz_objectives(&mut Vec::new());
         assert_eq!(w.entities.len(), 33);
+    }
+
+    #[test]
+    fn standard_blitz_progression_uses_native_thresholds_and_income() {
+        let mut world = blitz_world();
+        // Native Solo Bots replays e9f74687 and 2df0cbcd publish 90 XP at level 9.
+        // e9f74687 publishes 180, 190 and 200 after LevelUp #4939, #5900 and #10098.
+        assert_eq!(
+            [9, 10, 11, 12].map(|level| world.native_xp_required(level)),
+            [Some(90.), Some(180.), Some(190.), Some(200.)],
+        );
+        let mut events = Vec::new();
+        world.award_xp(0, 89., &mut events);
+        assert_eq!(world.entities.level(0), 9);
+        world.award_xp(0, 181., &mut events);
+        assert_eq!(world.entities.level(0), 11);
+        assert_eq!(world.entities.xp(0), 0.);
+        world.award_xp(0, 195., &mut events);
+        assert_eq!(world.entities.level(0), 12);
+        assert_eq!(world.entities.xp(0), 5.);
+
+        // Both native recordings first show the recurring reward after the
+        // 25-second camp opening. Model it on the next whole-second upkeep.
+        world.tick = 25 * TICK_HZ;
+        world.team_upkeep(&mut events);
+        for index in 1..6 {
+            assert_eq!(world.entities.gold(index), BLITZ_START_GOLD);
+            assert_eq!(world.entities.xp(index), 0.);
+        }
+        world.tick += TICK_HZ;
+        world.team_upkeep(&mut events);
+        for index in 1..6 {
+            assert_eq!(world.entities.gold(index), BLITZ_START_GOLD + 25);
+            assert_eq!(world.entities.xp(index), 2.2);
+        }
+
+        let mut revamp = World::new(21, 6);
+        revamp.use_six_human_roster().unwrap();
+        revamp.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        revamp.use_blitz_variant(BlitzVariant::Revamp).unwrap();
+        assert_eq!(revamp.native_xp_required(9), Some(196.));
+        assert_eq!(revamp.native_xp_required(12), Some(244.));
+        revamp.tick = world.tick;
+        revamp.native_passive_income(&mut events);
+        assert_eq!(revamp.entities.gold(0), BLITZ_START_GOLD + 10);
+        assert_eq!(revamp.entities.xp(0), 1.5);
     }
 
     #[test]
