@@ -2252,7 +2252,7 @@ async fn rona_bloodrage_is_replicated_once_and_restored_by_reconnect() {
         1,
         Some(std::sync::Arc::clone(halcyon_data::GameData::builtin())),
     );
-    let id = Uuid::new_v4();
+    let id = Uuid::from_u128(0x2c4f6cfe_1f35_4597_bc1f_e787d06c295b);
     let player = Uuid::new_v4();
     rooms
         .reserve(Reservation {
@@ -2286,6 +2286,12 @@ async fn rona_bloodrage_is_replicated_once_and_restored_by_reconnect() {
             .select_hero(0, "Hero016", halcyon_data::GameData::builtin())
             .unwrap();
         room.picks[0].name = "Hero016".into();
+        // This fixture needs an ordinary opponent. Ylva's perk legitimately reveals nearby
+        // enemies even when the test disables bot decisions.
+        room.world
+            .select_hero(1, "Ringo", halcyon_data::GameData::builtin())
+            .unwrap();
+        room.picks[1].name = "Ringo".into();
         room.receive(0, 0, Message::known(crate::Opcode::DraftLockHero, []))
             .unwrap();
         enter_world(&mut room);
@@ -2503,7 +2509,11 @@ async fn rona_bloodrage_is_replicated_once_and_restored_by_reconnect() {
             ..visibility
         },
     );
-    assert!(!room.world.visible_index(1 - team, 0));
+    assert!(
+        !room.world.visible_index(1 - team, 0),
+        "opponent still sees Rona in fixture {id}, opposing target template {}",
+        room.world.entities[1].type_id
+    );
     assert!(restored(&room.spawn_view(Some(1 - team))).is_empty());
     assert_active(&room.spawn_view(Some(team)));
     room.world.entities.set_visibility_state(0, visibility);
