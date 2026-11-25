@@ -1,6 +1,7 @@
 """Host-only tests for the unattended native replay campaign."""
 
 from argparse import Namespace
+import hashlib
 from pathlib import Path
 import tempfile
 import unittest
@@ -51,6 +52,36 @@ class CampaignTests(unittest.TestCase):
                          {ROOM_A: "accepted", ROOM_B: "accepted"})
         self.assertTrue((self.output / ROOM_A / "device/device-result.json").is_file())
         self.assertFalse((self.output / ROOM_A / "device/raw.tmp").exists())
+
+    def test_fixed_corpus_dispatches_only_the_reviewed_archive_bytes(self):
+        audit = self.corpus / "audit.json"
+        bundles = self.corpus / "bundles"
+        bundles.mkdir()
+        source = bundles / f"{ROOM_A}.ohreplay.zip"
+        source.write_bytes(b"reviewed fixture archive")
+        digest = hashlib.sha256(source.read_bytes()).hexdigest()
+        campaign.save(audit, {"verified_rooms": 1, "matches": [{
+            "room": ROOM_A, "bundle": str(source), "bundle_sha256": digest,
+            "zone_audit": {"anomalies": []},
+        }]})
+        self.args.approved_bundle_entries = campaign.approved_bundles(audit)
+        copy = self.corpus / "copy.zip"
+        log = self.corpus / "copy.log"
+        campaign.prepare_bundle(self.args, ROOM_A, None, copy, None, log)
+        self.assertEqual(source.read_bytes(), copy.read_bytes())
+        source.write_bytes(b"different fixture contents")
+        with self.assertRaisesRegex(ValueError, "independently approved SHA-256"):
+            campaign.prepare_bundle(self.args, ROOM_A, None, copy, None, log)
+
+    def test_fixed_corpus_preserves_unselected_generated_rooms(self):
+        self.args.corpus_only = True
+        self.args.limit = None
+        with (patch.object(campaign, "run_job", side_effect=self.finish) as runner,
+              patch.object(campaign, "generated_roots") as generated):
+            self.assertEqual(campaign.run(self.args), 2)
+            self.assertEqual(campaign.run(self.args), 0)
+        generated.assert_not_called()
+        self.assertEqual([call.args[2] for call in runner.call_args_list], [ROOM_A, ROOM_B])
 
     def test_failure_stops_and_never_replays_the_same_room(self):
         def fail(args, job_dir, room, source, archive, outcome, transition):

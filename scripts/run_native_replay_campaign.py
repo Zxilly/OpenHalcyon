@@ -118,13 +118,43 @@ def keep_visual_evidence(job_dir, result):
     keep(result.get("restore_ui"), "restore.xml")
 
 
+def approved_bundles(path):
+    audit = read(path)
+    approved = {}
+    for entry in audit["matches"]:
+        room = str(UUID(entry["room"]))
+        digest = entry["bundle_sha256"]
+        bundle = Path(entry["bundle"]).resolve()
+        if (entry["room"] != room or room in approved or not re.fullmatch(r"[0-9a-f]{64}", digest)
+                or bundle.parent != path.parent / "bundles" or bundle.name != f"{room}.ohreplay.zip"
+                or entry["zone_audit"]["anomalies"] != []):
+            raise ValueError("invalid zone-verified replay allowlist entry")
+        approved[room] = (bundle, digest)
+    if not approved or audit["verified_rooms"] != len(approved):
+        raise ValueError("zone-verified replay allowlist count mismatch")
+    return approved
+
+
+def prepare_bundle(args, room, source, bundle_path, native, log_path):
+    reviewed = getattr(args, "approved_bundle_entries", None)
+    if reviewed is None:
+        invoke([*native, "export", str(source), str(bundle_path)], log_path, args.host_timeout)
+    else:
+        original, digest = reviewed[room]
+        shutil.copyfile(original, bundle_path)
+        with bundle_path.open("rb") as archive:
+            if hashlib.file_digest(archive, "sha256").hexdigest() != digest:
+                raise ValueError("device bundle differs from the independently approved SHA-256")
+        save(log_path, {"reviewed_archive": str(original), "sha256": digest})
+
+
 def run_job(args, job_dir, room, source, campaign, outcome, transition):
     job_dir.mkdir(exist_ok=False)
     bundle_path = job_dir / "replay.ohreplay.zip"
     typed_path = job_dir / "host-expected.json"
     device_dir = job_dir / "device"
     native = [sys.executable, str(HERE / "export_native_replay.py")]
-    invoke([*native, "export", str(source), str(bundle_path)], job_dir / "export.log", args.host_timeout)
+    prepare_bundle(args, room, source, bundle_path, native, job_dir / "export.log")
     invoke([*native, "verify", str(source), str(bundle_path)], job_dir / "verify.log", args.host_timeout)
     invoke(["cargo", "+1.100.0", "run", "--quiet", "--locked", "-p", "halcyon-protocol",
             "--example", "campaign_replay_check", "--", str(source)],
@@ -411,9 +441,10 @@ def run(args):
         while args.limit is None or completed < args.limit:
             if (root / "pause-requested").is_file():
                 return completed
-            retire_generated(root, jobs, excluded)
+            if not getattr(args, "corpus_only", False):
+                retire_generated(root, jobs, excluded)
             available = ready or next(filter(eligible, corpus(args.corpus, args.seed)), None)
-            if available is None:
+            if available is None and not getattr(args, "corpus_only", False):
                 available = next(filter(eligible, corpus(generated_roots(root), None)), None)
             if available is None and getattr(args, "produce_from", None) is not None:
                 produce(args, root, state, state_path)
@@ -468,6 +499,8 @@ def main():
     parser.add_argument("--exclude-room", type=lambda value: str(UUID(value)), action="append",
                         help="skip a room independently witnessed outside this output root")
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--bundle-allowlist", type=lambda path: Path(path).resolve(),
+                        help="use each fixed cohort room's independently verified archive and SHA-256")
     parser.add_argument("--adopt-job", type=lambda path: Path(path).resolve(),
                         help="verify an existing room and device receipt without rerunning it")
     parser.add_argument("--runner", type=lambda path: Path(path).resolve(), required=True)
@@ -475,6 +508,8 @@ def main():
     parser.add_argument("--limit", type=int)
     inventory = parser.add_mutually_exclusive_group()
     inventory.add_argument("--follow", action="store_true")
+    inventory.add_argument("--corpus-only", action="store_true",
+                           help="stop after the explicit corpus without consuming generated rooms")
     inventory.add_argument("--produce-from", type=int, metavar="SEED",
                            help="generate and verify one new ordinary seed when the queue needs more")
     parser.add_argument("--producer-timeout", type=int, default=1800)
@@ -506,6 +541,13 @@ def main():
         parser.error("--reuse-verified-staging requires an independently pinned archive")
     if args.produce_from is not None and not 0 <= args.produce_from <= 2**64 - 1:
         parser.error("producer seed must fit in an unsigned 64-bit integer")
+    if args.bundle_allowlist is not None:
+        if not args.corpus_only or args.room is not None or args.adopt_job is not None:
+            parser.error("--bundle-allowlist requires a fixed corpus without room overrides")
+        args.approved_bundle_entries = approved_bundles(args.bundle_allowlist)
+        selected = [row[0] for row in corpus(args.corpus, args.seed)]
+        if len(selected) != len(args.approved_bundle_entries) or set(selected) != set(args.approved_bundle_entries):
+            parser.error("selected corpus is not the independently verified room set")
     failed_trial = False
     if args.adopt_job is not None:
         try:
