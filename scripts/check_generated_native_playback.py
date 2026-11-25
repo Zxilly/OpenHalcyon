@@ -115,6 +115,9 @@ def replay_access_evidence(result, directory, digest, carrier, room, process, ch
             "native replay API mount identity mismatch", "failed")
     requested = read(artifact(directory, result["playback_request_api"]))
     require(requested["playback_requested"] is True, "native replay API did not request playback")
+    terminal = read(artifact(directory, result["playback_terminal_api"]))
+    require(terminal["scene"] == "replay_settlement" and terminal["playback_requested"] is True,
+            "native replay API did not confirm the completed replay scene")
     access = read(artifact(directory, result["native_chunk_access_api"]))
     require(access["native_reads_observed"] is True
             and access["native_chunks_opened"] == chunk_count

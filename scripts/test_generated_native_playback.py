@@ -99,13 +99,18 @@ class VerdictTests(unittest.TestCase):
         mount = {"archive_sha256": digest, "carrier_uuid": CARRIER,
                  "session_uuid": "2855a219-f537-4441-a001-128b0382ba49", "state": mounted}
         self.receipt.update(api_staging="stage.json", mount_api="mount.json", playback_request_api="start.json",
-                            native_chunk_access_api="access.json", restore_api="restore.json")
+                            native_chunk_access_api="access.json", restore_api="restore.json",
+                            playback_terminal_api="terminal.json")
         self.files("stage.json", [evidence])
         self.files("mount.json", [mount])
         self.files("start.json", [{"playback_requested": True}])
+        self.files("terminal.json", [{"playback_requested": True, "scene": "replay_settlement"}])
         self.files("access.json", [access])
         self.files("restore.json", [restore])
         self.assertEqual(self.check()["chunks_verified"], 1)
+        self.files("terminal.json", [{"playback_requested": True, "scene": "carrier_settlement"}])
+        self.expect("inconclusive", "did not confirm the completed replay scene")
+        self.files("terminal.json", [{"playback_requested": True, "scene": "replay_settlement"}])
         self.files("access.json", [dict(access, observation="1 chunk opened, 1 accessed.")])
         self.expect("inconclusive", "mounted filename digest evidence missing")
         self.files("access.json", [access])

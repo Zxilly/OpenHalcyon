@@ -123,6 +123,9 @@ class ReplayHttp:
     def play(self):
         return self._request("POST", "playback/play")
 
+    def playback_state(self):
+        return self._request("GET", "playback/state")
+
     def restore(self):
         return self._request("POST", "restore")
 

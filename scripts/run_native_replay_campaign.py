@@ -119,6 +119,7 @@ def keep_visual_evidence(job_dir, result):
     keep(result.get("api_staging"), "staged.api.json")
     keep(result.get("mount_api"), "mount.api.json")
     keep(result.get("playback_request_api"), "playback-start.api.json")
+    keep(result.get("playback_terminal_api"), "playback-terminal.api.json")
     keep(result.get("native_chunk_access_api"), "native-chunk-access.api.json")
     keep(result.get("restore_api"), "restore.api.json")
 

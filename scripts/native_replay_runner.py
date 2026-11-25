@@ -382,16 +382,16 @@ def main(jobpath, resume_draft=None):
                 (dest/'playback-frames.jsonl').write_text(''.join(json.dumps(x)+'\n' for x in frames),encoding='utf-8')
                 result.update(carrier_settlement='frames/settlement.png',playback_frames='playback-frames.jsonl',process_samples='frames/context.jsonl',playback_selected_at=frames[0]['time'],observation_ended_at=frames[-1]['time'])
                 phase = "restore"
-                # Close completed playback before reading observer and restoring.
-                terminal_origin = native_inset(open_rgb(dest / frames[-1]["image"]))
-                if terminal_origin is None:
-                    raise RuntimeError("unable to locate settlement viewport for safe exit")
-                tap_native(2130, 850, terminal_origin - SIDE_INSET)
                 if replay_api is not None:
                     mount_receipt = dest / "frames/mount.api.json"
                     if not mount_receipt.is_file() or not (dest / "frames/playback-start.api.json").is_file():
                         raise RuntimeError("native replay API mount or playback request receipt missing")
                     observation = replay_api.mounted_state(digest, pid)
+                    terminal = replay_api.playback_state()
+                    if terminal.get("scene") != "replay_settlement" or terminal.get("playback_requested") is not True:
+                        raise RuntimeError("native replay API did not confirm the completed replay scene")
+                    atomic_write(dest / "playback-terminal.api.json", json.dumps(terminal, indent=2))
+                    result["playback_terminal_api"] = "playback-terminal.api.json"
                     atomic_write(dest / "native-chunk-access.api.json", json.dumps(observation, indent=2))
                     result["native_chunk_access_api"] = "native-chunk-access.api.json"
                     restored = replay_api.restore()
@@ -405,6 +405,10 @@ def main(jobpath, resume_draft=None):
                     screenshot("restore")
                     result["restore"] = "restore.png"
                 else:
+                    terminal_origin = native_inset(open_rgb(dest / frames[-1]["image"]))
+                    if terminal_origin is None:
+                        raise RuntimeError("unable to locate settlement viewport for safe exit")
+                    tap_native(2130, 850, terminal_origin - SIDE_INSET)
                     request('launch-replay-picker'); time.sleep(2)
                     observer_xml=request('inspect-dialog')['ui']
                     (dest/'native-chunk-access.xml').write_text(observer_xml,encoding='utf-8')
