@@ -455,27 +455,6 @@ fn gwen_on_tick(ctx: &mut HeroKitContext<'_, '_>) {
     }
 }
 
-fn gwen_on_basic_attack(
-    ctx: &mut HeroKitContext<'_, '_>,
-    _target: usize,
-    _base: f32,
-    _crit: bool,
-) -> (f32, DamageSchool) {
-    let last_boom = ctx.kit().map_or(0, |k| k.timers[0]);
-    if ctx.tick >= last_boom {
-        let aspd = 1.0
-            + ctx.room.entities[ctx.caster]
-                .item_stats
-                .attack_speed
-                .max(0.0);
-        ctx.kit_or_insert().timers[0] = ctx.tick + seconds_to_ticks(1.6 / aspd);
-        let lvl = f32::from(ctx.room.entities.level(ctx.caster).saturating_sub(1));
-        let bonus = 25.0 + 8.0 * lvl + ctx.room.entities[ctx.caster].item_stats.bonus_weapon * 0.35;
-        return (bonus, DamageSchool::Weapon);
-    }
-    (0.0, DamageSchool::Weapon)
-}
-
 static GWEN_A_EFFS: &[PrimitiveEffect] = &[PrimitiveEffect::cone_wave(
     ValueSpec::var("Range", [10.0; 5]),
     28.0,
@@ -560,9 +539,7 @@ fn gwen_c_cast(
 
 pub(super) static GWEN: HeroKitSpec = HeroKitSpec::new(
     T::Gwen,
-    HeroicPerkSpec::new("Boomstick")
-        .on_tick(gwen_on_tick)
-        .on_attack(gwen_on_basic_attack),
+    HeroicPerkSpec::new("Boomstick").on_tick(gwen_on_tick),
     slot(T::Gwen, S::A, CastTargeting::Directional)
         .with_startup(ValueSpec::constant(0.3))
         .with_range(ValueSpec::var("Range", [10.0; 5]))

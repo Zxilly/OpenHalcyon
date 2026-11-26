@@ -9,11 +9,14 @@ use halcyon_data::{
 use halcyon_sim::{CombatEvent, HeroAbilityEvent};
 use halcyon_sim::{Event, Kind, World};
 
+const GWEN_BOOMSTICK_SELECTOR: u8 = 0;
+
 /// Native releases refer to actor IDs. The projectile record has a separate slot namespace.
 pub(crate) fn release(
     world: &World,
     event: &Event,
     alt_swing: bool,
+    frame_events: &[Event],
     visible: impl Fn(u32) -> bool,
 ) -> Option<Message> {
     let Event::Combat(CombatEvent::Attack { source, target }) = *event else {
@@ -29,7 +32,17 @@ pub(crate) fn release(
     let template = EntityTemplate::from_raw(actor.type_id)?;
     let selector = match (actor.kind, template.role()) {
         (Kind::Hero, TemplateRole::Hero) => {
-            hero_basic_attack_profile(template)?.selector_for_swing(alt_swing)
+            if template == EntityTemplate::Gwen
+                && frame_events.iter().any(|event| {
+                    matches!(*event,
+                        Event::HeroAbility(HeroAbilityEvent::GwenBoomstick { source: shooter, target: aim })
+                        if (shooter, aim) == (source, target))
+                })
+            {
+                GWEN_BOOMSTICK_SELECTOR
+            } else {
+                hero_basic_attack_profile(template)?.selector_for_swing(alt_swing)
+            }
         }
         (Kind::Tower, TemplateRole::Tower3v3 | TemplateRole::Tower5v5)
         | (Kind::Crystal, TemplateRole::Crystal3v3 | TemplateRole::Crystal5v5)
@@ -250,6 +263,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn gwen_charge_selects_only_its_matching_basic_release() {
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(11, 2, data).unwrap();
+        world.select_hero(0, "Gwen", data).unwrap();
+        let source = world.entities[0].id;
+        let target = world.entities[1].id;
+        let event = CombatEvent::Attack { source, target }.into();
+        let charged = HeroAbilityEvent::GwenBoomstick { source, target }.into();
+        let wrong_target = HeroAbilityEvent::GwenBoomstick {
+            source,
+            target: source,
+        }
+        .into();
+        let selector = |effects: &[Event]| {
+            let message = release(&world, &event, false, effects, |_| true).unwrap();
+            halcyon_protocol::PlayTargetAbilityBody::read_exact(&message.body)
+                .unwrap()
+                .selector
+        };
+        assert_eq!(selector(&[charged]), GWEN_BOOMSTICK_SELECTOR);
+        assert_eq!(selector(&[wrong_target]), selector(&[]));
+        assert_ne!(selector(&[]), GWEN_BOOMSTICK_SELECTOR);
+    }
+
+    #[test]
     fn authoritative_tower_release_precedes_impact_and_requires_both_declared_actors() {
         let mut world = World::new(7, 6);
         world.use_six_human_roster().unwrap();
@@ -282,10 +320,10 @@ mod tests {
                     Event::Combat(CombatEvent::Attack { source, target })
                         if source == tid && target == hid =>
                     {
-                        let frame = release(&world, &ev, false, |_| true).unwrap();
+                        let frame = release(&world, &ev, false, &[], |_| true).unwrap();
                         assert_eq!(actors(&frame), Some((tid, hid)));
-                        assert!(release(&world, &ev, false, |id| id == tid).is_none());
-                        assert!(release(&world, &ev, false, |id| id == hid).is_none());
+                        assert!(release(&world, &ev, false, &[], |id| id == tid).is_none());
+                        assert!(release(&world, &ev, false, &[], |id| id == hid).is_none());
                         let mut view = View::default();
                         let mut spawn = [0; 122];
                         spawn[8..12].copy_from_slice(&u32::from(wire_id(tid)).to_be_bytes());
@@ -301,7 +339,7 @@ mod tests {
                     Event::Combat(CombatEvent::Damage { source, target, .. })
                         if source == tid && target == hid =>
                     {
-                        assert!(release(&world, &ev, false, |_| true).is_none());
+                        assert!(release(&world, &ev, false, &[], |_| true).is_none());
                         assert_eq!(released, 1);
                         hit = true;
                         break;
@@ -321,6 +359,7 @@ mod tests {
                 target: tid,
             }),
             false,
+            &[],
             |_| true,
         )
         .expect("hero basic attack must emit 0x0415");
@@ -339,6 +378,7 @@ mod tests {
                     target: tid
                 }),
                 false,
+                &[],
                 |_| true
             )
             .is_none()
@@ -360,6 +400,7 @@ mod tests {
                     target: tid_target,
                 }),
                 false,
+                &[],
                 |_| true,
             )
             .expect("all 61 heroes must release 0x0415");
@@ -370,6 +411,7 @@ mod tests {
                     target: tid_target,
                 }),
                 true,
+                &[],
                 |_| true,
             )
             .unwrap();
@@ -417,6 +459,7 @@ mod tests {
                     target: tid_target,
                 }),
                 false,
+                &[],
                 |_| true,
             )
             .unwrap_or_else(|| panic!("missing 0x0415 release for {kind:?}/{tpl:?}"));

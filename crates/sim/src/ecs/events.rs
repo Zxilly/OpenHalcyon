@@ -325,6 +325,11 @@ pub enum HeroAbilityEvent {
         instance: u32,
         attack_target: Option<u32>,
     },
+    /// Gwen released a charged basic shot, with the damage folded into the projectile.
+    GwenBoomstick {
+        source: u32,
+        target: u32,
+    },
     MobileBulwarkStart {
         source: u32,
         anchor: u32,

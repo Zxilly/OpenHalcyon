@@ -663,6 +663,7 @@ impl Room {
                     &self.world,
                     ev,
                     parities.get(ev_idx).copied().unwrap_or(false),
+                    events,
                     |_| true,
                 )
             {

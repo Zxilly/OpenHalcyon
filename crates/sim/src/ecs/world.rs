@@ -2158,6 +2158,26 @@ impl Room<'_> {
                     } else {
                         0.
                     };
+                    let is_gwen =
+                        self.hero_kit_enabled() && e.type_id == EntityTemplate::Gwen.as_raw();
+                    let boomstick_delay = is_gwen.then(|| {
+                        // Existing charge interval scales with bonus attack speed.
+                        (1.6 * TICK_HZ as f32 / (1. + e.item_stats.attack_speed.max(0.))).ceil()
+                            as u64
+                    });
+                    let boomstick = is_gwen
+                        && self
+                            .entities
+                            .hero_kit(i)
+                            .is_none_or(|k| self.tick >= k.timers[0]);
+                    let boomstick_bonus = if boomstick {
+                        // SEMC 4.1: 25–80 (levels 1–12). The 2.5 bonus weapon
+                        // ratio and stock level-9 hit independently bind the formula.
+                        25. + 5. * f32::from(self.entities.level(i).saturating_sub(1).min(11))
+                            + 0.35 * e.item_stats.bonus_weapon
+                    } else {
+                        0.
+                    };
                     let crystal_basic_attack = self.abilities.crystal_basic_attack(e.type_id);
                     let basic_crystal = crystal_basic_attack.is_some()
                         || self.hero_kit_enabled()
@@ -2257,7 +2277,7 @@ impl Room<'_> {
                         } else {
                             1.
                         };
-                        let raw = (eff_wp * multiplier + bonus + perk_damage)
+                        let raw = (eff_wp * multiplier + bonus + perk_damage + boomstick_bonus)
                             * buff_mult
                             * (1. + kit_atk.damage_amp)
                             * soul_multiplier;
@@ -2338,6 +2358,12 @@ impl Room<'_> {
                         }
                     }
                     events.push(CombatEvent::Attack { source, target: id }.into());
+                    if let Some(delay) = boomstick_delay {
+                        self.entities.hero_kit_or_insert(i).timers[0] = self.tick + delay;
+                    }
+                    if boomstick {
+                        events.push(HeroAbilityEvent::GwenBoomstick { source, target: id }.into());
+                    }
                     let target_team = self.entities[j].team;
                     self.reveal_attacker_to_team(i, target_team);
                     if let Some(instance) = double_down {
@@ -2641,6 +2667,80 @@ mod tests {
 
         assert_eq!(world.entities.position(0), origin);
         assert_eq!(world.entities.combat_clock(0).winding, Some((4, 2)));
+    }
+
+    #[test]
+    fn gwen_boomstick_charges_while_idle_and_deals_one_projectile_impact() {
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(3, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.enable_builtin_hero_kits();
+        world.select_hero(0, "Gwen", data).unwrap();
+        world.select_hero(1, "Ringo", data).unwrap();
+        world.use_blitz().unwrap();
+        world.install_map_data(data).unwrap();
+        for _ in 0..25 * TICK_HZ {
+            world.step();
+        }
+        world.entities.set_position(0, Position { x: -3., y: 4.5 });
+        world.entities.set_position(1, Position { x: 0., y: 4.5 });
+        world.step();
+        let source = world.entities[0].id;
+        let target = world.entities[1].id;
+        assert_eq!(world.entities.level(0), 9);
+        let observe = |world: &mut World, tick_count| {
+            let mut releases = Vec::new();
+            let mut empowered = Vec::new();
+            let mut damage = Vec::new();
+            for _ in 0..tick_count {
+                for event in world.step() {
+                    match event {
+                        Event::Combat(CombatEvent::Attack {
+                            source: s,
+                            target: t,
+                        }) if (s, t) == (source, target) => {
+                            releases.push(world.tick);
+                        }
+                        Event::HeroAbility(HeroAbilityEvent::GwenBoomstick {
+                            source: s,
+                            target: t,
+                        }) if (s, t) == (source, target) => {
+                            empowered.push(world.tick);
+                        }
+                        Event::Combat(CombatEvent::Damage {
+                            source: s,
+                            target: t,
+                            amount,
+                            ..
+                        }) if (s, t) == (source, target) => {
+                            damage.push((world.tick, amount));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            (releases, empowered, damage)
+        };
+        world.command(source, Command::Attack(target)).unwrap();
+        let (releases, empowered, damage) = observe(&mut world, 3 * TICK_HZ);
+        assert!(releases.len() >= 3);
+        assert_eq!(empowered, [releases[0]]);
+        assert!(damage[0].0 > releases[0] && damage[0].0 < releases[1]);
+        assert!(damage[1].0 > releases[1] && damage[1].0 < releases[2]);
+        // Native public Blitz V5, Gwen vs. Ringo, initial level 9 and no items.
+        assert!((damage[0].1 - 111.67022).abs() < 0.001);
+        assert!((damage[1].1 - 71.38962).abs() < 0.001);
+
+        world.command(source, Command::Stop).unwrap();
+        let (released_idle, _, _) = observe(&mut world, 2 * TICK_HZ);
+        assert!(released_idle.is_empty());
+        world.command(source, Command::Attack(target)).unwrap();
+        let (releases, empowered, damage) = observe(&mut world, TICK_HZ / 2);
+        assert_eq!(empowered, releases);
+        assert_eq!(releases.len(), 1);
+        assert_eq!(damage.len(), 1);
+        assert!((damage[0].1 - 111.67022).abs() < 0.001);
     }
 
     #[test]

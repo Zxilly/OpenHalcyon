@@ -781,6 +781,7 @@ impl Room {
                     &self.world,
                     ev,
                     frame.attack_parities.get(ev_idx).copied().unwrap_or(false),
+                    frame.events,
                     |id| {
                         current.contains(&id)
                             || frame.fallen.contains(&id) && previous.contains(&id)
