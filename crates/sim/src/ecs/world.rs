@@ -623,7 +623,25 @@ impl Room<'_> {
             1.0
         };
         let bonus_as = (e.item_stats.attack_speed + extra_attack_speed) * eff;
-        let interval = (if haste && twirl.is_none() { 10.0 } else { 17.0 })
+        let base_interval = if haste && twirl.is_none() {
+            10.0
+        } else if e.kind == Kind::Minion
+            && self
+                .blitz_state()
+                .is_some_and(|blitz| blitz.variant == crate::map_blitz::BlitzVariant::Standard)
+        {
+            // Stable stock 0415 chains span 27, 32, and 26 ticks between plays.
+            // The normal three-tick preparation happens after this cooldown.
+            match EntityTemplate::from_raw(e.type_id) {
+                Some(EntityTemplate::RangedMinion) => 24.0,
+                Some(EntityTemplate::LeadMinion) => 29.0,
+                Some(EntityTemplate::TankMinion) => 23.0,
+                _ => 17.0,
+            }
+        } else {
+            17.0
+        };
+        let interval = base_interval
             / ((speed + bonus_as + twirl.map_or(0., |(b, r)| b.attack_speed[r]))
                 * crate::items::actives::atlas_attack_speed_multiplier(rt, self.tick))
             .max(0.05);
@@ -2968,6 +2986,55 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].0 - release.unwrap(), TICK_HZ / 2);
         assert!((hits[0].1 - 14.3405).abs() < 0.001);
+    }
+
+    #[test]
+    fn standard_blitz_lane_minions_keep_their_own_repeated_release_cadence() {
+        use crate::map_blitz::BlitzVariant;
+
+        let data = halcyon_data::GameData::builtin();
+        for variant in [BlitzVariant::Standard, BlitzVariant::Revamp] {
+            for (row, native_period) in [(0, 27), (1, 32), (2, 26)] {
+                let mut world = World::from_data(3, 6, data).unwrap();
+                world.use_six_human_roster().unwrap();
+                world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+                world.use_blitz_variant(variant).unwrap();
+                world.install_map_data(data).unwrap();
+                world.tick = 35 * TICK_HZ;
+                let source = world.blitz_state().unwrap().units.rows[row];
+                let target = world.blitz_state().unwrap().units.rows[1];
+                world.spawn_lane_minion(0, source, Position { x: -3.5, y: 4.5 }, &mut Vec::new());
+                world.spawn_lane_minion(1, target, Position { x: -3., y: 4.5 }, &mut Vec::new());
+                let index = world.entities.len() - 2;
+                let source = world.entities[index].id;
+                let target = world.entities[index + 1].id;
+                world.order(index, Command::Attack(target)).unwrap();
+                let mut releases = Vec::new();
+                for _ in 0..7 * TICK_HZ {
+                    if world.step().iter().any(|event| {
+                        matches!(event, Event::Combat(CombatEvent::Attack { source: s, target: t })
+                                  if (*s, *t) == (source, target))
+                    }) {
+                        releases.push(world.tick);
+                    }
+                    if releases.len() == 4 {
+                        break;
+                    }
+                }
+                let period = if variant == BlitzVariant::Standard {
+                    native_period
+                } else {
+                    TICK_HZ
+                };
+                assert_eq!(releases.len(), 4, "{variant:?} row {row}");
+                assert!(
+                    releases.windows(2).all(|pair| pair[1] - pair[0] == period),
+                    "{variant:?} row {row}: {releases:?}"
+                );
+                let boosted = world.basic_attack_interval(index, 1.);
+                assert_eq!(boosted, (period - BASIC_ATTACK_WINDUP_TICKS).div_ceil(2));
+            }
+        }
     }
 
     #[test]
