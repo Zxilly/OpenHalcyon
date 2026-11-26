@@ -121,8 +121,18 @@ pub(crate) fn append_movement(
         let lane_minion = actor.kind == Kind::Minion
             && halcyon_data::EntityTemplate::from_raw(actor.type_id)
                 .is_some_and(|t| t.is_aral_lane_minion() || t.is_solo_lane_minion());
-        let blitz_tank = actor.type_id == halcyon_data::EntityTemplate::TankMinion.as_raw()
-            && world.uses_standard_blitz_basic_attack_phases();
+        let holds_contact = |target: u32| {
+            use halcyon_data::EntityTemplate;
+            world.uses_standard_blitz_basic_attack_phases()
+                && match EntityTemplate::from_raw(actor.type_id) {
+                    Some(EntityTemplate::TankMinion) => true,
+                    Some(EntityTemplate::LeadMinion) => world
+                        .entities
+                        .gameplay_index(target)
+                        .is_some_and(|index| world.entities[index].kind == Kind::Hero),
+                    _ => false,
+                }
+        };
         if let Some((point, target)) = step {
             let predicts_movement = predicting_actor == Some(id);
             let native_route = native_lane_routes && lane_minion;
@@ -159,7 +169,7 @@ pub(crate) fn append_movement(
                     }
                 }
             }
-            let reached_contact = blitz_tank && target.is_some() && actor.position() == point;
+            let reached_contact = actor.position() == point && target.is_some_and(holds_contact);
             if reached_contact
                 || !published_origin
                     && !predicts_movement
@@ -171,9 +181,9 @@ pub(crate) fn append_movement(
             }
         } else if let Some(path) = view.movement.active.remove(&id) {
             let pos = actor.position();
-            if blitz_tank && path.point == pos && path.target.is_some() {
-                // Arrival was already corrected on the moving tick. A tank
-                // holding contact repeats the waypoint once before attacking.
+            if path.point == pos && path.target.is_some_and(holds_contact) {
+                // Arrival was corrected on the moving tick. Repeat the contact
+                // waypoint once while the observer can still see the same target.
                 if path.target == actor.attack_target()
                     && path
                         .target

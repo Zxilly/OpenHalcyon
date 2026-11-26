@@ -661,6 +661,15 @@ mod tests {
 
     #[test]
     fn blitz_tank_corrects_arrival_then_holds_its_contact_cell_once() {
+        assert_blitz_contact_hold(EntityTemplate::TankMinion, false);
+    }
+
+    #[test]
+    fn blitz_lead_corrects_arrival_then_holds_hero_contact_once() {
+        assert_blitz_contact_hold(EntityTemplate::LeadMinion, true);
+    }
+
+    fn assert_blitz_contact_hold(template: EntityTemplate, chase_hero: bool) {
         let mut world = World::new(1, 6);
         world.use_six_human_roster().unwrap();
         world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
@@ -668,17 +677,38 @@ mod tests {
         let mut observer = View::default();
         let mut arrival = None;
         let mut saw_hold = false;
+        let mut hero_target = None;
         for _ in 0..40 * halcyon_sim::TICK_HZ {
             world.step();
             let Some((index, unit)) = world
                 .entities
                 .iter()
                 .enumerate()
-                .find(|(_, e)| e.type_id == EntityTemplate::TankMinion.as_raw() && e.team == 1)
+                .find(|(_, e)| e.type_id == template.as_raw() && e.team == 1)
             else {
                 continue;
             };
             let id = unit.id;
+            if chase_hero && hero_target.is_none() {
+                let hero = world
+                    .entities
+                    .iter()
+                    .position(|a| a.kind == Kind::Hero && a.team == 0)
+                    .unwrap();
+                let pos = world.entities.position(index);
+                let target = world.entities[hero].id;
+                world.entities.set_position(
+                    hero,
+                    Position {
+                        x: pos.x - 7.,
+                        y: pos.y,
+                    },
+                );
+                world
+                    .entities
+                    .set_order(index, halcyon_sim::Command::Attack(target));
+                hero_target = Some(target);
+            }
             if !observer.knows(id) {
                 observer.declarations(&[declaration(id, 22)]);
             }
@@ -713,6 +743,7 @@ mod tests {
                 saw_hold = true;
             } else if moving
                 && target.is_some()
+                && (!chase_hero || target == hero_target)
                 && world.entities.lane_step(index) == Some((pos, target))
             {
                 assert!(batch.contains(&Message::position(
