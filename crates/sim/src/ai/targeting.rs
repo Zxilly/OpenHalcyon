@@ -34,6 +34,24 @@ impl Room<'_> {
             && self
                 .blitz_state()
                 .is_some_and(|mode| mode.variant == crate::maps::blitz::BlitzVariant::Standard);
+        let nearby_damage = if blitz_lane {
+            self.entities
+                .iter_views()
+                .enumerate()
+                .filter_map(|(victim, view)| {
+                    let ally = view.entity();
+                    if ally.kind != Kind::Hero || ally.team != e.team || view.hp() <= 0. {
+                        return None;
+                    }
+                    let (tick, until, attacker) =
+                        self.entities.combat_clock(victim).last_hero_damage?;
+                    let distance = e_pos.dist(view.position());
+                    (self.tick < until && distance <= sensor).then_some((attacker, tick, distance))
+                })
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
         let mut candidate = None;
         let mut best = None;
         // The final stable actor ID in the rank resolves equal-distance targets.
@@ -61,6 +79,7 @@ impl Room<'_> {
                 return;
             }
             let mut priority_distance = d;
+            let mut damage_recency = std::cmp::Reverse(0);
             let priority = match t.kind {
                 Kind::Minion if e.kind == Kind::Hero && predicted <= e.stats.weapon => {
                     Priority::Preferred
@@ -69,23 +88,14 @@ impl Room<'_> {
                 Kind::Tower | Kind::Crystal if e.kind == Kind::Minion => Priority::Preferred,
                 Kind::Minion if blitz_lane => Priority::LaneMinion,
                 Kind::Hero if blitz_lane => {
-                    // A nearby ally's fight can pull minions off a wave. Use a
-                    // released basic, and let minions pursue within normal sight.
-                    let nearby_ally = self.index(t.id).and_then(|attacker| {
-                        let clock = self.entities.combat_clock(attacker);
-                        if clock.next_attack <= self.tick {
-                            return None;
-                        }
-                        let victim = self.index(clock.last_basic_target?)?;
-                        let ally = &self.entities[victim];
-                        let distance = e_pos.dist(self.entities.position(victim));
-                        (ally.kind == Kind::Hero
-                            && ally.team == e.team
-                            && self.entities.hp(victim) > 0.
-                            && distance <= sensor)
-                            .then_some(distance)
-                    });
-                    if let Some(distance) = nearby_ally {
+                    // React to a nearby ally losing HP, after a released attack lands.
+                    let nearby_ally = nearby_damage
+                        .iter()
+                        .filter(|(attacker, _, _)| *attacker == t.id)
+                        .map(|&(_, tick, distance)| (tick, distance))
+                        .max_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.total_cmp(&a.1)));
+                    if let Some((tick, distance)) = nearby_ally {
+                        damage_recency = std::cmp::Reverse(tick);
                         priority_distance = distance;
                         Priority::AlliedHeroAttacker
                     } else {
@@ -103,7 +113,7 @@ impl Room<'_> {
             } else {
                 0.
             };
-            let rank = (priority, priority_distance - stick, t.id);
+            let rank = (priority, damage_recency, priority_distance - stick, t.id);
             if best.is_none_or(|current| rank < current) {
                 best = Some(rank);
                 candidate = Some(t.id);
@@ -404,7 +414,7 @@ mod tests {
     struct SparseBotMemory;
 
     #[test]
-    fn standard_blitz_lane_minion_defends_a_nearby_hero_after_enemy_basic_release() {
+    fn standard_blitz_lane_minion_defends_a_nearby_hero_after_enemy_basic_impact() {
         let data = halcyon_data::GameData::builtin();
         let mut world = World::from_data(3, 6, data).unwrap();
         world.use_six_human_roster().unwrap();
@@ -441,12 +451,42 @@ mod tests {
             .command(attacker, crate::Command::Attack(own))
             .unwrap();
         for _ in 0..crate::TICK_HZ {
-            if world.step().iter().any(|event| {
+            let events = world.step();
+            if events.iter().any(|event| {
                 matches!(event, crate::Event::Combat(crate::CombatEvent::Attack { source, target }) if (*source,*target) == (attacker,own))
             }) {
-                assert_eq!(world.choose_target(mine), Some(1));
+                assert_eq!(world.choose_target(mine), Some(enemy));
                 world.command(attacker, crate::Command::Stop).unwrap();
-                let expires = world.entities.combat_clock(1).next_attack;
+            }
+            if events.iter().any(|event| {
+                matches!(event, crate::Event::Combat(crate::CombatEvent::Damage { source, target, .. }) if (*source,*target) == (attacker,own))
+            }) {
+                assert_eq!(world.choose_target(mine), Some(1));
+                let expires = world.entities.combat_clock(0).last_hero_damage.unwrap().1;
+                let second = world.entities[3].id;
+                world.entities.set_position(3, Position { x: 4., y: 4.5 });
+                world.step();
+                world.apply_damage(
+                    second,
+                    1,
+                    0,
+                    1.0,
+                    (crate::DamageSchool::Crystal, crate::ImpactEffect::Standard),
+                    &mut Vec::new(),
+                );
+                assert_eq!(world.choose_target(mine), Some(3));
+                // A second victim in the same blast can be outside assistance range.
+                world.entities.set_position(2, Position { x: 30., y: 4.5 });
+                world.apply_damage(
+                    second,
+                    1,
+                    2,
+                    1.0,
+                    (crate::DamageSchool::Crystal, crate::ImpactEffect::Standard),
+                    &mut Vec::new(),
+                );
+                assert_eq!(world.choose_target(mine), Some(3));
+                let expires = expires.max(world.entities.combat_clock(0).last_hero_damage.unwrap().1);
                 while world.tick < expires {
                     world.step();
                 }
@@ -454,7 +494,7 @@ mod tests {
                 return;
             }
         }
-        panic!("the scripted basic attack never released");
+        panic!("the scripted basic attack never landed");
     }
 
     #[test]

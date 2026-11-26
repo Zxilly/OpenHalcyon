@@ -543,10 +543,12 @@ impl Room<'_> {
                 ),
             )
             .expect("finite simulation entity");
-            if let Some(victim) = clock
-                .last_basic_target
-                .filter(|_| self.tick < clock.next_attack)
+            if let Some((tick, until, victim)) = clock
+                .last_hero_damage
+                .filter(|&(_, until, _)| self.tick < until)
             {
+                hash.update(tick.to_be_bytes());
+                hash.update(until.to_be_bytes());
                 hash.update(victim.to_be_bytes());
             }
             if let Some(until) = clock.visibility_grace.filter(|&until| self.tick < until) {
@@ -1454,7 +1456,13 @@ impl Room<'_> {
                         && e_order == Command::MoveTo(p)
                         && p == state.layout.objective(1 - e.team)
                     {
-                        crate::maps::aral::march_goal(e.team, e_pos, p)
+                        if state.blitz.as_ref().is_some_and(|blitz| {
+                            blitz.variant == crate::maps::blitz::BlitzVariant::Standard
+                        }) {
+                            crate::maps::blitz::standard_lane_march_goal(e.team, e_pos, p)
+                        } else {
+                            crate::maps::aral::march_goal(e.team, e_pos, p)
+                        }
                     } else {
                         p
                     };
@@ -2439,17 +2447,10 @@ impl Room<'_> {
                     let deferred_gwen = is_gwen && ranged;
                     let interval = self.basic_attack_interval(i, kit_atk.attack_speed);
                     {
-                        let defense_target = (e.kind == Kind::Hero
-                            && t.kind == Kind::Hero
-                            && self.blitz_state().is_some_and(|mode| {
-                                mode.variant == crate::map_blitz::BlitzVariant::Standard
-                            }))
-                        .then_some(id);
                         let next_attack = self.tick + interval;
                         let clock = self.entities.combat_clock_mut(i);
                         clock.winding = None;
                         clock.next_attack = next_attack;
-                        clock.last_basic_target = defense_target;
                     }
                     if consume_minions_foot && let Some(rt) = self.entities.item_runtime_mut(i) {
                         rt.minions_foot_ready = false;

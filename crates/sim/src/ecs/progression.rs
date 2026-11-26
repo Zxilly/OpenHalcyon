@@ -563,6 +563,21 @@ impl Room<'_> {
             && src_idx != i
         {
             self.reveal_attacker_to_team(src_idx, victim_team);
+            if team != victim_team
+                && post_kind == Kind::Hero
+                && self.entities[src_idx].kind == Kind::Hero
+                && self
+                    .blitz_state()
+                    .is_some_and(|mode| mode.variant == crate::maps::blitz::BlitzVariant::Standard)
+            {
+                let tick = self.tick;
+                // Keep the prior assistance lifetime of one attack cycle,
+                // anchored on actual HP damage rather than projectile release.
+                let until = tick
+                    + self
+                        .basic_attack_interval(src_idx, self.kit_bonus_stats(src_idx).attack_speed);
+                self.entities.combat_clock_mut(i).last_hero_damage = Some((tick, until, src));
+            }
         }
         if let Some(respawn) = armory_respawn {
             self.entities.set_respawn(i, respawn);
