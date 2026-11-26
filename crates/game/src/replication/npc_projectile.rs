@@ -5,8 +5,8 @@ use halcyon_data::{
     hero_basic_attack_profile, is_valid_hero_basic_projectile,
 };
 use halcyon_protocol::{ProjectileAction, ProjectileFire};
-use halcyon_sim::CombatEvent;
 use halcyon_sim::{ActorView, Entity, Event, Kind, World};
+use halcyon_sim::{CombatEvent, maps::blitz::BlitzVariant};
 
 use super::{Batch, slots::tower_aggro::View};
 use crate::transport::Delivery;
@@ -118,7 +118,17 @@ impl Shot {
         if a.team == b.team || a.hp() <= 0. || b.hp() <= 0. {
             return None;
         }
-        let (profile, scalar, operand) = profile(&a, &b)?;
+        let (profile, mut scalar, operand) = profile(&a, &b)?;
+        if profile == MINION_PROFILE
+            && b.kind == Kind::Hero
+            && EntityTemplate::from_raw(a.type_id).is_some_and(EntityTemplate::is_aral_lane_minion)
+            && world
+                .blitz_state()
+                .is_some_and(|blitz| blitz.variant == BlitzVariant::Standard)
+        {
+            // Stock 040D uses the grown raw weapon value before hero defense.
+            scalar = a.replicated_stats().weapon_power;
+        }
         Some(Self {
             wire_id: id.checked_add(1499)?,
             source,
@@ -256,7 +266,11 @@ pub(crate) fn recordable(m: &Message) -> bool {
         (MINION_PROFILE, 79) => {
             (22..200).contains(&a)
                 && matches!(b, 1 | 3..=7 | 9 | 11..=199)
-                && [14., 47., 46.5, 62., 100.].contains(&f.values[0])
+                && ([14., 47., 46.5, 62., 100.].contains(&f.values[0])
+                    || (4..=12).any(|level| {
+                        let growth = f32::from(level - 1_u8);
+                        f.values[0] == 10. + 4. * growth || f.values[0] == 32. + 15. * growth
+                    }))
         }
         (profile_word, operand) if is_valid_hero_basic_projectile(profile_word, operand) => {
             f.values[0].to_bits() == 0 && (1..200).contains(&b)
@@ -276,6 +290,46 @@ mod tests {
         b[116] = slot;
         view.declarations(&[Message::known(crate::Opcode::EntitySpawn, b)]);
     }
+    #[test]
+    fn standard_blitz_minion_fire_on_hero_carries_the_grown_weapon_value() {
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(3, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.use_blitz().unwrap();
+        world.install_map_data(data).unwrap();
+        let target = world.entities[0].id;
+        for (second, template, weapon) in [
+            (7, EntityTemplate::LeadMinion, 77.),
+            (8, EntityTemplate::RangedMinion, 22.),
+        ] {
+            world.tick = second * halcyon_sim::TICK_HZ - 1;
+            world.step();
+            let source = world
+                .entities
+                .iter()
+                .find(|entity| entity.type_id == template.as_raw() && entity.team == 1)
+                .unwrap()
+                .id;
+            let event = CombatEvent::NpcProjectile {
+                id: 40_000,
+                source,
+                target,
+            }
+            .into();
+            let shot = Shot::from_event(&world, &event).unwrap();
+            assert_eq!(
+                (shot.profile, shot.operand, shot.scalar),
+                (MINION_PROFILE, 79, weapon)
+            );
+            let mut view = View::default();
+            register(&mut view, source, 52);
+            register(&mut view, target, 16);
+            let message = shot.project(&view, &|_| true).unwrap();
+            assert!(recordable(&message));
+        }
+    }
+
     #[test]
     fn gwen_boomstick_tracked_fire_matches_the_stock_pair() {
         use halcyon_sim::HeroAbilityEvent;

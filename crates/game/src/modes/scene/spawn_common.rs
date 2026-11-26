@@ -239,6 +239,7 @@ pub(crate) fn dynamic_entity_spawn(
     first_dynamic_slot: u8,
     actor_slot_limit: u8,
     rotation: Option<f32>,
+    lane: Option<u8>,
 ) -> Option<Message> {
     if entity.kind == Kind::Hero
         || !(first_dynamic_slot..actor_slot_limit).contains(&slot)
@@ -290,11 +291,13 @@ pub(crate) fn dynamic_entity_spawn(
     } else {
         EntityLifeState::Dead
     });
-    body.lane_index = if entity.team < 2 && entity.kind == Kind::Minion {
-        1 + 3 * entity.team
-    } else {
-        EntitySpawnBody::NO_LANE_INDEX
-    };
+    body.lane_index = lane.unwrap_or_else(|| {
+        if entity.team < 2 && entity.kind == Kind::Minion {
+            1 + 3 * entity.team
+        } else {
+            EntitySpawnBody::NO_LANE_INDEX
+        }
+    });
     body.set_team_visibility(0, EntitySpawnBody::VISIBILITY_ACTIVE_MASK);
     Some(body.encode())
 }

@@ -688,7 +688,7 @@ impl Room {
                             .position(|a| a.id == id && a.kind != halcyon_sim::Kind::Hero)
                     {
                         if let Some(declaration) =
-                            fold_blitz::allocate_declaration(self, index, false)
+                            fold_blitz::allocate_declaration(self, index, false, true)
                         {
                             out.push(declaration);
                         }

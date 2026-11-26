@@ -18,7 +18,10 @@ fn projectile<const N: usize, const S: usize>(body: ProjectileFire<'_, N, S>) ->
 }
 
 fn entity_spawn(bytes: &[u8]) -> bool {
-    use crate::{modes::aral, replication::compact};
+    use crate::{
+        modes::{aral, fold_blitz},
+        replication::compact,
+    };
     use halcyon_data::EntityTemplate;
     let Ok((spawn, padding)) = EntitySpawnBody::read_padded(bytes) else {
         return false;
@@ -55,6 +58,7 @@ fn entity_spawn(bytes: &[u8]) -> bool {
         || compact::recordable_minion_birth(native)
         || compact::recordable_camp_unit(native)
         || aral::spawn::recordable(native)
+        || fold_blitz::recordable_blitz_lane_spawn(&spawn)
     {
         return true;
     }

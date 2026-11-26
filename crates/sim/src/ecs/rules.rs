@@ -230,9 +230,8 @@ impl Layout {
                 ..base(team)
             },
             Self::SoloMid { .. } => point(team, 70., 0.),
-            Self::Aral { .. } | Self::HalcyonFold { .. } | Self::Blitz { .. } => {
-                point(team, 71.28, 12.93)
-            }
+            Self::Aral { .. } | Self::HalcyonFold { .. } => point(team, 71.28, 12.93),
+            Self::Blitz { .. } => crate::maps::blitz::blitz_lane_spawn_position(team),
         }
     }
 

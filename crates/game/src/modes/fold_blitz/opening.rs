@@ -18,8 +18,13 @@ use crate::modes::{
 use crate::replication::{Batch, messages, slots::point_move};
 use crate::{Opcode, Room, RoomPhase};
 use halcyon_data::EntityTemplate;
-use halcyon_protocol::{BuffApplication, BuffPrefix, Message, ce::KnownQueue};
-use halcyon_sim::{ActorView, Kind, World};
+use halcyon_protocol::{
+    BuffApplication, BuffPrefix, EntitySpawnBody, EntityStatMask, Message, ce::KnownQueue,
+};
+use halcyon_sim::{
+    ActorView, Kind, World,
+    maps::blitz::{BlitzVariant, blitz_lane_spawn_position},
+};
 
 /// Opens a Pure PvP scene over the authenticated control stream, using its regular
 /// team-filtered PvP declarations and slot numbering.
@@ -111,7 +116,7 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Opti
                 messages::append_hero_snapshot(&mut out, &room.world, e);
                 crate::abilities::hero_wire::rona_whirlwind_opening(room, e.id, &mut out);
             } else if let Some(slot) = room.solo_slots.alloc_dynamic(e.id)
-                && let Some(msg) = entity_spawn(&room.world, slot, e)
+                && let Some(msg) = entity_spawn(&room.world, slot, e, false)
             {
                 out.push(msg);
                 declared = true;
@@ -197,11 +202,84 @@ pub(crate) fn shopkeeper_opening_buffs() -> Vec<Message> {
     out
 }
 
-/// Builds a compact 122-byte `EntitySpawn` (`0x03F2`) frame with verified CFF0 skin hashes for
-/// every live non-hero unit (minions, jungle camps, miners, Blitz sentries, captured Kraken).
-pub(crate) fn entity_spawn(world: &World, slot: u8, entity: ActorView<'_>) -> Option<Message> {
+pub(crate) fn standard_blitz_lane_index(world: &World, entity: ActorView<'_>) -> Option<u8> {
+    (entity.kind == Kind::Minion
+        && entity.team < 2
+        && EntityTemplate::from_raw(entity.type_id)
+            .is_some_and(EntityTemplate::is_aral_lane_minion)
+        && world
+            .blitz_state()
+            .is_some_and(|blitz| blitz.variant == BlitzVariant::Standard))
+    .then_some(entity.team)
+}
+
+fn blitz_lane_birth(template: u16, actor: u32, slot: u8, team: u8, level: u8) -> EntitySpawnBody {
+    let point = blitz_lane_spawn_position(team);
+    let mut body = EntitySpawnBody::new(
+        u32::from(template),
+        EntitySpawnBody::MINION_SKIN,
+        actor,
+        slot,
+        team + 1,
+    );
+    body.position = [point.x, 0., point.y];
+    body.forward = [0., 0., 1.];
+    body.set_stat_mask(EntityStatMask::Pristine);
+    body.set_team_visibility(0, EntitySpawnBody::VISIBILITY_PRISTINE_MASK);
+    body.level = level;
+    body.lane_index = team;
+    body
+}
+
+pub(crate) fn recordable_blitz_lane_spawn(body: &EntitySpawnBody) -> bool {
+    let Ok(template) = u16::try_from(body.template) else {
+        return false;
+    };
+    if !EntityTemplate::from_raw(template).is_some_and(EntityTemplate::is_aral_lane_minion)
+        || !(1..=2).contains(&body.team_index)
+        || body.lane_index != body.team_index - 1
+    {
+        return false;
+    }
+    let team = body.team_index - 1;
+    match body.flag117 {
+        0 => body.hp > 0. && body.max_hp >= body.hp && (4. ..=12.).contains(&body.word84),
+        1 => {
+            (4..=12).contains(&body.level)
+                && body.bit_eq(&blitz_lane_birth(
+                    template, body.actor, body.slot, team, body.level,
+                ))
+        }
+        _ => false,
+    }
+}
+
+/// Emits numeric state for visibility/rejoin snapshots; a pristine Standard
+/// Blitz lane birth uses its native template level and the simulation anchor.
+pub(crate) fn entity_spawn(
+    world: &World,
+    slot: u8,
+    entity: ActorView<'_>,
+    born: bool,
+) -> Option<Message> {
     let template = EntityTemplate::from_raw(entity.type_id)?;
     let skin = non_hero_skin(template)?;
+    let lane = standard_blitz_lane_index(world, entity);
+    if let Some(team) = lane
+        && born
+        && entity.hp() == entity.max_hp()
+    {
+        return Some(
+            blitz_lane_birth(
+                entity.type_id,
+                u32::from(messages::wire_id(entity.id)),
+                slot,
+                team,
+                entity.level(),
+            )
+            .encode(),
+        );
+    }
     dynamic_entity_spawn(
         slot,
         entity,
@@ -209,6 +287,7 @@ pub(crate) fn entity_spawn(world: &World, slot: u8, entity: ActorView<'_>) -> Op
         FIRST_DYNAMIC_SLOT,
         ACTOR_SLOT_LIMIT,
         world.blitz_spawn_rotation(entity.id),
+        lane,
     )
 }
 
@@ -300,7 +379,7 @@ fn append_opening_with_slot(
             continue;
         }
         if let Some(slot) = alloc_dynamic(e.id)
-            && let Some(msg) = entity_spawn(&room.world, slot, e)
+            && let Some(msg) = entity_spawn(&room.world, slot, e, false)
         {
             batch.push(msg);
             declared.insert(e.id);
@@ -378,7 +457,12 @@ pub(crate) fn append_opening_snapshot(
 
 /// Allocates a single live declaration (`0x03F3` for heroes, `0x03F2` for everything else)
 /// on 3v3 Halcyon Fold and Blitz rooms. Never emits `0x03F3` for non-hero actors.
-pub(crate) fn allocate_declaration(room: &mut Room, index: usize, solo: bool) -> Option<Message> {
+pub(crate) fn allocate_declaration(
+    room: &mut Room,
+    index: usize,
+    solo: bool,
+    born: bool,
+) -> Option<Message> {
     let e = room.world.entities.view(index);
     if e.hp() <= 0.0 {
         return None;
@@ -390,7 +474,7 @@ pub(crate) fn allocate_declaration(room: &mut Room, index: usize, solo: bool) ->
         return hero_slot(&e).map(|slot| hero_spawn(room, e, slot, solo));
     }
     let slot = room.solo_slots.alloc_dynamic(e.id)?;
-    entity_spawn(&room.world, slot, e)
+    entity_spawn(&room.world, slot, e, born)
 }
 
 /// Allocates a single live declaration on `BattleRoyaleBotsSolo` (`use_aral_lane`), keeping all
@@ -407,5 +491,59 @@ pub(crate) fn allocate_aral_solo_declaration(room: &mut Room, index: usize) -> O
         return point_move::aral_slot(&e).map(|slot| hero_spawn(room, e, slot, true));
     }
     let slot = room.solo_slots.alloc_dynamic(e.id)?;
-    entity_spawn(&room.world, slot, e)
+    entity_spawn(&room.world, slot, e, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use halcyon_sim::{Event, LifecycleEvent, TICK_HZ};
+
+    use super::*;
+
+    #[test]
+    fn standard_blitz_minion_birth_uses_native_anchor_and_rejoin_uses_numeric_state() {
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(3, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.use_blitz().unwrap();
+        world.install_map_data(data).unwrap();
+        for (seconds, level) in [(5, 4), (120, 5), (258, 6)] {
+            world.tick = seconds * TICK_HZ - 1;
+            let spawns = world.step();
+            let mut teams = [false; 2];
+            for event in spawns {
+                let Event::Lifecycle(LifecycleEvent::Spawn { id }) = event else {
+                    continue;
+                };
+                let idx = world.entities.gameplay_index(id).unwrap();
+                let minion = world.entities.view(idx);
+                if minion.kind != Kind::Minion {
+                    continue;
+                }
+                let team = minion.team;
+                teams[usize::from(team)] = true;
+                let frame = entity_spawn(&world, 52, minion, true).unwrap();
+                let birth = EntitySpawnBody::read_body(&frame.body).unwrap();
+                assert_eq!((birth.team_index, birth.lane_index), (team + 1, team));
+                assert_eq!((birth.flag117, birth.level, birth.word84), (1, level, 0.));
+                let anchor = blitz_lane_spawn_position(team);
+                assert_eq!(birth.position, [anchor.x, 0., anchor.y]);
+                assert!(recordable_blitz_lane_spawn(&birth));
+                let mut wrong_lane = birth;
+                wrong_lane.lane_index = 4;
+                assert!(!recordable_blitz_lane_spawn(&wrong_lane));
+
+                let hp = minion.hp() - 10.;
+                world.entities.set_hp(idx, hp);
+                let snapshot = entity_spawn(&world, 52, world.entities.view(idx), false).unwrap();
+                let snapshot = EntitySpawnBody::read_body(&snapshot.body).unwrap();
+                assert_eq!((snapshot.flag117, snapshot.lane_index), (0, team));
+                assert_eq!(snapshot.word84, f32::from(level));
+                assert_eq!(snapshot.hp, hp);
+                assert!(recordable_blitz_lane_spawn(&snapshot));
+            }
+            assert!(teams.into_iter().all(|spawned| spawned));
+        }
+    }
 }

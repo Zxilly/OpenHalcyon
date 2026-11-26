@@ -1800,3 +1800,10 @@ mod tests {
         );
     }
 }
+/// Returns the controlled lane's native birth anchor for blue or red.
+pub fn blitz_lane_spawn_position(team: u8) -> Position {
+    Position {
+        x: if team == 0 { -71.28 } else { 71.28 },
+        y: 12.93,
+    }
+}

@@ -1626,8 +1626,18 @@ impl Room<'_> {
     ) {
         let id = self.spawn_with_stats(team, Kind::Minion, stats, position, false);
         let idx = self.entities.len() - 1;
-        let level =
-            (2 + self.state.tick.saturating_sub(120 * TICK_HZ) / (120 * TICK_HZ)).min(12) as u8;
+        let level_step = 120 * TICK_HZ;
+        let level = if self
+            .blitz_state()
+            .is_some_and(|blitz| blitz.variant == crate::maps::blitz::BlitzVariant::Standard)
+        {
+            // Stock Standard lane births start at level four. Independent
+            // recordings reach level five on the first wave at 120 seconds.
+            4 + self.state.tick / level_step
+        } else {
+            2 + self.state.tick.saturating_sub(level_step) / level_step
+        }
+        .min(12) as u8;
         let extra = f32::from(level - 1);
         let growth = self.entities[idx].stats.growth;
         let mut vitals = self.entities.vitals(idx);
@@ -2232,6 +2242,20 @@ impl Room<'_> {
                     } else {
                         (t.stats.shield + kit_def.shield_flat) * (1. + kit_def.shield_pct)
                     };
+                    let weapon_defense = if e.kind == Kind::Minion
+                        && t.kind == Kind::Hero
+                        && EntityTemplate::from_raw(e.type_id)
+                            .is_some_and(EntityTemplate::is_aral_lane_minion)
+                        && self.blitz_state().is_some_and(|blitz| {
+                            blitz.variant == crate::maps::blitz::BlitzVariant::Standard
+                        }) {
+                        // Stock Standard Blitz lane damage averages the target's
+                        // armor and shield. Native melee heroes also have 33
+                        // minion defense, independently witnessed on Catherine.
+                        (eff_armor + eff_shield) * 0.5 + if t.stats.range < 4. { 33. } else { 0. }
+                    } else {
+                        eff_armor
+                    };
                     let double_down = e_status.double_down;
                     let mut consume_minions_foot = false;
                     let (damage, was_crit) = if e.type_id == crate::heroes::native::lorelai::HERO {
@@ -2309,7 +2333,7 @@ impl Room<'_> {
                         } else {
                             crate::items::shop::mitigated(
                                 raw,
-                                eff_armor,
+                                weapon_defense,
                                 e.item_stats.armor_pierce + kit_atk.armor_pierce,
                             )
                         };
@@ -2802,6 +2826,59 @@ mod tests {
             } else {
                 assert!(gains.is_empty());
                 assert!(world.entities.vitals(0).hp > 1000.);
+            }
+        }
+    }
+
+    #[test]
+    fn standard_blitz_lane_projectiles_use_native_level_and_hero_minion_defense() {
+        let data = halcyon_data::GameData::builtin();
+        for (hero, received_tank, received_lead) in [
+            ("Ringo", 14.3405, 50.1916),
+            ("Baron", 14.1475, 49.5164),
+            ("Catherine", 10.7409, 37.5933),
+        ] {
+            for (template, stats_index, weapon, hp, expected) in [
+                (EntityTemplate::TankMinion, 2, 22., 688., received_tank),
+                (EntityTemplate::LeadMinion, 1, 77., 1338., received_lead),
+                (EntityTemplate::RangedMinion, 0, 22., 518., received_tank),
+            ] {
+                let mut world = World::from_data(3, 6, data).unwrap();
+                world.use_six_human_roster().unwrap();
+                world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+                world.select_hero(0, hero, data).unwrap();
+                world.use_blitz().unwrap();
+                world.install_map_data(data).unwrap();
+                world.tick = 35 * TICK_HZ;
+                let target = world.entities[0].id;
+                world.entities.set_position(0, Position { x: -3., y: 4.5 });
+                let stats = world.blitz_state().unwrap().units.rows[stats_index];
+                world.spawn_lane_minion(1, stats, Position { x: -3.5, y: 4.5 }, &mut Vec::new());
+                let minion = world.entities.len() - 1;
+                let attacker = &world.entities[minion];
+                assert_eq!(attacker.type_id, template.as_raw());
+                assert_eq!(world.entities.level(minion), 4);
+                assert_eq!(attacker.stats.weapon, weapon);
+                assert_eq!(world.entities.vitals(minion).max_hp, hp);
+                let source = attacker.id;
+                world.order(minion, Command::Attack(target)).unwrap();
+                let damage = (0..TICK_HZ)
+                    .find_map(|_| {
+                        world.step().into_iter().find_map(|event| match event {
+                            Event::Combat(CombatEvent::Damage {
+                                source: s,
+                                target: t,
+                                amount,
+                                ..
+                            }) if (s, t) == (source, target) => Some(amount),
+                            _ => None,
+                        })
+                    })
+                    .expect("legal lane attack did not reach the hero");
+                assert!(
+                    (damage - expected).abs() < 0.001,
+                    "{hero}, {template:?}: {damage}"
+                );
             }
         }
     }

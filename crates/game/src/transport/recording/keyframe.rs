@@ -106,6 +106,7 @@ impl Snapshot {
                         0,
                         200,
                         room.world.blitz_spawn_rotation(actor.id),
+                        fold_blitz::standard_blitz_lane_index(&room.world, actor),
                     )
                 })
             };

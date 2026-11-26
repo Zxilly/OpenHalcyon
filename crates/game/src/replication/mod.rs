@@ -251,7 +251,7 @@ impl Room {
     ) -> Option<Message> {
         match profile.mode {
             ReplicationMode::FoldBlitz => {
-                fold_blitz::allocate_declaration(self, index, profile.native_solo_bot_paths)
+                fold_blitz::allocate_declaration(self, index, profile.native_solo_bot_paths, born)
             }
             ReplicationMode::AralSolo => fold_blitz::allocate_aral_solo_declaration(self, index),
             ReplicationMode::AralLegacy => {
