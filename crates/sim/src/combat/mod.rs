@@ -2234,6 +2234,17 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
             if world.entities.hp(a) <= 0. || world.entities.hp(b) <= 0. {
                 return false;
             }
+            if source.type_id == EntityTemplate::TankMinion.as_raw() {
+                world.hurt_basic_with_critical(
+                    self.src,
+                    self.team,
+                    b,
+                    self.damage,
+                    self.attack_damage(DamageSchool::Weapon),
+                    events,
+                );
+                return false;
+            }
             let distance = world.entities.position(a).dist(world.entities.position(b));
             let ticks = npc_flight_ticks(source.type_id, victim.type_id, distance);
             let id = world.next_id;

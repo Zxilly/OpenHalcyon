@@ -2427,7 +2427,13 @@ impl Room<'_> {
                     let item_attack = e.kind == Kind::Hero
                         && (e.item_stats.has_attack_passives() || e_rt.is_some());
                     let impact_basic = item_attack || t_rt.is_some();
-                    let npc_launch = self.npc_launch_delay(e, t);
+                    let npc_windup = self.npc_launch_delay(e, t).or_else(|| {
+                        // A stock Standard Blitz tank's swing reaches the target
+                        // half a second after its play action, with no projectile.
+                        (standard_lane_attacker == Some(EntityTemplate::TankMinion)
+                            && (target_kind == Kind::Hero || target_lane_unit.is_some()))
+                        .then_some(TICK_HZ / 2)
+                    });
                     let ranged = e.kind == Kind::Hero && e.stats.range >= 4.;
                     let travel = basic_attack_travel_ticks(e_pos.dist(t_pos));
                     let deferred_gwen = is_gwen && ranged;
@@ -2485,7 +2491,7 @@ impl Room<'_> {
                         target_status.slow_until = slow_until;
                         target_status.slow_factor = 0.4;
                     }
-                    if let Some(delay) = npc_launch {
+                    if let Some(delay) = npc_windup {
                         self.entities.spawn_spell(SpellEffect::npc_windup(
                             self.tick + delay,
                             source,
@@ -2911,6 +2917,56 @@ mod tests {
                 assert!(world.entities.vitals(0).hp > 1000.);
             }
         }
+    }
+
+    #[test]
+    fn standard_blitz_tank_swing_deals_direct_damage_ten_ticks_after_playback() {
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(3, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.select_hero(0, "Ringo", data).unwrap();
+        world.use_blitz().unwrap();
+        world.install_map_data(data).unwrap();
+        world.tick = 34 * TICK_HZ;
+        let victim = world.entities[0].id;
+        world.entities.set_position(0, Position { x: -3., y: 4.5 });
+        let tank = world.blitz_state().unwrap().units.rows[2];
+        world.spawn_lane_minion(1, tank, Position { x: -3.5, y: 4.5 }, &mut Vec::new());
+        let index = world.entities.len() - 1;
+        let source = world.entities[index].id;
+        world.order(index, Command::Attack(victim)).unwrap();
+        let mut release = None;
+        let mut hits = Vec::new();
+        for _ in 0..TICK_HZ {
+            for event in world.step() {
+                match event {
+                    Event::Combat(CombatEvent::Attack {
+                        source: actor,
+                        target,
+                    }) if (actor, target) == (source, victim) => {
+                        release = Some(world.tick);
+                    }
+                    Event::Combat(CombatEvent::NpcProjectile { source: actor, .. })
+                        if actor == source =>
+                    {
+                        panic!("tank swing must not create a projectile");
+                    }
+                    Event::Combat(CombatEvent::Damage {
+                        source: actor,
+                        target,
+                        amount,
+                        ..
+                    }) if (actor, target) == (source, victim) => {
+                        hits.push((world.tick, amount));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].0 - release.unwrap(), TICK_HZ / 2);
+        assert!((hits[0].1 - 14.3405).abs() < 0.001);
     }
 
     #[test]
