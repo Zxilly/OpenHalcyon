@@ -167,11 +167,18 @@ impl Shot {
                 charged,
                 release_tick,
             }) => (source, target, Some((charged, release_tick))),
-            Event::Combat(CombatEvent::BaronProjectile {
-                source,
-                target,
-                release_tick,
-            }) => (source, target, Some((false, release_tick))),
+            Event::Combat(
+                CombatEvent::BaronProjectile {
+                    source,
+                    target,
+                    release_tick,
+                }
+                | CombatEvent::RingoProjectile {
+                    source,
+                    target,
+                    release_tick,
+                },
+            ) => (source, target, Some((false, release_tick))),
             _ => return None,
         };
         let (ai, a) = entity_by_id(world, source)?;
@@ -185,7 +192,8 @@ impl Shot {
         let template = EntityTemplate::from_raw(a.type_id)?;
         if deferred_charge.is_none()
             && (template == EntityTemplate::Gwen && world.uses_deferred_gwen_projectile()
-                || template == EntityTemplate::Baron && world.uses_baron_rocket_impact())
+                || template == EntityTemplate::Baron && world.uses_baron_rocket_impact()
+                || template == EntityTemplate::Ringo && world.uses_deferred_ringo_projectile())
         {
             return None;
         }
@@ -428,6 +436,43 @@ mod tests {
             register(&mut view, target, 53);
             assert!(recordable(&shot.project(&view, &|_| true).unwrap()));
         }
+    }
+
+    #[test]
+    fn standard_blitz_ringo_publishes_only_the_deferred_basic_muzzle() {
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(3, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.select_hero(0, "Ringo", data).unwrap();
+        world.use_blitz().unwrap();
+        let source = world.entities[0].id;
+        let target = world.entities[1].id;
+        let mut wire_id = 30_000;
+        assert!(
+            Shot::from_hero_attack(
+                &world,
+                &CombatEvent::Attack { source, target }.into(),
+                false,
+                &[],
+                &mut wire_id
+            )
+            .is_none()
+        );
+        let launch = CombatEvent::RingoProjectile {
+            source,
+            target,
+            release_tick: 42,
+        }
+        .into();
+        let shot = Shot::from_hero_attack(&world, &launch, false, &[], &mut wire_id).unwrap();
+        assert_eq!(shot.operand, 89);
+        assert_eq!(shot.release_tick, Some(42));
+        let mut view = View::default();
+        register(&mut view, source, 52);
+        register(&mut view, target, 16);
+        let message = shot.project(&view, &|_| true).unwrap();
+        assert!(recordable(&message));
     }
 
     #[test]

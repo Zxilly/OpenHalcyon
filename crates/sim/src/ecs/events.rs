@@ -53,6 +53,13 @@ pub enum CombatEvent {
         #[serde(skip)]
         release_tick: u64,
     },
+    /// Ringo's ordinary shot has left the muzzle.
+    RingoProjectile {
+        source: u32,
+        target: u32,
+        #[serde(skip)]
+        release_tick: u64,
+    },
     /// A native NPC projectile has launched and now owns a pending impact.
     NpcProjectile {
         id: u32,

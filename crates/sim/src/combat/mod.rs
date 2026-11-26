@@ -1854,6 +1854,7 @@ impl Room<'_> {
 enum HeroWindup {
     Gwen { charged: bool },
     Baron,
+    Ringo,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -1863,6 +1864,12 @@ enum Area {
     ItemTarget(u32, DamageSchool),
     Target(u32, DamageSchool),
     NpcWindup(u32),
+    CatherineSwing {
+        target: u32,
+        school: DamageSchool,
+        attack_passives: bool,
+        bonus_crystal: f32,
+    },
     HeroWindup {
         target: u32,
         school: DamageSchool,
@@ -1948,6 +1955,25 @@ impl SpellEffect {
 
     pub(crate) fn defer_baron_projectile(self, release_tick: u64, bonus_crystal: f32) -> Self {
         self.defer_hero_projectile(release_tick, HeroWindup::Baron, bonus_crystal)
+    }
+
+    pub(crate) fn defer_ringo_projectile(self, release_tick: u64, bonus_crystal: f32) -> Self {
+        self.defer_hero_projectile(release_tick, HeroWindup::Ringo, bonus_crystal)
+    }
+
+    pub(crate) fn catherine_swing(self, attack_passives: bool, bonus_crystal: f32) -> Self {
+        let Area::Target(target, school) = self.area else {
+            unreachable!("Catherine's swing is aimed at one target");
+        };
+        Self {
+            area: Area::CatherineSwing {
+                target,
+                school,
+                attack_passives,
+                bonus_crystal,
+            },
+            ..self
+        }
     }
 
     fn defer_hero_projectile(
@@ -2222,6 +2248,51 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
         if let Area::Kick(flight) = &mut self.area {
             return flight.advance(world, self.src, self.team, self.damage, events);
         }
+        if let Area::CatherineSwing {
+            target,
+            school,
+            attack_passives,
+            bonus_crystal,
+        } = self.area
+        {
+            let (Some(source), Some(victim)) = (world.index(self.src), world.index(target)) else {
+                return false;
+            };
+            if world.entities.hp(source) <= 0. || world.entities.hp(victim) <= 0. {
+                return false;
+            }
+            let timing = self.attack_damage(school);
+            if attack_passives {
+                world.basic_hit_with_critical(
+                    self.src,
+                    self.team,
+                    victim,
+                    self.damage,
+                    timing,
+                    events,
+                );
+            } else {
+                world.hurt_basic_with_critical(
+                    self.src,
+                    self.team,
+                    victim,
+                    self.damage,
+                    timing,
+                    events,
+                );
+            }
+            if bonus_crystal > 0. {
+                world.hurt_item(
+                    self.src,
+                    self.team,
+                    victim,
+                    bonus_crystal,
+                    DamageSchool::Crystal,
+                    events,
+                );
+            }
+            return false;
+        }
         if let Area::HeroWindup {
             target,
             school,
@@ -2246,6 +2317,10 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
                     (distance * TICK_HZ as f32 / GWEN_PROJECTILE_SPEED).ceil() as u64
                 }
                 HeroWindup::Baron => crate::ecs::world::basic_attack_travel_ticks(distance),
+                // Stock Ringo's ordinary operand 89 takes about 0.20s at
+                // five units. Other distances do not bind an exact speed or
+                // distinguish center travel from hitbox-edge travel.
+                HeroWindup::Ringo => (distance * TICK_HZ as f32 / 25.).ceil() as u64,
             };
             self.due = world.tick + travel.max(1);
             self.area = if basic {
@@ -2276,6 +2351,11 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
                     source: self.src,
                     target,
                     charged,
+                    release_tick,
+                },
+                HeroWindup::Ringo => CombatEvent::RingoProjectile {
+                    source: self.src,
+                    target,
                     release_tick,
                 },
                 HeroWindup::Baron => CombatEvent::BaronProjectile {
@@ -2406,6 +2486,7 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
                 | Area::BasicTarget(..)
                 | Area::ItemTarget(..)
                 | Area::Target(..)
+                | Area::CatherineSwing { .. }
                 | Area::HeroWindup { .. }
                 | Area::NpcWindup(_)
                 | Area::Hellfire(..) => unreachable!(),

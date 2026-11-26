@@ -1189,6 +1189,12 @@ impl Room<'_> {
             })
     }
 
+    /// Stock Standard Blitz Ringo separates the play action and muzzle fire.
+    pub fn uses_deferred_ringo_projectile(&self) -> bool {
+        self.blitz_state()
+            .is_some_and(|mode| mode.variant == crate::map_blitz::BlitzVariant::Standard)
+    }
+
     /// Standard Blitz uses stock Gwen's separate attack animation and muzzle release.
     pub fn uses_deferred_gwen_projectile(&self) -> bool {
         self.hero_kit_enabled()
@@ -2482,6 +2488,12 @@ impl Room<'_> {
                     let ranged = e.kind == Kind::Hero && e.stats.range >= 4.;
                     let travel = basic_attack_travel_ticks(e_pos.dist(t_pos));
                     let deferred_gwen = is_gwen && ranged;
+                    let standard_blitz = self.uses_deferred_ringo_projectile();
+                    let deferred_ringo =
+                        standard_blitz && ranged && e.type_id == EntityTemplate::Ringo.as_raw();
+                    let deferred_catherine = standard_blitz
+                        && e.kind == Kind::Hero
+                        && e.type_id == EntityTemplate::Catherine.as_raw();
                     let baron_splash = (e.type_id == EntityTemplate::Baron.as_raw()
                         && self.uses_baron_rocket_impact()
                         && ranged)
@@ -2591,6 +2603,34 @@ impl Room<'_> {
                                 .with_baron_splash(baron_splash)
                                 .defer_baron_projectile(self.tick, bonus_crystal),
                         );
+                    } else if deferred_ringo {
+                        // Stock fixed-target ordinary shots place the muzzle
+                        // event about 0.2 seconds after the play event.
+                        let impact = if impact_basic {
+                            SpellEffect::basic_impact
+                        } else {
+                            SpellEffect::impact
+                        };
+                        self.entities.spawn_spell(
+                            impact(self.tick + TICK_HZ / 5, source, team, id, damage, school)
+                                .with_critical(was_crit)
+                                .defer_ringo_projectile(self.tick, bonus_crystal),
+                        );
+                    } else if deferred_catherine {
+                        // Her sword connects about 0.2 seconds after 0415. It
+                        // is a melee impact, so there is no muzzle event.
+                        self.entities.spawn_spell(
+                            SpellEffect::impact(
+                                self.tick + TICK_HZ / 5,
+                                source,
+                                team,
+                                id,
+                                damage,
+                                school,
+                            )
+                            .with_critical(was_crit)
+                            .catherine_swing(impact_basic, bonus_crystal),
+                        );
                     } else if ranged {
                         let impact = if impact_basic {
                             SpellEffect::basic_impact
@@ -2654,7 +2694,12 @@ impl Room<'_> {
                             }
                         }
                     }
-                    if bonus_crystal > 0. && !deferred_gwen && baron_windup.is_none() {
+                    if bonus_crystal > 0.
+                        && !deferred_gwen
+                        && !deferred_ringo
+                        && !deferred_catherine
+                        && baron_windup.is_none()
+                    {
                         if ranged {
                             let fx = if impact_basic {
                                 SpellEffect::item_impact
@@ -3046,6 +3091,75 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].0 - release.unwrap(), TICK_HZ / 2);
         assert!((hits[0].1 - 14.3405).abs() < 0.001);
+    }
+
+    #[test]
+    fn standard_blitz_catherine_and_ringo_defer_their_ordinary_impacts() {
+        let data = halcyon_data::GameData::builtin();
+        for (hero, target_hero, distance, projectile) in [
+            ("Catherine", "Baron", 2., false),
+            ("Ringo", "Gwen", 5., true),
+        ] {
+            let mut world = World::from_data(3, 6, data).unwrap();
+            world.use_six_human_roster().unwrap();
+            world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+            world.enable_builtin_hero_kits();
+            world.select_hero(0, hero, data).unwrap();
+            world.select_hero(1, target_hero, data).unwrap();
+            world.use_blitz().unwrap();
+            world.install_map_data(data).unwrap();
+            for _ in 0..25 * TICK_HZ {
+                world.step();
+            }
+            world.entities.set_position(0, Position { x: -3., y: 4.5 });
+            world.entities.set_position(
+                1,
+                Position {
+                    x: -3. + distance,
+                    y: 4.5,
+                },
+            );
+            world.step();
+            let pair = (world.entities[0].id, world.entities[1].id);
+            world.command(pair.0, Command::Attack(pair.1)).unwrap();
+            let mut releases = Vec::new();
+            let mut shots = Vec::new();
+            let mut hits = Vec::new();
+            for _ in 0..3 * TICK_HZ {
+                for event in world.step() {
+                    match event {
+                        Event::Combat(CombatEvent::Attack { source, target })
+                            if (source, target) == pair =>
+                        {
+                            releases.push(world.tick);
+                        }
+                        Event::Combat(CombatEvent::RingoProjectile {
+                            source,
+                            target,
+                            release_tick,
+                        }) if (source, target) == pair => {
+                            shots.push((release_tick, world.tick));
+                        }
+                        Event::Combat(CombatEvent::Damage { source, target, .. })
+                            if (source, target) == pair =>
+                        {
+                            hits.push(world.tick);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            assert!(releases.len() >= 3 && hits.len() >= 3);
+            for (ordinal, (&release, &hit)) in releases.iter().zip(&hits).enumerate().take(3) {
+                assert_eq!(hit - release, if projectile { 8 } else { 4 }, "{hero}");
+                if projectile {
+                    assert_eq!(shots[ordinal], (release, release + 4));
+                }
+            }
+            if !projectile {
+                assert!(shots.is_empty());
+            }
+        }
     }
 
     #[test]
