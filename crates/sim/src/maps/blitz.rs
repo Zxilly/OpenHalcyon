@@ -43,6 +43,19 @@ pub fn blitz_lane_spawn_position(team: u8) -> Position {
     }
 }
 
+/// Raw lane-minion damage against another lane minion in Standard Blitz.
+pub fn blitz_lane_peer_weapon(template: EntityTemplate, level: u8) -> Option<f32> {
+    let growth = f32::from(level.saturating_sub(1));
+    match template {
+        // Stock 040D raw operands at levels 4/5/6: 64.5/73.5/82.5 and 86/98/110.
+        EntityTemplate::RangedMinion => Some(37.5 + 9. * growth),
+        EntityTemplate::LeadMinion => Some(50. + 12. * growth),
+        // The tank has no projectile. Stock 041E gives raw 26/29 at levels 4/5.
+        EntityTemplate::TankMinion => Some(17. + 3. * growth),
+        _ => None,
+    }
+}
+
 const BLITZ_TOWERS: [(u8, usize, f32, f32); 5] = [
     (3, 6, 75.48, 11.96),
     (4, 6, 68.59, 19.97),

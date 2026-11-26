@@ -2235,10 +2235,38 @@ impl Room<'_> {
                         } else {
                             DamageSchool::Weapon
                         };
-                    let eff_wp = if kit_atk.weapon_flat == 0. && kit_atk.weapon_pct == 0. {
-                        e.stats.weapon
+                    let standard_lane_attacker = if e.kind == Kind::Minion
+                        && self.blitz_state().is_some_and(|blitz| {
+                            blitz.variant == crate::maps::blitz::BlitzVariant::Standard
+                        }) {
+                        EntityTemplate::from_raw(e.type_id)
+                            .filter(|template| template.is_aral_lane_minion())
                     } else {
-                        (e.stats.weapon + kit_atk.weapon_flat) * (1. + kit_atk.weapon_pct)
+                        None
+                    };
+                    let target_lane_unit =
+                        if standard_lane_attacker.is_some() && t.kind == Kind::Minion {
+                            EntityTemplate::from_raw(t.type_id)
+                                .filter(|template| template.is_aral_lane_minion())
+                        } else {
+                            None
+                        };
+                    let base_wp = if target_lane_unit.is_some() {
+                        standard_lane_attacker
+                            .and_then(|template| {
+                                crate::maps::blitz::blitz_lane_peer_weapon(
+                                    template,
+                                    self.entities.level(i),
+                                )
+                            })
+                            .unwrap_or(e.stats.weapon)
+                    } else {
+                        e.stats.weapon
+                    };
+                    let eff_wp = if kit_atk.weapon_flat == 0. && kit_atk.weapon_pct == 0. {
+                        base_wp
+                    } else {
+                        (base_wp + kit_atk.weapon_flat) * (1. + kit_atk.weapon_pct)
                     } * aa_dmg_mult;
                     let base_armor = crate::items::actives::armor_with_shred(t, t_rt, self.tick);
                     let eff_armor = if kit_def.armor_flat == 0. && kit_def.armor_pct == 0. {
@@ -2251,17 +2279,19 @@ impl Room<'_> {
                     } else {
                         (t.stats.shield + kit_def.shield_flat) * (1. + kit_def.shield_pct)
                     };
-                    let weapon_defense = if e.kind == Kind::Minion
-                        && t.kind == Kind::Hero
-                        && EntityTemplate::from_raw(e.type_id)
-                            .is_some_and(EntityTemplate::is_aral_lane_minion)
-                        && self.blitz_state().is_some_and(|blitz| {
-                            blitz.variant == crate::maps::blitz::BlitzVariant::Standard
-                        }) {
+                    let weapon_defense = if standard_lane_attacker.is_some() && t.kind == Kind::Hero
+                    {
                         // Stock Standard Blitz lane damage averages the target's
                         // armor and shield. Native melee heroes also have 33
                         // minion defense, independently witnessed on Catherine.
                         (eff_armor + eff_shield) * 0.5 + if t.stats.range < 4. { 33. } else { 0. }
+                    } else if matches!(
+                        target_lane_unit,
+                        Some(EntityTemplate::TankMinion | EntityTemplate::LeadMinion)
+                    ) {
+                        // Across stock levels 4–6, front-line minions take
+                        // raw weapon × 100 / 180, while ranged minions take raw.
+                        eff_armor + 80.
                     } else {
                         eff_armor
                     };
@@ -2843,6 +2873,63 @@ mod tests {
                 assert!(gains.is_empty());
                 assert!(world.entities.vitals(0).hp > 1000.);
             }
+        }
+    }
+
+    #[test]
+    fn standard_blitz_lane_minions_use_peer_damage_and_frontline_defense() {
+        let data = halcyon_data::GameData::builtin();
+        for (second, source_row, target_row, expected) in [
+            (35, 1, 2, 47.7778),
+            (35, 0, 2, 35.8333),
+            (35, 2, 0, 26.),
+            (35, 2, 1, 14.4444),
+            (125, 1, 2, 54.4444),
+            (125, 0, 0, 73.5),
+            (245, 0, 1, 45.8333),
+            (245, 1, 2, 61.1111),
+        ] {
+            let mut world = World::from_data(3, 6, data).unwrap();
+            world.use_six_human_roster().unwrap();
+            world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+            world.use_blitz().unwrap();
+            world.install_map_data(data).unwrap();
+            world.tick = second * TICK_HZ;
+            let source_stats = world.blitz_state().unwrap().units.rows[source_row];
+            let target_stats = world.blitz_state().unwrap().units.rows[target_row];
+            world.spawn_lane_minion(
+                0,
+                source_stats,
+                Position { x: -3.5, y: 4.5 },
+                &mut Vec::new(),
+            );
+            world.spawn_lane_minion(
+                1,
+                target_stats,
+                Position { x: -3., y: 4.5 },
+                &mut Vec::new(),
+            );
+            let source = world.entities.len() - 2;
+            let source_id = world.entities[source].id;
+            let target = world.entities[source + 1].id;
+            world.order(source, Command::Attack(target)).unwrap();
+            let dealt = (0..TICK_HZ)
+                .find_map(|_| {
+                    world.step().into_iter().find_map(|event| match event {
+                        Event::Combat(CombatEvent::Damage {
+                            source: s,
+                            target: t,
+                            amount,
+                            ..
+                        }) if (s, t) == (source_id, target) => Some(amount),
+                        _ => None,
+                    })
+                })
+                .expect("legal lane attack did not impact the target");
+            assert!(
+                (dealt - expected).abs() < 0.001,
+                "{second}/{source_row}/{target_row}: {dealt}"
+            );
         }
     }
 

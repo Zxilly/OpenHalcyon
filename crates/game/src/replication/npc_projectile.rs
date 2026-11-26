@@ -6,7 +6,10 @@ use halcyon_data::{
 };
 use halcyon_protocol::{ProjectileAction, ProjectileFire};
 use halcyon_sim::{ActorView, Entity, Event, Kind, World};
-use halcyon_sim::{CombatEvent, maps::blitz::BlitzVariant};
+use halcyon_sim::{
+    CombatEvent,
+    maps::blitz::{BlitzVariant, blitz_lane_peer_weapon},
+};
 
 use super::{Batch, slots::tower_aggro::View};
 use crate::transport::Delivery;
@@ -120,14 +123,22 @@ impl Shot {
         }
         let (profile, mut scalar, operand) = profile(&a, &b)?;
         if profile == MINION_PROFILE
-            && b.kind == Kind::Hero
-            && EntityTemplate::from_raw(a.type_id).is_some_and(EntityTemplate::is_aral_lane_minion)
             && world
                 .blitz_state()
                 .is_some_and(|blitz| blitz.variant == BlitzVariant::Standard)
+            && let Some(template) = EntityTemplate::from_raw(a.type_id)
+                .filter(|template| template.is_aral_lane_minion())
         {
-            // Stock 040D uses the grown raw weapon value before hero defense.
-            scalar = a.replicated_stats().weapon_power;
+            if b.kind == Kind::Hero {
+                // Stock 040D uses the grown raw weapon value before hero defense.
+                scalar = a.replicated_stats().weapon_power;
+            } else if b.kind == Kind::Minion
+                && EntityTemplate::from_raw(b.type_id)
+                    .is_some_and(EntityTemplate::is_aral_lane_minion)
+                && let Some(peer_weapon) = blitz_lane_peer_weapon(template, a.level())
+            {
+                scalar = peer_weapon;
+            }
         }
         Some(Self {
             wire_id: id.checked_add(1499)?,
@@ -269,7 +280,13 @@ pub(crate) fn recordable(m: &Message) -> bool {
                 && ([14., 47., 46.5, 62., 100.].contains(&f.values[0])
                     || (4..=12).any(|level| {
                         let growth = f32::from(level - 1_u8);
-                        f.values[0] == 10. + 4. * growth || f.values[0] == 32. + 15. * growth
+                        f.values[0] == 10. + 4. * growth
+                            || f.values[0] == 32. + 15. * growth
+                            || [EntityTemplate::LeadMinion, EntityTemplate::RangedMinion]
+                                .into_iter()
+                                .any(|template| {
+                                    blitz_lane_peer_weapon(template, level) == Some(f.values[0])
+                                })
                     }))
         }
         (profile_word, operand) if is_valid_hero_basic_projectile(profile_word, operand) => {
@@ -327,6 +344,48 @@ mod tests {
             register(&mut view, target, 16);
             let message = shot.project(&view, &|_| true).unwrap();
             assert!(recordable(&message));
+        }
+    }
+
+    #[test]
+    fn standard_blitz_minion_fire_on_lane_peer_uses_peer_weapon_value() {
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(3, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.use_blitz().unwrap();
+        world.install_map_data(data).unwrap();
+        let first = 5 * halcyon_sim::TICK_HZ;
+        world.tick = first - 1;
+        for _ in 0..=3 * halcyon_sim::TICK_HZ {
+            world.step();
+        }
+        let minion = |template: EntityTemplate, team| {
+            world
+                .entities
+                .iter()
+                .find(|entity| entity.type_id == template.as_raw() && entity.team == team)
+                .unwrap()
+                .id
+        };
+        let target = minion(EntityTemplate::TankMinion, 0);
+        for (template, scalar) in [
+            (EntityTemplate::LeadMinion, 86.),
+            (EntityTemplate::RangedMinion, 64.5),
+        ] {
+            let source = minion(template, 1);
+            let event = CombatEvent::NpcProjectile {
+                id: 40_000,
+                source,
+                target,
+            }
+            .into();
+            let shot = Shot::from_event(&world, &event).unwrap();
+            assert_eq!(shot.scalar, scalar);
+            let mut view = View::default();
+            register(&mut view, source, 52);
+            register(&mut view, target, 53);
+            assert!(recordable(&shot.project(&view, &|_| true).unwrap()));
         }
     }
 
