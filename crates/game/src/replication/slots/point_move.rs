@@ -211,19 +211,6 @@ pub(crate) fn pursue(slot: u8, point: Position) -> Message {
     .encode()
 }
 
-pub(crate) fn recordable_hero_stop(message: &Message) -> bool {
-    let Ok(body) = StopActorBody::read_body(&message.body) else {
-        return false;
-    };
-    let [x, height, z] = body.values;
-    (1500..=1505).contains(&body.actor)
-        && body.flag == STOP_AT_POSITION
-        && height.to_bits() == 0
-        && (-128. ..=128.).contains(&x)
-        && (-128. ..=128.).contains(&z)
-        && body.encode_padded() == *message
-}
-
 pub(crate) fn stop(actor: u32, point: Position) -> Message {
     StopActorBody {
         actor: u32::from(messages::wire_id(actor)),
@@ -312,7 +299,9 @@ mod tests {
         ));
         let mut malformed = batch[0].clone();
         *malformed.body.last_mut().unwrap() = 1;
-        assert!(!recordable_hero_stop(&malformed));
+        assert!(!crate::transport::recording::is_recordable_message(
+            malformed
+        ));
         assert_eq!(batch[1].known_opcode(), Some(Opcode::MoveAndFace));
         assert_eq!(batch[2].known_opcode(), Some(Opcode::MoveToCorrection));
         append_pursuit_stop(&world, &mut view, 1, 2, &mut batch);

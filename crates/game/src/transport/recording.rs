@@ -554,9 +554,7 @@ fn sanitize(m: &mut Message) -> bool {
                 return false;
             }
         }
-        Some(Opcode::StopActor)
-            if abilities::recordable_stop(m)
-                || crate::replication::slots::point_move::recordable_hero_stop(m) => {}
+        Some(Opcode::StopActor) if abilities::recordable_stop(m) => {}
         Some(crate::Opcode::CrystalShattered)
             if halcyon_protocol::CrystalShatteredBody::read_exact(&m.body).is_ok() => {}
         Some(crate::Opcode::RejectBuyItem)
