@@ -378,11 +378,11 @@ mod tests {
         world.use_blitz().unwrap();
         world.install_map_data(data).unwrap();
         let target = world.entities[0].id;
-        for (second, template, weapon) in [
-            (7, EntityTemplate::LeadMinion, 77.),
-            (8, EntityTemplate::RangedMinion, 22.),
+        for (slot, template, weapon) in [
+            (2, EntityTemplate::LeadMinion, 77.),
+            (3, EntityTemplate::RangedMinion, 22.),
         ] {
-            world.tick = second * halcyon_sim::TICK_HZ - 1;
+            world.tick = halcyon_sim::map_blitz::BLITZ_WAVE_START + slot * halcyon_sim::TICK_HZ - 1;
             world.step();
             let source = world
                 .entities
@@ -417,7 +417,7 @@ mod tests {
         world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
         world.use_blitz().unwrap();
         world.install_map_data(data).unwrap();
-        let first = 5 * halcyon_sim::TICK_HZ;
+        let first = halcyon_sim::map_blitz::BLITZ_WAVE_START;
         world.tick = first - 1;
         for _ in 0..=3 * halcyon_sim::TICK_HZ {
             world.step();

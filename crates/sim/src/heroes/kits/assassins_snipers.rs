@@ -207,7 +207,14 @@ pub(crate) fn baron_rocket_splash(
             } else {
                 0.5
             };
-            ctx.deal_damage(j, splash * m, DamageSchool::Weapon, 0.0, false);
+            ctx.deal_damage_with_effect(
+                j,
+                splash * m,
+                DamageSchool::Weapon,
+                0.0,
+                false,
+                crate::ImpactEffect::BaronRocketSplash,
+            );
         }
     }
 }

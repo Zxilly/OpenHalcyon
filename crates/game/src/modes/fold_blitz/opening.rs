@@ -255,9 +255,6 @@ pub(crate) fn recordable_blitz_lane_spawn(body: &EntitySpawnBody) -> bool {
     }
 }
 
-const MOVEMENT_SPEED_ATTRIBUTE: u8 = 18;
-const FLAT_ATTRIBUTE_LAYER: u8 = 1;
-
 /// The native speed bonus is sent immediately after a pristine birth. Full
 /// state declarations already include effective speed and must not add it again.
 pub(crate) fn append_spawn_with_lane_bonus(out: &mut Batch, message: Message) {
@@ -267,15 +264,8 @@ pub(crate) fn append_spawn_with_lane_bonus(out: &mut Batch, message: Message) {
         && recordable_blitz_lane_spawn(&body)
     {
         Some(
-            AttributeChange {
-                actor: body.actor,
-                source: u32::MAX,
-                index: MOVEMENT_SPEED_ATTRIBUTE,
-                layer: FLAT_ATTRIBUTE_LAYER,
-                set_mode: 0,
-                value: blitz_lane_move_bonus(body.level),
-            }
-            .message(),
+            AttributeChange::flat_move_speed(body.actor, blitz_lane_move_bonus(body.level))
+                .message(),
         )
     } else {
         None
@@ -526,7 +516,10 @@ pub(crate) fn allocate_aral_solo_declaration(room: &mut Room, index: usize) -> O
 
 #[cfg(test)]
 mod tests {
-    use halcyon_sim::{Event, LifecycleEvent, TICK_HZ};
+    use halcyon_sim::{
+        Event, LifecycleEvent,
+        map_blitz::{BLITZ_WAVE_INTERVAL, BLITZ_WAVE_START},
+    };
 
     use super::*;
 
@@ -538,8 +531,8 @@ mod tests {
         world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
         world.use_blitz().unwrap();
         world.install_map_data(data).unwrap();
-        for (seconds, level) in [(5, 4), (120, 5), (258, 6)] {
-            world.tick = seconds * TICK_HZ - 1;
+        for (wave_index, level) in [(0, 4), (5, 5), (11, 6)] {
+            world.tick = BLITZ_WAVE_START + wave_index * BLITZ_WAVE_INTERVAL - 1;
             let spawns = world.step();
             let mut teams = [false; 2];
             for event in spawns {

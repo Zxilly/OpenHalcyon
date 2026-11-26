@@ -2,7 +2,7 @@
 
 use super::hero_progress;
 use crate::Pick;
-use halcyon_data::{BotDifficulty, EntityTemplate};
+use halcyon_data::BotDifficulty;
 use halcyon_protocol::{
     ActorResource, ActorRespawnBody, ConsumeItemBody, DraftCatalogEntryBody,
     DraftModeAnnouncementBody, DraftRosterBody, DraftSlotBody, EntitySpawnBody, FixedAscii,
@@ -646,7 +646,12 @@ fn combat_event(
                 halcyon_sim::ImpactEffect::ChillWinds | halcyon_sim::ImpactEffect::AmaelKick
             );
             const ACHILLES_SHOT_PRESENTATION: u16 = 8;
-            let presentation_word = if knockback {
+            const BARON_ROCKET_SPLASH_PRESENTATION: u16 = 65;
+            let blitz_splash = effect == halcyon_sim::ImpactEffect::BaronRocketSplash
+                && world.uses_standard_blitz_basic_attack_phases();
+            let presentation_word = if blitz_splash {
+                BARON_ROCKET_SPLASH_PRESENTATION
+            } else if knockback {
                 KNOCKBACK_PRESENTATION
             } else if effect == halcyon_sim::ImpactEffect::RingoAchillesShot {
                 ACHILLES_SHOT_PRESENTATION
@@ -661,27 +666,22 @@ fn combat_event(
                 },
                 health_impact_type,
             );
-            // Standard Blitz CE encodes Gwen's ordinary and Boomstick basic
-            // projectiles as class 0 even though they deal weapon damage.
-            const BLITZ_GWEN_BASIC_IMPACT_CLASS: u8 = 0;
-            // Stock Achilles Shot displays class 1 while the authoritative
-            // hit still uses crystal mitigation and damage accounting.
-            const ACHILLES_SHOT_IMPACT_CLASS: u8 = 1;
-            let class =
-                if effect == halcyon_sim::ImpactEffect::RingoAchillesShot {
-                    ACHILLES_SHOT_IMPACT_CLASS
-                } else if presentation.is_some_and(|damage| {
-                    damage.school == DamageSchool::Weapon
-                        && damage.basic_projectile_release_tick.is_some()
-                }) && world.blitz_state().is_some_and(|blitz| {
-                    blitz.variant == halcyon_sim::maps::blitz::BlitzVariant::Standard
-                }) && world.entities.gameplay_index(source).is_some_and(|index| {
-                    world.entities[index].type_id == EntityTemplate::Gwen.as_raw()
-                }) {
-                    BLITZ_GWEN_BASIC_IMPACT_CLASS
-                } else {
-                    damage_type.raw()
-                };
+            // In Standard Blitz, ordinary hero weapon attacks and Baron's secondary
+            // rocket hits use wire class zero. Mitigation still uses the weapon school.
+            let class = if effect == halcyon_sim::ImpactEffect::RingoAchillesShot {
+                HealthImpactType::Weapon.raw()
+            } else if blitz_splash
+                || world.uses_standard_blitz_basic_attack_phases()
+                    && presentation.is_some_and(|damage| {
+                        damage.origin == halcyon_sim::DamageOrigin::BasicAttack
+                            && damage.source_kind == Some(Kind::Hero)
+                            && damage.school == DamageSchool::Weapon
+                    })
+            {
+                HealthImpactType::Crystal.raw()
+            } else {
+                damage_type.raw()
+            };
             Message::health_impact(
                 target,
                 source_wire,
@@ -1053,6 +1053,7 @@ mod combat_tests {
             projectile: None,
             effect: halcyon_sim::ImpactEffect::Standard,
             presentation: Some(DamagePresentation {
+                origin: halcyon_sim::DamageOrigin::BasicAttack,
                 school: DamageSchool::Weapon,
                 basic_projectile_release_tick: None,
                 source_kind: Some(Kind::Hero),
@@ -1089,18 +1090,19 @@ mod combat_tests {
     }
 
     #[test]
-    fn standard_blitz_gwen_basic_projectile_matches_stock_impact_fields() {
+    fn standard_blitz_hero_basics_and_rocket_splash_match_stock_impact_fields() {
         let data = halcyon_data::GameData::builtin();
         let mut world = World::from_data(3, 6, data).unwrap();
         world.use_six_human_roster().unwrap();
         world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
         world.select_hero(0, "Gwen", data).unwrap();
         world.use_blitz().unwrap();
-        let damage = |basic_projectile_release_tick| {
+        let damage = |origin, effect, basic_projectile_release_tick| {
             Event::Combat(CombatEvent::Damage {
                 projectile: None,
-                effect: halcyon_sim::ImpactEffect::Standard,
+                effect,
                 presentation: Some(DamagePresentation {
+                    origin,
                     school: DamageSchool::Weapon,
                     basic_projectile_release_tick,
                     source_kind: Some(Kind::Hero),
@@ -1117,12 +1119,39 @@ mod combat_tests {
                 hp: 0.0,
             })
         };
-        let packet = combat_event(&world, &damage(Some(19)), |_| true).unwrap();
+        use halcyon_sim::{DamageOrigin, ImpactEffect};
+        let packet = combat_event(
+            &world,
+            &damage(DamageOrigin::BasicAttack, ImpactEffect::Standard, Some(19)),
+            |_| true,
+        )
+        .unwrap();
         let impact = halcyon_protocol::ImpactBody::read_body(&packet.body).unwrap();
         assert_eq!((impact.word, impact.byte, impact.flag), (5, 0, 0));
         assert_eq!(impact.operand, -111.67);
 
-        let packet = combat_event(&world, &damage(None), |_| true).unwrap();
+        let packet = combat_event(
+            &world,
+            &damage(DamageOrigin::BasicAttack, ImpactEffect::Standard, None),
+            |_| true,
+        )
+        .unwrap();
+        let impact = halcyon_protocol::ImpactBody::read_body(&packet.body).unwrap();
+        assert_eq!((impact.word, impact.byte, impact.flag), (5, 0, 0));
+        let packet = combat_event(
+            &world,
+            &damage(DamageOrigin::Ability, ImpactEffect::BaronRocketSplash, None),
+            |_| true,
+        )
+        .unwrap();
+        let impact = halcyon_protocol::ImpactBody::read_body(&packet.body).unwrap();
+        assert_eq!((impact.word, impact.byte, impact.flag), (65, 0, 0));
+        let packet = combat_event(
+            &world,
+            &damage(DamageOrigin::Ability, ImpactEffect::Standard, None),
+            |_| true,
+        )
+        .unwrap();
         let impact = halcyon_protocol::ImpactBody::read_body(&packet.body).unwrap();
         assert_eq!((impact.word, impact.byte, impact.flag), (5, 1, 0));
     }

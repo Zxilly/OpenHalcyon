@@ -193,7 +193,16 @@ impl Room<'_> {
                 .blitz_state()
                 .is_some_and(|blitz| blitz.variant == crate::maps::blitz::BlitzVariant::Standard)
         {
-            crate::maps::blitz::standard_lane_march_goal(team, pos, objective)
+            // Native lane orders sample the approach at 10 Hz. Published
+            // handoff origins span one 100 ms step inside the two-unit radius.
+            if !self.tick.is_multiple_of(TICK_HZ / 10)
+                && let crate::Command::MoveTo(current) = self.entities.order(idx)
+                && crate::maps::blitz::is_standard_lane_waypoint(team, current)
+            {
+                current
+            } else {
+                crate::maps::blitz::standard_lane_march_goal(team, pos, objective)
+            }
         } else {
             march_goal(team, pos, objective)
         };

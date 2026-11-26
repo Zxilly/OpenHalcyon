@@ -179,6 +179,23 @@ impl Client {
         });
     }
 
+    async fn first_wave(&mut self, cipher: &MatchCipher) -> u64 {
+        let is_tank = |message: &Message| {
+            message.is(Opcode::EntitySpawn)
+                && halcyon_protocol::EntitySpawnBody::read_padded(&message.body).is_ok_and(
+                    |(spawn, _)| {
+                        spawn.template
+                            == u32::from(halcyon_data::EntityTemplate::TankMinion.as_raw())
+                    },
+                )
+        };
+        if let Some(index) = self.received.iter().position(is_tank) {
+            return self.trace.received_ms[index];
+        }
+        self.wait_for(cipher, is_tank).await;
+        *self.trace.received_ms.last().unwrap()
+    }
+
     async fn observe_loading(&mut self, cipher: &MatchCipher, budget: Duration) -> bool {
         timeout(budget, async {
             loop {
@@ -238,7 +255,11 @@ struct Receipt {
     start_marker: &'static str,
     plan_sha256: String,
     capture_origin_utc: String,
-    action_origin_capture_ms: u64,
+    action_origin_capture_ms: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    first_wave_at_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input_delay_ms: Option<u64>,
     host_replay: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     host_projectiles: Option<&'static str>,
@@ -505,6 +526,8 @@ async fn main() {
     let mut output = None;
     let mut self_host = false;
     let mut self_host_match_id = None;
+    let mut first_wave_at_ms: Option<u64> = None;
+    let mut input_delay_ms: Option<u64> = None;
     let mut resume_draft = false;
     let mut transport = None;
     while let Some(arg) = args.next() {
@@ -517,6 +540,24 @@ async fn main() {
                         .and_then(|id| id.to_str())
                         .and_then(|id| Uuid::parse_str(id).ok())
                         .expect("--self-host-match-id expects a UUID"),
+                );
+            }
+            Some("--first-wave-at-ms") if first_wave_at_ms.is_none() => {
+                first_wave_at_ms = Some(
+                    args.next()
+                        .as_deref()
+                        .and_then(|v| v.to_str())
+                        .and_then(|v| v.parse().ok())
+                        .expect("--first-wave-at-ms expects a nonnegative script time"),
+                );
+            }
+            Some("--input-delay-ms") if input_delay_ms.is_none() => {
+                input_delay_ms = Some(
+                    args.next()
+                        .as_deref()
+                        .and_then(|s| s.to_str())
+                        .and_then(|s| s.parse().ok())
+                        .expect("--input-delay-ms expects milliseconds"),
                 );
             }
             Some("--resume-draft") if !resume_draft => resume_draft = true,
@@ -537,7 +578,7 @@ async fn main() {
                 output = Some(PathBuf::from(args.next().expect("--output path")))
             }
             _ => panic!(
-                "usage: six_seat_client (--self-host [--self-host-match-id UUID] | --match FILE) --plan FILE --output NEW_DIR"
+                "usage: six_seat_client (--self-host [--self-host-match-id UUID] [--first-wave-at-ms MS] [--input-delay-ms MS] | --match FILE) --plan FILE --output NEW_DIR"
             ),
         }
     }
@@ -592,6 +633,27 @@ async fn main() {
         data.type_id(&seat.hero)
             .unwrap_or_else(|| panic!("unknown hero {}", seat.hero))
     });
+    if let Some(delay) = input_delay_ms {
+        assert!(
+            self_host
+                && plan
+                    .seats
+                    .iter()
+                    .flat_map(|s| &s.actions)
+                    .all(|a| a.at_ms.checked_add(delay).is_some_and(|ms| ms < 300_000)),
+            "delayed self-hosted inputs must fit in the match"
+        );
+    }
+    if let Some(reference) = first_wave_at_ms {
+        assert!(
+            self_host
+                && plan
+                    .seats
+                    .iter()
+                    .all(|seat| seat.actions[0].at_ms > reference),
+            "first-wave alignment requires a self-hosted plan whose actions follow the reference birth"
+        );
+    }
     std::fs::create_dir(&output).expect("create fresh output directory");
     let capture_origin = Instant::now();
     let capture_origin_utc = chrono::Utc::now().to_rfc3339();
@@ -919,16 +981,41 @@ async fn main() {
             }
         }
     }
-    let start = Instant::now();
+    let start = if let Some(reference) = first_wave_at_ms {
+        let [a, b, c, d, e, f] = live.as_mut_slice() else {
+            unreachable!()
+        };
+        let (birth_ms, ..) = tokio::join!(
+            a.first_wave(&cipher),
+            b.first_wave(&cipher),
+            c.first_wave(&cipher),
+            d.first_wave(&cipher),
+            e.first_wave(&cipher),
+            f.first_wave(&cipher)
+        );
+        capture_origin + Duration::from_millis(birth_ms) - Duration::from_millis(reference)
+    } else {
+        Instant::now()
+    };
+    let earliest = plan.seats.iter().map(|s| s.actions[0].at_ms).min().unwrap();
+    assert!(
+        first_wave_at_ms.is_none() || Instant::now() <= start + Duration::from_millis(earliest),
+        "a seat observed the first wave after the first scripted action was due"
+    );
     progress(&output, matched.match_id, "scripted_gameplay", &plan_sha256);
-    let action_origin_capture_ms = u64::try_from((start - capture_origin).as_millis()).unwrap();
+    let action_origin_capture_ms = if start >= capture_origin {
+        i64::try_from((start - capture_origin).as_millis()).unwrap()
+    } else {
+        -i64::try_from((capture_origin - start).as_millis()).unwrap()
+    };
+    let input_start = start + Duration::from_millis(input_delay_ms.unwrap_or(0));
     let mut tasks = tokio::task::JoinSet::new();
     for (index, (client, plan)) in live.into_iter().zip(&plan.seats).enumerate() {
         let actions = plan.actions.clone();
         tasks.spawn(async move {
             (
                 index,
-                stream(client, matched.match_id, start, actions, actors).await,
+                stream(client, matched.match_id, input_start, actions, actors).await,
             )
         });
     }
@@ -1045,6 +1132,8 @@ async fn main() {
         plan_sha256,
         capture_origin_utc,
         action_origin_capture_ms,
+        first_wave_at_ms,
+        input_delay_ms,
         host_replay: host.map(|(name, _)| name),
         seats,
     };

@@ -120,10 +120,11 @@ pub(crate) fn append_movement(
             .filter(|(_, target)| target.is_none_or(|id| visible.contains(&id) && view.knows(id)));
         if let Some((point, target)) = step {
             let predicts_movement = predicting_actor == Some(id);
-            let native_route = native_lane_routes
-                && actor.kind == Kind::Minion
+            let lane_minion = actor.kind == Kind::Minion
                 && halcyon_data::EntityTemplate::from_raw(actor.type_id)
                     .is_some_and(|t| t.is_aral_lane_minion() || t.is_solo_lane_minion());
+            let native_route = native_lane_routes && lane_minion;
+            let mut published_origin = false;
             let native_bot = native_solo_paths && actor.kind == Kind::Hero && actor.bot;
             let last = view.movement.active.get(&id);
             if last.is_none_or(|path| {
@@ -141,14 +142,26 @@ pub(crate) fn append_movement(
                     },
                 );
                 if !(native_route || native_bot || predicts_movement && target.is_none()) {
-                    out.push(if target.is_some() {
-                        pursue(slot, point)
+                    if let Some(origin) = lane_minion
+                        .then(|| blitz_lane_origin(world, actor, target))
+                        .flatten()
+                    {
+                        append_blitz_path(out, slot, point, wire, origin);
+                        published_origin = true;
                     } else {
-                        destination(slot, point)
-                    });
+                        out.push(if target.is_some() {
+                            pursue(slot, point)
+                        } else {
+                            destination(slot, point)
+                        });
+                    }
                 }
             }
-            if !predicts_movement && tick >= TICK_HZ && tick % TICK_HZ == u64::from(id) % TICK_HZ {
+            if !published_origin
+                && !predicts_movement
+                && tick >= TICK_HZ
+                && tick % TICK_HZ == u64::from(id) % TICK_HZ
+            {
                 let pos = actor.position();
                 out.push(Message::position(wire, pos.x, pos.y));
             }
@@ -164,6 +177,37 @@ pub(crate) fn append_movement(
             out.push(Message::position(wire, pos.x, pos.y));
         }
     }
+}
+
+pub(super) fn blitz_lane_origin(
+    world: &World,
+    actor: halcyon_sim::ActorView<'_>,
+    target: Option<u32>,
+) -> Option<Position> {
+    if world.uses_standard_blitz_basic_attack_phases()
+        && target.is_none_or(|id| {
+            world
+                .entities
+                .gameplay_index(id)
+                .is_some_and(|i| matches!(world.entities[i].kind, Kind::Hero | Kind::Minion))
+        })
+    {
+        actor.walk_origin(world.tick)
+    } else {
+        None
+    }
+}
+
+/// Standard Blitz publishes the waypoint followed by the position where the new leg starts.
+pub(super) fn append_blitz_path(
+    out: &mut Vec<Message>,
+    slot: u8,
+    point: Position,
+    wire: u16,
+    origin: Position,
+) {
+    out.push(destination(slot, point));
+    out.push(Message::position(wire, origin.x, origin.y));
 }
 
 pub(crate) fn publish_aral(room: &mut Room, origin: usize, path: &Message) {

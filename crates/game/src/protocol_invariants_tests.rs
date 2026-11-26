@@ -572,10 +572,22 @@ pub(crate) fn step_and_audit(
                         counters.hero_basic_0415 += 1;
                     }
                 } else {
-                    assert_eq!(
-                        body.selector, 0,
-                        "[{mode}] non-hero {:?} ({actor_id}) emitted selector {} != 0",
-                        actor.kind, body.selector
+                    let max_selector = if actor.kind == Kind::Minion
+                        && room.world.uses_standard_blitz_basic_attack_phases()
+                    {
+                        match EntityTemplate::from_raw(actor.type_id) {
+                            Some(EntityTemplate::TankMinion) => 2,
+                            Some(EntityTemplate::LeadMinion | EntityTemplate::RangedMinion) => 1,
+                            _ => 0,
+                        }
+                    } else {
+                        0
+                    };
+                    assert!(
+                        body.selector <= max_selector,
+                        "[{mode}] {:?} ({actor_id}) emitted invalid selector {}",
+                        actor.kind,
+                        body.selector
                     );
                     counters.npc_0415 += 1;
                 }

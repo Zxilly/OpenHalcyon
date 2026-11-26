@@ -115,6 +115,7 @@ pub enum ImpactEffect {
     ChillWinds,
     RingoAchillesShot,
     AmaelKick,
+    BaronRocketSplash,
 }
 #[derive(Clone, Copy, Debug, Serialize)]
 pub(crate) struct Stats {
@@ -1446,20 +1447,20 @@ impl Room<'_> {
         } else {
             crate::heroes::engine::KitStatBonus::default()
         };
+        let manual_hero_chase = self.uses_standard_blitz_basic_attack_phases()
+            && self.entities[i].kind == Kind::Hero
+            && !self.entities[i].bot
+            && matches!(self.entities.order(i), Command::Attack(id) if self.index(id).is_some_and(|j| self.entities[j].kind == Kind::Hero));
+        // Lead minions walk the last fraction of their approach to a lane
+        // opponent. The paired native correction and stop never exceed a
+        // movement update in the observed first wave.
+        let lead_peer_approach = contact
+            && self.entities[i].type_id == EntityTemplate::LeadMinion.as_raw()
+            && matches!(self.entities.order(i), Command::Attack(id) if self.index(id).is_some_and(|j| self.entities[j].kind == Kind::Minion));
         let move_5v5 = self.move_speed_5v5_bonus(self.entities[i].id);
-        let blitz_spawn_speed = if self.entities[i].kind == Kind::Hero && self.entities.hp(i) > 0. {
-            use crate::maps::blitz::{BLITZ_STAGE_OVERLAP_SPEED_BONUS, BLITZ_STAGE_SPEED_BONUS};
-            let actor = self.entities[i].id;
-            if self.blitz_spawn_recharge_remaining_ticks(actor) > 0 {
-                BLITZ_STAGE_OVERLAP_SPEED_BONUS
-            } else if self.blitz_spawn_speed_remaining_ticks(actor) > 0 {
-                BLITZ_STAGE_SPEED_BONUS
-            } else {
-                0.
-            }
-        } else {
-            0.
-        };
+        let actor = self.entities[i].id;
+        let blitz_spawn_speed =
+            self.blitz_spawn_stage_speed(actor) + self.blitz_travel_speed(actor);
         let extra_ms = crate::items::actives::extra_move_speed(
             &self.entities[i],
             self.entities.item_runtime(i),
@@ -1615,16 +1616,23 @@ impl Room<'_> {
             }
         };
         let pos = if contact
+            && !lead_peer_approach
             && waypoint == p
             && crate::maps::blitz::combat_cell(old_pos) == p
             && ground_ok(p)
         {
             p
         } else if (contact
+            || (manual_hero_chase && waypoint == p)
+            || (e.kind == Kind::Minion
+                && matches!(e_order, Command::MoveTo(goal) if goal == p)
+                && state.blitz.as_ref().is_some_and(|mode| {
+                    mode.variant == crate::maps::blitz::BlitzVariant::Standard
+                })
+                && crate::maps::blitz::is_standard_lane_waypoint(e.team, p))
             || (exact_player_destination
                 && e.kind == Kind::Hero
                 && waypoint == p
-                && old_pos.dist(p) <= 2. * basic_attack_collision_radius(e)
                 && state.blitz.as_ref().is_some_and(|mode| {
                     mode.variant == crate::maps::blitz::BlitzVariant::Standard
                 })))
@@ -1686,6 +1694,7 @@ impl Room<'_> {
                 .set_if_neq(Some(crate::ecs::components::WalkStep {
                     tick: state.tick,
                     route: step,
+                    origin: old_pos,
                     position: pos,
                 }));
             if e.kind == Kind::Minion {
@@ -1761,6 +1770,18 @@ impl Room<'_> {
             self.entities[idx].stats.speed += crate::maps::blitz::blitz_lane_move_bonus(level);
             let first_goal = self.aral_march_goal(idx);
             self.entities.set_order(idx, Command::MoveTo(first_goal));
+            // The birth declares a path at its origin. Integration starts on
+            // the following tick, once time has elapsed since that declaration.
+            let route = LaneStep(Some((first_goal, None)));
+            let tick = self.tick;
+            let nav = self.entities.navigation_mut(idx);
+            nav.lane_step = route;
+            nav.walked = Some(crate::ecs::components::WalkStep {
+                tick,
+                route,
+                origin: position,
+                position,
+            });
         }
         events.push(LifecycleEvent::Spawn { id }.into());
     }
@@ -1844,6 +1865,11 @@ impl Room<'_> {
                 ) {
                     continue;
                 }
+            }
+            if self.entities[i].kind == Kind::Minion
+                && self.entities.movement_step(i, self.tick).is_some()
+            {
+                continue;
             }
             self.entities.set_lane_step(i, None);
             if self.entities[i].kind == Kind::Armory {
@@ -2284,7 +2310,15 @@ impl Room<'_> {
                         && self.blitz_state().is_some_and(|blitz| {
                             blitz.variant == crate::maps::blitz::BlitzVariant::Standard
                         });
-                    let contact_goal = self.blitz_lane_contact_goal(i, j);
+                    use crate::maps::blitz::LaneContact;
+                    let contact_goal = match self.blitz_lane_contact_goal(i, j) {
+                        LaneContact::Cell(goal) => Some(goal),
+                        LaneContact::Unrestricted => None,
+                        LaneContact::Wait => {
+                            self.entities.combat_clock_mut(i).winding = None;
+                            continue;
+                        }
+                    };
                     let outside_range = e_pos.dist(t_pos)
                         - self.basic_attack_collision_allowance(e, t)
                         > e.stats.range + kit_atk.attack_range + pursuit.map_or(0., |p| p.range);
@@ -2315,6 +2349,22 @@ impl Room<'_> {
                             .movement_step(i, self.tick - 1)
                             .is_some_and(|(_, target)| target == Some(id));
                     if e_clock.winding.is_none() && !entering_catherine_hero_range {
+                        // The first in-range play follows the echoed target on
+                        // the next native update. Keep its preparation cancellable.
+                        let opening_hero_attack = self.uses_standard_blitz_basic_attack_phases()
+                            && !e.bot
+                            && t.kind == Kind::Hero
+                            && e_clock.next_attack == 0
+                            && matches!(
+                                EntityTemplate::from_raw(e.type_id),
+                                Some(
+                                    EntityTemplate::Alpha
+                                        | EntityTemplate::Gwen
+                                        | EntityTemplate::Kestrel
+                                        | EntityTemplate::Ringo
+                                        | EntityTemplate::Baron
+                                )
+                            );
                         let lane_hero_contact = contact_goal.is_some() && t.kind == Kind::Hero;
                         if e.type_id == EntityTemplate::Joule.as_raw()
                             && self.hero_kit_enabled()
@@ -2328,7 +2378,9 @@ impl Room<'_> {
                                 .entities
                                 .movement_step(i, self.tick - 1)
                                 .is_some_and(|(_, followed)| followed == Some(id));
-                        let windup = if just_settled {
+                        let windup = if opening_hero_attack {
+                            1
+                        } else if just_settled {
                             TICK_HZ / 4
                         } else if lane_hero_contact {
                             // On reacquisition, native lane units play the attack about
@@ -2594,7 +2646,8 @@ impl Room<'_> {
                     let travel = basic_attack_travel_ticks(e_pos.dist(t_pos));
                     let deferred_gwen = is_gwen && ranged;
                     let standard_blitz = self.uses_standard_blitz_basic_attack_phases();
-                    let hero_windup = if e_clock.next_attack == 0 {
+                    let opening_swing = e_clock.next_attack == 0;
+                    let hero_windup = if opening_swing {
                         TICK_HZ / 10
                     } else {
                         TICK_HZ / 5
@@ -2638,7 +2691,26 @@ impl Room<'_> {
                     });
                     let interval = self.basic_attack_interval(i, kit_atk.attack_speed);
                     {
-                        let next_attack = self.tick + interval;
+                        // First-to-second play spacing differs from subsequent
+                        // swings. The native chase-stop play for Catherine occurs
+                        // earlier in her animation than a stationary play.
+                        let recovery =
+                            if standard_blitz && opening_swing && target_kind == Kind::Hero {
+                                if entering_catherine_hero_range {
+                                    interval + 1
+                                } else if deferred_alpha
+                                    || deferred_kestrel
+                                    || deferred_gwen
+                                    || deferred_ringo
+                                {
+                                    interval.saturating_sub(1)
+                                } else {
+                                    interval
+                                }
+                            } else {
+                                interval
+                            };
+                        let next_attack = self.tick + recovery;
                         let clock = self.entities.combat_clock_mut(i);
                         clock.winding = None;
                         clock.next_attack = next_attack;
@@ -3385,7 +3457,10 @@ mod tests {
                 assert!(moved.is_none());
                 assert_eq!(releases[0] - sent, BASIC_ATTACK_WINDUP_TICKS + 1);
             }
-            assert_eq!(releases[1] - releases[0], interval);
+            assert_eq!(
+                releases[1] - releases[0],
+                interval + u64::from(moved.is_some())
+            );
             assert_eq!(damage[0] - releases[0], 4);
         }
     }
@@ -3654,14 +3729,16 @@ mod tests {
         let team = world.entities[0].team;
         assert!(world.in_spawn_stage(team, home));
         assert!(!world.in_spawn_stage(team, away));
-        world.tick = crate::maps::blitz::BLITZ_PREP_TICKS - 1;
+        for _ in 1..crate::maps::blitz::BLITZ_PREP_TICKS {
+            world.step();
+        }
         assert!(world.command(1, Command::MoveTo(aim)).is_err());
         world.step();
         let deadline = world.tick + world.blitz_spawn_speed_remaining_ticks(1);
         world.command(1, Command::MoveTo(aim)).unwrap();
         world.step();
         let boosted = world.entities.position(0).dist(home) * TICK_HZ as f32;
-        assert!((boosted - 7.5).abs() < 0.001, "{boosted}");
+        assert!((boosted - 8.49).abs() < 0.001, "{boosted}");
 
         world.entities.set_position(0, away);
         world.tick = deadline - crate::maps::blitz::BLITZ_STAGE_SPEED_DURATION_TICKS
@@ -3669,10 +3746,10 @@ mod tests {
             - 2;
         world.step();
         let last_overlapping = world.entities.position(0);
-        assert!((last_overlapping.dist(away) * TICK_HZ as f32 - 7.5).abs() < 0.001);
+        assert!((last_overlapping.dist(away) * TICK_HZ as f32 - 8.21).abs() < 0.001);
         world.step();
         assert!(
-            (world.entities.position(0).dist(last_overlapping) * TICK_HZ as f32 - 6.4).abs()
+            (world.entities.position(0).dist(last_overlapping) * TICK_HZ as f32 - 8.20).abs()
                 < 0.001
         );
 
@@ -3680,10 +3757,10 @@ mod tests {
         world.tick = deadline - 2;
         world.step();
         let moving = world.entities.position(0);
-        assert!((moving.dist(away) * TICK_HZ as f32 - 6.4).abs() < 0.001);
+        assert!((moving.dist(away) * TICK_HZ as f32 - 4.51).abs() < 0.001);
         world.step();
         let expired = world.entities.position(0).dist(moving) * TICK_HZ as f32;
-        assert!((expired - 4.).abs() < 0.001, "{expired}");
+        assert!((expired - 4.5).abs() < 0.001, "{expired}");
     }
 
     #[test]
@@ -3757,7 +3834,7 @@ mod tests {
         assert!(world.entities.combat_clock(0).winding.is_none());
         assert!(!released(world.step()));
 
-        let first_release = world.tick + 1 + BASIC_ATTACK_WINDUP_TICKS;
+        let first_release = world.tick + 2;
         let mut releases = Vec::new();
         let mut second_release = None;
         for _ in 0..(3 * TICK_HZ) {

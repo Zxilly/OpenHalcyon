@@ -169,7 +169,7 @@ impl View {
         &mut self,
         tick: u64,
         actor: ActorView<'_>,
-        contact_cell: bool,
+        blitz_origin: Option<halcyon_sim::Position>,
         visible: &impl Fn(u32) -> bool,
         out: &mut Batch,
     ) {
@@ -188,6 +188,7 @@ impl View {
             self.lane_paths.remove(&slot);
             return;
         }
+        let contact_cell = blitz_origin.is_some();
         let pursuit = followed.is_some() && !contact_cell;
         if let Some(last) = self.lane_paths.get(&slot)
             && last.actor == actor.id
@@ -206,11 +207,19 @@ impl View {
                 pursuit,
             },
         );
-        out.push(if pursuit {
-            point_move::pursue(slot, destination)
+        if let Some(origin) = blitz_origin {
+            point_move::append_blitz_path(
+                out,
+                slot,
+                destination,
+                crate::replication::messages::wire_id(actor.id),
+                origin,
+            );
+        } else if pursuit {
+            out.push(point_move::pursue(slot, destination));
         } else {
-            point_move::destination(slot, destination)
-        });
+            out.push(point_move::destination(slot, destination));
+        }
         if let Some(initial) = self.spawn_visibility.remove(&slot) {
             out.extend(initial.rows());
         }
@@ -222,15 +231,10 @@ impl View {
                 && EntityTemplate::from_raw(actor.type_id)
                     .is_some_and(|t| t.is_aral_lane_minion() || t.is_solo_lane_minion())
             {
-                let contact_cell = world.uses_standard_blitz_basic_attack_phases()
-                    && actor
-                        .lane_step()
-                        .and_then(|(_, target)| target)
-                        .and_then(|id| world.entities.gameplay_index(id))
-                        .is_some_and(|i| {
-                            matches!(world.entities[i].kind, Kind::Hero | Kind::Minion)
-                        });
-                self.append_lane_path(world.tick, actor, contact_cell, &visible, out);
+                let origin = actor
+                    .lane_step()
+                    .and_then(|(_, target)| point_move::blitz_lane_origin(world, actor, target));
+                self.append_lane_path(world.tick, actor, origin, &visible, out);
                 continue;
             }
             let tower = actor;
@@ -547,13 +551,23 @@ mod tests {
         view.append(&world, |a| a != hero, &mut out);
         assert!(out.is_empty(), "hidden pursuit target");
         let t = world.tick + 4;
-        view.append_lane_path(t, minion, false, &|_| true, &mut out);
+        view.append_lane_path(t, minion, None, &|_| true, &mut out);
         assert_eq!(out, [point_move::pursue(22, point)]);
         out.clear();
-        view.append_lane_path(t, minion, true, &|a| a != hero, &mut out);
+        view.append_lane_path(t, minion, Some(minion.position()), &|a| a != hero, &mut out);
         assert!(out.is_empty(), "contact cells still require a visible peer");
-        view.append_lane_path(t, minion, true, &|_| true, &mut out);
-        assert_eq!(out, [point_move::destination(22, point)]);
+        view.append_lane_path(t, minion, Some(minion.position()), &|_| true, &mut out);
+        assert_eq!(
+            out,
+            [
+                point_move::destination(22, point),
+                Message::position(
+                    crate::replication::messages::wire_id(id),
+                    minion.position().x,
+                    minion.position().y
+                )
+            ]
+        );
         out.clear();
         let minion_idx = world.entities.gameplay_index(id).unwrap();
         let recycled_id = id + 10000;
@@ -562,7 +576,7 @@ mod tests {
         view.append_lane_path(
             t,
             world.entities.view(minion_idx),
-            false,
+            None,
             &|_| true,
             &mut out,
         );
@@ -572,11 +586,77 @@ mod tests {
         view.append_lane_path(
             t,
             world.entities.view(minion_idx),
-            false,
+            None,
             &|_| true,
             &mut out,
         );
         assert!(out.is_empty());
+    }
+
+    #[test]
+    fn blitz_march_pairs_each_new_waypoint_with_its_origin() {
+        let mut world = World::new(1, 6);
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.use_blitz().unwrap();
+        let mut view = View::default();
+        let mut out = Batch::new();
+        let mut observer = View::default();
+        let mut actor = None;
+        let mut previous = None;
+        let mut count = 0;
+        for _ in 0..9 * halcyon_sim::TICK_HZ {
+            let before = actor.map(|i| world.entities.position(i));
+            world.step();
+            let Some(index) = actor.or_else(|| {
+                world
+                    .entities
+                    .iter()
+                    .position(|e| e.kind == Kind::Minion && e.team == 1)
+            }) else {
+                continue;
+            };
+            let id = world.entities[index].id;
+            if actor.is_none() {
+                view.declarations(&[declaration(id, 22)]);
+                observer.declarations(&[declaration(id, 22)]);
+                actor = Some(index);
+            }
+            let (destination, _) = world.entities.lane_step(index).unwrap();
+            out.clear();
+            view.append(&world, |other| other == id, &mut out);
+            let mut socket = Vec::new();
+            point_move::append_movement(
+                &world,
+                None,
+                &mut observer,
+                &std::collections::HashSet::from([id]),
+                false,
+                false,
+                &mut socket,
+            );
+            if previous == Some(destination) {
+                assert!(out.is_empty());
+                continue;
+            }
+            // The captured red birth and first turn use the same MoveTo/Position pair.
+            let origin = before.unwrap_or(Position { x: 71.28, y: 12.93 });
+            assert_eq!(
+                out,
+                [
+                    point_move::destination(22, destination),
+                    Message::position(
+                        crate::replication::messages::wire_id(id),
+                        origin.x,
+                        origin.y
+                    ),
+                ]
+            );
+            assert_eq!(socket, out);
+            previous = Some(destination);
+            count += 1;
+        }
+        assert!(count >= 2);
     }
 
     #[test]

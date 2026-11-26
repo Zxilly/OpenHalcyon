@@ -21,6 +21,9 @@ pub(crate) fn set_spawn(world: &World, body: &mut HeroSpawnBody, actor: ActorVie
     if actor.kind != Kind::Hero {
         return;
     }
+    if world.uses_standard_blitz_basic_attack_phases() {
+        body.move_speed_bonus = world.blitz_travel_speed(actor.id);
+    }
     if let Some((rage, maximum)) = world.actor_bloodrage(actor.id) {
         body.alt_energy = rage;
         body.max_alt_energy = maximum;
@@ -53,6 +56,11 @@ pub(crate) fn append(
     previously_declared: impl Fn(u32) -> bool,
 ) -> bool {
     match *event {
+        Event::Progression(ProgressionEvent::TravelSpeedChanged { id, delta }) => {
+            if previously_declared(id) {
+                out.push(AttributeChange::flat_move_speed(u32::from(wire_id(id)), delta).message());
+            }
+        }
         Event::Progression(ProgressionEvent::HealthRegenerated { id, delta }) => {
             if previously_declared(id) {
                 out.push(
@@ -206,6 +214,24 @@ mod tests {
     use halcyon_types::{MatchHost, Reservation};
     use tokio::sync::{mpsc, watch};
     use uuid::Uuid;
+
+    #[test]
+    fn standard_blitz_spawn_rebuilds_the_current_travel_speed_layer() {
+        let mut world = World::new(3, 6);
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.use_blitz().unwrap();
+        let mut spawn = HeroSpawnBody::new(0, 0, 1500, 1, 0);
+        for expected in [1. / 6., 0.5] {
+            for _ in 0..2 {
+                set_spawn(&world, &mut spawn, world.entities.view(0));
+                assert_eq!(spawn.move_speed_bonus, expected);
+            }
+            for _ in 0..2 * halcyon_sim::TICK_HZ {
+                world.step();
+            }
+        }
+    }
 
     #[test]
     fn passive_health_gain_is_one_hp_delta_for_a_previously_declared_hero() {

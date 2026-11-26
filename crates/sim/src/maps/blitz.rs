@@ -18,21 +18,21 @@ pub const BLITZ_PREP_TICKS: u64 = 15 * TICK_HZ;
 pub const BLITZ_STAGE_SPEED_PULSE_TICKS: u64 = TICK_HZ / 2;
 pub const BLITZ_STAGE_SPEED_DURATION_TICKS: u64 = 20 * TICK_HZ;
 pub const BLITZ_STAGE_RECHARGE_DURATION_TICKS: u64 = 3 * TICK_HZ / 2;
-// Flat, conservative approximation from a historical Malene run (2df0cbcd),
-// validated on Gwen's independently replayed path in e9f74687. The native
-// buff's exact coefficient is unknown.
-// Same-route Gwen and Malene holdouts estimate +2.40 and +2.45 once
-// outside the short recharge overlap. The prior +3.5 approximates their
-// independent pad-to-first-pose segments while both states are active.
-pub(crate) const BLITZ_STAGE_SPEED_BONUS: f32 = 2.4;
-pub(crate) const BLITZ_STAGE_OVERLAP_SPEED_BONUS: f32 = 3.5;
+// Native buff 254 loses four units of speed over its twenty-second duration.
+const BLITZ_STAGE_INITIAL_SPEED: f32 = 4.;
+const TRAVEL_STACK_SPEED: f32 = 1. / 6.;
+const TRAVEL_MAX_STACKS: u8 = 3;
+const TRAVEL_RECOVERY_DELAY: u64 = 5 * TICK_HZ;
 pub const BLITZ_DURATION_TICKS: u64 = 5 * 60 * TICK_HZ;
 pub const BLITZ_TARGET_POINTS: u32 = 15;
 pub const BLITZ_START_GOLD: u32 = 6000;
 pub const BLITZ_START_LEVEL: u8 = 9;
-pub const BLITZ_WAVE_START: u64 = 5 * TICK_HZ;
+// Quantize the native spawn timer to the first simulation tick after expiry.
+// The first three wave births in 24 Standard Blitz captures have median
+// world times of 5.059, 28.143 and 51.162 seconds.
+pub const BLITZ_WAVE_START: u64 = 5 * TICK_HZ + 1;
 pub const BLITZ_CAMP_START: u64 = 25 * TICK_HZ;
-pub const BLITZ_WAVE_INTERVAL: u64 = 23 * TICK_HZ;
+pub const BLITZ_WAVE_INTERVAL: u64 = 23 * TICK_HZ + 1;
 pub const BLITZ_OBJECTIVE_RESPAWN_TICKS: u64 = 35 * TICK_HZ;
 
 /// Returns the controlled lane's native birth anchor for blue or red.
@@ -60,9 +60,12 @@ const STANDARD_LANE_APPROACH: [(f32, f32); 10] = [
 const STANDARD_LANE_WAYPOINT_RADIUS: f32 = 2.;
 
 pub(crate) fn reached_standard_lane_waypoint(team: u8, position: Position, goal: Position) -> bool {
+    position.dist(goal) <= STANDARD_LANE_WAYPOINT_RADIUS && is_standard_lane_waypoint(team, goal)
+}
+
+pub(crate) fn is_standard_lane_waypoint(team: u8, goal: Position) -> bool {
     let x = if team == 0 { goal.x } else { -goal.x };
-    position.dist(goal) <= STANDARD_LANE_WAYPOINT_RADIUS
-        && STANDARD_LANE_APPROACH.contains(&(x, goal.y))
+    STANDARD_LANE_APPROACH.contains(&(x, goal.y))
 }
 
 /// Standard Blitz's mirrored approach, witnessed in six-seat MoveTo frames.
@@ -105,9 +108,16 @@ pub(crate) fn combat_cell(position: Position) -> Position {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum LaneContact {
+    Unrestricted,
+    Cell(Position),
+    Wait,
+}
+
 impl Room<'_> {
     /// Standard Blitz lane units stop on combat cells when engaging a peer or a hero.
-    pub(crate) fn blitz_lane_contact_goal(&self, source: usize, target: usize) -> Option<Position> {
+    pub(crate) fn blitz_lane_contact_goal(&self, source: usize, target: usize) -> LaneContact {
         let attacker = &self.entities[source];
         if attacker.kind != Kind::Minion
             || !matches!(self.entities[target].kind, Kind::Minion | Kind::Hero)
@@ -115,16 +125,30 @@ impl Room<'_> {
                 .blitz_state()
                 .is_some_and(|mode| mode.variant == BlitzVariant::Standard)
         {
-            return None;
+            return LaneContact::Unrestricted;
         }
         let from = self.entities.position(source);
         let here = combat_cell(from);
         let target_position = self.entities.position(target);
         let enemy = combat_cell(target_position);
-        // Measure the separation of the two occupied unit squares.
-        let gap = ((here.x - enemy.x).abs() - 1.)
+        // Lane peers occupy grid cells, while a hero can stop on a cell boundary.
+        // Rounding the hero east and north makes the holding range depend on
+        // which side of the hero the minion is approaching from.
+        let center = if self.entities[target].kind == Kind::Hero {
+            target_position
+        } else {
+            enemy
+        };
+        let half_extent = if attacker.type_id == EntityTemplate::RangedMinion.as_raw()
+            && self.entities[target].kind == Kind::Hero
+        {
+            0.5
+        } else {
+            1.
+        };
+        let gap = ((here.x - center.x).abs() - half_extent)
             .max(0.)
-            .hypot(((here.y - enemy.y).abs() - 1.).max(0.));
+            .hypot(((here.y - center.y).abs() - half_extent).max(0.));
         let clear = |cell| {
             self.layout.clear(cell, target_position)
                 && self
@@ -136,18 +160,52 @@ impl Room<'_> {
         if attacker.type_id != EntityTemplate::TankMinion.as_raw() || victim.kind == Kind::Hero {
             let range =
                 attacker.stats.range + crate::ecs::world::basic_attack_collision_radius(victim);
-            let goal = if gap < range && here != enemy {
+            let tank_chasing_hero = attacker.type_id == EntityTemplate::TankMinion.as_raw()
+                && victim.kind == Kind::Hero;
+            // A tank already trading attacks can settle back onto the cell it
+            // still occupies after an assistance order starts it moving.
+            let can_settle = !tank_chasing_hero || from == here || {
+                let ready = self.entities.combat_clock(source).next_attack;
+                ready != 0
+                    && self.tick <= ready + self.basic_attack_interval(source, 0.)
+                    && self
+                        .entities
+                        .movement_step(source, self.tick.saturating_sub(1))
+                        .is_some_and(|(_, previous)| previous.is_some_and(|id| id != victim.id))
+            };
+            let goal = if gap < range && here != enemy && can_settle {
                 here
+            } else if tank_chasing_hero {
+                // Announced melee approaches use the near side of the hero
+                // footprint and the tank's weapon reach in its approach direction.
+                let radius = crate::ecs::world::basic_attack_collision_radius(victim);
+                let swing = target_position.advance(from, attacker.stats.range);
+                combat_cell(Position {
+                    x: swing.x + (from.x - target_position.x).clamp(-radius, radius),
+                    y: swing.y + (from.y - target_position.y).clamp(-radius, radius),
+                })
             } else if victim.kind == Kind::Hero {
                 combat_cell(target_position.advance(here, range))
             } else {
-                combat_cell(target_position.advance(from, attacker.stats.range))
+                let reach = if attacker.type_id == EntityTemplate::RangedMinion.as_raw() {
+                    range
+                } else {
+                    attacker.stats.range
+                };
+                combat_cell(target_position.advance(from, reach))
             };
-            return clear(goal).then_some(goal);
+            if tank_chasing_hero {
+                return self
+                    .blitz_tank_hero_contact(source, goal, target_position, range, clear)
+                    .map_or(LaneContact::Wait, LaneContact::Cell);
+            }
+            return clear(goal)
+                .then_some(goal)
+                .map_or(LaneContact::Unrestricted, LaneContact::Cell);
         }
         let in_contact = here != enemy && gap <= attacker.stats.range;
         if here == from && in_contact && clear(here) {
-            return Some(here);
+            return LaneContact::Cell(here);
         }
         let mut occupied = [[false; 3]; 3];
         let mut here_occupied = false;
@@ -205,7 +263,60 @@ impl Room<'_> {
                 cell.dist(goal) <= 1. && (remaining < 1. || id < attacker.id)
             })
         {
-            return Some(here);
+            return LaneContact::Cell(here);
+        }
+        best.map_or(LaneContact::Unrestricted, LaneContact::Cell)
+    }
+
+    fn blitz_tank_hero_contact(
+        &self,
+        source: usize,
+        goal: Position,
+        target: Position,
+        range: f32,
+        clear: impl Fn(Position) -> bool,
+    ) -> Option<Position> {
+        let attacker = &self.entities[source];
+        let from = self.entities.position(source);
+        let mut occupied = [[false; 3]; 3];
+        for ally in self.entities.iter_views() {
+            if ally.team != attacker.team
+                || ally.id == attacker.id
+                || ally.kind != Kind::Minion
+                || ally.hp() <= 0.
+            {
+                continue;
+            }
+            let pos = ally.position();
+            if pos != combat_cell(pos) || (pos == from && ally.id > attacker.id) {
+                continue;
+            }
+            let x = pos.x - goal.x;
+            let y = pos.y - goal.y;
+            if x.abs() <= 1. && y.abs() <= 1. {
+                occupied[(x + 1.) as usize][(y + 1.) as usize] = true;
+            }
+        }
+        if !occupied[1][1] && clear(goal) {
+            return Some(goal);
+        }
+        let mut best: Option<Position> = None;
+        for (x, column) in occupied.iter().enumerate() {
+            for (y, taken) in column.iter().enumerate() {
+                let candidate = Position {
+                    x: goal.x + x as f32 - 1.,
+                    y: goal.y + y as f32 - 1.,
+                };
+                if !taken
+                    && candidate != combat_cell(target)
+                    && candidate.dist(target)
+                        <= range + crate::ecs::world::basic_attack_collision_radius(attacker)
+                    && best.is_none_or(|other| candidate.dist(from) < other.dist(from))
+                    && clear(candidate)
+                {
+                    best = Some(candidate);
+                }
+            }
         }
         best
     }
@@ -657,6 +768,8 @@ pub struct BlitzState {
     surrender_winner: Option<u8>,
     #[serde(skip_serializing_if = "no_spawn_speed_deadlines")]
     spawn_speed_until: [u64; 6],
+    travel_stacks: [u8; 6],
+    travel_ready_at: [u64; 6],
 }
 
 fn no_spawn_speed_deadlines(deadlines: &[u64; 6]) -> bool {
@@ -677,6 +790,8 @@ impl BlitzState {
             talents: [None; 6],
             surrender_winner: None,
             spawn_speed_until: [0; 6],
+            travel_stacks: [u8::from(variant == BlitzVariant::Standard); 6],
+            travel_ready_at: [0; 6],
         }
     }
 
@@ -995,6 +1110,74 @@ impl Room<'_> {
             .map_or(0, |until| until.saturating_sub(self.tick))
     }
 
+    pub fn blitz_travel_speed(&self, actor: u32) -> f32 {
+        actor
+            .checked_sub(1)
+            .and_then(|seat| self.blitz_state()?.travel_stacks.get(seat as usize))
+            .map_or(0., |stacks| f32::from(*stacks) * TRAVEL_STACK_SPEED)
+    }
+
+    pub(crate) fn blitz_spawn_stage_speed(&self, actor: u32) -> f32 {
+        BLITZ_STAGE_INITIAL_SPEED * self.blitz_spawn_speed_remaining_ticks(actor) as f32
+            / BLITZ_STAGE_SPEED_DURATION_TICKS as f32
+    }
+
+    pub(crate) fn interrupt_blitz_travel(&mut self, seat: usize, events: &mut Vec<Event>) {
+        let tick = self.tick;
+        let Some(state) = self
+            .state
+            .blitz
+            .as_mut()
+            .filter(|b| b.variant == BlitzVariant::Standard)
+        else {
+            return;
+        };
+        let Some(stacks) = state.travel_stacks.get_mut(seat) else {
+            return;
+        };
+        state.travel_ready_at[seat] = tick + TRAVEL_RECOVERY_DELAY;
+        if *stacks > 0 {
+            events.push(
+                ProgressionEvent::TravelSpeedChanged {
+                    id: self.entities[seat].id,
+                    delta: -f32::from(*stacks) * TRAVEL_STACK_SPEED,
+                }
+                .into(),
+            );
+            *stacks = 0;
+        }
+    }
+
+    fn advance_blitz_travel(&mut self, events: &mut Vec<Event>) {
+        let tick = self.tick;
+        if tick % TICK_HZ != TICK_HZ / 2 {
+            return;
+        }
+        let Some(state) = self
+            .state
+            .blitz
+            .as_mut()
+            .filter(|b| b.variant == BlitzVariant::Standard)
+        else {
+            return;
+        };
+        for (seat, stacks) in state.travel_stacks.iter_mut().enumerate() {
+            if *stacks < TRAVEL_MAX_STACKS
+                && tick >= state.travel_ready_at[seat]
+                && self.entities.hp(seat) > 0.
+            {
+                *stacks += 1;
+                events.push(
+                    ProgressionEvent::TravelSpeedChanged {
+                        id: self.entities[seat].id,
+                        delta: TRAVEL_STACK_SPEED,
+                    }
+                    .into(),
+                );
+            }
+        }
+    }
+
     pub fn blitz_spawn_recharge_remaining_ticks(&self, actor: u32) -> u64 {
         self.blitz_spawn_speed_remaining_ticks(actor)
             .saturating_sub(BLITZ_STAGE_SPEED_DURATION_TICKS - BLITZ_STAGE_RECHARGE_DURATION_TICKS)
@@ -1004,6 +1187,7 @@ impl Room<'_> {
         if !matches!(self.layout, Layout::Blitz { .. }) {
             return;
         }
+        self.advance_blitz_travel(events);
         self.advance_blitz_timer(events);
         if self.state.winner.is_some() {
             return;
@@ -1359,7 +1543,7 @@ mod tests {
     }
 
     #[test]
-    fn first_blitz_lane_pair_moves_on_birth_and_turns_together() {
+    fn first_blitz_lane_pair_declares_its_origin_then_advances_and_turns_together() {
         let mut world = blitz_world();
         world.tick = BLITZ_WAVE_START - 1;
         world.step();
@@ -1370,6 +1554,11 @@ mod tests {
             .filter_map(|(i, e)| (e.kind == Kind::Minion).then_some((i, e.team)))
             .collect();
         assert_eq!(pair.len(), 2);
+        for &(i, team) in &pair {
+            assert_eq!(world.entities.position(i), blitz_lane_spawn_position(team));
+            assert!(world.entities.movement_step(i, world.tick).is_some());
+        }
+        world.step();
         let mut turns = Vec::new();
         for _ in 0..2 * TICK_HZ {
             for &(i, team) in &pair {
@@ -1384,7 +1573,9 @@ mod tests {
                 if goal != crate::Command::MoveTo(first)
                     && !turns.iter().any(|&(actor, _)| actor == i)
                 {
-                    assert!(position.dist(first) > 1.5 && position.dist(first) <= 2.);
+                    let origin = world.entities.view(i).walk_origin(world.tick).unwrap();
+                    assert!(origin.dist(first) > 1.6 && origin.dist(first) <= 2.);
+                    assert!(world.tick.is_multiple_of(TICK_HZ / 10));
                     turns.push((i, world.tick));
                 }
             }
@@ -1392,6 +1583,104 @@ mod tests {
         }
         assert_eq!(turns.len(), 2);
         assert_eq!(turns[0].1, turns[1].1);
+    }
+
+    #[test]
+    fn tank_approaches_the_near_edge_of_a_hero_from_either_side() {
+        let mut world = blitz_world();
+        let tank = world.blitz_state().unwrap().units.rows[2];
+        for sign in [1., -1.] {
+            let hero = 0;
+            world
+                .entities
+                .set_position(hero, Position { x: -sign, y: 1. });
+            world.spawn_lane_minion(
+                1,
+                tank,
+                Position {
+                    x: sign * 1.5,
+                    y: 5.5,
+                },
+                &mut Vec::new(),
+            );
+            let source = world.entities.len() - 1;
+            assert_eq!(
+                world.blitz_lane_contact_goal(source, hero),
+                LaneContact::Cell(Position {
+                    x: sign * 0.5,
+                    y: 2.5
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn a_tank_retargeting_mid_swing_can_hold_either_side_of_a_hero() {
+        let mut world = blitz_world();
+        let hero = 0;
+        world
+            .entities
+            .set_position(hero, Position { x: 2., y: 4.5 });
+        let tank = world.blitz_state().unwrap().units.rows[2];
+        world.spawn_lane_minion(1, tank, Position { x: -0.5, y: 4.5 }, &mut Vec::new());
+        let i = world.entities.len() - 1;
+        world.entities.combat_clock_mut(i).next_attack = world.tick + 1;
+        for (from_x, stop_x) in [(-0.34, -0.5), (4.34, 4.5)] {
+            let from = Position { x: from_x, y: 4.18 };
+            world.tick = 10;
+            world.entities.set_position(i, from);
+            world.entities.navigation_mut(i).walked = Some(crate::ecs::components::WalkStep {
+                tick: world.tick - 1,
+                route: crate::ecs::components::LaneStep(Some((from, Some(world.entities[2].id)))),
+                origin: Position { x: stop_x, y: 4.5 },
+                position: from,
+            });
+            assert_eq!(
+                world.blitz_lane_contact_goal(i, hero),
+                LaneContact::Cell(Position { x: stop_x, y: 4.5 })
+            );
+        }
+    }
+
+    #[test]
+    fn blitz_tanks_wait_for_a_free_hero_contact_cell() {
+        let mut world = blitz_world();
+        let tank = world.blitz_state().unwrap().units.rows[2];
+        let hero = 0;
+        world
+            .entities
+            .set_position(hero, Position { x: -3., y: 4.5 });
+        world.spawn_lane_minion(1, tank, Position { x: 4.2, y: 4.5 }, &mut Vec::new());
+        let mover = world.entities.len() - 1;
+        let LaneContact::Cell(goal) = world.blitz_lane_contact_goal(mover, hero) else {
+            panic!("expected an open approach");
+        };
+        world.spawn_lane_minion(1, tank, goal, &mut Vec::new());
+        let blocker = world.entities.len() - 1;
+        let LaneContact::Cell(alternate) = world.blitz_lane_contact_goal(mover, hero) else {
+            panic!("expected an adjacent approach");
+        };
+        assert_ne!(alternate, goal);
+        for x in -1..=1 {
+            for y in -1..=1 {
+                if (x, y) != (0, 0) {
+                    let cell = Position {
+                        x: goal.x + x as f32,
+                        y: goal.y + y as f32,
+                    };
+                    world.spawn_lane_minion(1, tank, cell, &mut Vec::new());
+                }
+            }
+        }
+        assert_eq!(
+            world.blitz_lane_contact_goal(mover, hero),
+            LaneContact::Wait
+        );
+        world.entities.set_hp(blocker, 0.);
+        assert_eq!(
+            world.blitz_lane_contact_goal(mover, hero),
+            LaneContact::Cell(goal)
+        );
     }
 
     #[test]
@@ -1425,7 +1714,7 @@ mod tests {
         assert_eq!(scan(&mut world, 652), closer);
         assert_eq!(
             world.blitz_lane_contact_goal(red, second),
-            Some(world.entities.position(red))
+            LaneContact::Cell(world.entities.position(red))
         );
         world.entities.set_hp(first, 0.);
         assert_eq!(scan(&mut world, 653), closer);
@@ -1828,7 +2117,7 @@ mod tests {
         let mut world = blitz_world();
         let mut births = Vec::new();
         let mut first = None;
-        for _ in 0..31 * TICK_HZ {
+        for _ in 0..BLITZ_WAVE_START + BLITZ_WAVE_INTERVAL + 3 * TICK_HZ {
             for event in world.step() {
                 let Event::Lifecycle(LifecycleEvent::Spawn { id }) = event else {
                     continue;
@@ -1836,8 +2125,7 @@ mod tests {
                 let index = world.index(id).unwrap();
                 let entity = &world.entities[index];
                 if entity.kind == Kind::Minion && entity.team == 0 {
-                    births.push((world.tick / TICK_HZ, entity.type_id));
-                    assert!(world.tick.is_multiple_of(TICK_HZ));
+                    births.push((world.tick, entity.type_id));
                     first.get_or_insert((index, world.entities.position(index)));
                 }
             }
@@ -1852,14 +2140,14 @@ mod tests {
         assert_eq!(
             births,
             [
-                (5, 289),
-                (6, 289),
-                (7, 288),
-                (8, 287),
-                (28, 289),
-                (29, 289),
-                (30, 288),
-                (31, 287)
+                (5 * TICK_HZ + 1, 289),
+                (6 * TICK_HZ + 1, 289),
+                (7 * TICK_HZ + 1, 288),
+                (8 * TICK_HZ + 1, 287),
+                (28 * TICK_HZ + 2, 289),
+                (29 * TICK_HZ + 2, 289),
+                (30 * TICK_HZ + 2, 288),
+                (31 * TICK_HZ + 2, 287)
             ]
         );
 

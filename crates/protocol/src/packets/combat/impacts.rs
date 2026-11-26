@@ -215,6 +215,17 @@ fixed_packet!(AttributeChange, Opcode::ModifyActorAttribute, 15);
 pub type ActorAttributeBody = AttributeChange;
 
 impl AttributeChange {
+    pub fn flat_move_speed(actor: u32, value: f32) -> Self {
+        Self {
+            actor,
+            source: u32::MAX,
+            index: 18,
+            layer: 1,
+            set_mode: 0,
+            value,
+        }
+    }
+
     /// `StatBlock.stat[38]` index carrying per-player Blitz points (`layer = 0`).
     pub const BLITZ_POINTS_INDEX: u8 = 38;
     /// Base layer (`0`) used for [`Self::BLITZ_POINTS_INDEX`] updates.

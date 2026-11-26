@@ -59,6 +59,7 @@ pub(crate) struct ActorNavigation {
 pub(crate) struct WalkStep {
     pub tick: u64,
     pub route: LaneStep,
+    pub origin: Position,
     pub position: Position,
 }
 
@@ -66,6 +67,7 @@ impl PartialEq for WalkStep {
     fn eq(&self, other: &Self) -> bool {
         self.tick == other.tick
             && self.route == other.route
+            && pos_bit_eq(self.origin, other.origin)
             && pos_bit_eq(self.position, other.position)
     }
 }

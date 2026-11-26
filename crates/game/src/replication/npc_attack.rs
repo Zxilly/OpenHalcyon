@@ -38,7 +38,27 @@ pub(crate) fn release(
         .binary_search_by_key(&source, |e| e.id)
         .ok()?];
     let template = EntityTemplate::from_raw(actor.type_id)?;
+    let standard_blitz = world
+        .blitz_state()
+        .is_some_and(|mode| mode.variant == halcyon_sim::map_blitz::BlitzVariant::Standard);
     let selector = match (actor.kind, template.role()) {
+        (
+            Kind::Minion,
+            role @ (TemplateRole::MinionTank3v3
+            | TemplateRole::MinionRanged3v3
+            | TemplateRole::MinionLead3v3),
+        ) if standard_blitz => {
+            use halcyon_protocol::LaneBasicSwing;
+            let swings: &[_] = if role == TemplateRole::MinionTank3v3 {
+                &LaneBasicSwing::TANK
+            } else {
+                &LaneBasicSwing::RANGED
+            };
+            // Pick once from the release identity, so spectators and both teams
+            // see the same swing without consuming gameplay randomness.
+            let roll = crate::modes::fun_modes::splitmix64((u64::from(source) << 32) ^ world.tick);
+            swings[(roll % swings.len() as u64) as usize] as u8
+        }
         (Kind::Hero, TemplateRole::Hero) => {
             if template == EntityTemplate::Gwen && gwen_boomstick(source, target, frame_events) {
                 GWEN_BOOMSTICK_SELECTOR
@@ -98,7 +118,19 @@ pub(crate) fn release_position(world: &World, event: &Event) -> Option<Message> 
         .entities
         .get_view(world.entities.gameplay_index(source)?)?;
     let wire = wire_id(source);
-    if actor.kind != Kind::Hero || wire == u16::MAX {
+    let lane_release = actor.kind == Kind::Minion
+        && world
+            .blitz_state()
+            .is_some_and(|mode| mode.variant == halcyon_sim::map_blitz::BlitzVariant::Standard)
+        && matches!(
+            EntityTemplate::from_raw(actor.type_id),
+            Some(
+                EntityTemplate::LeadMinion
+                    | EntityTemplate::TankMinion
+                    | EntityTemplate::RangedMinion
+            )
+        );
+    if (actor.kind != Kind::Hero && !lane_release) || wire == u16::MAX {
         return None;
     }
     let pos = actor.position();
@@ -110,7 +142,8 @@ pub(crate) fn actors(m: &Message) -> Option<(u32, u32)> {
         return None;
     }
     let body = halcyon_protocol::PlayTargetAbilityBody::read_exact(&m.body).ok()?;
-    let valid_selector = body.selector == 0 || is_valid_hero_basic_selector(body.selector);
+    let valid_selector = body.selector <= halcyon_protocol::LaneBasicSwing::TankAlternate as u8
+        || is_valid_hero_basic_selector(body.selector);
     if !valid_selector
         || !(1500..65535).contains(&body.actor)
         || !(1500..65535).contains(&body.target)
@@ -159,7 +192,7 @@ fn catherine_pursuit_release(world: &World, message: &Message) -> Option<(u32, u
 
 /// Each admitted connection may be at a different point in scene registration.
 pub(crate) fn deliver(
-    mut out: Batch,
+    out: Batch,
     seats: &[Seat],
     world: &World,
     views: &mut [View],
@@ -221,8 +254,8 @@ pub(crate) fn deliver(
             let attack_ready =
                 seat.peers[1].is_some() || (seat.world_actor_written && seat.preamble.confirmed());
             let mut batch = Vec::with_capacity(out.len());
-            for m in &out {
-                if can_receive(m, ringo_ready, attack_ready, view, actor.id)
+            for (m, guard) in guarded_releases(&out) {
+                if can_receive(guard, ringo_ready, attack_ready, view, actor.id)
                     && ringo::track(view, m)
                 {
                     if tracked_ringo {
@@ -266,7 +299,15 @@ pub(crate) fn deliver(
     };
     let Some(second) = recipients.next() else {
         let (peer, ringo_ready, attack_ready, view, viewer) = first;
-        out.retain(|m| can_receive(m, ringo_ready, attack_ready, view, viewer));
+        let allowed = |guard: &Message| can_receive(guard, ringo_ready, attack_ready, view, viewer);
+        let out = if guarded_releases(&out).all(|(_, guard)| allowed(guard)) {
+            out
+        } else {
+            guarded_releases(&out)
+                .filter(|(_, guard)| allowed(guard))
+                .map(|(m, _)| m.clone())
+                .collect()
+        };
         if !out.is_empty() {
             peer.send(transport::Delivery::Private(out));
         }
@@ -278,22 +319,35 @@ pub(crate) fn deliver(
         [first, second].into_iter().chain(recipients)
     {
         let messages = common.messages();
-        if messages
-            .iter()
-            .all(|m| can_receive(m, ringo_ready, attack_ready, view, viewer))
+        if guarded_releases(messages)
+            .all(|(_, guard)| can_receive(guard, ringo_ready, attack_ready, view, viewer))
         {
             peer.send(transport::Delivery::Team(common.clone()));
         } else {
-            let batch: Batch = messages
-                .iter()
-                .filter(|m| can_receive(m, ringo_ready, attack_ready, view, viewer))
-                .cloned()
+            let batch: Batch = guarded_releases(messages)
+                .filter(|(_, guard)| can_receive(guard, ringo_ready, attack_ready, view, viewer))
+                .map(|(m, _)| m.clone())
                 .collect();
             if !batch.is_empty() {
                 peer.send(transport::Delivery::Private(batch));
             }
         }
     }
+}
+
+/// A correction attached to a release shares its source and target visibility.
+fn guarded_releases(messages: &[Message]) -> impl Iterator<Item = (&Message, &Message)> {
+    messages.iter().enumerate().map(|(i, message)| {
+        let guard = i.checked_sub(1).map(|j| &messages[j]).filter(|prior| {
+            message.is(crate::Opcode::MoveToCorrection)
+                && prior.is(crate::Opcode::PlayTargetAbility)
+                && prior
+                    .body
+                    .get(..4)
+                    .is_some_and(|actor| message.body.starts_with(actor))
+        });
+        (message, guard.unwrap_or(message))
+    })
 }
 
 fn can_receive(

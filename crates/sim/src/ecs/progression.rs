@@ -484,6 +484,7 @@ impl Room<'_> {
         let absorbed = (shield_before.barrier - shield_after.barrier).max(0.0)
             + (shield_before.fortified_health - shield_after.fortified_health).max(0.0);
         let presentation = Some(DamagePresentation {
+            origin,
             school,
             source_kind: self.index(src).map(|idx| self.entities[idx].kind),
             critical,
@@ -499,6 +500,12 @@ impl Room<'_> {
             crate::items::passives::on_damage_landed(self, ctx, events);
             self.detonate_alpha(i, src, events);
             return;
+        }
+        if self.entities[i].kind == Kind::Hero
+            && team != self.entities[i].team
+            && self.index(src).is_some()
+        {
+            self.interrupt_blitz_travel(i, events);
         }
         self.break_stealth(i, true);
         let t = &self.entities[i];

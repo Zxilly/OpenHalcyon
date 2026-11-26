@@ -2697,7 +2697,7 @@ impl SpellEffect {
                 let is_hero = world
                     .index(self.src)
                     .is_some_and(|si| world.entities[si].kind == Kind::Hero);
-                if is_hero {
+                if is_hero && self.basic_projectile_release_tick.is_none() {
                     world.hurt_with_critical(
                         self.src,
                         self.team,
@@ -2706,9 +2706,6 @@ impl SpellEffect {
                         self.attack_damage(school),
                         events,
                     );
-                    if matches!(school, DamageSchool::Weapon) {
-                        world.on_5v5_basic_hit(self.src, i);
-                    }
                 } else {
                     world.hurt_basic_with_critical(
                         self.src,
@@ -2718,6 +2715,9 @@ impl SpellEffect {
                         self.attack_damage(school),
                         events,
                     );
+                }
+                if is_hero && matches!(school, DamageSchool::Weapon) {
+                    world.on_5v5_basic_hit(self.src, i);
                 }
                 self.finish_baron_rocket(world, i, live_on_arrival, events);
             }

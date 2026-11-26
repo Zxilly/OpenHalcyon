@@ -986,12 +986,13 @@ impl Room {
         }
         *previous = current;
         self.next_visible[team] = HashSet::new();
-        if frame.profile.control_stream {
-            if self.world.tick.is_multiple_of(10 * halcyon_sim::TICK_HZ) {
-                out.push(messages::world_clock(self.world.tick));
-            }
-        } else if self.world.tick.is_multiple_of(20) {
+        if !frame.profile.control_stream && self.world.tick.is_multiple_of(20) {
             out.push(snapshot(&self.world, &self.players, &self.picks));
+        }
+        if (frame.profile.control_stream || self.world.uses_standard_blitz_basic_attack_phases())
+            && self.world.tick.is_multiple_of(10 * halcyon_sim::TICK_HZ)
+        {
+            out.push(messages::world_clock(self.world.tick));
         }
         out.extend(team_camps.iter().cloned());
         for (seat, decls) in per_seat_decls {

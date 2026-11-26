@@ -36,7 +36,7 @@ pub enum ItemTarget {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum DamageOrigin {
+pub enum DamageOrigin {
     BasicAttack,
     Ability,
     ItemProc,

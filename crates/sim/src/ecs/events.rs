@@ -19,6 +19,7 @@ pub enum Event {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DamagePresentation {
+    pub origin: crate::DamageOrigin,
     pub school: DamageSchool,
     pub source_kind: Option<Kind>,
     pub critical: bool,
@@ -219,6 +220,10 @@ impl RewardSource {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ProgressionEvent {
+    TravelSpeedChanged {
+        id: u32,
+        delta: f32,
+    },
     HealthRegenerated {
         id: u32,
         delta: f32,

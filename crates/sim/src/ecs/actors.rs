@@ -431,6 +431,12 @@ impl<'a> ActorView<'a> {
         self.actors.mode_score(self.index)
     }
 
+    /// Position before this tick's movement, for the origin of a newly published path.
+    pub fn walk_origin(self, tick: u64) -> Option<Position> {
+        let step = self.actors.navigation(self.index).walked?;
+        (step.tick == tick).then_some(step.origin)
+    }
+
     pub fn lane_step(self) -> Option<(Position, Option<u32>)> {
         self.actors.lane_step(self.index)
     }

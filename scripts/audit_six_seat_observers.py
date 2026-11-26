@@ -45,6 +45,8 @@ GAME_OVER = 20
 BLUE_SCORE, RED_SCORE = 0x7C9DDF52, 0xE674F03D
 UNUSED_STATS_ACTOR = 0xFFFFFFFF
 POSITION_TOLERANCE = 0.05
+# Captured Standard Blitz 03F2 unit templates and their 0415 animation slots.
+LANE_BASIC_SELECTORS = {287: (0, 1), 288: (0, 1), 289: (0, 1, 2)}
 BASIC_SELECTORS = {
     "Ringo": (8, 9, 10), "Gwen": (0, 8, 9, 10), "Alpha": (9, 10, 11),
     "Kestrel": (7, 8, 9), "Catherine": (9, 10, 11), "Baron": (8, 9, 10),
@@ -191,7 +193,7 @@ def read_up_timing(root, seat, inputs, plan):
 
 def inspect_seat(seat, frames, inputs, expected_roster, winning_wire_team, *, finish_reason, enemy_moves,
                  plan=None, plan_actors=None, observer_expectations=None, start_marker="start_match",
-                 profile="local", native_owner_requests=None):
+                 profile="local", native_owner_requests=None, standard_blitz=False):
     actor = seat["actor"]
     destination = tuple(seat["destination"])
     start = tuple(seat["start"])
@@ -362,7 +364,13 @@ def inspect_seat(seat, frames, inputs, expected_roster, winning_wire_team, *, fi
     leaked_enemy_moves = []
     unmatched_visibility_moves = []
     impacts, playbacks = [], []
-    for frame in gameplay:
+    lane_actors = {}
+    lane_plays = 0
+    for index, frame in enumerate(gameplay):
+        if standard_blitz and frame.opcode == Opcode.ENTITY_SPAWN:
+            template, _, entity = struct.unpack_from(">III", frame.body)
+            if template in LANE_BASIC_SELECTORS:
+                lane_actors[entity] = template
         if frame.opcode == Opcode.MODIFY_RESOURCE:
             entity, value, resource, mode, _, _ = frame.unpack(">IfBBBB", (12, 14))
             if entity == actor and resource == 0 and (mode or own_hp is not None):
@@ -393,6 +401,16 @@ def inspect_seat(seat, frames, inputs, expected_roster, winning_wire_team, *, fi
                     leaked_enemy_moves.append(frame.sequence)
         elif frame.opcode == Opcode.PLAY_TARGET_ABILITY:
             source, target, selector = frame.unpack(">IIB", (9, 14))
+            if source in lane_actors:
+                lane_plays += 1
+                check(selector in LANE_BASIC_SELECTORS[lane_actors[source]],
+                      f"lane attack {frame.sequence} has invalid selector {selector}")
+                correction = gameplay[index + 1] if index + 1 < len(gameplay) else None
+                paired = correction is not None and correction.opcode == Opcode.MOVE_POSITION
+                if paired:
+                    mover, x, z = correction.unpack(">Iff", (12, 14))
+                    paired = mover == source and math.isfinite(x) and math.isfinite(z)
+                check(paired, f"lane attack {frame.sequence} lacks its source position")
             if source in expected_roster and target in expected_roster:
                 playbacks.append({"sequence": frame.sequence, "capture_ms": frame.capture_ms,
                                   "source": source, "target": target, "selector": selector})
@@ -446,11 +464,9 @@ def inspect_seat(seat, frames, inputs, expected_roster, winning_wire_team, *, fi
                     if tracked is not None:
                         hits.append(tracked)
             else:
-                local_gwen = source_plan["hero"] == "Gwen"
-                hits = [row for row in same_pair if (
-                            row["presentation"] == 5 if stock else
-                            (row["type"] == WEAPON_IMPACT and row["presentation"] != 8) or (
-                                local_gwen and row["presentation"] == 5 and row["type"] == 0))
+                # All six heroes in the reference plan use the same basic impact fields.
+                hits = [row for row in same_pair
+                        if (row["presentation"], row["type"]) == (5, 0)
                         and released and row["sequence"] > released[0]["sequence"]]
             action_reports.append({"kind": kind, "source": source, "target": target,
                                    "playback_sequences": [row["sequence"] for row in released],
@@ -465,6 +481,7 @@ def inspect_seat(seat, frames, inputs, expected_roster, winning_wire_team, *, fi
         "ready_marker": start_marker, "ready_sequence": first if math.isfinite(first) else None,
         "ready_order": ready_order, "draft_only_end_sequences": [frame.sequence for frame in draft_ends],
         "move_destination_sequences": moves, "own_position_progress": closer,
+        "lane_attack_plays_checked": lane_plays,
         "visibility_projection": {"hero_masks": visibility, "hidden_enemy_move_leaks": leaked_enemy_moves,
                                   "enemy_moves_without_bound_visibility_state": unmatched_visibility_moves,
                                   "enemies_observed_hidden": sorted(hidden_covered)},
@@ -545,6 +562,7 @@ def audit(receipt_path, plan_path=None, profile="local"):
                               plan=seat_plan, plan_actors=actors,
                               observer_expectations=all_actions,
                               profile=profile, native_owner_requests=native_owner_requests,
+                              standard_blitz=receipt.get("mode") == "blitz_pvp_pure",
                               start_marker=receipt.get("start_marker", "dual_channel_ready" if "control_wire" in seat else "start_match"))
         report["wire_sha256"] = hashlib.sha256((root / seat["wire"]).read_bytes()).hexdigest()
         if timed_commands is not None:

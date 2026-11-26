@@ -67,6 +67,20 @@ pub struct GrantAbilityBody {
 }
 fixed_packet!(GrantAbilityBody, Opcode::GrantAbility, 8);
 
+/// Standard Blitz lane basic-attack animation slots in the unit's AbilitySet.
+#[derive(Debug, Clone, Copy)]
+#[repr(u8)]
+pub enum LaneBasicSwing {
+    Primary = 0,
+    Alternate = 1,
+    TankAlternate = 2,
+}
+
+impl LaneBasicSwing {
+    pub const RANGED: [Self; 2] = [Self::Primary, Self::Alternate];
+    pub const TANK: [Self; 3] = [Self::Primary, Self::Alternate, Self::TankAlternate];
+}
+
 /// 9-byte body of `0x0415` (`Opcode::PlayTargetAbility`), padded to 14 bytes when aligned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, BinRead, BinWrite)]
 #[brw(big)]
