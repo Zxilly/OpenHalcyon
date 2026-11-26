@@ -1150,6 +1150,14 @@ impl Room<'_> {
             })
     }
 
+    /// Standard Blitz uses stock Gwen's separate attack animation and muzzle release.
+    pub fn uses_deferred_gwen_projectile(&self) -> bool {
+        self.hero_kit_enabled()
+            && self
+                .blitz_state()
+                .is_some_and(|mode| mode.variant == crate::map_blitz::BlitzVariant::Standard)
+    }
+
     pub fn visible_index(&self, team: u8, idx: usize) -> bool {
         let e = &self.entities[idx];
         let pos = self.entities.position(idx);
@@ -2196,11 +2204,8 @@ impl Room<'_> {
                     } else {
                         0.
                     };
-                    let is_gwen = self.hero_kit_enabled()
-                        && e.type_id == EntityTemplate::Gwen.as_raw()
-                        && self.blitz_state().is_some_and(|blitz| {
-                            blitz.variant == crate::maps::blitz::BlitzVariant::Standard
-                        });
+                    let is_gwen = self.uses_deferred_gwen_projectile()
+                        && e.type_id == EntityTemplate::Gwen.as_raw();
                     let boomstick_delay = is_gwen.then(|| {
                         // Existing charge interval scales with bonus attack speed.
                         (1.6 * TICK_HZ as f32 / (1. + e.item_stats.attack_speed.max(0.))).ceil()
@@ -2425,6 +2430,7 @@ impl Room<'_> {
                     let npc_launch = self.npc_launch_delay(e, t);
                     let ranged = e.kind == Kind::Hero && e.stats.range >= 4.;
                     let travel = basic_attack_travel_ticks(e_pos.dist(t_pos));
+                    let deferred_gwen = is_gwen && ranged;
                     let interval = self.basic_attack_interval(i, kit_atk.attack_speed);
                     {
                         let defense_target = (e.kind == Kind::Hero
@@ -2487,6 +2493,20 @@ impl Room<'_> {
                             id,
                             damage,
                         ));
+                    } else if deferred_gwen {
+                        // Stock 0415 precedes 040D by two ticks when charged,
+                        // and by four ticks for the repeated basic.
+                        let windup = if boomstick { 2 } else { 4 };
+                        let impact = if impact_basic {
+                            SpellEffect::basic_impact
+                        } else {
+                            SpellEffect::impact
+                        };
+                        self.entities.spawn_spell(
+                            impact(self.tick + windup, source, team, id, damage, school)
+                                .with_critical(was_crit)
+                                .defer_gwen_projectile(boomstick, bonus_crystal),
+                        );
                     } else if ranged {
                         let impact = if impact_basic {
                             SpellEffect::basic_impact
@@ -2549,7 +2569,7 @@ impl Room<'_> {
                             }
                         }
                     }
-                    if bonus_crystal > 0. {
+                    if bonus_crystal > 0. && !deferred_gwen {
                         if ranged {
                             let fx = if impact_basic {
                                 SpellEffect::item_impact
@@ -2776,7 +2796,7 @@ mod tests {
             world.step();
         }
         world.entities.set_position(0, Position { x: -3., y: 4.5 });
-        world.entities.set_position(1, Position { x: 0., y: 4.5 });
+        world.entities.set_position(1, Position { x: 2., y: 4.5 });
         world.step();
         let source = world.entities[0].id;
         let target = world.entities[1].id;
@@ -2785,6 +2805,7 @@ mod tests {
             let mut releases = Vec::new();
             let mut empowered = Vec::new();
             let mut damage = Vec::new();
+            let mut launches = Vec::new();
             for _ in 0..tick_count {
                 for event in world.step() {
                     match event {
@@ -2800,6 +2821,13 @@ mod tests {
                         }) if (s, t) == (source, target) => {
                             empowered.push(world.tick);
                         }
+                        Event::Combat(CombatEvent::GwenProjectile {
+                            source: s,
+                            target: t,
+                            charged,
+                        }) if (s, t) == (source, target) => {
+                            launches.push((world.tick, charged));
+                        }
                         Event::Combat(CombatEvent::Damage {
                             source: s,
                             target: t,
@@ -2812,12 +2840,16 @@ mod tests {
                     }
                 }
             }
-            (releases, empowered, damage)
+            (releases, empowered, launches, damage)
         };
         world.command(source, Command::Attack(target)).unwrap();
-        let (releases, empowered, damage) = observe(&mut world, 3 * TICK_HZ);
+        let (releases, empowered, launches, damage) = observe(&mut world, 3 * TICK_HZ);
         assert!(releases.len() >= 3);
         assert_eq!(empowered, [releases[0]]);
+        assert_eq!(launches[0], (releases[0] + 2, true));
+        assert_eq!(launches[1], (releases[1] + 4, false));
+        assert_eq!(damage[0].0, launches[0].0 + 4);
+        assert_eq!(damage[1].0, launches[1].0 + 4);
         assert!(damage[0].0 > releases[0] && damage[0].0 < releases[1]);
         assert!(damage[1].0 > releases[1] && damage[1].0 < releases[2]);
         // Native public Blitz V5, Gwen vs. Ringo, initial level 9 and no items.
@@ -2825,12 +2857,13 @@ mod tests {
         assert!((damage[1].1 - 71.38962).abs() < 0.001);
 
         world.command(source, Command::Stop).unwrap();
-        let (released_idle, _, _) = observe(&mut world, 2 * TICK_HZ);
+        let (released_idle, _, _, _) = observe(&mut world, 2 * TICK_HZ);
         assert!(released_idle.is_empty());
         world.command(source, Command::Attack(target)).unwrap();
-        let (releases, empowered, damage) = observe(&mut world, TICK_HZ / 2);
+        let (releases, empowered, launches, damage) = observe(&mut world, TICK_HZ / 2);
         assert_eq!(empowered, releases);
         assert_eq!(releases.len(), 1);
+        assert_eq!(launches, [(releases[0] + 2, true)]);
         assert_eq!(damage.len(), 1);
         assert!((damage[0].1 - 111.67022).abs() < 0.001);
     }

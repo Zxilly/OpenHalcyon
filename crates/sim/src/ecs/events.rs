@@ -38,6 +38,12 @@ pub enum CombatEvent {
         source: u32,
         target: u32,
     },
+    /// Gwen's timed homing shot has actually left the muzzle.
+    GwenProjectile {
+        source: u32,
+        target: u32,
+        charged: bool,
+    },
     /// A native NPC projectile has launched and now owns a pending impact.
     NpcProjectile {
         id: u32,

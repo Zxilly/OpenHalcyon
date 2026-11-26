@@ -1851,6 +1851,13 @@ enum Area {
     ItemTarget(u32, DamageSchool),
     Target(u32, DamageSchool),
     NpcWindup(u32),
+    GwenWindup {
+        target: u32,
+        school: DamageSchool,
+        charged: bool,
+        basic: bool,
+        bonus_crystal: f32,
+    },
     Hellfire(u32, f32, bool),
     WinterSpire(Position, f32),
     Circle(Position, f32),
@@ -1895,6 +1902,22 @@ impl SpellEffect {
             basic_projectile_release_tick: self.basic_projectile_release_tick,
         }
     }
+    pub(crate) fn defer_gwen_projectile(mut self, charged: bool, bonus_crystal: f32) -> Self {
+        let (target, school, basic) = match self.area {
+            Area::BasicTarget(target, school) => (target, school, true),
+            Area::Target(target, school) => (target, school, false),
+            _ => unreachable!("Gwen basic needs a target area"),
+        };
+        self.area = Area::GwenWindup {
+            target,
+            school,
+            charged,
+            basic,
+            bonus_crystal,
+        };
+        self
+    }
+
     pub(crate) fn npc_windup(due: u64, src: u32, team: u8, target: u32, damage: f32) -> Self {
         Self {
             due,
@@ -2144,6 +2167,58 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
         if let Area::Kick(flight) = &mut self.area {
             return flight.advance(world, self.src, self.team, self.damage, events);
         }
+        if let Area::GwenWindup {
+            target,
+            school,
+            charged,
+            basic,
+            bonus_crystal,
+        } = self.area
+        {
+            let (Some(a), Some(b)) = (world.index(self.src), world.index(target)) else {
+                return false;
+            };
+            if world.entities.hp(a) <= 0. || world.entities.hp(b) <= 0. {
+                return false;
+            }
+            let distance = world.entities.position(a).dist(world.entities.position(b));
+            // Estimate from the stock five-unit, four-tick witness. A
+            // 6.69-unit recording is consistent with six ticks, but the exact
+            // speed is not established by the available projectile data.
+            const GWEN_PROJECTILE_SPEED: f32 = 25.;
+            let travel = (distance * TICK_HZ as f32 / GWEN_PROJECTILE_SPEED).ceil() as u64;
+            self.due = world.tick + travel.max(1);
+            self.basic_projectile_release_tick = Some(world.tick);
+            self.area = if basic {
+                Area::BasicTarget(target, school)
+            } else {
+                Area::Target(target, school)
+            };
+            if bonus_crystal > 0. {
+                let impact = if basic {
+                    Self::item_impact
+                } else {
+                    Self::impact
+                };
+                world.entities.spawn_spell(impact(
+                    self.due,
+                    self.src,
+                    self.team,
+                    target,
+                    bonus_crystal,
+                    DamageSchool::Crystal,
+                ));
+            }
+            events.push(
+                CombatEvent::GwenProjectile {
+                    source: self.src,
+                    target,
+                    charged,
+                }
+                .into(),
+            );
+            return true;
+        }
         if let Area::NpcWindup(target) = self.area {
             let (Some(a), Some(b)) = (world.index(self.src), world.index(target)) else {
                 return false;
@@ -2248,6 +2323,7 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
                 | Area::BasicTarget(..)
                 | Area::ItemTarget(..)
                 | Area::Target(..)
+                | Area::GwenWindup { .. }
                 | Area::NpcWindup(_)
                 | Area::Hellfire(..) => unreachable!(),
             };
@@ -2747,6 +2823,42 @@ mod tests {
         assert_eq!(w.entities.hp(2), 175.);
         assert_eq!(w.entities.hp(1), enemy);
     }
+    #[test]
+    fn gwen_windup_needs_live_endpoints_but_launched_damage_survives_source_death() {
+        for (dead_actor, before_launch) in [(0, true), (1, true), (0, false)] {
+            let mut world = World::new(7, 6);
+            world.use_six_human_roster().unwrap();
+            world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+            world.entities.set_position(0, Position { x: 0., y: 0. });
+            world.entities.set_position(1, Position { x: 5., y: 0. });
+            let (source, team, target) = (
+                world.entities[0].id,
+                world.entities[0].team,
+                world.entities[1].id,
+            );
+            world.entities.spawn_spell(
+                SpellEffect::basic_impact(1, source, team, target, 50., DamageSchool::Weapon)
+                    .defer_gwen_projectile(false, 0.),
+            );
+            if before_launch {
+                world.entities.mut_view(dead_actor).set_hp(0.);
+            }
+            let launched = world.step().iter().any(|event| {
+                matches!(event, Event::Combat(CombatEvent::GwenProjectile { source: s, target: t, charged: false }) if (*s,*t) == (source,target))
+            });
+            assert_eq!(launched, !before_launch);
+            if !before_launch {
+                world.entities.mut_view(dead_actor).set_hp(0.);
+            }
+            let hit = (0..4).any(|_| {
+                world.step().iter().any(|event| {
+                    matches!(event, Event::Combat(CombatEvent::Damage { source: s, target: t, .. }) if (*s,*t) == (source,target))
+                })
+            });
+            assert_eq!(hit, !before_launch);
+        }
+    }
+
     #[test]
     fn attack_projectile_survives_attacker_stop_and_is_counted_for_last_hits() {
         let mut w = duel();

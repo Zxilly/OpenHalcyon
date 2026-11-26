@@ -157,20 +157,36 @@ impl Shot {
         frame_events: &[Event],
         next_wire_id: &mut u32,
     ) -> Option<Self> {
-        let Event::Combat(CombatEvent::Attack { source, target }) = *event else {
-            return None;
+        let (source, target, deferred_charge) = match *event {
+            Event::Combat(CombatEvent::Attack { source, target }) => (source, target, None),
+            Event::Combat(CombatEvent::GwenProjectile {
+                source,
+                target,
+                charged,
+            }) => (source, target, Some(charged)),
+            _ => return None,
         };
         let (ai, a) = entity_by_id(world, source)?;
         let (_, b) = entity_by_id(world, target)?;
-        if a.kind != Kind::Hero || a.team == b.team || a.hp() <= 0. || b.hp() <= 0. {
+        if a.kind != Kind::Hero
+            || a.team == b.team
+            || deferred_charge.is_none() && (a.hp() <= 0. || b.hp() <= 0.)
+        {
             return None;
         }
         let template = EntityTemplate::from_raw(a.type_id)?;
+        if template == EntityTemplate::Gwen
+            && world.uses_deferred_gwen_projectile()
+            && deferred_charge.is_none()
+        {
+            return None;
+        }
         let proj = if template == EntityTemplate::Idris {
             (world.entity_attack_range(ai) >= 4.0 || a.item_stats.crystal >= 100.0)
                 .then_some(IDRIS_RANGED_PROJECTILE)?
         } else if template == EntityTemplate::Gwen
-            && super::npc_attack::gwen_boomstick(source, target, frame_events)
+            && deferred_charge
+                .unwrap_or_else(|| super::npc_attack::gwen_boomstick(source, target, frame_events))
         {
             GWEN_BOOMSTICK_PROJECTILE
         } else {
@@ -391,18 +407,30 @@ mod tests {
 
     #[test]
     fn gwen_boomstick_tracked_fire_matches_the_stock_pair() {
-        use halcyon_sim::HeroAbilityEvent;
-
         let data = halcyon_data::GameData::builtin();
-        let mut world = World::from_data(11, 2, data).unwrap();
+        let mut world = World::from_data(11, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.enable_builtin_hero_kits();
         world.select_hero(0, "Gwen", data).unwrap();
+        world.use_blitz().unwrap();
         let source = world.entities[0].id;
         let target = world.entities[1].id;
-        let attack = CombatEvent::Attack { source, target }.into();
-        let charge = HeroAbilityEvent::GwenBoomstick { source, target }.into();
+        let startup = CombatEvent::Attack { source, target }.into();
+        let projectile = |charged| {
+            CombatEvent::GwenProjectile {
+                source,
+                target,
+                charged,
+            }
+            .into()
+        };
         let mut next = 30_000;
-        let special = Shot::from_hero_attack(&world, &attack, true, &[charge], &mut next).unwrap();
-        let normal = Shot::from_hero_attack(&world, &attack, true, &[], &mut next).unwrap();
+        assert!(Shot::from_hero_attack(&world, &startup, true, &[], &mut next).is_none());
+        let special =
+            Shot::from_hero_attack(&world, &projectile(true), true, &[], &mut next).unwrap();
+        let normal =
+            Shot::from_hero_attack(&world, &projectile(false), true, &[], &mut next).unwrap();
         assert_eq!(
             (special.profile, special.operand, special.scalar),
             (0xa489_ef8e, 27, 0.)
