@@ -121,6 +121,8 @@ pub(crate) fn append_movement(
         let lane_minion = actor.kind == Kind::Minion
             && halcyon_data::EntityTemplate::from_raw(actor.type_id)
                 .is_some_and(|t| t.is_aral_lane_minion() || t.is_solo_lane_minion());
+        let blitz_tank = actor.type_id == halcyon_data::EntityTemplate::TankMinion.as_raw()
+            && world.uses_standard_blitz_basic_attack_phases();
         if let Some((point, target)) = step {
             let predicts_movement = predicting_actor == Some(id);
             let native_route = native_lane_routes && lane_minion;
@@ -157,16 +159,30 @@ pub(crate) fn append_movement(
                     }
                 }
             }
-            if !published_origin
-                && !predicts_movement
-                && tick >= TICK_HZ
-                && tick % TICK_HZ == u64::from(id) % TICK_HZ
+            let reached_contact = blitz_tank && target.is_some() && actor.position() == point;
+            if reached_contact
+                || !published_origin
+                    && !predicts_movement
+                    && tick >= TICK_HZ
+                    && tick % TICK_HZ == u64::from(id) % TICK_HZ
             {
                 let pos = actor.position();
                 out.push(Message::position(wire, pos.x, pos.y));
             }
-        } else if view.movement.active.remove(&id).is_some() {
+        } else if let Some(path) = view.movement.active.remove(&id) {
             let pos = actor.position();
+            if blitz_tank && path.point == pos && path.target.is_some() {
+                // Arrival was already corrected on the moving tick. A tank
+                // holding contact repeats the waypoint once before attacking.
+                if path.target == actor.attack_target()
+                    && path
+                        .target
+                        .is_some_and(|target| visible.contains(&target) && view.knows(target))
+                {
+                    out.push(destination(slot, pos));
+                }
+                continue;
+            }
             // Standard Blitz lane units finish a published leg with a position
             // correction. Their PlayTargetAbility carries the attack target.
             let blitz_lane = lane_minion && world.uses_standard_blitz_basic_attack_phases();

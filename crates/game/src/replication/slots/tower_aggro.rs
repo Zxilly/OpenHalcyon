@@ -660,20 +660,21 @@ mod tests {
     }
 
     #[test]
-    fn blitz_lane_contact_finishes_the_active_leg_with_a_position() {
+    fn blitz_tank_corrects_arrival_then_holds_its_contact_cell_once() {
         let mut world = World::new(1, 6);
         world.use_six_human_roster().unwrap();
         world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
         world.use_blitz().unwrap();
         let mut observer = View::default();
-        let mut was_moving = false;
+        let mut arrival = None;
+        let mut saw_hold = false;
         for _ in 0..40 * halcyon_sim::TICK_HZ {
             world.step();
             let Some((index, unit)) = world
                 .entities
                 .iter()
                 .enumerate()
-                .find(|(_, e)| e.kind == Kind::Minion && e.team == 1)
+                .find(|(_, e)| e.type_id == EntityTemplate::TankMinion.as_raw() && e.team == 1)
             else {
                 continue;
             };
@@ -700,18 +701,29 @@ mod tests {
                 false,
                 &mut batch,
             );
-            if was_moving && !moving && target.is_some() {
-                let pos = world.entities.position(index);
+            let pos = world.entities.position(index);
+            let hold = point_move::destination(22, pos);
+            if saw_hold {
+                assert!(!moving);
+                assert!(!batch.contains(&hold));
+                return;
+            }
+            if !moving && arrival.take().is_some_and(|prior| prior == (pos, target)) {
+                assert_eq!(batch.iter().filter(|message| **message == hold).count(), 1);
+                saw_hold = true;
+            } else if moving
+                && target.is_some()
+                && world.entities.lane_step(index) == Some((pos, target))
+            {
                 assert!(batch.contains(&Message::position(
                     crate::replication::messages::wire_id(id),
                     pos.x,
-                    pos.y,
+                    pos.y
                 )));
-                // Both minions can settle on the same tick.
-                assert!(batch.iter().all(|m| m.is(crate::Opcode::MoveToCorrection)));
-                return;
+                arrival = Some((pos, target));
+            } else {
+                arrival = None;
             }
-            was_moving = moving;
         }
         panic!("red lane minion never settled into attack range");
     }
