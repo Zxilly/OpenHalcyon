@@ -64,6 +64,18 @@ class Frame:
         return struct.unpack_from(format, self.body)
 
 
+def matches_achilles_impact(impact, play, stock):
+    if impact["presentation"] == 8:
+        if impact["type"] != WEAPON_IMPACT or impact["sequence"] <= play["sequence"]:
+            return False
+    elif stock or impact["presentation"] != 5 or impact["type"] != CRYSTAL_IMPACT:
+        return False
+    if impact["capture_ms"] is None or play["capture_ms"] is None:
+        return abs(impact["sequence"] - play["sequence"]) <= CAST_IMPACT_NEIGHBORHOOD
+    window = 350 if stock else CAST_IMPACT_TIME_NEIGHBORHOOD_MS
+    return abs(impact["capture_ms"] - play["capture_ms"]) <= window
+
+
 def capture_path(root, relative):
     path = (root / relative).resolve()
     if not path.is_relative_to(root):
@@ -375,15 +387,13 @@ def inspect_seat(seat, frames, inputs, expected_roster, winning_wire_team, *, fi
             if kind == "cast_target":
                 if (source_plan["hero"], action["selector"]) != ("Ringo", 0):
                     raise ValueError("no independent impact predicate for this fixed-plan skill")
-                hits = [row for row in same_pair if (row["presentation"] == 8 if stock else row["type"] == CRYSTAL_IMPACT) and any(
-                    abs(row["capture_ms"] - play["capture_ms"]) <= (350 if stock else CAST_IMPACT_TIME_NEIGHBORHOOD_MS)
-                    if row["capture_ms"] is not None and play["capture_ms"] is not None
-                    else abs(row["sequence"] - play["sequence"]) <= CAST_IMPACT_NEIGHBORHOOD for play in released)]
+                hits = [row for row in same_pair if any(
+                    matches_achilles_impact(row, play, stock) for play in released)]
             else:
                 local_gwen = source_plan["hero"] == "Gwen"
                 hits = [row for row in same_pair if (
                             row["presentation"] == 5 if stock else
-                            row["type"] == WEAPON_IMPACT or (
+                            (row["type"] == WEAPON_IMPACT and row["presentation"] != 8) or (
                                 local_gwen and row["presentation"] == 5 and row["type"] == 0))
                         and released and row["sequence"] > released[0]["sequence"]]
             action_reports.append({"kind": kind, "source": source, "target": target,

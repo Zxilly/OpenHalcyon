@@ -1,7 +1,20 @@
 import struct
 import unittest
 
-from audit_six_seat_observers import Frame, Opcode, inspect_seat
+from audit_six_seat_observers import Frame, Opcode, inspect_seat, matches_achilles_impact
+
+
+class AchillesImpactTests(unittest.TestCase):
+    def test_native_achilles_matches_later_word_eight_and_preserves_legacy_local(self):
+        play = {"sequence": 10, "capture_ms": 100}
+        native = {"sequence": 13, "capture_ms": 200, "presentation": 8, "type": 1}
+        self.assertTrue(matches_achilles_impact(native, play, True))
+        self.assertTrue(matches_achilles_impact(native, play, False))
+        self.assertFalse(matches_achilles_impact({**native, "presentation": 5}, play, False))
+        self.assertFalse(matches_achilles_impact({**native, "sequence": 9}, play, True))
+        legacy = {**native, "sequence": 9, "capture_ms": 100, "presentation": 5, "type": 0}
+        self.assertTrue(matches_achilles_impact(legacy, play, False))
+        self.assertFalse(matches_achilles_impact(legacy, play, True))
 
 
 ACTOR = 1500
