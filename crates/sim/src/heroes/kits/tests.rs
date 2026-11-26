@@ -163,6 +163,22 @@ fn baron_rocket_launcher_uses_distinct_primary_and_splash_weapon_ratios() {
 }
 
 #[test]
+fn standard_blitz_baron_basic_cadence_scales_without_adjusting_other_heroes() {
+    let data = GameData::builtin();
+    let mut world = World::from_data(77, 6, data).unwrap();
+    world.use_six_human_roster().unwrap();
+    world.assign_teams(&[0, 1, 1, 0, 0, 1]).unwrap();
+    world.select_hero(0, "Baron", data).unwrap();
+    world.select_hero(1, "Ringo", data).unwrap();
+    world.use_blitz().unwrap();
+    world.install_map_data(data).unwrap();
+    world.enable_builtin_hero_kits();
+    assert_eq!(world.basic_attack_interval(0, 0.), 22);
+    assert_eq!(world.basic_attack_interval(0, 0.50), 15);
+    assert_eq!(world.basic_attack_interval(1, 0.), 14);
+}
+
+#[test]
 fn standard_blitz_baron_rocket_checks_neighbors_when_live_primary_is_hit() {
     let data = GameData::builtin();
     for (enter, dead_source, dead_primary) in [

@@ -27,6 +27,7 @@ pub fn rules_digest(_data: Option<&GameData>) -> String {
 
 pub const TICK_HZ: u64 = 20;
 pub(crate) const BASIC_ATTACK_WINDUP_TICKS: u64 = 3;
+const STANDARD_BARON_BASIC_COOLDOWN_TICKS: f32 = 23.;
 
 pub(crate) fn basic_attack_travel_ticks(distance: f32) -> u64 {
     (distance * TICK_HZ as f32 / 18.0).ceil() as u64
@@ -638,6 +639,11 @@ impl Room<'_> {
         let bonus_as = (e.item_stats.attack_speed + extra_attack_speed) * eff;
         let base_interval = if haste && twirl.is_none() {
             10.0
+        } else if e.type_id == EntityTemplate::Baron.as_raw() && self.uses_baron_rocket_impact() {
+            // Stationary level-nine openings showed roughly 25 ticks from
+            // release to release. Apply the same attack-speed scaling and
+            // three-tick basic preparation used by ordinary hero attacks.
+            STANDARD_BARON_BASIC_COOLDOWN_TICKS
         } else if e.kind == Kind::Minion
             && self
                 .blitz_state()
