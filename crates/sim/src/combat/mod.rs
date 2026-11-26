@@ -1864,6 +1864,11 @@ enum Area {
     ItemTarget(u32, DamageSchool),
     Target(u32, DamageSchool),
     NpcWindup(u32),
+    LeadProjectile {
+        target: u32,
+        position: Position,
+        step: f32,
+    },
     AchillesImpact {
         target: u32,
         slow: f32,
@@ -2428,12 +2433,27 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
                 );
                 return false;
             }
-            let distance = world.entities.position(a).dist(world.entities.position(b));
-            let ticks = npc_flight_ticks(source.type_id, victim.type_id, distance);
+            let position = world.entities.position(a);
+            let distance = position.dist(world.entities.position(b));
+            let source_template = source.type_id;
+            let ticks = npc_flight_ticks(source_template, victim.type_id, distance);
             let id = world.next_id;
             world.next_id += 1;
             self.area = Area::Target(target, DamageSchool::Weapon);
             self.due = world.tick + ticks;
+            if source_template == EntityTemplate::LeadMinion.as_raw()
+                && world.uses_standard_blitz_basic_attack_phases()
+                && distance > f32::EPSILON
+            {
+                // Keep the measured stationary flight time while following a
+                // target that changes position after the muzzle event.
+                self.area = Area::LeadProjectile {
+                    target,
+                    position,
+                    step: distance / ticks as f32,
+                };
+                self.due = world.tick + 1;
+            }
             events.push(
                 CombatEvent::NpcProjectile {
                     id,
@@ -2443,6 +2463,27 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
                 .into(),
             );
             return true;
+        }
+        if let Area::LeadProjectile {
+            target,
+            position,
+            step,
+        } = self.area
+        {
+            let Some(index) = world.index(target).filter(|&i| world.entities.hp(i) > 0.) else {
+                return false;
+            };
+            let destination = world.entities.position(index);
+            if position.dist(destination) > step + 1e-5 {
+                self.area = Area::LeadProjectile {
+                    target,
+                    position: position.advance(destination, step),
+                    step,
+                };
+                self.due = world.tick + 1;
+                return true;
+            }
+            self.area = Area::Target(target, DamageSchool::Weapon);
         }
         if let Area::BasicTarget(id, school) = self.area {
             if let Some(i) = world.index(id) {
@@ -2532,6 +2573,7 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
                 | Area::CatherineSwing { .. }
                 | Area::HeroWindup { .. }
                 | Area::NpcWindup(_)
+                | Area::LeadProjectile { .. }
                 | Area::Hellfire(..) => unreachable!(),
             };
             if !hit {
@@ -2737,6 +2779,89 @@ mod tests {
                     (range, cost, (seconds * TICK_HZ as f32) as u64)
                 );
             }
+        }
+    }
+
+    #[test]
+    fn standard_blitz_lead_projectile_follows_retreat_without_a_second_launch() {
+        for (distance, target_step, kill_target, expected_hit) in [
+            (0., 0., false, Some(8)),
+            (4., 0., false, Some(16)),
+            (4.61, 0., false, Some(16)),
+            (4.61, 0.15, false, Some(21)),
+            (4.61, -0.15, false, Some(14)),
+            (4.61, 0.15, true, None),
+        ] {
+            let data = halcyon_data::GameData::builtin();
+            let mut world = World::from_data(7, 6, data).unwrap();
+            world.use_six_human_roster().unwrap();
+            world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+            world.use_blitz().unwrap();
+            world.install_map_data(data).unwrap();
+            let victim = 0;
+            let team = 1 - world.entities[victim].team;
+            let mut events = Vec::new();
+            let stats = world.blitz_state().unwrap().units.rows[1];
+            world.spawn_lane_minion(team, stats, Position { x: 0., y: 0. }, &mut events);
+            let lead = world.entities.len() - 1;
+            let source = world.entities[lead].id;
+            let target = world.entities[victim].id;
+            world.entities.set_position(lead, Position { x: 0., y: 0. });
+            world
+                .entities
+                .set_position(victim, Position { x: distance, y: 0. });
+            let projectile = world.next_id;
+            events.clear();
+            world
+                .entities
+                .spawn_spell(SpellEffect::npc_windup(6, source, team, target, 42.));
+            let mut hit_ticks = Vec::new();
+            for tick in 6..=26 {
+                world.tick = tick;
+                if tick == 7 {
+                    world.entities.set_hp(lead, 0.);
+                }
+                if tick >= 7 {
+                    world.entities.set_position(
+                        victim,
+                        Position {
+                            x: distance + (tick - 6) as f32 * target_step,
+                            y: 0.,
+                        },
+                    );
+                }
+                if kill_target && tick == 17 {
+                    world.entities.set_hp(victim, 0.);
+                }
+                if kill_target && tick == 18 {
+                    world.entities.set_hp(victim, 100.);
+                }
+                let previous = events.len();
+                world.advance_spell_family::<SpellEffect>(&mut events);
+                for event in &events[previous..] {
+                    if matches!(event, Event::Combat(CombatEvent::Damage {source: s, target: t, ..}) if (*s, *t) == (source, target))
+                    {
+                        hit_ticks.push(tick);
+                    }
+                }
+            }
+            assert_eq!(
+                hit_ticks,
+                expected_hit.into_iter().collect::<Vec<_>>(),
+                "distance={distance}, target_step={target_step}, kill_target={kill_target}"
+            );
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|event| matches!(
+                        event, Event::Combat(CombatEvent::NpcProjectile {id, source: s, target: t})
+                            if (*id, *s, *t) == (projectile, source, target)
+                    ))
+                    .count(),
+                1
+            );
+            assert_eq!(world.next_id, projectile + 1);
+            assert!(world.entities.spells::<SpellEffect>().next().is_none());
         }
     }
 
