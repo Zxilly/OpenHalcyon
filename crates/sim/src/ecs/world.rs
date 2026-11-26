@@ -2472,7 +2472,7 @@ impl Room<'_> {
                         && e.type_id == EntityTemplate::Baron.as_raw()
                         && self.uses_baron_rocket_impact()
                         && ranged)
-                        .then(|| {
+                        .then_some({
                             (e.stats.weapon + kit_atk.weapon_flat)
                                 * (1.0 + kit_atk.weapon_pct)
                                 * 0.9
