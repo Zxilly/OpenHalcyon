@@ -558,6 +558,12 @@ impl Room<'_> {
                 hash.update(until.to_be_bytes());
                 hash.update(victim.to_be_bytes());
             }
+            if let Some(target) = clock
+                .baron_followup_target
+                .filter(|_| self.tick <= clock.next_attack + BASIC_ATTACK_WINDUP_TICKS)
+            {
+                hash.update(target.to_be_bytes());
+            }
             if let Some(until) = clock.visibility_grace.filter(|&until| self.tick < until) {
                 hash.update(until.to_be_bytes());
             }
@@ -2479,15 +2485,13 @@ impl Room<'_> {
                                 * 0.9
                         });
                     let baron_windup = baron_splash.map(|_| {
-                        let previous_ready = self.entities.combat_clock(i).next_attack;
+                        let clock = self.entities.combat_clock(i);
+                        let previous_ready = clock.next_attack;
                         // Stock openings mostly show 0.30s to the first rocket,
                         // with one 0.20s held-out observation; consecutive shots
                         // against the same target cluster near 0.40s. These are
                         // phase estimates, separate from the attack interval.
-                        let same_target = self
-                            .entities
-                            .hero_kit(i)
-                            .is_some_and(|kit| kit.lock_target_id == id);
+                        let same_target = clock.baron_followup_target == Some(id);
                         if previous_ready != 0
                             && same_target
                             && self.tick <= previous_ready + BASIC_ATTACK_WINDUP_TICKS
@@ -2503,6 +2507,9 @@ impl Room<'_> {
                         let clock = self.entities.combat_clock_mut(i);
                         clock.winding = None;
                         clock.next_attack = next_attack;
+                        if baron_windup.is_some() {
+                            clock.baron_followup_target = Some(id);
+                        }
                     }
                     if consume_minions_foot && let Some(rt) = self.entities.item_runtime_mut(i) {
                         rt.minions_foot_ready = false;
