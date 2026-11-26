@@ -567,7 +567,7 @@ impl Room<'_> {
                 hash.update(target.to_be_bytes());
             }
             if e.type_id == EntityTemplate::Catherine.as_raw()
-                && self.uses_deferred_ringo_projectile()
+                && self.uses_standard_blitz_basic_attack_phases()
                 && let Some((_, Some(target))) = self.entities.movement_step(i, self.tick)
             {
                 hash.update(target.to_be_bytes());
