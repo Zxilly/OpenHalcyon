@@ -223,16 +223,15 @@ impl Room<'_> {
         }
         let from = self.entities.position(source);
         let here = combat_cell(from);
-        let opening_phase = self
+        let opening_sample = self
             .entities
             .combat_clock(source)
             .opening_tank_phase
-            .filter(|_| {
-                self.entities[target].type_id == EntityTemplate::TankMinion.as_raw()
-                    && self.entities.order(target) == crate::Command::Attack(attacker.id)
-            });
+            .filter(|_| self.entities[target].type_id == EntityTemplate::TankMinion.as_raw());
+        let opening_duel = opening_sample.is_some()
+            && self.entities.order(target) == crate::Command::Attack(attacker.id);
         let contact_position = |actor: crate::ActorView<'_>| {
-            opening_phase
+            opening_sample
                 .and_then(|_| actor.walk_origin(self.tick))
                 .unwrap_or_else(|| actor.position())
         };
@@ -319,7 +318,7 @@ impl Room<'_> {
             .map(|started| self.tick - started);
         let new_approach = approach_age == Some(0);
         // Between native movement samples the previous approach continues.
-        if (opening_phase.is_some_and(|phase| self.tick % LANE_MOVEMENT_TICKS != phase)
+        if (opening_sample.is_some_and(|phase| self.tick % LANE_MOVEMENT_TICKS != phase)
             || approach_age.is_some_and(|age| age > 0 && age < LANE_MOVEMENT_TICKS))
             && let Some(walk) = self.entities.navigation(source).walked
             && walk.tick + 1 == self.tick
@@ -340,7 +339,8 @@ impl Room<'_> {
             if i == source || view.hp() <= 0. {
                 continue;
             }
-            let cell = combat_cell(contact_position(view));
+            let position = contact_position(view);
+            let cell = combat_cell(position);
             here_occupied |= cell == here;
             if i != target
                 && view.entity().team != attacker.team
@@ -355,12 +355,20 @@ impl Room<'_> {
             }
             let x = cell.x - enemy.x;
             let y = cell.y - enemy.y;
-            if x.abs() <= 1. && y.abs() <= 1. {
+            // Opening tanks can approach the same cell until the front tank stops in it.
+            let ally_still_closing = opening_sample.is_some()
+                && view.team == attacker.team
+                && view.type_id == EntityTemplate::TankMinion.as_raw()
+                && view.order() == crate::Command::Attack(victim.id)
+                && position != cell
+                && (view.walk_origin(self.tick).is_some()
+                    || view.walk_origin(self.tick.saturating_sub(1)).is_some());
+            if !ally_still_closing && x.abs() <= 1. && y.abs() <= 1. {
                 occupied[(x + 1.) as usize][(y + 1.) as usize] = true;
             }
         }
         // All 48 opening tanks in the six-seat captures settle inside their current cell.
-        if (opening_phase.is_some() || approach_age == Some(LANE_MOVEMENT_TICKS))
+        if (opening_duel || approach_age == Some(LANE_MOVEMENT_TICKS))
             && in_contact
             && !here_occupied
             && clear(here)
@@ -421,7 +429,7 @@ impl Room<'_> {
                 .combat_clock(source)
                 .opening_tank_phase
                 .is_some()
-            && opening_phase.is_none()
+            && !opening_duel
             && from.dist(here) > crate::ecs::world::basic_attack_collision_radius(attacker)
             && let Some(walk) = self.entities.navigation(source).walked
             && walk.tick + 1 == self.tick
@@ -2102,6 +2110,48 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn opening_tanks_share_an_approach_until_the_front_tank_settles() {
+        use crate::ecs::components::{LaneStep, WalkStep};
+        let mut world = blitz_world();
+        let tank = world.blitz_state().unwrap().units.rows[2];
+        let rear = world.entities.len();
+        let front = rear + 1;
+        let enemy = rear + 2;
+        let pos = |x, y| Position { x, y };
+        let middle = pos(0.5, 4.5);
+        let approaching = pos(0.806, 4.558);
+        for (team, p) in [
+            (1, pos(4.468, 4.644)),
+            (1, approaching),
+            (0, pos(-0.894, 4.563)),
+        ] {
+            world.spawn_lane_minion(team, tank, p, &mut Vec::new());
+        }
+        world.tick = 500;
+        let target = world.entities[enemy].id;
+        for i in [rear, front] {
+            world.entities.set_order(i, crate::Command::Attack(target));
+            world.entities.combat_clock_mut(i).opening_tank_phase = Some(0);
+        }
+        world.entities.navigation_mut(front).walked = Some(WalkStep {
+            tick: world.tick - 1,
+            origin: pos(0.986, 4.567),
+            position: approaching,
+            route: LaneStep(Some((middle, Some(target)))),
+        });
+        assert_eq!(
+            world.blitz_lane_contact_goal(rear, enemy),
+            LaneContact::Cell(middle)
+        );
+        world.tick += LANE_MOVEMENT_TICKS;
+        world.entities.set_position(front, middle);
+        assert_eq!(
+            world.blitz_lane_contact_goal(rear, enemy),
+            LaneContact::Cell(pos(0.5, 5.5))
+        );
     }
 
     #[test]
