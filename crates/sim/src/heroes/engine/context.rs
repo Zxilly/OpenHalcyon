@@ -1235,6 +1235,15 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         radius: f32,
         heroes_only: bool,
     ) -> Vec<usize> {
+        self.enemies_in_range_of(center, heroes_only, |_| radius)
+    }
+
+    pub(crate) fn enemies_in_range_of(
+        &self,
+        center: Position,
+        heroes_only: bool,
+        reach: impl Fn(&crate::Entity) -> f32,
+    ) -> Vec<usize> {
         let team = self.caster_team();
         self.room
             .entities
@@ -1249,8 +1258,8 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                 (e.team != team
                     && self.room.entities.hp(j) > 0.0
                     && valid_kind
-                    && self.room.entities.position(j).dist(center) <= radius)
-                    .then_some(j)
+                    && self.room.entities.position(j).dist(center) <= reach(e))
+                .then_some(j)
             })
             .collect()
     }

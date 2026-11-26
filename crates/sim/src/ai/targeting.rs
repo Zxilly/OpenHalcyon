@@ -34,24 +34,12 @@ impl Room<'_> {
             && self
                 .blitz_state()
                 .is_some_and(|mode| mode.variant == crate::maps::blitz::BlitzVariant::Standard);
-        let nearby_damage = if blitz_lane {
-            self.entities
-                .iter_views()
-                .enumerate()
-                .filter_map(|(victim, view)| {
-                    let ally = view.entity();
-                    if ally.kind != Kind::Hero || ally.team != e.team || view.hp() <= 0. {
-                        return None;
-                    }
-                    let (tick, until, attacker) =
-                        self.entities.combat_clock(victim).last_hero_damage?;
-                    let distance = e_pos.dist(view.position());
-                    (self.tick < until && distance <= sensor).then_some((attacker, tick, distance))
-                })
-                .collect::<Vec<_>>()
-        } else {
-            Vec::new()
-        };
+        let assisted_attacker = self
+            .entities
+            .combat_clock(caster)
+            .lane_assist
+            .filter(|&(_, until, _)| blitz_lane && self.tick < until)
+            .map(|(_, _, source)| source);
         let mut candidate = None;
         let mut best = None;
         // The final stable actor ID in the rank resolves equal-distance targets.
@@ -60,7 +48,12 @@ impl Room<'_> {
                 return;
             }
             let d = e_pos.dist(t_tf.position);
-            if d > sensor
+            let sensor_edge = if assisted_attacker == Some(t.id) {
+                crate::ecs::world::basic_attack_collision_radius(t)
+            } else {
+                0.
+            };
+            if d > sensor + sensor_edge
                 || !self.layout.clear(e_pos, t_tf.position)
                 || self.solo_structure_protected(t)
             {
@@ -78,8 +71,6 @@ impl Room<'_> {
             if predicted <= 0. {
                 return;
             }
-            let mut priority_distance = d;
-            let mut damage_recency = std::cmp::Reverse(0);
             let priority = match t.kind {
                 Kind::Minion if e.kind == Kind::Hero && predicted <= e.stats.weapon => {
                     Priority::Preferred
@@ -87,21 +78,7 @@ impl Room<'_> {
                 Kind::Minion if e.kind == Kind::Tower => Priority::Preferred,
                 Kind::Tower | Kind::Crystal if e.kind == Kind::Minion => Priority::Preferred,
                 Kind::Minion if blitz_lane => Priority::LaneMinion,
-                Kind::Hero if blitz_lane => {
-                    // React to a nearby ally losing HP, after a released attack lands.
-                    let nearby_ally = nearby_damage
-                        .iter()
-                        .filter(|(attacker, _, _)| *attacker == t.id)
-                        .map(|&(_, tick, distance)| (tick, distance))
-                        .max_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.total_cmp(&a.1)));
-                    if let Some((tick, distance)) = nearby_ally {
-                        damage_recency = std::cmp::Reverse(tick);
-                        priority_distance = distance;
-                        Priority::AlliedHeroAttacker
-                    } else {
-                        Priority::Hero
-                    }
-                }
+                Kind::Hero if assisted_attacker == Some(t.id) => Priority::AlliedHeroAttacker,
                 Kind::Hero => Priority::Hero,
                 Kind::Minion => Priority::Minion,
                 Kind::Tower | Kind::Armory => Priority::Structure,
@@ -118,8 +95,7 @@ impl Room<'_> {
             };
             let rank = (
                 priority,
-                damage_recency,
-                priority_distance - stick,
+                d - stick,
                 tank_peer && e_order != Command::Attack(t.id),
                 t.id,
             );
@@ -517,7 +493,7 @@ mod tests {
                 matches!(event, crate::Event::Combat(crate::CombatEvent::Damage { source, target, .. }) if (*source,*target) == (attacker,own))
             }) {
                 assert_eq!(world.choose_target(mine), Some(1));
-                let expires = world.entities.combat_clock(0).last_hero_damage.unwrap().1;
+                let expires = world.entities.combat_clock(mine).lane_assist.unwrap().1;
                 let second = world.entities[3].id;
                 world.entities.set_position(3, Position { x: 4., y: 4.5 });
                 world.step();
@@ -541,10 +517,10 @@ mod tests {
                     &mut Vec::new(),
                 );
                 assert_eq!(world.choose_target(mine), Some(3));
-                let expires = expires.max(world.entities.combat_clock(0).last_hero_damage.unwrap().1);
-                while world.tick < expires {
-                    world.step();
-                }
+                let expires = expires.max(world.entities.combat_clock(mine).lane_assist.unwrap().1);
+                // Keep actors fixed while advancing the assistance clock so
+                // normal lane movement cannot replace the reference peer.
+                world.tick = expires;
                 assert_eq!(world.choose_target(mine), Some(enemy));
                 return;
             }

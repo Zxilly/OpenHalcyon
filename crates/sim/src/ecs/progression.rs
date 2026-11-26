@@ -488,6 +488,7 @@ impl Room<'_> {
             source_kind: self.index(src).map(|idx| self.entities[idx].kind),
             critical,
             basic_projectile_release_tick,
+            unclamped_hp_damage: remaining,
             absorbed,
             shield_before,
             shield_after,
@@ -575,9 +576,31 @@ impl Room<'_> {
                 // Keep the prior assistance lifetime of one attack cycle,
                 // anchored on actual HP damage rather than projectile release.
                 let until = tick
+                    + crate::ecs::world::BASIC_ATTACK_WINDUP_TICKS
                     + self
                         .basic_attack_interval(src_idx, self.kit_bonus_stats(src_idx).attack_speed);
-                self.entities.combat_clock_mut(i).last_hero_damage = Some((tick, until, src));
+                let victim_pos = self.entities.position(i);
+                let attacker_pos = self.entities.position(src_idx);
+                let attacker_radius =
+                    crate::ecs::world::basic_attack_collision_radius(&self.entities[src_idx]);
+                let attacker_visible = self.visible_index(victim_team, src_idx);
+                for minion in 0..self.entities.len() {
+                    let actor = &self.entities[minion];
+                    if actor.kind == Kind::Minion
+                        && actor.team == victim_team
+                        && self.entities.hp(minion) > 0.
+                        && self.entities.position(minion).dist(victim_pos) <= actor.stats.sight()
+                        && attacker_visible
+                        && self.entities.position(minion).dist(attacker_pos)
+                            <= actor.stats.sight() + attacker_radius
+                    {
+                        self.entities.combat_clock_mut(minion).lane_assist =
+                            Some((tick, until, src));
+                        if self.choose_target(minion) == Some(src_idx) {
+                            let _ = self.order(minion, crate::Command::Attack(src));
+                        }
+                    }
+                }
             }
         }
         if let Some(respawn) = armory_respawn {
@@ -650,7 +673,16 @@ impl Room<'_> {
                     .stats
                     .physiology
                     .map_or((0, 0.), |p| (p.gold_bounty as u32, p.xp_bounty)),
-                Kind::Hero => (250 + if self.state.first_blood { 0 } else { 125 }, 90.),
+                Kind::Hero => {
+                    // Standard Blitz captures grant passive XP and lane bounties,
+                    // but no bonus XP to the killer or nearby heroes on a hero death.
+                    let xp = if self.uses_standard_blitz_basic_attack_phases() {
+                        0.
+                    } else {
+                        90.
+                    };
+                    (250 + if self.state.first_blood { 0 } else { 125 }, xp)
+                }
                 Kind::Tower => (300, 60.),
                 Kind::Crystal | Kind::Armory => (0, 0.),
                 Kind::Minion => {
@@ -861,7 +893,20 @@ impl Room<'_> {
             allies[count] = j;
             count += 1;
         }
-        if count > 0 {
+        if kind == Kind::Minion
+            && self.uses_standard_blitz_basic_attack_phases()
+            && EntityTemplate::from_raw(self.entities[i].type_id)
+                .is_some_and(EntityTemplate::is_aral_lane_minion)
+            && let Some(unit) = self.entities[i].stats.physiology
+        {
+            // Six-seat Standard Blitz captures award 10.5 (tank/ranged) or
+            // 21 (lead) XP to every teammate, including dead and distant seats.
+            for seat in 0..self.entities.len().min(6) {
+                if self.entities[seat].kind == Kind::Hero && self.entities[seat].team == team {
+                    self.award_xp(seat, 1.75 * unit.xp_bounty, events);
+                }
+            }
+        } else if count > 0 {
             let shares = if count == 1 {
                 xp
             } else {

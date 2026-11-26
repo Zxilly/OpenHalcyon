@@ -134,6 +134,7 @@ struct Damage {
     school: DamageSchool,
     critical: bool,
     absorbed: f32,
+    unclamped_hp_damage: f32,
     basic_projectile_release_tick: Option<u64>,
     hp_before_impact: f32,
 }
@@ -232,6 +233,7 @@ impl<'a> Audit<'a> {
                     school: p.school,
                     critical: p.critical,
                     absorbed: p.absorbed,
+                    unclamped_hp_damage: p.unclamped_hp_damage,
                     basic_projectile_release_tick: p.basic_projectile_release_tick,
                     hp_before_impact: hp + amount,
                 }),
@@ -350,6 +352,7 @@ fn actors_for_event(event: &Event) -> Option<(u32, u32)> {
         Event::Combat(
             CombatEvent::Attack { source, target, .. }
             | CombatEvent::GwenProjectile { source, target, .. }
+            | CombatEvent::KestrelProjectile { source, target, .. }
             | CombatEvent::RingoProjectile { source, target, .. }
             | CombatEvent::BaronProjectile { source, target, .. }
             | CombatEvent::NpcProjectile { source, target, .. }

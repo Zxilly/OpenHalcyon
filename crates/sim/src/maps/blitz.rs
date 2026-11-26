@@ -106,12 +106,11 @@ pub(crate) fn combat_cell(position: Position) -> Position {
 }
 
 impl Room<'_> {
-    /// Standard Blitz tanks approach lane peers at an unoccupied cell beside
-    /// their target. The march waypoints outside combat remain continuous.
-    pub(crate) fn blitz_tank_contact_goal(&self, source: usize, target: usize) -> Option<Position> {
+    /// Standard Blitz lane units stop on combat cells when engaging a peer or a hero.
+    pub(crate) fn blitz_lane_contact_goal(&self, source: usize, target: usize) -> Option<Position> {
         let attacker = &self.entities[source];
-        if attacker.type_id != EntityTemplate::TankMinion.as_raw()
-            || self.entities[target].kind != Kind::Minion
+        if attacker.kind != Kind::Minion
+            || !matches!(self.entities[target].kind, Kind::Minion | Kind::Hero)
             || !self
                 .blitz_state()
                 .is_some_and(|mode| mode.variant == BlitzVariant::Standard)
@@ -120,14 +119,12 @@ impl Room<'_> {
         }
         let from = self.entities.position(source);
         let here = combat_cell(from);
-        let enemy = combat_cell(self.entities.position(target));
-        // Measure separation between the two occupied unit squares. A tank
-        // already stopped at a legal contact need not circle to a new cell.
+        let target_position = self.entities.position(target);
+        let enemy = combat_cell(target_position);
+        // Measure the separation of the two occupied unit squares.
         let gap = ((here.x - enemy.x).abs() - 1.)
             .max(0.)
             .hypot(((here.y - enemy.y).abs() - 1.).max(0.));
-        let in_contact = here != enemy && gap <= attacker.stats.range;
-        let target_position = self.entities.position(target);
         let clear = |cell| {
             self.layout.clear(cell, target_position)
                 && self
@@ -135,6 +132,20 @@ impl Room<'_> {
                     .as_ref()
                     .is_none_or(|map| map.ground_segment(cell, target_position))
         };
+        let victim = &self.entities[target];
+        if attacker.type_id != EntityTemplate::TankMinion.as_raw() || victim.kind == Kind::Hero {
+            let range =
+                attacker.stats.range + crate::ecs::world::basic_attack_collision_radius(victim);
+            let goal = if gap < range && here != enemy {
+                here
+            } else if victim.kind == Kind::Hero {
+                combat_cell(target_position.advance(here, range))
+            } else {
+                combat_cell(target_position.advance(from, attacker.stats.range))
+            };
+            return clear(goal).then_some(goal);
+        }
+        let in_contact = here != enemy && gap <= attacker.stats.range;
         if here == from && in_contact && clear(here) {
             return Some(here);
         }
@@ -1413,7 +1424,7 @@ mod tests {
         assert_eq!(scan(&mut world, 626), original);
         assert_eq!(scan(&mut world, 652), closer);
         assert_eq!(
-            world.blitz_tank_contact_goal(red, second),
+            world.blitz_lane_contact_goal(red, second),
             Some(world.entities.position(red))
         );
         world.entities.set_hp(first, 0.);
@@ -1570,6 +1581,28 @@ mod tests {
         revamp.native_passive_income(&mut events);
         assert_eq!(revamp.entities.gold(0), BLITZ_START_GOLD + 10);
         assert_eq!(revamp.entities.xp(0), 1.5);
+    }
+
+    #[test]
+    fn standard_blitz_lane_xp_reaches_distant_and_dead_teammates_without_hero_kill_xp() {
+        let mut world = blitz_world();
+        world.entities.set_hp(2, 0.);
+        let mut events = Vec::new();
+        world.entities.set_hp(1, 1.);
+        world.hurt(1, 0, 1, 50., DamageSchool::True, &mut events);
+        assert_eq!(world.entities.xp(0), 0.);
+        for (row, xp) in [(2, 10.5), (1, 31.5)] {
+            let unit = world.blitz_state().unwrap().units.rows[row];
+            world.spawn_lane_minion(1, unit, Position { x: 2., y: 4.5 }, &mut events);
+            let index = world.entities.len() - 1;
+            world.entities.set_hp(index, 1.);
+            world.hurt(1, 0, index, 50., DamageSchool::True, &mut events);
+            for i in [0, 2, 4] {
+                assert_eq!(world.entities.xp(i), xp);
+            }
+            assert_eq!(world.entities.xp(3), 0.);
+            assert_eq!(world.entities.hp(2), 0.);
+        }
     }
 
     #[test]

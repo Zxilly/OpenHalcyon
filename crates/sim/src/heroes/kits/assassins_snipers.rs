@@ -189,7 +189,18 @@ pub(crate) fn baron_rocket_splash(
     splash: f32,
 ) {
     let tpos = ctx.room.entities.position(target_idx);
-    for j in ctx.enemies_in_radius(tpos, 2.2, false) {
+    let standard_blitz = ctx.room.uses_standard_blitz_basic_attack_phases();
+    let enemies = ctx.enemies_in_range_of(tpos, false, |enemy| {
+        const SPLASH_RADIUS: f32 = 2.2;
+        if standard_blitz && enemy.kind == Kind::Minion {
+            // The native first rocket hits a tank centered 2.50 units from
+            // Catherine and misses the adjacent tank centered 3.50 units away.
+            SPLASH_RADIUS + crate::ecs::world::basic_attack_collision_radius(enemy)
+        } else {
+            SPLASH_RADIUS
+        }
+    });
+    for j in enemies {
         if j != target_idx {
             let m = if ctx.room.entities[j].kind == Kind::Hero {
                 1.0

@@ -23,6 +23,8 @@ pub struct DamagePresentation {
     pub source_kind: Option<Kind>,
     pub critical: bool,
     pub basic_projectile_release_tick: Option<u64>,
+    /// Damage after mitigation and shields, before clipping to remaining HP.
+    pub unclamped_hp_damage: f32,
     pub absorbed: f32,
     pub shield_before: ActorShieldState,
     pub shield_after: ActorShieldState,
@@ -84,6 +86,15 @@ pub enum CombatEvent {
     },
     /// Ringo's ordinary shot has left the muzzle.
     RingoProjectile {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        projectile: Option<ProjectileId>,
+        source: u32,
+        target: u32,
+        #[serde(skip)]
+        release_tick: u64,
+    },
+    /// Kestrel's ordinary shot has left the muzzle.
+    KestrelProjectile {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         projectile: Option<ProjectileId>,
         source: u32,

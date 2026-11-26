@@ -556,13 +556,12 @@ impl Room<'_> {
                 ),
             )
             .expect("finite simulation entity");
-            if let Some((tick, until, victim)) = clock
-                .last_hero_damage
-                .filter(|&(_, until, _)| self.tick < until)
+            if let Some((tick, until, attacker)) =
+                clock.lane_assist.filter(|&(_, until, _)| self.tick < until)
             {
                 hash.update(tick.to_be_bytes());
                 hash.update(until.to_be_bytes());
-                hash.update(victim.to_be_bytes());
+                hash.update(attacker.to_be_bytes());
             }
             if let Some(target) = clock
                 .baron_followup_target
@@ -988,6 +987,15 @@ impl Room<'_> {
             return 0.;
         }
         let target_radius = basic_attack_collision_radius(target);
+        if attacker.stats.range < 4.
+            && target.kind == Kind::Hero
+            && self.uses_standard_blitz_basic_attack_phases()
+        {
+            // The native stop sample can be one 100 ms movement interval
+            // outside the center-to-hitbox threshold.
+            const NATIVE_MOVEMENT_SAMPLE_SECONDS: f32 = 0.1;
+            return target_radius + attacker.stats.speed * NATIVE_MOVEMENT_SAMPLE_SECONDS;
+        }
         // A melee hero reaches the edge of a neutral camp target from its own
         // collision edge, as witnessed in two native Standard Blitz recordings.
         if attacker.stats.range < 4.
@@ -1612,7 +1620,16 @@ impl Room<'_> {
             && ground_ok(p)
         {
             p
-        } else if contact && ground_ok(old_pos.advance(waypoint, step_dist)) {
+        } else if (contact
+            || (exact_player_destination
+                && e.kind == Kind::Hero
+                && waypoint == p
+                && old_pos.dist(p) <= 2. * basic_attack_collision_radius(e)
+                && state.blitz.as_ref().is_some_and(|mode| {
+                    mode.variant == crate::maps::blitz::BlitzVariant::Standard
+                })))
+            && ground_ok(old_pos.advance(waypoint, step_dist))
+        {
             old_pos.advance(waypoint, step_dist)
         } else if steering_active {
             let candidate = steering.steer(
@@ -2267,7 +2284,7 @@ impl Room<'_> {
                         && self.blitz_state().is_some_and(|blitz| {
                             blitz.variant == crate::maps::blitz::BlitzVariant::Standard
                         });
-                    let contact_goal = self.blitz_tank_contact_goal(i, j);
+                    let contact_goal = self.blitz_lane_contact_goal(i, j);
                     let outside_range = e_pos.dist(t_pos)
                         - self.basic_attack_collision_allowance(e, t)
                         > e.stats.range + kit_atk.attack_range + pursuit.map_or(0., |p| p.range);
@@ -2298,6 +2315,7 @@ impl Room<'_> {
                             .movement_step(i, self.tick - 1)
                             .is_some_and(|(_, target)| target == Some(id));
                     if e_clock.winding.is_none() && !entering_catherine_hero_range {
+                        let lane_hero_contact = contact_goal.is_some() && t.kind == Kind::Hero;
                         if e.type_id == EntityTemplate::Joule.as_raw()
                             && self.hero_kit_enabled()
                             && t_pos != e_pos
@@ -2305,8 +2323,21 @@ impl Room<'_> {
                             self.entities.status_mut(i).motion_heading =
                                 Some((t_pos.y - e_pos.y).atan2(t_pos.x - e_pos.x));
                         }
-                        self.entities.combat_clock_mut(i).winding =
-                            Some((self.tick + BASIC_ATTACK_WINDUP_TICKS, id));
+                        let just_settled = contact_goal.is_some()
+                            && self
+                                .entities
+                                .movement_step(i, self.tick - 1)
+                                .is_some_and(|(_, followed)| followed == Some(id));
+                        let windup = if just_settled {
+                            TICK_HZ / 4
+                        } else if lane_hero_contact {
+                            // On reacquisition, native lane units play the attack about
+                            // 200 ms after the last change of assistance target.
+                            TICK_HZ / 5
+                        } else {
+                            BASIC_ATTACK_WINDUP_TICKS
+                        };
+                        self.entities.combat_clock_mut(i).winding = Some((self.tick + windup, id));
                         continue;
                     }
                     if e_clock.winding.is_some_and(|(due, _)| due > self.tick) {
@@ -2563,6 +2594,18 @@ impl Room<'_> {
                     let travel = basic_attack_travel_ticks(e_pos.dist(t_pos));
                     let deferred_gwen = is_gwen && ranged;
                     let standard_blitz = self.uses_standard_blitz_basic_attack_phases();
+                    let hero_windup = if e_clock.next_attack == 0 {
+                        TICK_HZ / 10
+                    } else {
+                        TICK_HZ / 5
+                    };
+                    let deferred_kestrel =
+                        standard_blitz && ranged && e.type_id == EntityTemplate::Kestrel.as_raw();
+                    let deferred_alpha = standard_blitz
+                        && e.type_id == EntityTemplate::Alpha.as_raw()
+                        && kit_atk.lifesteal == 0.
+                        && pursuit.is_none()
+                        && target_kind == Kind::Hero;
                     let deferred_ringo =
                         standard_blitz && ranged && e.type_id == EntityTemplate::Ringo.as_raw();
                     let deferred_catherine = standard_blitz
@@ -2694,29 +2737,35 @@ impl Room<'_> {
                                     bonus_crystal,
                                 ),
                         );
-                    } else if deferred_ringo {
-                        // Stock fixed-target ordinary shots place the muzzle
-                        // event about 0.2 seconds after the play event.
+                    } else if deferred_ringo || deferred_kestrel {
+                        // The opening muzzle precedes the repeat-shot muzzle by about 0.1 s.
                         let impact = if impact_basic {
                             SpellEffect::basic_impact
                         } else {
                             SpellEffect::impact
                         };
-                        self.entities.spawn_spell(
-                            impact(self.tick + TICK_HZ / 5, source, team, id, damage, school)
-                                .with_critical(was_crit)
-                                .defer_ringo_projectile(
-                                    projectile.expect("ranged attack"),
-                                    self.tick,
-                                    bonus_crystal,
-                                ),
-                        );
-                    } else if deferred_catherine {
-                        // Her sword connects about 0.2 seconds after 0415. It
-                        // is a melee impact, so there is no muzzle event.
+                        let defer = if deferred_kestrel {
+                            SpellEffect::defer_kestrel_projectile
+                        } else {
+                            SpellEffect::defer_ringo_projectile
+                        };
+                        self.entities.spawn_spell(defer(
+                            impact(self.tick + hero_windup, source, team, id, damage, school)
+                                .with_critical(was_crit),
+                            projectile.expect("ranged attack"),
+                            self.tick,
+                            bonus_crystal,
+                        ));
+                    } else if deferred_catherine || deferred_alpha {
+                        // The ordinary melee impact follows the play event without a muzzle.
                         self.entities.spawn_spell(
                             SpellEffect::impact(
-                                self.tick + TICK_HZ / 5,
+                                self.tick
+                                    + if deferred_alpha {
+                                        hero_windup
+                                    } else {
+                                        TICK_HZ / 5
+                                    },
                                 source,
                                 team,
                                 id,
@@ -2724,7 +2773,7 @@ impl Room<'_> {
                                 school,
                             )
                             .with_critical(was_crit)
-                            .catherine_swing(impact_basic, bonus_crystal),
+                            .melee_swing(impact_basic, bonus_crystal),
                         );
                     } else if ranged {
                         let impact = if impact_basic {
@@ -2793,6 +2842,8 @@ impl Room<'_> {
                     if bonus_crystal > 0.
                         && !deferred_gwen
                         && !deferred_ringo
+                        && !deferred_kestrel
+                        && !deferred_alpha
                         && !deferred_catherine
                         && baron_windup.is_none()
                     {
@@ -3195,11 +3246,13 @@ mod tests {
     }
 
     #[test]
-    fn standard_blitz_catherine_and_ringo_defer_their_ordinary_impacts() {
+    fn standard_blitz_hero_basic_impacts_follow_opening_and_repeat_phases() {
         let data = halcyon_data::GameData::builtin();
-        for (hero, target_hero, distance, projectile) in [
-            ("Catherine", "Baron", 2., false),
-            ("Ringo", "Gwen", 5., true),
+        for (hero, target_hero, distance, windups, flight) in [
+            ("Catherine", "Baron", 2., [4, 4], 0),
+            ("Alpha", "Kestrel", 2., [2, 4], 0),
+            ("Kestrel", "Alpha", 3., [2, 4], 2),
+            ("Ringo", "Gwen", 5., [2, 4], 4),
         ] {
             let mut world = World::from_data(3, 6, data).unwrap();
             world.use_six_human_roster().unwrap();
@@ -3234,12 +3287,20 @@ mod tests {
                         {
                             releases.push(world.tick);
                         }
-                        Event::Combat(CombatEvent::RingoProjectile {
-                            source,
-                            target,
-                            release_tick,
-                            ..
-                        }) if (source, target) == pair => {
+                        Event::Combat(
+                            CombatEvent::RingoProjectile {
+                                source,
+                                target,
+                                release_tick,
+                                ..
+                            }
+                            | CombatEvent::KestrelProjectile {
+                                source,
+                                target,
+                                release_tick,
+                                ..
+                            },
+                        ) if (source, target) == pair => {
                             shots.push((release_tick, world.tick));
                         }
                         Event::Combat(CombatEvent::Damage { source, target, .. })
@@ -3253,12 +3314,13 @@ mod tests {
             }
             assert!(releases.len() >= 3 && hits.len() >= 3);
             for (ordinal, (&release, &hit)) in releases.iter().zip(&hits).enumerate().take(3) {
-                assert_eq!(hit - release, if projectile { 8 } else { 4 }, "{hero}");
-                if projectile {
-                    assert_eq!(shots[ordinal], (release, release + 4));
+                let windup = windups[usize::from(ordinal > 0)];
+                assert_eq!(hit - release, windup + flight, "{hero}");
+                if flight > 0 {
+                    assert_eq!(shots[ordinal], (release, release + windup));
                 }
             }
-            if !projectile {
+            if flight == 0 {
                 assert!(shots.is_empty());
             }
         }

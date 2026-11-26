@@ -179,6 +179,12 @@ impl Shot {
                     projectile,
                     ..
                 }
+                | CombatEvent::KestrelProjectile {
+                    source,
+                    target,
+                    projectile,
+                    ..
+                }
                 | CombatEvent::RingoProjectile {
                     source,
                     target,
@@ -200,7 +206,7 @@ impl Shot {
         if deferred_charge.is_none()
             && (template == EntityTemplate::Gwen && world.uses_deferred_gwen_projectile()
                 || template == EntityTemplate::Baron && world.uses_baron_rocket_impact()
-                || template == EntityTemplate::Ringo
+                || matches!(template, EntityTemplate::Ringo | EntityTemplate::Kestrel)
                     && world.uses_standard_blitz_basic_attack_phases())
         {
             return None;

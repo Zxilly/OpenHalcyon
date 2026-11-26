@@ -22,6 +22,10 @@ impl<T: TimedSpell> Default for CastOrder<T> {
 }
 
 pub(crate) trait TimedSpell: Component<Mutability = Mutable> {
+    // Native melee swings land before projectile impacts on the same update.
+    fn resolves_before_projectiles(&self, _tick: u64) -> bool {
+        false
+    }
     fn expired_before_step(&self, tick: u64) -> bool;
     fn begin_impact(&mut self) -> Self;
     fn advance(&mut self, world: &mut Room<'_>, events: &mut Vec<Event>) -> bool;
@@ -78,6 +82,7 @@ impl Room<'_> {
     fn resolve_spells<T: TimedSpell>(&mut self, jobs: &mut Agenda, events: &mut Vec<Event>) {
         let tick = self.state.tick;
         jobs.clear();
+        let mut has_melee_impact = false;
         // Freeze cast order before callbacks. A despawned handle can stay in
         // the index until this pass; generation-checked readers skip it.
         self.entities
@@ -91,10 +96,21 @@ impl Room<'_> {
                         ecs.despawn(id);
                         return false;
                     }
+                    has_melee_impact |= spell.resolves_before_projectiles(tick);
                     jobs.push(id);
                     true
                 });
             });
+        if has_melee_impact {
+            // Preserve cast order within each phase, including simultaneous projectiles.
+            jobs.sort_by_key(|&id| {
+                !self
+                    .entities
+                    .ecs
+                    .get::<T>(id)
+                    .is_some_and(|s| s.resolves_before_projectiles(tick))
+            });
+        }
         for &id in jobs.iter() {
             let Some(mut spell) = self
                 .entities

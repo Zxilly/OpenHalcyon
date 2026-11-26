@@ -685,7 +685,14 @@ fn combat_event(
             Message::health_impact(
                 target,
                 source_wire,
-                -(amount + presentation.map_or(0.0, |damage| damage.absorbed)),
+                -presentation.map_or(amount, |damage| {
+                    let impact = if world.uses_standard_blitz_basic_attack_phases() {
+                        damage.unclamped_hp_damage
+                    } else {
+                        amount
+                    };
+                    impact + damage.absorbed
+                }),
                 presentation_word,
                 class,
                 u8::from(presentation.is_some_and(|damage| damage.critical)),
@@ -1050,6 +1057,7 @@ mod combat_tests {
                 basic_projectile_release_tick: None,
                 source_kind: Some(Kind::Hero),
                 critical: true,
+                unclamped_hp_damage: 21.5,
                 absorbed: 0.0,
                 shield_before: ActorShieldState::default(),
                 shield_after: ActorShieldState::default(),
@@ -1097,14 +1105,16 @@ mod combat_tests {
                     basic_projectile_release_tick,
                     source_kind: Some(Kind::Hero),
                     critical: false,
+                    unclamped_hp_damage: 111.67,
                     absorbed: 0.0,
                     shield_before: ActorShieldState::default(),
                     shield_after: ActorShieldState::default(),
                 }),
                 source: 1,
                 target: 2,
-                amount: 111.67,
-                hp: 1000.0,
+                // The stock lethal operand retains the full projectile damage.
+                amount: 60.13,
+                hp: 0.0,
             })
         };
         let packet = combat_event(&world, &damage(Some(19)), |_| true).unwrap();

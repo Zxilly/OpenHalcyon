@@ -280,7 +280,8 @@ mod tests {
         room.world
             .command(scorer, halcyon_sim::Command::Attack(victim))
             .unwrap();
-        for _ in 0..4 {
+        // Alpha's first ordinary hit lands two ticks after its play event.
+        for _ in 0..6 {
             room.tick();
         }
         assert_eq!(room.world.blitz_state().unwrap().team_points, [1, 0]);

@@ -222,13 +222,14 @@ impl View {
                 && EntityTemplate::from_raw(actor.type_id)
                     .is_some_and(|t| t.is_aral_lane_minion() || t.is_solo_lane_minion())
             {
-                let contact_cell = actor.type_id == EntityTemplate::TankMinion.as_raw()
-                    && world.uses_standard_blitz_basic_attack_phases()
+                let contact_cell = world.uses_standard_blitz_basic_attack_phases()
                     && actor
                         .lane_step()
                         .and_then(|(_, target)| target)
                         .and_then(|id| world.entities.gameplay_index(id))
-                        .is_some_and(|i| world.entities[i].kind == Kind::Minion);
+                        .is_some_and(|i| {
+                            matches!(world.entities[i].kind, Kind::Hero | Kind::Minion)
+                        });
                 self.append_lane_path(world.tick, actor, contact_cell, &visible, out);
                 continue;
             }

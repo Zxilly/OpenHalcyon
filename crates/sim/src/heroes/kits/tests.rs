@@ -6,7 +6,7 @@ use halcyon_data::GameData;
 
 use super::{all_specs, kit_spec, kit_spec_by_hero_id};
 use crate::combat::{AbilitySlot, CastTarget};
-use crate::heroes::engine::{CastTargeting, HeroKitBook, HeroKitSpec, marks};
+use crate::heroes::engine::{CastTargeting, HeroKitBook, HeroKitContext, HeroKitSpec, marks};
 use crate::heroes::talents::{
     ALL_TALENTS, ActiveTalentState, TalentRarity, apply_cooldown_modifier, eval_talent_mod,
     find_talent, load_talents_from_data, talent_barrier_multiplier, talent_bonus_charges,
@@ -160,6 +160,31 @@ fn baron_rocket_launcher_uses_distinct_primary_and_splash_weapon_ratios() {
     assert_eq!(splash.len(), 1);
     assert!((primary[0] - weapon_power * 1.25 / 1.5).abs() < 0.001);
     assert!((splash[0] - weapon_power * 0.9).abs() < 0.001);
+}
+
+#[test]
+fn standard_blitz_baron_splash_reaches_the_edge_of_a_lane_minion() {
+    let data = GameData::builtin();
+    let mut world = World::from_data(77, 6, data).unwrap();
+    world.use_six_human_roster().unwrap();
+    world.assign_teams(&[0, 1, 1, 0, 0, 1]).unwrap();
+    world.select_hero(0, "Baron", data).unwrap();
+    world.use_blitz().unwrap();
+    world.install_map_data(data).unwrap();
+    world
+        .entities
+        .set_position(1, Position { x: -0.5384, y: 8. });
+    let unit = world.blitz_state().unwrap().units.rows[2];
+    let mut events = Vec::new();
+    for y in [5.5, 4.5] {
+        world.spawn_lane_minion(1, unit, Position { x: -0.5, y }, &mut events);
+    }
+    let near = world.entities.len() - 2;
+    let hp = world.entities.hp(near);
+    let mut ctx = HeroKitContext::new(&mut world, &mut events, 0);
+    super::baron_rocket_splash(&mut ctx, 1, 90.);
+    assert!(world.entities.hp(near) < hp);
+    assert_eq!(world.entities.hp(near + 1), hp);
 }
 
 #[test]

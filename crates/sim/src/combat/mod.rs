@@ -1918,6 +1918,7 @@ impl Room<'_> {
 enum HeroWindup {
     Gwen { charged: bool },
     Baron,
+    Kestrel,
     Ringo,
 }
 
@@ -1933,7 +1934,7 @@ enum Area {
         slow: f32,
         duration: f32,
     },
-    CatherineSwing {
+    MeleeSwing {
         target: u32,
         school: DamageSchool,
         attack_passives: bool,
@@ -2067,12 +2068,21 @@ impl SpellEffect {
         self.defer_hero_projectile(id, release_tick, HeroWindup::Ringo, bonus_crystal)
     }
 
-    pub(crate) fn catherine_swing(self, attack_passives: bool, bonus_crystal: f32) -> Self {
+    pub(crate) fn defer_kestrel_projectile(
+        self,
+        id: crate::ProjectileId,
+        release_tick: u64,
+        bonus_crystal: f32,
+    ) -> Self {
+        self.defer_hero_projectile(id, release_tick, HeroWindup::Kestrel, bonus_crystal)
+    }
+
+    pub(crate) fn melee_swing(self, attack_passives: bool, bonus_crystal: f32) -> Self {
         let Area::Target(target, school) = self.area else {
-            unreachable!("Catherine's swing is aimed at one target");
+            unreachable!("a melee swing is aimed at one target");
         };
         Self {
-            area: Area::CatherineSwing {
+            area: Area::MeleeSwing {
                 target,
                 school,
                 attack_passives,
@@ -2350,6 +2360,9 @@ impl Room<'_> {
 }
 
 impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
+    fn resolves_before_projectiles(&self, tick: u64) -> bool {
+        self.due == tick && matches!(self.area, Area::MeleeSwing { .. })
+    }
     fn expired_before_step(&self, _: u64) -> bool {
         false
     }
@@ -2457,7 +2470,7 @@ impl SpellEffect {
             }
             return false;
         }
-        if let Area::CatherineSwing {
+        if let Area::MeleeSwing {
             target,
             school,
             attack_passives,
@@ -2529,6 +2542,8 @@ impl SpellEffect {
                     (distance * TICK_HZ as f32 / GWEN_PROJECTILE_SPEED).ceil() as u64
                 }
                 HeroWindup::Baron => crate::ecs::world::basic_attack_travel_ticks(distance),
+                // Stock Kestrel travels three world units in two simulation ticks.
+                HeroWindup::Kestrel => (distance * TICK_HZ as f32 / 30.).ceil() as u64,
                 // Stock Ringo's ordinary operand 89 takes about 0.20s at
                 // five units. Other distances do not bind an exact speed or
                 // distinguish center travel from hitbox-edge travel.
@@ -2571,6 +2586,12 @@ impl SpellEffect {
                     release_tick,
                 },
                 HeroWindup::Ringo => CombatEvent::RingoProjectile {
+                    projectile: Some(id),
+                    source: self.src,
+                    target,
+                    release_tick,
+                },
+                HeroWindup::Kestrel => CombatEvent::KestrelProjectile {
                     projectile: Some(id),
                     source: self.src,
                     target,
@@ -2728,7 +2749,7 @@ impl SpellEffect {
                 | Area::ItemTarget(..)
                 | Area::Target(..)
                 | Area::AchillesImpact { .. }
-                | Area::CatherineSwing { .. }
+                | Area::MeleeSwing { .. }
                 | Area::HeroWindup { .. }
                 | Area::NpcWindup(_)
                 | Area::Hellfire(..) => unreachable!(),
@@ -3049,6 +3070,34 @@ mod tests {
             assert_eq!(world.next_id, projectile + 1);
             assert!(world.entities.spells::<SpellEffect>().next().is_none());
         }
+    }
+
+    #[test]
+    fn same_tick_melee_contact_precedes_ordered_projectile_impacts() {
+        let mut world = World::new(9, 6);
+        let victim = world.entities[1].id;
+        world.tick = 12;
+        let impact = |actor| SpellEffect::impact(12, actor, 0, victim, 1., DamageSchool::Weapon);
+        let ranged = [world.entities[0].id, world.entities[2].id];
+        let melee = world.entities[4].id;
+        for actor in ranged {
+            world.entities.spawn_spell(
+                impact(actor).launched(crate::ProjectileId::Hero(u64::from(actor)), victim),
+            );
+        }
+        world
+            .entities
+            .spawn_spell(impact(melee).melee_swing(false, 0.));
+        let mut events = Vec::new();
+        world.advance_spell_family::<SpellEffect>(&mut events);
+        let hits: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Combat(CombatEvent::Damage { source, .. }) => Some(*source),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(hits, [melee, ranged[0], ranged[1]]);
     }
 
     #[test]

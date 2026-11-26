@@ -29,6 +29,7 @@ impl ProjectileFrame {
                     | CombatEvent::NpcProjectile { .. }
                     | CombatEvent::GwenProjectile { .. }
                     | CombatEvent::BaronProjectile { .. }
+                    | CombatEvent::KestrelProjectile { .. }
                     | CombatEvent::RingoProjectile { .. }
                     | CombatEvent::AbilityProjectile { .. }
                     | CombatEvent::ProjectileEnded { .. }
