@@ -10,7 +10,21 @@ use halcyon_sim::Event;
 use halcyon_sim::{CombatEvent, LifecycleEvent};
 use std::time::{Duration, Instant};
 
+const SURRENDER_SETTLEMENT_DELAY: Duration = Duration::from_secs(15);
+
 impl Room {
+    pub(crate) fn accepts_gameplay_input(&self) -> bool {
+        if *self.stop.borrow() || self.world.winner.is_some() {
+            return false;
+        }
+        self.phase == RoomPhase::Running
+            || (self.phase == RoomPhase::Ending
+                && self.known_queue == Some(KnownQueue::BlitzPvpPure)
+                && self.reason == Some(RoomEndReason::Completed)
+                && self.world.pending_blitz_surrender().is_some()
+                && self.phase_start.elapsed() < SURRENDER_SETTLEMENT_DELAY)
+    }
+
     pub(crate) fn tick(&mut self) {
         let _ = self.tick_inner(halcyon_sim::World::step);
     }
@@ -170,11 +184,11 @@ impl Room {
             aral::death::flush(self, self.world.tick.saturating_add(elapsed as u64));
         }
         let delay = if self.surrender.iter().any(surrender::Ballot::passed) {
-            15
+            SURRENDER_SETTLEMENT_DELAY
         } else {
-            6
+            Duration::from_secs(6)
         };
-        if self.phase_start.elapsed() >= Duration::from_secs(delay) {
+        if self.phase_start.elapsed() >= delay {
             self.finish_world();
         }
     }
@@ -226,7 +240,7 @@ impl Room {
 mod surrender_tail_tests {
     use super::*;
     use crate::{Message, Opcode, Rooms};
-    use halcyon_protocol::{EndMatchBody, EndMatchReason};
+    use halcyon_protocol::{EndMatchBody, EndMatchReason, RequestModifyBasicAttackTargetBody};
     use halcyon_sim::{Command, Position, TICK_HZ};
     use halcyon_types::{MatchHost, Reservation};
     use tokio::sync::{mpsc, watch};
@@ -283,6 +297,7 @@ mod surrender_tail_tests {
             .set_position(1, Position { x: 0., y: 0. });
         room.world.entities.set_hp(0, 1.);
         room.replicate(&[]);
+        assert!(room.accepts_gameplay_input());
         room.world.command(2, Command::Attack(1)).unwrap();
         for seat in [1, 3, 5] {
             room.receive(seat, 1, Message::aral_surrender_request())
@@ -290,6 +305,16 @@ mod surrender_tail_tests {
         }
         assert_eq!(room.phase, RoomPhase::Ending);
         assert_eq!(room.world.pending_blitz_surrender(), Some(0));
+        assert!(room.accepts_gameplay_input());
+        let attack = |target| {
+            RequestModifyBasicAttackTargetBody {
+                target: u32::from(crate::replication::messages::wire_id(target)),
+                flag: 0,
+            }
+            .encode()
+        };
+        room.receive(0, 1, attack(2)).unwrap();
+        assert_eq!(room.world.entities.attack_target(0), Some(2));
         let vote_tick = room.world.tick;
         let tail: Vec<_> = (0..20).flat_map(|_| room.tick_capturing_events()).collect();
         assert!(room.world.tick > vote_tick);
@@ -312,11 +337,17 @@ mod surrender_tail_tests {
         assert!(!*room.stop.borrow());
         assert_eq!(room.world.winner, None);
 
-        room.phase_start = Instant::now() - Duration::from_secs(15);
+        room.phase_start = Instant::now() - SURRENDER_SETTLEMENT_DELAY;
+        assert!(!room.accepts_gameplay_input());
+        let target = room.world.entities.attack_target(1);
+        assert!(room.receive(1, 1, attack(3)).unwrap().is_empty());
+        assert_eq!(room.world.entities.attack_target(1), target);
         room.tick();
         assert_eq!(room.world.winner, Some(0));
         assert!(*room.stop.borrow());
         let finish_tick = room.world.tick;
+        assert!(room.receive(1, 1, attack(3)).unwrap().is_empty());
+        assert_eq!(room.world.entities.attack_target(1), target);
         room.tick();
         assert_eq!(room.world.tick, finish_tick);
         for rx in &mut clients {

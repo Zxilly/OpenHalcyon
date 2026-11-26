@@ -30,7 +30,7 @@ impl Room {
             && self.seats[i].loading_roster_sent
             && self.seats[i].peers[1].is_none();
         let preamble = self.observe_scene_preamble(i, ch, legacy, solo_scene || blitz_control, &m);
-        let game = self.phase == RoomPhase::Running
+        let game = self.accepts_gameplay_input()
             && (ch == 1
                 || ((legacy || solo_scene || blitz_control)
                     && ch == 0

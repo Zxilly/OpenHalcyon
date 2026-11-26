@@ -623,6 +623,9 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
                 {
                     vec![m]
                 }
+                crate::RoomPhase::Ending if state.accepts_gameplay_input() => {
+                    state.receive(seat, ch, m)?
+                }
                 crate::RoomPhase::Ending | crate::RoomPhase::Ended => continue,
                 _ => state.receive(seat, ch, m)?,
             };
