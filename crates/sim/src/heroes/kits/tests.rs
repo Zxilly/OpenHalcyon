@@ -162,6 +162,96 @@ fn baron_rocket_launcher_uses_distinct_primary_and_splash_weapon_ratios() {
     assert!((splash[0] - weapon_power * 0.9).abs() < 0.001);
 }
 
+#[test]
+fn standard_blitz_baron_rocket_checks_neighbors_when_live_primary_is_hit() {
+    let data = GameData::builtin();
+    for (enter, dead_source, dead_primary) in [
+        (true, false, false),
+        (false, false, false),
+        (true, true, false),
+        (true, false, true),
+    ] {
+        let mut world = World::from_data(77, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 1, 0, 0, 1]).unwrap();
+        world.select_hero(0, "Baron", data).unwrap();
+        world.use_blitz().unwrap();
+        world.install_map_data(data).unwrap();
+        world.enable_builtin_hero_kits();
+        for _ in 0..20 * crate::TICK_HZ {
+            world.step();
+        }
+        let minion = world
+            .entities
+            .iter()
+            .position(|actor| actor.team == 1 && actor.kind == crate::Kind::Minion)
+            .expect("first enemy wave has spawned");
+        for (i, x, y) in [
+            (0, -3., 4.5),
+            (1, 0., 4.5),
+            (minion, 0., if enter { 9. } else { 5.5 }),
+        ] {
+            world.entities.set_position(i, Position { x, y });
+        }
+        let source = world.entities[0].id;
+        let primary = world.entities[1].id;
+        let neighbor = world.entities[minion].id;
+        world.command(source, Command::Attack(primary)).unwrap();
+        let mut launched = false;
+        for _ in 0..crate::TICK_HZ {
+            let events = world.step();
+            if events.iter().any(|event| {
+                matches!(
+                    event, Event::Combat(CombatEvent::Attack { source: a, target: b })
+                    if (*a, *b) == (source, primary)
+                )
+            }) {
+                assert!(!events.iter().any(|event| matches!(
+                    event, Event::Combat(CombatEvent::Damage { source: a, .. }) if *a == source
+                )));
+                launched = true;
+                break;
+            }
+        }
+        assert!(launched, "Baron projectile must release");
+        world.command(source, Command::Stop).unwrap();
+        world.entities.set_position(
+            minion,
+            Position {
+                x: 0.,
+                y: if enter { 5.5 } else { 9. },
+            },
+        );
+        if dead_source {
+            world.apply_true_damage(source, 10_000.);
+        }
+        if dead_primary {
+            world.apply_true_damage(primary, 10_000.);
+        }
+        let mut direct_tick = None;
+        let mut splash_tick = None;
+        for _ in 0..crate::TICK_HZ {
+            for event in world.step() {
+                if let Event::Combat(CombatEvent::Damage {
+                    source: attacker,
+                    target,
+                    ..
+                }) = event
+                    && attacker == source
+                {
+                    if target == primary {
+                        assert!(direct_tick.replace(world.tick).is_none());
+                    } else if target == neighbor {
+                        assert!(splash_tick.replace(world.tick).is_none());
+                    }
+                }
+            }
+        }
+        assert_eq!(direct_tick.is_some(), !dead_primary);
+        assert_eq!(splash_tick, if enter { direct_tick } else { None });
+    }
+}
+
 fn pick_target(
     targeting: CastTargeting,
     enemy_id: u32,

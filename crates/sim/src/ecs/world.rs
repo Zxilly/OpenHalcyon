@@ -358,6 +358,11 @@ pub(crate) fn base(team: u8) -> Position {
     }
 }
 impl Room<'_> {
+    pub(crate) fn uses_baron_rocket_impact(&self) -> bool {
+        self.blitz_state()
+            .is_some_and(|mode| mode.variant == crate::maps::blitz::BlitzVariant::Standard)
+    }
+
     /// Drain and return the reactive actor deltas collected during the most recent `FixedTick`.
     pub fn take_actor_deltas(&mut self) -> ActorDeltaBatch {
         std::mem::take(&mut self.state.actor_deltas)
@@ -2463,6 +2468,15 @@ impl Room<'_> {
                     let ranged = e.kind == Kind::Hero && e.stats.range >= 4.;
                     let travel = basic_attack_travel_ticks(e_pos.dist(t_pos));
                     let deferred_gwen = is_gwen && ranged;
+                    let baron_splash = (self.hero_kit_enabled()
+                        && e.type_id == EntityTemplate::Baron.as_raw()
+                        && self.uses_baron_rocket_impact()
+                        && ranged)
+                        .then(|| {
+                            (e.stats.weapon + kit_atk.weapon_flat)
+                                * (1.0 + kit_atk.weapon_pct)
+                                * 0.9
+                        });
                     let interval = self.basic_attack_interval(i, kit_atk.attack_speed);
                     {
                         let next_attack = self.tick + interval;
@@ -2541,7 +2555,8 @@ impl Room<'_> {
                         self.entities.spawn_spell(
                             impact(self.tick + travel, source, team, id, damage, school)
                                 .with_critical(was_crit)
-                                .with_basic_projectile_release(self.tick),
+                                .with_basic_projectile_release(self.tick)
+                                .with_baron_splash(baron_splash),
                         );
                     } else if impact_basic {
                         self.basic_hit_with_critical(

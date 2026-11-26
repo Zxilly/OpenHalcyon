@@ -1222,6 +1222,7 @@ impl Room<'_> {
                     channel,
                     critical: false,
                     basic_projectile_release_tick: None,
+                    baron_splash: None,
                 });
             }
             Skill::Verse => unreachable!("Verse releases its paid channel separately"),
@@ -1383,6 +1384,7 @@ impl Room<'_> {
                         channel: 0,
                         critical: false,
                         basic_projectile_release_tick: None,
+                        baron_splash: None,
                     });
                 }
                 if let Some(creep) = creep_ratio {
@@ -1544,6 +1546,7 @@ impl Room<'_> {
                         channel: 0,
                         critical: false,
                         basic_projectile_release_tick: None,
+                        baron_splash: None,
                     };
                     self.entities.spawn_spell(base);
                     for second in 1..=c.duration[r] as u64 {
@@ -1713,6 +1716,7 @@ impl Room<'_> {
                         channel: 0,
                         critical: false,
                         basic_projectile_release_tick: None,
+                        baron_splash: None,
                     });
                 }
             }
@@ -1760,6 +1764,7 @@ impl Room<'_> {
                         channel: token,
                         critical: false,
                         basic_projectile_release_tick: None,
+                        baron_splash: None,
                     });
                 }
             }
@@ -1815,6 +1820,7 @@ impl Room<'_> {
                     channel: 0,
                     critical: false,
                     basic_projectile_release_tick: None,
+                    baron_splash: None,
                 });
                 if self.hero_kit_enabled() {
                     let mut ctx = crate::heroes::engine::HeroKitContext::new(self, events, i);
@@ -1883,6 +1889,8 @@ pub(crate) struct SpellEffect {
     critical: bool,
     #[serde(skip)]
     basic_projectile_release_tick: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    baron_splash: Option<f32>,
 }
 impl SpellEffect {
     pub(crate) fn with_critical(mut self, critical: bool) -> Self {
@@ -1893,6 +1901,27 @@ impl SpellEffect {
     pub(crate) fn with_basic_projectile_release(mut self, tick: u64) -> Self {
         self.basic_projectile_release_tick = Some(tick);
         self
+    }
+
+    pub(crate) fn with_baron_splash(mut self, splash: Option<f32>) -> Self {
+        self.baron_splash = splash;
+        self
+    }
+
+    fn finish_baron_rocket(
+        self,
+        world: &mut Room<'_>,
+        target: usize,
+        live_on_arrival: bool,
+        events: &mut Vec<Event>,
+    ) {
+        if let Some(splash) = self.baron_splash
+            && live_on_arrival
+            && let Some(source) = world.index(self.src)
+        {
+            let mut ctx = crate::heroes::engine::HeroKitContext::new(world, events, source);
+            crate::heroes::kits::baron_rocket_splash(&mut ctx, target, splash);
+        }
     }
 
     fn attack_damage(self, school: DamageSchool) -> crate::ecs::progression::AttackDamage {
@@ -1934,6 +1963,7 @@ impl SpellEffect {
             channel: 0,
             critical: false,
             basic_projectile_release_tick: None,
+            baron_splash: None,
         }
     }
 
@@ -1980,6 +2010,7 @@ impl SpellEffect {
             channel: 0,
             critical: false,
             basic_projectile_release_tick: None,
+            baron_splash: None,
         }
     }
 }
@@ -2263,6 +2294,7 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
         }
         if let Area::BasicTarget(id, school) = self.area {
             if let Some(i) = world.index(id) {
+                let live_on_arrival = world.entities.hp(i) > 0.0;
                 world.basic_hit_with_critical(
                     self.src,
                     self.team,
@@ -2277,6 +2309,7 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
                 {
                     world.on_5v5_basic_hit(self.src, i);
                 }
+                self.finish_baron_rocket(world, i, live_on_arrival, events);
             }
             return false;
         }
@@ -2288,6 +2321,7 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
         }
         if let Area::Target(id, school) = self.area {
             if let Some(i) = world.index(id) {
+                let live_on_arrival = world.entities.hp(i) > 0.0;
                 let is_hero = world
                     .index(self.src)
                     .is_some_and(|si| world.entities[si].kind == Kind::Hero);
@@ -2313,6 +2347,7 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
                         events,
                     );
                 }
+                self.finish_baron_rocket(world, i, live_on_arrival, events);
             }
             return false;
         }

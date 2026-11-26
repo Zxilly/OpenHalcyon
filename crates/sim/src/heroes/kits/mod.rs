@@ -1,6 +1,7 @@
 //! Registry of hero kit specifications across all 61 heroes in `abilities.json`.
 
 mod assassins_snipers;
+pub(crate) use assassins_snipers::baron_rocket_splash;
 mod captains_supports;
 mod mages;
 #[cfg(test)]

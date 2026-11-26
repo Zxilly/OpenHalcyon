@@ -176,8 +176,19 @@ fn baron_on_basic_attack(
     _crit: bool,
 ) -> (f32, DamageSchool) {
     ctx.reduce_slot_cd(AbilitySlot::B, 1.5);
+    if !ctx.room.uses_baron_rocket_impact() {
+        let splash = ctx.eval_inputs().wp * 0.9;
+        baron_rocket_splash(ctx, target_idx, splash);
+    }
+    (0.0, DamageSchool::Weapon)
+}
+
+pub(crate) fn baron_rocket_splash(
+    ctx: &mut HeroKitContext<'_, '_>,
+    target_idx: usize,
+    splash: f32,
+) {
     let tpos = ctx.room.entities.position(target_idx);
-    let splash = ctx.eval_inputs().wp * 0.9;
     for j in ctx.enemies_in_radius(tpos, 2.2, false) {
         if j != target_idx {
             let m = if ctx.room.entities[j].kind == Kind::Hero {
@@ -188,7 +199,6 @@ fn baron_on_basic_attack(
             ctx.deal_damage(j, splash * m, DamageSchool::Weapon, 0.0, false);
         }
     }
-    (0.0, DamageSchool::Weapon)
 }
 
 fn baron_b_cast(
