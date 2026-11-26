@@ -228,6 +228,48 @@ impl Client {
     }
 }
 
+#[derive(Deserialize)]
+struct ReferenceRoster {
+    plan_sha256: String,
+    seats: [ReferenceSeat; PLAYERS],
+}
+
+#[derive(Deserialize)]
+struct ReferenceSeat {
+    actor: u32,
+    plan_seat: usize,
+    team: u8,
+}
+
+impl ReferenceRoster {
+    fn load(path: &Path, plan: &Plan, plan_sha256: &str) -> Self {
+        let mut reference: Self =
+            serde_json::from_slice(&std::fs::read(path).expect("read reference receipt"))
+                .expect("decode six-seat reference receipt");
+        assert_eq!(reference.plan_sha256, plan_sha256, "reference plan differs");
+        reference.seats.sort_by_key(|s| s.actor);
+        let mut seen = [false; PLAYERS];
+        for (rank, seat) in reference.seats.iter().enumerate() {
+            assert!(rank == 0 || reference.seats[rank - 1].actor != seat.actor);
+            assert!(seat.plan_seat < PLAYERS && !seen[seat.plan_seat]);
+            seen[seat.plan_seat] = true;
+            assert!(
+                seat.team < 2
+                    && plan.seats[seat.plan_seat]
+                        .team
+                        .is_none_or(|team| team == seat.team),
+                "reference seat has the wrong team"
+            );
+        }
+        assert_eq!(
+            reference.seats.iter().filter(|s| s.team == 0).count(),
+            PLAYERS / 2,
+            "reference must have three seats per team"
+        );
+        reference
+    }
+}
+
 #[derive(Serialize)]
 struct SeatReceipt {
     seat: usize,
@@ -526,6 +568,7 @@ async fn main() {
     let mut output = None;
     let mut self_host = false;
     let mut self_host_match_id = None;
+    let mut reference_roster_path = None;
     let mut first_wave_at_ms: Option<u64> = None;
     let mut input_delay_ms: Option<u64> = None;
     let mut resume_draft = false;
@@ -541,6 +584,11 @@ async fn main() {
                         .and_then(|id| Uuid::parse_str(id).ok())
                         .expect("--self-host-match-id expects a UUID"),
                 );
+            }
+            Some("--reference-roster") if reference_roster_path.is_none() => {
+                reference_roster_path = Some(PathBuf::from(
+                    args.next().expect("--reference-roster receipt path"),
+                ));
             }
             Some("--first-wave-at-ms") if first_wave_at_ms.is_none() => {
                 first_wave_at_ms = Some(
@@ -578,7 +626,7 @@ async fn main() {
                 output = Some(PathBuf::from(args.next().expect("--output path")))
             }
             _ => panic!(
-                "usage: six_seat_client (--self-host [--self-host-match-id UUID] [--first-wave-at-ms MS] [--input-delay-ms MS] | --match FILE) --plan FILE --output NEW_DIR"
+                "usage: six_seat_client (--self-host [--self-host-match-id UUID] [--reference-roster RECEIPT] [--first-wave-at-ms MS] [--input-delay-ms MS] | --match FILE) --plan FILE --output NEW_DIR"
             ),
         }
     }
@@ -615,6 +663,13 @@ async fn main() {
             }),
         "set three planned seats per team, or omit all team assignments"
     );
+    assert!(
+        reference_roster_path.is_none() || self_host,
+        "--reference-roster requires --self-host"
+    );
+    let reference_roster = reference_roster_path
+        .as_deref()
+        .map(|path| ReferenceRoster::load(path, &plan, &plan_sha256));
     let data = halcyon_data::GameData::builtin();
     let templates = plan.seats.each_ref().map(|seat| {
         assert!(!seat.actions.is_empty());
@@ -685,7 +740,12 @@ async fn main() {
             .reserve(Reservation {
                 match_id,
                 players: seats.iter().map(|seat| seat.player_id).collect(),
-                teams: TEAMS.to_vec(),
+                teams: reference_roster
+                    .as_ref()
+                    .map_or(TEAMS, |reference| {
+                        reference.seats.each_ref().map(|s| s.team)
+                    })
+                    .to_vec(),
                 mode: MODE.into(),
                 talent_levels: Vec::new(),
                 difficulty: None,
@@ -780,19 +840,31 @@ async fn main() {
     }
     registered.sort_by_key(|(index, _)| *index);
     let mut draft_peers: Vec<_> = registered.into_iter().map(|(_, peer)| peer).collect();
-    if plan.seats[0].team.is_some() {
+    if reference_roster.is_some() || plan.seats[0].team.is_some() {
         draft_peers.sort_by_key(|(settings, _, _)| settings.local_actor);
+    }
+    let mut actor_by_plan_seat = [None; PLAYERS];
+    if let Some(reference) = &reference_roster {
+        for (registered, expected) in draft_peers.iter().zip(&reference.seats) {
+            assert_eq!(
+                registered.0.team,
+                expected.team + 1,
+                "reference team allocation differs"
+            );
+            actor_by_plan_seat[expected.plan_seat] = Some(registered.0.local_actor);
+        }
     }
     let mut players = Vec::new();
     let mut controls = Vec::new();
     let mut draft_actors = Vec::new();
     for (index, plan) in plan.seats.iter().enumerate() {
-        let pick = plan.team.map_or(0, |team| {
-            draft_peers
-                .iter()
-                .position(|(draft, _, _)| draft.team == team + 1)
-                .expect("match assignment lacks a required team seat")
-        });
+        let pick = draft_peers
+            .iter()
+            .position(|(draft, _, _)| {
+                plan.team.is_none_or(|team| draft.team == team + 1)
+                    && actor_by_plan_seat[index].is_none_or(|id| draft.local_actor == id)
+            })
+            .expect("match assignment lacks a required seat");
         let (draft, player, mut client) = draft_peers.remove(pick);
         client.trace.stream = format!("seat-{index}-control-confirmed");
         players.push(player);
