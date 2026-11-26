@@ -138,6 +138,10 @@ impl RewardSource {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ProgressionEvent {
+    HealthRegenerated {
+        id: u32,
+        delta: f32,
+    },
     GoldAward {
         id: u32,
         amount: u32,

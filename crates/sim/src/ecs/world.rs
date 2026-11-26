@@ -1801,10 +1801,29 @@ impl Room<'_> {
                 }
             }
             let levels = f32::from(level.saturating_sub(1));
-            if let Some(p) = e.stats.physiology
-                && matches!(e.kind, Kind::Hero | Kind::Minion)
+            let regen = e
+                .stats
+                .physiology
+                .map_or(0., |p| p.hp_regen + levels * p.hp_regen_growth);
+            if is_hero
+                && self
+                    .state
+                    .blitz
+                    .as_deref()
+                    .is_some_and(|blitz| blitz.variant == crate::map_blitz::BlitzVariant::Standard)
             {
-                let regen = p.hp_regen + levels * p.hp_regen_growth;
+                if self.state.tick.is_multiple_of(TICK_HZ) && vitals.hp < vitals.max_hp {
+                    let before = vitals.hp;
+                    vitals.hp = (vitals.hp + regen + 20.).min(vitals.max_hp);
+                    events.push(
+                        ProgressionEvent::HealthRegenerated {
+                            id: e.id,
+                            delta: vitals.hp - before,
+                        }
+                        .into(),
+                    );
+                }
+            } else if matches!(e.kind, Kind::Hero | Kind::Minion) {
                 vitals.hp = (vitals.hp + regen / TICK_HZ as f32).min(vitals.max_hp);
             }
             let fountain = is_hero
@@ -2741,6 +2760,50 @@ mod tests {
         assert_eq!(releases.len(), 1);
         assert_eq!(damage.len(), 1);
         assert!((damage[0].1 - 111.67022).abs() < 0.001);
+    }
+
+    #[test]
+    fn standard_blitz_passively_regenerates_hero_health_once_each_second() {
+        let data = halcyon_data::GameData::builtin();
+        for standard in [true, false] {
+            let mut world = World::from_data(3, 6, data).unwrap();
+            world.use_six_human_roster().unwrap();
+            world.select_hero(0, "Catherine", data).unwrap();
+            let variant = if standard {
+                crate::map_blitz::BlitzVariant::Standard
+            } else {
+                crate::map_blitz::BlitzVariant::Revamp
+            };
+            world.use_blitz_variant(variant).unwrap();
+            world.install_map_data(data).unwrap();
+            world.entities.set_position(0, Position { x: 0., y: 0. });
+            world.entities.mut_view(0).set_hp(1000.);
+            let id = world.entities[0].id;
+            let mut gains = Vec::new();
+            for _ in 0..2 * TICK_HZ {
+                for event in world.step() {
+                    if let Event::Progression(ProgressionEvent::HealthRegenerated {
+                        id: actor,
+                        delta,
+                    }) = event
+                        && actor == id
+                    {
+                        gains.push((world.tick, delta));
+                    }
+                }
+            }
+            if standard {
+                assert_eq!(gains.len(), 2);
+                assert_eq!(gains[0].0, TICK_HZ);
+                assert_eq!(gains[1].0, 2 * TICK_HZ);
+                for (_, gain) in gains {
+                    assert!((gain - 27.31).abs() < 0.002, "{gain}");
+                }
+            } else {
+                assert!(gains.is_empty());
+                assert!(world.entities.vitals(0).hp > 1000.);
+            }
+        }
     }
 
     #[test]

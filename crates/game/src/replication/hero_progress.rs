@@ -53,6 +53,20 @@ pub(crate) fn append(
     previously_declared: impl Fn(u32) -> bool,
 ) -> bool {
     match *event {
+        Event::Progression(ProgressionEvent::HealthRegenerated { id, delta }) => {
+            if previously_declared(id) {
+                out.push(
+                    ResourceChange {
+                        actor: u32::from(wire_id(id)),
+                        value: delta,
+                        index: ActorResource::Hp.raw(),
+                        set_mode: 0,
+                        flags: [1, 0],
+                    }
+                    .message(),
+                );
+            }
+        }
         Event::Progression(ProgressionEvent::Bloodrage { id, delta }) => {
             if previously_declared(id) {
                 out.push(bloodrage_change(id, delta, false));
@@ -192,6 +206,28 @@ mod tests {
     use halcyon_types::{MatchHost, Reservation};
     use tokio::sync::{mpsc, watch};
     use uuid::Uuid;
+
+    #[test]
+    fn passive_health_gain_is_one_hp_delta_for_a_previously_declared_hero() {
+        let world = World::new(3, 10);
+        let event = ProgressionEvent::HealthRegenerated {
+            id: 1,
+            delta: 27.31,
+        }
+        .into();
+        let mut messages = Vec::new();
+        assert!(append(&world, &mut messages, &event, |_| false));
+        assert!(messages.is_empty());
+
+        assert!(append(&world, &mut messages, &event, |id| id == 1));
+        assert_eq!(messages.len(), 1);
+        let update = ResourceChange::read(&messages[0]).unwrap();
+        assert_eq!(update.actor, u32::from(wire_id(1)));
+        assert_eq!(update.value, 27.31);
+        assert_eq!(update.index, ActorResource::Hp.raw());
+        assert_eq!(update.set_mode, 0);
+        assert_eq!(update.flags, [1, 0]);
+    }
 
     #[test]
     fn combat_counter_baseline_matches_the_live_death_resource_updates() {
