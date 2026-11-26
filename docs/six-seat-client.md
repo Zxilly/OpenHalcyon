@@ -53,3 +53,16 @@ clock does not measure server processing time. Damage in the same source/target
 window can include overlapping attacks. The wire check reports public opponent
 moves without an independently bound visibility state separately from a verified
 hidden movement disclosure. Native graphical output remains outside this capture.
+
+To compare health and death across any number of captures of the same plan, run
+the six-seat health ledger.
+
+```powershell
+python scripts/compare_six_seat_health.py --plan scripts/fixtures/six_seat_blitz_plan.json --output health-ledgers.json public local
+```
+
+The ledger projects HP independently on each observer's stream and records the
+frames witnessing each death. A missing HP update can leave that viewer's
+projection incomplete. Tracked projectile slots resolve against the actor
+declarations on the same stream. Health impacts contain no projectile ID, so
+overlapping shots can make individual attribution ambiguous.

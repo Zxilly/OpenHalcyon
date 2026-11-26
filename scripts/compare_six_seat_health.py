@@ -94,7 +94,8 @@ def inspect_stream(frames, roles, origin, observer, declarations):
     def label(actor, frame):
         rows = declarations.get(actor, [])
         own = [row for row in rows if row["observer"] == observer and row["sequence"] <= frame.sequence]
-        seen = [row for row in rows if row["receive_ms"] <= frame.capture_ms]
+        seen = [row for row in rows if row["observer"] != observer
+                and row["receive_ms"] <= frame.capture_ms]
         if actor in roles or not (own or seen):
             return source_label(actor, roles, {})
         declaration = own[-1] if own else max(seen, key=lambda row: row["receive_ms"])

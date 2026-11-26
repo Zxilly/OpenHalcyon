@@ -2,7 +2,9 @@ import struct
 import unittest
 
 from audit_six_seat_observers import Frame, Opcode
-from compare_six_seat_health import ACTOR_DEATH, ENTITY_SPAWN, entity_declarations, inspect_stream
+from compare_six_seat_health import (
+    ACTOR_DEATH, ENTITY_SPAWN, FIRE_HOMING, entity_declarations, inspect_stream,
+)
 
 
 class HealthLedgerTests(unittest.TestCase):
@@ -30,6 +32,34 @@ class HealthLedgerTests(unittest.TestCase):
         self.assertEqual((events[1]["presentation"], events[1]["school"], events[1]["flags"]), (5, 4, 0))
         events = inspect_stream(frames, roles, 100, 0, {})["hero_events"][1]
         self.assertEqual(events[1]["source"]["kind"], "undeclared_in_six_streams_before_event")
+
+    def test_fire_uses_observer_slots_and_later_frame_cannot_bind_source(self):
+        source, target = 1500, 1501
+        roles = {
+            source: {"plan_seat": 0, "hero": "Gwen", "team": 0},
+            target: {"plan_seat": 1, "hero": "Ringo", "team": 1},
+        }
+        frames = []
+        for sequence, actor, slot in ((0, source, 30), (1, target, 32)):
+            spawn = bytearray(746)
+            struct.pack_into(">I", spawn, 8, actor)
+            spawn[745] = slot
+            frames.append(Frame(sequence, Opcode.HERO_SPAWN, bytes(spawn), 90))
+        fire = struct.pack(">IIfHBBB", 5000, 0xA489EF8E, 0.0, 27, 30, 30, 32)
+        hit = struct.pack(">IIfHBB", target, 2000, -7, 5, 4, 0)
+        late_source = bytearray(122)
+        struct.pack_into(">III", late_source, 0, 289, 0xEB39CE55, 2000)
+        frames.extend([
+            Frame(2, FIRE_HOMING, fire, 100),
+            Frame(3, Opcode.HEALTH_IMPACT, hit, 110),
+            Frame(4, ENTITY_SPAWN, bytes(late_source), 110),
+        ])
+        result = inspect_stream(frames, roles, 100, 0, entity_declarations({0: frames}))
+        projectile, = result["projectile_events"]
+        self.assertEqual((projectile["source_actor"], projectile["target_actor"]), (source, target))
+        self.assertEqual((projectile["profile"], projectile["operand"]), (0xA489EF8E, 27))
+        self.assertEqual(result["hero_events"][1][1]["source"]["kind"],
+                         "undeclared_in_six_streams_before_event")
 
     def test_missing_spawn_and_shielded_impacts_do_not_invent_hp(self):
         hero = 1500
