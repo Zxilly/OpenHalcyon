@@ -63,6 +63,7 @@ pub enum BuffDefinition {
     SpawnStageRechargeAndAlwaysSpeedBoost = 256,
     WeaponInfusion = 283,
     CrystalInfusion = 284,
+    RingoAchillesShotSlow = 380,
     TakaSmokeBombInvisibility = 507,
     RonaWhirlwind = 579,
     RonaWhirlwindFortification = 580,

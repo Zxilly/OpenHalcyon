@@ -4,7 +4,7 @@
 //! traps, segment ring arenas, dashes/blinks, knockbacks/bounces, buffs/barriers,
 //! healing pulses, CC statuses/flyouts, cooldowns, charges, recasts, and form swaps.
 
-use halcyon_sim::{CombatEvent, LifecycleEvent};
+use halcyon_sim::{CombatEvent, ImpactEffect, LifecycleEvent};
 use std::collections::{BTreeMap, BTreeSet};
 
 use halcyon_data::{
@@ -49,6 +49,7 @@ const fn sim_slot_idx(slot: AbilitySlot) -> usize {
 
 #[derive(Clone, Debug)]
 struct ActiveProjectile {
+    achilles_target: Option<u32>,
     id: u32,
     caster_id: u32,
     caster_wire: u32,
@@ -102,6 +103,7 @@ struct ActiveRecast {
 
 #[derive(Clone, Debug)]
 struct ActiveHitWindow {
+    achilles_target: Option<u32>,
     caster_id: u32,
     caster_wire: u32,
     hit: HitEffectSpec,
@@ -584,6 +586,7 @@ struct CastParts<'a> {
 }
 
 struct CastEmitCtx<'a> {
+    achilles_target: Option<u32>,
     caster_id: u32,
     caster_wire: u32,
     caster_type_id: u16,
@@ -686,6 +689,7 @@ fn emit_projectile(
         heading_rad,
     ));
     tracker.projectiles.push(ActiveProjectile {
+        achilles_target: ctx.achilles_target,
         id: proj_id,
         caster_id: ctx.caster_id,
         caster_wire: ctx.caster_wire,
@@ -975,6 +979,7 @@ fn apply_hit_effects(
     tracker: &mut HeroWireTracker,
     ctx: &HitContext,
     hit: HitEffectSpec,
+    achilles_impact: bool,
 ) {
     batch.push(packets::play_pfx(
         ctx.hit_pfx_key,
@@ -984,7 +989,11 @@ fn apply_hit_effects(
         ctx.heading_rad,
     ));
     if let Some((cc, secs)) = hit.cc {
-        let def = cc_kind_definition(cc);
+        let def = if achilles_impact {
+            BuffDefinition::RingoAchillesShotSlow
+        } else {
+            cc_kind_definition(cc)
+        };
         let instance = tracker.alloc_buff();
         if let Some(m) = packets::apply_buff(ctx.victim_wire, ctx.caster_wire, instance, def, secs)
         {
@@ -1162,7 +1171,16 @@ pub(super) fn on_cast(
     tracker.last_pos.insert(source, actor.position());
 
     let parts = resolve_cast_parts(slot_spec, recast_active);
+    let achilles_target = if actor.type_id == EntityTemplate::Ringo.as_raw()
+        && slot == AbilitySlot::A
+        && room.world.uses_standard_blitz_basic_attack_phases()
+    {
+        tid
+    } else {
+        None
+    };
     let cast_ctx = CastEmitCtx {
+        achilles_target,
         caster_id: source,
         caster_wire,
         caster_type_id: actor.type_id,
@@ -1266,6 +1284,7 @@ pub(super) fn on_cast(
         let heading_rad = heading_from_dir(dir);
         if let (Some(enemy_id), Some(enemy_idx)) = (tid, tidx)
             && entities[enemy_idx].team != actor.team
+            && achilles_target.is_none()
         {
             let enemy_pos = entities.position(enemy_idx);
             let hit_ctx = HitContext {
@@ -1279,7 +1298,7 @@ pub(super) fn on_cast(
                 heading_rad,
                 tick,
             };
-            apply_hit_effects(&mut batch, tracker, &hit_ctx, hit);
+            apply_hit_effects(&mut batch, tracker, &hit_ctx, hit, false);
             hit_targets.insert(enemy_id);
         }
         let win_ticks =
@@ -1289,6 +1308,7 @@ pub(super) fn on_cast(
                 seconds_to_ticks(0.6)
             };
         tracker.hit_windows.push(ActiveHitWindow {
+            achilles_target,
             caster_id: source,
             caster_wire,
             hit,
@@ -1488,7 +1508,19 @@ pub(crate) fn on_combat_event(room: &mut Room, event: &Event) {
                 }
             });
         }
-        Event::Combat(CombatEvent::Damage { source, target, .. }) => {
+        Event::Combat(CombatEvent::Damage {
+            source,
+            target,
+            effect,
+            ..
+        }) => {
+            let achilles = effect == ImpactEffect::RingoAchillesShot;
+            // The ordinary 89 projectile from the same caster must not
+            // detonate an in-flight Achilles 93 or apply its slow.
+            let matches_impact = |bound: Option<u32>| match bound {
+                Some(aim) => achilles && aim == target,
+                None => !achilles,
+            };
             let Some(src_ent) = room.world.entities.iter_views().find(|e| e.id == source) else {
                 return;
             };
@@ -1501,10 +1533,12 @@ pub(crate) fn on_combat_event(room: &mut Room, event: &Event) {
             let target_wire = u32::from(wire_id(target));
             let source_pos = src_ent.position();
             let target_pos = tgt_ent.position();
+            let target_alive = tgt_ent.hp() > 0.;
             let mut batch = Vec::new();
             with_tracker(room, |tracker| {
                 for proj in &mut tracker.projectiles {
                     if proj.caster_id == source
+                        && matches_impact(proj.achilles_target)
                         && !proj.detonated
                         && !proj.hit_actors.contains(&target)
                     {
@@ -1534,6 +1568,7 @@ pub(crate) fn on_combat_event(room: &mut Room, event: &Event) {
                 let impact_heading = heading_between(source_pos, target_pos, (1.0, 0.0));
                 for win in &mut windows {
                     if win.caster_id == source
+                        && matches_impact(win.achilles_target)
                         && win.expires_tick >= tick
                         && !win.hit_targets.contains(&target)
                     {
@@ -1549,7 +1584,9 @@ pub(crate) fn on_combat_event(room: &mut Room, event: &Event) {
                             heading_rad: impact_heading,
                             tick,
                         };
-                        apply_hit_effects(&mut batch, tracker, &hit_ctx, win.hit);
+                        if !achilles || target_alive {
+                            apply_hit_effects(&mut batch, tracker, &hit_ctx, win.hit, achilles);
+                        }
                         break;
                     }
                 }

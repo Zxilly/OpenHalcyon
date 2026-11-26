@@ -991,13 +991,34 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                         DamageKind::PercentCurrentHp => tv.hp * raw,
                         _ => raw,
                     };
+                    let slow = self.eval_var(ability_id, rank, slow_pct);
+                    let slow_sec = self.eval_var(ability_id, rank, slow_seconds);
+                    if self.room.entities[self.caster].type_id == EntityTemplate::Ringo.as_raw()
+                        && slot == AbilitySlot::A
+                        && self.room.uses_standard_blitz_basic_attack_phases()
+                    {
+                        // Normal Standard Blitz archives at five units show
+                        // 93 leaving on 0415, then damage two ticks later.
+                        // The exact flight speed and other distances are unbound.
+                        let distance = origin.dist(self.room.entities.position(tj));
+                        let flight = (distance * TICK_HZ as f32 / 50.).ceil() as u64;
+                        let impact = crate::combat::SpellEffect::impact(
+                            self.tick + flight.max(1),
+                            self.caster_id(),
+                            self.caster_team(),
+                            self.room.entities[tj].id,
+                            actual_raw,
+                            DamageSchool::Crystal,
+                        )
+                        .achilles_impact(slow, slow_sec);
+                        self.room.entities.spawn_spell(impact);
+                        return;
+                    }
                     self.deal_damage(tj, actual_raw, school.school(), 0.0, triggers_basic_effects);
                     let stun = self.eval_var(ability_id, rank, stun_seconds);
                     if stun > 0.0 {
                         self.apply_stun(tj, stun);
                     }
-                    let slow = self.eval_var(ability_id, rank, slow_pct);
-                    let slow_sec = self.eval_var(ability_id, rank, slow_seconds);
                     if slow > 0.0 && slow_sec > 0.0 {
                         self.apply_slow(tj, slow, slow_sec);
                     }

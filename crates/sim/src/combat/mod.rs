@@ -1864,6 +1864,11 @@ enum Area {
     ItemTarget(u32, DamageSchool),
     Target(u32, DamageSchool),
     NpcWindup(u32),
+    AchillesImpact {
+        target: u32,
+        slow: f32,
+        duration: f32,
+    },
     CatherineSwing {
         target: u32,
         school: DamageSchool,
@@ -1974,6 +1979,18 @@ impl SpellEffect {
             },
             ..self
         }
+    }
+
+    pub(crate) fn achilles_impact(mut self, slow: f32, duration: f32) -> Self {
+        let Area::Target(target, _) = self.area else {
+            unreachable!("Achilles Shot is aimed at a target");
+        };
+        self.area = Area::AchillesImpact {
+            target,
+            slow,
+            duration,
+        };
+        self
     }
 
     fn defer_hero_projectile(
@@ -2248,6 +2265,31 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
         if let Area::Kick(flight) = &mut self.area {
             return flight.advance(world, self.src, self.team, self.damage, events);
         }
+        if let Area::AchillesImpact {
+            target,
+            slow,
+            duration,
+        } = self.area
+        {
+            let (Some(a), Some(b)) = (world.index(self.src), world.index(target)) else {
+                return false;
+            };
+            if world.entities.hp(b) > 0. && !world.is_untargetable(b) {
+                let mut ctx = crate::heroes::engine::HeroKitContext::new(world, events, a);
+                ctx.deal_damage_with_effect(
+                    b,
+                    self.damage,
+                    DamageSchool::Crystal,
+                    0.,
+                    false,
+                    crate::ImpactEffect::RingoAchillesShot,
+                );
+                if ctx.room.entities.hp(b) > 0. {
+                    ctx.apply_slow(b, slow, duration);
+                }
+            }
+            return false;
+        }
         if let Area::CatherineSwing {
             target,
             school,
@@ -2486,6 +2528,7 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
                 | Area::BasicTarget(..)
                 | Area::ItemTarget(..)
                 | Area::Target(..)
+                | Area::AchillesImpact { .. }
                 | Area::CatherineSwing { .. }
                 | Area::HeroWindup { .. }
                 | Area::NpcWindup(_)
@@ -2598,7 +2641,7 @@ mod tests {
             world.step();
         }
         world.entities.set_position(0, Position { x: -3., y: 4.5 });
-        world.entities.set_position(1, Position { x: 0., y: 4.5 });
+        world.entities.set_position(1, Position { x: 2., y: 4.5 });
         world.step();
         let source = world.entities[0].id;
         let target = world.entities[1].id;
@@ -2622,13 +2665,15 @@ mod tests {
                 },
             )
             .unwrap();
-        let mut released = false;
+        let mut release_tick = None;
+        let mut achilles_tick = None;
+        let mut ordinary_launches = 0;
         let mut resumed = false;
         for _ in 0..2 * TICK_HZ {
             for event in world.step() {
                 if is_basic(&event) {
                     assert!(
-                        released,
+                        release_tick.is_some(),
                         "a new basic attack released during the cast windup"
                     );
                     resumed = true;
@@ -2637,11 +2682,24 @@ mod tests {
                     source: actor, slot: AbilitySlot::A, target,
                 }) if actor == source && target == cast_target)
                 {
-                    released = true;
+                    assert!(world.entities.status(1).slow_until <= world.tick);
+                    release_tick = Some(world.tick);
+                }
+                if matches!(event, Event::Combat(CombatEvent::RingoProjectile { source: actor, target: victim, .. }) if actor == source && victim == target)
+                {
+                    ordinary_launches += 1;
+                }
+                if matches!(event, Event::Combat(CombatEvent::Damage {
+                    source: actor, target: victim, effect: crate::ImpactEffect::RingoAchillesShot, ..
+                }) if actor == source && victim == target)
+                {
+                    assert!(world.entities.status(1).slow_until > world.tick);
+                    assert!(achilles_tick.replace(world.tick).is_none());
                 }
             }
         }
-        assert!(released);
+        assert_eq!(achilles_tick.unwrap() - release_tick.unwrap(), 2);
+        assert!(ordinary_launches >= 2);
         assert!(
             resumed,
             "an accepted same-target attack must resume without another input"

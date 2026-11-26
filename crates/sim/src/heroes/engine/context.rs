@@ -330,6 +330,25 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         extra_pierce: f32,
         triggers_basic: bool,
     ) {
+        self.deal_damage_with_effect(
+            target_idx,
+            raw,
+            school,
+            extra_pierce,
+            triggers_basic,
+            crate::ImpactEffect::Standard,
+        );
+    }
+
+    pub(crate) fn deal_damage_with_effect(
+        &mut self,
+        target_idx: usize,
+        raw: f32,
+        school: DamageSchool,
+        extra_pierce: f32,
+        triggers_basic: bool,
+        effect: crate::ImpactEffect,
+    ) {
         if raw <= 0.0 || target_idx >= self.room.entities.len() {
             return;
         }
@@ -378,8 +397,14 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                 self.events,
             );
         } else {
-            self.room
-                .hurt(src_id, team, target_idx, mitigated, school, self.events);
+            self.room.hurt_with_effect(
+                src_id,
+                team,
+                target_idx,
+                mitigated,
+                (school, effect),
+                self.events,
+            );
         }
         let actual_dmg = (hp_before - self.room.entities.hp(target_idx)).max(0.0);
         if caster_bonus.lifesteal > 0.0 && actual_dmg > 0.0 {

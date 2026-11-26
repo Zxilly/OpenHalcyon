@@ -645,8 +645,11 @@ fn combat_event(
                 effect,
                 halcyon_sim::ImpactEffect::ChillWinds | halcyon_sim::ImpactEffect::AmaelKick
             );
+            const ACHILLES_SHOT_PRESENTATION: u16 = 8;
             let presentation_word = if knockback {
                 KNOCKBACK_PRESENTATION
+            } else if effect == halcyon_sim::ImpactEffect::RingoAchillesShot {
+                ACHILLES_SHOT_PRESENTATION
             } else {
                 STANDARD_PRESENTATION
             };

@@ -113,6 +113,7 @@ pub enum ImpactEffect {
     #[default]
     Standard,
     ChillWinds,
+    RingoAchillesShot,
     AmaelKick,
 }
 #[derive(Clone, Copy, Debug, Serialize)]
