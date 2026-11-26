@@ -167,6 +167,11 @@ impl Shot {
                 charged,
                 release_tick,
             }) => (source, target, Some((charged, release_tick))),
+            Event::Combat(CombatEvent::BaronProjectile {
+                source,
+                target,
+                release_tick,
+            }) => (source, target, Some((false, release_tick))),
             _ => return None,
         };
         let (ai, a) = entity_by_id(world, source)?;
@@ -178,9 +183,9 @@ impl Shot {
             return None;
         }
         let template = EntityTemplate::from_raw(a.type_id)?;
-        if template == EntityTemplate::Gwen
-            && world.uses_deferred_gwen_projectile()
-            && deferred_charge.is_none()
+        if deferred_charge.is_none()
+            && (template == EntityTemplate::Gwen && world.uses_deferred_gwen_projectile()
+                || template == EntityTemplate::Baron && world.uses_baron_rocket_impact())
         {
             return None;
         }
@@ -468,6 +473,44 @@ mod tests {
             special.profile,
             normal.operand
         ));
+    }
+
+    #[test]
+    fn standard_baron_tracked_fire_waits_for_launch_and_retains_release_binding() {
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(11, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.enable_builtin_hero_kits();
+        world.select_hero(0, "Baron", data).unwrap();
+        world.use_blitz().unwrap();
+        let source = world.entities[0].id;
+        let target = world.entities[1].id;
+        let mut next = 30_000;
+        let release = CombatEvent::Attack { source, target }.into();
+        assert!(Shot::from_hero_attack(&world, &release, false, &[], &mut next).is_none());
+        assert_eq!(next, 30_000);
+        let launch = CombatEvent::BaronProjectile {
+            source,
+            target,
+            release_tick: 41,
+        }
+        .into();
+        let shot = Shot::from_hero_attack(&world, &launch, false, &[], &mut next).unwrap();
+        let profile = hero_basic_attack_profile(EntityTemplate::Baron)
+            .unwrap()
+            .projectile
+            .unwrap();
+        assert_eq!((shot.wire_id, next), (30_000, 30_001));
+        assert_eq!(shot.release_tick, Some(41));
+        assert_eq!(
+            (shot.profile, shot.operand),
+            (profile.muzzle_for_swing(false), 10)
+        );
+        let mut view = View::default();
+        register(&mut view, source, 52);
+        register(&mut view, target, 53);
+        assert!(recordable(&shot.project(&view, &|_| true).unwrap()));
     }
 
     #[test]

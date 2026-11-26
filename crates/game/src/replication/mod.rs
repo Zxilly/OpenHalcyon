@@ -875,8 +875,12 @@ impl Room {
                     && let Some(source_idx) = self.world.entities.gameplay_index(source)
                     && self.world.entities.hp(source_idx) <= 0.
                 {
-                    if self.world.uses_deferred_gwen_projectile()
-                        && self.world.entities[source_idx].type_id == EntityTemplate::Gwen.as_raw()
+                    let template =
+                        EntityTemplate::from_raw(self.world.entities[source_idx].type_id);
+                    if (template == Some(EntityTemplate::Gwen)
+                        && self.world.uses_deferred_gwen_projectile())
+                        || (template == Some(EntityTemplate::Baron)
+                            && self.world.uses_baron_rocket_impact())
                     {
                         // A real muzzle launch, not the preceding windup, authorizes
                         // each connection to receive this shot's impact through fog.

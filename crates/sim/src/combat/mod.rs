@@ -1851,16 +1851,22 @@ impl Room<'_> {
     }
 }
 #[derive(Clone, Copy, Debug, Serialize)]
+enum HeroWindup {
+    Gwen { charged: bool },
+    Baron,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
 enum Area {
     Kick(crate::heroes::native::amael::Flight),
     BasicTarget(u32, DamageSchool),
     ItemTarget(u32, DamageSchool),
     Target(u32, DamageSchool),
     NpcWindup(u32),
-    GwenWindup {
+    HeroWindup {
         target: u32,
         school: DamageSchool,
-        charged: bool,
+        projectile: HeroWindup,
         basic: bool,
         bonus_crystal: f32,
     },
@@ -1932,20 +1938,33 @@ impl SpellEffect {
         }
     }
     pub(crate) fn defer_gwen_projectile(
-        mut self,
+        self,
         release_tick: u64,
         charged: bool,
+        bonus_crystal: f32,
+    ) -> Self {
+        self.defer_hero_projectile(release_tick, HeroWindup::Gwen { charged }, bonus_crystal)
+    }
+
+    pub(crate) fn defer_baron_projectile(self, release_tick: u64, bonus_crystal: f32) -> Self {
+        self.defer_hero_projectile(release_tick, HeroWindup::Baron, bonus_crystal)
+    }
+
+    fn defer_hero_projectile(
+        mut self,
+        release_tick: u64,
+        projectile: HeroWindup,
         bonus_crystal: f32,
     ) -> Self {
         let (target, school, basic) = match self.area {
             Area::BasicTarget(target, school) => (target, school, true),
             Area::Target(target, school) => (target, school, false),
-            _ => unreachable!("Gwen basic needs a target area"),
+            _ => unreachable!("hero projectile needs a basic target area"),
         };
-        self.area = Area::GwenWindup {
+        self.area = Area::HeroWindup {
             target,
             school,
-            charged,
+            projectile,
             basic,
             bonus_crystal,
         };
@@ -2203,10 +2222,10 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
         if let Area::Kick(flight) = &mut self.area {
             return flight.advance(world, self.src, self.team, self.damage, events);
         }
-        if let Area::GwenWindup {
+        if let Area::HeroWindup {
             target,
             school,
-            charged,
+            projectile,
             basic,
             bonus_crystal,
         } = self.area
@@ -2222,7 +2241,12 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
             // 6.69-unit recording is consistent with six ticks, but the exact
             // speed is not established by the available projectile data.
             const GWEN_PROJECTILE_SPEED: f32 = 25.;
-            let travel = (distance * TICK_HZ as f32 / GWEN_PROJECTILE_SPEED).ceil() as u64;
+            let travel = match projectile {
+                HeroWindup::Gwen { .. } => {
+                    (distance * TICK_HZ as f32 / GWEN_PROJECTILE_SPEED).ceil() as u64
+                }
+                HeroWindup::Baron => crate::ecs::world::basic_attack_travel_ticks(distance),
+            };
             self.due = world.tick + travel.max(1);
             self.area = if basic {
                 Area::BasicTarget(target, school)
@@ -2244,17 +2268,23 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
                     DamageSchool::Crystal,
                 ));
             }
-            events.push(
-                CombatEvent::GwenProjectile {
+            let release_tick = self
+                .basic_projectile_release_tick
+                .expect("windup retains its attack release");
+            let launch = match projectile {
+                HeroWindup::Gwen { charged } => CombatEvent::GwenProjectile {
                     source: self.src,
                     target,
                     charged,
-                    release_tick: self
-                        .basic_projectile_release_tick
-                        .expect("Gwen windup retains its attack release"),
-                }
-                .into(),
-            );
+                    release_tick,
+                },
+                HeroWindup::Baron => CombatEvent::BaronProjectile {
+                    source: self.src,
+                    target,
+                    release_tick,
+                },
+            };
+            events.push(launch.into());
             return true;
         }
         if let Area::NpcWindup(target) = self.area {
@@ -2376,7 +2406,7 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
                 | Area::BasicTarget(..)
                 | Area::ItemTarget(..)
                 | Area::Target(..)
-                | Area::GwenWindup { .. }
+                | Area::HeroWindup { .. }
                 | Area::NpcWindup(_)
                 | Area::Hellfire(..) => unreachable!(),
             };

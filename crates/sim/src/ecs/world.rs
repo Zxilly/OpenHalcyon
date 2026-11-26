@@ -358,9 +358,11 @@ pub(crate) fn base(team: u8) -> Position {
     }
 }
 impl Room<'_> {
-    pub(crate) fn uses_baron_rocket_impact(&self) -> bool {
-        self.blitz_state()
-            .is_some_and(|mode| mode.variant == crate::maps::blitz::BlitzVariant::Standard)
+    pub fn uses_baron_rocket_impact(&self) -> bool {
+        self.hero_kit_enabled()
+            && self
+                .blitz_state()
+                .is_some_and(|mode| mode.variant == crate::maps::blitz::BlitzVariant::Standard)
     }
 
     /// Drain and return the reactive actor deltas collected during the most recent `FixedTick`.
@@ -2468,8 +2470,7 @@ impl Room<'_> {
                     let ranged = e.kind == Kind::Hero && e.stats.range >= 4.;
                     let travel = basic_attack_travel_ticks(e_pos.dist(t_pos));
                     let deferred_gwen = is_gwen && ranged;
-                    let baron_splash = (self.hero_kit_enabled()
-                        && e.type_id == EntityTemplate::Baron.as_raw()
+                    let baron_splash = (e.type_id == EntityTemplate::Baron.as_raw()
                         && self.uses_baron_rocket_impact()
                         && ranged)
                         .then_some({
@@ -2477,6 +2478,25 @@ impl Room<'_> {
                                 * (1.0 + kit_atk.weapon_pct)
                                 * 0.9
                         });
+                    let baron_windup = baron_splash.map(|_| {
+                        let previous_ready = self.entities.combat_clock(i).next_attack;
+                        // Stock openings mostly show 0.30s to the first rocket,
+                        // with one 0.20s held-out observation; consecutive shots
+                        // against the same target cluster near 0.40s. These are
+                        // phase estimates, separate from the attack interval.
+                        let same_target = self
+                            .entities
+                            .hero_kit(i)
+                            .is_some_and(|kit| kit.lock_target_id == id);
+                        if previous_ready != 0
+                            && same_target
+                            && self.tick <= previous_ready + BASIC_ATTACK_WINDUP_TICKS
+                        {
+                            8
+                        } else {
+                            6
+                        }
+                    });
                     let interval = self.basic_attack_interval(i, kit_atk.attack_speed);
                     {
                         let next_attack = self.tick + interval;
@@ -2546,6 +2566,18 @@ impl Room<'_> {
                                 .with_critical(was_crit)
                                 .defer_gwen_projectile(self.tick, boomstick, bonus_crystal),
                         );
+                    } else if let Some(windup) = baron_windup {
+                        let impact = if impact_basic {
+                            SpellEffect::basic_impact
+                        } else {
+                            SpellEffect::impact
+                        };
+                        self.entities.spawn_spell(
+                            impact(self.tick + windup, source, team, id, damage, school)
+                                .with_critical(was_crit)
+                                .with_baron_splash(baron_splash)
+                                .defer_baron_projectile(self.tick, bonus_crystal),
+                        );
                     } else if ranged {
                         let impact = if impact_basic {
                             SpellEffect::basic_impact
@@ -2609,7 +2641,7 @@ impl Room<'_> {
                             }
                         }
                     }
-                    if bonus_crystal > 0. && !deferred_gwen {
+                    if bonus_crystal > 0. && !deferred_gwen && baron_windup.is_none() {
                         if ranged {
                             let fx = if impact_basic {
                                 SpellEffect::item_impact

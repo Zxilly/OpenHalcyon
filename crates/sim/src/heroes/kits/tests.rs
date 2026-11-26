@@ -197,7 +197,7 @@ fn standard_blitz_baron_rocket_checks_neighbors_when_live_primary_is_hit() {
         let primary = world.entities[1].id;
         let neighbor = world.entities[minion].id;
         world.command(source, Command::Attack(primary)).unwrap();
-        let mut launched = false;
+        let mut released = None;
         for _ in 0..crate::TICK_HZ {
             let events = world.step();
             if events.iter().any(|event| {
@@ -209,12 +209,27 @@ fn standard_blitz_baron_rocket_checks_neighbors_when_live_primary_is_hit() {
                 assert!(!events.iter().any(|event| matches!(
                     event, Event::Combat(CombatEvent::Damage { source: a, .. }) if *a == source
                 )));
+                released = Some(world.tick);
+                break;
+            }
+        }
+        let released = released.expect("Baron must release an attack");
+        world.command(source, Command::Stop).unwrap();
+        let mut launched = false;
+        for _ in 0..crate::TICK_HZ {
+            let events = world.step();
+            if events.iter().any(|event| {
+                matches!(event,
+                    Event::Combat(CombatEvent::BaronProjectile {source: a,target:b,release_tick})
+                      if (*a,*b,*release_tick)==(source,primary,released)
+                )
+            }) {
+                assert_eq!(world.tick - released, 6);
                 launched = true;
                 break;
             }
         }
-        assert!(launched, "Baron projectile must release");
-        world.command(source, Command::Stop).unwrap();
+        assert!(launched, "Baron must launch after its windup");
         world.entities.set_position(
             minion,
             Position {

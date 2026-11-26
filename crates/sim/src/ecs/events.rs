@@ -46,6 +46,13 @@ pub enum CombatEvent {
         #[serde(skip)]
         release_tick: u64,
     },
+    /// Baron's tracked rocket has left the muzzle.
+    BaronProjectile {
+        source: u32,
+        target: u32,
+        #[serde(skip)]
+        release_tick: u64,
+    },
     /// A native NPC projectile has launched and now owns a pending impact.
     NpcProjectile {
         id: u32,
