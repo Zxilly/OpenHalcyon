@@ -184,9 +184,19 @@ impl Room<'_> {
     }
 
     pub(crate) fn aral_march_goal(&self, idx: usize) -> Position {
-        let team = self.entities[idx].team;
+        let actor = &self.entities[idx];
+        let team = actor.team;
         let pos = self.entities.position(idx);
-        let goal = march_goal(team, pos, self.layout.objective(1 - team));
+        let objective = self.layout.objective(1 - team);
+        let goal = if actor.kind == Kind::Minion
+            && self
+                .blitz_state()
+                .is_some_and(|blitz| blitz.variant == crate::maps::blitz::BlitzVariant::Standard)
+        {
+            crate::maps::blitz::standard_lane_march_goal(team, pos, objective)
+        } else {
+            march_goal(team, pos, objective)
+        };
         if pos.y > 11.0
             && matches!(
                 self.layout,

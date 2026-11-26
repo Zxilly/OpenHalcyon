@@ -1203,6 +1203,22 @@ mod tests {
                 crate::maps::aral::march_goal(team, beyond_approach, goal)
             );
         }
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(3, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.use_blitz().unwrap();
+        world.install_map_data(data).unwrap();
+        let tank = world.blitz_state().unwrap().units.rows[2];
+        for team in [0, 1] {
+            world.spawn_lane_minion(team, tank, blitz_lane_spawn_position(team), &mut Vec::new());
+            let minion = world.entities.len() - 1;
+            let x = if team == 0 { -64.13 } else { 64.13 };
+            assert_eq!(
+                world.decide(minion),
+                crate::Command::MoveTo(Position { x, y: 10.62 })
+            );
+        }
     }
 
     #[test]
