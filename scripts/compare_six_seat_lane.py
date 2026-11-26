@@ -18,6 +18,8 @@ BIRTH_WAVE_GAP_MS = 12_000
 WITNESS_WINDOW_MS = 40
 MAX_SHOT_CANDIDATE_MS = 1_500
 DESTROY_ENTITY = 0x040B
+APPLY_BUFF_COMPACT = 0x043E
+BUFF_REVEALED = 61
 ITEM_GRANT = 0x043D
 ITEM_ACTIVATION_REQUESTS = {0x0448, 0x0449, 0x044A}
 ITEM_CONSUMED = 0x044B
@@ -45,15 +47,40 @@ def lane_identity(births):
     return identities, incomplete
 
 
-def merge_witnesses(rows):
+def release_reveal_instance(following, actor):
+    """Recognize the contiguous native Play / caster Position / self-Revealed sequence."""
+    if len(following) != 2:
+        return None
+    position, buff = following
+    if (position.opcode != Opcode.MOVE_POSITION or buff.opcode != APPLY_BUFF_COMPACT
+            or len(position.body) not in (12, 14) or len(buff.body) not in (16, 22)):
+        return None
+    caster, = struct.unpack_from(">I", position.body)
+    target, source, _, instance, definition = struct.unpack_from(">IIHIH", buff.body)
+    if caster == target == source == actor and definition == BUFF_REVEALED:
+        return instance
+    return None
+
+
+def merge_witnesses(rows, observers=frozenset()):
     """Combine matching nearby receipts, retaining every socket sequence and time."""
     grouped = defaultdict(list)
     for kind, evidence in rows:
         grouped[kind].append(evidence)
     events = []
     for signature, observations in grouped.items():
+        by_instance = defaultdict(list)
+        for row in observations:
+            if "reveal_instance" in row:
+                by_instance[row["reveal_instance"]].append(row)
+        complete = {instance for instance, group in by_instance.items()
+                    if len(group) == len(observers) and {r["observer"] for r in group} == observers}
+        for instance in sorted(complete):
+            events.append((signature, sorted(by_instance[instance], key=lambda r: r["at_ms"])))
         clusters = []
         for row in sorted(observations, key=lambda witness: witness["at_ms"]):
+            if row.get("reveal_instance") in complete:
+                continue
             candidates = [c for c in clusters
                           if row["at_ms"] - c[0]["at_ms"] <= WITNESS_WINDOW_MS
                           and all(w["observer"] != row["observer"] for w in c)]
@@ -71,7 +98,8 @@ def scan_views(streams, origin, heroes):
     raw = []
     for observer, frames in streams.items():
         slots, shots = {}, {}
-        for frame in frames:
+        frames = list(frames)
+        for index, frame in enumerate(frames):
             op, body = frame.opcode, frame.body
             stamp = {"observer": observer, "sequence": frame.sequence,
                      "at_ms": frame.capture_ms - origin}
@@ -96,6 +124,9 @@ def scan_views(streams, origin, heroes):
                     slots = {slot: occupant for slot, occupant in slots.items() if occupant != actor}
             elif op == Opcode.PLAY_TARGET_ABILITY:
                 source, target, selector = frame.unpack(">IIB", (9, 14))
+                instance = release_reveal_instance(frames[index + 1:index + 3], source)
+                if instance is not None:
+                    stamp["reveal_instance"] = instance
                 raw.append((("release", source, target, selector), stamp))
             elif op == FIRE_HOMING:
                 shot, profile, scalar, definition, source_slot, repeated, target_slot = frame.unpack(
@@ -133,7 +164,7 @@ def scan_views(streams, origin, heroes):
 
     events = []
     unresolved_shots = []
-    for signature, witnesses in merge_witnesses(raw):
+    for signature, witnesses in merge_witnesses(raw, set(streams)):
         kind, source, target, *payload = signature
         event = {"kind": kind, "source": role(source), "target": role(target),
                  "source_actor": source, "target_actor": target, "payload": payload,
@@ -265,7 +296,7 @@ def main():
         "version": 1,
         "same_plan_bytes": len({capture["plan_sha256"] for capture in captures}) == 1,
         "clock": "Host receipt offsets from the scheduled-action origin; simultaneous cross-socket order is uncertain.",
-        "witnesses": "A bounded same-payload merge of sockets. Absence is a coverage gap, including unresolved or absent slot declarations.",
+        "witnesses": "Releases with one matching self-Revealed instance on every socket share an event. Other receipts use a bounded same-payload merge. Absence is a coverage gap.",
         "pairing": "An impact does not carry a projectile ID. Candidate shots use witnessed actor pair and time.",
         "captures": captures,
     }

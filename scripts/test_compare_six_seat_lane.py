@@ -3,7 +3,7 @@ import struct
 import unittest
 
 from audit_six_seat_observers import Frame, Opcode
-from compare_six_seat_lane import lane_identity, merge_witnesses, scan_views
+from compare_six_seat_lane import lane_identity, merge_witnesses, release_reveal_instance, scan_views
 
 
 class LaneTimelineTests(unittest.TestCase):
@@ -23,6 +23,22 @@ class LaneTimelineTests(unittest.TestCase):
         sig = ("impact", 1, 2, -10)
         rows = [(sig, {"at_ms": t, "observer": o}) for t, o in ((10, 0), (11, 1), (21, 0))]
         self.assertEqual([len(group) for _, group in merge_witnesses(rows)], [2, 1])
+
+    def test_delayed_release_has_the_same_reveal_instance_across_sockets(self):
+        # Captured red second tank, first swing in the Gwen -35 ms private game.
+        position = Frame(1, 0x042E, bytes.fromhex("000009b73fc0000040b000000000"), 26137)
+        buff = Frame(2, 0x043E, bytes.fromhex("000009b7000009b7406600000c71003d000000000000"), 26137)
+        instance = release_reveal_instance([position, buff], 0x9B7)
+        self.assertEqual(instance, 0xC71)
+        self.assertIsNone(release_reveal_instance([position, buff], 0x978))
+        sig = ("release", 0x9B7, 0x978, 0)
+        rows = [(sig, {"observer": o, "at_ms": t, "reveal_instance": instance})
+                for o, t in [(0, 26137), (1, 26138), (2, 26137), (3, 26231), (4, 26137), (5, 26138)]]
+        cohort = set(range(6))
+        self.assertEqual([len(group) for _, group in merge_witnesses(rows, cohort)], [6])
+        self.assertEqual([len(group) for _, group in merge_witnesses(rows[1:], cohort)], [4, 1])
+        repeated = rows + [(sig, dict(rows[0][1], at_ms=28500))]
+        self.assertEqual([len(group) for _, group in merge_witnesses(repeated, cohort)], [5, 1, 1])
 
     def test_impact_without_release_is_not_a_target_choice_and_death_is_distinct(self):
         frames = []
