@@ -91,6 +91,8 @@ impl Eq for LaneStep {}
 #[derive(Component, Debug, Clone, Copy, Default, Serialize)]
 pub(crate) struct ActorCombatClock {
     pub next_attack: u64,
+    /// Recent Standard Blitz hero victim for lane-minion assistance.
+    pub(crate) last_basic_target: Option<u32>,
     pub winding: Option<(u64, u32)>,
     pub visibility_grace: Option<u64>,
 }

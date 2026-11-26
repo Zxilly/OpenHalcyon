@@ -10,6 +10,8 @@ use crate::TICK_HZ;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Priority {
     Preferred,
+    AlliedHeroAttacker,
+    LaneMinion,
     Hero,
     Minion,
     Structure,
@@ -28,6 +30,10 @@ impl Room<'_> {
         } else {
             e.stats.sight()
         };
+        let blitz_lane = e.kind == Kind::Minion
+            && self
+                .blitz_state()
+                .is_some_and(|mode| mode.variant == crate::maps::blitz::BlitzVariant::Standard);
         let mut candidate = None;
         let mut best = None;
         // The final stable actor ID in the rank resolves equal-distance targets.
@@ -54,12 +60,38 @@ impl Room<'_> {
             if predicted <= 0. {
                 return;
             }
+            let mut priority_distance = d;
             let priority = match t.kind {
                 Kind::Minion if e.kind == Kind::Hero && predicted <= e.stats.weapon => {
                     Priority::Preferred
                 }
                 Kind::Minion if e.kind == Kind::Tower => Priority::Preferred,
                 Kind::Tower | Kind::Crystal if e.kind == Kind::Minion => Priority::Preferred,
+                Kind::Minion if blitz_lane => Priority::LaneMinion,
+                Kind::Hero if blitz_lane => {
+                    // A nearby ally's fight can pull minions off a wave. Use a
+                    // released basic, and let minions pursue within normal sight.
+                    let nearby_ally = self.index(t.id).and_then(|attacker| {
+                        let clock = self.entities.combat_clock(attacker);
+                        if clock.next_attack <= self.tick {
+                            return None;
+                        }
+                        let victim = self.index(clock.last_basic_target?)?;
+                        let ally = &self.entities[victim];
+                        let distance = e_pos.dist(self.entities.position(victim));
+                        (ally.kind == Kind::Hero
+                            && ally.team == e.team
+                            && self.entities.hp(victim) > 0.
+                            && distance <= sensor)
+                            .then_some(distance)
+                    });
+                    if let Some(distance) = nearby_ally {
+                        priority_distance = distance;
+                        Priority::AlliedHeroAttacker
+                    } else {
+                        Priority::Hero
+                    }
+                }
                 Kind::Hero => Priority::Hero,
                 Kind::Minion => Priority::Minion,
                 Kind::Tower | Kind::Armory => Priority::Structure,
@@ -71,7 +103,7 @@ impl Room<'_> {
             } else {
                 0.
             };
-            let rank = (priority, d - stick, t.id);
+            let rank = (priority, priority_distance - stick, t.id);
             if best.is_none_or(|current| rank < current) {
                 best = Some(rank);
                 candidate = Some(t.id);
@@ -370,6 +402,60 @@ mod tests {
     #[derive(bevy_ecs::component::Component)]
     #[component(storage = "SparseSet")]
     struct SparseBotMemory;
+
+    #[test]
+    fn standard_blitz_lane_minion_defends_a_nearby_hero_after_enemy_basic_release() {
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(3, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.select_hero(0, "Ringo", data).unwrap();
+        world.select_hero(1, "Gwen", data).unwrap();
+        world.use_blitz().unwrap();
+        world.install_map_data(data).unwrap();
+        for _ in 0..25 * crate::TICK_HZ {
+            world.step();
+        }
+        let lane = |world: &World, team| {
+            world
+                .entities
+                .iter()
+                .position(|e| e.team == team && e.kind == crate::Kind::Minion)
+                .unwrap()
+        };
+        let mine = lane(&world, 0);
+        let enemy = lane(&world, 1);
+        for (index, x, y) in [
+            (0, 0., 4.5),
+            (1, 3., 4.5),
+            (mine, -2., 4.5),
+            (enemy, -0.5, 4.5),
+        ] {
+            world.entities.set_position(index, Position { x, y });
+        }
+        world.step();
+        let own = world.entities[0].id;
+        let attacker = world.entities[1].id;
+        assert_eq!(world.choose_target(mine), Some(enemy));
+        world
+            .command(attacker, crate::Command::Attack(own))
+            .unwrap();
+        for _ in 0..crate::TICK_HZ {
+            if world.step().iter().any(|event| {
+                matches!(event, crate::Event::Combat(crate::CombatEvent::Attack { source, target }) if (*source,*target) == (attacker,own))
+            }) {
+                assert_eq!(world.choose_target(mine), Some(1));
+                world.command(attacker, crate::Command::Stop).unwrap();
+                let expires = world.entities.combat_clock(1).next_attack;
+                while world.tick < expires {
+                    world.step();
+                }
+                assert_eq!(world.choose_target(mine), Some(enemy));
+                return;
+            }
+        }
+        panic!("the scripted basic attack never released");
+    }
 
     #[test]
     fn equal_rank_uses_gameplay_id_after_archetype_move_and_reads_live_position() {

@@ -543,6 +543,12 @@ impl Room<'_> {
                 ),
             )
             .expect("finite simulation entity");
+            if let Some(victim) = clock
+                .last_basic_target
+                .filter(|_| self.tick < clock.next_attack)
+            {
+                hash.update(victim.to_be_bytes());
+            }
             if let Some(until) = clock.visibility_grace.filter(|&until| self.tick < until) {
                 hash.update(until.to_be_bytes());
             }
@@ -2385,10 +2391,17 @@ impl Room<'_> {
                     let travel = basic_attack_travel_ticks(e_pos.dist(t_pos));
                     let interval = self.basic_attack_interval(i, kit_atk.attack_speed);
                     {
+                        let defense_target = (e.kind == Kind::Hero
+                            && t.kind == Kind::Hero
+                            && self.blitz_state().is_some_and(|mode| {
+                                mode.variant == crate::map_blitz::BlitzVariant::Standard
+                            }))
+                        .then_some(id);
                         let next_attack = self.tick + interval;
                         let clock = self.entities.combat_clock_mut(i);
                         clock.winding = None;
                         clock.next_attack = next_attack;
+                        clock.last_basic_target = defense_target;
                     }
                     if consume_minions_foot && let Some(rt) = self.entities.item_runtime_mut(i) {
                         rt.minions_foot_ready = false;
