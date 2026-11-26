@@ -1,8 +1,8 @@
 //! Tracked fire actions for native tower, crystal, minion, and ranged hero projectiles.
 
 use halcyon_data::{
-    EntityTemplate, IDRIS_RANGED_PROJECTILE, TemplateRole, hero_basic_attack_profile,
-    is_valid_hero_basic_projectile,
+    EntityTemplate, GWEN_BOOMSTICK_PROJECTILE, IDRIS_RANGED_PROJECTILE, TemplateRole,
+    hero_basic_attack_profile, is_valid_hero_basic_projectile,
 };
 use halcyon_protocol::{ProjectileAction, ProjectileFire};
 use halcyon_sim::CombatEvent;
@@ -133,6 +133,7 @@ impl Shot {
         world: &World,
         event: &Event,
         alt_swing: bool,
+        frame_events: &[Event],
         next_wire_id: &mut u32,
     ) -> Option<Self> {
         let Event::Combat(CombatEvent::Attack { source, target }) = *event else {
@@ -147,6 +148,10 @@ impl Shot {
         let proj = if template == EntityTemplate::Idris {
             (world.entity_attack_range(ai) >= 4.0 || a.item_stats.crystal >= 100.0)
                 .then_some(IDRIS_RANGED_PROJECTILE)?
+        } else if template == EntityTemplate::Gwen
+            && super::npc_attack::gwen_boomstick(source, target, frame_events)
+        {
+            GWEN_BOOMSTICK_PROJECTILE
         } else {
             hero_basic_attack_profile(template)?.projectile?
         };
@@ -200,6 +205,7 @@ pub(crate) fn publish(room: &mut Room, events: &[Event], parities: &[bool]) {
             &room.world,
             e,
             parities.get(idx).copied().unwrap_or(false),
+            events,
             &mut room.next_hero_projectile_wire_id,
         ) {
             shots.push(shot);
@@ -270,6 +276,38 @@ mod tests {
         b[116] = slot;
         view.declarations(&[Message::known(crate::Opcode::EntitySpawn, b)]);
     }
+    #[test]
+    fn gwen_boomstick_tracked_fire_matches_the_stock_pair() {
+        use halcyon_sim::HeroAbilityEvent;
+
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(11, 2, data).unwrap();
+        world.select_hero(0, "Gwen", data).unwrap();
+        let source = world.entities[0].id;
+        let target = world.entities[1].id;
+        let attack = CombatEvent::Attack { source, target }.into();
+        let charge = HeroAbilityEvent::GwenBoomstick { source, target }.into();
+        let mut next = 30_000;
+        let special = Shot::from_hero_attack(&world, &attack, true, &[charge], &mut next).unwrap();
+        let normal = Shot::from_hero_attack(&world, &attack, true, &[], &mut next).unwrap();
+        assert_eq!(
+            (special.profile, special.operand, special.scalar),
+            (0xa489_ef8e, 27, 0.)
+        );
+        assert_eq!(
+            (normal.profile, normal.operand, normal.scalar),
+            (0x8bcf_c1eb, 25, 0.)
+        );
+        assert!(is_valid_hero_basic_projectile(
+            special.profile,
+            special.operand
+        ));
+        assert!(!is_valid_hero_basic_projectile(
+            special.profile,
+            normal.operand
+        ));
+    }
+
     #[test]
     fn shot_uses_its_own_id_and_each_receivers_live_slots() {
         let mut world = World::new(7, 6);
@@ -472,6 +510,7 @@ mod tests {
                 target: 2,
             }),
             false,
+            &[],
             &mut next_wire,
         )
         .unwrap();
@@ -488,6 +527,7 @@ mod tests {
                 target: 2,
             }),
             false,
+            &[],
             &mut next_wire,
         )
         .unwrap();
@@ -498,6 +538,7 @@ mod tests {
                 target: 2,
             }),
             true,
+            &[],
             &mut next_wire,
         )
         .unwrap();
@@ -522,6 +563,7 @@ mod tests {
                     target: 2,
                 }),
                 false,
+                &[],
                 &mut next_wire,
             )
             .is_none()
@@ -534,6 +576,7 @@ mod tests {
                 target: 2,
             }),
             false,
+            &[],
             &mut next_wire,
         )
         .unwrap();

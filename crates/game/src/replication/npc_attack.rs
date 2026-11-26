@@ -11,6 +11,14 @@ use halcyon_sim::{Event, Kind, World};
 
 const GWEN_BOOMSTICK_SELECTOR: u8 = 0;
 
+pub(super) fn gwen_boomstick(source: u32, target: u32, events: &[Event]) -> bool {
+    events.iter().any(|event| {
+        matches!(*event,
+            Event::HeroAbility(HeroAbilityEvent::GwenBoomstick { source: shooter, target: aim })
+            if (shooter, aim) == (source, target))
+    })
+}
+
 /// Native releases refer to actor IDs. The projectile record has a separate slot namespace.
 pub(crate) fn release(
     world: &World,
@@ -32,13 +40,7 @@ pub(crate) fn release(
     let template = EntityTemplate::from_raw(actor.type_id)?;
     let selector = match (actor.kind, template.role()) {
         (Kind::Hero, TemplateRole::Hero) => {
-            if template == EntityTemplate::Gwen
-                && frame_events.iter().any(|event| {
-                    matches!(*event,
-                        Event::HeroAbility(HeroAbilityEvent::GwenBoomstick { source: shooter, target: aim })
-                        if (shooter, aim) == (source, target))
-                })
-            {
+            if template == EntityTemplate::Gwen && gwen_boomstick(source, target, frame_events) {
                 GWEN_BOOMSTICK_SELECTOR
             } else {
                 hero_basic_attack_profile(template)?.selector_for_swing(alt_swing)

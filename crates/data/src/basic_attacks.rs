@@ -56,6 +56,13 @@ pub const IDRIS_RANGED_PROJECTILE: BasicProjectileProfile = BasicProjectileProfi
     operand: 122,
 };
 
+/// Stock Gwen Boomstick tracked fire, paired with its special basic selector.
+pub const GWEN_BOOMSTICK_PROJECTILE: BasicProjectileProfile = BasicProjectileProfile {
+    muzzle_primary: 0xa489_ef8e,
+    muzzle_alt: 0xa489_ef8e,
+    operand: 27,
+};
+
 /// Verified basic-attack `AbilitySet` selectors and optional ranged projectile profile for one hero.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HeroBasicAttackProfile {
@@ -390,6 +397,7 @@ pub fn is_valid_hero_basic_projectile(profile_word: u32, operand: u16) -> bool {
             && (proj.muzzle_primary == profile_word || proj.muzzle_alt == profile_word)
     };
     matches_proj(IDRIS_RANGED_PROJECTILE)
+        || matches_proj(GWEN_BOOMSTICK_PROJECTILE)
         || HERO_BASIC_ATTACKS
             .iter()
             .filter_map(|p| p.projectile)
