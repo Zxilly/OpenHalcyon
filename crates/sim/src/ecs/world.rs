@@ -2193,8 +2193,11 @@ impl Room<'_> {
                     } else {
                         0.
                     };
-                    let is_gwen =
-                        self.hero_kit_enabled() && e.type_id == EntityTemplate::Gwen.as_raw();
+                    let is_gwen = self.hero_kit_enabled()
+                        && e.type_id == EntityTemplate::Gwen.as_raw()
+                        && self.blitz_state().is_some_and(|blitz| {
+                            blitz.variant == crate::maps::blitz::BlitzVariant::Standard
+                        });
                     let boomstick_delay = is_gwen.then(|| {
                         // Existing charge interval scales with bonus attack speed.
                         (1.6 * TICK_HZ as f32 / (1. + e.item_stats.attack_speed.max(0.))).ceil()
