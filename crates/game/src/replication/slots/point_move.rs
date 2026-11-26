@@ -160,12 +160,21 @@ pub(crate) fn append_movement(
                     {
                         append_blitz_path(out, slot, point, wire, origin);
                         published_origin = true;
+                    } else if let Some(target) = target {
+                        out.push(pursue(slot, point));
+                        if actor.kind == Kind::Hero
+                            && world.uses_standard_blitz_basic_attack_phases()
+                            && world
+                                .entities
+                                .gameplay_index(target)
+                                .is_some_and(|i| world.entities[i].kind == Kind::Hero)
+                            && let Some(origin) = actor.walk_origin(tick)
+                        {
+                            out.push(Message::position(wire, origin.x, origin.y));
+                            published_origin = true;
+                        }
                     } else {
-                        out.push(if target.is_some() {
-                            pursue(slot, point)
-                        } else {
-                            destination(slot, point)
-                        });
+                        out.push(destination(slot, point));
                     }
                 }
             }
@@ -390,6 +399,54 @@ mod tests {
             &mut batch,
         );
         assert_eq!(batch.len(), 3);
+    }
+
+    #[test]
+    fn blitz_hero_pursuit_publishes_its_origin_to_owner_and_observer() {
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(3, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.select_hero(0, "Catherine", data).unwrap();
+        world.select_hero(1, "Baron", data).unwrap();
+        world.use_blitz().unwrap();
+        world.install_map_data(data).unwrap();
+        for _ in 0..25 * TICK_HZ {
+            world.step();
+        }
+        let origin = Position { x: -1., y: 8. };
+        world.entities.set_position(0, origin);
+        world.entities.set_position(1, Position { x: 2., y: 8. });
+        world.command(1, halcyon_sim::Command::Attack(2)).unwrap();
+        world.step();
+        assert_ne!(world.entities.position(0), origin);
+        for viewer in [1, 2] {
+            let mut view = View::default();
+            for index in 0..2 {
+                let mut spawn =
+                    messages::hero_spawn_body(Some(&world), world.entities.view(index), &[], None);
+                spawn.slot = 14 + index as u8;
+                view.declarations(&[spawn.encode()]);
+            }
+            let mut out = Vec::new();
+            append_movement(
+                &world,
+                Some(viewer),
+                &mut view,
+                &HashSet::from([1, 2]),
+                false,
+                false,
+                &mut out,
+            );
+            let chase = out
+                .iter()
+                .position(|m| m.is(Opcode::MoveToServerAuthoritative))
+                .unwrap();
+            assert_eq!(
+                out[chase + 1],
+                Message::position(messages::wire_id(1), origin.x, origin.y)
+            );
+        }
     }
 
     #[test]
