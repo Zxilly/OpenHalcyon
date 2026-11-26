@@ -43,6 +43,40 @@ pub fn blitz_lane_spawn_position(team: u8) -> Position {
     }
 }
 
+const STANDARD_LANE_APPROACH: [(f32, f32); 10] = [
+    (-64.13, 10.62),
+    (-57.27, 7.08),
+    (-49.54, 6.04),
+    (-41.85, 5.04),
+    (-34.09, 4.63),
+    (-26.34, 4.95),
+    (-18.60, 5.66),
+    (-10.85, 5.52),
+    (-3.13, 4.47),
+    (4.60, 4.48),
+];
+
+/// Standard Blitz's mirrored approach, witnessed in six-seat MoveTo frames.
+/// The movement coordinates stay continuous. After the witnessed segment,
+/// use the existing lane corridor to reach the opposing base.
+pub(crate) fn standard_lane_march_goal(
+    team: u8,
+    position: Position,
+    objective: Position,
+) -> Position {
+    let direction = if team == 0 { 1. } else { -1. };
+    STANDARD_LANE_APPROACH
+        .iter()
+        .find(|&&(x, _)| direction * position.x < x - 1.)
+        .map_or_else(
+            || crate::maps::aral::march_goal(team, position, objective),
+            |&(x, y)| Position {
+                x: direction * x,
+                y,
+            },
+        )
+}
+
 /// Each Standard Blitz lane birth applies this bonus above the unit's native base speed.
 pub fn blitz_lane_move_bonus(level: u8) -> f32 {
     // Stock 041C stat[18] layer 1 adds +0.4/+0.5/+0.6 on level 4/5/6 births.
@@ -1143,6 +1177,32 @@ mod tests {
         w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
         w.use_blitz().unwrap();
         w
+    }
+
+    #[test]
+    fn standard_lane_march_uses_witnessed_mirrored_approach() {
+        let goal = Position { x: 76.12, y: 19.9 };
+        for team in [0, 1] {
+            let side = if team == 0 { 1. } else { -1. };
+            let at = |x, y| Position { x: side * x, y };
+            assert_eq!(
+                standard_lane_march_goal(team, blitz_lane_spawn_position(team), goal),
+                at(-64.13, 10.62)
+            );
+            assert_eq!(
+                standard_lane_march_goal(team, at(-10.82, 5.53), goal),
+                at(-3.13, 4.47)
+            );
+            assert_eq!(
+                standard_lane_march_goal(team, at(-3.16, 4.47), goal),
+                at(4.60, 4.48)
+            );
+            let beyond_approach = at(4.61, 4.48);
+            assert_eq!(
+                standard_lane_march_goal(team, beyond_approach, goal),
+                crate::maps::aral::march_goal(team, beyond_approach, goal)
+            );
+        }
     }
 
     #[test]
