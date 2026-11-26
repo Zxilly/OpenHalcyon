@@ -14,9 +14,13 @@ import sys
 class Opcode(IntEnum):
     START_MATCH = 0x03EF
     END_MATCH = 0x03F1
+    ENTITY_SPAWN = 0x03F2
     HERO_SPAWN = 0x03F3
     REQUEST_MOVE_POINT = 0x03F5
     MOVE_TO = 0x03F8
+    DESTROY_ENTITY = 0x040B
+    FIRE_HOMING_PROJECTILE = 0x040D
+    DETONATE_PROJECTILE = 0x0410
     REQUEST_TARGET_ABILITY = 0x0411
     PLAY_TARGET_ABILITY = 0x0415
     MODIFY_RESOURCE = 0x041D
@@ -49,6 +53,8 @@ CRYSTAL_IMPACT = 0
 WEAPON_IMPACT = 1
 CAST_IMPACT_NEIGHBORHOOD = 8
 CAST_IMPACT_TIME_NEIGHBORHOOD_MS = 100
+ACHILLES_PROJECTILE_IMPACT_WINDOW_MS = 350
+ACHILLES_PROJECTILE_DEFINITION = 93
 
 
 @dataclass(frozen=True)
@@ -72,8 +78,54 @@ def matches_achilles_impact(impact, play, stock):
         return False
     if impact["capture_ms"] is None or play["capture_ms"] is None:
         return abs(impact["sequence"] - play["sequence"]) <= CAST_IMPACT_NEIGHBORHOOD
-    window = 350 if stock else CAST_IMPACT_TIME_NEIGHBORHOOD_MS
+    window = ACHILLES_PROJECTILE_IMPACT_WINDOW_MS if stock else CAST_IMPACT_TIME_NEIGHBORHOOD_MS
     return abs(impact["capture_ms"] - play["capture_ms"]) <= window
+
+
+def late_achilles_projectile_impact(frames, releases, pair_impacts):
+    """Extend the local window only for a unique, tracked native hit."""
+    if len(releases) != 1:
+        return None
+    play = releases[0]
+    if play["capture_ms"] is None:
+        return None
+    deadline = play["capture_ms"] + ACHILLES_PROJECTILE_IMPACT_WINDOW_MS
+    candidates = [
+        row for row in pair_impacts
+        if row["presentation"] == 8 and row["type"] == WEAPON_IMPACT and row["flags"] == 0
+        and row["sequence"] > play["sequence"] and row["capture_ms"] is not None
+        and play["capture_ms"] < row["capture_ms"] <= deadline
+    ]
+    if len(candidates) != 1:
+        return None
+    impact = candidates[0]
+    slots, fires, detonations = {}, [], []
+    for frame in frames:
+        if frame.capture_ms is not None and frame.capture_ms > deadline:
+            break
+        if frame.opcode in (Opcode.HERO_SPAWN, Opcode.ENTITY_SPAWN):
+            slot_offset = 745 if frame.opcode == Opcode.HERO_SPAWN else 116
+            if len(frame.body) > slot_offset:
+                slots[frame.body[slot_offset]] = struct.unpack_from(">I", frame.body, 8)[0]
+        elif frame.opcode == Opcode.DESTROY_ENTITY and len(frame.body) >= 4:
+            actor = struct.unpack_from(">I", frame.body)[0]
+            slots = {slot: occupant for slot, occupant in slots.items() if occupant != actor}
+        elif frame.opcode == Opcode.FIRE_HOMING_PROJECTILE and frame.sequence > play["sequence"]:
+            shot, _, _, definition, source, repeated, target = frame.unpack(">IIfHBBB", (17, 22))
+            if (definition == ACHILLES_PROJECTILE_DEFINITION
+                    and source == repeated and slots.get(source) == play["source"]
+                    and slots.get(target) == play["target"]):
+                fires.append((shot, frame.sequence))
+        elif frame.opcode == Opcode.DETONATE_PROJECTILE and frame.sequence > play["sequence"]:
+            shot = struct.unpack_from(">I", frame.body)[0]
+            detonations.append((shot, frame.sequence))
+    if len(fires) != 1 or fires[0][1] >= impact["sequence"]:
+        return None
+    shot = fires[0][0]
+    matching_detonations = [seq for identity, seq in detonations if identity == shot]
+    if len(matching_detonations) != 1 or matching_detonations[0] <= impact["sequence"]:
+        return None
+    return impact
 
 
 def capture_path(root, relative):
@@ -389,6 +441,10 @@ def inspect_seat(seat, frames, inputs, expected_roster, winning_wire_team, *, fi
                     raise ValueError("no independent impact predicate for this fixed-plan skill")
                 hits = [row for row in same_pair if any(
                     matches_achilles_impact(row, play, stock) for play in released)]
+                if not hits and not stock:
+                    tracked = late_achilles_projectile_impact(frames, released, same_pair)
+                    if tracked is not None:
+                        hits.append(tracked)
             else:
                 local_gwen = source_plan["hero"] == "Gwen"
                 hits = [row for row in same_pair if (

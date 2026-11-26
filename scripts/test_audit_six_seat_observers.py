@@ -1,7 +1,9 @@
 import struct
 import unittest
 
-from audit_six_seat_observers import Frame, Opcode, inspect_seat, matches_achilles_impact
+from audit_six_seat_observers import (
+    Frame, Opcode, inspect_seat, late_achilles_projectile_impact, matches_achilles_impact,
+)
 
 
 class AchillesImpactTests(unittest.TestCase):
@@ -15,6 +17,33 @@ class AchillesImpactTests(unittest.TestCase):
         legacy = {**native, "sequence": 9, "capture_ms": 100, "presentation": 5, "type": 0}
         self.assertTrue(matches_achilles_impact(legacy, play, False))
         self.assertFalse(matches_achilles_impact(legacy, play, True))
+        self.assertFalse(matches_achilles_impact({**native, "capture_ms": 208}, play, False))
+        self.assertFalse(matches_achilles_impact({**legacy, "capture_ms": 208}, play, False))
+
+    def test_late_native_hit_requires_one_bound_projectile_and_its_later_detonation(self):
+        frames = []
+        for seq, (actor, slot) in enumerate(((1500, 17), (1501, 18))):
+            spawn = bytearray(746)
+            struct.pack_into(">I", spawn, 8, actor)
+            spawn[745] = slot
+            frames.append(Frame(seq, Opcode.HERO_SPAWN, bytes(spawn), 0))
+        play = dict(sequence=10, capture_ms=100, source=1500, target=1501)
+        impact = dict(sequence=20, capture_ms=208, presentation=8, type=1, flags=0)
+        fire = Frame(11, Opcode.FIRE_HOMING_PROJECTILE,
+                     struct.pack(">IIfHBBB", 2200, 0x2A, 50.0, 93, 17, 17, 18), 100)
+        detonate = Frame(23, Opcode.DETONATE_PROJECTILE, struct.pack(">I", 2200), 208)
+        self.assertEqual(late_achilles_projectile_impact(
+            [*frames, fire, detonate], [play], [impact]), impact)
+        self.assertIsNone(late_achilles_projectile_impact([*frames, fire], [play], [impact]))
+        self.assertIsNone(late_achilles_projectile_impact(
+            [*frames, fire, fire, detonate], [play], [impact]))
+        self.assertIsNone(late_achilles_projectile_impact(
+            [*frames, fire, detonate], [play], [impact, impact]))
+        self.assertIsNone(late_achilles_projectile_impact(
+            [*frames, fire, detonate], [play], [{**impact, "capture_ms": 451}]))
+        wrong_target = Frame(11, fire.opcode, fire.body[:-1] + bytes([17]), 100)
+        self.assertIsNone(late_achilles_projectile_impact(
+            [*frames, wrong_target, detonate], [play], [impact]))
 
 
 ACTOR = 1500
