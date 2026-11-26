@@ -55,6 +55,15 @@ const STANDARD_LANE_APPROACH: [(f32, f32); 10] = [
     (-3.13, 4.47),
     (4.60, 4.48),
 ];
+// In two six-seat recordings, the MoveTo and position published together at
+// a handoff place the minion within two world units of the outgoing waypoint.
+const STANDARD_LANE_WAYPOINT_RADIUS: f32 = 2.;
+
+pub(crate) fn reached_standard_lane_waypoint(team: u8, position: Position, goal: Position) -> bool {
+    let x = if team == 0 { goal.x } else { -goal.x };
+    position.dist(goal) <= STANDARD_LANE_WAYPOINT_RADIUS
+        && STANDARD_LANE_APPROACH.contains(&(x, goal.y))
+}
 
 /// Standard Blitz's mirrored approach, witnessed in six-seat MoveTo frames.
 /// The movement coordinates stay continuous. After the witnessed segment,
@@ -67,7 +76,13 @@ pub(crate) fn standard_lane_march_goal(
     let direction = if team == 0 { 1. } else { -1. };
     STANDARD_LANE_APPROACH
         .iter()
-        .find(|&&(x, _)| direction * position.x < x - 1.)
+        .find(|&&(x, y)| {
+            direction * position.x < x
+                && position.dist(Position {
+                    x: direction * x,
+                    y,
+                }) > STANDARD_LANE_WAYPOINT_RADIUS
+        })
         .map_or_else(
             || crate::maps::aral::march_goal(team, position, objective),
             |&(x, y)| Position {
@@ -1190,6 +1205,14 @@ mod tests {
                 at(-64.13, 10.62)
             );
             assert_eq!(
+                standard_lane_march_goal(team, at(-65.713, 11.1314), goal),
+                at(-57.27, 7.08)
+            );
+            assert_eq!(
+                standard_lane_march_goal(team, at(-66.2, 11.3), goal),
+                at(-64.13, 10.62)
+            );
+            assert_eq!(
                 standard_lane_march_goal(team, at(-10.82, 5.53), goal),
                 at(-3.13, 4.47)
             );
@@ -1214,11 +1237,48 @@ mod tests {
             world.spawn_lane_minion(team, tank, blitz_lane_spawn_position(team), &mut Vec::new());
             let minion = world.entities.len() - 1;
             let x = if team == 0 { -64.13 } else { 64.13 };
+            assert_eq!(world.entities.order(minion), world.decide(minion));
             assert_eq!(
                 world.decide(minion),
                 crate::Command::MoveTo(Position { x, y: 10.62 })
             );
         }
+    }
+
+    #[test]
+    fn first_blitz_lane_pair_moves_on_birth_and_turns_together() {
+        let mut world = blitz_world();
+        world.tick = BLITZ_WAVE_START - 1;
+        world.step();
+        let pair: Vec<_> = world
+            .entities
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| (e.kind == Kind::Minion).then_some((i, e.team)))
+            .collect();
+        assert_eq!(pair.len(), 2);
+        let mut turns = Vec::new();
+        for _ in 0..2 * TICK_HZ {
+            for &(i, team) in &pair {
+                let position = world.entities.position(i);
+                assert_ne!(position, blitz_lane_spawn_position(team));
+                let goal = world.entities.order(i);
+                let first = standard_lane_march_goal(
+                    team,
+                    blitz_lane_spawn_position(team),
+                    world.layout.objective(1 - team),
+                );
+                if goal != crate::Command::MoveTo(first)
+                    && !turns.iter().any(|&(actor, _)| actor == i)
+                {
+                    assert!(position.dist(first) > 1.5 && position.dist(first) <= 2.);
+                    turns.push((i, world.tick));
+                }
+            }
+            world.step();
+        }
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[0].1, turns[1].1);
     }
 
     #[test]

@@ -1730,6 +1730,8 @@ impl Room<'_> {
         self.entities[idx].stats.weapon += growth.weapon * extra;
         if standard_blitz {
             self.entities[idx].stats.speed += crate::maps::blitz::blitz_lane_move_bonus(level);
+            let first_goal = self.aral_march_goal(idx);
+            self.entities.set_order(idx, Command::MoveTo(first_goal));
         }
         events.push(LifecycleEvent::Spawn { id }.into());
     }
@@ -2182,6 +2184,23 @@ impl Room<'_> {
                 | Command::Learn(_)
                 | Command::Cast { .. } => {}
                 Command::MoveTo(p) => {
+                    // A lane waypoint is a movement transition. Waiting for
+                    // the next staggered target scan makes a unit overshoot it.
+                    let p = if self.entities[i].kind == Kind::Minion
+                        && self.blitz_state().is_some_and(|blitz| {
+                            blitz.variant == crate::maps::blitz::BlitzVariant::Standard
+                        })
+                        && crate::maps::blitz::reached_standard_lane_waypoint(
+                            self.entities[i].team,
+                            self.entities.position(i),
+                            p,
+                        ) {
+                        let next = self.aral_march_goal(i);
+                        self.entities.set_order(i, Command::MoveTo(next));
+                        next
+                    } else {
+                        p
+                    };
                     self.walk_diagnosed::<DIAG>(i, p, events, diagnostics.as_deref_mut());
                 }
                 Command::Attack(id) => {
