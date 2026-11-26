@@ -312,6 +312,7 @@ pub struct RoomState {
     pub(crate) solo_inner_towers: [Stats; 2],
     pub(crate) solo_lane_rewards: Option<halcyon_data::SoloLaneRewards>,
     pub(crate) next_id: u32,
+    hero_projectiles: u64,
     pub(crate) vision_device_ids: Vec<bevy_ecs::entity::Entity>,
     pub(crate) vision_charges: [crate::items::vision_devices::Charges; 6],
     pub(crate) next_item: u32,
@@ -456,6 +457,9 @@ impl Room<'_> {
             ),
         )
         .expect("finite vision device state");
+        if self.hero_projectiles != 0 {
+            hash.update(self.hero_projectiles.to_le_bytes());
+        }
         let kit_effects = self
             .entities
             .spell_snapshot::<crate::heroes::engine::KitEffect>();
@@ -796,6 +800,11 @@ impl Room<'_> {
         self.state.bot_brains.remove(hero_id);
         Ok(())
     }
+    pub(crate) fn next_hero_projectile(&mut self) -> crate::ProjectileId {
+        self.hero_projectiles += 1;
+        crate::ProjectileId::Hero(self.hero_projectiles)
+    }
+
     pub(crate) fn build(seed: u64, human_seats: u8, rules: &WorldRules) -> Self {
         let mut w = Self {
             entities: Actors::default(),
@@ -803,6 +812,7 @@ impl Room<'_> {
                 tick: 0,
                 winner: None,
                 next_id: 1,
+                hero_projectiles: 0,
                 layout: Layout::default(),
                 aral_units: rules.aral_units,
                 solo_lane_rewards: rules.solo_lane_rewards,
@@ -2559,7 +2569,15 @@ impl Room<'_> {
                             status.double_down = None;
                         }
                     }
-                    events.push(CombatEvent::Attack { source, target: id }.into());
+                    let projectile = ranged.then(|| self.next_hero_projectile());
+                    events.push(
+                        CombatEvent::Attack {
+                            projectile,
+                            source,
+                            target: id,
+                        }
+                        .into(),
+                    );
                     if let Some(delay) = boomstick_delay {
                         self.entities.hero_kit_or_insert(i).timers[0] = self.tick + delay;
                     }
@@ -2609,7 +2627,12 @@ impl Room<'_> {
                         self.entities.spawn_spell(
                             impact(self.tick + windup, source, team, id, damage, school)
                                 .with_critical(was_crit)
-                                .defer_gwen_projectile(self.tick, boomstick, bonus_crystal),
+                                .defer_gwen_projectile(
+                                    projectile.expect("ranged attack"),
+                                    self.tick,
+                                    boomstick,
+                                    bonus_crystal,
+                                ),
                         );
                     } else if let Some(windup) = baron_windup {
                         let impact = if impact_basic {
@@ -2621,7 +2644,11 @@ impl Room<'_> {
                             impact(self.tick + windup, source, team, id, damage, school)
                                 .with_critical(was_crit)
                                 .with_baron_splash(baron_splash)
-                                .defer_baron_projectile(self.tick, bonus_crystal),
+                                .defer_baron_projectile(
+                                    projectile.expect("ranged attack"),
+                                    self.tick,
+                                    bonus_crystal,
+                                ),
                         );
                     } else if deferred_ringo {
                         // Stock fixed-target ordinary shots place the muzzle
@@ -2634,7 +2661,11 @@ impl Room<'_> {
                         self.entities.spawn_spell(
                             impact(self.tick + TICK_HZ / 5, source, team, id, damage, school)
                                 .with_critical(was_crit)
-                                .defer_ringo_projectile(self.tick, bonus_crystal),
+                                .defer_ringo_projectile(
+                                    projectile.expect("ranged attack"),
+                                    self.tick,
+                                    bonus_crystal,
+                                ),
                         );
                     } else if deferred_catherine {
                         // Her sword connects about 0.2 seconds after 0415. It
@@ -2660,6 +2691,7 @@ impl Room<'_> {
                         self.entities.spawn_spell(
                             impact(self.tick + travel, source, team, id, damage, school)
                                 .with_critical(was_crit)
+                                .launched(projectile.expect("ranged attack"), id)
                                 .with_basic_projectile_release(self.tick)
                                 .with_baron_splash(baron_splash),
                         );
@@ -2726,14 +2758,17 @@ impl Room<'_> {
                             } else {
                                 SpellEffect::impact
                             };
-                            self.entities.spawn_spell(fx(
-                                self.tick + travel,
-                                source,
-                                team,
-                                id,
-                                bonus_crystal,
-                                DamageSchool::Crystal,
-                            ));
+                            self.entities.spawn_spell(
+                                fx(
+                                    self.tick + travel,
+                                    source,
+                                    team,
+                                    id,
+                                    bonus_crystal,
+                                    DamageSchool::Crystal,
+                                )
+                                .bonus_payload(projectile.expect("ranged attack"), id),
+                            );
                         } else {
                             self.hurt_item(
                                 source,
@@ -2962,6 +2997,7 @@ mod tests {
                         Event::Combat(CombatEvent::Attack {
                             source: s,
                             target: t,
+                            ..
                         }) if (s, t) == (source, target) => {
                             releases.push(world.tick);
                         }
@@ -2975,7 +3011,7 @@ mod tests {
                             source: s,
                             target: t,
                             charged,
-                            release_tick: _,
+                            ..
                         }) if (s, t) == (source, target) => {
                             launches.push((world.tick, charged));
                         }
@@ -3088,6 +3124,7 @@ mod tests {
                     Event::Combat(CombatEvent::Attack {
                         source: actor,
                         target,
+                        ..
                     }) if (actor, target) == (source, victim) => {
                         release = Some(world.tick);
                     }
@@ -3148,7 +3185,7 @@ mod tests {
             for _ in 0..3 * TICK_HZ {
                 for event in world.step() {
                     match event {
-                        Event::Combat(CombatEvent::Attack { source, target })
+                        Event::Combat(CombatEvent::Attack { source, target, .. })
                             if (source, target) == pair =>
                         {
                             releases.push(world.tick);
@@ -3157,6 +3194,7 @@ mod tests {
                             source,
                             target,
                             release_tick,
+                            ..
                         }) if (source, target) == pair => {
                             shots.push((release_tick, world.tick));
                         }
@@ -3224,6 +3262,7 @@ mod tests {
                         Event::Combat(CombatEvent::Attack {
                             source: a,
                             target: b,
+                            ..
                         }) if (a, b) == (source, target) => releases.push(world.tick),
                         Event::Combat(CombatEvent::Damage {
                             source: a,
@@ -3269,7 +3308,7 @@ mod tests {
                 let mut releases = Vec::new();
                 for _ in 0..7 * TICK_HZ {
                     if world.step().iter().any(|event| {
-                        matches!(event, Event::Combat(CombatEvent::Attack { source: s, target: t })
+                        matches!(event, Event::Combat(CombatEvent::Attack { source: s, target: t, .. })
                                   if (*s, *t) == (source, target))
                     }) {
                         releases.push(world.tick);
@@ -3473,13 +3512,13 @@ mod tests {
         for _ in 0..BASIC_ATTACK_WINDUP_TICKS {
             assert!(!world.step().iter().any(|event| matches!(
                 event,
-                Event::Combat(CombatEvent::Attack { source: 1, target }) if *target == target_id
+                Event::Combat(CombatEvent::Attack { source: 1, target, .. }) if *target == target_id
             )));
             assert_eq!(world.entities.position(0), melee_edge);
         }
         assert!(world.step().iter().any(|event| matches!(
             event,
-            Event::Combat(CombatEvent::Attack { source: 1, target }) if *target == target_id
+            Event::Combat(CombatEvent::Attack { source: 1, target, .. }) if *target == target_id
         )));
         assert_eq!(world.tick, release);
     }
@@ -3595,7 +3634,7 @@ mod tests {
         let attack = Command::Attack(target);
         let released = |events: Vec<Event>| {
             events.iter().any(|event| {
-                matches!(event, Event::Combat(CombatEvent::Attack { source: 1, target: actual }) if *actual == target)
+                matches!(event, Event::Combat(CombatEvent::Attack { source: 1, target: actual, .. }) if *actual == target)
             })
         };
         world.command(1, attack).unwrap();
@@ -3877,7 +3916,8 @@ mod tests {
                     e,
                     Event::Combat(CombatEvent::Attack {
                         source: 1,
-                        target: 2
+                        target: 2,
+                        ..
                     })
                 )
             }) {

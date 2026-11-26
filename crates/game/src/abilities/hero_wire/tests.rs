@@ -582,6 +582,7 @@ async fn projectiles_delayed_blasts_and_ardan_gauntlet_ring_complete_full_lifecy
         catalog::publish_event(
             &mut room,
             &Event::Combat(CombatEvent::Cast {
+                projectiles: Vec::new(),
                 source: ardan_id,
                 slot: AbilitySlot::C,
                 target: CastTarget::Point(Position { x: 14.0, y: 0.0 }),
@@ -652,6 +653,7 @@ async fn projectiles_delayed_blasts_and_ardan_gauntlet_ring_complete_full_lifecy
         catalog::publish_event(
             &mut room,
             &Event::Combat(CombatEvent::Cast {
+                projectiles: Vec::new(),
                 source: baron_id,
                 slot: AbilitySlot::A,
                 target: CastTarget::Point(Position { x: 13.0, y: 0.0 }),
@@ -691,11 +693,13 @@ async fn projectiles_delayed_blasts_and_ardan_gauntlet_ring_complete_full_lifecy
         }
         let events = [
             Event::Combat(CombatEvent::Cast {
+                projectiles: Vec::new(),
                 source: gid,
                 slot: AbilitySlot::A,
                 target: CastTarget::Point(Position { x: 12.5, y: 0.0 }),
             }),
             Event::Combat(CombatEvent::Damage {
+                projectile: None,
                 effect: ImpactEffect::Standard,
                 presentation: None,
                 source: gid,
@@ -848,6 +852,7 @@ async fn malene_dual_form_grace_resets_recasts_and_buff_timeouts_emit_typed_fram
         catalog::publish_event(
             &mut room,
             &Event::Combat(CombatEvent::Cast {
+                projectiles: Vec::new(),
                 source: gid,
                 slot: AbilitySlot::C,
                 target: CastTarget::Entity(aid),
@@ -881,6 +886,7 @@ async fn malene_dual_form_grace_resets_recasts_and_buff_timeouts_emit_typed_fram
         catalog::publish_event(
             &mut room,
             &Event::Combat(CombatEvent::Cast {
+                projectiles: Vec::new(),
                 source: aid,
                 slot: AbilitySlot::A,
                 target: CastTarget::Point(Position { x: 13.0, y: 0.0 }),
@@ -896,6 +902,7 @@ async fn malene_dual_form_grace_resets_recasts_and_buff_timeouts_emit_typed_fram
         catalog::publish_event(
             &mut room,
             &Event::Combat(CombatEvent::Cast {
+                projectiles: Vec::new(),
                 source: aid,
                 slot: AbilitySlot::A,
                 target: CastTarget::Point(Position { x: 13.0, y: 0.0 }),
@@ -926,6 +933,7 @@ async fn malene_dual_form_grace_resets_recasts_and_buff_timeouts_emit_typed_fram
         catalog::publish_event(
             &mut room,
             &Event::Combat(CombatEvent::Cast {
+                projectiles: Vec::new(),
                 source: rid,
                 slot: AbilitySlot::B,
                 target: CastTarget::SelfCast,
@@ -967,11 +975,13 @@ async fn malene_dual_form_grace_resets_recasts_and_buff_timeouts_emit_typed_fram
             &mut room,
             &[
                 Event::Combat(CombatEvent::Cast {
+                    projectiles: Vec::new(),
                     source: aid,
                     slot: AbilitySlot::C,
                     target: CastTarget::Point(Position { x: 13.0, y: 0.0 }),
                 }),
                 Event::Combat(CombatEvent::Damage {
+                    projectile: None,
                     effect: ImpactEffect::Standard,
                     presentation: None,
                     source: aid,
@@ -1018,6 +1028,7 @@ async fn unknown_witness_viewer_does_not_receive_projectiles_or_zones() {
             catalog::publish_event(
                 &mut room,
                 &Event::Combat(CombatEvent::Cast {
+                    projectiles: Vec::new(),
                     source: cid,
                     slot,
                     target,
@@ -1066,6 +1077,7 @@ async fn pfx_hashes_are_genuine_cff0_and_yaw_rad_matches_aim_heading() {
         catalog::publish_event(
             &mut room,
             &Event::Combat(CombatEvent::Cast {
+                projectiles: Vec::new(),
                 source: cid,
                 slot: AbilitySlot::A,
                 target: CastTarget::Point(aim),
@@ -1134,6 +1146,7 @@ async fn pfx_hashes_are_genuine_cff0_and_yaw_rad_matches_aim_heading() {
         catalog::publish_event(
             &mut room,
             &Event::Combat(CombatEvent::Cast {
+                projectiles: Vec::new(),
                 source: sid,
                 slot: AbilitySlot::A,
                 target: CastTarget::Point(Position { x: 14.0, y: 2.0 }),
@@ -1507,5 +1520,72 @@ async fn skye_native_cancel_only_stops_the_barrage_on_its_own_selector() {
             room.tick();
         }
         assert!(room.world.entities.hp(5) >= stopped);
+    }
+}
+
+#[tokio::test]
+async fn overlapping_targeted_shots_detonate_only_their_own_wire_object() {
+    use halcyon_sim::{CastProjectile, ProjectileEnd, ProjectileId};
+    let (shared, mut rx, _, _) = setup_5v5_room_with_two_peers(243, 244, 243);
+    let mut room = shared.lock().unwrap();
+    let source = room.world.entities[0].id;
+    let target = room.world.entities[5].id;
+    let position = room.world.entities.position(5);
+    let aim = CastTarget::Entity(target);
+    let mut ranks = room.world.entities.ability_ranks(0);
+    ranks[0] = 1;
+    room.world.entities.set_ability_ranks(0, ranks);
+    let mut wire = Vec::new();
+    for n in [1, 2] {
+        let shot = CastProjectile {
+            id: ProjectileId::Hero(n),
+            target: aim,
+        };
+        catalog::publish_event(
+            &mut room,
+            &CombatEvent::Cast {
+                source,
+                target: aim,
+                slot: AbilitySlot::A,
+                projectiles: vec![shot],
+            }
+            .into(),
+        );
+        let msgs = drain_deliveries(&mut rx);
+        let ids: Vec<_> = msgs
+            .iter()
+            .filter_map(|m| match m.fields().ok()? {
+                Fields::Projectile(ProjectileAction::FireTracked(f)) => Some(f.projectile),
+                Fields::Projectile(ProjectileAction::FireDirected(f)) => Some(f.projectile),
+                Fields::Projectile(ProjectileAction::FirePoint(f)) => Some(f.projectile),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids.len(), 1);
+        wire.push(ids[0]);
+    }
+    assert_ne!(wire[0], wire[1]);
+    for (n, expected) in [(3, None), (2, Some(wire[1])), (2, None), (1, Some(wire[0]))] {
+        on_combat_event(
+            &mut room,
+            &CombatEvent::ProjectileEnded {
+                projectile: ProjectileId::Hero(n),
+                source,
+                target: Some(target),
+                position: Some(position),
+                reason: ProjectileEnd::Arrived,
+            }
+            .into(),
+        );
+        let ids: Vec<_> = drain_deliveries(&mut rx)
+            .iter()
+            .filter_map(|m| match m.fields().ok()? {
+                Fields::Projectile(ProjectileAction::Detonate { projectile, .. }) => {
+                    Some(projectile)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids, expected.into_iter().collect::<Vec<_>>());
     }
 }

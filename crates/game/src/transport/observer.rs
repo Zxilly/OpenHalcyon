@@ -655,7 +655,7 @@ impl Room {
         };
         for (ev_idx, ev) in events.iter().enumerate() {
             let double_down_aral = aral
-                && matches!(*ev, Event::Combat(CombatEvent::Attack { source, target }) if events.iter().any(|e| {
+                && matches!(*ev, Event::Combat(CombatEvent::Attack { source, target, .. }) if events.iter().any(|e| {
                     matches!(e, Event::HeroAbility(HeroAbilityEvent::DoubleDown { source: s, attack_target: Some(t), .. }) if *s == source && *t == target)
                 }));
             if !double_down_aral

@@ -419,6 +419,13 @@ impl Room {
         for (team, camps) in team_camps.iter().enumerate() {
             self.replicate_team(team, &frame, camps);
         }
+        for event in events {
+            if let Event::Combat(CombatEvent::ProjectileEnded { projectile, .. }) = event {
+                for view in &mut self.scene_views {
+                    view.forget_projectile(*projectile);
+                }
+            }
+        }
         if frame.profile.uses_solo_slots {
             for &id in &actor_deltas.removed {
                 self.solo_slots.released(id);
@@ -774,7 +781,7 @@ impl Room {
                 continue;
             }
             let double_down_aral = legacy_aral
-                && matches!(*ev, Event::Combat(CombatEvent::Attack { source, target }) if frame.events.iter().any(|e| {
+                && matches!(*ev, Event::Combat(CombatEvent::Attack { source, target, .. }) if frame.events.iter().any(|e| {
                     matches!(e, Event::HeroAbility(HeroAbilityEvent::DoubleDown { source: s, attack_target: Some(t), .. }) if *s == source && *t == target)
                 }));
             if !double_down_aral
@@ -867,11 +874,12 @@ impl Room {
                     source,
                     target,
                     presentation: Some(damage),
+                    projectile: Some(projectile),
                     ..
                 }) = *ev
                     && !known(source)
                     && current.contains(&target)
-                    && let Some(release) = damage.basic_projectile_release_tick
+                    && damage.basic_projectile_release_tick.is_some()
                     && let Some(source_idx) = self.world.entities.gameplay_index(source)
                     && self.world.entities.hp(source_idx) <= 0.
                 {
@@ -893,7 +901,7 @@ impl Room {
                             if usize::from(actor.team) == team
                                 && let Some(peer) = seat.gameplay_peer()
                                 && view.knows(target)
-                                && view.take_projectile(source, target, release, peer.generation)
+                                && view.saw_projectile(projectile, peer.generation)
                             {
                                 let mut impact = Batch::new();
                                 messages::append_combat(&mut impact, &self.world, ev, |id| {
@@ -906,7 +914,7 @@ impl Room {
                         && let Some(peer) = self.seats.get(source_idx).and_then(Seat::gameplay_peer)
                         && let Some(view) = self.scene_views.get_mut(source_idx)
                         && view.knows(target)
-                        && view.take_own_basic_release(target, release, peer.generation)
+                        && view.saw_own_basic_release(projectile, peer.generation)
                     {
                         // The caster already knows the exact in-flight shot.
                         let mut impact = Batch::new();
@@ -1015,6 +1023,7 @@ impl Room {
                 &mut self.scene_views,
                 team,
                 &frame.facing_targets,
+                frame.events,
             );
         } else if peers.peek().is_none() {
             first.send(transport::Delivery::Private(out));

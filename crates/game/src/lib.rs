@@ -19,6 +19,7 @@ pub use host::admin_views::{
 };
 pub use host::admission::{AdmissionPolicy, PortRange, ResourceMetrics};
 pub use host::manager::{Rooms, TerminateError};
+pub use room::ProjectileFrame;
 
 pub(crate) use halcyon_protocol::{Message, Opcode, wire_opcode};
 pub(crate) use host::manager::Shared;

@@ -216,6 +216,19 @@ impl Rooms {
         self.0.rooms.lock().unwrap().get(&id).cloned()
     }
 
+    /// Subscribe on the hosting process before the first tick to audit a complete match.
+    pub fn subscribe_projectiles(
+        &self,
+        id: Uuid,
+    ) -> Option<tokio::sync::broadcast::Receiver<crate::ProjectileFrame>> {
+        let shared = self.room(id)?;
+        let mut room = shared.lock().unwrap();
+        let tx = room
+            .projectile_trace
+            .get_or_insert_with(|| tokio::sync::broadcast::channel(256).0);
+        Some(tx.subscribe())
+    }
+
     pub fn detail(&self, id: Uuid) -> Option<Value> {
         self.detail_typed(id).map(admin_views::value)
     }
@@ -720,6 +733,7 @@ impl Rooms {
             next_hero_projectile_wire_id: 30_000,
             next_attack_reveal_buff_instance: 100_000,
             replay_bytes: Arc::default(),
+            projectile_trace: None,
             replay_keyframe: None,
             replay_effects: Default::default(),
             admission_ready: watch::channel(admitted).0,

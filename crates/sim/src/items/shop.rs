@@ -2581,7 +2581,8 @@ mod tests {
                     v,
                     Event::Combat(CombatEvent::Attack {
                         source: 1,
-                        target: 2
+                        target: 2,
+                        ..
                     })
                 )
             }) {

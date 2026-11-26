@@ -546,6 +546,7 @@ impl Room<'_> {
             }
             events.push(
                 CombatEvent::Damage {
+                    projectile: None,
                     effect,
                     presentation,
                     source: src,

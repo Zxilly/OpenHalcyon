@@ -32,6 +32,40 @@ impl TimedSpell for KitEffect {
     }
 
     fn advance(&mut self, world: &mut Room<'_>, events: &mut Vec<Event>) -> bool {
+        if let Some(id) = self.projectile {
+            let source = self.owner_id;
+            let reason = if world.winner.is_some() {
+                crate::ProjectileEnd::MatchEnded
+            } else if !world
+                .index(source)
+                .is_some_and(|i| world.entities.hp(i) > 0.)
+            {
+                crate::ProjectileEnd::SourceLost
+            } else if world.resolve_projectile(id, events, |world, events| {
+                self.advance_effect(world, events)
+            }) {
+                return true;
+            } else {
+                crate::ProjectileEnd::Arrived
+            };
+            events.push(
+                crate::CombatEvent::ProjectileEnded {
+                    projectile: id,
+                    source,
+                    target: None,
+                    position: Some(self.position),
+                    reason,
+                }
+                .into(),
+            );
+            return false;
+        }
+        self.advance_effect(world, events)
+    }
+}
+
+impl KitEffect {
+    fn advance_effect(&mut self, world: &mut Room<'_>, events: &mut Vec<Event>) -> bool {
         let Some(owner_idx) = world.index(self.owner_id) else {
             return false;
         };
@@ -1011,7 +1045,16 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                             DamageSchool::Crystal,
                         )
                         .achilles_impact(slow, slow_sec);
-                        self.room.entities.spawn_spell(impact);
+                        let target = self.room.entities[tj].id;
+                        let projectile = self.room.launch_ability_projectile(
+                            self.caster_id(),
+                            slot,
+                            CastTarget::Entity(target),
+                            self.events,
+                        );
+                        self.room
+                            .entities
+                            .spawn_spell(impact.launched(projectile, target));
                         return;
                     }
                     self.deal_damage(tj, actual_raw, school.school(), 0.0, triggers_basic_effects);

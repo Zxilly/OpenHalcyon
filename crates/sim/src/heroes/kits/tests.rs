@@ -218,7 +218,7 @@ fn standard_blitz_baron_rocket_checks_neighbors_when_live_primary_is_hit() {
             let events = world.step();
             if events.iter().any(|event| {
                 matches!(
-                    event, Event::Combat(CombatEvent::Attack { source: a, target: b })
+                    event, Event::Combat(CombatEvent::Attack { source: a, target: b, .. })
                     if (*a, *b) == (source, primary)
                 )
             }) {
@@ -236,7 +236,7 @@ fn standard_blitz_baron_rocket_checks_neighbors_when_live_primary_is_hit() {
             let events = world.step();
             if events.iter().any(|event| {
                 matches!(event,
-                    Event::Combat(CombatEvent::BaronProjectile {source: a,target:b,release_tick})
+                    Event::Combat(CombatEvent::BaronProjectile {source: a,target:b,release_tick, .. })
                       if (*a,*b,*release_tick)==(source,primary,released)
                 )
             }) {
@@ -2920,8 +2920,7 @@ fn ishtar_living_blades_attack_with_their_owner() {
         for _ in 0..15 {
             for event in world.step() {
                 if matches!(event, Event::Combat(CombatEvent::Attack {
-                    source: attacker, target: victim
-                }) if attacker == source && victim == target)
+                    source: attacker, target: victim, .. }) if attacker == source && victim == target)
                 {
                     assert!(!released);
                     released = true;
@@ -3071,6 +3070,7 @@ fn churnwalker_rejects_repeat_hooks_and_clears_broken_links() {
 
     // Generic LungeHook effects have no required mark, even from the same caster.
     world.entities.spawn_spell(KitEffect {
+        projectile: None,
         owner_id: source,
         team: world.entities[0].team,
         position: second_pos,
@@ -4016,7 +4016,7 @@ fn skye_forward_barrage_locks_onto_the_perk_target_for_full_damage() {
         events.iter().any(|event| {
             matches!(
                 event,
-                Event::Combat(CombatEvent::Attack { source, target: victim })
+                Event::Combat(CombatEvent::Attack { source, target: victim, .. })
                     if *source == skye && *victim == target
             )
         })
@@ -4091,7 +4091,7 @@ fn skye_barrage_lock_bonus_only_applies_to_the_enemy_it_hits() {
             world.command(skye, Command::Attack(far)).unwrap();
             assert!(
                 (0..crate::TICK_HZ).any(|_| world.step().iter().any(|event| {
-                    matches!(event, Event::Combat(CombatEvent::Attack { source, target })
+                    matches!(event, Event::Combat(CombatEvent::Attack { source, target, .. })
                     if *source == skye && *target == far)
                 }))
             );
@@ -4344,7 +4344,7 @@ mod directed_b_slots {
             assert!(
                 events.iter().any(|event| matches!(
                     event,
-                    Event::Combat(CombatEvent::Attack { source, target: victim })
+                    Event::Combat(CombatEvent::Attack { source, target: victim, .. })
                         if *source == alpha && *victim == target
                 )),
                 "{kind:?}"
@@ -4420,7 +4420,7 @@ mod directed_b_slots {
         assert!(world.command(actor, b(CastTarget::Point(dest))).is_err());
         world.command(actor, Command::Attack(enemy)).unwrap();
         assert!((0..80).any(|_| world.step().iter().any(|event| matches!(event,
-            Event::Combat(CombatEvent::Attack { source, target }) if *source == actor && *target == enemy
+            Event::Combat(CombatEvent::Attack { source, target, .. }) if *source == actor && *target == enemy
         ))));
         world.command(actor, Command::Stop).unwrap();
         let hp = world.entities.hp(enemy_index);

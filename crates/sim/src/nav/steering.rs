@@ -838,7 +838,7 @@ mod tests {
             w.step().iter().any(|event| {
                 matches!(
                     event,
-                    crate::Event::Combat(crate::CombatEvent::Attack { source, target })
+                    crate::Event::Combat(crate::CombatEvent::Attack { source, target, .. })
                         if *source == hero_id && *target == turret_id
                 )
             })

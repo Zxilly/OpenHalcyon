@@ -631,7 +631,8 @@ mod tests {
             e,
             Event::Combat(CombatEvent::Attack {
                 source: 1,
-                target: 2
+                target: 2,
+                ..
             })
         )));
         assert!(!next.iter().any(|e| matches!(
@@ -789,7 +790,8 @@ mod tests {
         assert!(events.contains(&Event::Combat(CombatEvent::Cast {
             source: 1,
             slot: AbilitySlot::A,
-            target: CastTarget::Point(p)
+            target: CastTarget::Point(p),
+            projectiles: Vec::new()
         })));
         for (tick, hero_dmg, minion_dmg) in
             [(9, 0., 0.), (10, 80., 40.), (29, 0., 0.), (30, 120., 60.)]

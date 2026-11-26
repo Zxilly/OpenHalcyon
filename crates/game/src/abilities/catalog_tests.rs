@@ -302,6 +302,7 @@ async fn live_5v5_channel_1_silvernail_tripwires_emit_0422_and_0423() {
         publish_event(
             &mut room,
             &Event::Combat(CombatEvent::Cast {
+                projectiles: Vec::new(),
                 source: hero_id,
                 slot: AbilitySlot::A,
                 target: CastTarget::Point(Position { x: 1.0, y: 2.0 }),
@@ -318,6 +319,7 @@ async fn live_5v5_channel_1_silvernail_tripwires_emit_0422_and_0423() {
         publish_event(
             &mut room,
             &Event::Combat(CombatEvent::Cast {
+                projectiles: Vec::new(),
                 source: hero_id,
                 slot: AbilitySlot::A,
                 target: CastTarget::Point(Position { x: 5.0, y: 2.0 }),
@@ -353,6 +355,7 @@ async fn live_5v5_channel_1_silvernail_tripwires_emit_0422_and_0423() {
         publish_event(
             &mut room,
             &Event::Combat(CombatEvent::Cast {
+                projectiles: Vec::new(),
                 source: hero_id,
                 slot: AbilitySlot::A,
                 target: CastTarget::Point(Position { x: 6.0, y: -1.0 }),
@@ -363,6 +366,7 @@ async fn live_5v5_channel_1_silvernail_tripwires_emit_0422_and_0423() {
         publish_event(
             &mut room,
             &Event::Combat(CombatEvent::Cast {
+                projectiles: Vec::new(),
                 source: hero_id,
                 slot: AbilitySlot::A,
                 target: CastTarget::Point(Position { x: 8.0, y: -1.0 }),
@@ -480,6 +484,7 @@ async fn all_61_heroes_channel_1_learn_round_trip_covers_every_cff0_slot() {
             publish_event(
                 &mut room,
                 &Event::Combat(CombatEvent::Cast {
+                    projectiles: Vec::new(),
                     source: hero_id,
                     slot,
                     target,

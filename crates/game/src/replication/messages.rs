@@ -1043,6 +1043,7 @@ mod combat_tests {
         };
         let mut cached = std::collections::HashMap::from([(4, shield)]);
         let event = Event::Combat(CombatEvent::Damage {
+            projectile: None,
             effect: halcyon_sim::ImpactEffect::Standard,
             presentation: Some(DamagePresentation {
                 school: DamageSchool::Weapon,
@@ -1089,6 +1090,7 @@ mod combat_tests {
         world.use_blitz().unwrap();
         let damage = |basic_projectile_release_tick| {
             Event::Combat(CombatEvent::Damage {
+                projectile: None,
                 effect: halcyon_sim::ImpactEffect::Standard,
                 presentation: Some(DamagePresentation {
                     school: DamageSchool::Weapon,
@@ -1119,6 +1121,7 @@ mod combat_tests {
     fn signed_health_and_death_require_both_visible_references() {
         let world = World::new(0, 10);
         let damage = Event::Combat(CombatEvent::Damage {
+            projectile: None,
             effect: halcyon_sim::ImpactEffect::Standard,
             presentation: None,
             source: 2,

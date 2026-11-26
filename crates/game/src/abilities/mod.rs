@@ -441,6 +441,7 @@ pub(crate) fn publish_before_impacts(room: &mut Room, events: &[Event]) {
             source,
             slot: AbilitySlot::B,
             target: CastTarget::SelfCast,
+            ..
         }) = *event
             && let Some(index) = source.checked_sub(1)
             && let Some(caster) = room.world.entities.get_view(index as usize)
@@ -588,7 +589,7 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
         if !aral
             && matches!(
                 *event,
-                Event::Combat(CombatEvent::Damage { .. })
+                Event::Combat(CombatEvent::Damage { .. } | CombatEvent::ProjectileEnded { .. })
                     | Event::Combat(CombatEvent::Heal { .. })
                     | Event::Lifecycle(LifecycleEvent::Move { .. })
                     | Event::Lifecycle(LifecycleEvent::Death { .. })

@@ -1512,7 +1512,7 @@ mod armory_tests {
         let fired = |events: &[Event]| {
             events
                 .iter()
-                .any(|event| matches!(event,Event::Combat(CombatEvent::Attack{source,target:1}) if *source == crystal))
+                .any(|event| matches!(event,Event::Combat(CombatEvent::Attack{source,target:1, .. }) if *source == crystal))
         };
         for _ in 0..30 {
             assert!(!fired(&w.step()));

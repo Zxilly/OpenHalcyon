@@ -2147,6 +2147,7 @@ impl Room<'_> {
                 let primary_id = stomp_targets[0].0;
                 events.push(
                     CombatEvent::Attack {
+                        projectile: None,
                         source: boss_id,
                         target: primary_id,
                     }
@@ -2223,6 +2224,7 @@ impl Room<'_> {
                 let burn_raw = BLACKCLAW_BURN_BASE + BLACKCLAW_BURN_PER_LEVEL * lvl_bonus;
                 events.push(
                     CombatEvent::Attack {
+                        projectile: None,
                         source: boss_id,
                         target: cone_targets[0].0,
                     }
@@ -2304,6 +2306,7 @@ impl Room<'_> {
                 let raw = GHOSTWING_WING_BUFFET_BASE + GHOSTWING_WING_BUFFET_PER_LEVEL * lvl_bonus;
                 events.push(
                     CombatEvent::Attack {
+                        projectile: None,
                         source: boss_id,
                         target: buffet_targets[0].0,
                     }
@@ -2393,6 +2396,7 @@ impl Room<'_> {
                     .unwrap_or(splash_targets[0].0);
                 events.push(
                     CombatEvent::Attack {
+                        projectile: None,
                         source: boss_id,
                         target: primary_tid,
                     }

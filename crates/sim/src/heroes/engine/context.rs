@@ -1120,7 +1120,19 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
     pub(crate) fn spawn_effect(&mut self, kind: KitEffectKind, position: Position, goal: Position) {
         let owner_id = self.caster_id();
         let team = self.caster_team();
+        let projectile = if let KitEffectKind::Projectile { ability_slot, .. } = kind {
+            let id = self.room.launch_ability_projectile(
+                owner_id,
+                super::slot_from_idx(ability_slot),
+                crate::CastTarget::Point(goal),
+                self.events,
+            );
+            Some(id)
+        } else {
+            None
+        };
         self.room.entities.spawn_spell(KitEffect {
+            projectile,
             owner_id,
             team,
             position,

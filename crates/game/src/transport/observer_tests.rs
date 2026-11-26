@@ -63,6 +63,7 @@ async fn bulwark_release_reaches_a_registered_visible_opponent_and_registered_ob
         observers.push(rx);
     }
     let cast = Event::Combat(CombatEvent::Cast {
+        projectiles: Vec::new(),
         source: 1,
         slot: halcyon_sim::AbilitySlot::B,
         target: halcyon_sim::CastTarget::SelfCast,
@@ -306,6 +307,7 @@ async fn revoked_observer_receives_no_further_native_abilities() {
     let (_, grant) = rooms.observe(id, Uuid::new_v4()).unwrap();
     let (tx, mut rx) = mpsc::channel(4);
     let cast = Event::Combat(CombatEvent::Cast {
+        projectiles: Vec::new(),
         source: 2,
         slot: halcyon_sim::AbilitySlot::B,
         target: halcyon_sim::CastTarget::Point(halcyon_sim::Position { x: 2., y: 3. }),

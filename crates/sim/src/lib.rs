@@ -25,8 +25,8 @@ pub use ecs::components::{
     ActorVitals,
 };
 pub use ecs::events::{
-    CombatEvent, DamagePresentation, Event, HeroAbilityEvent, ItemEvent, LifecycleEvent,
-    ObjectiveEvent, ProgressionEvent, RewardSource,
+    CastProjectile, CombatEvent, DamagePresentation, Event, HeroAbilityEvent, ItemEvent,
+    LifecycleEvent, ObjectiveEvent, ProgressionEvent, ProjectileEnd, ProjectileId, RewardSource,
 };
 pub use ecs::rules::{SOLO_CRYSTAL_START_INSTANCES, WorldRules};
 pub use ecs::score::{CombatCounters, DamageSchool, PlayerScore, TeamScore};

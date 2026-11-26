@@ -19,7 +19,7 @@ impl AttackHistory {
         let mut changed = [None; aral::SEATS];
         for event in events {
             let (source, target) = match *event {
-                Event::Combat(CombatEvent::Attack { source, target }) => (source, Some(target)),
+                Event::Combat(CombatEvent::Attack { source, target, .. }) => (source, Some(target)),
                 Event::Combat(CombatEvent::Cast { source, .. })
                 | Event::Lifecycle(LifecycleEvent::Death { id: source, .. }) => (source, None),
                 _ => continue,
@@ -257,6 +257,7 @@ mod tests {
         let shot = [Event::Combat(CombatEvent::Attack {
             source: 1,
             target: 2,
+            projectile: None,
         })];
         assert_eq!(history.observe(&shot, &world)[0], None);
         assert_eq!(history.observe(&shot, &world)[0], None);

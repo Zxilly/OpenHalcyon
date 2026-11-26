@@ -240,6 +240,8 @@ struct Receipt {
     capture_origin_utc: String,
     action_origin_capture_ms: u64,
     host_replay: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    host_projectiles: Option<&'static str>,
     seats: Vec<SeatReceipt>,
 }
 
@@ -637,6 +639,39 @@ async fn main() {
     } else {
         serde_json::from_slice(&std::fs::read(descriptor.unwrap()).unwrap()).unwrap()
     };
+    let projectile_trace = rooms.as_ref().map(|rooms| {
+        let mut rx = rooms
+            .subscribe_projectiles(matched.match_id)
+            .expect("reserved room");
+        let (stop, mut stopped) = tokio::sync::oneshot::channel::<()>();
+        let path = output.join("projectiles.jsonl");
+        let writer = tokio::spawn(async move {
+            let partial = path.with_extension("jsonl.partial");
+            let mut file =
+                tokio::io::BufWriter::new(tokio::fs::File::create(&partial).await.unwrap());
+            loop {
+                let frame = tokio::select! {
+                    biased;
+                    result = rx.recv() => match result {
+                        Ok(frame) => frame,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                        Err(error) => panic!("incomplete projectile trace: {error}"),
+                    },
+                    result = &mut stopped => {
+                        result.expect("match did not reach the terminal receipt");
+                        break;
+                    }
+                };
+                let mut line = serde_json::to_vec(&frame).unwrap();
+                line.push(b'\n');
+                file.write_all(&line).await.unwrap();
+            }
+            file.flush().await.unwrap();
+            drop(file);
+            tokio::fs::rename(partial, path).await.unwrap();
+        });
+        (stop, writer)
+    });
     assert_eq!(matched.version, 1);
     assert_eq!(matched.mode, MODE);
     for (i, seat) in matched.seats.iter().enumerate() {
@@ -986,7 +1021,15 @@ async fn main() {
     } else {
         None
     };
+    let host_projectiles = if let Some((stop, writer)) = projectile_trace {
+        let _ = stop.send(());
+        writer.await.expect("complete projectile trace");
+        Some("projectiles.jsonl")
+    } else {
+        None
+    };
     let receipt = Receipt {
+        host_projectiles,
         version: 1,
         room: matched.match_id,
         mode: MODE,

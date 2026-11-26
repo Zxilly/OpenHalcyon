@@ -348,12 +348,21 @@ fn actors(world: &World) -> BTreeMap<u32, Actor> {
 fn actors_for_event(event: &Event) -> Option<(u32, u32)> {
     match event {
         Event::Combat(
-            CombatEvent::Attack { source, target }
+            CombatEvent::Attack { source, target, .. }
+            | CombatEvent::GwenProjectile { source, target, .. }
+            | CombatEvent::RingoProjectile { source, target, .. }
+            | CombatEvent::BaronProjectile { source, target, .. }
             | CombatEvent::NpcProjectile { source, target, .. }
             | CombatEvent::Damage { source, target, .. }
             | CombatEvent::Heal { source, target, .. },
         ) => Some((*source, *target)),
-        Event::Combat(CombatEvent::Cast { source, target, .. }) => Some((
+        Event::Combat(CombatEvent::ProjectileEnded { source, target, .. }) => {
+            Some((*source, target.unwrap_or_default()))
+        }
+        Event::Combat(
+            CombatEvent::Cast { source, target, .. }
+            | CombatEvent::AbilityProjectile { source, target, .. },
+        ) => Some((
             *source,
             match target {
                 halcyon_sim::CastTarget::Entity(id) => *id,

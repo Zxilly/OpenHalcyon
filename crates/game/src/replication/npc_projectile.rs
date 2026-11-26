@@ -25,7 +25,7 @@ pub(crate) struct Shot {
     profile: u32,
     scalar: f32,
     operand: u16,
-    release_tick: Option<u64>,
+    projectile: Option<halcyon_sim::ProjectileId>,
 }
 
 fn entity_by_id(world: &World, id: u32) -> Option<(usize, ActorView<'_>)> {
@@ -148,7 +148,7 @@ impl Shot {
             profile,
             scalar,
             operand,
-            release_tick: None,
+            projectile: None,
         })
     }
 
@@ -159,26 +159,33 @@ impl Shot {
         frame_events: &[Event],
         next_wire_id: &mut u32,
     ) -> Option<Self> {
-        let (source, target, deferred_charge) = match *event {
-            Event::Combat(CombatEvent::Attack { source, target }) => (source, target, None),
+        let (source, target, deferred_charge, projectile) = match *event {
+            Event::Combat(CombatEvent::Attack {
+                source,
+                target,
+                projectile,
+            }) => (source, target, None, projectile),
             Event::Combat(CombatEvent::GwenProjectile {
                 source,
                 target,
                 charged,
-                release_tick,
-            }) => (source, target, Some((charged, release_tick))),
+                projectile,
+                ..
+            }) => (source, target, Some(charged), projectile),
             Event::Combat(
                 CombatEvent::BaronProjectile {
                     source,
                     target,
-                    release_tick,
+                    projectile,
+                    ..
                 }
                 | CombatEvent::RingoProjectile {
                     source,
                     target,
-                    release_tick,
+                    projectile,
+                    ..
                 },
-            ) => (source, target, Some((false, release_tick))),
+            ) => (source, target, Some(false), projectile),
             _ => return None,
         };
         let (ai, a) = entity_by_id(world, source)?;
@@ -203,7 +210,6 @@ impl Shot {
                 .then_some(IDRIS_RANGED_PROJECTILE)?
         } else if template == EntityTemplate::Gwen
             && deferred_charge
-                .map(|(charged, _)| charged)
                 .unwrap_or_else(|| super::npc_attack::gwen_boomstick(source, target, frame_events))
         {
             GWEN_BOOMSTICK_PROJECTILE
@@ -223,7 +229,7 @@ impl Shot {
             profile: proj.muzzle_for_swing(alt_swing),
             scalar: 0.0,
             operand: proj.operand,
-            release_tick: deferred_charge.map(|(_, tick)| tick),
+            projectile,
         })
     }
 
@@ -286,16 +292,16 @@ pub(crate) fn publish(room: &mut Room, events: &[Event], parities: &[bool]) {
         for shot in &shots {
             if let Some(message) = shot.project(view, &|id| visible.contains(&id)) {
                 out.push(message);
-                if let Some(tick) = shot.release_tick {
-                    observed.push((shot.source, shot.target, tick));
+                if let Some(id) = shot.projectile {
+                    observed.push(id);
                 }
             }
         }
         if !out.is_empty() {
             peer.send(Delivery::Private(out));
             if !peer.unavailable() {
-                for (source, target, tick) in observed {
-                    view.remember_projectile(source, target, tick, peer.generation);
+                for id in observed {
+                    view.remember_projectile(id, peer.generation);
                 }
             }
         }
@@ -453,7 +459,12 @@ mod tests {
         assert!(
             Shot::from_hero_attack(
                 &world,
-                &CombatEvent::Attack { source, target }.into(),
+                &CombatEvent::Attack {
+                    projectile: None,
+                    source,
+                    target
+                }
+                .into(),
                 false,
                 &[],
                 &mut wire_id
@@ -461,6 +472,7 @@ mod tests {
             .is_none()
         );
         let launch = CombatEvent::RingoProjectile {
+            projectile: Some(halcyon_sim::ProjectileId::Hero(7)),
             source,
             target,
             release_tick: 42,
@@ -468,7 +480,7 @@ mod tests {
         .into();
         let shot = Shot::from_hero_attack(&world, &launch, false, &[], &mut wire_id).unwrap();
         assert_eq!(shot.operand, 89);
-        assert_eq!(shot.release_tick, Some(42));
+        assert_eq!(shot.projectile, Some(halcyon_sim::ProjectileId::Hero(7)));
         let mut view = View::default();
         register(&mut view, source, 52);
         register(&mut view, target, 16);
@@ -487,9 +499,15 @@ mod tests {
         world.use_blitz().unwrap();
         let source = world.entities[0].id;
         let target = world.entities[1].id;
-        let startup = CombatEvent::Attack { source, target }.into();
+        let startup = CombatEvent::Attack {
+            projectile: None,
+            source,
+            target,
+        }
+        .into();
         let projectile = |charged| {
             CombatEvent::GwenProjectile {
+                projectile: None,
                 source,
                 target,
                 charged,
@@ -533,10 +551,16 @@ mod tests {
         let source = world.entities[0].id;
         let target = world.entities[1].id;
         let mut next = 30_000;
-        let release = CombatEvent::Attack { source, target }.into();
+        let release = CombatEvent::Attack {
+            projectile: None,
+            source,
+            target,
+        }
+        .into();
         assert!(Shot::from_hero_attack(&world, &release, false, &[], &mut next).is_none());
         assert_eq!(next, 30_000);
         let launch = CombatEvent::BaronProjectile {
+            projectile: Some(halcyon_sim::ProjectileId::Hero(7)),
             source,
             target,
             release_tick: 41,
@@ -548,7 +572,7 @@ mod tests {
             .projectile
             .unwrap();
         assert_eq!((shot.wire_id, next), (30_000, 30_001));
-        assert_eq!(shot.release_tick, Some(41));
+        assert_eq!(shot.projectile, Some(halcyon_sim::ProjectileId::Hero(7)));
         assert_eq!(
             (shot.profile, shot.operand),
             (profile.muzzle_for_swing(false), 10)
@@ -605,7 +629,8 @@ mod tests {
                 &world,
                 &Event::Combat(CombatEvent::Attack {
                     source: a,
-                    target: b
+                    target: b,
+                    projectile: None
                 })
             )
             .is_none()
@@ -759,6 +784,7 @@ mod tests {
             &Event::Combat(CombatEvent::Attack {
                 source: 1,
                 target: 2,
+                projectile: None,
             }),
             false,
             &[],
@@ -776,6 +802,7 @@ mod tests {
             &Event::Combat(CombatEvent::Attack {
                 source: 1,
                 target: 2,
+                projectile: None,
             }),
             false,
             &[],
@@ -787,6 +814,7 @@ mod tests {
             &Event::Combat(CombatEvent::Attack {
                 source: 1,
                 target: 2,
+                projectile: None,
             }),
             true,
             &[],
@@ -812,6 +840,7 @@ mod tests {
                 &Event::Combat(CombatEvent::Attack {
                     source: 1,
                     target: 2,
+                    projectile: None
                 }),
                 false,
                 &[],
@@ -825,6 +854,7 @@ mod tests {
             &Event::Combat(CombatEvent::Attack {
                 source: 1,
                 target: 2,
+                projectile: None,
             }),
             false,
             &[],

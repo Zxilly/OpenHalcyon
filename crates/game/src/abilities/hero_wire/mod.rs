@@ -49,6 +49,7 @@ const fn sim_slot_idx(slot: AbilitySlot) -> usize {
 
 #[derive(Clone, Debug)]
 struct ActiveProjectile {
+    simulation: Option<halcyon_sim::ProjectileId>,
     achilles_target: Option<u32>,
     id: u32,
     caster_id: u32,
@@ -103,6 +104,7 @@ struct ActiveRecast {
 
 #[derive(Clone, Debug)]
 struct ActiveHitWindow {
+    projectiles: Vec<halcyon_sim::ProjectileId>,
     achilles_target: Option<u32>,
     caster_id: u32,
     caster_wire: u32,
@@ -412,15 +414,17 @@ impl PendingProjectileFire {
 fn project_viewer_messages(
     view: Option<&View>,
     source: u32,
-    pending_projectile: Option<&PendingProjectileFire>,
+    pending_projectile: &[PendingProjectileFire],
     batch: &[Message],
     needs_zone_gate: bool,
 ) -> Vec<Message> {
-    let mut out = Vec::with_capacity(batch.len() + usize::from(pending_projectile.is_some()));
-    if let Some(proj) = pending_projectile
-        && let Some(msg) = view.and_then(|v| proj.for_view(v, source))
-    {
-        out.push(msg);
+    let mut out = Vec::with_capacity(batch.len() + pending_projectile.len());
+    if let Some(view) = view {
+        out.extend(
+            pending_projectile
+                .iter()
+                .filter_map(|p| p.for_view(view, source)),
+        );
     }
     if needs_zone_gate {
         let knows_source = view.is_some_and(|v| v.knows(source));
@@ -449,7 +453,7 @@ fn deliver_hero_cast_batch(
     room: &mut Room,
     source: u32,
     target: Option<u32>,
-    pending_projectile: Option<&PendingProjectileFire>,
+    pending_projectile: &[PendingProjectileFire],
     batch: &[Message],
 ) {
     let needs_zone_gate = batch.iter().any(|m| {
@@ -458,10 +462,10 @@ fn deliver_hero_cast_batch(
             Some(crate::Opcode::CreateZoneOfControl | crate::Opcode::CreateRectZoneOfControl)
         )
     });
-    if batch.is_empty() && pending_projectile.is_none() {
+    if batch.is_empty() && pending_projectile.is_empty() {
         return;
     }
-    let needs_projection = pending_projectile.is_some() || needs_zone_gate;
+    let needs_projection = !pending_projectile.is_empty() || needs_zone_gate;
     let caster_idx = room.world.entities.iter().position(|e| e.id == source);
     // Losing sight of the caster must not leave earlier, locally created
     // zones behind. The connection writer emits only registered teardowns.
@@ -567,7 +571,7 @@ pub(super) fn deliver_hero_batch(
     target: Option<u32>,
     batch: &[Message],
 ) {
-    deliver_hero_cast_batch(room, source, target, None, batch);
+    deliver_hero_cast_batch(room, source, target, &[], batch);
 }
 
 fn with_tracker<R>(room: &mut Room, f: impl FnOnce(&mut HeroWireTracker) -> R) -> Option<R> {
@@ -585,7 +589,9 @@ struct CastParts<'a> {
     hit: Option<HitEffectSpec>,
 }
 
+#[derive(Clone, Copy)]
 struct CastEmitCtx<'a> {
+    simulation: Option<halcyon_sim::ProjectileId>,
     achilles_target: Option<u32>,
     caster_id: u32,
     caster_wire: u32,
@@ -637,7 +643,7 @@ fn emit_projectile(
     tracker: &mut HeroWireTracker,
     ctx: &CastEmitCtx<'_>,
     proj: ProjectileWireSpec,
-) -> Option<(u32, PendingProjectileFire)> {
+) -> PendingProjectileFire {
     let proj_id = tracker.alloc_projectile();
     let profile_word = fnv1a_32(ctx.ability_id);
     let operand = hero_projectile_def_idx(ctx.caster_type_id, data_slot(ctx.slot));
@@ -689,6 +695,7 @@ fn emit_projectile(
         heading_rad,
     ));
     tracker.projectiles.push(ActiveProjectile {
+        simulation: ctx.simulation,
         achilles_target: ctx.achilles_target,
         id: proj_id,
         caster_id: ctx.caster_id,
@@ -704,7 +711,7 @@ fn emit_projectile(
         hit_actors: BTreeSet::new(),
         detonated: false,
     });
-    Some((proj_id, pending))
+    pending
 }
 
 fn emit_zone(
@@ -1094,6 +1101,7 @@ pub(super) fn on_cast(
     slot: AbilitySlot,
     target: CastTarget,
     role: Option<CatalogSlotRole>,
+    projectiles: &[halcyon_sim::CastProjectile],
 ) {
     let Some(actor) = room.world.entities.get_view(idx) else {
         return;
@@ -1180,6 +1188,7 @@ pub(super) fn on_cast(
         None
     };
     let cast_ctx = CastEmitCtx {
+        simulation: None,
         achilles_target,
         caster_id: source,
         caster_wire,
@@ -1195,13 +1204,33 @@ pub(super) fn on_cast(
         tick,
     };
 
-    let (linked_proj, pending_projectile) = match parts
-        .projectile
-        .and_then(|proj| emit_projectile(&mut batch, tracker, &cast_ctx, proj))
-    {
-        Some((id, fire)) => (Some(id), Some(fire)),
-        None => (None, None),
-    };
+    let mut pending_projectiles = Vec::new();
+    if let Some(spec) = parts.projectile {
+        if projectiles.is_empty() {
+            pending_projectiles.push(emit_projectile(&mut batch, tracker, &cast_ctx, spec));
+        } else {
+            for shot in projectiles {
+                let mut ctx = CastEmitCtx {
+                    simulation: Some(shot.id),
+                    ..cast_ctx
+                };
+                match shot.target {
+                    CastTarget::Point(aim) => {
+                        ctx.aim = aim;
+                        ctx.dir =
+                            unit_dir_or_default(ctx.origin, aim, ctx.caster_team, tracker, source);
+                    }
+                    CastTarget::Entity(id) => ctx.target_id = Some(id),
+                    CastTarget::SelfCast => {}
+                }
+                pending_projectiles.push(emit_projectile(&mut batch, tracker, &ctx, spec));
+            }
+        }
+    }
+    let linked_proj = pending_projectiles
+        .first()
+        .filter(|_| projectiles.is_empty())
+        .map(|p| p.proj_id);
 
     if let Some(zone) = parts.zone {
         if recast_active {
@@ -1285,6 +1314,7 @@ pub(super) fn on_cast(
         if let (Some(enemy_id), Some(enemy_idx)) = (tid, tidx)
             && entities[enemy_idx].team != actor.team
             && achilles_target.is_none()
+            && projectiles.is_empty()
         {
             let enemy_pos = entities.position(enemy_idx);
             let hit_ctx = HitContext {
@@ -1308,6 +1338,7 @@ pub(super) fn on_cast(
                 seconds_to_ticks(0.6)
             };
         tracker.hit_windows.push(ActiveHitWindow {
+            projectiles: projectiles.iter().map(|p| p.id).collect(),
             achilles_target,
             caster_id: source,
             caster_wire,
@@ -1440,7 +1471,7 @@ pub(super) fn on_cast(
         room,
         source,
         target_id_for_delivery,
-        pending_projectile.as_ref(),
+        &pending_projectiles,
         &batch,
     );
 }
@@ -1508,10 +1539,47 @@ pub(crate) fn on_combat_event(room: &mut Room, event: &Event) {
                 }
             });
         }
+        Event::Combat(CombatEvent::ProjectileEnded {
+            projectile,
+            source,
+            position,
+            target,
+            ..
+        }) => {
+            let mut batch = Vec::new();
+            with_tracker(room, |tracker| {
+                tracker.hit_windows.retain_mut(|w| {
+                    if w.projectiles.is_empty() {
+                        return true;
+                    }
+                    w.projectiles.retain(|id| *id != projectile);
+                    !w.projectiles.is_empty()
+                });
+                if let Some(index) = tracker
+                    .projectiles
+                    .iter()
+                    .position(|p| p.simulation == Some(projectile))
+                {
+                    let p = tracker.projectiles.remove(index);
+                    if !p.detonated
+                        && let Some(m) = packets::detonate_projectile(
+                            p.id,
+                            position.unwrap_or(p.origin),
+                            packets::LAUNCH_Y,
+                            u8::from(!p.returning),
+                        )
+                    {
+                        batch.push(m);
+                    }
+                }
+            });
+            deliver_hero_batch(room, source, target, &batch);
+        }
         Event::Combat(CombatEvent::Damage {
             source,
             target,
             effect,
+            projectile,
             ..
         }) => {
             let achilles = effect == ImpactEffect::RingoAchillesShot;
@@ -1538,6 +1606,7 @@ pub(crate) fn on_combat_event(room: &mut Room, event: &Event) {
             with_tracker(room, |tracker| {
                 for proj in &mut tracker.projectiles {
                     if proj.caster_id == source
+                        && proj.simulation == projectile
                         && matches_impact(proj.achilles_target)
                         && !proj.detonated
                         && !proj.hit_actors.contains(&target)
@@ -1550,7 +1619,7 @@ pub(crate) fn on_combat_event(room: &mut Room, event: &Event) {
                             packets::LAUNCH_Y,
                             proj.heading_rad,
                         ));
-                        if !proj.piercing {
+                        if proj.simulation.is_none() && !proj.piercing {
                             proj.detonated = true;
                             if let Some(m) = packets::detonate_projectile(
                                 proj.id,
@@ -1568,8 +1637,11 @@ pub(crate) fn on_combat_event(room: &mut Room, event: &Event) {
                 let impact_heading = heading_between(source_pos, target_pos, (1.0, 0.0));
                 for win in &mut windows {
                     if win.caster_id == source
+                        && projectile.map_or(win.projectiles.is_empty(), |id| {
+                            win.projectiles.contains(&id)
+                        })
                         && matches_impact(win.achilles_target)
-                        && win.expires_tick >= tick
+                        && (!win.projectiles.is_empty() || win.expires_tick >= tick)
                         && !win.hit_targets.contains(&target)
                     {
                         win.hit_targets.insert(target);
@@ -1881,7 +1953,7 @@ pub(crate) fn end_of_tick(room: &mut Room) {
         // 1. Projectiles reaching end of flight or return to caster.
         let mut keep_proj = Vec::with_capacity(tracker.projectiles.len());
         for p in tracker.projectiles.drain(..) {
-            if p.end_tick <= tick {
+            if p.simulation.is_none() && p.end_tick <= tick {
                 if !p.detonated {
                     let end_pos = if p.returning {
                         entities
@@ -1990,7 +2062,9 @@ pub(crate) fn end_of_tick(room: &mut Room) {
         tracker.recasts = keep_recasts;
 
         // 5. Prune expired hit windows.
-        tracker.hit_windows.retain(|w| w.expires_tick >= tick);
+        tracker
+            .hit_windows
+            .retain(|w| !w.projectiles.is_empty() || w.expires_tick >= tick);
 
         // 6. Malene dual-form transitions.
         for (actor_id, form) in forms {

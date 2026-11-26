@@ -136,7 +136,7 @@ async fn blitz_alpha_owner_turn_attack_and_cast_match_world_and_wire_timing() {
         let events = room.tick_capturing_events();
         let tick = room.world.tick;
         world_releases.extend(events.iter().filter_map(|event| match event {
-            Event::Combat(CombatEvent::Attack { source, target }) if *source == owner => {
+            Event::Combat(CombatEvent::Attack { source, target, .. }) if *source == owner => {
                 Some((tick, *target))
             }
             _ => None,
@@ -213,6 +213,7 @@ async fn blitz_alpha_owner_turn_attack_and_cast_match_world_and_wire_timing() {
                 source,
                 slot: AbilitySlot::B,
                 target,
+                ..
             }) if *source == owner => Some((
                 tick,
                 *target,
@@ -481,6 +482,7 @@ pub(crate) fn step_and_audit(
             source,
             slot,
             target,
+            ..
         }) = *ev
         else {
             continue;

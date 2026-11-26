@@ -1514,6 +1514,7 @@ pub(crate) fn publish_event(room: &mut Room, event: &Event) {
             source,
             slot,
             target,
+            ref projectiles,
         }) => {
             let Some(idx) = room.world.entities.iter().position(|e| e.id == source) else {
                 return;
@@ -1554,7 +1555,15 @@ pub(crate) fn publish_event(room: &mut Room, event: &Event) {
             if hero == SILVERNAIL_TYPE_ID && slot == AbilitySlot::A {
                 handle_silvernail_stake_event(room, idx, source, actor_wire, target);
             }
-            native_abilities::hero_wire::on_cast(room, idx, source, slot, target, role);
+            native_abilities::hero_wire::on_cast(
+                room,
+                idx,
+                source,
+                slot,
+                target,
+                role,
+                projectiles,
+            );
         }
         _ => {}
     }

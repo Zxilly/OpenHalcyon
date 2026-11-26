@@ -837,6 +837,7 @@ async fn witnessed_releases_require_visible_source_and_target_and_skip_replaced_
     room.visible[0].extend([1, 2]);
     room.visible[1].insert(1);
     let cast = Event::Combat(CombatEvent::Cast {
+        projectiles: Vec::new(),
         source: 1,
         slot: AbilitySlot::C,
         target,
@@ -899,6 +900,7 @@ async fn winter_spire_publishes_only_the_registered_visible_witness_form() {
         y: 7.9015503,
     };
     let event = Event::Combat(CombatEvent::Cast {
+        projectiles: Vec::new(),
         source: 1,
         slot: AbilitySlot::A,
         target: CastTarget::Point(p),

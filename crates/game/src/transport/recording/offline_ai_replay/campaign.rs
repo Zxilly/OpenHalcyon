@@ -488,6 +488,7 @@ fn observe(
             source,
             slot,
             target,
+            ..
         }) => {
             match target {
                 CastTarget::Entity(target) => {
@@ -507,7 +508,7 @@ fn observe(
             }
             None
         }
-        Event::Combat(CombatEvent::Attack { source, target }) => {
+        Event::Combat(CombatEvent::Attack { source, target, .. }) => {
             assert_ne!(source, target, "{room} tick {tick}: self-attack");
             if let Some(index) = row(*source) {
                 coverage[index].attacks += 1;

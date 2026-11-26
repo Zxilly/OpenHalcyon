@@ -110,6 +110,15 @@ impl Room<'static> {
             std::panic::resume_unwind(panic)
         }
         let mut events = frame.events;
+        if self.winner.is_some() {
+            let end = events
+                .iter()
+                .position(|event| {
+                    matches!(event, Event::Lifecycle(crate::LifecycleEvent::End { .. }))
+                })
+                .unwrap_or(events.len());
+            events.splice(end..end, self.finish_projectiles());
+        }
         super::score::tally_combat_counters(&mut self.state.scores, &events);
         events.extend(human_attackers.into_iter().filter_map(|actor| {
             let idx = self.entities.gameplay_index(actor)?;

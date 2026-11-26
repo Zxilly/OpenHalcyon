@@ -18,6 +18,7 @@ pub(crate) fn stamina(status: &Status, tick: u64) -> f32 {
 
 #[derive(bevy_ecs::prelude::Component, Clone, Debug, Serialize)]
 pub(crate) struct Chakram {
+    projectile: crate::ProjectileId,
     source: u32,
     team: u8,
     position: Position,
@@ -31,10 +32,22 @@ pub(crate) struct Chakram {
 }
 
 impl Chakram {
+    pub(crate) fn end_event(&self, reason: crate::ProjectileEnd) -> Event {
+        crate::CombatEvent::ProjectileEnded {
+            projectile: self.projectile,
+            source: self.source,
+            target: None,
+            position: Some(self.position),
+            reason,
+        }
+        .into()
+    }
+
     pub(crate) fn arm_native(&mut self, id: u32, due: u64) {
         self.native = Some((id, due));
     }
     pub fn new(
+        projectile: crate::ProjectileId,
         source: u32,
         team: u8,
         position: Position,
@@ -43,6 +56,7 @@ impl Chakram {
         stamina_refund: Option<f32>,
     ) -> Self {
         Self {
+            projectile,
             source,
             team,
             position,
@@ -56,8 +70,6 @@ impl Chakram {
     }
 }
 
-impl Room<'_> {}
-
 impl crate::combat::persistent_spells::TimedSpell for Chakram {
     fn expired_before_step(&self, _: u64) -> bool {
         false
@@ -70,17 +82,45 @@ impl crate::combat::persistent_spells::TimedSpell for Chakram {
         }
     }
     fn advance(&mut self, world: &mut Room<'_>, events: &mut Vec<Event>) -> bool {
-        let Some(owner) = world.index(self.source) else {
-            return false;
+        let source = self.source;
+        let reason = if world.winner.is_some() {
+            crate::ProjectileEnd::MatchEnded
+        } else if let Some(owner) = world.index(source).filter(|&i| world.entities.hp(i) > 0.) {
+            match world.resolve_projectile(self.projectile, events, |world, events| {
+                self.fly(world, owner, events)
+            }) {
+                Ok(()) => return true,
+                Err(reason) => reason,
+            }
+        } else {
+            crate::ProjectileEnd::SourceLost
         };
-        if world.winner.is_some() || world.entities.hp(owner) <= 0. {
-            return false;
-        }
+        events.push(self.end_event(reason));
+        false
+    }
+}
+
+impl Chakram {
+    fn fly(
+        &mut self,
+        world: &mut Room<'_>,
+        owner: usize,
+        events: &mut Vec<Event>,
+    ) -> Result<(), crate::ProjectileEnd> {
         if let Some((id, due)) = self.native {
             if world.tick < due {
-                return true;
+                return Ok(());
             }
             if world.tick == due {
+                events.push(
+                    crate::CombatEvent::AbilityProjectile {
+                        projectile: self.projectile,
+                        source: self.source,
+                        slot: crate::AbilitySlot::B,
+                        target: crate::CastTarget::Point(self.aim),
+                    }
+                    .into(),
+                );
                 events.push(
                     HeroAbilityEvent::ChakramLaunch {
                         source: self.source,
@@ -99,7 +139,7 @@ impl crate::combat::persistent_spells::TimedSpell for Chakram {
         };
         let next = self.position.advance(goal, 18. / TICK_HZ as f32);
         if !world.layout.clear(self.position, next) {
-            return false;
+            return Err(crate::ProjectileEnd::Obstructed);
         }
         for i in 0..world.entities.len() {
             let target = &world.entities[i];
@@ -152,12 +192,12 @@ impl crate::combat::persistent_spells::TimedSpell for Chakram {
                         .into(),
                     );
                 }
-                return false;
+                return Err(crate::ProjectileEnd::Arrived);
             }
             self.returning = true;
             self.hit.clear();
         }
-        true
+        Ok(())
     }
 }
 

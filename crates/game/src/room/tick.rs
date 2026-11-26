@@ -10,6 +10,40 @@ use halcyon_sim::Event;
 use halcyon_sim::{CombatEvent, LifecycleEvent};
 use std::time::{Duration, Instant};
 
+#[derive(Clone, serde::Serialize)]
+pub struct ProjectileFrame {
+    pub tick: u64,
+    pub events: Vec<halcyon_sim::CombatEvent>,
+}
+
+impl ProjectileFrame {
+    fn capture(tick: u64, events: &[Event]) -> Option<Self> {
+        let events: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Combat(
+                    event @ (CombatEvent::Attack {
+                        projectile: Some(_),
+                        ..
+                    }
+                    | CombatEvent::NpcProjectile { .. }
+                    | CombatEvent::GwenProjectile { .. }
+                    | CombatEvent::BaronProjectile { .. }
+                    | CombatEvent::RingoProjectile { .. }
+                    | CombatEvent::AbilityProjectile { .. }
+                    | CombatEvent::ProjectileEnded { .. }
+                    | CombatEvent::Damage {
+                        projectile: Some(_),
+                        ..
+                    }),
+                ) => Some(event.clone()),
+                _ => None,
+            })
+            .collect();
+        (!events.is_empty()).then_some(Self { tick, events })
+    }
+}
+
 const SURRENDER_SETTLEMENT_DELAY: Duration = Duration::from_secs(15);
 
 impl Room {
@@ -23,6 +57,15 @@ impl Room {
                 && self.reason == Some(RoomEndReason::Completed)
                 && self.world.pending_blitz_surrender().is_some()
                 && self.phase_start.elapsed() < SURRENDER_SETTLEMENT_DELAY)
+    }
+
+    pub(crate) fn trace_projectiles(&self, events: &[Event]) {
+        if let Some(trace) = &self.projectile_trace
+            && trace.receiver_count() != 0
+            && let Some(frame) = ProjectileFrame::capture(self.world.tick, events)
+        {
+            let _ = trace.send(frame);
+        }
     }
 
     pub(crate) fn tick(&mut self) {
@@ -122,6 +165,7 @@ impl Room {
             self.world.entities[0].bot = true;
         }
         let events = step(&mut self.world);
+        self.trace_projectiles(&events);
         #[cfg(feature = "qa-ai-owner")]
         if automate_owner {
             self.world.entities[0].bot = false;
@@ -322,7 +366,8 @@ mod surrender_tail_tests {
             event,
             Event::Combat(CombatEvent::Attack {
                 source: 2,
-                target: 1
+                target: 1,
+                ..
             })
         )));
         assert!(tail.iter().any(|event| matches!(

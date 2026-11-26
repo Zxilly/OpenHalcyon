@@ -1897,7 +1897,7 @@ mod tests {
     }
 
     #[test]
-    fn automated_room_keeps_pre_migration_checkpoint() {
+    fn automated_room_keeps_projectile_state_checkpoint() {
         let mut world = crate::World::new(0, 0);
         for _ in 0..8_000 {
             world.step();
@@ -1905,7 +1905,8 @@ mod tests {
         assert!((0..world.entities.len()).any(|index| world.entities.last_seen(index).is_some()));
         assert_eq!(
             world.state_digest(),
-            "5e6afe4771a219ccf220b3f33df28b565ddba8c4354a0f3b860be18a11550706"
+            // The shot allocator and in-flight identities are part of the authoritative state.
+            "e861c230cef64bde76fdfc48ac135ee1cb645c15655be6776f20693fb46bffd1"
         );
     }
 

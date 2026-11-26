@@ -594,6 +594,11 @@ impl Room {
             return;
         }
         self.world.finish_blitz_surrender();
+        let ended = self.world.finish_projectiles();
+        self.trace_projectiles(&ended);
+        for event in &ended {
+            crate::abilities::hero_wire::on_combat_event(self, event);
+        }
         let result = match self.surrender.iter().position(surrender::Ballot::passed) {
             Some(loser) => Message::aral_surrender_result(2 - loser as u8).ok(),
             None => result_frames::crystal_end(&self.queue, &self.world)

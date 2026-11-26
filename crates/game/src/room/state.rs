@@ -374,6 +374,7 @@ pub(crate) struct Room {
     pub(crate) attack_swing_parity: HashMap<u32, bool>,
     pub(crate) next_hero_projectile_wire_id: u32,
     pub(crate) next_attack_reveal_buff_instance: u32,
+    pub(crate) projectile_trace: Option<tokio::sync::broadcast::Sender<crate::ProjectileFrame>>,
     pub(crate) replay_bytes: Arc<AtomicU64>,
     pub(crate) replay_keyframe: Option<crate::transport::recording::keyframe::Snapshot>,
     pub(crate) replay_effects: crate::transport::recording::keyframe::SharedEffects,

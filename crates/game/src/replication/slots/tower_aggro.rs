@@ -1,6 +1,6 @@
 //! Each receiver can refer only to slots declared on its own native scene.
 use halcyon_data::EntityTemplate;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use halcyon_protocol::{Message, TowerAggro};
 use halcyon_sim::{ActorView, Kind, World};
@@ -31,8 +31,8 @@ pub(crate) struct View {
     lane_paths: HashMap<u8, LanePath>,
     pub(crate) movement: point_move::Tracker,
     spawn_visibility: HashMap<u8, aral::spawn::InitialVisibility>,
-    own_basic_releases: HashSet<(u32, u64, u64)>,
-    observed_projectiles: HashSet<(u32, u32, u64, u64)>,
+    own_basic_releases: HashMap<halcyon_sim::ProjectileId, u64>,
+    observed_projectiles: HashMap<halcyon_sim::ProjectileId, u64>,
 }
 
 struct LanePath {
@@ -42,45 +42,33 @@ struct LanePath {
 }
 
 impl View {
-    pub(crate) fn remember_own_basic_release(&mut self, target: u32, tick: u64, generation: u64) {
-        let oldest = tick.saturating_sub(3 * halcyon_sim::TICK_HZ);
-        self.own_basic_releases
-            .retain(|&(_, release, peer)| release >= oldest && peer == generation);
-        self.own_basic_releases.insert((target, tick, generation));
-    }
-
-    pub(crate) fn take_own_basic_release(
+    pub(crate) fn remember_own_basic_release(
         &mut self,
-        target: u32,
-        tick: u64,
-        generation: u64,
-    ) -> bool {
-        self.own_basic_releases.remove(&(target, tick, generation))
-    }
-
-    pub(crate) fn remember_projectile(
-        &mut self,
-        source: u32,
-        target: u32,
-        release_tick: u64,
+        id: halcyon_sim::ProjectileId,
         generation: u64,
     ) {
-        let oldest = release_tick.saturating_sub(3 * halcyon_sim::TICK_HZ);
-        self.observed_projectiles
-            .retain(|&(_, _, release, peer)| release >= oldest && peer == generation);
-        self.observed_projectiles
-            .insert((source, target, release_tick, generation));
+        self.own_basic_releases.insert(id, generation);
     }
 
-    pub(crate) fn take_projectile(
-        &mut self,
-        source: u32,
-        target: u32,
-        release_tick: u64,
+    pub(crate) fn saw_own_basic_release(
+        &self,
+        id: halcyon_sim::ProjectileId,
         generation: u64,
     ) -> bool {
-        self.observed_projectiles
-            .remove(&(source, target, release_tick, generation))
+        self.own_basic_releases.get(&id) == Some(&generation)
+    }
+
+    pub(crate) fn remember_projectile(&mut self, id: halcyon_sim::ProjectileId, generation: u64) {
+        self.observed_projectiles.insert(id, generation);
+    }
+
+    pub(crate) fn saw_projectile(&self, id: halcyon_sim::ProjectileId, generation: u64) -> bool {
+        self.observed_projectiles.get(&id) == Some(&generation)
+    }
+
+    pub(crate) fn forget_projectile(&mut self, id: halcyon_sim::ProjectileId) {
+        self.observed_projectiles.remove(&id);
+        self.own_basic_releases.remove(&id);
     }
 
     pub fn slot(&self, id: u32) -> Option<u8> {

@@ -6,6 +6,8 @@ use crate::{CombatEvent, HeroAbilityEvent};
 pub(crate) mod native_combat;
 pub(crate) mod native_learn;
 pub(crate) mod persistent_spells;
+mod projectile;
+use projectile::{Flight, TargetedProjectile};
 
 use crate::Command;
 use crate::Entity;
@@ -1048,6 +1050,38 @@ impl Room<'_> {
     }
 
     pub(crate) fn advance_cast(&mut self, i: usize, events: &mut Vec<Event>) {
+        let start = events.len();
+        self.release_cast(i, events);
+        let cast_events = &mut events[start..];
+        if let Some(cast) = cast_events
+            .iter()
+            .position(|e| matches!(e, Event::Combat(CombatEvent::Cast { .. })))
+        {
+            let (cast, effects) = cast_events[cast..].split_first_mut().expect("cast event");
+            if let Event::Combat(CombatEvent::Cast {
+                source,
+                slot,
+                projectiles,
+                ..
+            }) = cast
+            {
+                projectiles.extend(effects.iter().filter_map(|event| match *event {
+                    Event::Combat(CombatEvent::AbilityProjectile {
+                        projectile,
+                        source: owner,
+                        slot: ability,
+                        target,
+                    }) if (owner, ability) == (*source, *slot) => Some(crate::CastProjectile {
+                        id: projectile,
+                        target,
+                    }),
+                    _ => None,
+                }));
+            }
+        }
+    }
+
+    fn release_cast(&mut self, i: usize, events: &mut Vec<Event>) {
         let c = self.entities.cast(i).unwrap();
         if self.tick < c.release {
             return;
@@ -1063,6 +1097,7 @@ impl Room<'_> {
             }
             events.push(
                 CombatEvent::Cast {
+                    projectiles: Vec::new(),
                     source: src,
                     slot: c.slot,
                     target: c.target,
@@ -1149,6 +1184,7 @@ impl Room<'_> {
         let cp = e.item_stats.crystal;
         events.push(
             CombatEvent::Cast {
+                projectiles: Vec::new(),
                 source: src,
                 slot: c.slot,
                 target: c.target,
@@ -1221,6 +1257,7 @@ impl Room<'_> {
                     heal: 0.,
                     channel,
                     critical: false,
+                    projectile: None,
                     basic_projectile_release_tick: None,
                     baron_splash: None,
                 });
@@ -1383,6 +1420,7 @@ impl Room<'_> {
                         heal: 0.,
                         channel: 0,
                         critical: false,
+                        projectile: None,
                         basic_projectile_release_tick: None,
                         baron_splash: None,
                     });
@@ -1449,8 +1487,13 @@ impl Room<'_> {
                         None,
                     )
                 };
+                let projectile = if matches!(self.layout, Layout::Aral { .. }) {
+                    self.next_hero_projectile()
+                } else {
+                    self.launch_ability_projectile(src, c.slot, CastTarget::Point(point), events)
+                };
                 let mut shot = crate::heroes::native::chakram::Chakram::new(
-                    src, team, origin, point, damage, refund,
+                    projectile, src, team, origin, point, damage, refund,
                 );
                 if matches!(self.layout, Layout::Aral { .. }) {
                     let id = self.next_id;
@@ -1469,9 +1512,15 @@ impl Room<'_> {
                             x: origin.x + dx * c_a - dy * s,
                             y: origin.y + dx * s + dy * c_a,
                         };
+                        let projectile = self.launch_ability_projectile(
+                            src,
+                            c.slot,
+                            CastTarget::Point(side_pt),
+                            events,
+                        );
                         self.entities
                             .spawn_spell(crate::heroes::native::chakram::Chakram::new(
-                                src, team, origin, side_pt, damage, refund,
+                                projectile, src, team, origin, side_pt, damage, refund,
                             ));
                     }
                 }
@@ -1528,6 +1577,8 @@ impl Room<'_> {
                 } else {
                     (1.0, None)
                 };
+                let projectile =
+                    self.launch_ability_projectile(src, c.slot, CastTarget::Entity(id), events);
                 let state = &mut *self.state;
                 let j = aimed.unwrap();
                 let travel =
@@ -1545,17 +1596,21 @@ impl Room<'_> {
                         heal: 0.,
                         channel: 0,
                         critical: false,
+                        projectile: None,
                         basic_projectile_release_tick: None,
                         baron_splash: None,
                     };
-                    self.entities.spawn_spell(base);
+                    self.entities.spawn_spell(base.launched(projectile, id));
                     for second in 1..=c.duration[r] as u64 {
-                        self.entities.spawn_spell(SpellEffect {
-                            due: impact + second * TICK_HZ,
-                            area: Area::Hellfire(id, c.burn_radius[r], false),
-                            damage: c.burn.at(r, cp, 0.) * dmg_mult,
-                            ..base
-                        });
+                        self.entities.spawn_spell(
+                            SpellEffect {
+                                due: impact + second * TICK_HZ,
+                                area: Area::Hellfire(id, c.burn_radius[r], false),
+                                damage: c.burn.at(r, cp, 0.) * dmg_mult,
+                                ..base
+                            }
+                            .bonus_payload(projectile, id),
+                        );
                     }
                     if let Some(br) = bounce_range {
                         let tpos = self.entities.position(j);
@@ -1587,23 +1642,29 @@ impl Room<'_> {
                     return;
                 }
                 let damage = (140. + r as f32 * 45.) * dmg_mult;
-                self.entities.spawn_spell(SpellEffect::impact(
-                    self.tick + travel,
-                    src,
-                    team,
-                    id,
-                    damage,
-                    DamageSchool::True,
-                ));
-                for n in 1..=3 {
-                    self.entities.spawn_spell(SpellEffect::impact(
-                        self.tick + travel + n * TICK_HZ,
+                self.entities.spawn_spell(
+                    SpellEffect::impact(
+                        self.tick + travel,
                         src,
                         team,
                         id,
-                        damage * 0.16,
+                        damage,
                         DamageSchool::True,
-                    ));
+                    )
+                    .launched(projectile, id),
+                );
+                for n in 1..=3 {
+                    self.entities.spawn_spell(
+                        SpellEffect::impact(
+                            self.tick + travel + n * TICK_HZ,
+                            src,
+                            team,
+                            id,
+                            damage * 0.16,
+                            DamageSchool::True,
+                        )
+                        .bonus_payload(projectile, id),
+                    );
                 }
             }
             Skill::Gift if self.abilities.fire.is_some() => {
@@ -1715,6 +1776,7 @@ impl Room<'_> {
                         heal,
                         channel: 0,
                         critical: false,
+                        projectile: None,
                         basic_projectile_release_tick: None,
                         baron_splash: None,
                     });
@@ -1763,6 +1825,7 @@ impl Room<'_> {
                         heal: 0.,
                         channel: token,
                         critical: false,
+                        projectile: None,
                         basic_projectile_release_tick: None,
                         baron_splash: None,
                     });
@@ -1819,6 +1882,7 @@ impl Room<'_> {
                     heal: 0.,
                     channel: 0,
                     critical: false,
+                    projectile: None,
                     basic_projectile_release_tick: None,
                     baron_splash: None,
                 });
@@ -1864,11 +1928,6 @@ enum Area {
     ItemTarget(u32, DamageSchool),
     Target(u32, DamageSchool),
     NpcWindup(u32),
-    LeadProjectile {
-        target: u32,
-        position: Position,
-        step: f32,
-    },
     AchillesImpact {
         target: u32,
         slow: f32,
@@ -1881,6 +1940,7 @@ enum Area {
         bonus_crystal: f32,
     },
     HeroWindup {
+        id: crate::ProjectileId,
         target: u32,
         school: DamageSchool,
         projectile: HeroWindup,
@@ -1905,6 +1965,8 @@ pub(crate) struct SpellEffect {
     src: u32,
     team: u8,
     area: Area,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    projectile: Option<TargetedProjectile>,
     damage: f32,
     heal: f32,
     channel: u64,
@@ -1916,6 +1978,24 @@ pub(crate) struct SpellEffect {
     baron_splash: Option<f32>,
 }
 impl SpellEffect {
+    pub(crate) fn launched(mut self, id: crate::ProjectileId, target: u32) -> Self {
+        self.projectile = Some(TargetedProjectile {
+            id,
+            target,
+            flight: Flight::Scheduled,
+        });
+        self
+    }
+
+    pub(crate) fn bonus_payload(mut self, id: crate::ProjectileId, target: u32) -> Self {
+        self.projectile = Some(TargetedProjectile {
+            id,
+            target,
+            flight: Flight::Bonus,
+        });
+        self
+    }
+
     pub(crate) fn with_critical(mut self, critical: bool) -> Self {
         self.critical = critical;
         self
@@ -1956,19 +2036,35 @@ impl SpellEffect {
     }
     pub(crate) fn defer_gwen_projectile(
         self,
+        id: crate::ProjectileId,
         release_tick: u64,
         charged: bool,
         bonus_crystal: f32,
     ) -> Self {
-        self.defer_hero_projectile(release_tick, HeroWindup::Gwen { charged }, bonus_crystal)
+        self.defer_hero_projectile(
+            id,
+            release_tick,
+            HeroWindup::Gwen { charged },
+            bonus_crystal,
+        )
     }
 
-    pub(crate) fn defer_baron_projectile(self, release_tick: u64, bonus_crystal: f32) -> Self {
-        self.defer_hero_projectile(release_tick, HeroWindup::Baron, bonus_crystal)
+    pub(crate) fn defer_baron_projectile(
+        self,
+        id: crate::ProjectileId,
+        release_tick: u64,
+        bonus_crystal: f32,
+    ) -> Self {
+        self.defer_hero_projectile(id, release_tick, HeroWindup::Baron, bonus_crystal)
     }
 
-    pub(crate) fn defer_ringo_projectile(self, release_tick: u64, bonus_crystal: f32) -> Self {
-        self.defer_hero_projectile(release_tick, HeroWindup::Ringo, bonus_crystal)
+    pub(crate) fn defer_ringo_projectile(
+        self,
+        id: crate::ProjectileId,
+        release_tick: u64,
+        bonus_crystal: f32,
+    ) -> Self {
+        self.defer_hero_projectile(id, release_tick, HeroWindup::Ringo, bonus_crystal)
     }
 
     pub(crate) fn catherine_swing(self, attack_passives: bool, bonus_crystal: f32) -> Self {
@@ -2000,6 +2096,7 @@ impl SpellEffect {
 
     fn defer_hero_projectile(
         mut self,
+        id: crate::ProjectileId,
         release_tick: u64,
         projectile: HeroWindup,
         bonus_crystal: f32,
@@ -2010,6 +2107,7 @@ impl SpellEffect {
             _ => unreachable!("hero projectile needs a basic target area"),
         };
         self.area = Area::HeroWindup {
+            id,
             target,
             school,
             projectile,
@@ -2029,6 +2127,7 @@ impl SpellEffect {
             heal: 0.,
             channel: 0,
             critical: false,
+            projectile: None,
             basic_projectile_release_tick: None,
             baron_splash: None,
         }
@@ -2076,6 +2175,7 @@ impl SpellEffect {
             heal: 0.,
             channel: 0,
             critical: false,
+            projectile: None,
             basic_projectile_release_tick: None,
             baron_splash: None,
         }
@@ -2151,7 +2251,8 @@ impl Room<'_> {
             .entities
             .spells::<SpellEffect>()
             .filter(|v| {
-                v.due <= at
+                !v.projectile.is_some_and(|p| matches!(p.flight, Flight::Homing { .. }))
+                    && v.due <= at
                     && matches!(v.area, Area::Target(id, _) | Area::BasicTarget(id, _) if id == target_id)
             })
             .map(|v| v.damage)
@@ -2256,7 +2357,66 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
         *self
     }
     fn advance(&mut self, world: &mut Room<'_>, events: &mut Vec<Event>) -> bool {
+        if let Some(mut shot) = self.projectile {
+            if world.winner.is_some() {
+                shot.end(self.src, None, crate::ProjectileEnd::MatchEnded, events);
+                return false;
+            }
+            if self.due > world.tick {
+                return true;
+            }
+            let Some(victim) = world
+                .index(shot.target)
+                .filter(|&i| world.entities.hp(i) > 0.)
+            else {
+                shot.end(
+                    self.src,
+                    world.index(shot.target).map(|i| world.entities.position(i)),
+                    crate::ProjectileEnd::TargetLost,
+                    events,
+                );
+                return false;
+            };
+            let position = world.entities.position(victim);
+            if !shot.advance(position) {
+                self.projectile = Some(shot);
+                self.due = world.tick + 1;
+                return true;
+            }
+            world.resolve_projectile(shot.id, events, |world, events| {
+                self.resolve_effect(world, events)
+            });
+            shot.end(
+                self.src,
+                Some(position),
+                crate::ProjectileEnd::Arrived,
+                events,
+            );
+            return false;
+        }
+        self.resolve_effect(world, events)
+    }
+}
+
+impl SpellEffect {
+    fn cancel_windup(self, events: &mut Vec<Event>) {
+        if let Area::HeroWindup { id, target, .. } = self.area {
+            events.push(
+                CombatEvent::ProjectileEnded {
+                    projectile: id,
+                    source: self.src,
+                    target: Some(target),
+                    position: None,
+                    reason: crate::ProjectileEnd::CancelledBeforeLaunch,
+                }
+                .into(),
+            );
+        }
+    }
+
+    fn resolve_effect(&mut self, world: &mut Room<'_>, events: &mut Vec<Event>) -> bool {
         if world.winner.is_some() {
+            self.cancel_windup(events);
             return false;
         }
         if self.due > world.tick {
@@ -2343,6 +2503,7 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
             return false;
         }
         if let Area::HeroWindup {
+            id,
             target,
             school,
             projectile,
@@ -2350,12 +2511,14 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
             bonus_crystal,
         } = self.area
         {
-            let (Some(a), Some(b)) = (world.index(self.src), world.index(target)) else {
+            let actors = world
+                .index(self.src)
+                .zip(world.index(target))
+                .filter(|&(a, b)| world.entities.hp(a) > 0. && world.entities.hp(b) > 0.);
+            let Some((a, b)) = actors else {
+                self.cancel_windup(events);
                 return false;
             };
-            if world.entities.hp(a) <= 0. || world.entities.hp(b) <= 0. {
-                return false;
-            }
             let distance = world.entities.position(a).dist(world.entities.position(b));
             // Estimate from the stock five-unit, four-tick witness. A
             // 6.69-unit recording is consistent with six ticks, but the exact
@@ -2377,37 +2540,44 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
             } else {
                 Area::Target(target, school)
             };
+            *self = self.launched(id, target);
             if bonus_crystal > 0. {
                 let impact = if basic {
                     Self::item_impact
                 } else {
                     Self::impact
                 };
-                world.entities.spawn_spell(impact(
-                    self.due,
-                    self.src,
-                    self.team,
-                    target,
-                    bonus_crystal,
-                    DamageSchool::Crystal,
-                ));
+                world.entities.spawn_spell(
+                    impact(
+                        self.due,
+                        self.src,
+                        self.team,
+                        target,
+                        bonus_crystal,
+                        DamageSchool::Crystal,
+                    )
+                    .bonus_payload(id, target),
+                );
             }
             let release_tick = self
                 .basic_projectile_release_tick
                 .expect("windup retains its attack release");
             let launch = match projectile {
                 HeroWindup::Gwen { charged } => CombatEvent::GwenProjectile {
+                    projectile: Some(id),
                     source: self.src,
                     target,
                     charged,
                     release_tick,
                 },
                 HeroWindup::Ringo => CombatEvent::RingoProjectile {
+                    projectile: Some(id),
                     source: self.src,
                     target,
                     release_tick,
                 },
                 HeroWindup::Baron => CombatEvent::BaronProjectile {
+                    projectile: Some(id),
                     source: self.src,
                     target,
                     release_tick,
@@ -2443,6 +2613,11 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
             world.next_id += 1;
             self.area = Area::Target(target, DamageSchool::Weapon);
             self.due = world.tick + ticks;
+            let mut shot = TargetedProjectile {
+                id: crate::ProjectileId::Npc(id),
+                target,
+                flight: Flight::Scheduled,
+            };
             if source_template == EntityTemplate::LeadMinion.as_raw()
                 && world.uses_standard_blitz_basic_attack_phases()
                 && distance >= NPC_FLIGHT_DISTANCE_BAND
@@ -2451,13 +2626,13 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
                 // target that changes position after the muzzle event. The
                 // unwitnessed point-blank band keeps its existing delay so
                 // a near-zero launch distance cannot create a nearly idle shot.
-                self.area = Area::LeadProjectile {
-                    target,
+                shot.flight = Flight::Homing {
                     position,
                     step: distance / ticks as f32,
                 };
                 self.due = world.tick + 1;
             }
+            self.projectile = Some(shot);
             events.push(
                 CombatEvent::NpcProjectile {
                     id,
@@ -2467,27 +2642,6 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
                 .into(),
             );
             return true;
-        }
-        if let Area::LeadProjectile {
-            target,
-            position,
-            step,
-        } = self.area
-        {
-            let Some(index) = world.index(target).filter(|&i| world.entities.hp(i) > 0.) else {
-                return false;
-            };
-            let destination = world.entities.position(index);
-            if position.dist(destination) > step + 1e-5 {
-                self.area = Area::LeadProjectile {
-                    target,
-                    position: position.advance(destination, step),
-                    step,
-                };
-                self.due = world.tick + 1;
-                return true;
-            }
-            self.area = Area::Target(target, DamageSchool::Weapon);
         }
         if let Area::BasicTarget(id, school) = self.area {
             if let Some(i) = world.index(id) {
@@ -2577,7 +2731,6 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
                 | Area::CatherineSwing { .. }
                 | Area::HeroWindup { .. }
                 | Area::NpcWindup(_)
-                | Area::LeadProjectile { .. }
                 | Area::Hellfire(..) => unreachable!(),
             };
             if !hit {
@@ -2692,7 +2845,7 @@ mod tests {
         let source = world.entities[0].id;
         let target = world.entities[1].id;
         let is_basic = |event: &Event| {
-            matches!(event, Event::Combat(CombatEvent::Attack { source: actor, target: victim })
+            matches!(event, Event::Combat(CombatEvent::Attack { source: actor, target: victim, .. })
                 if (*actor, *victim) == (source, target))
         };
         world
@@ -2713,7 +2866,8 @@ mod tests {
             .unwrap();
         let mut release_tick = None;
         let mut achilles_tick = None;
-        let mut ordinary_launches = 0;
+        let mut ordinary_launches = std::collections::HashSet::new();
+        let mut achilles = None;
         let mut resumed = false;
         for _ in 0..2 * TICK_HZ {
             for event in world.step() {
@@ -2724,20 +2878,46 @@ mod tests {
                     );
                     resumed = true;
                 }
-                if matches!(event, Event::Combat(CombatEvent::Cast {
-                    source: actor, slot: AbilitySlot::A, target,
-                }) if actor == source && target == cast_target)
+                if let Event::Combat(CombatEvent::Cast {
+                    source: actor,
+                    slot: AbilitySlot::A,
+                    target,
+                    ref projectiles,
+                }) = event
+                    && actor == source
+                    && target == cast_target
                 {
                     assert!(world.entities.status(1).slow_until <= world.tick);
+                    assert_eq!(projectiles.len(), 1);
+                    assert_eq!(projectiles[0].target, cast_target);
+                    achilles = Some(projectiles[0].id);
                     release_tick = Some(world.tick);
                 }
-                if matches!(event, Event::Combat(CombatEvent::RingoProjectile { source: actor, target: victim, .. }) if actor == source && victim == target)
+                if let Event::Combat(CombatEvent::RingoProjectile {
+                    source: actor,
+                    target: victim,
+                    projectile: Some(id),
+                    ..
+                }) = event
+                    && (actor, victim) == (source, target)
                 {
-                    ordinary_launches += 1;
+                    assert!(ordinary_launches.insert(id));
+                }
+                if let Event::Combat(CombatEvent::Damage {
+                    source: actor,
+                    target: victim,
+                    projectile: Some(id),
+                    effect: crate::ImpactEffect::Standard,
+                    ..
+                }) = event
+                    && (actor, victim) == (source, target)
+                {
+                    assert!(ordinary_launches.contains(&id));
+                    assert_ne!(Some(id), achilles);
                 }
                 if matches!(event, Event::Combat(CombatEvent::Damage {
-                    source: actor, target: victim, effect: crate::ImpactEffect::RingoAchillesShot, ..
-                }) if actor == source && victim == target)
+                    source: actor, target: victim, projectile: Some(id), effect: crate::ImpactEffect::RingoAchillesShot, ..
+                }) if actor == source && victim == target && Some(id) == achilles)
                 {
                     assert!(world.entities.status(1).slow_until > world.tick);
                     assert!(achilles_tick.replace(world.tick).is_none());
@@ -2745,7 +2925,7 @@ mod tests {
             }
         }
         assert_eq!(achilles_tick.unwrap() - release_tick.unwrap(), 2);
-        assert!(ordinary_launches >= 2);
+        assert!(ordinary_launches.len() >= 2);
         assert!(
             resumed,
             "an accepted same-target attack must resume without another input"
@@ -2872,6 +3052,42 @@ mod tests {
     }
 
     #[test]
+    fn settling_a_room_ends_each_flight_once_and_cancels_unreleased_shots() {
+        use crate::{ProjectileEnd, ProjectileId};
+        let mut world = World::new(9, 2);
+        let owner = world.entities[0].id;
+        let target = world.entities[1].id;
+        let shot = SpellEffect::impact(12, owner, 0, target, 50., DamageSchool::Weapon);
+        world
+            .entities
+            .spawn_spell(shot.launched(ProjectileId::Hero(1), target));
+        world
+            .entities
+            .spawn_spell(shot.bonus_payload(ProjectileId::Hero(1), target));
+        world
+            .entities
+            .spawn_spell(shot.defer_ringo_projectile(ProjectileId::Hero(2), 0, 0.));
+        let ended = world.finish_projectiles();
+        assert!(matches!(
+            ended.as_slice(),
+            [
+                Event::Combat(CombatEvent::ProjectileEnded {
+                    projectile: ProjectileId::Hero(1),
+                    reason: ProjectileEnd::MatchEnded,
+                    ..
+                }),
+                Event::Combat(CombatEvent::ProjectileEnded {
+                    projectile: ProjectileId::Hero(2),
+                    reason: ProjectileEnd::CancelledBeforeLaunch,
+                    ..
+                })
+            ]
+        ));
+        assert!(world.finish_projectiles().is_empty());
+        assert!(world.entities.spells::<SpellEffect>().next().is_none());
+    }
+
+    #[test]
     fn tracked_npc_shot_keeps_its_due_time_and_never_reuses_an_actor_id() {
         let mut w = World::new(7, 6);
         w.use_six_human_roster().unwrap();
@@ -2926,9 +3142,10 @@ mod tests {
                 if tick == 16 { hp - 42. } else { hp }
             );
         }
-        assert!(
-            matches!(events.last(),Some(Event::Combat(CombatEvent::Damage{source:a,target:b,..})) if *a==source && *b==target)
-        );
+        assert!(matches!(&events[events.len()-2..], [
+                Event::Combat(CombatEvent::Damage{projectile: Some(crate::ProjectileId::Npc(hit)), source:a,target:b,..}),
+                Event::Combat(CombatEvent::ProjectileEnded{projectile: crate::ProjectileId::Npc(end), reason: crate::ProjectileEnd::Arrived,..})
+            ] if *a==source && *b==target && *hit==first_id && end==hit));
         w.entities
             .spawn_spell(SpellEffect::npc_windup(17, source, team, target, 42.));
         w.tick = 17;
@@ -2945,7 +3162,11 @@ mod tests {
         let before = events.len();
         w.tick = 28;
         w.advance_spell_family::<SpellEffect>(&mut events);
-        assert_eq!(events.len(), before);
+        assert!(
+            matches!(&events[before..], [Event::Combat(CombatEvent::ProjectileEnded {
+            projectile: crate::ProjectileId::Npc(id), reason: crate::ProjectileEnd::TargetLost, ..
+        })] if *id == first_id + 1)
+        );
         assert!(w.entities.spells::<SpellEffect>().next().is_none());
     }
 
@@ -2981,7 +3202,7 @@ mod tests {
             assert!(
                 events
                     .iter()
-                    .any(|e| matches!(e,Event::Combat(CombatEvent::Attack{source:510,target:t}) if *t==target))
+                    .any(|e| matches!(e,Event::Combat(CombatEvent::Attack{source:510,target:t, .. }) if *t==target))
             );
             for n in 1..=flight + 2 {
                 let events = w.step();
@@ -3191,13 +3412,13 @@ mod tests {
             );
             world.entities.spawn_spell(
                 SpellEffect::basic_impact(1, source, team, target, 50., DamageSchool::Weapon)
-                    .defer_gwen_projectile(0, false, 0.),
+                    .defer_gwen_projectile(crate::ProjectileId::Hero(1), 0, false, 0.),
             );
             if before_launch {
                 world.entities.mut_view(dead_actor).set_hp(0.);
             }
             let launched = world.step().iter().any(|event| {
-                matches!(event, Event::Combat(CombatEvent::GwenProjectile { source: s, target: t, charged: false, release_tick: 0 }) if (*s,*t) == (source,target))
+                matches!(event, Event::Combat(CombatEvent::GwenProjectile { source: s, target: t, charged: false, release_tick: 0, .. }) if (*s,*t) == (source,target))
             });
             assert_eq!(launched, !before_launch);
             if !before_launch {

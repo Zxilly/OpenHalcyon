@@ -27,7 +27,7 @@ pub(crate) fn release(
     frame_events: &[Event],
     visible: impl Fn(u32) -> bool,
 ) -> Option<Message> {
-    let Event::Combat(CombatEvent::Attack { source, target }) = *event else {
+    let Event::Combat(CombatEvent::Attack { source, target, .. }) = *event else {
         return None;
     };
     if source == target || !visible(source) || !visible(target) {
@@ -165,6 +165,7 @@ pub(crate) fn deliver(
     views: &mut [View],
     team: usize,
     facing_targets: &[Option<u32>; aral::SEATS],
+    events: &[Event],
 ) {
     for ((seat, actor), view) in seats.iter().zip(&world.entities).zip(views.iter_mut()) {
         let attack_ready =
@@ -179,9 +180,19 @@ pub(crate) fn deliver(
         let Some(peer) = seat.gameplay_peer() else {
             continue;
         };
-        for (source, target) in out.iter().filter_map(actors) {
-            if source == actor.id && view.knows(target) {
-                view.remember_own_basic_release(target, world.tick, peer.generation);
+        for event in events {
+            if let Event::Combat(CombatEvent::Attack {
+                source,
+                target,
+                projectile: Some(id),
+            }) = *event
+                && source == actor.id
+                && view.knows(target)
+                && out
+                    .iter()
+                    .any(|message| actors(message) == Some((source, target)))
+            {
+                view.remember_own_basic_release(id, peer.generation);
             }
         }
     }
@@ -315,7 +326,12 @@ mod tests {
         world.select_hero(0, "Gwen", data).unwrap();
         let source = world.entities[0].id;
         let target = world.entities[1].id;
-        let event = CombatEvent::Attack { source, target }.into();
+        let event = CombatEvent::Attack {
+            projectile: None,
+            source,
+            target,
+        }
+        .into();
         let charged = HeroAbilityEvent::GwenBoomstick { source, target }.into();
         let wrong_target = HeroAbilityEvent::GwenBoomstick {
             source,
@@ -363,7 +379,7 @@ mod tests {
         for _ in 0..70 {
             for ev in world.step() {
                 match ev {
-                    Event::Combat(CombatEvent::Attack { source, target })
+                    Event::Combat(CombatEvent::Attack { source, target, .. })
                         if source == tid && target == hid =>
                     {
                         let frame = release(&world, &ev, false, &[], |_| true).unwrap();
@@ -403,6 +419,7 @@ mod tests {
             &Event::Combat(CombatEvent::Attack {
                 source: hid,
                 target: tid,
+                projectile: None,
             }),
             false,
             &[],
@@ -421,7 +438,8 @@ mod tests {
                 &world,
                 &Event::Combat(CombatEvent::Attack {
                     source: tid,
-                    target: tid
+                    target: tid,
+                    projectile: None
                 }),
                 false,
                 &[],
@@ -444,6 +462,7 @@ mod tests {
                 &Event::Combat(CombatEvent::Attack {
                     source: 1,
                     target: tid_target,
+                    projectile: None,
                 }),
                 false,
                 &[],
@@ -455,6 +474,7 @@ mod tests {
                 &Event::Combat(CombatEvent::Attack {
                     source: 1,
                     target: tid_target,
+                    projectile: None,
                 }),
                 true,
                 &[],
@@ -503,6 +523,7 @@ mod tests {
                 &Event::Combat(CombatEvent::Attack {
                     source: 1,
                     target: tid_target,
+                    projectile: None,
                 }),
                 false,
                 &[],

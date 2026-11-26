@@ -226,7 +226,7 @@ async fn a_dead_hero_receives_only_its_observed_projectile_impact_on_a_visible_t
                     .iter()
                     .any(|event| {
                         matches!(event,
-                            Event::Combat(CombatEvent::Attack { source: a, target: b })
+                            Event::Combat(CombatEvent::Attack { source: a, target: b, .. })
                                 if *a == source && *b == target
                         )
                     })
@@ -360,7 +360,7 @@ async fn gwen_impact_after_death_reaches_only_connections_that_saw_the_launch() 
             let parities = room.next_attack_parities(&events);
             room.replicate(&events);
             for event in &events {
-                if matches!(event, Event::Combat(CombatEvent::Attack { source: a, target: b })
+                if matches!(event, Event::Combat(CombatEvent::Attack { source: a, target: b, .. })
                     if (*a, *b) == (source, target))
                 {
                     attack_tick = Some(room.world.tick);

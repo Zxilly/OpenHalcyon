@@ -2163,6 +2163,8 @@ pub(crate) struct KitPendingCast {
 /// Active multi-tick effect stored as sparse ECS `TimedSpell`.
 #[derive(Component, Clone, Debug, Serialize)]
 pub(crate) struct KitEffect {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub projectile: Option<crate::ProjectileId>,
     pub owner_id: u32,
     pub team: u8,
     pub position: Position,

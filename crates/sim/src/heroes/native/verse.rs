@@ -83,6 +83,7 @@ impl Room<'_> {
         );
         events.push(
             CombatEvent::Cast {
+                projectiles: Vec::new(),
                 source,
                 slot: AbilitySlot::C,
                 target: CastTarget::SelfCast,

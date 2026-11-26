@@ -453,7 +453,7 @@ mod tests {
         for _ in 0..crate::TICK_HZ {
             let events = world.step();
             if events.iter().any(|event| {
-                matches!(event, crate::Event::Combat(crate::CombatEvent::Attack { source, target }) if (*source,*target) == (attacker,own))
+                matches!(event, crate::Event::Combat(crate::CombatEvent::Attack { source, target, .. }) if (*source,*target) == (attacker,own))
             }) {
                 assert_eq!(world.choose_target(mine), Some(enemy));
                 world.command(attacker, crate::Command::Stop).unwrap();

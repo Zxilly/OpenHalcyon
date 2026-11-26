@@ -28,6 +28,29 @@ pub struct DamagePresentation {
     pub shield_after: ActorShieldState,
 }
 
+/// Room-local identity, independent of per-client slots and native wire ID allocation.
+#[derive(Debug, Clone, Copy, Hash, Eq, PartialEq, Serialize, Deserialize)]
+pub enum ProjectileId {
+    Npc(u32),
+    Hero(u64),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct CastProjectile {
+    pub id: ProjectileId,
+    pub target: CastTarget,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
+pub enum ProjectileEnd {
+    Arrived,
+    TargetLost,
+    SourceLost,
+    Obstructed,
+    MatchEnded,
+    CancelledBeforeLaunch,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum CombatEvent {
     BasicTargetChanged {
@@ -35,11 +58,15 @@ pub enum CombatEvent {
         target: Option<u32>,
     },
     Attack {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        projectile: Option<ProjectileId>,
         source: u32,
         target: u32,
     },
     /// Gwen's timed homing shot has actually left the muzzle.
     GwenProjectile {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        projectile: Option<ProjectileId>,
         source: u32,
         target: u32,
         charged: bool,
@@ -48,6 +75,8 @@ pub enum CombatEvent {
     },
     /// Baron's tracked rocket has left the muzzle.
     BaronProjectile {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        projectile: Option<ProjectileId>,
         source: u32,
         target: u32,
         #[serde(skip)]
@@ -55,6 +84,8 @@ pub enum CombatEvent {
     },
     /// Ringo's ordinary shot has left the muzzle.
     RingoProjectile {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        projectile: Option<ProjectileId>,
         source: u32,
         target: u32,
         #[serde(skip)]
@@ -67,6 +98,8 @@ pub enum CombatEvent {
         target: u32,
     },
     Damage {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        projectile: Option<ProjectileId>,
         #[serde(default)]
         effect: ImpactEffect,
         // Presentation metadata is consumed immediately by replication.
@@ -77,6 +110,19 @@ pub enum CombatEvent {
         amount: f32,
         hp: f32,
     },
+    AbilityProjectile {
+        projectile: ProjectileId,
+        source: u32,
+        slot: AbilitySlot,
+        target: CastTarget,
+    },
+    ProjectileEnded {
+        projectile: ProjectileId,
+        source: u32,
+        target: Option<u32>,
+        position: Option<Position>,
+        reason: ProjectileEnd,
+    },
     Heal {
         source: u32,
         target: u32,
@@ -84,6 +130,8 @@ pub enum CombatEvent {
         hp: f32,
     },
     Cast {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        projectiles: Vec<CastProjectile>,
         source: u32,
         slot: AbilitySlot,
         target: CastTarget,
@@ -412,6 +460,7 @@ mod tests {
     fn domain_events_round_trip_through_the_legacy_json_shape() {
         let events: [Event; 6] = [
             CombatEvent::Attack {
+                projectile: None,
                 source: 1,
                 target: 2,
             }
@@ -460,6 +509,7 @@ mod tests {
         assert_eq!(
             serde_json::from_slice::<Event>(&encoded).unwrap(),
             CombatEvent::Damage {
+                projectile: None,
                 effect: ImpactEffect::Standard,
                 presentation: None,
                 source: 3,

@@ -4,6 +4,7 @@ mod lifecycle;
 mod shop;
 pub(crate) mod state;
 mod tick;
+pub use tick::ProjectileFrame;
 pub(crate) mod tick_latency;
 
 pub(crate) use state::{

@@ -793,7 +793,7 @@ fn main() {
                         kind.template()
                     );
                 }
-                Event::Combat(CombatEvent::Attack { source, target }) if source == self_id => {
+                Event::Combat(CombatEvent::Attack { source, target, .. }) if source == self_id => {
                     println!(
                         "combat\t{}\tattack\t{target}\t\t{source}\t{target}",
                         world.tick
@@ -803,6 +803,7 @@ fn main() {
                     source,
                     slot,
                     target,
+                    ..
                 }) if source == self_id => {
                     let target = match target {
                         CastTarget::Entity(actor) => actor.to_string(),
