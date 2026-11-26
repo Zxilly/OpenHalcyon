@@ -557,6 +557,16 @@ impl Room<'_> {
                 ),
             )
             .expect("finite simulation entity");
+            if let Some(peer) = clock.tank_peer {
+                hash.update(b"tank peer");
+                hash.update(peer.id.to_be_bytes());
+                if let Some(started) = peer
+                    .approach_started
+                    .filter(|&at| self.tick - at <= crate::maps::blitz::LANE_MOVEMENT_TICKS)
+                {
+                    hash.update(started.to_be_bytes());
+                }
+            }
             if let Some(phase) = clock.opening_tank_phase {
                 hash.update(b"opening tank phase");
                 hash.update(phase.to_be_bytes());
@@ -2308,6 +2318,7 @@ impl Room<'_> {
                         self.entities.set_order(i, Command::Stop);
                         continue;
                     };
+                    self.track_blitz_tank_peer(i, j);
                     let kit_active = self.hero_kit_enabled()
                         || self.entities.hero_kit(i).is_some()
                         || self.entities.hero_kit(j).is_some();

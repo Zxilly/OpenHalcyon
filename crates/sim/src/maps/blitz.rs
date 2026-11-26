@@ -176,6 +176,40 @@ pub(crate) enum LaneContact {
 }
 
 impl Room<'_> {
+    pub(crate) fn track_blitz_tank_peer(&mut self, source: usize, target: usize) {
+        let tank = EntityTemplate::TankMinion.as_raw();
+        if self.entities[source].type_id != tank || !self.uses_standard_blitz_basic_attack_phases()
+        {
+            return;
+        }
+        let previous = self.entities.combat_clock(source).tank_peer;
+        if self.entities[target].type_id != tank {
+            if previous.is_some() {
+                self.entities.combat_clock_mut(source).tank_peer = None;
+            }
+            return;
+        }
+        let id = self.entities[target].id;
+        if previous.is_some_and(|peer| peer.id == id) || self.entities.hp(target) <= 0. {
+            return;
+        }
+        let position = self.entities.position(source);
+        let enemy = combat_cell(self.entities.position(target));
+        let replacing = position == combat_cell(position)
+            && (position.x - enemy.x)
+                .abs()
+                .max((position.y - enemy.y).abs())
+                > 1.
+            && previous.is_some_and(|peer| {
+                self.index(peer.id)
+                    .is_none_or(|i| self.entities.hp(i) <= 0.)
+            });
+        self.entities.combat_clock_mut(source).tank_peer = Some(crate::ecs::components::TankPeer {
+            id,
+            approach_started: replacing.then_some(self.tick),
+        });
+    }
+
     /// Standard Blitz lane units stop on combat cells when engaging a peer or a hero.
     pub(crate) fn blitz_lane_contact_goal(&self, source: usize, target: usize) -> LaneContact {
         let attacker = &self.entities[source];
@@ -276,8 +310,17 @@ impl Room<'_> {
                 .then_some(goal)
                 .map_or(LaneContact::Unrestricted, LaneContact::Cell);
         }
+        let approach_age = self
+            .entities
+            .combat_clock(source)
+            .tank_peer
+            .filter(|peer| peer.id == victim.id)
+            .and_then(|peer| peer.approach_started)
+            .map(|started| self.tick - started);
+        let new_approach = approach_age == Some(0);
         // Between native movement samples the previous approach continues.
-        if opening_phase.is_some_and(|phase| self.tick % LANE_MOVEMENT_TICKS != phase)
+        if (opening_phase.is_some_and(|phase| self.tick % LANE_MOVEMENT_TICKS != phase)
+            || approach_age.is_some_and(|age| age > 0 && age < LANE_MOVEMENT_TICKS))
             && let Some(walk) = self.entities.navigation(source).walked
             && walk.tick + 1 == self.tick
             && let Some((goal, Some(peer))) = walk.route.0
@@ -287,7 +330,7 @@ impl Room<'_> {
             return LaneContact::Cell(goal);
         }
         let in_contact = here != enemy && gap <= attacker.stats.range;
-        if here == from && in_contact && clear(here) {
+        if !new_approach && here == from && in_contact && clear(here) {
             return LaneContact::Cell(here);
         }
         let mut occupied = [[false; 3]; 3];
@@ -317,10 +360,26 @@ impl Room<'_> {
             }
         }
         // All 48 opening tanks in the six-seat captures settle inside their current cell.
-        if opening_phase.is_some() && in_contact && !here_occupied && clear(here) {
+        if (opening_phase.is_some() || approach_age == Some(LANE_MOVEMENT_TICKS))
+            && in_contact
+            && !here_occupied
+            && clear(here)
+        {
             return LaneContact::Cell(here);
         }
-        let ideal = target_position.advance(from, attacker.stats.range);
+        // A replacement order initially approaches a neighboring cell of the new peer.
+        // After one movement sample the tank can settle back into its current cell.
+        let ideal = if new_approach {
+            let dx = here.x - enemy.x;
+            let dy = here.y - enemy.y;
+            let span = dx.abs().max(dy.abs()).max(1.);
+            combat_cell(Position {
+                x: enemy.x + dx / span,
+                y: enemy.y + dy / span,
+            })
+        } else {
+            target_position.advance(from, attacker.stats.range)
+        };
         let mut best: Option<Position> = None;
         for (x, column) in occupied.iter().enumerate() {
             for (y, taken) in column.iter().enumerate() {
@@ -341,7 +400,8 @@ impl Room<'_> {
         }
         // When two opposing tanks close on other peers in adjacent cells,
         // let one finish. Equal remaining cell counts use stable actor order.
-        let goal = if let Some(goal) = best
+        let goal = if !new_approach
+            && let Some(goal) = best
             && in_contact
             && !here_occupied
             && clear(here)
@@ -2042,6 +2102,50 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn tank_replacing_a_defeated_peer_approaches_before_checking_its_holding_cell() {
+        let data = GameData::builtin();
+        let mut world = World::from_data(3, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.use_blitz().unwrap();
+        world.install_map_data(data).unwrap();
+        let tank = world.blitz_state().unwrap().units.rows[2];
+        let source = world.entities.len();
+        let home = Position { x: -0.5, y: 4.5 };
+        let next = Position { x: 1.5, y: 5.5 };
+        let goal = Position { x: 0.5, y: 5.5 };
+        for (team, p) in [(0, home), (1, next), (1, Position { x: 0.5, y: 4.5 })] {
+            world.spawn_lane_minion(team, tank, p, &mut Vec::new());
+        }
+        let target = source + 1;
+        let old = world.entities[source + 2].id;
+        world.track_blitz_tank_peer(source, source + 2);
+        assert_eq!(
+            world.blitz_lane_contact_goal(source, target),
+            LaneContact::Cell(home)
+        );
+        world.entities.retain(|actor| actor.id != old);
+        world.track_blitz_tank_peer(source, target);
+        assert_eq!(
+            world.blitz_lane_contact_goal(source, target),
+            LaneContact::Cell(goal)
+        );
+        world.tick += LANE_MOVEMENT_TICKS;
+        world.entities.set_position(
+            source,
+            Position {
+                x: -0.24765,
+                y: 4.75235,
+            },
+        );
+        world.track_blitz_tank_peer(source, target);
+        assert_eq!(
+            world.blitz_lane_contact_goal(source, target),
+            LaneContact::Cell(home)
+        );
     }
 
     #[test]

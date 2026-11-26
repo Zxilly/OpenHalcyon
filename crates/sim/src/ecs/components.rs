@@ -106,6 +106,13 @@ pub(crate) struct InterruptedTankContact {
     pub(crate) entered_reach: Option<u64>,
 }
 
+/// The tank currently being engaged and the start of a replacement approach, if any.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub(crate) struct TankPeer {
+    pub(crate) id: u32,
+    pub(crate) approach_started: Option<u64>,
+}
+
 /// Dense simulation-internal basic attack cadence and windup timer state.
 #[derive(Component, Debug, Clone, Copy, Default, Serialize)]
 pub(crate) struct ActorCombatClock {
@@ -119,6 +126,8 @@ pub(crate) struct ActorCombatClock {
     pub(crate) lane_assist: Option<LaneAssist>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) interrupted_contact: Option<InterruptedTankContact>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) tank_peer: Option<TankPeer>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) lane_peer_challenger: Option<(u32, u32, u64)>,
     #[serde(skip_serializing_if = "Option::is_none")]
