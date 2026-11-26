@@ -1189,8 +1189,8 @@ impl Room<'_> {
             })
     }
 
-    /// Stock Standard Blitz Ringo separates the play action and muzzle fire.
-    pub fn uses_deferred_ringo_projectile(&self) -> bool {
+    /// Stock basic attacks may separate the play action, launch and impact in Standard Blitz.
+    pub fn uses_standard_blitz_basic_attack_phases(&self) -> bool {
         self.blitz_state()
             .is_some_and(|mode| mode.variant == crate::map_blitz::BlitzVariant::Standard)
     }
@@ -2488,7 +2488,7 @@ impl Room<'_> {
                     let ranged = e.kind == Kind::Hero && e.stats.range >= 4.;
                     let travel = basic_attack_travel_ticks(e_pos.dist(t_pos));
                     let deferred_gwen = is_gwen && ranged;
-                    let standard_blitz = self.uses_deferred_ringo_projectile();
+                    let standard_blitz = self.uses_standard_blitz_basic_attack_phases();
                     let deferred_ringo =
                         standard_blitz && ranged && e.type_id == EntityTemplate::Ringo.as_raw();
                     let deferred_catherine = standard_blitz

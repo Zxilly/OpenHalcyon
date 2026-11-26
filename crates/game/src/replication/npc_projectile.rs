@@ -193,7 +193,8 @@ impl Shot {
         if deferred_charge.is_none()
             && (template == EntityTemplate::Gwen && world.uses_deferred_gwen_projectile()
                 || template == EntityTemplate::Baron && world.uses_baron_rocket_impact()
-                || template == EntityTemplate::Ringo && world.uses_deferred_ringo_projectile())
+                || template == EntityTemplate::Ringo
+                    && world.uses_standard_blitz_basic_attack_phases())
         {
             return None;
         }
