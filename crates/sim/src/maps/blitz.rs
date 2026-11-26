@@ -1183,7 +1183,7 @@ mod tests {
     fn standard_lane_march_uses_witnessed_mirrored_approach() {
         let goal = Position { x: 76.12, y: 19.9 };
         for team in [0, 1] {
-            let side = if team == 0 { 1. } else { -1. };
+            let side: f32 = if team == 0 { 1. } else { -1. };
             let at = |x, y| Position { x: side * x, y };
             assert_eq!(
                 standard_lane_march_goal(team, blitz_lane_spawn_position(team), goal),
