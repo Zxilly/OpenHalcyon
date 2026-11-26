@@ -108,18 +108,73 @@ impl Room<'_> {
                 Kind::Crystal => Priority::Crystal,
                 Kind::Neutral => return,
             };
-            let stick = if e_order == Command::Attack(t.id) {
+            let tank_peer = blitz_lane
+                && e.type_id == halcyon_data::EntityTemplate::TankMinion.as_raw()
+                && t.kind == Kind::Minion;
+            let stick = if e_order == Command::Attack(t.id) && !tank_peer {
                 0.6
             } else {
                 0.
             };
-            let rank = (priority, damage_recency, priority_distance - stick, t.id);
+            let rank = (
+                priority,
+                damage_recency,
+                priority_distance - stick,
+                tank_peer && e_order != Command::Attack(t.id),
+                t.id,
+            );
             if best.is_none_or(|current| rank < current) {
                 best = Some(rank);
                 candidate = Some(t.id);
             }
         });
         candidate.and_then(|id| self.index(id))
+    }
+
+    /// Tank peers can stay on the original opponent for another attack after
+    /// a closer peer arrives. The public observations bound the delay, but
+    /// do not expose the internal target scan.
+    pub(crate) fn confirm_blitz_peer(&mut self, source: usize, proposed: Command) -> Command {
+        if self.entities[source].type_id != halcyon_data::EntityTemplate::TankMinion.as_raw()
+            || !self
+                .blitz_state()
+                .is_some_and(|m| m.variant == crate::maps::blitz::BlitzVariant::Standard)
+        {
+            return proposed;
+        }
+        let previous = self.entities.order(source);
+        if let (Command::Attack(old), Command::Attack(new)) = (previous, proposed)
+            && old != new
+            && let (Some(i), Some(j)) = (self.index(old), self.index(new))
+            && self.entities[i].kind == Kind::Minion
+            && self.entities[j].kind == Kind::Minion
+            && self.entities.hp(i) > 0.
+            && self.visible_index(self.entities[source].team, i)
+            && !self.is_untargetable(i)
+            && self
+                .entities
+                .position(source)
+                .dist(self.entities.position(i))
+                <= self.entities[source].stats.sight()
+            && self
+                .layout
+                .clear(self.entities.position(source), self.entities.position(i))
+        {
+            let tick = self.tick;
+            let clock = self.entities.combat_clock_mut(source);
+            let challenger = clock.lane_peer_challenger.get_or_insert((old, new, tick));
+            if (challenger.0, challenger.1) != (old, new) {
+                *challenger = (old, new, tick);
+            }
+            // Two seconds plus the target scan and swing windup falls
+            // between the retained and changed attacks in the six-seat runs.
+            const PEER_CONFIRM_TICKS: u64 = 2 * TICK_HZ;
+            if tick - challenger.2 < PEER_CONFIRM_TICKS {
+                return previous;
+            }
+        }
+        self.entities.combat_clock_mut(source).lane_peer_challenger = None;
+        proposed
     }
 
     /// Prefer a reachable lane kill before choosing another farming target. Keep combat,

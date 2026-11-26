@@ -94,6 +94,8 @@ pub(crate) struct ActorCombatClock {
     /// Most recent enemy hero to damage this actor for Standard Blitz lane-minion assistance.
     pub(crate) last_hero_damage: Option<(u64, u64, u32)>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) lane_peer_challenger: Option<(u32, u32, u64)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) baron_followup_target: Option<u32>,
     pub winding: Option<(u64, u32)>,
     pub visibility_grace: Option<u64>,

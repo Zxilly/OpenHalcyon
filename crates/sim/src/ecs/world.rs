@@ -1426,6 +1426,10 @@ impl Room<'_> {
     }
 
     pub(crate) fn walk(&mut self, i: usize, p: Position, events: &mut Vec<Event>) {
+        self.walk_to(i, p, events, false);
+    }
+
+    fn walk_to(&mut self, i: usize, p: Position, events: &mut Vec<Event>, contact: bool) {
         if self.entities[i].kind == Kind::Hero && self.blitz_prep_active() {
             return;
         }
@@ -1602,7 +1606,15 @@ impl Room<'_> {
                 state.layout.walkable(pt)
             }
         };
-        let pos = if steering_active {
+        let pos = if contact
+            && waypoint == p
+            && crate::maps::blitz::combat_cell(old_pos) == p
+            && ground_ok(p)
+        {
+            p
+        } else if contact && ground_ok(old_pos.advance(waypoint, step_dist)) {
+            old_pos.advance(waypoint, step_dist)
+        } else if steering_active {
             let candidate = steering.steer(
                 crate::nav::steering::SteerRequest {
                     id: e.id,
@@ -2143,7 +2155,8 @@ impl Room<'_> {
                     }
                     cmd
                 } else {
-                    self.decide(i)
+                    let proposed = self.decide(i);
+                    self.confirm_blitz_peer(i, proposed)
                 };
                 let elapsed = started.map(|start| start.elapsed());
                 let result = self.order(i, order);
@@ -2254,12 +2267,24 @@ impl Room<'_> {
                         && self.blitz_state().is_some_and(|blitz| {
                             blitz.variant == crate::maps::blitz::BlitzVariant::Standard
                         });
-                    if e_pos.dist(t_pos) - self.basic_attack_collision_allowance(e, t)
-                        > e.stats.range + kit_atk.attack_range + pursuit.map_or(0., |p| p.range)
+                    let contact_goal = self.blitz_tank_contact_goal(i, j);
+                    let outside_range = e_pos.dist(t_pos)
+                        - self.basic_attack_collision_allowance(e, t)
+                        > e.stats.range + kit_atk.attack_range + pursuit.map_or(0., |p| p.range);
+                    if contact_goal.map_or(outside_range, |goal| e_pos != goal)
                         || !self.combat_clear(e.kind, e_pos, t.kind, t_pos)
                     {
                         self.entities.combat_clock_mut(i).winding = None;
-                        self.walk_diagnosed::<DIAG>(i, t_pos, events, diagnostics.as_deref_mut());
+                        if let Some(goal) = contact_goal {
+                            self.walk_to(i, goal, events, true);
+                        } else {
+                            self.walk_diagnosed::<DIAG>(
+                                i,
+                                t_pos,
+                                events,
+                                diagnostics.as_deref_mut(),
+                            );
+                        }
                         continue;
                     }
                     if self.tick < e_clock.next_attack {

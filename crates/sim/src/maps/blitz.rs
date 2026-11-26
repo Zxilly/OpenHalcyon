@@ -98,6 +98,108 @@ pub fn blitz_lane_move_bonus(level: u8) -> f32 {
     f32::from(level) / 10.
 }
 
+pub(crate) fn combat_cell(position: Position) -> Position {
+    Position {
+        x: position.x.floor() + 0.5,
+        y: position.y.floor() + 0.5,
+    }
+}
+
+impl Room<'_> {
+    /// Standard Blitz tanks approach lane peers at an unoccupied cell beside
+    /// their target. The march waypoints outside combat remain continuous.
+    pub(crate) fn blitz_tank_contact_goal(&self, source: usize, target: usize) -> Option<Position> {
+        let attacker = &self.entities[source];
+        if attacker.type_id != EntityTemplate::TankMinion.as_raw()
+            || self.entities[target].kind != Kind::Minion
+            || !self
+                .blitz_state()
+                .is_some_and(|mode| mode.variant == BlitzVariant::Standard)
+        {
+            return None;
+        }
+        let from = self.entities.position(source);
+        let here = combat_cell(from);
+        let enemy = combat_cell(self.entities.position(target));
+        // Measure separation between the two occupied unit squares. A tank
+        // already stopped at a legal contact need not circle to a new cell.
+        let gap = ((here.x - enemy.x).abs() - 1.)
+            .max(0.)
+            .hypot(((here.y - enemy.y).abs() - 1.).max(0.));
+        let in_contact = here != enemy && gap <= attacker.stats.range;
+        let target_position = self.entities.position(target);
+        let clear = |cell| {
+            self.layout.clear(cell, target_position)
+                && self
+                    .native_navigation
+                    .as_ref()
+                    .is_none_or(|map| map.ground_segment(cell, target_position))
+        };
+        if here == from && in_contact && clear(here) {
+            return Some(here);
+        }
+        let mut occupied = [[false; 3]; 3];
+        let mut here_occupied = false;
+        let mut approaching = Vec::new();
+        for (i, view) in self.entities.iter_views().enumerate() {
+            if i == source || view.hp() <= 0. {
+                continue;
+            }
+            let cell = combat_cell(view.position());
+            here_occupied |= cell == here;
+            if i != target
+                && view.entity().team != attacker.team
+                && view.entity().type_id == EntityTemplate::TankMinion.as_raw()
+                && let Some((destination, Some(peer))) = view.lane_step()
+                && peer != attacker.id
+                && view.order() == crate::Command::Attack(peer)
+                && destination == combat_cell(destination)
+                && cell.dist(destination) <= 1.
+            {
+                approaching.push((destination, cell.dist(destination), view.entity().id));
+            }
+            let x = cell.x - enemy.x;
+            let y = cell.y - enemy.y;
+            if x.abs() <= 1. && y.abs() <= 1. {
+                occupied[(x + 1.) as usize][(y + 1.) as usize] = true;
+            }
+        }
+        let ideal = target_position.advance(from, attacker.stats.range);
+        let mut best: Option<Position> = None;
+        for (x, column) in occupied.iter().enumerate() {
+            for (y, taken) in column.iter().enumerate() {
+                if *taken || (x == 1 && y == 1) {
+                    continue;
+                }
+                let cell = Position {
+                    x: enemy.x + x as f32 - 1.,
+                    y: enemy.y + y as f32 - 1.,
+                };
+                if !clear(cell) {
+                    continue;
+                }
+                if best.is_none_or(|other| cell.dist(ideal) < other.dist(ideal)) {
+                    best = Some(cell);
+                }
+            }
+        }
+        // When two opposing tanks close on other peers in adjacent cells,
+        // let one finish. Equal remaining cell counts use stable actor order.
+        if let Some(goal) = best
+            && in_contact
+            && !here_occupied
+            && clear(here)
+            && here.dist(goal) == 1.
+            && approaching.iter().any(|&(cell, remaining, id)| {
+                cell.dist(goal) <= 1. && (remaining < 1. || id < attacker.id)
+            })
+        {
+            return Some(here);
+        }
+        best
+    }
+}
+
 /// Raw lane-minion damage against another lane minion in Standard Blitz.
 pub fn blitz_lane_peer_weapon(template: EntityTemplate, level: u8) -> Option<f32> {
     let growth = f32::from(level.saturating_sub(1));
@@ -1279,6 +1381,43 @@ mod tests {
         }
         assert_eq!(turns.len(), 2);
         assert_eq!(turns[0].1, turns[1].1);
+    }
+
+    #[test]
+    fn stopped_tank_rechecks_a_closer_peer_and_keeps_a_more_distant_one_out() {
+        use crate::Command;
+        let mut world = blitz_world();
+        let tank = world.blitz_state().unwrap().units.rows[2];
+        let mut add = |team, x, y| {
+            world.spawn_lane_minion(team, tank, Position { x, y }, &mut Vec::new());
+            world.entities.len() - 1
+        };
+        let red = add(1, 1.5, 5.5);
+        let first = add(0, -0.5, 4.5);
+        let second = add(0, -1.5, 5.5);
+        let original = Command::Attack(world.entities[first].id);
+        let closer = Command::Attack(world.entities[second].id);
+        world.entities.set_order(red, original);
+        let scan = |world: &mut World, tick| {
+            world.tick = tick;
+            let proposed = world.decide(red);
+            world.confirm_blitz_peer(red, proposed)
+        };
+        // No nearer challenger in the independent baseline-repeat recording.
+        assert_eq!(scan(&mut world, 500), original);
+        assert_eq!(scan(&mut world, 560), original);
+        world
+            .entities
+            .set_position(second, Position { x: -0.5, y: 5.5 });
+        assert_eq!(scan(&mut world, 600), original);
+        assert_eq!(scan(&mut world, 626), original);
+        assert_eq!(scan(&mut world, 652), closer);
+        assert_eq!(
+            world.blitz_tank_contact_goal(red, second),
+            Some(world.entities.position(red))
+        );
+        world.entities.set_hp(first, 0.);
+        assert_eq!(scan(&mut world, 653), closer);
     }
 
     #[test]

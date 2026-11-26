@@ -39,6 +39,7 @@ struct LanePath {
     actor: u32,
     destination: halcyon_sim::Position,
     tick: u64,
+    pursuit: bool,
 }
 
 impl View {
@@ -168,6 +169,7 @@ impl View {
         &mut self,
         tick: u64,
         actor: ActorView<'_>,
+        contact_cell: bool,
         visible: &impl Fn(u32) -> bool,
         out: &mut Batch,
     ) {
@@ -186,10 +188,12 @@ impl View {
             self.lane_paths.remove(&slot);
             return;
         }
+        let pursuit = followed.is_some() && !contact_cell;
         if let Some(last) = self.lane_paths.get(&slot)
             && last.actor == actor.id
+            && last.pursuit == pursuit
             && (last.destination == destination
-                || tick.saturating_sub(last.tick) < halcyon_sim::TICK_HZ / 5)
+                || (!contact_cell && tick.saturating_sub(last.tick) < halcyon_sim::TICK_HZ / 5))
         {
             return;
         }
@@ -199,9 +203,10 @@ impl View {
                 actor: actor.id,
                 destination,
                 tick,
+                pursuit,
             },
         );
-        out.push(if followed.is_some() {
+        out.push(if pursuit {
             point_move::pursue(slot, destination)
         } else {
             point_move::destination(slot, destination)
@@ -217,7 +222,14 @@ impl View {
                 && EntityTemplate::from_raw(actor.type_id)
                     .is_some_and(|t| t.is_aral_lane_minion() || t.is_solo_lane_minion())
             {
-                self.append_lane_path(world.tick, actor, &visible, out);
+                let contact_cell = actor.type_id == EntityTemplate::TankMinion.as_raw()
+                    && world.uses_standard_blitz_basic_attack_phases()
+                    && actor
+                        .lane_step()
+                        .and_then(|(_, target)| target)
+                        .and_then(|id| world.entities.gameplay_index(id))
+                        .is_some_and(|i| world.entities[i].kind == Kind::Minion);
+                self.append_lane_path(world.tick, actor, contact_cell, &visible, out);
                 continue;
             }
             let tower = actor;
@@ -534,18 +546,35 @@ mod tests {
         view.append(&world, |a| a != hero, &mut out);
         assert!(out.is_empty(), "hidden pursuit target");
         let t = world.tick + 4;
-        view.append_lane_path(t, minion, &|_| true, &mut out);
+        view.append_lane_path(t, minion, false, &|_| true, &mut out);
         assert_eq!(out, [point_move::pursue(22, point)]);
+        out.clear();
+        view.append_lane_path(t, minion, true, &|a| a != hero, &mut out);
+        assert!(out.is_empty(), "contact cells still require a visible peer");
+        view.append_lane_path(t, minion, true, &|_| true, &mut out);
+        assert_eq!(out, [point_move::destination(22, point)]);
         out.clear();
         let minion_idx = world.entities.gameplay_index(id).unwrap();
         let recycled_id = id + 10000;
         world.entities[minion_idx].id = recycled_id;
         view.declarations(&[declaration(recycled_id, 22)]);
-        view.append_lane_path(t, world.entities.view(minion_idx), &|_| true, &mut out);
+        view.append_lane_path(
+            t,
+            world.entities.view(minion_idx),
+            false,
+            &|_| true,
+            &mut out,
+        );
         assert_eq!(out, [point_move::pursue(22, point)]);
         out.clear();
         world.entities[minion_idx].id = id;
-        view.append_lane_path(t, world.entities.view(minion_idx), &|_| true, &mut out);
+        view.append_lane_path(
+            t,
+            world.entities.view(minion_idx),
+            false,
+            &|_| true,
+            &mut out,
+        );
         assert!(out.is_empty());
     }
 
