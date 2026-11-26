@@ -2379,6 +2379,8 @@ impl Room<'_> {
                                         | EntityTemplate::Baron
                                 )
                             );
+                        let reacquiring_tank = e.type_id == EntityTemplate::TankMinion.as_raw()
+                            && e_clock.next_attack != 0;
                         let lane_hero_contact = contact_goal.is_some() && t.kind == Kind::Hero;
                         if e.type_id == EntityTemplate::Joule.as_raw()
                             && self.hero_kit_enabled()
@@ -2394,11 +2396,11 @@ impl Room<'_> {
                                 .is_some_and(|(_, followed)| followed == Some(id));
                         let windup = if opening_hero_attack {
                             1
-                        } else if just_settled {
+                        } else if just_settled && !reacquiring_tank {
                             TICK_HZ / 4
-                        } else if lane_hero_contact {
-                            // On reacquisition, native lane units play the attack about
-                            // 200 ms after the last change of assistance target.
+                        } else if lane_hero_contact || just_settled {
+                            // A tank returning to its attack cell in an ongoing fight
+                            // uses the same preparation as a lane unit attacking a hero.
                             TICK_HZ / 5
                         } else {
                             BASIC_ATTACK_WINDUP_TICKS

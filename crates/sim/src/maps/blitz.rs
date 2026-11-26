@@ -1766,6 +1766,35 @@ mod tests {
     }
 
     #[test]
+    fn a_settled_tank_reacquires_its_lane_peer_with_the_shorter_swing() {
+        for (opening, windup) in [(true, TICK_HZ / 4), (false, TICK_HZ / 5)] {
+            let mut world = blitz_world();
+            world.tick = 600;
+            let tank = world.blitz_state().unwrap().units.rows[2];
+            let stop = Position { x: 1.5, y: 5.5 };
+            world.spawn_lane_minion(0, tank, Position { x: -0.5, y: 5.5 }, &mut Vec::new());
+            let peer = world.entities[world.entities.len() - 1].id;
+            world.spawn_lane_minion(1, tank, stop, &mut Vec::new());
+            let source = world.entities.len() - 1;
+            world.order(source, crate::Command::Attack(peer)).unwrap();
+            if !opening {
+                world.entities.combat_clock_mut(source).next_attack = world.tick;
+            }
+            world.entities.navigation_mut(source).walked = Some(crate::ecs::components::WalkStep {
+                tick: world.tick,
+                route: crate::ecs::components::LaneStep(Some((stop, Some(peer)))),
+                origin: Position { x: 1.25, y: 5.25 },
+                position: stop,
+            });
+            world.step();
+            assert_eq!(
+                world.entities.combat_clock(source).winding,
+                Some((world.tick + windup, peer))
+            );
+        }
+    }
+
+    #[test]
     fn a_tank_retargeting_mid_swing_can_hold_either_side_of_a_hero() {
         let mut world = blitz_world();
         let hero = 0;
