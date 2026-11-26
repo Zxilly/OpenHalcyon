@@ -59,6 +59,36 @@ impl Tracker {
     }
 }
 
+/// Consume only the pursuit this connection was already rendering.
+pub(crate) fn append_pursuit_stop(
+    world: &World,
+    view: &mut View,
+    source: u32,
+    target: u32,
+    out: &mut Vec<Message>,
+) {
+    if view
+        .movement
+        .active
+        .get(&source)
+        .is_none_or(|path| path.target != Some(target))
+    {
+        return;
+    }
+    let Some(index) = world.entities.gameplay_index(source) else {
+        return;
+    };
+    view.movement.remove(source);
+    let position = world.entities.position(index);
+    out.push(stop(source, position));
+    out.push(face(source, target, position));
+    out.push(Message::position(
+        messages::wire_id(source),
+        position.x,
+        position.y,
+    ));
+}
+
 pub(crate) fn append_movement(
     world: &World,
     predicting_actor: Option<u32>,
@@ -181,6 +211,19 @@ pub(crate) fn pursue(slot: u8, point: Position) -> Message {
     .encode()
 }
 
+pub(crate) fn recordable_hero_stop(message: &Message) -> bool {
+    let Ok(body) = StopActorBody::read_body(&message.body) else {
+        return false;
+    };
+    let [x, height, z] = body.values;
+    (1500..=1505).contains(&body.actor)
+        && body.flag == STOP_AT_POSITION
+        && height.to_bits() == 0
+        && (-128. ..=128.).contains(&x)
+        && (-128. ..=128.).contains(&z)
+        && body.encode_padded() == *message
+}
+
 pub(crate) fn stop(actor: u32, point: Position) -> Message {
     StopActorBody {
         actor: u32::from(messages::wire_id(actor)),
@@ -240,6 +283,50 @@ pub(crate) fn full_spawn(
 mod tests {
     use super::*;
     use halcyon_protocol::Opcode;
+
+    #[test]
+    fn early_stop_only_consumes_the_matching_observers_active_pursuit() {
+        let world = World::new(3, 10);
+        let mut view = View::default();
+        let mut unseen = View::default();
+        let position = world.entities.position(0);
+        let mut actor = messages::hero_spawn_body(Some(&world), world.entities.view(0), &[], None);
+        actor.slot = 14;
+        view.declarations(&[actor.encode()]);
+        let mut batch = Vec::new();
+        view.movement.active.insert(
+            1,
+            Path {
+                point: position,
+                target: Some(2),
+                tick: 0,
+            },
+        );
+        append_pursuit_stop(&world, &mut unseen, 1, 2, &mut batch);
+        append_pursuit_stop(&world, &mut view, 1, 3, &mut batch);
+        assert!(batch.is_empty());
+        append_pursuit_stop(&world, &mut view, 1, 2, &mut batch);
+        assert_eq!(batch[0].known_opcode(), Some(Opcode::StopActor));
+        assert!(crate::transport::recording::is_recordable_message(
+            batch[0].clone()
+        ));
+        let mut malformed = batch[0].clone();
+        *malformed.body.last_mut().unwrap() = 1;
+        assert!(!recordable_hero_stop(&malformed));
+        assert_eq!(batch[1].known_opcode(), Some(Opcode::MoveAndFace));
+        assert_eq!(batch[2].known_opcode(), Some(Opcode::MoveToCorrection));
+        append_pursuit_stop(&world, &mut view, 1, 2, &mut batch);
+        append_movement(
+            &world,
+            Some(1),
+            &mut view,
+            &HashSet::from([1]),
+            false,
+            false,
+            &mut batch,
+        );
+        assert_eq!(batch.len(), 3);
+    }
 
     #[test]
     fn walking_owner_gets_a_destination_and_a_stop_without_tick_corrections() {

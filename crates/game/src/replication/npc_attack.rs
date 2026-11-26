@@ -125,6 +125,38 @@ pub(crate) fn registered(view: &View, message: &Message) -> bool {
     actors(message).is_none_or(|(a, b)| view.knows(a) && view.knows(b))
 }
 
+fn catherine_pursuit_release(world: &World, message: &Message) -> Option<(u32, u32)> {
+    if world.blitz_state()?.variant != halcyon_sim::maps::blitz::BlitzVariant::Standard {
+        return None;
+    }
+    let (source, target) = actors(message)?;
+    let select = halcyon_protocol::PlayTargetAbilityBody::read_exact(&message.body)
+        .ok()?
+        .selector;
+    let profile = hero_basic_attack_profile(EntityTemplate::Catherine)?;
+    if ![
+        profile.default_selector,
+        profile.alt_selector,
+        profile.crit_selector,
+    ]
+    .contains(&select)
+    {
+        return None;
+    }
+    let index = world.entities.gameplay_index(source)?;
+    let actor = world.entities.get_view(index)?;
+    let target_index = world.entities.gameplay_index(target)?;
+    let previous_tick = world.tick.checked_sub(1)?;
+    (actor.type_id == EntityTemplate::Catherine.as_raw()
+        && world.entities[target_index].kind == Kind::Hero
+        && world.entities.movement_step(index, world.tick).is_none()
+        && world
+            .entities
+            .movement_step(index, previous_tick)
+            .is_some_and(|(_, chased)| chased == Some(target)))
+    .then_some((source, target))
+}
+
 /// Each admitted connection may be at a different point in scene registration.
 pub(crate) fn deliver(
     mut out: Batch,
@@ -153,12 +185,17 @@ pub(crate) fn deliver(
             }
         }
     }
-    if out.iter().any(|m| {
+    let tracked_ringo = out.iter().any(|m| {
         matches!(
             m.opcode,
             crate::wire_opcode::ApplyBuffCompact | crate::wire_opcode::CancelBuff
         ) && ringo::references(m).is_some()
-    }) {
+    });
+    if tracked_ringo
+        || out
+            .iter()
+            .any(|m| catherine_pursuit_release(world, m).is_some())
+    {
         for ((seat, actor), view) in seats
             .iter()
             .zip(&world.entities)
@@ -177,7 +214,14 @@ pub(crate) fn deliver(
                 if can_receive(m, ringo_ready, attack_ready, view, actor.id)
                     && ringo::track(view, m)
                 {
-                    ringo::face_attack_target(&mut batch, m, world, facing_targets, view);
+                    if tracked_ringo {
+                        ringo::face_attack_target(&mut batch, m, world, facing_targets, view);
+                    }
+                    if let Some((source, target)) = catherine_pursuit_release(world, m) {
+                        super::slots::point_move::append_pursuit_stop(
+                            world, view, source, target, &mut batch,
+                        );
+                    }
                     batch.push(m.clone());
                 }
             }
