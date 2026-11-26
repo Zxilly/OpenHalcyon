@@ -94,6 +94,9 @@ impl Eq for LaneStep {}
 /// Dense simulation-internal basic attack cadence and windup timer state.
 #[derive(Component, Debug, Clone, Copy, Default, Serialize)]
 pub(crate) struct ActorCombatClock {
+    /// Anchor for the first target scans while marching from a Standard Blitz spawn.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) lane_march_start: Option<u64>,
     pub next_attack: u64,
     /// Most recent allied hero damage witnessed by this lane minion (tick, expiry, attacker).
     pub(crate) lane_assist: Option<(u64, u64, u32)>,

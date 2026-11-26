@@ -557,6 +557,9 @@ impl Room<'_> {
                 ),
             )
             .expect("finite simulation entity");
+            if let Some(start) = clock.lane_march_start {
+                hash.update(start.to_be_bytes());
+            }
             if let Some((tick, until, attacker)) =
                 clock.lane_assist.filter(|&(_, until, _)| self.tick < until)
             {
@@ -1389,6 +1392,7 @@ impl Room<'_> {
                 {
                     return Err("invalid target");
                 }
+                self.entities.combat_clock_mut(i).lane_march_start = None;
                 self.interrupt_recall_from_command(i);
             }
             Command::MoveTo(_) => {
@@ -1788,6 +1792,7 @@ impl Room<'_> {
             // the following tick, once time has elapsed since that declaration.
             let route = LaneStep(Some((first_goal, None)));
             let tick = self.tick;
+            self.entities.combat_clock_mut(idx).lane_march_start = Some(tick);
             let nav = self.entities.navigation_mut(idx);
             nav.lane_step = route;
             nav.walked = Some(crate::ecs::components::WalkStep {
@@ -2126,7 +2131,13 @@ impl Room<'_> {
                 && self.entities.combat_clock(i).winding.is_none()
                 && (e.bot || e.kind != Kind::Hero);
             let offset = self.tick + u64::from(e.id);
-            let decide = automated && offset.is_multiple_of(self.decision_interval(e));
+            // First contact occurs on the same update for opposing units born together.
+            const BLITZ_MARCH_SCAN_TICKS: u64 = 3 * TICK_HZ / 10;
+            let decide = automated
+                && self.entities.combat_clock(i).lane_march_start.map_or_else(
+                    || offset.is_multiple_of(self.decision_interval(e)),
+                    |born| (self.tick - born).is_multiple_of(BLITZ_MARCH_SCAN_TICKS),
+                );
             let modern_hero_bot = self.uses_modern_ai() && e.kind == Kind::Hero && e.bot;
             if decide
                 && !modern_hero_bot
@@ -3478,6 +3489,44 @@ mod tests {
                 interval + u64::from(moved.is_some())
             );
             assert_eq!(damage[0] - releases[0], 4);
+        }
+    }
+
+    #[test]
+    fn standard_blitz_opposing_marchers_acquire_each_other_on_the_same_scan() {
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(3, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world
+            .use_blitz_variant(crate::map_blitz::BlitzVariant::Standard)
+            .unwrap();
+        world.install_map_data(data).unwrap();
+        world.tick = 35 * TICK_HZ;
+        let tank = world.blitz_state().unwrap().units.rows[0];
+        let blue = world.entities.len();
+        world.spawn_lane_minion(0, tank, Position { x: -2.5, y: 4.5 }, &mut Vec::new());
+        world.spawn_lane_minion(1, tank, Position { x: 2.5, y: 4.5 }, &mut Vec::new());
+        let red = blue + 1;
+        for _ in 1..3 * TICK_HZ / 10 {
+            world.step();
+            for actor in [blue, red] {
+                assert!(matches!(world.entities.order(actor), Command::MoveTo(_)));
+            }
+        }
+        world.step();
+        for (actor, target) in [(blue, red), (red, blue)] {
+            assert_eq!(
+                world.entities.order(actor),
+                Command::Attack(world.entities[target].id)
+            );
+            assert!(
+                world
+                    .entities
+                    .combat_clock(actor)
+                    .lane_march_start
+                    .is_none()
+            );
         }
     }
 
