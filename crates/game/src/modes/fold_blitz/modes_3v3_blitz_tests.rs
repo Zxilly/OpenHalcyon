@@ -297,6 +297,130 @@ async fn a_dead_hero_receives_only_its_observed_projectile_impact_on_a_visible_t
 }
 
 #[tokio::test]
+async fn gwen_impact_after_death_reaches_only_connections_that_saw_the_launch() {
+    use crate::replication::npc_projectile;
+    use crate::room::Peer;
+    use crate::{Opcode, RoomPhase};
+    use halcyon_sim::{CombatEvent, Position};
+
+    let data = halcyon_data::GameData::builtin();
+    let rooms = Rooms::new(
+        "127.0.0.1".parse().unwrap(),
+        "127.0.0.1".into(),
+        1,
+        Some(std::sync::Arc::clone(data)),
+    );
+    let id = Uuid::new_v4();
+    rooms
+        .reserve(Reservation {
+            match_id: id,
+            players: six_players(),
+            teams: vec![0, 1, 0, 1, 0, 1],
+            mode: "blitz_pvp_pure".into(),
+            talent_levels: Vec::new(),
+            difficulty: None,
+        })
+        .unwrap();
+    let shared = rooms.room(id).unwrap();
+    let mut room = shared.lock().unwrap();
+    prepare_world(&mut room).unwrap();
+    room.world.enable_builtin_hero_kits();
+    room.world.select_hero(0, "Gwen", data).unwrap();
+    room.picks[0].name = "Gwen".into();
+    room.phase(RoomPhase::Running);
+    room.world.tick = 16 * TICK_HZ;
+    let mut receivers = Vec::new();
+    for i in 0..6 {
+        let (tx, rx) = mpsc::channel(128);
+        room.seats[i].peers[1] = Some(Peer {
+            generation: 1,
+            tx,
+            stalled: watch::channel(false).0,
+        });
+        let x = if i == 0 { -1. } else { 3. };
+        room.world.entities.set_position(i, Position { x, y: 0. });
+        receivers.push(rx);
+    }
+    let source = room.world.entities[0].id;
+    let target = room.world.entities[1].id;
+    room.replicate(&[]);
+    assert!(
+        room.scene_views
+            .iter()
+            .all(|view| view.knows(source) && view.knows(target))
+    );
+    for rx in &mut receivers {
+        while rx.try_recv().is_ok() {}
+    }
+    room.world.command(source, Command::Attack(target)).unwrap();
+    let mut attack_tick = None;
+    let launch_tick = (0..20)
+        .find_map(|_| {
+            let events = room.world.step();
+            let parities = room.next_attack_parities(&events);
+            room.replicate(&events);
+            for event in &events {
+                if matches!(event, Event::Combat(CombatEvent::Attack { source: a, target: b })
+                    if (*a, *b) == (source, target))
+                {
+                    attack_tick = Some(room.world.tick);
+                }
+            }
+            let launch = events.iter().any(|event| {
+                matches!(event, Event::Combat(CombatEvent::GwenProjectile { source: a, target: b, .. })
+                    if (*a, *b) == (source, target))
+            });
+            if launch {
+                // Seat 2 had a compatible target registration but did not see the shot.
+                room.scene_views[2].release_effect(source);
+            }
+            npc_projectile::publish(&mut room, &events, &parities);
+            launch.then_some(room.world.tick)
+        })
+        .expect("Gwen must launch before taking lethal damage");
+    assert!(attack_tick.is_some_and(|tick| tick < launch_tick));
+    for (i, rx) in receivers.iter_mut().enumerate() {
+        let saw_fire = std::iter::from_fn(|| rx.try_recv().ok())
+            .flat_map(transport::Delivery::into_records)
+            .any(|message| message.is(Opcode::FireProjectile));
+        assert_eq!(saw_fire, i != 2, "seat {i}");
+    }
+
+    let death = room.world.apply_true_damage(source, f32::MAX);
+    room.replicate(&death);
+    // Seat 3 has a new socket generation even though the scene still knows both roles.
+    room.seats[3].peers[1].as_mut().unwrap().generation += 1;
+    let mut authoritative = false;
+    for _ in 0..20 {
+        let events = room.world.step();
+        room.replicate(&events);
+        if events.iter().any(|event| {
+            matches!(event, Event::Combat(CombatEvent::Damage {
+                source: a, target: b, presentation: Some(p), ..
+            }) if (*a, *b) == (source, target) && p.basic_projectile_release_tick == attack_tick)
+        }) {
+            authoritative = true;
+            break;
+        }
+    }
+    assert!(
+        authoritative,
+        "the launched shot must hit after the caster dies"
+    );
+    for (i, rx) in receivers.iter_mut().enumerate() {
+        let impacts = std::iter::from_fn(|| rx.try_recv().ok())
+            .flat_map(transport::Delivery::into_records)
+            .filter(|message| {
+                matches!(message.fields(), Ok(Fields::HealthImpact {
+                    source: a, target: b, ..
+                }) if (a, b) == (u32::from(messages::wire_id(source)), u32::from(messages::wire_id(target))))
+            })
+            .count();
+        assert_eq!(impacts, usize::from(!matches!(i, 2 | 3)), "seat {i}");
+    }
+}
+
+#[tokio::test]
 async fn blitz_reconnect_only_registers_hidden_roster_members_at_settlement() {
     let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
     let id = Uuid::new_v4();

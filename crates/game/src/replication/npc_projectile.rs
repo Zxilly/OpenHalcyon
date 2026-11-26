@@ -25,6 +25,7 @@ pub(crate) struct Shot {
     profile: u32,
     scalar: f32,
     operand: u16,
+    release_tick: Option<u64>,
 }
 
 fn entity_by_id(world: &World, id: u32) -> Option<(usize, ActorView<'_>)> {
@@ -147,6 +148,7 @@ impl Shot {
             profile,
             scalar,
             operand,
+            release_tick: None,
         })
     }
 
@@ -163,7 +165,8 @@ impl Shot {
                 source,
                 target,
                 charged,
-            }) => (source, target, Some(charged)),
+                release_tick,
+            }) => (source, target, Some((charged, release_tick))),
             _ => return None,
         };
         let (ai, a) = entity_by_id(world, source)?;
@@ -186,6 +189,7 @@ impl Shot {
                 .then_some(IDRIS_RANGED_PROJECTILE)?
         } else if template == EntityTemplate::Gwen
             && deferred_charge
+                .map(|(charged, _)| charged)
                 .unwrap_or_else(|| super::npc_attack::gwen_boomstick(source, target, frame_events))
         {
             GWEN_BOOMSTICK_PROJECTILE
@@ -205,6 +209,7 @@ impl Shot {
             profile: proj.muzzle_for_swing(alt_swing),
             scalar: 0.0,
             operand: proj.operand,
+            release_tick: deferred_charge.map(|(_, tick)| tick),
         })
     }
 
@@ -261,9 +266,24 @@ pub(crate) fn publish(room: &mut Room, events: &[Event], parities: &[bool]) {
             continue;
         };
         let visible = &room.visible[usize::from(room.world.entities[i].team)];
-        let out = batch(&shots, &room.scene_views[i], |id| visible.contains(&id));
+        let view = &mut room.scene_views[i];
+        let mut observed = Vec::new();
+        let mut out = Vec::new();
+        for shot in &shots {
+            if let Some(message) = shot.project(view, &|id| visible.contains(&id)) {
+                out.push(message);
+                if let Some(tick) = shot.release_tick {
+                    observed.push((shot.source, shot.target, tick));
+                }
+            }
+        }
         if !out.is_empty() {
             peer.send(Delivery::Private(out));
+            if !peer.unavailable() {
+                for (source, target, tick) in observed {
+                    view.remember_projectile(source, target, tick, peer.generation);
+                }
+            }
         }
     }
     room.publish_observer_projectiles(&shots);
@@ -422,6 +442,7 @@ mod tests {
                 source,
                 target,
                 charged,
+                release_tick: 0,
             }
             .into()
         };

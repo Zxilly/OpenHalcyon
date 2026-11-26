@@ -2505,7 +2505,7 @@ impl Room<'_> {
                         self.entities.spawn_spell(
                             impact(self.tick + windup, source, team, id, damage, school)
                                 .with_critical(was_crit)
-                                .defer_gwen_projectile(boomstick, bonus_crystal),
+                                .defer_gwen_projectile(self.tick, boomstick, bonus_crystal),
                         );
                     } else if ranged {
                         let impact = if impact_basic {
@@ -2825,6 +2825,7 @@ mod tests {
                             source: s,
                             target: t,
                             charged,
+                            release_tick: _,
                         }) if (s, t) == (source, target) => {
                             launches.push((world.tick, charged));
                         }

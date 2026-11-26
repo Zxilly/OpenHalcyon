@@ -32,6 +32,7 @@ pub(crate) struct View {
     pub(crate) movement: point_move::Tracker,
     spawn_visibility: HashMap<u8, aral::spawn::InitialVisibility>,
     own_basic_releases: HashSet<(u32, u64, u64)>,
+    observed_projectiles: HashSet<(u32, u32, u64, u64)>,
 }
 
 struct LanePath {
@@ -55,6 +56,31 @@ impl View {
         generation: u64,
     ) -> bool {
         self.own_basic_releases.remove(&(target, tick, generation))
+    }
+
+    pub(crate) fn remember_projectile(
+        &mut self,
+        source: u32,
+        target: u32,
+        release_tick: u64,
+        generation: u64,
+    ) {
+        let oldest = release_tick.saturating_sub(3 * halcyon_sim::TICK_HZ);
+        self.observed_projectiles
+            .retain(|&(_, _, release, peer)| release >= oldest && peer == generation);
+        self.observed_projectiles
+            .insert((source, target, release_tick, generation));
+    }
+
+    pub(crate) fn take_projectile(
+        &mut self,
+        source: u32,
+        target: u32,
+        release_tick: u64,
+        generation: u64,
+    ) -> bool {
+        self.observed_projectiles
+            .remove(&(source, target, release_tick, generation))
     }
 
     pub fn slot(&self, id: u32) -> Option<u8> {

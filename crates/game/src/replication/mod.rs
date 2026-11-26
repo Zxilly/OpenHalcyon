@@ -13,6 +13,7 @@ use crate::abilities::legacy::ringo;
 use crate::modes::{aral, fold_blitz};
 use crate::room::{Room, Seat};
 use crate::transport;
+use halcyon_data::EntityTemplate;
 use halcyon_protocol::{
     MASK_BRUSH, MASK_FULL, MASK_HIDDEN, MASK_NORMAL, MASK_TRUE_SIGHT, Message,
     VISIBILITY_BIT_BRUSH, VISIBILITY_BIT_NORMAL, VISIBILITY_BIT_STEALTH, ce::KnownQueue,
@@ -873,19 +874,43 @@ impl Room {
                     && let Some(release) = damage.basic_projectile_release_tick
                     && let Some(source_idx) = self.world.entities.gameplay_index(source)
                     && self.world.entities.hp(source_idx) <= 0.
-                    && usize::from(self.world.entities[source_idx].team) == team
-                    && let Some(peer) = self.seats.get(source_idx).and_then(Seat::gameplay_peer)
-                    && let Some(view) = self.scene_views.get_mut(source_idx)
-                    && view.knows(target)
-                    && view.take_own_basic_release(target, release, peer.generation)
                 {
-                    // This socket already knows the exact in-flight shot. Send
-                    // its impact without restoring the dead source to vision.
-                    let mut impact = Batch::new();
-                    messages::append_combat(&mut impact, &self.world, ev, |id| {
-                        id == source || id == target
-                    });
-                    peer.send(transport::Delivery::Private(impact));
+                    if self.world.uses_deferred_gwen_projectile()
+                        && self.world.entities[source_idx].type_id == EntityTemplate::Gwen.as_raw()
+                    {
+                        // A real muzzle launch, not the preceding windup, authorizes
+                        // each connection to receive this shot's impact through fog.
+                        for ((seat, actor), view) in self
+                            .seats
+                            .iter()
+                            .zip(&self.world.entities)
+                            .zip(&mut self.scene_views)
+                        {
+                            if usize::from(actor.team) == team
+                                && let Some(peer) = seat.gameplay_peer()
+                                && view.knows(target)
+                                && view.take_projectile(source, target, release, peer.generation)
+                            {
+                                let mut impact = Batch::new();
+                                messages::append_combat(&mut impact, &self.world, ev, |id| {
+                                    id == source || id == target
+                                });
+                                peer.send(transport::Delivery::Private(impact));
+                            }
+                        }
+                    } else if usize::from(self.world.entities[source_idx].team) == team
+                        && let Some(peer) = self.seats.get(source_idx).and_then(Seat::gameplay_peer)
+                        && let Some(view) = self.scene_views.get_mut(source_idx)
+                        && view.knows(target)
+                        && view.take_own_basic_release(target, release, peer.generation)
+                    {
+                        // The caster already knows the exact in-flight shot.
+                        let mut impact = Batch::new();
+                        messages::append_combat(&mut impact, &self.world, ev, |id| {
+                            id == source || id == target
+                        });
+                        peer.send(transport::Delivery::Private(impact));
+                    }
                 }
                 if let Event::Lifecycle(LifecycleEvent::Death { id, .. }) = ev {
                     let death_sent = out.len() != before;

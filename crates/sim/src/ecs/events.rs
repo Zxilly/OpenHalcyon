@@ -43,6 +43,8 @@ pub enum CombatEvent {
         source: u32,
         target: u32,
         charged: bool,
+        #[serde(skip)]
+        release_tick: u64,
     },
     /// A native NPC projectile has launched and now owns a pending impact.
     NpcProjectile {

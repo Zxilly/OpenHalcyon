@@ -1902,7 +1902,12 @@ impl SpellEffect {
             basic_projectile_release_tick: self.basic_projectile_release_tick,
         }
     }
-    pub(crate) fn defer_gwen_projectile(mut self, charged: bool, bonus_crystal: f32) -> Self {
+    pub(crate) fn defer_gwen_projectile(
+        mut self,
+        release_tick: u64,
+        charged: bool,
+        bonus_crystal: f32,
+    ) -> Self {
         let (target, school, basic) = match self.area {
             Area::BasicTarget(target, school) => (target, school, true),
             Area::Target(target, school) => (target, school, false),
@@ -1915,7 +1920,7 @@ impl SpellEffect {
             basic,
             bonus_crystal,
         };
-        self
+        self.with_basic_projectile_release(release_tick)
     }
 
     pub(crate) fn npc_windup(due: u64, src: u32, team: u8, target: u32, damage: f32) -> Self {
@@ -2188,7 +2193,6 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
             const GWEN_PROJECTILE_SPEED: f32 = 25.;
             let travel = (distance * TICK_HZ as f32 / GWEN_PROJECTILE_SPEED).ceil() as u64;
             self.due = world.tick + travel.max(1);
-            self.basic_projectile_release_tick = Some(world.tick);
             self.area = if basic {
                 Area::BasicTarget(target, school)
             } else {
@@ -2214,6 +2218,9 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
                     source: self.src,
                     target,
                     charged,
+                    release_tick: self
+                        .basic_projectile_release_tick
+                        .expect("Gwen windup retains its attack release"),
                 }
                 .into(),
             );
@@ -2838,13 +2845,13 @@ mod tests {
             );
             world.entities.spawn_spell(
                 SpellEffect::basic_impact(1, source, team, target, 50., DamageSchool::Weapon)
-                    .defer_gwen_projectile(false, 0.),
+                    .defer_gwen_projectile(0, false, 0.),
             );
             if before_launch {
                 world.entities.mut_view(dead_actor).set_hp(0.);
             }
             let launched = world.step().iter().any(|event| {
-                matches!(event, Event::Combat(CombatEvent::GwenProjectile { source: s, target: t, charged: false }) if (*s,*t) == (source,target))
+                matches!(event, Event::Combat(CombatEvent::GwenProjectile { source: s, target: t, charged: false, release_tick: 0 }) if (*s,*t) == (source,target))
             });
             assert_eq!(launched, !before_launch);
             if !before_launch {
@@ -2852,7 +2859,8 @@ mod tests {
             }
             let hit = (0..4).any(|_| {
                 world.step().iter().any(|event| {
-                    matches!(event, Event::Combat(CombatEvent::Damage { source: s, target: t, .. }) if (*s,*t) == (source,target))
+                    matches!(event, Event::Combat(CombatEvent::Damage { source: s, target: t, presentation: Some(p), .. })
+                        if (*s,*t) == (source,target) && p.basic_projectile_release_tick == Some(0))
                 })
             });
             assert_eq!(hit, !before_launch);
