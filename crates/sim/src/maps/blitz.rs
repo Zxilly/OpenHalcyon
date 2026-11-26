@@ -35,6 +35,14 @@ pub const BLITZ_CAMP_START: u64 = 25 * TICK_HZ;
 pub const BLITZ_WAVE_INTERVAL: u64 = 23 * TICK_HZ;
 pub const BLITZ_OBJECTIVE_RESPAWN_TICKS: u64 = 35 * TICK_HZ;
 
+/// Returns the controlled lane's native birth anchor for blue or red.
+pub fn blitz_lane_spawn_position(team: u8) -> Position {
+    Position {
+        x: if team == 0 { -71.28 } else { 71.28 },
+        y: 12.93,
+    }
+}
+
 const BLITZ_TOWERS: [(u8, usize, f32, f32); 5] = [
     (3, 6, 75.48, 11.96),
     (4, 6, 68.59, 19.97),
@@ -1798,12 +1806,5 @@ mod tests {
             w.blitz_state().unwrap().remaining_ticks,
             BLITZ_DURATION_TICKS - 1
         );
-    }
-}
-/// Returns the controlled lane's native birth anchor for blue or red.
-pub fn blitz_lane_spawn_position(team: u8) -> Position {
-    Position {
-        x: if team == 0 { -71.28 } else { 71.28 },
-        y: 12.93,
     }
 }
