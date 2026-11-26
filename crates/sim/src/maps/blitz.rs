@@ -341,18 +341,42 @@ impl Room<'_> {
         }
         // When two opposing tanks close on other peers in adjacent cells,
         // let one finish. Equal remaining cell counts use stable actor order.
-        if let Some(goal) = best
+        let goal = if let Some(goal) = best
             && in_contact
             && !here_occupied
             && clear(here)
             && here.dist(goal) == 1.
             && approaching.iter().any(|&(cell, remaining, id)| {
                 cell.dist(goal) <= 1. && (remaining < 1. || id < attacker.id)
-            })
+            }) {
+            Some(here)
+        } else {
+            best
+        };
+        // The trailing tank may enter a corner of this cell before it can
+        // settle at the centre. Continue its incoming leg while it closes.
+        if goal == Some(here)
+            && self
+                .entities
+                .combat_clock(source)
+                .opening_tank_phase
+                .is_some()
+            && opening_phase.is_none()
+            && from.dist(here) > crate::ecs::world::basic_attack_collision_radius(attacker)
+            && let Some(walk) = self.entities.navigation(source).walked
+            && walk.tick + 1 == self.tick
+            && let Some((waypoint, Some(peer))) = walk.route.0
+            && peer == victim.id
+            && waypoint != here
+            && waypoint == combat_cell(waypoint)
+            && from
+                .advance(waypoint, attacker.stats.speed / TICK_HZ as f32)
+                .dist(here)
+                < from.dist(here)
         {
-            return LaneContact::Cell(here);
+            return LaneContact::Cell(waypoint);
         }
-        best.map_or(LaneContact::Unrestricted, LaneContact::Cell)
+        goal.map_or(LaneContact::Unrestricted, LaneContact::Cell)
     }
 
     fn blitz_tank_hero_contact(
@@ -1889,6 +1913,44 @@ mod tests {
             world.blitz_lane_contact_goal(mover, hero),
             LaneContact::Cell(goal)
         );
+    }
+
+    #[test]
+    fn trailing_tank_enters_its_opening_contact_cell_before_settling() {
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(3, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.use_blitz().unwrap();
+        world.install_map_data(data).unwrap();
+        for _ in 0..30 * TICK_HZ {
+            world.step();
+            let Some((index, tank)) = world
+                .entities
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| e.team == 1 && e.type_id == EntityTemplate::TankMinion.as_raw())
+                .nth(1)
+            else {
+                continue;
+            };
+            let Some(walk) = world.entities.navigation(index).walked else {
+                continue;
+            };
+            if walk.tick == world.tick
+                && let Some((goal, Some(_))) = walk.route.0
+                && goal == combat_cell(walk.origin)
+                && goal == walk.position
+                && walk.origin != goal
+            {
+                assert!(
+                    walk.origin.dist(goal)
+                        <= crate::ecs::world::basic_attack_collision_radius(tank)
+                );
+                return;
+            }
+        }
+        panic!("trailing red tank never settled into its first contact cell");
     }
 
     #[test]
