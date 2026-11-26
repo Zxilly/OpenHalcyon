@@ -118,11 +118,11 @@ pub(crate) fn append_movement(
             .entities
             .movement_step(index, tick)
             .filter(|(_, target)| target.is_none_or(|id| visible.contains(&id) && view.knows(id)));
+        let lane_minion = actor.kind == Kind::Minion
+            && halcyon_data::EntityTemplate::from_raw(actor.type_id)
+                .is_some_and(|t| t.is_aral_lane_minion() || t.is_solo_lane_minion());
         if let Some((point, target)) = step {
             let predicts_movement = predicting_actor == Some(id);
-            let lane_minion = actor.kind == Kind::Minion
-                && halcyon_data::EntityTemplate::from_raw(actor.type_id)
-                    .is_some_and(|t| t.is_aral_lane_minion() || t.is_solo_lane_minion());
             let native_route = native_lane_routes && lane_minion;
             let mut published_origin = false;
             let native_bot = native_solo_paths && actor.kind == Kind::Hero && actor.bot;
@@ -167,12 +167,17 @@ pub(crate) fn append_movement(
             }
         } else if view.movement.active.remove(&id).is_some() {
             let pos = actor.position();
-            out.push(stop(id, pos));
-            if let Some(target) = actor.attack_target()
-                && visible.contains(&target)
-                && view.knows(target)
-            {
-                out.push(face(id, target, pos));
+            // Standard Blitz lane units finish a published leg with a position
+            // correction. Their PlayTargetAbility carries the attack target.
+            let blitz_lane = lane_minion && world.uses_standard_blitz_basic_attack_phases();
+            if !blitz_lane {
+                out.push(stop(id, pos));
+                if let Some(target) = actor.attack_target()
+                    && visible.contains(&target)
+                    && view.knows(target)
+                {
+                    out.push(face(id, target, pos));
+                }
             }
             out.push(Message::position(wire, pos.x, pos.y));
         }

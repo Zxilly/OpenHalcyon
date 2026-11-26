@@ -660,6 +660,63 @@ mod tests {
     }
 
     #[test]
+    fn blitz_lane_contact_finishes_the_active_leg_with_a_position() {
+        let mut world = World::new(1, 6);
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.use_blitz().unwrap();
+        let mut observer = View::default();
+        let mut was_moving = false;
+        for _ in 0..40 * halcyon_sim::TICK_HZ {
+            world.step();
+            let Some((index, unit)) = world
+                .entities
+                .iter()
+                .enumerate()
+                .find(|(_, e)| e.kind == Kind::Minion && e.team == 1)
+            else {
+                continue;
+            };
+            let id = unit.id;
+            if !observer.knows(id) {
+                observer.declarations(&[declaration(id, 22)]);
+            }
+            let target = world.entities.view(index).attack_target();
+            let mut visible = std::collections::HashSet::from([id]);
+            if let Some(target) = target {
+                visible.insert(target);
+                if !observer.knows(target) {
+                    observer.declarations(&[declaration(target, 23)]);
+                }
+            }
+            let moving = world.entities.movement_step(index, world.tick).is_some();
+            let mut batch = Vec::new();
+            point_move::append_movement(
+                &world,
+                None,
+                &mut observer,
+                &visible,
+                false,
+                false,
+                &mut batch,
+            );
+            if was_moving && !moving && target.is_some() {
+                let pos = world.entities.position(index);
+                assert!(batch.contains(&Message::position(
+                    crate::replication::messages::wire_id(id),
+                    pos.x,
+                    pos.y,
+                )));
+                // Both minions can settle on the same tick.
+                assert!(batch.iter().all(|m| m.is(crate::Opcode::MoveToCorrection)));
+                return;
+            }
+            was_moving = moving;
+        }
+        panic!("red lane minion never settled into attack range");
+    }
+
+    #[test]
     fn observer_snapshot_uses_its_own_declared_slots() {
         let (world, tower, hero) = test_world();
         let mut view = View::default();
