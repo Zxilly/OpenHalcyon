@@ -31,6 +31,7 @@ pub const BLITZ_START_LEVEL: u8 = 9;
 // The first three wave births in 24 Standard Blitz captures have median
 // world times of 5.059, 28.143 and 51.162 seconds.
 pub const BLITZ_WAVE_START: u64 = 5 * TICK_HZ + 1;
+pub(crate) const LANE_MOVEMENT_TICKS: u64 = TICK_HZ / 10;
 pub const BLITZ_CAMP_START: u64 = 25 * TICK_HZ;
 pub const BLITZ_WAVE_INTERVAL: u64 = 23 * TICK_HZ + 1;
 pub const BLITZ_OBJECTIVE_RESPAWN_TICKS: u64 = 35 * TICK_HZ;
@@ -188,7 +189,20 @@ impl Room<'_> {
         }
         let from = self.entities.position(source);
         let here = combat_cell(from);
-        let target_position = self.entities.position(target);
+        let opening_phase = self
+            .entities
+            .combat_clock(source)
+            .opening_tank_phase
+            .filter(|_| {
+                self.entities[target].type_id == EntityTemplate::TankMinion.as_raw()
+                    && self.entities.order(target) == crate::Command::Attack(attacker.id)
+            });
+        let contact_position = |actor: crate::ActorView<'_>| {
+            opening_phase
+                .and_then(|_| actor.walk_origin(self.tick))
+                .unwrap_or_else(|| actor.position())
+        };
+        let target_position = contact_position(self.entities.view(target));
         let enemy = combat_cell(target_position);
         // Lane peers occupy grid cells, while a hero can stop on a cell boundary.
         // Rounding the hero east and north makes the holding range depend on
@@ -262,6 +276,16 @@ impl Room<'_> {
                 .then_some(goal)
                 .map_or(LaneContact::Unrestricted, LaneContact::Cell);
         }
+        // Between native movement samples the previous approach continues.
+        if opening_phase.is_some_and(|phase| self.tick % LANE_MOVEMENT_TICKS != phase)
+            && let Some(walk) = self.entities.navigation(source).walked
+            && walk.tick + 1 == self.tick
+            && let Some((goal, Some(peer))) = walk.route.0
+            && peer == victim.id
+            && goal == combat_cell(goal)
+        {
+            return LaneContact::Cell(goal);
+        }
         let in_contact = here != enemy && gap <= attacker.stats.range;
         if here == from && in_contact && clear(here) {
             return LaneContact::Cell(here);
@@ -273,7 +297,7 @@ impl Room<'_> {
             if i == source || view.hp() <= 0. {
                 continue;
             }
-            let cell = combat_cell(view.position());
+            let cell = combat_cell(contact_position(view));
             here_occupied |= cell == here;
             if i != target
                 && view.entity().team != attacker.team
@@ -291,6 +315,10 @@ impl Room<'_> {
             if x.abs() <= 1. && y.abs() <= 1. {
                 occupied[(x + 1.) as usize][(y + 1.) as usize] = true;
             }
+        }
+        // All 48 opening tanks in the six-seat captures settle inside their current cell.
+        if opening_phase.is_some() && in_contact && !here_occupied && clear(here) {
+            return LaneContact::Cell(here);
         }
         let ideal = target_position.advance(from, attacker.stats.range);
         let mut best: Option<Position> = None;
@@ -1861,6 +1889,33 @@ mod tests {
             world.blitz_lane_contact_goal(mover, hero),
             LaneContact::Cell(goal)
         );
+    }
+
+    #[test]
+    fn opening_tank_peers_settle_on_their_observed_side_of_the_cell_boundary() {
+        // Paired move/position frames from two independent six-seat openings.
+        for (blue_x, red_x, blue_stop) in [
+            (-0.893_803_3, 0.805_778, -0.5),
+            (-1.000_274_4, 0.914_776_7, -1.5),
+        ] {
+            let mut world = blitz_world();
+            let tank = world.blitz_state().unwrap().units.rows[2];
+            let blue = world.entities.len();
+            let red = blue + 1;
+            world.spawn_lane_minion(0, tank, Position { x: blue_x, y: 4.57 }, &mut Vec::new());
+            world.spawn_lane_minion(1, tank, Position { x: red_x, y: 4.56 }, &mut Vec::new());
+            for (source, target) in [(blue, red), (red, blue)] {
+                world
+                    .order(source, crate::Command::Attack(world.entities[target].id))
+                    .unwrap();
+            }
+            for (source, target, x) in [(blue, red, blue_stop), (red, blue, 0.5)] {
+                assert_eq!(
+                    world.blitz_lane_contact_goal(source, target),
+                    LaneContact::Cell(Position { x, y: 4.5 })
+                );
+            }
+        }
     }
 
     #[test]

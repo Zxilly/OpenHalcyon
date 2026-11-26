@@ -557,6 +557,10 @@ impl Room<'_> {
                 ),
             )
             .expect("finite simulation entity");
+            if let Some(phase) = clock.opening_tank_phase {
+                hash.update(b"opening tank phase");
+                hash.update(phase.to_be_bytes());
+            }
             if let Some(start) = clock.lane_march_start {
                 hash.update(start.to_be_bytes());
             }
@@ -1392,7 +1396,13 @@ impl Room<'_> {
                 {
                     return Err("invalid target");
                 }
-                self.entities.combat_clock_mut(i).lane_march_start = None;
+                let tank = self.entities[i].type_id == EntityTemplate::TankMinion.as_raw();
+                let clock = self.entities.combat_clock_mut(i);
+                if let Some(born) = clock.lane_march_start.take()
+                    && tank
+                {
+                    clock.opening_tank_phase = Some(born % crate::maps::blitz::LANE_MOVEMENT_TICKS);
+                }
                 self.interrupt_recall_from_command(i);
             }
             Command::MoveTo(_) => {
@@ -1793,6 +1803,7 @@ impl Room<'_> {
             let route = LaneStep(Some((first_goal, None)));
             let tick = self.tick;
             self.entities.combat_clock_mut(idx).lane_march_start = Some(tick);
+
             let nav = self.entities.navigation_mut(idx);
             nav.lane_step = route;
             nav.walked = Some(crate::ecs::components::WalkStep {
@@ -2741,6 +2752,7 @@ impl Room<'_> {
                         let clock = self.entities.combat_clock_mut(i);
                         clock.winding = None;
                         clock.next_attack = next_attack;
+                        clock.opening_tank_phase = None;
                         if baron_windup.is_some() {
                             clock.baron_followup_target = Some(id);
                         }
