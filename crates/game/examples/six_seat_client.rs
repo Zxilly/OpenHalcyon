@@ -502,11 +502,21 @@ async fn main() {
     let mut plan = None;
     let mut output = None;
     let mut self_host = false;
+    let mut self_host_match_id = None;
     let mut resume_draft = false;
     let mut transport = None;
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--self-host") if !self_host => self_host = true,
+            Some("--self-host-match-id") if self_host_match_id.is_none() => {
+                self_host_match_id = Some(
+                    args.next()
+                        .as_deref()
+                        .and_then(|id| id.to_str())
+                        .and_then(|id| Uuid::parse_str(id).ok())
+                        .expect("--self-host-match-id expects a UUID"),
+                );
+            }
             Some("--resume-draft") if !resume_draft => resume_draft = true,
             Some("--transport") if transport.is_none() => {
                 transport = Some(match args.next().as_deref().and_then(|a| a.to_str()) {
@@ -525,7 +535,7 @@ async fn main() {
                 output = Some(PathBuf::from(args.next().expect("--output path")))
             }
             _ => panic!(
-                "usage: six_seat_client (--self-host | --match FILE) --plan FILE --output NEW_DIR"
+                "usage: six_seat_client (--self-host [--self-host-match-id UUID] | --match FILE) --plan FILE --output NEW_DIR"
             ),
         }
     }
@@ -533,6 +543,10 @@ async fn main() {
         self_host,
         descriptor.is_some(),
         "choose exactly one of --self-host or --match"
+    );
+    assert!(
+        self_host_match_id.is_none() || self_host,
+        "--self-host-match-id requires --self-host"
     );
     let transport = transport.unwrap_or(if self_host {
         Transport::OpenHalcyonDual
@@ -599,7 +613,7 @@ async fn main() {
         rooms
     });
     let matched: MatchDescriptor = if let Some(rooms) = &rooms {
-        let match_id = Uuid::new_v4();
+        let match_id = self_host_match_id.unwrap_or_else(Uuid::new_v4);
         let seats = std::array::from_fn(|_| SeatIdentity {
             player_id: Uuid::new_v4(),
         });
