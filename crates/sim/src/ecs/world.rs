@@ -564,12 +564,18 @@ impl Room<'_> {
             if let Some(start) = clock.lane_march_start {
                 hash.update(start.to_be_bytes());
             }
-            if let Some((tick, until, attacker)) =
-                clock.lane_assist.filter(|&(_, until, _)| self.tick < until)
-            {
-                hash.update(tick.to_be_bytes());
-                hash.update(until.to_be_bytes());
-                hash.update(attacker.to_be_bytes());
+            if let Some(aid) = clock.lane_assist.filter(|aid| self.tick < aid.until) {
+                hash.update(aid.requested.to_be_bytes());
+                hash.update(aid.until.to_be_bytes());
+                hash.update(aid.attacker.to_be_bytes());
+                hash.update(aid.victim.to_be_bytes());
+                if let Some(contact) = clock.interrupted_contact {
+                    hash.update(b"interrupted tank contact");
+                    hash.update(contact.peer.to_be_bytes());
+                    if let Some(tick) = contact.entered_reach {
+                        hash.update(tick.to_be_bytes());
+                    }
+                }
             }
             if let Some(target) = clock
                 .baron_followup_target
@@ -1856,6 +1862,7 @@ impl Room<'_> {
         mut diagnostics: Option<&mut crate::ai::BotDiagnostics>,
     ) {
         self.tick_hero_kits(events);
+        self.advance_blitz_tank_contacts();
         let n = self.entities.len();
         let steering_active = self.steering_active();
         if steering_active {

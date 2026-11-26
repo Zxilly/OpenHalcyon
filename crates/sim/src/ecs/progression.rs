@@ -601,8 +601,31 @@ impl Room<'_> {
                         && self.entities.position(minion).dist(attacker_pos)
                             <= actor.stats.sight() + attacker_radius
                     {
+                        let clock = self.entities.combat_clock(minion);
+                        if actor.type_id == halcyon_data::EntityTemplate::TankMinion.as_raw()
+                            && clock.lane_assist.is_none_or(|aid| tick >= aid.until)
+                        {
+                            let peer = self.entities.view(minion).attack_target().filter(|id| {
+                                tick <= clock.next_attack
+                                    && clock.winding.is_none()
+                                    && self.index(*id).is_some_and(|j| {
+                                        self.entities[j].type_id == actor.type_id
+                                            && self.entities.hp(j) > 0.
+                                    })
+                            });
+                            self.entities.combat_clock_mut(minion).interrupted_contact =
+                                peer.map(|peer| crate::ecs::components::InterruptedTankContact {
+                                    peer,
+                                    entered_reach: None,
+                                });
+                        }
                         self.entities.combat_clock_mut(minion).lane_assist =
-                            Some((tick, until, src));
+                            Some(crate::ecs::components::LaneAssist {
+                                requested: tick,
+                                until,
+                                attacker: src,
+                                victim: id,
+                            });
                         if self.choose_target(minion) == Some(src_idx) {
                             let _ = self.order(minion, crate::Command::Attack(src));
                         }

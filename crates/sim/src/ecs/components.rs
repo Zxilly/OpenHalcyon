@@ -91,6 +91,21 @@ impl PartialEq for LaneStep {
 
 impl Eq for LaneStep {}
 
+#[derive(Debug, Clone, Copy, Serialize)]
+pub(crate) struct LaneAssist {
+    pub(crate) requested: u64,
+    pub(crate) until: u64,
+    pub(crate) attacker: u32,
+    pub(crate) victim: u32,
+}
+
+/// Contact interrupted by the first allied hero damage report during recovery.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub(crate) struct InterruptedTankContact {
+    pub(crate) peer: u32,
+    pub(crate) entered_reach: Option<u64>,
+}
+
 /// Dense simulation-internal basic attack cadence and windup timer state.
 #[derive(Component, Debug, Clone, Copy, Default, Serialize)]
 pub(crate) struct ActorCombatClock {
@@ -101,8 +116,9 @@ pub(crate) struct ActorCombatClock {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) opening_tank_phase: Option<u64>,
     pub next_attack: u64,
-    /// Most recent allied hero damage witnessed by this lane minion (tick, expiry, attacker).
-    pub(crate) lane_assist: Option<(u64, u64, u32)>,
+    pub(crate) lane_assist: Option<LaneAssist>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) interrupted_contact: Option<InterruptedTankContact>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) lane_peer_challenger: Option<(u32, u32, u64)>,
     #[serde(skip_serializing_if = "Option::is_none")]

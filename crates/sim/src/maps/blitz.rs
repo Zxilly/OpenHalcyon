@@ -379,6 +379,68 @@ impl Room<'_> {
         goal.map_or(LaneContact::Unrestricted, LaneContact::Cell)
     }
 
+    pub(crate) fn advance_blitz_tank_contacts(&mut self) {
+        if !self.uses_standard_blitz_basic_attack_phases() {
+            return;
+        }
+        let tick = self.tick;
+        let mut resumed = Vec::new();
+        for i in 0..self.entities.len() {
+            let clock = self.entities.combat_clock(i);
+            let Some(mut contact) = clock.interrupted_contact else {
+                continue;
+            };
+            let Some(aid) = clock.lane_assist.filter(|aid| tick < aid.until) else {
+                self.entities.combat_clock_mut(i).interrupted_contact = None;
+                continue;
+            };
+            let Some(j) = self.index(contact.peer) else {
+                self.entities.combat_clock_mut(i).interrupted_contact = None;
+                continue;
+            };
+            let tank = self.entities.view(i);
+            let peer = self.entities.view(j);
+            if tank.hp() <= 0. || peer.hp() <= 0. || !self.visible_index(tank.team, j) {
+                self.entities.combat_clock_mut(i).interrupted_contact = None;
+                continue;
+            }
+            let (a, b) = (tank.position(), peer.position());
+            let separation = a.dist(b);
+            let reach =
+                tank.stats.range + crate::ecs::world::basic_attack_collision_radius(peer.entity());
+            if separation > reach {
+                continue;
+            }
+            if let (Some(from), Some(other_from)) =
+                (tank.walk_origin(tick - 1), peer.walk_origin(tick - 1))
+                && from.dist(other_from) > reach
+                && from.dist(b) > separation
+                && a.dist(other_from) > separation
+            {
+                contact.entered_reach = Some(tick);
+                self.entities.combat_clock_mut(i).interrupted_contact = Some(contact);
+            }
+            if contact
+                .entered_reach
+                .is_some_and(|at| tick - at < LANE_MOVEMENT_TICKS)
+                && let Some(other) = self.entities.combat_clock(j).lane_assist
+                && tick - aid.requested.min(other.requested) < LANE_MOVEMENT_TICKS
+                && aid.attacker == other.victim
+                && aid.victim == other.attacker
+            {
+                resumed.push((i, contact.peer));
+            }
+        }
+        // Resolve both sides from the same movement and assistance sample.
+        for (i, peer) in resumed {
+            if self.order(i, crate::Command::Attack(peer)).is_ok() {
+                let clock = self.entities.combat_clock_mut(i);
+                clock.interrupted_contact = None;
+                clock.lane_assist = None;
+            }
+        }
+    }
+
     fn blitz_tank_hero_contact(
         &self,
         source: usize,
@@ -1913,6 +1975,73 @@ mod tests {
             world.blitz_lane_contact_goal(mover, hero),
             LaneContact::Cell(goal)
         );
+    }
+
+    #[test]
+    fn opposing_assists_resume_a_recovering_tank_only_on_mutual_approach() {
+        use crate::ecs::components::{LaneStep, WalkStep};
+        use crate::{Command, ImpactEffect};
+
+        // Last reported movement into the trade in the original, +35 ms and
+        // -35 ms six-seat matches. The last red tank remained stationary.
+        for (red_pos, blue_pos, reverse, resumes) in [
+            ((1.27373, 4.82118), (-0.38686, 5.16058), false, true),
+            ((1.26189, 4.78566), (-0.38, 5.13), true, true),
+            ((1.5, 5.5), (-0.38686, 5.16058), false, false),
+        ] {
+            let mut world = blitz_world();
+            world.tick = 700;
+            let as_pos = |(x, y)| Position { x, y };
+            let blue_from = as_pos((-0.5, 5.5));
+            let red_from = as_pos((1.5, 5.5));
+            world.entities.set_position(0, as_pos((-3., 4.5)));
+            world.entities.set_position(1, as_pos((2., 4.5)));
+            let tank = world.blitz_state().unwrap().units.rows[2];
+            let blue = world.entities.len();
+            let red = blue + 1;
+            world.spawn_lane_minion(0, tank, blue_from, &mut Vec::new());
+            world.spawn_lane_minion(1, tank, red_from, &mut Vec::new());
+            for (i, peer) in [(red, blue), (blue, red)] {
+                let id = world.entities[peer].id;
+                world.entities.set_order(i, Command::Attack(id));
+                world.entities.combat_clock_mut(i).next_attack = world.tick + 2;
+            }
+            let impacts = if reverse {
+                [(1, 0), (0, 1)]
+            } else {
+                [(0, 1), (1, 0)]
+            };
+            for (source, victim) in impacts {
+                world.apply_damage(
+                    world.entities[source].id,
+                    world.entities[source].team,
+                    victim,
+                    1.,
+                    (DamageSchool::Weapon, ImpactEffect::Standard),
+                    &mut Vec::new(),
+                );
+            }
+            for (i, from, to) in [
+                (red, red_from, as_pos(red_pos)),
+                (blue, blue_from, as_pos(blue_pos)),
+            ] {
+                world.entities.set_position(i, to);
+                world.entities.navigation_mut(i).walked = Some(WalkStep {
+                    tick: world.tick - 1,
+                    origin: from,
+                    position: to,
+                    route: LaneStep::default(),
+                });
+            }
+            world.advance_blitz_tank_contacts();
+            for (i, peer, enemy_hero) in [(red, blue, 0), (blue, red, 1)] {
+                let target = if resumes { peer } else { enemy_hero };
+                assert_eq!(
+                    world.entities.order(i),
+                    Command::Attack(world.entities[target].id)
+                );
+            }
+        }
     }
 
     #[test]

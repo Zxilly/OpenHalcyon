@@ -38,8 +38,8 @@ impl Room<'_> {
             .entities
             .combat_clock(caster)
             .lane_assist
-            .filter(|&(_, until, _)| blitz_lane && self.tick < until)
-            .map(|(_, _, source)| source);
+            .filter(|aid| blitz_lane && self.tick < aid.until)
+            .map(|aid| aid.attacker);
         let mut candidate = None;
         let mut best = None;
         // The final stable actor ID in the rank resolves equal-distance targets.
@@ -493,7 +493,7 @@ mod tests {
                 matches!(event, crate::Event::Combat(crate::CombatEvent::Damage { source, target, .. }) if (*source,*target) == (attacker,own))
             }) {
                 assert_eq!(world.choose_target(mine), Some(1));
-                let expires = world.entities.combat_clock(mine).lane_assist.unwrap().1;
+                let expires = world.entities.combat_clock(mine).lane_assist.unwrap().until;
                 let second = world.entities[3].id;
                 world.entities.set_position(3, Position { x: 4., y: 4.5 });
                 world.step();
@@ -517,7 +517,7 @@ mod tests {
                     &mut Vec::new(),
                 );
                 assert_eq!(world.choose_target(mine), Some(3));
-                let expires = expires.max(world.entities.combat_clock(mine).lane_assist.unwrap().1);
+                let expires = expires.max(world.entities.combat_clock(mine).lane_assist.unwrap().until);
                 // Keep actors fixed while advancing the assistance clock so
                 // normal lane movement cannot replace the reference peer.
                 world.tick = expires;
