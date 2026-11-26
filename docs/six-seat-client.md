@@ -66,3 +66,16 @@ frames witnessing each death. A missing HP update can leave that viewer's
 projection incomplete. Tracked projectile slots resolve against the actor
 declarations on the same stream. Health impacts contain no projectile ID, so
 overlapping shots can make individual attribution ambiguous.
+
+Use `compare_six_seat_lane.py` to align Standard Blitz lane minions by wave,
+team, and order of birth. The report keeps target commitments, damage, and
+confirmed deaths as distinct packet evidence.
+
+```powershell
+python scripts/compare_six_seat_lane.py --plan scripts/fixtures/six_seat_blitz_plan.json --output lane-timelines.json public local
+```
+
+For a controlled input variant, pass `--capture-plan CAPTURE_PATH=PLAN_FILE`
+alongside the variant capture directory. Each receipt must match its supplied
+plan hash. Target choices and projectile slots are tracked on each observer's
+own stream, so a missing frame leaves an evidence gap.

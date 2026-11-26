@@ -1,0 +1,50 @@
+from collections import defaultdict
+import struct
+import unittest
+
+from audit_six_seat_observers import Frame, Opcode
+from compare_six_seat_lane import lane_identity, merge_witnesses, scan_views
+
+
+class LaneTimelineTests(unittest.TestCase):
+    def test_incomplete_births_cannot_shift_later_comparison_roles(self):
+        births = defaultdict(dict)
+        for offset, templates in ((0, (289, 289, 288, 287)), (23000, (289, 288, 287)),
+                                  (46000, (289, 289, 288, 287))):
+            for ordinal, template in enumerate(templates):
+                births[1][100 + offset + ordinal] = {"at_ms": offset + ordinal * 1000,
+                                                       "template": template}
+        roles, incomplete = lane_identity(births)
+        self.assertEqual([r["role"] for r in roles.values()],
+                         ["w1/t1/b1", "w1/t1/b2", "w1/t1/b3", "w1/t1/b4"])
+        self.assertEqual(incomplete[0]["observed_wave"], 2)
+
+    def test_same_observer_repeats_are_not_collapsed(self):
+        sig = ("impact", 1, 2, -10)
+        rows = [(sig, {"at_ms": t, "observer": o}) for t, o in ((10, 0), (11, 1), (21, 0))]
+        self.assertEqual([len(group) for _, group in merge_witnesses(rows)], [2, 1])
+
+    def test_impact_without_release_is_not_a_target_choice_and_death_is_distinct(self):
+        frames = []
+        for sequence, template in enumerate((289, 289, 288, 287)):
+            body = bytearray(122)
+            struct.pack_into(">IIIfff", body, 0, template, 0xEB39CE55, 100 + sequence,
+                             -71.28, 0.0, 12.93)
+            body[116], body[117], body[119], body[121] = sequence, 1, 4, 1
+            frames.append(Frame(sequence, 0x03F2, bytes(body), 1000 * sequence))
+        impact = struct.pack(">IIfHBB", 1500, 100, -12, 5, 4, 0)
+        death = struct.pack(">II", 100, 1500)
+        frames.extend([
+            Frame(4, Opcode.HEALTH_IMPACT, impact, 4000),
+            Frame(5, 0x040B, struct.pack(">I", 100), 5000),
+            Frame(6, 0x0430, death, 6000),
+        ])
+        result = scan_views({0: frames}, 0, {1500: "Gwen"})
+        self.assertEqual(result["minions"][0]["target_commitments"], [])
+        self.assertEqual(result["minions"][0]["damage_by_target"]["hero/Gwen"]["damage"], 12)
+        self.assertEqual(result["minions"][0]["deaths"][0]["at_ms"], 6000)
+        self.assertEqual(result["minions"][0]["other_life_frames"][0]["kind"], "destroy")
+
+
+if __name__ == "__main__":
+    unittest.main()
