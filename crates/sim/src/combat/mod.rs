@@ -2081,6 +2081,8 @@ impl SpellEffect {
         }
     }
 }
+const NPC_FLIGHT_DISTANCE_BAND: f32 = 2.;
+
 /// Median launch-to-impact delays by two-unit separation band, quantized to
 /// 20 Hz. The sparse outer bands reuse the last populated band.
 fn npc_flight_ticks(template: u16, victim: u16, distance: f32) -> u64 {
@@ -2127,7 +2129,7 @@ fn npc_flight_ticks(template: u16, victim: u16, distance: f32) -> u64 {
             unreachable!("only measured NPC ranged templates schedule a windup")
         }
     };
-    bins[((distance / 2.) as usize).min(bins.len() - 1)]
+    bins[((distance / NPC_FLIGHT_DISTANCE_BAND) as usize).min(bins.len() - 1)]
 }
 
 pub(crate) fn line_distance(p: Position, a: Position, b: Position) -> f32 {
@@ -2443,10 +2445,12 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
             self.due = world.tick + ticks;
             if source_template == EntityTemplate::LeadMinion.as_raw()
                 && world.uses_standard_blitz_basic_attack_phases()
-                && distance > f32::EPSILON
+                && distance >= NPC_FLIGHT_DISTANCE_BAND
             {
                 // Keep the measured stationary flight time while following a
-                // target that changes position after the muzzle event.
+                // target that changes position after the muzzle event. The
+                // unwitnessed point-blank band keeps its existing delay so
+                // a near-zero launch distance cannot create a nearly idle shot.
                 self.area = Area::LeadProjectile {
                     target,
                     position,
@@ -2786,6 +2790,8 @@ mod tests {
     fn standard_blitz_lead_projectile_follows_retreat_without_a_second_launch() {
         for (distance, target_step, kill_target, expected_hit) in [
             (0., 0., false, Some(8)),
+            (0.001, 0.15, false, Some(8)),
+            (2., 0., false, Some(12)),
             (4., 0., false, Some(16)),
             (4.61, 0., false, Some(16)),
             (4.61, 0.15, false, Some(21)),
