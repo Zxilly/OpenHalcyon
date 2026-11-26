@@ -19,11 +19,12 @@ use crate::replication::{Batch, messages, slots::point_move};
 use crate::{Opcode, Room, RoomPhase};
 use halcyon_data::EntityTemplate;
 use halcyon_protocol::{
-    BuffApplication, BuffPrefix, EntitySpawnBody, EntityStatMask, Message, ce::KnownQueue,
+    AttributeChange, BuffApplication, BuffPrefix, EntitySpawnBody, EntityStatMask, Message,
+    ce::KnownQueue,
 };
 use halcyon_sim::{
     ActorView, Kind, World,
-    maps::blitz::{BlitzVariant, blitz_lane_spawn_position},
+    maps::blitz::{BlitzVariant, blitz_lane_move_bonus, blitz_lane_spawn_position},
 };
 
 /// Opens a Pure PvP scene over the authenticated control stream, using its regular
@@ -252,6 +253,35 @@ pub(crate) fn recordable_blitz_lane_spawn(body: &EntitySpawnBody) -> bool {
         }
         _ => false,
     }
+}
+
+const MOVEMENT_SPEED_ATTRIBUTE: u8 = 18;
+const FLAT_ATTRIBUTE_LAYER: u8 = 1;
+
+/// The native speed bonus is sent immediately after a pristine birth. Full
+/// state declarations already include effective speed and must not add it again.
+pub(crate) fn append_spawn_with_lane_bonus(out: &mut Batch, message: Message) {
+    let movement_bonus = if message.is(Opcode::EntitySpawn)
+        && let Ok(body) = EntitySpawnBody::read_body(&message.body)
+        && body.flag117 == 1
+        && recordable_blitz_lane_spawn(&body)
+    {
+        Some(
+            AttributeChange {
+                actor: body.actor,
+                source: u32::MAX,
+                index: MOVEMENT_SPEED_ATTRIBUTE,
+                layer: FLAT_ATTRIBUTE_LAYER,
+                set_mode: 0,
+                value: blitz_lane_move_bonus(body.level),
+            }
+            .message(),
+        )
+    } else {
+        None
+    };
+    out.push(message);
+    out.extend(movement_bonus);
 }
 
 /// Emits numeric state for visibility/rejoin snapshots; a pristine Standard
@@ -530,6 +560,15 @@ mod tests {
                 let anchor = blitz_lane_spawn_position(team);
                 assert_eq!(birth.position, [anchor.x, 0., anchor.y]);
                 assert!(recordable_blitz_lane_spawn(&birth));
+                let mut declarations = Vec::new();
+                append_spawn_with_lane_bonus(&mut declarations, frame);
+                assert_eq!(declarations.len(), 2);
+                let speed = AttributeChange::read(&declarations[1]).unwrap();
+                assert_eq!(
+                    (speed.actor, speed.index, speed.layer, speed.set_mode),
+                    (birth.actor, 18, 1, 0)
+                );
+                assert!((speed.value - f32::from(level) / 10.).abs() < 0.0001);
                 let mut wrong_lane = birth;
                 wrong_lane.lane_index = 4;
                 assert!(!recordable_blitz_lane_spawn(&wrong_lane));
@@ -537,7 +576,11 @@ mod tests {
                 let hp = minion.hp() - 10.;
                 world.entities.set_hp(idx, hp);
                 let snapshot = entity_spawn(&world, 52, world.entities.view(idx), false).unwrap();
-                let snapshot = EntitySpawnBody::read_body(&snapshot.body).unwrap();
+                let mut declarations = Vec::new();
+                append_spawn_with_lane_bonus(&mut declarations, snapshot);
+                assert_eq!(declarations.len(), 1);
+                let snapshot = EntitySpawnBody::read_body(&declarations[0].body).unwrap();
+                assert!((snapshot.move_speed() - (3.2 + f32::from(level) / 10.)).abs() < 0.0001);
                 assert_eq!((snapshot.flag117, snapshot.lane_index), (0, team));
                 assert_eq!(snapshot.word84, f32::from(level));
                 assert_eq!(snapshot.hp, hp);

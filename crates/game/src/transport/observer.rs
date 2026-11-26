@@ -690,7 +690,7 @@ impl Room {
                         if let Some(declaration) =
                             fold_blitz::allocate_declaration(self, index, false, true)
                         {
-                            out.push(declaration);
+                            fold_blitz::append_spawn_with_lane_bonus(&mut out, declaration);
                         }
                         continue;
                     }

@@ -43,6 +43,12 @@ pub fn blitz_lane_spawn_position(team: u8) -> Position {
     }
 }
 
+/// Each Standard Blitz lane birth applies this bonus above the unit's native base speed.
+pub fn blitz_lane_move_bonus(level: u8) -> f32 {
+    // Stock 041C stat[18] layer 1 adds +0.4/+0.5/+0.6 on level 4/5/6 births.
+    f32::from(level) / 10.
+}
+
 /// Raw lane-minion damage against another lane minion in Standard Blitz.
 pub fn blitz_lane_peer_weapon(template: EntityTemplate, level: u8) -> Option<f32> {
     let growth = f32::from(level.saturating_sub(1));

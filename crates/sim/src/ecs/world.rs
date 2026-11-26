@@ -1633,10 +1633,10 @@ impl Room<'_> {
         let id = self.spawn_with_stats(team, Kind::Minion, stats, position, false);
         let idx = self.entities.len() - 1;
         let level_step = 120 * TICK_HZ;
-        let level = if self
+        let standard_blitz = self
             .blitz_state()
-            .is_some_and(|blitz| blitz.variant == crate::maps::blitz::BlitzVariant::Standard)
-        {
+            .is_some_and(|blitz| blitz.variant == crate::maps::blitz::BlitzVariant::Standard);
+        let level = if standard_blitz {
             // Stock Standard lane births start at level four. Independent
             // recordings reach level five on the first wave at 120 seconds.
             4 + self.state.tick / level_step
@@ -1652,6 +1652,9 @@ impl Room<'_> {
         self.entities.set_vitals(idx, vitals);
         self.entities.set_level(idx, level);
         self.entities[idx].stats.weapon += growth.weapon * extra;
+        if standard_blitz {
+            self.entities[idx].stats.speed += crate::maps::blitz::blitz_lane_move_bonus(level);
+        }
         events.push(LifecycleEvent::Spawn { id }.into());
     }
     pub(crate) fn spawn_tick_waves(&mut self, events: &mut Vec<Event>) {
@@ -2931,6 +2934,36 @@ mod tests {
                 "{second}/{source_row}/{target_row}: {dealt}"
             );
         }
+    }
+
+    #[test]
+    fn standard_blitz_first_wave_marches_at_level_four_pace() {
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(3, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.use_blitz().unwrap();
+        world.install_map_data(data).unwrap();
+        for _ in 0..13 * TICK_HZ {
+            world.step();
+        }
+        let i = world
+            .entities
+            .iter()
+            .position(|entity| entity.kind == Kind::Minion && entity.team == 0)
+            .unwrap();
+        assert_eq!(world.entities.level(i), 4);
+        assert!((world.entities[i].stats.speed - 3.6).abs() < 0.0001);
+        let from = world.entities.position(i);
+        for _ in 0..7 * TICK_HZ {
+            world.step();
+        }
+        let position = world.entities.position(i);
+        assert!(position.x > from.x);
+        assert!(
+            (3.55..=3.61).contains(&(from.dist(position) / 7.)),
+            "{from:?} to {position:?}"
+        );
     }
 
     #[test]

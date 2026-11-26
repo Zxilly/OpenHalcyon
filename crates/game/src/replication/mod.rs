@@ -529,7 +529,7 @@ impl Room {
                 let e = self.world.entities.view(idx);
                 if missing == declaration_seats.len() {
                     newly_declared.insert(id);
-                    out.push(message);
+                    fold_blitz::append_spawn_with_lane_bonus(&mut out, message);
                     messages::append_hero_snapshot(&mut out, &self.world, e);
                     fold_blitz::append_blitz_score_snapshot(&mut out, e);
                 } else {
@@ -545,7 +545,7 @@ impl Room {
                         ));
                     for (seat, decls) in &mut per_seat_decls {
                         if !self.scene_views[*seat].knows(id) {
-                            decls.push(message.clone());
+                            fold_blitz::append_spawn_with_lane_bonus(decls, message.clone());
                             messages::append_hero_snapshot(decls, &self.world, e);
                             fold_blitz::append_blitz_score_snapshot(decls, e);
                             let viewer = team as u8;
@@ -578,7 +578,7 @@ impl Room {
                         continue;
                     };
                     newly_declared.insert(id);
-                    out.push(message);
+                    fold_blitz::append_spawn_with_lane_bonus(&mut out, message);
                     messages::append_hero_snapshot(
                         &mut out,
                         &self.world,
