@@ -664,8 +664,13 @@ fn combat_event(
             // Standard Blitz CE encodes Gwen's ordinary and Boomstick basic
             // projectiles as class 0 even though they deal weapon damage.
             const BLITZ_GWEN_BASIC_IMPACT_CLASS: u8 = 0;
+            // Stock Achilles Shot displays class 1 while the authoritative
+            // hit still uses crystal mitigation and damage accounting.
+            const ACHILLES_SHOT_IMPACT_CLASS: u8 = 1;
             let class =
-                if presentation.is_some_and(|damage| {
+                if effect == halcyon_sim::ImpactEffect::RingoAchillesShot {
+                    ACHILLES_SHOT_IMPACT_CLASS
+                } else if presentation.is_some_and(|damage| {
                     damage.school == DamageSchool::Weapon
                         && damage.basic_projectile_release_tick.is_some()
                 }) && world.blitz_state().is_some_and(|blitz| {
