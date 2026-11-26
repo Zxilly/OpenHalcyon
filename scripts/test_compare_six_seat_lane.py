@@ -3,10 +3,23 @@ import struct
 import unittest
 
 from audit_six_seat_observers import Frame, Opcode
-from compare_six_seat_lane import lane_identity, merge_witnesses, release_reveal_instance, scan_views
+from compare_six_seat_lane import hero_hit_differences, lane_identity, merge_witnesses, release_reveal_instance, scan_views
 
 
 class LaneTimelineTests(unittest.TestCase):
+    def test_equal_damage_from_a_later_wave_still_differs_on_the_receiving_seat(self):
+        def hit(source, times):
+            return {"kind": "impact", "source": source, "target": "hero/Ringo", "payload": [-14.34],
+                    "witnesses": [{"observer": seat, "sequence": 8, "at_ms": ms}
+                                  for seat, ms in enumerate(times)]}
+
+        expected = {"events": [hit("w1/t2/b2", [50122, 50123])]}
+        actual = {"events": [hit("w2/t2/b1", [50000, 50123])]}
+        differences = hero_hit_differences(expected, actual, 50122)
+        self.assertEqual([(row["observer"], row["source"], row["damage_delta"]) for row in differences],
+                         [(0, "w1/t2/b2", -14.34), (0, "w2/t2/b1", 14.34)])
+        self.assertEqual(hero_hit_differences(expected, expected, 50122), [])
+
     def test_incomplete_births_cannot_shift_later_comparison_roles(self):
         births = defaultdict(dict)
         for offset, templates in ((0, (289, 289, 288, 287)), (23000, (289, 288, 287)),

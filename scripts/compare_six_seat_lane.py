@@ -273,13 +273,47 @@ def read_capture(root, plan, plan_hash):
             **scan_views(streams, receipt["action_origin_capture_ms"], roles)}
 
 
+def hero_hit_differences(reference, candidate, cutoff_ms):
+    """Compare the hits each seat actually received, preserving lane identity."""
+    def ledger(capture):
+        hits = defaultdict(list)
+        for event in capture["events"]:
+            if event["kind"] != "impact" or not event["target"].startswith("hero/"):
+                continue
+            amount = -event["payload"][0]
+            if amount <= 0:
+                continue
+            for witness in event["witnesses"]:
+                if witness["at_ms"] <= cutoff_ms:
+                    key = witness["observer"], event["source"], event["target"]
+                    hits[key].append((witness["sequence"], witness["at_ms"], amount))
+        return hits
+
+    expected, observed = ledger(reference), ledger(candidate)
+    differences = []
+    for key in sorted(expected.keys() | observed.keys()):
+        before, after = sorted(expected[key]), sorted(observed[key])
+        if [row[2] for row in before] == [row[2] for row in after]:
+            continue
+        seat, source, target = key
+        differences.append({"observer": seat, "source": source, "target": target,
+                            "reference_hits": [(ms, amount) for _, ms, amount in before],
+                            "candidate_hits": [(ms, amount) for _, ms, amount in after],
+                            "damage_delta": sum(row[2] for row in after) - sum(row[2] for row in before)})
+    return differences
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--plan", type=Path, required=True)
     parser.add_argument("--capture-plan", action="append", default=[], metavar="CAPTURE_PATH=PLAN_FILE")
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--hero-hit-cutoff-ms", type=int,
+                        help="compare per-seat lane damage to heroes through this action-relative time, inclusive")
     parser.add_argument("captures", type=Path, nargs="+")
     args = parser.parse_args()
+    if args.hero_hit_cutoff_ms is not None and (args.hero_hit_cutoff_ms < 0 or len(args.captures) < 2):
+        parser.error("--hero-hit-cutoff-ms requires a nonnegative cutoff and at least two captures")
     overrides = {}
     for value in args.capture_plan:
         name, separator, path = value.partition("=")
@@ -300,6 +334,13 @@ def main():
         "pairing": "An impact does not carry a projectile ID. Candidate shots use witnessed actor pair and time.",
         "captures": captures,
     }
+    if args.hero_hit_cutoff_ms is not None:
+        result["hero_hit_comparison"] = {
+            "cutoff_ms": args.hero_hit_cutoff_ms, "reference": captures[0]["path"],
+            "candidates": [{"path": candidate["path"],
+                            "differences": hero_hit_differences(captures[0], candidate, args.hero_hit_cutoff_ms)}
+                           for candidate in captures[1:]],
+        }
     with args.output.open("x", encoding="utf-8") as stream:
         json.dump(result, stream, indent=2, allow_nan=False)
         stream.write("\n")
