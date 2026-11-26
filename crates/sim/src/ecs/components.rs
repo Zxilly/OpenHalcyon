@@ -50,6 +50,8 @@ pub(crate) struct ActorNavigation {
     pub path: crate::nav::grid::Path,
     pub solo_route_index: u8,
     pub lane_step: LaneStep,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lane_turn: Option<Position>,
     pub solo_side: i8,
     #[serde(skip)]
     pub walked: Option<WalkStep>,

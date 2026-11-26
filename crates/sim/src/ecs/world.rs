@@ -582,6 +582,10 @@ impl Room<'_> {
             if nav.solo_side != 0 {
                 hash.update(nav.solo_side.to_be_bytes());
             }
+            if let Some(turn) = nav.lane_turn {
+                hash.update(turn.x.to_bits().to_be_bytes());
+                hash.update(turn.y.to_bits().to_be_bytes());
+            }
             if nav.solo_route_index != 0 {
                 hash.update([nav.solo_route_index]);
             }
@@ -1615,6 +1619,21 @@ impl Room<'_> {
                 state.layout.walkable(pt)
             }
         };
+        let lane_march = e.kind == Kind::Minion
+            && e_order == Command::MoveTo(p)
+            && state
+                .blitz
+                .as_ref()
+                .is_some_and(|mode| mode.variant == crate::maps::blitz::BlitzVariant::Standard)
+            && crate::maps::blitz::is_standard_lane_waypoint(e.team, p);
+        let direct = if lane_march && waypoint == p {
+            crate::maps::blitz::advance_lane_march(e.team, &mut nav, old_pos, waypoint, step_dist)
+        } else {
+            if nav.lane_turn.is_some() {
+                nav.lane_turn = None;
+            }
+            old_pos.advance(waypoint, step_dist)
+        };
         let pos = if contact
             && !lead_peer_approach
             && waypoint == p
@@ -1624,21 +1643,16 @@ impl Room<'_> {
             p
         } else if (contact
             || (manual_hero_chase && waypoint == p)
-            || (e.kind == Kind::Minion
-                && matches!(e_order, Command::MoveTo(goal) if goal == p)
-                && state.blitz.as_ref().is_some_and(|mode| {
-                    mode.variant == crate::maps::blitz::BlitzVariant::Standard
-                })
-                && crate::maps::blitz::is_standard_lane_waypoint(e.team, p))
+            || lane_march
             || (exact_player_destination
                 && e.kind == Kind::Hero
                 && waypoint == p
                 && state.blitz.as_ref().is_some_and(|mode| {
                     mode.variant == crate::maps::blitz::BlitzVariant::Standard
                 })))
-            && ground_ok(old_pos.advance(waypoint, step_dist))
+            && ground_ok(direct)
         {
-            old_pos.advance(waypoint, step_dist)
+            direct
         } else if steering_active {
             let candidate = steering.steer(
                 crate::nav::steering::SteerRequest {

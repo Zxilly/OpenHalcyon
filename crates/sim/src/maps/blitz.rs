@@ -68,6 +68,65 @@ pub(crate) fn is_standard_lane_waypoint(team: u8, goal: Position) -> bool {
     STANDARD_LANE_APPROACH.contains(&(x, goal.y))
 }
 
+/// The native march steers via A001_nav corners on two of the announced
+/// legs. At the observed entry positions the first heading covers five whole
+/// units on blue and three on red before turning to the advertised waypoint.
+pub(crate) fn advance_lane_march(
+    team: u8,
+    nav: &mut crate::ecs::components::ActorNavigation,
+    from: Position,
+    goal: Position,
+    distance: f32,
+) -> Position {
+    let (leg, corner, sign) = if team == 0 {
+        (
+            1,
+            Position {
+                x: -62.097_763,
+                y: 8.913_406,
+            },
+            1.,
+        )
+    } else {
+        (
+            3,
+            Position {
+                x: 48.902_237,
+                y: 5.913_406,
+            },
+            -1.,
+        )
+    };
+    if (sign * goal.x, goal.y) != STANDARD_LANE_APPROACH[leg] {
+        nav.lane_turn = None;
+        return from.advance(goal, distance);
+    }
+    if nav
+        .walked
+        .and_then(|step| step.route.0)
+        .is_some_and(|(previous, followed)| {
+            followed.is_none() && (sign * previous.x, previous.y) == STANDARD_LANE_APPROACH[leg - 1]
+        })
+        && sign * (corner.x - from.x) > 0.
+    {
+        let corner_distance = from.dist(corner);
+        let scale = corner_distance.ceil() / corner_distance;
+        nav.lane_turn = Some(Position {
+            x: from.x + (corner.x - from.x) * scale,
+            y: from.y + (corner.y - from.y) * scale,
+        });
+    }
+    if let Some(turn) = nav.lane_turn {
+        let remaining = from.dist(turn);
+        if remaining > distance {
+            return from.advance(turn, distance);
+        }
+        nav.lane_turn = None;
+        return turn.advance(goal, distance - remaining);
+    }
+    from.advance(goal, distance)
+}
+
 /// Standard Blitz's mirrored approach, witnessed in six-seat MoveTo frames.
 /// The movement coordinates stay continuous. After the witnessed segment,
 /// use the existing lane corridor to reach the opposing base.
@@ -1583,6 +1642,98 @@ mod tests {
         }
         assert_eq!(turns.len(), 2);
         assert_eq!(turns[0].1, turns[1].1);
+    }
+
+    #[test]
+    fn second_lane_leg_tracks_native_poses_and_keeps_the_announced_destination() {
+        let mut world = blitz_world();
+        world
+            .install_map_data(halcyon_data::GameData::builtin())
+            .unwrap();
+        world.tick = BLITZ_WAVE_START - 1;
+        world.step();
+        let pair: Vec<_> = world
+            .entities
+            .iter_views()
+            .enumerate()
+            .filter(|(_, actor)| actor.kind == Kind::Minion)
+            .map(|(i, actor)| (i, actor.team as usize))
+            .collect();
+        assert_eq!(pair.len(), 2);
+        // Start both units at the paired 042E origins of the second leg.
+        // Compare where each outgoing bearing crosses |x|=60, before either
+        // can hand off the next waypoint on a different simulation tick.
+        for &(i, team) in &pair {
+            world.entities.set_position(
+                i,
+                Position {
+                    x: if team == 0 { -65.713 } else { 65.713 },
+                    y: 11.1314,
+                },
+            );
+        }
+        let observed = [(-58.8944_f32, 7.6382_f32), (58.7677, 7.7987)];
+        let mut measured = [false; 2];
+        for _ in 0..5 * TICK_HZ {
+            world.step();
+            for &(i, team) in &pair {
+                let actor = world.entities.view(i);
+                let Some(from) = actor.walk_origin(world.tick) else {
+                    continue;
+                };
+                let pos = actor.position();
+                let (last_x, last_z) = observed[team];
+                let direction = last_x.signum();
+                let x = direction * 60.;
+                let z = last_z + (x - last_x) * (7.08 - last_z) / (direction * 57.27 - last_x);
+                if from.x.abs() > x.abs() && pos.x.abs() <= x.abs() {
+                    let actual = from.y + (pos.y - from.y) * (x - from.x) / (pos.x - from.x);
+                    assert!((actual - z).abs() < 0.001, "team {team}: {actual}");
+                    measured[team] = true;
+                }
+                if from.x.abs() < 65. && pos.x.abs() > 60. {
+                    let (destination, following) = actor.lane_step().unwrap();
+                    assert!(following.is_none());
+                    assert_eq!((destination.x.abs(), destination.y), (57.27, 7.08));
+                }
+            }
+        }
+        assert_eq!(measured, [true, true]);
+    }
+
+    #[test]
+    fn red_fourth_leg_spends_the_same_distance_as_its_straight_blue_peer() {
+        use crate::ecs::components::{ActorNavigation, LaneStep, WalkStep};
+        let start = Position {
+            x: 51.1701,
+            y: 6.3507,
+        };
+        let goal = Position { x: 41.85, y: 5.04 };
+        let mut nav = ActorNavigation {
+            walked: Some(WalkStep {
+                tick: 0,
+                route: LaneStep(Some((Position { x: 49.54, y: 6.04 }, None))),
+                origin: start,
+                position: start,
+            }),
+            ..Default::default()
+        };
+        let distance = Position {
+            x: -51.2705,
+            y: 6.3357,
+        }
+        .dist(Position {
+            x: -43.6174,
+            y: 5.2831,
+        });
+        let end = advance_lane_march(1, &mut nav, start, goal, distance);
+        assert!(
+            end.dist(Position {
+                x: 43.531,
+                y: 5.2359
+            }) < 0.001
+        );
+        assert!(nav.lane_turn.is_none());
     }
 
     #[test]
