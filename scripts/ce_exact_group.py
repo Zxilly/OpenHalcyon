@@ -273,7 +273,10 @@ def run(bootstrap, mode, receipt, session_file=None, measure_sites=False, exit_p
             if reuse:
                 states = batch(Seat.update)
                 phases = [state.get("state") for state in states]
-                receipt["cached_initial_states"] = [seat.receipt["state"] for seat in seats]
+                receipt["cached_initial_states"] = [seat.receipt.get("state") for seat in seats]
+                if not all(states):
+                    receipt["status"] = "cached-sessions-update-failed"
+                    return
                 if exit_post_match and all(phase in ("menus", "post_match") for phase in phases):
                     completed = [seat for seat, phase in zip(seats, phases, strict=True)
                                  if phase == "post_match"]

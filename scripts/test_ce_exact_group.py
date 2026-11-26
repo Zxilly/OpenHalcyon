@@ -1,8 +1,12 @@
 import os
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 from uuid import UUID
 
-from ce_exact_group import acceptance_coverage, accepted_seat_counts, exact_offer, protect_session
+from ce_exact_group import acceptance_coverage, accepted_seat_counts, exact_offer, protect_session, run
 
 
 class ExactOfferTests(unittest.TestCase):
@@ -38,6 +42,25 @@ class ExactOfferTests(unittest.TestCase):
     def test_expired_and_wrong_match(self):
         self.offers[0]["ttl"] = 0
         self.assertIsNone(exact_offer(self.offers, self.players))
+
+    def test_rejected_cached_update_reports_failure_without_queueing(self):
+        with TemporaryDirectory() as folder:
+            cache = Path(folder) / "cohort"
+            cache.write_text(json.dumps([
+                {"origin": "https://example.test", "token": "test-token",
+                 "player": player, "handle": f"4000_qa{index}"}
+                for index, player in enumerate(sorted(self.players))
+            ]))
+            receipt = {}
+            with (patch("ce_exact_group.open_bootstrap", return_value=(None, None, 200)),
+                  patch("ce_exact_group.protect_session", side_effect=lambda data, **_: data),
+                  patch("ce_exact_group.save_sessions"),
+                  patch("ce_exact_group.Seat.update", return_value={}),
+                  patch("ce_exact_group.Seat.join") as join):
+                run("unused", "blitz_pvp_pure", receipt, session_file=cache)
+            self.assertEqual(receipt["status"], "cached-sessions-update-failed")
+            self.assertEqual(receipt["cached_initial_states"], [None] * 6)
+            join.assert_not_called()
         self.offers[0]["ttl"] = 50
         self.offers[0]["matchId"] = str(UUID(int=11))
         self.assertIsNone(exact_offer(self.offers, self.players))
