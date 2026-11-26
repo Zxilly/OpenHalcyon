@@ -42,7 +42,7 @@ BLUE_SCORE, RED_SCORE = 0x7C9DDF52, 0xE674F03D
 UNUSED_STATS_ACTOR = 0xFFFFFFFF
 POSITION_TOLERANCE = 0.05
 BASIC_SELECTORS = {
-    "Ringo": (8, 9, 10), "Gwen": (8, 9, 10), "Alpha": (9, 10, 11),
+    "Ringo": (8, 9, 10), "Gwen": (0, 8, 9, 10), "Alpha": (9, 10, 11),
     "Kestrel": (7, 8, 9), "Catherine": (9, 10, 11), "Baron": (8, 9, 10),
 }
 CRYSTAL_IMPACT = 0
@@ -380,7 +380,11 @@ def inspect_seat(seat, frames, inputs, expected_roster, winning_wire_team, *, fi
                     if row["capture_ms"] is not None and play["capture_ms"] is not None
                     else abs(row["sequence"] - play["sequence"]) <= CAST_IMPACT_NEIGHBORHOOD for play in released)]
             else:
-                hits = [row for row in same_pair if (row["presentation"] == 5 if stock else row["type"] == WEAPON_IMPACT)
+                local_gwen = source_plan["hero"] == "Gwen"
+                hits = [row for row in same_pair if (
+                            row["presentation"] == 5 if stock else
+                            row["type"] == WEAPON_IMPACT or (
+                                local_gwen and row["presentation"] == 5 and row["type"] == 0))
                         and released and row["sequence"] > released[0]["sequence"]]
             action_reports.append({"kind": kind, "source": source, "target": target,
                                    "playback_sequences": [row["sequence"] for row in released],

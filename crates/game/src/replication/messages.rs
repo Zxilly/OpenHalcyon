@@ -2,7 +2,7 @@
 
 use super::hero_progress;
 use crate::Pick;
-use halcyon_data::BotDifficulty;
+use halcyon_data::{BotDifficulty, EntityTemplate};
 use halcyon_protocol::{
     ActorResource, ActorRespawnBody, ConsumeItemBody, DraftCatalogEntryBody,
     DraftModeAnnouncementBody, DraftRosterBody, DraftSlotBody, EntitySpawnBody, FixedAscii,
@@ -589,7 +589,11 @@ pub(crate) fn modifier(actor: u32, stat: halcyon_sim::NativeItemStat, value: f32
 
 /// Both references must be known to the recipient. For a lethal tick the victim
 /// may already have left the post-step visibility set.
-fn combat_event(event: &halcyon_sim::Event, visible: impl Fn(u32) -> bool) -> Option<Message> {
+fn combat_event(
+    world: &World,
+    event: &halcyon_sim::Event,
+    visible: impl Fn(u32) -> bool,
+) -> Option<Message> {
     use halcyon_sim::Event;
     if let Event::Progression(ProgressionEvent::Level { id, .. }) = *event {
         if !visible(id) {
@@ -627,7 +631,7 @@ fn combat_event(event: &halcyon_sim::Event, visible: impl Fn(u32) -> bool) -> Op
         return None;
     }
     let target = u32::from(wire_id(target));
-    let source = u32::from(wire_id(source));
+    let source_wire = u32::from(wire_id(source));
     const STANDARD_PRESENTATION: u16 = 5;
     const KNOCKBACK_PRESENTATION: u16 = 74;
     Some(match *event {
@@ -654,24 +658,40 @@ fn combat_event(event: &halcyon_sim::Event, visible: impl Fn(u32) -> bool) -> Op
                 },
                 health_impact_type,
             );
+            // Standard Blitz CE encodes Gwen's ordinary and Boomstick basic
+            // projectiles as class 0 even though they deal weapon damage.
+            const BLITZ_GWEN_BASIC_IMPACT_CLASS: u8 = 0;
+            let class =
+                if presentation.is_some_and(|damage| {
+                    damage.school == DamageSchool::Weapon
+                        && damage.basic_projectile_release_tick.is_some()
+                }) && world.blitz_state().is_some_and(|blitz| {
+                    blitz.variant == halcyon_sim::maps::blitz::BlitzVariant::Standard
+                }) && world.entities.gameplay_index(source).is_some_and(|index| {
+                    world.entities[index].type_id == EntityTemplate::Gwen.as_raw()
+                }) {
+                    BLITZ_GWEN_BASIC_IMPACT_CLASS
+                } else {
+                    damage_type.raw()
+                };
             Message::health_impact(
                 target,
-                source,
+                source_wire,
                 -(amount + presentation.map_or(0.0, |damage| damage.absorbed)),
                 presentation_word,
-                damage_type.raw(),
+                class,
                 u8::from(presentation.is_some_and(|damage| damage.critical)),
             )
         }
         Event::Combat(CombatEvent::Heal { amount, .. }) => Message::health_impact(
             target,
-            source,
+            source_wire,
             amount,
             STANDARD_PRESENTATION,
             HealthImpactType::Crystal.raw(),
             0,
         ),
-        _ => Message::actor_death(target, source),
+        _ => Message::actor_death(target, source_wire),
     })
 }
 
@@ -746,7 +766,7 @@ pub(crate) fn append_combat(
     event: &halcyon_sim::Event,
     visible: impl Fn(u32) -> bool,
 ) {
-    let Some(message) = combat_event(event, visible) else {
+    let Some(message) = combat_event(world, event, visible) else {
         return;
     };
     out.push(message);
@@ -1052,7 +1072,44 @@ mod combat_tests {
     }
 
     #[test]
+    fn standard_blitz_gwen_basic_projectile_matches_stock_impact_fields() {
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(3, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.select_hero(0, "Gwen", data).unwrap();
+        world.use_blitz().unwrap();
+        let damage = |basic_projectile_release_tick| {
+            Event::Combat(CombatEvent::Damage {
+                effect: halcyon_sim::ImpactEffect::Standard,
+                presentation: Some(DamagePresentation {
+                    school: DamageSchool::Weapon,
+                    basic_projectile_release_tick,
+                    source_kind: Some(Kind::Hero),
+                    critical: false,
+                    absorbed: 0.0,
+                    shield_before: ActorShieldState::default(),
+                    shield_after: ActorShieldState::default(),
+                }),
+                source: 1,
+                target: 2,
+                amount: 111.67,
+                hp: 1000.0,
+            })
+        };
+        let packet = combat_event(&world, &damage(Some(19)), |_| true).unwrap();
+        let impact = halcyon_protocol::ImpactBody::read_body(&packet.body).unwrap();
+        assert_eq!((impact.word, impact.byte, impact.flag), (5, 0, 0));
+        assert_eq!(impact.operand, -111.67);
+
+        let packet = combat_event(&world, &damage(None), |_| true).unwrap();
+        let impact = halcyon_protocol::ImpactBody::read_body(&packet.body).unwrap();
+        assert_eq!((impact.word, impact.byte, impact.flag), (5, 1, 0));
+    }
+
+    #[test]
     fn signed_health_and_death_require_both_visible_references() {
+        let world = World::new(0, 10);
         let damage = Event::Combat(CombatEvent::Damage {
             effect: halcyon_sim::ImpactEffect::Standard,
             presentation: None,
@@ -1069,9 +1126,9 @@ mod combat_tests {
         });
         let death = Event::Lifecycle(LifecycleEvent::Death { id: 4, killer: 2 });
         for (e, expected) in [(&damage, -7.25), (&heal, 3.5)] {
-            assert!(combat_event(e, |id| id == 4).is_none());
-            assert!(combat_event(e, |id| id == 2).is_none());
-            let msg = combat_event(e, |_| true).unwrap();
+            assert!(combat_event(&world, e, |id| id == 4).is_none());
+            assert!(combat_event(&world, e, |id| id == 2).is_none());
+            let msg = combat_event(&world, e, |_| true).unwrap();
             assert_eq!(
                 msg.fields().unwrap(),
                 Fields::HealthImpact {
@@ -1085,9 +1142,12 @@ mod combat_tests {
                 }
             );
         }
-        assert!(combat_event(&death, |id| id == 4).is_none());
+        assert!(combat_event(&world, &death, |id| id == 4).is_none());
         assert_eq!(
-            combat_event(&death, |_| true).unwrap().fields().unwrap(),
+            combat_event(&world, &death, |_| true)
+                .unwrap()
+                .fields()
+                .unwrap(),
             Fields::ActorDeath {
                 victim: 1503,
                 source: 1501,
