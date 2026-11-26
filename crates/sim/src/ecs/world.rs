@@ -565,6 +565,12 @@ impl Room<'_> {
             {
                 hash.update(target.to_be_bytes());
             }
+            if e.type_id == EntityTemplate::Catherine.as_raw()
+                && self.uses_deferred_ringo_projectile()
+                && let Some((_, Some(target))) = self.entities.movement_step(i, self.tick)
+            {
+                hash.update(target.to_be_bytes());
+            }
             if let Some(until) = clock.visibility_grace.filter(|&until| self.tick < until) {
                 hash.update(until.to_be_bytes());
             }
@@ -2212,6 +2218,12 @@ impl Room<'_> {
                         p.armed_until > self.tick
                             && matches!(t.kind, Kind::Hero | Kind::Minion | Kind::Neutral)
                     });
+                    let catherine_hero_approach = e.type_id == EntityTemplate::Catherine.as_raw()
+                        && t.kind == Kind::Hero
+                        && pursuit.is_none()
+                        && self.blitz_state().is_some_and(|blitz| {
+                            blitz.variant == crate::maps::blitz::BlitzVariant::Standard
+                        });
                     if e_pos.dist(t_pos) - self.basic_attack_collision_allowance(e, t)
                         > e.stats.range + kit_atk.attack_range + pursuit.map_or(0., |p| p.range)
                         || !self.combat_clear(e.kind, e_pos, t.kind, t_pos)
@@ -2223,7 +2235,14 @@ impl Room<'_> {
                     if self.tick < e_clock.next_attack {
                         continue;
                     }
-                    if e_clock.winding.is_none() {
+                    // Four stock openings publish Catherine's first attack with
+                    // the stop after pursuit. Its damage is timed separately.
+                    let entering_catherine_hero_range = catherine_hero_approach
+                        && self
+                            .entities
+                            .movement_step(i, self.tick - 1)
+                            .is_some_and(|(_, target)| target == Some(id));
+                    if e_clock.winding.is_none() && !entering_catherine_hero_range {
                         if e.type_id == EntityTemplate::Joule.as_raw()
                             && self.hero_kit_enabled()
                             && t_pos != e_pos
@@ -2235,7 +2254,7 @@ impl Room<'_> {
                             Some((self.tick + BASIC_ATTACK_WINDUP_TICKS, id));
                         continue;
                     }
-                    if e_clock.winding.unwrap().0 > self.tick {
+                    if e_clock.winding.is_some_and(|(due, _)| due > self.tick) {
                         continue;
                     }
                     if e.kind == Kind::Crystal
@@ -3159,6 +3178,69 @@ mod tests {
             if !projectile {
                 assert!(shots.is_empty());
             }
+        }
+    }
+
+    #[test]
+    fn standard_blitz_catherine_plays_the_first_melee_on_stopping_an_attack_chase() {
+        let data = halcyon_data::GameData::builtin();
+        for starting_x in [-1., 0.] {
+            let mut world = World::from_data(3, 6, data).unwrap();
+            world.use_six_human_roster().unwrap();
+            world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+            world.enable_builtin_hero_kits();
+            world.select_hero(0, "Catherine", data).unwrap();
+            world.select_hero(1, "Baron", data).unwrap();
+            world.use_blitz().unwrap();
+            world.install_map_data(data).unwrap();
+            for _ in 0..25 * TICK_HZ {
+                world.step();
+            }
+            world.entities.set_position(
+                0,
+                Position {
+                    x: starting_x,
+                    y: 8.,
+                },
+            );
+            world.entities.set_position(1, Position { x: 2., y: 8. });
+            let source = world.entities[0].id;
+            let target = world.entities[1].id;
+            world.command(source, Command::Attack(target)).unwrap();
+            let sent = world.tick;
+            let interval = world.basic_attack_interval(0, 0.) + BASIC_ATTACK_WINDUP_TICKS;
+            let mut moved = None;
+            let mut releases = Vec::new();
+            let mut damage = Vec::new();
+            for _ in 0..3 * TICK_HZ {
+                let before = world.entities.position(0);
+                let events = world.step();
+                if world.entities.position(0) != before && releases.is_empty() {
+                    moved = Some(world.tick);
+                }
+                for event in events {
+                    match event {
+                        Event::Combat(CombatEvent::Attack {
+                            source: a,
+                            target: b,
+                        }) if (a, b) == (source, target) => releases.push(world.tick),
+                        Event::Combat(CombatEvent::Damage {
+                            source: a,
+                            target: b,
+                            ..
+                        }) if (a, b) == (source, target) => damage.push(world.tick),
+                        _ => {}
+                    }
+                }
+            }
+            if starting_x < 0. {
+                assert_eq!(releases[0], moved.expect("Catherine must chase") + 1);
+            } else {
+                assert!(moved.is_none());
+                assert_eq!(releases[0] - sent, BASIC_ATTACK_WINDUP_TICKS + 1);
+            }
+            assert_eq!(releases[1] - releases[0], interval);
+            assert_eq!(damage[0] - releases[0], 4);
         }
     }
 
