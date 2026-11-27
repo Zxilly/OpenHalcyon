@@ -2,11 +2,30 @@ import struct
 import unittest
 
 from audit_six_seat_observers import (
-    Frame, Opcode, inspect_seat, late_achilles_projectile_impact, matches_achilles_impact,
+    Frame, Opcode, corroborated_achilles_hits, inspect_seat, late_achilles_projectile_impact, matches_achilles_impact,
 )
 
 
 class AchillesImpactTests(unittest.TestCase):
+    def test_delayed_socket_requires_the_same_unique_shot_on_a_timely_peer(self):
+        play = Frame(10, Opcode.PLAY_TARGET_ABILITY, struct.pack(">IIB", 1501, 1500, 0), 100)
+        missile = struct.pack(">IIfHBBB", 3259, 0xcd21b1b2, 0.0, 93, 17, 17, 16)
+        fire = Frame(25, Opcode.FIRE_HOMING_PROJECTILE, missile, 200)
+        damage = struct.pack(">IIfHBB", 1500, 1501, -54.99945, 8, 1, 0)
+        timely = [play, fire, Frame(36, Opcode.HEALTH_IMPACT, damage, 299)]
+        delayed = [play, fire, Frame(40, Opcode.HEALTH_IMPACT, damage, 489)]
+
+        def witnesses(peer):
+            hits = corroborated_achilles_hits({1500: delayed, 1501: peer}, 17, 16, 1501, 1500)
+            return hits[1500][40]
+
+        self.assertEqual(witnesses(timely), [1501])
+        self.assertEqual(witnesses(delayed), [])
+        self.assertEqual(witnesses([*timely, timely[-1]]), [])
+        other_fire = Frame(25, fire.opcode, struct.pack(">I", 3260) + missile[4:], 200)
+        self.assertEqual(witnesses([play, other_fire, timely[-1]]), [])
+        self.assertEqual(witnesses([play, fire]), [])
+
     def test_native_achilles_matches_later_word_eight_and_preserves_legacy_local(self):
         play = {"sequence": 10, "capture_ms": 100}
         native = {"sequence": 13, "capture_ms": 200, "presentation": 8, "type": 1}

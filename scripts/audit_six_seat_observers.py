@@ -162,6 +162,35 @@ def select(frames, opcode):
     return [frame for frame in frames if frame.opcode == opcode]
 
 
+def corroborated_achilles_hits(streams, source_slot, target_slot, source, target):
+    """Match a single cast across sockets using the missile instance and exact damage payload."""
+    matches = {}
+    for observer, frames in streams.items():
+        plays = [f for f in select(frames, Opcode.PLAY_TARGET_ABILITY)
+                 if f.unpack(">IIB", (9, 14)) == (source, target, 0)]
+        fires = [f for f in select(frames, Opcode.FIRE_HOMING_PROJECTILE)
+                 if f.unpack(">IIfHBBB", (17, 22))[3:] == (
+                     ACHILLES_PROJECTILE_DEFINITION, source_slot, source_slot, target_slot)]
+        impacts = []
+        for frame in select(frames, Opcode.HEALTH_IMPACT):
+            victim, attacker, value, word, damage_type, flags = frame.unpack(">IIfHBB", (16, 22))
+            if ((victim, attacker, word, damage_type, flags) == (target, source, 8, WEAPON_IMPACT, 0)
+                    and math.isfinite(value) and value < 0):
+                impacts.append(frame)
+        if len(plays) != 1 or len(fires) != 1 or len(impacts) != 1:
+            continue
+        play, fire, hit = plays[0], fires[0], impacts[0]
+        if (play.sequence < fire.sequence < hit.sequence
+                and play.capture_ms is not None and hit.capture_ms is not None):
+            identity = (play.body[:9], fire.body[:17], hit.body[:16])
+            elapsed = hit.capture_ms - play.capture_ms
+            matches[observer] = (identity, hit.sequence, elapsed)
+    return {observer: {sequence: [peer for peer, (other, _, delay) in matches.items()
+                                  if peer != observer and other == identity
+                                  and 0 <= delay <= ACHILLES_PROJECTILE_IMPACT_WINDOW_MS]}
+            for observer, (identity, sequence, _) in matches.items()}
+
+
 def plan_input(action, plan_actors, owner):
     kind = action["kind"]
     if kind == "move":
@@ -197,7 +226,7 @@ def read_up_timing(root, seat, inputs, plan):
 
 def inspect_seat(seat, frames, inputs, expected_roster, winning_wire_team, *, finish_reason, enemy_moves,
                  plan=None, plan_actors=None, observer_expectations=None, start_marker="start_match",
-                 profile="local", native_owner_requests=None, standard_blitz=False):
+                 profile="local", native_owner_requests=None, standard_blitz=False, achilles_witnesses=None):
     actor = seat["actor"]
     destination = tuple(seat["destination"])
     start = tuple(seat["start"])
@@ -471,11 +500,15 @@ def inspect_seat(seat, frames, inputs, expected_roster, winning_wire_team, *, fi
                         and row["selector"] in selectors]
             same_pair = [row for row in impacts if (row["source"], row["target"]) == (source, target)
                          and row["operand"] < 0]
+            witnesses = []
             if kind == "cast_target":
                 if (source_plan["hero"], action["selector"]) != ("Ringo", 0):
                     raise ValueError("no independent impact predicate for this fixed-plan skill")
                 hits = [row for row in same_pair if any(
                     matches_achilles_impact(row, play, stock) for play in released)]
+                if not hits and stock and released and achilles_witnesses:
+                    hits = [row for row in same_pair if achilles_witnesses.get(row["sequence"])]
+                    witnesses = sorted({peer for row in hits for peer in achilles_witnesses[row["sequence"]]})
                 if not hits and not stock:
                     tracked = late_achilles_projectile_impact(frames, released, same_pair)
                     if tracked is not None:
@@ -489,6 +522,8 @@ def inspect_seat(seat, frames, inputs, expected_roster, winning_wire_team, *, fi
                                    "playback_sequences": [row["sequence"] for row in released],
                                    "pair_damage_sequences": [row["sequence"] for row in hits],
                                    "status": "observed_action_and_pair_damage" if released and hits else "uncovered"})
+            if witnesses:
+                action_reports[-1]["timing_witness_actors"] = witnesses
             if actor in (source, target):
                 check(bool(released), f"{kind} playback missing for the connected participant {source}->{target}")
                 check(bool(hits), f"{kind} pair damage missing for the connected participant {source}->{target}")
@@ -560,6 +595,15 @@ def audit(receipt_path, plan_path=None, profile="local"):
         raise ValueError("missing or conflicting hero movement-slot registrations")
     if len({next(iter(values)) for values in slots.values()}) != 6:
         raise ValueError("hero movement-slot registration is not unique")
+    corroborated = {}
+    if profile == "public_ce":
+        for source, row, _ in all_actions or []:
+            for action in row["actions"]:
+                if row["hero"] == "Ringo" and action["kind"] == "cast_target" and action["selector"] == 0:
+                    target = actors[action["target_seat"]]
+                    for observer, hits in corroborated_achilles_hits(
+                            streams, next(iter(slots[source])), next(iter(slots[target])), source, target).items():
+                        corroborated.setdefault(observer, {}).update(hits)
     for seat in seats:
         frames = streams[seat["actor"]]
         inputs = read_frames(root, seat["inputs"])
@@ -579,6 +623,7 @@ def audit(receipt_path, plan_path=None, profile="local"):
                               plan=seat_plan, plan_actors=actors,
                               observer_expectations=all_actions,
                               profile=profile, native_owner_requests=native_owner_requests,
+                              achilles_witnesses=corroborated.get(seat["actor"]),
                               standard_blitz=receipt.get("mode") == "blitz_pvp_pure",
                               start_marker=receipt.get("start_marker", "dual_channel_ready" if "control_wire" in seat else "start_match"))
         report["wire_sha256"] = hashlib.sha256((root / seat["wire"]).read_bytes()).hexdigest()
