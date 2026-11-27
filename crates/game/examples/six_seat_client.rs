@@ -1,8 +1,8 @@
 use halcyon_game::Rooms;
 use halcyon_protocol::{
-    ACK_FRAME, DraftRosterBody, EndMatchBody, EndMatchReason, HeroSpawnBody, ImpactBody,
-    MatchCipher, MatchSettingsBody, Message, MovePointRequestBody, Opcode, PlayTargetAbilityBody,
-    PlayerInfoBody, ReplayManifest, ReplayReader, RequestTargetAbilityBody,
+    ACK_FRAME, BuyItemBody, DraftRosterBody, EndMatchBody, EndMatchReason, HeroSpawnBody,
+    ImpactBody, MatchCipher, MatchSettingsBody, Message, MovePointRequestBody, Opcode,
+    PlayTargetAbilityBody, PlayerInfoBody, ReplayManifest, ReplayReader, RequestTargetAbilityBody,
     async_frame::FrameReader,
 };
 use halcyon_protocol::{Fields, hello_with_port};
@@ -381,15 +381,17 @@ struct ScheduledAction {
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Action {
     Move { x: f32, z: f32 },
+    Buy { item: u32 },
     Attack { target_seat: usize },
     Learn { selector: u8 },
     CastTarget { selector: u8, target_seat: usize },
     Surrender,
 }
 
-fn action_message(action: Action, actors: &[u32; PLAYERS]) -> Message {
+fn action_message(action: Action, owner: u32, actors: &[u32; PLAYERS]) -> Message {
     match action {
         Action::Move { x, z } => MovePointRequestBody { x, y: z }.encode(),
+        Action::Buy { item } => BuyItemBody { actor: owner, item }.encode(),
         Action::Attack { target_seat } => {
             let mut body = actors[target_seat].to_be_bytes().to_vec();
             body.push(0);
@@ -438,6 +440,7 @@ async fn stream(
     room: Uuid,
     start: Instant,
     actions: Vec<ScheduledAction>,
+    owner: u32,
     actors: [u32; PLAYERS],
 ) -> Client {
     let cipher = MatchCipher::new(&room.to_string());
@@ -449,7 +452,7 @@ async fn stream(
                 biased;
                 _ = tokio::time::sleep_until(due), if actions.peek().is_some() => {
                     let action = actions.next().unwrap();
-                    client.play(&cipher, action.at_ms, action_message(action.action, &actors)).await;
+                    client.play(&cipher, action.at_ms, action_message(action.action, owner, &actors)).await;
                 }
                 message = client.read(&cipher) => {
                     let ended = message.is(Opcode::EndMatch);
@@ -679,6 +682,10 @@ async fn main() {
             last = action.at_ms;
             match action.action {
                 Action::Move { x, z } => assert!(x.is_finite() && z.is_finite()),
+                Action::Buy { item } => assert!(
+                    halcyon_sim::BasicItem::from_template(item).is_some(),
+                    "unknown shop item {item}"
+                ),
                 Action::Attack { target_seat } | Action::CastTarget { target_seat, .. } => {
                     assert!(target_seat < PLAYERS)
                 }
@@ -1087,7 +1094,15 @@ async fn main() {
         tasks.spawn(async move {
             (
                 index,
-                stream(client, matched.match_id, input_start, actions, actors).await,
+                stream(
+                    client,
+                    matched.match_id,
+                    input_start,
+                    actions,
+                    actors[index],
+                    actors,
+                )
+                .await,
             )
         });
     }

@@ -30,7 +30,9 @@ class Opcode(IntEnum):
     MODIFY_VISIBILITY = 0x042B
     MOVE_POSITION = 0x042E
     REQUEST_UPGRADE = 0x0436
+    BUY_ITEM = 0x0439
     GRANT_ABILITY = 0x043A
+    ITEM_GRANT = 0x043D
     FLYOUT = 0x0440
     SCENE_READY_CONFIRM = 0x046D
     SCENE_SETTINGS = 0x046F
@@ -160,12 +162,14 @@ def select(frames, opcode):
     return [frame for frame in frames if frame.opcode == opcode]
 
 
-def plan_input(action, plan_actors):
+def plan_input(action, plan_actors, owner):
     kind = action["kind"]
     if kind == "move":
         return Opcode.REQUEST_MOVE_POINT, struct.pack(">ff", action["x"], action["z"])
     if kind == "learn":
         return Opcode.REQUEST_UPGRADE, struct.pack(">B", action["selector"])
+    if kind == "buy":
+        return Opcode.BUY_ITEM, struct.pack(">II", owner, action["item"])
     if kind == "surrender":
         return Opcode.REQUEST_SURRENDER_VOTE, b"\x01"
     actor = plan_actors[action["target_seat"]]
@@ -269,7 +273,7 @@ def inspect_seat(seat, frames, inputs, expected_roster, winning_wire_team, *, fi
     check(bool(command_moves) and math.dist(command_moves[0].unpack(">ff", (8, 14)), destination)
           <= POSITION_TOLERANCE, "fixed inbound MovePoint missing or different")
     if plan is not None:
-        expected = [plan_input(action, plan_actors) for action in plan["actions"]]
+        expected = [plan_input(action, plan_actors, actor) for action in plan["actions"]]
         matched = (len(expected) == len(inputs) and all(
             frame.opcode == opcode and frame.body.startswith(body) and not any(frame.body[len(body):])
             for frame, (opcode, body) in zip(inputs, expected)))
@@ -436,9 +440,22 @@ def inspect_seat(seat, frames, inputs, expected_roster, winning_wire_team, *, fi
     action_reports = []
     if observer_expectations is None and plan is not None:
         observer_expectations = [(actor, plan, plan_actors)]
+    purchased_instances = set()
     for source, source_plan, actors in observer_expectations or []:
         for action in source_plan["actions"]:
             kind = action["kind"]
+            if kind == "buy" and source == actor:
+                grant = None
+                for frame in select(gameplay, Opcode.ITEM_GRANT):
+                    recipient, item, instance = frame.unpack(">III", (12, 14))
+                    if (recipient, item) == (actor, action["item"]) and instance not in purchased_instances:
+                        purchased_instances.add(instance)
+                        grant = frame.sequence
+                        break
+                action_reports.append({"kind": kind, "source": actor, "item": action["item"],
+                                       "grant_sequence": grant, "status": "observed_grant" if grant is not None else "uncovered"})
+                check(grant is not None, "item grant missing for the requested purchase")
+                continue
             if kind == "learn" and source == actor:
                 grants = [frame.sequence for frame in select(gameplay, Opcode.GRANT_ABILITY)
                           if frame.unpack(">II", (8, 14)) == (actor, action["selector"])]
