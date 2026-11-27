@@ -2874,7 +2874,7 @@ impl Room<'_> {
                         } else {
                             SpellEffect::impact
                         };
-                        self.entities.spawn_spell(
+                        self.entities.spawn_blitz_ranged_windup(
                             impact(self.tick + windup, source, team, id, damage, school)
                                 .with_critical(was_crit)
                                 .defer_gwen_projectile(
@@ -2912,7 +2912,7 @@ impl Room<'_> {
                         } else {
                             SpellEffect::defer_ringo_projectile
                         };
-                        self.entities.spawn_spell(defer(
+                        self.entities.spawn_blitz_ranged_windup(defer(
                             impact(self.tick + hero_windup, source, team, id, damage, school)
                                 .with_critical(was_crit),
                             projectile.expect("ranged attack"),

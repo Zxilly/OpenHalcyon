@@ -33,6 +33,41 @@ pub(crate) trait TimedSpell: Component<Mutability = Mutable> {
 
 type Agenda = Vec<Entity>;
 impl crate::Actors<'_> {
+    /// Simultaneous Standard Blitz gun and bow windups discharge in descending
+    /// actor order. Keep other casts in their existing callback slots.
+    pub(crate) fn spawn_blitz_ranged_windup(&mut self, spell: super::SpellEffect) {
+        let start = spell.basic_projectile_release_tick;
+        let due = spell.due;
+        let mut source = spell.src;
+        let mut pending = self.ecs.spawn(spell).id();
+        self.ecs.init_resource::<CastOrder<super::SpellEffect>>();
+        self.ecs
+            .resource_scope(|ecs, mut order: Mut<CastOrder<super::SpellEffect>>| {
+                for slot in &mut order.handles {
+                    let Some(other) = ecs.get::<super::SpellEffect>(*slot) else {
+                        continue;
+                    };
+                    if other.due == due
+                        && other.basic_projectile_release_tick == start
+                        && matches!(
+                            other.area,
+                            super::Area::HeroWindup {
+                                projectile: super::HeroWindup::Gwen { .. }
+                                    | super::HeroWindup::Ringo
+                                    | super::HeroWindup::Kestrel,
+                                ..
+                            }
+                        )
+                        && other.src < source
+                    {
+                        source = other.src;
+                        std::mem::swap(slot, &mut pending);
+                    }
+                }
+                order.handles.push(pending);
+            });
+    }
+
     pub(crate) fn spells<T: TimedSpell>(&self) -> impl Iterator<Item = &T> {
         self.ecs
             .get_resource::<CastOrder<T>>()
@@ -152,6 +187,35 @@ impl Room<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blitz_muzzle_ties_preserve_other_cast_slots_and_distinct_windups() {
+        use crate::combat::SpellEffect;
+        let mut room = crate::World::new(1, 1);
+        let shot = |src, start, due| {
+            SpellEffect::basic_impact(due, src, 0, 2, 10., crate::DamageSchool::Weapon)
+                .defer_ringo_projectile(crate::ProjectileId::Hero(u64::from(src)), start, 0.)
+        };
+        room.entities.spawn_blitz_ranged_windup(shot(1, 10, 14));
+        room.entities.spawn_spell(SpellEffect::impact(
+            14,
+            4,
+            0,
+            2,
+            10.,
+            crate::DamageSchool::Crystal,
+        ));
+        room.entities.spawn_blitz_ranged_windup(shot(2, 10, 14));
+        room.entities.spawn_blitz_ranged_windup(shot(5, 12, 14));
+        room.entities.spawn_blitz_ranged_windup(shot(3, 10, 14));
+        room.entities.spawn_blitz_ranged_windup(shot(6, 10, 16));
+        let sources: Vec<_> = room
+            .entities
+            .spells::<SpellEffect>()
+            .map(|s| s.src)
+            .collect();
+        assert_eq!(sources, [3, 4, 2, 5, 1, 6]);
+    }
 
     #[derive(Component, Clone, Copy)]
     struct OrderedProbe(u32);
