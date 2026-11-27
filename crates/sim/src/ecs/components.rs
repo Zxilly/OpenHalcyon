@@ -122,6 +122,9 @@ pub(crate) struct ActorCombatClock {
     /// First ranged contact becomes actionable on the next lane movement sample.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) opening_contact: Option<(u64, u32)>,
+    /// Second path sample of the first march-to-combat transition.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) opening_path_refresh: Option<(u64, u32)>,
     /// Movement sample phase for an opening exchange between Standard Blitz tanks.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) opening_tank_phase: Option<u64>,

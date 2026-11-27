@@ -190,8 +190,7 @@ impl View {
         }
         let contact_cell = blitz_origin.is_some();
         let pursuit = followed.is_some() && !contact_cell;
-        let renewed =
-            contact_cell && followed.is_some_and(|id| actor.lane_assist_target(tick) == Some(id));
+        let renewed = contact_cell && followed.is_some_and(|id| actor.renews_lane_path(tick, id));
         if let Some(last) = self.lane_paths.get(&slot)
             && last.actor == actor.id
             && last.pursuit == pursuit
@@ -660,6 +659,79 @@ mod tests {
             count += 1;
         }
         assert!(count >= 2);
+    }
+
+    #[test]
+    fn blitz_opening_contact_republishes_the_path_with_its_new_origin() {
+        let mut world = World::new(1, 6);
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.use_blitz().unwrap();
+        let mut view = View::default();
+        let mut socket = View::default();
+        let mut first = None;
+        for _ in 0..35 * halcyon_sim::TICK_HZ {
+            world.step();
+            let Some(actor) = world
+                .entities
+                .iter_views()
+                .find(|a| a.type_id == EntityTemplate::TankMinion.as_raw() && a.team == 0)
+            else {
+                continue;
+            };
+            let Some((point, Some(peer))) = actor.lane_step() else {
+                continue;
+            };
+            let Some(origin) = actor.walk_origin(world.tick) else {
+                continue;
+            };
+            let visible = std::collections::HashSet::from([actor.id, peer]);
+            if first.is_none() {
+                let rows = [declaration(actor.id, 22), declaration(peer, 23)];
+                view.declarations(&rows);
+                socket.declarations(&rows);
+            }
+            let mut direct = Vec::new();
+            view.append_lane_path(
+                world.tick,
+                actor,
+                Some(origin),
+                &|id| visible.contains(&id),
+                &mut direct,
+            );
+            let mut received = Vec::new();
+            point_move::append_movement(
+                &world,
+                None,
+                &mut socket,
+                &visible,
+                false,
+                false,
+                &mut received,
+            );
+            let (start, first_point, first_origin) =
+                *first.get_or_insert((world.tick, point, origin));
+            if world.tick == start + halcyon_sim::TICK_HZ / 10 {
+                assert_eq!(point, first_point);
+                assert_ne!(origin, first_origin);
+                let mut expected = Vec::new();
+                point_move::append_blitz_path(
+                    &mut expected,
+                    22,
+                    point,
+                    crate::replication::messages::wire_id(actor.id),
+                    origin,
+                );
+                assert_eq!(direct, expected);
+                assert!(
+                    received
+                        .windows(expected.len())
+                        .any(|pair| pair == expected)
+                );
+                return;
+            }
+        }
+        panic!("first tank never published its follow-up contact path");
     }
 
     #[test]

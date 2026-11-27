@@ -161,7 +161,7 @@ pub(crate) fn append_movement(
             if last.is_none_or(|path| {
                 path.target != target
                     || path.tick != tick
-                        && target.is_some_and(|id| actor.lane_assist_target(tick) == Some(id))
+                        && target.is_some_and(|id| actor.renews_lane_path(tick, id))
                     || path.point != point
                         && (distance(path.point, point) >= PATH_UPDATE_DISTANCE
                             || tick.saturating_sub(path.tick) >= PATH_UPDATE_TICKS)

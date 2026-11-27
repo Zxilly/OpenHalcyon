@@ -1422,11 +1422,17 @@ impl Room<'_> {
                     return Err("invalid target");
                 }
                 let tank = self.entities[i].type_id == EntityTemplate::TankMinion.as_raw();
+                let approaching_minion = self.entities[j].kind == Kind::Minion;
+                let tick = self.tick;
                 let clock = self.entities.combat_clock_mut(i);
-                if let Some(born) = clock.lane_march_start.take()
-                    && tank
-                {
-                    clock.opening_tank_phase = Some(born % crate::maps::blitz::LANE_MOVEMENT_TICKS);
+                if let Some(born) = clock.lane_march_start.take() {
+                    let period = crate::maps::blitz::LANE_MOVEMENT_TICKS;
+                    if approaching_minion {
+                        clock.opening_path_refresh = Some((tick + period, id));
+                    }
+                    if tank {
+                        clock.opening_tank_phase = Some(born % period);
+                    }
                 }
                 self.interrupt_recall_from_command(i);
             }

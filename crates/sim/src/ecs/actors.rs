@@ -428,6 +428,12 @@ impl<'a> ActorView<'a> {
             .map(|aid| aid.attacker)
     }
 
+    /// A moving lane unit republishes its first contact path on the next movement sample.
+    pub fn renews_lane_path(self, tick: u64, target: u32) -> bool {
+        self.actors.combat_clock(self.index).opening_path_refresh == Some((tick, target))
+            || self.lane_assist_target(tick) == Some(target)
+    }
+
     pub fn visibility_state(self) -> ActorVisibilityState {
         self.actors.visibility_state(self.index)
     }
