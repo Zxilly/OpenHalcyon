@@ -226,7 +226,7 @@ impl View {
     }
 
     pub fn append(&mut self, world: &World, visible: impl Fn(u32) -> bool, out: &mut Batch) {
-        for actor in world.entities.iter_views() {
+        for (_, actor) in point_move::movement_actors(world) {
             if actor.kind == Kind::Minion
                 && EntityTemplate::from_raw(actor.type_id)
                     .is_some_and(|t| t.is_aral_lane_minion() || t.is_solo_lane_minion())

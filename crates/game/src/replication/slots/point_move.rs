@@ -15,6 +15,27 @@ fn distance(a: Position, b: Position) -> f32 {
 const PATH_UPDATE_DISTANCE: f32 = 0.5;
 const PATH_UPDATE_TICKS: u64 = TICK_HZ / 5;
 
+fn lane_minion(actor: ActorView<'_>) -> bool {
+    actor.kind == Kind::Minion
+        && halcyon_data::EntityTemplate::from_raw(actor.type_id)
+            .is_some_and(|t| t.is_aral_lane_minion() || t.is_solo_lane_minion())
+}
+
+/// Blitz emits concurrent lane paths in descending actor order. Other actors
+/// retain their positions in the movement batch.
+pub(super) fn movement_actors(world: &World) -> impl Iterator<Item = (usize, ActorView<'_>)> {
+    let blitz = world.uses_standard_blitz_basic_attack_phases();
+    let actors = || world.entities.iter_views().enumerate();
+    let mut lane = actors().rev().filter(|(_, actor)| lane_minion(*actor));
+    actors().map(move |entry| {
+        if blitz && lane_minion(entry.1) {
+            lane.next().expect("same lane actors in both traversals")
+        } else {
+            entry
+        }
+    })
+}
+
 #[derive(Clone, Copy)]
 struct Path {
     point: Position,
@@ -102,7 +123,7 @@ pub(crate) fn append_movement(
     view.movement
         .active
         .retain(|actor, _| visible.contains(actor));
-    for (index, actor) in world.entities.iter_views().enumerate() {
+    for (index, actor) in movement_actors(world) {
         let id = actor.id;
         if !visible.contains(&id) || actor.hp() <= 0. {
             continue;
@@ -118,9 +139,7 @@ pub(crate) fn append_movement(
             .entities
             .movement_step(index, tick)
             .filter(|(_, target)| target.is_none_or(|id| visible.contains(&id) && view.knows(id)));
-        let lane_minion = actor.kind == Kind::Minion
-            && halcyon_data::EntityTemplate::from_raw(actor.type_id)
-                .is_some_and(|t| t.is_aral_lane_minion() || t.is_solo_lane_minion());
+        let lane_minion = lane_minion(actor);
         let holds_contact = |target: u32| {
             use halcyon_data::EntityTemplate;
             world.uses_standard_blitz_basic_attack_phases()
