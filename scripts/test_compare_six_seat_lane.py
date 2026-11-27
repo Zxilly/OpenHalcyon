@@ -3,10 +3,33 @@ import struct
 import unittest
 
 from audit_six_seat_observers import Frame, Opcode
-from compare_six_seat_lane import hero_hit_differences, lane_identity, merge_witnesses, release_reveal_instance, scan_views
+from compare_six_seat_lane import (
+    hero_hit_differences, lane_identity, lane_phase_comparison, merge_witnesses,
+    release_reveal_instance, scan_views,
+)
 
 
 class LaneTimelineTests(unittest.TestCase):
+    def test_equal_damage_does_not_hide_an_early_muzzle_or_a_missing_witness(self):
+        role = "w1/t2/b3"
+
+        def event(phase, target, value, sequence, times):
+            return {"kind": phase, "source": role, "target": target, "payload": value,
+                    "witnesses": [{"observer": seat, "sequence": sequence, "at_ms": ms}
+                                  for seat, ms in enumerate(times)]}
+
+        damage = event("impact", "hero/Ringo", [-50.19], 8, [50746, 50746])
+        earlier = event("fire", "hero/Gwen", [30, 12, 77], 2, [39000, 39000])
+        expected = {"events": [damage, earlier, event("fire", "hero/Ringo", [31, 12, 77], 7, [50239, 50240])]}
+        actual = {"events": [event("fire", "hero/Ringo", [91, 12, 77], 17, [49258]), earlier, damage]}
+        groups = {(row["observer"], row["phase"]): row["observations"]
+                  for row in lane_phase_comparison(expected, actual, {role})}
+        shot = groups[0, "fire"][1]
+        self.assertEqual((shot["ordinal"], shot["reference"]["target_ordinal"],
+                          shot["candidate"]["scalar"], shot["delta_ms"]), (2, 1, 77, -981))
+        self.assertIsNone(groups[1, "fire"][1]["candidate"])
+        self.assertEqual(groups[0, "impact"][0]["delta_ms"], 0)
+
     def test_equal_damage_from_a_later_wave_still_differs_on_the_receiving_seat(self):
         def hit(source, times):
             return {"kind": "impact", "source": source, "target": "hero/Ringo", "payload": [-14.34],

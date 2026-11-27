@@ -2,6 +2,7 @@
 import argparse
 from collections import defaultdict
 import hashlib
+from itertools import zip_longest
 import json
 from pathlib import Path
 import struct
@@ -303,6 +304,42 @@ def hero_hit_differences(reference, candidate, cutoff_ms):
     return differences
 
 
+def lane_phase_comparison(reference, candidate, actors):
+    """Compare each observer's Play, muzzle and HP sequences independently."""
+    def ledger(capture):
+        groups = defaultdict(list)
+        for event in capture["events"]:
+            phase = event["kind"]
+            if event["source"] not in actors or phase not in ("release", "fire", "impact"):
+                continue
+            for witness in event["witnesses"]:
+                record = {"sequence": witness["sequence"], "at_ms": witness["at_ms"],
+                          "target": event["target"]}
+                if phase == "impact":
+                    record["damage"] = -event["payload"][0]
+                elif phase == "fire":
+                    record["scalar"] = event["payload"][2]
+                groups[witness["observer"], event["source"], phase].append(record)
+        for records in groups.values():
+            target_counts = defaultdict(int)
+            records.sort(key=lambda row: row["sequence"])
+            for record in records:
+                target_counts[record["target"]] += 1
+                record["target_ordinal"] = target_counts[record["target"]]
+        return groups
+
+    expected, actual = ledger(reference), ledger(candidate)
+    result = []
+    for seat, source, phase in sorted(expected.keys() | actual.keys()):
+        key = seat, source, phase
+        rows = []
+        for ordinal, (left, right) in enumerate(zip_longest(expected[key], actual[key]), 1):
+            rows.append({"ordinal": ordinal, "reference": left, "candidate": right,
+                         "delta_ms": right["at_ms"] - left["at_ms"] if left and right else None})
+        result.append({"observer": seat, "source": source, "phase": phase, "observations": rows})
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--plan", type=Path, required=True)
@@ -310,8 +347,12 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--hero-hit-cutoff-ms", type=int,
                         help="compare per-seat lane damage to heroes through this action-relative time, inclusive")
+    parser.add_argument("--compare-lane-actor", action="append", default=[], metavar="ROLE",
+                        help="compare each observed play, projectile launch and hit by ordinal for a lane role")
     parser.add_argument("captures", type=Path, nargs="+")
     args = parser.parse_args()
+    if args.compare_lane_actor and len(args.captures) < 2:
+        parser.error("--compare-lane-actor requires at least two captures")
     if args.hero_hit_cutoff_ms is not None and (args.hero_hit_cutoff_ms < 0 or len(args.captures) < 2):
         parser.error("--hero-hit-cutoff-ms requires a nonnegative cutoff and at least two captures")
     overrides = {}
@@ -334,6 +375,17 @@ def main():
         "pairing": "An impact does not carry a projectile ID. Candidate shots use witnessed actor pair and time.",
         "captures": captures,
     }
+    if args.compare_lane_actor:
+        roles = set(args.compare_lane_actor)
+        known = {actor["role"] for capture in captures for actor in capture["minions"]}
+        if missing := sorted(roles - known):
+            parser.error(f"lane roles absent from every capture: {', '.join(missing)}")
+        result["lane_phase_comparison"] = {
+            "reference": captures[0]["path"],
+            "candidates": [{"path": candidate["path"],
+                            "groups": lane_phase_comparison(captures[0], candidate, roles)}
+                           for candidate in captures[1:]],
+        }
     if args.hero_hit_cutoff_ms is not None:
         result["hero_hit_comparison"] = {
             "cutoff_ms": args.hero_hit_cutoff_ms, "reference": captures[0]["path"],
