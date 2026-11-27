@@ -581,6 +581,13 @@ impl Room<'_> {
                 hash.update(b"opening tank phase");
                 hash.update(phase.to_be_bytes());
             }
+            if let Some(swing) = clock.tank_hero_swing {
+                hash.update(b"tank hero swing");
+                hash.update(swing.target.to_be_bytes());
+                hash.update(swing.tick.to_be_bytes());
+                hash.update(swing.position.x.to_bits().to_be_bytes());
+                hash.update(swing.position.y.to_bits().to_be_bytes());
+            }
             if let Some(start) = clock.lane_march_start {
                 hash.update(start.to_be_bytes());
             }
@@ -2462,6 +2469,16 @@ impl Room<'_> {
                         let reacquiring_tank = e.type_id == EntityTemplate::TankMinion.as_raw()
                             && e_clock.next_attack != 0;
                         let lane_hero_contact = contact_goal.is_some() && t.kind == Kind::Hero;
+                        let stationary_tank_repeat = lane_hero_contact
+                            && e_clock.tank_hero_swing.is_some_and(|swing| {
+                                swing.target == id
+                                    && swing.position == e_pos
+                                    && self
+                                        .entities
+                                        .navigation(i)
+                                        .walked
+                                        .is_none_or(|step| step.tick <= swing.tick)
+                            });
                         if e.type_id == EntityTemplate::Joule.as_raw()
                             && self.hero_kit_enabled()
                             && t_pos != e_pos
@@ -2478,7 +2495,7 @@ impl Room<'_> {
                             1
                         } else if just_settled && !reacquiring_tank {
                             TICK_HZ / 4
-                        } else if lane_hero_contact || just_settled {
+                        } else if (lane_hero_contact || just_settled) && !stationary_tank_repeat {
                             // A tank returning to its attack cell in an ongoing fight
                             // uses the same preparation as a lane unit attacking a hero.
                             TICK_HZ / 5
@@ -2802,7 +2819,16 @@ impl Room<'_> {
                                 interval
                             };
                         let next_attack = self.tick + recovery;
+                        let tank_hero_swing = (standard_blitz
+                            && e.type_id == EntityTemplate::TankMinion.as_raw()
+                            && target_kind == Kind::Hero)
+                            .then_some(super::components::TankHeroSwing {
+                                target: id,
+                                position: e_pos,
+                                tick: self.tick,
+                            });
                         let clock = self.entities.combat_clock_mut(i);
+                        clock.tank_hero_swing = tank_hero_swing;
                         clock.winding = None;
                         clock.next_attack = next_attack;
                         clock.opening_tank_phase = None;

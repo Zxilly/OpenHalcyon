@@ -1986,6 +1986,47 @@ mod tests {
     }
 
     #[test]
+    fn tank_repeating_from_one_cell_uses_its_ordinary_swing_preparation() {
+        let mut world = blitz_world();
+        world.tick = 600;
+        let tank = world.blitz_state().unwrap().units.rows[2];
+        let target = world.entities[0].id;
+        world.entities.set_position(0, Position { x: -3., y: 4.5 });
+        world.spawn_lane_minion(1, tank, Position { x: -1.5, y: 5.5 }, &mut Vec::new());
+        let source = world.entities.len() - 1;
+        world.order(source, crate::Command::Attack(target)).unwrap();
+        world.step();
+        let first = world.entities.combat_clock(source).winding.unwrap();
+        assert_eq!(first, (world.tick + TICK_HZ / 5, target));
+        while world.tick < first.0 {
+            world.step();
+        }
+        let ready = world.entities.combat_clock(source).next_attack;
+        while world.tick < ready {
+            world.step();
+        }
+        let repeat = world.entities.combat_clock(source).winding.unwrap();
+        assert_eq!(
+            repeat,
+            (ready + crate::ecs::world::BASIC_ATTACK_WINDUP_TICKS, target)
+        );
+        while world.tick < repeat.0 {
+            world.step();
+        }
+        world
+            .entities
+            .set_position(source, Position { x: -1.5, y: 3.5 });
+        let ready = world.entities.combat_clock(source).next_attack;
+        while world.tick < ready {
+            world.step();
+        }
+        assert_eq!(
+            world.entities.combat_clock(source).winding,
+            Some((ready + TICK_HZ / 5, target))
+        );
+    }
+
+    #[test]
     fn a_settled_tank_reacquires_its_lane_peer_with_the_shorter_swing() {
         for (opening, windup) in [(true, TICK_HZ / 4), (false, TICK_HZ / 5)] {
             let mut world = blitz_world();

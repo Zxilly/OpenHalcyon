@@ -113,6 +113,14 @@ pub(crate) struct TankPeer {
     pub(crate) approach_started: Option<u64>,
 }
 
+/// Most recent Standard Blitz tank swing against a hero.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub(crate) struct TankHeroSwing {
+    pub target: u32,
+    pub tick: u64,
+    pub position: Position,
+}
+
 /// Dense simulation-internal basic attack cadence and windup timer state.
 #[derive(Component, Debug, Clone, Copy, Default, Serialize)]
 pub(crate) struct ActorCombatClock {
@@ -129,6 +137,8 @@ pub(crate) struct ActorCombatClock {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) opening_tank_phase: Option<u64>,
     pub next_attack: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) tank_hero_swing: Option<TankHeroSwing>,
     pub(crate) lane_assist: Option<LaneAssist>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) interrupted_contact: Option<InterruptedTankContact>,
