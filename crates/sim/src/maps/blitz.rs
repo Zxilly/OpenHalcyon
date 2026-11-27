@@ -340,6 +340,12 @@ impl Room<'_> {
             && target_position == enemy
             && self.entities.combat_clock(source).next_attack == 0
             && self.entities.combat_clock(target).next_attack != 0;
+        let previous_approach = self
+            .entities
+            .navigation(source)
+            .walked
+            .filter(|walk| walk.tick + 1 == self.tick)
+            .and_then(|walk| walk.route.0);
         let mut occupied = [[false; 3]; 3];
         let mut here_occupied = false;
         let mut approaching = Vec::new();
@@ -376,7 +382,19 @@ impl Room<'_> {
             let hero_on_edge = arriving_at_engaged_tank
                 && view.kind == Kind::Hero
                 && (position.x.fract() == 0. || position.y.fract() == 0.);
-            if !ally_still_closing && !hero_on_edge && x.abs() <= 1. && y.abs() <= 1. {
+            let ally_crossing_approach = arriving_at_engaged_tank
+                && view.team == attacker.team
+                && view.type_id == EntityTemplate::TankMinion.as_raw()
+                && previous_approach == Some((cell, Some(victim.id)))
+                && view
+                    .lane_step()
+                    .is_some_and(|(goal, _)| combat_cell(goal) != cell)
+                && (view.walk_origin(self.tick).is_some()
+                    || view.walk_origin(self.tick.saturating_sub(1)).is_some());
+            if !(ally_still_closing || hero_on_edge || ally_crossing_approach)
+                && x.abs() <= 1.
+                && y.abs() <= 1.
+            {
                 occupied[(x + 1.) as usize][(y + 1.) as usize] = true;
             }
         }
@@ -2142,6 +2160,27 @@ mod tests {
         world.entities.combat_clock_mut(target).next_attack = 100;
         assert_eq!(goal(&world), LaneContact::Cell(pos(-2.5, 4.5)));
         world.spawn_lane_minion(0, tank, pos(-2.5, 4.5), &mut Vec::new());
+        assert_eq!(goal(&world), LaneContact::Cell(pos(-2.5, 3.5)));
+        let ally = target + 1;
+        let contact = pos(-2.5, 4.5);
+        let beyond = pos(0.5, 4.5);
+        let peer = world.entities[target].id;
+        world.tick = 2;
+        world.entities.navigation_mut(source).walked = Some(crate::ecs::components::WalkStep {
+            tick: world.tick - 1,
+            origin: pos(-8.35, 5.05),
+            position: world.entities.position(source),
+            route: crate::ecs::components::LaneStep(Some((contact, Some(peer)))),
+        });
+        world.entities.set_lane_step(ally, Some((beyond, None)));
+        world.entities.navigation_mut(ally).walked = Some(crate::ecs::components::WalkStep {
+            tick: world.tick,
+            origin: pos(-2.68, 4.5),
+            position: contact,
+            route: crate::ecs::components::LaneStep(Some((beyond, None))),
+        });
+        assert_eq!(goal(&world), LaneContact::Cell(contact));
+        world.entities.set_lane_step(ally, Some((contact, None)));
         assert_eq!(goal(&world), LaneContact::Cell(pos(-2.5, 3.5)));
     }
 
