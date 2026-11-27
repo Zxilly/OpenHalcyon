@@ -731,7 +731,7 @@ impl Rooms {
             visibility_hold_until: Default::default(),
             attack_swing_parity: HashMap::new(),
             next_hero_projectile_wire_id: 30_000,
-            next_attack_reveal_buff_instance: 100_000,
+            next_combat_buff_instance: 100_000,
             replay_bytes: Arc::default(),
             projectile_trace: None,
             replay_keyframe: None,

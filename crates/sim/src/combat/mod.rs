@@ -2591,13 +2591,22 @@ impl SpellEffect {
                 .basic_projectile_release_tick
                 .expect("windup retains its attack release");
             let launch = match projectile {
-                HeroWindup::Gwen { charged } => CombatEvent::GwenProjectile {
-                    projectile: Some(id),
-                    source: self.src,
-                    target,
-                    charged,
-                    release_tick,
-                },
+                HeroWindup::Gwen { charged } => {
+                    // Stock Buff_Gwen_PerkTimer starts on muzzle release. Its duration
+                    // across the level-nine equipment controls is 1.4 / total attack speed.
+                    let speed = world.entities.view(a).replicated_stats().attack_speed;
+                    let seconds = 1.4 / speed.max(0.05);
+                    let ready = world.tick + (seconds * TICK_HZ as f32).ceil() as u64;
+                    world.entities.hero_kit_or_insert(a).timers[0] = ready;
+                    CombatEvent::GwenProjectile {
+                        projectile: Some(id),
+                        source: self.src,
+                        target,
+                        charged,
+                        release_tick,
+                        perk_recharge_seconds: Some(seconds),
+                    }
+                }
                 HeroWindup::Ringo => CombatEvent::RingoProjectile {
                     projectile: Some(id),
                     source: self.src,

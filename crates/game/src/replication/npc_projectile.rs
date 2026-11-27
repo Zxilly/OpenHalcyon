@@ -4,7 +4,9 @@ use halcyon_data::{
     EntityTemplate, GWEN_BOOMSTICK_PROJECTILE, IDRIS_RANGED_PROJECTILE, TemplateRole,
     hero_basic_attack_profile, is_valid_hero_basic_projectile,
 };
-use halcyon_protocol::{ProjectileAction, ProjectileFire};
+use halcyon_protocol::{
+    BuffApplication, BuffDefinition, BuffPrefix, ProjectileAction, ProjectileFire,
+};
 use halcyon_sim::{ActorView, Entity, Event, Kind, World};
 use halcyon_sim::{
     CombatEvent,
@@ -19,6 +21,7 @@ const TOWER_PROFILE: u32 = 403_962_522;
 const MINION_PROFILE: u32 = 6_148_364;
 
 pub(crate) struct Shot {
+    perk_timer: Option<BuffPrefix>,
     committed_lane: bool,
     wire_id: u32,
     source: u32,
@@ -127,6 +130,7 @@ impl Shot {
         let (_, a) = entity_by_id(world, source)?;
         if let Some(scalar) = committed_lane_weapon {
             return Some(Self {
+                perk_timer: None,
                 committed_lane: true,
                 wire_id: id.checked_add(1499)?,
                 source,
@@ -161,6 +165,7 @@ impl Shot {
             }
         }
         Some(Self {
+            perk_timer: None,
             committed_lane: false,
             wire_id: id.checked_add(1499)?,
             source,
@@ -249,6 +254,7 @@ impl Shot {
             *next_wire_id + 1
         };
         Some(Self {
+            perk_timer: None,
             committed_lane: false,
             wire_id,
             source,
@@ -276,13 +282,40 @@ impl Shot {
         })
         .message()
     }
+
+    fn append_messages(
+        &self,
+        view: &View,
+        visible: &impl Fn(u32) -> bool,
+        out: &mut Batch,
+    ) -> bool {
+        let shot = self.project(view, visible);
+        let fired = shot.is_some();
+        out.extend(shot);
+        if let Some(prefix) = self.perk_timer
+            && visible(self.source)
+            && view.slot(self.source).is_some()
+        {
+            out.push(
+                BuffApplication {
+                    prefix,
+                    extras: None,
+                    suffix: &[0; 6],
+                }
+                .to_message()
+                .expect("valid Gwen perk timer"),
+            );
+        }
+        fired
+    }
 }
 
 pub(crate) fn batch(shots: &[Shot], view: &View, visible: impl Fn(u32) -> bool) -> Batch {
-    shots
-        .iter()
-        .filter_map(|s| s.project(view, &visible))
-        .collect()
+    let mut out = Vec::new();
+    for shot in shots {
+        shot.append_messages(view, &visible, &mut out);
+    }
+    out
 }
 
 pub(crate) fn publish(room: &mut Room, events: &[Event], parities: &[bool]) {
@@ -290,13 +323,27 @@ pub(crate) fn publish(room: &mut Room, events: &[Event], parities: &[bool]) {
     for (idx, e) in events.iter().enumerate() {
         if let Some(shot) = Shot::from_event(&room.world, e) {
             shots.push(shot);
-        } else if let Some(shot) = Shot::from_hero_attack(
+        } else if let Some(mut shot) = Shot::from_hero_attack(
             &room.world,
             e,
             parities.get(idx).copied().unwrap_or(false),
             events,
             &mut room.next_hero_projectile_wire_id,
         ) {
+            if let Event::Combat(CombatEvent::GwenProjectile {
+                source,
+                perk_recharge_seconds: Some(seconds),
+                ..
+            }) = e
+            {
+                let actor = u32::from(super::wire_id(*source));
+                shot.perk_timer = Some(BuffPrefix::timed_self(
+                    actor,
+                    room.allocate_combat_buff_instance(),
+                    BuffDefinition::GwenPerkTimer,
+                    *seconds,
+                ));
+            }
             shots.push(shot);
         }
     }
@@ -317,19 +364,21 @@ pub(crate) fn publish(room: &mut Room, events: &[Event], parities: &[bool]) {
         let mut observed = Vec::new();
         let mut out = Vec::new();
         for shot in &shots {
-            if let Some(message) = shot.project(view, &|id| {
-                visible.contains(&id)
-                    || (shot.committed_lane
-                        && id == shot.target
-                        && room
-                            .dead_actors
-                            .iter()
-                            .any(|d| d.witnessed_by(id, i, peer.generation)))
-            }) {
-                out.push(message);
-                if let Some(id) = shot.projectile {
-                    observed.push(id);
-                }
+            if shot.append_messages(
+                view,
+                &|id| {
+                    visible.contains(&id)
+                        || (shot.committed_lane
+                            && id == shot.target
+                            && room
+                                .dead_actors
+                                .iter()
+                                .any(|d| d.witnessed_by(id, i, peer.generation)))
+                },
+                &mut out,
+            ) && let Some(id) = shot.projectile
+            {
+                observed.push(id);
             }
         }
         if !out.is_empty() {
@@ -548,6 +597,7 @@ mod tests {
                 source,
                 target,
                 charged,
+                perk_recharge_seconds: None,
                 release_tick: 0,
             }
             .into()

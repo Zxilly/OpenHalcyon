@@ -72,6 +72,7 @@ pub enum BuffDefinition {
     RebootCooldown = 684,
     FlickerBrushStealth = 793,
     FlickerCStealth = 800,
+    GwenPerkTimer = 808,
     Sleep = 1332,
 }
 

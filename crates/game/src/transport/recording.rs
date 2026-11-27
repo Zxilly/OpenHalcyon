@@ -407,6 +407,9 @@ fn sanitize(m: &mut Message) -> bool {
                 && ((effect.prefix.definition == halcyon_protocol::BuffDefinition::Revealed.as_raw()
                     && effect.prefix.duration_bits == halcyon_sim::ATTACK_REVEAL_DURATION_BITS
                     && (1500..65535).contains(&effect.prefix.target))
+                    || (effect.prefix.definition == halcyon_protocol::BuffDefinition::GwenPerkTimer.as_raw()
+                        && (1500..=1505).contains(&effect.prefix.target)
+                        && effect.prefix.duration().is_finite() && effect.prefix.duration() > 0.)
                     || ((1500..1506).contains(&effect.prefix.target)
                         && matches!((effect.prefix.definition, effect.prefix.duration_bits), (268 | 18, 0x3e00))))) =>
             {}

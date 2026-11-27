@@ -402,11 +402,40 @@ async fn gwen_impact_after_death_reaches_only_connections_that_saw_the_launch() 
         })
         .expect("Gwen must launch before taking lethal damage");
     assert!(attack_tick.is_some_and(|tick| tick < launch_tick));
+    let mut timer_instance = None;
     for (i, rx) in receivers.iter_mut().enumerate() {
-        let saw_fire = std::iter::from_fn(|| rx.try_recv().ok())
+        let records: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
             .flat_map(transport::Delivery::into_records)
-            .any(|message| message.is(Opcode::FireProjectile));
-        assert_eq!(saw_fire, i != 2, "seat {i}");
+            .collect();
+        let fire = records
+            .iter()
+            .position(|message| message.is(Opcode::FireProjectile));
+        assert_eq!(fire.is_some(), i != 2, "seat {i}");
+        let timers: Vec<_> = records
+            .iter()
+            .enumerate()
+            .filter_map(|(index, message)| {
+                let Fields::BuffApplication(buff) = message.fields().ok()? else {
+                    return None;
+                };
+                (buff.prefix.definition == 808).then_some((index, buff))
+            })
+            .collect();
+        assert_eq!(timers.len(), usize::from(i != 2), "seat {i}");
+        if let Some((index, buff)) = timers.first() {
+            assert_eq!(Some(*index), fire.map(|index| index + 1));
+            assert_eq!(buff.prefix.source, u32::from(messages::wire_id(source)));
+            assert_eq!(buff.prefix.target, buff.prefix.source);
+            assert_eq!(buff.prefix.duration_bits, 0x3c6e);
+            assert_eq!(buff.suffix, [0; 6]);
+            assert_eq!(
+                *timer_instance.get_or_insert(buff.prefix.instance),
+                buff.prefix.instance
+            );
+            assert!(transport::recording::is_recordable_message(
+                records[*index].clone()
+            ));
+        }
     }
 
     let death = room.world.apply_true_damage(source, f32::MAX);

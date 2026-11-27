@@ -2510,11 +2510,6 @@ impl Room<'_> {
                     };
                     let is_gwen = self.uses_deferred_gwen_projectile()
                         && e.type_id == EntityTemplate::Gwen.as_raw();
-                    let boomstick_delay = is_gwen.then(|| {
-                        // Existing charge interval scales with bonus attack speed.
-                        (1.6 * TICK_HZ as f32 / (1. + e.item_stats.attack_speed.max(0.))).ceil()
-                            as u64
-                    });
                     let boomstick = is_gwen
                         && self
                             .entities
@@ -2834,9 +2829,6 @@ impl Room<'_> {
                         }
                         .into(),
                     );
-                    if let Some(delay) = boomstick_delay {
-                        self.entities.hero_kit_or_insert(i).timers[0] = self.tick + delay;
-                    }
                     if boomstick {
                         events.push(HeroAbilityEvent::GwenBoomstick { source, target: id }.into());
                     }
@@ -3280,8 +3272,16 @@ mod tests {
                             source: s,
                             target: t,
                             charged,
+                            perk_recharge_seconds,
                             ..
                         }) if (s, t) == (source, target) => {
+                            // The independent level-nine, unequipped capture encodes
+                            // 1.1074s. The charge starts on this muzzle update.
+                            assert!((perk_recharge_seconds.unwrap() - 1.10742).abs() < 0.0005);
+                            assert_eq!(
+                                world.entities.hero_kit(0).unwrap().timers[0],
+                                world.tick + 23
+                            );
                             launches.push((world.tick, charged));
                         }
                         Event::Combat(CombatEvent::Damage {

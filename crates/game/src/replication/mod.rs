@@ -338,6 +338,16 @@ impl Room {
         parities
     }
 
+    fn allocate_combat_buff_instance(&mut self) -> u32 {
+        let instance = self.next_combat_buff_instance;
+        self.next_combat_buff_instance = if instance >= 1_000_000 {
+            100_000
+        } else {
+            instance + 1
+        };
+        instance
+    }
+
     pub(crate) fn next_attack_reveals(&mut self) -> Vec<(u32, u32)> {
         let mut reveals = Vec::new();
         for idx in 0..self.world.entities.len() {
@@ -346,14 +356,7 @@ impl Room {
                 && self.world.attack_revealed_this_tick(idx)
                 && wire_id(e.id) != u16::MAX
             {
-                let instance = self.next_attack_reveal_buff_instance;
-                self.next_attack_reveal_buff_instance =
-                    if self.next_attack_reveal_buff_instance >= 1_000_000 {
-                        100_000
-                    } else {
-                        self.next_attack_reveal_buff_instance + 1
-                    };
-                reveals.push((e.id, instance));
+                reveals.push((e.id, self.allocate_combat_buff_instance()));
             }
         }
         reveals

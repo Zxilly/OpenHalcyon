@@ -73,6 +73,8 @@ pub enum CombatEvent {
         source: u32,
         target: u32,
         charged: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        perk_recharge_seconds: Option<f32>,
         #[serde(skip)]
         release_tick: u64,
     },
