@@ -2220,6 +2220,8 @@ mod tests {
             if let Some((i, due, target)) = contact {
                 assert_eq!(due - world.tick, LANE_MOVEMENT_TICKS);
                 let origin = world.entities.position(i);
+                let opponent = world.index(target).unwrap();
+                let initial_target_position = world.entities.position(opponent);
                 while world.tick < due {
                     assert!(matches!(world.entities.order(i), crate::Command::MoveTo(_)));
                     world.step();
@@ -2227,6 +2229,14 @@ mod tests {
                 assert_ne!(world.entities.position(i), origin);
                 assert_eq!(world.entities.order(i), crate::Command::Attack(target));
                 assert!(world.entities.combat_clock(i).opening_contact.is_none());
+                // Scan again at the exact separation that first triggered pursuit.
+                world.entities.set_position(i, origin);
+                world
+                    .entities
+                    .set_position(opponent, initial_target_position);
+                assert_eq!(world.choose_target(i), Some(opponent));
+                world.entities.set_hp(opponent, 0.);
+                assert_ne!(world.choose_target(i), Some(opponent));
                 return;
             }
         }

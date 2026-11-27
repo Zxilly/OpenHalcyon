@@ -6,6 +6,7 @@ use crate::Command;
 use crate::Kind;
 use crate::Room;
 use crate::TICK_HZ;
+use halcyon_data::EntityTemplate::{self, LeadMinion, RangedMinion, TankMinion};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Priority {
@@ -20,7 +21,6 @@ enum Priority {
 
 impl Room<'_> {
     pub(crate) fn opening_ranged_march(&self, actor: usize) -> bool {
-        use halcyon_data::EntityTemplate::{self, LeadMinion, RangedMinion};
         self.entities.combat_clock(actor).lane_march_start.is_some()
             && matches!(
                 EntityTemplate::from_raw(self.entities[actor].type_id),
@@ -43,13 +43,17 @@ impl Room<'_> {
             && self
                 .blitz_state()
                 .is_some_and(|mode| mode.variant == crate::maps::blitz::BlitzVariant::Standard);
-        let assisted_attacker = self
-            .entities
-            .combat_clock(caster)
+        let clock = self.entities.combat_clock(caster);
+        let assisted_attacker = clock
             .lane_assist
             .filter(|aid| blitz_lane && self.tick < aid.until)
             .map(|aid| aid.attacker);
-        let opening_lane_ranged = blitz_lane && self.opening_ranged_march(caster);
+        let opening_ranged_lane = blitz_lane
+            && clock.next_attack == 0
+            && matches!(
+                EntityTemplate::from_raw(e.type_id),
+                Some(LeadMinion | RangedMinion)
+            );
         let mut candidate = None;
         let mut best = None;
         // The final stable actor ID in the rank resolves equal-distance targets.
@@ -60,9 +64,11 @@ impl Room<'_> {
             let d = e_pos.dist(t_tf.position);
             let sensor_edge = if assisted_attacker == Some(t.id) {
                 crate::ecs::world::basic_attack_collision_radius(t)
-            } else if opening_lane_ranged
-                && t.type_id == halcyon_data::EntityTemplate::TankMinion.as_raw()
+            } else if opening_ranged_lane
+                && (clock.lane_march_start.is_some() || e_order == Command::Attack(t.id))
+                && t.type_id == TankMinion.as_raw()
             {
+                // The locked tank keeps the same contact envelope after the march order ends.
                 crate::ecs::world::basic_attack_collision_radius(e)
                     + crate::ecs::world::basic_attack_collision_radius(t)
             } else {
