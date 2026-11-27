@@ -491,7 +491,12 @@ impl Room<'_> {
             let Some(mut contact) = clock.interrupted_contact else {
                 continue;
             };
-            let Some(aid) = clock.lane_assist.filter(|aid| tick < aid.until) else {
+            // Renewed aid can outlive the tank's recovery from attacking its
+            // previous peer. Only that recovery permits a return to the peer.
+            let Some(aid) = clock
+                .lane_assist
+                .filter(|aid| tick < aid.until && tick <= clock.next_attack)
+            else {
                 self.entities.combat_clock_mut(i).interrupted_contact = None;
                 continue;
             };
@@ -2083,12 +2088,46 @@ mod tests {
         use crate::ecs::components::{LaneStep, WalkStep};
         use crate::{Command, ImpactEffect};
 
-        // Last reported movement into the trade in the original, +35 ms and
-        // -35 ms six-seat matches. The last red tank remained stationary.
-        for (red_pos, blue_pos, reverse, resumes) in [
-            ((1.27373, 4.82118), (-0.38686, 5.16058), false, true),
-            ((1.26189, 4.78566), (-0.38, 5.13), true, true),
-            ((1.5, 5.5), (-0.38686, 5.16058), false, false),
+        // First red aid and the reciprocal trade in ticks since red2's eighth
+        // Play. The repeat approached within 0.0001 units of the original.
+        for (initial_aid, trade, red_pos, blue_pos, reverse, crossing, red_resumes) in [
+            (
+                16,
+                20,
+                (1.27373, 4.82118),
+                (-0.38686, 5.16058),
+                false,
+                true,
+                true,
+            ),
+            (
+                22,
+                26,
+                (1.27370, 4.82111),
+                (-0.38692, 5.16076),
+                true,
+                true,
+                false,
+            ),
+            (
+                18,
+                22,
+                (1.26189, 4.78566),
+                (-0.37582, 5.12747),
+                true,
+                true,
+                true,
+            ),
+            (
+                20,
+                25,
+                (1.26561, 4.79684),
+                (-0.38650, 5.15950),
+                true,
+                true,
+                false,
+            ),
+            (16, 20, (1.5, 5.5), (-0.38686, 5.16058), false, false, false),
         ] {
             let mut world = blitz_world();
             world.tick = 700;
@@ -2097,6 +2136,8 @@ mod tests {
             let red_from = as_pos((1.5, 5.5));
             world.entities.set_position(0, as_pos((-3., 4.5)));
             world.entities.set_position(1, as_pos((2., 4.5)));
+            world.entities.set_position(2, as_pos((-1., 1.)));
+            world.entities.set_position(3, as_pos((2., 1.)));
             let tank = world.blitz_state().unwrap().units.rows[2];
             let blue = world.entities.len();
             let red = blue + 1;
@@ -2105,8 +2146,29 @@ mod tests {
             for (i, peer) in [(red, blue), (blue, red)] {
                 let id = world.entities[peer].id;
                 world.entities.set_order(i, Command::Attack(id));
-                world.entities.combat_clock_mut(i).next_attack = world.tick + 2;
+                let recovery = world.basic_attack_interval(i, 0.);
+                world.entities.combat_clock_mut(i).next_attack =
+                    world.tick + if i == red { recovery } else { trade + 2 };
             }
+            world.tick += initial_aid;
+            world.apply_damage(
+                world.entities[2].id,
+                world.entities[2].team,
+                3,
+                1.,
+                (DamageSchool::Weapon, ImpactEffect::Standard),
+                &mut Vec::new(),
+            );
+            assert_eq!(
+                world
+                    .entities
+                    .combat_clock(red)
+                    .interrupted_contact
+                    .unwrap()
+                    .peer,
+                world.entities[blue].id
+            );
+            world.tick += trade - initial_aid;
             let impacts = if reverse {
                 [(1, 0), (0, 1)]
             } else {
@@ -2135,7 +2197,9 @@ mod tests {
                 });
             }
             world.advance_blitz_tank_contacts();
-            for (i, peer, enemy_hero) in [(red, blue, 0), (blue, red, 1)] {
+            for (i, peer, enemy_hero, resumes) in
+                [(red, blue, 0, red_resumes), (blue, red, 1, crossing)]
+            {
                 let target = if resumes { peer } else { enemy_hero };
                 assert_eq!(
                     world.entities.order(i),
