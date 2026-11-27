@@ -332,6 +332,14 @@ impl Room<'_> {
         if !new_approach && here == from && in_contact && clear(here) {
             return LaneContact::Cell(here);
         }
+        // An arriving tank approaches the nearest free neighbor of a settled,
+        // fighting tank. Two tanks still closing for their first swing use the
+        // ordinary weapon-range approach.
+        let arriving_at_engaged_tank = !in_contact
+            && victim.type_id == EntityTemplate::TankMinion.as_raw()
+            && target_position == enemy
+            && self.entities.combat_clock(source).next_attack == 0
+            && self.entities.combat_clock(target).next_attack != 0;
         let mut occupied = [[false; 3]; 3];
         let mut here_occupied = false;
         let mut approaching = Vec::new();
@@ -363,7 +371,12 @@ impl Room<'_> {
                 && position != cell
                 && (view.walk_origin(self.tick).is_some()
                     || view.walk_origin(self.tick.saturating_sub(1)).is_some());
-            if !ally_still_closing && x.abs() <= 1. && y.abs() <= 1. {
+            // A hero standing on the edge does not reserve the cell on its
+            // positive side for an arriving tank.
+            let hero_on_edge = arriving_at_engaged_tank
+                && view.kind == Kind::Hero
+                && (position.x.fract() == 0. || position.y.fract() == 0.);
+            if !ally_still_closing && !hero_on_edge && x.abs() <= 1. && y.abs() <= 1. {
                 occupied[(x + 1.) as usize][(y + 1.) as usize] = true;
             }
         }
@@ -377,7 +390,9 @@ impl Room<'_> {
         }
         // A replacement order initially approaches a neighboring cell of the new peer.
         // After one movement sample the tank can settle back into its current cell.
-        let ideal = if new_approach {
+        let ideal = if arriving_at_engaged_tank {
+            from
+        } else if new_approach {
             let dx = here.x - enemy.x;
             let dy = here.y - enemy.y;
             let span = dx.abs().max(dy.abs()).max(1.);
@@ -2110,6 +2125,24 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn arriving_tank_uses_the_nearest_free_cell_of_an_engaged_peer() {
+        let mut world = blitz_world();
+        let tank = world.blitz_state().unwrap().units.rows[2];
+        let source = world.entities.len();
+        let pos = |x, y| Position { x, y };
+        world.spawn_lane_minion(0, tank, pos(-8.17, 5.035), &mut Vec::new());
+        world.spawn_lane_minion(1, tank, pos(-1.5, 3.5), &mut Vec::new());
+        let target = source + 1;
+        world.entities.set_position(0, pos(-3., 4.5));
+        let goal = |world: &World| world.blitz_lane_contact_goal(source, target);
+        assert_eq!(goal(&world), LaneContact::Cell(pos(-2.5, 3.5)));
+        world.entities.combat_clock_mut(target).next_attack = 100;
+        assert_eq!(goal(&world), LaneContact::Cell(pos(-2.5, 4.5)));
+        world.spawn_lane_minion(0, tank, pos(-2.5, 4.5), &mut Vec::new());
+        assert_eq!(goal(&world), LaneContact::Cell(pos(-2.5, 3.5)));
     }
 
     #[test]
