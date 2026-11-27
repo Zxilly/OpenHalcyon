@@ -2199,6 +2199,41 @@ mod tests {
     }
 
     #[test]
+    fn opening_ranged_contact_keeps_marching_until_the_next_movement_sample() {
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(3, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.use_blitz().unwrap();
+        world.install_map_data(data).unwrap();
+        for _ in 0..30 * TICK_HZ {
+            world.step();
+            let contact = world.entities.iter().enumerate().find_map(|(i, unit)| {
+                let (due, target) = world.entities.combat_clock(i).opening_contact?;
+                let opponent = world.index(target)?;
+                let distance = world
+                    .entities
+                    .position(i)
+                    .dist(world.entities.position(opponent));
+                (distance > unit.stats.sight()).then_some((i, due, target))
+            });
+            if let Some((i, due, target)) = contact {
+                assert_eq!(due - world.tick, LANE_MOVEMENT_TICKS);
+                let origin = world.entities.position(i);
+                while world.tick < due {
+                    assert!(matches!(world.entities.order(i), crate::Command::MoveTo(_)));
+                    world.step();
+                }
+                assert_ne!(world.entities.position(i), origin);
+                assert_eq!(world.entities.order(i), crate::Command::Attack(target));
+                assert!(world.entities.combat_clock(i).opening_contact.is_none());
+                return;
+            }
+        }
+        panic!("no opening ranged unit acquired a tank beyond center sight");
+    }
+
+    #[test]
     fn trailing_tank_enters_its_opening_contact_cell_before_settling() {
         let data = halcyon_data::GameData::builtin();
         let mut world = World::from_data(3, 6, data).unwrap();

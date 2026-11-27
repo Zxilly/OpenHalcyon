@@ -119,6 +119,9 @@ pub(crate) struct ActorCombatClock {
     /// Anchor for the first target scans while marching from a Standard Blitz spawn.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) lane_march_start: Option<u64>,
+    /// First ranged contact becomes actionable on the next lane movement sample.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) opening_contact: Option<(u64, u32)>,
     /// Movement sample phase for an opening exchange between Standard Blitz tanks.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) opening_tank_phase: Option<u64>,

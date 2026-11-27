@@ -19,6 +19,15 @@ enum Priority {
 }
 
 impl Room<'_> {
+    pub(crate) fn opening_ranged_march(&self, actor: usize) -> bool {
+        use halcyon_data::EntityTemplate::{self, LeadMinion, RangedMinion};
+        self.entities.combat_clock(actor).lane_march_start.is_some()
+            && matches!(
+                EntityTemplate::from_raw(self.entities[actor].type_id),
+                Some(LeadMinion | RangedMinion)
+            )
+    }
+
     /// Deterministic baseline target selector (used by non-hero actors, legacy validation,
     /// and direct baseline tests).
     pub(crate) fn choose_target(&self, caster: usize) -> Option<usize> {
@@ -40,6 +49,7 @@ impl Room<'_> {
             .lane_assist
             .filter(|aid| blitz_lane && self.tick < aid.until)
             .map(|aid| aid.attacker);
+        let opening_lane_ranged = blitz_lane && self.opening_ranged_march(caster);
         let mut candidate = None;
         let mut best = None;
         // The final stable actor ID in the rank resolves equal-distance targets.
@@ -50,6 +60,11 @@ impl Room<'_> {
             let d = e_pos.dist(t_tf.position);
             let sensor_edge = if assisted_attacker == Some(t.id) {
                 crate::ecs::world::basic_attack_collision_radius(t)
+            } else if opening_lane_ranged
+                && t.type_id == halcyon_data::EntityTemplate::TankMinion.as_raw()
+            {
+                crate::ecs::world::basic_attack_collision_radius(e)
+                    + crate::ecs::world::basic_attack_collision_radius(t)
             } else {
                 0.
             };

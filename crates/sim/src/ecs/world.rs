@@ -574,6 +574,11 @@ impl Room<'_> {
             if let Some(start) = clock.lane_march_start {
                 hash.update(start.to_be_bytes());
             }
+            if let Some((due, target)) = clock.opening_contact {
+                hash.update(b"opening ranged contact");
+                hash.update(due.to_be_bytes());
+                hash.update(target.to_be_bytes());
+            }
             if let Some(aid) = clock.lane_assist.filter(|aid| self.tick < aid.until) {
                 hash.update(aid.requested.to_be_bytes());
                 hash.update(aid.until.to_be_bytes());
@@ -1442,6 +1447,7 @@ impl Room<'_> {
             self.entities.combat_clock_mut(i).winding = None;
         }
         self.entities.combat_clock_mut(i).visibility_grace = visibility_grace;
+        self.entities.combat_clock_mut(i).opening_contact = None;
         self.entities.set_order(i, cmd);
         Ok(())
     }
@@ -2158,6 +2164,8 @@ impl Room<'_> {
                 && e.kind != Kind::Neutral
                 && self.entities.combat_clock(i).winding.is_none()
                 && (e.bot || e.kind != Kind::Hero);
+            let pending_contact = self.entities.combat_clock(i).opening_contact;
+            let due_contact = pending_contact.filter(|(due, _)| self.tick >= *due);
             let offset = self.tick + u64::from(e.id);
             // First contact occurs on the same update for opposing units born together.
             const BLITZ_MARCH_SCAN_TICKS: u64 = 3 * TICK_HZ / 10;
@@ -2222,14 +2230,17 @@ impl Room<'_> {
             {
                 let _ = self.activate_sprint_boots(self.entities[i].id, boot.instance);
             }
-            if decide {
+            if decide || (automated && due_contact.is_some()) {
                 let started = if DIAG && self.entities[i].kind == Kind::Hero && self.entities[i].bot
                 {
                     Some(std::time::Instant::now())
                 } else {
                     None
                 };
-                let order = if modern_hero_bot {
+                let order = if let Some((_, target)) = due_contact {
+                    self.entities.combat_clock_mut(i).opening_contact = None;
+                    Command::Attack(target)
+                } else if modern_hero_bot {
                     let threat = self.evaluate_threat(i);
                     let bb = self.step_bot_macro_bt(i, &threat);
                     let cmd = self.decide_with_context(i, &bb, &threat);
@@ -2255,8 +2266,27 @@ impl Room<'_> {
                     self.confirm_blitz_peer(i, proposed)
                 };
                 let elapsed = started.map(|start| start.elapsed());
-                let result = self.order(i, order);
+                let delayed_target = match order {
+                    Command::Attack(id)
+                        if due_contact.is_none()
+                            && self.opening_ranged_march(i)
+                            && self.index(id).is_some_and(|j| {
+                                self.entities[j].type_id == EntityTemplate::TankMinion.as_raw()
+                            }) =>
+                    {
+                        Some(id)
+                    }
+                    _ => None,
+                };
+                let result = if let Some(id) = delayed_target {
+                    self.entities.combat_clock_mut(i).opening_contact =
+                        Some((self.tick + crate::maps::blitz::LANE_MOVEMENT_TICKS, id));
+                    Ok(())
+                } else {
+                    self.order(i, order)
+                };
                 if result.is_ok()
+                    && delayed_target.is_none()
                     && let Command::Attack(id)
                     | Command::Cast {
                         target: CastTarget::Entity(id),
