@@ -1928,7 +1928,10 @@ enum Area {
     BasicTarget(u32, DamageSchool),
     ItemTarget(u32, DamageSchool),
     Target(u32, DamageSchool),
-    NpcWindup(u32),
+    NpcWindup {
+        target: u32,
+        committed_lane_weapon: Option<f32>,
+    },
     AchillesImpact {
         target: u32,
         slow: f32,
@@ -2127,12 +2130,22 @@ impl SpellEffect {
         self.with_basic_projectile_release(release_tick)
     }
 
-    pub(crate) fn npc_windup(due: u64, src: u32, team: u8, target: u32, damage: f32) -> Self {
+    pub(crate) fn npc_windup(
+        due: u64,
+        src: u32,
+        team: u8,
+        target: u32,
+        damage: f32,
+        committed_lane_weapon: Option<f32>,
+    ) -> Self {
         Self {
             due,
             src,
             team,
-            area: Area::NpcWindup(target),
+            area: Area::NpcWindup {
+                target,
+                committed_lane_weapon,
+            },
             damage,
             heal: 0.,
             channel: 0,
@@ -2607,15 +2620,23 @@ impl SpellEffect {
             events.push(launch.into());
             return true;
         }
-        if let Area::NpcWindup(target) = self.area {
-            let (Some(a), Some(b)) = (world.index(self.src), world.index(target)) else {
+        if let Area::NpcWindup {
+            target,
+            committed_lane_weapon,
+        } = self.area
+        {
+            let Some(a) = world.index(self.src).filter(|&i| world.entities.hp(i) > 0.) else {
                 return false;
             };
-            let (source, victim) = (&world.entities[a], &world.entities[b]);
-            if world.entities.hp(a) <= 0. || world.entities.hp(b) <= 0. {
+            let victim_index = world.index(target);
+            let live_target = victim_index.filter(|&i| world.entities.hp(i) > 0.);
+            if live_target.is_none() && committed_lane_weapon.is_none() {
                 return false;
             }
-            if source.type_id == EntityTemplate::TankMinion.as_raw() {
+            let source_template = world.entities[a].type_id;
+            if source_template == EntityTemplate::TankMinion.as_raw()
+                && let Some(b) = live_target
+            {
                 world.hurt_basic_with_critical(
                     self.src,
                     self.team,
@@ -2626,19 +2647,38 @@ impl SpellEffect {
                 );
                 return false;
             }
-            let position = world.entities.position(a);
-            let distance = position.dist(world.entities.position(b));
-            let source_template = source.type_id;
-            let ticks = npc_flight_ticks(source_template, victim.type_id, distance);
             let id = world.next_id;
             world.next_id += 1;
-            self.area = Area::Target(target, DamageSchool::Weapon);
-            self.due = world.tick + ticks;
             let mut shot = TargetedProjectile {
                 id: crate::ProjectileId::Npc(id),
                 target,
                 flight: Flight::Scheduled,
             };
+            events.push(
+                CombatEvent::NpcProjectile {
+                    id,
+                    source: self.src,
+                    target,
+                    committed_lane_weapon,
+                }
+                .into(),
+            );
+            let Some(b) = live_target else {
+                // The client can still show the arrow against the dying actor. End the
+                // gameplay flight now so it cannot hit the target after a respawn.
+                shot.end(
+                    self.src,
+                    victim_index.map(|i| world.entities.position(i)),
+                    crate::ProjectileEnd::TargetLost,
+                    events,
+                );
+                return false;
+            };
+            let position = world.entities.position(a);
+            let distance = position.dist(world.entities.position(b));
+            let ticks = npc_flight_ticks(source_template, world.entities[b].type_id, distance);
+            self.area = Area::Target(target, DamageSchool::Weapon);
+            self.due = world.tick + ticks;
             if source_template == EntityTemplate::LeadMinion.as_raw()
                 && world.uses_standard_blitz_basic_attack_phases()
                 && distance >= NPC_FLIGHT_DISTANCE_BAND
@@ -2654,14 +2694,6 @@ impl SpellEffect {
                 self.due = world.tick + 1;
             }
             self.projectile = Some(shot);
-            events.push(
-                CombatEvent::NpcProjectile {
-                    id,
-                    source: self.src,
-                    target,
-                }
-                .into(),
-            );
             return true;
         }
         if let Area::BasicTarget(id, school) = self.area {
@@ -2751,7 +2783,7 @@ impl SpellEffect {
                 | Area::AchillesImpact { .. }
                 | Area::MeleeSwing { .. }
                 | Area::HeroWindup { .. }
-                | Area::NpcWindup(_)
+                | Area::NpcWindup { .. }
                 | Area::Hellfire(..) => unreachable!(),
             };
             if !hit {
@@ -2988,6 +3020,44 @@ mod tests {
     }
 
     #[test]
+    fn committed_lane_arrow_fires_once_when_its_target_has_died() {
+        for (weapon, source_alive, fires) in [
+            (Some(64.5), true, true),
+            (None, true, false),
+            (Some(64.5), false, false),
+        ] {
+            let mut world = World::new(7, 2);
+            let source = world.entities[0].id;
+            let target = world.entities[1].id;
+            let id = world.next_id;
+            world
+                .entities
+                .spawn_spell(SpellEffect::npc_windup(10, source, 0, target, 42., weapon));
+            world.entities.set_hp(1, 0.);
+            if !source_alive {
+                world.entities.set_hp(0, 0.);
+            }
+            let mut events = Vec::new();
+            world.tick = 10;
+            world.advance_spell_family::<SpellEffect>(&mut events);
+            if fires {
+                assert!(matches!(&events[..], [
+                    Event::Combat(CombatEvent::NpcProjectile { id: shot, source: s, target: t, committed_lane_weapon: Some(64.5) }),
+                    Event::Combat(CombatEvent::ProjectileEnded { projectile: crate::ProjectileId::Npc(ended), reason: crate::ProjectileEnd::TargetLost, .. })
+                ] if (*shot,*s,*t,*ended)==(id,source,target,id)));
+            } else {
+                assert!(events.is_empty());
+            }
+            world.entities.set_hp(1, 100.);
+            world.tick += 1;
+            events.clear();
+            world.advance_spell_family::<SpellEffect>(&mut events);
+            assert!(events.is_empty());
+            assert_eq!(world.entities.hp(1), 100.);
+        }
+    }
+
+    #[test]
     fn standard_blitz_lead_projectile_follows_retreat_without_a_second_launch() {
         for (distance, target_step, kill_target, expected_hit) in [
             (0., 0., false, Some(8)),
@@ -3021,7 +3091,7 @@ mod tests {
             events.clear();
             world
                 .entities
-                .spawn_spell(SpellEffect::npc_windup(6, source, team, target, 42.));
+                .spawn_spell(SpellEffect::npc_windup(6, source, team, target, 42., None));
             let mut hit_ticks = Vec::new();
             for tick in 6..=26 {
                 world.tick = tick;
@@ -3061,7 +3131,7 @@ mod tests {
                 events
                     .iter()
                     .filter(|event| matches!(
-                        event, Event::Combat(CombatEvent::NpcProjectile {id, source: s, target: t})
+                        event, Event::Combat(CombatEvent::NpcProjectile {id, source: s, target: t, ..})
                             if (*id, *s, *t) == (projectile, source, target)
                     ))
                     .count(),
@@ -3165,7 +3235,7 @@ mod tests {
         let first_id = w.next_id;
         let mut events = Vec::new();
         w.entities
-            .spawn_spell(SpellEffect::npc_windup(6, source, team, target, 42.));
+            .spawn_spell(SpellEffect::npc_windup(6, source, team, target, 42., None));
         for tick in 1..=6 {
             w.tick = tick;
             w.advance_spell_family::<SpellEffect>(&mut events);
@@ -3175,6 +3245,7 @@ mod tests {
             events,
             [Event::Combat(CombatEvent::NpcProjectile {
                 id: first_id,
+                committed_lane_weapon: None,
                 source,
                 target
             })]
@@ -3196,7 +3267,7 @@ mod tests {
                 Event::Combat(CombatEvent::ProjectileEnded{projectile: crate::ProjectileId::Npc(end), reason: crate::ProjectileEnd::Arrived,..})
             ] if *a==source && *b==target && *hit==first_id && end==hit));
         w.entities
-            .spawn_spell(SpellEffect::npc_windup(17, source, team, target, 42.));
+            .spawn_spell(SpellEffect::npc_windup(17, source, team, target, 42., None));
         w.tick = 17;
         w.advance_spell_family::<SpellEffect>(&mut events);
         assert!(w.entities.spells::<SpellEffect>().next().is_none());
@@ -3204,7 +3275,7 @@ mod tests {
 
         w.entities.set_hp(tower, 10.);
         w.entities
-            .spawn_spell(SpellEffect::npc_windup(18, source, team, target, 42.));
+            .spawn_spell(SpellEffect::npc_windup(18, source, team, target, 42., None));
         w.tick = 18;
         w.advance_spell_family::<SpellEffect>(&mut events);
         w.entities.set_hp(victim, 0.);

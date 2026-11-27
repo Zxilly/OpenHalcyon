@@ -19,6 +19,7 @@ const TOWER_PROFILE: u32 = 403_962_522;
 const MINION_PROFILE: u32 = 6_148_364;
 
 pub(crate) struct Shot {
+    committed_lane: bool,
     wire_id: u32,
     source: u32,
     target: u32,
@@ -114,10 +115,28 @@ fn profile(source: &Entity, target: &Entity) -> Option<(u32, f32, u16)> {
 
 impl Shot {
     fn from_event(world: &World, event: &Event) -> Option<Self> {
-        let Event::Combat(CombatEvent::NpcProjectile { id, source, target }) = *event else {
+        let Event::Combat(CombatEvent::NpcProjectile {
+            id,
+            source,
+            target,
+            committed_lane_weapon,
+        }) = *event
+        else {
             return None;
         };
         let (_, a) = entity_by_id(world, source)?;
+        if let Some(scalar) = committed_lane_weapon {
+            return Some(Self {
+                committed_lane: true,
+                wire_id: id.checked_add(1499)?,
+                source,
+                target,
+                profile: MINION_PROFILE,
+                scalar,
+                operand: 79,
+                projectile: None,
+            });
+        }
         let (_, b) = entity_by_id(world, target)?;
         if a.team == b.team || a.hp() <= 0. || b.hp() <= 0. {
             return None;
@@ -142,6 +161,7 @@ impl Shot {
             }
         }
         Some(Self {
+            committed_lane: false,
             wire_id: id.checked_add(1499)?,
             source,
             target,
@@ -229,6 +249,7 @@ impl Shot {
             *next_wire_id + 1
         };
         Some(Self {
+            committed_lane: false,
             wire_id,
             source,
             target,
@@ -296,7 +317,15 @@ pub(crate) fn publish(room: &mut Room, events: &[Event], parities: &[bool]) {
         let mut observed = Vec::new();
         let mut out = Vec::new();
         for shot in &shots {
-            if let Some(message) = shot.project(view, &|id| visible.contains(&id)) {
+            if let Some(message) = shot.project(view, &|id| {
+                visible.contains(&id)
+                    || (shot.committed_lane
+                        && id == shot.target
+                        && room
+                            .dead_actors
+                            .iter()
+                            .any(|d| d.witnessed_by(id, i, peer.generation)))
+            }) {
                 out.push(message);
                 if let Some(id) = shot.projectile {
                     observed.push(id);
@@ -391,6 +420,7 @@ mod tests {
                 .unwrap()
                 .id;
             let event = CombatEvent::NpcProjectile {
+                committed_lane_weapon: None,
                 id: 40_000,
                 source,
                 target,
@@ -437,6 +467,7 @@ mod tests {
         ] {
             let source = minion(template, 1);
             let event = CombatEvent::NpcProjectile {
+                committed_lane_weapon: None,
                 id: 40_000,
                 source,
                 target,
@@ -606,6 +637,7 @@ mod tests {
             .unwrap();
         let (a, b) = (tower.id, target.id);
         let event = Event::Combat(CombatEvent::NpcProjectile {
+            committed_lane_weapon: None,
             id: 3000,
             source: a,
             target: b,
@@ -658,6 +690,7 @@ mod tests {
         let shot = Shot::from_event(
             &world,
             &Event::Combat(CombatEvent::NpcProjectile {
+                committed_lane_weapon: None,
                 id: 900,
                 source: 510,
                 target,
@@ -678,6 +711,7 @@ mod tests {
         let hero_shot = Shot::from_event(
             &world,
             &Event::Combat(CombatEvent::NpcProjectile {
+                committed_lane_weapon: None,
                 id: 901,
                 source: 510,
                 target: 2,
@@ -690,6 +724,7 @@ mod tests {
             Shot::from_event(
                 &world,
                 &Event::Combat(CombatEvent::NpcProjectile {
+                    committed_lane_weapon: None,
                     id: 902,
                     source: 510,
                     target: 1,

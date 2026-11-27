@@ -105,6 +105,9 @@ pub enum CombatEvent {
     },
     /// A native NPC projectile has launched and now owns a pending impact.
     NpcProjectile {
+        /// Raw weapon value captured when a Standard Blitz ranged lane attack commits.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        committed_lane_weapon: Option<f32>,
         id: u32,
         source: u32,
         target: u32,

@@ -18,6 +18,12 @@ pub(crate) struct Pending {
     observers: Vec<mpsc::WeakSender<Batch>>,
 }
 
+impl Pending {
+    pub(crate) fn witnessed_by(&self, actor: u32, seat: usize, generation: u64) -> bool {
+        self.id == actor && self.generations.get(seat) == Some(&Some(generation))
+    }
+}
+
 pub(crate) fn schedule(room: &mut Room, events: &[Event]) {
     let legacy = room.legacy_aral();
     let solo_scene = !legacy && room.solo_scene() && room.seats[0].control_world;

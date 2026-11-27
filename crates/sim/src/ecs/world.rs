@@ -2864,6 +2864,11 @@ impl Room<'_> {
                             team,
                             id,
                             damage,
+                            (matches!(
+                                standard_lane_attacker,
+                                Some(EntityTemplate::LeadMinion | EntityTemplate::RangedMinion)
+                            ) && (target_kind == Kind::Hero || target_lane_unit.is_some()))
+                            .then_some(base_wp),
                         ));
                     } else if deferred_gwen {
                         // Stock 0415 precedes 040D by two ticks when charged,
