@@ -190,9 +190,12 @@ impl View {
         }
         let contact_cell = blitz_origin.is_some();
         let pursuit = followed.is_some() && !contact_cell;
+        let renewed =
+            contact_cell && followed.is_some_and(|id| actor.lane_assist_target(tick) == Some(id));
         if let Some(last) = self.lane_paths.get(&slot)
             && last.actor == actor.id
             && last.pursuit == pursuit
+            && !(renewed && last.tick != tick)
             && (last.destination == destination
                 || (!contact_cell && tick.saturating_sub(last.tick) < halcyon_sim::TICK_HZ / 5))
         {

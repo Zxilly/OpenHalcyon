@@ -419,6 +419,15 @@ impl<'a> ActorView<'a> {
         self.actors.attack_target(self.index)
     }
 
+    /// Attacker named by this tick's request to defend an allied hero.
+    pub fn lane_assist_target(self, tick: u64) -> Option<u32> {
+        self.actors
+            .combat_clock(self.index)
+            .lane_assist
+            .filter(|aid| aid.requested == tick)
+            .map(|aid| aid.attacker)
+    }
+
     pub fn visibility_state(self) -> ActorVisibilityState {
         self.actors.visibility_state(self.index)
     }
