@@ -633,6 +633,12 @@ impl Room {
                     None => self.world.command(actor, command),
                 };
                 match accepted {
+                    Ok(()) if ch == 0 && self.blitz_pure_control_scene() => {
+                        // Six-seat pure Blitz echoes the accepted target request
+                        // to the owner and witnesses before the first play.
+                        abilities::witness(self, actor, Some(target), m, None);
+                        out.push(m.clone());
+                    }
                     Ok(()) if legacy && ch == 0 => out.push(m.clone()),
                     Ok(()) => out.push(abilities::modify_basic_attack_target_message(Some(target))),
                     Err(reason) => {

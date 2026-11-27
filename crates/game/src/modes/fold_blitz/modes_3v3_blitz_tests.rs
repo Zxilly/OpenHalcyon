@@ -137,6 +137,29 @@ async fn pure_blitz_accepts_native_control_loading_and_existing_data_peers() {
                 usize::from(mixed_streams || seat != 5)
             );
         }
+        if !mixed_streams {
+            room.world.tick = 16 * TICK_HZ;
+            let position = room.world.entities.position(0);
+            room.world.entities.set_position(1, position);
+            room.replicate(&[]);
+            for seat in &mut room.seats {
+                seat.world_actor_written = true;
+            }
+            // The six public streams carry the same padded 0424 for the
+            // visible target, including the stream that submitted it.
+            let echo = Message::known(Opcode::RequestModifyBasicAttackTarget, [0, 0, 5, 221, 0, 0]);
+            assert_eq!(
+                room.receive(0, 0, echo.clone()).unwrap(),
+                std::slice::from_ref(&echo)
+            );
+            for (index, rx) in receivers.iter_mut().enumerate() {
+                let witnessed = std::iter::from_fn(|| rx.try_recv().ok())
+                    .flat_map(transport::Delivery::into_records)
+                    .filter(|m| m == &echo)
+                    .count();
+                assert_eq!(witnessed, usize::from(index != 0));
+            }
+        }
     }
 }
 
