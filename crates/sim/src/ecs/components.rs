@@ -338,13 +338,7 @@ pub struct ActorReplicatedStats {
 
 impl ActorReplicatedStats {
     pub(crate) fn from_entity_level(e: &Entity, level: u8) -> Self {
-        let base_attack_speed = e
-            .stats
-            .physiology
-            .filter(|p| p.attack_speed > 0.)
-            .map_or(1., |p| {
-                p.attack_speed + f32::from(level.saturating_sub(1)) * p.attack_speed_growth
-            });
+        let base_attack_speed = e.base_attack_speed(level).unwrap_or(1.0);
         Self {
             weapon_power: e.stats.weapon,
             armor: e.stats.armor,

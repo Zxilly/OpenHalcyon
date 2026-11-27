@@ -287,6 +287,16 @@ pub struct Entity {
     #[serde(skip)]
     pub(crate) stats: Stats,
 }
+impl Entity {
+    /// The level-scaled attack speed before equipment and temporary effects.
+    pub fn base_attack_speed(&self, level: u8) -> Option<f32> {
+        self.stats
+            .physiology
+            .filter(|p| p.attack_speed > 0.)
+            .map(|p| p.attack_speed + f32::from(level.saturating_sub(1)) * p.attack_speed_growth)
+    }
+}
+
 /// An owned room at the host boundary. Fixed-tick systems borrow the same actors and state.
 pub type World = Room<'static>;
 pub struct Room<'w> {
@@ -667,13 +677,7 @@ impl Room<'_> {
             .ringo_b
             .as_ref()
             .zip(status.twirl_rank.filter(|_| haste));
-        let speed = e
-            .stats
-            .physiology
-            .filter(|p| p.attack_speed > 0.)
-            .map_or(1., |p| {
-                p.attack_speed + f32::from(level.saturating_sub(1)) * p.attack_speed_growth
-            });
+        let speed = e.base_attack_speed(level).unwrap_or(1.0);
         let eff = if self.hero_kit_enabled() {
             crate::heroes::kits::kit_spec(e.type_id).map_or(1.0, |s| s.perk.attack_speed_efficiency)
         } else {

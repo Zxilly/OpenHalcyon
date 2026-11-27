@@ -343,6 +343,7 @@ pub(crate) fn hero_spawn_body(
         body.attack_speed = stats.attack_speed;
     }
     if hero.is_some() {
+        body.attack_speed = e.base_attack_speed(e.level()).unwrap_or(body.attack_speed);
         body.energy = e.energy();
         body.max_energy = e.max_energy();
         body.armor = e.armor();
@@ -841,6 +842,31 @@ mod combat_tests {
     use super::*;
     use halcyon_protocol::Fields;
     use halcyon_sim::Event;
+    #[test]
+    fn blitz_spawn_reports_level_nine_base_attack_speed() {
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(3, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.use_blitz().unwrap();
+        // Layer-zero float bits from six-seat Standard Blitz hero declarations.
+        for (name, expected) in [("Ringo", 0x3fa1_cac0), ("Baron", 0x3f8a_3d71)] {
+            world.select_hero(0, name, data).unwrap();
+            let picks = [Pick {
+                preferences: Default::default(),
+                name: name.into(),
+                skin: halcyon_data::skins::default_skin_hash(name),
+                selected: true,
+                locked: true,
+            }];
+            let hero = world.entities.view(0);
+            assert_eq!(hero.level(), 9);
+            let body = hero_spawn_body(Some(&world), hero, &picks, Some(data));
+            assert_eq!(body.attack_speed.to_bits(), expected);
+            assert_eq!(body.attack_speed_bonus, 0.0);
+        }
+    }
+
     #[test]
     fn reconnect_restores_split_pierce_and_movement_amplifier_in_the_native_layers() {
         use halcyon_protocol::AttributeChange;
