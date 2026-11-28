@@ -29,24 +29,43 @@ pub struct BuffPrefix {
 pub const MAX_KINDRED_BUFF_DEF_ID: u16 = 1380;
 
 /// Build 147219 effect definitions verified against `*KindredBuffs*`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+///
+/// ARM64 binary proof (`libGameKindred.so` `0xbeab48` `IsServer`, `0xc3f384`, `0xc40d0c`,
+/// `0xc71104`, `0xd40938`): zero (`0 / 1,381`) buffs locally mutate `StatBlock.stat[18]`
+/// (`MoveSpeed`) on multiplayer clients (`IsServer() == 0`). All speed-changing buffs only
+/// drive client VFX/UI/CC state and never double-stack with `0x041C(attr=18)`; the server
+/// must authoritatively synchronize `stat[18]` via `0x041C`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u16)]
 pub enum BuffDefinition {
     FlatSpeedBoost = 21,
     Stunned = 22,
+    DelayedStun = 23,
     Stealth = 24,
     Invulnerable = 27,
     Untargetable = 28,
     MortalWound = 29,
+    ItemSilence = 31,
     Silence = 32,
+    DisplacementLock = 34,
     Slow = 35,
     Fear = 36,
     Stasis = 43,
     Taunt = 46,
+    SelfProjectile = 52,
+    SlowUsingBuffVar = 53,
+    SlowDecayingUsingBuffVar = 54,
     Cleanse = 56,
     Revealed = 61,
     RevealToBestowersTeam = 62,
+    RevealedThroughBrushAndWalls = 65,
+    GloballyVisible = 66,
+    GloballyVisibleTrueSight = 67,
+    GloballyVisibleTrueSight5v5Boss = 68,
+    ShowGloballyVisible = 69,
+    BlitzGloballyVisible = 70,
     Rooted = 97,
+    BlitzRevampSpawnSpeedBoost = 133,
     ShopCanShopIcon = 173,
     ShopAllowStorePurchase = 174,
     TurretShredsMinions = 194,
@@ -61,18 +80,95 @@ pub enum BuffDefinition {
     SpawnStageMatchStartSpeedBoost = 254,
     SpawnStageMatchStartShoppingDelay = 255,
     SpawnStageRechargeAndAlwaysSpeedBoost = 256,
+    ItemSprintBoots = 274,
+    ItemTravelBoots = 275,
+    ItemJourneyBoots = 276,
+    ItemHalcyonChargers = 277,
+    ItemSprintBootsSprint = 278,
+    ItemTravelBootsSprint = 279,
+    ItemJourneyBootsSprint = 280,
+    ItemHalcyonChargersSprint = 281,
+    ItemWarTreadsSpeed = 282,
     WeaponInfusion = 283,
     CrystalInfusion = 284,
+    ItemTeleportBootsControl = 291,
+    ItemTeleportBootsChanneling = 292,
+    ItemTeleportBootsEndPoint = 293,
+    ItemTeleportBootsStructureBarrier = 294,
     RingoAchillesShotSlow = 380,
+    // Glaive (*KindredBuffs* 406..=414)
+    GlaiveCritPfx = 406,
+    GlaiveAfterburnPostStun = 407,
+    GlaiveAfterburnKnockbackWindUp = 408,
+    GlaiveAbilityPerkGrantTwistedStroke = 409,
+    GlaiveAbilityPerkGrantBloodsong = 410,
+    GlaiveAbilityPerkBloodsong = 411,
+    GlaiveLifetimePfx = 412,
+    GlaiveViolentAfterburnTargetProjectile = 413,
+    GlaiveWithdraw = 414,
+    // Sayoc / Taka (*KindredBuffs* 501..=508)
+    TakaWithdraw = 501,
+    TakaHeroicPerkKi = 502,
+    TakaHeroicPerkShowMaxKiStacks = 503,
+    TakaHeroicPerkKiControl = 504,
+    TakaSpeedBoost = 505,
+    TakaMortalWound = 506,
     TakaSmokeBombInvisibility = 507,
+    TakaAssassinsAcceleration = 508,
     RonaWhirlwind = 579,
     RonaWhirlwindFortification = 580,
+    // Baron (*KindredBuffs* 585..=596)
+    BaronPerkRangeBonusControl = 585,
+    BaronPerkAAlternateTubes = 586,
+    BaronAWarning = 587,
+    BaronAWarningTalent = 588,
+    BaronASlow = 589,
+    BaronBCharging = 590,
+    BaronBQuickAttackAvailable = 591,
+    BaronBBonusRangeAvailable = 592,
+    BaronBOverdriveBlock = 593,
+    BaronCWarningAlliesOnly = 594,
+    BaronCWarningEverybody = 595,
+    BaronPlaySpawnOrRespawnAnimation = 596,
+    // Phinn (*KindredBuffs* 627..=634)
+    PhinnPerkResistCc = 627,
+    PhinnResistCcSlowedInstead = 628,
+    PhinnGroundSlamSlow = 629,
+    PhinnPerkDefenseBonusBase = 630,
+    PhinnPerkDefenseBonusPerLevel = 631,
+    PhinnPoliteCompanyFortifiedHealth = 632,
+    PhinnBeingPulled = 633,
+    PhinnWhiffedWithPull = 634,
+    // Kestrel (*KindredBuffs* 663..=678)
+    KestrelPerkShowHalcyonArrowCharges = 663,
+    KestrelPerkAdrenalineControl = 664,
+    KestrelAdrenaline = 665,
+    KestrelPlayHalcyonArrowImpactSound = 666,
+    KestrelReloading = 667,
+    KestrelPerkTrapCooldownRefundOnAttack = 668,
+    KestrelPerkStealthDisableControl = 669,
+    KestrelTrapPerkStealth = 670,
+    KestrelTrapPerkArming = 671,
+    KestrelTrapReady = 672,
+    KestrelTrapExploding = 673,
+    KestrelTrapDamage = 674,
+    KestrelCanTriggerTrap = 675,
     KestrelStealth = 676,
+    KestrelCClientImpact = 677,
+    KestrelCClientImpactTarget = 678,
     Rebooting = 683,
     RebootCooldown = 684,
     FlickerBrushStealth = 793,
     FlickerCStealth = 800,
     GwenPerkTimer = 808,
+    // Sanfeng (*KindredBuffs* 1180..=1186)
+    SanfengPerkDamageReduction = 1180,
+    SanfengAbilityOverdriveDebuffBlock = 1181,
+    SanfengAInCounterStance = 1182,
+    SanfengASuccessfulCounter = 1183,
+    SanfengAPostStanceAttack = 1184,
+    SanfengBCharging = 1185,
+    SanfengCCharging = 1186,
     Sleep = 1332,
 }
 
@@ -80,6 +176,187 @@ impl BuffDefinition {
     /// Returns the raw `*KindredBuffs*` table index for wire serialization.
     pub const fn as_raw(self) -> u16 {
         self as u16
+    }
+
+    /// Resolves a raw `*KindredBuffs*` wire index into a known [`BuffDefinition`].
+    /// Unknown table indices remain losslessly preserved on [`BuffPrefix::definition`].
+    pub const fn from_raw(raw: u16) -> Option<Self> {
+        Some(match raw {
+            21 => Self::FlatSpeedBoost,
+            22 => Self::Stunned,
+            23 => Self::DelayedStun,
+            24 => Self::Stealth,
+            27 => Self::Invulnerable,
+            28 => Self::Untargetable,
+            29 => Self::MortalWound,
+            31 => Self::ItemSilence,
+            32 => Self::Silence,
+            34 => Self::DisplacementLock,
+            35 => Self::Slow,
+            36 => Self::Fear,
+            43 => Self::Stasis,
+            46 => Self::Taunt,
+            52 => Self::SelfProjectile,
+            53 => Self::SlowUsingBuffVar,
+            54 => Self::SlowDecayingUsingBuffVar,
+            56 => Self::Cleanse,
+            61 => Self::Revealed,
+            62 => Self::RevealToBestowersTeam,
+            65 => Self::RevealedThroughBrushAndWalls,
+            66 => Self::GloballyVisible,
+            67 => Self::GloballyVisibleTrueSight,
+            68 => Self::GloballyVisibleTrueSight5v5Boss,
+            69 => Self::ShowGloballyVisible,
+            70 => Self::BlitzGloballyVisible,
+            97 => Self::Rooted,
+            133 => Self::BlitzRevampSpawnSpeedBoost,
+            173 => Self::ShopCanShopIcon,
+            174 => Self::ShopAllowStorePurchase,
+            194 => Self::TurretShredsMinions,
+            198 => Self::TurretBackdoorBarrier,
+            199 => Self::TurretBackdoorBarrier5v5,
+            200 => Self::TurretDamageReduction5v5,
+            204 => Self::TurretHitReactKraken,
+            205 => Self::TurretInvulnerable,
+            251 => Self::SpawnStageRecharge,
+            252 => Self::SpawnStageMurder,
+            253 => Self::SpawnStageMidMatchSpeedBoost,
+            254 => Self::SpawnStageMatchStartSpeedBoost,
+            255 => Self::SpawnStageMatchStartShoppingDelay,
+            256 => Self::SpawnStageRechargeAndAlwaysSpeedBoost,
+            274 => Self::ItemSprintBoots,
+            275 => Self::ItemTravelBoots,
+            276 => Self::ItemJourneyBoots,
+            277 => Self::ItemHalcyonChargers,
+            278 => Self::ItemSprintBootsSprint,
+            279 => Self::ItemTravelBootsSprint,
+            280 => Self::ItemJourneyBootsSprint,
+            281 => Self::ItemHalcyonChargersSprint,
+            282 => Self::ItemWarTreadsSpeed,
+            283 => Self::WeaponInfusion,
+            284 => Self::CrystalInfusion,
+            291 => Self::ItemTeleportBootsControl,
+            292 => Self::ItemTeleportBootsChanneling,
+            293 => Self::ItemTeleportBootsEndPoint,
+            294 => Self::ItemTeleportBootsStructureBarrier,
+            380 => Self::RingoAchillesShotSlow,
+            406 => Self::GlaiveCritPfx,
+            407 => Self::GlaiveAfterburnPostStun,
+            408 => Self::GlaiveAfterburnKnockbackWindUp,
+            409 => Self::GlaiveAbilityPerkGrantTwistedStroke,
+            410 => Self::GlaiveAbilityPerkGrantBloodsong,
+            411 => Self::GlaiveAbilityPerkBloodsong,
+            412 => Self::GlaiveLifetimePfx,
+            413 => Self::GlaiveViolentAfterburnTargetProjectile,
+            414 => Self::GlaiveWithdraw,
+            501 => Self::TakaWithdraw,
+            502 => Self::TakaHeroicPerkKi,
+            503 => Self::TakaHeroicPerkShowMaxKiStacks,
+            504 => Self::TakaHeroicPerkKiControl,
+            505 => Self::TakaSpeedBoost,
+            506 => Self::TakaMortalWound,
+            507 => Self::TakaSmokeBombInvisibility,
+            508 => Self::TakaAssassinsAcceleration,
+            579 => Self::RonaWhirlwind,
+            580 => Self::RonaWhirlwindFortification,
+            585 => Self::BaronPerkRangeBonusControl,
+            586 => Self::BaronPerkAAlternateTubes,
+            587 => Self::BaronAWarning,
+            588 => Self::BaronAWarningTalent,
+            589 => Self::BaronASlow,
+            590 => Self::BaronBCharging,
+            591 => Self::BaronBQuickAttackAvailable,
+            592 => Self::BaronBBonusRangeAvailable,
+            593 => Self::BaronBOverdriveBlock,
+            594 => Self::BaronCWarningAlliesOnly,
+            595 => Self::BaronCWarningEverybody,
+            596 => Self::BaronPlaySpawnOrRespawnAnimation,
+            627 => Self::PhinnPerkResistCc,
+            628 => Self::PhinnResistCcSlowedInstead,
+            629 => Self::PhinnGroundSlamSlow,
+            630 => Self::PhinnPerkDefenseBonusBase,
+            631 => Self::PhinnPerkDefenseBonusPerLevel,
+            632 => Self::PhinnPoliteCompanyFortifiedHealth,
+            633 => Self::PhinnBeingPulled,
+            634 => Self::PhinnWhiffedWithPull,
+            663 => Self::KestrelPerkShowHalcyonArrowCharges,
+            664 => Self::KestrelPerkAdrenalineControl,
+            665 => Self::KestrelAdrenaline,
+            666 => Self::KestrelPlayHalcyonArrowImpactSound,
+            667 => Self::KestrelReloading,
+            668 => Self::KestrelPerkTrapCooldownRefundOnAttack,
+            669 => Self::KestrelPerkStealthDisableControl,
+            670 => Self::KestrelTrapPerkStealth,
+            671 => Self::KestrelTrapPerkArming,
+            672 => Self::KestrelTrapReady,
+            673 => Self::KestrelTrapExploding,
+            674 => Self::KestrelTrapDamage,
+            675 => Self::KestrelCanTriggerTrap,
+            676 => Self::KestrelStealth,
+            677 => Self::KestrelCClientImpact,
+            678 => Self::KestrelCClientImpactTarget,
+            683 => Self::Rebooting,
+            684 => Self::RebootCooldown,
+            793 => Self::FlickerBrushStealth,
+            800 => Self::FlickerCStealth,
+            808 => Self::GwenPerkTimer,
+            1180 => Self::SanfengPerkDamageReduction,
+            1181 => Self::SanfengAbilityOverdriveDebuffBlock,
+            1182 => Self::SanfengAInCounterStance,
+            1183 => Self::SanfengASuccessfulCounter,
+            1184 => Self::SanfengAPostStanceAttack,
+            1185 => Self::SanfengBCharging,
+            1186 => Self::SanfengCCharging,
+            1332 => Self::Sleep,
+            _ => return None,
+        })
+    }
+
+    /// Returns whether the multiplayer client locally mutates `StatBlock.stat[18]` (`MoveSpeed`)
+    /// when applying this buff. Verified by exhaustive ARM64 disassembly to be `false` for all
+    /// `1,381` `*KindredBuffs*` entries when `IsServer() == 0`.
+    pub const fn client_mutates_stat18(self) -> bool {
+        let _ = self;
+        false
+    }
+
+    /// Returns `true` when this buff corresponds to a speed-modifying gameplay effect whose
+    /// authoritative move-speed change must be paired with `0x041C(attr=18)` from the server.
+    pub const fn requires_server_move_speed_sync(self) -> bool {
+        matches!(
+            self,
+            Self::FlatSpeedBoost
+                | Self::Stealth
+                | Self::Slow
+                | Self::SlowUsingBuffVar
+                | Self::SlowDecayingUsingBuffVar
+                | Self::BlitzRevampSpawnSpeedBoost
+                | Self::SpawnStageMidMatchSpeedBoost
+                | Self::SpawnStageMatchStartSpeedBoost
+                | Self::SpawnStageRechargeAndAlwaysSpeedBoost
+                | Self::ItemSprintBoots
+                | Self::ItemTravelBoots
+                | Self::ItemJourneyBoots
+                | Self::ItemHalcyonChargers
+                | Self::ItemSprintBootsSprint
+                | Self::ItemTravelBootsSprint
+                | Self::ItemJourneyBootsSprint
+                | Self::ItemHalcyonChargersSprint
+                | Self::ItemWarTreadsSpeed
+                | Self::ItemTeleportBootsControl
+                | Self::ItemTeleportBootsChanneling
+                | Self::ItemTeleportBootsEndPoint
+                | Self::ItemTeleportBootsStructureBarrier
+                | Self::RingoAchillesShotSlow
+                | Self::TakaSpeedBoost
+                | Self::TakaSmokeBombInvisibility
+                | Self::BaronASlow
+                | Self::PhinnResistCcSlowedInstead
+                | Self::PhinnGroundSlamSlow
+                | Self::KestrelPerkStealthDisableControl
+                | Self::KestrelTrapPerkStealth
+                | Self::KestrelStealth
+        )
     }
 }
 
@@ -594,6 +871,15 @@ mod tests {
     #[test]
     fn named_buff_definitions_match_kindred_buffs_indices() {
         for (def, expected) in [
+            (BuffDefinition::FlatSpeedBoost, 21),
+            (BuffDefinition::Stunned, 22),
+            (BuffDefinition::DisplacementLock, 34),
+            (BuffDefinition::Slow, 35),
+            (BuffDefinition::SelfProjectile, 52),
+            (BuffDefinition::Revealed, 61),
+            (BuffDefinition::RevealToBestowersTeam, 62),
+            (BuffDefinition::GloballyVisible, 66),
+            (BuffDefinition::BlitzRevampSpawnSpeedBoost, 133),
             (BuffDefinition::ShopCanShopIcon, 173),
             (BuffDefinition::ShopAllowStorePurchase, 174),
             (BuffDefinition::TurretShredsMinions, 194),
@@ -608,13 +894,42 @@ mod tests {
             (BuffDefinition::SpawnStageMatchStartSpeedBoost, 254),
             (BuffDefinition::SpawnStageMatchStartShoppingDelay, 255),
             (BuffDefinition::SpawnStageRechargeAndAlwaysSpeedBoost, 256),
+            (BuffDefinition::GlaiveCritPfx, 406),
+            (BuffDefinition::GlaiveAfterburnKnockbackWindUp, 408),
+            (BuffDefinition::GlaiveAbilityPerkBloodsong, 411),
+            (BuffDefinition::TakaHeroicPerkKi, 502),
+            (BuffDefinition::TakaSpeedBoost, 505),
+            (BuffDefinition::TakaMortalWound, 506),
             (BuffDefinition::TakaSmokeBombInvisibility, 507),
+            (BuffDefinition::BaronPerkAAlternateTubes, 586),
+            (BuffDefinition::BaronAWarning, 587),
+            (BuffDefinition::BaronASlow, 589),
+            (BuffDefinition::BaronBCharging, 590),
+            (BuffDefinition::BaronCWarningAlliesOnly, 594),
+            (BuffDefinition::PhinnPerkResistCc, 627),
+            (BuffDefinition::PhinnGroundSlamSlow, 629),
+            (BuffDefinition::PhinnPoliteCompanyFortifiedHealth, 632),
+            (BuffDefinition::PhinnBeingPulled, 633),
+            (BuffDefinition::KestrelAdrenaline, 665),
+            (BuffDefinition::KestrelReloading, 667),
+            (BuffDefinition::KestrelTrapPerkStealth, 670),
+            (BuffDefinition::KestrelTrapPerkArming, 671),
             (BuffDefinition::KestrelStealth, 676),
             (BuffDefinition::FlickerBrushStealth, 793),
             (BuffDefinition::FlickerCStealth, 800),
+            (BuffDefinition::SanfengPerkDamageReduction, 1180),
+            (BuffDefinition::SanfengAInCounterStance, 1182),
+            (BuffDefinition::SanfengBCharging, 1185),
+            (BuffDefinition::SanfengCCharging, 1186),
         ] {
             assert_eq!(def.as_raw(), expected);
+            assert_eq!(BuffDefinition::from_raw(expected), Some(def));
             assert!(def.as_raw() <= MAX_KINDRED_BUFF_DEF_ID);
+            assert!(!def.client_mutates_stat18());
         }
+        assert_eq!(BuffDefinition::from_raw(9999), None);
+        assert!(BuffDefinition::SpawnStageMatchStartSpeedBoost.requires_server_move_speed_sync());
+        assert!(BuffDefinition::TakaSmokeBombInvisibility.requires_server_move_speed_sync());
+        assert!(!BuffDefinition::Stunned.requires_server_move_speed_sync());
     }
 }

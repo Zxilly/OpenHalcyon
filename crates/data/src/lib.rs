@@ -3,12 +3,14 @@ mod ability_parameter;
 pub use ability_parameter::{AbilityParameter, DamageOperand, ModeledTalent, TalentParameter};
 pub mod ability_profiles;
 pub use ability_profiles::{
-    BuffKind, BuffTarget, BuffWireSpec, CcKind, FlyoutKind, HeroAbilityPfx, HeroAbilityProfile,
-    HitEffectSpec, HydratedAbilityCatalog, HydratedSlotParams, MotionKind, MotionWireSpec,
+    BuffKind, BuffTarget, BuffWireSpec, CcKind, ChildEntityWireSpec, CombatChildTemplate,
+    DEFAULT_MUZZLE_LOCATOR_HASH, FlyoutKind, HeroAbilityPfx, HeroAbilityProfile, HitEffectSpec,
+    HydratedAbilityCatalog, HydratedSlotParams, MotionKind, MotionWireSpec,
     NON_PLAYABLE_HERO_TEMPLATES, ProjectileKind, ProjectileWireSpec, RecastWireSpec, SlotWireSpec,
     StatModKind, ZoneKind, ZoneWireSpec, all_hero_ability_profiles, hero_ability_profile,
     hero_ability_profile_by_id, hero_ability_profile_by_template, hero_projectile_def_idx,
-    playable_hero_ability_profiles, resolve_slot_pfx,
+    hero_slot_muzzle_hash, hero_slot_projectile_def_idx, playable_hero_ability_profiles,
+    resolve_slot_pfx,
 };
 mod ability_slots;
 pub use ability_slots::{

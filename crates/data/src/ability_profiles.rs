@@ -4,10 +4,60 @@
 //! descriptors, and PFX asset lookups between `halcyon-sim` (`heroes/kits`) and
 //! `halcyon-game` (`abilities/hero_wire`).
 
+use crate::basic_attacks::fnv1a_32_const;
 use crate::pfx_effects::{PfxArchetype, PfxEffectEntry, PfxRole, archetype_pfx, hero_ability_pfx};
 use crate::{AbilityForm, AbilitySlot, EntityTemplate, GameData};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+
+/// Default skeleton muzzle locator FNV-1a hash (`FNV1a_32("CenterBody") = 0x3e32_70a0`).
+/// Present across CE 4.13.4 hero rigs when a slot has no specialized muzzle bone.
+pub const DEFAULT_MUZZLE_LOCATOR_HASH: u32 = fnv1a_32_const("CenterBody");
+
+/// Closed combat child-entity template vocabulary spawned via `0x03F2 EntitySpawn`
+/// for ability warning markers and traps (`libGameKindred.so` + `entity_manifest.json`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[repr(u16)]
+pub enum CombatChildTemplate {
+    /// `*Baron_A_Warning*` (paired with `Buff_Baron_A_Warning = 587`).
+    BaronAWarning = 262,
+    /// `*Baron_A_Warning_Talent*`.
+    BaronAWarningTalent = 263,
+    /// `*Baron_C_Warning*` (paired with `Buff_Baron_C_Warning_AlliesOnly = 594`).
+    BaronCWarning = 264,
+    /// `*Kestrel_Trap*` (paired with `Buff_Kestrel_TrapPerk_Stealth = 670` + `Arming = 671`).
+    KestrelTrap = 386,
+}
+
+impl CombatChildTemplate {
+    /// Numeric manifest template ID carried in `0x03F2 EntitySpawn`.
+    #[must_use]
+    pub const fn as_raw(self) -> u16 {
+        self as u16
+    }
+
+    /// Resolves a numeric template ID into a known [`CombatChildTemplate`].
+    #[must_use]
+    pub const fn from_raw(raw: u16) -> Option<Self> {
+        match raw {
+            262 => Some(Self::BaronAWarning),
+            263 => Some(Self::BaronAWarningTalent),
+            264 => Some(Self::BaronCWarning),
+            386 => Some(Self::KestrelTrap),
+            _ => None,
+        }
+    }
+}
+
+/// Combat child-entity spawn descriptor attached to an ability slot (`0x03F2`).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ChildEntityWireSpec {
+    pub template: CombatChildTemplate,
+    pub primary_buff: Option<u16>,
+    pub secondary_buff: Option<u16>,
+    pub duration_seconds: f32,
+    pub self_anchored: bool,
+}
 
 /// Non-draft special/prototype hero templates included in [`all_hero_ability_profiles`].
 pub const NON_PLAYABLE_HERO_TEMPLATES: [EntityTemplate; 4] = [
@@ -252,6 +302,8 @@ pub struct SlotWireSpec {
     pub cooldown_var: &'static str,
     pub cooldowns: [f32; 5],
     pub projectile: Option<ProjectileWireSpec>,
+    pub muzzle_locator: Option<&'static str>,
+    pub child_entity: Option<ChildEntityWireSpec>,
     pub zone: Option<ZoneWireSpec>,
     pub motion: Option<MotionWireSpec>,
     pub buffs: &'static [BuffWireSpec],
@@ -277,6 +329,8 @@ impl SlotWireSpec {
             cooldown_var,
             cooldowns,
             projectile: None,
+            muzzle_locator: None,
+            child_entity: None,
             zone: None,
             motion: None,
             buffs: &[],
@@ -296,6 +350,26 @@ impl SlotWireSpec {
             radius,
         });
         self
+    }
+
+    const fn muzzle(mut self, locator: &'static str) -> Self {
+        self.muzzle_locator = Some(locator);
+        self
+    }
+
+    const fn child_entity(mut self, child: ChildEntityWireSpec) -> Self {
+        self.child_entity = Some(child);
+        self
+    }
+
+    /// Returns the verified 32-bit FNV-1a skeleton muzzle locator hash for projectile fire packets,
+    /// defaulting to `CenterBody` (`0x3e32_70a0`) rather than hashing `ability_id`.
+    #[must_use]
+    pub const fn muzzle_hash(&self) -> u32 {
+        match self.muzzle_locator {
+            Some(bone) => fnv1a_32_const(bone),
+            None => DEFAULT_MUZZLE_LOCATOR_HASH,
+        }
     }
 
     const fn zone(
@@ -387,7 +461,7 @@ pub struct HeroAbilityProfile {
     pub template: EntityTemplate,
     pub hero_id: &'static str,
     pub is_playable: bool,
-    pub projectile_def_indices: [u16; 3],
+    pub projectile_def_indices: [Option<u16>; 3],
     pub a: SlotWireSpec,
     pub b: SlotWireSpec,
     pub c: SlotWireSpec,
@@ -398,7 +472,7 @@ impl HeroAbilityProfile {
     const fn new(
         template: EntityTemplate,
         hero_id: &'static str,
-        projectile_def_indices: [u16; 3],
+        projectile_def_indices: [Option<u16>; 3],
         a: SlotWireSpec,
         b: SlotWireSpec,
         c: SlotWireSpec,
@@ -450,10 +524,20 @@ impl HeroAbilityProfile {
         }
     }
 
-    /// Returns the authentic client `0..=237` projectile factory operand index for `slot`.
+    /// Returns the authentic client `0..=237` projectile factory operand index for `slot`, if any.
+    #[must_use]
+    pub const fn slot_projectile_def_idx(&self, slot: AbilitySlot) -> Option<u16> {
+        self.projectile_def_indices[slot.ordinal()]
+    }
+
+    /// Returns the authentic client `0..=237` projectile factory operand index for `slot`,
+    /// or `0` when the slot does not fire a projectile.
     #[must_use]
     pub const fn projectile_def_idx(&self, slot: AbilitySlot) -> u16 {
-        self.projectile_def_indices[slot.ordinal()]
+        match self.projectile_def_indices[slot.ordinal()] {
+            Some(idx) => idx,
+            None => 0,
+        }
     }
 
     /// Resolves verified CFF0 `KindredEffects` PFX keys for `slot`.
@@ -769,9 +853,10 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Anka,
         "Anka",
-        [174, 175, 176],
+        [Some(174), Some(175), None],
         SlotWireSpec::new("Ability__Anka__A", [12.0, 12.0, 12.0, 12.0, 8.0])
             .proj(DIR, 25.0, 10.0, 1.0)
+            .muzzle("CenterBody")
             .hit(hit_kb(
                 Some((CcKind::Slow, 1.5)),
                 0.0,
@@ -791,6 +876,7 @@ static PROFILES: [HeroAbilityProfile; 61] = [
             ),
         SlotWireSpec::new("Ability__Anka__B", [8.0, 7.0, 6.0, 5.0, 4.0])
             .proj(PIERCE, 24.0, 8.0, 1.6)
+            .muzzle("CenterBody")
             .zone(ZoneKind::GroundAoE, 4.0, 0.25, true),
         SlotWireSpec::new("Ability__Anka__C", cd3(100.0, 80.0, 60.0))
             .motion(MotionKind::Blink, 6.0, 26.0, 0.0)
@@ -805,10 +891,17 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Baron,
         "Baron",
-        [13, 8, 8],
+        [Some(13), None, None],
         SlotWireSpec::new("Ability__Baron__A", [5.0, 4.5, 4.0, 3.5, 2.5])
-            .proj(POINT_PROJ, 12.0, 8.0, 3.0)
-            .zone(ZoneKind::DelayedBlast, 3.0, 1.2, false)
+            .proj(POINT_PROJ, 12.0, 8.0, 0.0)
+            .muzzle("Ability_A_Attack1")
+            .child_entity(ChildEntityWireSpec {
+                template: CombatChildTemplate::BaronAWarning,
+                primary_buff: Some(587),
+                secondary_buff: None,
+                duration_seconds: 1.2,
+                self_anchored: false,
+            })
             .hit(hit_cc(CcKind::Slow, 1.8, Some(FlyoutKind::Slowed)))
             .charges(),
         SlotWireSpec::new("Ability__Baron__B", [20.0, 19.0, 18.0, 17.0, 14.0])
@@ -824,16 +917,22 @@ static PROFILES: [HeroAbilityProfile; 61] = [
                 buff(BuffTarget::SelfCaster, BuffKind::EmpowerAttacks, 2.0),
             ]),
         SlotWireSpec::new("Ability__Baron__C", cd3(80.0, 70.0, 60.0))
-            .proj(POINT_PROJ, 28.0, 200.0, 5.0)
-            .zone(ZoneKind::DelayedBlast, 5.0, 1.3, false)
+            .child_entity(ChildEntityWireSpec {
+                template: CombatChildTemplate::BaronCWarning,
+                primary_buff: Some(594),
+                secondary_buff: None,
+                duration_seconds: 1.3,
+                self_anchored: false,
+            })
             .hit(hit_cc(CcKind::Reveal, 3.0, None)),
     ),
     HeroAbilityProfile::new(
         EntityTemplate::Caine,
         "Caine",
-        [194, 194, 195],
+        [Some(194), None, Some(195)],
         SlotWireSpec::new("Ability__Caine__A", [14.0, 13.0, 12.0, 11.0, 10.0])
             .proj(PIERCE, 28.0, 8.0, 1.6)
+            .muzzle("HipAttack")
             .zone(ZoneKind::ChannelZone, 3.5, 0.5, false)
             .hit(hit_cc(CcKind::Slow, 1.2, Some(FlyoutKind::Slowed)))
             .charges(),
@@ -845,12 +944,13 @@ static PROFILES: [HeroAbilityProfile; 61] = [
         ),
         SlotWireSpec::new("Ability__Caine__C", cd3(20.0, 18.0, 16.0))
             .proj(DIR, 36.0, 10.0, 1.2)
+            .muzzle("AutoAttack")
             .hit(hit_cc(CcKind::MortalWound, 2.0, Some(FlyoutKind::Executed))),
     ),
     HeroAbilityProfile::new(
         EntityTemplate::Gwen,
         "Gwen",
-        [28, 28, 28],
+        [Some(28), None, Some(28)],
         SlotWireSpec::new("Ability__Gwen__A", [7.0, 6.5, 6.0, 5.5, 4.0])
             .proj(PIERCE, 26.0, 10.0, 2.0)
             .zone(ZoneKind::GroundAoE, 3.5, 0.25, false)
@@ -863,12 +963,13 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Idris,
         "Idris",
-        [124, 125, 126],
+        [None, Some(125), None],
         SlotWireSpec::new("Ability__Idris__A", [13.0, 12.0, 11.0, 10.0, 8.0])
             .motion(MotionKind::Dash, 5.5, 22.0, 0.0)
             .buffs(&[buff(BuffTarget::SelfCaster, BuffKind::Barrier, 1.5)]),
         SlotWireSpec::new("Ability__Idris__B", [8.5, 8.0, 7.5, 7.0, 5.0])
-            .proj(BOOMERANG, 16.0, 11.0, 1.1),
+            .proj(BOOMERANG, 16.0, 11.0, 1.1)
+            .muzzle("CenterBody"),
         SlotWireSpec::new("Ability__Idris__C", cd3(110.0, 90.0, 70.0))
             .motion(MotionKind::Dash, 6.0, 26.0, 1.5)
             .buffs(&[
@@ -890,17 +991,15 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Inara,
         "Inara",
-        [14, 14, 14],
+        [None, None, None],
         SlotWireSpec::new("Ability__Inara__A", [6.0, 5.5, 5.0, 4.5, 4.0])
             .zone(ZoneKind::GroundAoE, 3.5, 0.25, true)
             .hit(hit_heal(Some((CcKind::Slow, 1.2)))),
-        SlotWireSpec::new("Ability__Inara__B", [12.0, 11.5, 11.0, 10.5, 8.0])
-            .proj(DIR, 22.0, 5.0, 1.6)
-            .hit(hit_kb(
-                Some((CcKind::Slow, 1.5)),
-                4.5,
-                Some(FlyoutKind::Slowed),
-            )),
+        SlotWireSpec::new("Ability__Inara__B", [12.0, 11.5, 11.0, 10.5, 8.0]).hit(hit_kb(
+            Some((CcKind::Slow, 1.5)),
+            4.5,
+            Some(FlyoutKind::Slowed),
+        )),
         SlotWireSpec::new("Ability__Inara__C", cd3(90.0, 75.0, 60.0))
             .buffs(&[buff_stat(
                 BuffTarget::AllAllies,
@@ -918,23 +1017,33 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Kestrel,
         "Kestrel",
-        [52, 52, 52],
+        [Some(52), None, None],
         SlotWireSpec::with_cd_var("Ability__Kestrel__A", "RELOAD_TIME", cd1(2.4))
-            .proj(DIR, 26.0, 10.0, 0.9)
+            .proj(DIR, 30.0, 10.0, 0.6)
+            .muzzle("CenterBody")
             .charges(),
         SlotWireSpec::new("Ability__Kestrel__B", [10.0, 10.0, 10.0, 10.0, 8.0])
-            .zone(ZoneKind::Trap, 3.0, 12.0, true)
+            .child_entity(ChildEntityWireSpec {
+                template: CombatChildTemplate::KestrelTrap,
+                primary_buff: Some(670),
+                secondary_buff: Some(671),
+                duration_seconds: 12.0,
+                self_anchored: true,
+            })
             .hit(hit_cc(CcKind::Stun, 1.2, None)),
-        SlotWireSpec::new("Ability__Kestrel__C", cd3(50.0, 40.0, 30.0))
-            .proj(DIR, 38.0, 200.0, 1.3)
-            .hit(hit_cc(CcKind::Reveal, 3.0, None)),
+        SlotWireSpec::new("Ability__Kestrel__C", cd3(50.0, 40.0, 30.0)).hit(hit_cc(
+            CcKind::Reveal,
+            3.0,
+            None,
+        )),
     ),
     HeroAbilityProfile::new(
         EntityTemplate::Kinetic,
         "Kinetic",
-        [145, 145, 147],
+        [Some(145), None, Some(147)],
         SlotWireSpec::new("Ability__Kinetic__A", [3.0, 2.8, 2.6, 2.4, 2.0])
             .proj(DIR, 26.0, 11.0, 0.9)
+            .muzzle("Aemit")
             .hit(hit_cc(CcKind::Slow, 1.2, Some(FlyoutKind::Slowed))),
         SlotWireSpec::new("Ability__Kinetic__B", [20.0, 18.0, 16.0, 14.0, 12.0]).motion(
             MotionKind::Dash,
@@ -944,12 +1053,13 @@ static PROFILES: [HeroAbilityProfile; 61] = [
         ),
         SlotWireSpec::new("Ability__Kinetic__C", cd3(80.0, 70.0, 60.0))
             .proj(DIR, 32.0, 20.0, 1.2)
+            .muzzle("CenterBody")
             .channel(),
     ),
     HeroAbilityProfile::new(
         EntityTemplate::Koshka,
         "Koshka",
-        [14, 14, 14],
+        [None, None, None],
         SlotWireSpec::new("Ability__Koshka__A", [6.0, 6.0, 6.0, 6.0, 5.5])
             .motion(MotionKind::Dash, 8.0, 24.0, 0.0)
             .buffs(&[buff_stat(
@@ -974,7 +1084,7 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Miho,
         "Miho",
-        [211, 211, 211],
+        [None, Some(211), Some(211)],
         SlotWireSpec::new("Ability__Miho__A", [18.0, 17.5, 17.0, 16.5, 16.0])
             .motion(MotionKind::Dash, 9.0, 28.0, 0.0)
             .zone(ZoneKind::GroundAoE, 2.5, 0.3, true)
@@ -986,6 +1096,7 @@ static PROFILES: [HeroAbilityProfile; 61] = [
             )]),
         SlotWireSpec::new("Ability__Miho__B", [12.0, 11.0, 10.0, 9.0, 5.0])
             .proj(PIERCE, 22.0, 9.0, 1.5)
+            .muzzle("B_L1")
             .recast(RecastWireSpec::new(3.0, 3).cd_on_recast().motion(
                 MotionKind::Dash,
                 9.0,
@@ -999,8 +1110,10 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Reza,
         "Reza",
-        [87, 87, 87],
-        SlotWireSpec::new("Ability__Reza__A", [5.0, 4.5, 4.0, 3.5, 3.0]).proj(DIR, 15.0, 9.5, 1.0),
+        [Some(87), None, None],
+        SlotWireSpec::new("Ability__Reza__A", [5.0, 4.5, 4.0, 3.5, 3.0])
+            .proj(DIR, 15.0, 9.5, 1.0)
+            .muzzle("CenterBody"),
         SlotWireSpec::new("Ability__Reza__B", [15.0, 14.0, 13.0, 12.0, 10.0])
             .motion(MotionKind::Dash, 6.0, 24.0, 0.0)
             .buffs(&[buff(BuffTarget::SelfCaster, BuffKind::EmpowerAttacks, 4.0)])
@@ -1021,9 +1134,10 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Ringo,
         "Ringo",
-        [93, 91, 94],
+        [Some(93), None, Some(94)],
         SlotWireSpec::new("Ability__Ringo__A", [9.0, 8.5, 8.0, 7.5, 7.0])
             .proj(TRACKED, 26.0, 8.0, 0.8)
+            .muzzle("Projectile_RightHandThrow")
             .hit(hit_cc(CcKind::Slow, 1.5, Some(FlyoutKind::Slowed))),
         SlotWireSpec::new("Ability__Ringo__B", cd1(8.0)).buffs(&[
             buff_stat(
@@ -1043,13 +1157,14 @@ static PROFILES: [HeroAbilityProfile; 61] = [
         ]),
         SlotWireSpec::new("Ability__Ringo__C", cd3(90.0, 80.0, 70.0))
             .proj(TRACKED, 18.0, 13.0, 2.2)
+            .muzzle("Projectile_HeartOfTheMatter_Mouth")
             .zone(ZoneKind::GroundAoE, 3.0, 3.0, false)
             .hit(hit_cc(CcKind::Reveal, 3.0, None)),
     ),
     HeroAbilityProfile::new(
         EntityTemplate::Saw,
         "SAW",
-        [101, 101, 101],
+        [None, Some(101), None],
         SlotWireSpec::new("Ability__SAW__A", [13.0, 12.0, 11.0, 10.0, 9.0]).buffs(&[
             buff_stat(
                 BuffTarget::SelfCaster,
@@ -1062,6 +1177,7 @@ static PROFILES: [HeroAbilityProfile; 61] = [
         ]),
         SlotWireSpec::new("Ability__SAW__B", [15.0, 15.0, 15.0, 15.0, 13.0])
             .proj(PIERCE, 28.0, 10.5, 1.8)
+            .muzzle("GunMuzzleTip_Attack")
             .zone(ZoneKind::ChannelZone, 4.5, 2.0, true)
             .hit(hit_cc(CcKind::Slow, 1.5, Some(FlyoutKind::Slowed)))
             .channel(),
@@ -1078,7 +1194,7 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Silvernail,
         "Silvernail",
-        [180, 180, 183],
+        [None, None, Some(183)],
         SlotWireSpec::new("Ability__Silvernail__A", [8.0, 8.0, 8.0, 8.0, 7.0])
             .hit(hit_cc(CcKind::Silence, 1.5, None))
             .charges(),
@@ -1092,7 +1208,7 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Sayoc,
         "Sayoc",
-        [14, 14, 14],
+        [None, None, None],
         SlotWireSpec::new("Ability__Taka__A", [9.0, 9.0, 9.0, 9.0, 7.5])
             .motion(MotionKind::Dash, 4.5, 22.0, 1.2)
             .buffs(&[buff_fly(
@@ -1103,34 +1219,37 @@ static PROFILES: [HeroAbilityProfile; 61] = [
             )]),
         SlotWireSpec::new("Ability__Taka__B", [12.0, 12.0, 12.0, 12.0, 10.0]),
         SlotWireSpec::new("Ability__Taka__C", cd3(20.0, 17.5, 15.0))
-            .motion(MotionKind::Dash, 8.0, 30.0, 0.0)
+            .motion(MotionKind::Dash, 8.0, 80.0, 0.0)
             .hit(hit_cc(CcKind::MortalWound, 3.0, None)),
     ),
     HeroAbilityProfile::new(
         EntityTemplate::Vox,
         "Vox",
-        [119, 117, 120],
+        [Some(119), None, Some(120)],
         SlotWireSpec::new("Ability__Vox__A", [7.0, 6.5, 6.0, 5.5, 4.0])
             .motion(MotionKind::Dash, 3.8, 22.0, 0.0)
-            .proj(TRACKED, 26.0, 6.0, 0.8),
+            .proj(TRACKED, 26.0, 6.0, 0.8)
+            .muzzle("BasicAttack_RightHand"),
         SlotWireSpec::new("Ability__Vox__B", [8.0, 8.0, 8.0, 8.0, 6.0])
             .zone(ZoneKind::GroundAoE, 8.0, 0.5, true)
             .hit(hit_cc(CcKind::Slow, 1.5, Some(FlyoutKind::Slowed))),
         SlotWireSpec::new("Ability__Vox__C", cd3(70.0, 60.0, 50.0))
             .proj(PIERCE, 20.0, 12.0, 2.2)
+            .muzzle("BasicAttack_RightHand")
             .zone(ZoneKind::DelayedBlast, 3.5, 0.8, false)
             .hit(hit_cc(CcKind::Silence, 1.4, None)),
     ),
     HeroAbilityProfile::new(
         EntityTemplate::Ylva,
         "Ylva",
-        [192, 192, 192],
+        [None, Some(192), None],
         SlotWireSpec::new("Ability__Ylva__A", [8.0, 7.5, 7.0, 6.5, 6.0])
             .motion(MotionKind::Dash, 5.5, 24.0, 0.0)
             .hit(hit_cc(CcKind::Stun, 1.2, None)),
         SlotWireSpec::new("Ability__Ylva__B", [10.0, 9.5, 9.0, 8.5, 8.0])
             .motion(MotionKind::BackwardHop, 4.5, 20.0, 1.0)
             .proj(DIR, 22.0, 7.5, 1.2)
+            .muzzle("ChargedAttack_Spawn")
             .hit(hit_cc(CcKind::Slow, 1.5, Some(FlyoutKind::Slowed))),
         SlotWireSpec::new("Ability__Ylva__C", cd3(25.0, 20.0, 15.0))
             .zone(ZoneKind::Trap, 3.2, 20.0, false)
@@ -1140,7 +1259,7 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Adagio,
         "Adagio",
-        [0, 0, 0],
+        [None, None, None],
         SlotWireSpec::new("Ability__Adagio__A", [12.0, 11.0, 10.0, 9.0, 8.0])
             .zone(ZoneKind::GroundAoE, 4.2, 3.0, false)
             .buffs(&[
@@ -1164,7 +1283,7 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Ardan,
         "Ardan",
-        [14, 14, 14],
+        [None, None, None],
         SlotWireSpec::new("Ability__Ardan__A", [17.0, 16.0, 15.0, 14.0, 12.0])
             .motion(MotionKind::Dash, 7.0, 24.0, 0.0)
             .zone(ZoneKind::GroundAoE, 3.5, 0.5, false)
@@ -1190,7 +1309,7 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Catherine,
         "Catherine",
-        [15, 15, 15],
+        [None, None, Some(15)],
         SlotWireSpec::new("Ability__Catherine__A", [16.0, 15.0, 14.0, 13.0, 12.0])
             .buffs(&[
                 buff_stat(
@@ -1219,9 +1338,10 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Churnwalker,
         "Churnwalker",
-        [20, 20, 20],
+        [Some(20), None, None],
         SlotWireSpec::new("Ability__Churnwalker__A", [5.0, 4.5, 4.0, 3.5, 3.0])
             .proj(DIR, 26.0, 9.5, 1.0)
+            .muzzle("CenterBody")
             .zone(ZoneKind::Tether, 9.5, 4.5, true),
         SlotWireSpec::new("Ability__Churnwalker__B", cd1(8.0))
             .zone(ZoneKind::GroundAoE, 6.0, 0.4, true)
@@ -1233,9 +1353,8 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Flicker,
         "Flicker",
-        [14, 14, 14],
+        [None, None, None],
         SlotWireSpec::new("Ability__Flicker__A", [6.0, 5.5, 5.0, 4.5, 4.0])
-            .proj(POINT_PROJ, 20.0, 8.0, 2.0)
             .zone(ZoneKind::GroundAoE, 2.0, 2.0, false)
             .hit(hit_cc(CcKind::Root, 1.8, Some(FlyoutKind::Rooted))),
         SlotWireSpec::new("Ability__Flicker__B", [12.0, 11.0, 10.0, 9.0, 7.0])
@@ -1246,7 +1365,7 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Fortress,
         "Fortress",
-        [14, 14, 14],
+        [None, None, None],
         SlotWireSpec::new("Ability__Fortress__A", [10.0, 9.5, 9.0, 8.5, 8.0])
             .buffs(&[buff_stat(
                 BuffTarget::SelfCaster,
@@ -1256,9 +1375,11 @@ static PROFILES: [HeroAbilityProfile; 61] = [
                 0.4,
             )])
             .hit(hit_cc(CcKind::Slow, 1.0, None)),
-        SlotWireSpec::new("Ability__Fortress__B", [10.0, 9.5, 9.0, 8.5, 8.0])
-            .proj(TRACKED, 28.0, 3.5, 0.8)
-            .hit(hit_cc(CcKind::MortalWound, 2.5, Some(FlyoutKind::Slowed))),
+        SlotWireSpec::new("Ability__Fortress__B", [10.0, 9.5, 9.0, 8.5, 8.0]).hit(hit_cc(
+            CcKind::MortalWound,
+            2.5,
+            Some(FlyoutKind::Slowed),
+        )),
         SlotWireSpec::new("Ability__Fortress__C", cd3(120.0, 110.0, 100.0))
             .zone(ZoneKind::GroundAoE, 5.0, 10.0, true)
             .buffs(&[buff(BuffTarget::SelfCaster, BuffKind::FortifiedHealth, 8.0)]),
@@ -1266,7 +1387,7 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Grace,
         "Grace",
-        [14, 14, 14],
+        [None, None, None],
         SlotWireSpec::new("Ability__Grace__A", [12.0, 12.0, 12.0, 12.0, 10.0])
             .motion(MotionKind::Dash, 7.0, 26.0, 0.0)
             .buffs(&[buff(BuffTarget::SelfCaster, BuffKind::DamageReduction, 2.5)])
@@ -1276,7 +1397,6 @@ static PROFILES: [HeroAbilityProfile; 61] = [
             .zone(ZoneKind::DelayedBlast, 3.5, 0.8, true)
             .hit(hit_cc(CcKind::Stun, 1.3, None)),
         SlotWireSpec::new("Ability__Grace__C", cd3(80.0, 70.0, 60.0))
-            .proj(TRACKED, 24.0, 9.0, 1.0)
             .buffs(&[
                 buff(BuffTarget::AllyOrSelf, BuffKind::DamageReduction, 1.8),
                 buff(BuffTarget::AllyOrSelf, BuffKind::HealOverTime, 1.8),
@@ -1288,12 +1408,11 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Lance,
         "Lance",
-        [14, 14, 14],
+        [None, None, None],
         SlotWireSpec::new("Ability__Lance__A", [11.0, 10.0, 9.0, 8.0, 6.0])
             .motion(MotionKind::Dash, 7.5, 24.0, 0.0)
             .hit(hit_cc(CcKind::Root, 1.2, Some(FlyoutKind::Rooted))),
         SlotWireSpec::new("Ability__Lance__B", [9.0, 8.5, 8.0, 7.5, 7.0])
-            .proj(PIERCE, 22.0, 4.5, 2.0)
             .buffs(&[buff_fly(
                 BuffTarget::SelfCaster,
                 BuffKind::DamageReduction,
@@ -1308,18 +1427,21 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Lorelai,
         "Lorelai",
-        [127, 127, 127],
+        [Some(127), Some(127), Some(127)],
         SlotWireSpec::new("Ability__Lorelai__A", [12.0, 11.5, 11.0, 10.5, 10.0])
             .proj(POINT_PROJ, 20.0, 9.5, 2.4)
+            .muzzle("CenterBody")
             .zone(ZoneKind::DelayedBlast, 2.4, 0.85, false)
             .hit(hit_cc(CcKind::Stun, 1.2, None)),
         SlotWireSpec::new("Ability__Lorelai__B", [10.0, 9.0, 8.0, 7.0, 5.0])
             .proj(POINT_PROJ, 22.0, 9.0, 3.2)
+            .muzzle("CenterBody")
             .zone(ZoneKind::GroundAoE, 3.2, 6.0, false)
             .hit(hit_cc(CcKind::Slow, 1.5, Some(FlyoutKind::Slowed)))
             .charges(),
         SlotWireSpec::new("Ability__Lorelai__C", cd3(90.0, 75.0, 60.0))
             .proj(TRACKED, 28.0, 12.0, 1.2)
+            .muzzle("CenterBody")
             .buffs(&[
                 buff_fly(
                     BuffTarget::AllyOrSelf,
@@ -1333,9 +1455,10 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Lyra,
         "Lyra",
-        [64, 62, 62],
+        [Some(64), None, None],
         SlotWireSpec::new("Ability__Lyra__A", [14.0, 13.0, 12.0, 11.0, 10.0])
             .proj(POINT_PROJ, 20.0, 12.0, 3.5)
+            .muzzle("CenterBody")
             .zone(ZoneKind::GroundAoE, 3.5, 4.0, false)
             .buffs(&[buff(BuffTarget::AllyOrSelf, BuffKind::HealOverTime, 4.0)])
             .hit(hit_heal(None))
@@ -1368,28 +1491,32 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Phinn,
         "Phinn",
-        [85, 85, 85],
-        SlotWireSpec::new("Ability__Phinn__A", [10.0, 9.0, 8.0, 7.0, 6.0])
-            .zone(ZoneKind::DelayedBlast, 3.2, 0.65, false)
-            .hit(hit_cc(CcKind::Stun, 1.2, None)),
+        [None, None, Some(85)],
+        SlotWireSpec::new("Ability__Phinn__A", [10.0, 9.0, 8.0, 7.0, 6.0]).hit(hit_cc(
+            CcKind::Stun,
+            1.2,
+            None,
+        )),
         SlotWireSpec::new("Ability__Phinn__B", [10.0, 9.5, 9.0, 8.5, 8.0])
-            .zone(ZoneKind::GroundAoE, 6.0, 0.4, true)
             .buffs(&[buff(BuffTarget::AllAllies, BuffKind::FortifiedHealth, 3.5)])
             .hit(hit_kb(None, -3.0, None)),
         SlotWireSpec::new("Ability__Phinn__C", cd3(90.0, 75.0, 60.0))
-            .proj(PIERCE, 26.0, 14.0, 1.6)
+            .proj(PIERCE, 27.0, 14.0, 1.5)
+            .muzzle("C_Hook_Start")
             .hit(hit_kb(Some((CcKind::Slow, 1.5)), -9.0, None)),
     ),
     HeroAbilityProfile::new(
         EntityTemplate::Viola,
         "Viola",
-        [207, 210, 207],
+        [Some(207), Some(210), None],
         SlotWireSpec::new("Ability__Viola__A", [4.0, 4.0, 4.0, 4.0, 3.0])
             .proj(TRACKED, 24.0, 11.0, 1.0)
+            .muzzle("CenterBody")
             .buffs(&[buff(BuffTarget::AllyOrSelf, BuffKind::Barrier, 3.0)])
             .charges(),
         SlotWireSpec::new("Ability__Viola__B", [4.0, 4.0, 4.0, 4.0, 3.0])
             .proj(DIR, 22.0, 11.0, 1.1)
+            .muzzle("CenterBody")
             .hit(hit_cc(CcKind::Slow, 1.5, Some(FlyoutKind::Slowed)))
             .charges(),
         SlotWireSpec::new("Ability__Viola__C", cd3(22.0, 18.0, 14.0))
@@ -1410,9 +1537,10 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Yates,
         "Yates",
-        [185, 185, 185],
+        [Some(185), None, None],
         SlotWireSpec::new("Ability__Yates__A", [18.0, 17.0, 16.0, 15.0, 12.0])
             .proj(DIR, 26.0, 9.5, 1.0)
+            .muzzle("HookLocator")
             .hit(hit_kb(Some((CcKind::Stun, 0.8)), -7.5, None)),
         SlotWireSpec::new("Ability__Yates__B", [16.0, 15.0, 14.0, 13.0, 11.0])
             .zone(ZoneKind::GroundAoE, 3.5, 0.5, false)
@@ -1434,7 +1562,7 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Hero057,
         "Hero057",
-        [184, 184, 184],
+        [Some(184), None, None],
         SlotWireSpec::new("Ability__Hero057__A", [12.0, 11.0, 10.0, 9.0, 8.0])
             .proj(DIR, 22.0, 9.5, 1.1)
             .hit(hit_cc(CcKind::Slow, 1.5, Some(FlyoutKind::Slowed))),
@@ -1455,7 +1583,7 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Hero062,
         "Hero062",
-        [14, 14, 14],
+        [Some(214), None, None],
         SlotWireSpec::new("Ability__Hero062__A", cd1(1.0)).proj(DIR, 20.0, 8.0, 1.1),
         SlotWireSpec::new("Ability__Hero062__B", cd1(1.0))
             .motion(MotionKind::Blink, 5.5, 25.0, 0.0)
@@ -1477,8 +1605,10 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Hero999,
         "Hero999",
-        [14, 14, 14],
-        SlotWireSpec::new("Ability__Hero999__A", cd1(1.0)).proj(DIR, 20.0, 8.0, 1.1),
+        [Some(215), Some(216), None],
+        SlotWireSpec::new("Ability__Hero999__A", cd1(1.0))
+            .proj(DIR, 20.0, 8.0, 1.1)
+            .muzzle("CenterBody"),
         SlotWireSpec::new("Ability__Hero999__B", cd1(1.0))
             .motion(MotionKind::Blink, 5.5, 25.0, 0.0)
             .buffs(&[buff_stat(
@@ -1499,9 +1629,10 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::LanceBallLance,
         "LanceBall_Lance",
-        [14, 14, 14],
+        [Some(218), Some(219), None],
         SlotWireSpec::new("Ability__LanceBall_Lance__A", cd1(6.0))
             .proj(DIR, 20.0, 8.0, 1.1)
+            .muzzle("FireBall")
             .recast(
                 RecastWireSpec::new(3.0, 3)
                     .motion(MotionKind::Dash, 6.0, 22.0, 0.0)
@@ -1521,23 +1652,27 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Celeste,
         "Celeste",
-        [16, 16, 19],
+        [Some(16), Some(16), Some(19)],
         SlotWireSpec::new("Ability__Celeste__A", [2.8, 2.6, 2.4, 2.2, 1.8])
             .proj(POINT_PROJ, 22.0, 9.0, 2.0)
+            .muzzle("Mouth")
             .zone(ZoneKind::GroundAoE, 2.0, 4.0, false),
         SlotWireSpec::new("Ability__Celeste__B", [14.0, 13.0, 12.0, 11.0, 9.0])
             .proj(POINT_PROJ, 20.0, 7.5, 2.0)
+            .muzzle("Mouth")
             .zone(ZoneKind::DelayedBlast, 2.0, 0.85, false)
             .hit(hit_cc(CcKind::Stun, 1.2, None)),
         SlotWireSpec::new("Ability__Celeste__C", cd3(70.0, 65.0, 60.0))
-            .proj(PIERCE, 24.0, 150.0, 2.2),
+            .proj(PIERCE, 24.0, 150.0, 2.2)
+            .muzzle("C_Lead"),
     ),
     HeroAbilityProfile::new(
         EntityTemplate::Ishtar,
         "Ishtar",
-        [205, 202, 202],
+        [Some(205), None, None],
         SlotWireSpec::new("Ability__Ishtar__A", [15.0, 14.0, 13.0, 12.0, 9.0])
             .proj(PIERCE, 22.0, 8.0, 1.1)
+            .muzzle("CenterBody")
             .hit(hit_cc(CcKind::Slow, 1.5, Some(FlyoutKind::Slowed))),
         SlotWireSpec::new("Ability__Ishtar__B", [12.0, 11.5, 11.0, 10.5, 9.0])
             .zone(ZoneKind::GroundAoE, 3.5, 0.5, true)
@@ -1553,9 +1688,10 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Karas,
         "Karas",
-        [226, 226, 227],
+        [Some(226), None, None],
         SlotWireSpec::new("Ability__Karas__A", [12.0, 11.0, 10.0, 9.0, 8.0])
-            .proj(PIERCE, 24.0, 10.0, 1.1),
+            .proj(PIERCE, 24.0, 10.0, 1.1)
+            .muzzle("Ability01_BladeShot"),
         SlotWireSpec::new("Ability__Karas__B", [13.0, 12.0, 11.0, 10.0, 9.0])
             .motion(MotionKind::Dash, 7.0, 24.0, 0.0)
             .buffs(&[buff_stat(
@@ -1572,22 +1708,26 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Magnus,
         "Magnus",
-        [135, 140, 135],
+        [Some(135), Some(140), Some(135)],
         SlotWireSpec::new("Ability__Magnus__A", [6.0, 6.0, 6.0, 6.0, 4.0])
-            .proj(DIR, 20.0, 12.0, 0.9),
+            .proj(DIR, 20.0, 12.0, 0.9)
+            .muzzle("A_Projectile"),
         SlotWireSpec::new("Ability__Magnus__B", [14.0, 13.0, 12.0, 11.0, 10.0])
             .proj(PIERCE, 20.0, 10.0, 1.3)
+            .muzzle("A_Projectile")
             .hit(hit_cc(CcKind::Stun, 1.3, None)),
         SlotWireSpec::new("Ability__Magnus__C", cd3(90.0, 75.0, 60.0))
             .proj(POINT_PROJ, 22.0, 22.0, 4.0)
+            .muzzle("A_Projectile")
             .zone(ZoneKind::DelayedBlast, 4.0, 1.0, false),
     ),
     HeroAbilityProfile::new(
         EntityTemplate::Malene,
         "Malene",
-        [75, 75, 77],
+        [Some(75), None, None],
         SlotWireSpec::new("Ability__Malene__A1", [16.0, 15.0, 14.0, 13.0, 12.0])
             .proj(DIR, 22.0, 9.0, 0.9)
+            .muzzle("AA")
             .hit(hit_cc(CcKind::Root, 1.4, Some(FlyoutKind::Rooted))),
         SlotWireSpec::new("Ability__Malene__B1", cd1(12.0)).buffs(&[
             buff(BuffTarget::AllyOrSelf, BuffKind::Barrier, 3.0),
@@ -1608,6 +1748,7 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     .with_alt([
         SlotWireSpec::new("Ability__Malene__A2", [10.0, 9.5, 9.0, 8.5, 8.0])
             .proj(PIERCE, 22.0, 9.0, 1.5)
+            .muzzle("CenterBody")
             .hit(hit_cc(CcKind::Slow, 1.5, Some(FlyoutKind::Slowed))),
         SlotWireSpec::new("Ability__Malene__B2", [20.0, 19.0, 18.0, 17.0, 14.0])
             .zone(ZoneKind::GroundAoE, 3.0, 1.4, true)
@@ -1626,9 +1767,10 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Petal,
         "Petal",
-        [83, 83, 83],
+        [Some(83), None, None],
         SlotWireSpec::new("Ability__Petal__A", cd1(2.0))
             .proj(POINT_PROJ, 20.0, 6.0, 1.5)
+            .muzzle("GunMuzzle")
             .zone(ZoneKind::Trap, 1.5, 45.0, false)
             .hit(hit_cc(CcKind::Slow, 1.2, Some(FlyoutKind::Slowed))),
         SlotWireSpec::new("Ability__Petal__B", [15.0, 14.5, 14.0, 13.5, 12.0])
@@ -1657,26 +1799,31 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Samuel,
         "Samuel",
-        [98, 98, 100],
+        [Some(98), Some(98), Some(100)],
         SlotWireSpec::new("Ability__Samuel__A", [4.0, 4.0, 4.0, 4.0, 3.0])
-            .proj(DIR, 22.0, 10.0, 1.0),
+            .proj(DIR, 22.0, 10.0, 1.0)
+            .muzzle("CenterBody"),
         SlotWireSpec::new("Ability__Samuel__B", cd1(26.0))
             .proj(POINT_PROJ, 12.0, 18.0, 4.0)
+            .muzzle("CenterBody")
             .zone(ZoneKind::GroundAoE, 4.0, 8.0, false)
             .buffs(&[buff(BuffTarget::SelfCaster, BuffKind::HealOverTime, 4.0)]),
         SlotWireSpec::new("Ability__Samuel__C", cd3(90.0, 75.0, 60.0))
             .proj(POINT_PROJ, 18.0, 12.0, 4.0)
+            .muzzle("OverHead")
             .zone(ZoneKind::DelayedBlast, 4.0, 1.1, false)
             .hit(hit_cc(CcKind::Sleep, 2.2, None)),
     ),
     HeroAbilityProfile::new(
         EntityTemplate::Skaarf,
         "Hero010",
-        [104, 107, 104],
+        [Some(104), Some(107), None],
         SlotWireSpec::new("Ability__Skaarf__A", [6.0, 5.5, 5.0, 4.5, 4.0])
-            .proj(PIERCE, 20.0, 11.5, 1.0),
+            .proj(PIERCE, 20.0, 11.5, 1.0)
+            .muzzle("Mouth"),
         SlotWireSpec::new("Ability__Skaarf__B", [9.0, 8.5, 8.0, 7.5, 6.0])
             .proj(POINT_PROJ, 20.0, 9.0, 3.2)
+            .muzzle("Mouth")
             .zone(ZoneKind::GroundAoE, 3.2, 4.5, false)
             .hit(hit_cc(CcKind::Slow, 1.5, Some(FlyoutKind::Slowed))),
         SlotWireSpec::new("Ability__Skaarf__C", cd3(90.0, 75.0, 60.0))
@@ -1687,7 +1834,7 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Skye,
         "Skye",
-        [110, 111, 217],
+        [Some(110), Some(111), Some(217)],
         SlotWireSpec::new("Ability__Skye__A", [6.0, 6.0, 6.0, 6.0, 5.0])
             .proj(DIR, 26.0, 9.0, 1.3)
             .zone(ZoneKind::ChannelZone, 5.5, 2.2, true)
@@ -1704,9 +1851,10 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Varya,
         "Varya",
-        [132, 132, 132],
+        [Some(132), None, None],
         SlotWireSpec::new("Ability__Varya__A", [7.0, 6.5, 6.0, 5.5, 4.5])
-            .proj(PIERCE, 26.0, 12.0, 1.1),
+            .proj(PIERCE, 26.0, 12.0, 1.1)
+            .muzzle("SpearThrow"),
         SlotWireSpec::new("Ability__Varya__B", [24.0, 23.0, 22.0, 21.0, 20.0])
             .motion(MotionKind::Blink, 6.5, 26.0, 0.0)
             .buffs(&[buff(BuffTarget::SelfCaster, BuffKind::Barrier, 2.0)])
@@ -1721,12 +1869,14 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Warhawk,
         "Warhawk",
-        [199, 200, 201],
+        [Some(199), Some(200), Some(201)],
         SlotWireSpec::new("Ability__Warhawk__A", [12.0, 11.5, 11.0, 10.5, 9.0])
             .proj(DIR, 22.0, 9.0, 1.2)
+            .muzzle("GunEmpowered")
             .motion(MotionKind::BackwardHop, 3.5, 18.0, 0.8),
         SlotWireSpec::new("Ability__Warhawk__B", [20.0, 19.0, 18.0, 17.0, 15.0])
             .proj(POINT_PROJ, 20.0, 9.0, 2.8)
+            .muzzle("CenterBody")
             .zone(ZoneKind::GroundAoE, 2.8, 3.5, false)
             .recast(
                 RecastWireSpec::new(3.5, 3)
@@ -1735,13 +1885,14 @@ static PROFILES: [HeroAbilityProfile; 61] = [
             ),
         SlotWireSpec::new("Ability__Warhawk__C", cd3(70.0, 65.0, 60.0))
             .proj(POINT_PROJ, 20.0, 18.0, 4.5)
+            .muzzle("GunEmpoweredHigher")
             .zone(ZoneKind::GroundAoE, 4.5, 5.0, false)
             .hit(hit_cc(CcKind::Slow, 1.5, Some(FlyoutKind::Slowed))),
     ),
     HeroAbilityProfile::new(
         EntityTemplate::Amael,
         "Amael",
-        [214, 214, 214],
+        [Some(214), None, None],
         SlotWireSpec::new("Ability__Amael__A", [14.0, 13.0, 12.0, 11.0, 8.0])
             .buffs(&[buff_stat(
                 BuffTarget::SelfCaster,
@@ -1765,7 +1916,7 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Alpha,
         "Alpha",
-        [4, 4, 4],
+        [Some(4), None, None],
         SlotWireSpec::new("Ability__Alpha__A", [8.0, 7.5, 7.0, 6.5, 6.0])
             .motion(MotionKind::Dash, 10.0, 26.0, 0.0)
             .zone(ZoneKind::GroundAoE, 3.0, 0.3, false)
@@ -1792,17 +1943,20 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Baptiste,
         "Baptiste",
-        [5, 5, 6],
+        [Some(5), Some(6), Some(9)],
         SlotWireSpec::new("Ability__Baptiste__A", [4.0, 3.8, 3.6, 3.4, 3.0])
             .proj(DIR, 20.0, 7.5, 1.0)
+            .muzzle("CenterBody")
             .hit(hit_cc(CcKind::Slow, 1.2, Some(FlyoutKind::Slowed))),
         SlotWireSpec::new("Ability__Baptiste__B", [17.0, 16.0, 15.0, 14.0, 13.0])
             .proj(TRACKED, 26.0, 6.0, 0.8)
+            .muzzle("CenterBody")
             .zone(ZoneKind::Tether, 4.5, 3.0, false)
             .buffs(&[buff(BuffTarget::EnemyTarget, BuffKind::Stasis, 3.0)])
             .hit(hit_cc(CcKind::Stun, 1.2, None)),
         SlotWireSpec::new("Ability__Baptiste__C", cd3(80.0, 65.0, 50.0))
             .proj(PIERCE, 18.0, 22.0, 3.0)
+            .muzzle("ZombieForwardLeft")
             .hit(hit_kb(
                 Some((CcKind::Fear, 1.5)),
                 4.0,
@@ -1812,7 +1966,7 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Blackfeather,
         "Blackfeather",
-        [14, 14, 14],
+        [Some(14), Some(14), Some(14)],
         SlotWireSpec::new("Ability__Blackfeather__A", [9.0, 8.5, 8.0, 7.5, 7.0])
             .motion(MotionKind::Dash, 6.0, 26.0, 0.0)
             .buffs(&[buff_stat(
@@ -1839,28 +1993,30 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Glaive,
         "Glaive",
-        [14, 14, 14],
+        [Some(21), None, None],
         SlotWireSpec::new("Ability__Glaive__A", [24.0, 22.0, 20.0, 18.0, 14.0])
-            .motion(MotionKind::Dash, 8.0, 26.0, 0.0)
+            .proj(TRACKED, 20.0, 8.0, 1.1)
+            .muzzle("CenterBody")
+            .motion(MotionKind::Dash, 8.0, 30.0, 0.0)
             .buffs(&[buff(BuffTarget::SelfCaster, BuffKind::EmpowerAttacks, 4.0)])
             .hit(hit_kb(Some((CcKind::Stun, 1.1)), 7.0, None)),
-        SlotWireSpec::new("Ability__Glaive__B", [10.0, 9.0, 8.0, 7.0, 6.0])
-            .motion(MotionKind::Dash, 3.0, 20.0, 0.0)
-            .buffs(&[buff_stat(
-                BuffTarget::SelfCaster,
-                BuffKind::EmpowerAttacks,
-                2.0,
-                StatModKind::CritChance,
-                0.35,
-            )]),
-        SlotWireSpec::new("Ability__Glaive__C", cd3(16.0, 16.0, 16.0))
-            .zone(ZoneKind::GroundAoE, 5.4, 0.35, true)
-            .buffs(&[buff(BuffTarget::SelfCaster, BuffKind::HealOverTime, 1.5)]),
+        SlotWireSpec::new("Ability__Glaive__B", [10.0, 9.0, 8.0, 7.0, 6.0]).buffs(&[buff_stat(
+            BuffTarget::SelfCaster,
+            BuffKind::EmpowerAttacks,
+            2.0,
+            StatModKind::CritChance,
+            0.35,
+        )]),
+        SlotWireSpec::new("Ability__Glaive__C", cd3(16.0, 16.0, 16.0)).buffs(&[buff(
+            BuffTarget::SelfCaster,
+            BuffKind::HealOverTime,
+            1.5,
+        )]),
     ),
     HeroAbilityProfile::new(
         EntityTemplate::Grumpjaw,
         "Grumpjaw",
-        [23, 23, 23],
+        [None, None, Some(23)],
         SlotWireSpec::new("Ability__Grumpjaw__A", [12.0, 11.0, 10.0, 9.0, 8.0])
             .motion(MotionKind::Dash, 8.0, 24.0, 0.0)
             .hit(hit_cc(CcKind::Slow, 1.5, Some(FlyoutKind::Slowed))),
@@ -1889,14 +2045,12 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Joule,
         "Joule",
-        [14, 14, 14],
+        [None, None, None],
         SlotWireSpec::new("Ability__Joule__A", [15.0, 14.0, 13.0, 12.0, 8.0])
             .motion(MotionKind::Dash, 10.0, 22.0, 3.0)
             .hit(hit_bounce(Some((CcKind::Stun, 1.3)), 0.0, 3.0, 0.7)),
-        SlotWireSpec::new("Ability__Joule__B", [3.0, 2.8, 2.6, 2.4, 2.0])
-            .proj(PIERCE, 35.0, 7.0, 1.1),
+        SlotWireSpec::new("Ability__Joule__B", [3.0, 2.8, 2.6, 2.4, 2.0]),
         SlotWireSpec::new("Ability__Joule__C", cd3(80.0, 70.0, 60.0))
-            .proj(PIERCE, 40.0, 14.0, 1.8)
             .zone(ZoneKind::ChannelZone, 5.0, 1.5, true)
             .channel()
             .charges(),
@@ -1904,7 +2058,7 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Kensei,
         "Kensei",
-        [14, 14, 14],
+        [None, None, None],
         SlotWireSpec::new("Ability__Kensei__A", [12.0, 11.0, 10.0, 9.0, 7.0])
             .motion(MotionKind::Dash, 3.5, 22.0, 0.0)
             .hit(hit_cc(CcKind::Slow, 1.2, Some(FlyoutKind::Slowed))),
@@ -1920,7 +2074,7 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Hero009,
         "Hero009",
-        [53, 53, 53],
+        [None, Some(53), Some(53)],
         SlotWireSpec::new("Ability__Krul__A", [10.0, 9.5, 9.0, 8.5, 7.0])
             .motion(MotionKind::Dash, 6.0, 22.0, 0.0)
             .buffs(&[buff(BuffTarget::SelfCaster, BuffKind::Barrier, 2.5)]),
@@ -1934,10 +2088,13 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Leo,
         "Leo",
-        [14, 14, 14],
-        SlotWireSpec::new("Ability__Leo__A", [8.0, 7.5, 7.0, 6.5, 5.0])
-            .proj(PIERCE, 22.0, 3.8, 1.8)
-            .zone(ZoneKind::GroundAoE, 3.8, 2.5, false),
+        [None, None, None],
+        SlotWireSpec::new("Ability__Leo__A", [8.0, 7.5, 7.0, 6.5, 5.0]).zone(
+            ZoneKind::GroundAoE,
+            3.8,
+            2.5,
+            false,
+        ),
         SlotWireSpec::new("Ability__Leo__B", [10.0, 9.5, 9.0, 8.5, 8.0])
             .motion(MotionKind::Dash, 8.0, 24.0, 0.0)
             .hit(hit_cc(CcKind::Taunt, 1.3, Some(FlyoutKind::Taunted))),
@@ -1953,7 +2110,7 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Ozo,
         "Ozo",
-        [14, 14, 14],
+        [None, None, None],
         SlotWireSpec::new("Ability__Ozo__A1", [8.0, 7.5, 7.0, 6.5, 5.0])
             .motion(MotionKind::Dash, 4.5, 22.0, 0.0)
             .hit(hit_heal(None))
@@ -1984,15 +2141,17 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Reim,
         "Reim",
-        [86, 86, 86],
+        [Some(86), None, Some(86)],
         SlotWireSpec::new("Ability__Reim__A", [4.0, 3.5, 3.0, 2.5, 2.0])
             .proj(POINT_PROJ, 20.0, 6.0, 2.0)
+            .muzzle("CenterBody")
             .zone(ZoneKind::DelayedBlast, 2.0, 0.5, false),
         SlotWireSpec::new("Ability__Reim__B", [12.0, 11.5, 11.0, 10.5, 10.0])
             .zone(ZoneKind::GroundAoE, 4.5, 0.5, true)
             .hit(hit_cc(CcKind::Root, 1.2, Some(FlyoutKind::Rooted))),
         SlotWireSpec::new("Ability__Reim__C", cd3(90.0, 75.0, 60.0))
             .proj(POINT_PROJ, 22.0, 14.0, 3.8)
+            .muzzle("CenterBody")
             .zone(ZoneKind::DelayedBlast, 3.8, 1.0, false)
             .buffs(&[buff(BuffTarget::SelfCaster, BuffKind::FortifiedHealth, 3.0)])
             .hit(hit_cc(CcKind::Stun, 1.2, None)),
@@ -2000,7 +2159,7 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Rona,
         "Hero016",
-        [14, 14, 14],
+        [None, None, None],
         SlotWireSpec::new("Ability__Rona__A", [12.0, 11.5, 11.0, 10.5, 10.0])
             .motion(MotionKind::Dash, 8.0, 22.0, 1.8)
             .zone(ZoneKind::GroundAoE, 3.5, 3.0, false)
@@ -2018,28 +2177,31 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Sanfeng,
         "Sanfeng",
-        [14, 14, 14],
-        SlotWireSpec::new("Ability__Sanfeng__A", cd1(10.0))
-            .zone(ZoneKind::GroundAoE, 3.2, 1.2, true)
-            .buffs(&[buff_fly(
-                BuffTarget::SelfCaster,
-                BuffKind::CleanseImmune,
-                1.2,
-                FlyoutKind::Blocked,
-            )]),
-        SlotWireSpec::new("Ability__Sanfeng__B", cd1(10.0))
-            .proj(PIERCE, 20.0, 9.0, 1.8)
-            .hit(hit_cc(CcKind::Slow, 1.5, Some(FlyoutKind::Slowed))),
-        SlotWireSpec::new("Ability__Sanfeng__C", cd3(100.0, 80.0, 60.0))
-            .zone(ZoneKind::GroundAoE, 6.5, 0.5, true)
-            .hit(hit_kb(Some((CcKind::Stun, 1.6)), 3.0, None)),
+        [None, None, None],
+        SlotWireSpec::new("Ability__Sanfeng__A", cd1(10.0)).buffs(&[buff_fly(
+            BuffTarget::SelfCaster,
+            BuffKind::CleanseImmune,
+            1.2,
+            FlyoutKind::Blocked,
+        )]),
+        SlotWireSpec::new("Ability__Sanfeng__B", cd1(10.0)).hit(hit_cc(
+            CcKind::Slow,
+            1.5,
+            Some(FlyoutKind::Slowed),
+        )),
+        SlotWireSpec::new("Ability__Sanfeng__C", cd3(100.0, 80.0, 60.0)).hit(hit_kb(
+            Some((CcKind::Stun, 1.6)),
+            3.0,
+            None,
+        )),
     ),
     HeroAbilityProfile::new(
         EntityTemplate::Shin,
         "Shin",
-        [230, 230, 230],
+        [Some(230), None, None],
         SlotWireSpec::new("Ability__Shin__A", [6.0, 5.5, 5.0, 4.5, 3.0])
             .proj(DIR, 24.0, 8.0, 1.0)
+            .muzzle("CenterBody")
             .recast(
                 RecastWireSpec::new(3.0, 3)
                     .zone(ZoneKind::GroundAoE, 3.0, 0.5, false)
@@ -2067,7 +2229,7 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Tony,
         "Tony",
-        [14, 14, 14],
+        [None, None, None],
         SlotWireSpec::new("Ability__Tony__A", cd1(12.0))
             .buffs(&[
                 buff_stat(
@@ -2132,10 +2294,27 @@ pub fn playable_hero_ability_profiles() -> impl Iterator<Item = &'static HeroAbi
     PROFILES.iter().filter(|p| p.is_playable)
 }
 
-/// Maps `(hero_type_id, slot)` to its authentic client `0..=237` projectile factory operand index.
+/// Maps `(hero_type_id, slot)` to its authentic client `0..=237` projectile factory operand index,
+/// returning `None` when the slot does not fire a client projectile.
+#[must_use]
+pub fn hero_slot_projectile_def_idx(type_id: u16, slot: AbilitySlot) -> Option<u16> {
+    hero_ability_profile(type_id).and_then(|p| p.slot_projectile_def_idx(slot))
+}
+
+/// Maps `(hero_type_id, slot)` to its authentic client `0..=237` projectile factory operand index,
+/// or `0` when the slot does not fire a projectile.
 #[must_use]
 pub fn hero_projectile_def_idx(type_id: u16, slot: AbilitySlot) -> u16 {
-    hero_ability_profile(type_id).map_or(14, |p| p.projectile_def_idx(slot))
+    hero_slot_projectile_def_idx(type_id, slot).unwrap_or(0)
+}
+
+/// Maps `(hero_type_id, slot, form)` to its verified 32-bit FNV-1a skeleton muzzle locator hash
+/// (`CenterBody = 0x3e32_70a0` when no specialized bone is configured).
+#[must_use]
+pub fn hero_slot_muzzle_hash(type_id: u16, slot: AbilitySlot, form: u8) -> u32 {
+    hero_ability_profile(type_id).map_or(DEFAULT_MUZZLE_LOCATOR_HASH, |p| {
+        p.slot(slot, form).muzzle_hash()
+    })
 }
 
 #[cfg(test)]
@@ -2180,7 +2359,30 @@ mod tests {
                 let s = p.slot(slot, 0);
                 assert_eq!(s.ability_id, slots.ability_id(slot));
                 assert!(s.cooldowns.iter().all(|c| c.is_finite() && *c > 0.0));
-                assert!(p.projectile_def_idx(slot) <= 237);
+                if let Some(def_idx) = p.slot_projectile_def_idx(slot) {
+                    assert!(def_idx <= 237);
+                    if def_idx == 14 {
+                        assert_eq!(
+                            p.template,
+                            EntityTemplate::Blackfeather,
+                            "only Blackfeather may reference proj[14] (found on {})",
+                            p.hero_id
+                        );
+                    }
+                }
+                let uses_proj = s.projectile.is_some()
+                    || s.recast.is_some_and(|r| r.projectile.is_some())
+                    || p.alt
+                        .is_some_and(|alt| alt[slot.ordinal()].projectile.is_some());
+                if uses_proj {
+                    assert!(
+                        p.slot_projectile_def_idx(slot).is_some(),
+                        "{} {:?} declares a projectile without a factory def_idx",
+                        p.hero_id,
+                        slot
+                    );
+                }
+                assert_ne!(s.muzzle_hash(), 0);
                 let pfx = p.pfx(slot);
                 for entry in [
                     pfx.cast,
@@ -2208,6 +2410,72 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn six_hero_vertical_slice_matches_client_binary_truth() {
+        // Sayoc/Taka: pure melee, zero projectiles, zero zones.
+        let sayoc = hero_ability_profile_by_template(EntityTemplate::Sayoc).unwrap();
+        assert_eq!(sayoc.projectile_def_indices, [None, None, None]);
+        for slot in AbilitySlot::ALL {
+            assert!(sayoc.slot(slot, 0).projectile.is_none());
+            assert!(sayoc.slot(slot, 0).zone.is_none());
+        }
+
+        // Baron: A=proj[13] + Ability_A_Attack1 + child 262, B=dash, C=child 264 (NO proj[8]!).
+        let baron = hero_ability_profile_by_template(EntityTemplate::Baron).unwrap();
+        assert_eq!(baron.projectile_def_indices, [Some(13), None, None]);
+        assert_eq!(baron.a.muzzle_hash(), 0xace1_5df5);
+        assert_eq!(
+            baron.a.child_entity.map(|c| c.template),
+            Some(CombatChildTemplate::BaronAWarning)
+        );
+        assert!(baron.a.zone.is_none());
+        assert!(baron.c.projectile.is_none());
+        assert!(baron.c.zone.is_none());
+        assert_eq!(
+            baron.c.child_entity.map(|c| c.template),
+            Some(CombatChildTemplate::BaronCWarning)
+        );
+
+        // Kestrel: A=proj[52] + CenterBody, B=child 386 (NO zone), C=no proj[52].
+        let kestrel = hero_ability_profile_by_template(EntityTemplate::Kestrel).unwrap();
+        assert_eq!(kestrel.projectile_def_indices, [Some(52), None, None]);
+        assert_eq!(kestrel.a.muzzle_hash(), 0x3e32_70a0);
+        let ka = kestrel.a.projectile.unwrap();
+        assert_eq!(ka.speed, 30.0);
+        assert_eq!(ka.radius, 0.6);
+        assert!(kestrel.b.zone.is_none());
+        assert_eq!(
+            kestrel.b.child_entity.map(|c| c.template),
+            Some(CombatChildTemplate::KestrelTrap)
+        );
+        assert!(kestrel.c.projectile.is_none());
+
+        // Sanfeng: pure melee/ground AoE, zero projectiles, zero zones.
+        let sanfeng = hero_ability_profile_by_template(EntityTemplate::Sanfeng).unwrap();
+        assert_eq!(sanfeng.projectile_def_indices, [None, None, None]);
+        for slot in AbilitySlot::ALL {
+            assert!(sanfeng.slot(slot, 0).projectile.is_none());
+            assert!(sanfeng.slot(slot, 0).zone.is_none());
+        }
+
+        // Glaive: A=proj[21] + CenterBody + Dash 30.0, B=no motion, C=no zone.
+        let glaive = hero_ability_profile_by_template(EntityTemplate::Glaive).unwrap();
+        assert_eq!(glaive.projectile_def_indices, [Some(21), None, None]);
+        assert_eq!(glaive.a.muzzle_hash(), 0x3e32_70a0);
+        assert!(glaive.b.motion.is_none());
+        assert!(glaive.c.zone.is_none());
+
+        // Phinn: A/B=no zone, C=proj[85] + C_Hook_Start (0x3692_9b97), speed 27.0, radius 1.5.
+        let phinn = hero_ability_profile_by_template(EntityTemplate::Phinn).unwrap();
+        assert_eq!(phinn.projectile_def_indices, [None, None, Some(85)]);
+        assert!(phinn.a.zone.is_none());
+        assert!(phinn.b.zone.is_none());
+        assert_eq!(phinn.c.muzzle_hash(), 0x3692_9b97);
+        let pc = phinn.c.projectile.unwrap();
+        assert_eq!(pc.speed, 27.0);
+        assert_eq!(pc.radius, 1.5);
     }
 
     #[test]
