@@ -552,7 +552,7 @@ fn gwen_b_cast(
     let ms = v.var("Speed Boost Amount", [2.5, 2.8, 3.1, 3.4, 4.0]);
     let dur = v.var("Speed Boost Duration", [2.2; 5]);
     ctx.set_unstoppable(ctx.caster, imm);
-    ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, ms, dur);
+    ctx.add_action_speed_boost(ctx.caster, ms, dur);
     let talent_reset = ctx.room.entities.speed_loader(ctx.caster).is_some();
     if talent_reset {
         ctx.reset_slot_cd(AbilitySlot::A);

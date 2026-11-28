@@ -428,9 +428,10 @@ impl Room<'_> {
             .blitz_state()
             .is_some_and(|b| b.variant == crate::maps::blitz::BlitzVariant::Standard);
         let boot_and_travel = if in_standard_blitz {
-            // Official Blitz caps combined boot passive + out-of-combat travel at +0.5
-            // rather than stacking boot_speed (+0.5) on top of travel (+0.5) into +1.0.
-            blitz_travel.max(boot_travel).max(e.item_stats.boot_speed)
+            // Official Blitz (#71/#114): built-in 3-step Travel (+0.1667 x 3 = +0.50)
+            // governs out-of-combat speed; entering combat drops the full -0.50 to 0.00
+            // even with Travel/T3 boots, and leaving combat recovers +0.1667/s over 3 steps.
+            blitz_travel
         } else {
             e.item_stats.boot_speed + blitz_travel.max(boot_travel)
         };
@@ -439,10 +440,27 @@ impl Room<'_> {
         } else {
             0.
         };
+        let skedaddle_speed = crate::heroes::native::skedaddle::speed(status, self.state.tick);
+        let pursuit_speed = status
+            .captain_effects
+            .read()
+            .pursuit
+            .filter(|p| self.state.tick < p.speed_until)
+            .map_or(0., |p| p.speed);
+        let kit_action_speed = self
+            .entities
+            .hero_kit(index)
+            .filter(|k| self.state.tick < k.action_speed_until)
+            .map_or(0., |k| k.action_speed_bonus);
         // Client MovementComponent (0xc47700 / 0xc774fc) applies ActionSpeedBoost buffs
-        // (254/253/278..282) locally via MAX() outside StatBlock[18]. Keep them out of
-        // `flat_bonus` so 0x041C[18] never double-counts or spams during decay.
-        let action_speed_boost = blitz_spawn.max(sprint_bonus);
+        // (254/253/278..282, Catherine A Pursuit, Gwen B Skedaddle) locally via MAX()
+        // outside StatBlock[18]. Keep them out of `flat_bonus` so 0x041C[18] never
+        // double-counts or emits spurious +2.75/-2.75 deltas.
+        let action_speed_boost = blitz_spawn
+            .max(sprint_bonus)
+            .max(pursuit_speed)
+            .max(skedaddle_speed)
+            .max(kit_action_speed);
         let item_active_ms = crate::items::actives::item_active_move_speed(rt, self.state.tick);
         let twirl = self.state.abilities.ringo_b.as_ref().zip(
             status
@@ -473,17 +491,10 @@ impl Room<'_> {
         };
         let mut flat_bonus = move_5v5
             + boot_and_travel
-            + crate::heroes::native::skedaddle::speed(status, self.state.tick)
             + status
                 .water_speed_bonus
                 .filter(|_| status.water_speed_until > self.state.tick)
                 .unwrap_or(0.)
-            + status
-                .captain_effects
-                .read()
-                .pursuit
-                .filter(|p| self.state.tick < p.speed_until)
-                .map_or(0., |p| p.speed)
             + twirl.map_or(0., |(b, r)| b.move_speed[r])
             + status.sigil_speed * status.sigil_speed_until.saturating_sub(self.state.tick) as f32
                 / status.sigil_speed_duration.max(1) as f32
@@ -2616,6 +2627,7 @@ impl Room<'_> {
                         view.set_position(home);
                     }
                     self.entities.ability_runtime_mut(i).status = Default::default();
+                    self.reset_secondary_resource_on_respawn(i, events);
                     crate::items::actives::clear_ephemeral_on_death(&mut self.entities, i);
                     self.entities.sync_shield_state(i, self.state.tick);
                     self.entities.sync_visibility_flags(i, self.state.tick);
@@ -5739,5 +5751,196 @@ mod tests {
             w.entities.position(mover).x > pivot.x,
             "TankMinion must resume smoothly toward the new target after turnaround beat"
         );
+    }
+
+    #[test]
+    fn secondary_resource_bar_initializes_spends_regens_and_resets_on_respawn() {
+        let data = halcyon_data::GameData::builtin();
+        let mut w = World::from_data(19, 2, data).unwrap();
+        w.assign_teams(&[0, 1]).unwrap();
+        w.select_hero(0, "Lance", data).unwrap();
+        w.select_hero(1, "Blackfeather", data).unwrap();
+        w.enable_builtin_hero_kits();
+        w.set_modern_ai(true);
+        w.entities.truncate(2);
+        w.entities.set_position(0, Position { x: 0.0, y: 0.0 });
+        w.entities.set_position(1, Position { x: 4.0, y: 0.0 });
+        w.entities.set_level(0, 9);
+        w.entities.set_skill_points(0, 3);
+        w.learn(0, AbilitySlot::A).unwrap();
+
+        assert_eq!(w.actor_secondary_resource(1), Some((100.0, 100.0)));
+        assert_eq!(w.actor_secondary_resource(2), Some((100.0, 100.0)));
+
+        w.command(
+            1,
+            Command::Cast {
+                slot: AbilitySlot::A,
+                target: CastTarget::Point(Position { x: 4.0, y: 0.0 }),
+            },
+        )
+        .unwrap();
+        let mut saw_spend = false;
+        for _ in 0..5 {
+            for ev in w.step() {
+                if let Event::Progression(ProgressionEvent::SecondaryResource {
+                    id: 1, delta, ..
+                }) = ev
+                    && delta < 0.0
+                {
+                    saw_spend = true;
+                }
+            }
+        }
+        assert!(
+            saw_spend,
+            "Lance A must emit negative SecondaryResource delta"
+        );
+        let (after_cast, max_stamina) = w.actor_secondary_resource(1).unwrap();
+        assert!(after_cast < max_stamina);
+
+        // Advance 2s: Stamina regenerates smoothly (+12/s) and emits positive deltas.
+        let mut saw_regen = false;
+        for _ in 0..(2 * TICK_HZ) {
+            for ev in w.step() {
+                if let Event::Progression(ProgressionEvent::SecondaryResource {
+                    id: 1, delta, ..
+                }) = ev
+                    && delta > 0.0
+                {
+                    saw_regen = true;
+                }
+            }
+        }
+        assert!(
+            saw_regen,
+            "Lance Stamina must regenerate with SecondaryResource events"
+        );
+        assert!(w.actor_secondary_resource(1).unwrap().0 > after_cast);
+
+        // Respawn resets Lance back to full 100/100 Stamina.
+        w.entities.hero_kit_or_insert(0).resource = 10.0;
+        w.entities.hero_kit_or_insert(0).resource_initialized = true;
+        w.entities.set_hp(0, 0.0);
+        w.entities.set_respawn(0, w.tick + 1);
+        w.step();
+        assert_eq!(w.actor_secondary_resource(1), Some((100.0, 100.0)));
+    }
+
+    #[test]
+    fn blitz_travel_steps_by_one_sixth_and_pursuit_skedaddle_stay_out_of_stat18() {
+        let data = halcyon_data::GameData::builtin();
+        let mut w = World::from_data(23, 6, data).unwrap();
+        w.use_six_human_roster().unwrap();
+        w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        w.select_hero(0, "Catherine", data).unwrap();
+        w.select_hero(1, "Gwen", data).unwrap();
+        w.use_blitz().unwrap();
+        w.install_map_data(data).unwrap();
+        w.enable_builtin_hero_kits();
+
+        // Buying JourneyBoots during Blitz prep must not instant-jump stat18 flat_bonus to +0.50;
+        // it follows the 3-step +0.167 travel cadence.
+        let home = Position { x: -78.18, y: 0.88 };
+        w.entities.set_position(0, home);
+        w.purchase(1, BasicItem::JourneyBoots).unwrap();
+        let at_start = w.actor_move_speed_snapshot(0);
+        assert!(
+            (at_start.flat_bonus - (1.0 / 6.0)).abs() < 0.01,
+            "Standard Blitz start flat_bonus must be 1 travel stack (+0.167), got {:?}",
+            at_start
+        );
+
+        // Advance past Blitz prep and spawn boost so Catherine can cast A freely.
+        w.tick = crate::maps::blitz::BLITZ_PREP_TICKS
+            + crate::maps::blitz::BLITZ_STAGE_SPEED_DURATION_TICKS
+            + 1;
+        w.entities.set_position(0, Position { x: -40.0, y: 4.5 });
+        w.entities.set_level(0, 9);
+        w.entities.set_skill_points(0, 3);
+        w.learn(0, AbilitySlot::A).unwrap();
+        let cath_before = w.actor_move_speed_snapshot(0);
+        w.command(
+            1,
+            Command::Cast {
+                slot: AbilitySlot::A,
+                target: CastTarget::SelfCast,
+            },
+        )
+        .unwrap();
+        w.step();
+        w.step();
+        let cath_after = w.actor_move_speed_snapshot(0);
+        assert!(
+            (cath_after.flat_bonus - cath_before.flat_bonus).abs() < 0.25,
+            "Catherine A +2.75 must stay out of stat[18] flat_bonus: before={cath_before:?} after={cath_after:?}"
+        );
+        assert!(
+            cath_after.effective >= cath_after.base + 2.7,
+            "Catherine A effective walk speed must still include +2.75 ActionSpeedBoost: {cath_after:?}"
+        );
+    }
+
+    #[test]
+    fn ability_override_changed_tracks_recast_open_and_expiry_and_perk_queries() {
+        let data = halcyon_data::GameData::builtin();
+        let mut w = World::from_data(29, 2, data).unwrap();
+        w.assign_teams(&[0, 1]).unwrap();
+        w.select_hero(0, "Inara", data).unwrap();
+        w.select_hero(1, "Alpha", data).unwrap();
+        w.enable_builtin_hero_kits();
+        w.entities.truncate(2);
+        w.entities.set_level(0, 9);
+        w.entities.set_skill_points(0, 3);
+        w.entities.set_energy(0, 1000.0);
+        w.entities.set_max_energy(0, 1000.0);
+        w.learn(0, AbilitySlot::C).unwrap();
+
+        assert!(w.alpha_reboot_ready(2));
+        assert_eq!(w.actor_ability_recast_stage(1, AbilitySlot::C), None);
+
+        w.command(
+            1,
+            Command::Cast {
+                slot: AbilitySlot::C,
+                target: CastTarget::SelfCast,
+            },
+        )
+        .unwrap();
+        let ev = w.step();
+        assert!(ev.iter().any(|e| matches!(
+            e,
+            Event::Combat(CombatEvent::AbilityOverrideChanged {
+                source: 1,
+                slot: AbilitySlot::C,
+                stage: 1,
+                ..
+            })
+        )));
+        assert!(
+            w.actor_ability_recast_stage(1, AbilitySlot::C)
+                .is_some_and(|(stage, rem)| stage == 1 && rem > 0.0)
+        );
+
+        // Second cast clears the override and emits stage=0.
+        w.command(
+            1,
+            Command::Cast {
+                slot: AbilitySlot::C,
+                target: CastTarget::Point(Position { x: 4.0, y: 0.0 }),
+            },
+        )
+        .unwrap();
+        let ev2 = w.step();
+        assert!(ev2.iter().any(|e| matches!(
+            e,
+            Event::Combat(CombatEvent::AbilityOverrideChanged {
+                source: 1,
+                slot: AbilitySlot::C,
+                stage: 0,
+                ..
+            })
+        )));
+        assert_eq!(w.actor_ability_recast_stage(1, AbilitySlot::C), None);
     }
 }

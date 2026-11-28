@@ -2040,6 +2040,10 @@ pub(crate) struct HeroKitState {
     pub stealth_until: u64,
     pub stealth_grace_until: u64,
     pub stealth_speed: f32,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub action_speed_bonus: f32,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub action_speed_until: u64,
     pub fear_until: u64,
     pub fear_source: u32,
     pub sleep_until: u64,
@@ -2068,6 +2072,14 @@ pub(crate) struct HeroKitState {
     pub values: [f32; 4],
 }
 
+fn is_zero_f32(v: &f32) -> bool {
+    *v == 0.0
+}
+
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
+}
+
 impl HeroKitState {
     /// True when no runtime state or talent differs from `Default::default()`, allowing pruning to `None`.
     pub(crate) fn is_inert_default(&self) -> bool {
@@ -2093,6 +2105,8 @@ impl HeroKitState {
             && self.stealth_until == 0
             && self.stealth_grace_until == 0
             && self.stealth_speed == 0.0
+            && self.action_speed_bonus == 0.0
+            && self.action_speed_until == 0
             && self.fear_until == 0
             && self.fear_source == 0
             && self.sleep_until == 0

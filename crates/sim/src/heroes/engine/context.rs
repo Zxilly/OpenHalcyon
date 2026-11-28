@@ -1000,6 +1000,30 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         }
     }
 
+    /// Client-local `ActionSpeedBoost` (applied via `MAX()` outside `StatBlock[18]`, e.g.
+    /// Catherine A Merciless Pursuit, Gwen B Skedaddle).
+    pub(crate) fn add_action_speed_boost(
+        &mut self,
+        target_idx: usize,
+        speed: f32,
+        duration_sec: f32,
+    ) {
+        let dur = seconds_to_ticks(duration_sec).max(1);
+        if target_idx >= self.room.entities.len() || speed <= 0.0 {
+            return;
+        }
+        let tick = self.tick;
+        let until = tick + dur;
+        let k = self.kit_or_insert_at(target_idx);
+        if k.action_speed_until > tick {
+            k.action_speed_bonus = k.action_speed_bonus.max(speed);
+            k.action_speed_until = k.action_speed_until.max(until);
+        } else {
+            k.action_speed_bonus = speed;
+            k.action_speed_until = until;
+        }
+    }
+
     pub(crate) fn add_mark(
         &mut self,
         target_idx: usize,
@@ -1147,18 +1171,46 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         target_id: u32,
         window_sec: f32,
     ) {
-        let until = self.tick + seconds_to_ticks(window_sec).max(1);
+        let dur_ticks = seconds_to_ticks(window_sec).max(1);
+        let until = self.tick + dur_ticks;
+        let caster_id = self.caster_id();
         let k = self.kit_or_insert();
         k.step_stage[slot.idx()] = stage;
         k.recast_until[slot.idx()] = until;
         k.recast_target[slot.idx()] = target_id;
+        self.events.push(
+            crate::CombatEvent::AbilityOverrideChanged {
+                source: caster_id,
+                slot,
+                stage,
+                remaining_seconds: dur_ticks as f32 / TICK_HZ as f32,
+            }
+            .into(),
+        );
     }
 
     pub(crate) fn clear_recast(&mut self, slot: AbilitySlot) {
-        if let Some(k) = self.kit_mut() {
+        let tick = self.tick;
+        let caster_id = self.caster_id();
+        let had_active = if let Some(k) = self.kit_mut() {
+            let active = k.step_stage[slot.idx()] != 0 || k.recast_until[slot.idx()] > tick;
             k.step_stage[slot.idx()] = 0;
             k.recast_until[slot.idx()] = 0;
             k.recast_target[slot.idx()] = 0;
+            active
+        } else {
+            false
+        };
+        if had_active {
+            self.events.push(
+                crate::CombatEvent::AbilityOverrideChanged {
+                    source: caster_id,
+                    slot,
+                    stage: 0,
+                    remaining_seconds: 0.0,
+                }
+                .into(),
+            );
         }
     }
 
@@ -1788,15 +1840,46 @@ impl Room<'_> {
         let k = self.entities.hero_kit_or_insert(i);
         k.resource = next;
         k.resource_initialized = true;
-        if delta != 0.0 && self.entities[i].type_id == halcyon_data::EntityTemplate::Rona.as_raw() {
-            events.push(
-                crate::ProgressionEvent::Bloodrage {
-                    id: self.entities[i].id,
-                    delta,
-                }
-                .into(),
-            );
+        if delta != 0.0 {
+            let type_id = self.entities[i].type_id;
+            let id = self.entities[i].id;
+            if type_id == halcyon_data::EntityTemplate::Rona.as_raw() {
+                events.push(crate::ProgressionEvent::Bloodrage { id, delta }.into());
+            } else if crate::heroes::kits::kit_spec(type_id).is_some_and(|spec| {
+                !matches!(spec.resource, ResourceKind::Energy | ResourceKind::None)
+            }) {
+                let max = self.kit_resource_max(i);
+                events.push(
+                    crate::ProgressionEvent::SecondaryResource {
+                        id,
+                        current: next,
+                        max,
+                        delta,
+                    }
+                    .into(),
+                );
+            }
         }
+    }
+
+    pub(crate) fn reset_secondary_resource_on_respawn(
+        &mut self,
+        i: usize,
+        events: &mut Vec<Event>,
+    ) {
+        if !self.hero_kit_enabled() {
+            return;
+        }
+        let Some(spec) = crate::heroes::kits::kit_spec(self.entities[i].type_id) else {
+            return;
+        };
+        if matches!(spec.resource, ResourceKind::Energy | ResourceKind::None) {
+            return;
+        }
+        let prev = self.kit_resource_value(i);
+        let target = spec.resource_initial.min(self.kit_resource_max(i));
+        let delta = target - prev;
+        self.set_kit_resource(i, target, delta, events);
     }
 
     pub(crate) fn kit_resource_max(&self, i: usize) -> f32 {
@@ -2641,9 +2724,18 @@ impl Room<'_> {
                 self.entities.hero_kit_or_insert(i);
             }
             let mut expired_rona_fortification = false;
+            let mut expired_recasts: [bool; 3] = [false; 3];
             if let Some(k) = self.entities.hero_kit_mut(i) {
                 k.buffs.retain(|b| b.until > tick);
                 k.mistral_stacks_until.retain(|until| tick < *until);
+                for (slot_idx, flag) in expired_recasts.iter_mut().enumerate() {
+                    if k.step_stage[slot_idx] != 0 && k.recast_until[slot_idx] <= tick {
+                        k.step_stage[slot_idx] = 0;
+                        k.recast_until[slot_idx] = 0;
+                        k.recast_target[slot_idx] = 0;
+                        *flag = true;
+                    }
+                }
                 if k.rona_whirlwind_fortification
                     .as_ref()
                     .is_some_and(|state| state.expired(tick))
@@ -2663,6 +2755,20 @@ impl Room<'_> {
                     k.stationary_ticks = k.stationary_ticks.saturating_add(1);
                 } else {
                     k.stationary_ticks = 0;
+                }
+            }
+
+            for (slot_idx, expired) in expired_recasts.into_iter().enumerate() {
+                if expired {
+                    events.push(
+                        crate::CombatEvent::AbilityOverrideChanged {
+                            source: self.entities[i].id,
+                            slot: super::slot_from_idx(slot_idx as u8),
+                            stage: 0,
+                            remaining_seconds: 0.0,
+                        }
+                        .into(),
+                    );
                 }
             }
 
@@ -3242,6 +3348,77 @@ impl Room<'_> {
         .then(|| (self.kit_resource_value(i), self.kit_resource_max(i)))
     }
 
+    /// Current secondary resource `(value, max)` for any non-Energy, non-None hero kit
+    /// (`Stamina`: Lance/Idris, `Focus`: Blackfeather/Kensei, `Vengeance`: Ardan, `Bloodrage`: Rona).
+    pub fn actor_secondary_resource(&self, actor_id: u32) -> Option<(f32, f32)> {
+        let i = self.index(actor_id)?;
+        if !self.hero_kit_enabled() {
+            return None;
+        }
+        let spec = crate::heroes::kits::kit_spec(self.entities[i].type_id)?;
+        if matches!(spec.resource, ResourceKind::Energy | ResourceKind::None) {
+            return None;
+        }
+        Some((self.kit_resource_value(i), self.kit_resource_max(i)))
+    }
+
+    /// Active recast / override stage `(stage, remaining_seconds)` for `(actor_id, slot)`.
+    /// Returns `None` when the slot is on its base stage or its recast window has expired.
+    pub fn actor_ability_recast_stage(
+        &self,
+        actor_id: u32,
+        slot: AbilitySlot,
+    ) -> Option<(u8, f32)> {
+        let i = self.index(actor_id)?;
+        let kit = self.entities.hero_kit(i)?;
+        let idx = slot.idx();
+        let stage = kit.step_stage[idx];
+        let until = kit.recast_until[idx];
+        if stage == 0 || until <= self.tick {
+            return None;
+        }
+        let remaining = if until == u64::MAX {
+            -1.0
+        } else {
+            until.saturating_sub(self.tick) as f32 / TICK_HZ as f32
+        };
+        Some((stage, remaining))
+    }
+
+    /// Whether Gwen's `Boomstick` heroic perk is currently armed on `actor_id`.
+    pub fn gwen_boomstick_ready(&self, actor_id: u32) -> bool {
+        let Some(i) = self.index(actor_id) else {
+            return false;
+        };
+        self.entities[i].type_id == halcyon_data::EntityTemplate::Gwen.as_raw()
+            && self.entities.hp(i) > 0.0
+            && self
+                .entities
+                .hero_kit(i)
+                .is_none_or(|k| self.tick >= k.timers[0])
+    }
+
+    /// Whether Alpha's `Infinite Reboot` heroic perk is currently ready on `actor_id`.
+    pub fn alpha_reboot_ready(&self, actor_id: u32) -> bool {
+        let Some(i) = self.index(actor_id) else {
+            return false;
+        };
+        if self.entities[i].type_id != halcyon_data::EntityTemplate::Alpha.as_raw()
+            || self.entities.hp(i) <= 0.0
+        {
+            return false;
+        }
+        !matches!(
+            self.entities.reboot(i),
+            Some(crate::heroes::native::reboot::Phase::Rebooting { .. })
+                | Some(crate::heroes::native::reboot::Phase::Recharging { .. })
+                if !matches!(
+                    self.entities.reboot(i),
+                    Some(crate::heroes::native::reboot::Phase::Recharging { until }) if self.tick >= until
+                )
+        )
+    }
+
     /// Telemetry helper: query active mark stacks on an actor.
     pub fn kit_mark_stacks(&self, actor_id: u32, mark: u8) -> u8 {
         self.index(actor_id)
@@ -3659,6 +3836,8 @@ impl Room<'_> {
         k.stealth_until = 0;
         k.stealth_grace_until = 0;
         k.stealth_speed = 0.0;
+        k.action_speed_bonus = 0.0;
+        k.action_speed_until = 0;
         k.unstoppable_until = 0;
         k.untargetable_until = 0;
         k.fortified_health = 0.0;

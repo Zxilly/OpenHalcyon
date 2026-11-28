@@ -395,7 +395,7 @@ fn catherine_a_cast(
             v.dmg_cp(0, [35.0, 60.0, 85.0, 110.0, 135.0], 1.0) * d_mult,
         )
     };
-    ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, ms, dur);
+    ctx.add_action_speed_boost(ctx.caster, ms, dur);
     ctx.add_buff(ctx.caster, BuffStatKind::AttackRange, 1.0, win);
     ctx.empower_next_attacks(1, dmg, true, stun, 0.0, 0.0, 0.0, win);
     Ok(true)

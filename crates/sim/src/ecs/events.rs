@@ -287,6 +287,14 @@ pub enum CombatEvent {
         instance: u32,
         timed_out: bool,
     },
+    /// Hero ability slot entered or cleared a recast / secondary-stage override (`0x041A` / `0x041B`).
+    /// `stage == 0` clears the override back to the base ability.
+    AbilityOverrideChanged {
+        source: u32,
+        slot: AbilitySlot,
+        stage: u8,
+        remaining_seconds: f32,
+    },
 }
 
 impl From<CombatEvent> for Event {
@@ -397,6 +405,14 @@ pub enum ProgressionEvent {
     },
     Bloodrage {
         id: u32,
+        delta: f32,
+    },
+    /// Non-Energy secondary resource change (`Stamina`, `Focus`, `Vengeance`).
+    /// Rona continues to emit [`Self::Bloodrage`] for backwards compatibility.
+    SecondaryResource {
+        id: u32,
+        current: f32,
+        max: f32,
         delta: f32,
     },
     Learned {
