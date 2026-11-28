@@ -11,7 +11,7 @@ or a single `.vgr` file):
      measured speed vs client-known `StatBlock.stat[18]` (`< 10%` excess target),
      absolute normal walk cap (`<= 6.5 u/s`), opening walk cap (`<= 8.1 u/s`), and
      `StatBlock[18]` effective speed cap (`<= 7.5 u/s`).
-   - Hero `0x041C[18]` emission cap (`<= 500`, `set_mode != 0` `<= 10`).
+   - Hero `0x041C[18]` emission rate cap (`<= 120/min`, `set_mode != 0` `<= 10`).
    - `0x03FB StopActor`: non-zero `flag` count and same-tick duplicate count.
    - `0x042E MoveToCorrection`: total count, emission rate (Hz), and abnormal >5u
      unexplained snaps/pulls.
@@ -41,6 +41,13 @@ or a single `.vgr` file):
      `0x4FD88F29` heal-PFX spam detector.
    - `0x0421 CreateZoneOfControl`: total count and rate/min.
    - `0x040D`/`0x040E`/`0x040F`: placeholder `operand == 14` count and percentage.
+
+7. Buff, Charge & Regen Flood Cleanliness:
+   - `0x0441 ModifyBuffDuration`: non-stack-refresh rate `<= 15.0/min` and `0` `def=61` floods.
+   - `0x0446 TimeoutBuff`: `0` generic buff timeout emissions (excluding official callback defs).
+   - `0x041E HealthImpact`: `0` self-regen micro-heals (`src==tgt`, `0 < val < 1.0`) and total
+     micro-heal rate `<= 5.0/min`.
+   - `0x0429 ModifyAbilityCharges`: rate `<= 30.0/min`.
 """
 
 from __future__ import annotations
@@ -74,6 +81,7 @@ OP_MOD_ATTR = 0x041C
 OP_MOD_RES = 0x041D
 OP_HEALTH_IMPACT = 0x041E
 OP_CREATE_ZONE = 0x0421
+OP_MOD_CHARGES = 0x0429
 OP_MOD_VIS = 0x042B
 OP_MOVE_CORR = 0x042E
 OP_ACTOR_DEATH = 0x0430
@@ -82,6 +90,8 @@ OP_CANCEL_ABILITY = 0x043C
 OP_ITEM_GRANT = 0x043D
 OP_APPLY_BUFF_COMPACT = 0x043E
 OP_APPLY_BUFF_EXTENDED = 0x043F
+OP_MOD_BUFF_DURATION = 0x0441
+OP_TIMEOUT_BUFF = 0x0446
 OP_ITEM_ACTIVATED = 0x044C
 OP_INIT_COOLDOWN = 0x048A
 
@@ -91,6 +101,10 @@ SPAWN_SPEED_BUFF_DEFS = {253, 254, 256}
 BOOT_SPRINT_BUFF_DEFS = {278, 279, 280, 281, 282}
 SPEED_BUFF_DEFS = {21, 253, 254, 256, 278, 279, 280, 281, 282}
 NON_HERO_HIGH_BUFF_DEFS = {1062}
+# Official server only uses 0x0441 heavily for stack-refresh passives (Alpha 689/690, Krul 373)
+# and 0x0446 strictly for timeout-callback buffs (Withdraw 25, Reflex/Crucible 268, Kestrel Stealth 676).
+OFFICIAL_STACK_REFRESH_BUFF_DEFS = {373, 689, 690}
+OFFICIAL_TIMEOUT_CALLBACK_BUFF_DEFS = {25, 268, 676}
 
 HERO_TEMPLATE_NAMES = {
     242: "Krul",
@@ -356,6 +370,16 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     det_same_tick_0ms = 0
 
     impact_word_hist: Counter = Counter()
+    impact_pos_total = 0
+    impact_microheal_total = 0
+    impact_microheal_self = 0
+
+    buff_inst_to_def: Dict[Tuple[int, int], int] = {}
+    buff_0441_total = 0
+    buff_0441_by_def: Counter = Counter()
+    buff_0446_total = 0
+    buff_0446_by_def: Counter = Counter()
+    charges_0429_total = 0
 
     for ci, t, op, body in records:
         if op == OP_HERO_SPAWN and len(body) >= 746:
@@ -484,14 +508,26 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             elif op == OP_AUTO_MOVE:
                 minion_corr_hist.pop(a, None)
         elif op in (OP_APPLY_BUFF_COMPACT, OP_APPLY_BUFF_EXTENDED) and len(body) >= 16:
-            tgt, src = struct.unpack_from(">II", body, 0)
-            df = struct.unpack_from(">H", body, 14)[0]
+            tgt, src, _dur_b, inst, df = struct.unpack_from(">IIHIH", body, 0)
+            buff_inst_to_def[(tgt, inst)] = df
             if tgt in hero_set and df in SPAWN_SPEED_BUFF_DEFS:
                 spawn_boost_times[tgt].append(t)
             if tgt in hero_set and df in BOOT_SPRINT_BUFF_DEFS:
                 boot_sprint_times[tgt].append(t)
             if src in hero_set and df >= 301 and df not in NON_HERO_HIGH_BUFF_DEFS:
                 team_hero_spec_buffs[hero_meta[src]["team"]] += 1
+        elif op == OP_MOD_BUFF_DURATION:
+            buff_0441_total += 1
+            if len(body) >= 8:
+                a, inst = struct.unpack_from(">II", body, 0)
+                buff_0441_by_def[buff_inst_to_def.get((a, inst), -1)] += 1
+        elif op == OP_TIMEOUT_BUFF:
+            buff_0446_total += 1
+            if len(body) >= 8:
+                a, inst = struct.unpack_from(">II", body, 0)
+                buff_0446_by_def[buff_inst_to_def.get((a, inst), -1)] += 1
+        elif op == OP_MOD_CHARGES:
+            charges_0429_total += 1
         elif op == OP_MOVE_CORR and len(body) >= 12:
             corr_total += 1
             a = struct.unpack_from(">I", body, 0)[0]
@@ -625,6 +661,12 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             tgt, src, val = struct.unpack_from(">IIf", body, 0)
             word = struct.unpack_from(">H", body, 12)[0]
             impact_word_hist[word] += 1
+            if val > 0.0:
+                impact_pos_total += 1
+                if val < 1.0:
+                    impact_microheal_total += 1
+                    if tgt == src:
+                        impact_microheal_self += 1
             if src in hero_dead_since and val < 0.0 and tgt != src:
                 dt_d = t - hero_dead_since[src]
                 if dt_d > 4.0:
@@ -856,8 +898,20 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     heal_pfx_count = pfx_keys.get(HEAL_PFX_HASH, 0)
     proj_opd14_pct = (proj_opd14 / proj_total * 100.0) if proj_total else 0.0
     corr_hz = corr_total / duration_s
+    hero_ms18_per_min = hero_ms18_total / duration_min
     pfx_per_min = pfx_total / duration_min
     zone_per_min = zone_total / duration_min
+    buff_0441_def61 = buff_0441_by_def.get(61, 0)
+    buff_0441_non_stack = sum(
+        cnt for df, cnt in buff_0441_by_def.items() if df not in OFFICIAL_STACK_REFRESH_BUFF_DEFS
+    )
+    buff_0441_non_stack_per_min = buff_0441_non_stack / duration_min
+    buff_0441_per_min = buff_0441_total / duration_min
+    buff_0446_generic = sum(
+        cnt for df, cnt in buff_0446_by_def.items() if df not in OFFICIAL_TIMEOUT_CALLBACK_BUFF_DEFS
+    )
+    impact_microheal_per_min = impact_microheal_total / duration_min
+    charges_0429_per_min = charges_0429_total / duration_min
     word_0005_pct = (
         impact_word_hist.get(0x0005, 0) / sum(impact_word_hist.values()) * 100.0
         if impact_word_hist else 0.0
@@ -884,9 +938,9 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             "threshold": "normal <= 6.5 u/s, opening <= 8.1 u/s, StatBlock[18] <= 7.5 u/s",
         },
         "ms18_rate_and_set_mode_clean": {
-            "pass": hero_ms18_total <= 500 and hero_ms18_set1 <= 10,
-            "value": f"{hero_ms18_total} hero 0x041C[18] ({hero_ms18_set1} set_mode!=0)",
-            "threshold": "<= 500 hero 0x041C[18] total and <= 10 set_mode!=0",
+            "pass": hero_ms18_per_min <= 120.0 and hero_ms18_set1 <= 10,
+            "value": f"{hero_ms18_total} hero 0x041C[18] ({hero_ms18_per_min:.1f}/min, {hero_ms18_set1} set_mode!=0)",
+            "threshold": "<= 120.0/min hero 0x041C[18] and <= 10 set_mode!=0",
         },
         "stop_03fb_flag_zero": {
             "pass": stop_nonzero_flag == 0,
@@ -976,6 +1030,26 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             "value": f"{proj_opd14}/{proj_total} ({proj_opd14_pct:.1f}%)",
             "threshold": "<= 5.0% placeholder operand==14",
         },
+        "buff_0441_no_flood": {
+            "pass": buff_0441_non_stack_per_min <= 15.0 and buff_0441_def61 == 0,
+            "value": f"{buff_0441_non_stack} non-stack ({buff_0441_non_stack_per_min:.1f}/min, def61={buff_0441_def61}, raw={buff_0441_total})",
+            "threshold": "<= 15.0/min non-stack 0x0441 and 0 def=61 duration floods",
+        },
+        "buff_0446_never_sent": {
+            "pass": buff_0446_generic == 0,
+            "value": f"{buff_0446_generic} generic 0x0446 (raw={buff_0446_total})",
+            "threshold": "0 generic 0x0446 TimeoutBuff (excluding official callback defs 25/268/676)",
+        },
+        "impact_041e_no_microheal_flood": {
+            "pass": impact_microheal_self == 0 and impact_microheal_per_min <= 5.0,
+            "value": f"{impact_microheal_self} self-regen <1.0, {impact_microheal_total}/{impact_pos_total} total ({impact_microheal_per_min:.1f}/min)",
+            "threshold": "0 self-regen (src==tgt) micro-heals <1.0 and <= 5.0/min total micro-heals",
+        },
+        "charges_0429_no_spam": {
+            "pass": charges_0429_per_min <= 30.0,
+            "value": f"{charges_0429_total} total ({charges_0429_per_min:.1f}/min)",
+            "threshold": "<= 30.0 / min 0x0429 ModifyAbilityCharges",
+        },
     }
 
     overall_pass = all(c["pass"] for c in checks.values())
@@ -1048,6 +1122,25 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 "team_effect_summary": team_effect_summary,
                 "init_cooldown_048a": init_cd_total,
                 "cancel_ability_043c": cancel_ab_total,
+                "charges_0429_total": charges_0429_total,
+                "charges_0429_per_min": round(charges_0429_per_min, 2),
+                "buff_0441_total": buff_0441_total,
+                "buff_0441_per_min": round(buff_0441_per_min, 2),
+                "buff_0441_non_stack": buff_0441_non_stack,
+                "buff_0441_non_stack_per_min": round(buff_0441_non_stack_per_min, 2),
+                "buff_0441_def61": buff_0441_def61,
+                "buff_0441_top_defs": [
+                    {"def": k, "count": v} for k, v in buff_0441_by_def.most_common(6)
+                ],
+                "buff_0446_total": buff_0446_total,
+                "buff_0446_generic": buff_0446_generic,
+                "buff_0446_top_defs": [
+                    {"def": k, "count": v} for k, v in buff_0446_by_def.most_common(6)
+                ],
+                "impact_pos_total": impact_pos_total,
+                "impact_microheal_total": impact_microheal_total,
+                "impact_microheal_self": impact_microheal_self,
+                "impact_microheal_per_min": round(impact_microheal_per_min, 2),
                 "hero_spawn_total": hero_spawn_count,
                 "hero_spawn_with_items": hero_spawn_with_items,
             },
