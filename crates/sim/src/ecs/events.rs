@@ -85,6 +85,17 @@ pub enum SimBuffKind {
     Cleanse,
     Revealed,
     GloballyVisible,
+    // Generic 61-hero combat and channel buffs
+    AttackSpeedBoost,
+    MoveSpeedBoost,
+    Barrier,
+    FortifiedHealth,
+    DamageReduction,
+    EmpowerAttacks,
+    StatBoost,
+    HealOverTime,
+    Unstoppable,
+    RecallChannel,
     // Six vertical-slice hero semantic buffs
     SayocHouseKamuhaStack,
     SayocKakuStealth,
@@ -314,6 +325,11 @@ pub enum LifecycleEvent {
     Respawn {
         id: u32,
         position: Position,
+    },
+    /// A hero began channeling Recall (`Withdraw`) back to spawn.
+    RecallStarted {
+        id: u32,
+        duration_ticks: u64,
     },
     RecallComplete {
         id: u32,

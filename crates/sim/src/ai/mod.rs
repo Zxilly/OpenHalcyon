@@ -106,6 +106,9 @@ impl Room<'_> {
         if e.kind == Kind::Hero && self.blitz_prep_active() {
             return Command::Stop;
         }
+        if self.entities.cast(i).is_some() {
+            return Command::Stop;
+        }
         let profile = self.effective_bot_difficulty(i).behavior_profile();
         let home = self.layout.home(e.id, e.team, e.kind);
         let enemy_goal = if matches!(

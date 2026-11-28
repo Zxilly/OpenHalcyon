@@ -49,8 +49,8 @@ pub const BLACKCLAW_SPAWN_TICK: u64 = 900 * TICK_HZ;
 pub const BLACKCLAW_DESCENT_TICKS: u64 = 15 * TICK_HZ;
 /// Boss respawn timer after Ghostwing defeat or captured Blackclaw death (`4:00`).
 pub const BOSS_RESPAWN_TICKS: u64 = 240 * TICK_HZ;
-/// Recall (`Withdraw`) channel duration (`8s`).
-pub const RECALL_CHANNEL_TICKS: u64 = 8 * TICK_HZ;
+/// Recall (`Withdraw`) channel duration (`4.0s`, verified in official Blitz and 5v5 captures).
+pub const RECALL_CHANNEL_TICKS: u64 = 4 * TICK_HZ;
 /// Homeguard spawn-stage speed boost window (`6s`).
 pub const HOMEGUARD_DURATION_TICKS: u64 = 6 * TICK_HZ;
 /// River shop activation time (`4:00`).
@@ -960,59 +960,193 @@ impl Room<'_> {
         self.map_5v5.as_ref().is_some_and(|m| m.is_resetting(id))
     }
 
+    pub(crate) fn recall_channel_ticks(&self) -> u64 {
+        RECALL_CHANNEL_TICKS
+    }
+
     pub(crate) fn begin_recall(&mut self, i: usize) -> Result<(), &'static str> {
         let tick = self.tick;
-        let state = &mut *self.state;
-        if state.map_5v5.is_none() {
-            return Err("recall requires 5v5 mode");
+        if self.winner.is_some() {
+            return Err("match ended");
         }
         if self.entities.hp(i) <= 0. {
             return Err("dead");
         }
+        if self.entities[i].kind != Kind::Hero {
+            return Err("not a hero");
+        }
+        if self.blitz_prep_active() {
+            return Err("blitz prep active");
+        }
         {
             let status = self.entities.status(i);
-            if status.stun_until > tick || status.root_until > tick || status.silence_until > tick {
+            let kit_cc = self.entities.hero_kit(i).is_some_and(|k| {
+                tick < k.fear_until || tick < k.sleep_until || tick < k.taunt_until
+            });
+            if status.stun_until > tick
+                || status.root_until > tick
+                || status.silence_until > tick
+                || kit_cc
+            {
                 return Err("crowd controlled");
             }
         }
-        let seat = usize::try_from(self.entities[i].id - 1).map_err(|_| "not a hero")?;
+        let id = self.entities[i].id;
+        let seat = id
+            .checked_sub(1)
+            .and_then(|s| usize::try_from(s).ok())
+            .ok_or("not a hero")?;
         if seat >= 10 {
             return Err("not a hero");
         }
+        let duration_ticks = self.recall_channel_ticks();
         self.entities.set_order(i, Command::Stop);
         self.entities.combat_clock_mut(i).winding = None;
-        self.entities.take_cast(i, tick);
-        let map = state.map_5v5.as_mut().unwrap();
-        map.heroes[seat].recall = Some(RecallState {
+        if let Some(cancelled) = self.entities.take_cast(i, tick) {
+            self.state.pending_item_events.push(
+                crate::CombatEvent::CastCancelled {
+                    source: id,
+                    slot: cancelled.slot,
+                }
+                .into(),
+            );
+        }
+        let recall = RecallState {
             started_tick: tick,
-            complete_at: tick + RECALL_CHANNEL_TICKS,
+            complete_at: tick + duration_ticks,
+        };
+        self.state.recall_states[seat] = Some(recall);
+        if let Some(map) = self.state.map_5v5.as_mut() {
+            map.heroes[seat].recall = Some(recall);
+        }
+        self.state
+            .pending_item_events
+            .push(LifecycleEvent::RecallStarted { id, duration_ticks }.into());
+        self.record_pending_sim_buff(crate::ActiveSimBuff {
+            instance: crate::ecs::world::sim_buff_instance(id, crate::SimBuffKind::RecallChannel),
+            target: id,
+            source: id,
+            kind: crate::SimBuffKind::RecallChannel,
+            remaining_seconds: duration_ticks as f32 / TICK_HZ as f32,
+            stacks: 1,
         });
         Ok(())
     }
 
     pub(crate) fn interrupt_recall(&mut self, id: u32, events: &mut Vec<Event>) {
-        let Some(map) = self.map_5v5.as_mut() else {
-            return;
-        };
         let Some(seat) = id.checked_sub(1).and_then(|s| usize::try_from(s).ok()) else {
             return;
         };
-        if seat < 10 && map.heroes[seat].recall.take().is_some() {
+        if seat >= 10 {
+            return;
+        }
+        let had = self.state.recall_states[seat].take().is_some();
+        let had_5v5 = self
+            .state
+            .map_5v5
+            .as_mut()
+            .is_some_and(|map| map.heroes[seat].recall.take().is_some());
+        if had || had_5v5 {
             events.push(LifecycleEvent::RecallInterrupted { id }.into());
+            self.emit_sim_buff_removed(id, crate::SimBuffKind::RecallChannel, false, events);
         }
     }
 
     pub(crate) fn interrupt_recall_from_command(&mut self, i: usize) {
         let id = self.entities[i].id;
-        let Some(map) = self.map_5v5.as_mut() else {
-            return;
-        };
         let Some(seat) = id.checked_sub(1).and_then(|s| usize::try_from(s).ok()) else {
             return;
         };
-        if seat < 10 && map.heroes[seat].recall.take().is_some() {
+        if seat >= 10 {
+            return;
+        }
+        let had = self.state.recall_states[seat].take().is_some();
+        let had_5v5 = self
+            .state
+            .map_5v5
+            .as_mut()
+            .is_some_and(|map| map.heroes[seat].recall.take().is_some());
+        if had || had_5v5 {
             self.pending_item_events
                 .push(LifecycleEvent::RecallInterrupted { id }.into());
+            let mut rem_ev = Vec::new();
+            self.emit_sim_buff_removed(id, crate::SimBuffKind::RecallChannel, false, &mut rem_ev);
+            self.pending_item_events.extend(rem_ev);
+        }
+    }
+
+    pub(crate) fn advance_recalls(&mut self, events: &mut Vec<Event>) {
+        let tick = self.tick;
+        for idx in 0..self.entities.len().min(10) {
+            let e = &self.entities[idx];
+            if e.kind != Kind::Hero {
+                continue;
+            }
+            let id = e.id;
+            let Some(seat) = id.checked_sub(1).and_then(|s| usize::try_from(s).ok()) else {
+                continue;
+            };
+            if seat >= 10 {
+                continue;
+            }
+            let Some(recall) = self.state.recall_states[seat] else {
+                continue;
+            };
+            let hp = self.entities.hp(idx);
+            if hp <= 0. {
+                self.state.recall_states[seat] = None;
+                if let Some(map) = self.state.map_5v5.as_mut() {
+                    map.heroes[seat].recall = None;
+                }
+                self.emit_sim_buff_removed(id, crate::SimBuffKind::RecallChannel, false, events);
+                continue;
+            }
+            let status = self.entities.status(idx);
+            let kit_cc = self.entities.hero_kit(idx).is_some_and(|k| {
+                tick < k.fear_until || tick < k.sleep_until || tick < k.taunt_until
+            });
+            let cc_blocked = status.stun_until > tick
+                || status.root_until > tick
+                || status.silence_until > tick
+                || kit_cc;
+            if cc_blocked {
+                self.state.recall_states[seat] = None;
+                if let Some(map) = self.state.map_5v5.as_mut() {
+                    map.heroes[seat].recall = None;
+                }
+                events.push(LifecycleEvent::RecallInterrupted { id }.into());
+                self.emit_sim_buff_removed(id, crate::SimBuffKind::RecallChannel, false, events);
+            } else if tick >= recall.complete_at {
+                self.state.recall_states[seat] = None;
+                if let Some(map) = self.state.map_5v5.as_mut() {
+                    map.heroes[seat].recall = None;
+                    map.heroes[seat].homeguard_until = tick + HOMEGUARD_DURATION_TICKS;
+                }
+                let e_meta = &self.entities[idx];
+                let home_pos = self.layout.home(e_meta.id, e_meta.team, e_meta.kind);
+                self.entities.set_position(idx, home_pos);
+                self.entities.set_order(idx, Command::Stop);
+                self.entities.combat_clock_mut(idx).winding = None;
+                self.entities.navigation_mut(idx).path = Default::default();
+                if let Some(nav) = &mut self.native_navigation {
+                    nav.forget_route(id);
+                }
+                self.emit_sim_buff_removed(id, crate::SimBuffKind::RecallChannel, true, events);
+                events.push(
+                    LifecycleEvent::RecallComplete {
+                        id,
+                        position: home_pos,
+                    }
+                    .into(),
+                );
+                events.push(
+                    LifecycleEvent::Move {
+                        id,
+                        position: home_pos,
+                    }
+                    .into(),
+                );
+            }
         }
     }
 
@@ -1515,6 +1649,7 @@ impl Room<'_> {
     }
 
     pub(crate) fn advance_5v5(&mut self, events: &mut Vec<Event>) {
+        self.advance_recalls(events);
         let Some(mut map) = self.map_5v5.take() else {
             return;
         };
@@ -1778,24 +1913,14 @@ impl Room<'_> {
         }
 
         // 7. Per-hero 5v5 stage buffs (`Recharge` / `Murder` / `Homeguard`), Treant/Ghostwing
-        //    regens, River speed boost, and Recall (`Withdraw`) completion/CC checks.
+        //    regens, and River speed boost.
         for idx in 0..self.entities.len().min(10) {
-            let (id, team, _pos, hp, cc_blocked) = {
+            let (id, team, hp) = {
                 let e = &self.entities[idx];
                 if e.kind != Kind::Hero {
                     continue;
                 }
-                let status = self.entities.status(idx);
-                let cc = status.stun_until > tick
-                    || status.root_until > tick
-                    || status.silence_until > tick;
-                (
-                    e.id,
-                    e.team,
-                    self.entities.position(idx),
-                    self.entities.hp(idx),
-                    cc,
-                )
+                (e.id, e.team, self.entities.hp(idx))
             };
             let Some(seat) = id.checked_sub(1).and_then(|s| usize::try_from(s).ok()) else {
                 continue;
@@ -1807,40 +1932,6 @@ impl Room<'_> {
                 map.heroes[seat].recall = None;
                 map.heroes[seat].river_bonus_speed = 0.;
                 continue;
-            }
-            // Recall CC interruption or completion.
-            if let Some(recall) = map.heroes[seat].recall {
-                if cc_blocked {
-                    map.heroes[seat].recall = None;
-                    events.push(LifecycleEvent::RecallInterrupted { id }.into());
-                } else if tick >= recall.complete_at {
-                    map.heroes[seat].recall = None;
-                    let e_meta = &self.entities[idx];
-                    let home_pos = self.layout.home(e_meta.id, e_meta.team, e_meta.kind);
-                    self.entities.set_position(idx, home_pos);
-                    self.entities.set_order(idx, Command::Stop);
-                    self.entities.combat_clock_mut(idx).winding = None;
-                    self.entities.navigation_mut(idx).path = Default::default();
-                    if let Some(nav) = &mut self.native_navigation {
-                        nav.forget_route(id);
-                    }
-                    map.heroes[seat].homeguard_until = tick + HOMEGUARD_DURATION_TICKS;
-                    events.push(
-                        LifecycleEvent::RecallComplete {
-                            id,
-                            position: home_pos,
-                        }
-                        .into(),
-                    );
-                    events.push(
-                        LifecycleEvent::Move {
-                            id,
-                            position: home_pos,
-                        }
-                        .into(),
-                    );
-                    continue;
-                }
             }
 
             let cur_pos = self.entities.position(idx);

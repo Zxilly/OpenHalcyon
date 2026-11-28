@@ -1507,10 +1507,11 @@ impl Room<'_> {
     }
     fn try_buy_at(&mut self, i: usize, item: BasicItem) -> Result<Option<Purchase>, &'static str> {
         let h = &self.entities[i];
-        if self.winner.is_some() || self.entities.hp(i) <= 0. {
+        if self.winner.is_some() {
             return Err("shop closed");
         }
-        if h.kind != Kind::Hero || !self.at_item_shop(i) {
+        let alive = self.entities.hp(i) > 0.;
+        if h.kind != Kind::Hero || (alive && !self.at_item_shop(i)) {
             return Err("outside base shop");
         }
         if !self
@@ -1585,10 +1586,15 @@ impl Room<'_> {
 fn apply_item_delta(actors: &mut crate::ecs::actors::Actors<'_>, index: usize, delta: EffectDelta) {
     *actors.bonus_hp_mut(index) += delta.health;
     let mut v = actors.vitals(index);
+    let alive = v.hp > 0.;
     v.max_hp += delta.health;
-    v.hp = (v.hp + delta.health).clamp(0., v.max_hp);
+    if alive {
+        v.hp = (v.hp + delta.health).clamp(0., v.max_hp);
+    }
     v.max_energy += delta.energy;
-    v.energy = (v.energy + delta.energy).clamp(0., v.max_energy);
+    if alive {
+        v.energy = (v.energy + delta.energy).clamp(0., v.max_energy);
+    }
     actors.set_vitals(index, v);
     let h = &mut actors[index];
     h.item_stats.energy_regen += delta.energy_regen;
@@ -1730,11 +1736,8 @@ impl Room<'_> {
     pub fn sell_item(&mut self, actor: u32, instance: u32) -> Result<ItemSale, &'static str> {
         let index = self.index(actor).ok_or("unknown actor")?;
         let h = &self.entities[index];
-        if self.winner.is_some()
-            || self.entities.hp(index) <= 0.
-            || h.kind != Kind::Hero
-            || !self.at_item_shop(index)
-        {
+        let alive = self.entities.hp(index) > 0.;
+        if self.winner.is_some() || h.kind != Kind::Hero || (alive && !self.at_item_shop(index)) {
             return Err("outside base shop");
         }
         let offset = h

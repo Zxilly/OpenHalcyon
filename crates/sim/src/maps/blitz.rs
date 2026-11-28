@@ -18,10 +18,10 @@ pub const BLITZ_PREP_TICKS: u64 = 15 * TICK_HZ;
 pub const BLITZ_STAGE_SPEED_PULSE_TICKS: u64 = TICK_HZ / 2;
 pub const BLITZ_STAGE_SPEED_DURATION_TICKS: u64 = 20 * TICK_HZ;
 pub const BLITZ_STAGE_RECHARGE_DURATION_TICKS: u64 = 3 * TICK_HZ / 2;
-// Native buff 254 loses four units of speed over its twenty-second duration.
+// Native buff 254 (ActionSpeedBoost @ 0xd40e58) decays linearly from +4.0 u/s over 20s.
 const BLITZ_STAGE_INITIAL_SPEED: f32 = 4.;
-// Mid-match fountain recharge grants a brief modest exit boost instead of re-applying buff 254.
-const BLITZ_STAGE_RECHARGE_SPEED: f32 = 1.;
+// Mid-match fountain recharge (def=256) heals without injecting independent stat[18] speed.
+const BLITZ_STAGE_RECHARGE_SPEED: f32 = 0.;
 const TRAVEL_STACK_SPEED: f32 = 1. / 6.;
 const TRAVEL_MAX_STACKS: u8 = 3;
 const TRAVEL_RECOVERY_DELAY: u64 = 5 * TICK_HZ;

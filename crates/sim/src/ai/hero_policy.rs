@@ -61,6 +61,7 @@ impl Room<'_> {
             _ => 0.0,
         };
         let quiet_recall = matches!(cmd, Command::Recall)
+            || self.entities.cast(i).is_some()
             || (self
                 .hero_5v5_status(self.entities[i].id)
                 .is_some_and(|s| s.recalling_until.is_some())

@@ -2343,6 +2343,14 @@ impl Room<'_> {
             .is_some_and(|k| self.tick < k.recast_until[slot.idx()]);
 
         if is_recast {
+            let prev_recast_until = self
+                .entities
+                .hero_kit(i)
+                .map_or(0, |k| k.recast_until[slot.idx()]);
+            let prev_stage = self
+                .entities
+                .hero_kit(i)
+                .map_or(0, |k| k.step_stage[slot.idx()]);
             let mut ctx = HeroKitContext::new(self, events, i);
             let handled = if let Some(custom) = ab.custom_exec {
                 custom(&mut ctx, slot, eval_rank, target)?
@@ -2351,13 +2359,24 @@ impl Room<'_> {
             };
             if !handled {
                 ctx.exec_primitives(ab.ability_id, slot, eval_rank, target, ab.effects);
+                // Declarative recast variants (e.g. Inara C2) consume the recast window unless
+                // their own primitives explicitly opened a new stage or window.
+                let unchanged = ctx.kit().is_some_and(|k| {
+                    k.recast_until[slot.idx()] == prev_recast_until
+                        && k.step_stage[slot.idx()] == prev_stage
+                });
+                if unchanged {
+                    ctx.clear_recast(slot);
+                }
             }
             let still_recast = ctx
                 .kit()
                 .is_some_and(|k| ctx.tick < k.recast_until[slot.idx()]);
             if !still_recast {
                 let tick = ctx.tick;
-                ctx.room.entities.cooldown_mut(i)[slot.idx()] = tick + cd_ticks;
+                let existing = ctx.room.entities.cooldown(i)[slot.idx()];
+                let next_cd = existing.max(tick + cd_ticks);
+                ctx.room.entities.cooldown_mut(i)[slot.idx()] = next_cd;
             }
             return Ok(true);
         }
@@ -2504,14 +2523,20 @@ impl Room<'_> {
                 .count()
                 .min(super::MISTRAL_SPEED_STACK_CAP) as f32
                 * super::MISTRAL_SPEED_PER_STACK;
+            let mut active_buff_ms_flat = 0.0_f32;
             for buff in &k.buffs {
                 if self.tick < buff.until {
-                    apply_stat_to_bonus(&mut b, buff.stat, buff.amount);
+                    if buff.stat == BuffStatKind::MoveSpeedFlat {
+                        active_buff_ms_flat = active_buff_ms_flat.max(buff.amount);
+                    } else {
+                        apply_stat_to_bonus(&mut b, buff.stat, buff.amount);
+                    }
                 }
             }
             if self.is_stealthed(i) {
-                b.move_speed_flat += k.stealth_speed;
+                active_buff_ms_flat = active_buff_ms_flat.max(k.stealth_speed);
             }
+            b.move_speed_flat += active_buff_ms_flat;
             if let Some(t) = &k.talent {
                 let loaded = self.abilities.hero_kits.as_ref().map(|bk| &bk.talents);
                 let tb =

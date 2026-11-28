@@ -442,20 +442,77 @@ impl Room<'_> {
         let enemy_in_range = |ei: usize| {
             eff_range >= 180.0 || hero_pos.dist(self.entities.position(ei)) <= eff_range + 0.5
         };
-        if self
-            .active_ability_spec(caster, slot)
-            .is_some_and(|ab| ab.targeting == crate::heroes::engine::CastTargeting::InstantSelf)
-        {
-            let defensive = matches!(
-                classified.primary_role,
-                AbilityRole::Heal | AbilityRole::Barrier | AbilityRole::Escape
-            );
-            if !defensive && !enemy.is_some_and(enemy_in_range) {
-                return None;
+        if let Some(ab) = self.active_ability_spec(caster, slot) {
+            use crate::heroes::engine::CastTargeting;
+            match ab.targeting {
+                CastTargeting::InstantSelf => {
+                    let defensive = matches!(
+                        classified.primary_role,
+                        AbilityRole::Heal | AbilityRole::Barrier | AbilityRole::Escape
+                    );
+                    if !defensive && !enemy.is_some_and(enemy_in_range) {
+                        return None;
+                    }
+                    return self
+                        .can_cast(caster, slot, CastTarget::SelfCast)
+                        .then_some(CastTarget::SelfCast);
+                }
+                CastTargeting::GroundPoint | CastTargeting::Directional => {
+                    let ei = enemy?;
+                    if !enemy_in_range(ei) {
+                        return None;
+                    }
+                    let epos = self.entities.position(ei);
+                    let led = self.predict_skillshot_position(caster, ei, lead_factor);
+                    for cand in [CastTarget::Point(led), CastTarget::Point(epos)] {
+                        if self.can_cast(caster, slot, cand) {
+                            return Some(cand);
+                        }
+                    }
+                    return None;
+                }
+                CastTargeting::TargetEnemy => {
+                    let ei = enemy?;
+                    if !enemy_in_range(ei) {
+                        return None;
+                    }
+                    let cand = CastTarget::Entity(self.entities[ei].id);
+                    return self.can_cast(caster, slot, cand).then_some(cand);
+                }
+                CastTargeting::TargetAlly | CastTargeting::TargetAllyOrSelf => {
+                    if let Some(ally_id) = lowest_ally_id
+                        && self.can_cast(caster, slot, CastTarget::Entity(ally_id))
+                    {
+                        return Some(CastTarget::Entity(ally_id));
+                    }
+                    if ab.targeting == CastTargeting::TargetAllyOrSelf {
+                        if self.can_cast(caster, slot, CastTarget::Entity(self_id)) {
+                            return Some(CastTarget::Entity(self_id));
+                        }
+                        if self.can_cast(caster, slot, CastTarget::SelfCast) {
+                            return Some(CastTarget::SelfCast);
+                        }
+                    }
+                    return None;
+                }
+                CastTargeting::TargetAnyHero => {
+                    if let Some(ei) = enemy
+                        && enemy_in_range(ei)
+                    {
+                        let cand = CastTarget::Entity(self.entities[ei].id);
+                        if self.can_cast(caster, slot, cand) {
+                            return Some(cand);
+                        }
+                    }
+                    if let Some(ally_id) = lowest_ally_id
+                        && self.can_cast(caster, slot, CastTarget::Entity(ally_id))
+                    {
+                        return Some(CastTarget::Entity(ally_id));
+                    }
+                    return None;
+                }
+                CastTargeting::TargetLocationOrEntity => {}
             }
-            return self
-                .can_cast(caster, slot, CastTarget::SelfCast)
-                .then_some(CastTarget::SelfCast);
         }
         match classified.targeting {
             TargetPattern::AllyHeroOrSelf => {

@@ -360,6 +360,7 @@ pub struct RoomState {
     pub(crate) rally: [Option<Position>; 2],
     pub(crate) actor_deltas: ActorDeltaBatch,
     pub(crate) true_sight_active: bool,
+    pub(crate) recall_states: [Option<crate::maps::sovereigns_5v5::RecallState>; 10],
     pub(crate) active_buff_cache:
         std::collections::BTreeMap<(u32, crate::SimBuffKind), crate::ActiveSimBuff>,
 }
@@ -423,7 +424,25 @@ impl Room<'_> {
         let rt = self.entities.item_runtime(index);
         let boot_travel =
             crate::items::actives::boot_travel_move_speed(e, rt, &self.state.shop, self.state.tick);
-        let out_of_combat_travel = blitz_travel.max(boot_travel);
+        let in_standard_blitz = self
+            .blitz_state()
+            .is_some_and(|b| b.variant == crate::maps::blitz::BlitzVariant::Standard);
+        let boot_and_travel = if in_standard_blitz {
+            // Official Blitz caps combined boot passive + out-of-combat travel at +0.5
+            // rather than stacking boot_speed (+0.5) on top of travel (+0.5) into +1.0.
+            blitz_travel.max(boot_travel).max(e.item_stats.boot_speed)
+        } else {
+            e.item_stats.boot_speed + blitz_travel.max(boot_travel)
+        };
+        let sprint_bonus = if self.state.tick < e.item_stats.sprint_until {
+            e.item_stats.sprint_speed
+        } else {
+            0.
+        };
+        // Client MovementComponent (0xc47700 / 0xc774fc) applies ActionSpeedBoost buffs
+        // (254/253/278..282) locally via MAX() outside StatBlock[18]. Keep them out of
+        // `flat_bonus` so 0x041C[18] never double-counts or spams during decay.
+        let action_speed_boost = blitz_spawn.max(sprint_bonus);
         let item_active_ms = crate::items::actives::item_active_move_speed(rt, self.state.tick);
         let twirl = self.state.abilities.ringo_b.as_ref().zip(
             status
@@ -452,9 +471,8 @@ impl Room<'_> {
         } else {
             1.
         };
-        let flat_bonus = move_5v5
-            + blitz_spawn
-            + out_of_combat_travel
+        let mut flat_bonus = move_5v5
+            + boot_and_travel
             + crate::heroes::native::skedaddle::speed(status, self.state.tick)
             + status
                 .water_speed_bonus
@@ -469,23 +487,50 @@ impl Room<'_> {
             + twirl.map_or(0., |(b, r)| b.move_speed[r])
             + status.sigil_speed * status.sigil_speed_until.saturating_sub(self.state.tick) as f32
                 / status.sigil_speed_duration.max(1) as f32
-            + e.item_stats.boot_speed
             + item_active_ms
-            + kit_bonus.move_speed_flat
-            + if self.state.tick < e.item_stats.sprint_until {
-                e.item_stats.sprint_speed
-            } else {
-                0.
-            };
+            + kit_bonus.move_speed_flat;
         let base_amp = e.item_stats.move_speed_amp + kit_bonus.move_speed_pct;
-        let pct_amp = (1. + base_amp) * pace - 1.;
-        let effective = ((e.stats.speed + flat_bonus) * (1. + base_amp) * pace).max(0.);
+        let mut pct_amp = (1. + base_amp) * pace - 1.;
+        let mut stat18_effective = ((e.stats.speed + flat_bonus) * (1. + base_amp) * pace).max(0.);
+        const MAX_HERO_STAT18_MOVE_SPEED: f32 = 7.5;
+        if e.kind == Kind::Hero && stat18_effective > MAX_HERO_STAT18_MOVE_SPEED {
+            let cap = MAX_HERO_STAT18_MOVE_SPEED.max(e.stats.speed);
+            let mult = (1. + base_amp) * pace;
+            if mult > 0. {
+                let mut max_flat = ((cap / mult) - e.stats.speed).max(0.);
+                while max_flat > 0. && (e.stats.speed + max_flat) * (1. + pct_amp) > cap {
+                    max_flat = f32::from_bits(max_flat.to_bits() - 1);
+                }
+                flat_bonus = flat_bonus.min(max_flat);
+                stat18_effective = ((e.stats.speed + flat_bonus) * mult).max(0.);
+                if stat18_effective > cap && e.stats.speed + flat_bonus > 0. {
+                    let mut capped_pct = (cap / (e.stats.speed + flat_bonus)) - 1.;
+                    while (e.stats.speed + flat_bonus) * (1. + capped_pct) > cap {
+                        capped_pct -= 1e-5;
+                    }
+                    pct_amp = capped_pct;
+                    stat18_effective = ((e.stats.speed + flat_bonus) * (1. + pct_amp)).max(0.);
+                }
+            }
+        }
+        let effective = (stat18_effective + action_speed_boost).max(0.);
         MoveSpeedSnapshot {
             base: e.stats.speed,
             flat_bonus,
             pct_amp,
             effective,
         }
+    }
+
+    /// Tick at which `actor_id`'s active Recall (`Withdraw`) channel completes, if channeling.
+    pub fn hero_recalling_until(&self, actor_id: u32) -> Option<u64> {
+        let seat = actor_id
+            .checked_sub(1)
+            .and_then(|s| usize::try_from(s).ok())?;
+        self.state
+            .recall_states
+            .get(seat)?
+            .map(|recall| recall.complete_at)
     }
 
     /// Snapshot of active semantic buffs on `actor_id` with current remaining duration.
@@ -586,6 +631,43 @@ impl Room<'_> {
             .max(status.attack_reveal_until[1])
             .saturating_sub(tick);
         push_timed(&mut out, SimBuffKind::Revealed, actor_id, reveal_rem, 1);
+        if status.barrier_until > tick && status.barrier > 0.0 {
+            push_timed(
+                &mut out,
+                SimBuffKind::Barrier,
+                actor_id,
+                status.barrier_until.saturating_sub(tick),
+                1,
+            );
+        }
+        if status.haste_until > tick {
+            let haste_rem = status.haste_until.saturating_sub(tick);
+            push_timed(
+                &mut out,
+                SimBuffKind::AttackSpeedBoost,
+                actor_id,
+                haste_rem,
+                1,
+            );
+            push_timed(
+                &mut out,
+                SimBuffKind::MoveSpeedBoost,
+                actor_id,
+                haste_rem,
+                1,
+            );
+        }
+        if let Some(recall_until) = self.hero_recalling_until(actor_id)
+            && recall_until > tick
+        {
+            push_timed(
+                &mut out,
+                SimBuffKind::RecallChannel,
+                actor_id,
+                recall_until.saturating_sub(tick),
+                1,
+            );
+        }
 
         let item_mw_rem = self
             .entities
@@ -731,17 +813,14 @@ impl Room<'_> {
                 );
             }
             if kit.fortified_until > tick && kit.fortified_health > 0.0 {
-                let phinn_present = self.entities.iter().any(|actor| {
-                    actor.team == e.team && actor.type_id == EntityTemplate::Phinn.as_raw()
-                });
-                if phinn_present {
-                    let phinn_id = self
-                        .entities
-                        .iter()
-                        .find(|actor| {
-                            actor.team == e.team && actor.type_id == EntityTemplate::Phinn.as_raw()
-                        })
-                        .map_or(actor_id, |actor| actor.id);
+                let phinn_id = self
+                    .entities
+                    .iter()
+                    .find(|actor| {
+                        actor.team == e.team && actor.type_id == EntityTemplate::Phinn.as_raw()
+                    })
+                    .map(|actor| actor.id);
+                if let Some(phinn_id) = phinn_id {
                     push_timed(
                         &mut out,
                         SimBuffKind::PhinnPoliteCompanyFortify,
@@ -749,7 +828,101 @@ impl Room<'_> {
                         kit.fortified_until.saturating_sub(tick),
                         1,
                     );
+                } else {
+                    push_timed(
+                        &mut out,
+                        SimBuffKind::FortifiedHealth,
+                        actor_id,
+                        kit.fortified_until.saturating_sub(tick),
+                        1,
+                    );
                 }
+            }
+            if kit.unstoppable_until > tick {
+                push_timed(
+                    &mut out,
+                    SimBuffKind::Unstoppable,
+                    actor_id,
+                    kit.unstoppable_until.saturating_sub(tick),
+                    1,
+                );
+            }
+            if kit.empowered_attacks > 0
+                && kit.empowered_until > tick
+                && e.type_id != EntityTemplate::Baron.as_raw()
+                && !(e.type_id == EntityTemplate::Glaive.as_raw() && kit.empowered_knockback > 0.0)
+            {
+                push_timed(
+                    &mut out,
+                    SimBuffKind::EmpowerAttacks,
+                    actor_id,
+                    kit.empowered_until.saturating_sub(tick),
+                    u32::from(kit.empowered_attacks),
+                );
+            }
+            let mut max_as_rem = 0u64;
+            let mut max_ms_rem = 0u64;
+            let mut max_dr_rem = 0u64;
+            let mut max_stat_rem = 0u64;
+            for b in &kit.buffs {
+                if b.until <= tick || b.amount <= 0.0 {
+                    continue;
+                }
+                let rem = b.until.saturating_sub(tick);
+                // Skip permanent passive-tier entries (duration > 5 min).
+                if rem > 300 * TICK_HZ {
+                    continue;
+                }
+                use crate::heroes::engine::BuffStatKind;
+                match b.stat {
+                    BuffStatKind::AttackSpeed => max_as_rem = max_as_rem.max(rem),
+                    BuffStatKind::MoveSpeedFlat | BuffStatKind::MoveSpeedPct => {
+                        max_ms_rem = max_ms_rem.max(rem);
+                    }
+                    BuffStatKind::DamageReduction => max_dr_rem = max_dr_rem.max(rem),
+                    BuffStatKind::FortifiedHealth => {}
+                    BuffStatKind::Armor
+                    | BuffStatKind::Shield
+                    | BuffStatKind::WeaponPowerFlat
+                    | BuffStatKind::WeaponPowerPct
+                    | BuffStatKind::CrystalPowerFlat
+                    | BuffStatKind::CrystalPowerPct
+                    | BuffStatKind::Lifesteal
+                    | BuffStatKind::AttackRange
+                    | BuffStatKind::CooldownReduction
+                    | BuffStatKind::CritChance
+                    | BuffStatKind::DamageAmp => max_stat_rem = max_stat_rem.max(rem),
+                }
+            }
+            if max_as_rem > 0 && !out.iter().any(|b| b.kind == SimBuffKind::AttackSpeedBoost) {
+                push_timed(
+                    &mut out,
+                    SimBuffKind::AttackSpeedBoost,
+                    actor_id,
+                    max_as_rem,
+                    1,
+                );
+            }
+            if max_ms_rem > 0 && !out.iter().any(|b| b.kind == SimBuffKind::MoveSpeedBoost) {
+                push_timed(
+                    &mut out,
+                    SimBuffKind::MoveSpeedBoost,
+                    actor_id,
+                    max_ms_rem,
+                    1,
+                );
+            }
+            if max_dr_rem > 0 {
+                push_timed(
+                    &mut out,
+                    SimBuffKind::DamageReduction,
+                    actor_id,
+                    max_dr_rem,
+                    1,
+                );
+            }
+            if max_stat_rem > 0 {
+                push_timed(&mut out, SimBuffKind::StatBoost, actor_id, max_stat_rem, 1);
             }
         } else if item_mw_rem > 0 {
             push_timed(&mut out, SimBuffKind::MortalWound, actor_id, item_mw_rem, 1);
@@ -1380,6 +1553,7 @@ impl Room<'_> {
                 rally: [None; 2],
                 actor_deltas: ActorDeltaBatch::default(),
                 true_sight_active: false,
+                recall_states: [None; 10],
                 active_buff_cache: std::collections::BTreeMap::new(),
             }),
         };
@@ -1830,7 +2004,7 @@ impl Room<'_> {
         visibility_grace: Option<u64>,
     ) -> Result<(), &'static str> {
         let e = &self.entities[i];
-        if self.entities.hp(i) <= 0. {
+        if self.entities.hp(i) <= 0. && !matches!(cmd, Command::Buy(_) | Command::Sell { .. }) {
             return Err("dead");
         }
         if self.entities.is_rebooting(i) {
@@ -1840,7 +2014,7 @@ impl Room<'_> {
             && self.blitz_prep_active()
             && matches!(
                 cmd,
-                Command::MoveTo(_) | Command::Attack(_) | Command::Cast { .. }
+                Command::MoveTo(_) | Command::Attack(_) | Command::Cast { .. } | Command::Recall
             )
         {
             return Err("blitz prep active");
@@ -2097,6 +2271,24 @@ impl Room<'_> {
         let Some(waypoint) = next else {
             return;
         };
+        if e.kind == Kind::Minion
+            && state
+                .blitz
+                .as_ref()
+                .is_some_and(|mode| mode.variant == crate::maps::blitz::BlitzVariant::Standard)
+            && let Some(prev) = nav.walked
+            && state.tick.saturating_sub(prev.tick) <= 10
+        {
+            let vx = prev.position.x - prev.origin.x;
+            let vy = prev.position.y - prev.origin.y;
+            let dx = waypoint.x - e_pos.x;
+            let dy = waypoint.y - e_pos.y;
+            let v_len = vx.hypot(vy);
+            let d_len = dx.hypot(dy);
+            if v_len > 1e-3 && d_len > 1e-3 && (vx * dx + vy * dy) < -0.25 * v_len * d_len {
+                return;
+            }
+        }
         let step_dist = move_speed / TICK_HZ as f32;
         let old_pos = e_pos;
         let mut ground_ok = |pt: Position| -> bool {
@@ -2127,6 +2319,7 @@ impl Room<'_> {
             && !lead_peer_approach
             && waypoint == p
             && crate::maps::blitz::combat_cell(old_pos) == p
+            && old_pos.dist(p) <= step_dist
             && ground_ok(p)
         {
             p
@@ -2606,16 +2799,20 @@ impl Room<'_> {
             }
             let hero = &self.entities[i];
             let hero_vitals = self.entities.vitals(i);
+            let cancel_cast_on_low_hp = !self.uses_modern_ai();
             if taunted.is_none()
                 && hero.bot
                 && hero_vitals.hp < hero_vitals.max_hp * 0.14
-                && (self.entities.cast(i).is_some()
+                && (cancel_cast_on_low_hp || self.entities.cast(i).is_none())
+                && ((cancel_cast_on_low_hp && self.entities.cast(i).is_some())
                     || self.entities.combat_clock(i).winding.is_some()
                     || self.entities.status(i).channel_until >= self.tick)
             {
                 let home = self.layout.home(hero.id, hero.team, hero.kind);
                 let hero_id = hero.id;
-                if let Some(cancelled) = self.entities.take_cast(i, self.state.tick) {
+                if cancel_cast_on_low_hp
+                    && let Some(cancelled) = self.entities.take_cast(i, self.state.tick)
+                {
                     events.push(
                         CombatEvent::CastCancelled {
                             source: hero_id,
@@ -2859,6 +3056,9 @@ impl Room<'_> {
                         && self.blitz_state().is_some_and(|blitz| {
                             blitz.variant == crate::maps::blitz::BlitzVariant::Standard
                         });
+                    let outside_range = e_pos.dist(t_pos)
+                        - self.basic_attack_collision_allowance(e, t)
+                        > e.stats.range + kit_atk.attack_range + pursuit.map_or(0., |p| p.range);
                     use crate::maps::blitz::LaneContact;
                     let contact_goal = match self.blitz_lane_contact_goal(i, j) {
                         LaneContact::Cell(goal) => Some(goal),
@@ -2867,10 +3067,30 @@ impl Room<'_> {
                             self.entities.combat_clock_mut(i).winding = None;
                             continue;
                         }
-                    };
-                    let outside_range = e_pos.dist(t_pos)
-                        - self.basic_attack_collision_allowance(e, t)
-                        > e.stats.range + kit_atk.attack_range + pursuit.map_or(0., |p| p.range);
+                    }
+                    .filter(|&goal| {
+                        if goal == e_pos {
+                            return true;
+                        }
+                        let dx = goal.x - e_pos.x;
+                        let dy = goal.y - e_pos.y;
+                        let retreats_from_target = goal.dist(t_pos) > e_pos.dist(t_pos) + 1e-3;
+                        let reverses_walk = self
+                            .entities
+                            .navigation(i)
+                            .walked
+                            .filter(|w| self.tick.saturating_sub(w.tick) <= 10)
+                            .is_some_and(|w| {
+                                let vx = w.position.x - w.origin.x;
+                                let vy = w.position.y - w.origin.y;
+                                let v_len = vx.hypot(vy);
+                                let d_len = dx.hypot(dy);
+                                v_len > 1e-3
+                                    && d_len > 1e-3
+                                    && (vx * dx + vy * dy) < -0.1 * v_len * d_len
+                            });
+                        !(reverses_walk && (retreats_from_target || !outside_range))
+                    });
                     if contact_goal.map_or(outside_range, |goal| e_pos != goal)
                         || !self.combat_clear(e.kind, e_pos, t.kind, t_pos)
                     {
@@ -4778,6 +4998,17 @@ mod tests {
                 .iter()
                 .any(|b| b.kind == crate::SimBuffKind::SpawnStageMatchStartSpeedBoost)
         );
+        // Opening ActionSpeedBoost (def=254, +4.0 u/s) is computed locally by the client:
+        // StatBlock[18] `flat_bonus` must remain 0.5 (never 4.5), while `effective` includes +4.0.
+        let open_snap = world.actor_move_speed_snapshot(0);
+        assert!(
+            (open_snap.flat_bonus - 0.5).abs() < 0.01,
+            "def=254 must stay out of stat[18] flat_bonus: {open_snap:?}"
+        );
+        assert!(
+            (open_snap.effective - (open_snap.base + 4.5)).abs() < 0.02,
+            "opening effective speed must include +4.0 ActionSpeedBoost: {open_snap:?}"
+        );
 
         // Leave spawn and advance past t=35s so match-start boost expires; travel stacks reach 3 (+0.5).
         let away = Position { x: -40.0, y: 4.5 };
@@ -4788,9 +5019,12 @@ mod tests {
             + 40;
         world.step();
         let snap = world.actor_move_speed_snapshot(0);
-        // Out-of-combat travel (+0.5) must NOT double-stack with boot travel (+0.5):
-        // flat_bonus = boot_speed (0.5) + max(blitz_travel, boot_travel) (0.5) = 1.0.
-        assert!((snap.flat_bonus - 1.0).abs() < 0.01, "snap={snap:?}");
+        // Official Blitz caps combined boot passive (0.5) + out-of-combat travel (0.5) at +0.5.
+        assert!((snap.flat_bonus - 0.5).abs() < 0.01, "snap={snap:?}");
+        assert!(
+            snap.effective >= 3.6 && snap.effective <= 4.6,
+            "normal Blitz walk speed must stay in official range: {snap:?}"
+        );
 
         // Actual walk_to speed matches MoveSpeedSnapshot.effective identically.
         world.command(1, Command::MoveTo(aim)).unwrap();
@@ -4803,7 +5037,7 @@ mod tests {
         );
         assert_eq!(world.entities.route_goal(0), Some(aim));
 
-        // Mid-match return to fountain at t=70s must NOT re-grant the 20s +4.0 u/s match-start boost!
+        // Mid-match return to fountain at t=70s must NOT re-grant the 20s match-start boost!
         world.entities.set_position(0, home);
         world.tick = 70 * TICK_HZ - 1;
         world.step();
@@ -4813,10 +5047,10 @@ mod tests {
             crate::maps::blitz::BLITZ_STAGE_RECHARGE_DURATION_TICKS
         );
         let mid_snap = world.actor_move_speed_snapshot(0);
-        // Only the brief +1.0 u/s recharge exit speed applies, never +4.0 u/s.
+        // Only the brief +0.5 u/s recharge exit speed applies, never +3.0/+4.0 u/s.
         assert!(
-            mid_snap.flat_bonus < 2.2,
-            "mid-match fountain must not re-apply +4.0 match-start boost: {mid_snap:?}"
+            mid_snap.flat_bonus <= 1.05 && mid_snap.effective <= 5.2,
+            "mid-match fountain must not re-apply match-start boost: {mid_snap:?}"
         );
     }
 
@@ -5148,5 +5382,362 @@ mod tests {
                 Event::Combat(CombatEvent::ProjectileSpawned { source: 1, .. })
             )));
         }
+    }
+
+    #[test]
+    fn dead_hero_can_buy_and_sell_anywhere_without_resurrecting() {
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(3, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 0, 0, 1, 1, 1]).unwrap();
+        world.select_hero(0, "Ringo", data).unwrap();
+        world.use_blitz().unwrap();
+        world.install_map_data(data).unwrap();
+
+        // Move hero 1 to mid lane, outside any shop, and kill them.
+        world.entities.set_position(0, Position { x: 0.0, y: 4.5 });
+        assert!(!world.at_item_shop(0));
+        assert!(world.purchase(1, BasicItem::Oakheart).is_err());
+
+        world.entities.set_hp(0, 0.0);
+        let max_before = world.entities.max_hp(0);
+        let gold_before = world.entities.gold(0);
+        let bought = world.purchase(1, BasicItem::Oakheart).unwrap();
+        assert_eq!(
+            world.entities.hp(0),
+            0.0,
+            "buying HP while dead must not resurrect"
+        );
+        assert!(world.entities.max_hp(0) > max_before);
+        assert!(world.entities.gold(0) < gold_before);
+
+        // Also works via Command::Buy and Command::Sell while dead in mid lane.
+        world
+            .command(1, Command::Buy(BasicItem::WeaponBlade))
+            .unwrap();
+        let sale = world.sell_item(1, bought.granted.instance).unwrap();
+        assert_eq!(world.entities.hp(0), 0.0);
+        assert!(sale.refund > 0);
+        assert!((world.entities.max_hp(0) - max_before).abs() < 0.01);
+    }
+
+    #[test]
+    fn blitz_recall_channels_interrupts_and_completes_to_home() {
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(3, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 0, 0, 1, 1, 1]).unwrap();
+        world.select_hero(0, "Ringo", data).unwrap();
+        world.use_blitz().unwrap();
+        world.install_map_data(data).unwrap();
+        for _ in 0..crate::maps::blitz::BLITZ_PREP_TICKS {
+            world.step();
+        }
+        let field = Position { x: -10.0, y: 4.5 };
+        let home = world.layout.home(1, 0, Kind::Hero);
+        world.entities.set_position(0, field);
+
+        // Start recall -> emits RecallStarted and RecallChannel buff, MoveTo interrupts.
+        world.command(1, Command::Recall).unwrap();
+        assert!(world.hero_recalling_until(1).is_some());
+        let start_ev = world.step();
+        assert!(start_ev.iter().any(|e| matches!(
+            e,
+            Event::Lifecycle(LifecycleEvent::RecallStarted { id: 1, duration_ticks }) if *duration_ticks > 0
+        )));
+        assert!(
+            world
+                .active_actor_buffs(1)
+                .iter()
+                .any(|b| b.kind == crate::SimBuffKind::RecallChannel)
+        );
+
+        world
+            .command(1, Command::MoveTo(Position { x: -8.0, y: 4.5 }))
+            .unwrap();
+        let int_ev = world.step();
+        assert!(int_ev.iter().any(|e| matches!(
+            e,
+            Event::Lifecycle(LifecycleEvent::RecallInterrupted { id: 1 })
+        )));
+        assert!(world.hero_recalling_until(1).is_none());
+
+        // Start recall again and let channel complete -> teleports back to home.
+        world.entities.set_position(0, field);
+        world.command(1, Command::Recall).unwrap();
+        let dur = world.recall_channel_ticks();
+        let mut completed = false;
+        for _ in 0..=dur + 1 {
+            let ev = world.step();
+            if ev.iter().any(|e| {
+                matches!(
+                    e,
+                    Event::Lifecycle(LifecycleEvent::RecallComplete { id: 1, .. })
+                )
+            }) {
+                completed = true;
+                break;
+            }
+        }
+        assert!(completed, "Blitz recall must complete and teleport to home");
+        assert!(world.entities.position(0).dist(home) < 0.01);
+        assert!(world.hero_recalling_until(1).is_none());
+    }
+
+    #[test]
+    fn inara_c_recast_consumes_window_and_enters_cooldown() {
+        let data = halcyon_data::GameData::builtin();
+        let mut w = World::from_data(7, 2, data).unwrap();
+        w.assign_teams(&[0, 1]).unwrap();
+        w.select_hero(0, "Inara", data).unwrap();
+        w.select_hero(1, "Ringo", data).unwrap();
+        w.enable_builtin_hero_kits();
+        w.set_modern_ai(true);
+        w.entities.truncate(2);
+        w.entities.set_position(0, Position { x: 20.0, y: 0.0 });
+        w.entities.set_position(1, Position { x: 25.0, y: 0.0 });
+        w.entities.set_level(0, 9);
+        w.entities.set_skill_points(0, 3);
+        w.entities.set_energy(0, 1000.0);
+        w.entities.set_max_energy(0, 1000.0);
+        w.command(1, Command::Learn(AbilitySlot::C)).unwrap();
+
+        // First cast C opens 10s recast window and grants MoveSpeedBoost buff.
+        w.command(
+            1,
+            Command::Cast {
+                slot: AbilitySlot::C,
+                target: CastTarget::SelfCast,
+            },
+        )
+        .unwrap();
+        w.step();
+        assert!(
+            w.active_actor_buffs(1)
+                .iter()
+                .any(|b| b.kind == crate::SimBuffKind::MoveSpeedBoost)
+        );
+
+        // Second cast C2 dashes once, consumes the recast window, and puts C on cooldown.
+        w.command(
+            1,
+            Command::Cast {
+                slot: AbilitySlot::C,
+                target: CastTarget::Point(Position { x: 25.0, y: 0.0 }),
+            },
+        )
+        .unwrap();
+        let ev = w.step();
+        assert!(ev.iter().any(|e| matches!(
+            e,
+            Event::Combat(CombatEvent::ForcedMove {
+                actor: 1,
+                kind: crate::ForcedMoveKind::Dash,
+                ..
+            })
+        )));
+        // Third immediate C cast MUST fail (on cooldown, NOT infinite 100ms recast!).
+        assert!(
+            w.command(
+                1,
+                Command::Cast {
+                    slot: AbilitySlot::C,
+                    target: CastTarget::Point(Position { x: 25.0, y: 0.0 }),
+                },
+            )
+            .is_err(),
+            "Inara C2 must consume recast window and enter cooldown"
+        );
+    }
+
+    #[test]
+    fn flicker_bot_low_hp_cast_windup_is_not_self_cancelled_in_loop() {
+        let data = halcyon_data::GameData::builtin();
+        let mut w = World::from_data(11, 2, data).unwrap();
+        w.assign_teams(&[0, 1]).unwrap();
+        w.select_hero(0, "Flicker", data).unwrap();
+        w.select_hero(1, "Ringo", data).unwrap();
+        w.enable_builtin_hero_kits();
+        w.set_modern_ai(true);
+        w.entities.truncate(2);
+        w.entities[0].bot = true;
+        w.entities.set_position(0, Position { x: 20.0, y: 0.0 });
+        w.entities.set_position(1, Position { x: 35.0, y: 0.0 });
+        w.entities.set_level(0, 9);
+        w.entities.set_skill_points(0, 3);
+        w.entities.set_energy(0, 1000.0);
+        w.entities.set_max_energy(0, 1000.0);
+        let low_hp = w.entities.max_hp(0) * 0.10;
+        w.entities.set_hp(0, low_hp);
+        w.learn(0, AbilitySlot::C).unwrap();
+
+        // Start Flicker C (1.0s = 20-tick windup) while HP < 14%.
+        w.order(
+            0,
+            Command::Cast {
+                slot: AbilitySlot::C,
+                target: CastTarget::SelfCast,
+            },
+        )
+        .unwrap();
+        assert!(w.entities.cast(0).is_some());
+        assert_eq!(w.decide(0), Command::Stop);
+
+        let mut cancelled = 0usize;
+        let mut released = 0usize;
+        for _ in 0..25 {
+            for ev in w.step() {
+                match ev {
+                    Event::Combat(CombatEvent::CastCancelled {
+                        source: 1,
+                        slot: AbilitySlot::C,
+                    }) => cancelled += 1,
+                    Event::Combat(CombatEvent::CastReleased {
+                        source: 1,
+                        slot: AbilitySlot::C,
+                        ..
+                    }) => released += 1,
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(
+            cancelled, 0,
+            "low-HP bot must not cancel its own cast windup"
+        );
+        assert_eq!(
+            released, 1,
+            "Flicker C windup must release cleanly exactly once"
+        );
+        assert!(
+            w.entities.cooldown(0)[AbilitySlot::C.idx()] > w.tick,
+            "Flicker C must enter cooldown after release"
+        );
+    }
+
+    #[test]
+    fn shin_move_speed_buffs_dedup_and_cap_stat18_at_7_5() {
+        let data = halcyon_data::GameData::builtin();
+        let mut w = World::from_data(13, 2, data).unwrap();
+        w.assign_teams(&[0, 1]).unwrap();
+        w.select_hero(0, "Shin", data).unwrap();
+        w.select_hero(1, "Ringo", data).unwrap();
+        w.enable_builtin_hero_kits();
+        w.set_modern_ai(true);
+        w.entities.truncate(2);
+        w.entities[0].item_stats.boot_speed = 0.5;
+        let tick = w.tick;
+        {
+            let mut ev = Vec::new();
+            let mut ctx = crate::heroes::engine::HeroKitContext::new(&mut w, &mut ev, 0);
+            // Flicker C stealth speed (+1.50) + Shin Heat (+0.35) + Ardan Vanguard (+2.00)
+            ctx.set_stealth(0, crate::StealthKind::FlickerUltimate, 4.0, 1.5, 0.7);
+            ctx.add_buff(
+                0,
+                crate::heroes::engine::BuffStatKind::MoveSpeedFlat,
+                0.35,
+                4.0,
+            );
+            ctx.add_buff(
+                0,
+                crate::heroes::engine::BuffStatKind::MoveSpeedFlat,
+                2.0,
+                2.0,
+            );
+        }
+        let snap = w.actor_move_speed_snapshot(0);
+        let expected = w.entities[0].stats.speed + 0.5 + 2.0;
+        assert!(
+            (snap.effective - expected).abs() < 0.01,
+            "stealth_speed (1.5) and active flat haste (2.0) must take max, got {} vs {}",
+            snap.effective,
+            expected
+        );
+        assert!(
+            snap.effective <= 6.5,
+            "Shin normal combined speed must stay <= 6.5, got {}",
+            snap.effective
+        );
+
+        // Extreme multi-source haste + % amp must still cap StatBlock[18] at <= 7.5 u/s.
+        w.entities.status_mut(0).haste_until = tick + 80;
+        w.entities[0].item_stats.move_speed_amp = 0.5;
+        let capped = w.actor_move_speed_snapshot(0);
+        let wire_stat18 = (capped.base + capped.flat_bonus) * (1. + capped.pct_amp);
+        assert!(
+            wire_stat18 <= 7.5,
+            "StatBlock[18] wire speed must stay <= 7.5, got {wire_stat18}"
+        );
+        assert!(
+            capped.effective <= 7.5,
+            "effective speed without ActionSpeedBoost must stay <= 7.5, got {}",
+            capped.effective
+        );
+    }
+
+    #[test]
+    fn blitz_minion_contact_cell_never_walks_backwards_to_passed_center() {
+        let data = halcyon_data::GameData::builtin();
+        let mut w = World::from_data(3, 6, data).unwrap();
+        w.use_six_human_roster().unwrap();
+        w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        w.use_blitz().unwrap();
+        w.install_map_data(data).unwrap();
+        // Advance past Blitz prep so minions can act freely.
+        w.tick = 20 * TICK_HZ;
+        let ranged = w.blitz_state().unwrap().units.rows[0];
+        let tank = w.blitz_state().unwrap().units.rows[2];
+        let blue_idx = w.entities.len();
+        w.spawn_lane_minion(0, ranged, Position { x: -7.14, y: 5.50 }, &mut Vec::new());
+        let red_idx = w.entities.len();
+        w.spawn_lane_minion(1, tank, Position { x: -2.50, y: 5.50 }, &mut Vec::new());
+        // Blue ranged minion just walked right past -7.50 to -7.14.
+        let red_id = w.entities[red_idx].id;
+        w.entities.navigation_mut(blue_idx).walked = Some(crate::ecs::components::WalkStep {
+            tick: w.tick - 1,
+            origin: Position { x: -7.32, y: 5.50 },
+            position: Position { x: -7.14, y: 5.50 },
+            goal: Position { x: 0.0, y: 5.50 },
+            route: crate::ecs::components::LaneStep(None),
+        });
+        w.order(blue_idx, Command::Attack(red_id)).unwrap();
+        let before = w.entities.position(blue_idx);
+        w.step();
+        let after = w.entities.position(blue_idx);
+        assert!(
+            after.x >= before.x - 1e-4,
+            "minion past cell center -7.50 must not reverse backwards: before={before:?} after={after:?}"
+        );
+
+        // A TankMinion chasing left whose target switches 180° right must pause its
+        // turnaround window (10 ticks = 0.50s) before reversing direction.
+        let mover = w.entities.len();
+        w.spawn_lane_minion(0, tank, Position { x: -9.04, y: 1.50 }, &mut Vec::new());
+        let right_target = w.entities.len();
+        w.spawn_lane_minion(1, tank, Position { x: -6.50, y: 1.50 }, &mut Vec::new());
+        w.entities[right_target].stats.speed = 0.0;
+        let right_id = w.entities[right_target].id;
+        w.entities.navigation_mut(mover).walked = Some(crate::ecs::components::WalkStep {
+            tick: w.tick,
+            origin: Position { x: -8.86, y: 1.50 },
+            position: Position { x: -9.04, y: 1.50 },
+            goal: Position { x: -10.50, y: 1.50 },
+            route: crate::ecs::components::LaneStep(None),
+        });
+        w.order(mover, Command::Attack(right_id)).unwrap();
+        let pivot = w.entities.position(mover);
+        for _ in 0..10 {
+            w.step();
+            assert_eq!(
+                w.entities.position(mover),
+                pivot,
+                "TankMinion must hold pivot during 0.50s turnaround before 180-deg reversal"
+            );
+        }
+        w.step();
+        assert!(
+            w.entities.position(mover).x > pivot.x,
+            "TankMinion must resume smoothly toward the new target after turnaround beat"
+        );
     }
 }
