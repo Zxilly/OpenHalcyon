@@ -38,10 +38,15 @@ pub const MAX_KINDRED_BUFF_DEF_ID: u16 = 1380;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u16)]
 pub enum BuffDefinition {
+    TalentBonusDefense = 2,
+    TalentBonusAttackSpeed = 4,
+    TalentBonusDamageAttackSpeed = 5,
     FlatSpeedBoost = 21,
     Stunned = 22,
     DelayedStun = 23,
     Stealth = 24,
+    Withdraw = 25,
+    WithdrawPing = 26,
     Invulnerable = 27,
     Untargetable = 28,
     MortalWound = 29,
@@ -65,6 +70,7 @@ pub enum BuffDefinition {
     ShowGloballyVisible = 69,
     BlitzGloballyVisible = 70,
     Rooted = 97,
+    BlitzRegeneration = 132,
     BlitzRevampSpawnSpeedBoost = 133,
     ShopCanShopIcon = 173,
     ShopAllowStorePurchase = 174,
@@ -80,6 +86,8 @@ pub enum BuffDefinition {
     SpawnStageMatchStartSpeedBoost = 254,
     SpawnStageMatchStartShoppingDelay = 255,
     SpawnStageRechargeAndAlwaysSpeedBoost = 256,
+    ItemAftershockAttackBuff = 272,
+    ItemTravel = 273,
     ItemSprintBoots = 274,
     ItemTravelBoots = 275,
     ItemJourneyBoots = 276,
@@ -95,7 +103,25 @@ pub enum BuffDefinition {
     ItemTeleportBootsChanneling = 292,
     ItemTeleportBootsEndPoint = 293,
     ItemTeleportBootsStructureBarrier = 294,
+    ItemSlumberingHuskFortifiedHealth = 315,
+    ItemProtectorContractBarrier = 347,
+    // Catherine (*KindredBuffs* 372..=373)
+    CatherineMercilessPursuitSpeed = 372,
+    CatherineStormguard = 373,
+    // Ringo (*KindredBuffs* 378..=382)
+    RingoHeroicPerkDoubleDown = 378,
+    RingoDoubleDownCritNext = 379,
     RingoAchillesShotSlow = 380,
+    RingoTwirlingSilver = 381,
+    RingoHellfireBrewBurn = 382,
+    // Adagio (*KindredBuffs* 388..=391)
+    AdagioArcaneFireHeal = 388,
+    AdagioAgentOfWrath = 390,
+    AdagioVerseOfJudgementFortifiedHealth = 391,
+    // Koshka (*KindredBuffs* 396..=400)
+    KoshkaHeroicPerkBloodRush = 396,
+    KoshkaTwirlEmpoweredAttacks = 399,
+    KoshkaBBarrier = 400,
     // Glaive (*KindredBuffs* 406..=414)
     GlaiveCritPfx = 406,
     GlaiveAfterburnPostStun = 407,
@@ -106,6 +132,17 @@ pub enum BuffDefinition {
     GlaiveLifetimePfx = 412,
     GlaiveViolentAfterburnTargetProjectile = 413,
     GlaiveWithdraw = 414,
+    // Petal (*KindredBuffs* 421..=423)
+    PetalYummyFrenzy = 421,
+    PetalBAmp = 423,
+    // SAW (*KindredBuffs* 445..=450)
+    SawHeroicPerkSpinUp = 445,
+    SawRoadieRun = 446,
+    SawStrafe = 450,
+    // Krul (*KindredBuffs* 473)
+    KrulDeadMansRushBarrier = 473,
+    // Skaarf (*KindredBuffs* 495)
+    SkaarfUltFortifiedHealth = 495,
     // Sayoc / Taka (*KindredBuffs* 501..=508)
     TakaWithdraw = 501,
     TakaHeroicPerkKi = 502,
@@ -115,6 +152,14 @@ pub enum BuffDefinition {
     TakaMortalWound = 506,
     TakaSmokeBombInvisibility = 507,
     TakaAssassinsAcceleration = 508,
+    // Ardan (*KindredBuffs* 518..=519)
+    ArdanBarrier = 518,
+    ArdanSpeedBoost = 519,
+    // Fortress (*KindredBuffs* 556..=558)
+    FortressCSteroid = 556,
+    FortressRally = 558,
+    // Rona (*KindredBuffs* 576..=580)
+    RonaRupturedGroundFortifiedHealth = 576,
     RonaWhirlwind = 579,
     RonaWhirlwindFortification = 580,
     // Baron (*KindredBuffs* 585..=596)
@@ -139,6 +184,21 @@ pub enum BuffDefinition {
     PhinnPoliteCompanyFortifiedHealth = 632,
     PhinnBeingPulled = 633,
     PhinnWhiffedWithPull = 634,
+    // Blackfeather (*KindredBuffs* 640..=648)
+    BlackfeatherAImpactEffect = 640,
+    BlackfeatherHeartThrob = 641,
+    BlackfeatherSlashBarrier = 642,
+    BlackfeatherUltBonusDefense = 646,
+    BlackfeatherSpeedBoost = 647,
+    BlackfeatherMoveSpeedAfterUlt = 648,
+    // Reim (*KindredBuffs* 652..=658)
+    ReimPerkFrost = 652,
+    ReimSpawnA = 653,
+    ReimImmobilize = 654,
+    ReimSpawnC = 655,
+    ReimFrostSlow = 656,
+    ReimFrostDoT = 657,
+    ReimCSlow = 658,
     // Kestrel (*KindredBuffs* 663..=678)
     KestrelPerkShowHalcyonArrowCharges = 663,
     KestrelPerkAdrenalineControl = 664,
@@ -156,11 +216,82 @@ pub enum BuffDefinition {
     KestrelStealth = 676,
     KestrelCClientImpact = 677,
     KestrelCClientImpactTarget = 678,
+    // Alpha (*KindredBuffs* 683..=687)
     Rebooting = 683,
     RebootCooldown = 684,
+    AlphaSelfDestruct = 686,
+    AlphaSelfDestructSelfSpeedBoost = 687,
+    // Lyra (*KindredBuffs* 706..=713)
+    LyraPortalSpeedBoost = 706,
+    LyraSpiritFlame = 712,
+    LyraSpiritFlameSpeedBoost = 713,
+    // Ozo (*KindredBuffs* 733)
+    OzoAcrobounceFortifiedHealth = 733,
+    // Lance (*KindredBuffs* 739..=754)
+    LanceEmpoweredAutoattackAvailable = 739,
+    LanceRecovery = 740,
+    LanceGuard = 741,
+    LanceGuardOverdrive = 742,
+    LanceImmobilize = 748,
+    LanceALandingIndicator = 753,
+    LanceWithdraw = 754,
+    // Samuel (*KindredBuffs* 768)
+    SamuelBStandingInDarkField = 768,
     FlickerBrushStealth = 793,
     FlickerCStealth = 800,
     GwenPerkTimer = 808,
+    // Idris (*KindredBuffs* 827..=828)
+    IdrisABarrier = 827,
+    IdrisAEmpoweredAttackAvailable = 828,
+    // Grumpjaw (*KindredBuffs* 841..=850)
+    GrumpjawPerkArmor = 841,
+    GrumpjawABiteSlow = 843,
+    GrumpjawBFrenzy = 845,
+    GrumpjawCSelfProjectile = 846,
+    GrumpjawEating = 847,
+    GrumpjawEaten = 848,
+    GrumpjawCGrabbed = 849,
+    GrumpjawCBeingTossed = 850,
+    // Tony (*KindredBuffs* 860..=864)
+    TonyAChargedAttack1 = 860,
+    TonyASpeedBoostAndDamage = 863,
+    TonyBDamageReduction = 864,
+    // Malene (*KindredBuffs* 873..=881)
+    MaleneLightFormPfx = 873,
+    MaleneDarkForm = 874,
+    MaleneB1MirrorsBlessing = 880,
+    MaleneB2ShadowWalk = 881,
+    // Reza (*KindredBuffs* 891..=892)
+    RezaCNetherform = 891,
+    RezaBEmpoweredAttack = 892,
+    // Grace (*KindredBuffs* 923..=929)
+    GraceAGuardOmni = 923,
+    GraceAGuardOmniVisuals = 924,
+    GraceCTargetWarmup = 929,
+    // Baptiste (*KindredBuffs* 939)
+    BaptisteBTetherTarget = 939,
+    // Lorelai (*KindredBuffs* 954)
+    LorelaiWaterShield = 954,
+    // Varya (*KindredBuffs* 975)
+    VaryaBBarrier = 975,
+    // Kensei (*KindredBuffs* 996..=1005)
+    KenseiPassiveBehaviorsBarrier = 996,
+    KenseiBFortifiedHealth = 1005,
+    // Anka (*KindredBuffs* 1098..=1101)
+    AnkaABlinkedSpeedBoost = 1098,
+    AnkaCIAmDashing = 1101,
+    // Hero057 (*KindredBuffs* 1130..=1133)
+    Hero057PerkBarrier = 1130,
+    Hero057CSteroid = 1133,
+    // Yates (*KindredBuffs* 1147)
+    YatesCUntouchable = 1147,
+    // Inara (*KindredBuffs* 1160..=1166)
+    InaraPEmpoweredByTreant = 1160,
+    InaraASlow = 1161,
+    InaraBIsMarkedHero = 1162,
+    InaraCSpeedBoost = 1164,
+    InaraCHasDashAvailable = 1165,
+    InaraCIsMarkedHero = 1166,
     // Sanfeng (*KindredBuffs* 1180..=1186)
     SanfengPerkDamageReduction = 1180,
     SanfengAbilityOverdriveDebuffBlock = 1181,
@@ -169,7 +300,15 @@ pub enum BuffDefinition {
     SanfengAPostStanceAttack = 1184,
     SanfengBCharging = 1185,
     SanfengCCharging = 1186,
+    // Ishtar (*KindredBuffs* 1264)
+    IshtarPassiveBAttackSpeed = 1264,
+    // Viola (*KindredBuffs* 1324..=1336)
+    ViolaAShield = 1324,
+    ViolaBShield = 1325,
     Sleep = 1332,
+    ViolaCleanseSpd = 1336,
+    // Karas (*KindredBuffs* 1347)
+    KarasWindBlur = 1347,
 }
 
 impl BuffDefinition {
@@ -182,10 +321,15 @@ impl BuffDefinition {
     /// Unknown table indices remain losslessly preserved on [`BuffPrefix::definition`].
     pub const fn from_raw(raw: u16) -> Option<Self> {
         Some(match raw {
+            2 => Self::TalentBonusDefense,
+            4 => Self::TalentBonusAttackSpeed,
+            5 => Self::TalentBonusDamageAttackSpeed,
             21 => Self::FlatSpeedBoost,
             22 => Self::Stunned,
             23 => Self::DelayedStun,
             24 => Self::Stealth,
+            25 => Self::Withdraw,
+            26 => Self::WithdrawPing,
             27 => Self::Invulnerable,
             28 => Self::Untargetable,
             29 => Self::MortalWound,
@@ -209,6 +353,7 @@ impl BuffDefinition {
             69 => Self::ShowGloballyVisible,
             70 => Self::BlitzGloballyVisible,
             97 => Self::Rooted,
+            132 => Self::BlitzRegeneration,
             133 => Self::BlitzRevampSpawnSpeedBoost,
             173 => Self::ShopCanShopIcon,
             174 => Self::ShopAllowStorePurchase,
@@ -224,6 +369,8 @@ impl BuffDefinition {
             254 => Self::SpawnStageMatchStartSpeedBoost,
             255 => Self::SpawnStageMatchStartShoppingDelay,
             256 => Self::SpawnStageRechargeAndAlwaysSpeedBoost,
+            272 => Self::ItemAftershockAttackBuff,
+            273 => Self::ItemTravel,
             274 => Self::ItemSprintBoots,
             275 => Self::ItemTravelBoots,
             276 => Self::ItemJourneyBoots,
@@ -239,7 +386,21 @@ impl BuffDefinition {
             292 => Self::ItemTeleportBootsChanneling,
             293 => Self::ItemTeleportBootsEndPoint,
             294 => Self::ItemTeleportBootsStructureBarrier,
+            315 => Self::ItemSlumberingHuskFortifiedHealth,
+            347 => Self::ItemProtectorContractBarrier,
+            372 => Self::CatherineMercilessPursuitSpeed,
+            373 => Self::CatherineStormguard,
+            378 => Self::RingoHeroicPerkDoubleDown,
+            379 => Self::RingoDoubleDownCritNext,
             380 => Self::RingoAchillesShotSlow,
+            381 => Self::RingoTwirlingSilver,
+            382 => Self::RingoHellfireBrewBurn,
+            388 => Self::AdagioArcaneFireHeal,
+            390 => Self::AdagioAgentOfWrath,
+            391 => Self::AdagioVerseOfJudgementFortifiedHealth,
+            396 => Self::KoshkaHeroicPerkBloodRush,
+            399 => Self::KoshkaTwirlEmpoweredAttacks,
+            400 => Self::KoshkaBBarrier,
             406 => Self::GlaiveCritPfx,
             407 => Self::GlaiveAfterburnPostStun,
             408 => Self::GlaiveAfterburnKnockbackWindUp,
@@ -249,6 +410,13 @@ impl BuffDefinition {
             412 => Self::GlaiveLifetimePfx,
             413 => Self::GlaiveViolentAfterburnTargetProjectile,
             414 => Self::GlaiveWithdraw,
+            421 => Self::PetalYummyFrenzy,
+            423 => Self::PetalBAmp,
+            445 => Self::SawHeroicPerkSpinUp,
+            446 => Self::SawRoadieRun,
+            450 => Self::SawStrafe,
+            473 => Self::KrulDeadMansRushBarrier,
+            495 => Self::SkaarfUltFortifiedHealth,
             501 => Self::TakaWithdraw,
             502 => Self::TakaHeroicPerkKi,
             503 => Self::TakaHeroicPerkShowMaxKiStacks,
@@ -257,6 +425,11 @@ impl BuffDefinition {
             506 => Self::TakaMortalWound,
             507 => Self::TakaSmokeBombInvisibility,
             508 => Self::TakaAssassinsAcceleration,
+            518 => Self::ArdanBarrier,
+            519 => Self::ArdanSpeedBoost,
+            556 => Self::FortressCSteroid,
+            558 => Self::FortressRally,
+            576 => Self::RonaRupturedGroundFortifiedHealth,
             579 => Self::RonaWhirlwind,
             580 => Self::RonaWhirlwindFortification,
             585 => Self::BaronPerkRangeBonusControl,
@@ -279,6 +452,19 @@ impl BuffDefinition {
             632 => Self::PhinnPoliteCompanyFortifiedHealth,
             633 => Self::PhinnBeingPulled,
             634 => Self::PhinnWhiffedWithPull,
+            640 => Self::BlackfeatherAImpactEffect,
+            641 => Self::BlackfeatherHeartThrob,
+            642 => Self::BlackfeatherSlashBarrier,
+            646 => Self::BlackfeatherUltBonusDefense,
+            647 => Self::BlackfeatherSpeedBoost,
+            648 => Self::BlackfeatherMoveSpeedAfterUlt,
+            652 => Self::ReimPerkFrost,
+            653 => Self::ReimSpawnA,
+            654 => Self::ReimImmobilize,
+            655 => Self::ReimSpawnC,
+            656 => Self::ReimFrostSlow,
+            657 => Self::ReimFrostDoT,
+            658 => Self::ReimCSlow,
             663 => Self::KestrelPerkShowHalcyonArrowCharges,
             664 => Self::KestrelPerkAdrenalineControl,
             665 => Self::KestrelAdrenaline,
@@ -297,9 +483,61 @@ impl BuffDefinition {
             678 => Self::KestrelCClientImpactTarget,
             683 => Self::Rebooting,
             684 => Self::RebootCooldown,
+            686 => Self::AlphaSelfDestruct,
+            687 => Self::AlphaSelfDestructSelfSpeedBoost,
+            706 => Self::LyraPortalSpeedBoost,
+            712 => Self::LyraSpiritFlame,
+            713 => Self::LyraSpiritFlameSpeedBoost,
+            733 => Self::OzoAcrobounceFortifiedHealth,
+            739 => Self::LanceEmpoweredAutoattackAvailable,
+            740 => Self::LanceRecovery,
+            741 => Self::LanceGuard,
+            742 => Self::LanceGuardOverdrive,
+            748 => Self::LanceImmobilize,
+            753 => Self::LanceALandingIndicator,
+            754 => Self::LanceWithdraw,
+            768 => Self::SamuelBStandingInDarkField,
             793 => Self::FlickerBrushStealth,
             800 => Self::FlickerCStealth,
             808 => Self::GwenPerkTimer,
+            827 => Self::IdrisABarrier,
+            828 => Self::IdrisAEmpoweredAttackAvailable,
+            841 => Self::GrumpjawPerkArmor,
+            843 => Self::GrumpjawABiteSlow,
+            845 => Self::GrumpjawBFrenzy,
+            846 => Self::GrumpjawCSelfProjectile,
+            847 => Self::GrumpjawEating,
+            848 => Self::GrumpjawEaten,
+            849 => Self::GrumpjawCGrabbed,
+            850 => Self::GrumpjawCBeingTossed,
+            860 => Self::TonyAChargedAttack1,
+            863 => Self::TonyASpeedBoostAndDamage,
+            864 => Self::TonyBDamageReduction,
+            873 => Self::MaleneLightFormPfx,
+            874 => Self::MaleneDarkForm,
+            880 => Self::MaleneB1MirrorsBlessing,
+            881 => Self::MaleneB2ShadowWalk,
+            891 => Self::RezaCNetherform,
+            892 => Self::RezaBEmpoweredAttack,
+            923 => Self::GraceAGuardOmni,
+            924 => Self::GraceAGuardOmniVisuals,
+            929 => Self::GraceCTargetWarmup,
+            939 => Self::BaptisteBTetherTarget,
+            954 => Self::LorelaiWaterShield,
+            975 => Self::VaryaBBarrier,
+            996 => Self::KenseiPassiveBehaviorsBarrier,
+            1005 => Self::KenseiBFortifiedHealth,
+            1098 => Self::AnkaABlinkedSpeedBoost,
+            1101 => Self::AnkaCIAmDashing,
+            1130 => Self::Hero057PerkBarrier,
+            1133 => Self::Hero057CSteroid,
+            1147 => Self::YatesCUntouchable,
+            1160 => Self::InaraPEmpoweredByTreant,
+            1161 => Self::InaraASlow,
+            1162 => Self::InaraBIsMarkedHero,
+            1164 => Self::InaraCSpeedBoost,
+            1165 => Self::InaraCHasDashAvailable,
+            1166 => Self::InaraCIsMarkedHero,
             1180 => Self::SanfengPerkDamageReduction,
             1181 => Self::SanfengAbilityOverdriveDebuffBlock,
             1182 => Self::SanfengAInCounterStance,
@@ -307,7 +545,12 @@ impl BuffDefinition {
             1184 => Self::SanfengAPostStanceAttack,
             1185 => Self::SanfengBCharging,
             1186 => Self::SanfengCCharging,
+            1264 => Self::IshtarPassiveBAttackSpeed,
+            1324 => Self::ViolaAShield,
+            1325 => Self::ViolaBShield,
             1332 => Self::Sleep,
+            1336 => Self::ViolaCleanseSpd,
+            1347 => Self::KarasWindBlur,
             _ => return None,
         })
     }
@@ -318,6 +561,22 @@ impl BuffDefinition {
     pub const fn client_mutates_stat18(self) -> bool {
         let _ = self;
         false
+    }
+
+    /// Returns `true` when the client executes `ActionSpeedBoost::onStart` (`0xc47700`) locally
+    /// on `MovementComponent` (`MAX()` across active boosts, never summed) without requiring a
+    /// duplicate `0x041C(attr=18)` flat modifier.
+    pub const fn client_applies_action_speed_boost(self) -> bool {
+        matches!(
+            self,
+            Self::SpawnStageMidMatchSpeedBoost
+                | Self::SpawnStageMatchStartSpeedBoost
+                | Self::ItemSprintBootsSprint
+                | Self::ItemTravelBootsSprint
+                | Self::ItemJourneyBootsSprint
+                | Self::ItemHalcyonChargersSprint
+                | Self::ItemWarTreadsSpeed
+        )
     }
 
     /// Returns `true` when this buff corresponds to a speed-modifying gameplay effect whose
@@ -347,15 +606,35 @@ impl BuffDefinition {
                 | Self::ItemTeleportBootsChanneling
                 | Self::ItemTeleportBootsEndPoint
                 | Self::ItemTeleportBootsStructureBarrier
+                | Self::CatherineMercilessPursuitSpeed
                 | Self::RingoAchillesShotSlow
+                | Self::RingoTwirlingSilver
+                | Self::KoshkaHeroicPerkBloodRush
+                | Self::SawRoadieRun
                 | Self::TakaSpeedBoost
                 | Self::TakaSmokeBombInvisibility
+                | Self::ArdanSpeedBoost
+                | Self::FortressRally
                 | Self::BaronASlow
                 | Self::PhinnResistCcSlowedInstead
                 | Self::PhinnGroundSlamSlow
+                | Self::BlackfeatherSpeedBoost
+                | Self::BlackfeatherMoveSpeedAfterUlt
+                | Self::ReimFrostSlow
+                | Self::ReimCSlow
                 | Self::KestrelPerkStealthDisableControl
                 | Self::KestrelTrapPerkStealth
                 | Self::KestrelStealth
+                | Self::AlphaSelfDestructSelfSpeedBoost
+                | Self::LyraPortalSpeedBoost
+                | Self::LyraSpiritFlameSpeedBoost
+                | Self::GrumpjawABiteSlow
+                | Self::TonyASpeedBoostAndDamage
+                | Self::AnkaABlinkedSpeedBoost
+                | Self::InaraASlow
+                | Self::InaraCSpeedBoost
+                | Self::ViolaCleanseSpd
+                | Self::KarasWindBlur
         )
     }
 }
@@ -871,14 +1150,20 @@ mod tests {
     #[test]
     fn named_buff_definitions_match_kindred_buffs_indices() {
         for (def, expected) in [
+            (BuffDefinition::TalentBonusDefense, 2),
+            (BuffDefinition::TalentBonusAttackSpeed, 4),
+            (BuffDefinition::TalentBonusDamageAttackSpeed, 5),
             (BuffDefinition::FlatSpeedBoost, 21),
             (BuffDefinition::Stunned, 22),
+            (BuffDefinition::Withdraw, 25),
+            (BuffDefinition::WithdrawPing, 26),
             (BuffDefinition::DisplacementLock, 34),
             (BuffDefinition::Slow, 35),
             (BuffDefinition::SelfProjectile, 52),
             (BuffDefinition::Revealed, 61),
             (BuffDefinition::RevealToBestowersTeam, 62),
             (BuffDefinition::GloballyVisible, 66),
+            (BuffDefinition::BlitzRegeneration, 132),
             (BuffDefinition::BlitzRevampSpawnSpeedBoost, 133),
             (BuffDefinition::ShopCanShopIcon, 173),
             (BuffDefinition::ShopAllowStorePurchase, 174),
@@ -894,6 +1179,12 @@ mod tests {
             (BuffDefinition::SpawnStageMatchStartSpeedBoost, 254),
             (BuffDefinition::SpawnStageMatchStartShoppingDelay, 255),
             (BuffDefinition::SpawnStageRechargeAndAlwaysSpeedBoost, 256),
+            (BuffDefinition::ItemAftershockAttackBuff, 272),
+            (BuffDefinition::ItemSlumberingHuskFortifiedHealth, 315),
+            (BuffDefinition::ItemProtectorContractBarrier, 347),
+            (BuffDefinition::RingoHeroicPerkDoubleDown, 378),
+            (BuffDefinition::RingoTwirlingSilver, 381),
+            (BuffDefinition::RingoHellfireBrewBurn, 382),
             (BuffDefinition::GlaiveCritPfx, 406),
             (BuffDefinition::GlaiveAfterburnKnockbackWindUp, 408),
             (BuffDefinition::GlaiveAbilityPerkBloodsong, 411),
@@ -910,13 +1201,28 @@ mod tests {
             (BuffDefinition::PhinnGroundSlamSlow, 629),
             (BuffDefinition::PhinnPoliteCompanyFortifiedHealth, 632),
             (BuffDefinition::PhinnBeingPulled, 633),
+            (BuffDefinition::BlackfeatherHeartThrob, 641),
+            (BuffDefinition::BlackfeatherSlashBarrier, 642),
+            (BuffDefinition::BlackfeatherUltBonusDefense, 646),
+            (BuffDefinition::BlackfeatherSpeedBoost, 647),
+            (BuffDefinition::ReimPerkFrost, 652),
+            (BuffDefinition::ReimImmobilize, 654),
+            (BuffDefinition::ReimFrostSlow, 656),
             (BuffDefinition::KestrelAdrenaline, 665),
             (BuffDefinition::KestrelReloading, 667),
             (BuffDefinition::KestrelTrapPerkStealth, 670),
             (BuffDefinition::KestrelTrapPerkArming, 671),
             (BuffDefinition::KestrelStealth, 676),
+            (BuffDefinition::LanceEmpoweredAutoattackAvailable, 739),
+            (BuffDefinition::LanceGuard, 741),
+            (BuffDefinition::LanceImmobilize, 748),
             (BuffDefinition::FlickerBrushStealth, 793),
             (BuffDefinition::FlickerCStealth, 800),
+            (BuffDefinition::GrumpjawPerkArmor, 841),
+            (BuffDefinition::GrumpjawBFrenzy, 845),
+            (BuffDefinition::GrumpjawEating, 847),
+            (BuffDefinition::InaraCSpeedBoost, 1164),
+            (BuffDefinition::InaraCHasDashAvailable, 1165),
             (BuffDefinition::SanfengPerkDamageReduction, 1180),
             (BuffDefinition::SanfengAInCounterStance, 1182),
             (BuffDefinition::SanfengBCharging, 1185),
