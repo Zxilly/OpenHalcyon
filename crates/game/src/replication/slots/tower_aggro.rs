@@ -6,13 +6,13 @@ use halcyon_protocol::{Message, TowerAggro};
 use halcyon_sim::{ActorView, Kind, World};
 
 use super::{actor_slots, point_move};
-use crate::modes::{aral, scene::solo_bot_paths};
-use crate::replication::Batch;
+use crate::modes::aral;
+use crate::replication::{Batch, mirror::ClientActorMirror};
 use crate::{Pick, Room};
 
 #[derive(Default)]
 pub(crate) struct View {
-    solo_bot_paths: solo_bot_paths::Paths,
+    pub(crate) mirror: ClientActorMirror,
     pub(crate) guard_links: aral::guard::State,
     pub(crate) chakrams: [Option<u32>; 6],
     pub(crate) infusion_effects: [aral::item_actions::InfusionWitness; 6],
@@ -82,21 +82,11 @@ impl View {
             self.spawn_visibility.remove(&slot);
             self.previous.remove(&id);
             self.movement.remove(id);
+            self.mirror.remove(id);
             true
         } else {
             false
         }
-    }
-    pub fn append_solo_bot_paths(
-        &mut self,
-        world: &World,
-        viewer: &halcyon_sim::Entity,
-        visible: &std::collections::HashSet<u32>,
-        events: &[halcyon_sim::Event],
-        out: &mut Batch,
-    ) {
-        self.solo_bot_paths
-            .append(world, viewer, visible, &self.actors, events, out);
     }
     pub fn knows(&self, actor: u32) -> bool {
         self.actors.contains_key(&actor)
@@ -107,7 +97,12 @@ impl View {
     }
 
     pub fn declarations(&mut self, batch: &[Message]) {
+        self.declarations_at(batch, 0);
+    }
+
+    pub fn declarations_at(&mut self, batch: &[Message], tick: u64) {
         for m in batch {
+            self.mirror.observe_sent(m, tick);
             let (slot, wire, is_vain_node) = match m.known_opcode() {
                 Some(crate::Opcode::EntitySpawn) => {
                     let Ok(spawn) = halcyon_protocol::EntitySpawnBody::read_body(&m.body) else {
@@ -634,7 +629,6 @@ mod tests {
                 &mut observer,
                 &std::collections::HashSet::from([id]),
                 false,
-                false,
                 &mut socket,
             );
             if previous == Some(destination) {
@@ -700,15 +694,7 @@ mod tests {
                 &mut direct,
             );
             let mut received = Vec::new();
-            point_move::append_movement(
-                &world,
-                None,
-                &mut socket,
-                &visible,
-                false,
-                false,
-                &mut received,
-            );
+            point_move::append_movement(&world, None, &mut socket, &visible, false, &mut received);
             let (start, first_point, first_origin) =
                 *first.get_or_insert((world.tick, point, origin));
             if world.tick == start + halcyon_sim::TICK_HZ / 10 {
@@ -797,15 +783,7 @@ mod tests {
             }
             let moving = world.entities.movement_step(index, world.tick).is_some();
             let mut batch = Vec::new();
-            point_move::append_movement(
-                &world,
-                None,
-                &mut observer,
-                &visible,
-                false,
-                false,
-                &mut batch,
-            );
+            point_move::append_movement(&world, None, &mut observer, &visible, false, &mut batch);
             let pos = world.entities.position(index);
             let hold = point_move::destination(22, pos);
             if saw_hold {

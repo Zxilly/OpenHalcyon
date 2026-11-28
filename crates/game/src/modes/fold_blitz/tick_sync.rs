@@ -239,11 +239,18 @@ pub(crate) fn talent_response(
             level,
             &mut batch,
         );
+        let tick = room.world.tick;
+        if let Some(view) = room.scene_views.get_mut(seat) {
+            view.mirror.observe_batch(&batch, tick);
+        }
         let shared = transport::TeamBatch::new(batch.clone());
         for (i, other) in room.seats.iter().enumerate() {
             if i != seat
                 && let Some(peer) = other.gameplay_peer()
             {
+                if let Some(view) = room.scene_views.get_mut(i) {
+                    view.mirror.observe_batch(&batch, tick);
+                }
                 peer.send(transport::Delivery::Team(shared.clone()));
             }
         }

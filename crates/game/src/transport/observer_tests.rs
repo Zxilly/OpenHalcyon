@@ -322,6 +322,8 @@ async fn revoked_observer_receives_no_further_native_abilities() {
         rx.try_recv().unwrap(),
         [Message::ability_point_used(1501, [2., 0., 3.], 3)]
     );
+    // Drain any companion cast effects published before revocation.
+    while rx.try_recv().is_ok() {}
     rooms.revoke_observer(id, grant).unwrap();
     abilities::publish(&mut shared.lock().unwrap(), &[cast]);
     assert!(rx.try_recv().is_err());

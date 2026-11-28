@@ -140,7 +140,7 @@ pub(crate) fn talent_snapshot(room: &Room) -> Vec<Message> {
                     actor: equipped.actor,
                     source: u32::MAX,
                     value: delta,
-                    index: stat as u8,
+                    index: stat.wire_index(),
                     layer,
                     set_mode: 0,
                 }
@@ -289,7 +289,12 @@ pub(crate) fn opening(room: &mut Room, team: Option<u8>) -> Batch {
                         );
                     }
                     messages::append_hero_snapshot(&mut batch, &room.world, actor);
-                    crate::abilities::hero_wire::rona_whirlwind_opening(room, actor.id, &mut batch);
+                    crate::abilities::hero_wire::rona_whirlwind_opening_from_state(
+                        &room.world,
+                        &room.ability_wire,
+                        actor.id,
+                        &mut batch,
+                    );
                 }
                 halcyon_sim::Kind::Minion => lane_minions.push(declaration),
                 _ => map_objects.push(declaration),

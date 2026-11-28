@@ -1,30 +1,32 @@
-//! Complete 61-hero (all 57 playable HeroKits + 4 templates) typed wire replication.
+//! Authoritative HeroKit ability wire projector (`halcyon-sim` events -> `halcyon-protocol`).
 //!
-//! Emits `halcyon_protocol` frames for projectiles, ground zones, delayed blasts,
-//! traps, segment ring arenas, dashes/blinks, knockbacks/bounces, buffs/barriers,
-//! healing pulses, CC statuses/flyouts, cooldowns, charges, recasts, and form swaps.
+//! Consumes authoritative simulation lifecycle events (`CastStarted`, `CastReleased`,
+//! `CastCancelled`, `ProjectileSpawned`, `ProjectileEnded`, `ForcedMove`, `BuffApplied`,
+//! `BuffUpdated`, `BuffRemoved`) without speculative damage/heal PFX, guessed dash endpoints,
+//! or fake ground-AoE `0x0421` zones.
 
-use halcyon_sim::{CombatEvent, ImpactEffect, LifecycleEvent};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use halcyon_data::{
-    AbilityForm, AbilitySlot as DataAbilitySlot, EntityTemplate, PfxArchetype, PfxRole,
-    archetype_pfx, hero_ability_pfx, hero_projectile_def_idx, lookup_hero_ability_slots_by_raw,
+    AbilityForm, AbilitySlot as DataAbilitySlot, ChildEntityWireSpec, EntityTemplate, PfxArchetype,
+    PfxRole, fnv1a_32_const, hero_slot_projectile_def_idx, lookup_hero_ability_slots_by_raw,
     resolve_slot_pfx,
 };
 use halcyon_protocol::{
-    BuffChange, BuffDefinition, BuffMutation, BuffStack, CooldownMode, ForcedMoveMode, Message,
+    BuffChange, BuffDefinition, BuffMutation, BuffStack, CooldownMode, Message,
 };
 use halcyon_sim::{
-    AbilitySlot, Actors, CastTarget, Event, Kind, NativeItemStat, Position, TICK_HZ,
+    AbilitySlot, Actors, CastTarget, CombatEvent, Event, Kind, LifecycleEvent, NativeItemStat,
+    Position, ProjectileEnd, ProjectileId, ProjectileLaunchKind, SimBuffKind, StealthKind, TICK_HZ,
+    World,
 };
 
-use crate::Room;
 use crate::abilities::catalog::{self, CatalogSlotRole};
 use crate::abilities::cooldowns::fnv1a_32;
 use crate::replication::messages::wire_id;
 use crate::replication::slots::tower_aggro::View;
 use crate::transport::{Delivery, TeamBatch};
+use crate::{Room, Seat};
 
 pub(crate) mod packets;
 pub(crate) mod profiles;
@@ -33,11 +35,16 @@ mod stealth;
 mod tests;
 
 use profiles::{
-    BuffKind, BuffTarget, BuffWireSpec, CcKind, HitEffectSpec, MotionKind, MotionWireSpec,
-    ProjectileKind, ProjectileWireSpec, SlotWireSpec, ZoneKind, ZoneWireSpec, hero_wire_profile,
+    BuffKind, BuffTarget, BuffWireSpec, ProjectileKind, ProjectileWireSpec, SlotWireSpec, ZoneKind,
+    ZoneWireSpec, hero_wire_profile,
 };
 
 const ALL_SLOTS: [AbilitySlot; 3] = [AbilitySlot::A, AbilitySlot::B, AbilitySlot::C];
+const BARON_A_MUZZLE_ALT_HASH: u32 = fnv1a_32_const("Ability_A_Attack2");
+const BARON_A_PROJ_DEF: u16 = 13;
+const GLAIVE_A_PROJ_DEF: u16 = 21;
+const KESTREL_A_PROJ_DEF: u16 = 52;
+const PHINN_C_PROJ_DEF: u16 = 85;
 
 const fn sim_slot_idx(slot: AbilitySlot) -> usize {
     match slot {
@@ -47,42 +54,144 @@ const fn sim_slot_idx(slot: AbilitySlot) -> usize {
     }
 }
 
+const fn data_slot(slot: AbilitySlot) -> DataAbilitySlot {
+    match slot {
+        AbilitySlot::A => DataAbilitySlot::A,
+        AbilitySlot::B => DataAbilitySlot::B,
+        AbilitySlot::C => DataAbilitySlot::C,
+    }
+}
+
+fn seconds_to_ticks(sec: f32) -> u64 {
+    ((sec.max(0.05)) * TICK_HZ as f32).round().max(1.0) as u64
+}
+
+/// Maps a simulation [`SimBuffKind`] to its verified CE 4.13.4 `*KindredBuffs*` wire definition.
+#[must_use]
+pub(crate) const fn sim_buff_to_wire(kind: SimBuffKind) -> Option<BuffDefinition> {
+    Some(match kind {
+        SimBuffKind::SpawnStageMatchStartSpeedBoost => {
+            BuffDefinition::SpawnStageMatchStartSpeedBoost
+        }
+        SimBuffKind::SpawnStageRechargeAndSpeed => {
+            BuffDefinition::SpawnStageRechargeAndAlwaysSpeedBoost
+        }
+        SimBuffKind::TravelSpeed => BuffDefinition::FlatSpeedBoost,
+        SimBuffKind::BootsSprint => BuffDefinition::ItemTravelBootsSprint,
+        SimBuffKind::Stun => BuffDefinition::Stunned,
+        SimBuffKind::Root => BuffDefinition::Rooted,
+        SimBuffKind::Slow => BuffDefinition::Slow,
+        SimBuffKind::Silence => BuffDefinition::Silence,
+        SimBuffKind::Fear => BuffDefinition::Fear,
+        SimBuffKind::Sleep => BuffDefinition::Sleep,
+        SimBuffKind::Taunt => BuffDefinition::Taunt,
+        SimBuffKind::MortalWound => BuffDefinition::MortalWound,
+        SimBuffKind::Stealth => BuffDefinition::Stealth,
+        SimBuffKind::Untargetable => BuffDefinition::Untargetable,
+        SimBuffKind::Stasis => BuffDefinition::Stasis,
+        SimBuffKind::Cleanse => BuffDefinition::Cleanse,
+        SimBuffKind::Revealed => BuffDefinition::Revealed,
+        SimBuffKind::GloballyVisible => BuffDefinition::GloballyVisible,
+        SimBuffKind::SayocHouseKamuhaStack => BuffDefinition::TakaHeroicPerkKi,
+        SimBuffKind::SayocKakuStealth => BuffDefinition::TakaSmokeBombInvisibility,
+        SimBuffKind::SayocXRetributionBleed => BuffDefinition::TakaMortalWound,
+        SimBuffKind::BaronJumpJetsHaste => BuffDefinition::BaronBQuickAttackAvailable,
+        SimBuffKind::KestrelActiveCamo => BuffDefinition::KestrelStealth,
+        SimBuffKind::KestrelAdrenaline => BuffDefinition::KestrelAdrenaline,
+        SimBuffKind::SanfengCounterStance => BuffDefinition::SanfengAInCounterStance,
+        SimBuffKind::GlaiveAfterburnEmpower => BuffDefinition::GlaiveAfterburnKnockbackWindUp,
+        SimBuffKind::GlaiveBloodsongStack => BuffDefinition::GlaiveAbilityPerkBloodsong,
+        SimBuffKind::PhinnPoliteCompanyFortify => BuffDefinition::PhinnPoliteCompanyFortifiedHealth,
+        SimBuffKind::PhinnUnstoppable => BuffDefinition::PhinnPerkResistCc,
+    })
+}
+
+/// Delivery routing scope for frames emitted by [`collect_tick_frames`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TargetedDelivery {
+    VisibleTo {
+        source: u32,
+        target: Option<u32>,
+    },
+    #[allow(dead_code)]
+    AllDeclared {
+        actor: u32,
+    },
+    PrivateSeat(usize),
+    Observers {
+        source: u32,
+        target: Option<u32>,
+    },
+}
+
+/// Causally staged ability wire frames returned by [`collect_tick_frames`] for single-flush delivery.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct AbilityTickFrames {
+    /// Emitted in `FrameFlush` Stage 3 (`0x0415`/`0x0416`, `0x040D`/`0x040E`/`0x040F`,
+    /// child entity `0x03F2`, cast-start `0x043E`, `0x0428`, `0x0429`, `0x041A`).
+    pub(crate) cast_and_launch: Vec<(TargetedDelivery, Vec<Message>)>,
+    /// Emitted in `FrameFlush` Stage 4/5 (`0x0410` single detonation, `0x043C` cancel,
+    /// `0x0441`/`0x0443` buff updates, `0x0445`/`0x0446` buff removals, `0x0423` zone teardown).
+    pub(crate) impact_and_cleanup: Vec<(TargetedDelivery, Vec<Message>)>,
+    observer_launches: Vec<PendingProjectileFire>,
+}
+
+impl AbilityTickFrames {
+    /// Projects view-dependent projectile fire frames (`0x040D`/`0x040E`/`0x040F`) for an observer
+    /// scene view using its own slot table.
+    #[allow(dead_code)]
+    pub(crate) fn project_observer_launches(&self, view: &View) -> Vec<Message> {
+        self.observer_launches
+            .iter()
+            .filter_map(|launch| launch.for_view(view))
+            .collect()
+    }
+}
+
 #[derive(Clone, Debug)]
-struct ActiveProjectile {
-    simulation: Option<halcyon_sim::ProjectileId>,
-    achilles_target: Option<u32>,
-    id: u32,
+struct ActiveWireProjectile {
+    wire_id: u32,
+    origin: Position,
+    returning: bool,
+    detonated: bool,
+}
+
+#[derive(Clone, Debug)]
+struct ActiveUntrackedProjectile {
+    wire_id: u32,
     caster_id: u32,
-    caster_wire: u32,
     origin: Position,
     dir: (f32, f32),
-    heading_rad: f32,
     range: f32,
     end_tick: u64,
-    piercing: bool,
     returning: bool,
-    hit_pfx_key: u32,
-    hit_actors: BTreeSet<u32>,
-    detonated: bool,
 }
 
 #[derive(Clone, Debug)]
 struct ActiveZone {
     id: u32,
     caster_id: u32,
-    caster_wire: u32,
-    slot: AbilitySlot,
-    pos: Position,
-    heading_rad: f32,
     end_tick: u64,
-    delayed_blast: bool,
-    linked_projectile: Option<u32>,
-    impact_pfx_key: u32,
     is_channel: bool,
 }
 
 #[derive(Clone, Debug)]
-struct ActiveWireBuff {
+struct ActiveChildEntity {
+    actor_id: u32,
+    caster_id: u32,
+    buff_instances: Vec<u32>,
+    expires_tick: u64,
+}
+
+#[derive(Clone, Debug)]
+struct ActiveSimBuffWire {
+    target_wire: u32,
+    wire_instance: u32,
+    definition: BuffDefinition,
+}
+
+#[derive(Clone, Debug)]
+struct ActiveLegacyBuff {
     target_id: u32,
     target_wire: u32,
     instance: Option<u32>,
@@ -102,19 +211,6 @@ struct ActiveRecast {
     expires_tick: u64,
 }
 
-#[derive(Clone, Debug)]
-struct ActiveHitWindow {
-    projectiles: Vec<halcyon_sim::ProjectileId>,
-    achilles_target: Option<u32>,
-    caster_id: u32,
-    caster_wire: u32,
-    hit: HitEffectSpec,
-    hit_pfx_key: u32,
-    heal_pfx_key: u32,
-    expires_tick: u64,
-    hit_targets: BTreeSet<u32>,
-}
-
 struct RonaWhirlwindWire {
     whirlwind: u32,
     fortification: u32,
@@ -122,9 +218,11 @@ struct RonaWhirlwindWire {
     channeling: bool,
 }
 
-/// Room-wide runtime HeroKit wire replication state (stored on seat 0's `NativeAbilities`).
-pub(crate) struct HeroWireTracker {
+/// Room-wide authoritative ability wire state (decoupled from `seats[0]`).
+pub(crate) struct AbilityWireState {
     next_projectile_id: u32,
+    next_child_actor_id: u32,
+    next_child_slot: u8,
     next_zone_id: u32,
     next_buff_instance: u32,
     last_tick: u64,
@@ -132,19 +230,25 @@ pub(crate) struct HeroWireTracker {
     last_pos: BTreeMap<u32, Position>,
     last_form: BTreeMap<u32, u8>,
     last_ammo: BTreeMap<(u32, u8), u8>,
-    projectiles: Vec<ActiveProjectile>,
+    baron_tube_alt: BTreeMap<u32, bool>,
+    cast_started: BTreeMap<(u32, DataAbilitySlot), u64>,
+    active_projectiles: HashMap<ProjectileId, ActiveWireProjectile>,
+    untracked_projectiles: Vec<ActiveUntrackedProjectile>,
+    active_children: Vec<ActiveChildEntity>,
     zones: Vec<ActiveZone>,
-    buffs: Vec<ActiveWireBuff>,
+    sim_buffs: BTreeMap<(u32, u32), ActiveSimBuffWire>,
+    legacy_buffs: Vec<ActiveLegacyBuff>,
     stealth_buffs: BTreeMap<u32, stealth::WireStealth>,
     rona_whirlwinds: BTreeMap<u32, RonaWhirlwindWire>,
     recasts: Vec<ActiveRecast>,
-    hit_windows: Vec<ActiveHitWindow>,
 }
 
-impl Default for HeroWireTracker {
+impl Default for AbilityWireState {
     fn default() -> Self {
         Self {
             next_projectile_id: 2200,
+            next_child_actor_id: 40_000,
+            next_child_slot: 200,
             next_zone_id: 20_000,
             next_buff_instance: 30_000,
             last_tick: 0,
@@ -152,22 +256,38 @@ impl Default for HeroWireTracker {
             last_pos: BTreeMap::new(),
             last_form: BTreeMap::new(),
             last_ammo: BTreeMap::new(),
-            projectiles: Vec::new(),
+            baron_tube_alt: BTreeMap::new(),
+            cast_started: BTreeMap::new(),
+            active_projectiles: HashMap::new(),
+            untracked_projectiles: Vec::new(),
+            active_children: Vec::new(),
             zones: Vec::new(),
-            buffs: Vec::new(),
+            sim_buffs: BTreeMap::new(),
+            legacy_buffs: Vec::new(),
             stealth_buffs: BTreeMap::new(),
             rona_whirlwinds: BTreeMap::new(),
             recasts: Vec::new(),
-            hit_windows: Vec::new(),
         }
     }
 }
 
-impl HeroWireTracker {
+impl AbilityWireState {
     fn alloc_projectile(&mut self) -> u32 {
         let id = self.next_projectile_id;
         self.next_projectile_id = self.next_projectile_id.saturating_add(1).max(2200);
         id
+    }
+
+    fn alloc_child_actor(&mut self) -> u32 {
+        let id = self.next_child_actor_id;
+        self.next_child_actor_id = self.next_child_actor_id.saturating_add(1).max(40_000);
+        id
+    }
+
+    fn alloc_child_slot(&mut self) -> u8 {
+        let slot = self.next_child_slot;
+        self.next_child_slot = if slot >= 250 { 200 } else { slot + 1 };
+        slot
     }
 
     fn alloc_zone(&mut self) -> u32 {
@@ -188,18 +308,39 @@ impl HeroWireTracker {
         }
         self.last_tick = tick;
     }
-}
 
-const fn data_slot(slot: AbilitySlot) -> DataAbilitySlot {
-    match slot {
-        AbilitySlot::A => DataAbilitySlot::A,
-        AbilitySlot::B => DataAbilitySlot::B,
-        AbilitySlot::C => DataAbilitySlot::C,
+    fn next_baron_muzzle(&mut self, caster_id: u32, primary_hash: u32) -> u32 {
+        let alt = self.baron_tube_alt.entry(caster_id).or_insert(false);
+        let hash = if *alt {
+            BARON_A_MUZZLE_ALT_HASH
+        } else {
+            primary_hash
+        };
+        *alt = !*alt;
+        hash
     }
-}
 
-fn seconds_to_ticks(sec: f32) -> u64 {
-    ((sec.max(0.05)) * TICK_HZ as f32).round().max(1.0) as u64
+    /// Returns `true` if `CastStarted` already emitted `0x0415`/`0x0416` for `(source, slot)`
+    /// (consuming the marker so a subsequent `Cast` in `catalog::publish_event` does not duplicate it).
+    pub(super) fn take_cast_started(&mut self, source: u32, slot: AbilitySlot) -> bool {
+        self.cast_started
+            .remove(&(source, data_slot(slot)))
+            .is_some()
+    }
+
+    pub(super) fn has_authoritative_stealth(&self, actor_id: u32) -> bool {
+        self.sim_buffs.iter().any(|((target, _), wire)| {
+            *target == actor_id
+                && matches!(
+                    wire.definition,
+                    BuffDefinition::Stealth
+                        | BuffDefinition::TakaSmokeBombInvisibility
+                        | BuffDefinition::KestrelStealth
+                        | BuffDefinition::FlickerBrushStealth
+                        | BuffDefinition::FlickerCStealth
+                )
+        })
+    }
 }
 
 fn ability_id_for_hero_slot(type_id: u16, slot: DataAbilitySlot, form: u8) -> &'static str {
@@ -221,84 +362,13 @@ fn heading_from_dir(dir: (f32, f32)) -> f32 {
     if rad.is_finite() { rad } else { 0.0 }
 }
 
-fn heading_between(from: Position, to: Position, fallback: (f32, f32)) -> f32 {
-    let dx = to.x - from.x;
-    let dy = to.y - from.y;
-    if dx.hypot(dy) > 1e-4 {
-        heading_from_dir((dx, dy))
-    } else {
-        heading_from_dir(fallback)
-    }
-}
-
-fn hit_fallback_archetype(hit: HitEffectSpec) -> PfxArchetype {
-    if hit.heal_pulse {
-        PfxArchetype::HealPulse
-    } else if matches!(
-        hit.cc,
-        Some((
-            CcKind::Stun
-                | CcKind::Root
-                | CcKind::Silence
-                | CcKind::Fear
-                | CcKind::Sleep
-                | CcKind::Taunt,
-            _,
-        ))
-    ) {
-        PfxArchetype::CrowdControl
-    } else {
-        PfxArchetype::StandardImpact
-    }
-}
-
 fn resolve_pfx_hash(type_id: u16, slot: AbilitySlot, role: PfxRole, fallback: PfxArchetype) -> u32 {
     EntityTemplate::from_raw(type_id)
         .map_or_else(
-            || archetype_pfx(fallback),
+            || halcyon_data::archetype_pfx(fallback),
             |tpl| resolve_slot_pfx(tpl, data_slot(slot), role, fallback),
         )
         .hash
-}
-
-fn resolve_zone_pfx_hashes(type_id: u16, slot: AbilitySlot, kind: ZoneKind) -> (u32, u32) {
-    let slot_idx = data_slot(slot).ordinal() as u8;
-    let tpl = EntityTemplate::from_raw(type_id);
-    let cast_hash = match kind {
-        ZoneKind::Trap => {
-            tpl.and_then(|t| {
-                hero_ability_pfx(t, slot_idx, PfxRole::Trap)
-                    .or_else(|| hero_ability_pfx(t, slot_idx, PfxRole::Zone))
-            })
-            .unwrap_or_else(|| archetype_pfx(PfxArchetype::TrapTrigger))
-            .hash
-        }
-        ZoneKind::ChannelZone => {
-            tpl.and_then(|t| {
-                hero_ability_pfx(t, slot_idx, PfxRole::Channel)
-                    .or_else(|| hero_ability_pfx(t, slot_idx, PfxRole::Zone))
-            })
-            .unwrap_or_else(|| archetype_pfx(PfxArchetype::GroundZone))
-            .hash
-        }
-        ZoneKind::GroundAoE | ZoneKind::DelayedBlast | ZoneKind::RingArena | ZoneKind::Tether => {
-            tpl.and_then(|t| {
-                hero_ability_pfx(t, slot_idx, PfxRole::Zone)
-                    .or_else(|| hero_ability_pfx(t, slot_idx, PfxRole::Cast))
-            })
-            .unwrap_or_else(|| archetype_pfx(PfxArchetype::GroundZone))
-            .hash
-        }
-    };
-    let impact_fallback = match kind {
-        ZoneKind::Trap => PfxArchetype::TrapTrigger,
-        ZoneKind::DelayedBlast | ZoneKind::RingArena => PfxArchetype::AoEBlast,
-        ZoneKind::GroundAoE | ZoneKind::Tether | ZoneKind::ChannelZone => {
-            PfxArchetype::StandardImpact
-        }
-    };
-    let impact_hash = resolve_pfx_hash(type_id, slot, PfxRole::Impact, impact_fallback);
-    (cast_hash, impact_hash)
 }
 
 fn rank_cooldown(cooldowns: &[f32; 5], rank: u8) -> f32 {
@@ -310,7 +380,7 @@ fn unit_dir_or_default(
     origin: Position,
     aim: Position,
     team: u8,
-    tracker: &HeroWireTracker,
+    state: &AbilityWireState,
     caster_id: u32,
 ) -> (f32, f32) {
     let dx = aim.x - origin.x;
@@ -319,7 +389,7 @@ fn unit_dir_or_default(
     if d.is_finite() && d > 1e-3 {
         return (dx / d, dy / d);
     }
-    if let Some(&dir) = tracker.last_dir.get(&caster_id) {
+    if let Some(&dir) = state.last_dir.get(&caster_id) {
         return dir;
     }
     if team == 0 { (1.0, 0.0) } else { (-1.0, 0.0) }
@@ -332,7 +402,7 @@ fn target_point(
     caster_id: u32,
     range: f32,
     target: CastTarget,
-    tracker: &HeroWireTracker,
+    state: &AbilityWireState,
 ) -> (Position, Option<u32>, Option<usize>) {
     match target {
         CastTarget::Point(p) => (p, None, None),
@@ -345,7 +415,7 @@ fn target_point(
         }
         CastTarget::SelfCast => {
             let (ux, uy) =
-                unit_dir_or_default(caster_pos, caster_pos, caster_team, tracker, caster_id);
+                unit_dir_or_default(caster_pos, caster_pos, caster_team, state, caster_id);
             let step = range.clamp(1.0, 6.0);
             (
                 Position {
@@ -359,42 +429,59 @@ fn target_point(
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
+enum PendingProjectilePayload {
+    Directed {
+        origin: Position,
+        direction: [f32; 2],
+        speed_override: f32,
+    },
+    Point {
+        destination: Position,
+        param: f32,
+    },
+    Tracked {
+        target_id: Option<u32>,
+        speed: f32,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
 struct PendingProjectileFire {
+    source: u32,
     proj_id: u32,
     profile_word: u32,
     operand: u16,
-    kind: ProjectileKind,
-    origin: Position,
-    aim: Position,
-    radius: f32,
-    speed: f32,
-    target_id: Option<u32>,
+    payload: PendingProjectilePayload,
 }
 
 impl PendingProjectileFire {
-    fn for_view(&self, view: &View, source: u32) -> Option<Message> {
-        let caster_slot = view.slot(source)?;
-        match self.kind {
-            ProjectileKind::Directed { .. } => packets::fire_directed(
+    fn for_view(&self, view: &View) -> Option<Message> {
+        let caster_slot = view.slot(self.source)?;
+        match self.payload {
+            PendingProjectilePayload::Directed {
+                origin,
+                direction,
+                speed_override,
+            } => packets::fire_directed_with_dir(
                 self.proj_id,
                 self.profile_word,
                 self.operand,
                 caster_slot,
-                self.origin,
-                self.aim,
-                self.speed,
+                origin,
+                direction,
+                speed_override,
             ),
-            ProjectileKind::Point => packets::fire_point(
+            PendingProjectilePayload::Point { destination, param } => packets::fire_point(
                 self.proj_id,
                 self.profile_word,
                 self.operand,
                 caster_slot,
-                self.aim,
-                self.radius,
+                destination,
+                param,
             ),
-            ProjectileKind::Tracked => {
-                let target_slot = match self.target_id {
+            PendingProjectilePayload::Tracked { target_id, speed } => {
+                let target_slot = match target_id {
                     Some(id) => view.slot(id)?,
                     None => caster_slot,
                 };
@@ -404,356 +491,94 @@ impl PendingProjectileFire {
                     self.operand,
                     caster_slot,
                     target_slot,
-                    self.speed,
+                    speed,
                 )
             }
         }
     }
 }
 
-fn project_viewer_messages(
-    view: Option<&View>,
-    source: u32,
-    pending_projectile: &[PendingProjectileFire],
-    batch: &[Message],
-    needs_zone_gate: bool,
-) -> Vec<Message> {
-    let mut out = Vec::with_capacity(batch.len() + pending_projectile.len());
-    if let Some(view) = view {
-        out.extend(
-            pending_projectile
-                .iter()
-                .filter_map(|p| p.for_view(view, source)),
-        );
-    }
-    if needs_zone_gate {
-        let knows_source = view.is_some_and(|v| v.knows(source));
-        for m in batch {
-            if !knows_source
-                && matches!(
-                    m.known_opcode(),
-                    Some(
-                        crate::Opcode::CreateZoneOfControl | crate::Opcode::CreateRectZoneOfControl
-                    )
-                )
-            {
-                continue;
-            }
-            out.push(m.clone());
-        }
-    } else {
-        out.extend_from_slice(batch);
-    }
-    out
-}
-
-/// Deliver a cast batch with per-viewer `0x040d`/`0x040e`/`0x040f` scene-slot projection and
-/// `0x0421`/`0x0422` source-knowledge gating.
-fn deliver_hero_cast_batch(
-    room: &mut Room,
-    source: u32,
-    target: Option<u32>,
-    pending_projectile: &[PendingProjectileFire],
-    batch: &[Message],
+fn emit_projected_projectile(
+    frames: &mut AbilityTickFrames,
+    views: &[View],
+    seats: &[Seat],
+    world: &World,
+    pending: PendingProjectileFire,
 ) {
-    let needs_zone_gate = batch.iter().any(|m| {
-        matches!(
-            m.known_opcode(),
-            Some(crate::Opcode::CreateZoneOfControl | crate::Opcode::CreateRectZoneOfControl)
-        )
-    });
-    if batch.is_empty() && pending_projectile.is_empty() {
-        return;
-    }
-    let needs_projection = !pending_projectile.is_empty() || needs_zone_gate;
-    let caster_idx = room.world.entities.iter().position(|e| e.id == source);
-    // Losing sight of the caster must not leave earlier, locally created
-    // zones behind. The connection writer emits only registered teardowns.
-    let mut hidden_teardowns = None;
-    let mut send_hidden_teardowns = |seat: &crate::room::Seat| {
-        if let Some(peer) = seat.gameplay_peer() {
-            let teardowns = hidden_teardowns.get_or_insert_with(|| {
-                batch
-                    .iter()
-                    .filter(|m| m.is(crate::Opcode::DestroyZoneOfControl))
-                    .cloned()
-                    .collect::<Vec<_>>()
-            });
-            if !teardowns.is_empty() {
-                peer.send(Delivery::Private(teardowns.clone()));
-            }
+    let source_idx = world.entities.iter().position(|e| e.id == pending.source);
+    let source_team = source_idx.map(|i| world.entities[i].team);
+    for (seat_idx, view) in views.iter().enumerate() {
+        let eligible = seats
+            .get(seat_idx)
+            .is_none_or(|seat| seat.world_actor_written || seat.peers[1].is_some());
+        if !eligible {
+            continue;
         }
-    };
-    if !needs_projection {
-        if let Some(idx) = caster_idx
-            && let Some(seat) = room.seats.get(idx)
-            && (seat.world_actor_written || seat.peers[1].is_some())
-            && let Some(peer) = seat.gameplay_peer()
+        // Only deliver to seats whose team can see the caster (or the caster itself).
+        if let (Some(src_idx), Some(src_team)) = (source_idx, source_team)
+            && let Some(viewer) = world.entities.get(seat_idx)
+            && viewer.id != pending.source
+            && viewer.team != src_team
+            && !world.visible_index(viewer.team, src_idx)
         {
-            peer.send(Delivery::Private(batch.to_vec()));
-        }
-        let mut shared = None;
-        for (seat, actor) in room.seats.iter().zip(&room.world.entities) {
-            if actor.id == source || !(seat.world_actor_written || seat.peers[1].is_some()) {
-                continue;
-            }
-            let visible = &room.visible[usize::from(actor.team)];
-            if !visible.contains(&source) || !target.is_none_or(|id| visible.contains(&id)) {
-                send_hidden_teardowns(seat);
-                continue;
-            }
-            if let Some(peer) = seat.gameplay_peer() {
-                let team_batch = shared
-                    .get_or_insert_with(|| TeamBatch::new(batch.to_vec()))
-                    .clone();
-                peer.send(Delivery::Team(team_batch));
-            }
-        }
-        room.publish_observers(batch);
-        return;
-    }
-
-    if let Some(idx) = caster_idx
-        && let Some(seat) = room.seats.get(idx)
-        && (seat.world_actor_written || seat.peers[1].is_some())
-        && let Some(peer) = seat.gameplay_peer()
-    {
-        let msgs = project_viewer_messages(
-            room.scene_views.get(idx),
-            source,
-            pending_projectile,
-            batch,
-            needs_zone_gate,
-        );
-        if !msgs.is_empty() {
-            peer.send(Delivery::Private(msgs));
-        }
-    }
-    for (seat_idx, (seat, actor)) in room.seats.iter().zip(&room.world.entities).enumerate() {
-        if actor.id == source || !(seat.world_actor_written || seat.peers[1].is_some()) {
             continue;
         }
-        let visible = &room.visible[usize::from(actor.team)];
-        if !visible.contains(&source) || !target.is_none_or(|id| visible.contains(&id)) {
-            send_hidden_teardowns(seat);
-            continue;
-        }
-        if let Some(peer) = seat.gameplay_peer() {
-            let msgs = project_viewer_messages(
-                room.scene_views.get(seat_idx),
-                source,
-                pending_projectile,
-                batch,
-                needs_zone_gate,
-            );
-            if !msgs.is_empty() {
-                peer.send(Delivery::Private(msgs));
-            }
+        if let Some(msg) = pending.for_view(view) {
+            frames
+                .cast_and_launch
+                .push((TargetedDelivery::PrivateSeat(seat_idx), vec![msg]));
         }
     }
-    room.project_observer_scenes(|view| {
-        let msgs = project_viewer_messages(
-            Some(view),
-            source,
-            pending_projectile,
-            batch,
-            needs_zone_gate,
-        );
-        (!msgs.is_empty()).then_some(msgs)
-    });
+    frames.observer_launches.push(pending);
 }
 
-/// Deliver a non-empty wire batch to the caster seat, every visible witness seat,
-/// and all active authorized observers, respecting visibility and scene-knowledge rules.
-pub(super) fn deliver_hero_batch(
-    room: &mut Room,
-    source: u32,
-    target: Option<u32>,
-    batch: &[Message],
-) {
-    deliver_hero_cast_batch(room, source, target, &[], batch);
+fn wire_speed_override_for_directed(operand: u16, speed: f32) -> f32 {
+    // Verified official VGR/ARM64 contract: 0.0 uses the C++ ProjectileDef factory default speed.
+    if matches!(operand, KESTREL_A_PROJ_DEF | PHINN_C_PROJ_DEF) {
+        0.0
+    } else if speed.is_finite() && speed > 0.0 {
+        speed
+    } else {
+        0.0
+    }
 }
 
-fn with_tracker<R>(room: &mut Room, f: impl FnOnce(&mut HeroWireTracker) -> R) -> Option<R> {
-    let tick = room.world.tick;
-    let seat0 = room.seats.first_mut()?;
-    seat0.native_abilities.kit_wire.maybe_reset_for_tick(tick);
-    Some(f(&mut seat0.native_abilities.kit_wire))
+fn wire_point_param(operand: u16, radius: f32) -> f32 {
+    // Official Baron A `0x040E` wire format: `values = [dst_x, 0.0, dst_z, 0.0]`.
+    if operand == BARON_A_PROJ_DEF {
+        0.0
+    } else {
+        radius.max(0.0)
+    }
 }
 
-struct CastParts<'a> {
-    projectile: Option<ProjectileWireSpec>,
-    zone: Option<ZoneWireSpec>,
-    motion: Option<MotionWireSpec>,
-    buffs: &'a [BuffWireSpec],
-    hit: Option<HitEffectSpec>,
-}
-
-#[derive(Clone, Copy)]
-struct CastEmitCtx<'a> {
-    simulation: Option<halcyon_sim::ProjectileId>,
-    achilles_target: Option<u32>,
+#[allow(clippy::too_many_arguments)]
+fn emit_ring_zone(
+    batch: &mut Vec<Message>,
+    state: &mut AbilityWireState,
     caster_id: u32,
     caster_wire: u32,
-    caster_type_id: u16,
-    caster_team: u8,
-    slot: AbilitySlot,
-    origin: Position,
-    aim: Position,
+    pos: Position,
     dir: (f32, f32),
-    target_id: Option<u32>,
-    target_idx: Option<usize>,
-    ability_id: &'a str,
     tick: u64,
-}
-
-struct HitContext {
-    caster_wire: u32,
-    caster_pos: Position,
-    victim_id: u32,
-    victim_wire: u32,
-    victim_pos: Position,
-    hit_pfx_key: u32,
-    heal_pfx_key: u32,
-    heading_rad: f32,
-    tick: u64,
-}
-
-fn resolve_cast_parts(spec: &SlotWireSpec, recast_mode: bool) -> CastParts<'_> {
-    if recast_mode && let Some(recast) = spec.recast {
-        return CastParts {
-            projectile: recast.projectile,
-            zone: recast.zone,
-            motion: recast.motion,
-            buffs: recast.buffs,
-            hit: recast.hit,
-        };
-    }
-    CastParts {
-        projectile: spec.projectile,
-        zone: spec.zone,
-        motion: spec.motion,
-        buffs: spec.buffs,
-        hit: spec.hit,
-    }
-}
-
-fn emit_projectile(
-    batch: &mut Vec<Message>,
-    tracker: &mut HeroWireTracker,
-    ctx: &CastEmitCtx<'_>,
-    proj: ProjectileWireSpec,
-) -> PendingProjectileFire {
-    let proj_id = tracker.alloc_projectile();
-    let profile_word = fnv1a_32(ctx.ability_id);
-    let operand = hero_projectile_def_idx(ctx.caster_type_id, data_slot(ctx.slot));
-    let slot_idx = data_slot(ctx.slot).ordinal() as u8;
-    let cast_pfx = EntityTemplate::from_raw(ctx.caster_type_id)
-        .and_then(|tpl| {
-            hero_ability_pfx(tpl, slot_idx, PfxRole::Projectile)
-                .or_else(|| hero_ability_pfx(tpl, slot_idx, PfxRole::Cast))
-        })
-        .unwrap_or_else(|| archetype_pfx(PfxArchetype::ProjectileLaunch))
-        .hash;
-    let hit_pfx_key = resolve_pfx_hash(
-        ctx.caster_type_id,
-        ctx.slot,
-        PfxRole::Impact,
-        PfxArchetype::StandardImpact,
-    );
-    let heading_rad = heading_from_dir(ctx.dir);
-    let flight_dist = match proj.kind {
-        ProjectileKind::Directed {
-            returning: true, ..
-        } => proj.range * 2.0,
-        _ => proj.range,
-    };
-    let flight_ticks = seconds_to_ticks((flight_dist / proj.speed.max(1.0)).clamp(0.15, 6.0));
-    let (piercing, returning) = match proj.kind {
-        ProjectileKind::Directed {
-            piercing,
-            returning,
-        } => (piercing, returning),
-        ProjectileKind::Point | ProjectileKind::Tracked => (false, false),
-    };
-    let pending = PendingProjectileFire {
-        proj_id,
-        profile_word,
-        operand,
-        kind: proj.kind,
-        origin: ctx.origin,
-        aim: ctx.aim,
-        radius: proj.radius,
-        speed: proj.speed,
-        target_id: ctx.target_id,
-    };
-    batch.push(packets::play_pfx(
-        cast_pfx,
-        ctx.caster_wire,
-        ctx.origin,
-        packets::LAUNCH_Y,
-        heading_rad,
-    ));
-    tracker.projectiles.push(ActiveProjectile {
-        simulation: ctx.simulation,
-        achilles_target: ctx.achilles_target,
-        id: proj_id,
-        caster_id: ctx.caster_id,
-        caster_wire: ctx.caster_wire,
-        origin: ctx.origin,
-        dir: ctx.dir,
-        heading_rad,
-        range: proj.range,
-        end_tick: ctx.tick + flight_ticks,
-        piercing,
-        returning,
-        hit_pfx_key,
-        hit_actors: BTreeSet::new(),
-        detonated: false,
-    });
-    pending
-}
-
-fn emit_zone(
-    batch: &mut Vec<Message>,
-    tracker: &mut HeroWireTracker,
-    ctx: &CastEmitCtx<'_>,
     zone: ZoneWireSpec,
-    linked_projectile: Option<u32>,
 ) {
-    let pos = if zone.self_anchored {
-        ctx.origin
-    } else {
-        ctx.aim
-    };
-    let (cast_pfx_key, impact_pfx_key) =
-        resolve_zone_pfx_hashes(ctx.caster_type_id, ctx.slot, zone.kind);
+    // Only true ring-arena / barrier zones emit `0x0421`/`0x0422`; ordinary ground AoEs
+    // are driven natively by `0x0415`/`0x0416` or `0x03F2` combat child entities.
+    if zone.kind != ZoneKind::RingArena {
+        return;
+    }
     let dur_ticks = seconds_to_ticks(zone.seconds);
-    let zone_id = tracker.alloc_zone();
-    let heading_rad = heading_from_dir(ctx.dir);
-
-    batch.push(packets::play_pfx(
-        cast_pfx_key,
-        ctx.caster_wire,
-        pos,
-        packets::GROUND_Y,
-        heading_rad,
-    ));
-    if let Some(m) = packets::zone_create(zone_id, ctx.caster_wire, zone.radius, heading_rad) {
+    let zone_id = state.alloc_zone();
+    let heading_rad = heading_from_dir(dir);
+    if let Some(m) = packets::zone_create(zone_id, caster_wire, zone.radius, heading_rad) {
         batch.push(m);
     }
-    tracker.zones.push(ActiveZone {
+    state.zones.push(ActiveZone {
         id: zone_id,
-        caster_id: ctx.caster_id,
-        caster_wire: ctx.caster_wire,
-        slot: ctx.slot,
-        pos,
-        heading_rad,
-        end_tick: ctx.tick + dur_ticks,
-        delayed_blast: zone.kind == ZoneKind::DelayedBlast,
-        linked_projectile,
-        impact_pfx_key,
-        is_channel: zone.kind == ZoneKind::ChannelZone,
+        caster_id,
+        end_tick: tick + dur_ticks,
+        is_channel: false,
     });
 
     if zone.ring_segments > 0 {
@@ -769,20 +594,13 @@ fn emit_zone(
                 x: pos.x + zone.radius * a1.cos(),
                 y: pos.y + zone.radius * a1.sin(),
             };
-            let seg_id = tracker.alloc_zone();
-            if let Some(m) = packets::zone_rect(seg_id, ctx.caster_wire, p0, p1) {
+            let seg_id = state.alloc_zone();
+            if let Some(m) = packets::zone_rect(seg_id, caster_wire, p0, p1) {
                 batch.push(m);
-                tracker.zones.push(ActiveZone {
+                state.zones.push(ActiveZone {
                     id: seg_id,
-                    caster_id: ctx.caster_id,
-                    caster_wire: ctx.caster_wire,
-                    slot: ctx.slot,
-                    pos,
-                    heading_rad,
-                    end_tick: ctx.tick + dur_ticks,
-                    delayed_blast: false,
-                    linked_projectile: None,
-                    impact_pfx_key,
+                    caster_id,
+                    end_tick: tick + dur_ticks,
                     is_channel: false,
                 });
             }
@@ -790,83 +608,54 @@ fn emit_zone(
     }
 }
 
-fn emit_motion(batch: &mut Vec<Message>, ctx: &CastEmitCtx<'_>, motion: MotionWireSpec) {
-    let caster_pos = ctx.origin;
-    let aim = ctx.aim;
-    let dir = ctx.dir;
-    let dest = match motion.kind {
-        MotionKind::Dash
-            if ctx.caster_type_id == EntityTemplate::Alpha.as_raw()
-                && ctx.slot == AbilitySlot::B =>
-        {
-            // on_cast reads the authority's post-release position. Core Charge
-            // already placed Alpha at its standoff, so send that endpoint.
-            caster_pos
-        }
-        MotionKind::BackwardHop => Position {
-            x: caster_pos.x - dir.0 * motion.range.min(5.0),
-            y: caster_pos.y - dir.1 * motion.range.min(5.0),
-        },
-        MotionKind::Dash | MotionKind::Blink => {
-            let d = (aim.x - caster_pos.x).hypot(aim.y - caster_pos.y);
-            if d > 0.25 && d <= motion.range + 0.5 {
-                aim
-            } else {
-                Position {
-                    x: caster_pos.x + dir.0 * motion.range.min(12.0),
-                    y: caster_pos.y + dir.1 * motion.range.min(12.0),
-                }
-            }
-        }
-    };
-    let heading_rad = heading_between(caster_pos, dest, dir);
-    let departure_pfx = resolve_pfx_hash(
-        ctx.caster_type_id,
-        ctx.slot,
-        PfxRole::Cast,
-        PfxArchetype::DashTrail,
-    );
-    batch.push(packets::play_pfx(
-        departure_pfx,
-        ctx.caster_wire,
-        caster_pos,
-        packets::GROUND_Y,
-        heading_rad,
+#[allow(clippy::too_many_arguments)]
+fn emit_child_entity(
+    batch: &mut Vec<Message>,
+    state: &mut AbilityWireState,
+    caster_id: u32,
+    caster_wire: u32,
+    caster_team: u8,
+    origin: Position,
+    aim: Position,
+    dir: (f32, f32),
+    tick: u64,
+    spec: ChildEntityWireSpec,
+) {
+    let pos = if spec.self_anchored { origin } else { aim };
+    let child_actor = state.alloc_child_actor();
+    let child_slot = state.alloc_child_slot();
+    batch.push(packets::spawn_child_entity(
+        spec.template.as_raw(),
+        child_actor,
+        caster_wire,
+        child_slot,
+        caster_team,
+        pos,
+        dir,
     ));
-    match motion.kind {
-        MotionKind::Blink => {
-            let arrival_pfx = resolve_pfx_hash(
-                ctx.caster_type_id,
-                ctx.slot,
-                PfxRole::Impact,
-                PfxArchetype::DashTrail,
-            );
-            batch.push(packets::teleport_to(ctx.caster_wire, dest));
-            batch.push(packets::play_pfx(
-                arrival_pfx,
-                ctx.caster_wire,
-                dest,
-                packets::GROUND_Y,
-                heading_rad,
-            ));
-        }
-        MotionKind::Dash | MotionKind::BackwardHop => {
-            batch.push(packets::forced_move(
-                ctx.caster_wire,
-                dest,
-                motion.speed,
-                ForcedMoveMode::Dash,
-            ));
-            if motion.bounce_height > 0.0 {
-                let dur = (motion.range / motion.speed.max(1.0)).clamp(0.25, 1.0);
-                batch.push(packets::actor_bounce(
-                    ctx.caster_wire,
-                    motion.bounce_height,
-                    dur,
-                ));
-            }
+    let mut buff_instances = Vec::new();
+    for buff_def in [spec.primary_buff, spec.secondary_buff]
+        .into_iter()
+        .flatten()
+    {
+        let inst = state.alloc_buff();
+        if let Some(m) = packets::apply_buff_raw(
+            child_actor,
+            caster_wire,
+            inst,
+            buff_def,
+            spec.duration_seconds,
+        ) {
+            batch.push(m);
+            buff_instances.push(inst);
         }
     }
+    state.active_children.push(ActiveChildEntity {
+        actor_id: child_actor,
+        caster_id,
+        buff_instances,
+        expires_tick: tick + seconds_to_ticks(spec.duration_seconds),
+    });
 }
 
 const fn buff_kind_definition(kind: BuffKind) -> Option<BuffDefinition> {
@@ -887,41 +676,66 @@ const fn buff_kind_definition(kind: BuffKind) -> Option<BuffDefinition> {
     }
 }
 
-fn emit_buffs(
+fn is_vertical_slice_hero(type_id: u16) -> bool {
+    matches!(
+        EntityTemplate::from_raw(type_id),
+        Some(
+            EntityTemplate::Sayoc
+                | EntityTemplate::Baron
+                | EntityTemplate::Kestrel
+                | EntityTemplate::Sanfeng
+                | EntityTemplate::Glaive
+                | EntityTemplate::Phinn
+        )
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_legacy_cast_buffs(
     batch: &mut Vec<Message>,
-    tracker: &mut HeroWireTracker,
-    ctx: &CastEmitCtx<'_>,
+    state: &mut AbilityWireState,
+    caster_id: u32,
+    caster_wire: u32,
+    caster_type_id: u16,
+    caster_team: u8,
+    target_id: Option<u32>,
+    target_idx: Option<usize>,
+    tick: u64,
     entities: &Actors<'_>,
     buffs: &[BuffWireSpec],
 ) {
+    // The 6 vertical-slice heroes drive buffs authoritatively through `CombatEvent::BuffApplied`.
+    if is_vertical_slice_hero(caster_type_id) {
+        return;
+    }
     for &b in buffs {
         let def = buff_kind_definition(b.kind);
         let dur_ticks = seconds_to_ticks(b.duration);
         let mut recipients: Vec<(u32, u32)> = Vec::new();
         match b.target {
-            BuffTarget::SelfCaster => recipients.push((ctx.caster_id, ctx.caster_wire)),
+            BuffTarget::SelfCaster => recipients.push((caster_id, caster_wire)),
             BuffTarget::AllyOrSelf => {
-                if let (Some(tid), Some(tidx)) = (ctx.target_id, ctx.target_idx)
-                    && entities[tidx].team == ctx.caster_team
+                if let (Some(tid), Some(tidx)) = (target_id, target_idx)
+                    && entities[tidx].team == caster_team
                 {
                     recipients.push((tid, u32::from(wire_id(tid))));
                 } else {
-                    recipients.push((ctx.caster_id, ctx.caster_wire));
+                    recipients.push((caster_id, caster_wire));
                 }
             }
             BuffTarget::AllAllies => {
                 for e in entities.iter_views() {
-                    if e.kind == Kind::Hero && e.team == ctx.caster_team && e.hp() > 0.0 {
+                    if e.kind == Kind::Hero && e.team == caster_team && e.hp() > 0.0 {
                         recipients.push((e.id, u32::from(wire_id(e.id))));
                     }
                 }
                 if recipients.is_empty() {
-                    recipients.push((ctx.caster_id, ctx.caster_wire));
+                    recipients.push((caster_id, caster_wire));
                 }
             }
             BuffTarget::EnemyTarget => {
-                if let (Some(tid), Some(tidx)) = (ctx.target_id, ctx.target_idx)
-                    && entities[tidx].team != ctx.caster_team
+                if let (Some(tid), Some(tidx)) = (target_id, target_idx)
+                    && entities[tidx].team != caster_team
                 {
                     recipients.push((tid, u32::from(wire_id(tid))));
                 }
@@ -929,9 +743,9 @@ fn emit_buffs(
         }
         for (recv_id, recv_wire) in recipients {
             let instance = def.and_then(|def| {
-                let instance = tracker.alloc_buff();
+                let instance = state.alloc_buff();
                 let applied =
-                    packets::apply_buff(recv_wire, ctx.caster_wire, instance, def, b.duration)?;
+                    packets::apply_buff(recv_wire, caster_wire, instance, def, b.duration)?;
                 batch.push(applied);
                 Some(instance)
             });
@@ -942,24 +756,23 @@ fn emit_buffs(
                         let native_stat = profiles::to_native_stat(stat);
                         batch.push(packets::attribute_delta(
                             recv_wire,
-                            ctx.caster_wire,
+                            caster_wire,
                             native_stat,
                             delta,
                         ));
                         (recv_wire, native_stat, -delta)
                     });
             if instance.is_some() || stat_undo.is_some() {
-                tracker.buffs.push(ActiveWireBuff {
+                state.legacy_buffs.push(ActiveLegacyBuff {
                     target_id: recv_id,
                     target_wire: recv_wire,
                     instance,
-                    expires_tick: ctx.tick + dur_ticks,
+                    expires_tick: tick + dur_ticks,
                     stat_undo,
                 });
             }
             if let Some(fly) = b.flyout
-                && let Some(m) =
-                    packets::flyout(recv_wire, profiles::to_flyout(fly), ctx.caster_wire)
+                && let Some(m) = packets::flyout(recv_wire, profiles::to_flyout(fly), caster_wire)
             {
                 batch.push(m);
             }
@@ -967,120 +780,22 @@ fn emit_buffs(
     }
 }
 
-const fn cc_kind_definition(cc: CcKind) -> BuffDefinition {
-    match cc {
-        CcKind::Stun => BuffDefinition::Stunned,
-        CcKind::Root => BuffDefinition::Rooted,
-        CcKind::Slow => BuffDefinition::Slow,
-        CcKind::Silence => BuffDefinition::Silence,
-        CcKind::Fear => BuffDefinition::Fear,
-        CcKind::Sleep => BuffDefinition::Sleep,
-        CcKind::Taunt => BuffDefinition::Taunt,
-        CcKind::MortalWound => BuffDefinition::MortalWound,
-        CcKind::Reveal => BuffDefinition::RevealToBestowersTeam,
-    }
-}
-
-fn apply_hit_effects(
-    batch: &mut Vec<Message>,
-    tracker: &mut HeroWireTracker,
-    ctx: &HitContext,
-    hit: HitEffectSpec,
-    achilles_impact: bool,
-) {
-    batch.push(packets::play_pfx(
-        ctx.hit_pfx_key,
-        ctx.caster_wire,
-        ctx.victim_pos,
-        packets::LAUNCH_Y,
-        ctx.heading_rad,
-    ));
-    if let Some((cc, secs)) = hit.cc {
-        let def = if achilles_impact {
-            BuffDefinition::RingoAchillesShotSlow
-        } else {
-            cc_kind_definition(cc)
-        };
-        let instance = tracker.alloc_buff();
-        if let Some(m) = packets::apply_buff(ctx.victim_wire, ctx.caster_wire, instance, def, secs)
-        {
-            batch.push(m);
-            tracker.buffs.push(ActiveWireBuff {
-                target_id: ctx.victim_id,
-                target_wire: ctx.victim_wire,
-                instance: Some(instance),
-                expires_tick: ctx.tick + seconds_to_ticks(secs),
-                stat_undo: None,
-            });
-        }
-    }
-    if let Some(fly) = hit.flyout
-        && let Some(m) = packets::flyout(ctx.victim_wire, profiles::to_flyout(fly), ctx.caster_wire)
-    {
-        batch.push(m);
-    }
-    if hit.knockback_dist.abs() > 0.1 {
-        let dx = ctx.victim_pos.x - ctx.caster_pos.x;
-        let dy = ctx.victim_pos.y - ctx.caster_pos.y;
-        let dist = dx.hypot(dy);
-        let (ux, uy) = if dist > 1e-3 {
-            (dx / dist, dy / dist)
-        } else {
-            (1.0, 0.0)
-        };
-        let kb_dest = if hit.knockback_dist > 0.0 {
-            Position {
-                x: ctx.victim_pos.x + ux * hit.knockback_dist,
-                y: ctx.victim_pos.y + uy * hit.knockback_dist,
-            }
-        } else {
-            let pull_mag = (-hit.knockback_dist).min((dist - 1.0).max(0.5));
-            Position {
-                x: ctx.victim_pos.x - ux * pull_mag,
-                y: ctx.victim_pos.y - uy * pull_mag,
-            }
-        };
-        batch.push(packets::forced_move(
-            ctx.victim_wire,
-            kb_dest,
-            24.0,
-            ForcedMoveMode::Knockback,
-        ));
-    }
-    if hit.bounce_height > 0.0 {
-        batch.push(packets::actor_bounce(
-            ctx.victim_wire,
-            hit.bounce_height,
-            hit.bounce_duration.max(0.4),
-        ));
-    }
-    if hit.heal_pulse {
-        batch.push(packets::play_pfx(
-            ctx.heal_pfx_key,
-            ctx.caster_wire,
-            ctx.caster_pos,
-            packets::LAUNCH_Y,
-            ctx.heading_rad,
-        ));
-    }
-}
-
 fn sync_dual_form_override(
     batch: &mut Vec<Message>,
-    tracker: &mut HeroWireTracker,
+    state: &mut AbilityWireState,
     actor_id: u32,
     actor_wire: u32,
     type_id: u16,
     current_form: u8,
 ) -> bool {
-    if type_id != 281 {
+    if type_id != EntityTemplate::Malene.as_raw() {
         return false;
     }
-    let prev = *tracker.last_form.get(&actor_id).unwrap_or(&0);
+    let prev = *state.last_form.get(&actor_id).unwrap_or(&0);
     if prev == current_form {
         return false;
     }
-    tracker.last_form.insert(actor_id, current_form);
+    state.last_form.insert(actor_id, current_form);
     if current_form != 0 {
         for (primary, shadow) in [(0u32, 1u32), (2, 3), (4, 5)] {
             batch.push(packets::override_ability(actor_wire, primary, shadow, 0));
@@ -1093,45 +808,159 @@ fn sync_dual_form_override(
     true
 }
 
-/// Emit the full HeroKit follow-up wire packet batch right after the ability release frame.
-pub(super) fn on_cast(
-    room: &mut Room,
-    idx: usize,
+fn sync_rona_whirlwind(
+    state: &mut AbilityWireState,
+    batch: &mut Vec<Message>,
+    id: u32,
+    whirlwind_state: Option<(u32, Option<f32>)>,
+) {
+    let wire = u32::from(wire_id(id));
+    let Some((stacks, tail)) = whirlwind_state else {
+        if let Some(previous) = state.rona_whirlwinds.remove(&id)
+            && previous.channeling
+        {
+            batch.extend(packets::end_buff(wire, previous.whirlwind, false));
+            batch.extend(packets::end_buff(wire, previous.fortification, false));
+        }
+        return;
+    };
+    if !state.rona_whirlwinds.contains_key(&id) {
+        let whirlwind = state.alloc_buff();
+        let fortification = state.alloc_buff();
+        if tail.is_none() {
+            batch.extend(packets::apply_buff(
+                wire,
+                wire,
+                whirlwind,
+                BuffDefinition::RonaWhirlwind,
+                -1.0,
+            ));
+        }
+        batch.extend(packets::apply_buff(
+            wire,
+            wire,
+            fortification,
+            BuffDefinition::RonaWhirlwindFortification,
+            tail.unwrap_or(-1.0),
+        ));
+        state.rona_whirlwinds.insert(
+            id,
+            RonaWhirlwindWire {
+                whirlwind,
+                fortification,
+                stacks: 1,
+                channeling: tail.is_none(),
+            },
+        );
+    }
+    let previous = state.rona_whirlwinds.get_mut(&id).unwrap();
+    if stacks != previous.stacks {
+        previous.stacks = stacks;
+        batch.extend(
+            BuffStack {
+                target: wire,
+                instance: previous.fortification,
+                count: stacks,
+                suffix: &[],
+            }
+            .to_message()
+            .ok(),
+        );
+    }
+    if previous.channeling
+        && let Some(secs) = tail
+    {
+        previous.channeling = false;
+        batch.extend(packets::end_buff(wire, previous.whirlwind, false));
+        batch.extend(
+            BuffMutation {
+                target: wire,
+                instance: previous.fortification,
+                change: BuffChange::Duration(secs),
+                padding: &[],
+            }
+            .to_message()
+            .ok(),
+        );
+    }
+}
+
+fn collect_rona_whirlwinds(
+    world: &World,
+    state: &mut AbilityWireState,
+    batches: &mut BTreeMap<u32, Vec<Message>>,
+) {
+    for actor in world
+        .entities
+        .iter_views()
+        .filter(|actor| actor.type_id == EntityTemplate::Rona.as_raw())
+    {
+        let whirlwind = world.rona_whirlwind_buffs(actor.id);
+        if whirlwind.is_some() || state.rona_whirlwinds.contains_key(&actor.id) {
+            sync_rona_whirlwind(
+                state,
+                batches.entry(actor.id).or_default(),
+                actor.id,
+                whirlwind,
+            );
+        }
+    }
+}
+
+fn resolve_cast_parts(
+    spec: &SlotWireSpec,
+    recast_mode: bool,
+) -> (
+    Option<ProjectileWireSpec>,
+    Option<ZoneWireSpec>,
+    &'static [BuffWireSpec],
+) {
+    if recast_mode && let Some(recast) = spec.recast {
+        return (recast.projectile, recast.zone, recast.buffs);
+    }
+    (spec.projectile, spec.zone, spec.buffs)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_cast_release_followup(
+    world: &World,
+    state: &mut AbilityWireState,
+    seats: &[Seat],
+    views: &[View],
     source: u32,
     slot: AbilitySlot,
     target: CastTarget,
     role: Option<CatalogSlotRole>,
-    projectiles: &[halcyon_sim::CastProjectile],
+    legacy_projectiles: &[halcyon_sim::CastProjectile],
+    sim_spawned_projectile: bool,
+    emit_play_animation: bool,
+    frames: &mut AbilityTickFrames,
 ) {
-    let Some(actor) = room.world.entities.get_view(idx) else {
+    let Some(idx) = world.entities.iter().position(|e| e.id == source) else {
         return;
     };
-    if actor.type_id == halcyon_data::EntityTemplate::Rona.as_raw()
+    let Some(actor) = world.entities.get_view(idx) else {
+        return;
+    };
+    if actor.type_id == EntityTemplate::Rona.as_raw()
         && slot == AbilitySlot::C
-        && !room.world.rona_whirlwind_active(source)
+        && !world.rona_whirlwind_active(source)
     {
-        on_cancel(room, source);
+        collect_cancel_cleanup(world, state, source, frames);
         return;
     }
     let Some(profile) = hero_wire_profile(actor.type_id) else {
         return;
     };
     let rank = actor.ability_ranks()[sim_slot_idx(slot)];
-    if rank == 0 && !(actor.type_id == 281 && slot == AbilitySlot::C) {
-        return;
-    }
-    let mut batch = Vec::new();
-    let mut local_tracker = HeroWireTracker::default();
-    let tracker = room.seats.first_mut().map_or(&mut local_tracker, |seat0| {
-        &mut seat0.native_abilities.kit_wire
-    });
-    let tick = room.world.tick;
-    tracker.maybe_reset_for_tick(tick);
 
-    let new_form = room.world.kit_form(source);
-    let prev_form = *tracker.last_form.get(&source).unwrap_or(&0);
-    // Malene's C swaps `kit_form` during simulation step; emit cooldown/PFX for the form cast.
-    let cast_form = if actor.type_id == 281 && slot == AbilitySlot::C && prev_form != new_form {
+    let tick = world.tick;
+    let new_form = world.kit_form(source);
+    let prev_form = *state.last_form.get(&source).unwrap_or(&0);
+    let cast_form = if actor.type_id == EntityTemplate::Malene.as_raw()
+        && slot == AbilitySlot::C
+        && prev_form != new_form
+    {
         prev_form
     } else {
         new_form
@@ -1139,116 +968,221 @@ pub(super) fn on_cast(
     let slot_spec = profile.slot(data_slot(slot), cast_form);
     let ability_id = ability_id_for_hero_slot(actor.type_id, data_slot(slot), cast_form);
     let cd_seconds = rank_cooldown(
-        &room
-            .world
-            .kit_wire_cooldowns(actor.type_id, slot, cast_form),
+        &world.kit_wire_cooldowns(actor.type_id, slot, cast_form),
         rank,
     );
     let caster_wire = u32::from(wire_id(source));
-    let ammo_now = slot_spec
-        .has_charges
-        .then(|| room.world.kit_ammo(source, slot));
+    let ammo_now = slot_spec.has_charges.then(|| world.kit_ammo(source, slot));
     let primary_selector =
         catalog::primary_selector(actor.type_id, slot).unwrap_or(sim_slot_idx(slot) as u8);
-    let range = room
-        .world
+    let range = world
         .effective_cast_range(source, slot)
         .or_else(|| slot_spec.projectile.map(|p| p.range))
         .or_else(|| slot_spec.motion.map(|m| m.range))
         .unwrap_or(6.0);
 
-    let entities = &room.world.entities;
     let recast_active = matches!(role, Some(CatalogSlotRole::Recast(_)))
-        || tracker
+        || state
             .recasts
             .iter()
             .any(|r| r.caster_id == source && r.slot == slot && r.expires_tick > tick);
 
     let (aim_pos, tid, tidx) = target_point(
-        entities,
+        &world.entities,
         actor.position(),
         actor.team,
         source,
         range,
         target,
-        tracker,
+        state,
     );
-    let target_id_for_delivery = tid;
-    let dir = unit_dir_or_default(actor.position(), aim_pos, actor.team, tracker, source);
-    tracker.last_dir.insert(source, dir);
-    tracker.last_pos.insert(source, actor.position());
+    let dir = unit_dir_or_default(actor.position(), aim_pos, actor.team, state, source);
+    state.last_dir.insert(source, dir);
+    state.last_pos.insert(source, actor.position());
 
-    let parts = resolve_cast_parts(slot_spec, recast_active);
-    let achilles_target = if actor.type_id == EntityTemplate::Ringo.as_raw()
-        && slot == AbilitySlot::A
-        && room.world.uses_standard_blitz_basic_attack_phases()
+    let mut batch = Vec::new();
+    if emit_play_animation {
+        let pending_reply = seats.get(idx).and_then(|seat| {
+            seat.native_abilities
+                .catalog_cast
+                .as_ref()
+                .filter(|p| p.source == source && p.slot == slot)
+                .map(|p| p.reply.clone())
+        });
+        if let Some(reply) = pending_reply
+            .or_else(|| catalog::default_cast_message(caster_wire, actor.type_id, slot, target))
+        {
+            batch.push(reply);
+        }
+    }
+
+    let (proj_spec, zone_spec, buff_specs) = resolve_cast_parts(slot_spec, recast_active);
+
+    // 1. Legacy projectile fallback ONLY if `CombatEvent::ProjectileSpawned` did not fire
+    //    AND the hero slot actually owns a verified client projectile factory `0..=237`.
+    if !sim_spawned_projectile
+        && let Some(spec) = proj_spec
+        && let Some(operand) = hero_slot_projectile_def_idx(actor.type_id, data_slot(slot))
     {
-        tid
-    } else {
-        None
-    };
-    let cast_ctx = CastEmitCtx {
-        simulation: None,
-        achilles_target,
-        caster_id: source,
-        caster_wire,
-        caster_type_id: actor.type_id,
-        caster_team: actor.team,
-        slot,
-        origin: actor.position(),
-        aim: aim_pos,
-        dir,
-        target_id: tid,
-        target_idx: tidx,
-        ability_id,
-        tick,
-    };
-
-    let mut pending_projectiles = Vec::new();
-    if let Some(spec) = parts.projectile {
-        if projectiles.is_empty() {
-            pending_projectiles.push(emit_projectile(&mut batch, tracker, &cast_ctx, spec));
+        let base_muzzle = slot_spec.muzzle_hash();
+        let make_muzzle = |st: &mut AbilityWireState| {
+            if operand == BARON_A_PROJ_DEF {
+                st.next_baron_muzzle(source, base_muzzle)
+            } else {
+                base_muzzle
+            }
+        };
+        let returning = matches!(
+            spec.kind,
+            ProjectileKind::Directed {
+                returning: true,
+                ..
+            }
+        );
+        if legacy_projectiles.is_empty() {
+            let proj_id = state.alloc_projectile();
+            let profile_word = make_muzzle(state);
+            let payload = match spec.kind {
+                ProjectileKind::Directed { .. } => PendingProjectilePayload::Directed {
+                    origin: actor.position(),
+                    direction: [dir.0, dir.1],
+                    speed_override: wire_speed_override_for_directed(operand, spec.speed),
+                },
+                ProjectileKind::Point => PendingProjectilePayload::Point {
+                    destination: aim_pos,
+                    param: wire_point_param(operand, spec.radius),
+                },
+                ProjectileKind::Tracked => PendingProjectilePayload::Tracked {
+                    target_id: if operand == GLAIVE_A_PROJ_DEF {
+                        Some(source)
+                    } else {
+                        tid
+                    },
+                    speed: spec.speed,
+                },
+            };
+            emit_projected_projectile(
+                frames,
+                views,
+                seats,
+                world,
+                PendingProjectileFire {
+                    source,
+                    proj_id,
+                    profile_word,
+                    operand,
+                    payload,
+                },
+            );
+            let flight_dist = if returning {
+                spec.range * 2.0
+            } else {
+                spec.range
+            };
+            let flight_ticks =
+                seconds_to_ticks((flight_dist / spec.speed.max(1.0)).clamp(0.15, 6.0));
+            state.untracked_projectiles.push(ActiveUntrackedProjectile {
+                wire_id: proj_id,
+                caster_id: source,
+                origin: actor.position(),
+                dir,
+                range: spec.range,
+                end_tick: tick + flight_ticks,
+                returning,
+            });
         } else {
-            for shot in projectiles {
-                let mut ctx = CastEmitCtx {
-                    simulation: Some(shot.id),
-                    ..cast_ctx
+            for shot in legacy_projectiles {
+                let proj_id = state.alloc_projectile();
+                let profile_word = make_muzzle(state);
+                let (shot_aim, shot_dir, shot_tid) = match shot.target {
+                    CastTarget::Point(p) => (
+                        p,
+                        unit_dir_or_default(actor.position(), p, actor.team, state, source),
+                        None,
+                    ),
+                    CastTarget::Entity(id) => (aim_pos, dir, Some(id)),
+                    CastTarget::SelfCast => (aim_pos, dir, Some(source)),
                 };
-                match shot.target {
-                    CastTarget::Point(aim) => {
-                        ctx.aim = aim;
-                        ctx.dir =
-                            unit_dir_or_default(ctx.origin, aim, ctx.caster_team, tracker, source);
-                    }
-                    CastTarget::Entity(id) => ctx.target_id = Some(id),
-                    CastTarget::SelfCast => {}
-                }
-                pending_projectiles.push(emit_projectile(&mut batch, tracker, &ctx, spec));
+                let payload = match spec.kind {
+                    ProjectileKind::Directed { .. } => PendingProjectilePayload::Directed {
+                        origin: actor.position(),
+                        direction: [shot_dir.0, shot_dir.1],
+                        speed_override: wire_speed_override_for_directed(operand, spec.speed),
+                    },
+                    ProjectileKind::Point => PendingProjectilePayload::Point {
+                        destination: shot_aim,
+                        param: wire_point_param(operand, spec.radius),
+                    },
+                    ProjectileKind::Tracked => PendingProjectilePayload::Tracked {
+                        target_id: if operand == GLAIVE_A_PROJ_DEF {
+                            Some(source)
+                        } else {
+                            shot_tid
+                        },
+                        speed: spec.speed,
+                    },
+                };
+                emit_projected_projectile(
+                    frames,
+                    views,
+                    seats,
+                    world,
+                    PendingProjectileFire {
+                        source,
+                        proj_id,
+                        profile_word,
+                        operand,
+                        payload,
+                    },
+                );
+                state.active_projectiles.insert(
+                    shot.id,
+                    ActiveWireProjectile {
+                        wire_id: proj_id,
+                        origin: actor.position(),
+                        returning,
+                        detonated: false,
+                    },
+                );
             }
         }
     }
-    let linked_proj = pending_projectiles
-        .first()
-        .filter(|_| projectiles.is_empty())
-        .map(|p| p.proj_id);
 
-    if let Some(zone) = parts.zone {
-        if recast_active {
-            // Close superseded zone on recast detonation (e.g., Lyra A2 / Warhawk B2).
-            let mut kept = Vec::with_capacity(tracker.zones.len());
-            for z in tracker.zones.drain(..) {
-                if z.caster_id == source && z.slot == slot && !z.delayed_blast {
-                    if let Some(m) = packets::zone_destroy(z.id) {
-                        batch.push(m);
-                    }
-                } else {
-                    kept.push(z);
-                }
-            }
-            tracker.zones = kept;
-        }
-        emit_zone(&mut batch, tracker, &cast_ctx, zone, linked_proj);
+    // 2. Combat child entities (`0x03F2`: Baron A `262`, Baron C `264`, Kestrel B `386`).
+    if let Some(child_spec) = slot_spec.child_entity {
+        emit_child_entity(
+            &mut batch,
+            state,
+            source,
+            caster_wire,
+            actor.team,
+            actor.position(),
+            aim_pos,
+            dir,
+            tick,
+            child_spec,
+        );
+    }
+
+    // 3. Genuine ring-arena zones only (`0x0421`/`0x0422`, e.g. Ardan C / Lyra B).
+    if let Some(zone) = zone_spec {
+        let zone_pos = if zone.self_anchored {
+            actor.position()
+        } else {
+            aim_pos
+        };
+        emit_ring_zone(
+            &mut batch,
+            state,
+            source,
+            caster_wire,
+            zone_pos,
+            dir,
+            tick,
+            zone,
+        );
     } else if slot_spec.ability_id == "Ability__Silvernail__A" {
+        // Explicit whitelist: Silvernail stake marker PFX.
         let stake_pfx = resolve_pfx_hash(
             actor.type_id,
             slot,
@@ -1264,100 +1198,29 @@ pub(super) fn on_cast(
         ));
     }
 
-    if let Some(motion) = parts.motion {
-        emit_motion(&mut batch, &cast_ctx, motion);
-    }
-
-    let buff_visual_cast = matches!(
-        (EntityTemplate::from_raw(actor.type_id), slot),
-        (Some(EntityTemplate::Sayoc), AbilitySlot::B)
-            | (Some(EntityTemplate::Flicker), AbilitySlot::C)
-            | (Some(EntityTemplate::Rona), AbilitySlot::C)
+    // 4. Legacy non-6-hero buffs (6 vertical-slice heroes use authoritative `CombatEvent::BuffApplied`).
+    emit_legacy_cast_buffs(
+        &mut batch,
+        state,
+        source,
+        caster_wire,
+        actor.type_id,
+        actor.team,
+        tid,
+        tidx,
+        tick,
+        &world.entities,
+        buff_specs,
     );
-    if !buff_visual_cast
-        && parts.projectile.is_none()
-        && parts.zone.is_none()
-        && parts.motion.is_none()
-    {
-        let cast_pfx = resolve_pfx_hash(
-            actor.type_id,
-            slot,
-            PfxRole::Cast,
-            PfxArchetype::StandardImpact,
-        );
-        batch.push(packets::play_pfx(
-            cast_pfx,
-            caster_wire,
-            if target == CastTarget::SelfCast {
-                cast_ctx.origin
-            } else {
-                aim_pos
-            },
-            packets::GROUND_Y,
-            heading_from_dir(dir),
-        ));
-    }
 
-    emit_buffs(&mut batch, tracker, &cast_ctx, entities, parts.buffs);
-
-    let mut hit_targets = BTreeSet::new();
-    if let Some(hit) = parts.hit {
-        let hit_pfx_key = resolve_pfx_hash(
-            actor.type_id,
-            slot,
-            PfxRole::Impact,
-            hit_fallback_archetype(hit),
-        );
-        let heal_pfx_key =
-            resolve_pfx_hash(actor.type_id, slot, PfxRole::Buff, PfxArchetype::HealPulse);
-        let heading_rad = heading_from_dir(dir);
-        if let (Some(enemy_id), Some(enemy_idx)) = (tid, tidx)
-            && entities[enemy_idx].team != actor.team
-            && achilles_target.is_none()
-            && projectiles.is_empty()
-        {
-            let enemy_pos = entities.position(enemy_idx);
-            let hit_ctx = HitContext {
-                caster_wire,
-                caster_pos: actor.position(),
-                victim_id: enemy_id,
-                victim_wire: u32::from(wire_id(enemy_id)),
-                victim_pos: enemy_pos,
-                hit_pfx_key,
-                heal_pfx_key,
-                heading_rad,
-                tick,
-            };
-            apply_hit_effects(&mut batch, tracker, &hit_ctx, hit, false);
-            hit_targets.insert(enemy_id);
-        }
-        let win_ticks =
-            if slot_spec.is_channel || parts.zone.is_some() || parts.projectile.is_some() {
-                seconds_to_ticks(2.5)
-            } else {
-                seconds_to_ticks(0.6)
-            };
-        tracker.hit_windows.push(ActiveHitWindow {
-            projectiles: projectiles.iter().map(|p| p.id).collect(),
-            achilles_target,
-            caster_id: source,
-            caster_wire,
-            hit,
-            hit_pfx_key,
-            heal_pfx_key,
-            expires_tick: tick + win_ticks,
-            hit_targets,
-        });
-    }
-
-    // Handle Recast override lifecycle vs cooldown emission.
+    // 5. Recast override lifecycle & cooldown emission (`0x041A`/`0x041B`/`0x0428`).
     if recast_active {
-        if let Some(pos) = tracker
+        if let Some(pos) = state
             .recasts
             .iter()
             .position(|r| r.caster_id == source && r.slot == slot)
         {
-            let rec = tracker.recasts.remove(pos);
+            let rec = state.recasts.remove(pos);
             batch.push(packets::clear_override(
                 caster_wire,
                 u32::from(rec.primary_selector),
@@ -1376,7 +1239,7 @@ pub(super) fn on_cast(
             u32::from(rec.override_selector),
             0,
         ));
-        tracker.recasts.push(ActiveRecast {
+        state.recasts.push(ActiveRecast {
             caster_id: source,
             caster_wire,
             slot,
@@ -1413,16 +1276,13 @@ pub(super) fn on_cast(
         ));
     }
 
-    let observed_resets: &[AbilitySlot] =
-        match (halcyon_data::EntityTemplate::from_raw(actor.type_id), slot) {
-            (Some(halcyon_data::EntityTemplate::Caine), AbilitySlot::B) => {
-                &[AbilitySlot::A, AbilitySlot::C]
-            }
-            (Some(halcyon_data::EntityTemplate::Kinetic), AbilitySlot::B) => &[AbilitySlot::A],
-            _ => &[],
-        };
+    let observed_resets: &[AbilitySlot] = match (EntityTemplate::from_raw(actor.type_id), slot) {
+        (Some(EntityTemplate::Caine), AbilitySlot::B) => &[AbilitySlot::A, AbilitySlot::C],
+        (Some(EntityTemplate::Kinetic), AbilitySlot::B) => &[AbilitySlot::A],
+        _ => &[],
+    };
     if !observed_resets.is_empty()
-        && let Some(cooldowns) = room.world.actor_cooldowns(source)
+        && let Some(cooldowns) = world.actor_cooldowns(source)
     {
         for &reset in observed_resets {
             if cooldowns[sim_slot_idx(reset)] == tick {
@@ -1430,7 +1290,7 @@ pub(super) fn on_cast(
                 batch.push(packets::modify_cooldown(
                     caster_wire,
                     fnv1a_32(ability),
-                    0.,
+                    0.0,
                     CooldownMode::Set,
                 ));
             }
@@ -1438,7 +1298,7 @@ pub(super) fn on_cast(
     }
 
     if let Some(ammo) = ammo_now {
-        tracker
+        state
             .last_ammo
             .insert((source, sim_slot_idx(slot) as u8), ammo);
         batch.push(packets::modify_charges(
@@ -1450,14 +1310,14 @@ pub(super) fn on_cast(
 
     sync_dual_form_override(
         &mut batch,
-        tracker,
+        state,
         source,
         caster_wire,
         actor.type_id,
         new_form,
     );
 
-    if actor.type_id != halcyon_data::EntityTemplate::Rona.as_raw()
+    if actor.type_id != EntityTemplate::Rona.as_raw()
         && (slot == AbilitySlot::C || actor.energy() < actor.max_energy())
     {
         batch.push(packets::resource_set(
@@ -1467,241 +1327,642 @@ pub(super) fn on_cast(
         ));
     }
 
-    deliver_hero_cast_batch(
-        room,
-        source,
-        target_id_for_delivery,
-        &pending_projectiles,
-        &batch,
-    );
+    if !batch.is_empty() {
+        frames.cast_and_launch.push((
+            TargetedDelivery::VisibleTo {
+                source,
+                target: tid,
+            },
+            batch,
+        ));
+    }
 }
 
-/// Handle explicit player cast/channel cancellation (`0x0414`).
-pub(crate) fn on_cancel(room: &mut Room, caster_id: u32) {
-    let cancelled_whirlwind = room.world.cancel_rona_whirlwind(caster_id);
+fn collect_cancel_cleanup(
+    world: &World,
+    state: &mut AbilityWireState,
+    caster_id: u32,
+    frames: &mut AbilityTickFrames,
+) {
     let mut batch = Vec::new();
     let caster_wire = u32::from(wire_id(caster_id));
-    let whirlwind_tail = room.world.rona_whirlwind_buffs(caster_id);
-    with_tracker(room, |tracker| {
-        if cancelled_whirlwind {
-            sync_rona_whirlwind(tracker, &mut batch, caster_id, whirlwind_tail);
-        }
-        let mut keep_recasts = Vec::with_capacity(tracker.recasts.len());
-        for rec in tracker.recasts.drain(..) {
-            if rec.caster_id == caster_id {
-                batch.push(packets::clear_override(
+    let whirlwind_tail = world.rona_whirlwind_buffs(caster_id);
+    if state.rona_whirlwinds.contains_key(&caster_id) {
+        sync_rona_whirlwind(state, &mut batch, caster_id, whirlwind_tail);
+    }
+    let mut keep_recasts = Vec::with_capacity(state.recasts.len());
+    for rec in state.recasts.drain(..) {
+        if rec.caster_id == caster_id {
+            batch.push(packets::clear_override(
+                caster_wire,
+                u32::from(rec.primary_selector),
+            ));
+            if rec.cd_on_recast {
+                batch.push(packets::modify_cooldown(
                     caster_wire,
-                    u32::from(rec.primary_selector),
+                    fnv1a_32(rec.ability_id),
+                    rec.cd_seconds,
+                    CooldownMode::Set,
                 ));
-                if rec.cd_on_recast {
-                    batch.push(packets::modify_cooldown(
-                        caster_wire,
-                        fnv1a_32(rec.ability_id),
-                        rec.cd_seconds,
-                        CooldownMode::Set,
-                    ));
-                }
-            } else {
-                keep_recasts.push(rec);
             }
+        } else {
+            keep_recasts.push(rec);
         }
-        tracker.recasts = keep_recasts;
+    }
+    state.recasts = keep_recasts;
 
-        let mut keep_zones = Vec::with_capacity(tracker.zones.len());
-        for z in tracker.zones.drain(..) {
-            if z.caster_id == caster_id && z.is_channel {
-                if let Some(m) = packets::zone_destroy(z.id) {
-                    batch.push(m);
-                }
-            } else {
-                keep_zones.push(z);
+    let mut keep_zones = Vec::with_capacity(state.zones.len());
+    for z in state.zones.drain(..) {
+        if z.caster_id == caster_id && z.is_channel {
+            if let Some(m) = packets::zone_destroy(z.id) {
+                batch.push(m);
             }
+        } else {
+            keep_zones.push(z);
         }
-        tracker.zones = keep_zones;
-    });
-    deliver_hero_batch(room, caster_id, None, &batch);
+    }
+    state.zones = keep_zones;
+
+    if !batch.is_empty() {
+        frames.impact_and_cleanup.push((
+            TargetedDelivery::VisibleTo {
+                source: caster_id,
+                target: None,
+            },
+            batch,
+        ));
+    }
 }
 
-/// Emit hit PFX, projectile detonation, CC/knockbacks, heal PFX, and death cleanup
-/// driven by simulation `Damage`, `Heal`, `Move`, and `Death` events.
-pub(crate) fn on_combat_event(room: &mut Room, event: &Event) {
-    let tick = room.world.tick;
-    match *event {
-        Event::Lifecycle(LifecycleEvent::Move { id, position }) => {
-            with_tracker(room, |tracker| {
-                if let Some(prev) = tracker.last_pos.insert(id, position) {
+fn collect_housekeeping(
+    world: &World,
+    state: &mut AbilityWireState,
+    seats: &[Seat],
+    frames: &mut AbilityTickFrames,
+) {
+    let tick = world.tick;
+    let entities = &world.entities;
+    let mut per_source_cleanup: BTreeMap<u32, Vec<Message>> = BTreeMap::new();
+
+    // 1. Legacy untracked projectiles reaching end of flight (sim-tracked projectiles ONLY
+    //    detonate via `CombatEvent::ProjectileEnded`).
+    let mut keep_untracked = Vec::with_capacity(state.untracked_projectiles.len());
+    for p in state.untracked_projectiles.drain(..) {
+        if p.end_tick <= tick {
+            let end_pos = if p.returning {
+                entities
+                    .iter_views()
+                    .find(|e| e.id == p.caster_id)
+                    .map_or(p.origin, |e| e.position())
+            } else {
+                Position {
+                    x: p.origin.x + p.dir.0 * p.range,
+                    y: p.origin.y + p.dir.1 * p.range,
+                }
+            };
+            if let Some(m) = packets::detonate_projectile(
+                p.wire_id,
+                end_pos,
+                packets::LAUNCH_Y,
+                u8::from(!p.returning),
+            ) {
+                per_source_cleanup.entry(p.caster_id).or_default().push(m);
+            }
+        } else {
+            keep_untracked.push(p);
+        }
+    }
+    state.untracked_projectiles = keep_untracked;
+
+    // 2. Ring-arena zone teardowns (`0x0423`).
+    let mut keep_zones = Vec::with_capacity(state.zones.len());
+    for z in state.zones.drain(..) {
+        if z.end_tick <= tick {
+            if let Some(m) = packets::zone_destroy(z.id) {
+                per_source_cleanup.entry(z.caster_id).or_default().push(m);
+            }
+        } else {
+            keep_zones.push(z);
+        }
+    }
+    state.zones = keep_zones;
+
+    // 3. Combat child entity buff expiry (`0x0446`).
+    let mut keep_children = Vec::with_capacity(state.active_children.len());
+    for c in state.active_children.drain(..) {
+        if c.expires_tick <= tick {
+            let batch = per_source_cleanup.entry(c.caster_id).or_default();
+            for inst in c.buff_instances {
+                if let Some(m) = packets::end_buff(c.actor_id, inst, true) {
+                    batch.push(m);
+                }
+            }
+        } else {
+            keep_children.push(c);
+        }
+    }
+    state.active_children = keep_children;
+
+    // 4. Legacy timed buffs & temporary stat reversions.
+    let mut keep_legacy_buffs = Vec::with_capacity(state.legacy_buffs.len());
+    for b in state.legacy_buffs.drain(..) {
+        if b.expires_tick <= tick {
+            let batch = per_source_cleanup.entry(b.target_id).or_default();
+            if let Some(instance) = b.instance
+                && let Some(m) = packets::end_buff(b.target_wire, instance, true)
+            {
+                batch.push(m);
+            }
+            if let Some((actor, stat, delta)) = b.stat_undo {
+                batch.push(packets::attribute_delta(actor, actor, stat, delta));
+            }
+        } else {
+            keep_legacy_buffs.push(b);
+        }
+    }
+    state.legacy_buffs = keep_legacy_buffs;
+
+    // 5. Rona whirlwind channel/fortification sync.
+    collect_rona_whirlwinds(world, state, &mut per_source_cleanup);
+
+    // 6. Recast window expirations.
+    let mut keep_recasts = Vec::with_capacity(state.recasts.len());
+    for rec in state.recasts.drain(..) {
+        if rec.expires_tick <= tick {
+            let batch = per_source_cleanup.entry(rec.caster_id).or_default();
+            batch.push(packets::clear_override(
+                rec.caster_wire,
+                u32::from(rec.primary_selector),
+            ));
+            if rec.cd_on_recast {
+                batch.push(packets::modify_cooldown(
+                    rec.caster_wire,
+                    fnv1a_32(rec.ability_id),
+                    rec.cd_seconds,
+                    CooldownMode::Set,
+                ));
+            }
+        } else {
+            keep_recasts.push(rec);
+        }
+    }
+    state.recasts = keep_recasts;
+
+    // 7. Malene dual-form overrides & charge regen deltas.
+    for e in entities.iter_views() {
+        if e.kind != Kind::Hero {
+            continue;
+        }
+        let actor_wire = u32::from(wire_id(e.id));
+        if e.type_id == EntityTemplate::Malene.as_raw() {
+            let form = world.kit_form(e.id);
+            let batch = per_source_cleanup.entry(e.id).or_default();
+            sync_dual_form_override(batch, state, e.id, actor_wire, e.type_id, form);
+        }
+        if let Some(profile) = hero_wire_profile(e.type_id) {
+            for slot in ALL_SLOTS {
+                if profile.slot(data_slot(slot), 0).has_charges
+                    && let Some(sel) = catalog::primary_selector(e.type_id, slot)
+                {
+                    let slot_idx = sim_slot_idx(slot) as u8;
+                    let ammo = world.kit_ammo(e.id, slot);
+                    if let Some(&prev) = state.last_ammo.get(&(e.id, slot_idx)) {
+                        if prev != ammo {
+                            state.last_ammo.insert((e.id, slot_idx), ammo);
+                            per_source_cleanup.entry(e.id).or_default().push(
+                                packets::modify_charges(
+                                    actor_wire,
+                                    u32::from(sel),
+                                    u32::from(ammo),
+                                ),
+                            );
+                        }
+                    } else {
+                        state.last_ammo.insert((e.id, slot_idx), ammo);
+                    }
+                }
+            }
+        }
+    }
+
+    for (source, batch) in per_source_cleanup {
+        if !batch.is_empty() {
+            frames.impact_and_cleanup.push((
+                TargetedDelivery::VisibleTo {
+                    source,
+                    target: None,
+                },
+                batch,
+            ));
+        }
+    }
+
+    // 8. Legacy stealth sync (skips actors managed via authoritative `CombatEvent::BuffApplied`).
+    stealth::collect(world, state, seats, frames);
+}
+
+/// Pure, causally staged tick projector for Track 2's single-flush `FrameFlush`.
+///
+/// Consumes authoritative simulation events and returns Stage 3 (`cast_and_launch`) and
+/// Stage 4/5 (`impact_and_cleanup`) frames without calling `peer.send()` or mutating `Room`.
+pub(crate) fn collect_tick_frames(
+    world: &World,
+    state: &mut AbilityWireState,
+    seats: &[Seat],
+    views: &[View],
+    events: &[Event],
+) -> AbilityTickFrames {
+    state.maybe_reset_for_tick(world.tick);
+    let mut frames = AbilityTickFrames::default();
+    let mut sim_spawned_slots: BTreeSet<(u32, DataAbilitySlot)> = BTreeSet::new();
+    let mut cast_released_slots: BTreeSet<(u32, DataAbilitySlot)> = BTreeSet::new();
+
+    // Pre-scan which `(source, slot)` emitted authoritative `ProjectileSpawned` this tick
+    // so legacy `Cast` events never double-fire a second projectile.
+    for event in events {
+        if let Event::Combat(CombatEvent::ProjectileSpawned {
+            source,
+            slot: Some(slot),
+            ..
+        }) = *event
+        {
+            sim_spawned_slots.insert((source, data_slot(slot)));
+        }
+    }
+
+    for event in events {
+        match *event {
+            Event::Lifecycle(LifecycleEvent::Move { id, position }) => {
+                if let Some(prev) = state.last_pos.insert(id, position) {
                     let dx = position.x - prev.x;
                     let dy = position.y - prev.y;
                     let d = dx.hypot(dy);
                     if d > 1e-3 {
-                        tracker.last_dir.insert(id, (dx / d, dy / d));
+                        state.last_dir.insert(id, (dx / d, dy / d));
                     }
                 }
-            });
-        }
-        Event::Combat(CombatEvent::ProjectileEnded {
-            projectile,
-            source,
-            position,
-            target,
-            ..
-        }) => {
-            let mut batch = Vec::new();
-            with_tracker(room, |tracker| {
-                tracker.hit_windows.retain_mut(|w| {
-                    if w.projectiles.is_empty() {
-                        return true;
+            }
+            Event::Combat(CombatEvent::CastStarted {
+                source,
+                slot,
+                selector_override,
+                target,
+                ..
+            }) => {
+                if let Some(actor) = world.entities.iter_views().find(|e| e.id == source) {
+                    let actor_wire = u32::from(wire_id(source));
+                    let msg = if selector_override.is_none() {
+                        seats
+                            .iter()
+                            .enumerate()
+                            .find(|(i, _)| world.entities.get(*i).is_some_and(|e| e.id == source))
+                            .and_then(|(_, seat)| {
+                                seat.native_abilities
+                                    .catalog_cast
+                                    .as_ref()
+                                    .filter(|p| p.source == source && p.slot == slot)
+                                    .map(|p| p.reply.clone())
+                            })
+                            .or_else(|| {
+                                catalog::cast_message_with_selector(
+                                    actor_wire,
+                                    actor.type_id,
+                                    slot,
+                                    None,
+                                    target,
+                                )
+                            })
+                    } else {
+                        catalog::cast_message_with_selector(
+                            actor_wire,
+                            actor.type_id,
+                            slot,
+                            selector_override,
+                            target,
+                        )
+                    };
+                    if let Some(msg) = msg {
+                        let target_id = match target {
+                            CastTarget::Entity(id) => Some(id),
+                            CastTarget::Point(_) | CastTarget::SelfCast => None,
+                        };
+                        state
+                            .cast_started
+                            .insert((source, data_slot(slot)), world.tick);
+                        frames.cast_and_launch.push((
+                            TargetedDelivery::VisibleTo {
+                                source,
+                                target: target_id,
+                            },
+                            vec![msg],
+                        ));
                     }
-                    w.projectiles.retain(|id| *id != projectile);
-                    !w.projectiles.is_empty()
-                });
-                if let Some(index) = tracker
-                    .projectiles
-                    .iter()
-                    .position(|p| p.simulation == Some(projectile))
-                {
-                    let p = tracker.projectiles.remove(index);
-                    if !p.detonated
-                        && let Some(m) = packets::detonate_projectile(
-                            p.id,
-                            position.unwrap_or(p.origin),
-                            packets::LAUNCH_Y,
-                            u8::from(!p.returning),
+                }
+            }
+            Event::Combat(CombatEvent::ProjectileSpawned {
+                projectile,
+                source,
+                slot: Some(slot),
+                kind,
+            }) => {
+                let Some(actor) = world.entities.iter_views().find(|e| e.id == source) else {
+                    continue;
+                };
+                let Some(profile) = hero_wire_profile(actor.type_id) else {
+                    continue;
+                };
+                let Some(operand) = profile.slot_projectile_def_idx(data_slot(slot)) else {
+                    continue;
+                };
+                let form = world.kit_form(source);
+                let slot_spec = profile.slot(data_slot(slot), form);
+                let primary_muzzle = slot_spec.muzzle_hash();
+                let profile_word = if operand == BARON_A_PROJ_DEF {
+                    state.next_baron_muzzle(source, primary_muzzle)
+                } else {
+                    primary_muzzle
+                };
+                let proj_id = state.alloc_projectile();
+                let (origin, payload) = match kind {
+                    ProjectileLaunchKind::Tracked { target } => (
+                        actor.position(),
+                        PendingProjectilePayload::Tracked {
+                            target_id: if operand == GLAIVE_A_PROJ_DEF {
+                                Some(source)
+                            } else {
+                                Some(target)
+                            },
+                            speed: slot_spec.projectile.map_or(20.0, |p| p.speed),
+                        },
+                    ),
+                    ProjectileLaunchKind::Point {
+                        destination,
+                        radius,
+                    } => (
+                        actor.position(),
+                        PendingProjectilePayload::Point {
+                            destination,
+                            param: wire_point_param(operand, radius),
+                        },
+                    ),
+                    ProjectileLaunchKind::Directed {
+                        origin,
+                        direction,
+                        speed,
+                        ..
+                    } => (
+                        origin,
+                        PendingProjectilePayload::Directed {
+                            origin,
+                            direction,
+                            speed_override: wire_speed_override_for_directed(operand, speed),
+                        },
+                    ),
+                };
+                let returning = matches!(
+                    slot_spec.projectile.map(|p| p.kind),
+                    Some(ProjectileKind::Directed {
+                        returning: true,
+                        ..
+                    })
+                );
+                state.active_projectiles.insert(
+                    projectile,
+                    ActiveWireProjectile {
+                        wire_id: proj_id,
+                        origin,
+                        returning,
+                        detonated: false,
+                    },
+                );
+                emit_projected_projectile(
+                    &mut frames,
+                    views,
+                    seats,
+                    world,
+                    PendingProjectileFire {
+                        source,
+                        proj_id,
+                        profile_word,
+                        operand,
+                        payload,
+                    },
+                );
+            }
+            Event::Combat(CombatEvent::CastReleased {
+                source,
+                slot,
+                target,
+            }) => {
+                let dslot = data_slot(slot);
+                if cast_released_slots.insert((source, dslot)) {
+                    let emit_play = state.cast_started.remove(&(source, dslot)).is_none();
+                    collect_cast_release_followup(
+                        world,
+                        state,
+                        seats,
+                        views,
+                        source,
+                        slot,
+                        target,
+                        None,
+                        &[],
+                        sim_spawned_slots.contains(&(source, dslot)),
+                        emit_play,
+                        &mut frames,
+                    );
+                }
+            }
+            Event::Combat(CombatEvent::Cast {
+                source,
+                slot,
+                target,
+                ref projectiles,
+            }) => {
+                let dslot = data_slot(slot);
+                if cast_released_slots.insert((source, dslot)) {
+                    let emit_play = state.cast_started.remove(&(source, dslot)).is_none();
+                    collect_cast_release_followup(
+                        world,
+                        state,
+                        seats,
+                        views,
+                        source,
+                        slot,
+                        target,
+                        None,
+                        projectiles,
+                        sim_spawned_slots.contains(&(source, dslot)),
+                        emit_play,
+                        &mut frames,
+                    );
+                }
+            }
+            Event::Combat(CombatEvent::CastCancelled { source, slot }) => {
+                state.cast_started.remove(&(source, data_slot(slot)));
+                if let Some(actor) = world.entities.iter_views().find(|e| e.id == source) {
+                    let actor_wire = u32::from(wire_id(source));
+                    let selector = catalog::primary_selector(actor.type_id, slot)
+                        .unwrap_or(sim_slot_idx(slot) as u8);
+                    frames.impact_and_cleanup.push((
+                        TargetedDelivery::VisibleTo {
+                            source,
+                            target: None,
+                        },
+                        vec![packets::cancel_ability(actor_wire, selector, false)],
+                    ));
+                }
+                collect_cancel_cleanup(world, state, source, &mut frames);
+            }
+            // `CombatEvent::ForcedMove` is encoded exclusively by Track 2 `phase2_movement`
+            // (which also suppresses same-tick `0x042E`) to prevent duplicate `0x0403`/`0x0409`/`0x0402`.
+            Event::Combat(CombatEvent::BuffApplied { buff }) => {
+                let def = if buff.kind == SimBuffKind::Stealth {
+                    world
+                        .entities
+                        .iter()
+                        .position(|e| e.id == buff.target)
+                        .and_then(|idx| world.active_stealth(idx))
+                        .map_or(BuffDefinition::Stealth, |stealth| {
+                            match stealth.source.kind {
+                                StealthKind::TakaSmokeBomb => {
+                                    BuffDefinition::TakaSmokeBombInvisibility
+                                }
+                                StealthKind::KestrelCamouflage => BuffDefinition::KestrelStealth,
+                                StealthKind::FlickerBrush => BuffDefinition::FlickerBrushStealth,
+                                StealthKind::FlickerUltimate => BuffDefinition::FlickerCStealth,
+                            }
+                        })
+                } else {
+                    let Some(def) = sim_buff_to_wire(buff.kind) else {
+                        continue;
+                    };
+                    def
+                };
+                let target_wire = u32::from(wire_id(buff.target));
+                let source_wire = u32::from(wire_id(buff.source));
+                let wire_instance = if buff.instance != 0 {
+                    buff.instance
+                } else {
+                    state.alloc_buff()
+                };
+                let mut batch = Vec::new();
+                if let Some(m) = packets::apply_buff(
+                    target_wire,
+                    source_wire,
+                    wire_instance,
+                    def,
+                    buff.remaining_seconds,
+                ) {
+                    batch.push(m);
+                    if buff.stacks > 1
+                        && let Some(stack_msg) =
+                            packets::update_buff_stack(target_wire, wire_instance, buff.stacks)
+                    {
+                        batch.push(stack_msg);
+                    }
+                    state.sim_buffs.insert(
+                        (buff.target, buff.instance),
+                        ActiveSimBuffWire {
+                            target_wire,
+                            wire_instance,
+                            definition: def,
+                        },
+                    );
+                }
+                if !batch.is_empty() {
+                    frames.cast_and_launch.push((
+                        TargetedDelivery::VisibleTo {
+                            source: buff.target,
+                            target: (buff.source != buff.target).then_some(buff.source),
+                        },
+                        batch,
+                    ));
+                }
+            }
+            Event::Combat(CombatEvent::BuffUpdated {
+                target,
+                instance,
+                remaining_seconds,
+                stacks,
+            }) => {
+                if let Some(active) = state.sim_buffs.get(&(target, instance)) {
+                    let mut batch = Vec::new();
+                    if let Some(secs) = remaining_seconds
+                        && let Some(m) = packets::update_buff_duration(
+                            active.target_wire,
+                            active.wire_instance,
+                            secs,
                         )
                     {
                         batch.push(m);
                     }
-                }
-            });
-            deliver_hero_batch(room, source, target, &batch);
-        }
-        Event::Combat(CombatEvent::Damage {
-            source,
-            target,
-            effect,
-            projectile,
-            ..
-        }) => {
-            let achilles = effect == ImpactEffect::RingoAchillesShot;
-            // The ordinary 89 projectile from the same caster must not
-            // detonate an in-flight Achilles 93 or apply its slow.
-            let matches_impact = |bound: Option<u32>| match bound {
-                Some(aim) => achilles && aim == target,
-                None => !achilles,
-            };
-            let Some(src_ent) = room.world.entities.iter_views().find(|e| e.id == source) else {
-                return;
-            };
-            let Some(tgt_ent) = room.world.entities.iter_views().find(|e| e.id == target) else {
-                return;
-            };
-            if src_ent.team == tgt_ent.team {
-                return;
-            }
-            let target_wire = u32::from(wire_id(target));
-            let source_pos = src_ent.position();
-            let target_pos = tgt_ent.position();
-            let target_alive = tgt_ent.hp() > 0.;
-            let mut batch = Vec::new();
-            with_tracker(room, |tracker| {
-                for proj in &mut tracker.projectiles {
-                    if proj.caster_id == source
-                        && proj.simulation == projectile
-                        && matches_impact(proj.achilles_target)
-                        && !proj.detonated
-                        && !proj.hit_actors.contains(&target)
+                    if let Some(count) = stacks
+                        && let Some(m) = packets::update_buff_stack(
+                            active.target_wire,
+                            active.wire_instance,
+                            count,
+                        )
                     {
-                        proj.hit_actors.insert(target);
-                        batch.push(packets::play_pfx(
-                            proj.hit_pfx_key,
-                            proj.caster_wire,
-                            target_pos,
-                            packets::LAUNCH_Y,
-                            proj.heading_rad,
+                        batch.push(m);
+                    }
+                    if !batch.is_empty() {
+                        frames.impact_and_cleanup.push((
+                            TargetedDelivery::VisibleTo {
+                                source: target,
+                                target: None,
+                            },
+                            batch,
                         ));
-                        if proj.simulation.is_none() && !proj.piercing {
-                            proj.detonated = true;
-                            if let Some(m) = packets::detonate_projectile(
-                                proj.id,
-                                target_pos,
-                                packets::LAUNCH_Y,
-                                1,
-                            ) {
-                                batch.push(m);
-                            }
-                        }
-                        break;
                     }
                 }
-                let mut windows = std::mem::take(&mut tracker.hit_windows);
-                let impact_heading = heading_between(source_pos, target_pos, (1.0, 0.0));
-                for win in &mut windows {
-                    if win.caster_id == source
-                        && projectile.map_or(win.projectiles.is_empty(), |id| {
-                            win.projectiles.contains(&id)
-                        })
-                        && matches_impact(win.achilles_target)
-                        && (!win.projectiles.is_empty() || win.expires_tick >= tick)
-                        && !win.hit_targets.contains(&target)
-                    {
-                        win.hit_targets.insert(target);
-                        let hit_ctx = HitContext {
-                            caster_wire: win.caster_wire,
-                            caster_pos: source_pos,
-                            victim_id: target,
-                            victim_wire: target_wire,
-                            victim_pos: target_pos,
-                            hit_pfx_key: win.hit_pfx_key,
-                            heal_pfx_key: win.heal_pfx_key,
-                            heading_rad: impact_heading,
-                            tick,
-                        };
-                        if !achilles || target_alive {
-                            apply_hit_effects(&mut batch, tracker, &hit_ctx, win.hit, achilles);
-                        }
-                        break;
-                    }
-                }
-                tracker.hit_windows = windows;
-            });
-            deliver_hero_batch(room, source, Some(target), &batch);
-        }
-        Event::Combat(CombatEvent::Heal {
-            source,
-            target,
-            amount,
-            ..
-        }) => {
-            if amount < 1.0 {
-                return;
             }
-            let Some(tgt_ent) = room.world.entities.iter_views().find(|e| e.id == target) else {
-                return;
-            };
-            let heading_rad = room
-                .world
-                .entities
-                .iter_views()
-                .find(|e| e.id == source)
-                .map_or(0.0, |src| {
-                    heading_between(src.position(), tgt_ent.position(), (1.0, 0.0))
-                });
-            let src_wire = u32::from(wire_id(source));
-            let heal_pfx = archetype_pfx(PfxArchetype::HealPulse).hash;
-            let m = packets::play_pfx(
-                heal_pfx,
-                src_wire,
-                tgt_ent.position(),
-                packets::LAUNCH_Y,
-                heading_rad,
-            );
-            deliver_hero_batch(room, source, Some(target), &[m]);
-        }
-        Event::Lifecycle(LifecycleEvent::Death { id, .. }) => {
-            let mut batch = Vec::new();
-            with_tracker(room, |tracker| {
-                let mut keep_buffs = Vec::with_capacity(tracker.buffs.len());
-                for b in tracker.buffs.drain(..) {
+            Event::Combat(CombatEvent::BuffRemoved {
+                target,
+                instance,
+                timed_out,
+            }) => {
+                if let Some(active) = state.sim_buffs.remove(&(target, instance))
+                    && let Some(m) =
+                        packets::end_buff(active.target_wire, active.wire_instance, timed_out)
+                {
+                    frames.impact_and_cleanup.push((
+                        TargetedDelivery::VisibleTo {
+                            source: target,
+                            target: None,
+                        },
+                        vec![m],
+                    ));
+                }
+            }
+            Event::Combat(CombatEvent::ProjectileEnded {
+                projectile,
+                source,
+                target,
+                position,
+                reason,
+            }) => {
+                if let Some(mut active) = state.active_projectiles.remove(&projectile)
+                    && !active.detonated
+                    && reason != ProjectileEnd::CancelledBeforeLaunch
+                {
+                    active.detonated = true;
+                    if let Some(m) = packets::detonate_projectile(
+                        active.wire_id,
+                        position.unwrap_or(active.origin),
+                        packets::LAUNCH_Y,
+                        u8::from(!active.returning),
+                    ) {
+                        frames
+                            .impact_and_cleanup
+                            .push((TargetedDelivery::VisibleTo { source, target }, vec![m]));
+                    }
+                }
+            }
+            Event::Lifecycle(LifecycleEvent::Death { id, .. }) => {
+                let mut batch = Vec::new();
+                let mut keep_buffs = Vec::with_capacity(state.legacy_buffs.len());
+                for b in state.legacy_buffs.drain(..) {
                     if b.target_id == id {
                         if let Some(instance) = b.instance
                             && let Some(m) = packets::end_buff(b.target_wire, instance, false)
@@ -1715,10 +1976,10 @@ pub(crate) fn on_combat_event(room: &mut Room, event: &Event) {
                         keep_buffs.push(b);
                     }
                 }
-                tracker.buffs = keep_buffs;
+                state.legacy_buffs = keep_buffs;
 
-                let mut keep_zones = Vec::with_capacity(tracker.zones.len());
-                for z in tracker.zones.drain(..) {
+                let mut keep_zones = Vec::with_capacity(state.zones.len());
+                for z in state.zones.drain(..) {
                     if z.caster_id == id && z.is_channel {
                         if let Some(m) = packets::zone_destroy(z.id) {
                             batch.push(m);
@@ -1727,10 +1988,10 @@ pub(crate) fn on_combat_event(room: &mut Room, event: &Event) {
                         keep_zones.push(z);
                     }
                 }
-                tracker.zones = keep_zones;
+                state.zones = keep_zones;
 
-                let mut keep_recasts = Vec::with_capacity(tracker.recasts.len());
-                for r in tracker.recasts.drain(..) {
+                let mut keep_recasts = Vec::with_capacity(state.recasts.len());
+                for r in state.recasts.drain(..) {
                     if r.caster_id == id {
                         batch.push(packets::clear_override(
                             r.caster_wire,
@@ -1740,142 +2001,256 @@ pub(crate) fn on_combat_event(room: &mut Room, event: &Event) {
                         keep_recasts.push(r);
                     }
                 }
-                tracker.recasts = keep_recasts;
-            });
-            deliver_hero_batch(room, id, None, &batch);
+                state.recasts = keep_recasts;
+                state.cast_started.retain(|(caster, _), _| *caster != id);
+
+                if !batch.is_empty() {
+                    frames.impact_and_cleanup.push((
+                        TargetedDelivery::VisibleTo {
+                            source: id,
+                            target: None,
+                        },
+                        batch,
+                    ));
+                }
+            }
+            // Authoritative projector intentionally ignores `CombatEvent::Damage` and `CombatEvent::Heal`:
+            // zero speculative hit windows, zero fake CC/knockback/bounce, zero `0x4FD88F29` heal spam.
+            _ => {}
         }
-        _ => {}
     }
+
+    collect_housekeeping(world, state, seats, &mut frames);
+    frames
 }
 
-fn sync_rona_whirlwind(
-    tracker: &mut HeroWireTracker,
-    batch: &mut Vec<Message>,
-    id: u32,
-    state: Option<(u32, Option<f32>)>,
-) {
-    let wire = u32::from(wire_id(id));
-    let Some((stacks, tail)) = state else {
-        if let Some(previous) = tracker.rona_whirlwinds.remove(&id)
-            && previous.channeling
-        {
-            batch.extend(packets::end_buff(wire, previous.whirlwind, false));
-            batch.extend(packets::end_buff(wire, previous.fortification, false));
-        }
+// ---------------------------------------------------------------------------
+// Legacy Room-mutating bridge helpers (kept compiling until Track 2 switches
+// `Room::tick_inner` over to `collect_tick_frames` + single-flush `FrameFlush`)
+// ---------------------------------------------------------------------------
+
+fn deliver_targeted(room: &mut Room, delivery: TargetedDelivery, batch: &[Message]) {
+    if batch.is_empty() {
         return;
-    };
-    if !tracker.rona_whirlwinds.contains_key(&id) {
-        let whirlwind = tracker.alloc_buff();
-        let fortification = tracker.alloc_buff();
-        if tail.is_none() {
-            batch.extend(packets::apply_buff(
-                wire,
-                wire,
-                whirlwind,
-                BuffDefinition::RonaWhirlwind,
-                -1.0,
-            ));
+    }
+    match delivery {
+        TargetedDelivery::PrivateSeat(seat_idx) => {
+            if let Some(seat) = room.seats.get(seat_idx)
+                && (seat.world_actor_written || seat.peers[1].is_some())
+                && let Some(peer) = seat.gameplay_peer()
+            {
+                peer.send(Delivery::Private(batch.to_vec()));
+            }
         }
-        batch.extend(packets::apply_buff(
-            wire,
-            wire,
-            fortification,
-            BuffDefinition::RonaWhirlwindFortification,
-            tail.unwrap_or(-1.0),
-        ));
-        tracker.rona_whirlwinds.insert(
-            id,
-            RonaWhirlwindWire {
-                whirlwind,
-                fortification,
-                stacks: 1,
-                channeling: tail.is_none(),
-            },
-        );
-    }
-    let previous = tracker.rona_whirlwinds.get_mut(&id).unwrap();
-    if stacks != previous.stacks {
-        previous.stacks = stacks;
-        batch.extend(
-            BuffStack {
-                target: wire,
-                instance: previous.fortification,
-                count: stacks,
-                suffix: &[],
+        TargetedDelivery::AllDeclared { actor: _ } => {
+            let team_batch = TeamBatch::new(batch.to_vec());
+            for seat in &room.seats {
+                if (seat.world_actor_written || seat.peers[1].is_some())
+                    && let Some(peer) = seat.gameplay_peer()
+                {
+                    peer.send(Delivery::Team(team_batch.clone()));
+                }
             }
-            .to_message()
-            .ok(),
-        );
-    }
-    if previous.channeling
-        && let Some(secs) = tail
-    {
-        previous.channeling = false;
-        batch.extend(packets::end_buff(wire, previous.whirlwind, false));
-        batch.extend(
-            BuffMutation {
-                target: wire,
-                instance: previous.fortification,
-                change: BuffChange::Duration(secs),
-                padding: &[],
+            room.publish_observers(batch);
+        }
+        TargetedDelivery::VisibleTo { source, target } => {
+            deliver_hero_batch(room, source, target, batch);
+        }
+        TargetedDelivery::Observers { source, target } => {
+            if let Some(target_id) = target {
+                room.publish_observer_actors(&[source, target_id], batch);
+            } else {
+                room.publish_observer_actor(source, batch);
             }
-            .to_message()
-            .ok(),
-        );
+        }
     }
 }
 
-fn collect_rona_whirlwinds(
-    world: &halcyon_sim::World,
-    tracker: &mut HeroWireTracker,
-    batches: &mut BTreeMap<u32, Vec<Message>>,
-) {
-    for actor in world
-        .entities
-        .iter_views()
-        .filter(|actor| actor.type_id == EntityTemplate::Rona.as_raw())
+fn deliver_frames_to_room(room: &mut Room, frames: AbilityTickFrames) {
+    let observer_launches = frames.observer_launches;
+    for (delivery, batch) in frames.cast_and_launch {
+        deliver_targeted(room, delivery, &batch);
+    }
+    if !observer_launches.is_empty() {
+        room.project_observer_scenes(|view| {
+            let msgs: Vec<Message> = observer_launches
+                .iter()
+                .filter_map(|p| p.for_view(view))
+                .collect();
+            (!msgs.is_empty()).then_some(msgs)
+        });
+    }
+    for (delivery, batch) in frames.impact_and_cleanup {
+        deliver_targeted(room, delivery, &batch);
+    }
+}
+
+fn deliver_hero_batch(room: &mut Room, source: u32, target: Option<u32>, batch: &[Message]) {
+    if batch.is_empty() {
+        return;
+    }
+    let needs_zone_gate = batch.iter().any(|m| {
+        matches!(
+            m.known_opcode(),
+            Some(crate::Opcode::CreateZoneOfControl | crate::Opcode::CreateRectZoneOfControl)
+        )
+    });
+    let caster_idx = room.world.entities.iter().position(|e| e.id == source);
+    let mut hidden_teardowns = None;
+    let mut send_hidden_teardowns = |seat: &Seat| {
+        if let Some(peer) = seat.gameplay_peer() {
+            let teardowns = hidden_teardowns.get_or_insert_with(|| {
+                batch
+                    .iter()
+                    .filter(|m| m.is(crate::Opcode::DestroyZoneOfControl))
+                    .cloned()
+                    .collect::<Vec<_>>()
+            });
+            if !teardowns.is_empty() {
+                peer.send(Delivery::Private(teardowns.clone()));
+            }
+        }
+    };
+    let filter_for_view = |view: Option<&View>| -> Vec<Message> {
+        if !needs_zone_gate {
+            return batch.to_vec();
+        }
+        let knows_source = view.is_some_and(|v| v.knows(source));
+        batch
+            .iter()
+            .filter(|m| {
+                knows_source
+                    || !matches!(
+                        m.known_opcode(),
+                        Some(
+                            crate::Opcode::CreateZoneOfControl
+                                | crate::Opcode::CreateRectZoneOfControl
+                        )
+                    )
+            })
+            .cloned()
+            .collect()
+    };
+
+    if let Some(idx) = caster_idx
+        && let Some(seat) = room.seats.get(idx)
+        && (seat.world_actor_written || seat.peers[1].is_some())
+        && let Some(peer) = seat.gameplay_peer()
     {
-        let state = world.rona_whirlwind_buffs(actor.id);
-        if state.is_some() || tracker.rona_whirlwinds.contains_key(&actor.id) {
-            sync_rona_whirlwind(
-                tracker,
-                batches.entry(actor.id).or_default(),
-                actor.id,
-                state,
-            );
+        let msgs = filter_for_view(room.scene_views.get(idx));
+        if !msgs.is_empty() {
+            peer.send(Delivery::Private(msgs));
         }
     }
+    for (seat_idx, (seat, actor)) in room.seats.iter().zip(&room.world.entities).enumerate() {
+        if actor.id == source || !(seat.world_actor_written || seat.peers[1].is_some()) {
+            continue;
+        }
+        let visible = &room.visible[usize::from(actor.team)];
+        if !visible.contains(&source) || !target.is_none_or(|id| visible.contains(&id)) {
+            send_hidden_teardowns(seat);
+            continue;
+        }
+        if let Some(peer) = seat.gameplay_peer() {
+            let msgs = filter_for_view(room.scene_views.get(seat_idx));
+            if !msgs.is_empty() {
+                peer.send(Delivery::Private(msgs));
+            }
+        }
+    }
+    if needs_zone_gate {
+        room.project_observer_scenes(|view| {
+            let msgs = filter_for_view(Some(view));
+            (!msgs.is_empty()).then_some(msgs)
+        });
+    } else {
+        room.publish_observers(batch);
+    }
+}
+
+/// Legacy bridge: returns `true` if `CastStarted` already emitted `0x0415`/`0x0416` for `(source, slot)`.
+pub(crate) fn take_cast_started(room: &mut Room, source: u32, slot: AbilitySlot) -> bool {
+    room.ability_wire.take_cast_started(source, slot)
+}
+
+/// Legacy bridge: emit HeroKit follow-up frames on cast release through `room.ability_wire`.
+pub(super) fn on_cast(
+    room: &mut Room,
+    _idx: usize,
+    source: u32,
+    slot: AbilitySlot,
+    target: CastTarget,
+    role: Option<CatalogSlotRole>,
+    projectiles: &[halcyon_sim::CastProjectile],
+) {
+    let mut state = std::mem::take(&mut room.ability_wire);
+    state.maybe_reset_for_tick(room.world.tick);
+    let mut frames = AbilityTickFrames::default();
+    collect_cast_release_followup(
+        &room.world,
+        &mut state,
+        &room.seats,
+        &room.scene_views,
+        source,
+        slot,
+        target,
+        role,
+        projectiles,
+        false,
+        false,
+        &mut frames,
+    );
+    room.ability_wire = state;
+    deliver_frames_to_room(room, frames);
+}
+
+/// Legacy bridge: handle explicit player cast/channel cancellation (`0x0414`).
+pub(crate) fn on_cancel(room: &mut Room, caster_id: u32) {
+    let _ = room.world.cancel_rona_whirlwind(caster_id);
+    let mut state = std::mem::take(&mut room.ability_wire);
+    state.maybe_reset_for_tick(room.world.tick);
+    let mut frames = AbilityTickFrames::default();
+    collect_cancel_cleanup(&room.world, &mut state, caster_id, &mut frames);
+    room.ability_wire = state;
+    deliver_frames_to_room(room, frames);
+}
+
+/// Legacy bridge: handle authoritative combat/lifecycle events via the pure projector.
+pub(crate) fn on_combat_event(room: &mut Room, event: &Event) {
+    let mut state = std::mem::take(&mut room.ability_wire);
+    let frames = collect_tick_frames(
+        &room.world,
+        &mut state,
+        &room.seats,
+        &room.scene_views,
+        std::slice::from_ref(event),
+    );
+    room.ability_wire = state;
+    deliver_frames_to_room(room, frames);
 }
 
 /// Casual ARAL uses its own ability publisher. Only Red Mist uses this tracker there.
 pub(super) fn publish_rona_whirlwinds(room: &mut Room) {
-    let Some(seat) = room.seats.first_mut() else {
-        return;
-    };
     let mut batches = BTreeMap::new();
-    let tracker = &mut seat.native_abilities.kit_wire;
-    tracker.maybe_reset_for_tick(room.world.tick);
-    collect_rona_whirlwinds(&room.world, tracker, &mut batches);
+    let state = &mut room.ability_wire;
+    state.maybe_reset_for_tick(room.world.tick);
+    collect_rona_whirlwinds(&room.world, state, &mut batches);
     for (source, batch) in batches {
         deliver_hero_batch(room, source, None, &batch);
     }
 }
 
-/// Restore a visible Rona's active Red Mist buffs for a fresh viewer snapshot.
-///
-/// Mirrors `sync_rona_whirlwind`'s live emission using the tracker's stable instances so a
-/// reconnecting seat re-declares the hero first and then re-applies the channeling whirlwind,
-/// the fortification tail with its remaining time, and the current stack count. Expired or
-/// cancelled channels restore nothing, and hidden Rona heroes never reach this call.
-pub(crate) fn rona_whirlwind_opening(room: &Room, hero: u32, batch: &mut Vec<Message>) {
-    let Some((stacks, tail)) = room.world.rona_whirlwind_buffs(hero) else {
+/// Restore a visible Rona's active Red Mist buffs from a room-level [`AbilityWireState`].
+pub(crate) fn rona_whirlwind_opening_from_state(
+    world: &World,
+    state: &AbilityWireState,
+    hero: u32,
+    batch: &mut Vec<Message>,
+) {
+    let Some((stacks, tail)) = world.rona_whirlwind_buffs(hero) else {
         return;
     };
-    let Some(active) = room
-        .seats
-        .first()
-        .and_then(|seat| seat.native_abilities.kit_wire.rona_whirlwinds.get(&hero))
-    else {
+    let Some(active) = state.rona_whirlwinds.get(&hero) else {
         return;
     };
     let wire = u32::from(wire_id(hero));
@@ -1911,191 +2286,12 @@ pub(crate) fn rona_whirlwind_opening(room: &Room, hero: u32, batch: &mut Vec<Mes
     }
 }
 
-/// Expire timed projectiles/zones/blasts/buffs/recasts and synchronize form/ammo/resource deltas.
+/// Legacy bridge: expire timed zones/buffs/recasts and synchronize form/ammo/stealth.
 pub(crate) fn end_of_tick(room: &mut Room) {
-    if room.seats.is_empty() {
-        return;
-    }
-    let tick = room.world.tick;
-    let entities = &room.world.entities;
-    let forms: Vec<(u32, u8)> = entities
-        .iter_views()
-        .filter(|e| e.kind == Kind::Hero && e.type_id == 281)
-        .map(|e| (e.id, room.world.kit_form(e.id)))
-        .collect();
-
-    let mut ammo_snapshots: Vec<(u32, u8, u8, u8)> = Vec::new();
-    for e in entities.iter_views() {
-        if e.kind != Kind::Hero {
-            continue;
-        }
-        let Some(profile) = hero_wire_profile(e.type_id) else {
-            continue;
-        };
-        for slot in ALL_SLOTS {
-            if profile.slot(data_slot(slot), 0).has_charges
-                && let Some(sel) = catalog::primary_selector(e.type_id, slot)
-            {
-                ammo_snapshots.push((
-                    e.id,
-                    sim_slot_idx(slot) as u8,
-                    sel,
-                    room.world.kit_ammo(e.id, slot),
-                ));
-            }
-        }
-    }
-
-    let mut per_source_batches: BTreeMap<u32, Vec<Message>> = BTreeMap::new();
-    let tracker = &mut room.seats[0].native_abilities.kit_wire;
-    tracker.maybe_reset_for_tick(tick);
-    {
-        // 1. Projectiles reaching end of flight or return to caster.
-        let mut keep_proj = Vec::with_capacity(tracker.projectiles.len());
-        for p in tracker.projectiles.drain(..) {
-            if p.simulation.is_none() && p.end_tick <= tick {
-                if !p.detonated {
-                    let end_pos = if p.returning {
-                        entities
-                            .iter_views()
-                            .find(|e| e.id == p.caster_id)
-                            .map_or(p.origin, |e| e.position())
-                    } else {
-                        Position {
-                            x: p.origin.x + p.dir.0 * p.range,
-                            y: p.origin.y + p.dir.1 * p.range,
-                        }
-                    };
-                    if let Some(m) = packets::detonate_projectile(
-                        p.id,
-                        end_pos,
-                        packets::LAUNCH_Y,
-                        u8::from(!p.returning),
-                    ) {
-                        per_source_batches.entry(p.caster_id).or_default().push(m);
-                    }
-                }
-            } else {
-                keep_proj.push(p);
-            }
-        }
-        tracker.projectiles = keep_proj;
-
-        // 2. Ground zones / delayed blasts / ring arenas / traps expiring.
-        let mut detonated_proj_ids = Vec::new();
-        let mut keep_zones = Vec::with_capacity(tracker.zones.len());
-        for z in tracker.zones.drain(..) {
-            if z.end_tick <= tick {
-                let batch = per_source_batches.entry(z.caster_id).or_default();
-                if z.delayed_blast {
-                    batch.push(packets::play_pfx(
-                        z.impact_pfx_key,
-                        z.caster_wire,
-                        z.pos,
-                        packets::GROUND_Y,
-                        z.heading_rad,
-                    ));
-                    if let Some(proj_id) = z.linked_projectile {
-                        if let Some(m) =
-                            packets::detonate_projectile(proj_id, z.pos, packets::GROUND_Y, 1)
-                        {
-                            batch.push(m);
-                        }
-                        detonated_proj_ids.push(proj_id);
-                    }
-                }
-                if let Some(m) = packets::zone_destroy(z.id) {
-                    batch.push(m);
-                }
-            } else {
-                keep_zones.push(z);
-            }
-        }
-        tracker.zones = keep_zones;
-        for proj in &mut tracker.projectiles {
-            if detonated_proj_ids.contains(&proj.id) {
-                proj.detonated = true;
-            }
-        }
-
-        // 3. Timed buff timeouts and temporary stat reversions.
-        let mut keep_buffs = Vec::with_capacity(tracker.buffs.len());
-        for b in tracker.buffs.drain(..) {
-            if b.expires_tick <= tick {
-                let batch = per_source_batches.entry(b.target_id).or_default();
-                if let Some(instance) = b.instance
-                    && let Some(m) = packets::end_buff(b.target_wire, instance, true)
-                {
-                    batch.push(m);
-                }
-                if let Some((actor, stat, delta)) = b.stat_undo {
-                    batch.push(packets::attribute_delta(actor, actor, stat, delta));
-                }
-            } else {
-                keep_buffs.push(b);
-            }
-        }
-        tracker.buffs = keep_buffs;
-        collect_rona_whirlwinds(&room.world, tracker, &mut per_source_batches);
-
-        // 4. Recast window expirations.
-        let mut keep_recasts = Vec::with_capacity(tracker.recasts.len());
-        for rec in tracker.recasts.drain(..) {
-            if rec.expires_tick <= tick {
-                let batch = per_source_batches.entry(rec.caster_id).or_default();
-                batch.push(packets::clear_override(
-                    rec.caster_wire,
-                    u32::from(rec.primary_selector),
-                ));
-                if rec.cd_on_recast {
-                    batch.push(packets::modify_cooldown(
-                        rec.caster_wire,
-                        fnv1a_32(rec.ability_id),
-                        rec.cd_seconds,
-                        CooldownMode::Set,
-                    ));
-                }
-            } else {
-                keep_recasts.push(rec);
-            }
-        }
-        tracker.recasts = keep_recasts;
-
-        // 5. Prune expired hit windows.
-        tracker
-            .hit_windows
-            .retain(|w| !w.projectiles.is_empty() || w.expires_tick >= tick);
-
-        // 6. Malene dual-form transitions.
-        for (actor_id, form) in forms {
-            let actor_wire = u32::from(wire_id(actor_id));
-            let batch = per_source_batches.entry(actor_id).or_default();
-            sync_dual_form_override(batch, tracker, actor_id, actor_wire, 281, form);
-        }
-
-        // 7. Ability charge / ammo deltas (regen ticks, etc.).
-        for (actor_id, slot_idx, sel, ammo) in ammo_snapshots {
-            if let Some(&prev) = tracker.last_ammo.get(&(actor_id, slot_idx)) {
-                if prev != ammo {
-                    tracker.last_ammo.insert((actor_id, slot_idx), ammo);
-                    let actor_wire = u32::from(wire_id(actor_id));
-                    per_source_batches
-                        .entry(actor_id)
-                        .or_default()
-                        .push(packets::modify_charges(
-                            actor_wire,
-                            u32::from(sel),
-                            u32::from(ammo),
-                        ));
-                }
-            } else {
-                tracker.last_ammo.insert((actor_id, slot_idx), ammo);
-            }
-        }
-    }
-
-    stealth::sync(room);
-    for (source, batch) in per_source_batches {
-        deliver_hero_batch(room, source, None, &batch);
-    }
+    let mut state = std::mem::take(&mut room.ability_wire);
+    state.maybe_reset_for_tick(room.world.tick);
+    let mut frames = AbilityTickFrames::default();
+    collect_housekeeping(&room.world, &mut state, &room.seats, &mut frames);
+    room.ability_wire = state;
+    deliver_frames_to_room(room, frames);
 }

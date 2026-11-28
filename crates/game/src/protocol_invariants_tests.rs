@@ -201,6 +201,7 @@ async fn blitz_alpha_owner_turn_attack_and_cast_match_world_and_wire_timing() {
             .iter()
             .all(|msg| !msg.is(Opcode::PlayTargetAbility))
     );
+    let mut world_cast_starts = Vec::new();
     let mut world_casts = Vec::new();
     let mut wire_casts = Vec::new();
     let mut wire_dashes = Vec::new();
@@ -208,6 +209,15 @@ async fn blitz_alpha_owner_turn_attack_and_cast_match_world_and_wire_timing() {
         let target_before = room.world.entities.position(target_index);
         let events = room.tick_capturing_events();
         let tick = room.world.tick;
+        world_cast_starts.extend(events.iter().filter_map(|event| match event {
+            Event::Combat(CombatEvent::CastStarted {
+                source,
+                slot: AbilitySlot::B,
+                target,
+                ..
+            }) if *source == owner => Some((tick, *target)),
+            _ => None,
+        }));
         world_casts.extend(events.iter().filter_map(|event| match event {
             Event::Combat(CombatEvent::Cast {
                 source,
@@ -242,7 +252,12 @@ async fn blitz_alpha_owner_turn_attack_and_cast_match_world_and_wire_timing() {
             }
         }
     }
+    let cast_start_tick = cast_input_tick + 1;
     let cast_tick = cast_input_tick + 6;
+    assert_eq!(
+        world_cast_starts,
+        [(cast_start_tick, CastTarget::Entity(target))]
+    );
     let [(world_tick, world_target, endpoint, dash_target)] = world_casts.as_slice() else {
         panic!("expected one World B: {world_casts:?}");
     };
@@ -250,7 +265,8 @@ async fn blitz_alpha_owner_turn_attack_and_cast_match_world_and_wire_timing() {
         (*world_tick, *world_target),
         (cast_tick, CastTarget::Entity(target))
     );
-    assert_eq!(wire_casts, [(cast_tick, target_wire)]);
+    // 0x0415 fires on the CastStarted windup tick; 0x0403 ForcedMove fires on release.
+    assert_eq!(wire_casts, [(cast_start_tick, target_wire)]);
     assert_eq!(wire_dashes, [(cast_tick, 16.0, *endpoint)]);
     assert!(
         (dist_2d(*endpoint, *dash_target) - 1.9).abs() < 0.001,
@@ -553,8 +569,20 @@ pub(crate) fn step_and_audit(
             let actor_id = body.actor - 1499;
             if let Some(actor) = room.world.entities.iter_views().find(|e| e.id == actor_id) {
                 if actor.kind == Kind::Hero {
-                    let valid_basic =
-                        hero_basic_attack_profile_by_raw(actor.type_id).is_some_and(|p| {
+                    let gwen_boomstick_basic = actor.type_id == EntityTemplate::Gwen.as_raw()
+                        && body.selector == 0
+                        && body.target != u32::MAX
+                        && events.iter().any(|ev| {
+                            matches!(
+                                *ev,
+                                Event::HeroAbility(halcyon_sim::HeroAbilityEvent::GwenBoomstick {
+                                    source,
+                                    target,
+                                }) if source == actor_id && target == body.target - 1499
+                            )
+                        });
+                    let valid_basic = gwen_boomstick_basic
+                        || hero_basic_attack_profile_by_raw(actor.type_id).is_some_and(|p| {
                             body.selector == p.selector_for_swing(false)
                                 || body.selector == p.selector_for_swing(true)
                                 || body.selector == p.crit_selector

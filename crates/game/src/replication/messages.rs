@@ -528,8 +528,14 @@ pub(crate) fn append_inventory(out: &mut Vec<Message>, world: &World, entity: Ac
         }
         // HP, max energy, armor, shield and weapon power already include
         // equipment in the full declaration. Restore the remaining modifiers.
+        // Modern hero declarations (`aral_inventory.is_none()`) also bake the full
+        // authoritative `StatBlock[18]` move-speed layers directly into `0x03F3`,
+        // so skip additive `MoveSpeedFlat` there to avoid double-adding boots.
         for (stat, bonus) in world.item_modifiers(held.kind) {
-            if stat.restore_after_spawn() {
+            if stat.restore_after_spawn()
+                && (entity.aral_inventory.is_some()
+                    || stat != halcyon_sim::NativeItemStat::MoveSpeedFlat)
+            {
                 out.push(modifier(actor, stat, bonus));
             }
         }
@@ -581,7 +587,7 @@ pub(crate) fn modifier(actor: u32, stat: halcyon_sim::NativeItemStat, value: f32
         actor,
         source: u32::MAX,
         value,
-        index: stat as u8,
+        index: stat.wire_index(),
         layer: stat.layer(),
         set_mode: 0,
     }

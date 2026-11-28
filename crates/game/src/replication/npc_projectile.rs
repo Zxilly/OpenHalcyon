@@ -318,7 +318,12 @@ pub(crate) fn batch(shots: &[Shot], view: &View, visible: impl Fn(u32) -> bool) 
     out
 }
 
-pub(crate) fn publish(room: &mut Room, events: &[Event], parities: &[bool]) {
+pub(crate) fn collect_into_frames(
+    room: &mut Room,
+    events: &[Event],
+    parities: &[bool],
+    frames: &mut [super::SeatTickFrame],
+) {
     let mut shots = Vec::new();
     for (idx, e) in events.iter().enumerate() {
         if let Some(shot) = Shot::from_event(&room.world, e) {
@@ -359,10 +364,12 @@ pub(crate) fn publish(room: &mut Room, events: &[Event], parities: &[bool]) {
         let Some(peer) = seat.gameplay_peer() else {
             continue;
         };
+        let Some(frame) = frames.get_mut(i) else {
+            continue;
+        };
         let visible = &room.visible[usize::from(room.world.entities[i].team)];
         let view = &mut room.scene_views[i];
         let mut observed = Vec::new();
-        let mut out = Vec::new();
         for shot in &shots {
             if shot.append_messages(
                 view,
@@ -375,22 +382,32 @@ pub(crate) fn publish(room: &mut Room, events: &[Event], parities: &[bool]) {
                                 .iter()
                                 .any(|d| d.witnessed_by(id, i, peer.generation)))
                 },
-                &mut out,
+                &mut frame.phase3_cast_launch,
             ) && let Some(id) = shot.projectile
             {
                 observed.push(id);
             }
         }
-        if !out.is_empty() {
-            peer.send(Delivery::Private(out));
-            if !peer.unavailable() {
-                for id in observed {
-                    view.remember_projectile(id, peer.generation);
-                }
+        if !peer.unavailable() {
+            for id in observed {
+                view.remember_projectile(id, peer.generation);
             }
         }
     }
     room.publish_observer_projectiles(&shots);
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn publish(room: &mut Room, events: &[Event], parities: &[bool]) {
+    let mut frames = vec![super::SeatTickFrame::default(); room.seats.len()];
+    collect_into_frames(room, events, parities, &mut frames);
+    for (seat, frame) in room.seats.iter().zip(frames) {
+        if !frame.phase3_cast_launch.is_empty()
+            && let Some(peer) = seat.gameplay_peer()
+        {
+            peer.send(Delivery::Private(frame.phase3_cast_launch));
+        }
+    }
 }
 
 pub(crate) fn recordable(m: &Message) -> bool {

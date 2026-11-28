@@ -11,7 +11,8 @@ pub(super) const FIRST_DYNAMIC_SLOT: u8 = 52;
 pub(super) const ACTOR_SLOT_LIMIT: u8 = 200;
 
 pub(super) const BUFF_INVULNERABLE: u16 = 27;
-pub(super) const BUFF_GLOBALLY_VISIBLE: u16 = 66;
+pub(super) const BUFF_GLOBALLY_VISIBLE: u16 =
+    halcyon_protocol::BuffDefinition::GloballyVisible.as_raw();
 pub(super) const BUFF_SHOP_GRANT_JUNGLE: u16 = 175;
 pub(super) const BUFF_SHOP_GRANT_BASE_3V3: u16 = 176;
 pub(super) const PERMANENT_DURATION_BITS: u16 = 0xbc00;

@@ -872,7 +872,9 @@ mod tests {
         assert!(sanitize(&mut m));
         m.body[5] = 0;
         assert!(sanitize(&mut m));
-        for (offset, byte) in [(0, 1), (16, 0), (17, 1)] {
+        let mut enter_aoi = Message::actor_relocation(1503, [79.66, 0.0, -0.91], 0);
+        assert!(sanitize(&mut enter_aoi));
+        for (offset, byte) in [(0, 1), (16, 2), (17, 1)] {
             let mut altered = m.clone();
             altered.body[offset] = byte;
             assert!(!sanitize(&mut altered));
@@ -936,8 +938,24 @@ mod tests {
             Message::known(crate::Opcode::SetRecommendedBuildPath, [0, 0, 5, 220, 254]),
             crate::abilities::modify_basic_attack_target_message(Some(2)),
             crate::abilities::modify_basic_attack_target_message(None),
-            crate::replication::attack_reveal_buff_message(1, 100_000).unwrap(),
-            crate::replication::attack_reveal_buff_message(500, 100_001).unwrap(),
+            crate::replication::attack_reveal_buff_message(
+                1,
+                100_000,
+                halcyon_protocol::BuffDefinition::Revealed,
+            )
+            .unwrap(),
+            crate::replication::attack_reveal_buff_message(
+                1,
+                100_002,
+                halcyon_protocol::BuffDefinition::GloballyVisible,
+            )
+            .unwrap(),
+            crate::replication::attack_reveal_buff_message(
+                500,
+                100_001,
+                halcyon_protocol::BuffDefinition::Revealed,
+            )
+            .unwrap(),
         ] {
             assert!(sanitize(&mut m));
             m.body.push(42);

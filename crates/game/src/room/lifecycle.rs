@@ -302,7 +302,12 @@ impl Room {
             messages::append_hero_snapshot(&mut out, &self.world, e);
             if e.kind == halcyon_sim::Kind::Hero {
                 scene::spawn_stage::opening(&self.world, e.id, &mut out);
-                crate::abilities::hero_wire::rona_whirlwind_opening(self, e.id, &mut out);
+                crate::abilities::hero_wire::rona_whirlwind_opening_from_state(
+                    &self.world,
+                    &self.ability_wire,
+                    e.id,
+                    &mut out,
+                );
             }
             if let Some(viewer_team) = team
                 && replication::uses_visibility_toggle(viewer_team, &e)
@@ -596,8 +601,18 @@ impl Room {
         self.world.finish_blitz_surrender();
         let ended = self.world.finish_projectiles();
         self.trace_projectiles(&ended);
-        for event in &ended {
-            crate::abilities::hero_wire::on_combat_event(self, event);
+        if !ended.is_empty() {
+            let mut end_frames =
+                vec![crate::replication::SeatTickFrame::default(); self.seats.len()];
+            let ability_frames = crate::abilities::collect_tick_frames(
+                &self.world,
+                &mut self.ability_wire,
+                &self.seats,
+                &self.scene_views,
+                &ended,
+            );
+            self.route_ability_tick_frames(ability_frames, &mut end_frames);
+            self.flush_seat_frames(end_frames);
         }
         let result = match self.surrender.iter().position(surrender::Ballot::passed) {
             Some(loser) => Message::aral_surrender_result(2 - loser as u8).ok(),

@@ -101,6 +101,12 @@ pub(crate) fn append_pursuit_stop(
     };
     view.movement.remove(source);
     let position = world.entities.position(index);
+    if !view
+        .mirror
+        .try_emit_tracked_stop(source, position, world.tick)
+    {
+        return;
+    }
     out.push(stop(source, position));
     out.push(face(source, target, position));
     out.push(Message::position(
@@ -116,7 +122,6 @@ pub(crate) fn append_movement(
     view: &mut View,
     visible: &HashSet<u32>,
     native_lane_routes: bool,
-    native_solo_paths: bool,
     out: &mut Vec<Message>,
 ) {
     let tick = world.tick;
@@ -135,10 +140,26 @@ pub(crate) fn append_movement(
         if wire == u16::MAX {
             continue;
         }
-        let step = world
-            .entities
-            .movement_step(index, tick)
-            .filter(|(_, target)| target.is_none_or(|id| visible.contains(&id) && view.knows(id)));
+        let raw_step = world.entities.movement_step(index, tick);
+        let step = if actor.kind == Kind::Hero {
+            // Never discard a visible hero's route merely because its target or waypoint is in fog.
+            raw_step.map(|(point, target)| {
+                let visible_target = target.filter(|tid| visible.contains(tid) && view.knows(*tid));
+                let destination = if visible_target.is_some() {
+                    point
+                } else {
+                    actor
+                        .walked_goal(tick)
+                        .or_else(|| actor.route_goal())
+                        .unwrap_or(point)
+                };
+                (destination, visible_target)
+            })
+        } else {
+            raw_step.filter(|(_, target)| {
+                target.is_none_or(|tid| visible.contains(&tid) && view.knows(tid))
+            })
+        };
         let lane_minion = lane_minion(actor);
         let holds_contact = |target: u32| {
             use halcyon_data::EntityTemplate;
@@ -156,16 +177,23 @@ pub(crate) fn append_movement(
             let predicts_movement = predicting_actor == Some(id);
             let native_route = native_lane_routes && lane_minion;
             let mut published_origin = false;
-            let native_bot = native_solo_paths && actor.kind == Kind::Hero && actor.bot;
             let last = view.movement.active.get(&id);
-            if last.is_none_or(|path| {
-                path.target != target
-                    || path.tick != tick
-                        && target.is_some_and(|id| actor.renews_lane_path(tick, id))
-                    || path.point != point
-                        && (distance(path.point, point) >= PATH_UPDATE_DISTANCE
-                            || tick.saturating_sub(path.tick) >= PATH_UPDATE_TICKS)
-            }) {
+            let should_emit = if actor.kind == Kind::Hero {
+                last.is_none_or(|path| {
+                    path.target != target || distance(path.point, point) >= PATH_UPDATE_DISTANCE
+                })
+            } else {
+                last.is_none_or(|path| {
+                    path.target != target
+                        || path.tick != tick
+                            && target.is_some_and(|tid| actor.renews_lane_path(tick, tid))
+                        || path.point != point
+                            && (distance(path.point, point) >= PATH_UPDATE_DISTANCE
+                                || tick.saturating_sub(path.tick) >= PATH_UPDATE_TICKS)
+                })
+            };
+            if should_emit {
+                let speed = world.actor_move_speed_snapshot(index).effective;
                 view.movement.active.insert(
                     id,
                     Path {
@@ -174,12 +202,15 @@ pub(crate) fn append_movement(
                         tick,
                     },
                 );
-                if !(native_route || native_bot || predicts_movement && target.is_none()) {
+                view.mirror
+                    .record_move_issued(id, point, target, speed, tick);
+                if !(native_route || predicts_movement && target.is_none()) {
                     if let Some(origin) = lane_minion
                         .then(|| blitz_lane_origin(world, actor, target))
                         .flatten()
                     {
                         append_blitz_path(out, slot, point, wire, origin);
+                        view.mirror.observe_sent(out.last().unwrap(), tick);
                         published_origin = true;
                     } else if let Some(target) = target {
                         out.push(pursue(slot, point));
@@ -192,6 +223,7 @@ pub(crate) fn append_movement(
                             && let Some(origin) = actor.walk_origin(tick)
                         {
                             out.push(Message::position(wire, origin.x, origin.y));
+                            view.mirror.observe_sent(out.last().unwrap(), tick);
                             published_origin = true;
                         }
                     } else {
@@ -200,14 +232,15 @@ pub(crate) fn append_movement(
                 }
             }
             let reached_contact = actor.position() == point && target.is_some_and(holds_contact);
-            if reached_contact
-                || !published_origin
-                    && !predicts_movement
-                    && tick >= TICK_HZ
-                    && tick % TICK_HZ == u64::from(id) % TICK_HZ
-            {
+            if reached_contact {
                 let pos = actor.position();
                 out.push(Message::position(wire, pos.x, pos.y));
+                view.mirror.observe_sent(out.last().unwrap(), tick);
+            } else if !published_origin && !predicts_movement {
+                // Protective correction only when dead-reckoned error is 0.6u..=5.0u;
+                // abnormal >5.0u desyncs snap via 0x0409(flag=0) + 0x042E.
+                view.mirror
+                    .protective_position_sync(id, actor.position(), tick, out);
             }
         } else if let Some(path) = view.movement.active.remove(&id) {
             let pos = actor.position();
@@ -227,6 +260,9 @@ pub(crate) fn append_movement(
             // correction. Their PlayTargetAbility carries the attack target.
             let blitz_lane = lane_minion && world.uses_standard_blitz_basic_attack_phases();
             if !blitz_lane {
+                if !view.mirror.try_emit_tracked_stop(id, pos, tick) {
+                    continue;
+                }
                 out.push(stop(id, pos));
                 if let Some(target) = actor.attack_target()
                     && visible.contains(&target)
@@ -234,6 +270,11 @@ pub(crate) fn append_movement(
                 {
                     out.push(face(id, target, pos));
                 }
+            } else if let Some(mirrored) = view.mirror.get_mut(id) {
+                mirrored.active_move = None;
+                mirrored.last_known_pos = pos;
+                mirrored.predicted_pos = pos;
+                mirrored.predicted_tick = tick;
             }
             out.push(Message::position(wire, pos.x, pos.y));
         }
@@ -288,16 +329,25 @@ pub(crate) fn publish_aral(room: &mut Room, origin: usize, path: &Message) {
         {
             let batch = shared.get_or_insert_with(|| transport::TeamBatch::new(vec![path.clone()]));
             peer.send(transport::Delivery::Team(batch.clone()));
+            let dest = Position {
+                x: body.x,
+                y: body.y,
+            };
+            let speed = room.world.actor_move_speed_snapshot(origin).effective;
             room.scene_views[i].movement.active.insert(
                 actor,
                 Path {
-                    point: Position {
-                        x: body.x,
-                        y: body.y,
-                    },
+                    point: dest,
                     target: None,
                     tick: room.world.tick,
                 },
+            );
+            room.scene_views[i].mirror.record_move_issued(
+                actor,
+                dest,
+                None,
+                speed,
+                room.world.tick,
             );
         }
     }
@@ -305,7 +355,7 @@ pub(crate) fn publish_aral(room: &mut Room, origin: usize, path: &Message) {
 }
 
 const SERVER_MOVE_PRESERVE_TARGET: u8 = 1;
-const STOP_AT_POSITION: u8 = 1;
+const STOP_AT_POSITION: u8 = 0;
 
 pub(crate) fn pursue(slot: u8, point: Position) -> Message {
     ServerMoveBody {
@@ -416,7 +466,6 @@ mod tests {
             &mut view,
             &HashSet::from([1]),
             false,
-            false,
             &mut batch,
         );
         assert_eq!(batch.len(), 3);
@@ -456,7 +505,6 @@ mod tests {
                 &mut view,
                 &HashSet::from([1, 2]),
                 false,
-                false,
                 &mut out,
             );
             let chase = out
@@ -488,19 +536,21 @@ mod tests {
         let mut out = Vec::new();
         for _ in 0..5 {
             world.step();
-            append_movement(&world, Some(1), &mut view, &visible, false, false, &mut out);
+            append_movement(&world, Some(1), &mut view, &visible, false, &mut out);
         }
         assert!(world.entities.position(0).x > 0.);
         assert!(out.is_empty());
 
         world.command(1, halcyon_sim::Command::Stop).unwrap();
         world.step();
-        append_movement(&world, Some(1), &mut view, &visible, false, false, &mut out);
+        append_movement(&world, Some(1), &mut view, &visible, false, &mut out);
         assert_eq!(
             out.iter()
                 .filter_map(Message::known_opcode)
                 .collect::<Vec<_>>(),
             [Opcode::StopActor, Opcode::MoveToCorrection]
         );
+        let (stop_body, _) = StopActorBody::read_with_padding(&out[0].body).unwrap();
+        assert_eq!(stop_body.flag, 0);
     }
 }

@@ -235,7 +235,7 @@ fn collect_passive_stat_deltas(
         (NativeItemStat::Shield, 2, bonus.shield_pct),
         (NativeItemStat::Shield, 1, bonus.shield_flat),
         (NativeItemStat::MoveSpeedAmplifier, 2, bonus.move_speed_pct),
-        (NativeItemStat::MoveSpeedAmplifier, 1, bonus.move_speed_flat),
+        (NativeItemStat::MoveSpeedFlat, 1, bonus.move_speed_flat),
         (NativeItemStat::CritChance, 1, bonus.crit_chance),
         (NativeItemStat::CritDamage, 1, bonus.crit_damage),
         (NativeItemStat::CooldownSpeed, 1, bonus.cooldown_accel),
@@ -278,7 +278,7 @@ pub(crate) fn apply_talent_wire_effects(
                 actor: wire_actor,
                 source: u32::MAX,
                 value: -delta,
-                index: stat as u8,
+                index: stat.wire_index(),
                 layer,
                 set_mode: 0,
             }
@@ -316,7 +316,7 @@ pub(crate) fn apply_talent_wire_effects(
                     actor: wire_actor,
                     source: u32::MAX,
                     value,
-                    index: stat as u8,
+                    index: stat.wire_index(),
                     layer,
                     set_mode: 0,
                 }
@@ -358,6 +358,7 @@ pub(crate) struct Room {
     pub(crate) fun_mode: crate::modes::fun_modes::FunModeState,
     pub(crate) camp_markers: crate::replication::camp_markers::CampMarkers,
     pub(crate) scene_views: Vec<tower_aggro::View>,
+    pub(crate) ability_wire: abilities::AbilityWireState,
     pub(crate) ringo_attacks: ringo::AttackHistory,
     pub(crate) solo_slots: actor_slots::ActorSlots,
     pub(crate) solo_structure_snapshot: structure_effects::SoloSnapshot,
@@ -508,6 +509,12 @@ impl Room {
 
     pub(crate) fn blitz_pure_control_scene(&self) -> bool {
         self.known_queue == Some(KnownQueue::BlitzPvpPure)
+    }
+
+    pub(crate) fn is_standard_blitz(&self) -> bool {
+        self.world
+            .blitz_state()
+            .is_some_and(|blitz| blitz.variant == halcyon_sim::map_blitz::BlitzVariant::Standard)
     }
 
     pub(crate) fn allows_talents(&self) -> bool {

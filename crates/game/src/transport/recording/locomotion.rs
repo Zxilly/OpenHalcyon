@@ -119,15 +119,23 @@ impl ReplayLocomotion {
                 .world
                 .entities
                 .movement_step(index, tick)
-                .filter(|(_, target)| {
-                    target.is_none_or(|id| {
-                        view.knows(id)
+                .map(|(point, target)| {
+                    let visible_target = target.filter(|id| {
+                        view.knows(*id)
                             && room
                                 .world
                                 .entities
-                                .gameplay_index(id)
+                                .gameplay_index(*id)
                                 .is_some_and(|i| room.world.visible_index(viewer.team, i))
-                    })
+                    });
+                    let destination = if visible_target.is_some() {
+                        point
+                    } else {
+                        hero.walked_goal(tick)
+                            .or_else(|| hero.route_goal())
+                            .unwrap_or(point)
+                    };
+                    (destination, visible_target)
                 });
             let Some((point, target)) = step else {
                 if self.routes.remove(&actor).is_some()
@@ -212,11 +220,16 @@ mod tests {
             room.tick_capturing_events();
             while receiver.try_recv().is_ok() {}
             if let Some((point, None)) = room.world.entities.movement_step(0, room.world.tick) {
+                let hero = room.world.entities.view(0);
+                let expected = hero
+                    .walked_goal(room.world.tick)
+                    .or_else(|| hero.route_goal())
+                    .unwrap_or(point);
                 let position = room.world.entities.position(0);
                 let correction = Message::position(wire, position.x, position.y);
                 let mut wire_messages = vec![correction.clone()];
                 replay.append(&room, 0, &mut wire_messages, false);
-                assert!(wire_messages.contains(&point_move::destination(selector, point)));
+                assert!(wire_messages.contains(&point_move::destination(selector, expected)));
                 assert!(!wire_messages.contains(&correction));
                 let placement =
                     Message::actor_relocation(u32::from(wire), [position.x, 0.0, position.y], 1);
@@ -224,7 +237,7 @@ mod tests {
                 let mut forced = ReplayLocomotion::default();
                 forced.append(&room, 0, &mut wire_messages, false);
                 assert!(wire_messages.starts_with(&[placement, correction]));
-                assert!(!wire_messages.contains(&point_move::destination(selector, point)));
+                assert!(!wire_messages.contains(&point_move::destination(selector, expected)));
                 for _ in 0..(30 * TICK_HZ) {
                     room.tick_capturing_events();
                     while receiver.try_recv().is_ok() {}

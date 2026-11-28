@@ -624,7 +624,7 @@ impl Room {
     #[cfg(test)]
     pub(crate) fn tick_observers(&mut self, events: &[Event]) {
         let parities = vec![false; events.len()];
-        let reveals = self.next_attack_reveals();
+        let reveals = self.next_attack_reveals(events);
         self.tick_observers_with_parities(events, &parities, &reveals);
     }
 
@@ -632,7 +632,7 @@ impl Room {
         &mut self,
         events: &[Event],
         parities: &[bool],
-        attack_reveals: &[(u32, u32)],
+        attack_reveals: &[crate::replication::AttackReveal],
     ) {
         self.observers.retain(|_, o| {
             if o.live.is_none() && Instant::now() >= o.expires {
@@ -676,6 +676,27 @@ impl Room {
                 continue;
             }
             match *ev {
+                Event::Combat(CombatEvent::ForcedMove {
+                    actor,
+                    kind,
+                    origin,
+                    destination,
+                    speed,
+                    height,
+                    duration_seconds,
+                    ..
+                }) => {
+                    crate::replication::mirror::encode_forced_move(
+                        actor,
+                        kind,
+                        origin,
+                        destination,
+                        speed,
+                        height,
+                        duration_seconds,
+                        &mut out,
+                    );
+                }
                 Event::Lifecycle(LifecycleEvent::Move { id, position }) => {
                     out.push(Message::position(wire_id(id), position.x, position.y))
                 }
@@ -789,12 +810,9 @@ impl Room {
                 npc_attack::actors(m).is_none()
                     || o.scene.is_some() && npc_attack::registered(&o.view, m)
             });
-            for &(actor_id, instance) in attack_reveals {
-                if (o.scene.is_none() || o.view.knows(actor_id))
-                    && let Some(msg) =
-                        crate::replication::attack_reveal_buff_message(actor_id, instance)
-                {
-                    batch.push(msg);
+            for reveal in attack_reveals {
+                if o.scene.is_none() || o.view.knows(reveal.actor) {
+                    reveal.append(&mut batch);
                 }
             }
             if matches!(o.scene, Some(tower_aggro::ObserverScene::Aral(_))) {
@@ -807,6 +825,23 @@ impl Room {
                 }
             }
             o.record_and_send(tick, batch)
+        });
+    }
+    /// Project a batch against every live observer (whether or not it uses a native scene view),
+    /// coalescing into a single `record_and_send` per observer per tick.
+    pub(crate) fn project_all_observers(
+        &mut self,
+        project: impl Fn(Option<&mut tower_aggro::View>) -> Option<Batch>,
+    ) {
+        let tick = self.world.tick;
+        self.observers.retain(|_, observer| {
+            if observer.live.is_some() {
+                let view = observer.scene.is_some().then_some(&mut observer.view);
+                if let Some(batch) = project(view) {
+                    return observer.record_and_send(tick, batch);
+                }
+            }
+            true
         });
     }
     /// Project a native batch against each connected observer's own active scene.

@@ -5,11 +5,10 @@
 
 use crate::Message;
 use halcyon_protocol::{
-    ActorBounceBody, AttributeChange, BuffApplication, BuffChange, BuffDefinition, BuffMutation,
-    BuffPrefix, ClearAbilityOverrideBody, CooldownMode, Flyout, FlyoutText, ForcedMove,
-    ForcedMoveMode, ModifyAbilityChargesBody, ModifyCooldownBody, OverrideAbilityBody,
-    PlayPfxAtLocation, ProjectileAction, ProjectileFire, ResourceChange, TeleportToBody,
-    ZoneAction,
+    AttributeChange, BuffApplication, BuffChange, BuffDefinition, BuffMutation, BuffPrefix,
+    BuffStack, CancelAbilityBody, ClearAbilityOverrideBody, CooldownMode, EntitySpawnBody, Flyout,
+    FlyoutText, ModifyAbilityChargesBody, ModifyCooldownBody, OverrideAbilityBody,
+    PlayPfxAtLocation, ProjectileAction, ProjectileFire, ResourceChange, ZoneAction,
 };
 use halcyon_sim::{NativeItemStat, Position};
 
@@ -25,41 +24,42 @@ pub(super) fn duration_bits(seconds: f32) -> u16 {
     BuffPrefix::timed_self(0, 0, BuffDefinition::WeaponInfusion, seconds).duration_bits
 }
 
-/// Emit `0x040f` `FireDirectedProjectile` with unit direction + speed.
-pub(super) fn fire_directed(
+fn normalize_dir_2d(dx: f32, dz: f32) -> (f32, f32) {
+    let planar = dx.hypot(dz);
+    if planar.is_finite() && planar > 1e-4 {
+        (dx / planar, dz / planar)
+    } else {
+        (1.0, 0.0)
+    }
+}
+
+/// Emit `0x040f` `FireDirectedProjectile` with exact unit 2D facing/flight direction and optional
+/// speed override (`0.0` instructs the client C++ `ProjectileDef` factory to use its native speed).
+///
+/// Verified ARM64 layout (`0x829e80..0x829ef0`, `0xc02d30..0xc02da8`, `0xc808c4`):
+/// `values = [caster_x, caster_y, caster_z, dir_x, dir_z, dir_x, dir_z, speed_override]`.
+pub(super) fn fire_directed_with_dir(
     projectile: u32,
     profile_word: u32,
     operand: u16,
     caster_slot: u8,
     origin: Position,
-    aim: Position,
-    speed: f32,
+    direction: [f32; 2],
+    speed_override: f32,
 ) -> Option<Message> {
     if operand > halcyon_protocol::MAX_PROJECTILE_DEF_IDX {
         return None;
     }
-    let dx = aim.x - origin.x;
-    let dz = aim.y - origin.y;
-    let planar = dx.hypot(dz);
-    let (ux, uz) = if planar.is_finite() && planar > 1e-4 {
-        (dx / planar, dz / planar)
+    let (ux, uz) = normalize_dir_2d(direction[0], direction[1]);
+    let wire_speed = if speed_override.is_finite() && speed_override > 0.0 {
+        speed_override
     } else {
-        (1.0, 0.0)
+        0.0
     };
-    let length = 1.0f32.hypot(LAUNCH_Y);
     ProjectileAction::FireDirected(ProjectileFire {
         projectile,
         profile_word,
-        values: [
-            origin.x,
-            LAUNCH_Y,
-            origin.y,
-            ux / length,
-            uz.hypot(LAUNCH_Y).copysign(uz) / length,
-            ux,
-            uz,
-            speed.max(1.0),
-        ],
+        values: [origin.x, GROUND_Y, origin.y, ux, uz, ux, uz, wire_speed],
         operand,
         slots: [caster_slot, caster_slot],
         padding: &[],
@@ -67,22 +67,51 @@ pub(super) fn fire_directed(
     .message()
 }
 
+/// Emit `0x040f` `FireDirectedProjectile` aimed from `origin` toward `aim`.
+#[cfg(test)]
+pub(super) fn fire_directed(
+    projectile: u32,
+    profile_word: u32,
+    operand: u16,
+    caster_slot: u8,
+    origin: Position,
+    aim: Position,
+    speed_override: f32,
+) -> Option<Message> {
+    fire_directed_with_dir(
+        projectile,
+        profile_word,
+        operand,
+        caster_slot,
+        origin,
+        [aim.x - origin.x, aim.y - origin.y],
+        speed_override,
+    )
+}
+
 /// Emit `0x040e` `FirePointProjectile` toward world ground point `point`.
+///
+/// Official Baron A VGR wire format carries `values = [dst_x, 0.0, dst_z, 0.0]` (`param = 0.0`).
 pub(super) fn fire_point(
     projectile: u32,
     profile_word: u32,
     operand: u16,
     caster_slot: u8,
     point: Position,
-    radius: f32,
+    param: f32,
 ) -> Option<Message> {
     if operand > halcyon_protocol::MAX_PROJECTILE_DEF_IDX {
         return None;
     }
+    let wire_param = if param.is_finite() && param > 0.0 {
+        param
+    } else {
+        0.0
+    };
     ProjectileAction::FirePoint(ProjectileFire {
         projectile,
         profile_word,
-        values: [point.x, GROUND_Y, point.y, radius.max(0.0)],
+        values: [point.x, GROUND_Y, point.y, wire_param],
         operand,
         slots: [caster_slot, caster_slot],
         padding: &[],
@@ -181,36 +210,30 @@ pub(super) fn zone_destroy(id: u32) -> Option<Message> {
     ZoneAction::Destroy { id, suffix: &[] }.to_message().ok()
 }
 
-/// Emit `0x0403` `AutoMoveTo` (`ForcedMove` dash or knockback).
-pub(super) fn forced_move(actor: u32, dest: Position, speed: f32, mode: ForcedMoveMode) -> Message {
-    ForcedMove {
-        actor,
-        speed: speed.max(0.5),
-        destination: [dest.x, GROUND_Y, dest.y],
-        mode,
+/// Emit `0x043e` `ApplyBuffCompact` using a raw `*KindredBuffs*` table index (`0..=1380`).
+pub(super) fn apply_buff_raw(
+    target: u32,
+    source: u32,
+    instance: u32,
+    definition: u16,
+    seconds: f32,
+) -> Option<Message> {
+    if definition > halcyon_protocol::MAX_KINDRED_BUFF_DEF_ID {
+        return None;
     }
-    .message()
-}
-
-/// Emit `0x0409` `TeleportTo`.
-pub(super) fn teleport_to(actor: u32, dest: Position) -> Message {
-    TeleportToBody {
-        actor,
-        position: [dest.x, GROUND_Y, dest.y],
-        flag: 0,
+    BuffApplication {
+        prefix: BuffPrefix {
+            target,
+            source,
+            duration_bits: duration_bits(seconds),
+            instance,
+            definition,
+        },
+        extras: None,
+        suffix: &[],
     }
-    .encode_padded()
-}
-
-/// Emit `0x0402` `AutoActorBounce` vertical knockup/hop.
-pub(super) fn actor_bounce(actor: u32, height: f32, duration: f32) -> Message {
-    ActorBounceBody {
-        actor,
-        height,
-        duration,
-        enabled: 1,
-    }
-    .encode_padded()
+    .to_message()
+    .ok()
 }
 
 /// Emit `0x043e` `ApplyBuffCompact`.
@@ -221,15 +244,27 @@ pub(super) fn apply_buff(
     definition: BuffDefinition,
     seconds: f32,
 ) -> Option<Message> {
-    BuffApplication {
-        prefix: BuffPrefix {
-            target,
-            source,
-            duration_bits: duration_bits(seconds),
-            instance,
-            definition: definition.as_raw(),
-        },
-        extras: None,
+    apply_buff_raw(target, source, instance, definition.as_raw(), seconds)
+}
+
+/// Emit `0x0441` `ModifyBuffDuration`.
+pub(super) fn update_buff_duration(target: u32, instance: u32, seconds: f32) -> Option<Message> {
+    BuffMutation {
+        target,
+        instance,
+        change: BuffChange::Duration(seconds),
+        padding: &[],
+    }
+    .to_message()
+    .ok()
+}
+
+/// Emit `0x0443` `ModifyBuffStack`.
+pub(super) fn update_buff_stack(target: u32, instance: u32, count: u32) -> Option<Message> {
+    BuffStack {
+        target,
+        instance,
+        count,
         suffix: &[],
     }
     .to_message()
@@ -252,6 +287,51 @@ pub(super) fn end_buff(target: u32, instance: u32, timed_out: bool) -> Option<Me
     .ok()
 }
 
+/// Emit `0x03f2` `EntitySpawn` for an ability combat child entity (e.g. Baron A/C warning, Kestrel B trap).
+pub(super) fn spawn_child_entity(
+    template_id: u16,
+    actor: u32,
+    owner_wire: u32,
+    slot: u8,
+    team: u8,
+    pos: Position,
+    dir: (f32, f32),
+) -> Message {
+    let (fx, fz) = normalize_dir_2d(dir.0, dir.1);
+    let wire_team = if team == 0 { 1 } else { 2 };
+    let mut body = EntitySpawnBody::new(
+        u32::from(template_id),
+        EntitySpawnBody::EMPTY_SKIN,
+        actor,
+        slot,
+        wire_team,
+    );
+    body.position = [
+        pos.x,
+        f32::from_bits(EntitySpawnBody::GROUND_HEIGHT_BITS),
+        pos.y,
+    ];
+    body.forward = [fx, 0.0, fz];
+    body.visibility_required = EntitySpawnBody::VISIBILITY_ALL_REQUIRED;
+    body.visibility_mask[0] = EntitySpawnBody::VISIBILITY_ACTIVE_MASK;
+    body.visibility_mask[1] = EntitySpawnBody::VISIBILITY_ACTIVE_MASK;
+    body.visibility_mask[2] = EntitySpawnBody::VISIBILITY_ACTIVE_MASK;
+    body.set_owner_actor(Some(owner_wire));
+    body.flag117 = 1;
+    body.encode()
+}
+
+/// Emit `0x043c` `CancelAbility`.
+pub(super) fn cancel_ability(actor: u32, selector: u8, cancel_shared: bool) -> Message {
+    CancelAbilityBody {
+        actor,
+        reference: u32::from(selector),
+        is_item: 0,
+        cancel_shared: u8::from(cancel_shared),
+    }
+    .encode_padded()
+}
+
 /// Emit `0x041c` `ModifyActorAttribute` additive delta.
 pub(super) fn attribute_delta(
     actor: u32,
@@ -263,7 +343,7 @@ pub(super) fn attribute_delta(
         actor,
         source,
         value: delta,
-        index: stat as u8,
+        index: stat.wire_index(),
         layer: stat.layer(),
         set_mode: 0,
     }
@@ -321,4 +401,80 @@ pub(super) fn override_ability(actor: u32, key: u32, replacement: u32, flag: u8)
 /// Emit `0x041b` `ClearAbilityOverride`.
 pub(super) fn clear_override(actor: u32, key: u32) -> Message {
     ClearAbilityOverrideBody { actor, key }.encode_padded()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use halcyon_protocol::Opcode;
+
+    #[test]
+    fn fire_directed_encodes_exact_unit_2d_vectors_without_26_deg_distortion() {
+        let origin = Position { x: 10.0, y: 20.0 };
+        let cases = [
+            // Due east (+X)
+            (Position { x: 25.0, y: 20.0 }, (1.0f32, 0.0f32)),
+            // Due north (+Z / sim +Y)
+            (Position { x: 10.0, y: 35.0 }, (0.0f32, 1.0f32)),
+            // Diagonal (+X, +Z)
+            (
+                Position { x: 20.0, y: 30.0 },
+                (
+                    std::f32::consts::FRAC_1_SQRT_2,
+                    std::f32::consts::FRAC_1_SQRT_2,
+                ),
+            ),
+            // Negative diagonal (-X, -Z)
+            (
+                Position { x: 0.0, y: 10.0 },
+                (
+                    -std::f32::consts::FRAC_1_SQRT_2,
+                    -std::f32::consts::FRAC_1_SQRT_2,
+                ),
+            ),
+        ];
+
+        for (aim, (exp_dx, exp_dz)) in cases {
+            let msg =
+                fire_directed(2201, 0x3e32_70a0, 52, 16, origin, aim, 0.0).expect("valid 0x040F");
+            let ProjectileAction::FireDirected(wire) =
+                ProjectileAction::read_body(Opcode::FireDirectedProjectile, &msg.body)
+                    .expect("decode 0x040F")
+            else {
+                panic!("expected FireDirected");
+            };
+            assert_eq!(wire.projectile, 2201);
+            assert_eq!(wire.profile_word, 0x3e32_70a0);
+            assert_eq!(wire.operand, 52);
+            assert_eq!(wire.slots, [16, 16]);
+            assert_eq!(wire.values[0], origin.x);
+            assert_eq!(wire.values[1], 0.0);
+            assert_eq!(wire.values[2], origin.y);
+            assert!((wire.values[3] - exp_dx).abs() < 1e-6);
+            assert!((wire.values[4] - exp_dz).abs() < 1e-6);
+            assert!((wire.values[5] - exp_dx).abs() < 1e-6);
+            assert!((wire.values[6] - exp_dz).abs() < 1e-6);
+            assert_eq!(wire.values[7], 0.0);
+            // Facing and flight vectors are unit length (no 26.6 deg LAUNCH_Y bias).
+            assert!((wire.values[3].hypot(wire.values[4]) - 1.0).abs() < 1e-6);
+            assert!((wire.values[5].hypot(wire.values[6]) - 1.0).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn fire_point_baron_a_encodes_ground_dst_and_zero_param() {
+        let dst = Position { x: 18.5, y: -4.25 };
+        let msg = fire_point(2202, 0xace1_5df5, 13, 17, dst, 0.0).expect("valid 0x040E");
+        let ProjectileAction::FirePoint(wire) =
+            ProjectileAction::read_body(Opcode::FirePointProjectile, &msg.body)
+                .expect("decode 0x040E")
+        else {
+            panic!("expected FirePoint");
+        };
+        assert_eq!(wire.projectile, 2202);
+        assert_eq!(wire.profile_word, 0xace1_5df5);
+        assert_eq!(wire.operand, 13);
+        assert_eq!(wire.slots, [17, 17]);
+        assert_eq!(wire.values, [18.5, 0.0, -4.25, 0.0]);
+    }
 }

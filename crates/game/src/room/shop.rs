@@ -131,18 +131,33 @@ impl Room {
         let actor_id = self.world.entities[i].id;
         let mut ack = vec![halcyon_protocol::BuyItemBody { actor, item }.encode()];
         messages::append_purchase(&mut ack, &self.world, &receipt, true);
+        let tick = self.world.tick;
+        if let Some(view) = self.scene_views.get_mut(i) {
+            view.mirror.observe_batch(&ack, tick);
+        }
         self.broadcast_purchase(i, actor_id, &ack);
         ack
     }
 
     fn broadcast_purchase(&mut self, i: usize, actor_id: u32, ack: &Batch) {
         let mut shared = None;
+        let tick = self.world.tick;
+        let legacy_aral = self.legacy_aral();
         for (j, seat) in self.seats.iter().enumerate() {
+            let team = self.world.entities[j].team;
+            // Penetrate fog for all declared heroes in modern modes (official real-time TCP #13);
+            // preserve legacy ARAL's visibility-gated six-seat opening behavior.
+            let declared =
+                !legacy_aral && self.scene_views.get(j).is_some_and(|v| v.knows(actor_id));
+            let visible = self.visible[team as usize].contains(&actor_id)
+                && self.world.visible_index(team, i);
             if j != i
-                && self.visible[self.world.entities[j].team as usize].contains(&actor_id)
-                && self.world.visible_index(self.world.entities[j].team, i)
+                && (declared || visible)
                 && let Some(peer) = seat.gameplay_peer()
             {
+                if let Some(view) = self.scene_views.get_mut(j) {
+                    view.mirror.observe_batch(ack, tick);
+                }
                 let batch = shared.get_or_insert_with(|| transport::TeamBatch::new(ack.clone()));
                 peer.send(transport::Delivery::Team(batch.clone()));
             }

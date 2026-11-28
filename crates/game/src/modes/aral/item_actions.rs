@@ -470,13 +470,17 @@ impl Room {
             if matches!(event, Event::Item(ItemEvent::ReflexExpired { .. })) && entity.hp() <= 0. {
                 continue;
             }
+            let is_sale = matches!(event, Event::Item(ItemEvent::ItemSold(_)));
+            let legacy_aral = self.legacy_aral();
             for (i, (seat, viewer)) in self.seats.iter().zip(&self.world.entities).enumerate() {
                 let team = viewer.team;
                 let ch1 = seat.peers[1].is_some();
-                let stream_ready = ch1
-                    || (seat.world_actor_written
-                        && seat.preamble.confirmed()
-                        && self.scene_views[i].knows(id));
+                let declared = self.scene_views[i].knows(id);
+                let stream_ready =
+                    ch1 || (seat.world_actor_written && seat.preamble.confirmed() && declared);
+                let visible_ok = (!legacy_aral && is_sale && (declared || ch1))
+                    || (self.visible[usize::from(team)].contains(&id)
+                        && self.world.visible(team, &entity));
                 if matches!(event, Event::Item(ItemEvent::VisionDeployed{device,..}) if team!=device.team && !self.world.sees_position(team,device.point))
                     || (viewer.id == id
                         && !matches!(
@@ -489,8 +493,7 @@ impl Room {
                                 | Event::Item(ItemEvent::ItemActivated { .. })
                         ))
                     || !stream_ready
-                    || !self.visible[usize::from(team)].contains(&id)
-                    || !self.world.visible(team, &entity)
+                    || !visible_ok
                 {
                     continue;
                 }
@@ -506,7 +509,11 @@ impl Room {
                                     | Event::Item(ItemEvent::ItemActivated { .. })
                             ),
                     );
-                    peer.send(transport::Delivery::Private(batch[start..].to_vec()));
+                    let slice = &batch[start..];
+                    self.scene_views[i]
+                        .mirror
+                        .observe_batch(slice, self.world.tick);
+                    peer.send(transport::Delivery::Private(slice.to_vec()));
                 }
             }
             self.publish_observer_actor_if(id, &batch, |view| witnessed(view, event));

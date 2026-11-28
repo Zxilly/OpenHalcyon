@@ -11,8 +11,9 @@ use crate::abilities::cooldowns as native_cooldown;
 use crate::modes::{
     aral, scene,
     scene::spawn_common::{
-        SceneryVariant, ThreeLaneStructureMode, dynamic_entity_spawn, record_visible_declaration,
-        sync_opening_visibility, three_lane_scenery, three_lane_structure_spawn,
+        JUNGLE_SHOP_ACTOR, JUNGLE_SHOP_SLOT, SceneryVariant, ThreeLaneStructureMode,
+        dynamic_entity_spawn, record_visible_declaration, sync_opening_visibility,
+        three_lane_scenery, three_lane_scenery_body, three_lane_structure_spawn,
     },
 };
 use crate::replication::{Batch, messages, slots::point_move};
@@ -115,7 +116,12 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Opti
                     native_cooldown::opening(&mut out, &e, halcyon_protocol::ce::NativeMode::Aral);
                 }
                 messages::append_hero_snapshot(&mut out, &room.world, e);
-                crate::abilities::hero_wire::rona_whirlwind_opening(room, e.id, &mut out);
+                crate::abilities::hero_wire::rona_whirlwind_opening_from_state(
+                    &room.world,
+                    &room.ability_wire,
+                    e.id,
+                    &mut out,
+                );
             } else if let Some(slot) = room.solo_slots.alloc_dynamic(e.id)
                 && let Some(msg) = entity_spawn(&room.world, slot, e, false)
             {
@@ -139,18 +145,18 @@ pub(crate) fn structure_spawn(world: &World, entity: ActorView<'_>) -> Option<Me
 }
 
 /// Generates static scenery `0x03F2` declarations (base shops, vision beacons, Jungle Shop).
-pub(crate) fn scenery(blitz: bool) -> Vec<Message> {
+pub(crate) fn scenery(blitz: bool, include_center: bool) -> Vec<Message> {
     let variant = if blitz {
         SceneryVariant::Blitz
     } else {
         SceneryVariant::Fold
     };
-    three_lane_scenery(variant, non_hero_skin)
+    three_lane_scenery(variant, include_center, non_hero_skin)
 }
 
 /// Opening shopkeeper access, invulnerability, and visibility buffs for base shops (`2000`, `2008`)
 /// and center Jungle Shop (`2016`).
-pub(crate) fn shopkeeper_opening_buffs() -> Vec<Message> {
+pub(crate) fn shopkeeper_opening_buffs(include: impl Fn(u32) -> bool) -> Vec<Message> {
     const SPECS: [(u32, u32, [u16; 3]); 3] = [
         (
             2000,
@@ -181,7 +187,7 @@ pub(crate) fn shopkeeper_opening_buffs() -> Vec<Message> {
         ),
     ];
     let mut out = Vec::with_capacity(9);
-    for (actor, first_instance, defs) in SPECS {
+    for (actor, first_instance, defs) in SPECS.into_iter().filter(|(actor, _, _)| include(*actor)) {
         for (offset, definition) in defs.into_iter().enumerate() {
             out.push(
                 BuffApplication {
@@ -201,6 +207,23 @@ pub(crate) fn shopkeeper_opening_buffs() -> Vec<Message> {
         }
     }
     out
+}
+
+/// The Pure queue introduces the globally visible center shop with the first wave.
+pub(crate) fn append_center_shop_birth(out: &mut Batch) {
+    let mut shop = three_lane_scenery_body(SceneryVariant::Fold, JUNGLE_SHOP_SLOT, non_hero_skin)
+        .expect("Fold center shop slot");
+    shop.set_team_visibility(0, EntitySpawnBody::VISIBILITY_ACTIVE_MASK);
+    out.push(shop.encode());
+    out.extend(shopkeeper_opening_buffs(|actor| actor == JUNGLE_SHOP_ACTOR));
+    for index in 0..shop.visibility_mask.len() {
+        out.push(Message::actor_visibility(
+            shop.actor,
+            index as u8,
+            halcyon_protocol::VISIBILITY_BIT_NORMAL,
+            [halcyon_protocol::MASK_BRUSH, 0],
+        ));
+    }
 }
 
 pub(crate) fn standard_blitz_lane_index(world: &World, entity: ActorView<'_>) -> Option<u8> {
@@ -316,10 +339,18 @@ fn hero_spawn(room: &Room, entity: ActorView<'_>, slot: u8, solo: bool) -> Messa
         messages::hero_spawn_body(Some(&room.world), entity, &room.picks, room.data.as_deref());
     if solo {
         body.apply_solo_profile(entity.bot, entity.team, room.world.tick);
+    } else if initial_standard_blitz(room) {
+        body.visibility_required = EntitySpawnBody::VISIBILITY_ALL_REQUIRED;
+        body.visibility_mask[usize::from(entity.team) + 1] =
+            EntitySpawnBody::VISIBILITY_ACTIVE_MASK;
     }
     body.slot = slot;
     crate::room::populate_hero_spawn_body(room, entity, &mut body);
     body.encode()
+}
+
+fn initial_standard_blitz(room: &Room) -> bool {
+    room.is_standard_blitz() && room.phase == RoomPhase::Loading && room.world.tick == 0
 }
 
 pub(crate) fn solo_settlement_roster(room: &Room, seat: usize) -> Batch {
@@ -361,14 +392,27 @@ fn append_opening_with_slot(
 ) -> std::collections::HashSet<u32> {
     let blitz = is_blitz(room.known_queue);
     let mut declared = std::collections::HashSet::new();
-    batch.extend(scenery(blitz));
-    batch.extend(shopkeeper_opening_buffs());
+    let standard_blitz = room.is_standard_blitz();
+    let include_center =
+        !standard_blitz || room.world.tick >= halcyon_sim::map_blitz::BLITZ_WAVE_START;
+    batch.extend(scenery(blitz && !standard_blitz, include_center));
+    batch.extend(shopkeeper_opening_buffs(|actor| {
+        include_center || actor != JUNGLE_SHOP_ACTOR
+    }));
     let viewer = team
         .or_else(|| solo.then_some(room.world.entities[0].team))
         .map_or(0, |t| t + 1);
     room.camp_markers.append_opening(batch, &room.world, viewer);
     for e in room.world.entities.iter_views() {
-        if e.hp() <= 0.0 || team.is_some_and(|side| !room.world.visible(side, &e)) {
+        // CE declares the full hero roster at the starting fountains. The declaration's
+        // team masks keep enemy heroes hidden until a subsequent visibility update.
+        let roster_hero = e.kind == Kind::Hero && initial_standard_blitz(room);
+        let public_structure = standard_blitz && matches!(e.kind, Kind::Tower | Kind::Crystal);
+        if e.hp() <= 0.0
+            || (!roster_hero
+                && !public_structure
+                && team.is_some_and(|side| !room.world.visible(side, &e)))
+        {
             continue;
         }
         if let Some(structure) = structure_spawn(&room.world, e) {
@@ -394,7 +438,12 @@ fn append_opening_with_slot(
                 declared.insert(e.id);
                 messages::append_hero_snapshot(batch, &room.world, e);
                 super::tick_sync::append_blitz_score_snapshot(batch, e);
-                crate::abilities::hero_wire::rona_whirlwind_opening(room, e.id, batch);
+                crate::abilities::hero_wire::rona_whirlwind_opening_from_state(
+                    &room.world,
+                    &room.ability_wire,
+                    e.id,
+                    batch,
+                );
             }
             continue;
         }
@@ -494,7 +543,13 @@ pub(crate) fn allocate_declaration(
         return hero_slot(&e).map(|slot| hero_spawn(room, e, slot, solo));
     }
     let slot = room.solo_slots.alloc_dynamic(e.id)?;
-    entity_spawn(&room.world, slot, e, born)
+    let message = entity_spawn(&room.world, slot, e, born)?;
+    if born && room.is_standard_blitz() && e.kind == Kind::Neutral && e.team < 2 {
+        let mut body = EntitySpawnBody::read_body(&message.body).ok()?;
+        body.set_team_visibility(0, 0);
+        return Some(body.encode());
+    }
+    Some(message)
 }
 
 /// Allocates a single live declaration on `BattleRoyaleBotsSolo` (`use_aral_lane`), keeping all

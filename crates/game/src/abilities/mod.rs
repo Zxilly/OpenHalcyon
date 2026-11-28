@@ -14,6 +14,11 @@ pub(crate) mod cooldowns;
 pub(crate) mod hero_wire;
 pub(crate) mod legacy;
 
+#[allow(unused_imports)]
+pub(crate) use hero_wire::{
+    AbilityTickFrames, AbilityWireState, TargetedDelivery, collect_tick_frames, sim_buff_to_wire,
+};
+
 pub(crate) use legacy::amael::recordable as recordable_amael;
 pub(crate) use legacy::chakram_motion::recordable_stop;
 pub(crate) use legacy::projectile::recordable as recordable_spell_projectile;
@@ -37,7 +42,6 @@ pub(crate) struct NativeAbilities {
     cast: Option<PendingCast>,
     pub(crate) catalog_cast: Option<catalog::PendingCatalogCast>,
     pub(crate) tripwires: catalog::TripwireWireTracker,
-    pub(crate) kit_wire: hero_wire::HeroWireTracker,
 }
 
 impl NativeAbilities {
@@ -587,13 +591,37 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
             continue;
         }
         if !aral
+            && let Event::Combat(CombatEvent::CastReleased { source, slot, .. }) = *event
+            && events.iter().any(|other| {
+                matches!(
+                    *other,
+                    Event::Combat(CombatEvent::Cast {
+                        source: cast_src,
+                        slot: cast_slot,
+                        ..
+                    }) if cast_src == source && cast_slot == slot
+                )
+            })
+        {
+            continue;
+        }
+        if !aral
             && matches!(
                 *event,
-                Event::Combat(CombatEvent::Damage { .. } | CombatEvent::ProjectileEnded { .. })
-                    | Event::Combat(CombatEvent::Heal { .. })
-                    | Event::Lifecycle(LifecycleEvent::Move { .. })
-                    | Event::Lifecycle(LifecycleEvent::Death { .. })
-                    | Event::Lifecycle(LifecycleEvent::Respawn { .. })
+                Event::Combat(
+                    CombatEvent::CastStarted { .. }
+                        | CombatEvent::CastReleased { .. }
+                        | CombatEvent::CastCancelled { .. }
+                        | CombatEvent::ProjectileSpawned { .. }
+                        | CombatEvent::ProjectileEnded { .. }
+                        | CombatEvent::BuffApplied { .. }
+                        | CombatEvent::BuffUpdated { .. }
+                        | CombatEvent::BuffRemoved { .. }
+                ) | Event::Lifecycle(
+                    LifecycleEvent::Move { .. }
+                        | LifecycleEvent::Death { .. }
+                        | LifecycleEvent::Respawn { .. }
+                )
             )
         {
             hero_wire::on_combat_event(room, event);

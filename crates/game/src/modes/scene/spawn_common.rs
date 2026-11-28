@@ -12,7 +12,9 @@ use halcyon_protocol::{EntityLifeState, EntitySpawnBody, Message};
 use halcyon_sim::{ActorView, Kind, World};
 
 const SCENERY_ACTOR_BASE: u32 = 2000;
-const JUNGLE_SHOP_SLOT: u8 = 16;
+pub(crate) const JUNGLE_SHOP_SLOT: u8 = 16;
+
+pub(crate) const JUNGLE_SHOP_ACTOR: u32 = SCENERY_ACTOR_BASE + JUNGLE_SHOP_SLOT as u32;
 
 /// Ruleset selecting slot lookup and strictness for shared 3-lane structure tables.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -217,9 +219,10 @@ pub(crate) fn three_lane_scenery_body(
 /// Generates static scenery `0x03F2` messages for `variant`.
 pub(crate) fn three_lane_scenery(
     variant: SceneryVariant,
+    include_center: bool,
     skin_lookup: fn(EntityTemplate) -> Option<u32>,
 ) -> Vec<Message> {
-    let slots: &[u8] = if variant == SceneryVariant::Aral {
+    let slots: &[u8] = if !include_center || variant == SceneryVariant::Aral {
         &[0, 2, 8, 10]
     } else {
         &[0, 8, 2, 10, JUNGLE_SHOP_SLOT]

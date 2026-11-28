@@ -185,30 +185,41 @@ impl Room {
         aral::death::publish_approaches(self, &events);
         self.publish_aral_items(&events);
         self.record_combat_metrics(&events);
-        abilities::publish_before_impacts(self, &events);
+        if legacy {
+            abilities::publish_before_impacts(self, &events);
+        }
         let attack_parities = self.next_attack_parities(&events);
-        let attack_reveals = self.next_attack_reveals();
+        let attack_reveals = self.next_attack_reveals(&events);
         self.tick_observers_with_parities(&events, &attack_parities, &attack_reveals);
         if !observer_camps.is_empty() {
             self.publish_observers(&observer_camps);
         }
-        self.replicate_with_camps_and_parities(
+        // Single-tick causally ordered FrameFlush across all 5 phases:
+        // 1. Declarations & Enter-AoI -> 2. Movement & ForcedMove -> 3. Cast Start & Launch ->
+        // 4. Impacts, Health & Deaths -> 5. Cleanup & Clock.
+        let mut seat_frames = self.build_replication_frames(
             &events,
             &actor_deltas,
             &team_camps,
             &attack_parities,
             &attack_reveals,
         );
-        npc_projectile::publish(self, &events, &attack_parities);
+        npc_projectile::collect_into_frames(self, &events, &attack_parities, &mut seat_frames);
+        scene::spawn_stage::collect_into_frames(self, &mut seat_frames);
+        scene::collect_shops_into_frames(self, &mut seat_frames);
+        if legacy || self.solo_scene() {
+            self.collect_scene_views_into_frames(&mut seat_frames);
+        }
+        if !legacy {
+            self.collect_modern_abilities_into_frames(&events, &mut seat_frames);
+        }
+        self.flush_seat_frames(seat_frames);
         if legacy {
             aral::announcements::publish(self, &events);
+            abilities::publish(self, &events);
+        } else {
+            self.publish_legacy_hero_ability_fallbacks(&events);
         }
-        scene::spawn_stage::publish(self);
-        scene::sync_shops(self);
-        if legacy || self.solo_scene() {
-            self.flush_scene_views();
-        }
-        abilities::publish(self, &events);
         if !surrender_tail && self.world.winner.is_none() {
             self.advance_ballots();
         }
@@ -264,18 +275,375 @@ impl Room {
         }
     }
 
-    fn flush_scene_views(&mut self) {
+    /// Collects modern ability frames (`collect_tick_frames`), fog-penetrating `0x043A`
+    /// ability learns, and `0x0425` basic target updates directly into per-seat causal phases.
+    fn collect_modern_abilities_into_frames(
+        &mut self,
+        events: &[Event],
+        seat_frames: &mut [crate::replication::SeatTickFrame],
+    ) {
+        use crate::replication::messages::wire_id;
+        use halcyon_sim::ProgressionEvent;
+
+        let ability_frames = abilities::collect_tick_frames(
+            &self.world,
+            &mut self.ability_wire,
+            &self.seats,
+            &self.scene_views,
+            events,
+        );
+        // Clear any pending human `catalog_cast` consumed by `collect_tick_frames`.
+        for event in events {
+            let (source, slot) = match *event {
+                Event::Combat(
+                    CombatEvent::CastStarted { source, slot, .. }
+                    | CombatEvent::CastReleased { source, slot, .. }
+                    | CombatEvent::Cast { source, slot, .. },
+                ) => (source, slot),
+                _ => continue,
+            };
+            if let Some(idx) = self.world.entities.iter().position(|e| e.id == source)
+                && let Some(seat) = self.seats.get_mut(idx)
+                && seat
+                    .native_abilities
+                    .catalog_cast
+                    .as_ref()
+                    .is_some_and(|p| p.source == source && p.slot == slot)
+            {
+                seat.native_abilities.catalog_cast = None;
+            }
+        }
+        let mut learned_grants = Vec::new();
+        // Fog-penetrating `ProgressionEvent::Learned` (`0x043A`) for all declared heroes
+        // and `CombatEvent::BasicTargetChanged` (`0x0425`) into the same single-tick flush.
+        for event in events {
+            match *event {
+                Event::Progression(ProgressionEvent::Learned { source, slot }) => {
+                    let Some(hero) = self
+                        .world
+                        .entities
+                        .iter_views()
+                        .find(|e| e.id == source)
+                        .map(|e| e.type_id)
+                    else {
+                        continue;
+                    };
+                    let Some(operand) = abilities::catalog::learn_operand(hero, slot) else {
+                        continue;
+                    };
+                    let grant = crate::Message::ability_learned(
+                        u32::from(wire_id(source)),
+                        u32::from(operand),
+                    );
+                    for (idx, (seat, actor)) in
+                        self.seats.iter().zip(&self.world.entities).enumerate()
+                    {
+                        if actor.id == source
+                            && seat.native_abilities.learned_at == Some(self.world.tick)
+                        {
+                            continue;
+                        }
+                        let ready = seat.world_actor_written || seat.peers[1].is_some();
+                        if ready
+                            && seat.gameplay_peer().is_some()
+                            && self.scene_views[idx].knows(source)
+                            && let Some(frame) = seat_frames.get_mut(idx)
+                        {
+                            frame.phase1_declare_aoi.push(grant.clone());
+                        }
+                    }
+                    learned_grants.push(grant);
+                }
+                Event::Combat(CombatEvent::BasicTargetChanged { actor, target }) => {
+                    if let Some(i) = actor.checked_sub(1).map(|n| n as usize)
+                        && let Some(seat) = self.seats.get(i)
+                        && (seat.peers[1].is_some()
+                            || ((self.solo_scene()
+                                || (self.blitz_pure_control_scene() && seat.control_world))
+                                && seat.world_actor_written
+                                && seat.preamble.confirmed()
+                                && target.is_none_or(|id| self.scene_views[i].knows(id))))
+                        && self.world.entities.attack_target(i) == target
+                        && target.is_none_or(|id| {
+                            self.visible[usize::from(self.world.entities[i].team)].contains(&id)
+                        })
+                        && seat.gameplay_peer().is_some()
+                        && let Some(frame) = seat_frames.get_mut(i)
+                    {
+                        frame
+                            .phase2_movement
+                            .push(abilities::modify_basic_attack_target_message(target));
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.route_ability_tick_frames_with_extra_observer(
+            ability_frames,
+            &learned_grants,
+            seat_frames,
+        );
+    }
+
+    /// Routes [`abilities::AbilityTickFrames`] into causal phases (`phase3_cast_launch`,
+    /// `phase4_impacts_health`, `phase5_cleanup_clock`) and observer streams (coalesced
+    /// into one observer send per tick).
+    pub(crate) fn route_ability_tick_frames(
+        &mut self,
+        ability_frames: abilities::AbilityTickFrames,
+        seat_frames: &mut [crate::replication::SeatTickFrame],
+    ) {
+        self.route_ability_tick_frames_with_extra_observer(ability_frames, &[], seat_frames);
+    }
+
+    fn route_ability_tick_frames_with_extra_observer(
+        &mut self,
+        ability_frames: abilities::AbilityTickFrames,
+        extra_observer: &[crate::Message],
+        seat_frames: &mut [crate::replication::SeatTickFrame],
+    ) {
+        use crate::Opcode;
+        use abilities::TargetedDelivery;
+
+        for (delivery, batch) in &ability_frames.cast_and_launch {
+            self.route_ability_delivery_to_seats(*delivery, batch, true, seat_frames);
+        }
+        for (delivery, batch) in &ability_frames.impact_and_cleanup {
+            self.route_ability_delivery_to_seats(*delivery, batch, false, seat_frames);
+        }
+
+        // Coalesce all observer frames for this tick into one batch per observer.
+        let has_observer_work = !extra_observer.is_empty()
+            || !ability_frames.cast_and_launch.is_empty()
+            || !ability_frames.impact_and_cleanup.is_empty();
+        if !has_observer_work {
+            return;
+        }
+        self.project_all_observers(|mut view_opt| {
+            let mut batch = Vec::new();
+            batch.extend(extra_observer.iter().cloned());
+            if let Some(view) = view_opt.as_deref_mut() {
+                batch.extend(ability_frames.project_observer_launches(view));
+            }
+            for (delivery, msgs) in ability_frames
+                .cast_and_launch
+                .iter()
+                .chain(&ability_frames.impact_and_cleanup)
+            {
+                if msgs.is_empty() {
+                    continue;
+                }
+                match *delivery {
+                    TargetedDelivery::PrivateSeat(_) => {}
+                    TargetedDelivery::AllDeclared { .. } => {
+                        batch.extend(msgs.iter().cloned());
+                    }
+                    TargetedDelivery::Observers { source, target } => {
+                        if let Some(view) = view_opt.as_deref()
+                            && view.knows(source)
+                            && target.is_none_or(|t| view.knows(t))
+                        {
+                            batch.extend(msgs.iter().cloned());
+                        }
+                    }
+                    TargetedDelivery::VisibleTo { source, .. } => {
+                        let needs_zone_gate = msgs.iter().any(|m| {
+                            matches!(
+                                m.known_opcode(),
+                                Some(Opcode::CreateZoneOfControl | Opcode::CreateRectZoneOfControl)
+                            )
+                        });
+                        if !needs_zone_gate {
+                            batch.extend(msgs.iter().cloned());
+                        } else if let Some(view) = view_opt.as_deref() {
+                            let knows_source = view.knows(source);
+                            batch.extend(
+                                msgs.iter()
+                                    .filter(|m| {
+                                        knows_source
+                                            || !matches!(
+                                                m.known_opcode(),
+                                                Some(
+                                                    Opcode::CreateZoneOfControl
+                                                        | Opcode::CreateRectZoneOfControl
+                                                )
+                                            )
+                                    })
+                                    .cloned(),
+                            );
+                        }
+                    }
+                }
+            }
+            (!batch.is_empty()).then_some(batch)
+        });
+    }
+
+    fn route_ability_delivery_to_seats(
+        &mut self,
+        delivery: abilities::TargetedDelivery,
+        batch: &[crate::Message],
+        is_cast_or_launch: bool,
+        seat_frames: &mut [crate::replication::SeatTickFrame],
+    ) {
+        use crate::Opcode;
+        use abilities::TargetedDelivery;
+
+        if batch.is_empty() {
+            return;
+        }
+        let push_to_frame = |frame: &mut crate::replication::SeatTickFrame,
+                             msgs: &[crate::Message]| {
+            if is_cast_or_launch {
+                frame.phase3_cast_launch.extend(msgs.iter().cloned());
+            } else {
+                for m in msgs {
+                    match m.known_opcode() {
+                        Some(
+                            Opcode::DetonateProjectile
+                            | Opcode::ModifyBuffDuration
+                            | Opcode::ModifyBuffStack
+                            | Opcode::HealthImpact
+                            | Opcode::ModifyActorResource,
+                        ) => frame.phase4_impacts_health.push(m.clone()),
+                        _ => frame.phase5_cleanup_clock.push(m.clone()),
+                    }
+                }
+            }
+        };
+
+        match delivery {
+            TargetedDelivery::PrivateSeat(seat_idx) => {
+                if let Some(seat) = self.seats.get(seat_idx)
+                    && (seat.world_actor_written || seat.peers[1].is_some())
+                    && seat.gameplay_peer().is_some()
+                    && let Some(frame) = seat_frames.get_mut(seat_idx)
+                {
+                    push_to_frame(frame, batch);
+                }
+            }
+            TargetedDelivery::AllDeclared { actor } => {
+                for (seat_idx, seat) in self.seats.iter().enumerate() {
+                    if (seat.world_actor_written || seat.peers[1].is_some())
+                        && seat.gameplay_peer().is_some()
+                        && self.scene_views[seat_idx].knows(actor)
+                        && let Some(frame) = seat_frames.get_mut(seat_idx)
+                    {
+                        push_to_frame(frame, batch);
+                    }
+                }
+            }
+            TargetedDelivery::Observers { .. } => {}
+            TargetedDelivery::VisibleTo { source, target } => {
+                let needs_zone_gate = batch.iter().any(|m| {
+                    matches!(
+                        m.known_opcode(),
+                        Some(Opcode::CreateZoneOfControl | Opcode::CreateRectZoneOfControl)
+                    )
+                });
+                let filter_for_view = |view: Option<
+                    &crate::replication::slots::tower_aggro::View,
+                >|
+                 -> Vec<crate::Message> {
+                    if !needs_zone_gate {
+                        return batch.to_vec();
+                    }
+                    let knows_source = view.is_some_and(|v| v.knows(source));
+                    batch
+                        .iter()
+                        .filter(|m| {
+                            knows_source
+                                || !matches!(
+                                    m.known_opcode(),
+                                    Some(
+                                        Opcode::CreateZoneOfControl
+                                            | Opcode::CreateRectZoneOfControl
+                                    )
+                                )
+                        })
+                        .cloned()
+                        .collect()
+                };
+                let teardowns: Vec<crate::Message> = batch
+                    .iter()
+                    .filter(|m| m.is(Opcode::DestroyZoneOfControl))
+                    .cloned()
+                    .collect();
+
+                for (seat_idx, (seat, actor)) in
+                    self.seats.iter().zip(&self.world.entities).enumerate()
+                {
+                    if !(seat.world_actor_written || seat.peers[1].is_some())
+                        || seat.gameplay_peer().is_none()
+                    {
+                        continue;
+                    }
+                    let Some(frame) = seat_frames.get_mut(seat_idx) else {
+                        continue;
+                    };
+                    if actor.id == source {
+                        let msgs = filter_for_view(self.scene_views.get(seat_idx));
+                        if !msgs.is_empty() {
+                            push_to_frame(frame, &msgs);
+                        }
+                        continue;
+                    }
+                    let visible = &self.visible[usize::from(actor.team)];
+                    if !visible.contains(&source) || !target.is_none_or(|id| visible.contains(&id))
+                    {
+                        if !teardowns.is_empty() {
+                            frame.phase5_cleanup_clock.extend(teardowns.iter().cloned());
+                        }
+                        continue;
+                    }
+                    let msgs = filter_for_view(self.scene_views.get(seat_idx));
+                    if !msgs.is_empty() {
+                        push_to_frame(frame, &msgs);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Publishes only the legacy hero-ability events not yet subsumed by `collect_tick_frames`
+    /// (`Skedaddle`, `Reboot*`, `ChillWindsRoot`, Silvernail tripwires).
+    fn publish_legacy_hero_ability_fallbacks(&mut self, events: &[Event]) {
+        use halcyon_sim::HeroAbilityEvent;
+        let legacy_subset: Vec<Event> = events
+            .iter()
+            .filter(|ev| {
+                matches!(
+                    ev,
+                    Event::HeroAbility(
+                        HeroAbilityEvent::Skedaddle { .. }
+                            | HeroAbilityEvent::RebootStarted { .. }
+                            | HeroAbilityEvent::RebootRecovered { .. }
+                            | HeroAbilityEvent::ChillWindsRoot { .. }
+                    )
+                )
+            })
+            .cloned()
+            .collect();
+        abilities::publish(self, &legacy_subset);
+    }
+
+    fn collect_scene_views_into_frames(
+        &mut self,
+        seat_frames: &mut [crate::replication::SeatTickFrame],
+    ) {
         for (i, (seat, actor)) in self.seats.iter().zip(&self.world.entities).enumerate() {
             if !seat.world_actor_written || !seat.preamble.confirmed() || seat.peers[1].is_some() {
                 continue;
             }
-            if let Some(peer) = &seat.peers[0] {
-                let mut output = Vec::new();
+            if seat.peers[0].is_some()
+                && let Some(frame) = seat_frames.get_mut(i)
+            {
                 let visible = &self.visible[usize::from(actor.team)];
-                self.scene_views[i].append(&self.world, |id| visible.contains(&id), &mut output);
-                if !output.is_empty() {
-                    peer.send(transport::Delivery::Private(output));
-                }
+                self.scene_views[i].append(
+                    &self.world,
+                    |id| visible.contains(&id),
+                    &mut frame.phase2_movement,
+                );
             }
         }
     }

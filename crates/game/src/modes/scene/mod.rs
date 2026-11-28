@@ -204,7 +204,12 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Batc
             out.push(crate::room::populate_hero_spawn(room, e, message));
             if is_hero {
                 spawn_stage::opening(&room.world, e.id, &mut out);
-                crate::abilities::hero_wire::rona_whirlwind_opening(room, e.id, &mut out);
+                crate::abilities::hero_wire::rona_whirlwind_opening_from_state(
+                    &room.world,
+                    &room.ability_wire,
+                    e.id,
+                    &mut out,
+                );
             }
             if initial {
                 native_cooldown::opening(&mut out, &e, halcyon_protocol::ce::NativeMode::SoloBots);
@@ -310,14 +315,22 @@ fn shop_peer_channel(seat: &Seat) -> Option<usize> {
 }
 
 /// Synchronizes shopkeeper declarations (`329`/`330` on 5v5), `Buff_Shop_CanShopIcon` (`173`),
-/// and `Buff_Shop_AllowStorePurchase` (`174`) across confirmed human seats in 5v5, 3v3 Fold,
-/// and Blitz (both `ch == 0` solo and `ch == 1` PvP streams).
-pub(crate) fn sync_shops(room: &mut Room) {
+/// and `Buff_Shop_AllowStorePurchase` (`174`) directly into per-seat `FrameFlush` buffers.
+pub(crate) fn collect_shops_into_frames(
+    room: &mut Room,
+    frames: &mut [crate::replication::SeatTickFrame],
+) {
     let Some(mode) = shop_sync_mode(room) else {
         return;
     };
     for seat_idx in 0..room.seats.len() {
         let Some(ch) = shop_peer_channel(&room.seats[seat_idx]) else {
+            continue;
+        };
+        if room.seats[seat_idx].peers[ch].is_none() {
+            continue;
+        }
+        let Some(seat_frame) = frames.get_mut(seat_idx) else {
             continue;
         };
         let Some((actor_id, team)) = room
@@ -329,16 +342,15 @@ pub(crate) fn sync_shops(room: &mut Room) {
         else {
             continue;
         };
-        let mut batch = Vec::new();
         if let ShopSyncMode::Sovereigns5v5 { river_ready } = mode {
             if !room.scene_views[seat_idx].shop_base_declared
                 && let Some((actor, _, message)) = SoloStructure::base_shopkeeper(team)
             {
                 let mut decl = vec![message];
                 decl.extend(SoloStructure::shopkeeper_opening_buffs(actor));
-                room.scene_views[seat_idx].declarations(&decl);
+                room.scene_views[seat_idx].declarations_at(&decl, room.world.tick);
                 room.scene_views[seat_idx].shop_base_declared = true;
-                batch.extend(decl);
+                seat_frame.phase1_declare_aoi.extend(decl);
             }
             if river_ready && !room.scene_views[seat_idx].shop_river_declared {
                 let mut decl = Vec::new();
@@ -350,18 +362,20 @@ pub(crate) fn sync_shops(room: &mut Room) {
                     }
                 }
                 if !decl.is_empty() {
-                    room.scene_views[seat_idx].declarations(&decl);
+                    room.scene_views[seat_idx].declarations_at(&decl, room.world.tick);
                     room.scene_views[seat_idx].shop_river_declared = true;
-                    batch.extend(decl);
+                    seat_frame.phase1_declare_aoi.extend(decl);
                 }
             }
         }
         let wire_actor = u32::from(messages::wire_id(actor_id));
         if !room.scene_views[seat_idx].shop_can_icon_sent {
-            batch.push(SoloStructure::shop_can_icon_message(
-                wire_actor,
-                0x10_0000 + seat_idx as u32,
-            ));
+            seat_frame
+                .phase5_cleanup_clock
+                .push(SoloStructure::shop_can_icon_message(
+                    wire_actor,
+                    0x10_0000 + seat_idx as u32,
+                ));
             room.scene_views[seat_idx].shop_can_icon_sent = true;
         }
         let allow_msg = match mode {
@@ -380,7 +394,7 @@ pub(crate) fn sync_shops(room: &mut Room) {
                 let seq = room.scene_views[seat_idx].shop_allow_seq;
                 room.scene_views[seat_idx].shop_allow_seq = seq.wrapping_add(1);
                 let instance = 0x20_0000 + (seat_idx as u32) * 0x1_0000 + (seq & 0xFFFF);
-                batch.push(match store_operand {
+                seat_frame.phase5_cleanup_clock.push(match store_operand {
                     Some(op) => SoloStructure::shop_allow_purchase_for_store(
                         wire_actor,
                         keeper_actor,
@@ -409,9 +423,21 @@ pub(crate) fn sync_shops(room: &mut Room) {
             })
             .to_message()
             {
-                batch.push(cancel);
+                seat_frame.phase5_cleanup_clock.push(cancel);
             }
         }
+    }
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn sync_shops(room: &mut Room) {
+    let mut frames = vec![crate::replication::SeatTickFrame::default(); room.seats.len()];
+    collect_shops_into_frames(room, &mut frames);
+    for (seat_idx, frame) in frames.into_iter().enumerate() {
+        let Some(ch) = shop_peer_channel(&room.seats[seat_idx]) else {
+            continue;
+        };
+        let batch = frame.into_combined();
         if !batch.is_empty()
             && let Some(peer) = &room.seats[seat_idx].peers[ch]
         {

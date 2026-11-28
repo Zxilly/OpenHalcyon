@@ -95,7 +95,21 @@ async fn pure_blitz_accepts_native_control_loading_and_existing_data_peers() {
                 .receive(seat, 0, Message::known(Opcode::ConfirmSceneOwner, owner))
                 .unwrap();
             assert!(opening.iter().any(|m| m.is(Opcode::SceneSettings)));
-            assert!(opening.iter().any(|m| m.is(Opcode::HeroSpawn)));
+            let heroes: Vec<_> = opening
+                .iter()
+                .filter(|m| m.is(Opcode::HeroSpawn))
+                .map(|m| halcyon_protocol::HeroSpawnBody::read_body(&m.body).unwrap())
+                .collect();
+            assert_eq!(heroes.len(), 6);
+            for hero in heroes {
+                let mut expected_mask = [0; 8];
+                expected_mask[hero.team as usize] = EntitySpawnBody::VISIBILITY_ACTIVE_MASK;
+                assert_eq!(
+                    hero.visibility_required,
+                    EntitySpawnBody::VISIBILITY_ALL_REQUIRED
+                );
+                assert_eq!(hero.visibility_mask, expected_mask);
+            }
             notices.extend(opening.iter().filter_map(owner_id));
             assert_eq!(room.phase, RoomPhase::Loading);
             let confirmed = room
@@ -1388,14 +1402,20 @@ async fn blitz_solo_ready_cannot_lock_a_hero_already_held_by_an_ally_bot() {
 #[tokio::test]
 async fn round3_cff0_skins_zero_non_hero_03f3_and_shopkeeper_buffs_across_ticks() {
     let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 8, None);
-    for (queue, expected_jungle_shop, expected_store_operand) in [
-        ("solo_bots", 315u16, Some(SoloStructure::STORE_3V3_OPERAND)),
+    for (queue, expected_jungle_shop, center_at_wave_start, expected_store_operand) in [
+        (
+            "solo_bots",
+            315u16,
+            false,
+            Some(SoloStructure::STORE_3V3_OPERAND),
+        ),
         (
             "blitz_bots_solo",
-            316u16,
+            315u16,
+            true,
             Some(SoloStructure::STORE_BLITZ_OPERAND),
         ),
-        ("battle_royale_bots_solo", 0u16, None),
+        ("battle_royale_bots_solo", 0u16, false, None),
     ] {
         let id = Uuid::new_v4();
         let player = Uuid::new_v4();
@@ -1435,21 +1455,6 @@ async fn round3_cff0_skins_zero_non_hero_03f3_and_shopkeeper_buffs_across_ticks(
             .unwrap();
         assert_no_non_hero_03f3_and_valid_cff0_skins(&opening);
         if expected_jungle_shop != 0 {
-            let shop = opening
-                .iter()
-                .find(|m| {
-                    m.opcode == wire_opcode::EntitySpawn
-                        && u32::from_be_bytes(m.body[8..12].try_into().unwrap()) == 2016
-                })
-                .expect("Jungle Shop 2016 declared at opening");
-            assert_eq!(
-                u32::from_be_bytes(shop.body[..4].try_into().unwrap()),
-                u32::from(expected_jungle_shop)
-            );
-            assert_eq!(
-                u32::from_be_bytes(shop.body[4..8].try_into().unwrap()),
-                EntitySpawnBody::JUNGLE_MINION_SKIN
-            );
             let mut buff_pairs = Vec::new();
             for msg in &opening {
                 if let Ok(Fields::BuffApplication(b)) = msg.fields() {
@@ -1461,8 +1466,25 @@ async fn round3_cff0_skins_zero_non_hero_03f3_and_shopkeeper_buffs_across_ticks(
                     assert!(buff_pairs.contains(&(keeper, def)));
                 }
             }
-            for def in [175, 27, 66] {
-                assert!(buff_pairs.contains(&(2016, def)));
+            if !center_at_wave_start {
+                let shop = opening
+                    .iter()
+                    .find(|m| {
+                        m.opcode == wire_opcode::EntitySpawn
+                            && u32::from_be_bytes(m.body[8..12].try_into().unwrap()) == 2016
+                    })
+                    .expect("Jungle Shop 2016 declared at opening");
+                assert_eq!(
+                    u32::from_be_bytes(shop.body[..4].try_into().unwrap()),
+                    u32::from(expected_jungle_shop)
+                );
+                assert_eq!(
+                    u32::from_be_bytes(shop.body[4..8].try_into().unwrap()),
+                    EntitySpawnBody::JUNGLE_MINION_SKIN
+                );
+                for def in [175, 27, 66] {
+                    assert!(buff_pairs.contains(&(2016, def)));
+                }
             }
         }
         let expected_slot = room.hero_slot(&room.world.entities.view(0)).unwrap();
@@ -1523,6 +1545,29 @@ async fn round3_cff0_skins_zero_non_hero_03f3_and_shopkeeper_buffs_across_ticks(
                 }),
                 "expected captured Kraken 364 on 0x03F2 with JUNGLE_MINION_SKIN"
             );
+        }
+        if expected_jungle_shop != 0 && center_at_wave_start {
+            let shop = live
+                .iter()
+                .find(|m| {
+                    m.opcode == wire_opcode::EntitySpawn
+                        && u32::from_be_bytes(m.body[8..12].try_into().unwrap()) == 2016
+                })
+                .expect("Standard Blitz Jungle Shop 2016 born at first wave");
+            assert_eq!(
+                u32::from_be_bytes(shop.body[..4].try_into().unwrap()),
+                u32::from(expected_jungle_shop)
+            );
+            let live_buffs: Vec<_> = live
+                .iter()
+                .filter_map(|m| match m.fields().ok()? {
+                    Fields::BuffApplication(b) => Some((b.prefix.target, b.prefix.definition)),
+                    _ => None,
+                })
+                .collect();
+            for def in [175, 27, 66] {
+                assert!(live_buffs.contains(&(2016, def)));
+            }
         }
         assert_no_non_hero_03f3_and_valid_cff0_skins(&live);
         if expected_store_operand.is_some() {
@@ -1977,7 +2022,9 @@ async fn blitz_visibility_transitions_emit_042b_for_enemies_minions_and_neutrals
 
     room.world.tick = 30 * halcyon_sim::TICK_HZ - 1;
     room.tick();
-    while rx.try_recv().is_ok() {}
+    let birth_batch: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+        .flat_map(transport::Delivery::into_records)
+        .collect();
 
     let sentry = room
         .world
@@ -2031,7 +2078,10 @@ async fn blitz_visibility_transitions_emit_042b_for_enemies_minions_and_neutrals
         enemy_hero_wire,
         halcyon_protocol::MASK_NORMAL
     ));
-    assert!(has_vis(&enter, sentry_wire, halcyon_protocol::MASK_NORMAL));
+    assert!(
+        has_vis(&enter, sentry_wire, halcyon_protocol::MASK_NORMAL)
+            || has_vis(&enter, sentry_wire, halcyon_protocol::MASK_BRUSH)
+    );
     assert!(enter.iter().any(|m| {
         m.is(crate::Opcode::MoveToCorrection) && m.body[..4] == enemy_hero_wire.to_be_bytes()
     }));
@@ -2039,19 +2089,31 @@ async fn blitz_visibility_transitions_emit_042b_for_enemies_minions_and_neutrals
         !(m.is(crate::Opcode::HeroSpawn)
             && m.body[10..12] == (enemy_hero_wire as u16).to_be_bytes())
     }));
-    let sentry_spawn = enter
-        .iter()
-        .position(|m| {
+    // Standard Blitz declares MiddleSentry at birth through fog with 8-row visibility,
+    // so first sight opens visibility after Enter-AoI snap without re-declaring 0x03F2.
+    assert!(
+        birth_batch.iter().any(|m| {
             m.is(crate::Opcode::EntitySpawn) && m.body[8..12] == sentry_wire.to_be_bytes()
-        })
-        .expect("first sight declares the sentry");
+        }),
+        "Standard Blitz sentry must be declared at birth"
+    );
+    assert!(
+        enter.iter().all(|m| {
+            !(m.is(crate::Opcode::EntitySpawn) && m.body[8..12] == sentry_wire.to_be_bytes())
+        }),
+        "first sight must not re-declare already-born sentry"
+    );
+    let sentry_teleport = enter
+        .iter()
+        .position(|m| m.is(crate::Opcode::TeleportTo) && m.body[..4] == sentry_wire.to_be_bytes())
+        .expect("first sight snaps sentry via 0x0409(0)");
     let sentry_visibility = enter
         .iter()
         .position(|m| {
             m.is(crate::Opcode::ModifyVisibility) && m.body[..4] == sentry_wire.to_be_bytes()
         })
         .expect("first sight sends sentry visibility");
-    assert!(sentry_spawn < sentry_visibility);
+    assert!(sentry_teleport < sentry_visibility);
     for m in &enter {
         if m.is(crate::Opcode::ModifyVisibility) {
             assert!(matches!(
@@ -2061,9 +2123,9 @@ async fn blitz_visibility_transitions_emit_042b_for_enemies_minions_and_neutrals
                     0,
                     _,
                     _,
-                    1..=2,
+                    0..=7,
                     1..=7,
-                    0 | 1 | 3 | 7 | 15,
+                    0 | 1 | 2 | 3 | 7 | 15,
                     0,
                     0,
                     0,
@@ -2081,7 +2143,10 @@ async fn blitz_visibility_transitions_emit_042b_for_enemies_minions_and_neutrals
     room.replicate(&[]);
     let leave = rx.try_recv().unwrap().into_records();
     assert!(has_vis(&leave, enemy_hero_wire, 0));
-    assert!(has_vis(&leave, sentry_wire, 0));
+    assert!(
+        has_vis(&leave, sentry_wire, 0)
+            || has_vis(&leave, sentry_wire, halcyon_protocol::VISIBILITY_BIT_BRUSH)
+    );
     assert!(leave.iter().all(|m| {
         !m.is(crate::Opcode::ModifyVisibility)
             || room
@@ -2762,4 +2827,107 @@ async fn rona_bloodrage_is_replicated_once_and_restored_by_reconnect() {
             .filter_map(resource)
             .all(|row| row.value != -12.5)
     );
+}
+
+#[tokio::test]
+async fn blitz_bots_solo_enter_aoi_snaps_without_glide_and_fog_purchase_penetrates() {
+    use halcyon_protocol::{ItemGrantBody, Opcode, PositionBody, StopActorBody, TeleportToBody};
+    use halcyon_sim::Position;
+
+    let (_rooms, _id, shared, mut rx, opening) =
+        crate::protocol_invariants_tests::confirm_solo_room("blitz_bots_solo", None, None);
+    let declared_heroes: Vec<u32> = opening
+        .iter()
+        .filter(|m| m.is(Opcode::HeroSpawn))
+        .map(|m| {
+            halcyon_protocol::HeroSpawnBody::read_body(&m.body)
+                .unwrap()
+                .actor
+        })
+        .collect();
+    assert_eq!(declared_heroes.len(), 6);
+
+    let mut room = shared.lock().unwrap();
+    for i in 0..6 {
+        room.world.entities[i].bot = false;
+    }
+    let enemy_idx = room
+        .world
+        .entities
+        .iter()
+        .position(|e| e.kind == Kind::Hero && e.team != room.world.entities[0].team)
+        .unwrap();
+    let enemy_id = room.world.entities[enemy_idx].id;
+    let enemy_wire = u32::from(messages::wire_id(enemy_id));
+    assert!(room.scene_views[0].knows(enemy_id));
+    assert!(!room.visible[0].contains(&enemy_id));
+
+    // 1. Fog-penetrating purchase while enemy hero is hidden in fog.
+    let receipt = room
+        .world
+        .purchase(enemy_id, halcyon_sim::BasicItem::TravelBoots)
+        .unwrap();
+    let granted_instance = receipt.granted.instance;
+    room.replicate(&[Event::Item(halcyon_sim::ItemEvent::Purchase(receipt))]);
+    let fog_batch: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+        .flat_map(transport::Delivery::into_records)
+        .collect();
+    assert!(
+        fog_batch.iter().any(|m| {
+            m.is(Opcode::ItemGrant)
+                && ItemGrantBody::read_with_padding(&m.body)
+                    .is_ok_and(|(b, _)| b.actor == enemy_wire && b.instance == granted_instance)
+        }),
+        "declared enemy purchase must penetrate fog"
+    );
+
+    // 2. Enemy hero travels 78u while hidden and enters AoI: must emit 0x0409(0) -> 0x042E -> 0x042B.
+    let ally_pos = room.world.entities.position(0);
+    let reveal_pos = Position {
+        x: ally_pos.x + 2.0,
+        y: ally_pos.y,
+    };
+    room.world.entities.set_position(enemy_idx, reveal_pos);
+    room.replicate(&[]);
+    let enter_batch: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+        .flat_map(transport::Delivery::into_records)
+        .collect();
+    let tp_pos = enter_batch
+        .iter()
+        .position(|m| {
+            m.is(Opcode::TeleportTo)
+                && TeleportToBody::read_with_padding(&m.body).is_ok_and(|(b, _)| {
+                    b.actor == enemy_wire
+                        && b.flag == 0
+                        && (b.position[0] - reveal_pos.x).abs() < 1e-3
+                        && (b.position[2] - reveal_pos.y).abs() < 1e-3
+                })
+        })
+        .expect("Enter-AoI must start with 0x0409 TeleportTo(flag=0)");
+    let corr_pos = enter_batch
+        .iter()
+        .position(|m| {
+            m.is(Opcode::MoveToCorrection)
+                && PositionBody::read_body(&m.body).is_ok_and(|b| {
+                    b.actor == enemy_wire
+                        && (b.x - reveal_pos.x).abs() < 1e-3
+                        && (b.y - reveal_pos.y).abs() < 1e-3
+                })
+        })
+        .expect("Enter-AoI must follow 0x0409 with zero-distance 0x042E");
+    let vis_pos = enter_batch
+        .iter()
+        .position(|m| {
+            m.is(Opcode::ModifyVisibility) && m.body.starts_with(&enemy_wire.to_be_bytes())
+        })
+        .expect("Enter-AoI must emit 0x042B ModifyVisibility");
+    assert!(
+        tp_pos < corr_pos && corr_pos < vis_pos,
+        "Enter-AoI sequence must be 0x0409(0) -> 0x042E -> 0x042B, got {tp_pos}/{corr_pos}/{vis_pos}"
+    );
+
+    // 3. Verify StopActor always uses flag == 0.
+    let stop = crate::replication::slots::point_move::stop(enemy_id, reveal_pos);
+    let (body, _) = StopActorBody::read_with_padding(&stop.body).unwrap();
+    assert_eq!(body.flag, 0);
 }

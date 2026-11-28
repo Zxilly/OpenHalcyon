@@ -21,7 +21,26 @@ pub(crate) fn set_spawn(world: &World, body: &mut HeroSpawnBody, actor: ActorVie
     if actor.kind != Kind::Hero {
         return;
     }
-    if world.uses_standard_blitz_basic_attack_phases() {
+    if actor.aral_inventory.is_none()
+        && let Some(index) = world.entities.gameplay_index(actor.id)
+    {
+        let snap = world.actor_move_speed_snapshot(index);
+        if snap.effective > 0.0 {
+            let base = if body.move_speed > 0.0 {
+                body.move_speed
+            } else {
+                snap.base
+            };
+            let desired_flat = if (base - snap.base).abs() <= 1e-4 {
+                snap.flat_bonus
+            } else {
+                let pct_denom = (1.0 + snap.pct_amp).max(0.05);
+                (snap.effective / pct_denom) - base
+            };
+            body.move_speed_bonus = desired_flat;
+            body.move_speed_pct = snap.pct_amp;
+        }
+    } else if world.uses_standard_blitz_basic_attack_phases() {
         body.move_speed_bonus = world.blitz_travel_speed(actor.id);
     }
     if let Some((rage, maximum)) = world.actor_bloodrage(actor.id) {
@@ -231,6 +250,46 @@ mod tests {
                 world.step();
             }
         }
+    }
+
+    #[test]
+    fn modern_hero_spawn_bakes_full_move_speed_snapshot_without_inventory_double_add() {
+        let mut world = World::new(7, 6);
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.use_blitz().unwrap();
+        world.entities.set_gold(0, 10_000);
+        world
+            .try_purchase(1, halcyon_sim::BasicItem::JourneyBoots)
+            .unwrap()
+            .expect("Journey Boots purchase succeeds");
+        for _ in 0..10 * halcyon_sim::TICK_HZ {
+            world.step();
+        }
+        let snap = world.actor_move_speed_snapshot(0);
+        assert!(
+            snap.flat_bonus >= 0.99,
+            "expected Journey Boots + travel flat bonus >= 1.0, got {snap:?}"
+        );
+        let mut spawn = HeroSpawnBody::new(0, 0, 1500, 1, 0);
+        spawn.move_speed = snap.base;
+        set_spawn(&world, &mut spawn, world.entities.view(0));
+        assert!(
+            ((spawn.move_speed + spawn.move_speed_bonus) * (1.0 + spawn.move_speed_pct)
+                - snap.effective)
+                .abs()
+                < 1e-4
+        );
+        let mut restored = Vec::new();
+        super::super::messages::append_inventory(&mut restored, &world, world.entities.view(0));
+        assert!(
+            restored.iter().all(|m| {
+                AttributeChange::read(m).is_none_or(|c| {
+                    c.index != halcyon_sim::NativeItemStat::MoveSpeedFlat.wire_index()
+                })
+            }),
+            "modern append_inventory must not double-add MoveSpeedFlat on top of 0x03F3"
+        );
     }
 
     #[test]

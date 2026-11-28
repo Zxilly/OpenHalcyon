@@ -1,7 +1,6 @@
-use super::{Batch, messages::wire_id, slots::tower_aggro::View};
+use super::{messages::wire_id, slots::tower_aggro::View};
 use crate::abilities::legacy::ringo;
 use crate::modes::aral;
-use crate::transport;
 use crate::{Message, Seat};
 use halcyon_data::{
     EntityTemplate, TemplateRole, hero_basic_attack_profile, is_valid_hero_basic_selector,
@@ -190,15 +189,18 @@ fn catherine_pursuit_release(world: &World, message: &Message) -> Option<(u32, u
     .then_some((source, target))
 }
 
-/// Each admitted connection may be at a different point in scene registration.
-pub(crate) fn deliver(
-    out: Batch,
+/// Filters and appends attack release messages into each team member's Phase 3 buffer
+/// without issuing a separate `peer.send()`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn append_into_frames(
+    out: &[Message],
     seats: &[Seat],
     world: &World,
     views: &mut [View],
     team: usize,
     facing_targets: &[Option<u32>; aral::SEATS],
     events: &[Event],
+    frames: &mut [super::SeatTickFrame],
 ) {
     for ((seat, actor), view) in seats.iter().zip(&world.entities).zip(views.iter_mut()) {
         let attack_ready =
@@ -235,101 +237,50 @@ pub(crate) fn deliver(
             crate::wire_opcode::ApplyBuffCompact | crate::wire_opcode::CancelBuff
         ) && ringo::references(m).is_some()
     });
-    if tracked_ringo
-        || out
-            .iter()
-            .any(|m| catherine_pursuit_release(world, m).is_some())
-    {
-        for ((seat, actor), view) in seats
-            .iter()
-            .zip(&world.entities)
-            .zip(views.iter_mut())
-            .filter(|((_, actor), _)| usize::from(actor.team) == team)
-        {
-            let Some(peer) = seat.gameplay_peer() else {
-                continue;
-            };
-            let ringo_ready =
-                seat.world_actor_written && seat.preamble.confirmed() && seat.peers[1].is_none();
-            let attack_ready =
-                seat.peers[1].is_some() || (seat.world_actor_written && seat.preamble.confirmed());
-            let mut batch = Vec::with_capacity(out.len());
-            for (m, guard) in guarded_releases(&out) {
-                if can_receive(guard, ringo_ready, attack_ready, view, actor.id)
-                    && ringo::track(view, m)
-                {
-                    if tracked_ringo {
-                        ringo::face_attack_target(&mut batch, m, world, facing_targets, view);
-                    }
-                    if let Some((source, target)) = catherine_pursuit_release(world, m) {
-                        super::slots::point_move::append_pursuit_stop(
-                            world, view, source, target, &mut batch,
-                        );
-                    }
-                    batch.push(m.clone());
-                }
-            }
-            if !batch.is_empty() {
-                peer.send(transport::Delivery::Private(batch));
-            }
-        }
-        return;
-    }
-
-    let mut recipients = seats
+    let has_catherine_stop = out
+        .iter()
+        .any(|m| catherine_pursuit_release(world, m).is_some());
+    for (idx, ((seat, actor), view)) in seats
         .iter()
         .zip(&world.entities)
-        .zip(views)
-        .filter(|((_, actor), _)| usize::from(actor.team) == team)
-        .filter_map(|((seat, actor), view)| {
-            let ringo_ready =
-                seat.world_actor_written && seat.preamble.confirmed() && seat.peers[1].is_none();
-            let attack_ready =
-                seat.peers[1].is_some() || (seat.world_actor_written && seat.preamble.confirmed());
-            Some((
-                seat.gameplay_peer()?,
-                ringo_ready,
-                attack_ready,
-                view,
-                actor.id,
-            ))
-        });
-    let Some(first) = recipients.next() else {
-        return;
-    };
-    let Some(second) = recipients.next() else {
-        let (peer, ringo_ready, attack_ready, view, viewer) = first;
-        let allowed = |guard: &Message| can_receive(guard, ringo_ready, attack_ready, view, viewer);
-        let out = if guarded_releases(&out).all(|(_, guard)| allowed(guard)) {
-            out
-        } else {
-            guarded_releases(&out)
-                .filter(|(_, guard)| allowed(guard))
-                .map(|(m, _)| m.clone())
-                .collect()
-        };
-        if !out.is_empty() {
-            peer.send(transport::Delivery::Private(out));
-        }
-        return;
-    };
-
-    let common = transport::TeamBatch::new(out);
-    for (peer, ringo_ready, attack_ready, view, viewer) in
-        [first, second].into_iter().chain(recipients)
+        .zip(views.iter_mut())
+        .enumerate()
     {
-        let messages = common.messages();
-        if guarded_releases(messages)
-            .all(|(_, guard)| can_receive(guard, ringo_ready, attack_ready, view, viewer))
-        {
-            peer.send(transport::Delivery::Team(common.clone()));
-        } else {
-            let batch: Batch = guarded_releases(messages)
-                .filter(|(_, guard)| can_receive(guard, ringo_ready, attack_ready, view, viewer))
-                .map(|(m, _)| m.clone())
-                .collect();
-            if !batch.is_empty() {
-                peer.send(transport::Delivery::Private(batch));
+        if usize::from(actor.team) != team || seat.gameplay_peer().is_none() {
+            continue;
+        }
+        let Some(frame) = frames.get_mut(idx) else {
+            continue;
+        };
+        let ringo_ready =
+            seat.world_actor_written && seat.preamble.confirmed() && seat.peers[1].is_none();
+        let attack_ready =
+            seat.peers[1].is_some() || (seat.world_actor_written && seat.preamble.confirmed());
+        for (m, guard) in guarded_releases(out) {
+            if can_receive(guard, ringo_ready, attack_ready, view, actor.id)
+                && (!tracked_ringo || ringo::track(view, m))
+            {
+                if tracked_ringo {
+                    ringo::face_attack_target(
+                        &mut frame.phase3_cast_launch,
+                        m,
+                        world,
+                        facing_targets,
+                        view,
+                    );
+                }
+                if has_catherine_stop
+                    && let Some((source, target)) = catherine_pursuit_release(world, m)
+                {
+                    super::slots::point_move::append_pursuit_stop(
+                        world,
+                        view,
+                        source,
+                        target,
+                        &mut frame.phase3_cast_launch,
+                    );
+                }
+                frame.phase3_cast_launch.push(m.clone());
             }
         }
     }

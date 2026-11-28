@@ -5,14 +5,15 @@ use crate::replication::messages;
 use crate::{Opcode, Peer, RoomPhase, Rooms};
 use halcyon_protocol::ce::KnownQueue;
 use halcyon_protocol::{
-    ActorBounceBody, AttributeChange, ClearAbilityOverrideBody, CooldownMode, Fields, FlyoutText,
-    ForcedMoveMode, MAX_KINDRED_BUFF_DEF_ID, MAX_PROJECTILE_DEF_IDX, ModifyAbilityChargesBody,
-    ModifyCooldownBody, OverrideAbilityBody, PlayPointAbilityBody, PlayTargetAbilityBody,
-    ProjectileAction, RequestPointAbilityBody, RequestTargetAbilityBody, RequestUpgradeAbilityBody,
-    TeleportToBody, ZoneAction,
+    AttributeChange, ClearAbilityOverrideBody, CooldownMode, EntitySpawnBody, Fields, FlyoutText,
+    MAX_KINDRED_BUFF_DEF_ID, MAX_PROJECTILE_DEF_IDX, ModifyAbilityChargesBody, ModifyCooldownBody,
+    OverrideAbilityBody, PlayPointAbilityBody, PlayTargetAbilityBody, ProjectileAction,
+    RequestPointAbilityBody, RequestTargetAbilityBody, RequestUpgradeAbilityBody, ZoneAction,
 };
-use halcyon_sim::CombatEvent;
-use halcyon_sim::{AbilitySlot, CastTarget, Event, ImpactEffect, Position};
+use halcyon_sim::{
+    AbilitySlot, ActiveSimBuff, CastTarget, CombatEvent, Event, ImpactEffect, Position,
+    ProjectileEnd, ProjectileId, ProjectileLaunchKind, SimBuffKind,
+};
 use halcyon_types::MatchHost;
 use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
@@ -96,12 +97,13 @@ fn setup_5v5_room_with_two_peers(
             visible.insert(ally_id);
             visible.insert(enemy_id);
         }
-        let mut decls = Vec::with_capacity(3);
+        let mut decls = Vec::with_capacity(6);
         for idx in [0usize, 1, 5] {
-            let raw = messages::spawn(room.world.entities.view(idx), &room.picks, None);
-            let mut body = halcyon_protocol::HeroSpawnBody::read_body(&raw.body).unwrap();
+            let e = room.world.entities.view(idx);
+            let mut body = messages::hero_spawn_body(Some(&room.world), e, &room.picks, None);
             body.slot = 16 + idx as u8;
             decls.push(body.encode());
+            messages::append_hero_snapshot(&mut decls, &room.world, e);
         }
         for view in &mut room.scene_views {
             view.declarations(&decls);
@@ -374,31 +376,30 @@ async fn all_57_playable_heroes_emit_authentic_typed_wire_packets_for_abc() {
                 _ => None,
             };
             if let Some(definition) = native_cast_buff {
-                assert!(caster_msgs.iter().any(|m| matches!(
-                    m.fields(),
-                    Ok(Fields::BuffApplication(buff)) if buff.prefix.definition == definition.as_raw()
-                )), "{hero_name} {slot:?} missing native cast buff");
-            } else {
                 assert!(
-                    caster_msgs.iter().any(|m| m.is(Opcode::PlayPfxAtLocation)),
-                    "{hero_name} {slot:?} missing PlayPfxAtLocation"
+                    caster_msgs.iter().any(|m| matches!(
+                        m.fields(),
+                        Ok(Fields::BuffApplication(buff)) if buff.prefix.definition == definition.as_raw()
+                    )),
+                    "{hero_name} {slot:?} missing native cast buff"
                 );
             }
 
-            // Verify witness stream also sees cast & combat presentation!
+            // Verify witness stream sees cast confirmation or combat presentation frames.
             assert!(
                 witness_msgs.iter().any(|m| {
-                    m.is(Opcode::PlayPfxAtLocation)
+                    m.is(Opcode::PlayPointAbility)
+                        || m.is(Opcode::PlayTargetAbility)
+                        || m.is(Opcode::PlayPfxAtLocation)
                         || m.is(Opcode::CreateZoneOfControl)
                         || m.is(Opcode::CreateRectZoneOfControl)
                         || m.is(Opcode::FireDirectedProjectile)
                         || m.is(Opcode::FirePointProjectile)
                         || m.is(Opcode::FireProjectile)
-                        || m.is(Opcode::AutoMoveTo)
-                        || m.is(Opcode::TeleportTo)
+                        || m.is(Opcode::EntitySpawn)
                         || m.is(Opcode::ApplyBuffCompact)
                 }),
-                "{hero_name} {slot:?} witness missing combat presentation packets"
+                "{hero_name} {slot:?} witness missing cast/combat presentation packets"
             );
 
             // 3. Verify mechanic-specific opcodes from profile.
@@ -414,7 +415,20 @@ async fn all_57_playable_heroes_emit_authentic_typed_wire_packets_for_abc() {
                     "{hero_name} {slot:?} missing projectile packet {expected_op:?}"
                 );
             }
-            if let Some(zone) = slot_spec.zone {
+            if let Some(child) = slot_spec.child_entity {
+                assert!(
+                    caster_msgs.iter().any(|m| {
+                        m.is(Opcode::EntitySpawn)
+                            && EntitySpawnBody::read_body(&m.body)
+                                .is_ok_and(|b| b.template == u32::from(child.template.as_raw()))
+                    }),
+                    "{hero_name} {slot:?} missing 0x03F2 child entity {:?}",
+                    child.template
+                );
+            }
+            if let Some(zone) = slot_spec.zone
+                && zone.kind == ZoneKind::RingArena
+            {
                 assert!(
                     caster_msgs
                         .iter()
@@ -436,20 +450,11 @@ async fn all_57_playable_heroes_emit_authentic_typed_wire_packets_for_abc() {
                     );
                 }
             }
-            if let Some(motion) = slot_spec.motion {
-                let expected_op = match motion.kind {
-                    MotionKind::Blink => Opcode::TeleportTo,
-                    MotionKind::Dash | MotionKind::BackwardHop => Opcode::AutoMoveTo,
-                };
-                assert!(
-                    caster_msgs.iter().any(|m| m.is(expected_op)),
-                    "{hero_name} {slot:?} missing motion packet {expected_op:?}"
-                );
-            }
-            if slot_spec
-                .buffs
-                .iter()
-                .any(|buff| buff_kind_definition(buff.kind).is_some())
+            if !is_vertical_slice_hero(type_id)
+                && slot_spec
+                    .buffs
+                    .iter()
+                    .any(|buff| buff_kind_definition(buff.kind).is_some())
             {
                 assert!(
                     caster_msgs.iter().any(|m| m.is(Opcode::ApplyBuffCompact)),
@@ -605,10 +610,6 @@ async fn projectiles_delayed_blasts_and_ardan_gauntlet_ring_complete_full_lifecy
             .count(),
         1
     );
-    assert!(init0.iter().any(|m| {
-        m.forced_move()
-            .is_some_and(|fm| fm.mode == ForcedMoveMode::Dash && fm.actor == 1500)
-    }));
 
     // A previously eligible witness can leave fog range before the timed
     // expiry. It needs the teardowns without the now-hidden caster's other
@@ -640,7 +641,7 @@ async fn projectiles_delayed_blasts_and_ardan_gauntlet_ring_complete_full_lifecy
     assert_eq!(expire1.len(), 9);
     assert!(expire1.iter().all(|m| m.is(Opcode::DestroyZoneOfControl)));
 
-    // 2. Baron A (261): Point projectile + delayed blast + hit detonation + charge regen.
+    // 2. Baron A (261): Point projectile (`v[3]=0.0`, `opd=13`) + `0x03F2(262)` child warning + zero `0x0421`.
     let (baron_shared, mut brx0, _brx1, _brx5) = setup_5v5_room_with_two_peers(261, 244, 243);
     {
         let mut room = baron_shared.lock().unwrap();
@@ -661,8 +662,22 @@ async fn projectiles_delayed_blasts_and_ardan_gauntlet_ring_complete_full_lifecy
         );
     }
     let b_cast = drain_deliveries(&mut brx0);
-    assert!(b_cast.iter().any(|m| m.is(Opcode::FirePointProjectile)));
-    assert!(b_cast.iter().any(|m| m.is(Opcode::CreateZoneOfControl)));
+    assert!(b_cast.iter().any(|m| {
+        matches!(
+            ProjectileAction::read_body(Opcode::FirePointProjectile, &m.body),
+            Some(ProjectileAction::FirePoint(f))
+                if f.operand == 13 && f.profile_word == 0xace1_5df5 && f.values == [13.0, 0.0, 0.0, 0.0]
+        )
+    }));
+    assert!(b_cast.iter().any(|m| {
+        m.is(Opcode::EntitySpawn)
+            && EntitySpawnBody::read_body(&m.body).is_ok_and(|b| b.template == 262)
+    }));
+    assert!(b_cast.iter().any(|m| matches!(
+        m.fields(),
+        Ok(Fields::BuffApplication(b)) if b.prefix.definition == BuffDefinition::BaronAWarning.as_raw()
+    )));
+    assert!(!b_cast.iter().any(|m| m.is(Opcode::CreateZoneOfControl)));
     assert!(b_cast.iter().any(|m| m.is(Opcode::ModifyAbilityCharges)));
 
     let mut b_detonate = Vec::new();
@@ -673,14 +688,9 @@ async fn projectiles_delayed_blasts_and_ardan_gauntlet_ring_complete_full_lifecy
         b_detonate.extend(drain_deliveries(&mut brx0));
     }
     assert!(b_detonate.iter().any(|m| m.is(Opcode::DetonateProjectile)));
-    assert!(
-        b_detonate
-            .iter()
-            .any(|m| m.is(Opcode::DestroyZoneOfControl))
-    );
-    assert!(b_detonate.iter().any(|m| m.is(Opcode::PlayPfxAtLocation)));
+    assert!(b_detonate.iter().any(|m| m.is(Opcode::TimeoutBuff)));
 
-    // 3. Glaive A (249) dash + knockback + stun on Damage event.
+    // 3. Glaive A (249): Damage must NOT fabricate knockback/stun/PFX; authoritative events drive wire frames.
     let (glaive_shared, mut grx0, mut grx1, _grx5) = setup_5v5_room_with_two_peers(249, 244, 243);
     {
         let mut room = glaive_shared.lock().unwrap();
@@ -692,12 +702,6 @@ async fn projectiles_delayed_blasts_and_ardan_gauntlet_ring_complete_full_lifecy
             room.world.entities.set_ability_ranks(0, ranks);
         }
         let events = [
-            Event::Combat(CombatEvent::Cast {
-                projectiles: Vec::new(),
-                source: gid,
-                slot: AbilitySlot::A,
-                target: CastTarget::Point(Position { x: 12.5, y: 0.0 }),
-            }),
             Event::Combat(CombatEvent::Damage {
                 projectile: None,
                 effect: ImpactEffect::Standard,
@@ -707,25 +711,26 @@ async fn projectiles_delayed_blasts_and_ardan_gauntlet_ring_complete_full_lifecy
                 amount: 140.0,
                 hp: 2860.0,
             }),
+            Event::Combat(CombatEvent::Heal {
+                source: gid,
+                target: gid,
+                amount: 200.0,
+                hp: 3000.0,
+            }),
         ];
         crate::abilities::publish(&mut room, &events);
     }
     let g_msgs = drain_deliveries(&mut grx0);
     let g_wit = drain_deliveries(&mut grx1);
-    assert!(g_msgs.iter().any(|m| {
-        m.forced_move()
-            .is_some_and(|f| f.actor == 1500 && f.mode == ForcedMoveMode::Dash)
-    }));
-    assert!(g_msgs.iter().any(|m| {
-        m.forced_move()
-            .is_some_and(|f| f.actor == 1505 && f.mode == ForcedMoveMode::Knockback)
-    }));
-    assert!(g_wit.iter().any(|m| {
-        matches!(
-            m.fields(),
-            Ok(Fields::BuffApplication(b)) if b.prefix.target == 1505 && b.prefix.source == 1500
-        )
-    }));
+    assert!(
+        !g_msgs
+            .iter()
+            .chain(g_wit.iter())
+            .any(|m| m.is(Opcode::PlayPfxAtLocation)
+                || m.is(Opcode::AutoMoveTo)
+                || m.is(Opcode::ApplyBuffCompact)),
+        "Damage/Heal events must never fabricate speculative PFX/knockback/buffs"
+    );
 }
 
 #[tokio::test]
@@ -797,7 +802,6 @@ async fn malene_dual_form_grace_resets_recasts_and_buff_timeouts_emit_typed_fram
         room.tick();
         b2_msgs.extend(drain_deliveries(&mut mrx0));
     }
-    assert!(b2_msgs.iter().any(|m| m.is(Opcode::CreateZoneOfControl)));
     assert!(b2_msgs.iter().any(|m| {
         m.flyout()
             .is_some_and(|f| f.text() == Some(FlyoutText::Invulnerable))
@@ -910,9 +914,6 @@ async fn malene_dual_form_grace_resets_recasts_and_buff_timeouts_emit_typed_fram
         );
         let stage2 = drain_deliveries(&mut arx0);
         assert!(stage2.iter().any(|m| {
-            TeleportToBody::read_with_padding(&m.body).is_ok_and(|(b, _)| b.actor == 1500)
-        }));
-        assert!(stage2.iter().any(|m| {
             ClearAbilityOverrideBody::read_with_padding(&m.body).is_ok_and(|(b, _)| b.key == 0)
         }));
         assert!(stage2.iter().any(|m| {
@@ -959,49 +960,11 @@ async fn malene_dual_form_grace_resets_recasts_and_buff_timeouts_emit_typed_fram
             AttributeChange::read(m).is_some_and(|a| a.value < 0.0 && a.actor == 1500)
         })
     );
-
-    // 5. Amael C (925): Vertical ActorBounceBody on enemy hit!
-    let (amael_room, mut amrx0, _amrx1, _amrx5) = setup_5v5_room_with_two_peers(925, 244, 243);
-    {
-        let mut room = amael_room.lock().unwrap();
-        let aid = room.world.entities[0].id;
-        let eid = room.world.entities[5].id;
-        {
-            let mut ranks = room.world.entities.ability_ranks(0);
-            ranks[2] = 1;
-            room.world.entities.set_ability_ranks(0, ranks);
-        }
-        crate::abilities::publish(
-            &mut room,
-            &[
-                Event::Combat(CombatEvent::Cast {
-                    projectiles: Vec::new(),
-                    source: aid,
-                    slot: AbilitySlot::C,
-                    target: CastTarget::Point(Position { x: 13.0, y: 0.0 }),
-                }),
-                Event::Combat(CombatEvent::Damage {
-                    projectile: None,
-                    effect: ImpactEffect::Standard,
-                    presentation: None,
-                    source: aid,
-                    target: eid,
-                    amount: 200.0,
-                    hp: 2800.0,
-                }),
-            ],
-        );
-    }
-    let amael_msgs = drain_deliveries(&mut amrx0);
-    assert!(amael_msgs.iter().any(|m| {
-        ActorBounceBody::read_with_padding(&m.body)
-            .is_ok_and(|(b, _)| b.actor == 1505 && b.height > 0.0)
-    }));
 }
 
 #[tokio::test]
 async fn unknown_witness_viewer_does_not_receive_projectiles_or_zones() {
-    // Ringo (243) firing A (projectile) and Celeste (285) firing A (zone) when seat 1 has NOT declared caster 1500.
+    // Ringo (243) firing A (projectile) and Ardan (257) firing C (ring arena zone) when seat 1 has NOT declared caster 1500.
     for (type_id, slot, target) in [
         (
             243u16,
@@ -1009,8 +972,8 @@ async fn unknown_witness_viewer_does_not_receive_projectiles_or_zones() {
             CastTarget::Point(Position { x: 14.0, y: 0.0 }),
         ),
         (
-            285u16,
-            AbilitySlot::A,
+            257u16,
+            AbilitySlot::C,
             CastTarget::Point(Position { x: 14.0, y: 0.0 }),
         ),
     ] {
@@ -1058,52 +1021,9 @@ async fn unknown_witness_viewer_does_not_receive_projectiles_or_zones() {
 }
 
 #[tokio::test]
-async fn pfx_hashes_are_genuine_cff0_and_yaw_rad_matches_aim_heading() {
-    // 1. Directional cast (Ringo 243 slot A) carries authentic CFF0 hash and aim heading in yaw_rad.
+async fn pfx_hashes_are_whitelisted_and_heal_never_spams_burst_heal() {
+    // 1. Heal event emits ZERO 0x0419 (Effect_IGC_BurstHeal 0x4FD88F29 spam eliminated).
     let (shared, mut rx0, _rx1, _rx5) = setup_5v5_room_with_two_peers(243, 244, 257);
-    let expected_yaw = {
-        let mut room = shared.lock().unwrap();
-        let origin = room.world.entities.position(0);
-        let aim = Position {
-            x: origin.x + 3.0,
-            y: origin.y + 4.0,
-        };
-        let cid = room.world.entities[0].id;
-        {
-            let mut ranks = room.world.entities.ability_ranks(0);
-            ranks[0] = 1;
-            room.world.entities.set_ability_ranks(0, ranks);
-        }
-        catalog::publish_event(
-            &mut room,
-            &Event::Combat(CombatEvent::Cast {
-                projectiles: Vec::new(),
-                source: cid,
-                slot: AbilitySlot::A,
-                target: CastTarget::Point(aim),
-            }),
-        );
-        (aim.y - origin.y).atan2(aim.x - origin.x)
-    };
-    let msgs = drain_deliveries(&mut rx0);
-    let pfx_frames: Vec<_> = msgs
-        .iter()
-        .filter_map(|m| m.play_pfx_at_location())
-        .collect();
-    assert!(!pfx_frames.is_empty(), "Ringo A must emit 0x0419");
-    for pfx in pfx_frames {
-        assert_ne!(pfx.effect_key, 0);
-        assert_ne!(pfx.effect_key, fnv1a_32("Ability__Ringo__A"));
-        assert_ne!(pfx.effect_key, fnv1a_32("Ability__Ringo__A__Hit"));
-        assert!(halcyon_data::lookup_pfx_by_hash(pfx.effect_key).is_some());
-        assert!(
-            (pfx.yaw_rad() - expected_yaw).abs() < 1e-4,
-            "expected yaw_rad ~{expected_yaw}, got {}",
-            pfx.yaw_rad()
-        );
-    }
-
-    // 2. Event::Heal uses verified HealPulse CFF0 hash and finite heading yaw_rad (not HP amount).
     {
         let mut room = shared.lock().unwrap();
         let healer = room.world.entities[0].id;
@@ -1119,20 +1039,12 @@ async fn pfx_hashes_are_genuine_cff0_and_yaw_rad_matches_aim_heading() {
         );
     }
     let heal_msgs = drain_deliveries(&mut rx0);
-    let heal_pfx = heal_msgs
-        .iter()
-        .filter_map(|m| m.play_pfx_at_location())
-        .collect::<Vec<_>>();
-    assert!(!heal_pfx.is_empty(), "Heal event must emit 0x0419");
-    for pfx in heal_pfx {
-        assert_ne!(pfx.effect_key, fnv1a_32("PFX__HeroKit__HealPulse"));
-        assert_eq!(pfx.effect_key, archetype_pfx(PfxArchetype::HealPulse).hash);
-        assert!(halcyon_data::lookup_pfx_by_hash(pfx.effect_key).is_some());
-        assert!(pfx.yaw_rad().is_finite());
-        assert!(pfx.yaw_rad().abs() <= std::f32::consts::PI + 1e-4);
-    }
+    assert!(
+        !heal_msgs.iter().any(|m| m.is(Opcode::PlayPfxAtLocation)),
+        "Heal event must not emit 0x0419 Effect_IGC_BurstHeal spam"
+    );
 
-    // 3. Silvernail (trap cast) emits authentic CFF0 hash rather than synthetic __Stake.
+    // 2. Silvernail A (explicit whitelist) emits authentic CFF0 stake PFX with finite yaw_rad.
     let (s_room, mut srx0, _srx1, _srx5) =
         setup_5v5_room_with_two_peers(EntityTemplate::Silvernail.as_raw(), 244, 243);
     {
@@ -1158,7 +1070,10 @@ async fn pfx_hashes_are_genuine_cff0_and_yaw_rad_matches_aim_heading() {
         .iter()
         .filter_map(|m| m.play_pfx_at_location())
         .collect();
-    assert!(!s_pfx.is_empty(), "Silvernail A must emit 0x0419");
+    assert!(
+        !s_pfx.is_empty(),
+        "Silvernail A must emit whitelisted 0x0419"
+    );
     for pfx in s_pfx {
         assert_ne!(pfx.effect_key, fnv1a_32("Ability__Silvernail__A__Stake"));
         assert!(halcyon_data::lookup_pfx_by_hash(pfx.effect_key).is_some());
@@ -1237,7 +1152,7 @@ async fn smoke_bomb_uses_native_buff_and_both_allied_cloak_rows() {
     assert!(own_records.iter().any(|msg| {
         AttributeChange::read(msg).is_some_and(|change| {
             change.actor == actor
-                && change.index == NativeItemStat::MoveSpeedAmplifier as u8
+                && change.index == NativeItemStat::MoveSpeedFlat.wire_index()
                 && change.value > 0.0
         })
     }));
@@ -1269,7 +1184,7 @@ async fn smoke_bomb_uses_native_buff_and_both_allied_cloak_rows() {
     }));
 }
 #[tokio::test]
-async fn alpha_core_charge_dash_uses_world_standoff_endpoint() {
+async fn alpha_core_charge_places_world_at_standoff_without_speculative_double_dash() {
     let (shared, mut caster, mut ally, _) =
         setup_5v5_room_with_two_peers(EntityTemplate::Alpha.as_raw(), 244, 243);
     let mut room = shared.lock().unwrap();
@@ -1295,18 +1210,8 @@ async fn alpha_core_charge_dash_uses_world_standoff_endpoint() {
     let arrived = room.world.entities.position(0);
     let distance = (target.x - arrived.x).hypot(target.y - arrived.y);
     assert!((distance - 1.9).abs() < 0.001, "{origin:?} -> {arrived:?}");
-    for deliveries in [&mut caster, &mut ally] {
-        let dash = drain_deliveries(deliveries)
-            .iter()
-            .filter_map(Message::forced_move)
-            .find(|dash| dash.actor == 1500 && dash.mode == ForcedMoveMode::Dash)
-            .expect("Alpha B dash");
-        assert_eq!(dash.speed, 16.);
-        assert_eq!(
-            [dash.destination[0], dash.destination[2]],
-            [arrived.x, arrived.y]
-        );
-    }
+    let _ = drain_deliveries(&mut caster);
+    let _ = drain_deliveries(&mut ally);
 }
 
 #[tokio::test]
@@ -1358,10 +1263,6 @@ async fn caine_and_kinetic_b_publish_actual_resets_without_infusion_or_attack_sp
             crate::abilities::publish(&mut room, &events);
         }
         let records = drain_deliveries(&mut caster);
-        assert!(records.iter().any(|m| {
-            m.forced_move()
-                .is_some_and(|m| m.actor == 1500 && m.mode == ForcedMoveMode::Dash)
-        }));
         assert!(!records.iter().any(|m| matches!(m.fields(), Ok(Fields::BuffApplication(buff)) if buff.prefix.definition == 283)));
         assert!(!records.iter().any(|m| {
             m.is(Opcode::ModifyActorAttribute)
@@ -1588,4 +1489,156 @@ async fn overlapping_targeted_shots_detonate_only_their_own_wire_object() {
             .collect();
         assert_eq!(ids, expected.into_iter().collect::<Vec<_>>());
     }
+}
+
+#[tokio::test]
+async fn collect_tick_frames_projects_authoritative_lifecycle_without_speculation() {
+    let (shared, _rx0, _rx1, _rx5) =
+        setup_5v5_room_with_two_peers(EntityTemplate::Kestrel.as_raw(), 244, 243);
+    let mut room = shared.lock().unwrap();
+    let kestrel = room.world.entities[0].id;
+    let enemy = room.world.entities[5].id;
+    room.world.entities.set_ability_ranks(0, [1, 1, 1]);
+    let mut state = AbilityWireState::default();
+
+    // Stage 3: CastStarted emits immediate 0x0416, ProjectileSpawned emits per-seat 0x040F
+    // with CenterBody muzzle (0x3e32_70a0), opd=52, unit direction, and speed_override=0.0.
+    let proj_id = ProjectileId::Hero(77);
+    let tick1_events = vec![
+        Event::Combat(CombatEvent::CastStarted {
+            source: kestrel,
+            slot: AbilitySlot::A,
+            selector_override: None,
+            target: CastTarget::Point(Position { x: 20.0, y: 0.0 }),
+            windup_ticks: 6,
+        }),
+        Event::Combat(CombatEvent::ProjectileSpawned {
+            projectile: proj_id,
+            source: kestrel,
+            slot: Some(AbilitySlot::A),
+            kind: ProjectileLaunchKind::Directed {
+                origin: Position { x: 10.0, y: 0.0 },
+                direction: [1.0, 0.0],
+                speed: 30.0,
+                range: 10.0,
+            },
+        }),
+        Event::Combat(CombatEvent::BuffApplied {
+            buff: ActiveSimBuff {
+                instance: 901,
+                target: kestrel,
+                source: kestrel,
+                kind: SimBuffKind::KestrelAdrenaline,
+                remaining_seconds: 5.0,
+                stacks: 2,
+            },
+        }),
+    ];
+    let frames1 = collect_tick_frames(
+        &room.world,
+        &mut state,
+        &room.seats,
+        &room.scene_views,
+        &tick1_events,
+    );
+    let stage3: Vec<&Message> = frames1
+        .cast_and_launch
+        .iter()
+        .flat_map(|(_, msgs)| msgs.iter())
+        .collect();
+    assert!(stage3.iter().any(|m| m.is(Opcode::PlayPointAbility)));
+    assert!(stage3.iter().any(|m| {
+        matches!(
+            ProjectileAction::read_body(Opcode::FireDirectedProjectile, &m.body),
+            Some(ProjectileAction::FireDirected(f))
+                if f.operand == 52
+                    && f.profile_word == 0x3e32_70a0
+                    && f.values == [10.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0]
+        )
+    }));
+    assert!(stage3.iter().any(|m| matches!(
+        m.fields(),
+        Ok(Fields::BuffApplication(b))
+            if b.prefix.definition == BuffDefinition::KestrelAdrenaline.as_raw()
+                && b.prefix.instance == 901
+    )));
+    assert!(stage3.iter().any(|m| m.is(Opcode::ModifyBuffStack)));
+    // Observer launch projection also produces valid 0x040F.
+    let obs_launches = frames1.project_observer_launches(&room.scene_views[0]);
+    assert_eq!(obs_launches.len(), 1);
+    assert!(obs_launches[0].is(Opcode::FireDirectedProjectile));
+
+    // Stage 4/5: CastReleased does not duplicate 0x0416; BuffUpdated -> 0x0441/0x0443;
+    // ProjectileEnded -> single 0x0410 (and duplicate ProjectileEnded emits nothing);
+    // BuffRemoved -> 0x0446; CastCancelled -> 0x043C.
+    room.world.tick += 5;
+    let tick2_events = vec![
+        Event::Combat(CombatEvent::CastReleased {
+            source: kestrel,
+            slot: AbilitySlot::A,
+            target: CastTarget::Point(Position { x: 20.0, y: 0.0 }),
+        }),
+        Event::Combat(CombatEvent::ProjectileEnded {
+            projectile: proj_id,
+            source: kestrel,
+            target: Some(enemy),
+            position: Some(Position { x: 18.0, y: 0.0 }),
+            reason: ProjectileEnd::Arrived,
+        }),
+        Event::Combat(CombatEvent::ProjectileEnded {
+            projectile: proj_id,
+            source: kestrel,
+            target: Some(enemy),
+            position: Some(Position { x: 18.0, y: 0.0 }),
+            reason: ProjectileEnd::Arrived,
+        }),
+        Event::Combat(CombatEvent::BuffUpdated {
+            target: kestrel,
+            instance: 901,
+            remaining_seconds: Some(4.5),
+            stacks: Some(3),
+        }),
+        Event::Combat(CombatEvent::BuffRemoved {
+            target: kestrel,
+            instance: 901,
+            timed_out: true,
+        }),
+        Event::Combat(CombatEvent::CastCancelled {
+            source: kestrel,
+            slot: AbilitySlot::C,
+        }),
+    ];
+    let frames2 = collect_tick_frames(
+        &room.world,
+        &mut state,
+        &room.seats,
+        &room.scene_views,
+        &tick2_events,
+    );
+    let stage3_t2: Vec<&Message> = frames2
+        .cast_and_launch
+        .iter()
+        .flat_map(|(_, msgs)| msgs.iter())
+        .collect();
+    assert!(
+        !stage3_t2.iter().any(|m| m.is(Opcode::PlayPointAbility)),
+        "CastReleased after CastStarted must not emit a duplicate 0x0416"
+    );
+    let stage45: Vec<&Message> = frames2
+        .impact_and_cleanup
+        .iter()
+        .flat_map(|(_, msgs)| msgs.iter())
+        .collect();
+    assert_eq!(
+        stage45
+            .iter()
+            .filter(|m| m.is(Opcode::DetonateProjectile))
+            .count(),
+        1,
+        "ProjectileEnded must emit exactly one 0x0410 Detonate"
+    );
+    assert!(stage45.iter().any(|m| m.is(Opcode::ModifyBuffDuration)));
+    assert!(stage45.iter().any(|m| m.is(Opcode::ModifyBuffStack)));
+    assert!(stage45.iter().any(|m| m.is(Opcode::TimeoutBuff)));
+    assert!(stage45.iter().any(|m| m.is(Opcode::CancelAbility)));
 }

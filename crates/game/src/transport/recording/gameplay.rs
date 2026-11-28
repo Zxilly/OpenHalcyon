@@ -140,7 +140,7 @@ pub(super) fn recordable(m: &Message) -> bool {
         }),
         Opcode::TeleportTo => TeleportToBody::read_with_padding(&m.body).is_ok_and(|(b, p)| {
             b.actor <= u32::from(u16::MAX)
-                && b.flag == 1
+                && b.flag <= 1
                 && b.position.into_iter().all(f32::is_finite)
                 && zero(p)
         }),

@@ -1,21 +1,29 @@
 //! Per-connection projection of legal Solo bot navigation.
 
 use crate::Message;
+#[cfg(test)]
 use crate::replication::{Batch, slots::point_move};
 use halcyon_protocol::Fields;
+#[cfg(test)]
 use halcyon_sim::LifecycleEvent;
+#[cfg(test)]
 use halcyon_sim::{Entity, Event, Kind, Position, World};
+#[cfg(test)]
 use std::collections::{HashMap, HashSet};
 
 const SOLO_HEIGHT: f32 = f32::from_bits(0x3d75be29);
+#[cfg(test)]
 const ACTIVE_TICKS: u64 = 2;
+#[cfg(test)]
 const MIN_ORDER_DISTANCE: f32 = 0.10;
 
+#[cfg(test)]
 fn near(a: Position, b: Position) -> bool {
     let (dx, dz) = (a.x - b.x, a.y - b.y);
     dx * dx + dz * dz < MIN_ORDER_DISTANCE * MIN_ORDER_DISTANCE
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy)]
 struct Path {
     waypoint: Position,
@@ -24,9 +32,11 @@ struct Path {
     tick: u64,
 }
 
+#[cfg(test)]
 #[derive(Default)]
 pub(crate) struct Paths([Option<Path>; 10]);
 
+#[cfg(test)]
 impl Paths {
     pub(crate) fn append(
         &mut self,
@@ -111,6 +121,7 @@ impl Paths {
     }
 }
 
+#[cfg(test)]
 fn authoritative_goal(slot: u8, destination: Position) -> Message {
     halcyon_protocol::ServerMoveBody {
         selector: slot,

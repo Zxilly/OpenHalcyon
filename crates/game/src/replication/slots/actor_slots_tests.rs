@@ -216,22 +216,32 @@ async fn replication_defers_unregistered_actors_until_a_slot_is_free() {
     let Delivery::Private(batch) = rx.try_recv().unwrap() else {
         panic!()
     };
-    let [birth, movement, effects @ ..] = batch.as_slice() else {
-        panic!("expected a declaration and correction for the released slot");
-    };
+    let birth = &batch[0];
     assert!(birth.is(crate::Opcode::EntitySpawn));
-    assert!(movement.is(crate::Opcode::MoveToCorrection));
-    // An attack on the sampled tick may also reveal a newly registered actor.
-    assert!(effects.iter().all(|message| matches!(
-        message.fields(), Ok(halcyon_protocol::Fields::BuffApplication(buff))
-            if message.is(crate::Opcode::ApplyBuffCompact)
-                && buff.prefix.definition == halcyon_protocol::BuffDefinition::Revealed.as_raw()
-                && buff.prefix.source == buff.prefix.target
-                && buff.prefix.duration_bits == halcyon_sim::ATTACK_REVEAL_DURATION_BITS
-    )));
     assert_eq!(birth.body[116], FIRST_MINION_SLOT);
     assert_eq!(birth.body[8..12], u32::from(wire_id(id)).to_be_bytes());
+    let movement = batch[1..]
+        .iter()
+        .find(|m| m.is(crate::Opcode::MoveToCorrection))
+        .expect("expected a correction for the released slot");
     assert_eq!(movement.body[..4], u32::from(wire_id(id)).to_be_bytes());
+    // Single-tick flush may also include the newly declared minion's visibility,
+    // authoritative move-speed sync, unified movement orders, and attack reveal.
+    assert!(batch[1..].iter().all(|message| {
+        message.is(crate::Opcode::MoveToCorrection)
+            || message.is(crate::Opcode::MoveTo)
+            || message.is(crate::Opcode::MoveToServerAuthoritative)
+            || message.is(crate::Opcode::ModifyVisibility)
+            || message.is(crate::Opcode::ModifyActorAttribute)
+            || matches!(
+                message.fields(),
+                Ok(halcyon_protocol::Fields::BuffApplication(buff))
+                    if message.is(crate::Opcode::ApplyBuffCompact)
+                        && buff.prefix.definition == halcyon_protocol::BuffDefinition::Revealed.as_raw()
+                        && buff.prefix.source == buff.prefix.target
+                        && buff.prefix.duration_bits == halcyon_sim::ATTACK_REVEAL_DURATION_BITS
+            )
+    }));
 }
 
 #[test]

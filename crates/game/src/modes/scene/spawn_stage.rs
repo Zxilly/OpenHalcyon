@@ -1,5 +1,5 @@
 //! Spawn-stage buffs use stable instances so reconnects and cancellations address the same effect.
-use crate::{Room, abilities, replication::messages::wire_id};
+use crate::{Room, replication::messages::wire_id};
 use halcyon_protocol::{
     BuffApplication, BuffChange, BuffDefinition, BuffMutation, BuffPrefix, Message,
 };
@@ -114,7 +114,10 @@ pub(crate) fn recordable_shopping_delay(buff: BuffApplication<'_>) -> bool {
     buff.prefix == expected.prefix && buff.extras == expected.extras
 }
 
-pub(crate) fn publish(room: &mut Room) {
+pub(crate) fn collect_into_frames(
+    room: &mut Room,
+    frames_by_seat: &mut [crate::replication::SeatTickFrame],
+) {
     if !room
         .world
         .tick
@@ -175,7 +178,18 @@ pub(crate) fn publish(room: &mut Room) {
             opening(&room.world, id, &mut frames);
         }
         if !frames.is_empty() {
-            abilities::publish_visible(room, &[id], &frames);
+            for (seat_idx, seat) in room.seats.iter().enumerate() {
+                let team = usize::from(room.world.entities[seat_idx].team);
+                if (seat.world_actor_written || seat.peers[1].is_some())
+                    && room.visible[team].contains(&id)
+                    && room.scene_views[seat_idx].knows(id)
+                    && seat.gameplay_peer().is_some()
+                    && let Some(seat_frame) = frames_by_seat.get_mut(seat_idx)
+                {
+                    seat_frame.phase1_declare_aoi.extend(frames.iter().cloned());
+                }
+            }
+            room.publish_observer_actors(&[id], &frames);
         }
     }
 }
@@ -258,7 +272,8 @@ mod tests {
             }
             visible_durations
         };
-        assert_eq!(advance_to(&mut room, 40), [20.]);
+        // Match-start 20s boost fires once at prep unlock (15s), not infinitely on later fountain visits.
+        assert_eq!(advance_to(&mut room, 15), [20.]);
         room.world.entities.set_position(0, away);
         room.world.tick += TICK_HZ / 2;
         let mut overlap_snapshot = Vec::new();
@@ -270,7 +285,7 @@ mod tests {
                     && buff.prefix.instance == periodic_instance(BuffDefinition::SpawnStageRechargeAndAlwaysSpeedBoost, 1)
                     && buff.prefix.duration() == 1.
         )));
-        assert!(advance_to(&mut room, 42).is_empty());
+        assert!(advance_to(&mut room, 17).is_empty());
         let mut snapshot = Vec::new();
         opening(&room.world, 1, &mut snapshot);
         assert!(
@@ -278,12 +293,13 @@ mod tests {
             if buff.prefix.instance == SPEED_BOOST_BASE_INSTANCE && buff.prefix.duration() == 18.)
         );
         assert_eq!(snapshot.len(), 1);
-        assert!(advance_to(&mut room, 60).is_empty());
+        assert!(advance_to(&mut room, 36).is_empty());
         snapshot.clear();
         opening(&room.world, 1, &mut snapshot);
         assert!(snapshot.is_empty());
         room.world.entities.set_position(0, home);
-        assert_eq!(advance_to(&mut room, 65), [20.]);
+        // Mid-match fountain return must NOT re-grant the 20s match-start speed boost.
+        assert!(advance_to(&mut room, 65).is_empty());
         assert_eq!(
             room.world.blitz_spawn_recharge_remaining_ticks(1),
             3 * TICK_HZ / 2

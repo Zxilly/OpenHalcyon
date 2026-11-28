@@ -1,16 +1,12 @@
-use super::{packets, wire_id};
-use crate::Room;
-use crate::transport::Delivery;
+use super::{AbilityTickFrames, AbilityWireState, TargetedDelivery, packets, wire_id};
+use crate::Seat;
 use halcyon_protocol::{BuffChange, BuffDefinition, BuffMutation, Message};
-use halcyon_sim::{
-    ActiveStealth, ActorReplicatedStats, Kind, NativeItemStat, StealthKind, TICK_HZ,
-};
+use halcyon_sim::{ActiveStealth, Kind, StealthKind, TICK_HZ, World};
 use std::collections::BTreeMap;
 
 pub(super) struct WireStealth {
     active: ActiveStealth,
     instance: u32,
-    speed_amp: f32,
     recipients: BTreeMap<usize, u64>,
 }
 
@@ -24,7 +20,7 @@ impl WireStealth {
             StealthKind::FlickerBrush => BuffDefinition::FlickerBrushStealth,
             StealthKind::FlickerUltimate => BuffDefinition::FlickerCStealth,
         };
-        let seconds = (self.active.until - tick) as f32 / TICK_HZ as f32;
+        let seconds = (self.active.until.saturating_sub(tick)) as f32 / TICK_HZ as f32;
         batch.extend(packets::apply_buff(
             target,
             source,
@@ -32,14 +28,6 @@ impl WireStealth {
             definition,
             seconds,
         ));
-        if self.speed_amp != 0.0 {
-            batch.push(packets::attribute_delta(
-                target,
-                source,
-                NativeItemStat::MoveSpeedAmplifier,
-                self.speed_amp,
-            ));
-        }
     }
 
     fn end(&self, actor: u32, tick: u64, batch: &mut Vec<Message>) {
@@ -49,68 +37,61 @@ impl WireStealth {
             self.instance,
             tick >= self.active.until,
         ));
-        if self.speed_amp != 0.0 {
-            batch.push(packets::attribute_delta(
-                target,
-                target,
-                NativeItemStat::MoveSpeedAmplifier,
-                -self.speed_amp,
-            ));
-        }
     }
 }
 
-pub(super) fn sync(room: &mut Room) {
-    let tick = room.world.tick;
-    let mut updates = Vec::new();
-    let generations: Vec<_> = room
-        .seats
+/// Pure tick collector for legacy stealth states not already tracked via authoritative
+/// `CombatEvent::BuffApplied` in `state.sim_buffs`.
+///
+/// Does not emit `0x041C(attr=18)` because Track 2 `ClientActorMirror` synchronizes move speed
+/// authoritatively from `World::actor_move_speed_snapshot()`.
+pub(super) fn collect(
+    world: &World,
+    state: &mut AbilityWireState,
+    seats: &[Seat],
+    frames: &mut AbilityTickFrames,
+) {
+    let tick = world.tick;
+    let generations: Vec<_> = seats
         .iter()
         .map(|seat| seat.gameplay_peer().map(|peer| peer.generation))
         .collect();
-    for (idx, actor) in room.world.entities.iter_views().enumerate() {
+    let mut updates = Vec::new();
+    for (idx, actor) in world.entities.iter_views().enumerate() {
         if actor.kind != Kind::Hero {
             continue;
         }
-        let active = room.world.active_stealth(idx);
-        if active.is_none()
-            && !room.seats[0]
-                .native_abilities
-                .kit_wire
-                .stealth_buffs
-                .contains_key(&actor.id)
-        {
+        // Skip actors whose stealth is already replicated via authoritative `SimBuffKind`.
+        if state.has_authoritative_stealth(actor.id) {
+            state.stealth_buffs.remove(&actor.id);
+            continue;
+        }
+        let active = world.active_stealth(idx);
+        if active.is_none() && !state.stealth_buffs.contains_key(&actor.id) {
             continue;
         }
         let mut recipients = BTreeMap::new();
-        for (seat_idx, (seat, viewer)) in room.seats.iter().zip(&room.world.entities).enumerate() {
+        for (seat_idx, (seat, viewer)) in seats.iter().zip(&world.entities).enumerate() {
             if let Some(peer) = seat.gameplay_peer()
                 && (seat.world_actor_written || seat.peers[1].is_some())
                 && (viewer.id == actor.id
-                    || room.visible[usize::from(viewer.team)].contains(&actor.id)
-                        && (viewer.team == actor.team
-                            || room.world.visible_index(viewer.team, idx)))
+                    || viewer.team == actor.team
+                    || world.visible_index(viewer.team, idx))
             {
                 recipients.insert(seat_idx, peer.generation);
             }
         }
-        let base_speed = room
-            .world
-            .entities
-            .component::<ActorReplicatedStats>(idx)
-            .map_or(0.0, |stats| stats.move_speed);
-        updates.push((actor.id, active, base_speed, recipients));
+        updates.push((actor.id, active, recipients));
     }
 
-    let mut per_seat = vec![Vec::new(); room.seats.len()];
+    let mut per_seat = vec![Vec::new(); seats.len()];
     let mut observer_updates = Vec::new();
-    let tracker = &mut room.seats[0].native_abilities.kit_wire;
-    for (actor, active, base_speed, recipients) in updates {
+    for (actor, active, recipients) in updates {
         let mut observer = Vec::new();
-        let previous = tracker.stealth_buffs.remove(&actor);
+        let previous = state.stealth_buffs.remove(&actor);
         let mut existing = None;
         if let Some(mut previous) = previous {
-            if let Some(next) = active.filter(|state| state.source == previous.active.source)
+            if let Some(next) = active.filter(|s| s.source == previous.active.source)
                 && tick < previous.active.until
             {
                 if next.until > previous.active.until && previous.active.until - tick <= TICK_HZ / 2
@@ -145,12 +126,7 @@ pub(super) fn sync(room: &mut Room) {
             let mut current = existing.unwrap_or_else(|| {
                 let next = WireStealth {
                     active,
-                    instance: tracker.alloc_buff(),
-                    speed_amp: if base_speed > 0.0 {
-                        active.speed_bonus / base_speed
-                    } else {
-                        0.0
-                    },
+                    instance: state.alloc_buff(),
                     recipients: BTreeMap::new(),
                 };
                 next.begin(actor, tick, &mut observer);
@@ -161,21 +137,27 @@ pub(super) fn sync(room: &mut Room) {
                     current.begin(actor, tick, &mut per_seat[seat]);
                 }
             }
-            tracker.stealth_buffs.insert(actor, current);
+            state.stealth_buffs.insert(actor, current);
         }
         if !observer.is_empty() {
             observer_updates.push((actor, observer));
         }
     }
 
-    for (seat, batch) in room.seats.iter().zip(per_seat) {
-        if !batch.is_empty()
-            && let Some(peer) = seat.gameplay_peer()
-        {
-            peer.send(Delivery::Private(batch));
+    for (seat_idx, batch) in per_seat.into_iter().enumerate() {
+        if !batch.is_empty() {
+            frames
+                .impact_and_cleanup
+                .push((TargetedDelivery::PrivateSeat(seat_idx), batch));
         }
     }
     for (actor, batch) in observer_updates {
-        room.publish_observer_actor(actor, &batch);
+        frames.impact_and_cleanup.push((
+            TargetedDelivery::Observers {
+                source: actor,
+                target: None,
+            },
+            batch,
+        ));
     }
 }

@@ -466,6 +466,7 @@ static HERO_SLOT_PROFILES: [HeroCatalogSpec; 61] = [
         learn_slots: [0, 2, 3],
         selectors: &[
             p(0, AbilitySlot::A, CatalogInputKind::Point),
+            r(1, AbilitySlot::A, CatalogInputKind::TargetActor),
             p(2, AbilitySlot::B, CatalogInputKind::TargetActor),
             p(3, AbilitySlot::C, CatalogInputKind::SelfOnly),
         ],
@@ -742,6 +743,7 @@ static HERO_SLOT_PROFILES: [HeroCatalogSpec; 61] = [
             p(0, AbilitySlot::A, CatalogInputKind::PointOrSelf),
             p(1, AbilitySlot::B, CatalogInputKind::PointOrSelf),
             p(2, AbilitySlot::C, CatalogInputKind::PointOrSelf),
+            r(3, AbilitySlot::A, CatalogInputKind::PointOrTarget),
         ],
     },
     HeroCatalogSpec {
@@ -1032,14 +1034,15 @@ pub(super) fn cancel_message(actor_wire: u32, selector: u8, cancel_shared: bool)
     .encode_padded()
 }
 
-pub(super) fn default_cast_message(
+pub(super) fn cast_message_with_selector(
     actor_wire: u32,
     type_id: u16,
     slot: AbilitySlot,
+    selector_override: Option<u8>,
     target: CastTarget,
 ) -> Option<Message> {
     let profile = hero_profile(type_id)?;
-    let selector = profile.learn_slots[slot_index(slot)];
+    let selector = selector_override.unwrap_or(profile.learn_slots[slot_index(slot)]);
     match target {
         CastTarget::Point(point) => Some(Message::ability_point_used(
             actor_wire,
@@ -1053,6 +1056,15 @@ pub(super) fn default_cast_message(
             selector,
         )),
     }
+}
+
+pub(super) fn default_cast_message(
+    actor_wire: u32,
+    type_id: u16,
+    slot: AbilitySlot,
+    target: CastTarget,
+) -> Option<Message> {
+    cast_message_with_selector(actor_wire, type_id, slot, None, target)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1546,12 +1558,16 @@ pub(crate) fn publish_event(room: &mut Room, event: &Event) {
                 CastTarget::Entity(id) => Some(id),
                 CastTarget::SelfCast | CastTarget::Point(_) => None,
             };
-            if is_pending
-                && let Some(peer) = room.seats.get(idx).and_then(crate::Seat::gameplay_peer)
-            {
-                peer.send(crate::transport::Delivery::Private(vec![reply.clone()]));
+            let already_started =
+                native_abilities::hero_wire::take_cast_started(room, source, slot);
+            if !already_started {
+                if is_pending
+                    && let Some(peer) = room.seats.get(idx).and_then(crate::Seat::gameplay_peer)
+                {
+                    peer.send(crate::transport::Delivery::Private(vec![reply.clone()]));
+                }
+                native_abilities::witness(room, source, target_id, &reply, None);
             }
-            native_abilities::witness(room, source, target_id, &reply, None);
             if hero == SILVERNAIL_TYPE_ID && slot == AbilitySlot::A {
                 handle_silvernail_stake_event(room, idx, source, actor_wire, target);
             }
@@ -1572,3 +1588,32 @@ pub(crate) fn publish_event(room: &mut Room, event: &Event) {
 #[cfg(test)]
 #[path = "catalog_tests.rs"]
 mod tests;
+
+/// Primary request selector and its accepted input, for automated operators.
+pub(crate) fn primary_request(
+    type_id: u16,
+    slot: AbilitySlot,
+) -> Option<(u8, crate::operator::AbilityRequestInput)> {
+    use crate::operator::AbilityRequestInput as Input;
+    let entry = hero_profile(type_id)?
+        .selectors
+        .iter()
+        .find(|entry| entry.role == CatalogSlotRole::Primary(slot))?;
+    let input = match entry.input {
+        CatalogInputKind::Point => Input::Point,
+        CatalogInputKind::TargetActor => Input::TargetActor,
+        CatalogInputKind::AllyOrSelf => Input::AllyOrSelf,
+        CatalogInputKind::SelfOnly => Input::SelfOnly,
+        CatalogInputKind::PointOrSelf => Input::PointOrSelf,
+        CatalogInputKind::PointOrTarget => Input::PointOrTarget,
+    };
+    Some((entry.selector, input))
+}
+
+/// `0x0436` upgrade request byte for a hero slot when a learn path accepts it.
+pub(crate) fn operator_learn_request(type_id: u16, slot: AbilitySlot) -> Option<u8> {
+    let index = u8::try_from(slot_index(slot)).ok()?;
+    (learn_request(type_id, index).is_some()
+        || halcyon_sim::native_learn_request(type_id, index).is_some())
+    .then_some(index)
+}
