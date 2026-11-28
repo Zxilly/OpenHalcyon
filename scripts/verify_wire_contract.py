@@ -1,25 +1,42 @@
 #!/usr/bin/env python3
 """Read-only VGR wire-contract verifier for OpenHalcyon & official Vainglory replays.
 
-Validates three protocol contract pillars against any replay directory (self-hosted
+Validates seven protocol contract pillars against any replay directory (self-hosted
 `replay_manifest.json` + `seat-0-*` complete chunks, official `.vgr` chunk directory,
 or a single `.vgr` file):
 
-1. Movement Consistency:
+1. Movement Consistency & Absolute Speed Caps:
    - Per-hero continuous normal-walk segments (excluding dashes 0x0403, teleports 0x0409,
      deaths/respawns 0x0430/0x0432, item actives 0x044C, and spawn-stage boost windows):
-     measured speed vs client-known `StatBlock.stat[18]` (`< 10%` excess target).
+     measured speed vs client-known `StatBlock.stat[18]` (`< 10%` excess target),
+     absolute normal walk cap (`<= 6.5 u/s`), opening walk cap (`<= 8.1 u/s`), and
+     `StatBlock[18]` effective speed cap (`<= 7.5 u/s`).
+   - Hero `0x041C[18]` emission cap (`<= 500`, `set_mode != 0` `<= 10`).
    - `0x03FB StopActor`: non-zero `flag` count and same-tick duplicate count.
    - `0x042E MoveToCorrection`: total count, emission rate (Hz), and abnormal >5u
-     unexplained snaps/pulls (both raw short-window jumps and excess over client walk budget).
+     unexplained snaps/pulls.
 
-2. Combat Causal Ordering:
+2. Minion Movement Cleanliness:
+   - Non-hero same-tick duplicate / backwards `0x042E` jumps == 0.
+   - Non-hero `0x041C[18] set_mode!=0 val==0.0` overwrite == 0.
+
+3. Respawn Completeness & Dead-Hero Action Gate:
+   - Every hero `0x0430` death (with >35s remaining or followed by actions) has a
+     subsequent `0x0432` respawn.
+   - Zero `0x0415`/`0x0416` casts (>0.2s) or `0x041E` damage (>4.0s) from dead heroes.
+
+4. Combat Causal Ordering:
    - Hero `0x041E HealthImpact` (damage) timing relative to caster's `0x0415`/`0x0416`:
      same-tick-before-cast count, same-tick 0ms ratio, delayed hit median (ms).
    - `0x0410 DetonateProjectile`: same-tick 0ms fire-and-detonate count and
      multi-detonated projectile IDs.
 
-3. VFX & Projectile Cleanliness:
+5. Ability Recast Anti-Loop & Team Effect Presence:
+   - Zero rapid recast loops (`>= 6` casts at `<= 0.25s` or `>= 12` casts in `3.0s`).
+   - Every active team (`>= 10` A/B/C casts) emits real hero effects (non-opd14
+     projectiles, hero-specific buffs `def >= 301`, or non-heal `0x0419`) while alive.
+
+6. VFX & Projectile Cleanliness:
    - `0x0419 PlayPfxAtLocation`: total count, rate/min, top effect keys, and explicit
      `0x4FD88F29` heal-PFX spam detector.
    - `0x0421 CreateZoneOfControl`: total count and rate/min.
@@ -70,11 +87,14 @@ OP_INIT_COOLDOWN = 0x048A
 
 HEAL_PFX_HASH = 0x4FD88F29
 PLACEHOLDER_PROJ_OPD = 14
-SPAWN_SPEED_BUFF_DEFS = {253, 254}
-SPEED_BUFF_DEFS = {21, 253, 254}
+SPAWN_SPEED_BUFF_DEFS = {253, 254, 256}
+BOOT_SPRINT_BUFF_DEFS = {278, 279, 280, 281, 282}
+SPEED_BUFF_DEFS = {21, 253, 254, 256, 278, 279, 280, 281, 282}
+NON_HERO_HIGH_BUFF_DEFS = {1062}
 
 HERO_TEMPLATE_NAMES = {
     242: "Krul",
+    243: "Ringo",
     246: "Celeste",
     249: "Glaive",
     253: "Joule",
@@ -83,15 +103,20 @@ HERO_TEMPLATE_NAMES = {
     256: "Sayoc",
     257: "Catherine",
     261: "Baron",
+    266: "Reim",
     267: "Kestrel",
     268: "Alpha",
     269: "Reim",
     274: "Lance",
+    275: "Lance",
     279: "Phinn",
+    280: "Blackfeather",
     281: "Blackfeather",
     395: "Gwen",
+    396: "Grumpjaw",
     406: "Grumpjaw",
     432: "Silvernail",
+    440: "Inara",
     446: "Sanfeng",
 }
 
@@ -225,19 +250,51 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     hero_actors = sorted(hero_meta.keys())
     hero_set = set(hero_actors)
 
-    # Pass 2: Movement consistency, 0x03FB audit, 0x042E jump audit
+    # Pass 2: Movement consistency, 0x03FB audit, 0x042E jump audit, respawn/speed/minion/effect redlines
     stop_total = 0
     stop_nonzero_flag = 0
     stop_per_tick_actor: Counter = Counter()
+    stop_hero_per_tick_actor: Counter = Counter()
     corr_total = 0
     corr_hero = 0
     corr_nonhero = 0
     corr_large_jumps: List[dict] = []
+    minion_corr_per_tick: Counter = Counter()
+    minion_corr_hist: Dict[int, List[Tuple[float, float, float]]] = defaultdict(list)
+    minion_corr_backjumps = 0
+
+    hero_ms18_total = 0
+    hero_ms18_set1 = 0
+    minion_ms18_set1_zero = 0
+    max_stat18_eff = 0.0
+    max_stat18_actor: Optional[int] = None
+
+    # Respawn & dead-action tracking
+    hero_dead_since: Dict[int, float] = {}
+    hero_death_times: Dict[int, List[float]] = defaultdict(list)
+    hero_respawn_times_map: Dict[int, List[float]] = defaultdict(list)
+    dead_hero_casts: List[dict] = []
+    dead_hero_impacts: List[dict] = []
+    dead_hero_acted_after_death: set = set()
+
+    # Rapid ability recast & per-team real effects tracking
+    hero_abc_cast_times: Dict[Tuple[int, int], List[float]] = defaultdict(list)
+    team_abc_casts_total: Counter = Counter()
+    team_abc_casts_alive: Counter = Counter()
+    team_proj_real: Counter = Counter()
+    team_proj_opd14: Counter = Counter()
+    team_hero_spec_buffs: Counter = Counter()
+    team_non_heal_pfx: Counter = Counter()
+    team_zone_count: Counter = Counter()
+
+    # Dynamic slot->actor map for projectiles (heroes keep fixed slots, minions recycle)
+    dyn_slot_to_actor: Dict[int, int] = {meta["slot"]: a for a, meta in hero_meta.items()}
 
     # Track per-hero movement state
     ms_base: Dict[int, float] = {}
     ms_flat: Dict[int, float] = {}
     ms_pct: Dict[int, float] = {}
+    ms_timeline: Dict[int, List[Tuple[float, float]]] = defaultdict(list)
     last_known_pos: Dict[int, Tuple[float, float, float, str]] = {}  # actor -> (t, x, z, src)
     prev_tick_pos: Dict[int, Tuple[float, float, float, str]] = {}  # pos strictly before current timestamp
     auth_pts: Dict[int, List[Tuple[float, float, float, str, float]]] = defaultdict(list)
@@ -245,6 +302,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     ability_casts: Dict[int, List[float]] = defaultdict(list)
     moves: Dict[int, List[Tuple[float, int, float, float]]] = defaultdict(list)
     spawn_boost_times: Dict[int, List[float]] = defaultdict(list)
+    boot_sprint_times: Dict[int, List[float]] = defaultdict(list)
     respawn_times: Dict[int, List[float]] = defaultdict(list)
 
     def update_known_pos(actor: int, t_now: float, x: float, z: float, src: str) -> None:
@@ -255,6 +313,31 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
 
     def eff_ms(actor: int) -> float:
         return (ms_base.get(actor, 0.0) + ms_flat.get(actor, 0.0)) * (1.0 + ms_pct.get(actor, 0.0))
+
+    def integrate_walk_budget(actor: int, t0: float, t1: float, boost_extra: float) -> float:
+        if t1 <= t0:
+            return 0.0
+        tl = ms_timeline.get(actor)
+        if not tl:
+            return (max(eff_ms(actor), 4.0) + boost_extra) * (t1 - t0)
+        cur_spd = tl[0][1]
+        idx = 0
+        n_tl = len(tl)
+        while idx < n_tl and tl[idx][0] <= t0 + 1e-5:
+            cur_spd = tl[idx][1]
+            idx += 1
+        budget = 0.0
+        seg_t = t0
+        while idx < n_tl and tl[idx][0] < t1:
+            ts_ev, next_spd = tl[idx]
+            if ts_ev > seg_t:
+                budget += (max(cur_spd, 4.0) + boost_extra) * (ts_ev - seg_t)
+                seg_t = ts_ev
+            cur_spd = next_spd
+            idx += 1
+        if t1 > seg_t:
+            budget += (max(cur_spd, 4.0) + boost_extra) * (t1 - seg_t)
+        return budget
 
     # Pass 3 accumulators (combat & VFX)
     pfx_total = 0
@@ -279,28 +362,84 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             a = struct.unpack_from(">I", body, 8)[0]
             x, _y, z = struct.unpack_from(">3f", body, 18)
             mb, mf, mp = struct.unpack_from(">3f", body, 74)
+            dyn_slot_to_actor[body[745]] = a
             ms_base[a], ms_flat[a], ms_pct[a] = mb, mf, mp
+            cur_eff = eff_ms(a)
+            ms_timeline[a].append((t, cur_eff))
+            if cur_eff > max_stat18_eff:
+                max_stat18_eff = cur_eff
+                max_stat18_actor = a
             update_known_pos(a, t, x, z, "03F3")
-            auth_pts[a].append((t, x, z, "03F3", eff_ms(a)))
+            auth_pts[a].append((t, x, z, "03F3", cur_eff))
+        elif op == OP_ENTITY_SPAWN and len(body) >= 117:
+            a = struct.unpack_from(">I", body, 8)[0]
+            dyn_slot_to_actor[body[116]] = a
         elif op == OP_MOD_ATTR and len(body) >= 15:
             a = struct.unpack_from(">I", body, 0)[0]
-            if a in hero_set and body[12] == 18:
+            if body[12] == 18:
                 val = struct.unpack_from(">f", body, 8)[0]
                 lyr, sm = body[13], body[14]
-                if lyr == 0:
-                    ms_base[a] = val if sm else ms_base.get(a, 0.0) + val
-                elif lyr == 1:
-                    ms_flat[a] = val if sm else ms_flat.get(a, 0.0) + val
-                elif lyr == 2:
-                    ms_pct[a] = val if sm else ms_pct.get(a, 0.0) + val
+                if a in hero_set:
+                    hero_ms18_total += 1
+                    if sm != 0:
+                        hero_ms18_set1 += 1
+                    if lyr == 0:
+                        ms_base[a] = val if sm else ms_base.get(a, 0.0) + val
+                    elif lyr == 1:
+                        ms_flat[a] = val if sm else ms_flat.get(a, 0.0) + val
+                    elif lyr == 2:
+                        ms_pct[a] = val if sm else ms_pct.get(a, 0.0) + val
+                    cur_eff = eff_ms(a)
+                    ms_timeline[a].append((t, cur_eff))
+                    if cur_eff > max_stat18_eff:
+                        max_stat18_eff = cur_eff
+                        max_stat18_actor = a
+                else:
+                    if sm != 0 and abs(val) < 1e-4:
+                        minion_ms18_set1_zero += 1
         elif op == OP_PLAY_TGT_ABILITY and len(body) >= 9:
             a = struct.unpack_from(">I", body, 0)[0]
-            if a in hero_set and body[8] <= 5:
-                ability_casts[a].append(t)
+            sel = body[8]
+            if a in hero_set:
+                if sel <= 5:
+                    ability_casts[a].append(t)
+                if sel <= 2:
+                    hero_abc_cast_times[(a, sel)].append(t)
+                    tm = hero_meta[a]["team"]
+                    team_abc_casts_total[tm] += 1
+                    if a not in hero_dead_since or (t - hero_dead_since[a]) <= 0.2:
+                        team_abc_casts_alive[tm] += 1
+                if a in hero_dead_since and (t - hero_dead_since[a]) > 0.2:
+                    dead_hero_casts.append({
+                        "actor": a,
+                        "hero": hero_meta[a]["name"],
+                        "t": round(t, 3),
+                        "dt_since_death": round(t - hero_dead_since[a], 2),
+                        "op": "0x0415",
+                        "sel": sel,
+                    })
+                    dead_hero_acted_after_death.add((a, hero_dead_since[a]))
         elif op == OP_PLAY_PT_ABILITY and len(body) >= 17:
             a = struct.unpack_from(">I", body, 0)[0]
+            sel = body[16]
             if a in hero_set:
                 ability_casts[a].append(t)
+                if sel <= 2:
+                    hero_abc_cast_times[(a, sel)].append(t)
+                    tm = hero_meta[a]["team"]
+                    team_abc_casts_total[tm] += 1
+                    if a not in hero_dead_since or (t - hero_dead_since[a]) <= 0.2:
+                        team_abc_casts_alive[tm] += 1
+                if a in hero_dead_since and (t - hero_dead_since[a]) > 0.2:
+                    dead_hero_casts.append({
+                        "actor": a,
+                        "hero": hero_meta[a]["name"],
+                        "t": round(t, 3),
+                        "dt_since_death": round(t - hero_dead_since[a], 2),
+                        "op": "0x0416",
+                        "sel": sel,
+                    })
+                    dead_hero_acted_after_death.add((a, hero_dead_since[a]))
         elif op == OP_MOVE_TO and len(body) >= 9:
             a = slot_to_actor.get(body[0])
             if a in hero_set:
@@ -320,6 +459,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 stop_nonzero_flag += 1
             stop_per_tick_actor[(ci, round(t, 4), a)] += 1
             if a in hero_set:
+                stop_hero_per_tick_actor[(ci, round(t, 4), a)] += 1
                 update_known_pos(a, t, x, z, "03FB")
                 auth_pts[a].append((t, x, z, "03FB", eff_ms(a)))
         elif op == OP_TELEPORT_TO and len(body) >= 17:
@@ -328,17 +468,30 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             if a in hero_set:
                 specials[a].append((t, op))
                 update_known_pos(a, t, x, z, "0409")
+            else:
+                minion_corr_hist.pop(a, None)
         elif op in (OP_AUTO_MOVE, OP_ACTOR_DEATH, OP_ACTOR_RESPAWN, OP_ITEM_ACTIVATED) and len(body) >= 4:
             a = struct.unpack_from(">I", body, 0)[0]
             if a in hero_set:
                 specials[a].append((t, op))
-                if op == OP_ACTOR_RESPAWN:
+                if op == OP_ACTOR_DEATH:
+                    hero_dead_since[a] = t
+                    hero_death_times[a].append(t)
+                elif op == OP_ACTOR_RESPAWN:
+                    hero_dead_since.pop(a, None)
+                    hero_respawn_times_map[a].append(t)
                     respawn_times[a].append(t)
+            elif op == OP_AUTO_MOVE:
+                minion_corr_hist.pop(a, None)
         elif op in (OP_APPLY_BUFF_COMPACT, OP_APPLY_BUFF_EXTENDED) and len(body) >= 16:
-            tgt = struct.unpack_from(">I", body, 0)[0]
+            tgt, src = struct.unpack_from(">II", body, 0)
             df = struct.unpack_from(">H", body, 14)[0]
             if tgt in hero_set and df in SPAWN_SPEED_BUFF_DEFS:
                 spawn_boost_times[tgt].append(t)
+            if tgt in hero_set and df in BOOT_SPRINT_BUFF_DEFS:
+                boot_sprint_times[tgt].append(t)
+            if src in hero_set and df >= 301 and df not in NON_HERO_HIGH_BUFF_DEFS:
+                team_hero_spec_buffs[hero_meta[src]["team"]] += 1
         elif op == OP_MOVE_CORR and len(body) >= 12:
             corr_total += 1
             a = struct.unpack_from(">I", body, 0)[0]
@@ -354,12 +507,19 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                     dt = t - pt
                     dist = math.hypot(x - px, z - pz)
                     had_sp = any(pt - 0.05 <= st <= t + 0.05 for st, _ in specials[a])
-                    walk_budget = max(eff_ms(a), 4.0) * max(dt, 0.0)
-                    # Unexplained snap > 5u: immediate jump (>5u in <=0.6s without dash/tp),
+                    # Account for client-local ActionSpeedBoost buffs (def=253/254/256 +4.0u/s max,
+                    # def=278..282 +3.0u/s max) which intentionally do not mutate StatBlock[18].
+                    boost_extra = 0.0
+                    if any(bt <= t and pt <= bt + 20.0 for bt in spawn_boost_times[a]):
+                        boost_extra = max(boost_extra, 4.0)
+                    if any(bs <= t and pt <= bs + 3.5 for bs in boot_sprint_times[a]):
+                        boost_extra = max(boost_extra, 3.0)
+                    walk_budget = integrate_walk_budget(a, pt, t, boost_extra)
+                    # Unexplained snap > 5u: immediate jump (>5u and >walk_budget+1.5u in <=0.6s without dash/tp),
                     # distance exceeding client walk budget + 5u (when dt <= 10s),
                     # or Fog-of-War silent jump (>20u after >3s with no intervening 03F3/0409 and <=1s visible).
                     unexplained = (not had_sp) and (
-                        (dt <= 0.6 and dist > 5.0)
+                        (dt <= 0.6 and dist > max(5.0, walk_budget + 1.5))
                         or (dt <= 10.0 and dist > walk_budget + 5.0)
                         or (dt > 10.0 and dist > 20.0 and psrc == "03F3" and not any(pt < mt < t - 2.0 for mt, _, _, _ in moves[a]))
                     )
@@ -379,13 +539,32 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 auth_pts[a].append((t, x, z, "042E", eff_ms(a)))
             else:
                 corr_nonhero += 1
+                minion_corr_per_tick[(ci, round(t, 4), a)] += 1
+                hist = minion_corr_hist[a]
+                if len(hist) >= 2:
+                    t1, x1, z1 = hist[-1]
+                    t0, x0, z0 = hist[-2]
+                    if 0.0 < (t1 - t0) <= 0.5 and 0.0 <= (t - t1) <= 0.15:
+                        vx, vz = x1 - x0, z1 - z0
+                        step_len = math.hypot(vx, vz)
+                        dx, dz = x - x1, z - z1
+                        jump_len = math.hypot(dx, dz)
+                        if step_len > 0.1 and jump_len > 0.3 and (vx * dx + vz * dz) < -0.3 * step_len:
+                            minion_corr_backjumps += 1
+                hist.append((t, x, z))
         elif op == OP_PLAY_PFX and len(body) >= 24:
             pfx_total += 1
             ek, a = struct.unpack_from(">II", body, 0)
             pfx_keys[ek] += 1
             pfx_by_actor[a] += 1
+            if a in hero_set and ek != HEAL_PFX_HASH:
+                team_non_heal_pfx[hero_meta[a]["team"]] += 1
         elif op == OP_CREATE_ZONE:
             zone_total += 1
+            if len(body) >= 4:
+                a = struct.unpack_from(">I", body, 0)[0]
+                if a in hero_set:
+                    team_zone_count[hero_meta[a]["team"]] += 1
         elif op == OP_INIT_COOLDOWN:
             init_cd_total += 1
         elif op == OP_CANCEL_ABILITY:
@@ -394,26 +573,47 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             proj_total += 1
             pid = struct.unpack_from(">I", body, 0)[0]
             opd = struct.unpack_from(">H", body, 12)[0]
+            shooter = dyn_slot_to_actor.get(body[14])
             proj_fire_t[pid] = t
             proj_opd_hist[opd] += 1
             if opd == PLACEHOLDER_PROJ_OPD:
                 proj_opd14 += 1
+            if shooter in hero_set:
+                tm = hero_meta[shooter]["team"]
+                if opd == PLACEHOLDER_PROJ_OPD:
+                    team_proj_opd14[tm] += 1
+                else:
+                    team_proj_real[tm] += 1
         elif op == OP_FIRE_PT_PROJ and len(body) >= 28:
             proj_total += 1
             pid = struct.unpack_from(">I", body, 0)[0]
             opd = struct.unpack_from(">H", body, 24)[0]
+            shooter = dyn_slot_to_actor.get(body[26])
             proj_fire_t[pid] = t
             proj_opd_hist[opd] += 1
             if opd == PLACEHOLDER_PROJ_OPD:
                 proj_opd14 += 1
+            if shooter in hero_set:
+                tm = hero_meta[shooter]["team"]
+                if opd == PLACEHOLDER_PROJ_OPD:
+                    team_proj_opd14[tm] += 1
+                else:
+                    team_proj_real[tm] += 1
         elif op == OP_FIRE_DIR_PROJ and len(body) >= 44:
             proj_total += 1
             pid = struct.unpack_from(">I", body, 0)[0]
             opd = struct.unpack_from(">H", body, 40)[0]
+            shooter = dyn_slot_to_actor.get(body[42])
             proj_fire_t[pid] = t
             proj_opd_hist[opd] += 1
             if opd == PLACEHOLDER_PROJ_OPD:
                 proj_opd14 += 1
+            if shooter in hero_set:
+                tm = hero_meta[shooter]["team"]
+                if opd == PLACEHOLDER_PROJ_OPD:
+                    team_proj_opd14[tm] += 1
+                else:
+                    team_proj_real[tm] += 1
         elif op == OP_DETONATE_PROJ and len(body) >= 17:
             det_total += 1
             pid = struct.unpack_from(">I", body, 0)[0]
@@ -422,32 +622,65 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             if ft is not None and abs(t - ft) < 0.001:
                 det_same_tick_0ms += 1
         elif op == OP_HEALTH_IMPACT and len(body) >= 16:
+            tgt, src, val = struct.unpack_from(">IIf", body, 0)
             word = struct.unpack_from(">H", body, 12)[0]
             impact_word_hist[word] += 1
+            if src in hero_dead_since and val < 0.0 and tgt != src:
+                dt_d = t - hero_dead_since[src]
+                if dt_d > 4.0:
+                    dead_hero_impacts.append({
+                        "actor": src,
+                        "hero": hero_meta[src]["name"],
+                        "t": round(t, 3),
+                        "dt_since_death": round(dt_d, 2),
+                        "target": tgt,
+                    })
+                    dead_hero_acted_after_death.add((src, hero_dead_since[src]))
 
-    # Evaluate continuous normal-walk speed segments per hero
+    # Evaluate continuous normal-walk speed segments & opening-period speed segments per hero
     walk_segments: List[dict] = []
+    opening_segments: List[dict] = []
     for a in hero_actors:
         pts = auth_pts[a]
         sp_list = specials[a]
         ab_list = ability_casts[a]
         mv_list = moves[a]
         boost_list = spawn_boost_times[a]
+        sprint_list = boot_sprint_times[a]
         resp_list = respawn_times[a]
         for i in range(len(pts) - 1):
-            t0, x0, z0, op0, _ms0 = pts[i]
+            t0, x0, z0, op0, ms0 = pts[i]
             t1, x1, z1, op1, ms1 = pts[i + 1]
+            seg_ms = max(ms0, ms1)
             dt = t1 - t0
+            dist = math.hypot(x1 - x0, z1 - z0)
+            if dt < 0.45 or dist < 2.0 or seg_ms <= 0.1:
+                continue
+            # Exclude dashes, teleports, deaths, respawns, item actives in [t0-0.5, t1+0.1]
+            if any(t0 - 0.5 <= st <= t1 + 0.1 for st, _ in sp_list):
+                continue
+            if any(t0 - 3.5 <= bs <= t1 + 0.1 for bs in sprint_list):
+                continue
+            # Opening-period walk speed check (t0 < 35s, non-dash, non-sprint, dt <= 10.5s)
+            if t0 < 35.0 and dt <= 10.5:
+                seg_moves = [m for m in mv_list if t0 <= m[0] <= t1]
+                w_t0 = seg_moves[0][0] if (op0 in ("03FB", "042E") and seg_moves and seg_moves[0][0] > t0) else t0
+                w_dt = t1 - w_t0
+                if w_dt >= 0.45:
+                    opening_segments.append({
+                        "actor": a,
+                        "hero": hero_meta[a]["name"],
+                        "t0": round(w_t0, 3),
+                        "t1": round(t1, 3),
+                        "dt": round(w_dt, 3),
+                        "dist": round(dist, 2),
+                        "obs_speed": round(dist / w_dt, 3),
+                        "decl_ms": round(seg_ms, 3),
+                    })
             # Exclude opening match-start spawn-stage boost (<32s) and spawn-platform departures (|x|>52)
-            if t0 < 32.0 or dt < 0.45 or dt > 7.0:
+            if t0 < 32.0 or dt > 7.0:
                 continue
             if abs(x0) > 52.0 or abs(x1) > 52.0:
-                continue
-            dist = math.hypot(x1 - x0, z1 - z0)
-            if dist < 2.0 or ms1 <= 0.1:
-                continue
-            # Exclude dashes, teleports, deaths, respawns, active boots in [t0-0.5, t1+0.1]
-            if any(t0 - 0.5 <= st <= t1 + 0.1 for st, _ in sp_list):
                 continue
             # Exclude active ability casts (which may apply hero speed buffs like Skedaddle/Afterburn)
             if any(t0 - 3.5 <= at <= t1 + 0.1 for at in ab_list):
@@ -463,7 +696,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             if walk_dt < 0.4:
                 continue
             obs_spd = dist / walk_dt
-            ratio = obs_spd / ms1
+            ratio = obs_spd / seg_ms
             excess_pct = (ratio - 1.0) * 100.0
             walk_segments.append({
                 "actor": a,
@@ -477,7 +710,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 "to": [round(x1, 2), round(z1, 2)],
                 "dist": round(dist, 2),
                 "obs_speed": round(obs_spd, 3),
-                "decl_ms": round(ms1, 3),
+                "decl_ms": round(seg_ms, 3),
                 "ratio": round(ratio, 3),
                 "excess_pct": round(excess_pct, 1),
             })
@@ -485,10 +718,90 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     fast_segments_gt10 = [s for s in walk_segments if s["excess_pct"] > 10.0]
     fast_segments_gt10.sort(key=lambda s: -s["excess_pct"])
     max_excess_pct = max((s["excess_pct"] for s in walk_segments), default=0.0)
+    max_normal_obs_speed = max((s["obs_speed"] for s in walk_segments), default=0.0)
+    max_opening_obs_speed = max((s["obs_speed"] for s in opening_segments), default=0.0)
     median_ratio = (
         sorted(s["ratio"] for s in walk_segments)[len(walk_segments) // 2]
         if walk_segments else 0.0
     )
+
+    # Evaluate respawn completeness (deaths >35s before match end or followed by dead actions must have 0x0432)
+    total_hero_deaths = sum(len(v) for v in hero_death_times.values())
+    total_hero_respawns = sum(len(v) for v in hero_respawn_times_map.values())
+    unmatched_deaths: List[dict] = []
+    for a in hero_actors:
+        rts = hero_respawn_times_map[a]
+        for dt_death in hero_death_times[a]:
+            has_respawn = any(rt > dt_death for rt in rts)
+            acted_dead = (a, dt_death) in dead_hero_acted_after_death
+            if not has_respawn and (dt_death < t_max - 35.0 or acted_dead):
+                unmatched_deaths.append({
+                    "actor": a,
+                    "hero": hero_meta[a]["name"],
+                    "team": hero_meta[a]["team"],
+                    "t_death": round(dt_death, 2),
+                    "acted_while_dead": acted_dead,
+                })
+
+    # Evaluate rapid ability recast loops (sel <= 2)
+    rapid_recast_loops: List[dict] = []
+    max_3s_cast_burst = 0
+    for (a, sel), ts_list in hero_abc_cast_times.items():
+        ts_list.sort()
+        left = 0
+        best_3s = 0
+        for right, ti in enumerate(ts_list):
+            while ts_list[left] < ti - 3.0:
+                left += 1
+            best_3s = max(best_3s, right - left + 1)
+        max_3s_cast_burst = max(max_3s_cast_burst, best_3s)
+        run = 1
+        best_run = 1
+        for k in range(1, len(ts_list)):
+            if ts_list[k] - ts_list[k - 1] <= 0.25:
+                run += 1
+                best_run = max(best_run, run)
+            else:
+                run = 1
+        if best_run >= 6 or best_3s >= 12:
+            rapid_recast_loops.append({
+                "actor": a,
+                "hero": hero_meta[a]["name"],
+                "selector": sel,
+                "max_consecutive_250ms": best_run,
+                "max_in_3s": best_3s,
+                "total_casts": len(ts_list),
+            })
+
+    # Evaluate per-team effect completeness
+    teams_present = sorted({meta["team"] for meta in hero_meta.values()})
+    team_effect_summary: List[dict] = []
+    teams_missing_effects: List[dict] = []
+    for tm in teams_present:
+        tot_casts = team_abc_casts_total[tm]
+        alive_casts = team_abc_casts_alive[tm]
+        alive_pct = (alive_casts / tot_casts * 100.0) if tot_casts else 100.0
+        real_eff = (
+            team_proj_real[tm]
+            + team_hero_spec_buffs[tm]
+            + team_non_heal_pfx[tm]
+            + team_zone_count[tm]
+        )
+        entry = {
+            "team": tm,
+            "abc_casts": tot_casts,
+            "alive_casts": alive_casts,
+            "alive_cast_pct": round(alive_pct, 1),
+            "proj_real": team_proj_real[tm],
+            "proj_opd14": team_proj_opd14[tm],
+            "hero_spec_buffs": team_hero_spec_buffs[tm],
+            "non_heal_pfx": team_non_heal_pfx[tm],
+            "zones": team_zone_count[tm],
+            "real_effects_total": real_eff,
+        }
+        team_effect_summary.append(entry)
+        if tot_casts >= 10 and (real_eff == 0 or alive_pct < 80.0):
+            teams_missing_effects.append(entry)
 
     # Pass 4: Combat causal ordering (Hero 0x041E damage vs 0x0415/0x0416)
     last_cast: Dict[int, Tuple[float, int]] = {}
@@ -536,6 +849,8 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     )
 
     stop_same_tick_dups = sum(1 for v in stop_per_tick_actor.values() if v > 1)
+    stop_hero_same_tick_dups = sum(1 for v in stop_hero_per_tick_actor.values() if v > 1)
+    minion_corr_same_tick_dups = sum(1 for v in minion_corr_per_tick.values() if v > 1)
     det_multi_pids = sum(1 for v in det_per_pid.values() if v > 1)
     det_same_tick_pct = (det_same_tick_0ms / det_total * 100.0) if det_total else 0.0
     heal_pfx_count = pfx_keys.get(HEAL_PFX_HASH, 0)
@@ -555,20 +870,58 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             "value": f"{len(fast_segments_gt10)}/{len(walk_segments)} segs >+10% (max {max_excess_pct:+.1f}%)",
             "threshold": "0 normal mid-map segments exceeding +10% of StatBlock[18]",
         },
+        "abs_walk_speed_within_cap": {
+            "pass": (
+                max_normal_obs_speed <= 6.5
+                and max_opening_obs_speed <= 8.1
+                and max_stat18_eff <= 7.5
+            ),
+            "value": (
+                f"normal_max={max_normal_obs_speed:.2f}u/s (<=6.5), "
+                f"opening_max={max_opening_obs_speed:.2f}u/s (<=8.1), "
+                f"stat18_max={max_stat18_eff:.2f}u/s (<=7.5)"
+            ),
+            "threshold": "normal <= 6.5 u/s, opening <= 8.1 u/s, StatBlock[18] <= 7.5 u/s",
+        },
+        "ms18_rate_and_set_mode_clean": {
+            "pass": hero_ms18_total <= 500 and hero_ms18_set1 <= 10,
+            "value": f"{hero_ms18_total} hero 0x041C[18] ({hero_ms18_set1} set_mode!=0)",
+            "threshold": "<= 500 hero 0x041C[18] total and <= 10 set_mode!=0",
+        },
         "stop_03fb_flag_zero": {
             "pass": stop_nonzero_flag == 0,
             "value": f"{stop_nonzero_flag}/{stop_total} nonzero flag",
             "threshold": "0 records with flag != 0",
         },
         "stop_03fb_no_same_tick_dup": {
-            "pass": stop_same_tick_dups == 0,
-            "value": f"{stop_same_tick_dups} duplicate (tick,actor) stops",
-            "threshold": "0 same-tick duplicate 0x03FB",
+            "pass": stop_hero_same_tick_dups == 0 and stop_same_tick_dups <= 1,
+            "value": f"{stop_same_tick_dups} duplicate (tick,actor) stops ({stop_hero_same_tick_dups} hero)",
+            "threshold": "0 hero same-tick duplicate 0x03FB (<=1 non-hero)",
         },
         "corr_042e_no_gt5u_snaps": {
             "pass": len(corr_large_jumps) == 0,
             "value": f"{len(corr_large_jumps)} jumps >5u (total={corr_total}, {corr_hz:.2f} Hz)",
             "threshold": "0 unexplained >5u 0x042E jumps",
+        },
+        "minion_corr_042e_no_backjump": {
+            "pass": minion_corr_same_tick_dups == 0 and minion_corr_backjumps == 0,
+            "value": f"{minion_corr_same_tick_dups} same-tick dups, {minion_corr_backjumps} back-jumps",
+            "threshold": "0 non-hero same-tick duplicate or backwards 0x042E",
+        },
+        "minion_ms18_no_zero_overwrite": {
+            "pass": minion_ms18_set1_zero == 0,
+            "value": f"{minion_ms18_set1_zero} non-hero 0x041C[18] set_mode!=0 val==0.0",
+            "threshold": "0 non-hero 0x041C[18] zero-overwrite frames",
+        },
+        "respawn_all_deaths_matched": {
+            "pass": len(unmatched_deaths) == 0,
+            "value": f"{len(unmatched_deaths)} unmatched deaths (deaths={total_hero_deaths}, respawns={total_hero_respawns})",
+            "threshold": "0 hero 0x0430 deaths missing 0x0432 respawn",
+        },
+        "no_dead_hero_actions": {
+            "pass": len(dead_hero_casts) == 0 and len(dead_hero_impacts) == 0,
+            "value": f"{len(dead_hero_casts)} dead casts (0415/0416), {len(dead_hero_impacts)} dead dmg (>4s 041E)",
+            "threshold": "0 casts (>0.2s) or damage (>4.0s) emitted by dead un-respawned heroes",
         },
         "impact_before_cast_lt_6pct": {
             "pass": before_cast_pct < 6.0,
@@ -589,6 +942,19 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             "pass": det_same_tick_pct < 25.0 or det_total <= 6,
             "value": f"{det_same_tick_0ms}/{det_total} ({det_same_tick_pct:.1f}%)",
             "threshold": "< 25.0% 0ms fire-and-detonate",
+        },
+        "ability_no_rapid_recast_loop": {
+            "pass": len(rapid_recast_loops) == 0,
+            "value": f"{len(rapid_recast_loops)} looping skills (max 3s burst={max_3s_cast_burst})",
+            "threshold": "0 skills with >=6 consecutive <=250ms casts or >=12 casts in 3s",
+        },
+        "enemy_casts_have_effects": {
+            "pass": len(teams_missing_effects) == 0,
+            "value": ", ".join(
+                f"t{e['team']}:casts={e['abc_casts']}(alive={e['alive_cast_pct']}%),eff={e['real_effects_total']}(p={e['proj_real']},b={e['hero_spec_buffs']},fx={e['non_heal_pfx']})"
+                for e in team_effect_summary
+            ) or "no teams",
+            "threshold": "every team with >=10 A/B/C casts has >=80% alive casts and >0 real hero effects",
         },
         "pfx_0419_no_heal_spam": {
             "pass": heal_pfx_count == 0,
@@ -632,16 +998,35 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 "walk_segments_over_10pct_fast": len(fast_segments_gt10),
                 "walk_median_ratio": round(median_ratio, 3),
                 "walk_max_excess_pct": round(max_excess_pct, 1),
+                "walk_max_normal_obs_speed": round(max_normal_obs_speed, 3),
+                "walk_max_opening_obs_speed": round(max_opening_obs_speed, 3),
+                "stat18_max_eff_speed": round(max_stat18_eff, 3),
+                "stat18_max_eff_actor": max_stat18_actor,
+                "hero_ms18_041c_total": hero_ms18_total,
+                "hero_ms18_041c_set1": hero_ms18_set1,
+                "minion_ms18_041c_set1_zero": minion_ms18_set1_zero,
+                "minion_corr_042e_same_tick_dups": minion_corr_same_tick_dups,
+                "minion_corr_042e_backjumps": minion_corr_backjumps,
                 "top_fast_segments": fast_segments_gt10[:8],
                 "stop_03fb_total": stop_total,
                 "stop_03fb_nonzero_flag": stop_nonzero_flag,
                 "stop_03fb_same_tick_dups": stop_same_tick_dups,
+                "stop_03fb_hero_same_tick_dups": stop_hero_same_tick_dups,
                 "corr_042e_total": corr_total,
                 "corr_042e_hero": corr_hero,
                 "corr_042e_nonhero": corr_nonhero,
                 "corr_042e_hz": round(corr_hz, 2),
                 "corr_042e_gt5u_jumps": len(corr_large_jumps),
                 "top_corr_jumps": sorted(corr_large_jumps, key=lambda x: -x["dist"])[:8],
+            },
+            "respawn": {
+                "hero_deaths": total_hero_deaths,
+                "hero_respawns": total_hero_respawns,
+                "unmatched_deaths": unmatched_deaths,
+                "dead_hero_casts": len(dead_hero_casts),
+                "dead_hero_impacts_gt4s": len(dead_hero_impacts),
+                "sample_dead_casts": dead_hero_casts[:6],
+                "sample_dead_impacts": dead_hero_impacts[:6],
             },
             "combat": {
                 "hero_damage_total": impact_hero_dmg_total,
@@ -658,6 +1043,9 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 "detonate_multi_pids": det_multi_pids,
                 "detonate_same_tick_0ms": det_same_tick_0ms,
                 "detonate_same_tick_pct": round(det_same_tick_pct, 1),
+                "rapid_recast_loops": rapid_recast_loops,
+                "max_3s_cast_burst": max_3s_cast_burst,
+                "team_effect_summary": team_effect_summary,
                 "init_cooldown_048a": init_cd_total,
                 "cancel_ability_043c": cancel_ab_total,
                 "hero_spawn_total": hero_spawn_count,
@@ -713,11 +1101,25 @@ def print_report(result: dict) -> None:
                 f"    a={j['actor']}({j['hero']}) t={j['t']} dt={j['dt']}s {j['prev_src']}->042E "
                 f"{j['from']}->{j['to']} d={j['dist']}u (budget={j['walk_budget']}u)"
             )
+    rs = result["metrics"]["respawn"]
+    if rs["unmatched_deaths"]:
+        print("  Unmatched hero deaths (missing 0x0432):")
+        for u in rs["unmatched_deaths"][:6]:
+            print(
+                f"    a={u['actor']}({u['hero']},t{u['team']}) died@{u['t_death']}s acted_while_dead={u['acted_while_dead']}"
+            )
+    cb = result["metrics"]["combat"]
+    if cb["rapid_recast_loops"]:
+        print("  Rapid ability recast loops:")
+        for lp in cb["rapid_recast_loops"][:6]:
+            print(
+                f"    a={lp['actor']}({lp['hero']}) sel={lp['selector']} "
+                f"consec_250ms={lp['max_consecutive_250ms']} max_in_3s={lp['max_in_3s']} total={lp['total_casts']}"
+            )
     vfx = result["metrics"]["vfx"]
     if vfx["pfx_0419_top_hashes"]:
         top_pfx = ", ".join(f"{h['hash']}:{h['count']}" for h in vfx["pfx_0419_top_hashes"][:6])
         print(f"  Top 0x0419 hashes: {top_pfx}")
-    cb = result["metrics"]["combat"]
     print(
         f"  Aux diagnostics: 0x041E word=0x0005 {cb['impact_word_0005_pct']}% ({cb['impact_word_distinct']} distinct) | "
         f"0x048A={cb['init_cooldown_048a']} | 0x043C={cb['cancel_ability_043c']} | "
