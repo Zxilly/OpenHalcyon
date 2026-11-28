@@ -7,6 +7,7 @@ use crate::ecs::rules::Layout;
 use halcyon_data::EntityTemplate;
 
 pub(crate) mod bot_diagnostics;
+pub mod hero_policy;
 pub mod macro_bt;
 mod skills;
 mod targeting;
@@ -14,6 +15,7 @@ pub mod threat;
 pub mod utility;
 
 pub use bot_diagnostics::{BotDiagnostics, BotHeroDiagnostics};
+pub use hero_policy::HeroPolicyDecision;
 pub(crate) use macro_bt::{BotBrains, MacroBlackboard};
 pub use macro_bt::{MacroMode, ObjectiveInfo, ObjectiveKind};
 pub use threat::ThreatAssessment;

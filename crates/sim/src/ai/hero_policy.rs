@@ -1,0 +1,129 @@
+//! One shared composition of the built-in hero policy.
+//!
+//! The fixed tick and external operators (for example a test client that plays
+//! a seat from its own observations) both evaluate the policy through these
+//! functions, so an operator cannot drift into a hand-written approximation.
+
+use crate::ecs::world::{Command, Kind, Room};
+use crate::{AbilitySlot, BasicItem, MacroMode};
+use serde::Serialize;
+
+/// Intentions produced by one evaluation of the built-in hero policy.
+///
+/// Nothing here has been executed. The fixed tick executes each intention
+/// against the authoritative world; an external operator must encode it as a
+/// client request and let the server decide.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct HeroPolicyDecision {
+    /// Shop purchase the build planner wants next, if any.
+    pub purchase: Option<BasicItem>,
+    /// Ability rank the policy would learn next, if a point is available.
+    pub learn: Option<AbilitySlot>,
+    /// Movement, attack, cast or recall order.
+    pub order: Command,
+    /// Active item command chosen alongside the order, if any.
+    pub active_item: Option<Command>,
+    /// Macro behaviour-tree mode after this evaluation.
+    pub macro_mode: Option<MacroMode>,
+}
+
+impl Room<'_> {
+    /// Shop intention for an automated hero, honouring the bot shop deferral.
+    pub(crate) fn bot_shop_intent(&self, i: usize) -> Option<BasicItem> {
+        let shop_deferred = self.entities[i]
+            .id
+            .checked_sub(1)
+            .and_then(|seat| self.bot_shop_deferred_until.get(seat as usize))
+            .is_some_and(|&until| self.tick < until);
+        if shop_deferred {
+            None
+        } else {
+            self.bot_shop_purchase(i)
+        }
+    }
+
+    /// First ability rank the automated hero can learn, in policy order.
+    pub(crate) fn bot_learn_intent(&self, i: usize) -> Option<AbilitySlot> {
+        [AbilitySlot::C, AbilitySlot::A, AbilitySlot::B]
+            .into_iter()
+            .find(|&slot| self.can_learn(i, slot))
+    }
+
+    /// Order and active item chosen by the modern hero policy.
+    ///
+    /// Advances the persisted macro behaviour-tree blackboard exactly once.
+    pub(crate) fn modern_hero_policy_order(&mut self, i: usize) -> (Command, Option<Command>) {
+        let threat = self.evaluate_threat(i);
+        let bb = self.step_bot_macro_bt(i, &threat);
+        let cmd = self.decide_with_context(i, &bb, &threat);
+        let move_goal_dist = match cmd {
+            Command::MoveTo(goal) => self.entities.position(i).dist(goal),
+            _ => 0.0,
+        };
+        let quiet_recall = matches!(cmd, Command::Recall)
+            || (self
+                .hero_5v5_status(self.entities[i].id)
+                .is_some_and(|s| s.recalling_until.is_some())
+                && threat.nearby_enemy_heroes == 0);
+        let active_item = if quiet_recall {
+            None
+        } else {
+            self.best_executable_active_item(i, &threat, bb.mode, move_goal_dist)
+        };
+        (cmd, active_item)
+    }
+
+    /// Evaluates the built-in modern hero policy for `actor` once.
+    ///
+    /// This is the composition the fixed tick applies to an automated hero:
+    /// shop intention, learn intention, then the behaviour-tree order and its
+    /// active item. Only the policy's own memory (the macro blackboard) is
+    /// advanced; no returned intention is executed.
+    pub fn evaluate_hero_policy(&mut self, actor: u32) -> Result<HeroPolicyDecision, &'static str> {
+        let i = self.index(actor).ok_or("unknown actor")?;
+        if self.entities[i].kind != Kind::Hero {
+            return Err("actor is not a hero");
+        }
+        if !self.uses_modern_ai() {
+            return Err("layout uses the legacy policy");
+        }
+        let purchase = self.bot_shop_intent(i);
+        let learn = self.bot_learn_intent(i);
+        let (order, active_item) = self.modern_hero_policy_order(i);
+        Ok(HeroPolicyDecision {
+            purchase,
+            learn,
+            order,
+            active_item,
+            macro_mode: self.bot_macro_mode(actor),
+        })
+    }
+
+    /// Applies a purchase the server confirmed for `actor` to this world's
+    /// inventory, leaving its gold unchanged.
+    ///
+    /// For worlds that mirror a remote match: gold is followed from the
+    /// server's own resource updates, so the purchase must not spend it twice.
+    pub fn apply_observed_purchase(
+        &mut self,
+        actor: u32,
+        item: BasicItem,
+    ) -> Result<(), &'static str> {
+        let i = self.index(actor).ok_or("unknown actor")?;
+        let gold = self.entities.gold(i);
+        self.entities.set_gold(i, u32::MAX / 2);
+        let result = self.buy(i, item).map(|_| ());
+        self.entities.set_gold(i, gold);
+        result
+    }
+
+    /// Applies an ability rank the server confirmed for `actor`.
+    pub fn apply_observed_learn(
+        &mut self,
+        actor: u32,
+        slot: AbilitySlot,
+    ) -> Result<(), &'static str> {
+        let i = self.index(actor).ok_or("unknown actor")?;
+        self.learn(i, slot)
+    }
+}

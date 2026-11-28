@@ -3,6 +3,7 @@
 mod abilities;
 mod host;
 mod modes;
+pub mod operator;
 mod replication;
 mod room;
 mod transport;

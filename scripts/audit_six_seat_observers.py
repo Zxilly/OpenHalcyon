@@ -22,6 +22,7 @@ class Opcode(IntEnum):
     FIRE_HOMING_PROJECTILE = 0x040D
     DETONATE_PROJECTILE = 0x0410
     REQUEST_TARGET_ABILITY = 0x0411
+    REQUEST_POINT_ABILITY = 0x0412
     PLAY_TARGET_ABILITY = 0x0415
     MODIFY_RESOURCE = 0x041D
     HEALTH_IMPACT = 0x041E
@@ -201,6 +202,8 @@ def plan_input(action, plan_actors, owner):
         return Opcode.BUY_ITEM, struct.pack(">II", owner, action["item"])
     if kind == "surrender":
         return Opcode.REQUEST_SURRENDER_VOTE, b"\x01"
+    if kind in ("cast_point", "cast_self"):
+        return Opcode.REQUEST_POINT_ABILITY, struct.pack(">fffB", action["x"], 0.0, action["z"], action["selector"])
     actor = plan_actors[action["target_seat"]]
     if kind == "attack":
         return Opcode.REQUEST_BASIC_TARGET, struct.pack(">IB", actor, 0)

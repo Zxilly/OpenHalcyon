@@ -2,8 +2,8 @@ use halcyon_game::Rooms;
 use halcyon_protocol::{
     ACK_FRAME, BuyItemBody, DraftRosterBody, EndMatchBody, EndMatchReason, HeroSpawnBody,
     ImpactBody, MatchCipher, MatchSettingsBody, Message, MovePointRequestBody, Opcode,
-    PlayTargetAbilityBody, PlayerInfoBody, ReplayManifest, ReplayReader, RequestTargetAbilityBody,
-    async_frame::FrameReader,
+    PlayTargetAbilityBody, PlayerInfoBody, ReplayManifest, ReplayReader, RequestPointAbilityBody,
+    RequestTargetAbilityBody, async_frame::FrameReader,
 };
 use halcyon_protocol::{Fields, hello_with_port};
 use halcyon_types::{MatchHost, Reservation};
@@ -19,6 +19,9 @@ use tokio::{
     time::{Instant, timeout},
 };
 use uuid::Uuid;
+
+#[path = "six_seat_support/policy_operator.rs"]
+mod policy_operator;
 
 const PLAYERS: usize = 6;
 const MODE: &str = "blitz_pvp_pure";
@@ -305,7 +308,31 @@ struct Receipt {
     host_replay: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     host_projectiles: Option<&'static str>,
+    /// Roster plan given to `--ai-plan-out`; `plan_sha256` is then the emitted plan's hash.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    roster_plan_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ai_plan: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ai_journal: Option<&'static str>,
+    /// Per-seat outcomes recorded instead of asserted when the plan is recorded.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    recorded_outcomes: Vec<RecordedOutcome>,
     seats: Vec<SeatReceipt>,
+}
+
+/// Replay outcome of one seat's recorded sends.
+#[derive(Default, Serialize)]
+struct RecordedOutcome {
+    seat: usize,
+    /// Attack and unit-targeted cast sends in this seat's plan.
+    targeted_actions: usize,
+    /// Sends with a matching release before this seat's next gameplay input.
+    witnessed_release: usize,
+    /// Sends with a matching source/target damage event in the same observation window.
+    witnessed_damage: usize,
+    first_move_acknowledged: Option<bool>,
+    moved: bool,
 }
 
 #[derive(Serialize)]
@@ -359,32 +386,86 @@ struct SeatIdentity {
     player_id: Uuid,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Plan {
     seats: [SeatPlan; PLAYERS],
+    /// Present when the plan records policy sends rather than a hand-written script.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recorded: Option<RecordedPlan>,
 }
-#[derive(Deserialize)]
+/// Provenance of a plan emitted by `--ai-plan-out`.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct RecordedPlan {
+    version: u8,
+    source: RecordedSource,
+    /// SHA-256 of the roster plan that fixed the heroes and teams.
+    roster_plan_sha256: String,
+    /// Native room whose accepted-for-send gameplay this plan records.
+    reference_room: Uuid,
+    timing_origin: TimingOrigin,
+    evaluation_interval_ms: u64,
+    /// Policy journal written next to the reference receipt.
+    journal: String,
+}
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum RecordedSource {
+    /// `halcyon_sim::World::evaluate_hero_policy` on an observation-fed team mirror.
+    BuiltInHeroPolicy,
+}
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum TimingOrigin {
+    /// `at_ms` counts from the receipt's `action_origin_capture_ms` to the socket write.
+    ActionOrigin,
+}
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct SeatPlan {
     hero: String,
     team: Option<u8>,
     actions: Vec<ScheduledAction>,
 }
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct ScheduledAction {
     at_ms: u64,
     #[serde(flatten)]
     action: Action,
 }
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Action {
-    Move { x: f32, z: f32 },
-    Buy { item: u32 },
-    Attack { target_seat: usize },
-    Learn { selector: u8 },
-    CastTarget { selector: u8, target_seat: usize },
+    Move {
+        x: f32,
+        z: f32,
+    },
+    Buy {
+        item: u32,
+    },
+    Attack {
+        target_seat: usize,
+    },
+    Learn {
+        selector: u8,
+    },
+    CastTarget {
+        selector: u8,
+        target_seat: usize,
+    },
+    /// `0x0412 RequestPointAbility` at `[x, 0, z]` for a point-accepting selector.
+    CastPoint {
+        selector: u8,
+        x: f32,
+        z: f32,
+    },
+    /// `0x0412 RequestPointAbility` at the caster's position for a self-only selector.
+    CastSelf {
+        selector: u8,
+        x: f32,
+        z: f32,
+    },
     Surrender,
 }
 
@@ -406,8 +487,66 @@ fn action_message(action: Action, owner: u32, actors: &[u32; PLAYERS]) -> Messag
             selector,
         }
         .encode(),
+        Action::CastPoint { selector, x, z } | Action::CastSelf { selector, x, z } => {
+            RequestPointAbilityBody {
+                coordinates: [x, 0.0, z],
+                selector,
+            }
+            .encode()
+        }
         Action::Surrender => Message::aral_surrender_request(),
     }
+}
+
+/// Upper bound for a hand-written action time.
+const SCRIPTED_LIMIT_MS: u64 = 300_000;
+/// Upper bound for a recorded send time: the per-seat gameplay observation window.
+const RECORDED_LIMIT_MS: u64 = 360_000;
+
+/// Checks a plan before any socket opens and returns each seat's hero template.
+///
+/// A roster plan (for `--ai-plan-out`) fixes heroes and teams only. Scripted and
+/// recorded plans need ordered actions. A policy may leave an individual seat idle.
+fn validate_plan(plan: &Plan, data: &halcyon_data::GameData, roster_only: bool) -> [u16; PLAYERS] {
+    let limit_ms = if let Some(recorded) = &plan.recorded {
+        assert!(
+            recorded.version == 1 && !roster_only,
+            "unsupported recorded plan"
+        );
+        RECORDED_LIMIT_MS
+    } else {
+        SCRIPTED_LIMIT_MS
+    };
+    plan.seats.each_ref().map(|seat| {
+        if roster_only {
+            assert!(
+                seat.actions.is_empty(),
+                "--ai-plan-out expects a roster plan without actions"
+            );
+        } else if plan.recorded.is_none() {
+            assert!(!seat.actions.is_empty());
+        }
+        let mut last = 0;
+        for action in &seat.actions {
+            assert!(action.at_ms >= last && action.at_ms < limit_ms);
+            last = action.at_ms;
+            match action.action {
+                Action::Move { x, z }
+                | Action::CastPoint { x, z, .. }
+                | Action::CastSelf { x, z, .. } => assert!(x.is_finite() && z.is_finite()),
+                Action::Buy { item } => assert!(
+                    halcyon_sim::BasicItem::from_template(item).is_some(),
+                    "unknown shop item {item}"
+                ),
+                Action::Attack { target_seat } | Action::CastTarget { target_seat, .. } => {
+                    assert!(target_seat < PLAYERS)
+                }
+                Action::Learn { .. } | Action::Surrender => {}
+            }
+        }
+        data.type_id(&seat.hero)
+            .unwrap_or_else(|| panic!("unknown hero {}", seat.hero))
+    })
 }
 
 fn own_spawn(client: &Client, player: Uuid, template: u16) -> HeroSpawnBody {
@@ -442,6 +581,7 @@ async fn stream(
     actions: Vec<ScheduledAction>,
     owner: u32,
     actors: [u32; PLAYERS],
+    recorded_plan: bool,
 ) -> Client {
     let cipher = MatchCipher::new(&room.to_string());
     let mut actions = actions.into_iter().peekable();
@@ -458,7 +598,7 @@ async fn stream(
                     let ended = message.is(Opcode::EndMatch);
                     client.received.push(message);
                     if ended {
-                        assert!(actions.peek().is_none(), "match ended before scheduled inputs completed");
+                        assert!(recorded_plan || actions.peek().is_none(), "match ended before scheduled inputs completed");
                         break;
                     }
                 }
@@ -468,25 +608,40 @@ async fn stream(
     client
 }
 
+/// Whether `messages` hold a release, and a damaging impact, from `source` to `target`.
+fn attack_or_cast_witnessed(
+    messages: &[Message],
+    source: u32,
+    target: u32,
+    selector: Option<u8>,
+) -> (bool, bool) {
+    let released = messages.iter().any(|m| {
+        m.is(Opcode::PlayTargetAbility)
+            && PlayTargetAbilityBody::read_padded_zero(&m.body).is_ok_and(|play| {
+                play.actor == source
+                    && play.target == target
+                    && selector.map_or_else(
+                        || halcyon_data::is_valid_hero_basic_selector(play.selector),
+                        |expected| play.selector == expected,
+                    )
+            })
+    });
+    let damaged = messages.iter().any(|m| {
+        m.is(Opcode::HealthImpact)
+            && ImpactBody::read_body(&m.body)
+                .is_ok_and(|hp| hp.source == source && hp.target == target && hp.operand < 0.0)
+    });
+    (released, damaged)
+}
+
 fn assert_attack_or_cast(messages: &[Message], source: u32, target: u32, selector: Option<u8>) {
+    let (released, damaged) = attack_or_cast_witnessed(messages, source, target, selector);
     assert!(
-        messages.iter().any(|m| {
-            m.is(Opcode::PlayTargetAbility)
-                && PlayTargetAbilityBody::read_padded_zero(&m.body).is_ok_and(|play| {
-                    play.actor == source
-                        && play.target == target
-                        && selector.map_or_else(
-                            || halcyon_data::is_valid_hero_basic_selector(play.selector),
-                            |expected| play.selector == expected,
-                        )
-                })
-        }),
+        released,
         "no authoritative release from actor {source} to {target} for {selector:?}"
     );
     assert!(
-        messages.iter().any(|m| m.is(Opcode::HealthImpact)
-            && ImpactBody::read_body(&m.body)
-                .is_ok_and(|hp| hp.source == source && hp.target == target && hp.operand < 0.0)),
+        damaged,
         "no authoritative damaging impact from actor {source} to {target}"
     );
 }
@@ -557,6 +712,217 @@ fn replay_matches_terminal(bytes: &[u8], terminal: &EndMatchBody) -> bool {
     }
 }
 
+/// Journal written next to a policy capture's receipt.
+const POLICY_JOURNAL: &str = "ai-journal.jsonl";
+
+/// What one seat's operator sent, and every evaluation behind it.
+#[derive(Default)]
+struct SeatCapture {
+    actions: Vec<ScheduledAction>,
+    journal: Vec<JournalRecord>,
+}
+
+/// One policy evaluation for one seat.
+///
+/// `evaluation.own`, the stale seat lists and `evaluation.unsupported` describe
+/// observed input; `evaluation.decision` and `mirror_tick` are inferred state.
+#[derive(Serialize)]
+struct JournalRecord {
+    seat: usize,
+    /// Capture clock (see the receipt's `capture_origin_utc`) at the evaluation.
+    capture_ms: u64,
+    /// What the mirror clock counts from.
+    clock: MirrorClock,
+    evaluation: policy_operator::Evaluation,
+    intentions: Vec<IntentionRecord>,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum MirrorClock {
+    /// This seat's observed `StartMatch` frame.
+    StartMatch,
+    /// The receipt's action origin; no `StartMatch` frame was observed.
+    ActionOrigin,
+}
+
+#[derive(Serialize)]
+struct IntentionRecord {
+    source: policy_operator::IntentionSource,
+    command: halcyon_sim::Command,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    action: Option<Action>,
+    #[serde(flatten)]
+    disposition: Disposition,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "disposition", rename_all = "snake_case")]
+enum Disposition {
+    /// Written to the socket; `plan_index` indexes this seat's emitted actions.
+    Sent {
+        plan_index: usize,
+        at_ms: u64,
+    },
+    Withheld {
+        reason: policy_operator::Withheld,
+    },
+}
+
+/// Plays one seat with the built-in hero policy until the match ends.
+async fn operate(
+    mut client: Client,
+    room: Uuid,
+    start: Instant,
+    seat: usize,
+    actors: [u32; PLAYERS],
+    mut mirror: policy_operator::SeatMirror,
+) -> (Client, SeatCapture) {
+    use policy_operator::{EVALUATION_INTERVAL_MS, IntentionSource, RepeatGuard, Withheld};
+    let cipher = MatchCipher::new(&room.to_string());
+    {
+        for (message, &ms) in client.received.iter().zip(&client.trace.received_ms) {
+            mirror.observe(seat, message, ms);
+        }
+    }
+    let action_origin_ms = u64::try_from(
+        start
+            .saturating_duration_since(client.trace.origin)
+            .as_millis(),
+    )
+    .unwrap();
+    let (clock, clock_origin_ms) = client
+        .received
+        .iter()
+        .position(|m| m.is(Opcode::StartMatch))
+        .map_or((MirrorClock::ActionOrigin, action_origin_ms), |index| {
+            (MirrorClock::StartMatch, client.trace.received_ms[index])
+        });
+    let mut guard = RepeatGuard::default();
+    let mut capture = SeatCapture::default();
+    let mut next = Instant::now();
+    timeout(Duration::from_secs(360), async {
+        loop {
+            tokio::select! {
+                biased;
+                () = tokio::time::sleep_until(next) => {
+                    next += Duration::from_millis(EVALUATION_INTERVAL_MS);
+                    let capture_ms = client.trace.elapsed_ms();
+                    let (evaluation, encoded) = {
+
+                        let match_ms = capture_ms.saturating_sub(clock_origin_ms);
+                        let evaluation = mirror.evaluate(seat, match_ms, capture_ms);
+                        let encoded: Vec<_> = evaluation
+                            .decision
+                            .iter()
+                            .flat_map(|d| {
+                                [
+                                    (IntentionSource::Purchase, d.purchase.map(halcyon_sim::Command::Buy)),
+                                    (IntentionSource::Learn, d.learn.map(halcyon_sim::Command::Learn)),
+                                    (IntentionSource::ActiveItem, d.active_item),
+                                    (IntentionSource::Order, Some(d.order)),
+                                ]
+                            })
+                            .filter_map(|(source, command)| {
+                                command.map(|command| (source, command, mirror.encode(seat, command)))
+                            })
+                            .collect();
+                        (evaluation, encoded)
+                    };
+                    let mut intentions = Vec::new();
+                    for (source, command, result) in encoded {
+                        let disposition = match result {
+                            Err(reason) => Disposition::Withheld { reason },
+                            Ok(_) if !evaluation.own.alive => Disposition::Withheld {
+                                reason: Withheld::OwnHeroDead,
+                            },
+                            Ok(action) if guard.admit(action, client.trace.elapsed_ms()) => {
+                                let at_ms = u64::try_from(start.elapsed().as_millis()).unwrap();
+                                let message = action_message(action, actors[seat], &actors);
+                                client.play(&cipher, at_ms, message).await;
+                                capture.actions.push(ScheduledAction { at_ms, action });
+                                Disposition::Sent {
+                                    plan_index: capture.actions.len() - 1,
+                                    at_ms,
+                                }
+                            }
+                            Ok(_) => Disposition::Withheld { reason: Withheld::Repeat },
+                        };
+                        intentions.push(IntentionRecord {
+                            source,
+                            command,
+                            action: result.ok(),
+                            disposition,
+                        });
+                    }
+                    capture.journal.push(JournalRecord {
+                        seat,
+                        capture_ms,
+                        clock,
+                        evaluation,
+                        intentions,
+                    });
+                }
+                message = client.read(&cipher) => {
+                    let ms = client.trace.received_ms.last().copied().unwrap_or_default();
+                    mirror.observe(seat, &message, ms);
+                    let ended = message.is(Opcode::EndMatch);
+                    client.received.push(message);
+                    if ended {
+                        break;
+                    }
+                }
+            }
+        }
+    })
+    .await
+    .expect("match did not end within the policy observation window");
+    (client, capture)
+}
+
+/// Writes the journal and the recorded plan, re-reads the plan through the
+/// replay parser and validator, and returns the SHA-256 of the bytes on disk.
+fn emit_policy_plan(
+    path: &Path,
+    output: &Path,
+    plan: &mut Plan,
+    captures: Vec<SeatCapture>,
+    room: Uuid,
+    roster_plan_sha256: String,
+    data: &halcyon_data::GameData,
+) -> String {
+    let mut journal = Vec::new();
+    for (seat_plan, capture) in plan.seats.iter_mut().zip(captures) {
+        seat_plan.actions = capture.actions;
+        journal.extend(capture.journal);
+    }
+    journal.sort_by_key(|record| (record.capture_ms, record.seat));
+    let mut lines = Vec::new();
+    for record in &journal {
+        serde_json::to_writer(&mut lines, record).unwrap();
+        lines.push(b'\n');
+    }
+    std::fs::write(output.join(POLICY_JOURNAL), lines).expect("write policy journal");
+    plan.recorded = Some(RecordedPlan {
+        version: 1,
+        source: RecordedSource::BuiltInHeroPolicy,
+        roster_plan_sha256,
+        reference_room: room,
+        timing_origin: TimingOrigin::ActionOrigin,
+        evaluation_interval_ms: policy_operator::EVALUATION_INTERVAL_MS,
+        journal: POLICY_JOURNAL.into(),
+    });
+    let partial = path.with_extension("json.partial");
+    std::fs::write(&partial, serde_json::to_vec_pretty(plan).unwrap())
+        .expect("write recorded plan");
+    std::fs::rename(&partial, path).expect("publish recorded plan");
+    let bytes = std::fs::read(path).expect("re-read recorded plan");
+    let reread: Plan =
+        serde_json::from_slice(&bytes).expect("recorded plan parses as a replay plan");
+    validate_plan(&reread, data, false);
+    format!("{:x}", Sha256::digest(&bytes))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Transport {
     NativeControl,
@@ -576,6 +942,7 @@ async fn main() {
     let mut input_delay_ms: Option<u64> = None;
     let mut resume_draft = false;
     let mut transport = None;
+    let mut ai_plan_out: Option<PathBuf> = None;
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--self-host") if !self_host => self_host = true,
@@ -612,6 +979,9 @@ async fn main() {
                 );
             }
             Some("--resume-draft") if !resume_draft => resume_draft = true,
+            Some("--ai-plan-out") if ai_plan_out.is_none() => {
+                ai_plan_out = Some(PathBuf::from(args.next().expect("--ai-plan-out plan path")));
+            }
             Some("--transport") if transport.is_none() => {
                 transport = Some(match args.next().as_deref().and_then(|a| a.to_str()) {
                     Some("native-control") => Transport::NativeControl,
@@ -629,7 +999,7 @@ async fn main() {
                 output = Some(PathBuf::from(args.next().expect("--output path")))
             }
             _ => panic!(
-                "usage: six_seat_client (--self-host [--self-host-match-id UUID] [--reference-roster RECEIPT] [--first-wave-at-ms MS] [--input-delay-ms MS] | --match FILE) --plan FILE --output NEW_DIR"
+                "usage: six_seat_client (--self-host [--self-host-match-id UUID] [--reference-roster RECEIPT] [--first-wave-at-ms MS] [--input-delay-ms MS] | --match FILE) [--ai-plan-out NEW_PLAN] --plan FILE --output NEW_DIR"
             ),
         }
     }
@@ -653,8 +1023,24 @@ async fn main() {
     );
     let output = output.expect("--output NEW_DIR");
     let plan_bytes = std::fs::read(plan.expect("--plan FILE")).unwrap();
-    let plan_sha256 = format!("{:x}", Sha256::digest(&plan_bytes));
-    let plan: Plan = serde_json::from_slice(&plan_bytes).unwrap();
+    let mut plan_sha256 = format!("{:x}", Sha256::digest(&plan_bytes));
+    let mut plan: Plan = serde_json::from_slice(&plan_bytes).unwrap();
+    let roster_plan_sha256 = ai_plan_out.as_ref().map(|_| plan_sha256.clone());
+    if let Some(path) = &ai_plan_out {
+        assert!(
+            reference_roster_path.is_none()
+                && first_wave_at_ms.is_none()
+                && input_delay_ms.is_none()
+                && !resume_draft,
+            "--ai-plan-out records a new reference; replay its plan with --reference-roster"
+        );
+        assert!(
+            plan.recorded.is_none(),
+            "--ai-plan-out expects a roster plan, not a recorded plan"
+        );
+        assert!(!path.exists(), "--ai-plan-out must name a new file");
+    }
+    let recorded_plan = plan.recorded.is_some() || ai_plan_out.is_some();
     assert!(
         plan.seats.iter().all(|seat| seat.team.is_none())
             || [0, 1].into_iter().all(|team| {
@@ -674,35 +1060,20 @@ async fn main() {
         .as_deref()
         .map(|path| ReferenceRoster::load(path, &plan, &plan_sha256));
     let data = halcyon_data::GameData::builtin();
-    let templates = plan.seats.each_ref().map(|seat| {
-        assert!(!seat.actions.is_empty());
-        let mut last = 0;
-        for action in &seat.actions {
-            assert!(action.at_ms >= last && action.at_ms < 300_000);
-            last = action.at_ms;
-            match action.action {
-                Action::Move { x, z } => assert!(x.is_finite() && z.is_finite()),
-                Action::Buy { item } => assert!(
-                    halcyon_sim::BasicItem::from_template(item).is_some(),
-                    "unknown shop item {item}"
-                ),
-                Action::Attack { target_seat } | Action::CastTarget { target_seat, .. } => {
-                    assert!(target_seat < PLAYERS)
-                }
-                Action::Learn { .. } | Action::Surrender => {}
-            }
-        }
-        data.type_id(&seat.hero)
-            .unwrap_or_else(|| panic!("unknown hero {}", seat.hero))
-    });
+    let templates = validate_plan(&plan, data, ai_plan_out.is_some());
     if let Some(delay) = input_delay_ms {
+        let limit = if recorded_plan {
+            RECORDED_LIMIT_MS
+        } else {
+            SCRIPTED_LIMIT_MS
+        };
         assert!(
             self_host
                 && plan
                     .seats
                     .iter()
                     .flat_map(|s| &s.actions)
-                    .all(|a| a.at_ms.checked_add(delay).is_some_and(|ms| ms < 300_000)),
+                    .all(|a| a.at_ms.checked_add(delay).is_some_and(|ms| ms < limit)),
             "delayed self-hosted inputs must fit in the match"
         );
     }
@@ -712,7 +1083,7 @@ async fn main() {
                 && plan
                     .seats
                     .iter()
-                    .all(|seat| seat.actions[0].at_ms > reference),
+                    .all(|seat| seat.actions.first().is_none_or(|a| a.at_ms > reference)),
             "first-wave alignment requires a self-hosted plan whose actions follow the reference birth"
         );
     }
@@ -1013,7 +1384,11 @@ async fn main() {
                 Action::Move { x, z } => Some([x, z]),
                 _ => None,
             })
-            .expect("each seat needs its first move destination");
+            .unwrap_or_else(|| {
+                // A policy capture learns each first move only once the seat has sent it.
+                assert!(recorded_plan, "each seat needs its first move destination");
+                [hero.position[0], hero.position[2]]
+            });
         seats.push(SeatReceipt {
             // Fill from the actual settlement roster. Public gameplay actor IDs are not
             // necessarily allocated from the local host's contiguous hero range.
@@ -1030,7 +1405,7 @@ async fn main() {
             game_up: format!("seat-{index}-game.up.json"),
         });
     }
-    for (index, plan) in plan.seats.iter().enumerate() {
+    for (index, plan) in plan.seats.iter().enumerate().filter(|_| !recorded_plan) {
         for action in &plan.actions {
             if let Action::Attack { target_seat } | Action::CastTarget { target_seat, .. } =
                 action.action
@@ -1042,9 +1417,10 @@ async fn main() {
             }
         }
     }
-    for (client, seat) in live.iter_mut().zip(&seats) {
+    // A busy socket must not postpone the read timestamps on the other five.
+    let ready = async |client: &mut Client, actor| {
         if !use_control {
-            client.confirm_owner(&cipher, seat.actor).await;
+            client.confirm_owner(&cipher, actor).await;
         }
         client
             .send(&cipher, Message::known(Opcode::SceneReadyConfirm, [0; 6]))
@@ -1052,14 +1428,21 @@ async fn main() {
         client
             .wait_for_opcode(&cipher, Opcode::SceneReadyConfirm)
             .await;
-    }
-    if use_control {
-        for client in &mut live {
-            if !client.received.iter().any(|m| m.is(Opcode::StartMatch)) {
-                client.wait_for_opcode(&cipher, Opcode::StartMatch).await;
-            }
+        if use_control && !client.received.iter().any(|m| m.is(Opcode::StartMatch)) {
+            client.wait_for_opcode(&cipher, Opcode::StartMatch).await;
         }
-    }
+    };
+    let [a, b, c, d, e, f] = live.as_mut_slice() else {
+        unreachable!()
+    };
+    tokio::join!(
+        ready(a, actors[0]),
+        ready(b, actors[1]),
+        ready(c, actors[2]),
+        ready(d, actors[3]),
+        ready(e, actors[4]),
+        ready(f, actors[5])
+    );
     let start = if let Some(reference) = first_wave_at_ms {
         let [a, b, c, d, e, f] = live.as_mut_slice() else {
             unreachable!()
@@ -1076,7 +1459,12 @@ async fn main() {
     } else {
         Instant::now()
     };
-    let earliest = plan.seats.iter().map(|s| s.actions[0].at_ms).min().unwrap();
+    let earliest = plan
+        .seats
+        .iter()
+        .filter_map(|s| s.actions.first().map(|a| a.at_ms))
+        .min()
+        .unwrap_or(0);
     assert!(
         first_wave_at_ms.is_none() || Instant::now() <= start + Duration::from_millis(earliest),
         "a seat observed the first wave after the first scripted action was due"
@@ -1088,31 +1476,89 @@ async fn main() {
         -i64::try_from((capture_origin - start).as_millis()).unwrap()
     };
     let input_start = start + Duration::from_millis(input_delay_ms.unwrap_or(0));
+    let roster: [_; PLAYERS] = std::array::from_fn(|index| policy_operator::RosterSeat {
+        native_actor: actors[index],
+        team: seats[index].team,
+        template: templates[index],
+    });
+    let heroes = plan.seats.each_ref().map(|s| s.hero.as_str());
     let mut tasks = tokio::task::JoinSet::new();
-    for (index, (client, plan)) in live.into_iter().zip(&plan.seats).enumerate() {
-        let actions = plan.actions.clone();
-        tasks.spawn(async move {
-            (
-                index,
-                stream(
-                    client,
-                    matched.match_id,
-                    input_start,
-                    actions,
-                    actors[index],
-                    actors,
-                )
-                .await,
-            )
+    for (index, (client, seat_plan)) in live.into_iter().zip(&plan.seats).enumerate() {
+        let actions = seat_plan.actions.clone();
+        let mirror = ai_plan_out.as_ref().map(|_| {
+            policy_operator::SeatMirror::new(seats[index].team, roster, heroes, data)
+                .unwrap_or_else(|error| panic!("policy mirror for seat {index}: {error}"))
         });
+        tasks.spawn(async move {
+            if let Some(mirror) = mirror {
+                let (client, capture) =
+                    operate(client, matched.match_id, start, index, actors, mirror).await;
+                return (index, client, Some(capture));
+            }
+            let client = stream(
+                client,
+                matched.match_id,
+                input_start,
+                actions,
+                actors[index],
+                actors,
+                recorded_plan,
+            )
+            .await;
+            (index, client, None)
+        });
+    }
+    let mut finished = Vec::new();
+    while let Some(joined) = tasks.join_next().await {
+        finished.push(joined.unwrap());
+    }
+    finished.sort_by_key(|(index, ..)| *index);
+    let mut ai_plan = None;
+    if let Some(path) = &ai_plan_out {
+        let captures: Vec<_> = finished
+            .iter_mut()
+            .map(|(_, _, capture)| capture.take().expect("policy capture"))
+            .collect();
+        let emitted = emit_policy_plan(
+            path,
+            &output,
+            &mut plan,
+            captures,
+            matched.match_id,
+            roster_plan_sha256.clone().expect("roster hash"),
+            data,
+        );
+        for (seat, seat_plan) in seats.iter_mut().zip(&plan.seats) {
+            seat.destination = seat_plan
+                .actions
+                .iter()
+                .find_map(|a| match a.action {
+                    Action::Move { x, z } => Some([x, z]),
+                    _ => None,
+                })
+                .unwrap_or(seat.start);
+        }
+        plan_sha256 = emitted;
+        ai_plan = Some(path.display().to_string());
     }
     let mut result = None;
     let mut settlement_seats = None;
-    while let Some(joined) = tasks.join_next().await {
-        let (index, client) = joined.unwrap();
+    let mut recorded_outcomes = Vec::new();
+    for (index, client, _) in finished {
         let seat = &seats[index];
+        let mut outcome = RecordedOutcome {
+            seat: index,
+            ..RecordedOutcome::default()
+        };
+        let sent: Vec<_> = client
+            .trace
+            .sent
+            .iter()
+            .filter(|r| r.scheduled_ms.is_some())
+            .map(|r| r.capture_ms)
+            .collect();
         for (source, seat_plan) in plan.seats.iter().enumerate() {
-            for action in &seat_plan.actions {
+            for (action_index, action) in seat_plan.actions.iter().enumerate() {
                 let (target, selector) = match action.action {
                     Action::Attack { target_seat } => (target_seat, None),
                     Action::CastTarget {
@@ -1121,7 +1567,25 @@ async fn main() {
                     } => (target_seat, Some(selector)),
                     _ => continue,
                 };
-                if index == source || index == target {
+                if recorded_plan {
+                    if index == source
+                        && let Some(&start) = sent.get(action_index)
+                    {
+                        let stop = sent.get(action_index + 1).copied().unwrap_or(u64::MAX);
+                        let times = &client.trace.received_ms;
+                        let window = times.partition_point(|&t| t < start)
+                            ..times.partition_point(|&t| t < stop);
+                        let (released, damaged) = attack_or_cast_witnessed(
+                            &client.received[window],
+                            actors[source],
+                            actors[target],
+                            selector,
+                        );
+                        outcome.targeted_actions += 1;
+                        outcome.witnessed_release += usize::from(released);
+                        outcome.witnessed_damage += usize::from(damaged);
+                    }
+                } else if index == source || index == target {
                     assert_attack_or_cast(
                         &client.received,
                         actors[source],
@@ -1156,15 +1620,24 @@ async fn main() {
         } else {
             settlement_seats = Some(slots);
         }
-        assert!(
-            client.received.iter().any(|m| matches!(m.fields(),
-            Ok(Fields::MoveAction { x, y, .. }) if [x, y] == seat.destination)),
-            "seat {} move not acknowledged",
-            seat.seat
-        );
-        assert!(client.received.iter().any(|m| matches!(m.fields(),
-            Ok(Fields::Position { entity, x, y }) if u32::from(entity) == seat.actor && (x-seat.start[0]).hypot(y-seat.start[1]) >= 0.2)),
-            "seat {} never moved", seat.seat);
+        let acknowledged = client.received.iter().any(|m| {
+            matches!(m.fields(),
+            Ok(Fields::MoveAction { x, y, .. }) if [x, y] == seat.destination)
+        });
+        let moved = client.received.iter().any(|m| matches!(m.fields(),
+            Ok(Fields::Position { entity, x, y }) if u32::from(entity) == seat.actor && (x-seat.start[0]).hypot(y-seat.start[1]) >= 0.2));
+        if recorded_plan {
+            outcome.first_move_acknowledged = plan.seats[index]
+                .actions
+                .iter()
+                .any(|a| matches!(a.action, Action::Move { .. }))
+                .then_some(acknowledged);
+            outcome.moved = moved;
+            recorded_outcomes.push(outcome);
+        } else {
+            assert!(acknowledged, "seat {} move not acknowledged", seat.seat);
+            assert!(moved, "seat {} never moved", seat.seat);
+        }
         let ending = EndMatchBody::read_padded_zero(&client.received.last().unwrap().body).unwrap();
         assert!((1..=2).contains(&ending.team_word));
         if let Some(first) = &result {
@@ -1204,6 +1677,10 @@ async fn main() {
     };
     let receipt = Receipt {
         host_projectiles,
+        roster_plan_sha256,
+        ai_plan,
+        ai_journal: ai_plan_out.as_ref().map(|_| POLICY_JOURNAL),
+        recorded_outcomes,
         version: 1,
         room: matched.match_id,
         mode: MODE,
