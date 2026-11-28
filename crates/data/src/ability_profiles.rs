@@ -984,8 +984,7 @@ static PROFILES: [HeroAbilityProfile; 61] = [
                 duration_seconds: 1.2,
                 self_anchored: false,
             })
-            .hit(hit_cc(CcKind::Slow, 1.8, Some(FlyoutKind::Slowed)))
-            .charges(),
+            .hit(hit_cc(CcKind::Slow, 1.8, Some(FlyoutKind::Slowed))),
         SlotWireSpec::new("Ability__Baron__B", [20.0, 19.0, 18.0, 17.0, 14.0])
             .motion(MotionKind::Dash, 10.0, 22.0, 2.5)
             .buffs(&[

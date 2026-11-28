@@ -103,7 +103,9 @@ pub enum BuffDefinition {
     ItemTeleportBootsChanneling = 292,
     ItemTeleportBootsEndPoint = 293,
     ItemTeleportBootsStructureBarrier = 294,
+    ItemSerpentMask = 305,
     ItemSlumberingHuskFortifiedHealth = 315,
+    ItemMidVamp = 327,
     ItemProtectorContractBarrier = 347,
     // Catherine (*KindredBuffs* 372..=373)
     CatherineMercilessPursuitSpeed = 372,
@@ -239,7 +241,15 @@ pub enum BuffDefinition {
     SamuelBStandingInDarkField = 768,
     FlickerBrushStealth = 793,
     FlickerCStealth = 800,
+    // Gwen (*KindredBuffs* 806..=813)
+    GwenSelfCleanse = 806,
+    GwenPerkPassive = 807,
     GwenPerkTimer = 808,
+    GwenPerkReady = 809,
+    GwenSlow = 810,
+    GwenTravel = 811,
+    GwenBTravel = 812,
+    GwenBActiveSpeed = 813,
     // Idris (*KindredBuffs* 827..=828)
     IdrisABarrier = 827,
     IdrisAEmpoweredAttackAvailable = 828,
@@ -386,7 +396,9 @@ impl BuffDefinition {
             292 => Self::ItemTeleportBootsChanneling,
             293 => Self::ItemTeleportBootsEndPoint,
             294 => Self::ItemTeleportBootsStructureBarrier,
+            305 => Self::ItemSerpentMask,
             315 => Self::ItemSlumberingHuskFortifiedHealth,
+            327 => Self::ItemMidVamp,
             347 => Self::ItemProtectorContractBarrier,
             372 => Self::CatherineMercilessPursuitSpeed,
             373 => Self::CatherineStormguard,
@@ -499,7 +511,14 @@ impl BuffDefinition {
             768 => Self::SamuelBStandingInDarkField,
             793 => Self::FlickerBrushStealth,
             800 => Self::FlickerCStealth,
+            806 => Self::GwenSelfCleanse,
+            807 => Self::GwenPerkPassive,
             808 => Self::GwenPerkTimer,
+            809 => Self::GwenPerkReady,
+            810 => Self::GwenSlow,
+            811 => Self::GwenTravel,
+            812 => Self::GwenBTravel,
+            813 => Self::GwenBActiveSpeed,
             827 => Self::IdrisABarrier,
             828 => Self::IdrisAEmpoweredAttackAvailable,
             841 => Self::GrumpjawPerkArmor,
@@ -628,6 +647,10 @@ impl BuffDefinition {
                 | Self::AlphaSelfDestructSelfSpeedBoost
                 | Self::LyraPortalSpeedBoost
                 | Self::LyraSpiritFlameSpeedBoost
+                | Self::GwenSlow
+                | Self::GwenTravel
+                | Self::GwenBTravel
+                | Self::GwenBActiveSpeed
                 | Self::GrumpjawABiteSlow
                 | Self::TonyASpeedBoostAndDamage
                 | Self::AnkaABlinkedSpeedBoost
@@ -1180,7 +1203,9 @@ mod tests {
             (BuffDefinition::SpawnStageMatchStartShoppingDelay, 255),
             (BuffDefinition::SpawnStageRechargeAndAlwaysSpeedBoost, 256),
             (BuffDefinition::ItemAftershockAttackBuff, 272),
+            (BuffDefinition::ItemSerpentMask, 305),
             (BuffDefinition::ItemSlumberingHuskFortifiedHealth, 315),
+            (BuffDefinition::ItemMidVamp, 327),
             (BuffDefinition::ItemProtectorContractBarrier, 347),
             (BuffDefinition::RingoHeroicPerkDoubleDown, 378),
             (BuffDefinition::RingoTwirlingSilver, 381),
@@ -1218,6 +1243,14 @@ mod tests {
             (BuffDefinition::LanceImmobilize, 748),
             (BuffDefinition::FlickerBrushStealth, 793),
             (BuffDefinition::FlickerCStealth, 800),
+            (BuffDefinition::GwenSelfCleanse, 806),
+            (BuffDefinition::GwenPerkPassive, 807),
+            (BuffDefinition::GwenPerkTimer, 808),
+            (BuffDefinition::GwenPerkReady, 809),
+            (BuffDefinition::GwenSlow, 810),
+            (BuffDefinition::GwenTravel, 811),
+            (BuffDefinition::GwenBTravel, 812),
+            (BuffDefinition::GwenBActiveSpeed, 813),
             (BuffDefinition::GrumpjawPerkArmor, 841),
             (BuffDefinition::GrumpjawBFrenzy, 845),
             (BuffDefinition::GrumpjawEating, 847),
