@@ -1760,17 +1760,21 @@ fn phinn_c_cast(
     let goal = ctx.resolve_target_pos(target, 14.0);
     let dmg = ctx.dmg3_cp("Ability__Phinn__C", rank, 0, [100.0, 300.0, 500.0], 1.5)
         * ctx.talent_dmg_mult(slot);
-    let anchor = clamp_pos(origin.advance(goal, 14.0));
-    let mut pulled_any = false;
-    for j in ctx.enemies_in_radius(lerp_pos(origin, anchor, 0.5), 7.5, false) {
-        pulled_any = true;
-        ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);
-        let dist = ctx.room.entities.position(j).dist(origin);
-        ctx.pull_toward(j, origin, (dist - 1.5).max(0.0));
-    }
-    if !pulled_any && ctx.room.entities.ability_ranks(ctx.caster)[2] >= 3 {
-        ctx.reduce_slot_cd(AbilitySlot::C, 10.0);
-    }
+    let (dx, dy) = unit_dir(origin, goal);
+    let anchor = clamp_pos(Position {
+        x: origin.x + dx * 14.0,
+        y: origin.y + dy * 14.0,
+    });
+    ctx.spawn_effect(
+        KitEffectKind::PhinnHook {
+            speed_per_tick: 27.0 / crate::TICK_HZ as f32,
+            radius: 1.5,
+            damage: dmg,
+            hit_actors: Vec::new(),
+        },
+        origin,
+        anchor,
+    );
     Ok(true)
 }
 
@@ -1778,7 +1782,7 @@ pub(super) static PHINN: HeroKitSpec = HeroKitSpec::new(
     T::Phinn,
     HeroicPerkSpec::new("Perk__Phinn").unstoppable(),
     slot(T::Phinn, S::A, CastTargeting::GroundPoint)
-        .with_startup(ValueSpec::var("StartupDelay", [0.8; 5]))
+        .with_startup(ValueSpec::constant(0.8))
         .with_range(ValueSpec::constant(6.5))
         .with_cost(ValueSpec::var(
             "Energy Cost",
@@ -1786,7 +1790,7 @@ pub(super) static PHINN: HeroKitSpec = HeroKitSpec::new(
         ))
         .with_exec(phinn_a_cast),
     slot(T::Phinn, S::B, CastTargeting::InstantSelf)
-        .with_startup(ValueSpec::var("StartupDelay", [0.8; 5]))
+        .with_startup(ValueSpec::constant(0.4))
         .with_range(ValueSpec::var("Range", [8.0; 5]))
         .with_cost(ValueSpec::var(
             "Energy Cost",
@@ -1794,7 +1798,7 @@ pub(super) static PHINN: HeroKitSpec = HeroKitSpec::new(
         ))
         .with_exec(phinn_b_cast),
     slot(T::Phinn, S::C, CastTargeting::Directional)
-        .with_startup(ValueSpec::var3("Delay", [0.9; 3]))
+        .with_startup(ValueSpec::constant(0.5))
         .with_range(ValueSpec::constant(14.0))
         .with_cost(ValueSpec::var3("Energy Cost", [60.0; 3]))
         .with_exec(phinn_c_cast),

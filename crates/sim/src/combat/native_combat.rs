@@ -511,6 +511,23 @@ mod tests {
         let mut events = Vec::new();
         w.advance_cast(0, &mut events);
         assert_eq!(w.kit_ammo_charges(0, AbilitySlot::A), ammo - 1);
+        assert!(events.iter().any(|event| matches!(
+            event,
+            Event::Combat(CombatEvent::ProjectileSpawned {
+                source: 1,
+                slot: Some(AbilitySlot::A),
+                kind: crate::ProjectileLaunchKind::Directed { .. },
+                ..
+            })
+        )));
+        // Advance the flying Glimmershot projectile until impact.
+        for _ in 0..4 {
+            events.extend(w.step());
+        }
+        assert!(events.iter().any(|event| matches!(
+            event,
+            Event::Combat(CombatEvent::ProjectileEnded { source: 1, .. })
+        )));
         let impacts: Vec<_> = events
             .iter()
             .filter_map(|event| match event {

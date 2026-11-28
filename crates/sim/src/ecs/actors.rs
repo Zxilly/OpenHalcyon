@@ -452,6 +452,14 @@ impl<'a> ActorView<'a> {
         (step.tick == tick).then_some(step.origin)
     }
 
+    pub fn walked_goal(self, tick: u64) -> Option<Position> {
+        self.actors.walked_goal(self.index, tick)
+    }
+
+    pub fn route_goal(self) -> Option<Position> {
+        self.actors.route_goal(self.index)
+    }
+
     pub fn lane_step(self) -> Option<(Position, Option<u32>)> {
         self.actors.lane_step(self.index)
     }
@@ -869,6 +877,17 @@ impl Actors<'_> {
     pub fn walked_position(&self, index: usize, tick: u64) -> Option<Position> {
         let step = self.navigation(index).walked?;
         (step.tick == tick).then_some(step.position)
+    }
+
+    /// Final navigation goal for the walk step taken during `tick`.
+    pub fn walked_goal(&self, index: usize, tick: u64) -> Option<Position> {
+        let step = self.navigation(index).walked?;
+        (step.tick == tick).then_some(step.goal)
+    }
+
+    /// Most recent authoritative navigation destination for this actor.
+    pub fn route_goal(&self, index: usize) -> Option<Position> {
+        self.navigation(index).route_goal
     }
 
     pub fn lane_step(&self, index: usize) -> Option<(Position, Option<u32>)> {
@@ -2016,7 +2035,7 @@ mod tests {
         world.entities.combat_clock_mut(1).winding = Some((world.tick + 10, taka_id));
         assert_eq!(world.entities.order(1), Command::Attack(taka_id));
 
-        // Taka casts Kaiten (A) -> `set_untargetable` fires `TargetInvalidated`, clearing lock & windup.
+        // Taka casts Kaiten (A, 400ms / 8-tick windup) -> `set_untargetable` fires `TargetInvalidated`, clearing lock & windup.
         world
             .command(
                 taka_id,
@@ -2026,7 +2045,9 @@ mod tests {
                 },
             )
             .unwrap();
-        world.step();
+        for _ in 0..8 {
+            world.step();
+        }
         assert_eq!(world.entities.order(1), Command::Stop);
         assert_eq!(world.entities.combat_clock(1).winding, None);
 

@@ -23,6 +23,8 @@ impl TimedSpell for KitEffect {
             | KitEffectKind::DoT { end_tick, .. } => tick > *end_tick,
             KitEffectKind::DelayedBlast { .. }
             | KitEffectKind::Projectile { .. }
+            | KitEffectKind::KestrelGlimmerArrow { .. }
+            | KitEffectKind::PhinnHook { .. }
             | KitEffectKind::DashMotion { .. } => false,
         }
     }
@@ -309,6 +311,126 @@ impl KitEffect {
                     return false;
                 }
                 true
+            }
+            KitEffectKind::KestrelGlimmerArrow {
+                speed_per_tick,
+                radius: _,
+                impact_dmg,
+                splash_dmg,
+                splash_radius,
+                splash_distance,
+                arrows,
+                origin,
+                dir,
+            } => {
+                let prev = self.position;
+                let next = prev.advance(self.goal, *speed_per_tick);
+                self.position = next;
+                let (dx, dy) = (dir[0], dir[1]);
+                let ray_coords = |point: Position| {
+                    let (x, y) = (point.x - origin.x, point.y - origin.y);
+                    (x * dx + y * dy, (x * dy - y * dx).abs())
+                };
+                let (prev_along, _) = ray_coords(prev);
+                let (next_along, _) = ray_coords(next);
+                let mut primary: Option<(usize, f32, f32)> = None;
+                for j in 0..world.entities.len() {
+                    let e = &world.entities[j];
+                    if e.team == self.team
+                        || world.entities.hp(j) <= 0.0
+                        || !matches!(e.kind, Kind::Hero | Kind::Minion | Kind::Neutral)
+                    {
+                        continue;
+                    }
+                    let (along, lateral) = ray_coords(world.entities.position(j));
+                    let col_r = crate::ecs::world::basic_attack_collision_radius(e);
+                    if along <= 0.0 || lateral > col_r {
+                        continue;
+                    }
+                    let half_chord = (col_r * col_r - lateral * lateral).max(0.0).sqrt();
+                    let entry = (along - half_chord).max(0.0);
+                    let exit = along + half_chord;
+                    if entry <= next_along
+                        && exit >= prev_along
+                        && primary.is_none_or(|(_, _, best_entry)| entry < best_entry)
+                    {
+                        primary = Some((j, along, entry));
+                    }
+                }
+                if let Some((j, impact, _)) = primary {
+                    let hit_pos = world.entities.position(j);
+                    self.position = hit_pos;
+                    let mut ctx = HeroKitContext::new(world, events, owner_idx);
+                    let targets = ctx.enemies_in_radius(
+                        *origin,
+                        origin.dist(self.goal) + *splash_distance + *splash_radius,
+                        false,
+                    );
+                    for _ in 0..*arrows {
+                        ctx.deal_damage(j, *impact_dmg, DamageSchool::Weapon, 0.0, true);
+                        if ctx.room.entities[j].kind == Kind::Hero {
+                            ctx.reduce_slot_cd(AbilitySlot::B, 1.5);
+                        }
+                        ctx.deal_damage(j, *splash_dmg, DamageSchool::Crystal, 0.0, false);
+                        for &sj in &targets {
+                            let (along, lateral) = ray_coords(ctx.room.entities.position(sj));
+                            if sj != j
+                                && along > impact
+                                && along <= impact + *splash_distance
+                                && lateral <= *splash_radius
+                            {
+                                ctx.deal_damage(sj, *splash_dmg, DamageSchool::Crystal, 0.0, false);
+                            }
+                        }
+                    }
+                    return false;
+                }
+                next.dist(self.goal) > 0.15
+            }
+            KitEffectKind::PhinnHook {
+                speed_per_tick,
+                radius,
+                damage,
+                hit_actors,
+            } => {
+                let prev = self.position;
+                let next = prev.advance(self.goal, *speed_per_tick);
+                self.position = next;
+                for j in 0..world.entities.len() {
+                    let e = &world.entities[j];
+                    if e.team == self.team
+                        || world.entities.hp(j) <= 0.0
+                        || !matches!(e.kind, Kind::Hero | Kind::Minion | Kind::Neutral)
+                        || hit_actors.contains(&e.id)
+                    {
+                        continue;
+                    }
+                    if point_to_segment_dist(world.entities.position(j), prev, next) <= *radius {
+                        hit_actors.push(e.id);
+                    }
+                }
+                if next.dist(self.goal) > 0.15 {
+                    return true;
+                }
+                let mut ctx = HeroKitContext::new(world, events, owner_idx);
+                let caster_pos = ctx.caster_pos();
+                let mut pulled_any = false;
+                for id in hit_actors.iter().copied() {
+                    let Some(j) = ctx.room.index(id) else {
+                        continue;
+                    };
+                    if ctx.room.entities.hp(j) <= 0.0 {
+                        continue;
+                    }
+                    pulled_any = true;
+                    ctx.deal_damage(j, *damage, DamageSchool::Crystal, 0.0, false);
+                    let dist = ctx.room.entities.position(j).dist(caster_pos);
+                    ctx.pull_toward(j, caster_pos, (dist - 1.5).max(0.0));
+                }
+                if !pulled_any && ctx.room.entities.ability_ranks(ctx.caster)[2] >= 3 {
+                    ctx.reduce_slot_cd(AbilitySlot::C, 10.0);
+                }
+                false
             }
             KitEffectKind::GroundZone {
                 ability_slot,
@@ -1340,7 +1462,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                 };
                 let dur = self.eval_var(ability_id, rank, duration);
                 if instant_blink || dur <= 0.05 {
-                    self.move_self(goal);
+                    self.move_self_forced(goal, crate::ForcedMoveKind::Blink, 80.0, 0.0);
                     let arr_dmg = self.eval_var(ability_id, rank, arrival_damage) * dmg_mult;
                     let stun = self.eval_var(ability_id, rank, stun_seconds);
                     let slow_p = self.eval_var(ability_id, rank, slow_pct);
@@ -1367,6 +1489,26 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                     }
                 } else {
                     let dur_ticks = seconds_to_ticks(dur).max(1);
+                    let dist = origin.dist(goal);
+                    let dur_sec = dur_ticks as f32 / TICK_HZ as f32;
+                    let speed = if self.caster_type() == EntityTemplate::Glaive.as_raw()
+                        && slot == AbilitySlot::A
+                    {
+                        30.0
+                    } else {
+                        (dist / dur_sec.max(0.05)).max(1.0)
+                    };
+                    if dist > 0.01 {
+                        self.emit_forced_move(
+                            self.caster_id(),
+                            crate::ForcedMoveKind::Dash,
+                            origin,
+                            goal,
+                            speed,
+                            0.0,
+                            dur_sec,
+                        );
+                    }
                     self.spawn_effect(
                         KitEffectKind::DashMotion {
                             ability_slot: slot.idx() as u8,

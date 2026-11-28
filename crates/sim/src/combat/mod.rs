@@ -990,6 +990,17 @@ impl Room<'_> {
                 verse: None,
                 hero_kit_rank: Some(rank),
             });
+            let source = self.entities[i].id;
+            self.state.pending_item_events.push(
+                CombatEvent::CastStarted {
+                    source,
+                    slot,
+                    selector_override: None,
+                    target,
+                    windup_ticks: windup,
+                }
+                .into(),
+            );
             return Ok(());
         }
         let (skill, rank, rules) = self.castable(i, slot, target)?;
@@ -1028,6 +1039,17 @@ impl Room<'_> {
             release: tick + rules.windup,
             hero_kit_rank: None,
         });
+        let source = self.entities[i].id;
+        self.state.pending_item_events.push(
+            CombatEvent::CastStarted {
+                source,
+                slot,
+                selector_override: None,
+                target,
+                windup_ticks: rules.windup,
+            }
+            .into(),
+        );
         if fortification.is_some() {
             self.entities.sync_shield_state(i, tick);
         }
@@ -1044,6 +1066,13 @@ impl Room<'_> {
             && c.target == target
         {
             self.entities.take_cast(i, self.state.tick);
+            self.state.pending_item_events.push(
+                CombatEvent::CastCancelled {
+                    source: actor,
+                    slot,
+                }
+                .into(),
+            );
             return true;
         }
         false
@@ -1093,8 +1122,23 @@ impl Room<'_> {
                 .kit_castable_with_leeway(i, c.slot, c.target, 1.5)
                 .is_err()
             {
+                events.push(
+                    CombatEvent::CastCancelled {
+                        source: src,
+                        slot: c.slot,
+                    }
+                    .into(),
+                );
                 return;
             }
+            events.push(
+                CombatEvent::CastReleased {
+                    source: src,
+                    slot: c.slot,
+                    target: c.target,
+                }
+                .into(),
+            );
             events.push(
                 CombatEvent::Cast {
                     projectiles: Vec::new(),
@@ -1120,6 +1164,15 @@ impl Room<'_> {
             return;
         }
         if let Some(channel) = c.verse {
+            let src = self.entities[i].id;
+            events.push(
+                CombatEvent::CastReleased {
+                    source: src,
+                    slot: c.slot,
+                    target: c.target,
+                }
+                .into(),
+            );
             self.release_verse(i, channel.rank, events);
             if self.hero_kit_enabled() {
                 let mut ctx = crate::heroes::engine::HeroKitContext::new(self, events, i);
@@ -1138,9 +1191,25 @@ impl Room<'_> {
             return;
         }
         let Ok((s, r, rule)) = self.castable(i, c.slot, c.target) else {
+            events.push(
+                CombatEvent::CastCancelled {
+                    source: self.entities[i].id,
+                    slot: c.slot,
+                }
+                .into(),
+            );
             return;
         };
         if s == Skill::Sigil && c.target == CastTarget::SelfCast {
+            let src = self.entities[i].id;
+            events.push(
+                CombatEvent::CastReleased {
+                    source: src,
+                    slot: c.slot,
+                    target: c.target,
+                }
+                .into(),
+            );
             self.detonate_sigil(i, events);
             return;
         }
@@ -1182,6 +1251,14 @@ impl Room<'_> {
         let bonus_hp = self.entities.bonus_hp(i);
         let weapon = e.stats.weapon;
         let cp = e.item_stats.crystal;
+        events.push(
+            CombatEvent::CastReleased {
+                source: src,
+                slot: c.slot,
+                target: c.target,
+            }
+            .into(),
+        );
         events.push(
             CombatEvent::Cast {
                 projectiles: Vec::new(),

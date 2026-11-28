@@ -21,18 +21,42 @@ pub enum NativeItemStat {
     CooldownSpeed = 25,
     CritChance = 30,
     CritDamage = 31,
+    /// Flat movement speed (wire attribute index `18`, layer `1`).
+    ///
+    /// Use [`Self::wire_index`] or `u8::from(stat)` when encoding on the wire; the enum
+    /// discriminant is kept distinct from [`Self::MoveSpeedAmplifier`] so existing variants
+    /// preserve their numeric discriminants.
+    MoveSpeedFlat = 255,
 }
 impl From<NativeItemStat> for u8 {
     fn from(s: NativeItemStat) -> Self {
-        s as u8
+        s.wire_index()
     }
 }
 impl NativeItemStat {
+    pub const fn wire_index(self) -> u8 {
+        match self {
+            Self::Health => 0,
+            Self::Energy => 2,
+            Self::EnergyRegen => 3,
+            Self::WeaponPower => 4,
+            Self::CrystalPower => 5,
+            Self::Armor => 7,
+            Self::Shield => 8,
+            Self::ArmorPierce => 9,
+            Self::ShieldPierce => 11,
+            Self::AttackSpeed => 15,
+            Self::MoveSpeedFlat | Self::MoveSpeedAmplifier => 18,
+            Self::CooldownSpeed => 25,
+            Self::CritChance => 30,
+            Self::CritDamage => 31,
+        }
+    }
     pub const fn layer(self) -> u8 {
-        if matches!(self, Self::MoveSpeedAmplifier) {
-            2
-        } else {
-            1
+        match self {
+            Self::MoveSpeedAmplifier => 2,
+            Self::MoveSpeedFlat => 1,
+            _ => 1,
         }
     }
     pub const fn restore_after_spawn(self) -> bool {
@@ -54,7 +78,10 @@ impl NativeItemStat {
             Self::CooldownSpeed => CffItemStat::CooldownSpeed,
             Self::CritChance => CffItemStat::CritChance,
             Self::CritDamage => CffItemStat::CritDamage,
-            Self::ArmorPierce | Self::ShieldPierce | Self::MoveSpeedAmplifier => return None,
+            Self::ArmorPierce
+            | Self::ShieldPierce
+            | Self::MoveSpeedFlat
+            | Self::MoveSpeedAmplifier => return None,
         })
     }
 }
@@ -111,6 +138,7 @@ pub(crate) struct EffectDelta {
     pub(crate) shield: f32,
     pub(crate) shield_pierce: f32,
     pub(crate) attack_speed: f32,
+    pub(crate) move_speed_flat: f32,
     pub(crate) move_speed_amplifier: f32,
     pub(crate) cooldown_speed: f32,
     pub(crate) crit_chance: f32,
@@ -129,6 +157,7 @@ impl EffectDelta {
             NativeItemStat::ArmorPierce => {} // Recomputed from the strongest held Armorbreaker.
             NativeItemStat::ShieldPierce => self.shield_pierce += value,
             NativeItemStat::AttackSpeed => self.attack_speed += value,
+            NativeItemStat::MoveSpeedFlat => self.move_speed_flat += value,
             NativeItemStat::MoveSpeedAmplifier => self.move_speed_amplifier += value,
             NativeItemStat::CooldownSpeed => self.cooldown_speed += value,
             NativeItemStat::CritChance => self.crit_chance += value,

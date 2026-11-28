@@ -54,6 +54,79 @@ pub enum ProjectileEnd {
     CancelledBeforeLaunch,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ForcedMoveKind {
+    Dash,
+    Knockback,
+    Pull,
+    Blink,
+    Bounce,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum SimBuffKind {
+    // Common system and boots buffs
+    SpawnStageMatchStartSpeedBoost,
+    SpawnStageRechargeAndSpeed,
+    TravelSpeed,
+    BootsSprint,
+    // Common CC and combat states
+    Stun,
+    Root,
+    Slow,
+    Silence,
+    Fear,
+    Sleep,
+    Taunt,
+    MortalWound,
+    Stealth,
+    Untargetable,
+    Stasis,
+    Cleanse,
+    Revealed,
+    GloballyVisible,
+    // Six vertical-slice hero semantic buffs
+    SayocHouseKamuhaStack,
+    SayocKakuStealth,
+    SayocXRetributionBleed,
+    BaronJumpJetsHaste,
+    KestrelActiveCamo,
+    KestrelAdrenaline,
+    SanfengCounterStance,
+    GlaiveAfterburnEmpower,
+    GlaiveBloodsongStack,
+    PhinnPoliteCompanyFortify,
+    PhinnUnstoppable,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ActiveSimBuff {
+    pub instance: u32,
+    pub target: u32,
+    pub source: u32,
+    pub kind: SimBuffKind,
+    /// Remaining duration in seconds. Negative values denote permanent / untimed buffs.
+    pub remaining_seconds: f32,
+    pub stacks: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum ProjectileLaunchKind {
+    Tracked {
+        target: u32,
+    },
+    Point {
+        destination: Position,
+        radius: f32,
+    },
+    Directed {
+        origin: Position,
+        direction: [f32; 2],
+        speed: f32,
+        range: f32,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum CombatEvent {
     BasicTargetChanged {
@@ -152,6 +225,56 @@ pub enum CombatEvent {
         source: u32,
         slot: AbilitySlot,
         target: CastTarget,
+    },
+    CastStarted {
+        source: u32,
+        slot: AbilitySlot,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selector_override: Option<u8>,
+        target: CastTarget,
+        windup_ticks: u64,
+    },
+    CastReleased {
+        source: u32,
+        slot: AbilitySlot,
+        target: CastTarget,
+    },
+    CastCancelled {
+        source: u32,
+        slot: AbilitySlot,
+    },
+    ForcedMove {
+        actor: u32,
+        source: u32,
+        kind: ForcedMoveKind,
+        origin: Position,
+        destination: Position,
+        speed: f32,
+        height: f32,
+        duration_seconds: f32,
+    },
+    ProjectileSpawned {
+        projectile: ProjectileId,
+        source: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        slot: Option<AbilitySlot>,
+        kind: ProjectileLaunchKind,
+    },
+    BuffApplied {
+        buff: ActiveSimBuff,
+    },
+    BuffUpdated {
+        target: u32,
+        instance: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remaining_seconds: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stacks: Option<u32>,
+    },
+    BuffRemoved {
+        target: u32,
+        instance: u32,
+        timed_out: bool,
     },
 }
 

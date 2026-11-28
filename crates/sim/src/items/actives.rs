@@ -888,21 +888,26 @@ pub(crate) fn level_lerp(low: f32, high: f32, level: u8) -> f32 {
     low + f32::from(level.clamp(1, 12) - 1) * ((high - low) / 11.)
 }
 
-pub(crate) fn extra_move_speed(
+pub(crate) fn boot_travel_move_speed(
     e: &Entity,
     rt: Option<&ItemRuntimeState>,
     shop: &crate::items::shop::Shop,
     tick: u64,
 ) -> f32 {
-    let mut bonus = 0.;
     if e.has_travel_boots()
         && rt.is_none_or(|rt| {
             rt.last_enemy_hero_damage_taken_tick
                 .is_none_or(|hit| tick >= hit + TRAVEL_BOOTS_COMBAT_WINDOW)
         })
     {
-        bonus += shop.effect_rules.active.boot_travel_bonus;
+        shop.effect_rules.active.boot_travel_bonus
+    } else {
+        0.
     }
+}
+
+pub(crate) fn item_active_move_speed(rt: Option<&ItemRuntimeState>, tick: u64) -> f32 {
+    let mut bonus = 0.;
     if let Some(rt) = rt {
         if tick < rt.capacitor_ms_until {
             bonus += rt.capacitor_ms_bonus;
@@ -917,6 +922,16 @@ pub(crate) fn extra_move_speed(
         }
     }
     bonus
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn extra_move_speed(
+    e: &Entity,
+    rt: Option<&ItemRuntimeState>,
+    shop: &crate::items::shop::Shop,
+    tick: u64,
+) -> f32 {
+    boot_travel_move_speed(e, rt, shop, tick) + item_active_move_speed(rt, tick)
 }
 
 pub(crate) fn atlas_attack_speed_multiplier(rt: Option<&ItemRuntimeState>, tick: u64) -> f32 {
@@ -1767,6 +1782,18 @@ impl Room<'_> {
                 hero.item_stats.sprint_ready = tick + cd;
                 apply_sprint_buff(hero, speed, tick + dur, tick);
                 let src_id = hero.id;
+                let buff = crate::ActiveSimBuff {
+                    instance: crate::ecs::world::sim_buff_instance(
+                        src_id,
+                        crate::SimBuffKind::BootsSprint,
+                    ),
+                    target: src_id,
+                    source: src_id,
+                    kind: crate::SimBuffKind::BootsSprint,
+                    remaining_seconds: dur as f32 / TICK_HZ as f32,
+                    stacks: 1,
+                };
+                self.record_pending_sim_buff(buff);
                 self.state.pending_item_events.push(
                     ItemEvent::ItemActivated {
                         actor: src_id,
@@ -1791,6 +1818,7 @@ impl Room<'_> {
                 self.entities.item_runtime_or_insert(i).war_treads_ready =
                     tick + rules.war_treads_cooldown;
                 let until = tick + rules.war_treads_duration;
+                let mut sprint_buffs = Vec::new();
                 for ally in allied_hero_indices(&self.entities, i, rules.war_treads_range) {
                     apply_sprint_buff(
                         &mut self.entities[ally],
@@ -1798,6 +1826,21 @@ impl Room<'_> {
                         until,
                         tick,
                     );
+                    let target_id = self.entities[ally].id;
+                    sprint_buffs.push(crate::ActiveSimBuff {
+                        instance: crate::ecs::world::sim_buff_instance(
+                            target_id,
+                            crate::SimBuffKind::BootsSprint,
+                        ),
+                        target: target_id,
+                        source: src_id,
+                        kind: crate::SimBuffKind::BootsSprint,
+                        remaining_seconds: rules.war_treads_duration as f32 / TICK_HZ as f32,
+                        stacks: 1,
+                    });
+                }
+                for buff in sprint_buffs {
+                    self.record_pending_sim_buff(buff);
                 }
                 self.state.pending_item_events.push(
                     ItemEvent::ItemActivated {

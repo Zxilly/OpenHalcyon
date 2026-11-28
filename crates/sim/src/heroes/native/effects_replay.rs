@@ -63,6 +63,7 @@ fn overlapping_bulwark_and_fire_match_baseline() {
     }
     let mut trace = Sha256::new();
     let mut events_only = Sha256::new();
+    let mut full_events = Sha256::new();
     let mut casts = 0;
     for tick in 1..=150 {
         if tick == 20 || tick == 60 {
@@ -80,14 +81,37 @@ fn overlapping_bulwark_and_fire_match_baseline() {
             .iter()
             .filter(|event| matches!(event, Event::Combat(CombatEvent::Cast { .. })))
             .count();
-        serde_json::to_writer(&mut trace, &events).unwrap();
-        serde_json::to_writer(&mut events_only, &events).unwrap();
+        serde_json::to_writer(&mut full_events, &events).unwrap();
+        let legacy_events: Vec<&Event> = events
+            .iter()
+            .filter(|event| {
+                !matches!(
+                    event,
+                    Event::Combat(
+                        CombatEvent::CastStarted { .. }
+                            | CombatEvent::CastReleased { .. }
+                            | CombatEvent::CastCancelled { .. }
+                            | CombatEvent::ForcedMove { .. }
+                            | CombatEvent::ProjectileSpawned { .. }
+                            | CombatEvent::BuffApplied { .. }
+                            | CombatEvent::BuffUpdated { .. }
+                            | CombatEvent::BuffRemoved { .. }
+                    )
+                )
+            })
+            .collect();
+        serde_json::to_writer(&mut trace, &legacy_events).unwrap();
+        serde_json::to_writer(&mut events_only, &legacy_events).unwrap();
         trace.update(world.state_digest().as_bytes());
     }
     assert_eq!(casts, 4);
     assert_eq!(
         format!("{:x}", events_only.finalize()),
         "8b16db2bdc718af4d67ab0260b305e765b69298c60238e56f9dfad036d0730b4"
+    );
+    assert_eq!(
+        format!("{:x}", full_events.finalize()),
+        "6e6654cff0286e7ad6d9e216a261694ecc236a7ce53df402bc279d4ea0aefa49"
     );
     // Arcane Renewal changes these casters' energy while preserving the event stream.
     assert!((world.entities.energy(1) - 468.1812).abs() < 0.001);

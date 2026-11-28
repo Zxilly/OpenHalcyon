@@ -474,8 +474,12 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                 self.room.entities[target_idx].type_id,
                 self.room.entities.level(target_idx),
             );
-        let until = self.tick + seconds_to_ticks(duration_sec).max(1);
+        let dur_ticks = seconds_to_ticks(duration_sec).max(1);
+        let until = self.tick + dur_ticks;
         let tick = self.tick;
+        let target_id = self.room.entities[target_idx].id;
+        let source_id = self.caster_id();
+        let caster_is_phinn = self.caster_type() == halcyon_data::EntityTemplate::Phinn.as_raw();
         {
             let state = self.kit_or_insert_at(target_idx);
             let prev = if tick < state.fortified_until {
@@ -487,6 +491,22 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
             state.fortified_until = state.fortified_until.max(until);
         }
         self.room.entities.sync_shield_state(target_idx, self.tick);
+        if caster_is_phinn {
+            self.room.emit_sim_buff_applied(
+                crate::ActiveSimBuff {
+                    instance: crate::ecs::world::sim_buff_instance(
+                        target_id,
+                        crate::SimBuffKind::PhinnPoliteCompanyFortify,
+                    ),
+                    target: target_id,
+                    source: source_id,
+                    kind: crate::SimBuffKind::PhinnPoliteCompanyFortify,
+                    remaining_seconds: dur_ticks as f32 / TICK_HZ as f32,
+                    stacks: 1,
+                },
+                self.events,
+            );
+        }
     }
 
     pub(crate) fn target_blocks_debuffs(&self, target_idx: usize) -> bool {
@@ -514,12 +534,52 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         let phinn = crate::heroes::kits::kit_spec(self.room.entities[target_idx].type_id)
             .is_some_and(|s| s.perk.unstoppable_cc_downgrade);
         let tick = self.tick;
+        let target_id = self.room.entities[target_idx].id;
+        let source_id = self.caster_id();
         let rt = self.room.entities.ability_runtime_mut(target_idx);
         if phinn {
             rt.status.silence_until = rt.status.silence_until.max(tick + dur);
+            let rem = rt.status.silence_until.saturating_sub(tick) as f32 / TICK_HZ as f32;
+            self.room.emit_sim_buff_applied(
+                crate::ActiveSimBuff {
+                    instance: crate::ecs::world::sim_buff_instance(
+                        target_id,
+                        crate::SimBuffKind::Silence,
+                    ),
+                    target: target_id,
+                    source: source_id,
+                    kind: crate::SimBuffKind::Silence,
+                    remaining_seconds: rem,
+                    stacks: 1,
+                },
+                self.events,
+            );
         } else {
             rt.status.stun_until = rt.status.stun_until.max(tick + dur);
-            self.room.entities.take_cast(target_idx, tick);
+            let rem = rt.status.stun_until.saturating_sub(tick) as f32 / TICK_HZ as f32;
+            if let Some(cancelled) = self.room.entities.take_cast(target_idx, tick) {
+                self.events.push(
+                    crate::CombatEvent::CastCancelled {
+                        source: target_id,
+                        slot: cancelled.slot,
+                    }
+                    .into(),
+                );
+            }
+            self.room.emit_sim_buff_applied(
+                crate::ActiveSimBuff {
+                    instance: crate::ecs::world::sim_buff_instance(
+                        target_id,
+                        crate::SimBuffKind::Stun,
+                    ),
+                    target: target_id,
+                    source: source_id,
+                    kind: crate::SimBuffKind::Stun,
+                    remaining_seconds: rem,
+                    stacks: 1,
+                },
+                self.events,
+            );
         }
     }
 
@@ -745,6 +805,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         let tick = self.tick;
         let until = tick + dur;
         let grace = tick + seconds_to_ticks(grace_sec);
+        let src_id = self.caster_id();
         let actor_id = self.room.entities[target_idx].id;
         {
             let kit = self.kit_or_insert_at(target_idx);
@@ -756,6 +817,23 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
             }
             if tick < kit.stealth_until && kit.stealth_source == Some(source) {
                 kit.stealth_until = kit.stealth_until.max(until);
+                let rem = kit.stealth_until.saturating_sub(tick) as f32 / TICK_HZ as f32;
+                let buff_kind = match kind {
+                    StealthKind::TakaSmokeBomb => crate::SimBuffKind::SayocKakuStealth,
+                    StealthKind::KestrelCamouflage => crate::SimBuffKind::KestrelActiveCamo,
+                    _ => crate::SimBuffKind::Stealth,
+                };
+                self.room.emit_sim_buff_applied(
+                    crate::ActiveSimBuff {
+                        instance: crate::ecs::world::sim_buff_instance(actor_id, buff_kind),
+                        target: actor_id,
+                        source: src_id,
+                        kind: buff_kind,
+                        remaining_seconds: rem,
+                        stacks: 1,
+                    },
+                    self.events,
+                );
                 return;
             }
             kit.stealth_source = Some(source);
@@ -763,6 +841,22 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
             kit.stealth_grace_until = grace;
             kit.stealth_speed = speed;
         }
+        let buff_kind = match kind {
+            StealthKind::TakaSmokeBomb => crate::SimBuffKind::SayocKakuStealth,
+            StealthKind::KestrelCamouflage => crate::SimBuffKind::KestrelActiveCamo,
+            _ => crate::SimBuffKind::Stealth,
+        };
+        self.room.emit_sim_buff_applied(
+            crate::ActiveSimBuff {
+                instance: crate::ecs::world::sim_buff_instance(actor_id, buff_kind),
+                target: actor_id,
+                source: src_id,
+                kind: buff_kind,
+                remaining_seconds: dur as f32 / TICK_HZ as f32,
+                stacks: 1,
+            },
+            self.events,
+        );
         self.room.clear_attack_reveal(actor_id);
         self.room.entities.invalidate_target(actor_id, false);
     }
@@ -789,8 +883,21 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
             y: tpos.y + dy * distance,
         });
         let clear = self.room.spell_motion_clear(tpos, dest);
+        let target_id = self.room.entities[target_idx].id;
         if clear {
             self.room.place_spell_actor(target_idx, dest, self.events);
+            let moved_dist = tpos.dist(dest);
+            if moved_dist > 0.01 {
+                self.emit_forced_move(
+                    target_id,
+                    crate::ForcedMoveKind::Knockback,
+                    tpos,
+                    dest,
+                    (moved_dist / 0.25).max(12.0),
+                    0.0,
+                    0.25,
+                );
+            }
             false
         } else {
             // Stop at half step if blocked; stun if wall stun is configured.
@@ -800,6 +907,18 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
             });
             if self.room.spell_motion_clear(tpos, half) {
                 self.room.place_spell_actor(target_idx, half, self.events);
+                let moved_dist = tpos.dist(half);
+                if moved_dist > 0.01 {
+                    self.emit_forced_move(
+                        target_id,
+                        crate::ForcedMoveKind::Knockback,
+                        tpos,
+                        half,
+                        (moved_dist / 0.25).max(12.0),
+                        0.0,
+                        0.25,
+                    );
+                }
             }
             if wall_stun_sec > 0.0 {
                 self.apply_stun(target_idx, wall_stun_sec);
@@ -821,6 +940,19 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         let next = tpos.advance(toward, distance);
         if self.room.spell_motion_clear(tpos, next) {
             self.room.place_spell_actor(target_idx, next, self.events);
+            let moved_dist = tpos.dist(next);
+            if moved_dist > 0.01 {
+                let target_id = self.room.entities[target_idx].id;
+                self.emit_forced_move(
+                    target_id,
+                    crate::ForcedMoveKind::Pull,
+                    tpos,
+                    next,
+                    (moved_dist / 0.31).max(15.0),
+                    0.0,
+                    0.31,
+                );
+            }
         }
     }
 
@@ -953,16 +1085,43 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         knockback: f32,
         duration_sec: f32,
     ) {
-        let until = self.tick + seconds_to_ticks(duration_sec).max(1);
-        let k = self.kit_or_insert();
-        k.empowered_attacks = count.max(1);
-        k.empowered_until = until;
-        k.empowered_bonus_damage = bonus_dmg;
-        k.empowered_is_crystal = is_crystal;
-        k.empowered_stun_sec = stun_sec;
-        k.empowered_slow_pct = slow_pct;
-        k.empowered_slow_sec = slow_sec;
-        k.empowered_knockback = knockback;
+        let dur_ticks = seconds_to_ticks(duration_sec).max(1);
+        let until = self.tick + dur_ticks;
+        let caster_id = self.caster_id();
+        let caster_type = self.caster_type();
+        let stacks = count.max(1);
+        {
+            let k = self.kit_or_insert();
+            k.empowered_attacks = stacks;
+            k.empowered_until = until;
+            k.empowered_bonus_damage = bonus_dmg;
+            k.empowered_is_crystal = is_crystal;
+            k.empowered_stun_sec = stun_sec;
+            k.empowered_slow_pct = slow_pct;
+            k.empowered_slow_sec = slow_sec;
+            k.empowered_knockback = knockback;
+        }
+        let kind =
+            if caster_type == halcyon_data::EntityTemplate::Glaive.as_raw() && knockback > 0.0 {
+                Some(crate::SimBuffKind::GlaiveAfterburnEmpower)
+            } else if caster_type == halcyon_data::EntityTemplate::Baron.as_raw() {
+                Some(crate::SimBuffKind::BaronJumpJetsHaste)
+            } else {
+                None
+            };
+        if let Some(kind) = kind {
+            self.room.emit_sim_buff_applied(
+                crate::ActiveSimBuff {
+                    instance: crate::ecs::world::sim_buff_instance(caster_id, kind),
+                    target: caster_id,
+                    source: caster_id,
+                    kind,
+                    remaining_seconds: dur_ticks as f32 / TICK_HZ as f32,
+                    stacks: u32::from(stacks),
+                },
+                self.events,
+            );
+        }
     }
 
     pub(crate) fn reset_attack_cd(&mut self) {
@@ -1117,19 +1276,172 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         true
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn emit_forced_move(
+        &mut self,
+        actor: u32,
+        kind: crate::ForcedMoveKind,
+        origin: Position,
+        destination: Position,
+        speed: f32,
+        height: f32,
+        duration_seconds: f32,
+    ) {
+        let source = self.caster_id();
+        self.events.push(
+            crate::CombatEvent::ForcedMove {
+                actor,
+                source,
+                kind,
+                origin,
+                destination,
+                speed,
+                height,
+                duration_seconds,
+            }
+            .into(),
+        );
+    }
+
     pub(crate) fn spawn_effect(&mut self, kind: KitEffectKind, position: Position, goal: Position) {
         let owner_id = self.caster_id();
+        let owner_type = self.caster_type();
         let team = self.caster_team();
-        let projectile = if let KitEffectKind::Projectile { ability_slot, .. } = kind {
-            let id = self.room.launch_ability_projectile(
-                owner_id,
-                super::slot_from_idx(ability_slot),
-                crate::CastTarget::Point(goal),
-                self.events,
-            );
-            Some(id)
-        } else {
-            None
+        let (dx, dy) = dir_between(position, goal);
+        let range = position.dist(goal);
+        let projectile = match &kind {
+            KitEffectKind::Projectile {
+                ability_slot,
+                speed_per_tick,
+                ..
+            } => {
+                let slot = super::slot_from_idx(*ability_slot);
+                let id = self.room.launch_ability_projectile(
+                    owner_id,
+                    slot,
+                    crate::CastTarget::Point(goal),
+                    self.events,
+                );
+                // Kestrel C is a global instant ray node rather than a 0x040F projectile.
+                if !(owner_type == halcyon_data::EntityTemplate::Kestrel.as_raw()
+                    && slot == AbilitySlot::C)
+                {
+                    self.events.push(
+                        crate::CombatEvent::ProjectileSpawned {
+                            projectile: id,
+                            source: owner_id,
+                            slot: Some(slot),
+                            kind: crate::ProjectileLaunchKind::Directed {
+                                origin: position,
+                                direction: [dx, dy],
+                                speed: *speed_per_tick * TICK_HZ as f32,
+                                range,
+                            },
+                        }
+                        .into(),
+                    );
+                }
+                Some(id)
+            }
+            KitEffectKind::KestrelGlimmerArrow {
+                speed_per_tick,
+                dir,
+                ..
+            } => {
+                let id = self.room.launch_ability_projectile(
+                    owner_id,
+                    AbilitySlot::A,
+                    crate::CastTarget::Point(goal),
+                    self.events,
+                );
+                self.events.push(
+                    crate::CombatEvent::ProjectileSpawned {
+                        projectile: id,
+                        source: owner_id,
+                        slot: Some(AbilitySlot::A),
+                        kind: crate::ProjectileLaunchKind::Directed {
+                            origin: position,
+                            direction: *dir,
+                            speed: *speed_per_tick * TICK_HZ as f32,
+                            range,
+                        },
+                    }
+                    .into(),
+                );
+                Some(id)
+            }
+            KitEffectKind::PhinnHook { speed_per_tick, .. } => {
+                let id = self.room.launch_ability_projectile(
+                    owner_id,
+                    AbilitySlot::C,
+                    crate::CastTarget::Point(goal),
+                    self.events,
+                );
+                self.events.push(
+                    crate::CombatEvent::ProjectileSpawned {
+                        projectile: id,
+                        source: owner_id,
+                        slot: Some(AbilitySlot::C),
+                        kind: crate::ProjectileLaunchKind::Directed {
+                            origin: position,
+                            direction: [dx, dy],
+                            speed: *speed_per_tick * TICK_HZ as f32,
+                            range,
+                        },
+                    }
+                    .into(),
+                );
+                Some(id)
+            }
+            KitEffectKind::DelayedBlast {
+                ability_slot,
+                radius,
+                ..
+            } if owner_type == halcyon_data::EntityTemplate::Baron.as_raw()
+                && super::slot_from_idx(*ability_slot) == AbilitySlot::A =>
+            {
+                let id = self.room.launch_ability_projectile(
+                    owner_id,
+                    AbilitySlot::A,
+                    crate::CastTarget::Point(position),
+                    self.events,
+                );
+                self.events.push(
+                    crate::CombatEvent::ProjectileSpawned {
+                        projectile: id,
+                        source: owner_id,
+                        slot: Some(AbilitySlot::A),
+                        kind: crate::ProjectileLaunchKind::Point {
+                            destination: position,
+                            radius: *radius,
+                        },
+                    }
+                    .into(),
+                );
+                Some(id)
+            }
+            KitEffectKind::DashMotion { ability_slot, .. }
+                if owner_type == halcyon_data::EntityTemplate::Glaive.as_raw()
+                    && super::slot_from_idx(*ability_slot) == AbilitySlot::A =>
+            {
+                let id = self.room.launch_ability_projectile(
+                    owner_id,
+                    AbilitySlot::A,
+                    crate::CastTarget::Point(goal),
+                    self.events,
+                );
+                self.events.push(
+                    crate::CombatEvent::ProjectileSpawned {
+                        projectile: id,
+                        source: owner_id,
+                        slot: Some(AbilitySlot::A),
+                        kind: crate::ProjectileLaunchKind::Tracked { target: owner_id },
+                    }
+                    .into(),
+                );
+                Some(id)
+            }
+            _ => None,
         };
         self.room.entities.spawn_spell(KitEffect {
             projectile,
@@ -1152,9 +1464,40 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         }
     }
 
-    /// Moves the caster to `dest` if `spell_motion_clear` succeeds, returning whether moved.
+    /// Moves the caster to `dest` if `spell_motion_clear` succeeds and emits a default `Dash`
+    /// `CombatEvent::ForcedMove`, returning whether moved.
     pub(crate) fn move_self(&mut self, dest: Position) -> bool {
-        self.move_actor(self.caster, dest)
+        self.move_self_forced(dest, crate::ForcedMoveKind::Dash, 16.0, 0.0)
+    }
+
+    /// Moves the caster to `dest` and emits `CombatEvent::ForcedMove` with real origin and landing.
+    pub(crate) fn move_self_forced(
+        &mut self,
+        dest: Position,
+        kind: crate::ForcedMoveKind,
+        speed: f32,
+        height: f32,
+    ) -> bool {
+        let origin = self.caster_pos();
+        if self.move_actor(self.caster, dest) {
+            let destination = self.caster_pos();
+            if destination != origin {
+                let dist = origin.dist(destination);
+                let dur = (dist / speed.max(1.0)).max(0.05);
+                self.emit_forced_move(
+                    self.caster_id(),
+                    kind,
+                    origin,
+                    destination,
+                    speed,
+                    height,
+                    dur,
+                );
+            }
+            true
+        } else {
+            false
+        }
     }
 
     /// Collects ECS handles of active [`KitEffect`]s owned by the caster matching `pred`.

@@ -2199,6 +2199,23 @@ pub(crate) enum KitEffectKind {
         destroys_projectiles: bool,
         hit_actors: Vec<u32>,
     },
+    KestrelGlimmerArrow {
+        speed_per_tick: f32,
+        radius: f32,
+        impact_dmg: f32,
+        splash_dmg: f32,
+        splash_radius: f32,
+        splash_distance: f32,
+        arrows: u8,
+        origin: Position,
+        dir: [f32; 2],
+    },
+    PhinnHook {
+        speed_per_tick: f32,
+        radius: f32,
+        damage: f32,
+        hit_actors: Vec<u32>,
+    },
     DelayedBlast {
         ability_slot: u8,
         release_tick: u64,

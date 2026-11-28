@@ -54,6 +54,8 @@ pub(crate) struct ActorNavigation {
     pub lane_turn: Option<Position>,
     pub solo_side: i8,
     #[serde(skip)]
+    pub route_goal: Option<Position>,
+    #[serde(skip)]
     pub walked: Option<WalkStep>,
 }
 
@@ -61,6 +63,7 @@ pub(crate) struct ActorNavigation {
 pub(crate) struct WalkStep {
     pub tick: u64,
     pub route: LaneStep,
+    pub goal: Position,
     pub origin: Position,
     pub position: Position,
 }
@@ -69,6 +72,7 @@ impl PartialEq for WalkStep {
     fn eq(&self, other: &Self) -> bool {
         self.tick == other.tick
             && self.route == other.route
+            && pos_bit_eq(self.goal, other.goal)
             && pos_bit_eq(self.origin, other.origin)
             && pos_bit_eq(self.position, other.position)
     }

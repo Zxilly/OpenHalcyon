@@ -278,7 +278,12 @@ fn milestones(ecs: &mut Ecs) {
     });
 }
 fn sync_visibility_and_shield_expirations(ecs: &mut Ecs) {
-    with_room(ecs, |room, _, _| room.sync_expirations_and_map_visibility());
+    with_room(ecs, |room, events, _| {
+        room.sync_expirations_and_map_visibility();
+        if room.winner.is_none() {
+            room.reconcile_sim_buffs(events);
+        }
+    });
 }
 
 #[cfg(test)]

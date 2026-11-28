@@ -11,8 +11,8 @@ mod nav;
 
 pub use ai::{
     AbilityRole, ActiveItemCategory, ActiveItemIntent, BotDiagnostics, BotHeroDiagnostics,
-    ClassifiedAbility, HeroIntentCatalog, HeroKitIntent, MacroMode, ObjectiveInfo, ObjectiveKind,
-    TargetPattern, ThreatAssessment,
+    ClassifiedAbility, HeroIntentCatalog, HeroKitIntent, HeroPolicyDecision, MacroMode,
+    ObjectiveInfo, ObjectiveKind, TargetPattern, ThreatAssessment,
 };
 pub use combat::native_learn::{
     known_native_learn_operand, native_learn_operand, native_learn_request,
@@ -25,14 +25,15 @@ pub use ecs::components::{
     ActorVitals,
 };
 pub use ecs::events::{
-    CastProjectile, CombatEvent, DamagePresentation, Event, HeroAbilityEvent, ItemEvent,
-    LifecycleEvent, ObjectiveEvent, ProgressionEvent, ProjectileEnd, ProjectileId, RewardSource,
+    ActiveSimBuff, CastProjectile, CombatEvent, DamagePresentation, Event, ForcedMoveKind,
+    HeroAbilityEvent, ItemEvent, LifecycleEvent, ObjectiveEvent, ProgressionEvent, ProjectileEnd,
+    ProjectileId, ProjectileLaunchKind, RewardSource, SimBuffKind,
 };
 pub use ecs::rules::{SOLO_CRYSTAL_START_INSTANCES, WorldRules};
 pub use ecs::score::{CombatCounters, DamageSchool, PlayerScore, TeamScore};
 pub use ecs::world::{
-    Command, Entity, ImpactEffect, Kind, Position, Room, RoomState, TICK_HZ, World, rules_digest,
-    rules_version,
+    Command, Entity, ImpactEffect, Kind, MoveSpeedSnapshot, Position, Room, RoomState, TICK_HZ,
+    World, rules_digest, rules_version,
 };
 pub use halcyon_data::RULES_VERSION;
 pub use heroes::engine::{ActiveStealth, StealthKind, StealthSource};

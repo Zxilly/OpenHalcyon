@@ -225,12 +225,26 @@ fn baron_b_cast(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
+    let origin = ctx.caster_pos();
     let goal = ctx.resolve_target_pos(target, 10.0);
     if rank >= 5 {
         ctx.set_unstoppable(ctx.caster, 1.0);
     }
     if let Some(landing) = ctx.room.project_spell_landing(goal) {
         ctx.room.place_spell_actor(ctx.caster, landing, ctx.events);
+        if landing != origin {
+            let dist = origin.dist(landing);
+            let speed = 20.0;
+            ctx.emit_forced_move(
+                ctx.caster_id(),
+                crate::ForcedMoveKind::Bounce,
+                origin,
+                landing,
+                speed,
+                3.5,
+                (dist / speed).max(0.25),
+            );
+        }
     }
     let v = ctx.vars("Ability__Baron__B", rank);
     let spd = v.var_wp("Quick Attack Speed", [0.5, 0.6, 0.7, 0.8, 1.0], 0.003);
@@ -291,6 +305,7 @@ pub(super) static BARON: HeroKitSpec = HeroKitSpec::new(
         .castable_during_movement()
         .with_effects(BARON_A_EFFS),
     slot(T::Baron, S::B, CastTargeting::GroundPoint)
+        .with_startup(ValueSpec::constant(0.1))
         .with_range(ValueSpec::var("Range", [10.0; 5]))
         .with_cost(ValueSpec::var(
             "Energy Cost",
@@ -966,48 +981,30 @@ fn kestrel_a_cast(
     let (dx, dy) = unit_dir(origin, aim);
     let splash_radius = v.var("SplashRadius", [1.0; 5]);
     let splash_distance = v.var("SplashDistance", [3.0; 5]);
-    let targets = ctx.enemies_in_radius(origin, range + splash_distance + splash_radius, false);
-    let ray_coords = |point: Position| {
-        let (x, y) = (point.x - origin.x, point.y - origin.y);
-        (x * dx + y * dy, (x * dy - y * dx).abs())
+    let arrows = if ctx.talent_special() == TalentSpecial::KestrelDoubleArrow {
+        2
+    } else {
+        1
     };
-    let primary = targets
-        .iter()
-        .copied()
-        .filter_map(|j| {
-            let (along, lateral) = ray_coords(ctx.room.entities.position(j));
-            let radius = crate::ecs::world::basic_attack_collision_radius(&ctx.room.entities[j]);
-            if along <= 0.0 || lateral > radius {
-                return None;
-            }
-            let entry = (along - (radius * radius - lateral * lateral).sqrt()).max(0.0);
-            (entry <= range).then_some((j, along, entry))
-        })
-        .min_by(|a, b| a.2.total_cmp(&b.2));
-    if let Some((j, impact, _)) = primary {
-        let arrows = if ctx.talent_special() == TalentSpecial::KestrelDoubleArrow {
-            2
-        } else {
-            1
-        };
-        for _ in 0..arrows {
-            ctx.deal_damage(j, impact_dmg, DamageSchool::Weapon, 0.0, true);
-            if ctx.room.entities[j].kind == Kind::Hero {
-                ctx.reduce_slot_cd(AbilitySlot::B, 1.5);
-            }
-            ctx.deal_damage(j, splash_dmg, DamageSchool::Crystal, 0.0, false);
-            for &sj in &targets {
-                let (along, lateral) = ray_coords(ctx.room.entities.position(sj));
-                if sj != j
-                    && along > impact
-                    && along <= impact + splash_distance
-                    && lateral <= splash_radius
-                {
-                    ctx.deal_damage(sj, splash_dmg, DamageSchool::Crystal, 0.0, false);
-                }
-            }
-        }
-    }
+    let end = clamp_pos(Position {
+        x: origin.x + dx * range,
+        y: origin.y + dy * range,
+    });
+    ctx.spawn_effect(
+        KitEffectKind::KestrelGlimmerArrow {
+            speed_per_tick: 30.0 / crate::TICK_HZ as f32,
+            radius: 0.6,
+            impact_dmg,
+            splash_dmg,
+            splash_radius,
+            splash_distance,
+            arrows,
+            origin,
+            dir: [dx, dy],
+        },
+        origin,
+        end,
+    );
     Ok(true)
 }
 
@@ -1100,7 +1097,7 @@ pub(super) static KESTREL: HeroKitSpec = HeroKitSpec::new(
         .with_gate(CastGate::RequiresNotRecentlyDamaged)
         .with_exec(kestrel_b_cast),
     slot(T::Kestrel, S::C, CastTargeting::Directional)
-        .with_startup(ValueSpec::var3("StartupDuration", [0.7; 3]))
+        .with_startup(ValueSpec::constant(0.866))
         .with_range(ValueSpec::constant(200.0))
         .with_cost(ValueSpec::var3("Energy Cost", [140.0, 155.0, 170.0]))
         .with_exec(kestrel_c_cast),
@@ -2352,10 +2349,15 @@ fn taka_a_cast(
         let tpos = ctx.room.entities.position(j);
         if tpos.dist(ctx.caster_pos()) <= range + 1.5 {
             let (dx, dy) = unit_dir(ctx.caster_pos(), tpos);
-            ctx.move_self(clamp_pos(Position {
-                x: tpos.x + dx * 1.5,
-                y: tpos.y + dy * 1.5,
-            }));
+            ctx.move_self_forced(
+                clamp_pos(Position {
+                    x: tpos.x + dx * 1.5,
+                    y: tpos.y + dy * 1.5,
+                }),
+                crate::ForcedMoveKind::Dash,
+                20.0,
+                1.5,
+            );
             ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);
         }
     }
@@ -2415,9 +2417,10 @@ fn taka_c_cast(
         * ctx.talent_dmg_mult(slot);
     if let Some(j) = ctx.resolve_target_idx(target) {
         let tpos = ctx.room.entities.position(j);
-        ctx.move_self(tpos);
+        ctx.move_self_forced(tpos, crate::ForcedMoveKind::Dash, 80.0, 0.0);
         ctx.deal_damage(j, burst, DamageSchool::Crystal, 0.0, true);
         ctx.apply_mortal_wound(j, wound);
+        ctx.add_mark(j, marks::BLEED, 1, 1, 3.0);
         spawn_single_hit_dot(ctx, slot, j, dot_tick, DamageSchool::Crystal, 3.0, 1.0);
         if ctx.talent_special() == TalentSpecial::TakaUltChainsTargets {
             let max_extra = ctx.talent_mod("DASH_TARGETS").unwrap_or(3.0).round() as usize;
@@ -2430,6 +2433,7 @@ fn taka_c_cast(
             for k_idx in extras {
                 ctx.deal_damage(k_idx, burst * 0.65, DamageSchool::Crystal, 0.0, false);
                 ctx.apply_mortal_wound(k_idx, wound);
+                ctx.add_mark(k_idx, marks::BLEED, 1, 1, 3.0);
             }
         }
     }
@@ -2443,6 +2447,7 @@ pub(super) static TAKA: HeroKitSpec = HeroKitSpec::new(
         .on_tick(taka_perk_tick)
         .on_attack(taka_perk_attack),
     slot(T::Sayoc, S::A, CastTargeting::TargetEnemy)
+        .with_startup(ValueSpec::constant(0.4))
         .with_range(ValueSpec::var("Range", [3.5; 5]))
         .with_cost(ValueSpec::var("Energy Cost", [55.0, 55.0, 55.0, 55.0, 0.0]))
         .with_exec(taka_a_cast),
@@ -2454,7 +2459,7 @@ pub(super) static TAKA: HeroKitSpec = HeroKitSpec::new(
         ))
         .with_exec(taka_b_cast),
     slot(T::Sayoc, S::C, CastTargeting::TargetEnemy)
-        .with_startup(ValueSpec::constant(0.1))
+        .with_startup(ValueSpec::constant(0.5))
         .with_range(ValueSpec::var3("Range", [8.0; 3]))
         .with_cost(ValueSpec::var3("Energy Cost", [80.0, 100.0, 120.0]))
         .with_exec(taka_c_cast),

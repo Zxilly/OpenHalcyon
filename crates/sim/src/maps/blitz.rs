@@ -20,6 +20,8 @@ pub const BLITZ_STAGE_SPEED_DURATION_TICKS: u64 = 20 * TICK_HZ;
 pub const BLITZ_STAGE_RECHARGE_DURATION_TICKS: u64 = 3 * TICK_HZ / 2;
 // Native buff 254 loses four units of speed over its twenty-second duration.
 const BLITZ_STAGE_INITIAL_SPEED: f32 = 4.;
+// Mid-match fountain recharge grants a brief modest exit boost instead of re-applying buff 254.
+const BLITZ_STAGE_RECHARGE_SPEED: f32 = 1.;
 const TRAVEL_STACK_SPEED: f32 = 1. / 6.;
 const TRAVEL_MAX_STACKS: u8 = 3;
 const TRAVEL_RECOVERY_DELAY: u64 = 5 * TICK_HZ;
@@ -650,6 +652,8 @@ pub struct BlitzObjective {
     pub respawn_tick: Option<u64>,
     pub(crate) first_spawn_tick: Option<u64>,
     respawn_after: u64,
+    #[serde(skip)]
+    spawned_at: Option<u64>,
     last_combat_tick: [u64; 2],
     positions: [Position; 2],
     #[serde(skip)]
@@ -1023,6 +1027,7 @@ fn blitz_objectives(variant: BlitzVariant) -> [BlitzObjective; 11] {
             members: [None; 2],
             first_spawn_tick,
             respawn_tick: first_spawn_tick,
+            spawned_at: None,
             respawn_after,
             last_combat_tick: [0; 2],
             positions,
@@ -1047,12 +1052,20 @@ pub struct BlitzState {
     surrender_winner: Option<u8>,
     #[serde(skip_serializing_if = "no_spawn_speed_deadlines")]
     spawn_speed_until: [u64; 6],
+    #[serde(skip_serializing_if = "no_spawn_speed_deadlines")]
+    spawn_recharge_until: [u64; 6],
+    #[serde(skip_serializing_if = "no_match_start_grants")]
+    match_start_speed_granted: [bool; 6],
     travel_stacks: [u8; 6],
     travel_ready_at: [u64; 6],
 }
 
 fn no_spawn_speed_deadlines(deadlines: &[u64; 6]) -> bool {
     *deadlines == [0; 6]
+}
+
+fn no_match_start_grants(flags: &[bool; 6]) -> bool {
+    *flags == [false; 6]
 }
 
 impl BlitzState {
@@ -1069,6 +1082,8 @@ impl BlitzState {
             talents: [None; 6],
             surrender_winner: None,
             spawn_speed_until: [0; 6],
+            spawn_recharge_until: [0; 6],
+            match_start_speed_granted: [false; 6],
             travel_stacks: [u8::from(variant == BlitzVariant::Standard); 6],
             travel_ready_at: [0; 6],
         }
@@ -1207,6 +1222,18 @@ impl Room<'_> {
             .iter()
             .find(|camp| camp.members.contains(&Some(id)))
             .map(|camp| camp.rotation)
+    }
+
+    /// The Revealed buff at camp birth grants brush sight independently of normal sight.
+    pub fn blitz_camp_spawn_revealed(&self, actor: u32) -> bool {
+        self.blitz_state().is_some_and(|blitz| {
+            blitz.objectives.iter().any(|camp| {
+                camp.members.contains(&Some(actor))
+                    && camp
+                        .spawned_at
+                        .is_some_and(|start| self.tick < start + crate::ATTACK_REVEAL_TICKS)
+            })
+        })
     }
 
     pub fn blitz_structure_slot(&self, actor: u32) -> Option<u8> {
@@ -1389,16 +1416,26 @@ impl Room<'_> {
             .map_or(0, |until| until.saturating_sub(self.tick))
     }
 
-    pub fn blitz_travel_speed(&self, actor: u32) -> f32 {
+    pub(crate) fn blitz_travel_stacks(&self, actor: u32) -> u8 {
         actor
             .checked_sub(1)
             .and_then(|seat| self.blitz_state()?.travel_stacks.get(seat as usize))
-            .map_or(0., |stacks| f32::from(*stacks) * TRAVEL_STACK_SPEED)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    pub fn blitz_travel_speed(&self, actor: u32) -> f32 {
+        f32::from(self.blitz_travel_stacks(actor)) * TRAVEL_STACK_SPEED
     }
 
     pub(crate) fn blitz_spawn_stage_speed(&self, actor: u32) -> f32 {
-        BLITZ_STAGE_INITIAL_SPEED * self.blitz_spawn_speed_remaining_ticks(actor) as f32
-            / BLITZ_STAGE_SPEED_DURATION_TICKS as f32
+        let match_start = BLITZ_STAGE_INITIAL_SPEED
+            * self.blitz_spawn_speed_remaining_ticks(actor) as f32
+            / BLITZ_STAGE_SPEED_DURATION_TICKS as f32;
+        let recharge = BLITZ_STAGE_RECHARGE_SPEED
+            * self.blitz_spawn_recharge_remaining_ticks(actor) as f32
+            / BLITZ_STAGE_RECHARGE_DURATION_TICKS as f32;
+        match_start.max(recharge)
     }
 
     pub(crate) fn interrupt_blitz_travel(&mut self, seat: usize, events: &mut Vec<Event>) {
@@ -1416,14 +1453,11 @@ impl Room<'_> {
         };
         state.travel_ready_at[seat] = tick + TRAVEL_RECOVERY_DELAY;
         if *stacks > 0 {
-            events.push(
-                ProgressionEvent::TravelSpeedChanged {
-                    id: self.entities[seat].id,
-                    delta: -f32::from(*stacks) * TRAVEL_STACK_SPEED,
-                }
-                .into(),
-            );
+            let actor = self.entities[seat].id;
+            let delta = -f32::from(*stacks) * TRAVEL_STACK_SPEED;
             *stacks = 0;
+            events.push(ProgressionEvent::TravelSpeedChanged { id: actor, delta }.into());
+            self.emit_sim_buff_removed(actor, crate::SimBuffKind::TravelSpeed, false, events);
         }
     }
 
@@ -1432,34 +1466,56 @@ impl Room<'_> {
         if tick % TICK_HZ != TICK_HZ / 2 {
             return;
         }
-        let Some(state) = self
-            .state
-            .blitz
-            .as_mut()
-            .filter(|b| b.variant == BlitzVariant::Standard)
-        else {
-            return;
-        };
-        for (seat, stacks) in state.travel_stacks.iter_mut().enumerate() {
-            if *stacks < TRAVEL_MAX_STACKS
-                && tick >= state.travel_ready_at[seat]
-                && self.entities.hp(seat) > 0.
-            {
-                *stacks += 1;
-                events.push(
-                    ProgressionEvent::TravelSpeedChanged {
-                        id: self.entities[seat].id,
-                        delta: TRAVEL_STACK_SPEED,
-                    }
-                    .into(),
-                );
+        let mut updates = Vec::new();
+        {
+            let Some(state) = self
+                .state
+                .blitz
+                .as_mut()
+                .filter(|b| b.variant == BlitzVariant::Standard)
+            else {
+                return;
+            };
+            for (seat, stacks) in state.travel_stacks.iter_mut().enumerate() {
+                if *stacks < TRAVEL_MAX_STACKS
+                    && tick >= state.travel_ready_at[seat]
+                    && self.entities.hp(seat) > 0.
+                {
+                    *stacks += 1;
+                    updates.push((self.entities[seat].id, u32::from(*stacks)));
+                }
             }
+        }
+        for (actor, stacks) in updates {
+            events.push(
+                ProgressionEvent::TravelSpeedChanged {
+                    id: actor,
+                    delta: TRAVEL_STACK_SPEED,
+                }
+                .into(),
+            );
+            self.emit_sim_buff_applied(
+                crate::ActiveSimBuff {
+                    instance: crate::ecs::world::sim_buff_instance(
+                        actor,
+                        crate::SimBuffKind::TravelSpeed,
+                    ),
+                    target: actor,
+                    source: actor,
+                    kind: crate::SimBuffKind::TravelSpeed,
+                    remaining_seconds: -1.0,
+                    stacks,
+                },
+                events,
+            );
         }
     }
 
     pub fn blitz_spawn_recharge_remaining_ticks(&self, actor: u32) -> u64 {
-        self.blitz_spawn_speed_remaining_ticks(actor)
-            .saturating_sub(BLITZ_STAGE_SPEED_DURATION_TICKS - BLITZ_STAGE_RECHARGE_DURATION_TICKS)
+        actor
+            .checked_sub(1)
+            .and_then(|seat| self.blitz_state()?.spawn_recharge_until.get(seat as usize))
+            .map_or(0, |until| until.saturating_sub(self.tick))
     }
 
     pub(crate) fn advance_blitz(&mut self, events: &mut Vec<Event>) {
@@ -1471,29 +1527,64 @@ impl Room<'_> {
         if self.state.winner.is_some() {
             return;
         }
-        self.refresh_blitz_spawn_speed();
+        self.refresh_blitz_spawn_speed(events);
         self.spawn_blitz_wave(events);
         self.advance_blitz_objectives(events);
     }
 
-    fn refresh_blitz_spawn_speed(&mut self) {
+    fn refresh_blitz_spawn_speed(&mut self, events: &mut Vec<Event>) {
         if self.blitz_prep_active()
-            || !self.tick.is_multiple_of(BLITZ_STAGE_SPEED_PULSE_TICKS)
             || !self
                 .blitz_state()
                 .is_some_and(|blitz| blitz.variant == BlitzVariant::Standard)
         {
             return;
         }
+        let tick = self.tick;
+        let is_unlock = tick == BLITZ_PREP_TICKS;
+        if !is_unlock && !tick.is_multiple_of(BLITZ_STAGE_SPEED_PULSE_TICKS) {
+            return;
+        }
+        let mut applied = Vec::new();
         for slot in 0..self.entities.len().min(6) {
             let hero = self.entities.view(slot);
             if hero.kind == Kind::Hero
                 && hero.hp() > 0.
                 && self.in_spawn_stage(hero.team, hero.position())
             {
-                self.state.blitz.as_mut().unwrap().spawn_speed_until[slot] =
-                    self.tick + BLITZ_STAGE_SPEED_DURATION_TICKS;
+                let actor_id = hero.id;
+                let blitz = self.state.blitz.as_mut().unwrap();
+                if is_unlock && !blitz.match_start_speed_granted[slot] {
+                    blitz.match_start_speed_granted[slot] = true;
+                    blitz.spawn_speed_until[slot] = tick + BLITZ_STAGE_SPEED_DURATION_TICKS;
+                    applied.push(crate::ActiveSimBuff {
+                        instance: crate::ecs::world::sim_buff_instance(
+                            actor_id,
+                            crate::SimBuffKind::SpawnStageMatchStartSpeedBoost,
+                        ),
+                        target: actor_id,
+                        source: actor_id,
+                        kind: crate::SimBuffKind::SpawnStageMatchStartSpeedBoost,
+                        remaining_seconds: BLITZ_STAGE_SPEED_DURATION_TICKS as f32 / TICK_HZ as f32,
+                        stacks: 1,
+                    });
+                }
+                blitz.spawn_recharge_until[slot] = tick + BLITZ_STAGE_RECHARGE_DURATION_TICKS;
+                applied.push(crate::ActiveSimBuff {
+                    instance: crate::ecs::world::sim_buff_instance(
+                        actor_id,
+                        crate::SimBuffKind::SpawnStageRechargeAndSpeed,
+                    ),
+                    target: actor_id,
+                    source: actor_id,
+                    kind: crate::SimBuffKind::SpawnStageRechargeAndSpeed,
+                    remaining_seconds: BLITZ_STAGE_RECHARGE_DURATION_TICKS as f32 / TICK_HZ as f32,
+                    stacks: 1,
+                });
             }
+        }
+        for buff in applied {
+            self.emit_sim_buff_applied(buff, events);
         }
     }
 
@@ -1586,6 +1677,7 @@ impl Room<'_> {
             }
             if camp.respawn_tick.is_some_and(|due| tick >= due) {
                 camp.respawn_tick = None;
+                camp.spawned_at = Some(tick);
                 let extra = f32::from(level - 1);
                 let mut stats = *blitz
                     .units
@@ -1933,6 +2025,7 @@ mod tests {
             walked: Some(WalkStep {
                 tick: 0,
                 route: LaneStep(Some((Position { x: 49.54, y: 6.04 }, None))),
+                goal: Position { x: 49.54, y: 6.04 },
                 origin: start,
                 position: start,
             }),
@@ -2044,6 +2137,7 @@ mod tests {
             world.entities.navigation_mut(source).walked = Some(crate::ecs::components::WalkStep {
                 tick: world.tick,
                 route: crate::ecs::components::LaneStep(Some((stop, Some(peer)))),
+                goal: stop,
                 origin: Position { x: 1.25, y: 5.25 },
                 position: stop,
             });
@@ -2073,6 +2167,7 @@ mod tests {
             world.entities.navigation_mut(i).walked = Some(crate::ecs::components::WalkStep {
                 tick: world.tick - 1,
                 route: crate::ecs::components::LaneStep(Some((from, Some(world.entities[2].id)))),
+                goal: from,
                 origin: Position { x: stop_x, y: 4.5 },
                 position: from,
             });
@@ -2232,6 +2327,7 @@ mod tests {
                 world.entities.set_position(i, to);
                 world.entities.navigation_mut(i).walked = Some(WalkStep {
                     tick: world.tick - 1,
+                    goal: to,
                     origin: from,
                     position: to,
                     route: LaneStep::default(),
@@ -2273,6 +2369,7 @@ mod tests {
         world.tick = 2;
         world.entities.navigation_mut(source).walked = Some(crate::ecs::components::WalkStep {
             tick: world.tick - 1,
+            goal: contact,
             origin: pos(-8.35, 5.05),
             position: world.entities.position(source),
             route: crate::ecs::components::LaneStep(Some((contact, Some(peer)))),
@@ -2280,6 +2377,7 @@ mod tests {
         world.entities.set_lane_step(ally, Some((beyond, None)));
         world.entities.navigation_mut(ally).walked = Some(crate::ecs::components::WalkStep {
             tick: world.tick,
+            goal: beyond,
             origin: pos(-2.68, 4.5),
             position: contact,
             route: crate::ecs::components::LaneStep(Some((beyond, None))),
@@ -2315,6 +2413,7 @@ mod tests {
         }
         world.entities.navigation_mut(front).walked = Some(WalkStep {
             tick: world.tick - 1,
+            goal: middle,
             origin: pos(0.986, 4.567),
             position: approaching,
             route: LaneStep(Some((middle, Some(target)))),

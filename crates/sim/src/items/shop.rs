@@ -1127,21 +1127,23 @@ impl Shop {
             .find_map(|&part| self.affordable_build_part(part, held, covered, gold, solo))
     }
 
+    pub(crate) fn item_boot_move(&self, item: BasicItem) -> f32 {
+        let loaded = self.offers[item as usize].boot_move;
+        if loaded > 0. {
+            loaded
+        } else {
+            match item {
+                TravelBoots => 0.3,
+                JourneyBoots | HalcyonChargers | WarTreads | TeleportBoots => 0.5,
+                _ => 0.,
+            }
+        }
+    }
+
     fn boot_speed(&self, inventory: &[HeldItem]) -> f32 {
         inventory
             .iter()
-            .map(|i| {
-                let loaded = self.offers[i.kind as usize].boot_move;
-                if loaded > 0. {
-                    loaded
-                } else {
-                    match i.kind {
-                        TravelBoots => 0.3,
-                        JourneyBoots | HalcyonChargers | WarTreads | TeleportBoots => 0.5,
-                        _ => 0.,
-                    }
-                }
-            })
+            .map(|i| self.item_boot_move(i.kind))
             .fold(0., f32::max)
     }
     pub fn load(data: &GameData) -> Result<Self, String> {
@@ -1474,11 +1476,17 @@ impl Room<'_> {
         &self,
         item: BasicItem,
     ) -> impl Iterator<Item = (NativeItemStat, f32)> + '_ {
-        self.shop.offers[item as usize].bonuses.iter().copied()
+        let boot_move = self.shop.item_boot_move(item);
+        let boot_bonus = (boot_move > 0.).then_some((NativeItemStat::MoveSpeedFlat, boot_move));
+        self.shop.offers[item as usize]
+            .bonuses
+            .iter()
+            .copied()
+            .chain(boot_bonus)
     }
     pub fn item_bonuses(&self, item: BasicItem) -> impl Iterator<Item = (u8, f32)> + '_ {
         self.item_modifiers(item)
-            .map(|(stat, value)| (stat as u8, value))
+            .map(|(stat, value)| (stat.wire_index(), value))
     }
     pub fn purchase(&mut self, actor: u32, item: BasicItem) -> Result<Purchase, &'static str> {
         let i = self.index(actor).ok_or("unknown actor")?;
@@ -1691,6 +1699,15 @@ impl Room<'_> {
         h.item_stats.sprint_speed = rule.speed;
         h.item_stats.sprint_until = tick.saturating_add(rule.duration);
         h.item_stats.sprint_ready = tick.saturating_add(rule.cooldown);
+        let buff = crate::ActiveSimBuff {
+            instance: crate::ecs::world::sim_buff_instance(actor, crate::SimBuffKind::BootsSprint),
+            target: actor,
+            source: actor,
+            kind: crate::SimBuffKind::BootsSprint,
+            remaining_seconds: rule.duration as f32 / TICK_HZ as f32,
+            stacks: 1,
+        };
+        self.record_pending_sim_buff(buff);
         Ok(())
     }
 

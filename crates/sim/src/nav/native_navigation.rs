@@ -1092,6 +1092,7 @@ mod tests {
                     Position { x: -38.0, y: 0.0 },
                 )
             };
+            world.set_steering(true);
             let ids: Vec<u32> = team0
                 .iter()
                 .enumerate()

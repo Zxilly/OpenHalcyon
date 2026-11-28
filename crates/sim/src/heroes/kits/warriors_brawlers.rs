@@ -860,6 +860,7 @@ pub(super) static GLAIVE: HeroKitSpec = HeroKitSpec::new(
         ))
         .with_effects(GLAIVE_A_EFFS),
     slot(T::Glaive, S::B, CastTargeting::TargetEnemy)
+        .with_startup(ValueSpec::constant(0.2))
         .with_range(ValueSpec::var("Range", [3.0; 5]))
         .with_cost(ValueSpec::var(
             "Energy Cost",
@@ -2518,11 +2519,11 @@ pub(super) static SANFENG: HeroKitSpec = HeroKitSpec::new(
         .with_range(ValueSpec::constant(3.2))
         .with_exec(sanfeng_a_cast),
     slot(T::Sanfeng, S::B, CastTargeting::Directional)
-        .with_startup(ValueSpec::constant(0.5))
+        .with_startup(ValueSpec::constant(0.4))
         .with_range(ValueSpec::var("RANGE", [9.0; 5]))
         .with_exec(sanfeng_b_cast),
     slot(T::Sanfeng, S::C, CastTargeting::InstantSelf)
-        .with_startup(ValueSpec::constant(0.6))
+        .with_startup(ValueSpec::constant(0.5))
         .with_range(ValueSpec::var3("DAMAGE_RADIUS", [6.5; 3]))
         .with_exec(sanfeng_c_cast),
 )
