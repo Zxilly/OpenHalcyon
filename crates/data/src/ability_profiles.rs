@@ -85,10 +85,88 @@ pub enum CombatChildTemplate {
 }
 
 impl CombatChildTemplate {
+    /// Exhaustive list of all known [`CombatChildTemplate`] variants.
+    pub const ALL: [Self; 31] = [
+        Self::PetalMinion,
+        Self::PetalSeed,
+        Self::BaronAWarning,
+        Self::BaronAWarningTalent,
+        Self::BaronCWarning,
+        Self::LyraPortal,
+        Self::LyraBulwark,
+        Self::SamuelNightmareWarning,
+        Self::SamuelDarkField,
+        Self::MaleneShadowBurst,
+        Self::JoulePreTarget,
+        Self::ArdanArena,
+        Self::ArdanArenaWarningIndicator,
+        Self::CelesteStar,
+        Self::CelesteCore,
+        Self::RonaRupturedGround,
+        Self::ReimC,
+        Self::KestrelTrap,
+        Self::LanceALandingIndicator,
+        Self::FlickerFairyTrap,
+        Self::TonyCWarningIndicator,
+        Self::RezaCWarningIndicator,
+        Self::LorelaiFishFood,
+        Self::AnkaCClone,
+        Self::SilvernailGroundedBolt,
+        Self::YlvaTrap,
+        Self::HeroPluSmokeCloud,
+        Self::WarhawkCWarning,
+        Self::MihoBWave,
+        Self::MihoCCenterWave,
+        Self::IshtarMinion,
+    ];
+
     /// Numeric manifest template ID carried in `0x03F2 EntitySpawn`.
     #[must_use]
     pub const fn as_raw(self) -> u16 {
         self as u16
+    }
+
+    /// Canonical `<Hero>_DefaultSkin` name present in every combat child template's CFF0
+    /// `ActorDef.skins[]` table (`libGameKindred.so` `0xc5cdac` `Actor::findSkinDef`).
+    ///
+    /// Indicator templates (e.g. `Lance_A_LandingIndicator`, `Baron_A_Warning`, `Baron_C_Warning`)
+    /// only ship `<Hero>_DefaultSkin` and dereference `NULL + 0x40` (`0xc567f0`) if spawned with
+    /// `EMPTY_SKIN` or an unrecognized hero tier skin.
+    #[must_use]
+    pub const fn default_skin_name(self) -> &'static str {
+        match self {
+            Self::PetalMinion | Self::PetalSeed => "Petal_DefaultSkin",
+            Self::BaronAWarning | Self::BaronAWarningTalent | Self::BaronCWarning => {
+                "Baron_DefaultSkin"
+            }
+            Self::LyraPortal | Self::LyraBulwark => "Lyra_DefaultSkin",
+            Self::SamuelNightmareWarning | Self::SamuelDarkField => "Samuel_DefaultSkin",
+            Self::MaleneShadowBurst => "Malene_DefaultSkin",
+            Self::JoulePreTarget => "Joule_DefaultSkin",
+            Self::ArdanArena | Self::ArdanArenaWarningIndicator => "Ardan_DefaultSkin",
+            Self::CelesteStar | Self::CelesteCore => "Celeste_DefaultSkin",
+            Self::RonaRupturedGround => "Rona_DefaultSkin",
+            Self::ReimC => "Reim_DefaultSkin",
+            Self::KestrelTrap => "Kestrel_DefaultSkin",
+            Self::LanceALandingIndicator => "Lance_DefaultSkin",
+            Self::FlickerFairyTrap => "Flicker_DefaultSkin",
+            Self::TonyCWarningIndicator => "Tony_DefaultSkin",
+            Self::RezaCWarningIndicator => "Reza_DefaultSkin",
+            Self::LorelaiFishFood => "Lorelai_DefaultSkin",
+            Self::AnkaCClone => "Anka_DefaultSkin",
+            Self::SilvernailGroundedBolt => "Silvernail_DefaultSkin",
+            Self::YlvaTrap => "Ylva_DefaultSkin",
+            Self::HeroPluSmokeCloud => "HeroPLU_DefaultSkin",
+            Self::WarhawkCWarning => "Warhawk_DefaultSkin",
+            Self::MihoBWave | Self::MihoCCenterWave => "Miho_DefaultSkin",
+            Self::IshtarMinion => "Ishtar_DefaultSkin",
+        }
+    }
+
+    /// Client `lookup2` skin hash (`seed = 0x12345678`) for [`Self::default_skin_name`].
+    #[must_use]
+    pub fn default_skin_hash(self) -> u32 {
+        halcyon_types::skin_hash(self.default_skin_name())
     }
 
     /// Resolves a numeric template ID into a known [`CombatChildTemplate`].
@@ -2616,5 +2694,56 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn combat_child_templates_carry_verified_default_skin_hashes() {
+        const EMPTY_SKIN_HASH: u32 = 0x3df6_41a9;
+        for tmpl in CombatChildTemplate::ALL {
+            assert_eq!(CombatChildTemplate::from_raw(tmpl.as_raw()), Some(tmpl));
+            let hash = tmpl.default_skin_hash();
+            assert_ne!(hash, 0, "{tmpl:?} must not use 0 skin_hash");
+            assert_ne!(
+                hash, EMPTY_SKIN_HASH,
+                "{tmpl:?} must not use EMPTY_SKIN (causes Android Actor::findSkinDef NULL+0x40 crash)"
+            );
+        }
+        assert_eq!(
+            CombatChildTemplate::LanceALandingIndicator.default_skin_hash(),
+            0xc4ce_dcb1
+        );
+        assert_eq!(
+            CombatChildTemplate::BaronAWarning.default_skin_hash(),
+            0x5b65_dad4
+        );
+        assert_eq!(
+            CombatChildTemplate::BaronCWarning.default_skin_hash(),
+            0x5b65_dad4
+        );
+        assert_eq!(
+            CombatChildTemplate::KestrelTrap.default_skin_hash(),
+            0x45f1_9f31
+        );
+        assert_eq!(CombatChildTemplate::ReimC.default_skin_hash(), 0x689f_add8);
+        assert_eq!(
+            CombatChildTemplate::RonaRupturedGround.default_skin_hash(),
+            0x7bd2_186c
+        );
+        assert_eq!(
+            CombatChildTemplate::SamuelDarkField.default_skin_hash(),
+            0x3126_338e
+        );
+        assert_eq!(
+            CombatChildTemplate::LorelaiFishFood.default_skin_hash(),
+            0x2ca2_e7ea
+        );
+        assert_eq!(
+            CombatChildTemplate::LyraPortal.default_skin_hash(),
+            0x34bd_643e
+        );
+        assert_eq!(
+            CombatChildTemplate::LyraBulwark.default_skin_hash(),
+            0x34bd_643e
+        );
     }
 }

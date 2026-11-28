@@ -313,9 +313,13 @@ pub(super) fn end_buff(target: u32, instance: u32, timed_out: bool) -> Option<Me
     .ok()
 }
 
-/// Emit `0x03f2` `EntitySpawn` for an ability combat child entity (e.g. Baron A/C warning, Kestrel B trap).
+/// Emit `0x03f2` `EntitySpawn` for an ability combat child entity (e.g. Baron A/C warning,
+/// Kestrel B trap, Lance A landing indicator).
+///
+/// Always carries [`halcyon_data::CombatChildTemplate::default_skin_hash`] because Android
+/// `Actor::findSkinDef` (`0xc5cdac`) returns `NULL` on `EMPTY_SKIN` and crashes at `0xc567f0`.
 pub(super) fn spawn_child_entity(
-    template_id: u16,
+    template: halcyon_data::CombatChildTemplate,
     actor: u32,
     owner_wire: u32,
     slot: u8,
@@ -326,8 +330,8 @@ pub(super) fn spawn_child_entity(
     let (fx, fz) = normalize_dir_2d(dir.0, dir.1);
     let wire_team = if team == 0 { 1 } else { 2 };
     let mut body = EntitySpawnBody::new(
-        u32::from(template_id),
-        EntitySpawnBody::EMPTY_SKIN,
+        u32::from(template.as_raw()),
+        template.default_skin_hash(),
         actor,
         slot,
         wire_team,
@@ -521,5 +525,35 @@ mod tests {
         assert!(end_buff(1500, 9001, true).is_none());
         let cancelled = end_buff(1500, 9001, false).expect("early cancel emits 0x0445");
         assert!(cancelled.is(Opcode::CancelBuff));
+    }
+
+    #[test]
+    fn spawn_child_entity_encodes_verified_default_skin_never_empty_skin() {
+        for (tmpl, expected_skin) in [
+            (
+                halcyon_data::CombatChildTemplate::LanceALandingIndicator,
+                0xc4ce_dcb1,
+            ),
+            (
+                halcyon_data::CombatChildTemplate::BaronAWarning,
+                0x5b65_dad4,
+            ),
+            (halcyon_data::CombatChildTemplate::KestrelTrap, 0x45f1_9f31),
+        ] {
+            let msg = spawn_child_entity(
+                tmpl,
+                40_000,
+                1500,
+                200,
+                0,
+                Position { x: 10.0, y: -2.0 },
+                (1.0, 0.0),
+            );
+            let body = EntitySpawnBody::read_body(&msg.body).expect("decode 0x03F2");
+            assert_eq!(body.template, u32::from(tmpl.as_raw()));
+            assert_eq!(body.skin, expected_skin);
+            assert_ne!(body.skin, EntitySpawnBody::EMPTY_SKIN);
+            assert_ne!(body.skin, 0);
+        }
     }
 }

@@ -223,10 +223,13 @@ pub enum BuffDefinition {
     RebootCooldown = 684,
     AlphaSelfDestruct = 686,
     AlphaSelfDestructSelfSpeedBoost = 687,
-    // Lyra (*KindredBuffs* 706..=713)
+    // Lyra (*KindredBuffs* 706..=715)
     LyraPortalSpeedBoost = 706,
+    /// Child-entity-only sigil controller (`Buff_Lyra_SpiritFlame`); dereferences `target->owner`
+    /// unconditionally (`libGameKindred.so` `0xd30668`), so never apply to hero actors.
     LyraSpiritFlame = 712,
     LyraSpiritFlameSpeedBoost = 713,
+    LyraSpiritFlameHeal = 715,
     // Ozo (*KindredBuffs* 733)
     OzoAcrobounceFortifiedHealth = 733,
     // Lance (*KindredBuffs* 739..=754)
@@ -500,6 +503,7 @@ impl BuffDefinition {
             706 => Self::LyraPortalSpeedBoost,
             712 => Self::LyraSpiritFlame,
             713 => Self::LyraSpiritFlameSpeedBoost,
+            715 => Self::LyraSpiritFlameHeal,
             733 => Self::OzoAcrobounceFortifiedHealth,
             739 => Self::LanceEmpoweredAutoattackAvailable,
             740 => Self::LanceRecovery,
@@ -1238,6 +1242,7 @@ mod tests {
             (BuffDefinition::KestrelTrapPerkStealth, 670),
             (BuffDefinition::KestrelTrapPerkArming, 671),
             (BuffDefinition::KestrelStealth, 676),
+            (BuffDefinition::LyraSpiritFlameHeal, 715),
             (BuffDefinition::LanceEmpoweredAutoattackAvailable, 739),
             (BuffDefinition::LanceGuard, 741),
             (BuffDefinition::LanceImmobilize, 748),

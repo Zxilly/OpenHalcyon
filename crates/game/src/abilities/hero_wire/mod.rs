@@ -691,7 +691,7 @@ fn emit_child_entity(
     let child_actor = state.alloc_child_actor();
     let child_slot = state.alloc_child_slot();
     batch.push(packets::spawn_child_entity(
-        spec.template.as_raw(),
+        spec.template,
         child_actor,
         caster_wire,
         child_slot,
@@ -783,7 +783,7 @@ fn buff_kind_definition(caster_type_id: u16, kind: BuffKind) -> BuffDefinition {
                 Some(BuffDefinition::KoshkaTwirlEmpoweredAttacks)
             }
             (Hero::Lorelai, BuffKind::Barrier) => Some(BuffDefinition::LorelaiWaterShield),
-            (Hero::Lyra, BuffKind::HealOverTime) => Some(BuffDefinition::LyraSpiritFlame),
+            (Hero::Lyra, BuffKind::HealOverTime) => Some(BuffDefinition::LyraSpiritFlameHeal),
             (Hero::Lyra, BuffKind::Speed) => Some(BuffDefinition::LyraSpiritFlameSpeedBoost),
             (Hero::Malene, BuffKind::Barrier) => Some(BuffDefinition::MaleneB1MirrorsBlessing),
             (Hero::Malene, BuffKind::Untargetable) => Some(BuffDefinition::MaleneB2ShadowWalk),

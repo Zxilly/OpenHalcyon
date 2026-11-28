@@ -419,10 +419,13 @@ async fn all_57_playable_heroes_emit_authentic_typed_wire_packets_for_abc() {
                 assert!(
                     caster_msgs.iter().any(|m| {
                         m.is(Opcode::EntitySpawn)
-                            && EntitySpawnBody::read_body(&m.body)
-                                .is_ok_and(|b| b.template == u32::from(child.template.as_raw()))
+                            && EntitySpawnBody::read_body(&m.body).is_ok_and(|b| {
+                                b.template == u32::from(child.template.as_raw())
+                                    && b.skin == child.template.default_skin_hash()
+                                    && b.skin != EntitySpawnBody::EMPTY_SKIN
+                            })
                     }),
-                    "{hero_name} {slot:?} missing 0x03F2 child entity {:?}",
+                    "{hero_name} {slot:?} missing valid 0x03F2 child entity {:?} with default skin",
                     child.template
                 );
             }
@@ -462,6 +465,15 @@ async fn all_57_playable_heroes_emit_authentic_typed_wire_packets_for_abc() {
                     if [BuffDefinition::WeaponInfusion.as_raw(), BuffDefinition::CrystalInfusion.as_raw()]
                         .contains(&buff.prefix.definition)
             )), "{hero_name} {slot:?} used an item infusion as an ability buff");
+            assert!(
+                !caster_msgs.iter().any(|m| matches!(
+                    m.fields(),
+                    Ok(Fields::BuffApplication(buff))
+                        if (1500..=1509).contains(&buff.prefix.target)
+                            && buff.prefix.definition == BuffDefinition::LyraSpiritFlame.as_raw()
+                )),
+                "{hero_name} {slot:?} applied child-only LyraSpiritFlame (712) to a hero actor"
+            );
             // Synthetic `CombatEvent::Cast` does not mutate `sim`'s `kit_ammo`, so once
             // `end_of_tick` seeds `last_ammo` on an earlier slot, deduplication intentionally
             // suppresses unchanged `0x0429` frames; verify any emitted charge frame is valid.
