@@ -53,7 +53,8 @@ pub(crate) struct SeatTickFrame {
 
 impl SeatTickFrame {
     pub(crate) fn into_combined(self) -> Batch {
-        let len = self.phase1_declare_aoi.len()
+        let phase1_len = self.phase1_declare_aoi.len();
+        let len = phase1_len
             + self.phase2_movement.len()
             + self.phase3_cast_launch.len()
             + self.phase4_impacts_health.len()
@@ -64,8 +65,63 @@ impl SeatTickFrame {
         out.extend(self.phase3_cast_launch);
         out.extend(self.phase4_impacts_health);
         out.extend(self.phase5_cleanup_clock);
+        dedup_same_tick_position_corrections(&mut out, phase1_len);
         out
     }
+}
+
+/// Deduplicates `0x042E MoveToCorrection` within a single tick's flush:
+/// - If Phase 1 (`reconcile_enter_aoi`) emitted `0x042E(pos)` right after `0x0409(flag=0)`,
+///   preserve that Phase 1 packet and drop any later redundant/pre-step `0x042E` in Phases 2–5
+///   for that actor (both heroes and non-heroes).
+/// - Otherwise, for non-hero actors (`wire_actor >= 2000`), if Phases 2–5 emitted multiple
+///   `0x042E` frames (e.g. `append_blitz_path` pre-step `origin` followed by `reached_contact`
+///   or `npc_attack` post-step `pos`), keep only the latest authoritative `0x042E`.
+fn dedup_same_tick_position_corrections(batch: &mut Batch, phase1_len: usize) {
+    const FIRST_NON_HERO_WIRE: u32 = 2000;
+    let mut keep_idx: std::collections::HashMap<u32, (usize, bool)> =
+        std::collections::HashMap::new();
+    let mut has_drop = false;
+    for (idx, msg) in batch.iter().enumerate() {
+        if !msg.is(crate::Opcode::MoveToCorrection) {
+            continue;
+        }
+        let Ok(body) = halcyon_protocol::PositionBody::read_body(&msg.body) else {
+            continue;
+        };
+        let in_phase1 = idx < phase1_len;
+        match keep_idx.get_mut(&body.actor) {
+            None => {
+                if in_phase1 || body.actor >= FIRST_NON_HERO_WIRE {
+                    keep_idx.insert(body.actor, (idx, in_phase1));
+                }
+            }
+            Some((kept, kept_phase1)) => {
+                has_drop = true;
+                if !*kept_phase1 {
+                    // Keep the latest post-step authoritative 0x042E in Phases 2–5.
+                    *kept = idx;
+                }
+            }
+        }
+    }
+    if !has_drop {
+        return;
+    }
+    let mut idx = 0usize;
+    batch.retain(|msg| {
+        let cur = idx;
+        idx += 1;
+        if !msg.is(crate::Opcode::MoveToCorrection) {
+            return true;
+        }
+        let Ok(body) = halcyon_protocol::PositionBody::read_body(&msg.body) else {
+            return true;
+        };
+        keep_idx
+            .get(&body.actor)
+            .is_none_or(|&(kept, _)| cur == kept)
+    });
 }
 
 const VISIBILITY_HOLD_TICKS: u64 = 10;
@@ -618,7 +674,7 @@ impl Room {
                 continue;
             }
             if let Some(view) = self.scene_views.get_mut(seat_idx) {
-                view.mirror.observe_batch(&combined, tick);
+                view.mirror.observe_flush(&combined, tick);
             }
             let team = self.world.entities.get(seat_idx).map_or(0, |e| e.team);
             combined_per_seat.push(Some((team, combined)));
@@ -1013,7 +1069,7 @@ impl Room {
                 let e = self.world.entities.view(idx);
                 actor_visibility_rows(&self.world, idx, e, viewer_team, now_visible)
             };
-            if self.known_queue == Some(KnownQueue::BlitzPvpPure)
+            if standard_blitz
                 && kind == Kind::Hero
                 && enemy_toggle
                 && now_visible
@@ -1145,15 +1201,16 @@ impl Room {
             }
         }
 
-        // Authoritative StatBlock[18] move-speed diff for every declared living hero
-        // (and visible moving units) so client speed never drifts from sim effective speed.
+        // Authoritative StatBlock[18] move-speed diff for every declared living hero.
+        // Non-hero units (minions/neutrals) retain their spawn/lane speed attributes and are
+        // never overwritten with `set_mode=1` here.
         for idx in 0..self.world.entities.len() {
             let e = self.world.entities.view(idx);
-            if e.hp() <= 0.0 || newly_declared.contains(&e.id) || entered_aoi_actors.contains(&e.id)
+            if e.kind != Kind::Hero
+                || e.hp() <= 0.0
+                || newly_declared.contains(&e.id)
+                || entered_aoi_actors.contains(&e.id)
             {
-                continue;
-            }
-            if e.kind != Kind::Hero && !current.contains(&e.id) {
                 continue;
             }
             for &seat in &team_seats {
@@ -1172,20 +1229,8 @@ impl Room {
         // Phase 2: ForcedMove, unified movement projector, protective 0x042E
         // ------------------------------------------------------------------
         for ev in frame.events {
-            if let Event::Combat(CombatEvent::ForcedMove {
-                actor,
-                kind,
-                origin,
-                destination,
-                speed,
-                height,
-                duration_seconds,
-                ..
-            }) = *ev
-                && current.contains(&actor)
-            {
-                let mut forced_buf = Vec::new();
-                mirror::encode_forced_move(
+            match *ev {
+                Event::Combat(CombatEvent::ForcedMove {
                     actor,
                     kind,
                     origin,
@@ -1193,23 +1238,110 @@ impl Room {
                     speed,
                     height,
                     duration_seconds,
-                    &mut forced_buf,
-                );
-                if !forced_buf.is_empty() {
-                    for &seat in &team_seats {
-                        if self.scene_views[seat].knows(actor) {
-                            seat_frames[seat]
-                                .phase2_movement
-                                .extend(forced_buf.iter().cloned());
-                            self.scene_views[seat].mirror.mark_forced_move(
-                                actor,
-                                destination,
-                                tick,
-                            );
-                            self.scene_views[seat].movement.remove(actor);
+                    ..
+                }) if current.contains(&actor) => {
+                    let mut forced_buf = Vec::new();
+                    mirror::encode_forced_move(
+                        actor,
+                        kind,
+                        origin,
+                        destination,
+                        speed,
+                        height,
+                        duration_seconds,
+                        &mut forced_buf,
+                    );
+                    if !forced_buf.is_empty() {
+                        for &seat in &team_seats {
+                            if self.scene_views[seat].knows(actor) {
+                                seat_frames[seat]
+                                    .phase2_movement
+                                    .extend(forced_buf.iter().cloned());
+                                self.scene_views[seat].mirror.mark_forced_move(
+                                    actor,
+                                    destination,
+                                    tick,
+                                );
+                                self.scene_views[seat].movement.remove(actor);
+                            }
                         }
                     }
                 }
+                Event::Lifecycle(LifecycleEvent::RecallStarted { id, duration_ticks })
+                    if current.contains(&id) =>
+                {
+                    if let Some(idx) = self.world.entities.gameplay_index(id) {
+                        let pos = self.world.entities.position(idx);
+                        let type_id = self.world.entities[idx].type_id;
+                        let mut cast_and_buffs = Vec::new();
+                        mirror::encode_recall_started_cast_and_buffs(
+                            id,
+                            type_id,
+                            duration_ticks,
+                            &mut cast_and_buffs,
+                        );
+                        for &seat in &team_seats {
+                            if self.scene_views[seat].knows(id)
+                                || self.seats[seat].peers[1].is_some()
+                            {
+                                self.scene_views[seat].movement.remove(id);
+                                if self.scene_views[seat]
+                                    .mirror
+                                    .try_emit_tracked_stop(id, pos, tick)
+                                {
+                                    seat_frames[seat]
+                                        .phase2_movement
+                                        .push(slots::point_move::stop(id, pos));
+                                }
+                                seat_frames[seat]
+                                    .phase3_cast_launch
+                                    .extend(cast_and_buffs.iter().cloned());
+                            }
+                        }
+                    }
+                }
+                Event::Lifecycle(LifecycleEvent::RecallInterrupted { id }) => {
+                    let mut cancel_buf = Vec::new();
+                    mirror::encode_recall_cancel_buffs(id, &mut cancel_buf);
+                    let pos = self
+                        .world
+                        .entities
+                        .gameplay_index(id)
+                        .map(|idx| self.world.entities.position(idx));
+                    for &seat in &team_seats {
+                        if self.scene_views[seat].knows(id) || self.seats[seat].peers[1].is_some() {
+                            seat_frames[seat]
+                                .phase5_cleanup_clock
+                                .extend(cancel_buf.iter().cloned());
+                            if current.contains(&id)
+                                && let Some(cur_pos) = pos
+                                && let Some(slot) = self.scene_views[seat].slot(id)
+                            {
+                                seat_frames[seat]
+                                    .phase2_movement
+                                    .push(slots::point_move::destination(slot, cur_pos));
+                            }
+                        }
+                    }
+                }
+                Event::Lifecycle(LifecycleEvent::RecallComplete { id, position }) => {
+                    let mut complete_buf = Vec::new();
+                    mirror::encode_recall_complete(id, position, &mut complete_buf);
+                    for &seat in &team_seats {
+                        if self.scene_views[seat].knows(id) || self.seats[seat].peers[1].is_some() {
+                            if current.contains(&id) {
+                                seat_frames[seat]
+                                    .phase2_movement
+                                    .extend(complete_buf.iter().cloned());
+                            }
+                            self.scene_views[seat]
+                                .mirror
+                                .mark_forced_move(id, position, tick);
+                            self.scene_views[seat].movement.remove(id);
+                        }
+                    }
+                }
+                _ => {}
             }
         }
 
@@ -1429,6 +1561,22 @@ impl Room {
                 }
                 continue;
             }
+            if let Event::Lifecycle(LifecycleEvent::Respawn { id, position }) = *ev {
+                let msg = halcyon_protocol::ActorRespawnBody {
+                    actor: u32::from(wire_id(id)),
+                    position: [position.x, 0.0, position.y],
+                }
+                .encode_padded();
+                for &seat in &team_seats {
+                    if self.scene_views[seat].knows(id)
+                        || self.seats[seat].peers[1].is_some()
+                        || current.contains(&id)
+                    {
+                        seat_frames[seat].phase4_impacts_health.push(msg.clone());
+                    }
+                }
+                continue;
+            }
             let before = phase4_shared.len();
             messages::prepare_shield_impact(
                 &mut phase4_shared,
@@ -1485,8 +1633,10 @@ impl Room {
             }
             if let Event::Lifecycle(LifecycleEvent::Death { id, .. }) = ev {
                 let death_sent = phase4_shared.len() != before;
-                if legacy_aral && death_sent {
-                    guard_deaths.extend(self.world.aral_structure_slot(*id));
+                if death_sent {
+                    if legacy_aral {
+                        guard_deaths.extend(self.world.aral_structure_slot(*id));
+                    }
                     aral::death::witness(
                         &mut self.dead_actors,
                         *id,
@@ -1845,5 +1995,42 @@ mod tests {
             None,
             "removed ActorDeltaBatch must release solo_slots allocation even with team 0 early-exit"
         );
+    }
+
+    #[test]
+    fn seat_tick_frame_deduplicates_same_tick_042e_preserving_enter_aoi_and_latest_pos() {
+        let mut frame = SeatTickFrame::default();
+        // Actor 2085: Phase 1 Enter-AoI 0x0409 + 0x042E(pos=5.66), followed by stale Phase 2 origin 0x042E(5.84).
+        frame
+            .phase1_declare_aoi
+            .push(Message::actor_relocation(2085, [5.66, 0.0, 4.5], 0));
+        frame
+            .phase1_declare_aoi
+            .push(Message::position(2085, 5.66, 4.5));
+        frame
+            .phase2_movement
+            .push(Message::position(2085, 5.84, 4.5));
+        frame
+            .phase3_cast_launch
+            .push(Message::position(2085, 5.66, 4.5));
+
+        // Actor 2086: No Phase 1 0x042E; Phase 2 emits origin (0.81) then Phase 3 emits post-step pos (0.50).
+        frame
+            .phase2_movement
+            .push(Message::position(2086, 0.81, 4.55));
+        frame
+            .phase3_cast_launch
+            .push(Message::position(2086, 0.50, 4.50));
+
+        let combined = frame.into_combined();
+        let corrs: Vec<(u32, f32, f32)> = combined
+            .iter()
+            .filter(|m| m.is(crate::Opcode::MoveToCorrection))
+            .map(|m| {
+                let b = halcyon_protocol::PositionBody::read_body(&m.body).unwrap();
+                (b.actor, b.x, b.y)
+            })
+            .collect();
+        assert_eq!(corrs, vec![(2085, 5.66, 4.5), (2086, 0.50, 4.50)]);
     }
 }

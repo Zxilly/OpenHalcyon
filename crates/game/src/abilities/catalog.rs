@@ -983,17 +983,46 @@ pub(super) fn selector_spec(type_id: u16, selector: u8) -> Option<&'static Selec
         .find(|entry| entry.selector == selector)
 }
 
+/// Returns the exact per-hero `Ability__Withdraw` (Recall) selector index.
+///
+/// Verified by ARM64 disassembly (`AbilitySet::init @ 0xc529bc..0xc52b48`) and official
+/// `OFF_PREV_1125` captures: every hero loads `HeroDef.abilities[0..N-1]` followed unconditionally
+/// by `[N] Withdraw`, `[N+1] Die`, `[N+2] Emote_Dance`, `[N+3] Emote_Taunt`, `[N+4] DefaultAttack`,
+/// so `withdraw_selector == default_attack_selector - 4` across all 61 heroes.
+pub(crate) fn withdraw_selector(type_id: u16) -> Option<u8> {
+    let template = halcyon_data::EntityTemplate::from_raw(type_id)?;
+    halcyon_data::hero_basic_attack_profile(template)?
+        .default_selector
+        .checked_sub(4)
+}
+
+/// Returns `true` if `m` is a client `0x0411 RequestTargetAbility` requesting Recall / Withdraw
+/// for `hero` (`target == u32::MAX || target == actor_wire` and `selector == withdraw_selector(hero)`).
+pub(crate) fn is_withdraw_request(hero: u16, actor_wire: u32, m: &Message) -> bool {
+    if !m.is(Opcode::RequestTargetAbility) {
+        return false;
+    }
+    let Some(expected_selector) = withdraw_selector(hero) else {
+        return false;
+    };
+    let Ok(Fields::Live(LiveFields::AbilityTarget { target, selector })) = m.fields() else {
+        return false;
+    };
+    selector == expected_selector && (target == u32::MAX || target == actor_wire)
+}
+
 /// Replays can begin between a hero declaration and an ability release.
 pub(crate) fn known_release_selector(opcode: Opcode, selector: u8) -> bool {
     HERO_SLOT_PROFILES.iter().any(|hero| {
-        hero.selectors.iter().any(|entry| {
-            entry.selector == selector
-                && match opcode {
-                    Opcode::PlayPointAbility => entry.input.accepts_point(),
-                    Opcode::PlayTargetAbility => entry.input.accepts_target(),
-                    _ => false,
-                }
-        })
+        (opcode == Opcode::PlayTargetAbility && withdraw_selector(hero.type_id) == Some(selector))
+            || hero.selectors.iter().any(|entry| {
+                entry.selector == selector
+                    && match opcode {
+                        Opcode::PlayPointAbility => entry.input.accepts_point(),
+                        Opcode::PlayTargetAbility => entry.input.accepts_target(),
+                        _ => false,
+                    }
+            })
     })
 }
 
@@ -1035,7 +1064,8 @@ pub(super) fn cancel_message(actor_wire: u32, selector: u8, cancel_shared: bool)
 }
 
 pub(super) fn cast_message_with_selector(
-    actor_wire: u32,
+    world: &halcyon_sim::World,
+    source: u32,
     type_id: u16,
     slot: AbilitySlot,
     selector_override: Option<u8>,
@@ -1043,28 +1073,132 @@ pub(super) fn cast_message_with_selector(
 ) -> Option<Message> {
     let profile = hero_profile(type_id)?;
     let selector = selector_override.unwrap_or(profile.learn_slots[slot_index(slot)]);
-    match target {
-        CastTarget::Point(point) => Some(Message::ability_point_used(
-            actor_wire,
-            [point.x, 0.0, point.y],
-            selector,
-        )),
-        CastTarget::SelfCast => Some(Message::ability_target_used(actor_wire, u32::MAX, selector)),
-        CastTarget::Entity(target_id) => Some(Message::ability_target_used(
-            actor_wire,
-            u32::from(wire_id(target_id)),
-            selector,
-        )),
+    let actor_wire = u32::from(wire_id(source));
+    let caster = world.entities.iter_views().find(|e| e.id == source);
+    let caster_pos = caster.map_or(Position::default(), |e| e.position());
+    let caster_team = caster.map_or(0, |e| e.team);
+    let resolve_point = |t: CastTarget| -> Position {
+        match t {
+            CastTarget::Point(p) => p,
+            CastTarget::Entity(tid) => world
+                .entities
+                .iter_views()
+                .find(|e| e.id == tid)
+                .map_or(caster_pos, |e| e.position()),
+            CastTarget::SelfCast => {
+                let dx = if caster_team == 0 { 2.0 } else { -2.0 };
+                Position {
+                    x: caster_pos.x + dx,
+                    y: caster_pos.y,
+                }
+            }
+        }
+    };
+    let nearest_wire_target = |anchor: Position, want_team: u8| -> u32 {
+        world
+            .entities
+            .iter_views()
+            .filter(|e| e.hp() > 0.0 && e.team == want_team && e.id != source)
+            .map(|e| (dist_2d(anchor, e.position()), e.id))
+            .filter(|(d, _)| *d <= 10.0)
+            .min_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)))
+            .map_or(u32::MAX, |(_, id)| u32::from(wire_id(id)))
+    };
+
+    let input = selector_spec(type_id, selector).map(|s| s.input);
+    match input {
+        Some(CatalogInputKind::Point) => {
+            let point = resolve_point(target);
+            Some(Message::ability_point_used(
+                actor_wire,
+                [point.x, 0.0, point.y],
+                selector,
+            ))
+        }
+        Some(CatalogInputKind::SelfOnly) => {
+            Some(Message::ability_target_used(actor_wire, u32::MAX, selector))
+        }
+        Some(CatalogInputKind::TargetActor) => {
+            let wire_target = match target {
+                CastTarget::Entity(target_id) if target_id != source => {
+                    u32::from(wire_id(target_id))
+                }
+                CastTarget::Point(p) => nearest_wire_target(p, 1 - caster_team),
+                CastTarget::Entity(_) | CastTarget::SelfCast => {
+                    nearest_wire_target(caster_pos, 1 - caster_team)
+                }
+            };
+            Some(Message::ability_target_used(
+                actor_wire,
+                wire_target,
+                selector,
+            ))
+        }
+        Some(CatalogInputKind::AllyOrSelf) => {
+            let wire_target = match target {
+                CastTarget::Entity(target_id) if target_id != source => {
+                    u32::from(wire_id(target_id))
+                }
+                CastTarget::Point(p) => nearest_wire_target(p, caster_team),
+                CastTarget::Entity(_) | CastTarget::SelfCast => u32::MAX,
+            };
+            Some(Message::ability_target_used(
+                actor_wire,
+                wire_target,
+                selector,
+            ))
+        }
+        Some(CatalogInputKind::PointOrSelf) => match target {
+            CastTarget::Point(point) => Some(Message::ability_point_used(
+                actor_wire,
+                [point.x, 0.0, point.y],
+                selector,
+            )),
+            CastTarget::SelfCast => {
+                Some(Message::ability_target_used(actor_wire, u32::MAX, selector))
+            }
+            CastTarget::Entity(target_id) if target_id == source => {
+                Some(Message::ability_target_used(actor_wire, u32::MAX, selector))
+            }
+            CastTarget::Entity(_) => {
+                let point = resolve_point(target);
+                Some(Message::ability_point_used(
+                    actor_wire,
+                    [point.x, 0.0, point.y],
+                    selector,
+                ))
+            }
+        },
+        Some(CatalogInputKind::PointOrTarget) | None => match target {
+            CastTarget::Point(point) => Some(Message::ability_point_used(
+                actor_wire,
+                [point.x, 0.0, point.y],
+                selector,
+            )),
+            CastTarget::SelfCast => {
+                Some(Message::ability_target_used(actor_wire, u32::MAX, selector))
+            }
+            CastTarget::Entity(target_id) => Some(Message::ability_target_used(
+                actor_wire,
+                if target_id == source {
+                    u32::MAX
+                } else {
+                    u32::from(wire_id(target_id))
+                },
+                selector,
+            )),
+        },
     }
 }
 
 pub(super) fn default_cast_message(
-    actor_wire: u32,
+    world: &halcyon_sim::World,
+    source: u32,
     type_id: u16,
     slot: AbilitySlot,
     target: CastTarget,
 ) -> Option<Message> {
-    cast_message_with_selector(actor_wire, type_id, slot, None, target)
+    cast_message_with_selector(world, source, type_id, slot, None, target)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1411,6 +1545,10 @@ pub(crate) fn receive(room: &mut Room, seat: usize, m: Message) -> Vec<Message> 
             | Opcode::RequestTargetAbility
             | Opcode::RequestActivateAbilityUnseen,
         ) => {
+            if is_withdraw_request(hero, wire, &m) {
+                let _ = room.world.command(id, Command::Recall);
+                return Vec::new();
+            }
             let actors: Vec<ActorTeamRef> = room
                 .world
                 .entities
@@ -1546,8 +1684,8 @@ pub(crate) fn publish_event(room: &mut Room, event: &Event) {
             });
             let actor_wire = u32::from(wire_id(source));
             let is_pending = pending_reply.is_some();
-            let Some(reply) =
-                pending_reply.or_else(|| default_cast_message(actor_wire, hero, slot, target))
+            let Some(reply) = pending_reply
+                .or_else(|| default_cast_message(&room.world, source, hero, slot, target))
             else {
                 return;
             };

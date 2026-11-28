@@ -697,6 +697,25 @@ impl Room {
                         &mut out,
                     );
                 }
+                Event::Lifecycle(LifecycleEvent::RecallStarted { id, duration_ticks }) => {
+                    if let Some(idx) = self.world.entities.gameplay_index(id) {
+                        let pos = self.world.entities.position(idx);
+                        let type_id = self.world.entities[idx].type_id;
+                        out.push(point_move::stop(id, pos));
+                        crate::replication::mirror::encode_recall_started_cast_and_buffs(
+                            id,
+                            type_id,
+                            duration_ticks,
+                            &mut out,
+                        );
+                    }
+                }
+                Event::Lifecycle(LifecycleEvent::RecallInterrupted { id }) => {
+                    crate::replication::mirror::encode_recall_cancel_buffs(id, &mut out);
+                }
+                Event::Lifecycle(LifecycleEvent::RecallComplete { id, position }) => {
+                    crate::replication::mirror::encode_recall_complete(id, position, &mut out);
+                }
                 Event::Lifecycle(LifecycleEvent::Move { id, position }) => {
                     out.push(Message::position(wire_id(id), position.x, position.y))
                 }

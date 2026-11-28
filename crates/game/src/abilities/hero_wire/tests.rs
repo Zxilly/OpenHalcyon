@@ -450,12 +450,7 @@ async fn all_57_playable_heroes_emit_authentic_typed_wire_packets_for_abc() {
                     );
                 }
             }
-            if !is_vertical_slice_hero(type_id)
-                && slot_spec
-                    .buffs
-                    .iter()
-                    .any(|buff| buff_kind_definition(buff.kind).is_some())
-            {
+            if !is_vertical_slice_hero(type_id) && !slot_spec.buffs.is_empty() {
                 assert!(
                     caster_msgs.iter().any(|m| m.is(Opcode::ApplyBuffCompact)),
                     "{hero_name} {slot:?} missing ApplyBuffCompact"
@@ -942,11 +937,28 @@ async fn malene_dual_form_grace_resets_recasts_and_buff_timeouts_emit_typed_fram
         );
     }
     let ringo_init = drain_deliveries(&mut rrx0);
-    assert!(
-        ringo_init.iter().any(|m| {
-            AttributeChange::read(m).is_some_and(|a| a.value > 0.0 && a.actor == 1500)
+    assert!(ringo_init.iter().any(|m| {
+        AttributeChange::read(m).is_some_and(|a| {
+            a.value > 0.0 && a.actor == 1500 && a.index == NativeItemStat::AttackSpeed.wire_index()
         })
+    }));
+    // `StatBlock[18]` is owned exclusively by Track 2 `ClientActorMirror::reconcile_move_speed`.
+    assert!(
+        !ringo_init.iter().any(|m| {
+            AttributeChange::read(m)
+                .is_some_and(|a| a.index == NativeItemStat::MoveSpeedFlat.wire_index())
+        }),
+        "hero_wire must never emit 0x041C[18] move-speed deltas"
     );
+    // Ringo B must emit only TwirlingSilver (381), never a duplicate FlatSpeedBoost (21).
+    assert!(ringo_init.iter().any(|m| matches!(
+        m.fields(),
+        Ok(Fields::BuffApplication(b)) if b.prefix.definition == BuffDefinition::RingoTwirlingSilver.as_raw()
+    )));
+    assert!(!ringo_init.iter().any(|m| matches!(
+        m.fields(),
+        Ok(Fields::BuffApplication(b)) if b.prefix.definition == BuffDefinition::FlatSpeedBoost.as_raw()
+    )));
     let mut ringo_expire = Vec::new();
     for _ in 0..85 {
         let mut room = ringo_room.lock().unwrap();
@@ -955,10 +967,17 @@ async fn malene_dual_form_grace_resets_recasts_and_buff_timeouts_emit_typed_fram
         ringo_expire.extend(drain_deliveries(&mut rrx0));
     }
     assert!(ringo_expire.iter().any(|m| m.is(Opcode::TimeoutBuff)));
-    assert!(
-        ringo_expire.iter().any(|m| {
-            AttributeChange::read(m).is_some_and(|a| a.value < 0.0 && a.actor == 1500)
+    assert!(ringo_expire.iter().any(|m| {
+        AttributeChange::read(m).is_some_and(|a| {
+            a.value < 0.0 && a.actor == 1500 && a.index == NativeItemStat::AttackSpeed.wire_index()
         })
+    }));
+    assert!(
+        !ringo_expire.iter().any(|m| {
+            AttributeChange::read(m)
+                .is_some_and(|a| a.index == NativeItemStat::MoveSpeedFlat.wire_index())
+        }),
+        "hero_wire must never emit 0x041C[18] move-speed undo deltas on expiry"
     );
 }
 
@@ -1079,6 +1098,37 @@ async fn pfx_hashes_are_whitelisted_and_heal_never_spams_burst_heal() {
         assert!(halcyon_data::lookup_pfx_by_hash(pfx.effect_key).is_some());
         assert!(pfx.yaw_rad().is_finite());
     }
+
+    // 3. Reim B (explicit whitelist, despite having GroundAoE zone_spec) emits Effect_Reim_B_AOE_Range.
+    let (r_room, mut rrx0, _rrx1, _rrx5) =
+        setup_5v5_room_with_two_peers(EntityTemplate::Reim.as_raw(), 244, 243);
+    {
+        let mut room = r_room.lock().unwrap();
+        let rid = room.world.entities[0].id;
+        {
+            let mut ranks = room.world.entities.ability_ranks(0);
+            ranks[1] = 1;
+            room.world.entities.set_ability_ranks(0, ranks);
+        }
+        catalog::publish_event(
+            &mut room,
+            &Event::Combat(CombatEvent::Cast {
+                projectiles: Vec::new(),
+                source: rid,
+                slot: AbilitySlot::B,
+                target: CastTarget::SelfCast,
+            }),
+        );
+    }
+    let reim_msgs = drain_deliveries(&mut rrx0);
+    let r_pfx: Vec<_> = reim_msgs
+        .iter()
+        .filter_map(|m| m.play_pfx_at_location())
+        .collect();
+    assert!(
+        r_pfx.iter().any(|p| p.effect_key == 0xe91e_17d5),
+        "Reim B must emit whitelisted 0x0419 Effect_Reim_B_AOE_Range (0xe91e17d5)"
+    );
 }
 
 #[tokio::test]
@@ -1329,11 +1379,26 @@ async fn adagio_cast_weapon_attribute_expires_without_item_infusion_or_buff_time
     let cast = drain_deliveries(&mut caster);
     assert_eq!(weapon_deltas(&cast), [35.]);
     assert!(cast.iter().all(|m| !matches!(m.fields(), Ok(Fields::BuffApplication(buff)) if matches!(buff.prefix.definition, 283 | 284))));
+    let wrath_instance = cast.iter().find_map(|m| match m.fields() {
+        Ok(Fields::BuffApplication(buff))
+            if buff.prefix.definition == BuffDefinition::AdagioAgentOfWrath.as_raw() =>
+        {
+            Some(buff.prefix.instance)
+        }
+        _ => None,
+    });
+    assert!(
+        wrath_instance.is_some(),
+        "Adagio B should emit authentic Buff_Adagio_AgentOfWrath (390)"
+    );
     room.world.tick += 6 * halcyon_sim::TICK_HZ;
     end_of_tick(&mut room);
     let expired = drain_deliveries(&mut caster);
     assert_eq!(weapon_deltas(&expired), [-35.]);
-    assert!(!expired.iter().any(|m| m.is(Opcode::TimeoutBuff)));
+    assert!(expired.iter().any(|m| {
+        m.is(Opcode::TimeoutBuff)
+            && matches!(m.fields(), Ok(Fields::BuffAction { key, .. }) if Some(key) == wrath_instance)
+    }));
 }
 
 #[tokio::test]

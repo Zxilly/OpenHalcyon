@@ -31,12 +31,9 @@ pub(crate) fn set_spawn(world: &World, body: &mut HeroSpawnBody, actor: ActorVie
             } else {
                 snap.base
             };
-            let desired_flat = if (base - snap.base).abs() <= 1e-4 {
-                snap.flat_bonus
-            } else {
-                let pct_denom = (1.0 + snap.pct_amp).max(0.05);
-                (snap.effective / pct_denom) - base
-            };
+            // `snap.flat_bonus` already excludes client-local `ActionSpeedBoost` buffs
+            // (`254/253/278..282`, see `#75`), so 0x03F3 never double-counts them.
+            let desired_flat = snap.flat_bonus + (snap.base - base);
             body.move_speed_bonus = desired_flat;
             body.move_speed_pct = snap.pct_amp;
         }
@@ -263,22 +260,25 @@ mod tests {
             .try_purchase(1, halcyon_sim::BasicItem::JourneyBoots)
             .unwrap()
             .expect("Journey Boots purchase succeeds");
-        for _ in 0..10 * halcyon_sim::TICK_HZ {
+        for _ in 0..16 * halcyon_sim::TICK_HZ {
             world.step();
         }
         let snap = world.actor_move_speed_snapshot(0);
         assert!(
-            snap.flat_bonus >= 0.99,
-            "expected Journey Boots + travel flat bonus >= 1.0, got {snap:?}"
+            (snap.flat_bonus - 0.5).abs() < 1e-4,
+            "expected Journey Boots + Blitz travel max() == 0.5 (excluding client-local ActionSpeedBoost 254), got {snap:?}"
         );
         let mut spawn = HeroSpawnBody::new(0, 0, 1500, 1, 0);
         spawn.move_speed = snap.base;
         set_spawn(&world, &mut spawn, world.entities.view(0));
+        assert!((spawn.move_speed_bonus - snap.flat_bonus).abs() < 1e-4);
+        assert!((spawn.move_speed_pct - snap.pct_amp).abs() < 1e-4);
+        let stat18_effective =
+            (spawn.move_speed + spawn.move_speed_bonus) * (1.0 + spawn.move_speed_pct);
         assert!(
-            ((spawn.move_speed + spawn.move_speed_bonus) * (1.0 + spawn.move_speed_pct)
-                - snap.effective)
-                .abs()
-                < 1e-4
+            snap.effective > stat18_effective + 2.0,
+            "at t=16s Blitz def=254 ActionSpeedBoost should contribute to effective ({}) without inflating 0x03F3 ({stat18_effective})",
+            snap.effective
         );
         let mut restored = Vec::new();
         super::super::messages::append_inventory(&mut restored, &world, world.entities.view(0));

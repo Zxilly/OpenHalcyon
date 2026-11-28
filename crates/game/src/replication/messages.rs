@@ -615,9 +615,6 @@ fn combat_event(
         );
     }
     if let Event::Lifecycle(LifecycleEvent::Respawn { id, position }) = *event {
-        if !visible(id) {
-            return None;
-        }
         return Some(
             ActorRespawnBody {
                 actor: u32::from(wire_id(id)),
@@ -627,11 +624,22 @@ fn combat_event(
             .encode_padded(),
         );
     }
+    if let Event::Lifecycle(LifecycleEvent::Death { id, killer }) = *event {
+        if !visible(id) {
+            return None;
+        }
+        let target = u32::from(wire_id(id));
+        let source_wire = if killer == 0 {
+            u32::MAX
+        } else {
+            u32::from(wire_id(killer))
+        };
+        return Some(Message::actor_death(target, source_wire));
+    }
     let (target, source) = match *event {
         Event::Combat(
             CombatEvent::Damage { source, target, .. } | CombatEvent::Heal { source, target, .. },
         ) => (target, source),
-        Event::Lifecycle(LifecycleEvent::Death { id, killer }) => (id, killer),
         _ => return None,
     };
     if !visible(target) || !visible(source) {
@@ -994,7 +1002,7 @@ mod combat_tests {
     }
 
     #[test]
-    fn respawn_uses_the_authoritative_actor_and_spawn_point_inside_vision() {
+    fn respawn_uses_the_authoritative_actor_and_spawn_point_even_through_fog() {
         let world = World::new(0, 10);
         let p = halcyon_sim::Position { x: 31.25, y: -4.5 };
         let mut records = vec![];
@@ -1004,18 +1012,13 @@ mod combat_tests {
             &Event::Lifecycle(LifecycleEvent::Spawn { id: 4 }),
             |_| true,
         );
+        assert!(records.is_empty());
+        // Respawn penetrates fog so enemies never stay stuck in Dead (state=3) on the client.
         append_combat(
             &mut records,
             &world,
             &Event::Lifecycle(LifecycleEvent::Respawn { id: 4, position: p }),
             |_| false,
-        );
-        assert!(records.is_empty());
-        append_combat(
-            &mut records,
-            &world,
-            &Event::Lifecycle(LifecycleEvent::Respawn { id: 4, position: p }),
-            |id| id == 4,
         );
         assert_eq!(records.len(), 1);
         assert_eq!(
@@ -1033,9 +1036,10 @@ mod combat_tests {
         let world = World::new(0, 10);
         let mut out = vec![];
         let hero = Event::Lifecycle(LifecycleEvent::Death { id: 3, killer: 7 });
-        append_combat(&mut out, &world, &hero, |id| id == 3);
+        append_combat(&mut out, &world, &hero, |_| false);
         assert!(out.is_empty());
-        append_combat(&mut out, &world, &hero, |_| true);
+        // Even if the killer is in fog, a visible/declared dying hero must emit 0x0430.
+        append_combat(&mut out, &world, &hero, |id| id == 3);
         assert_eq!(
             out.iter().take(3).map(|m| m.opcode).collect::<Vec<_>>(),
             [
@@ -1224,7 +1228,19 @@ mod combat_tests {
                 }
             );
         }
-        assert!(combat_event(&world, &death, |id| id == 4).is_none());
+        // Death requires only the victim to be visible (even when the killer is hidden in fog).
+        assert!(combat_event(&world, &death, |id| id == 2).is_none());
+        assert_eq!(
+            combat_event(&world, &death, |id| id == 4)
+                .unwrap()
+                .fields()
+                .unwrap(),
+            Fields::ActorDeath {
+                victim: 1503,
+                source: 1501,
+                remaining: &[0; 6]
+            }
+        );
         assert_eq!(
             combat_event(&world, &death, |_| true)
                 .unwrap()

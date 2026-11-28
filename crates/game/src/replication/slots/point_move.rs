@@ -143,17 +143,11 @@ pub(crate) fn append_movement(
         let raw_step = world.entities.movement_step(index, tick);
         let step = if actor.kind == Kind::Hero {
             // Never discard a visible hero's route merely because its target or waypoint is in fog.
+            // Emit the current legal Detour corner (`point`) instead of a cross-wall `route_goal()`
+            // so heroes bend cleanly around walls without straight-line dead-reckoning drift.
             raw_step.map(|(point, target)| {
                 let visible_target = target.filter(|tid| visible.contains(tid) && view.knows(*tid));
-                let destination = if visible_target.is_some() {
-                    point
-                } else {
-                    actor
-                        .walked_goal(tick)
-                        .or_else(|| actor.route_goal())
-                        .unwrap_or(point)
-                };
-                (destination, visible_target)
+                (point, visible_target)
             })
         } else {
             raw_step.filter(|(_, target)| {
@@ -173,9 +167,14 @@ pub(crate) fn append_movement(
                     _ => false,
                 }
         };
+        let entered_aoi_this_tick = view
+            .mirror
+            .get(id)
+            .is_some_and(|m| m.enter_aoi_tick == Some(tick));
         if let Some((point, target)) = step {
             let predicts_movement = predicting_actor == Some(id);
             let native_route = native_lane_routes && lane_minion;
+            let reached_contact = actor.position() == point && target.is_some_and(holds_contact);
             let mut published_origin = false;
             let last = view.movement.active.get(&id);
             let should_emit = if actor.kind == Kind::Hero {
@@ -202,19 +201,29 @@ pub(crate) fn append_movement(
                         tick,
                     },
                 );
-                view.mirror
-                    .record_move_issued(id, point, target, speed, tick);
+                if !native_route {
+                    view.mirror
+                        .record_move_issued(id, point, target, speed, tick);
+                }
                 if !(native_route || predicts_movement && target.is_none()) {
                     if let Some(origin) = lane_minion
                         .then(|| blitz_lane_origin(world, actor, target))
                         .flatten()
                     {
-                        append_blitz_path(out, slot, point, wire, origin);
-                        view.mirror.observe_sent(out.last().unwrap(), tick);
-                        published_origin = true;
+                        // Never emit a pre-step `origin` 0x042E behind the post-step authoritative
+                        // position when Enter-AoI or contact-arrival already owns 0x042E on this tick.
+                        if entered_aoi_this_tick || reached_contact {
+                            out.push(destination(slot, point));
+                        } else {
+                            append_blitz_path(out, slot, point, wire, origin);
+                            view.mirror.observe_sent(out.last().unwrap(), tick);
+                            published_origin = true;
+                        }
                     } else if let Some(target) = target {
                         out.push(pursue(slot, point));
-                        if actor.kind == Kind::Hero
+                        if !entered_aoi_this_tick
+                            && !reached_contact
+                            && actor.kind == Kind::Hero
                             && world.uses_standard_blitz_basic_attack_phases()
                             && world
                                 .entities
@@ -231,14 +240,19 @@ pub(crate) fn append_movement(
                     }
                 }
             }
-            let reached_contact = actor.position() == point && target.is_some_and(holds_contact);
             if reached_contact {
-                let pos = actor.position();
-                out.push(Message::position(wire, pos.x, pos.y));
-                view.mirror.observe_sent(out.last().unwrap(), tick);
-            } else if !published_origin && !predicts_movement {
+                if !entered_aoi_this_tick {
+                    let pos = actor.position();
+                    out.push(Message::position(wire, pos.x, pos.y));
+                    view.mirror.observe_sent(out.last().unwrap(), tick);
+                }
+            } else if !native_route && !published_origin && !predicts_movement {
                 // Protective correction only when dead-reckoned error is 0.6u..=5.0u;
                 // abnormal >5.0u desyncs snap via 0x0409(flag=0) + 0x042E.
+                // Skipped when `native_route` is active (`tower_aggro::append_lane_path` owns
+                // lane minion path/origin frames) to prevent duplicate/backwards same-tick 0x042E.
+                view.mirror
+                    .update_active_move_speed(id, world.actor_move_speed_snapshot(index).effective);
                 view.mirror
                     .protective_position_sync(id, actor.position(), tick, out);
             }
@@ -276,7 +290,9 @@ pub(crate) fn append_movement(
                 mirrored.predicted_pos = pos;
                 mirrored.predicted_tick = tick;
             }
-            out.push(Message::position(wire, pos.x, pos.y));
+            if !entered_aoi_this_tick {
+                out.push(Message::position(wire, pos.x, pos.y));
+            }
         }
     }
 }

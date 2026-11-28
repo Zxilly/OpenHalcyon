@@ -178,6 +178,21 @@ pub(super) fn play_pfx(
     .to_message()
 }
 
+/// Official Recall completion PFX key (`FNV1a_32("Effect_Withdraw_Finish") = 0x48d95353`).
+pub(crate) const EFFECT_WITHDRAW_FINISH_PFX: u32 = 0x48d9_5353;
+
+/// Emit `0x0419` `PlayPfxAtLocation` for Recall/Withdraw completion (`Effect_Withdraw_Finish`).
+pub(crate) fn play_withdraw_finish_pfx(actor: u32, pos: Position) -> Message {
+    PlayPfxAtLocation {
+        effect_key: EFFECT_WITHDRAW_FINISH_PFX,
+        actor,
+        position: [pos.x, 0.0, pos.y],
+        unknown_word: 0,
+        padding: None,
+    }
+    .to_message()
+}
+
 /// Emit `0x0421` `CreateZoneOfControl`.
 pub(super) fn zone_create(id: u32, source: u32, radius: f32, facing_rad: f32) -> Option<Message> {
     ZoneAction::Create {

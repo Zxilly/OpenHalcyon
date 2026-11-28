@@ -92,6 +92,16 @@ pub(crate) const fn sim_buff_to_wire(kind: SimBuffKind) -> Option<BuffDefinition
         SimBuffKind::Cleanse => BuffDefinition::Cleanse,
         SimBuffKind::Revealed => BuffDefinition::Revealed,
         SimBuffKind::GloballyVisible => BuffDefinition::GloballyVisible,
+        SimBuffKind::AttackSpeedBoost => BuffDefinition::TalentBonusAttackSpeed,
+        SimBuffKind::MoveSpeedBoost => BuffDefinition::FlatSpeedBoost,
+        SimBuffKind::Barrier => BuffDefinition::ItemProtectorContractBarrier,
+        SimBuffKind::FortifiedHealth => BuffDefinition::ItemSlumberingHuskFortifiedHealth,
+        SimBuffKind::DamageReduction => BuffDefinition::TalentBonusDefense,
+        SimBuffKind::EmpowerAttacks => BuffDefinition::ItemAftershockAttackBuff,
+        SimBuffKind::StatBoost => BuffDefinition::TalentBonusDamageAttackSpeed,
+        SimBuffKind::HealOverTime => BuffDefinition::BlitzRegeneration,
+        SimBuffKind::Unstoppable => BuffDefinition::Cleanse,
+        SimBuffKind::RecallChannel => BuffDefinition::Withdraw,
         SimBuffKind::SayocHouseKamuhaStack => BuffDefinition::TakaHeroicPerkKi,
         SimBuffKind::SayocKakuStealth => BuffDefinition::TakaSmokeBombInvisibility,
         SimBuffKind::SayocXRetributionBleed => BuffDefinition::TakaMortalWound,
@@ -658,22 +668,214 @@ fn emit_child_entity(
     });
 }
 
-const fn buff_kind_definition(kind: BuffKind) -> Option<BuffDefinition> {
-    match kind {
-        BuffKind::Speed => Some(BuffDefinition::FlatSpeedBoost),
-        BuffKind::Stealth => Some(BuffDefinition::Stealth),
-        BuffKind::Untargetable => Some(BuffDefinition::Untargetable),
-        BuffKind::Stasis => Some(BuffDefinition::Stasis),
-        BuffKind::CleanseImmune => Some(BuffDefinition::Cleanse),
-        BuffKind::AttackSpeed
-        | BuffKind::EmpowerAttacks
-        | BuffKind::StatBoost
-        | BuffKind::Barrier
-        | BuffKind::FortifiedHealth
-        | BuffKind::HealOverTime
-        | BuffKind::DamageReduction
-        | BuffKind::FormSwap => None,
+/// Resolves a hero's verified `*KindredBuffs*` wire definition for a cast-level [`BuffKind`],
+/// prioritizing hero-specific visual buffs across all playable heroes with verified generic fallbacks.
+fn buff_kind_definition(caster_type_id: u16, kind: BuffKind) -> BuffDefinition {
+    use EntityTemplate as Hero;
+    if let Some(hero) = Hero::from_raw(caster_type_id) {
+        let hero_specific = match (hero, kind) {
+            // Priority 6 vertical-check heroes (Ringo, Blackfeather, Lance, Inara, Grumpjaw, Reim)
+            (Hero::Ringo, BuffKind::AttackSpeed) => Some(BuffDefinition::RingoTwirlingSilver),
+            (Hero::Blackfeather, BuffKind::Speed) => Some(BuffDefinition::BlackfeatherSpeedBoost),
+            (Hero::Blackfeather, BuffKind::Barrier) => {
+                Some(BuffDefinition::BlackfeatherSlashBarrier)
+            }
+            (Hero::Blackfeather, BuffKind::CleanseImmune) => {
+                Some(BuffDefinition::BlackfeatherUltBonusDefense)
+            }
+            (Hero::Lance, BuffKind::DamageReduction) => Some(BuffDefinition::LanceGuard),
+            (Hero::Lance, BuffKind::EmpowerAttacks) => {
+                Some(BuffDefinition::LanceEmpoweredAutoattackAvailable)
+            }
+            (Hero::Inara, BuffKind::Speed) => Some(BuffDefinition::InaraCSpeedBoost),
+            (Hero::Grumpjaw, BuffKind::AttackSpeed) => Some(BuffDefinition::GrumpjawBFrenzy),
+            (Hero::Grumpjaw, BuffKind::DamageReduction) => Some(BuffDefinition::GrumpjawPerkArmor),
+            (Hero::Reim, BuffKind::FortifiedHealth) => Some(BuffDefinition::ReimPerkFrost),
+            // Remaining playable & prototype heroes with verified KindredBuffs IDs
+            (Hero::Adagio, BuffKind::HealOverTime) => Some(BuffDefinition::AdagioArcaneFireHeal),
+            (Hero::Adagio, BuffKind::EmpowerAttacks) => Some(BuffDefinition::AdagioAgentOfWrath),
+            (Hero::Adagio, BuffKind::FortifiedHealth) => {
+                Some(BuffDefinition::AdagioVerseOfJudgementFortifiedHealth)
+            }
+            (Hero::Alpha, BuffKind::Barrier) => Some(BuffDefinition::AlphaSelfDestruct),
+            (Hero::Alpha, BuffKind::Speed) => Some(BuffDefinition::AlphaSelfDestructSelfSpeedBoost),
+            (Hero::Anka, BuffKind::Speed) => Some(BuffDefinition::AnkaABlinkedSpeedBoost),
+            (Hero::Anka, BuffKind::Untargetable) => Some(BuffDefinition::AnkaCIAmDashing),
+            (Hero::Ardan, BuffKind::Barrier) => Some(BuffDefinition::ArdanBarrier),
+            (Hero::Ardan, BuffKind::Speed) => Some(BuffDefinition::ArdanSpeedBoost),
+            (Hero::Baptiste, BuffKind::Stasis) => Some(BuffDefinition::BaptisteBTetherTarget),
+            (Hero::Catherine, BuffKind::Speed) => {
+                Some(BuffDefinition::CatherineMercilessPursuitSpeed)
+            }
+            (Hero::Catherine, BuffKind::Barrier) => Some(BuffDefinition::CatherineStormguard),
+            (Hero::Fortress, BuffKind::Speed) => Some(BuffDefinition::FortressRally),
+            (Hero::Fortress, BuffKind::FortifiedHealth) => Some(BuffDefinition::FortressCSteroid),
+            (Hero::Grace, BuffKind::DamageReduction) => Some(BuffDefinition::GraceAGuardOmni),
+            (Hero::Grace, BuffKind::HealOverTime) => Some(BuffDefinition::GraceCTargetWarmup),
+            (Hero::Hero009, BuffKind::Barrier) => Some(BuffDefinition::KrulDeadMansRushBarrier),
+            (Hero::Hero057, BuffKind::Barrier) => Some(BuffDefinition::Hero057PerkBarrier),
+            (Hero::Hero057, BuffKind::DamageReduction) => Some(BuffDefinition::Hero057CSteroid),
+            (Hero::Idris, BuffKind::Barrier) => Some(BuffDefinition::IdrisABarrier),
+            (Hero::Idris, BuffKind::EmpowerAttacks) => {
+                Some(BuffDefinition::IdrisAEmpoweredAttackAvailable)
+            }
+            (Hero::Ishtar, BuffKind::EmpowerAttacks | BuffKind::AttackSpeed) => {
+                Some(BuffDefinition::IshtarPassiveBAttackSpeed)
+            }
+            (Hero::Karas, BuffKind::Speed) => Some(BuffDefinition::KarasWindBlur),
+            (Hero::Kensei, BuffKind::Barrier) => {
+                Some(BuffDefinition::KenseiPassiveBehaviorsBarrier)
+            }
+            (Hero::Kensei, BuffKind::FortifiedHealth) => {
+                Some(BuffDefinition::KenseiBFortifiedHealth)
+            }
+            (Hero::Koshka, BuffKind::Speed) => Some(BuffDefinition::KoshkaHeroicPerkBloodRush),
+            (Hero::Koshka, BuffKind::Barrier) => Some(BuffDefinition::KoshkaBBarrier),
+            (Hero::Koshka, BuffKind::EmpowerAttacks) => {
+                Some(BuffDefinition::KoshkaTwirlEmpoweredAttacks)
+            }
+            (Hero::Lorelai, BuffKind::Barrier) => Some(BuffDefinition::LorelaiWaterShield),
+            (Hero::Lyra, BuffKind::HealOverTime) => Some(BuffDefinition::LyraSpiritFlame),
+            (Hero::Lyra, BuffKind::Speed) => Some(BuffDefinition::LyraSpiritFlameSpeedBoost),
+            (Hero::Malene, BuffKind::Barrier) => Some(BuffDefinition::MaleneB1MirrorsBlessing),
+            (Hero::Malene, BuffKind::Untargetable) => Some(BuffDefinition::MaleneB2ShadowWalk),
+            (Hero::Malene, BuffKind::FormSwap) => Some(BuffDefinition::MaleneDarkForm),
+            (Hero::Ozo, BuffKind::FortifiedHealth) => {
+                Some(BuffDefinition::OzoAcrobounceFortifiedHealth)
+            }
+            (Hero::Petal, BuffKind::StatBoost) => Some(BuffDefinition::PetalBAmp),
+            (Hero::Reza, BuffKind::EmpowerAttacks) => Some(BuffDefinition::RezaBEmpoweredAttack),
+            (Hero::Reza, BuffKind::FortifiedHealth) => Some(BuffDefinition::RezaCNetherform),
+            (Hero::Rona, BuffKind::FortifiedHealth) => {
+                Some(BuffDefinition::RonaRupturedGroundFortifiedHealth)
+            }
+            (Hero::Samuel, BuffKind::HealOverTime) => {
+                Some(BuffDefinition::SamuelBStandingInDarkField)
+            }
+            (Hero::Saw, BuffKind::Speed) => Some(BuffDefinition::SawRoadieRun),
+            (Hero::Saw, BuffKind::EmpowerAttacks) => Some(BuffDefinition::SawStrafe),
+            (Hero::Saw, BuffKind::AttackSpeed) => Some(BuffDefinition::SawHeroicPerkSpinUp),
+            (Hero::Skaarf, BuffKind::Barrier | BuffKind::FortifiedHealth) => {
+                Some(BuffDefinition::SkaarfUltFortifiedHealth)
+            }
+            (Hero::Tony, BuffKind::AttackSpeed | BuffKind::EmpowerAttacks) => {
+                Some(BuffDefinition::TonyAChargedAttack1)
+            }
+            (Hero::Tony, BuffKind::DamageReduction) => Some(BuffDefinition::TonyBDamageReduction),
+            (Hero::Varya, BuffKind::Barrier) => Some(BuffDefinition::VaryaBBarrier),
+            (Hero::Viola, BuffKind::Barrier) => Some(BuffDefinition::ViolaAShield),
+            (Hero::Viola, BuffKind::CleanseImmune) => Some(BuffDefinition::ViolaCleanseSpd),
+            (Hero::Yates, BuffKind::FortifiedHealth) => Some(BuffDefinition::YatesCUntouchable),
+            _ => None,
+        };
+        if let Some(def) = hero_specific {
+            return def;
+        }
     }
+    match kind {
+        BuffKind::Speed => BuffDefinition::FlatSpeedBoost,
+        BuffKind::AttackSpeed => BuffDefinition::TalentBonusAttackSpeed,
+        BuffKind::Barrier => BuffDefinition::ItemProtectorContractBarrier,
+        BuffKind::FortifiedHealth => BuffDefinition::ItemSlumberingHuskFortifiedHealth,
+        BuffKind::Stealth => BuffDefinition::Stealth,
+        BuffKind::Untargetable => BuffDefinition::Untargetable,
+        BuffKind::EmpowerAttacks => BuffDefinition::ItemAftershockAttackBuff,
+        BuffKind::HealOverTime => BuffDefinition::BlitzRegeneration,
+        BuffKind::Stasis => BuffDefinition::Stasis,
+        BuffKind::DamageReduction => BuffDefinition::TalentBonusDefense,
+        BuffKind::StatBoost => BuffDefinition::TalentBonusDamageAttackSpeed,
+        BuffKind::CleanseImmune => BuffDefinition::Cleanse,
+        BuffKind::FormSwap => BuffDefinition::MaleneDarkForm,
+    }
+}
+
+/// Upgrades a generic simulation [`SimBuffKind`] into the hero's exact verified `*KindredBuffs*`
+/// wire definition when available.
+fn resolve_sim_buff_for_actor(
+    world: &World,
+    target_id: u32,
+    source_id: u32,
+    kind: SimBuffKind,
+) -> Option<BuffDefinition> {
+    if kind == SimBuffKind::Stealth {
+        return Some(
+            world
+                .entities
+                .iter()
+                .position(|e| e.id == target_id)
+                .and_then(|idx| world.active_stealth(idx))
+                .map_or(BuffDefinition::Stealth, |stealth| {
+                    match stealth.source.kind {
+                        StealthKind::TakaSmokeBomb => BuffDefinition::TakaSmokeBombInvisibility,
+                        StealthKind::KestrelCamouflage => BuffDefinition::KestrelStealth,
+                        StealthKind::FlickerBrush => BuffDefinition::FlickerBrushStealth,
+                        StealthKind::FlickerUltimate => BuffDefinition::FlickerCStealth,
+                    }
+                }),
+        );
+    }
+    let source_type_id = world
+        .entities
+        .iter_views()
+        .find(|e| e.id == source_id)
+        .or_else(|| world.entities.iter_views().find(|e| e.id == target_id))
+        .map(|e| e.type_id);
+    if let Some(type_id) = source_type_id {
+        let hero = EntityTemplate::from_raw(type_id);
+        let mapped_kind = match kind {
+            SimBuffKind::AttackSpeedBoost => Some(BuffKind::AttackSpeed),
+            SimBuffKind::MoveSpeedBoost => Some(BuffKind::Speed),
+            SimBuffKind::Barrier => Some(BuffKind::Barrier),
+            SimBuffKind::FortifiedHealth => Some(BuffKind::FortifiedHealth),
+            SimBuffKind::DamageReduction => Some(BuffKind::DamageReduction),
+            SimBuffKind::EmpowerAttacks => Some(BuffKind::EmpowerAttacks),
+            SimBuffKind::StatBoost => Some(BuffKind::StatBoost),
+            SimBuffKind::HealOverTime => Some(BuffKind::HealOverTime),
+            SimBuffKind::Unstoppable | SimBuffKind::Cleanse => Some(BuffKind::CleanseImmune),
+            SimBuffKind::Untargetable => Some(BuffKind::Untargetable),
+            SimBuffKind::Stasis => Some(BuffKind::Stasis),
+            _ => None,
+        };
+        if let Some(bk) = mapped_kind {
+            // Ringo B (`Twirling Silver`, 381) carries both attack-speed and move-speed visuals;
+            // do not emit a redundant second `FlatSpeedBoost (21)` alongside it.
+            if hero == Some(EntityTemplate::Ringo) && kind == SimBuffKind::MoveSpeedBoost {
+                return None;
+            }
+            return Some(buff_kind_definition(type_id, bk));
+        }
+        // Hero-specific CC visuals (Root / Slow) from the verified KindredBuffs table.
+        if let Some(hero) = hero {
+            match (hero, kind) {
+                (EntityTemplate::Ringo, SimBuffKind::Slow) => {
+                    return Some(BuffDefinition::RingoAchillesShotSlow);
+                }
+                (EntityTemplate::Baron, SimBuffKind::Slow) => {
+                    return Some(BuffDefinition::BaronASlow);
+                }
+                (EntityTemplate::Phinn, SimBuffKind::Slow) => {
+                    return Some(BuffDefinition::PhinnGroundSlamSlow);
+                }
+                (EntityTemplate::Reim, SimBuffKind::Root) => {
+                    return Some(BuffDefinition::ReimImmobilize);
+                }
+                (EntityTemplate::Reim, SimBuffKind::Slow) => {
+                    return Some(BuffDefinition::ReimFrostSlow);
+                }
+                (EntityTemplate::Lance, SimBuffKind::Root) => {
+                    return Some(BuffDefinition::LanceImmobilize);
+                }
+                (EntityTemplate::Inara, SimBuffKind::Slow) => {
+                    return Some(BuffDefinition::InaraASlow);
+                }
+                (EntityTemplate::Grumpjaw, SimBuffKind::Slow) => {
+                    return Some(BuffDefinition::GrumpjawABiteSlow);
+                }
+                _ => {}
+            }
+        }
+    }
+    sim_buff_to_wire(kind)
 }
 
 fn is_vertical_slice_hero(type_id: u16) -> bool {
@@ -709,7 +911,7 @@ fn emit_legacy_cast_buffs(
         return;
     }
     for &b in buffs {
-        let def = buff_kind_definition(b.kind);
+        let def = buff_kind_definition(caster_type_id, b.kind);
         let dur_ticks = seconds_to_ticks(b.duration);
         let mut recipients: Vec<(u32, u32)> = Vec::new();
         match b.target {
@@ -742,26 +944,39 @@ fn emit_legacy_cast_buffs(
             }
         }
         for (recv_id, recv_wire) in recipients {
-            let instance = def.and_then(|def| {
+            // Skip duplicate `0x043E` when authoritative `CombatEvent::BuffApplied` already
+            // replicated this buff definition on `recv_id`.
+            let already_authoritative = state
+                .sim_buffs
+                .values()
+                .any(|active| active.target_wire == recv_wire && active.definition == def);
+            let instance = if already_authoritative {
+                None
+            } else {
                 let instance = state.alloc_buff();
-                let applied =
-                    packets::apply_buff(recv_wire, caster_wire, instance, def, b.duration)?;
-                batch.push(applied);
-                Some(instance)
+                packets::apply_buff(recv_wire, caster_wire, instance, def, b.duration).map(
+                    |applied| {
+                        batch.push(applied);
+                        instance
+                    },
+                )
+            };
+            // `StatBlock[18]` (move speed across all layers) is exclusively synchronized by
+            // Track 2 `ClientActorMirror::reconcile_move_speed`; never emit duplicate `0x041C[18]`
+            // add/undo deltas from `hero_wire`.
+            let stat_undo = b.stat.and_then(|(stat, delta)| {
+                let native_stat = profiles::to_native_stat(stat);
+                if native_stat.wire_index() == NativeItemStat::MoveSpeedFlat.wire_index() {
+                    return None;
+                }
+                batch.push(packets::attribute_delta(
+                    recv_wire,
+                    caster_wire,
+                    native_stat,
+                    delta,
+                ));
+                Some((recv_wire, native_stat, -delta))
             });
-            let stat_undo =
-                b.stat
-                    .filter(|_| def.is_none() || instance.is_some())
-                    .map(|(stat, delta)| {
-                        let native_stat = profiles::to_native_stat(stat);
-                        batch.push(packets::attribute_delta(
-                            recv_wire,
-                            caster_wire,
-                            native_stat,
-                            delta,
-                        ));
-                        (recv_wire, native_stat, -delta)
-                    });
             if instance.is_some() || stat_undo.is_some() {
                 state.legacy_buffs.push(ActiveLegacyBuff {
                     target_id: recv_id,
@@ -1010,7 +1225,7 @@ fn collect_cast_release_followup(
                 .map(|p| p.reply.clone())
         });
         if let Some(reply) = pending_reply
-            .or_else(|| catalog::default_cast_message(caster_wire, actor.type_id, slot, target))
+            .or_else(|| catalog::default_cast_message(world, source, actor.type_id, slot, target))
         {
             batch.push(reply);
         }
@@ -1165,7 +1380,7 @@ fn collect_cast_release_followup(
     }
 
     // 3. Genuine ring-arena zones only (`0x0421`/`0x0422`, e.g. Ardan C / Lyra B).
-    if let Some(zone) = zone_spec {
+    if let Some(zone) = zone_spec.filter(|z| z.kind == ZoneKind::RingArena) {
         let zone_pos = if zone.self_anchored {
             actor.position()
         } else {
@@ -1181,21 +1396,38 @@ fn collect_cast_release_followup(
             tick,
             zone,
         );
-    } else if slot_spec.ability_id == "Ability__Silvernail__A" {
-        // Explicit whitelist: Silvernail stake marker PFX.
-        let stake_pfx = resolve_pfx_hash(
-            actor.type_id,
-            slot,
-            PfxRole::Trap,
-            PfxArchetype::TrapTrigger,
-        );
-        batch.push(packets::play_pfx(
-            stake_pfx,
-            caster_wire,
-            aim_pos,
-            packets::GROUND_Y,
-            heading_from_dir(dir),
-        ));
+    }
+
+    // 3b. Explicit `0x0419` server-emitted PFX whitelist (verified against `libGameKindred.so`).
+    match slot_spec.ability_id {
+        "Ability__Silvernail__A" => {
+            let stake_pfx = resolve_pfx_hash(
+                actor.type_id,
+                slot,
+                PfxRole::Trap,
+                PfxArchetype::TrapTrigger,
+            );
+            batch.push(packets::play_pfx(
+                stake_pfx,
+                caster_wire,
+                aim_pos,
+                packets::GROUND_Y,
+                heading_from_dir(dir),
+            ));
+        }
+        "Ability__Reim__B" => {
+            // Official server-emitted Reim B Chill Winds AoE ring PFX (`Effect_Reim_B_AOE_Range`).
+            let chill_pfx =
+                resolve_pfx_hash(actor.type_id, slot, PfxRole::Zone, PfxArchetype::GroundZone);
+            batch.push(packets::play_pfx(
+                chill_pfx,
+                caster_wire,
+                actor.position(),
+                packets::GROUND_Y,
+                heading_from_dir(dir),
+            ));
+        }
+        _ => {}
     }
 
     // 4. Legacy non-6-hero buffs (6 vertical-slice heroes use authoritative `CombatEvent::BuffApplied`).
@@ -1610,7 +1842,6 @@ pub(crate) fn collect_tick_frames(
                 ..
             }) => {
                 if let Some(actor) = world.entities.iter_views().find(|e| e.id == source) {
-                    let actor_wire = u32::from(wire_id(source));
                     let msg = if selector_override.is_none() {
                         seats
                             .iter()
@@ -1625,7 +1856,8 @@ pub(crate) fn collect_tick_frames(
                             })
                             .or_else(|| {
                                 catalog::cast_message_with_selector(
-                                    actor_wire,
+                                    world,
+                                    source,
                                     actor.type_id,
                                     slot,
                                     None,
@@ -1634,7 +1866,8 @@ pub(crate) fn collect_tick_frames(
                             })
                     } else {
                         catalog::cast_message_with_selector(
-                            actor_wire,
+                            world,
+                            source,
                             actor.type_id,
                             slot,
                             selector_override,
@@ -1817,27 +2050,25 @@ pub(crate) fn collect_tick_frames(
             // `CombatEvent::ForcedMove` is encoded exclusively by Track 2 `phase2_movement`
             // (which also suppresses same-tick `0x042E`) to prevent duplicate `0x0403`/`0x0409`/`0x0402`.
             Event::Combat(CombatEvent::BuffApplied { buff }) => {
-                let def = if buff.kind == SimBuffKind::Stealth {
-                    world
+                // Recall channel buffs (`def=25` + `def=26`) are emitted atomically alongside
+                // `0x0415(withdraw_selector)` and `0x03FB` by Track 2 on `LifecycleEvent::RecallStarted`.
+                if buff.kind == SimBuffKind::RecallChannel {
+                    continue;
+                }
+                // Gwen B (`Skedaddle`) already publishes its native `(806, 813)` buff pair via
+                // `legacy::skedaddle`; skip the generic `Unstoppable`/`Cleanse` (`def=56`) duplicate.
+                if matches!(buff.kind, SimBuffKind::Unstoppable | SimBuffKind::Cleanse)
+                    && world
                         .entities
-                        .iter()
-                        .position(|e| e.id == buff.target)
-                        .and_then(|idx| world.active_stealth(idx))
-                        .map_or(BuffDefinition::Stealth, |stealth| {
-                            match stealth.source.kind {
-                                StealthKind::TakaSmokeBomb => {
-                                    BuffDefinition::TakaSmokeBombInvisibility
-                                }
-                                StealthKind::KestrelCamouflage => BuffDefinition::KestrelStealth,
-                                StealthKind::FlickerBrush => BuffDefinition::FlickerBrushStealth,
-                                StealthKind::FlickerUltimate => BuffDefinition::FlickerCStealth,
-                            }
-                        })
-                } else {
-                    let Some(def) = sim_buff_to_wire(buff.kind) else {
-                        continue;
-                    };
-                    def
+                        .iter_views()
+                        .any(|e| e.id == buff.target && e.type_id == EntityTemplate::Gwen.as_raw())
+                {
+                    continue;
+                }
+                let Some(def) =
+                    resolve_sim_buff_for_actor(world, buff.target, buff.source, buff.kind)
+                else {
+                    continue;
                 };
                 let target_wire = u32::from(wire_id(buff.target));
                 let source_wire = u32::from(wire_id(buff.source));

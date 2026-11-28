@@ -491,8 +491,9 @@ async fn all_61_heroes_channel_1_learn_round_trip_covers_every_cff0_slot() {
                 }),
             );
             let msgs = drain_deliveries(&mut rx1);
-            let expected = default_cast_message(1500, profile.type_id, slot, target)
-                .expect("default cast packet");
+            let expected =
+                default_cast_message(&room.world, hero_id, profile.type_id, slot, target)
+                    .expect("default cast packet");
             assert!(
                 msgs.contains(&expected),
                 "witness cast failed for {} {:?}",
@@ -752,4 +753,104 @@ async fn baron_out_of_range_0412_clamps_and_0411_0413_quick_cast_emit_valid_repl
             "0x0413 packet must emit 0x0416"
         );
     }
+}
+
+#[test]
+fn withdraw_selector_matches_binary_default_minus_four_and_decodes_c2s_recall() {
+    for hero in all_heroes() {
+        let template = halcyon_data::EntityTemplate::from_raw(hero.type_id)
+            .expect("every catalog hero has a valid EntityTemplate");
+        let expected = halcyon_data::hero_basic_attack_profile(template)
+            .expect("every catalog hero has a basic attack profile")
+            .default_selector
+            - 4;
+        assert_eq!(
+            withdraw_selector(hero.type_id),
+            Some(expected),
+            "withdraw_selector mismatch for {}",
+            hero.hero_id
+        );
+        assert!(known_release_selector(Opcode::PlayTargetAbility, expected));
+    }
+    // Spot-check against official OFF_PREV_1125 captures (`#71`/`#75`).
+    assert_eq!(withdraw_selector(267), Some(3)); // Kestrel
+    assert_eq!(withdraw_selector(257), Some(3)); // Ardan
+    assert_eq!(withdraw_selector(242), Some(5)); // Catherine
+    assert_eq!(withdraw_selector(413), Some(9)); // Varya
+
+    let recall_msg = halcyon_protocol::RequestTargetAbilityBody {
+        target: u32::MAX,
+        selector: 3,
+    }
+    .encode_padded();
+    assert!(is_withdraw_request(267, 1500, &recall_msg));
+    assert!(!is_withdraw_request(242, 1500, &recall_msg));
+
+    let self_recall = halcyon_protocol::RequestTargetAbilityBody {
+        target: 1500,
+        selector: 5,
+    }
+    .encode_padded();
+    assert!(is_withdraw_request(242, 1500, &self_recall));
+    let enemy_target = halcyon_protocol::RequestTargetAbilityBody {
+        target: 1501,
+        selector: 5,
+    }
+    .encode_padded();
+    assert!(!is_withdraw_request(242, 1500, &enemy_target));
+}
+
+#[test]
+fn bot_cast_message_enforces_catalog_input_kind_opcodes() {
+    let mut world = halcyon_sim::World::new(6, 2);
+    let caster_id = world.entities[0].id;
+    let enemy_id = world.entities[3].id;
+    world.entities.set_position(0, Position { x: 10.0, y: 2.0 });
+    world
+        .entities
+        .set_position(3, Position { x: 15.0, y: -3.0 });
+
+    // Point ability with CastTarget::Entity must emit 0x0416 PlayPointAbility at enemy pos.
+    let lance_a = cast_message_with_selector(
+        &world,
+        caster_id,
+        275, // Lance
+        AbilitySlot::A,
+        None,
+        CastTarget::Entity(enemy_id),
+    )
+    .unwrap();
+    assert!(lance_a.is(Opcode::PlayPointAbility));
+    let (pt, _) = halcyon_protocol::PlayPointAbilityBody::read_with_padding(&lance_a.body)
+        .expect("valid PlayPointAbility");
+    assert_eq!(pt.selector, 0);
+    assert_eq!(pt.coordinates, [15.0, 0.0, -3.0]);
+
+    // SelfOnly ability with CastTarget::Point must emit 0x0415 PlayTargetAbility(u32::MAX).
+    let reim_b = cast_message_with_selector(
+        &world,
+        caster_id,
+        266, // Reim
+        AbilitySlot::B,
+        None,
+        CastTarget::Point(Position { x: 15.0, y: -3.0 }),
+    )
+    .unwrap();
+    assert!(reim_b.is(Opcode::PlayTargetAbility));
+    let (tgt, _) = halcyon_protocol::PlayTargetAbilityBody::read_with_padding(&reim_b.body)
+        .expect("valid PlayTargetAbility");
+    assert_eq!(tgt.selector, 1);
+    assert_eq!(tgt.target, u32::MAX);
+
+    // Blackfeather B (Point) with Entity target must emit 0x0416 PlayPointAbility.
+    let bf_b = cast_message_with_selector(
+        &world,
+        caster_id,
+        280, // Blackfeather
+        AbilitySlot::B,
+        None,
+        CastTarget::Entity(enemy_id),
+    )
+    .unwrap();
+    assert!(bf_b.is(Opcode::PlayPointAbility));
 }

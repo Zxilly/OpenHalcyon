@@ -180,7 +180,6 @@ impl Room {
         if !surrender_tail && self.tracks_absences() && self.world.winner.is_none() {
             self.advance_absences();
         }
-        aral::death::flush(self, self.world.tick);
         aral::death::schedule(self, &events);
         aral::death::publish_approaches(self, &events);
         self.publish_aral_items(&events);
@@ -204,6 +203,7 @@ impl Room {
             &attack_parities,
             &attack_reveals,
         );
+        aral::death::collect_flush_into_frames(self, self.world.tick, &mut seat_frames);
         npc_projectile::collect_into_frames(self, &events, &attack_parities, &mut seat_frames);
         scene::spawn_stage::collect_into_frames(self, &mut seat_frames);
         scene::collect_shops_into_frames(self, &mut seat_frames);
@@ -285,12 +285,31 @@ impl Room {
         use crate::replication::messages::wire_id;
         use halcyon_sim::ProgressionEvent;
 
+        // Spawn-stage buffs (`def=254` / `def=253`) are emitted with stable instances by
+        // `scene::spawn_stage::collect_into_frames`; filter duplicate `BuffApplied`
+        // for those two kinds before calling `collect_tick_frames` so `t=15s` emits `def=254` once.
+        let filtered_events: Vec<Event> = events
+            .iter()
+            .filter(|ev| {
+                !matches!(
+                    ev,
+                    Event::Combat(CombatEvent::BuffApplied { buff })
+                        if matches!(
+                            buff.kind,
+                            halcyon_sim::SimBuffKind::SpawnStageMatchStartSpeedBoost
+                                | halcyon_sim::SimBuffKind::SpawnStageRechargeAndSpeed
+                                | halcyon_sim::SimBuffKind::RecallChannel
+                        )
+                )
+            })
+            .cloned()
+            .collect();
         let ability_frames = abilities::collect_tick_frames(
             &self.world,
             &mut self.ability_wire,
             &self.seats,
             &self.scene_views,
-            events,
+            &filtered_events,
         );
         // Clear any pending human `catalog_cast` consumed by `collect_tick_frames`.
         for event in events {
@@ -534,7 +553,7 @@ impl Room {
                 }
             }
             TargetedDelivery::Observers { .. } => {}
-            TargetedDelivery::VisibleTo { source, target } => {
+            TargetedDelivery::VisibleTo { source, .. } => {
                 let needs_zone_gate = batch.iter().any(|m| {
                     matches!(
                         m.known_opcode(),
@@ -589,8 +608,7 @@ impl Room {
                         continue;
                     }
                     let visible = &self.visible[usize::from(actor.team)];
-                    if !visible.contains(&source) || !target.is_none_or(|id| visible.contains(&id))
-                    {
+                    if !visible.contains(&source) {
                         if !teardowns.is_empty() {
                             frame.phase5_cleanup_clock.extend(teardowns.iter().cloned());
                         }
@@ -607,6 +625,7 @@ impl Room {
 
     /// Publishes only the legacy hero-ability events not yet subsumed by `collect_tick_frames`
     /// (`Skedaddle`, `Reboot*`, `ChillWindsRoot`, Silvernail tripwires).
+    /// Note: Reim B's `0x0419 Effect_Reim_B_AOE_Range` is emitted in Phase 3 by `hero_wire`.
     fn publish_legacy_hero_ability_fallbacks(&mut self, events: &[Event]) {
         use halcyon_sim::HeroAbilityEvent;
         let legacy_subset: Vec<Event> = events

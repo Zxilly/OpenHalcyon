@@ -21,9 +21,11 @@ use super::{
     messages::{self, wire_id},
 };
 use halcyon_protocol::{
-    ActorRespawnBody, AttributeChange, BuffApplication, BuffPrefix, BuffStack, ConsumeItemBody,
-    DeathBody, EntitySpawnBody, Fields, ForcedMove, ForcedMoveMode, HeroSpawnBody, ItemGrantBody,
-    Message, Opcode, PositionBody, StopActorBody, TeleportToBody,
+    ActorDeadBody, ActorResource, ActorRespawnBody, AttributeChange, BuffApplication, BuffChange,
+    BuffMutation, BuffPrefix, BuffStack, ConsumeItemBody, DeathBody, EntitySpawnBody, Fields,
+    ForcedMove, ForcedMoveMode, HeroDeathState, HeroSpawnBody, ImpactBody, ItemGrantBody, Message,
+    MoveToBody, Opcode, PositionBody, ResourceChange, ServerMoveBody, StopActorBody,
+    TeleportToBody,
 };
 use halcyon_sim::{
     ActiveSimBuff, ActorShieldState, ForcedMoveKind, Kind, MoveSpeedSnapshot, Position,
@@ -38,15 +40,113 @@ pub(crate) const MOVE_SPEED_FLAT_LAYER: u8 = 1;
 /// Percentage move-speed modifier layer (`stat[18]` layer 2).
 pub(crate) const MOVE_SPEED_PCT_LAYER: u8 = 2;
 /// Minimum change in flat move speed (`u/s`) to trigger a live `0x041C` sync.
-const LIVE_SPEED_FLAT_EPSILON: f32 = 0.04;
+/// Tuned to emit on real tier transitions (boots/travel/buffs/zero-resets) rather than micro-decay.
+const LIVE_SPEED_FLAT_EPSILON: f32 = 0.15;
 /// Minimum change in percentage move speed to trigger a live `0x041C` sync.
-const LIVE_SPEED_PCT_EPSILON: f32 = 0.005;
+const LIVE_SPEED_PCT_EPSILON: f32 = 0.02;
 /// Strict epsilon used on Enter-AoI reconciliation or zero-reset.
 const EXACT_SPEED_EPSILON: f32 = 1e-3;
 /// Minimum dead-reckoning drift (`u`) before sending a protective `0x042E` correction.
 pub(crate) const PROTECTIVE_CORRECTION_MIN_DIST: f32 = 0.6;
 /// Maximum drift (`u`) handled by `0x042E` smoothing; larger desyncs snap via `0x0409(0)`.
 pub(crate) const PROTECTIVE_CORRECTION_MAX_DIST: f32 = 5.0;
+
+/// Official Recall (`Withdraw`) primary channel buff definition (`0x0019`).
+const RECALL_BUFF_PRIMARY_DEF: u16 = 25;
+/// Official Recall (`Withdraw`) secondary channel buff definition (`0x001A`).
+const RECALL_BUFF_SECONDARY_DEF: u16 = 26;
+/// Base instance namespace for per-hero Recall channel buffs (disjoint from `spawn_stage` `0x30_xxxx`).
+const RECALL_BUFF_INSTANCE_BASE: u32 = 0x31_0000;
+
+/// Stable per-hero `(def=25, def=26)` Recall channel buff instance IDs.
+pub(crate) const fn recall_buff_instances(actor_id: u32) -> [u32; 2] {
+    [
+        RECALL_BUFF_INSTANCE_BASE + actor_id * 2,
+        RECALL_BUFF_INSTANCE_BASE + actor_id * 2 + 1,
+    ]
+}
+
+/// Resolves the hero's `Ability__Withdraw` selector index in its `AbilitySet`
+/// (`default_basic_selector - 4`, verified across official captures: Kestrel=3, Catherine=3, Krul=5, Reza=9).
+pub(crate) fn withdraw_selector(type_id: u16) -> Option<u8> {
+    halcyon_data::hero_basic_attack_profile_by_raw(type_id)
+        .and_then(|profile| profile.default_selector.checked_sub(4))
+}
+
+/// Encodes official Recall start cast + dual channel buffs (`0x0415` + `0x043E` def 25 & 26).
+pub(crate) fn encode_recall_started_cast_and_buffs(
+    actor_id: u32,
+    type_id: u16,
+    duration_ticks: u64,
+    out: &mut Batch,
+) {
+    let wire = wire_id(actor_id);
+    if wire == u16::MAX {
+        return;
+    }
+    let wire_actor = u32::from(wire);
+    if let Some(selector) = withdraw_selector(type_id) {
+        out.push(Message::ability_target_used(wire_actor, u32::MAX, selector));
+    }
+    let duration_seconds = (duration_ticks as f32 / TICK_HZ as f32).max(0.5);
+    let [inst_primary, inst_secondary] = recall_buff_instances(actor_id);
+    for (instance, definition) in [
+        (inst_primary, RECALL_BUFF_PRIMARY_DEF),
+        (inst_secondary, RECALL_BUFF_SECONDARY_DEF),
+    ] {
+        let mut prefix = BuffPrefix::timed_self(
+            wire_actor,
+            instance,
+            halcyon_protocol::BuffDefinition::Withdraw,
+            duration_seconds,
+        );
+        prefix.definition = definition;
+        if let Ok(msg) = (BuffApplication {
+            prefix,
+            extras: None,
+            suffix: &[],
+        })
+        .to_message()
+        {
+            out.push(msg);
+        }
+    }
+}
+
+/// Encodes official Recall interruption cancellations (`0x0445` for both channel buff instances).
+pub(crate) fn encode_recall_cancel_buffs(actor_id: u32, out: &mut Batch) {
+    let wire = wire_id(actor_id);
+    if wire == u16::MAX {
+        return;
+    }
+    let wire_actor = u32::from(wire);
+    for instance in recall_buff_instances(actor_id) {
+        if let Ok(msg) = (BuffMutation {
+            target: wire_actor,
+            instance,
+            change: BuffChange::Cancel,
+            padding: &[],
+        })
+        .to_message()
+        {
+            out.push(msg);
+        }
+    }
+}
+
+/// Encodes official Recall completion (`0x0419 Effect_Withdraw_Finish` + `0x0409 TeleportTo`).
+pub(crate) fn encode_recall_complete(actor_id: u32, destination: Position, out: &mut Batch) {
+    let wire = wire_id(actor_id);
+    if wire == u16::MAX {
+        return;
+    }
+    let wire_actor = u32::from(wire);
+    let pos = [destination.x, 0.0, destination.y];
+    out.push(
+        crate::abilities::hero_wire::packets::play_withdraw_finish_pfx(wire_actor, destination),
+    );
+    out.push(Message::actor_relocation(wire_actor, pos, 1));
+}
 
 /// Permanent buff duration encoding (`-1.0` in IEEE-754 binary16).
 const PERMANENT_BUFF_DURATION_BITS: u16 = 0xBC00;
@@ -216,6 +316,8 @@ pub(crate) struct MirroredMove {
 pub(crate) struct MirroredActor {
     pub(crate) slot: u8,
     pub(crate) visible: bool,
+    pub(crate) dead: bool,
+    pub(crate) last_known_hp: f32,
     pub(crate) last_known_pos: Position,
     pub(crate) predicted_pos: Position,
     pub(crate) predicted_tick: u64,
@@ -322,6 +424,8 @@ impl ClientActorMirror {
                     spawn.move_speed,
                     spawn.move_speed_bonus,
                     spawn.move_speed_pct,
+                    spawn.death_state != HeroDeathState::Alive || spawn.hp <= 0.0,
+                    spawn.hp,
                     tick,
                     visible,
                 );
@@ -350,6 +454,8 @@ impl ClientActorMirror {
                     spawn.move_speed(),
                     spawn.move_speed_bonus(),
                     spawn.move_speed_pct(),
+                    false,
+                    spawn.hp,
                     tick,
                     visible,
                 );
@@ -367,6 +473,8 @@ impl ClientActorMirror {
         move_speed_base: f32,
         move_speed_flat: f32,
         move_speed_pct: f32,
+        dead: bool,
+        last_known_hp: f32,
         tick: u64,
         visible: bool,
     ) {
@@ -380,6 +488,8 @@ impl ClientActorMirror {
             MirroredActor {
                 slot,
                 visible,
+                dead,
+                last_known_hp,
                 last_known_pos: pos,
                 predicted_pos: pos,
                 predicted_tick: tick,
@@ -530,6 +640,52 @@ impl ClientActorMirror {
                     actor.stopped_sent = false;
                 }
             }
+            Some(Opcode::MoveTo) => {
+                if let Ok(body) = MoveToBody::read_body(&message.body)
+                    && let Some(&id) = self.slots.get(&body.selector)
+                    && let Some(actor) = self.actors.get_mut(&id)
+                {
+                    let destination = Position {
+                        x: body.x,
+                        y: body.y,
+                    };
+                    actor.advance_prediction(tick);
+                    let speed = actor
+                        .active_move
+                        .filter(|m| m.tick == tick)
+                        .map_or_else(|| actor.effective_speed(), |m| m.speed);
+                    actor.active_move = Some(MirroredMove {
+                        destination,
+                        target: None,
+                        tick,
+                        speed,
+                    });
+                    actor.stopped_sent = false;
+                }
+            }
+            Some(Opcode::MoveToServerAuthoritative) => {
+                if let Ok((body, _)) = ServerMoveBody::read_with_padding(&message.body)
+                    && let Some(&id) = self.slots.get(&body.selector)
+                    && let Some(actor) = self.actors.get_mut(&id)
+                {
+                    let destination = Position {
+                        x: body.values[0],
+                        y: body.values[2],
+                    };
+                    actor.advance_prediction(tick);
+                    let (speed, target) = actor
+                        .active_move
+                        .filter(|m| m.tick == tick)
+                        .map_or((actor.effective_speed(), None), |m| (m.speed, m.target));
+                    actor.active_move = Some(MirroredMove {
+                        destination,
+                        target,
+                        tick,
+                        speed,
+                    });
+                    actor.stopped_sent = false;
+                }
+            }
             Some(Opcode::ActorRespawn) => {
                 if let Ok((body, _)) = ActorRespawnBody::read_with_padding(&message.body)
                     && let Some(id) = body.actor.checked_sub(1499)
@@ -539,6 +695,8 @@ impl ClientActorMirror {
                         x: body.position[0],
                         y: body.position[2],
                     };
+                    actor.dead = false;
+                    actor.last_known_hp = -1.0;
                     actor.last_known_pos = pos;
                     actor.predicted_pos = pos;
                     actor.predicted_tick = tick;
@@ -552,10 +710,45 @@ impl ClientActorMirror {
                     && let Some(id) = body.victim.checked_sub(1499)
                     && let Some(actor) = self.actors.get_mut(&id)
                 {
+                    actor.dead = true;
+                    actor.last_known_hp = 0.0;
                     actor.active_move = None;
                     actor.stopped_sent = true;
                     actor.active_buffs.clear();
                     actor.shields = ActorShieldState::default();
+                }
+            }
+            Some(Opcode::ActorDead) => {
+                if let Ok((body, _)) = ActorDeadBody::read_with_padding(&message.body)
+                    && let Some(id) = body.actor.checked_sub(1499)
+                    && let Some(actor) = self.actors.get_mut(&id)
+                {
+                    actor.dead = true;
+                    actor.last_known_hp = 0.0;
+                    actor.active_move = None;
+                    actor.stopped_sent = true;
+                }
+            }
+            Some(Opcode::ModifyActorResource) => {
+                if let Some(change) = ResourceChange::read(message)
+                    && change.index == ActorResource::Hp.raw()
+                    && let Some(id) = change.actor.checked_sub(1499)
+                    && let Some(actor) = self.actors.get_mut(&id)
+                {
+                    if change.set_mode != 0 {
+                        actor.last_known_hp = change.value;
+                    } else if actor.last_known_hp >= 0.0 {
+                        actor.last_known_hp = (actor.last_known_hp + change.value).max(0.0);
+                    }
+                }
+            }
+            Some(Opcode::HealthImpact) => {
+                if let Ok(impact) = ImpactBody::read_body(&message.body)
+                    && let Some(id) = impact.target.checked_sub(1499)
+                    && let Some(actor) = self.actors.get_mut(&id)
+                    && actor.last_known_hp >= 0.0
+                {
+                    actor.last_known_hp = (actor.last_known_hp + impact.operand).max(0.0);
                 }
             }
             Some(Opcode::ApplyBuffCompact | Opcode::ApplyBuffExtended) => {
@@ -584,6 +777,22 @@ impl ClientActorMirror {
         }
     }
 
+    /// Observes a combined single-tick flush without double-counting additive `set_mode=0`
+    /// attribute deltas or re-declaring spawn frames already observed during frame assembly.
+    pub(crate) fn observe_flush(&mut self, batch: &[Message], tick: u64) {
+        for message in batch {
+            match message.known_opcode() {
+                Some(Opcode::HeroSpawn | Opcode::EntitySpawn) => continue,
+                Some(Opcode::ModifyActorAttribute)
+                    if AttributeChange::read(message).is_some_and(|a| a.set_mode == 0) =>
+                {
+                    continue;
+                }
+                _ => self.observe_sent(message, tick),
+            }
+        }
+    }
+
     /// Marks an actor as hidden from this seat without forgetting its declaration.
     pub(crate) fn mark_hidden(&mut self, actor_id: u32) {
         if let Some(actor) = self.actors.get_mut(&actor_id) {
@@ -605,8 +814,13 @@ impl ClientActorMirror {
         }
     }
 
-    /// Emits `0x041C(attr=18, set_mode=1)` if the client's mirrored `StatBlock[18]`
-    /// layers diverge from the authoritative world speed.
+    /// Emits `0x041C(attr=18, set_mode=0)` incremental deltas for heroes if the client's
+    /// mirrored `StatBlock[18]` layers diverge from the authoritative world `StatBlock[18]`
+    /// speed. Client-local `ActionSpeedBoost` buffs (`def=254/253/278..282`, applied via
+    /// `MovementComponent::MAX()` in `libGameKindred.so`) are already excluded from
+    /// `target.flat_bonus` so they are never double-counted or spammed during decay.
+    /// Non-hero units (minions/neutrals) retain their spawn/lane speed attributes and are
+    /// never overwritten here.
     pub(crate) fn reconcile_move_speed(
         &mut self,
         world: &World,
@@ -614,6 +828,9 @@ impl ClientActorMirror {
         exact: bool,
         out: &mut Batch,
     ) {
+        if world.entities[index].kind != Kind::Hero {
+            return;
+        }
         let actor_id = world.entities[index].id;
         let wire = wire_id(actor_id);
         if wire == u16::MAX {
@@ -632,11 +849,11 @@ impl ClientActorMirror {
         if mirrored.move_speed_base <= 0.0 {
             return;
         }
-        // Compute what flat_bonus the client needs on layer 1 so that
-        // `(mirrored.move_speed_base + flat) * (1 + pct) == target.effective`.
+        // Compute what `StatBlock[18]` flat_bonus the client needs on layer 1 so that
+        // `(mirrored.move_speed_base + flat) * (1 + pct)` equals `stat18_effective`
+        // WITHOUT injecting client-local `ActionSpeedBoost` (`254/253/278..282`).
         let desired_pct = target.pct_amp;
-        let pct_denom = (1.0 + desired_pct).max(0.05);
-        let desired_flat = (target.effective / pct_denom) - mirrored.move_speed_base;
+        let desired_flat = target.flat_bonus + (target.base - mirrored.move_speed_base);
 
         let flat_eps = if exact || desired_flat.abs() <= EXACT_SPEED_EPSILON {
             EXACT_SPEED_EPSILON
@@ -650,28 +867,30 @@ impl ClientActorMirror {
         };
 
         if (mirrored.move_speed_flat - desired_flat).abs() > flat_eps {
+            let delta_flat = desired_flat - mirrored.move_speed_flat;
             out.push(
                 AttributeChange {
                     actor: u32::from(wire),
                     source: u32::MAX,
-                    value: desired_flat,
+                    value: delta_flat,
                     index: MOVE_SPEED_ATTRIBUTE_INDEX,
                     layer: MOVE_SPEED_FLAT_LAYER,
-                    set_mode: 1,
+                    set_mode: 0,
                 }
                 .message(),
             );
             mirrored.move_speed_flat = desired_flat;
         }
         if (mirrored.move_speed_pct - desired_pct).abs() > pct_eps {
+            let delta_pct = desired_pct - mirrored.move_speed_pct;
             out.push(
                 AttributeChange {
                     actor: u32::from(wire),
                     source: u32::MAX,
-                    value: desired_pct,
+                    value: delta_pct,
                     index: MOVE_SPEED_ATTRIBUTE_INDEX,
                     layer: MOVE_SPEED_PCT_LAYER,
-                    set_mode: 1,
+                    set_mode: 0,
                 }
                 .message(),
             );
@@ -727,6 +946,25 @@ impl ClientActorMirror {
         let pos = actor.position();
         let tick = world.tick;
 
+        // Step 0: If the client still considers this living hero Dead (e.g. missed fog respawn),
+        // force-emit `0x0432 ActorRespawn` before relocation/visibility so `ActionPlayAbility`
+        // does not drop animations on `state == 3`.
+        if actor.kind == Kind::Hero
+            && actor.hp() > 0.0
+            && let Some(mirrored) = self.actors.get_mut(&actor.id)
+            && mirrored.dead
+        {
+            out.push(
+                ActorRespawnBody {
+                    actor: wire_actor,
+                    position: [pos.x, 0.0, pos.y],
+                }
+                .encode_padded(),
+            );
+            mirrored.dead = false;
+            mirrored.last_known_hp = -1.0;
+        }
+
         // Step 1: Zero-glide, zero-VFX instant snap + clear nav_active.
         out.push(Message::actor_relocation(
             wire_actor,
@@ -748,6 +986,19 @@ impl ClientActorMirror {
             mirrored.active_move = None;
             mirrored.stopped_sent = false;
             mirrored.enter_aoi_tick = Some(tick);
+            if actor.hp() > 0.0 && (mirrored.last_known_hp - actor.hp()).abs() > 0.5 {
+                out.push(
+                    ResourceChange {
+                        actor: wire_actor,
+                        value: actor.hp(),
+                        index: ActorResource::Hp.raw(),
+                        set_mode: 1,
+                        flags: [0, 0],
+                    }
+                    .message(),
+                );
+                mirrored.last_known_hp = actor.hp();
+            }
         }
 
         if actor.kind == Kind::Hero {
@@ -881,6 +1132,16 @@ impl ClientActorMirror {
         true
     }
 
+    /// Updates the speed used for dead-reckoning an active move (e.g. while client-local
+    /// `ActionSpeedBoost` `def=254`/`def=253` decays smoothly over time).
+    pub(crate) fn update_active_move_speed(&mut self, actor_id: u32, speed: f32) {
+        if let Some(mirrored) = self.actors.get_mut(&actor_id)
+            && let Some(active) = mirrored.active_move.as_mut()
+        {
+            active.speed = speed.max(0.0);
+        }
+    }
+
     /// Records a newly issued `0x03F8` / `0x03F9` movement intent on this actor.
     pub(crate) fn record_move_issued(
         &mut self,
@@ -998,5 +1259,172 @@ mod tests {
         mirror.record_move_issued(1, pos, None, 3.5, 1);
         assert!(mirror.should_emit_stop(1, pos, 2));
         assert!(!mirror.should_emit_stop(1, pos, 2));
+    }
+
+    #[test]
+    fn enter_aoi_revives_dead_mirrored_hero_before_teleport_and_syncs_hp() {
+        let mut world = World::new(7, 6);
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.use_blitz().unwrap();
+        let (hero_id, spawn_msg) = {
+            let hero = world.entities.view(1);
+            let mut spawn = messages::hero_spawn_body(Some(&world), hero, &[], None);
+            spawn.slot = 15;
+            (hero.id, spawn.encode())
+        };
+        let wire = u32::from(wire_id(hero_id));
+        let mut mirror = ClientActorMirror::default();
+        mirror.observe_declaration(&spawn_msg, 0, true);
+        // Client witnessed death + dead state while hero was visible.
+        mirror.observe_sent(&Message::actor_death(wire, 1500), 10);
+        mirror.observe_sent(&ActorDeadBody { actor: wire }.encode_padded(), 46);
+        assert!(mirror.get(hero_id).unwrap().dead);
+
+        // Hero respawned in fog at full HP and walks back into vision.
+        let pos = Position { x: 12.0, y: 3.0 };
+        world.entities.set_position(1, pos);
+        world.entities.set_hp(1, 900.0);
+        world.tick = 200;
+        let vis = vec![super::super::actor_visibility_message(hero_id, 0, true)];
+        let mut out = Vec::new();
+        mirror.reconcile_enter_aoi(&world, 1, &vis, false, &mut out);
+
+        assert_eq!(out[0].known_opcode(), Some(Opcode::ActorRespawn));
+        assert_eq!(out[1].known_opcode(), Some(Opcode::TeleportTo));
+        assert_eq!(out[2].known_opcode(), Some(Opcode::MoveToCorrection));
+        assert_eq!(out[3].known_opcode(), Some(Opcode::ModifyVisibility));
+        assert!(out.iter().any(|m| {
+            ResourceChange::read(m).is_some_and(|r| {
+                r.actor == wire
+                    && r.index == ActorResource::Hp.raw()
+                    && r.set_mode == 1
+                    && (r.value - 900.0).abs() < 1e-3
+            })
+        }));
+        assert!(!mirror.get(hero_id).unwrap().dead);
+    }
+
+    #[test]
+    fn reconcile_move_speed_ignores_non_hero_minions() {
+        let mut world = World::new(7, 6);
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.use_blitz().unwrap();
+        while !world
+            .entities
+            .iter_views()
+            .any(|e| e.kind == Kind::Minion && e.hp() > 0.0)
+        {
+            world.step();
+        }
+        let idx = world
+            .entities
+            .iter_views()
+            .position(|e| e.kind == Kind::Minion && e.hp() > 0.0)
+            .unwrap();
+        let minion = world.entities.view(idx);
+        let mut body = EntitySpawnBody::new(
+            u32::from(minion.type_id),
+            EntitySpawnBody::MINION_SKIN,
+            u32::from(wire_id(minion.id)),
+            40,
+            minion.team + 1,
+        );
+        body.hp = minion.hp();
+        body.max_hp = minion.max_hp();
+        let mut mirror = ClientActorMirror::default();
+        mirror.observe_declaration(&body.encode(), world.tick, true);
+        let mut out = Vec::new();
+        mirror.reconcile_move_speed(&world, idx, true, &mut out);
+        assert!(
+            out.is_empty(),
+            "minions must never be overwritten by 0x041C"
+        );
+    }
+
+    #[test]
+    fn reconcile_move_speed_excludes_client_local_action_speed_boost_254() {
+        let mut world = World::new(7, 6);
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.use_blitz().unwrap();
+        let hero_spawn = {
+            let hero = world.entities.view(0);
+            let mut body = messages::hero_spawn_body(Some(&world), hero, &[], None);
+            body.slot = 14;
+            body.encode()
+        };
+        let mut mirror = ClientActorMirror::default();
+        mirror.observe_declaration(&hero_spawn, world.tick, true);
+
+        let mut after_travel_ramp = Vec::new();
+        for step in 0..36 * TICK_HZ {
+            world.step();
+            let mut batch = Vec::new();
+            mirror.reconcile_move_speed(&world, 0, false, &mut batch);
+            for msg in &batch {
+                let change = AttributeChange::read(msg).expect("0x041C change");
+                assert_eq!(
+                    change.set_mode, 0,
+                    "0x041C[18] must always use incremental set_mode=0"
+                );
+            }
+            if step >= 3 * TICK_HZ {
+                after_travel_ramp.extend(batch);
+            }
+        }
+        assert!(
+            after_travel_ramp.is_empty(),
+            "client-local def=254 decay over t=15..35s must emit zero 0x041C[18] spam, got {}",
+            after_travel_ramp.len()
+        );
+    }
+
+    #[test]
+    fn recall_wire_lifecycle_emits_official_packets() {
+        let mut world = World::new(7, 6);
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.use_blitz().unwrap();
+        let hero = world.entities.view(0);
+        let expected_sel = withdraw_selector(hero.type_id).expect("hero withdraw selector");
+
+        let mut start_out = Vec::new();
+        encode_recall_started_cast_and_buffs(hero.id, hero.type_id, 4 * TICK_HZ, &mut start_out);
+        assert_eq!(start_out.len(), 3);
+        assert_eq!(start_out[0].known_opcode(), Some(Opcode::PlayTargetAbility));
+        let (cast, _) =
+            halcyon_protocol::PlayTargetAbilityBody::read_with_padding(&start_out[0].body)
+                .expect("0x0415");
+        assert_eq!(cast.actor, u32::from(wire_id(hero.id)));
+        assert_eq!(cast.target, u32::MAX);
+        assert_eq!(cast.selector, expected_sel);
+        let defs: Vec<u16> = start_out[1..]
+            .iter()
+            .map(|m| match m.fields().expect("0x043E") {
+                Fields::BuffApplication(b) => b.prefix.definition,
+                other => panic!("expected BuffApplication, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(defs, vec![25, 26]);
+
+        let mut cancel_out = Vec::new();
+        encode_recall_cancel_buffs(hero.id, &mut cancel_out);
+        assert_eq!(cancel_out.len(), 2);
+        assert!(cancel_out.iter().all(|m| m.is(Opcode::CancelBuff)));
+
+        let home = Position { x: -45.0, y: 0.0 };
+        let mut complete_out = Vec::new();
+        encode_recall_complete(hero.id, home, &mut complete_out);
+        assert_eq!(complete_out.len(), 2);
+        assert_eq!(
+            complete_out[0].known_opcode(),
+            Some(Opcode::PlayPfxAtLocation)
+        );
+        assert_eq!(complete_out[1].known_opcode(), Some(Opcode::TeleportTo));
+        let (tp, _) = TeleportToBody::read_with_padding(&complete_out[1].body).expect("0x0409");
+        assert_eq!(tp.actor, u32::from(wire_id(hero.id)));
+        assert_eq!(tp.flag, 1);
     }
 }

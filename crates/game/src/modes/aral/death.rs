@@ -40,7 +40,7 @@ pub(crate) fn schedule(room: &mut Room, events: &[Event]) {
         let observers = room.death_observers();
         let mut generations = [None; MAX_SEATS];
         let mut teams = 0u8;
-        if !legacy {
+        if !legacy && minion {
             for (index, (seat, actor)) in room
                 .seats
                 .iter()
@@ -65,10 +65,8 @@ pub(crate) fn schedule(room: &mut Room, events: &[Event]) {
             if generations.iter().all(Option::is_none) && observers.is_empty() {
                 continue;
             }
-            if minion {
-                // Fold/Blitz PvP also uses the shared native dynamic slot table.
-                room.solo_slots.defer_destroy(id);
-            }
+            // Fold/Blitz PvP also uses the shared native dynamic slot table.
+            room.solo_slots.defer_destroy(id);
         }
         room.dead_actors.push(Pending {
             id,
@@ -99,8 +97,68 @@ pub(crate) fn witness(pending: &mut [Pending], id: u32, team: u8, seats: &[Seat]
     }
 }
 
+/// Collects due `0x0431 ActorDead` (and `0x040B DestroyEntity` for minions) into each
+/// witnessing seat's Phase 5 buffer so `flush_seat_frames` sends them in the single causal
+/// tick frame and updates `ClientActorMirror`.
+pub(crate) fn collect_flush_into_frames(
+    room: &mut Room,
+    now: u64,
+    seat_frames: &mut [crate::replication::SeatTickFrame],
+) {
+    let legacy = room.legacy_aral();
+    let mut i = 0;
+    while i < room.dead_actors.len() {
+        if room.dead_actors[i].due > now {
+            i += 1;
+            continue;
+        }
+        let death = room.dead_actors.remove(i);
+        if !death.minion
+            && room
+                .world
+                .entities
+                .iter_views()
+                .any(|e| e.id == death.id && e.hp() > 0.)
+        {
+            continue;
+        }
+        let actor = u32::from(wire_id(death.id));
+        let mut out = vec![halcyon_protocol::ActorDeadBody { actor }.encode_padded()];
+        if death.minion {
+            out.push(halcyon_protocol::DestroyEntityBody { actor }.encode_padded());
+            if legacy {
+                for team in 0..2 {
+                    if death.teams & (1 << team) != 0 {
+                        room.aral_slots.destroy_sent(death.id, team);
+                    }
+                }
+            } else {
+                room.solo_slots.destroy_sent(death.id);
+            }
+        }
+        if !death.observers.is_empty() {
+            room.publish_witnessed_death(&death.observers, &out);
+        }
+        for (index, (seat, gen_at_death)) in room.seats.iter().zip(death.generations).enumerate() {
+            if let Some(peer) = seat.gameplay_peer()
+                && Some(peer.generation) == gen_at_death
+                && let Some(frame) = seat_frames.get_mut(index)
+            {
+                frame.phase5_cleanup_clock.extend(out.iter().cloned());
+                if !legacy
+                    && death.minion
+                    && let Some(view) = room.scene_views.get_mut(index)
+                {
+                    view.release_effect(death.id);
+                }
+            }
+        }
+    }
+}
+
 pub(crate) fn flush(room: &mut Room, now: u64) {
     let legacy = room.legacy_aral();
+    let tick = room.world.tick;
     // The window contains only the last 3.8 seconds of actual deaths.
     let mut i = 0;
     while i < room.dead_actors.len() {
@@ -135,18 +193,18 @@ pub(crate) fn flush(room: &mut Room, now: u64) {
         if !death.observers.is_empty() {
             room.publish_witnessed_death(&death.observers, &out);
         }
-        let batch = transport::TeamBatch::new(out);
+        let batch = transport::TeamBatch::new(out.clone());
         for (index, (seat, gen_at_death)) in room.seats.iter().zip(death.generations).enumerate() {
             if let Some(peer) = seat.gameplay_peer()
                 && Some(peer.generation) == gen_at_death
             {
-                peer.send(transport::Delivery::Team(batch.clone()));
-                if !legacy
-                    && death.minion
-                    && let Some(view) = room.scene_views.get_mut(index)
-                {
-                    view.release_effect(death.id);
+                if let Some(view) = room.scene_views.get_mut(index) {
+                    view.mirror.observe_batch(&out, tick);
+                    if !legacy && death.minion {
+                        view.release_effect(death.id);
+                    }
                 }
+                peer.send(transport::Delivery::Team(batch.clone()));
             }
         }
     }

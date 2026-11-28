@@ -590,8 +590,20 @@ pub(crate) fn step_and_audit(
                     let valid_ability =
                         catalog::is_valid_catalog_selector(actor.type_id, body.selector)
                             || (legacy_aral && ringo::references(m).is_some());
+                    let valid_recall = body.target == u32::MAX
+                        && crate::replication::mirror::withdraw_selector(actor.type_id)
+                            == Some(body.selector)
+                        && events.iter().any(|ev| {
+                            matches!(
+                                *ev,
+                                Event::Lifecycle(halcyon_sim::LifecycleEvent::RecallStarted {
+                                    id,
+                                    ..
+                                }) if id == actor_id
+                            )
+                        });
                     assert!(
-                        valid_basic || valid_ability,
+                        valid_basic || valid_ability || valid_recall,
                         "[{mode}] hero {actor_id} (tid={}) emitted invalid 0x0415 selector={}",
                         actor.type_id,
                         body.selector
@@ -1133,9 +1145,9 @@ async fn layer1_aral_and_5v5_solo_damage_visual_closure_and_attack_reveal() {
                     actor,
                     index: 1,
                     state: 1,
-                    masks: [halcyon_protocol::MASK_NORMAL, 0],
+                    masks: [mask, 0],
                     ..
-                }) if actor == taka_wire
+                }) if actor == taka_wire && mask & halcyon_protocol::MASK_NORMAL != 0
             )
         }) {
             saw_reveal_042b = true;

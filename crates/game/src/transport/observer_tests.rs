@@ -399,7 +399,12 @@ async fn aral_respawn_timer_respects_known_actors_and_authorized_observers() {
     assert!(death_index < timer_index);
     assert_eq!(visible_enemy.iter().filter(|m| **m == expected).count(), 1);
     let friendly = streams[1].try_recv().unwrap().into_records();
-    assert!(friendly.iter().all(|m| !m.is(crate::Opcode::ActorDeath)));
+    let friendly_death_index = friendly
+        .iter()
+        .position(|m| m.is(crate::Opcode::ActorDeath))
+        .expect("victim team receives ActorDeath even when killer is in fog");
+    let friendly_timer_index = friendly.iter().position(|m| m == &expected).unwrap();
+    assert!(friendly_death_index < friendly_timer_index);
     assert_eq!(friendly.iter().filter(|m| **m == expected).count(), 1);
 
     room.tick_observers(&events);
