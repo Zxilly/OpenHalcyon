@@ -18,6 +18,7 @@ struct Route {
 #[derive(Default)]
 pub(crate) struct ReplayLocomotion {
     routes: HashMap<u32, Route>,
+    last_stop_tick: HashMap<u32, u64>,
 }
 
 impl ReplayLocomotion {
@@ -39,6 +40,8 @@ impl ReplayLocomotion {
         let mut action = HashSet::new();
         let mut stopped = HashSet::new();
         let mut declared = HashMap::new();
+        let owner_wire = u32::from(wire_id(viewer.id));
+        let mut duplicate_stops = false;
         for message in batch.iter() {
             match message.known_opcode() {
                 Some(Opcode::HeroSpawn) => {
@@ -77,8 +80,11 @@ impl ReplayLocomotion {
                     }
                 }
                 Some(Opcode::StopActor) => {
-                    if let Ok((body, _)) = StopActorBody::read_with_padding(&message.body) {
-                        stopped.insert(body.actor);
+                    if let Ok((body, _)) = StopActorBody::read_with_padding(&message.body)
+                        && (self.last_stop_tick.get(&body.actor) == Some(&tick)
+                            || !stopped.insert(body.actor))
+                    {
+                        duplicate_stops = true;
                     }
                 }
                 Some(Opcode::PlayTargetAbility) => {
@@ -88,6 +94,21 @@ impl ReplayLocomotion {
                 }
                 _ => {}
             }
+        }
+        if duplicate_stops {
+            let mut seen_this_batch = HashSet::new();
+            batch.retain(|message| {
+                if !message.is(Opcode::StopActor) {
+                    return true;
+                }
+                StopActorBody::read_with_padding(&message.body).map_or(true, |(body, _)| {
+                    self.last_stop_tick.get(&body.actor) != Some(&tick)
+                        && seen_this_batch.insert(body.actor)
+                })
+            });
+        }
+        for &actor in &stopped {
+            self.last_stop_tick.insert(actor, tick);
         }
         let mut walks = HashMap::new();
         let mut changes = Vec::new();
@@ -138,10 +159,15 @@ impl ReplayLocomotion {
                     (destination, visible_target)
                 });
             let Some((point, target)) = step else {
+                // Only synthesize `0x03FB` for the predicting owner seat; non-owner heroes
+                // already emit authoritative stops via `point_move` inside `SeatTickFrame`.
                 if self.routes.remove(&actor).is_some()
+                    && actor == owner_wire
                     && !routed.contains(&slot)
+                    && self.last_stop_tick.get(&actor) != Some(&tick)
                     && room.world.entities.walked_position(index, tick).is_none()
                 {
+                    self.last_stop_tick.insert(actor, tick);
                     changes.push(point_move::stop(hero.id, hero.position()));
                 }
                 continue;

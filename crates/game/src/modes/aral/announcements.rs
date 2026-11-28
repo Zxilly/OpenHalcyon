@@ -1,5 +1,7 @@
+use crate::Room;
 use crate::replication::messages::wire_id;
-use crate::{Room, transport};
+#[cfg(test)]
+use crate::transport;
 use halcyon_data::EntityTemplate;
 use halcyon_protocol::Message;
 use halcyon_sim::LifecycleEvent;
@@ -30,11 +32,22 @@ impl Announcements {
                         append(&mut out, FIRST_WAVE, None);
                     }
                 }
-                Event::Lifecycle(LifecycleEvent::Death { id: 1..=6, killer })
-                    if !self.hero_died =>
+                Event::Lifecycle(LifecycleEvent::Death {
+                    id: victim @ 1..=10,
+                    killer,
+                }) if !self.hero_died
+                    && world
+                        .entities
+                        .gameplay_index(victim)
+                        .is_some_and(|i| world.entities[i].kind == Kind::Hero) =>
                 {
                     self.hero_died = true;
-                    if (1..=6).contains(&killer) {
+                    if (1..=10).contains(&killer)
+                        && world
+                            .entities
+                            .gameplay_index(killer)
+                            .is_some_and(|i| world.entities[i].kind == Kind::Hero)
+                    {
                         append(&mut out, FIRST_BLOOD, Some(u32::from(wire_id(killer))));
                     }
                 }
@@ -66,15 +79,40 @@ pub(crate) fn recordable(body: &[u8]) -> bool {
     let Ok(packet) = halcyon_protocol::AnnouncementBody::read_exact(body) else {
         return false;
     };
-    (packet.recipient == NONE || (1500..=1505).contains(&packet.recipient))
+    (packet.recipient == NONE || (1500..=1509).contains(&packet.recipient))
         && [packet.param1, packet.param2] == [NONE; 2]
         && match packet.key.to_wire() {
             FIRST_WAVE => packet.subject == packet.recipient && packet.arg == NONE,
-            FIRST_BLOOD => (1500..=1505).contains(&packet.subject) && packet.arg == 125,
+            FIRST_BLOOD => (1500..=1509).contains(&packet.subject) && packet.arg == 125,
             _ => false,
         }
 }
 
+/// Collects room-wide `0x0435 MakeAnnouncement` frames into Phase 5 of each active seat's
+/// `SeatTickFrame` (and publishes to observers) across all modes.
+pub(crate) fn collect_into_frames(
+    room: &mut Room,
+    events: &[Event],
+    seat_frames: &mut [crate::replication::SeatTickFrame],
+) {
+    let out = room.aral_announcements.events(&room.world, events);
+    if out.is_empty() {
+        return;
+    }
+    room.publish_observers(&out);
+    for (seat_idx, seat) in room.seats.iter().enumerate() {
+        let ready =
+            seat.peers[1].is_some() || (seat.world_actor_written && seat.preamble.confirmed());
+        if ready
+            && seat.gameplay_peer().is_some()
+            && let Some(frame) = seat_frames.get_mut(seat_idx)
+        {
+            frame.phase5_cleanup_clock.extend(out.iter().cloned());
+        }
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn publish(room: &mut Room, events: &[Event]) {
     let out = room.aral_announcements.events(&room.world, events);
     if out.is_empty() {

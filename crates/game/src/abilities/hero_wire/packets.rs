@@ -120,6 +120,9 @@ pub(super) fn fire_point(
 }
 
 /// Emit `0x040d` `FireProjectile` (tracked unit-homing shot).
+///
+/// Official hero tracked projectiles pass `speed = 0.0` so the client uses the
+/// C++ `ProjectileDef` factory default flight speed.
 pub(super) fn fire_tracked(
     projectile: u32,
     profile_word: u32,
@@ -131,10 +134,15 @@ pub(super) fn fire_tracked(
     if operand > halcyon_protocol::MAX_PROJECTILE_DEF_IDX {
         return None;
     }
+    let wire_speed = if speed.is_finite() && speed > 0.0 {
+        speed
+    } else {
+        0.0
+    };
     ProjectileAction::FireTracked(ProjectileFire {
         projectile,
         profile_word,
-        values: [speed.max(1.0)],
+        values: [wire_speed],
         operand,
         slots: [caster_slot, caster_slot, target_slot],
         padding: &[],
@@ -286,16 +294,19 @@ pub(super) fn update_buff_stack(target: u32, instance: u32, count: u32) -> Optio
     .ok()
 }
 
-/// Emit `0x0445` `CancelBuff` or `0x0446` `TimeoutBuff`.
+/// Emit `0x0445` `CancelBuff` for early buff cancellations (`timed_out == false`).
+///
+/// Official CE 4.13.4 replays emit zero `0x0446` (`TimeoutBuff`) frames: clients expire timed
+/// buffs locally without a server timeout packet, so natural timeouts (`timed_out == true`)
+/// intentionally return `None`.
 pub(super) fn end_buff(target: u32, instance: u32, timed_out: bool) -> Option<Message> {
+    if timed_out {
+        return None;
+    }
     BuffMutation {
         target,
         instance,
-        change: if timed_out {
-            BuffChange::Timeout
-        } else {
-            BuffChange::Cancel
-        },
+        change: BuffChange::Cancel,
         padding: &[],
     }
     .to_message()
@@ -491,5 +502,24 @@ mod tests {
         assert_eq!(wire.operand, 13);
         assert_eq!(wire.slots, [17, 17]);
         assert_eq!(wire.values, [18.5, 0.0, -4.25, 0.0]);
+    }
+
+    #[test]
+    fn fire_tracked_preserves_zero_factory_speed_and_end_buff_suppresses_timeout() {
+        let msg = fire_tracked(2203, 0x79e6_3356, 94, 16, 17, 0.0).expect("valid 0x040D");
+        let ProjectileAction::FireTracked(wire) =
+            ProjectileAction::read_body(Opcode::FireProjectile, &msg.body).expect("decode 0x040D")
+        else {
+            panic!("expected FireTracked");
+        };
+        assert_eq!(wire.projectile, 2203);
+        assert_eq!(wire.profile_word, 0x79e6_3356);
+        assert_eq!(wire.operand, 94);
+        assert_eq!(wire.slots, [16, 16, 17]);
+        assert_eq!(wire.values, [0.0]);
+
+        assert!(end_buff(1500, 9001, true).is_none());
+        let cancelled = end_buff(1500, 9001, false).expect("early cancel emits 0x0445");
+        assert!(cancelled.is(Opcode::CancelBuff));
     }
 }

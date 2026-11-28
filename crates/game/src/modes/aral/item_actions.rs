@@ -276,8 +276,11 @@ fn encode_sale(world: &World, sale: &halcyon_sim::ItemSale, wire_actor: u32) -> 
         .to_message()
         .expect("native sale prefix"),
     ];
+    let skip_blitz_boot_ms = world.uses_standard_blitz_basic_attack_phases();
     for (stat, value) in world.item_modifiers(sale.sold.kind) {
-        batch.push(messages::modifier(wire_actor, stat, -value));
+        if !(skip_blitz_boot_ms && stat == halcyon_sim::NativeItemStat::MoveSpeedFlat) {
+            batch.push(messages::modifier(wire_actor, stat, -value));
+        }
     }
     batch.push(
         halcyon_protocol::ConsumeItemBody {

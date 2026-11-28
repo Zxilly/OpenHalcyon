@@ -1004,6 +1004,11 @@ impl ClientActorMirror {
         if actor.kind == Kind::Hero {
             hero_progress::append_counter_snapshot(out, world, actor.id);
             let mut stage_buffs = Vec::new();
+            crate::modes::scene::spawn_stage::opening_blitz_mode_buffs(
+                world,
+                actor.id,
+                &mut stage_buffs,
+            );
             crate::modes::scene::spawn_stage::opening(world, actor.id, &mut stage_buffs);
             let known_buffs = self.actors.get(&actor.id).map(|m| &m.active_buffs);
             for msg in stage_buffs {
@@ -1016,7 +1021,7 @@ impl ClientActorMirror {
         }
         self.reconcile_active_buffs(world, actor.id, out);
         self.reconcile_move_speed(world, index, true, out);
-        if include_bloodrage && let Some((value, _)) = world.actor_bloodrage(actor.id) {
+        if include_bloodrage && let Some((value, _)) = world.actor_secondary_resource(actor.id) {
             out.push(hero_progress::bloodrage_change(actor.id, value, true));
         }
         if let Some(mirrored) = self.actors.get_mut(&actor.id) {

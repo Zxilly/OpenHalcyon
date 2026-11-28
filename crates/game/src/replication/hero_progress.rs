@@ -40,8 +40,8 @@ pub(crate) fn set_spawn(world: &World, body: &mut HeroSpawnBody, actor: ActorVie
     } else if world.uses_standard_blitz_basic_attack_phases() {
         body.move_speed_bonus = world.blitz_travel_speed(actor.id);
     }
-    if let Some((rage, maximum)) = world.actor_bloodrage(actor.id) {
-        body.alt_energy = rage;
+    if let Some((current, maximum)) = world.actor_secondary_resource(actor.id) {
+        body.alt_energy = current;
         body.max_alt_energy = maximum;
     }
     let Some(required) = world.native_xp_required(actor.level()) else {
@@ -94,6 +94,11 @@ pub(crate) fn append(
         Event::Progression(ProgressionEvent::Bloodrage { id, delta }) => {
             if previously_declared(id) {
                 out.push(bloodrage_change(id, delta, false));
+            }
+        }
+        Event::Progression(ProgressionEvent::SecondaryResource { id, current, .. }) => {
+            if previously_declared(id) {
+                out.push(bloodrage_change(id, current, true));
             }
         }
         Event::Progression(ProgressionEvent::XpGain { id, amount, reward }) => {
@@ -290,6 +295,38 @@ mod tests {
             }),
             "modern append_inventory must not double-add MoveSpeedFlat on top of 0x03F3"
         );
+    }
+
+    #[test]
+    fn lance_spawn_and_secondary_resource_event_sync_full_stamina_bar() {
+        let mut world = World::from_data(7, 6, halcyon_data::GameData::builtin()).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.use_blitz().unwrap();
+        world
+            .select_hero(0, "Lance", halcyon_data::GameData::builtin())
+            .unwrap();
+        world.enable_builtin_hero_kits();
+        let mut spawn = HeroSpawnBody::new(0, 0, 1500, 1, 0);
+        set_spawn(&world, &mut spawn, world.entities.view(0));
+        assert_eq!(spawn.alt_energy, 100.0);
+        assert_eq!(spawn.max_alt_energy, 100.0);
+
+        let event = ProgressionEvent::SecondaryResource {
+            id: 1,
+            current: 70.0,
+            max: 100.0,
+            delta: -30.0,
+        }
+        .into();
+        let mut out = Vec::new();
+        assert!(append(&world, &mut out, &event, |id| id == 1));
+        assert_eq!(out.len(), 1);
+        let rc = ResourceChange::read(&out[0]).expect("0x041D SecondaryResource");
+        assert_eq!(rc.actor, 1500);
+        assert_eq!(rc.index, ActorResource::SecondaryResource.raw());
+        assert_eq!(rc.set_mode, 1);
+        assert_eq!(rc.value, 70.0);
     }
 
     #[test]

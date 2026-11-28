@@ -641,7 +641,8 @@ pub(crate) fn step_and_audit(
                     assert!(
                         f.operand <= halcyon_protocol::MAX_PROJECTILE_DEF_IDX
                             && f.slots[0] == f.slots[1]
-                            && f.values[0] >= 1.0,
+                            && f.values[0].is_finite()
+                            && f.values[0] >= 0.0,
                         "[{mode}] tick={tick} invalid hero-ability 0x040D FireTracked: {f:?}"
                     );
                 } else {

@@ -366,7 +366,7 @@ fn sanitize(m: &mut Message) -> bool {
                     actor,
                     index,
                     state: 1,
-                    masks: [0 | 15, 0],
+                    masks: [0 | 1 | 3 | 7 | 15, 0],
                     remaining: [0, 0, 0, 0, 0, 0],
                 }) if actor < 65536 && index <= 7
             ) => {}
@@ -411,8 +411,16 @@ fn sanitize(m: &mut Message) -> bool {
                         && (1500..=1505).contains(&effect.prefix.target)
                         && effect.prefix.duration().is_finite() && effect.prefix.duration() > 0.)
                     || ((1500..1506).contains(&effect.prefix.target)
-                        && matches!((effect.prefix.definition, effect.prefix.duration_bits), (268 | 18, 0x3e00))))) =>
-            {}
+                        && matches!((effect.prefix.definition, effect.prefix.duration_bits), (268 | 18, 0x3e00)))
+                    || ((1500..=1509).contains(&effect.prefix.target)
+                        && effect.prefix.duration_bits == halcyon_protocol::BuffApplication::INFINITE_DURATION_BITS
+                        && matches!(
+                            halcyon_protocol::BuffDefinition::from_raw(effect.prefix.definition),
+                            Some(
+                                halcyon_protocol::BuffDefinition::BlitzRegeneration
+                                    | halcyon_protocol::BuffDefinition::ItemTravel
+                            )
+                        )))) => {}
         Some(Opcode::TimeoutBuff)
             if m.buff_mutation().is_some_and(|e| {
                 (1500..1506).contains(&e.target)
@@ -560,6 +568,9 @@ fn sanitize(m: &mut Message) -> bool {
         Some(Opcode::StopActor) if abilities::recordable_stop(m) => {}
         Some(crate::Opcode::CrystalShattered)
             if halcyon_protocol::CrystalShatteredBody::read_exact(&m.body).is_ok() => {}
+        Some(crate::Opcode::SetSimulationSpeed)
+            if halcyon_protocol::SetSimulationSpeedBody::read_exact(&m.body)
+                .is_ok_and(|body| body.speed.is_finite() && body.speed > 0.0) => {}
         Some(crate::Opcode::RejectBuyItem)
             if halcyon_protocol::RejectBuyItemBody::read_exact(&m.body).is_ok() => {}
         Some(crate::Opcode::PostMatchStats)

@@ -207,15 +207,13 @@ impl Room {
         npc_projectile::collect_into_frames(self, &events, &attack_parities, &mut seat_frames);
         scene::spawn_stage::collect_into_frames(self, &mut seat_frames);
         scene::collect_shops_into_frames(self, &mut seat_frames);
-        if legacy || self.solo_scene() {
-            self.collect_scene_views_into_frames(&mut seat_frames);
-        }
+        self.collect_scene_views_into_frames(legacy || self.solo_scene(), &mut seat_frames);
         if !legacy {
             self.collect_modern_abilities_into_frames(&events, &mut seat_frames);
         }
+        aral::announcements::collect_into_frames(self, &events, &mut seat_frames);
         self.flush_seat_frames(seat_frames);
         if legacy {
-            aral::announcements::publish(self, &events);
             abilities::publish(self, &events);
         } else {
             self.publish_legacy_hero_ability_fallbacks(&events);
@@ -648,20 +646,33 @@ impl Room {
 
     fn collect_scene_views_into_frames(
         &mut self,
+        include_lane_paths: bool,
         seat_frames: &mut [crate::replication::SeatTickFrame],
     ) {
         for (i, (seat, actor)) in self.seats.iter().zip(&self.world.entities).enumerate() {
-            if !seat.world_actor_written || !seat.preamble.confirmed() || seat.peers[1].is_some() {
+            let Some(frame) = seat_frames.get_mut(i) else {
                 continue;
-            }
-            if seat.peers[0].is_some()
-                && let Some(frame) = seat_frames.get_mut(i)
+            };
+            let visible = &self.visible[usize::from(actor.team)];
+            if include_lane_paths
+                && seat.world_actor_written
+                && seat.preamble.confirmed()
+                && seat.peers[1].is_none()
+                && seat.peers[0].is_some()
             {
-                let visible = &self.visible[usize::from(actor.team)];
                 self.scene_views[i].append(
                     &self.world,
                     |id| visible.contains(&id),
                     &mut frame.phase2_movement,
+                );
+            } else if (seat.peers[1].is_some()
+                || (seat.world_actor_written && seat.preamble.confirmed()))
+                && seat.gameplay_peer().is_some()
+            {
+                self.scene_views[i].append_tower_aggro(
+                    &self.world,
+                    |id| visible.contains(&id),
+                    &mut frame.phase3_cast_launch,
                 );
             }
         }

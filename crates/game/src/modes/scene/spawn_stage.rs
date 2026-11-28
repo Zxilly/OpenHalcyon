@@ -50,6 +50,36 @@ fn periodic_instance(definition: BuffDefinition, hero: u32) -> u32 {
     0x30_0000 + (hero << 12) + u32::from(definition.as_raw())
 }
 
+/// Emits permanent Blitz mode passive buffs (`132 BlitzRegeneration`, `273 ItemTravel`)
+/// at hero opening or Enter-AoI with deterministic per-hero instances.
+pub(crate) fn opening_blitz_mode_buffs(world: &World, hero: u32, batch: &mut Vec<Message>) {
+    if world.blitz_state().is_none() {
+        return;
+    }
+    let actor = u32::from(wire_id(hero));
+    for definition in [
+        BuffDefinition::BlitzRegeneration,
+        BuffDefinition::ItemTravel,
+    ] {
+        let prefix = BuffPrefix {
+            target: actor,
+            source: actor,
+            duration_bits: BuffApplication::INFINITE_DURATION_BITS,
+            instance: periodic_instance(definition, hero),
+            definition: definition.as_raw(),
+        };
+        if let Ok(msg) = (BuffApplication {
+            prefix,
+            extras: None,
+            suffix: &[],
+        })
+        .to_message()
+        {
+            batch.push(msg);
+        }
+    }
+}
+
 pub(crate) fn opening(world: &World, hero: u32, batch: &mut Vec<Message>) {
     let Some(end) = prep_ticks(world) else { return };
     let actor = u32::from(wire_id(hero));

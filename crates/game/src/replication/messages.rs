@@ -562,9 +562,12 @@ pub(crate) fn append_purchase(
     if !include_item_changes {
         return;
     }
+    let skip_blitz_boot_ms = world.uses_standard_blitz_basic_attack_phases();
     for used in &receipt.consumed {
         for (stat, bonus) in world.item_modifiers(used.kind) {
-            out.push(modifier(actor, stat, -bonus));
+            if !(skip_blitz_boot_ms && stat == halcyon_sim::NativeItemStat::MoveSpeedFlat) {
+                out.push(modifier(actor, stat, -bonus));
+            }
         }
         out.push(
             ConsumeItemBody {
@@ -578,7 +581,9 @@ pub(crate) fn append_purchase(
     let granted = receipt.granted;
     out.push(item_grant(actor, granted.kind.template(), granted.instance));
     for (stat, bonus) in world.item_modifiers(granted.kind) {
-        out.push(modifier(actor, stat, bonus));
+        if !(skip_blitz_boot_ms && stat == halcyon_sim::NativeItemStat::MoveSpeedFlat) {
+            out.push(modifier(actor, stat, bonus));
+        }
     }
 }
 
@@ -593,6 +598,11 @@ pub(crate) fn modifier(actor: u32, stat: halcyon_sim::NativeItemStat, value: f32
     }
     .message()
 }
+
+/// Minimum healing amount (`>= 1.0 HP`) that emits a visible `0x041E HealthImpact` frame.
+/// Smaller per-tick passive/fountain micro-regen ticks sync via `0x041D ActorResource::Hp`
+/// instead of flooding `0x041E` (matches official CE captures `#114` / `#120`).
+pub(crate) const MIN_HEAL_IMPACT_AMOUNT: f32 = 1.0;
 
 /// Both references must be known to the recipient. For a lethal tick the victim
 /// may already have left the post-step visibility set.
@@ -661,15 +671,22 @@ fn combat_event(
                 halcyon_sim::ImpactEffect::ChillWinds | halcyon_sim::ImpactEffect::AmaelKick
             );
             const ACHILLES_SHOT_PRESENTATION: u16 = 8;
+            const CRYSTAL_ABILITY_PRESENTATION: u16 = 10;
             const BARON_ROCKET_SPLASH_PRESENTATION: u16 = 65;
             let blitz_splash = effect == halcyon_sim::ImpactEffect::BaronRocketSplash
                 && world.uses_standard_blitz_basic_attack_phases();
+            let crystal_ability = presentation.is_some_and(|damage| {
+                damage.origin == halcyon_sim::DamageOrigin::Ability
+                    && damage.school == DamageSchool::Crystal
+            });
             let presentation_word = if blitz_splash {
                 BARON_ROCKET_SPLASH_PRESENTATION
             } else if knockback {
                 KNOCKBACK_PRESENTATION
             } else if effect == halcyon_sim::ImpactEffect::RingoAchillesShot {
                 ACHILLES_SHOT_PRESENTATION
+            } else if crystal_ability {
+                CRYSTAL_ABILITY_PRESENTATION
             } else {
                 STANDARD_PRESENTATION
             };
@@ -713,14 +730,19 @@ fn combat_event(
                 u8::from(presentation.is_some_and(|damage| damage.critical)),
             )
         }
-        Event::Combat(CombatEvent::Heal { amount, .. }) => Message::health_impact(
-            target,
-            source_wire,
-            amount,
-            STANDARD_PRESENTATION,
-            HealthImpactType::Crystal.raw(),
-            0,
-        ),
+        Event::Combat(CombatEvent::Heal { amount, .. }) => {
+            if amount < MIN_HEAL_IMPACT_AMOUNT {
+                return None;
+            }
+            Message::health_impact(
+                target,
+                source_wire,
+                amount,
+                STANDARD_PRESENTATION,
+                HealthImpactType::Crystal.raw(),
+                0,
+            )
+        }
         _ => Message::actor_death(target, source_wire),
     })
 }
@@ -796,6 +818,24 @@ pub(crate) fn append_combat(
     event: &halcyon_sim::Event,
     visible: impl Fn(u32) -> bool,
 ) {
+    if let halcyon_sim::Event::Combat(CombatEvent::Heal { target, amount, .. }) = *event
+        && amount > 0.0
+        && amount < MIN_HEAL_IMPACT_AMOUNT
+    {
+        if visible(target) {
+            out.push(
+                ResourceChange {
+                    actor: u32::from(wire_id(target)),
+                    value: amount,
+                    index: ActorResource::Hp.raw(),
+                    set_mode: 0,
+                    flags: [1, 0],
+                }
+                .message(),
+            );
+        }
+        return;
+    }
     let Some(message) = combat_event(world, event, visible) else {
         return;
     };
@@ -1250,6 +1290,63 @@ mod combat_tests {
                 victim: 1503,
                 source: 1501,
                 remaining: &[0; 6]
+            }
+        );
+    }
+
+    #[test]
+    fn micro_heal_uses_hp_resource_delta_instead_of_041e_health_impact() {
+        let world = World::new(7, 6);
+        let micro_heal = Event::Combat(CombatEvent::Heal {
+            source: 1,
+            target: 1,
+            amount: 0.09,
+            hp: 500.09,
+        });
+        assert!(combat_event(&world, &micro_heal, |_| true).is_none());
+        let mut out = Vec::new();
+        append_combat(&mut out, &world, &micro_heal, |_| true);
+        assert_eq!(out.len(), 1);
+        let rc = ResourceChange::read(&out[0]).expect("micro-heal uses 0x041D Hp delta");
+        assert_eq!(rc.actor, 1500);
+        assert_eq!(rc.index, ActorResource::Hp.raw());
+        assert_eq!(rc.set_mode, 0);
+        assert!((rc.value - 0.09).abs() < 1e-5);
+    }
+
+    #[test]
+    fn crystal_ability_damage_uses_0x000a_and_crit_sets_flag_one() {
+        let world = World::new(7, 6);
+        let crystal_hit = Event::Combat(CombatEvent::Damage {
+            projectile: None,
+            effect: halcyon_sim::ImpactEffect::Standard,
+            presentation: Some(DamagePresentation {
+                origin: halcyon_sim::DamageOrigin::Ability,
+                school: DamageSchool::Crystal,
+                source_kind: Some(Kind::Hero),
+                critical: true,
+                unclamped_hp_damage: 120.0,
+                absorbed: 0.0,
+                shield_before: ActorShieldState::default(),
+                shield_after: ActorShieldState::default(),
+                basic_projectile_release_tick: None,
+            }),
+            source: 1,
+            target: 2,
+            amount: 120.0,
+            hp: 400.0,
+        });
+        let msg = combat_event(&world, &crystal_hit, |_| true).expect("0x041E");
+        assert_eq!(
+            msg.fields().unwrap(),
+            Fields::HealthImpact {
+                target: 1501,
+                source: 1500,
+                operand: -120.0,
+                word: 10,
+                byte: HealthImpactType::Crystal.raw(),
+                flag: 1,
+                remaining: &[0; 6],
             }
         );
     }

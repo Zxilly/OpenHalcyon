@@ -386,6 +386,7 @@ fn actors_for_event(event: &Event) -> Option<(u32, u32)> {
             | ProgressionEvent::CreepScore { id, .. }
             | ProgressionEvent::Level { id, .. }
             | ProgressionEvent::Bloodrage { id, .. }
+            | ProgressionEvent::SecondaryResource { id, .. }
             | ProgressionEvent::Learned { source: id, .. },
         ) => Some((*id, 0)),
         Event::Objective(_) | Event::Item(_) | Event::Lifecycle(LifecycleEvent::End { .. }) => {

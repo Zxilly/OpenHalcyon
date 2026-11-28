@@ -234,58 +234,82 @@ impl View {
                 self.append_lane_path(world.tick, actor, origin, &visible, out);
                 continue;
             }
-            let tower = actor;
-            if tower.kind != Kind::Tower
-                || !matches!(
-                    EntityTemplate::from_raw(tower.type_id),
-                    Some(
-                        EntityTemplate::Turret
-                            | EntityTemplate::VainTurret
-                            | EntityTemplate::OuterTurret5v5
-                            | EntityTemplate::Turret5v5
-                            | EntityTemplate::ArmoryTurret5v5
-                            | EntityTemplate::HfOuterTurret
-                            | EntityTemplate::HfMiddleTurret
-                            | EntityTemplate::HfBaseTurret
-                            | EntityTemplate::HfVainTurret
-                    )
-                )
-            {
-                continue;
-            }
-            let Some(&slot) = self.actors.get(&tower.id) else {
-                continue;
-            };
-            if tower.hp() <= 0. || !visible(tower.id) {
-                self.previous.remove(&tower.id);
-                continue;
-            }
-            let target = tower.attack_target().and_then(|id| {
-                let target = world
-                    .entities
-                    .view(world.entities.binary_search_by_key(&id, |e| e.id).ok()?);
-                if target.hp() <= 0.
-                    || target.team == tower.team
-                    || !matches!(target.kind, Kind::Hero | Kind::Minion)
-                    || !visible(id)
-                {
-                    return None;
-                }
-                self.actors.get(&id).map(|&slot| (id, slot))
-            });
-            if self.previous.get(&tower.id) == Some(&target) {
-                continue;
-            }
-            self.previous.insert(tower.id, target);
-            out.push(
-                TowerAggro {
-                    tower_slot: slot,
-                    target_slot: target.map(|(_, slot)| slot),
-                }
-                .message()
-                .unwrap(),
-            );
+            self.append_single_tower_aggro(world, actor, &visible, out);
         }
+    }
+
+    /// Emits `0x048C SendAggroState` for all visible turret targets across any mode
+    /// without emitting legacy lane-minion path overrides.
+    pub fn append_tower_aggro(
+        &mut self,
+        world: &World,
+        visible: impl Fn(u32) -> bool,
+        out: &mut Batch,
+    ) {
+        for (_, actor) in point_move::movement_actors(world) {
+            if actor.kind == Kind::Tower {
+                self.append_single_tower_aggro(world, actor, &visible, out);
+            }
+        }
+    }
+
+    fn append_single_tower_aggro(
+        &mut self,
+        world: &World,
+        tower: ActorView<'_>,
+        visible: &impl Fn(u32) -> bool,
+        out: &mut Batch,
+    ) {
+        if tower.kind != Kind::Tower
+            || !matches!(
+                EntityTemplate::from_raw(tower.type_id),
+                Some(
+                    EntityTemplate::Turret
+                        | EntityTemplate::VainTurret
+                        | EntityTemplate::OuterTurret5v5
+                        | EntityTemplate::Turret5v5
+                        | EntityTemplate::ArmoryTurret5v5
+                        | EntityTemplate::HfOuterTurret
+                        | EntityTemplate::HfMiddleTurret
+                        | EntityTemplate::HfBaseTurret
+                        | EntityTemplate::HfVainTurret
+                )
+            )
+        {
+            return;
+        }
+        let Some(&slot) = self.actors.get(&tower.id) else {
+            return;
+        };
+        if tower.hp() <= 0. || !visible(tower.id) {
+            self.previous.remove(&tower.id);
+            return;
+        }
+        let target = tower.attack_target().and_then(|id| {
+            let target = world
+                .entities
+                .view(world.entities.binary_search_by_key(&id, |e| e.id).ok()?);
+            if target.hp() <= 0.
+                || target.team == tower.team
+                || !matches!(target.kind, Kind::Hero | Kind::Minion)
+                || !visible(id)
+            {
+                return None;
+            }
+            self.actors.get(&id).map(|&slot| (id, slot))
+        });
+        if self.previous.get(&tower.id) == Some(&target) {
+            return;
+        }
+        self.previous.insert(tower.id, target);
+        out.push(
+            TowerAggro {
+                tower_slot: slot,
+                target_slot: target.map(|(_, slot)| slot),
+            }
+            .message()
+            .unwrap(),
+        );
     }
 }
 

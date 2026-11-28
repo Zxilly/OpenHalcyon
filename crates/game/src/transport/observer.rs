@@ -647,7 +647,7 @@ impl Room {
         }
         let mut out = vec![];
         let aral = self.legacy_aral();
-        let postgame = result_frames::aral_lost_crystal(aral, &self.world);
+        let postgame = result_frames::lost_crystal(&self.world);
         let spawned = |actor| {
             events
                 .iter()
@@ -822,7 +822,7 @@ impl Room {
                     && let Some(resource) = halcyon_protocol::ResourceChange::read(m)
                     && resource.index == halcyon_protocol::ActorResource::SecondaryResource.raw()
                     && let Some(id) = resource.actor.checked_sub(u32::from(wire_id(0)))
-                    && self.world.actor_bloodrage(id).is_some()
+                    && self.world.actor_secondary_resource(id).is_some()
                 {
                     return o.view.knows(id);
                 }

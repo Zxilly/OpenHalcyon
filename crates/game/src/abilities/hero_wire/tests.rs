@@ -462,14 +462,17 @@ async fn all_57_playable_heroes_emit_authentic_typed_wire_packets_for_abc() {
                     if [BuffDefinition::WeaponInfusion.as_raw(), BuffDefinition::CrystalInfusion.as_raw()]
                         .contains(&buff.prefix.definition)
             )), "{hero_name} {slot:?} used an item infusion as an ability buff");
-            if slot_spec.has_charges {
+            // Synthetic `CombatEvent::Cast` does not mutate `sim`'s `kit_ammo`, so once
+            // `end_of_tick` seeds `last_ammo` on an earlier slot, deduplication intentionally
+            // suppresses unchanged `0x0429` frames; verify any emitted charge frame is valid.
+            for m in caster_msgs
+                .iter()
+                .filter(|m| m.is(Opcode::ModifyAbilityCharges))
+            {
                 assert!(
-                    caster_msgs.iter().any(|m| {
-                        m.is(Opcode::ModifyAbilityCharges)
-                            && ModifyAbilityChargesBody::read_with_padding(&m.body)
-                                .is_ok_and(|(b, _)| b.owner == 1500)
-                    }),
-                    "{hero_name} {slot:?} missing ModifyAbilityCharges"
+                    ModifyAbilityChargesBody::read_with_padding(&m.body)
+                        .is_ok_and(|(b, _)| b.owner == 1500),
+                    "{hero_name} {slot:?} emitted malformed ModifyAbilityCharges"
                 );
             }
             if let Some(recast) = slot_spec.recast {
@@ -673,7 +676,10 @@ async fn projectiles_delayed_blasts_and_ardan_gauntlet_ring_complete_full_lifecy
         Ok(Fields::BuffApplication(b)) if b.prefix.definition == BuffDefinition::BaronAWarning.as_raw()
     )));
     assert!(!b_cast.iter().any(|m| m.is(Opcode::CreateZoneOfControl)));
-    assert!(b_cast.iter().any(|m| m.is(Opcode::ModifyAbilityCharges)));
+    assert!(
+        !b_cast.iter().any(|m| m.is(Opcode::ModifyAbilityCharges)),
+        "Baron A must not emit 0x0429 (official captures emit 0)"
+    );
 
     let mut b_detonate = Vec::new();
     for _ in 0..35 {
@@ -683,7 +689,10 @@ async fn projectiles_delayed_blasts_and_ardan_gauntlet_ring_complete_full_lifecy
         b_detonate.extend(drain_deliveries(&mut brx0));
     }
     assert!(b_detonate.iter().any(|m| m.is(Opcode::DetonateProjectile)));
-    assert!(b_detonate.iter().any(|m| m.is(Opcode::TimeoutBuff)));
+    assert!(
+        !b_detonate.iter().any(|m| m.is(Opcode::TimeoutBuff)),
+        "Natural timed buff expiry must never emit 0x0446 TimeoutBuff"
+    );
 
     // 3. Glaive A (249): Damage must NOT fabricate knockback/stun/PFX; authoritative events drive wire frames.
     let (glaive_shared, mut grx0, mut grx1, _grx5) = setup_5v5_room_with_two_peers(249, 244, 243);
@@ -966,7 +975,10 @@ async fn malene_dual_form_grace_resets_recasts_and_buff_timeouts_emit_typed_fram
         end_of_tick(&mut room);
         ringo_expire.extend(drain_deliveries(&mut rrx0));
     }
-    assert!(ringo_expire.iter().any(|m| m.is(Opcode::TimeoutBuff)));
+    assert!(
+        !ringo_expire.iter().any(|m| m.is(Opcode::TimeoutBuff)),
+        "Natural Ringo B expiry must not emit 0x0446 TimeoutBuff"
+    );
     assert!(ringo_expire.iter().any(|m| {
         AttributeChange::read(m).is_some_and(|a| {
             a.value < 0.0 && a.actor == 1500 && a.index == NativeItemStat::AttackSpeed.wire_index()
@@ -1395,10 +1407,10 @@ async fn adagio_cast_weapon_attribute_expires_without_item_infusion_or_buff_time
     end_of_tick(&mut room);
     let expired = drain_deliveries(&mut caster);
     assert_eq!(weapon_deltas(&expired), [-35.]);
-    assert!(expired.iter().any(|m| {
-        m.is(Opcode::TimeoutBuff)
-            && matches!(m.fields(), Ok(Fields::BuffAction { key, .. }) if Some(key) == wrath_instance)
-    }));
+    assert!(
+        !expired.iter().any(|m| m.is(Opcode::TimeoutBuff)),
+        "Natural Adagio B expiry must revert weapon stat without emitting 0x0446 TimeoutBuff"
+    );
 }
 
 #[tokio::test]
@@ -1660,7 +1672,7 @@ async fn collect_tick_frames_projects_authoritative_lifecycle_without_speculatio
         Event::Combat(CombatEvent::BuffUpdated {
             target: kestrel,
             instance: 901,
-            remaining_seconds: Some(4.5),
+            remaining_seconds: Some(6.0),
             stacks: Some(3),
         }),
         Event::Combat(CombatEvent::BuffRemoved {
@@ -1704,6 +1716,204 @@ async fn collect_tick_frames_projects_authoritative_lifecycle_without_speculatio
     );
     assert!(stage45.iter().any(|m| m.is(Opcode::ModifyBuffDuration)));
     assert!(stage45.iter().any(|m| m.is(Opcode::ModifyBuffStack)));
-    assert!(stage45.iter().any(|m| m.is(Opcode::TimeoutBuff)));
+    assert!(
+        !stage45.iter().any(|m| m.is(Opcode::TimeoutBuff)),
+        "timed_out BuffRemoved must never emit 0x0446 TimeoutBuff"
+    );
     assert!(stage45.iter().any(|m| m.is(Opcode::CancelAbility)));
+}
+
+#[tokio::test]
+async fn sprint2_buff_anti_flood_zero_timeout_overrides_and_tracked_speed_zero() {
+    use halcyon_data::EntityTemplate;
+    use halcyon_protocol::ClearAbilityOverrideBody;
+    use halcyon_sim::{
+        ActiveSimBuff, HeroAbilityEvent, ProjectileId, ProjectileLaunchKind, SimBuffKind,
+    };
+
+    let (shared, _rx0, _rx1, _rx5) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Baron.as_raw(),
+        EntityTemplate::Ringo.as_raw(),
+        EntityTemplate::Glaive.as_raw(),
+    );
+    let mut room = shared.lock().unwrap();
+    let baron = room.world.entities[0].id;
+    let ringo = room.world.entities[1].id;
+    let glaive = room.world.entities[5].id;
+    let mut state = AbilityWireState::default();
+
+    // 1. Apply Revealed (def=61) + BaronJumpJetsHaste (empowered AA [8,9,10]->0)
+    //    + Ringo DoubleDown ([8,9,10]->3) + Ringo C tracked projectile (speed must be 0.0).
+    let t1_events = vec![
+        Event::Combat(CombatEvent::BuffApplied {
+            buff: ActiveSimBuff {
+                instance: 1001,
+                source: glaive,
+                target: baron,
+                kind: SimBuffKind::Revealed,
+                remaining_seconds: 2.0,
+                stacks: 1,
+            },
+        }),
+        Event::Combat(CombatEvent::BuffApplied {
+            buff: ActiveSimBuff {
+                instance: 1002,
+                source: baron,
+                target: baron,
+                kind: SimBuffKind::BaronJumpJetsHaste,
+                remaining_seconds: 2.8,
+                stacks: 1,
+            },
+        }),
+        Event::HeroAbility(HeroAbilityEvent::DoubleDown {
+            source: ringo,
+            instance: 55,
+            attack_target: None,
+        }),
+        Event::Combat(CombatEvent::ProjectileSpawned {
+            projectile: ProjectileId::Hero(777),
+            source: ringo,
+            slot: Some(AbilitySlot::C),
+            kind: ProjectileLaunchKind::Tracked { target: glaive },
+        }),
+    ];
+    let f1 = collect_tick_frames(
+        &room.world,
+        &mut state,
+        &room.seats,
+        &room.scene_views,
+        &t1_events,
+    );
+    let s3_1: Vec<&Message> = f1
+        .cast_and_launch
+        .iter()
+        .flat_map(|(_, msgs)| msgs.iter())
+        .collect();
+
+    // Baron B emits 0x041A for [8, 9, 10] -> 0.
+    let baron_overrides: Vec<(u32, u32)> = s3_1
+        .iter()
+        .filter(|m| m.is(Opcode::OverrideAbility))
+        .filter_map(|m| {
+            OverrideAbilityBody::read_with_padding(&m.body)
+                .ok()
+                .map(|(b, _)| b)
+        })
+        .filter(|b| b.actor == u32::from(wire_id(baron)))
+        .map(|b| (b.key, b.replacement))
+        .collect();
+    assert_eq!(baron_overrides, vec![(8, 0), (9, 0), (10, 0)]);
+
+    // Ringo DoubleDown emits 0x041A for [8, 9, 10] -> 3.
+    let ringo_overrides: Vec<(u32, u32)> = s3_1
+        .iter()
+        .filter(|m| m.is(Opcode::OverrideAbility))
+        .filter_map(|m| {
+            OverrideAbilityBody::read_with_padding(&m.body)
+                .ok()
+                .map(|(b, _)| b)
+        })
+        .filter(|b| b.actor == u32::from(wire_id(ringo)))
+        .map(|b| (b.key, b.replacement))
+        .collect();
+    assert_eq!(ringo_overrides, vec![(8, 3), (9, 3), (10, 3)]);
+
+    // Ringo C 0x040D tracked projectile encodes factory speed 0.0.
+    assert!(s3_1.iter().any(|m| {
+        matches!(
+            ProjectileAction::read_body(Opcode::FireProjectile, &m.body),
+            Some(ProjectileAction::FireTracked(f)) if f.operand == 94 && f.values == [0.0]
+        )
+    }));
+
+    // 2. Per-tick Revealed (def=61) refresh + minor Baron B drift + unchanged stacks must emit ZERO 0x0441/0x0443.
+    room.world.tick += 1;
+    let t2_events = vec![
+        Event::Combat(CombatEvent::BuffUpdated {
+            target: baron,
+            instance: 1001,
+            remaining_seconds: Some(2.0),
+            stacks: Some(1),
+        }),
+        Event::Combat(CombatEvent::BuffUpdated {
+            target: baron,
+            instance: 1002,
+            remaining_seconds: Some(2.75),
+            stacks: Some(1),
+        }),
+    ];
+    let f2 = collect_tick_frames(
+        &room.world,
+        &mut state,
+        &room.seats,
+        &room.scene_views,
+        &t2_events,
+    );
+    let s45_2: Vec<&Message> = f2
+        .impact_and_cleanup
+        .iter()
+        .flat_map(|(_, msgs)| msgs.iter())
+        .collect();
+    assert!(!s45_2.iter().any(|m| m.is(Opcode::ModifyBuffDuration)));
+    assert!(!s45_2.iter().any(|m| m.is(Opcode::ModifyBuffStack)));
+
+    // 3. Natural timeout on Baron B suppresses 0x0446 but still emits 0x041B [0, 8, 9, 10];
+    //    early cancel on Revealed emits 0x0445; Ringo DoubleDown consume emits 0x0445 + 0x041B [3, 8, 9, 10].
+    room.world.tick += 10;
+    let t3_events = vec![
+        Event::Combat(CombatEvent::BuffRemoved {
+            target: baron,
+            instance: 1002,
+            timed_out: true,
+        }),
+        Event::Combat(CombatEvent::BuffRemoved {
+            target: baron,
+            instance: 1001,
+            timed_out: false,
+        }),
+        Event::HeroAbility(HeroAbilityEvent::DoubleDown {
+            source: ringo,
+            instance: 55,
+            attack_target: Some(glaive),
+        }),
+    ];
+    let f3 = collect_tick_frames(
+        &room.world,
+        &mut state,
+        &room.seats,
+        &room.scene_views,
+        &t3_events,
+    );
+    let s45_3: Vec<&Message> = f3
+        .impact_and_cleanup
+        .iter()
+        .flat_map(|(_, msgs)| msgs.iter())
+        .collect();
+    assert!(!s45_3.iter().any(|m| m.is(Opcode::TimeoutBuff)));
+    assert_eq!(s45_3.iter().filter(|m| m.is(Opcode::CancelBuff)).count(), 2);
+    let baron_clears: Vec<u32> = s45_3
+        .iter()
+        .filter(|m| m.is(Opcode::ClearAbilityOverride))
+        .filter_map(|m| {
+            ClearAbilityOverrideBody::read_with_padding(&m.body)
+                .ok()
+                .map(|(b, _)| b)
+        })
+        .filter(|b| b.actor == u32::from(wire_id(baron)))
+        .map(|b| b.key)
+        .collect();
+    assert_eq!(baron_clears, vec![0, 8, 9, 10]);
+
+    let ringo_clears: Vec<u32> = s45_3
+        .iter()
+        .filter(|m| m.is(Opcode::ClearAbilityOverride))
+        .filter_map(|m| {
+            ClearAbilityOverrideBody::read_with_padding(&m.body)
+                .ok()
+                .map(|(b, _)| b)
+        })
+        .filter(|b| b.actor == u32::from(wire_id(ringo)))
+        .map(|b| b.key)
+        .collect();
+    assert_eq!(ringo_clears, vec![3, 8, 9, 10]);
 }

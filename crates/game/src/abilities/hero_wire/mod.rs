@@ -16,9 +16,9 @@ use halcyon_protocol::{
     BuffChange, BuffDefinition, BuffMutation, BuffStack, CooldownMode, Message,
 };
 use halcyon_sim::{
-    AbilitySlot, Actors, CastTarget, CombatEvent, Event, Kind, LifecycleEvent, NativeItemStat,
-    Position, ProjectileEnd, ProjectileId, ProjectileLaunchKind, SimBuffKind, StealthKind, TICK_HZ,
-    World,
+    AbilitySlot, Actors, CastTarget, CombatEvent, Event, HeroAbilityEvent, Kind, LifecycleEvent,
+    NativeItemStat, Position, ProjectileEnd, ProjectileId, ProjectileLaunchKind, SimBuffKind,
+    StealthKind, TICK_HZ, World,
 };
 
 use crate::abilities::catalog::{self, CatalogSlotRole};
@@ -185,12 +185,38 @@ struct ActiveZone {
     is_channel: bool,
 }
 
-#[derive(Clone, Debug)]
-struct ActiveChildEntity {
-    actor_id: u32,
-    caster_id: u32,
-    buff_instances: Vec<u32>,
-    expires_tick: u64,
+/// Returns `true` for vision/reveal buffs whose simulation timers refresh continuously while
+/// an actor stays in sight; these must not emit per-tick `0x0441 ModifyBuffDuration` floods.
+const fn is_vision_reveal_buff(def: BuffDefinition) -> bool {
+    matches!(
+        def,
+        BuffDefinition::Revealed
+            | BuffDefinition::RevealToBestowersTeam
+            | BuffDefinition::RevealedThroughBrushAndWalls
+            | BuffDefinition::GloballyVisible
+            | BuffDefinition::GloballyVisibleTrueSight
+            | BuffDefinition::GloballyVisibleTrueSight5v5Boss
+            | BuffDefinition::ShowGloballyVisible
+            | BuffDefinition::BlitzGloballyVisible
+    )
+}
+
+/// Official CE 4.13.4 empowered basic-attack `0x041A OverrideAbility` mappings.
+///
+/// Verified against Layer A official Blitz captures:
+/// - Baron B (`BaronBQuickAttackAvailable`): overrides selectors `[8, 9, 10] -> 0`
+/// - Gwen Boomstick (`GwenPerkReady`): overrides selectors `[8, 9, 10] -> 0`
+/// - Ringo Double Down (`RingoDoubleDownCritNext`): overrides selectors `[8, 9, 10] -> 3`
+/// - Glaive Afterburn (`GlaiveAfterburnKnockbackWindUp`): overrides melee `[9, 10, 11] -> 1`
+const fn empowered_aa_override(def: BuffDefinition) -> Option<([u32; 3], u32)> {
+    match def {
+        BuffDefinition::BaronBQuickAttackAvailable | BuffDefinition::GwenPerkReady => {
+            Some(([8, 9, 10], 0))
+        }
+        BuffDefinition::RingoDoubleDownCritNext => Some(([8, 9, 10], 3)),
+        BuffDefinition::GlaiveAfterburnKnockbackWindUp => Some(([9, 10, 11], 1)),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -198,6 +224,36 @@ struct ActiveSimBuffWire {
     target_wire: u32,
     wire_instance: u32,
     definition: BuffDefinition,
+    last_sent_remaining: f32,
+    last_sent_tick: u64,
+    last_sent_stacks: u32,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct EmpoweredAaOverride {
+    actor_wire: u32,
+    keys: [u32; 3],
+    replacement: u32,
+}
+
+impl EmpoweredAaOverride {
+    fn emit_apply(self, batch: &mut Vec<Message>) {
+        for key in self.keys {
+            batch.push(packets::override_ability(
+                self.actor_wire,
+                key,
+                self.replacement,
+                0,
+            ));
+        }
+    }
+
+    fn emit_clear(self, batch: &mut Vec<Message>) {
+        batch.push(packets::clear_override(self.actor_wire, self.replacement));
+        for key in self.keys {
+            batch.push(packets::clear_override(self.actor_wire, key));
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -244,9 +300,10 @@ pub(crate) struct AbilityWireState {
     cast_started: BTreeMap<(u32, DataAbilitySlot), u64>,
     active_projectiles: HashMap<ProjectileId, ActiveWireProjectile>,
     untracked_projectiles: Vec<ActiveUntrackedProjectile>,
-    active_children: Vec<ActiveChildEntity>,
     zones: Vec<ActiveZone>,
     sim_buffs: BTreeMap<(u32, u32), ActiveSimBuffWire>,
+    aa_overrides: BTreeMap<(u32, u32), EmpoweredAaOverride>,
+    gwen_boomstick: BTreeMap<u32, u32>,
     legacy_buffs: Vec<ActiveLegacyBuff>,
     stealth_buffs: BTreeMap<u32, stealth::WireStealth>,
     rona_whirlwinds: BTreeMap<u32, RonaWhirlwindWire>,
@@ -270,9 +327,10 @@ impl Default for AbilityWireState {
             cast_started: BTreeMap::new(),
             active_projectiles: HashMap::new(),
             untracked_projectiles: Vec::new(),
-            active_children: Vec::new(),
             zones: Vec::new(),
             sim_buffs: BTreeMap::new(),
+            aa_overrides: BTreeMap::new(),
+            gwen_boomstick: BTreeMap::new(),
             legacy_buffs: Vec::new(),
             stealth_buffs: BTreeMap::new(),
             rona_whirlwinds: BTreeMap::new(),
@@ -622,13 +680,11 @@ fn emit_ring_zone(
 fn emit_child_entity(
     batch: &mut Vec<Message>,
     state: &mut AbilityWireState,
-    caster_id: u32,
     caster_wire: u32,
     caster_team: u8,
     origin: Position,
     aim: Position,
     dir: (f32, f32),
-    tick: u64,
     spec: ChildEntityWireSpec,
 ) {
     let pos = if spec.self_anchored { origin } else { aim };
@@ -643,7 +699,6 @@ fn emit_child_entity(
         pos,
         dir,
     ));
-    let mut buff_instances = Vec::new();
     for buff_def in [spec.primary_buff, spec.secondary_buff]
         .into_iter()
         .flatten()
@@ -657,15 +712,8 @@ fn emit_child_entity(
             spec.duration_seconds,
         ) {
             batch.push(m);
-            buff_instances.push(inst);
         }
     }
-    state.active_children.push(ActiveChildEntity {
-        actor_id: child_actor,
-        caster_id,
-        buff_instances,
-        expires_tick: tick + seconds_to_ticks(spec.duration_seconds),
-    });
 }
 
 /// Resolves a hero's verified `*KindredBuffs*` wire definition for a cast-level [`BuffKind`],
@@ -870,6 +918,9 @@ fn resolve_sim_buff_for_actor(
                 }
                 (EntityTemplate::Grumpjaw, SimBuffKind::Slow) => {
                     return Some(BuffDefinition::GrumpjawABiteSlow);
+                }
+                (EntityTemplate::Gwen, SimBuffKind::Slow) => {
+                    return Some(BuffDefinition::GwenSlow);
                 }
                 _ => {}
             }
@@ -1273,7 +1324,7 @@ fn collect_cast_release_followup(
                     } else {
                         tid
                     },
-                    speed: spec.speed,
+                    speed: 0.0,
                 },
             };
             emit_projected_projectile(
@@ -1334,7 +1385,7 @@ fn collect_cast_release_followup(
                         } else {
                             shot_tid
                         },
-                        speed: spec.speed,
+                        speed: 0.0,
                     },
                 };
                 emit_projected_projectile(
@@ -1368,13 +1419,11 @@ fn collect_cast_release_followup(
         emit_child_entity(
             &mut batch,
             state,
-            source,
             caster_wire,
             actor.team,
             actor.position(),
             aim_pos,
             dir,
-            tick,
             child_spec,
         );
     }
@@ -1530,14 +1579,19 @@ fn collect_cast_release_followup(
     }
 
     if let Some(ammo) = ammo_now {
-        state
-            .last_ammo
-            .insert((source, sim_slot_idx(slot) as u8), ammo);
-        batch.push(packets::modify_charges(
-            caster_wire,
-            u32::from(primary_selector),
-            u32::from(ammo),
-        ));
+        let slot_idx = sim_slot_idx(slot) as u8;
+        let prev = state.last_ammo.insert((source, slot_idx), ammo);
+        // Official CE 4.13.4 Kestrel A (`Glimmershot`) decrements arrows locally on `0x0416`
+        // and only receives `0x0429 (slot=0, operand=4, mode=1)` when reloading to full.
+        let suppress_kestrel_cast_decrement =
+            actor.type_id == EntityTemplate::Kestrel.as_raw() && slot == AbilitySlot::A;
+        if !suppress_kestrel_cast_decrement && prev != Some(ammo) {
+            batch.push(packets::modify_charges(
+                caster_wire,
+                u32::from(primary_selector),
+                u32::from(ammo),
+            ));
+        }
     }
 
     sync_dual_form_override(
@@ -1550,6 +1604,7 @@ fn collect_cast_release_followup(
     );
 
     if actor.type_id != EntityTemplate::Rona.as_raw()
+        && world.actor_secondary_resource(source).is_none()
         && (slot == AbilitySlot::C || actor.energy() < actor.max_energy())
     {
         batch.push(packets::resource_set(
@@ -1679,34 +1734,15 @@ fn collect_housekeeping(
     }
     state.zones = keep_zones;
 
-    // 3. Combat child entity buff expiry (`0x0446`).
-    let mut keep_children = Vec::with_capacity(state.active_children.len());
-    for c in state.active_children.drain(..) {
-        if c.expires_tick <= tick {
-            let batch = per_source_cleanup.entry(c.caster_id).or_default();
-            for inst in c.buff_instances {
-                if let Some(m) = packets::end_buff(c.actor_id, inst, true) {
-                    batch.push(m);
-                }
-            }
-        } else {
-            keep_children.push(c);
-        }
-    }
-    state.active_children = keep_children;
-
-    // 4. Legacy timed buffs & temporary stat reversions.
+    // 3. Legacy timed buffs & temporary stat reversions (no `0x0446` on natural expiry).
     let mut keep_legacy_buffs = Vec::with_capacity(state.legacy_buffs.len());
     for b in state.legacy_buffs.drain(..) {
         if b.expires_tick <= tick {
-            let batch = per_source_cleanup.entry(b.target_id).or_default();
-            if let Some(instance) = b.instance
-                && let Some(m) = packets::end_buff(b.target_wire, instance, true)
-            {
-                batch.push(m);
-            }
             if let Some((actor, stat, delta)) = b.stat_undo {
-                batch.push(packets::attribute_delta(actor, actor, stat, delta));
+                per_source_cleanup
+                    .entry(b.target_id)
+                    .or_default()
+                    .push(packets::attribute_delta(actor, actor, stat, delta));
             }
         } else {
             keep_legacy_buffs.push(b);
@@ -1714,10 +1750,10 @@ fn collect_housekeeping(
     }
     state.legacy_buffs = keep_legacy_buffs;
 
-    // 5. Rona whirlwind channel/fortification sync.
+    // 4. Rona whirlwind channel/fortification sync.
     collect_rona_whirlwinds(world, state, &mut per_source_cleanup);
 
-    // 6. Recast window expirations.
+    // 5. Recast window expirations.
     let mut keep_recasts = Vec::with_capacity(state.recasts.len());
     for rec in state.recasts.drain(..) {
         if rec.expires_tick <= tick {
@@ -1740,7 +1776,7 @@ fn collect_housekeeping(
     }
     state.recasts = keep_recasts;
 
-    // 7. Malene dual-form overrides & charge regen deltas.
+    // 6. Malene dual-form overrides & charge regen deltas.
     for e in entities.iter_views() {
         if e.kind != Kind::Hero {
             continue;
@@ -1750,6 +1786,45 @@ fn collect_housekeeping(
             let form = world.kit_form(e.id);
             let batch = per_source_cleanup.entry(e.id).or_default();
             sync_dual_form_override(batch, state, e.id, actor_wire, e.type_id, form);
+        }
+        if e.type_id == EntityTemplate::Gwen.as_raw() {
+            let ready = world.gwen_boomstick_ready(e.id) && e.hp() > 0.0;
+            match (ready, state.gwen_boomstick.get(&e.id).copied()) {
+                (true, None) => {
+                    let inst = state.alloc_buff();
+                    let batch = per_source_cleanup.entry(e.id).or_default();
+                    if let Some(m) = packets::apply_buff(
+                        actor_wire,
+                        actor_wire,
+                        inst,
+                        BuffDefinition::GwenPerkReady,
+                        -1.0,
+                    ) {
+                        batch.push(m);
+                    }
+                    EmpoweredAaOverride {
+                        actor_wire,
+                        keys: [8, 9, 10],
+                        replacement: 0,
+                    }
+                    .emit_apply(batch);
+                    state.gwen_boomstick.insert(e.id, inst);
+                }
+                (false, Some(inst)) => {
+                    state.gwen_boomstick.remove(&e.id);
+                    let batch = per_source_cleanup.entry(e.id).or_default();
+                    if let Some(m) = packets::end_buff(actor_wire, inst, false) {
+                        batch.push(m);
+                    }
+                    EmpoweredAaOverride {
+                        actor_wire,
+                        keys: [8, 9, 10],
+                        replacement: 0,
+                    }
+                    .emit_clear(batch);
+                }
+                _ => {}
+            }
         }
         if let Some(profile) = hero_wire_profile(e.type_id) {
             for slot in ALL_SLOTS {
@@ -1761,13 +1836,19 @@ fn collect_housekeeping(
                     if let Some(&prev) = state.last_ammo.get(&(e.id, slot_idx)) {
                         if prev != ammo {
                             state.last_ammo.insert((e.id, slot_idx), ammo);
-                            per_source_cleanup.entry(e.id).or_default().push(
-                                packets::modify_charges(
-                                    actor_wire,
-                                    u32::from(sel),
-                                    u32::from(ammo),
-                                ),
-                            );
+                            // Official Kestrel A emits `0x0429 (slot=0, operand=4)` only on full
+                            // reload, never on intermediate single-arrow ticks or cast decrements.
+                            let is_kestrel_a = e.type_id == EntityTemplate::Kestrel.as_raw()
+                                && slot == AbilitySlot::A;
+                            if !is_kestrel_a || (ammo > prev && ammo >= 4) {
+                                per_source_cleanup.entry(e.id).or_default().push(
+                                    packets::modify_charges(
+                                        actor_wire,
+                                        u32::from(sel),
+                                        u32::from(ammo),
+                                    ),
+                                );
+                            }
                         }
                     } else {
                         state.last_ammo.insert((e.id, slot_idx), ammo);
@@ -1925,7 +2006,7 @@ pub(crate) fn collect_tick_frames(
                             } else {
                                 Some(target)
                             },
-                            speed: slot_spec.projectile.map_or(20.0, |p| p.speed),
+                            speed: 0.0,
                         },
                     ),
                     ProjectileLaunchKind::Point {
@@ -2092,12 +2173,24 @@ pub(crate) fn collect_tick_frames(
                     {
                         batch.push(stack_msg);
                     }
+                    if let Some((keys, replacement)) = empowered_aa_override(def) {
+                        let ov = EmpoweredAaOverride {
+                            actor_wire: target_wire,
+                            keys,
+                            replacement,
+                        };
+                        ov.emit_apply(&mut batch);
+                        state.aa_overrides.insert((buff.target, wire_instance), ov);
+                    }
                     state.sim_buffs.insert(
                         (buff.target, buff.instance),
                         ActiveSimBuffWire {
                             target_wire,
                             wire_instance,
                             definition: def,
+                            last_sent_remaining: buff.remaining_seconds,
+                            last_sent_tick: world.tick,
+                            last_sent_stacks: buff.stacks.max(1),
                         },
                     );
                 }
@@ -2117,24 +2210,35 @@ pub(crate) fn collect_tick_frames(
                 remaining_seconds,
                 stacks,
             }) => {
-                if let Some(active) = state.sim_buffs.get(&(target, instance)) {
+                if let Some(active) = state.sim_buffs.get_mut(&(target, instance)) {
                     let mut batch = Vec::new();
                     if let Some(secs) = remaining_seconds
-                        && let Some(m) = packets::update_buff_duration(
-                            active.target_wire,
-                            active.wire_instance,
-                            secs,
-                        )
+                        && !is_vision_reveal_buff(active.definition)
                     {
-                        batch.push(m);
+                        let elapsed = (world.tick.saturating_sub(active.last_sent_tick)) as f32
+                            / TICK_HZ as f32;
+                        let expected_remaining = (active.last_sent_remaining - elapsed).max(0.0);
+                        if (secs - expected_remaining).abs() >= 0.5
+                            && let Some(m) = packets::update_buff_duration(
+                                active.target_wire,
+                                active.wire_instance,
+                                secs,
+                            )
+                        {
+                            active.last_sent_remaining = secs;
+                            active.last_sent_tick = world.tick;
+                            batch.push(m);
+                        }
                     }
                     if let Some(count) = stacks
+                        && count != active.last_sent_stacks
                         && let Some(m) = packets::update_buff_stack(
                             active.target_wire,
                             active.wire_instance,
                             count,
                         )
                     {
+                        active.last_sent_stacks = count;
                         batch.push(m);
                     }
                     if !batch.is_empty() {
@@ -2153,17 +2257,164 @@ pub(crate) fn collect_tick_frames(
                 instance,
                 timed_out,
             }) => {
-                if let Some(active) = state.sim_buffs.remove(&(target, instance))
-                    && let Some(m) =
+                if let Some(active) = state.sim_buffs.remove(&(target, instance)) {
+                    let mut batch = Vec::new();
+                    if let Some(m) =
                         packets::end_buff(active.target_wire, active.wire_instance, timed_out)
+                    {
+                        batch.push(m);
+                    }
+                    if let Some(ov) = state.aa_overrides.remove(&(target, active.wire_instance)) {
+                        ov.emit_clear(&mut batch);
+                    }
+                    if !batch.is_empty() {
+                        frames.impact_and_cleanup.push((
+                            TargetedDelivery::VisibleTo {
+                                source: target,
+                                target: None,
+                            },
+                            batch,
+                        ));
+                    }
+                }
+            }
+            Event::Combat(CombatEvent::AbilityOverrideChanged {
+                source,
+                slot,
+                stage,
+                remaining_seconds,
+            }) => {
+                let caster_wire = u32::from(wire_id(source));
+                if stage > 0 {
+                    let expires_tick = world.tick + seconds_to_ticks(remaining_seconds);
+                    if let Some(existing) = state
+                        .recasts
+                        .iter_mut()
+                        .find(|r| r.caster_id == source && r.slot == slot)
+                    {
+                        existing.expires_tick = expires_tick;
+                    } else if let Some(actor) = world.entities.iter_views().find(|e| e.id == source)
+                        && let Some(profile) = hero_wire_profile(actor.type_id)
+                        && let Some(primary_selector) =
+                            catalog::primary_selector(actor.type_id, slot)
+                    {
+                        let form = world.kit_form(source);
+                        let slot_spec = profile.slot(data_slot(slot), form);
+                        if let Some(rec) = slot_spec.recast {
+                            let rank = world
+                                .entities
+                                .iter()
+                                .position(|e| e.id == source)
+                                .map_or(1, |idx| {
+                                    world.entities.ability_ranks(idx)[sim_slot_idx(slot)]
+                                });
+                            let cd_seconds = rank_cooldown(
+                                &world.kit_wire_cooldowns(actor.type_id, slot, form),
+                                rank,
+                            );
+                            let ability_id =
+                                ability_id_for_hero_slot(actor.type_id, data_slot(slot), form);
+                            state.recasts.push(ActiveRecast {
+                                caster_id: source,
+                                caster_wire,
+                                slot,
+                                primary_selector,
+                                ability_id,
+                                cd_seconds,
+                                cd_on_recast: rec.cd_on_recast,
+                                expires_tick,
+                            });
+                            frames.cast_and_launch.push((
+                                TargetedDelivery::VisibleTo {
+                                    source,
+                                    target: None,
+                                },
+                                vec![packets::override_ability(
+                                    caster_wire,
+                                    u32::from(primary_selector),
+                                    u32::from(rec.override_selector),
+                                    0,
+                                )],
+                            ));
+                        }
+                    }
+                } else if let Some(pos) = state
+                    .recasts
+                    .iter()
+                    .position(|r| r.caster_id == source && r.slot == slot)
                 {
+                    let rec = state.recasts.remove(pos);
+                    let mut batch = vec![packets::clear_override(
+                        caster_wire,
+                        u32::from(rec.primary_selector),
+                    )];
+                    if rec.cd_on_recast {
+                        batch.push(packets::modify_cooldown(
+                            caster_wire,
+                            fnv1a_32(rec.ability_id),
+                            rec.cd_seconds,
+                            CooldownMode::Set,
+                        ));
+                    }
                     frames.impact_and_cleanup.push((
                         TargetedDelivery::VisibleTo {
-                            source: target,
+                            source,
                             target: None,
                         },
-                        vec![m],
+                        batch,
                     ));
+                }
+            }
+            Event::HeroAbility(HeroAbilityEvent::DoubleDown {
+                source,
+                instance,
+                attack_target,
+            }) => {
+                let actor_wire = u32::from(wire_id(source));
+                let wire_instance = instance.saturating_add(1499);
+                let ov = EmpoweredAaOverride {
+                    actor_wire,
+                    keys: [8, 9, 10],
+                    replacement: 3,
+                };
+                if attack_target.is_some() {
+                    let mut batch = Vec::new();
+                    if let Some(m) = packets::end_buff(actor_wire, wire_instance, false) {
+                        batch.push(m);
+                    }
+                    state.aa_overrides.remove(&(source, wire_instance));
+                    ov.emit_clear(&mut batch);
+                    if !batch.is_empty() {
+                        frames.impact_and_cleanup.push((
+                            TargetedDelivery::VisibleTo {
+                                source,
+                                target: attack_target,
+                            },
+                            batch,
+                        ));
+                    }
+                } else {
+                    let mut batch = Vec::new();
+                    if let Some(m) = packets::apply_buff(
+                        actor_wire,
+                        actor_wire,
+                        wire_instance,
+                        BuffDefinition::RingoDoubleDownCritNext,
+                        -1.0,
+                    ) {
+                        batch.push(m);
+                    }
+                    ov.emit_apply(&mut batch);
+                    state.aa_overrides.insert((source, wire_instance), ov);
+                    if !batch.is_empty() {
+                        frames.cast_and_launch.push((
+                            TargetedDelivery::VisibleTo {
+                                source,
+                                target: None,
+                            },
+                            batch,
+                        ));
+                    }
                 }
             }
             Event::Combat(CombatEvent::ProjectileEnded {
@@ -2233,6 +2484,30 @@ pub(crate) fn collect_tick_frames(
                     }
                 }
                 state.recasts = keep_recasts;
+
+                let dead_aa_keys: Vec<_> = state
+                    .aa_overrides
+                    .keys()
+                    .copied()
+                    .filter(|(actor, _)| *actor == id)
+                    .collect();
+                for key in dead_aa_keys {
+                    if let Some(ov) = state.aa_overrides.remove(&key) {
+                        ov.emit_clear(&mut batch);
+                    }
+                }
+                if let Some(inst) = state.gwen_boomstick.remove(&id) {
+                    let actor_wire = u32::from(wire_id(id));
+                    if let Some(m) = packets::end_buff(actor_wire, inst, false) {
+                        batch.push(m);
+                    }
+                    EmpoweredAaOverride {
+                        actor_wire,
+                        keys: [8, 9, 10],
+                        replacement: 0,
+                    }
+                    .emit_clear(&mut batch);
+                }
                 state.cast_started.retain(|(caster, _), _| *caster != id);
 
                 if !batch.is_empty() {

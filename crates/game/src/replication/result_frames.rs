@@ -12,10 +12,13 @@ pub(crate) fn statistics_snapshot(world: &World) -> std::io::Result<Message> {
     statistics::snapshot(world)
 }
 
-/// Five archived ARAL crystal defeats announce postgame at the crystal's death.
-pub(crate) fn aral_lost_crystal(legacy_aral: bool, world: &World) -> Option<u32> {
+/// Crystal shatter slow-motion playback multiplier emitted alongside `0x0452 CrystalShattered`.
+const CRYSTAL_SHATTER_SIM_SPEED: f32 = 0.25;
+
+/// Returns the defeated Vain Crystal actor ID across all modes when a match ends by crystal loss.
+pub(crate) fn lost_crystal(world: &World) -> Option<u32> {
     let winner = world.winner?;
-    if !legacy_aral || winner > 1 {
+    if winner > 1 {
         return None;
     }
     world
@@ -36,6 +39,12 @@ pub(crate) fn append_postgame(
         && Some(*id) == crystal
     {
         out.push(halcyon_protocol::CrystalShatteredBody.encode());
+        out.push(
+            halcyon_protocol::SetSimulationSpeedBody {
+                speed: CRYSTAL_SHATTER_SIM_SPEED,
+            }
+            .encode(),
+        );
     }
 }
 
@@ -144,5 +153,40 @@ mod tests {
                 matches!(message.fields().unwrap(), Fields::MatchRequest {team_word,reason:0,remaining:[0]} if team_word == 1+u32::from(winner))
             );
         }
+    }
+
+    #[test]
+    fn crystal_shatter_emits_0452_and_0476_slow_motion_in_all_modes() {
+        let mut w = World::new(7, 6);
+        w.use_six_human_roster().unwrap();
+        w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        w.use_blitz().unwrap();
+        w.winner = Some(0);
+        let crystal_idx = w
+            .entities
+            .iter()
+            .position(|e| e.kind == Kind::Crystal && e.team == 1)
+            .unwrap();
+        let crystal_id = w.entities[crystal_idx].id;
+        w.entities.set_hp(crystal_idx, 0.0);
+        assert_eq!(lost_crystal(&w), Some(crystal_id));
+
+        let mut out = Vec::new();
+        let ev = halcyon_sim::Event::Lifecycle(LifecycleEvent::Death {
+            id: crystal_id,
+            killer: 1,
+        });
+        append_postgame(&mut out, &ev, lost_crystal(&w));
+        assert_eq!(out.len(), 2);
+        assert_eq!(
+            out[0].known_opcode(),
+            Some(halcyon_protocol::Opcode::CrystalShattered)
+        );
+        assert_eq!(
+            out[1].known_opcode(),
+            Some(halcyon_protocol::Opcode::SetSimulationSpeed)
+        );
+        let speed = halcyon_protocol::SetSimulationSpeedBody::read_exact(&out[1].body).unwrap();
+        assert!((speed.speed - CRYSTAL_SHATTER_SIM_SPEED).abs() < 1e-4);
     }
 }

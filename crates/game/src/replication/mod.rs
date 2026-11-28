@@ -66,8 +66,38 @@ impl SeatTickFrame {
         out.extend(self.phase4_impacts_health);
         out.extend(self.phase5_cleanup_clock);
         dedup_same_tick_position_corrections(&mut out, phase1_len);
+        dedup_same_tick_stop_actors(&mut out);
         out
     }
+}
+
+/// Ensures at most one `0x03FB StopActor` per actor in a single tick's flush
+/// (preserving the first authoritative stop and dropping any same-tick duplicate).
+fn dedup_same_tick_stop_actors(batch: &mut Batch) {
+    let mut seen: HashSet<u32> = HashSet::new();
+    let mut has_dup = false;
+    for msg in batch.iter() {
+        if !msg.is(crate::Opcode::StopActor) {
+            continue;
+        }
+        if let Ok((body, _)) = halcyon_protocol::StopActorBody::read_with_padding(&msg.body)
+            && !seen.insert(body.actor)
+        {
+            has_dup = true;
+            break;
+        }
+    }
+    if !has_dup {
+        return;
+    }
+    seen.clear();
+    batch.retain(|msg| {
+        if !msg.is(crate::Opcode::StopActor) {
+            return true;
+        }
+        halcyon_protocol::StopActorBody::read_with_padding(&msg.body)
+            .map_or(true, |(body, _)| seen.insert(body.actor))
+    });
 }
 
 /// Deduplicates `0x042E MoveToCorrection` within a single tick's flush:
@@ -274,10 +304,15 @@ pub(crate) fn actor_visibility_rows(
             0
         };
     if actor.team == viewer {
-        let enemy_mask = if world.visible_index(1 - viewer, idx) {
-            MASK_FULL
-        } else {
+        let enemy_team = 1 - viewer;
+        let enemy_mask = if !world.visible_index(enemy_team, idx) {
             MASK_HIDDEN
+        } else if flags.stealthed || flags.true_sight_mask & (1 << enemy_team) != 0 {
+            MASK_TRUE_SIGHT
+        } else if in_brush {
+            MASK_BRUSH
+        } else {
+            MASK_NORMAL
         };
         return (
             VisibilityRow {
@@ -622,7 +657,7 @@ impl Room {
             })
             .collect();
         let profile = ReplicationModeProfile::for_room(self);
-        let postgame = result_frames::aral_lost_crystal(profile.uses_legacy_aral(), &self.world);
+        let postgame = result_frames::lost_crystal(&self.world);
         let facing_targets = if profile.uses_legacy_aral() {
             self.ringo_attacks.observe(events, &self.world)
         } else {
@@ -845,15 +880,23 @@ impl Room {
                     messages::append_hero_snapshot(&mut shared_decls, &self.world, e);
                     fold_blitz::append_blitz_score_snapshot(&mut shared_decls, e);
                 } else {
-                    let bloodrage = self.world.actor_bloodrage(id).map(|(current, _)| current);
+                    let bloodrage = self
+                        .world
+                        .actor_secondary_resource(id)
+                        .map(|(current, _)| current);
                     if bloodrage.is_some() {
                         bloodrage_redeclared.insert(id);
                     }
                     let bloodrage_changed = !self.visible[team].contains(&id)
-                        || frame.events.iter().any(|event| matches!(
-                            event,
-                            Event::Progression(ProgressionEvent::Bloodrage { id: actor, .. }) if *actor == id
-                        ));
+                        || frame.events.iter().any(|event| {
+                            matches!(
+                                event,
+                                Event::Progression(
+                                    ProgressionEvent::Bloodrage { id: actor, .. }
+                                        | ProgressionEvent::SecondaryResource { id: actor, .. }
+                                ) if *actor == id
+                            )
+                        });
                     for (seat, decls) in &mut per_seat_decls {
                         if !self.scene_views[*seat].knows(id) {
                             fold_blitz::append_spawn_with_lane_bonus(decls, message.clone());
@@ -1051,7 +1094,7 @@ impl Room {
                     let mut snap = Vec::new();
                     hero_progress::append_counter_snapshot(&mut snap, &self.world, actor_id);
                     if !bloodrage_redeclared.contains(&actor_id)
-                        && let Some((value, _)) = self.world.actor_bloodrage(actor_id)
+                        && let Some((value, _)) = self.world.actor_secondary_resource(actor_id)
                     {
                         snap.push(hero_progress::bloodrage_change(actor_id, value, true));
                     }
@@ -1060,6 +1103,29 @@ impl Room {
                             seat_frames[seat]
                                 .phase1_declare_aoi
                                 .extend(snap.iter().cloned());
+                        }
+                    }
+                }
+                // In modern modes (Blitz / Fold / 5v5), emit the enemy-spotted `0x042B` row
+                // (`hero/other_row`, `mask=1` when spotted / `mask=0` when back in fog) whenever
+                // enemy visibility of an allied hero actually changes from its initial hidden state.
+                if !legacy_aral {
+                    let enemy_key = (actor_id, 1 - viewer_team);
+                    let (_, enemy_row) = {
+                        let e = self.world.entities.view(idx);
+                        actor_visibility_rows(&self.world, idx, e, viewer_team, now_visible)
+                    };
+                    if let Some(enemy_row) = enemy_row {
+                        let prev = self.visibility_rows[team].insert(enemy_key, enemy_row);
+                        let changed = match prev {
+                            Some(old) => old != enemy_row,
+                            None => enemy_row.mask != MASK_HIDDEN,
+                        };
+                        if changed {
+                            let msg = enemy_row.message(actor_id, 1 - viewer_team);
+                            for &seat in &team_seats {
+                                seat_frames[seat].phase1_declare_aoi.push(msg.clone());
+                            }
                         }
                     }
                 }
@@ -1131,7 +1197,7 @@ impl Room {
                     let mut snap = Vec::new();
                     hero_progress::append_counter_snapshot(&mut snap, &self.world, actor_id);
                     if !bloodrage_redeclared.contains(&actor_id)
-                        && let Some((value, _)) = self.world.actor_bloodrage(actor_id)
+                        && let Some((value, _)) = self.world.actor_secondary_resource(actor_id)
                     {
                         snap.push(hero_progress::bloodrage_change(actor_id, value, true));
                     }
@@ -1448,29 +1514,40 @@ impl Room {
         let mut phase4_shared = Vec::new();
         let mut has_attack_release = false;
 
-        // Bloodrage snapshot for newly visible non-enemy-toggle actors (e.g. dual-stream reconnects).
+        // Secondary resource snapshot for newly visible non-enemy-toggle actors (e.g. dual-stream reconnects).
         for &id in current.difference(previous) {
             if !newly_declared.contains(&id)
                 && !bloodrage_redeclared.contains(&id)
                 && !entered_aoi_actors.contains(&id)
-                && let Some((value, _)) = self.world.actor_bloodrage(id)
+                && let Some((value, _)) = self.world.actor_secondary_resource(id)
             {
                 phase4_shared.push(hero_progress::bloodrage_change(id, value, true));
             }
         }
 
         for (ev_idx, ev) in frame.events.iter().enumerate() {
-            if let Event::Progression(ProgressionEvent::Bloodrage { id, delta }) = *ev {
+            if let Event::Progression(
+                ProgressionEvent::Bloodrage { id, .. }
+                | ProgressionEvent::SecondaryResource { id, .. },
+            ) = *ev
+            {
                 if !current.contains(&id)
                     && let Some(actor) = self.world.entities.gameplay_index(id)
                     && usize::from(self.world.entities[actor].team) == team
                     && self.world.entities.hp(actor) <= 0.0
                 {
+                    let msg = match *ev {
+                        Event::Progression(ProgressionEvent::Bloodrage { delta, .. }) => {
+                            hero_progress::bloodrage_change(id, delta, false)
+                        }
+                        Event::Progression(ProgressionEvent::SecondaryResource {
+                            current, ..
+                        }) => hero_progress::bloodrage_change(id, current, true),
+                        _ => unreachable!(),
+                    };
                     for &seat in &team_seats {
                         if self.scene_views[seat].knows(id) {
-                            seat_frames[seat]
-                                .phase4_impacts_health
-                                .push(hero_progress::bloodrage_change(id, delta, false));
+                            seat_frames[seat].phase4_impacts_health.push(msg.clone());
                         }
                     }
                 }
@@ -2032,5 +2109,21 @@ mod tests {
             })
             .collect();
         assert_eq!(corrs, vec![(2085, 5.66, 4.5), (2086, 0.50, 4.50)]);
+    }
+
+    #[test]
+    fn seat_tick_frame_deduplicates_same_tick_03fb_stop_actor() {
+        let mut frame = SeatTickFrame::default();
+        let pos = Position { x: 2.5, y: 4.5 };
+        frame.phase2_movement.push(slots::point_move::stop(6, pos));
+        frame
+            .phase3_cast_launch
+            .push(slots::point_move::stop(6, pos));
+        let combined = frame.into_combined();
+        let stops: Vec<_> = combined
+            .iter()
+            .filter(|m| m.is(crate::Opcode::StopActor))
+            .collect();
+        assert_eq!(stops.len(), 1);
     }
 }
