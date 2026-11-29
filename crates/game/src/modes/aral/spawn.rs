@@ -73,15 +73,22 @@ impl WaveSlots {
             .is_some_and(EntityTemplate::is_aral_lane_minion);
         if fresh_wave
             && native_minion
-            && (2..=4).contains(&entity.level())
+            && (2..=12).contains(&entity.level())
             && entity.hp() == entity.max_hp()
         {
             Some(pristine_minion(entity, slot))
+        } else if native_minion {
+            crate::modes::scene::spawn_common::dynamic_entity_spawn(
+                slot,
+                entity,
+                EntitySpawnBody::MINION_SKIN,
+                FIRST_WAVE_SLOT as u8,
+                200,
+                None,
+                Some(entity.team),
+            )
         } else {
             let mut body = messages::hero_spawn_body(Some(world), entity, picks, data);
-            if native_minion {
-                body.skin = EntitySpawnBody::MINION_SKIN;
-            }
             body.slot = slot;
             Some(body.encode())
         }
@@ -229,7 +236,7 @@ fn is_recordable(spawn: &EntitySpawnBody) -> bool {
             spawn.skin == EntitySpawnBody::STRUCTURE_SKIN
                 && spawn.actor == 2000 + u32::from(spawn.slot)
         }
-        (kind, [22..=199, 1, 0, 2..=4, 0, 1] | [22..=199, 1, 0, 2..=4, 1, 2])
+        (kind, [22..=199, 1, 0, 2..=12, 0, 1] | [22..=199, 1, 0, 2..=12, 1, 2])
             if kind.is_aral_lane_minion() =>
         {
             spawn.skin == EntitySpawnBody::MINION_SKIN
@@ -362,11 +369,13 @@ mod tests {
         let restored = slots
             .declaration(&world, damaged, &[], None, 1, false)
             .unwrap();
-        assert_eq!(restored.opcode, crate::wire_opcode::HeroSpawn);
+        assert_eq!(restored.opcode, crate::wire_opcode::EntitySpawn);
         assert!(InitialVisibility::read(&restored).is_none());
-        assert_eq!(restored.body[745], 22);
-        assert_eq!(restored.body[42..46], damaged.hp().to_be_bytes());
-        assert_eq!(restored.body[46..50], damaged.max_hp().to_be_bytes());
+        let restored_body = EntitySpawnBody::read_body(&restored.body).unwrap();
+        assert_eq!(restored_body.slot, 22);
+        assert_eq!(restored_body.hp, damaged.hp());
+        assert_eq!(restored_body.max_hp, damaged.max_hp());
+        assert_eq!(restored_body.level, damaged.level());
 
         let type_id = world.entities[first_idx].type_id;
         world.entities[first_idx].type_id = u16::MAX;

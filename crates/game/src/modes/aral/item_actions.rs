@@ -314,7 +314,12 @@ pub(crate) fn sell(room: &mut Room, seat: usize, actor: u32, instance: u32) -> B
     let Ok(sale) = room.world.sell_item(entity_id, instance) else {
         return Vec::new();
     };
-    encode_sale(&room.world, &sale, actor)
+    let batch = encode_sale(&room.world, &sale, actor);
+    let tick = room.world.tick;
+    if let Some(view) = room.scene_views.get_mut(seat) {
+        view.mirror.observe_batch(&batch, tick);
+    }
+    batch
 }
 
 /// Raw replay bodies must have the exact supported gameplay prefix and no

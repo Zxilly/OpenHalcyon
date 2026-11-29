@@ -977,11 +977,18 @@ impl Room {
                     );
                 }
                 if matches!(self.phase, RoomPhase::Loading | RoomPhase::Running) {
+                    let tick = self.world.tick;
+                    if let Some(view) = self.scene_views.get_mut(i) {
+                        view.mirror.observe_batch(&out, tick);
+                    }
                     let shared = crate::transport::TeamBatch::new(out.clone());
                     for (j, other) in self.seats.iter().enumerate() {
                         if j != i
                             && let Some(peer) = other.gameplay_peer()
                         {
+                            if let Some(view) = self.scene_views.get_mut(j) {
+                                view.mirror.observe_batch(&out, tick);
+                            }
                             peer.send(crate::transport::Delivery::Team(shared.clone()));
                         }
                     }

@@ -553,10 +553,12 @@ async fn bot_inventory_is_stable_across_visibility_and_reconnect() {
         .iter()
         .find(|m| m.is(crate::Opcode::HeroSpawn))
         .unwrap();
+    let spawn_body = halcyon_protocol::HeroSpawnBody::read_unpadded_or_padded(&spawn.body).unwrap();
     assert_eq!(
-        f32::from_be_bytes(spawn.body[190..194].try_into().unwrap()),
+        spawn_body.armor + spawn_body.armor_bonus,
         r.world.entities[i].armor()
     );
+    assert_eq!(spawn_body.armor_bonus, 25.0);
 }
 
 #[tokio::test]

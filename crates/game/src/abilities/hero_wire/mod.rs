@@ -446,6 +446,43 @@ fn rank_cooldown(cooldowns: &[f32; 5], rank: u8) -> f32 {
     cooldowns[idx]
 }
 
+/// Resolves the authoritative remaining cooldown in seconds from `World::actor_cooldowns`
+/// (which already includes CE 4.13.4 linear CDR / attack-speed scaling), falling back to the
+/// static rank table only for synthetic tests that do not advance sim cooldown state.
+fn effective_wire_cooldown(
+    world: &World,
+    source: u32,
+    type_id: u16,
+    slot: AbilitySlot,
+    form: u8,
+    rank: u8,
+    tick: u64,
+) -> f32 {
+    if let Some(cooldowns) = world.actor_cooldowns(source) {
+        let ready_tick = cooldowns[sim_slot_idx(slot)];
+        if ready_tick > tick {
+            return (ready_tick - tick) as f32 / TICK_HZ as f32;
+        }
+    }
+    rank_cooldown(&world.kit_wire_cooldowns(type_id, slot, form), rank)
+}
+
+fn recast_expiry_cooldown(
+    world: &World,
+    caster_id: u32,
+    slot: AbilitySlot,
+    fallback: f32,
+    tick: u64,
+) -> f32 {
+    if let Some(cooldowns) = world.actor_cooldowns(caster_id) {
+        let ready_tick = cooldowns[sim_slot_idx(slot)];
+        if ready_tick > tick {
+            return (ready_tick - tick) as f32 / TICK_HZ as f32;
+        }
+    }
+    fallback
+}
+
 fn unit_dir_or_default(
     origin: Position,
     aim: Position,
@@ -1336,10 +1373,8 @@ fn collect_cast_release_followup(
     };
     let slot_spec = profile.slot(data_slot(slot), cast_form);
     let ability_id = ability_id_for_hero_slot(actor.type_id, data_slot(slot), cast_form);
-    let cd_seconds = rank_cooldown(
-        &world.kit_wire_cooldowns(actor.type_id, slot, cast_form),
-        rank,
-    );
+    let cd_seconds =
+        effective_wire_cooldown(world, source, actor.type_id, slot, cast_form, rank, tick);
     let caster_wire = u32::from(wire_id(source));
     let ammo_now = slot_spec.has_charges.then(|| world.kit_ammo(source, slot));
     let primary_selector =
@@ -1733,11 +1768,12 @@ fn collect_cast_release_followup(
 
     if actor.type_id != EntityTemplate::Rona.as_raw()
         && world.actor_secondary_resource(source).is_none()
+        && actor.max_energy() > 0.0
         && (slot == AbilitySlot::C || actor.energy() < actor.max_energy())
     {
         batch.push(packets::resource_set(
             caster_wire,
-            halcyon_protocol::ActorResource::SecondaryResource,
+            halcyon_protocol::ActorResource::Energy,
             actor.energy(),
         ));
     }
@@ -1776,7 +1812,7 @@ fn collect_cancel_cleanup(
                 batch.push(packets::modify_cooldown(
                     caster_wire,
                     fnv1a_32(rec.ability_id),
-                    rec.cd_seconds,
+                    recast_expiry_cooldown(world, caster_id, rec.slot, rec.cd_seconds, world.tick),
                     CooldownMode::Set,
                 ));
             }
@@ -1894,7 +1930,7 @@ fn collect_housekeeping(
                 batch.push(packets::modify_cooldown(
                     rec.caster_wire,
                     fnv1a_32(rec.ability_id),
-                    rec.cd_seconds,
+                    recast_expiry_cooldown(world, rec.caster_id, rec.slot, rec.cd_seconds, tick),
                     CooldownMode::Set,
                 ));
             }
@@ -2551,9 +2587,14 @@ pub(crate) fn collect_tick_frames(
                                 .map_or(1, |idx| {
                                     world.entities.ability_ranks(idx)[sim_slot_idx(slot)]
                                 });
-                            let cd_seconds = rank_cooldown(
-                                &world.kit_wire_cooldowns(actor.type_id, slot, form),
+                            let cd_seconds = effective_wire_cooldown(
+                                world,
+                                source,
+                                actor.type_id,
+                                slot,
+                                form,
                                 rank,
+                                world.tick,
                             );
                             let ability_id =
                                 ability_id_for_hero_slot(actor.type_id, data_slot(slot), form);
@@ -2595,7 +2636,13 @@ pub(crate) fn collect_tick_frames(
                         batch.push(packets::modify_cooldown(
                             caster_wire,
                             fnv1a_32(rec.ability_id),
-                            rec.cd_seconds,
+                            recast_expiry_cooldown(
+                                world,
+                                source,
+                                rec.slot,
+                                rec.cd_seconds,
+                                world.tick,
+                            ),
                             CooldownMode::Set,
                         ));
                     }
@@ -2763,8 +2810,53 @@ pub(crate) fn collect_tick_frames(
                     ));
                 }
             }
-            // Authoritative projector intentionally ignores `CombatEvent::Damage` and `CombatEvent::Heal`:
-            // zero speculative hit windows, zero fake CC/knockback/bounce, zero `0x4FD88F29` heal spam.
+            Event::Combat(CombatEvent::Damage {
+                source,
+                target,
+                presentation: Some(pres),
+                ..
+            }) if source != target
+                && pres.origin == halcyon_sim::DamageOrigin::Ability
+                && pres.school == halcyon_sim::DamageSchool::Crystal
+                && world
+                    .entities
+                    .iter_views()
+                    .any(|e| e.id == source && e.type_id == EntityTemplate::Petal.as_raw()) =>
+            {
+                // Petal's summoned Munions bite continuously via `KitEffectKind::SummonPet`
+                // without emitting per-bite casts/projectiles; apply official hero-safe
+                // `Buff_Petal_Yummy (422)` (`f24=1, f2d=1`) once per 2.5s on the victim so
+                // players see active Munion-bite feedback instead of silent damage.
+                let key = (source, target);
+                if !state
+                    .channel_debuff_until
+                    .get(&key)
+                    .is_some_and(|&until| until > world.tick)
+                {
+                    let inst = state.alloc_buff();
+                    if let Some(m) = packets::apply_buff(
+                        u32::from(wire_id(target)),
+                        u32::from(wire_id(source)),
+                        inst,
+                        BuffDefinition::PetalYummy,
+                        3.0,
+                    ) {
+                        state
+                            .channel_debuff_until
+                            .insert(key, world.tick + seconds_to_ticks(2.5));
+                        frames.cast_and_launch.push((
+                            TargetedDelivery::VisibleTo {
+                                source: target,
+                                target: Some(source),
+                            },
+                            vec![m],
+                        ));
+                    }
+                }
+            }
+            // Authoritative projector intentionally ignores all other `CombatEvent::Damage` and
+            // `CombatEvent::Heal`: zero speculative hit windows, zero fake CC/knockback/bounce,
+            // zero `0x4FD88F29` heal spam.
             _ => {}
         }
     }

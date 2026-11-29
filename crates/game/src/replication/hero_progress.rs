@@ -5,6 +5,9 @@ use halcyon_sim::{ProgressionEvent, RewardSource};
 use super::messages::{append_combat, wire_id};
 
 const ATTRIBUTE_XP_REQUIRED: u8 = 39;
+/// Minimum incremental `0x041D` resource delta (`>= 0.2`) to allow valid Lv1 5v5 natural HP/Energy
+/// regen (`~0.28..0.31/s`) while filtering per-tick `+0.006..+0.091` micro-spam (`#213`/`#219`).
+const MIN_INCREMENTAL_RESOURCE_DELTA: f32 = 0.2;
 
 pub(crate) fn bloodrage_change(id: u32, value: f32, absolute: bool) -> Message {
     ResourceChange {
@@ -22,6 +25,29 @@ pub(crate) fn set_spawn(world: &World, body: &mut HeroSpawnBody, actor: ActorVie
         return;
     }
     if let Some(index) = world.entities.gameplay_index(actor.id) {
+        let layers = world.hero_stat_layers(index);
+        body.max_hp = layers.max_hp;
+        body.max_hp_bonus = layers.max_hp_bonus;
+        body.max_energy = layers.max_energy;
+        body.max_energy_bonus = layers.max_energy_bonus;
+        body.weapon_power = layers.wp;
+        body.weapon_power_bonus = layers.wp_bonus;
+        body.crystal_power_bonus = layers.cp_bonus;
+        body.armor = layers.armor;
+        body.armor_bonus = layers.armor_bonus;
+        body.shield = layers.shield;
+        body.shield_bonus = layers.shield_bonus;
+        if actor.base_attack_speed(actor.level()).is_some() || body.attack_speed == 0.0 {
+            body.attack_speed = layers.attack_speed;
+        }
+        body.attack_speed_bonus = layers.attack_speed_bonus;
+        body.cooldown_speed_bonus = layers.cdr;
+        body.crit_chance_bonus = layers.crit_chance;
+        body.set_crit_damage_base(layers.crit_damage);
+        body.crit_damage_bonus = layers.crit_damage_bonus;
+        body.armor_pierce_bonus = layers.armor_pierce;
+        body.shield_pierce_bonus = layers.shield_pierce;
+
         let snap = world.actor_move_speed_snapshot(index);
         if snap.effective > 0.0 {
             let base = if body.move_speed > 0.0 {
@@ -37,6 +63,10 @@ pub(crate) fn set_spawn(world: &World, body: &mut HeroSpawnBody, actor: ActorVie
         }
     } else if world.uses_standard_blitz_basic_attack_phases() {
         body.move_speed_bonus = world.blitz_travel_speed(actor.id);
+    }
+    if let Some((current, maximum)) = world.actor_alt_hp(actor.id) {
+        body.alt_hp = current;
+        body.max_alt_hp = maximum;
     }
     if let Some((current, maximum)) = world.actor_secondary_resource(actor.id) {
         body.alt_energy = current;
@@ -76,7 +106,7 @@ pub(crate) fn append(
             }
         }
         Event::Progression(ProgressionEvent::HealthRegenerated { id, delta }) => {
-            if previously_declared(id) {
+            if previously_declared(id) && delta.abs() >= MIN_INCREMENTAL_RESOURCE_DELTA {
                 out.push(
                     ResourceChange {
                         actor: u32::from(wire_id(id)),
@@ -90,7 +120,7 @@ pub(crate) fn append(
             }
         }
         Event::Progression(ProgressionEvent::EnergyRestored { id, amount, .. }) => {
-            if previously_declared(id) && amount > 0.0 {
+            if previously_declared(id) && amount >= MIN_INCREMENTAL_RESOURCE_DELTA {
                 out.push(
                     ResourceChange {
                         actor: u32::from(wire_id(id)),
@@ -361,6 +391,25 @@ mod tests {
         assert_eq!(update.index, ActorResource::Hp.raw());
         assert_eq!(update.set_mode, 0);
         assert_eq!(update.flags, [1, 0]);
+
+        // Sub-0.2 HP micro-deltas (e.g. +0.006 near-full regen ticks) are suppressed,
+        // while official Lv1 5v5 passive regen (+0.281) passes cleanly.
+        messages.clear();
+        let micro = ProgressionEvent::HealthRegenerated {
+            id: 1,
+            delta: 0.006,
+        }
+        .into();
+        assert!(append(&world, &mut messages, &micro, |id| id == 1));
+        assert!(messages.is_empty());
+
+        let lv1_regen = ProgressionEvent::HealthRegenerated {
+            id: 1,
+            delta: 0.281,
+        }
+        .into();
+        assert!(append(&world, &mut messages, &lv1_regen, |id| id == 1));
+        assert_eq!(messages.len(), 1);
     }
 
     #[test]

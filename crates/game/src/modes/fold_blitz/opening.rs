@@ -145,8 +145,10 @@ pub(crate) fn structure_spawn(world: &World, entity: ActorView<'_>) -> Option<Me
 }
 
 /// Generates static scenery `0x03F2` declarations (base shops, vision beacons, Jungle Shop).
-pub(crate) fn scenery(blitz: bool, include_center: bool) -> Vec<Message> {
-    let variant = if blitz {
+pub(crate) fn scenery(blitz: bool, standard_blitz: bool, include_center: bool) -> Vec<Message> {
+    let variant = if standard_blitz {
+        SceneryVariant::BlitzStandard
+    } else if blitz {
         SceneryVariant::Blitz
     } else {
         SceneryVariant::Fold
@@ -395,7 +397,7 @@ fn append_opening_with_slot(
     let standard_blitz = room.is_standard_blitz();
     let include_center =
         !standard_blitz || room.world.tick >= halcyon_sim::map_blitz::BLITZ_WAVE_START;
-    batch.extend(scenery(blitz && !standard_blitz, include_center));
+    batch.extend(scenery(blitz, standard_blitz, include_center));
     batch.extend(shopkeeper_opening_buffs(|actor| {
         include_center || actor != JUNGLE_SHOP_ACTOR
     }));
@@ -651,6 +653,42 @@ mod tests {
                 assert!(recordable_blitz_lane_spawn(&snapshot));
             }
             assert!(teams.into_iter().all(|spawned| spawned));
+        }
+    }
+
+    #[test]
+    fn standard_blitz_base_shops_use_slv3_526_hp_while_preserving_standard_center_shop() {
+        let standard_blitz_msgs = scenery(true, true, true);
+        let stores: Vec<_> = standard_blitz_msgs
+            .iter()
+            .filter_map(|m| EntitySpawnBody::read_body(&m.body).ok())
+            .filter(|b| b.template == u32::from(EntityTemplate::NeutralJungleMinionStore.as_raw()))
+            .collect();
+        assert_eq!(stores.len(), 2);
+        for store in stores {
+            assert_eq!(store.hp, 526.0);
+            assert_eq!(store.max_hp, 526.0);
+            assert_eq!(store.word84, 3.0);
+        }
+        let center = standard_blitz_msgs
+            .iter()
+            .filter_map(|m| EntitySpawnBody::read_body(&m.body).ok())
+            .find(|b| b.slot == JUNGLE_SHOP_SLOT)
+            .expect("center shop in standard blitz");
+        assert_eq!(
+            center.template,
+            u32::from(EntityTemplate::JungleShopCenter.as_raw())
+        );
+
+        let fold_stores: Vec<_> = scenery(false, false, true)
+            .iter()
+            .filter_map(|m| EntitySpawnBody::read_body(&m.body).ok())
+            .filter(|b| b.template == u32::from(EntityTemplate::NeutralJungleMinionStore.as_raw()))
+            .collect();
+        assert_eq!(fold_stores.len(), 2);
+        for store in fold_stores {
+            assert_eq!(store.hp, 450.0);
+            assert_eq!(store.word84, 1.0);
         }
     }
 }

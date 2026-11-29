@@ -28,11 +28,14 @@ pub(crate) enum ThreeLaneStructureMode {
 /// Static 3-lane scenery table selector.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SceneryVariant {
-    /// 3v3 Halcyon Fold (base shops, vision beacons, Jungle Shop center).
+    /// 3v3 Halcyon Fold (base shops `slv=1 / 450 HP`, vision beacons, Jungle Shop center).
     Fold,
-    /// Blitz (base shops, vision beacons, Blitz Jungle Shop center).
+    /// Standard Blitz (`blitz_bots_solo` / `blitz_pvp_pure`: base shops `slv=3 / 526 HP`,
+    /// vision beacons, standard Jungle Shop center).
+    BlitzStandard,
+    /// Blitz Revamp (base shops `slv=3 / 526 HP`, vision beacons, Blitz Jungle Shop center).
     Blitz,
-    /// Legacy/Solo ARAL (base shops + vision beacons only, matching exact wire sign bits).
+    /// Legacy/Solo ARAL (base shops `slv=12 / 868 HP` + vision beacons only, matching wire sign bits).
     Aral,
 }
 
@@ -143,30 +146,40 @@ pub(crate) fn three_lane_scenery_body(
     } else {
         0.0
     };
-    let (template, position, forward, hp) = match slot {
+    let (store_hp, store_stat_level) = match variant {
+        SceneryVariant::Aral => (868.0, 12.0),
+        // Official Blitz `Neutral_JungleMinion_Store (314)` uses `slv=3 -> 450 + 2*38 = 526 HP` (#213).
+        SceneryVariant::Blitz | SceneryVariant::BlitzStandard => (526.0, 3.0),
+        SceneryVariant::Fold => (450.0, 1.0),
+    };
+    let (template, position, forward, hp, stat_level) = match slot {
         0 => (
             EntityTemplate::NeutralJungleMinionStore,
             [-88.5, 0.89, 2.0],
             [0.766_044_44, 0.0, -0.642_787_64],
-            868.0,
+            store_hp,
+            store_stat_level,
         ),
         8 => (
             EntityTemplate::NeutralJungleMinionStore,
             [88.565, 1.8, 0.51],
             [0.0, 0.0, 1.0],
-            868.0,
+            store_hp,
+            store_stat_level,
         ),
         2 => (
             EntityTemplate::VisionBeacon,
             [-76.12, 0.0, 19.9],
             [0.0, 0.0, 1.0],
             9999.0,
+            12.0,
         ),
         10 => (
             EntityTemplate::VisionBeacon,
             [76.12, 0.1, 19.9],
             [0.104_528_464, slot10_y, 0.994_521_9],
             9999.0,
+            12.0,
         ),
         JUNGLE_SHOP_SLOT if variant != SceneryVariant::Aral => (
             if variant == SceneryVariant::Blitz {
@@ -177,6 +190,7 @@ pub(crate) fn three_lane_scenery_body(
             [0.2, 0.0, 42.0],
             [0.0, 0.0, -1.0],
             450.0,
+            1.0,
         ),
         _ => return None,
     };
@@ -197,7 +211,7 @@ pub(crate) fn three_lane_scenery_body(
     body.forward = forward;
     body.hp = hp;
     body.max_hp = hp;
-    body.set_stat_level(12.0);
+    body.set_stat_level(stat_level);
     let mask_fill = if matches!(
         template,
         EntityTemplate::NeutralJungleMinionStore
@@ -288,6 +302,7 @@ pub(crate) fn dynamic_entity_spawn(
     body.set_move_speed(stats.move_speed);
     body.set_attack_speed(stats.attack_speed);
     body.set_stat_level(f32::from(entity.level()));
+    body.level = entity.level();
     body.set_owner_actor(None);
     body.set_life_state(if hp > 0.0 {
         EntityLifeState::Alive

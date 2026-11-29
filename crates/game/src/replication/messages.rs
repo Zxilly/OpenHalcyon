@@ -509,6 +509,12 @@ pub(crate) fn append_hero_snapshot(out: &mut Vec<Message>, world: &World, entity
     }
 }
 
+/// Returns `true` when `stat` is already baked into `0x03F3 HeroSpawnBody`
+/// layer 0/1/2 via `World::hero_stat_layers` / `actor_move_speed_snapshot`.
+const fn baked_into_hero_spawn(stat: halcyon_sim::NativeItemStat) -> bool {
+    !matches!(stat, halcyon_sim::NativeItemStat::EnergyRegen)
+}
+
 pub(crate) fn append_inventory(out: &mut Vec<Message>, world: &World, entity: ActorView<'_>) {
     let actor = u32::from(wire_id(entity.id));
     append_shields(
@@ -522,15 +528,20 @@ pub(crate) fn append_inventory(out: &mut Vec<Message>, world: &World, entity: Ac
             out.push(item_grant(actor, held.template, held.instance));
         }
     }
+    let hero_layers_baked =
+        entity.kind == Kind::Hero && world.entities.gameplay_index(entity.id).is_some();
     for held in &entity.inventory {
         if entity.aral_inventory.is_none() {
             out.push(item_grant(actor, held.kind.template(), held.instance));
         }
-        // HP, max energy, armor, shield, weapon power, and authoritative `StatBlock[18]`
-        // move-speed layers are already baked into `0x03F3` across all modes, so skip
-        // additive `MoveSpeedFlat` here to avoid double-adding boots on spawn/keyframe.
+        // Equipment/kit bonuses backed by `HeroStatLayers` and `actor_move_speed_snapshot`
+        // are baked directly into `0x03F3` layer 1/2 across all modes. Only stats without
+        // a `HeroSpawnBody` field (e.g. `EnergyRegen`) emit additive `0x041C` here.
         for (stat, bonus) in world.item_modifiers(held.kind) {
-            if stat.restore_after_spawn() && stat != halcyon_sim::NativeItemStat::MoveSpeedFlat {
+            if stat.restore_after_spawn()
+                && stat != halcyon_sim::NativeItemStat::MoveSpeedFlat
+                && !(hero_layers_baked && baked_into_hero_spawn(stat))
+            {
                 out.push(modifier(actor, stat, bonus));
             }
         }
@@ -593,6 +604,11 @@ pub(crate) fn modifier(actor: u32, stat: halcyon_sim::NativeItemStat, value: f32
     }
     .message()
 }
+
+/// Minimum incremental `0x041D ActorResource::Hp` heal delta (`>= 0.5 HP`).
+/// Sub-half-HP per-tick trickle heals (e.g. `+0.006..+0.091 HP`) are dropped from incremental
+/// `0x041D` traffic so `res[0]` stays aligned with official CE packet rates (`#213`/`#217`).
+pub(crate) const MIN_HP_RESOURCE_DELTA: f32 = 0.5;
 
 /// Minimum healing amount (`>= 1.0 HP`) that emits a visible `0x041E HealthImpact` frame.
 /// Smaller per-tick passive/fountain micro-regen ticks sync via `0x041D ActorResource::Hp`
@@ -872,7 +888,7 @@ pub(crate) fn append_combat(
         && amount > 0.0
         && heal_routes_to_hp_resource_only(source, target, kind, amount)
     {
-        if visible(target) {
+        if visible(target) && amount >= MIN_HP_RESOURCE_DELTA {
             out.push(
                 ResourceChange {
                     actor: u32::from(wire_id(target)),
@@ -994,15 +1010,7 @@ mod combat_tests {
                     .filter(|m| matches!(m.index, 9 | 11 | 18)),
             );
         }
-        let mut snapshot = Vec::new();
-        append_inventory(&mut snapshot, &world, world.entities.view(0));
-        let restored: Vec<_> = snapshot
-            .iter()
-            .filter_map(AttributeChange::read)
-            .filter(|m| matches!(m.index, 9 | 11 | 18))
-            .collect();
-        assert_eq!(restored, expected);
-        let layers: Vec<_> = restored
+        let layers: Vec<_> = expected
             .iter()
             .map(|m| (m.index, m.layer, m.value))
             .collect();
@@ -1015,6 +1023,24 @@ mod combat_tests {
                 (11, 1, 0.35),
                 (18, 2, 0.08)
             ]
+        );
+        // Reconnect bakes pierce and move-speed amplifier directly into 0x03F3 layer 1/2
+        // and does not re-emit them as additive 0x041C modifiers in append_inventory.
+        let body = hero_spawn_body(Some(&world), world.entities.view(0), &[], None);
+        assert!((body.armor_pierce_bonus - 0.2).abs() < 1e-4);
+        assert!((body.shield_pierce_bonus - 0.45).abs() < 1e-4);
+        assert!((body.move_speed_pct - 0.08).abs() < 1e-4);
+
+        let mut snapshot = Vec::new();
+        append_inventory(&mut snapshot, &world, world.entities.view(0));
+        let restored: Vec<_> = snapshot
+            .iter()
+            .filter_map(AttributeChange::read)
+            .filter(|m| matches!(m.index, 9 | 11 | 18))
+            .collect();
+        assert!(
+            restored.is_empty(),
+            "0x03F3-baked pierce/move_speed_pct must not double-add in append_inventory: {restored:?}"
         );
     }
 
@@ -1062,9 +1088,76 @@ mod combat_tests {
                 (31, 0.15, 1, 0)
             ]
         );
+        // Final Tyrant's Monocle bonuses live in 0x03F3 layer 1 (not duplicated in append_inventory).
+        let body = hero_spawn_body(Some(&world), world.entities.view(0), &[], None);
+        assert!((body.weapon_power_bonus - 60.0).abs() < 1e-4);
+        assert!((body.crit_chance_bonus - 0.35).abs() < 1e-4);
+        assert!((body.crit_damage_base() - 0.5).abs() < 1e-4);
+        assert!((body.crit_damage_bonus - 0.15).abs() < 1e-4);
+
         frames.clear();
         append_inventory(&mut frames, &world, world.entities.view(0));
-        assert_eq!(modifiers(&frames), [(30, 0.35, 1, 0), (31, 0.15, 1, 0)]);
+        assert!(
+            modifiers(&frames).is_empty(),
+            "0x03F3-baked crit/WP bonuses must not double-add in append_inventory"
+        );
+    }
+
+    #[test]
+    fn hero_spawn_body_separates_three_stat_layers_and_populates_alpha_alt_hp() {
+        use halcyon_protocol::AttributeChange;
+        use halcyon_sim::BasicItem;
+
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(9, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.use_blitz().unwrap();
+        world.select_hero(0, "Alpha", data).unwrap();
+        world.enable_builtin_hero_kits();
+        world.entities.set_gold(0, 15_000);
+
+        let base_only = hero_spawn_body(Some(&world), world.entities.view(0), &[], Some(data));
+        assert_eq!(base_only.max_hp_bonus, 0.0);
+        assert_eq!(base_only.weapon_power_bonus, 0.0);
+        assert_eq!(base_only.crystal_power_bonus, 0.0);
+        assert_eq!(base_only.attack_speed_bonus, 0.0);
+        assert_eq!(base_only.cooldown_speed_bonus, 0.0);
+        // Alpha Lv9 Reboot alt_hp = 600 + 2000 * 8 / 11 = 2054.5454
+        assert!((base_only.max_alt_hp - (600.0 + 2000.0 * 8.0 / 11.0)).abs() < 0.05);
+        assert!((base_only.alt_hp - base_only.max_alt_hp).abs() < 0.05);
+
+        world.purchase(1, BasicItem::Sorrowblade).unwrap();
+        world.purchase(1, BasicItem::AlternatingCurrent).unwrap();
+        world.purchase(1, BasicItem::Clockwork).unwrap();
+        world.purchase(1, BasicItem::Oakheart).unwrap();
+
+        let equipped = hero_spawn_body(Some(&world), world.entities.view(0), &[], Some(data));
+        // Layer 0 stays pure base + level growth; bonuses move to layer 1.
+        assert!((equipped.max_hp - base_only.max_hp).abs() < 1e-3);
+        assert!((equipped.max_hp_bonus - 150.0).abs() < 1e-3);
+        assert!((equipped.weapon_power - base_only.weapon_power).abs() < 1e-3);
+        assert!(equipped.weapon_power_bonus >= 100.0);
+        assert!(equipped.crystal_power_bonus >= 45.0);
+        assert!((equipped.attack_speed - base_only.attack_speed).abs() < 1e-4);
+        assert!(equipped.attack_speed_bonus >= 0.4);
+        assert!(equipped.cooldown_speed_bonus > 0.0);
+        assert!(equipped.max_energy_bonus > 0.0);
+
+        // append_inventory only emits EnergyRegen (index=3), never duplicating 0x03F3-baked stats.
+        let mut restored = Vec::new();
+        append_inventory(&mut restored, &world, world.entities.view(0));
+        let restored_attrs: Vec<_> = restored.iter().filter_map(AttributeChange::read).collect();
+        assert!(
+            !restored_attrs.is_empty(),
+            "Clockwork EnergyRegen must still restore via 0x041C after 0x03F3"
+        );
+        assert!(
+            restored_attrs
+                .iter()
+                .all(|a| a.index == halcyon_sim::NativeItemStat::EnergyRegen.wire_index()),
+            "only non-0x03F3 stats (EnergyRegen) may emit 0x041C in append_inventory: {restored_attrs:?}"
+        );
     }
 
     #[test]
@@ -1348,11 +1441,25 @@ mod combat_tests {
     #[test]
     fn micro_heal_uses_hp_resource_delta_instead_of_041e_health_impact() {
         let world = World::new(7, 6);
-        let micro_heal = Event::Combat(CombatEvent::Heal {
+        // Sub-0.5 HP trickle heals emit neither 0x041E nor 0x041D micro-spam.
+        let trickle_heal = Event::Combat(CombatEvent::Heal {
             source: 1,
             target: 1,
             amount: 0.09,
             hp: 500.09,
+            kind: halcyon_sim::HealKind::Ability,
+        });
+        assert!(combat_event(&world, &trickle_heal, |_| true).is_none());
+        let mut trickle_out = Vec::new();
+        append_combat(&mut trickle_out, &world, &trickle_heal, |_| true);
+        assert!(trickle_out.is_empty());
+
+        // 0.5..1.0 HP heals sync via 0x041D Hp delta without emitting 0x041E.
+        let micro_heal = Event::Combat(CombatEvent::Heal {
+            source: 1,
+            target: 1,
+            amount: 0.75,
+            hp: 500.75,
             kind: halcyon_sim::HealKind::Ability,
         });
         assert!(combat_event(&world, &micro_heal, |_| true).is_none());
@@ -1363,7 +1470,7 @@ mod combat_tests {
         assert_eq!(rc.actor, 1500);
         assert_eq!(rc.index, ActorResource::Hp.raw());
         assert_eq!(rc.set_mode, 0);
-        assert!((rc.value - 0.09).abs() < 1e-5);
+        assert!((rc.value - 0.75).abs() < 1e-5);
     }
 
     #[test]

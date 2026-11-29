@@ -2149,3 +2149,164 @@ async fn sprint4_fog_projectiles_child_warnings_channel_pulse_and_adagio_burn() 
     );
     assert!(f_sk2.cast_and_launch.is_empty());
 }
+
+#[tokio::test]
+async fn sprint5_mana_cast_writes_energy_res2_and_0428_uses_cdr_cooldown() {
+    use halcyon_data::EntityTemplate;
+    use halcyon_protocol::{ActorResource, ResourceChange};
+    use halcyon_sim::Command;
+
+    let (shared, mut caster_rx, _, _) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Ringo.as_raw(),
+        EntityTemplate::Lance.as_raw(),
+        EntityTemplate::Baron.as_raw(),
+    );
+    let (base_cd, actual_sim_cd) = {
+        let mut room = shared.lock().unwrap();
+        let ringo = room.world.entities[0].id;
+        // Move Ringo to team 0 base shop and buy Chronograph (grants CDR) so simulated cooldown
+        // is strictly shorter than static base rank cooldown.
+        let home = room.world.entities.position(2);
+        room.world.entities.set_position(0, home);
+        room.world.entities.set_gold(0, 10_000);
+        room.world
+            .command(ringo, Command::Buy(halcyon_sim::BasicItem::Chronograph))
+            .unwrap();
+        room.world
+            .command(ringo, Command::Learn(AbilitySlot::B))
+            .unwrap();
+        let base_cd = rank_cooldown(
+            &room
+                .world
+                .kit_wire_cooldowns(EntityTemplate::Ringo.as_raw(), AbilitySlot::B, 0),
+            1,
+        );
+        room.world
+            .command(
+                ringo,
+                Command::Cast {
+                    slot: AbilitySlot::B,
+                    target: CastTarget::SelfCast,
+                },
+            )
+            .unwrap();
+        let mut actual_sim_cd = None;
+        for _ in 0..8 {
+            let events = room.world.step();
+            if events.iter().any(|e| {
+                matches!(
+                    e,
+                    Event::Combat(CombatEvent::Cast { source, slot: AbilitySlot::B, .. }
+                        | CombatEvent::CastReleased { source, slot: AbilitySlot::B, .. })
+                        if *source == ringo
+                )
+            }) {
+                let tick = room.world.tick;
+                if let Some(cds) = room.world.actor_cooldowns(ringo) {
+                    actual_sim_cd = Some((cds[1].saturating_sub(tick)) as f32 / TICK_HZ as f32);
+                }
+            }
+            crate::abilities::publish(&mut room, &events);
+        }
+        (base_cd, actual_sim_cd.expect("Ringo B cast released"))
+    };
+
+    let msgs = drain_deliveries(&mut caster_rx);
+    // 1. Mana hero cast MUST write ActorResource::Energy (index=2), never SecondaryResource (3).
+    let res_changes: Vec<ResourceChange> = msgs
+        .iter()
+        .filter(|m| m.is(Opcode::ModifyActorResource))
+        .filter_map(|m| ResourceChange::read_exact_or_padded(&m.body).ok())
+        .filter(|r| r.actor == 1500)
+        .collect();
+    assert!(
+        res_changes
+            .iter()
+            .any(|r| r.index == ActorResource::Energy.raw()),
+        "mana hero cast must sync ActorResource::Energy (res[2])"
+    );
+    assert!(
+        !res_changes
+            .iter()
+            .any(|r| r.index == ActorResource::SecondaryResource.raw()),
+        "mana hero cast must never write ActorResource::SecondaryResource (res[3])"
+    );
+
+    // 2. 0x0428 ModifyCooldown MUST reflect real CDR-reduced cooldown from world.actor_cooldowns.
+    let ringo_b_key = fnv1a_32("Ability__Ringo__B");
+    let emitted_cd = msgs
+        .iter()
+        .filter(|m| m.is(Opcode::ModifyCooldown))
+        .filter_map(|m| ModifyCooldownBody::read_exact_or_padded(&m.body).ok())
+        .find(|cd| cd.owner == 1500 && cd.key == ringo_b_key)
+        .expect("Ringo B emits 0x0428 ModifyCooldown")
+        .value;
+    assert!(
+        actual_sim_cd < base_cd - 0.5,
+        "Clockwork should reduce sim cooldown below static base_cd ({actual_sim_cd} vs {base_cd})"
+    );
+    assert!(
+        (emitted_cd - actual_sim_cd).abs() < 0.06,
+        "0x0428 ModifyCooldown ({emitted_cd}s) must match authoritative CDR cooldown ({actual_sim_cd}s), not static base ({base_cd}s)"
+    );
+
+    // 3. Petal Munion crystal bites apply official Buff_Petal_Yummy (422) once per 2.5s.
+    let (pet_shared, _, _, _) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Petal.as_raw(),
+        EntityTemplate::Ringo.as_raw(),
+        EntityTemplate::Baron.as_raw(),
+    );
+    let mut pet_room = pet_shared.lock().unwrap();
+    let petal = pet_room.world.entities[0].id;
+    let victim = pet_room.world.entities[5].id;
+    let mut pet_state = AbilityWireState::default();
+    let bite = [Event::Combat(CombatEvent::Damage {
+        projectile: None,
+        effect: ImpactEffect::Standard,
+        presentation: Some(halcyon_sim::DamagePresentation {
+            origin: halcyon_sim::DamageOrigin::Ability,
+            school: halcyon_sim::DamageSchool::Crystal,
+            critical: false,
+            source_kind: Some(Kind::Hero),
+            basic_projectile_release_tick: None,
+            unclamped_hp_damage: 60.3,
+            absorbed: 0.0,
+            shield_before: Default::default(),
+            shield_after: Default::default(),
+        }),
+        source: petal,
+        target: victim,
+        amount: 60.3,
+        hp: 2939.7,
+    })];
+    let fp1 = collect_tick_frames(
+        &pet_room.world,
+        &mut pet_state,
+        &pet_room.seats,
+        &pet_room.scene_views,
+        &bite,
+    );
+    assert!(
+        fp1.cast_and_launch
+            .iter()
+            .flat_map(|(_, msgs)| msgs.iter())
+            .any(|m| matches!(
+                m.fields(),
+                Ok(Fields::BuffApplication(b))
+                    if b.prefix.target == u32::from(wire_id(victim))
+                        && b.prefix.source == u32::from(wire_id(petal))
+                        && b.prefix.definition == BuffDefinition::PetalYummy.as_raw()
+            )),
+        "Petal Munion crystal bite must apply BuffDefinition::PetalYummy (422)"
+    );
+    // Repeat bite 0.5s later is deduplicated (no 0x043E spam).
+    pet_room.world.tick += 10;
+    let fp2 = collect_tick_frames(
+        &pet_room.world,
+        &mut pet_state,
+        &pet_room.seats,
+        &pet_room.scene_views,
+        &bite,
+    );
+    assert!(fp2.cast_and_launch.is_empty());
+}

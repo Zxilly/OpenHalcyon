@@ -116,11 +116,24 @@ pub(super) fn camp_unit(entity: ActorView<'_>, slot: u8) -> Option<Message> {
         entity.position().y,
     ];
     body.forward = [0.0, 0.0, 1.0];
+    let stats = entity.replicated_stats();
+    let move_speed = if stats.move_speed.is_finite() && stats.move_speed > 0.0 {
+        stats.move_speed
+    } else {
+        3.6
+    };
+    let attack_speed = if stats.attack_speed.is_finite() && stats.attack_speed > 0.0 {
+        stats.attack_speed
+    } else {
+        1.0
+    };
+    let level = entity.level().max(1);
     body.hp = entity.hp();
     body.max_hp = entity.max_hp();
-    body.radius = 3.6;
-    body.word64 = 1.0;
-    body.word84 = 1.0;
+    body.set_move_speed(move_speed);
+    body.set_attack_speed(attack_speed);
+    body.set_stat_level(f32::from(level));
+    body.level = level;
     body.set_team_visibility(0, EntitySpawnBody::VISIBILITY_ACTIVE_MASK);
     is_recordable_camp_unit(&body).then(|| body.encode())
 }
@@ -129,7 +142,7 @@ fn is_recordable_camp_unit(spawn: &EntitySpawnBody) -> bool {
     (52..=199).contains(&spawn.slot)
         && spawn.flag117 == 0
         && spawn.flag118 == 0
-        && spawn.level == 1
+        && spawn.level >= 1
         && spawn.lane_index == EntitySpawnBody::NO_LANE_INDEX
         && spawn.team_index == 0
         && u16::try_from(spawn.template)
@@ -152,9 +165,12 @@ fn is_recordable_camp_unit(spawn: &EntitySpawnBody) -> bool {
         && spawn.forward[0].to_bits() == 0
         && spawn.forward[1].to_bits() == 0
         && spawn.forward[2].to_bits() == 1_f32.to_bits()
-        && spawn.radius.to_bits() == 3.6_f32.to_bits()
-        && spawn.word64.to_bits() == 1_f32.to_bits()
-        && spawn.word84.to_bits() == 1_f32.to_bits()
+        && spawn.radius.is_finite()
+        && spawn.radius > 0.0
+        && spawn.word64.is_finite()
+        && spawn.word64 > 0.0
+        && spawn.word84.is_finite()
+        && spawn.word84 >= 1.0
         && spawn.reserved_44 == [0; 8]
         && spawn.reserved_56 == [0; 8]
         && spawn.reserved_68 == [0; 16]
@@ -237,11 +253,24 @@ pub(super) fn minion(entity: ActorView<'_>, slot: u8, fresh: bool) -> Option<Mes
         entity.position().y,
     ];
     body.forward = [forward_x, 0.0, 0.0];
+    let stats = entity.replicated_stats();
+    let move_speed = if stats.move_speed.is_finite() && stats.move_speed > 0.0 {
+        stats.move_speed
+    } else {
+        3.5
+    };
+    let attack_speed = if stats.attack_speed.is_finite() && stats.attack_speed > 0.0 {
+        stats.attack_speed
+    } else {
+        1.0
+    };
+    let level = entity.level().max(1);
     body.hp = entity.hp();
     body.max_hp = entity.max_hp();
-    body.radius = 3.5;
-    body.word64 = 1.0;
-    body.word84 = 1.0;
+    body.set_move_speed(move_speed);
+    body.set_attack_speed(attack_speed);
+    body.set_stat_level(f32::from(level));
+    body.level = level;
     body.lane_index = (3 * entity.team as i8 + 1 + entity.solo_side()) as u8;
     body.set_team_visibility(0, EntitySpawnBody::VISIBILITY_ACTIVE_MASK);
     Some(body.encode())
