@@ -68,8 +68,12 @@ pub enum CombatChildTemplate {
     FlickerFairyTrap = 394,
     /// `*Tony_C_WarningIndicator*` (paired with `Buff_Tony_C_Warning = 867`).
     TonyCWarningIndicator = 398,
+    /// `*Baptiste_SoulWellCorruptedGround*`.
+    BaptisteSoulWellCorruptedGround = 402,
     /// `*Reza_C_WarningIndicator*`.
     RezaCWarningIndicator = 405,
+    /// `*Grace_A_Guard*`.
+    GraceAGuard = 407,
     /// `*Lorelai_FishFood*` (paired with `Buff_Lorelai_FishFoodDelay = 949`).
     LorelaiFishFood = 410,
     LorelaiSplashdown = 411,
@@ -97,7 +101,7 @@ pub enum CombatChildTemplate {
 
 impl CombatChildTemplate {
     /// Exhaustive list of all known [`CombatChildTemplate`] variants.
-    pub const ALL: [Self; 40] = [
+    pub const ALL: [Self; 42] = [
         Self::PetalMinion,
         Self::PetalSeed,
         Self::BaronAWarning,
@@ -123,7 +127,9 @@ impl CombatChildTemplate {
         Self::LanceALandingIndicator,
         Self::FlickerFairyTrap,
         Self::TonyCWarningIndicator,
+        Self::BaptisteSoulWellCorruptedGround,
         Self::RezaCWarningIndicator,
+        Self::GraceAGuard,
         Self::LorelaiFishFood,
         Self::LorelaiSplashdown,
         Self::VaryaStrikeA,
@@ -173,7 +179,9 @@ impl CombatChildTemplate {
             Self::LanceALandingIndicator => "Lance_DefaultSkin",
             Self::FlickerFairyTrap => "Flicker_DefaultSkin",
             Self::TonyCWarningIndicator => "Tony_DefaultSkin",
+            Self::BaptisteSoulWellCorruptedGround => "Baptiste_DefaultSkin",
             Self::RezaCWarningIndicator => "Reza_DefaultSkin",
+            Self::GraceAGuard => "Grace_DefaultSkin",
             Self::VaryaStrikeA
             | Self::VaryaStrikeB
             | Self::VaryaStrikeC
@@ -224,7 +232,9 @@ impl CombatChildTemplate {
             387 => Some(Self::LanceALandingIndicator),
             394 => Some(Self::FlickerFairyTrap),
             398 => Some(Self::TonyCWarningIndicator),
+            402 => Some(Self::BaptisteSoulWellCorruptedGround),
             405 => Some(Self::RezaCWarningIndicator),
+            407 => Some(Self::GraceAGuard),
             410 => Some(Self::LorelaiFishFood),
             411 => Some(Self::LorelaiSplashdown),
             414 => Some(Self::VaryaStrikeA),
@@ -1546,7 +1556,7 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Catherine,
         "Catherine",
-        [None, None, Some(15)],
+        [None, None, None],
         SlotWireSpec::new("Ability__Catherine__A", [16.0, 15.0, 14.0, 13.0, 12.0])
             .buffs(&[
                 buff_stat(
@@ -1568,7 +1578,6 @@ static PROFILES: [HeroAbilityProfile; 61] = [
                 FlyoutKind::Blocked,
             )]),
         SlotWireSpec::new("Ability__Catherine__C", cd3(90.0, 80.0, 70.0))
-            .proj(PIERCE, 28.0, 11.0, 3.2)
             .zone(ZoneKind::GroundAoE, 4.0, 0.4, false)
             .hit(hit_kb(Some((CcKind::Silence, 2.5)), 2.0, None)),
     ),
@@ -2261,14 +2270,12 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Baptiste,
         "Baptiste",
-        [Some(6), Some(5), Some(9)],
+        [Some(6), None, Some(232)],
         SlotWireSpec::new("Ability__Baptiste__A", [4.0, 3.8, 3.6, 3.4, 3.0])
             .proj(DIR, 20.0, 7.5, 1.0)
             .muzzle("CenterBody")
             .hit(hit_cc(CcKind::Slow, 1.2, Some(FlyoutKind::Slowed))),
         SlotWireSpec::new("Ability__Baptiste__B", [17.0, 16.0, 15.0, 14.0, 13.0])
-            .proj(TRACKED, 26.0, 6.0, 0.8)
-            .muzzle("CenterBody")
             .zone(ZoneKind::Tether, 4.5, 3.0, false)
             .buffs(&[buff(BuffTarget::EnemyTarget, BuffKind::Stasis, 3.0)])
             .hit(hit_cc(CcKind::Stun, 1.2, None)),
@@ -2541,17 +2548,15 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Shin,
         "Shin",
-        [Some(230), None, None],
-        SlotWireSpec::new("Ability__Shin__A", [6.0, 5.5, 5.0, 4.5, 3.0])
-            .proj(DIR, 24.0, 8.0, 1.0)
-            .muzzle("CenterBody")
-            .recast(
-                RecastWireSpec::new(3.0, 3)
-                    .zone(ZoneKind::GroundAoE, 3.0, 0.5, false)
-                    .proj(PIERCE, 24.0, 8.0, 1.1)
-                    .hit(hit_cc(CcKind::Slow, 1.2, Some(FlyoutKind::Slowed))),
-            ),
+        [None, Some(230), None],
+        SlotWireSpec::new("Ability__Shin__A", [6.0, 5.5, 5.0, 4.5, 3.0]).recast(
+            RecastWireSpec::new(3.0, 3)
+                .zone(ZoneKind::GroundAoE, 3.0, 0.5, false)
+                .hit(hit_cc(CcKind::Slow, 1.2, Some(FlyoutKind::Slowed))),
+        ),
         SlotWireSpec::new("Ability__Shin__B", [8.0, 7.5, 7.0, 6.5, 6.0])
+            .proj(TRACKED, 15.0, 8.0, 1.0)
+            .muzzle("CenterBody")
             .zone(ZoneKind::GroundAoE, 3.2, 2.5, false)
             .hit(hit_cc(CcKind::Root, 1.1, Some(FlyoutKind::Rooted)))
             .recast(
