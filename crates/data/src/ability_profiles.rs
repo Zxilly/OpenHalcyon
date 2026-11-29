@@ -1024,7 +1024,7 @@ static PROFILES: [HeroAbilityProfile; 61] = [
         "Anka",
         [Some(174), Some(175), None],
         SlotWireSpec::new("Ability__Anka__A", [12.0, 12.0, 12.0, 12.0, 8.0])
-            .proj(DIR, 25.0, 10.0, 1.0)
+            .proj(POINT_PROJ, 25.0, 10.0, 0.6)
             .muzzle("CenterBody")
             .hit(hit_kb(
                 Some((CcKind::Slow, 1.5)),
@@ -1032,7 +1032,7 @@ static PROFILES: [HeroAbilityProfile; 61] = [
                 Some(FlyoutKind::Slowed),
             ))
             .recast(
-                RecastWireSpec::new(3.5, 1)
+                RecastWireSpec::new(2.5, 1)
                     .cd_on_recast()
                     .motion(MotionKind::Blink, 14.0, 32.0, 0.0)
                     .buffs(&[buff_stat(
@@ -1106,7 +1106,7 @@ static PROFILES: [HeroAbilityProfile; 61] = [
         "Caine",
         [Some(194), None, Some(195)],
         SlotWireSpec::new("Ability__Caine__A", [14.0, 13.0, 12.0, 11.0, 10.0])
-            .proj(PIERCE, 28.0, 8.0, 1.6)
+            .proj(POINT_PROJ, 25.0, 8.0, 0.3)
             .muzzle("HipAttack")
             .zone(ZoneKind::ChannelZone, 3.5, 0.5, false)
             .hit(hit_cc(CcKind::Slow, 1.2, Some(FlyoutKind::Slowed)))
@@ -1118,7 +1118,7 @@ static PROFILES: [HeroAbilityProfile; 61] = [
             0.0,
         ),
         SlotWireSpec::new("Ability__Caine__C", cd3(20.0, 18.0, 16.0))
-            .proj(DIR, 36.0, 10.0, 1.2)
+            .proj(POINT_PROJ, 50.0, 10.0, 0.3)
             .muzzle("AutoAttack")
             .hit(hit_cc(CcKind::MortalWound, 2.0, Some(FlyoutKind::Executed))),
     ),
@@ -1217,7 +1217,7 @@ static PROFILES: [HeroAbilityProfile; 61] = [
         "Kinetic",
         [Some(145), None, Some(147)],
         SlotWireSpec::new("Ability__Kinetic__A", [3.0, 2.8, 2.6, 2.4, 2.0])
-            .proj(DIR, 26.0, 11.0, 0.9)
+            .proj(POINT_PROJ, 24.0, 11.0, 0.3)
             .muzzle("Aemit")
             .hit(hit_cc(CcKind::Slow, 1.2, Some(FlyoutKind::Slowed))),
         SlotWireSpec::new("Ability__Kinetic__B", [20.0, 18.0, 16.0, 14.0, 12.0]).motion(
@@ -1227,7 +1227,7 @@ static PROFILES: [HeroAbilityProfile; 61] = [
             0.0,
         ),
         SlotWireSpec::new("Ability__Kinetic__C", cd3(80.0, 70.0, 60.0))
-            .proj(DIR, 32.0, 20.0, 1.2)
+            .proj(TRACKED, 35.0, 20.0, 0.4)
             .muzzle("CenterBody")
             .channel(),
     ),
@@ -1397,7 +1397,7 @@ static PROFILES: [HeroAbilityProfile; 61] = [
             .zone(ZoneKind::GroundAoE, 4.0, 2.5, false)
             .hit(hit_cc(CcKind::Slow, 1.5, Some(FlyoutKind::Slowed))),
         SlotWireSpec::new("Ability__Silvernail__C", cd3(60.0, 45.0, 30.0))
-            .proj(DIR, 24.0, 9.0, 1.2)
+            .proj(POINT_PROJ, 22.0, 9.0, 0.3)
             .hit(hit_kb(Some((CcKind::Stun, 1.2)), 4.5, None)),
     ),
     HeroAbilityProfile::new(
@@ -1423,13 +1423,13 @@ static PROFILES: [HeroAbilityProfile; 61] = [
         [Some(119), None, Some(120)],
         SlotWireSpec::new("Ability__Vox__A", [7.0, 6.5, 6.0, 5.5, 4.0])
             .motion(MotionKind::Dash, 3.8, 22.0, 0.0)
-            .proj(TRACKED, 26.0, 6.0, 0.8)
+            .proj(TRACKED, 10.0, 6.0, 0.8)
             .muzzle("BasicAttack_RightHand"),
         SlotWireSpec::new("Ability__Vox__B", [8.0, 8.0, 8.0, 8.0, 6.0])
             .zone(ZoneKind::GroundAoE, 8.0, 0.5, true)
             .hit(hit_cc(CcKind::Slow, 1.5, Some(FlyoutKind::Slowed))),
         SlotWireSpec::new("Ability__Vox__C", cd3(70.0, 60.0, 50.0))
-            .proj(PIERCE, 20.0, 12.0, 2.2)
+            .proj(PIERCE, 30.0, 12.0, 0.3)
             .muzzle("BasicAttack_RightHand")
             .zone(ZoneKind::DelayedBlast, 3.5, 0.8, false)
             .hit(hit_cc(CcKind::Silence, 1.4, None)),
@@ -1437,15 +1437,17 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Ylva,
         "Ylva",
-        [None, Some(192), None],
+        [Some(192), None, None],
         SlotWireSpec::new("Ability__Ylva__A", [8.0, 7.5, 7.0, 6.5, 6.0])
-            .motion(MotionKind::Dash, 5.5, 24.0, 0.0)
-            .hit(hit_cc(CcKind::Stun, 1.2, None)),
-        SlotWireSpec::new("Ability__Ylva__B", [10.0, 9.5, 9.0, 8.5, 8.0])
-            .motion(MotionKind::BackwardHop, 4.5, 20.0, 1.0)
-            .proj(DIR, 22.0, 7.5, 1.2)
+            .recast(RecastWireSpec::new(6.0, 1))
             .muzzle("ChargedAttack_Spawn")
-            .hit(hit_cc(CcKind::Slow, 1.5, Some(FlyoutKind::Slowed))),
+            .hit(hit_cc(CcKind::Stun, 1.0, None)),
+        SlotWireSpec::new("Ability__Ylva__B", [10.0, 9.5, 9.0, 8.5, 8.0]).motion(
+            MotionKind::Dash,
+            7.5,
+            20.0,
+            0.0,
+        ),
         SlotWireSpec::new("Ability__Ylva__C", cd3(25.0, 20.0, 15.0))
             .child_entity(ChildEntityWireSpec {
                 template: CombatChildTemplate::YlvaTrap,
