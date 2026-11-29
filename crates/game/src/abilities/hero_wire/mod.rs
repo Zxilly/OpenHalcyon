@@ -1306,9 +1306,21 @@ fn resolve_sim_buff_for_actor(
             _ => None,
         };
         if let Some(bk) = mapped_kind {
-            // Ringo B (`Twirling Silver`, 381) carries both attack-speed and move-speed visuals;
-            // do not emit a redundant second `FlatSpeedBoost (21)` alongside it.
+            // Hero-specific passive/ability buffs that already carry the full visual/UI package:
+            // suppress redundant parallel generic mirrors (`#266` official baseline verification).
+            // - Ringo B (`Twirling Silver`, 381) already includes its move-speed visual (`21`).
+            // - Glaive Bloodsong (`411`) already represents the stack bonus (`StatBoost`, 5).
+            // - Taka Ki (`502`) & Kaku (`507`) already cover self `StatBoost` (`5`) and `FlatSpeedBoost` (`21`).
             if hero == Some(EntityTemplate::Ringo) && kind == SimBuffKind::MoveSpeedBoost {
+                return None;
+            }
+            if hero == Some(EntityTemplate::Glaive) && kind == SimBuffKind::StatBoost {
+                return None;
+            }
+            if hero == Some(EntityTemplate::Sayoc)
+                && target_id == source_id
+                && matches!(kind, SimBuffKind::StatBoost | SimBuffKind::MoveSpeedBoost)
+            {
                 return None;
             }
             return Some(buff_kind_definition(type_id, bk));
@@ -2375,6 +2387,20 @@ fn collect_housekeeping(
     stealth::collect(world, state, seats, frames);
 }
 
+const fn is_negative_debuff(kind: SimBuffKind) -> bool {
+    matches!(
+        kind,
+        SimBuffKind::Slow
+            | SimBuffKind::Root
+            | SimBuffKind::Stun
+            | SimBuffKind::Silence
+            | SimBuffKind::Fear
+            | SimBuffKind::Sleep
+            | SimBuffKind::Taunt
+            | SimBuffKind::MortalWound
+    )
+}
+
 /// Pure, causally staged tick projector for Track 2's single-flush `FrameFlush`.
 ///
 /// Consumes authoritative simulation events and returns Stage 3 (`cast_and_launch`) and
@@ -2391,11 +2417,13 @@ pub(crate) fn collect_tick_frames(
     let mut sim_spawned_slots: BTreeSet<(u32, DataAbilitySlot)> = BTreeSet::new();
     let mut cast_released_slots: BTreeSet<(u32, DataAbilitySlot)> = BTreeSet::new();
     let mut churnwalker_cast_slots: BTreeSet<(u32, DataAbilitySlot)> = BTreeSet::new();
+    let mut same_tick_attacker: BTreeMap<u32, u32> = BTreeMap::new();
     let mut grace_slam_pfx_emitted: BTreeSet<u32> = BTreeSet::new();
 
     // Pre-scan which `(source, slot)` emitted authoritative `ProjectileSpawned` or Churnwalker
     // cast releases this tick so legacy `Cast` never double-fires and Churnwalker A/B/C chain
-    // events stay independent of intra-tick event order.
+    // events stay independent of intra-tick event order; also index same-tick opposing attackers
+    // so CC debuffs emitted with `source == target` attribute cleanly to the real enemy hero.
     for event in events {
         match *event {
             Event::Combat(CombatEvent::ProjectileSpawned {
@@ -2414,6 +2442,16 @@ pub(crate) fn collect_tick_frames(
                 .any(|e| e.id == source && e.type_id == EntityTemplate::Churnwalker.as_raw()) =>
             {
                 churnwalker_cast_slots.insert((source, data_slot(slot)));
+            }
+            Event::Combat(CombatEvent::Damage { source, target, .. }) if source != target => {
+                if let (Some(src_e), Some(tgt_e)) = (
+                    world.entities.iter_views().find(|e| e.id == source),
+                    world.entities.iter_views().find(|e| e.id == target),
+                ) && src_e.team != tgt_e.team
+                    && (src_e.kind == Kind::Hero || !same_tick_attacker.contains_key(&target))
+                {
+                    same_tick_attacker.insert(target, source);
+                }
             }
             _ => {}
         }
@@ -2769,13 +2807,22 @@ pub(crate) fn collect_tick_frames(
                 {
                     continue;
                 }
+                let effective_source =
+                    if buff.source == buff.target && is_negative_debuff(buff.kind) {
+                        same_tick_attacker
+                            .get(&buff.target)
+                            .copied()
+                            .unwrap_or(buff.source)
+                    } else {
+                        buff.source
+                    };
                 let Some(def) =
-                    resolve_sim_buff_for_actor(world, buff.target, buff.source, buff.kind)
+                    resolve_sim_buff_for_actor(world, buff.target, effective_source, buff.kind)
                 else {
                     continue;
                 };
                 let target_wire = u32::from(wire_id(buff.target));
-                let source_wire = u32::from(wire_id(buff.source));
+                let source_wire = u32::from(wire_id(effective_source));
                 let wire_instance = if buff.instance != 0 {
                     buff.instance
                 } else {
@@ -2822,12 +2869,11 @@ pub(crate) fn collect_tick_frames(
                 // Grace's heroic perk `Retribution` slows nearby enemies on every 2nd basic attack
                 // (her only kit slow); emit at most once per slam tick.
                 if buff.kind == SimBuffKind::Slow
-                    && buff.source != buff.target
-                    && world
-                        .entities
-                        .iter_views()
-                        .any(|e| e.id == buff.source && e.type_id == EntityTemplate::Grace.as_raw())
-                    && grace_slam_pfx_emitted.insert(buff.source)
+                    && effective_source != buff.target
+                    && world.entities.iter_views().any(|e| {
+                        e.id == effective_source && e.type_id == EntityTemplate::Grace.as_raw()
+                    })
+                    && grace_slam_pfx_emitted.insert(effective_source)
                     && let Some(target_pos) = world
                         .entities
                         .iter_views()
@@ -2846,7 +2892,7 @@ pub(crate) fn collect_tick_frames(
                     frames.cast_and_launch.push((
                         TargetedDelivery::VisibleTo {
                             source: buff.target,
-                            target: (buff.source != buff.target).then_some(buff.source),
+                            target: (effective_source != buff.target).then_some(effective_source),
                         },
                         batch,
                     ));
@@ -2867,14 +2913,15 @@ pub(crate) fn collect_tick_frames(
                         let elapsed = elapsed_ticks as f32 / TICK_HZ as f32;
                         let expected_remaining = (active.last_sent_remaining - elapsed).max(0.0);
                         let delta = secs - expected_remaining;
-                        // Match official VG (`~1.5–4.5/min`): suppress per-hit combat refreshes
-                        // while plenty of client timer remains; emit `0x0441` only when nearing
-                        // expiry (after a >= 2s per-instance cooldown) or on a large >= 2.0s jump.
+                        // Match official VG (`#266`): never send `0x0441` to top up a buff while
+                        // plenty of local client duration remains (e.g. Glaive 12s / Taka 6s /
+                        // Kestrel 6s refreshed every 2s); emit only when nearing expiry (`<= 0.6s`
+                        // remaining after `>= 2s` elapsed) or on a large abrupt cut (`delta <= -2s`).
                         let near_expiry_refresh = expected_remaining <= 0.6
-                            && delta >= 1.25
+                            && delta >= 1.0
                             && elapsed_ticks >= 2 * TICK_HZ;
-                        let large_duration_jump = delta.abs() >= 2.0;
-                        if (near_expiry_refresh || large_duration_jump)
+                        let large_duration_cut = delta <= -2.0;
+                        if (near_expiry_refresh || large_duration_cut)
                             && let Some(m) = packets::update_buff_duration(
                                 active.target_wire,
                                 active.wire_instance,

@@ -1686,7 +1686,7 @@ async fn collect_tick_frames_projects_authoritative_lifecycle_without_speculatio
         Event::Combat(CombatEvent::BuffUpdated {
             target: kestrel,
             instance: 901,
-            remaining_seconds: Some(7.0),
+            remaining_seconds: Some(2.0),
             stacks: Some(3),
         }),
         Event::Combat(CombatEvent::BuffRemoved {
@@ -2777,5 +2777,242 @@ async fn sprint6_churnwalker_chains_apply_775_pull_777_cancel_on_c_and_reconnect
                     if b.prefix.definition == BuffDefinition::ChurnwalkerChainTether.as_raw()
             )),
         "cancelled Churnwalker chain must no longer appear in reconnect snapshot"
+    );
+}
+
+#[tokio::test]
+async fn sprint6_1_reim_a_spire_debuff_attribution_and_0441_anti_flood() {
+    // 1. Reim A emits *Reim_A* (382) child entity with Reim_DefaultSkin (0x689f_add8) + Buff_ReimSpawn_A (653),
+    //    and same-tick Slow (source == target from sim) attributes to Reim as Buff_Reim_FrostSlow (656).
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Reim.as_raw(),
+        EntityTemplate::Glaive.as_raw(),
+        EntityTemplate::Sayoc.as_raw(),
+    );
+    let mut room = shared.lock().unwrap();
+    let reim = room.world.entities[0].id;
+    let glaive = room.world.entities[1].id;
+    let taka = room.world.entities[5].id;
+    let reim_wire = u32::from(wire_id(reim));
+    let taka_wire = u32::from(wire_id(taka));
+    room.world.entities.set_ability_ranks(0, [1, 1, 1]);
+    let taka_pos = room.world.entities.position(5);
+    let mut state = AbilityWireState::default();
+
+    let reim_a = collect_tick_frames(
+        &room.world,
+        &mut state,
+        &room.seats,
+        &room.scene_views,
+        &[Event::Combat(CombatEvent::CastReleased {
+            source: reim,
+            slot: AbilitySlot::A,
+            target: CastTarget::Point(taka_pos),
+        })],
+    );
+    let reim_a_msgs: Vec<&Message> = reim_a
+        .cast_and_launch
+        .iter()
+        .flat_map(|(_, msgs)| msgs.iter())
+        .collect();
+    assert!(
+        reim_a_msgs.iter().any(|m| {
+            m.is(Opcode::EntitySpawn)
+                && EntitySpawnBody::read_body(&m.body).is_ok_and(|b| {
+                    b.template == u32::from(CombatChildTemplate::ReimA.as_raw())
+                        && b.skin == 0x689f_add8
+                })
+        }),
+        "Reim A must spawn *Reim_A* (382) with Reim_DefaultSkin (0x689f_add8)"
+    );
+    assert!(
+        reim_a_msgs.iter().any(|m| matches!(
+            m.fields(),
+            Ok(Fields::BuffApplication(b))
+                if b.prefix.source == reim_wire
+                    && b.prefix.definition == BuffDefinition::ReimSpawnA.as_raw()
+        )),
+        "Reim A child entity must receive Buff_ReimSpawn_A (653)"
+    );
+
+    // Same-tick Reim damage + self-sourced Slow attributes to Reim and upgrades to ReimFrostSlow (656).
+    room.world.tick += 10;
+    let slow_frames = collect_tick_frames(
+        &room.world,
+        &mut state,
+        &room.seats,
+        &room.scene_views,
+        &[
+            Event::Combat(CombatEvent::Damage {
+                projectile: None,
+                effect: ImpactEffect::Standard,
+                presentation: Some(halcyon_sim::DamagePresentation {
+                    origin: halcyon_sim::DamageOrigin::Ability,
+                    school: halcyon_sim::DamageSchool::Crystal,
+                    critical: false,
+                    source_kind: Some(Kind::Hero),
+                    basic_projectile_release_tick: None,
+                    unclamped_hp_damage: 150.0,
+                    absorbed: 0.0,
+                    shield_before: Default::default(),
+                    shield_after: Default::default(),
+                }),
+                source: reim,
+                target: taka,
+                amount: 150.0,
+                hp: 2850.0,
+            }),
+            Event::Combat(CombatEvent::BuffApplied {
+                buff: ActiveSimBuff {
+                    target: taka,
+                    source: taka,
+                    instance: 7001,
+                    kind: SimBuffKind::Slow,
+                    remaining_seconds: 1.5,
+                    stacks: 1,
+                },
+            }),
+        ],
+    );
+    assert!(
+        slow_frames
+            .cast_and_launch
+            .iter()
+            .flat_map(|(_, msgs)| msgs.iter())
+            .any(|m| matches!(
+                m.fields(),
+                Ok(Fields::BuffApplication(b))
+                    if b.prefix.target == taka_wire
+                        && b.prefix.source == reim_wire
+                        && b.prefix.definition == BuffDefinition::ReimFrostSlow.as_raw()
+            )),
+        "Reim same-tick Slow must attribute source=Reim and emit Buff_Reim_FrostSlow (656)"
+    );
+
+    // 2. Redundant passive generic mirrors on Glaive (StatBoost=5) & Taka (StatBoost=5 / MoveSpeedBoost=21)
+    //    are suppressed, while authentic Bloodsong (411) & Ki (502) emit cleanly.
+    room.world.tick += 10;
+    let mirror_frames = collect_tick_frames(
+        &room.world,
+        &mut state,
+        &room.seats,
+        &room.scene_views,
+        &[
+            Event::Combat(CombatEvent::BuffApplied {
+                buff: ActiveSimBuff {
+                    target: glaive,
+                    source: glaive,
+                    instance: 7101,
+                    kind: SimBuffKind::GlaiveBloodsongStack,
+                    remaining_seconds: 12.0,
+                    stacks: 1,
+                },
+            }),
+            Event::Combat(CombatEvent::BuffApplied {
+                buff: ActiveSimBuff {
+                    target: glaive,
+                    source: glaive,
+                    instance: 7102,
+                    kind: SimBuffKind::StatBoost,
+                    remaining_seconds: 12.0,
+                    stacks: 1,
+                },
+            }),
+            Event::Combat(CombatEvent::BuffApplied {
+                buff: ActiveSimBuff {
+                    target: taka,
+                    source: taka,
+                    instance: 7103,
+                    kind: SimBuffKind::SayocHouseKamuhaStack,
+                    remaining_seconds: 6.0,
+                    stacks: 1,
+                },
+            }),
+            Event::Combat(CombatEvent::BuffApplied {
+                buff: ActiveSimBuff {
+                    target: taka,
+                    source: taka,
+                    instance: 7104,
+                    kind: SimBuffKind::StatBoost,
+                    remaining_seconds: 4.0,
+                    stacks: 1,
+                },
+            }),
+            Event::Combat(CombatEvent::BuffApplied {
+                buff: ActiveSimBuff {
+                    target: taka,
+                    source: taka,
+                    instance: 7105,
+                    kind: SimBuffKind::MoveSpeedBoost,
+                    remaining_seconds: 4.0,
+                    stacks: 1,
+                },
+            }),
+        ],
+    );
+    let applied_defs: Vec<u16> = mirror_frames
+        .cast_and_launch
+        .iter()
+        .flat_map(|(_, msgs)| msgs.iter())
+        .filter_map(|m| match m.fields() {
+            Ok(Fields::BuffApplication(b)) => Some(b.prefix.definition),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        applied_defs,
+        vec![
+            BuffDefinition::GlaiveAbilityPerkBloodsong.as_raw(),
+            BuffDefinition::TakaHeroicPerkKi.as_raw(),
+        ],
+        "Glaive/Taka generic StatBoost(5) & MoveSpeedBoost(21) passive mirrors must be suppressed"
+    );
+
+    // 3. Glaive Bloodsong (12s) refreshed back to 12s every 2.0s emits ZERO 0x0441 while >0.6s remains,
+    //    and emits exactly 1 0x0441 only once expected_remaining drops to <=0.6s (at +11.5s).
+    for _ in 0..5 {
+        room.world.tick += 40; // +2.0s each (+2..+10s total; expected_remaining = 10s..2s)
+        let f = collect_tick_frames(
+            &room.world,
+            &mut state,
+            &room.seats,
+            &room.scene_views,
+            &[Event::Combat(CombatEvent::BuffUpdated {
+                target: glaive,
+                instance: 7101,
+                remaining_seconds: Some(12.0),
+                stacks: Some(1),
+            })],
+        );
+        assert!(
+            !f.impact_and_cleanup
+                .iter()
+                .flat_map(|(_, msgs)| msgs.iter())
+                .any(|m| m.is(Opcode::ModifyBuffDuration)),
+            "12s Bloodsong top-up with >=2s left must NOT flood 0x0441"
+        );
+    }
+    room.world.tick += 30; // +11.5s total -> expected_remaining = 0.5s <= 0.6s
+    let near_exp = collect_tick_frames(
+        &room.world,
+        &mut state,
+        &room.seats,
+        &room.scene_views,
+        &[Event::Combat(CombatEvent::BuffUpdated {
+            target: glaive,
+            instance: 7101,
+            remaining_seconds: Some(12.0),
+            stacks: Some(1),
+        })],
+    );
+    let mod_dur_count = near_exp
+        .impact_and_cleanup
+        .iter()
+        .flat_map(|(_, msgs)| msgs.iter())
+        .filter(|m| m.is(Opcode::ModifyBuffDuration))
+        .count();
+    assert_eq!(
+        mod_dur_count, 1,
+        "12s Bloodsong near expiry (0.5s left) must emit 1x 0x0441 to keep timer alive"
     );
 }

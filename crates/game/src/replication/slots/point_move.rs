@@ -114,6 +114,7 @@ pub(crate) fn append_pursuit_stop(
         position.x,
         position.y,
     ));
+    view.mirror.observe_sent(out.last().unwrap(), world.tick);
 }
 
 pub(crate) fn append_movement(
@@ -302,6 +303,7 @@ pub(crate) fn append_movement(
             }
             if !entered_aoi_this_tick {
                 out.push(Message::position(wire, pos.x, pos.y));
+                view.mirror.observe_sent(out.last().unwrap(), tick);
             }
         }
     }

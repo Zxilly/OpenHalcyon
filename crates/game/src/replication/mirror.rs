@@ -329,6 +329,7 @@ pub(crate) struct MirroredMove {
 #[derive(Clone, Debug)]
 pub(crate) struct MirroredActor {
     pub(crate) slot: u8,
+    pub(crate) is_hero: bool,
     pub(crate) visible: bool,
     pub(crate) dead: bool,
     pub(crate) last_known_hp: f32,
@@ -347,6 +348,7 @@ pub(crate) struct MirroredActor {
     pub(crate) forced_move_tick: Option<u64>,
     pub(crate) enter_aoi_tick: Option<u64>,
     pub(crate) last_stop_tick: Option<u64>,
+    pub(crate) last_corr_tick: Option<u64>,
 }
 
 impl MirroredActor {
@@ -434,6 +436,7 @@ impl ClientActorMirror {
                 self.insert_declared(
                     id,
                     spawn.slot,
+                    true,
                     pos,
                     spawn.move_speed,
                     spawn.move_speed_bonus,
@@ -464,6 +467,7 @@ impl ClientActorMirror {
                 self.insert_declared(
                     id,
                     spawn.slot,
+                    false,
                     pos,
                     spawn.move_speed(),
                     spawn.move_speed_bonus(),
@@ -483,6 +487,7 @@ impl ClientActorMirror {
         &mut self,
         id: u32,
         slot: u8,
+        is_hero: bool,
         pos: Position,
         move_speed_base: f32,
         move_speed_flat: f32,
@@ -501,6 +506,7 @@ impl ClientActorMirror {
             id,
             MirroredActor {
                 slot,
+                is_hero,
                 visible,
                 dead,
                 last_known_hp,
@@ -519,6 +525,7 @@ impl ClientActorMirror {
                 forced_move_tick: None,
                 enter_aoi_tick: None,
                 last_stop_tick: None,
+                last_corr_tick: None,
             },
         ) && old.slot != slot
             && self.slots.get(&old.slot) == Some(&id)
@@ -619,6 +626,7 @@ impl ClientActorMirror {
                     actor.last_known_pos = pos;
                     actor.predicted_pos = pos;
                     actor.predicted_tick = tick;
+                    actor.last_corr_tick = Some(tick);
                 }
             }
             Some(Opcode::StopActor) => {
@@ -1000,6 +1008,7 @@ impl ClientActorMirror {
             mirrored.active_move = None;
             mirrored.stopped_sent = false;
             mirrored.enter_aoi_tick = Some(tick);
+            mirrored.last_corr_tick = Some(tick);
             if actor.hp() > 0.0 && (mirrored.last_known_hp - actor.hp()).abs() > 0.5 {
                 out.push(
                     ResourceChange {
@@ -1093,11 +1102,23 @@ impl ClientActorMirror {
         }
         // Avoid firing a reversal 0x042E within 0.20s of an explicit 0x03FB stop
         // (e.g. a jungle neutral hitting leash range and immediately walking home).
+        const NON_HERO_CORRECTION_MIN_TICKS: u64 = 4;
         if error <= PROTECTIVE_CORRECTION_MAX_DIST
             && mirrored.active_move.is_none()
             && mirrored
                 .last_stop_tick
                 .is_some_and(|stop_tick| tick.saturating_sub(stop_tick) < 4)
+        {
+            return false;
+        }
+        // Non-hero actors (minions, summons, neutrals) never emit <=5u `0x042E`
+        // micro-corrections faster than every 4 ticks (0.20s) so rapid target jukes
+        // or collision nudges cannot produce <=0.15s direction-reversal back-jumps.
+        if !mirrored.is_hero
+            && error <= PROTECTIVE_CORRECTION_MAX_DIST
+            && mirrored.last_corr_tick.is_some_and(|corr_tick| {
+                tick.saturating_sub(corr_tick) < NON_HERO_CORRECTION_MIN_TICKS
+            })
         {
             return false;
         }
@@ -1115,6 +1136,7 @@ impl ClientActorMirror {
         mirrored.last_known_pos = authoritative;
         mirrored.predicted_pos = authoritative;
         mirrored.predicted_tick = tick;
+        mirrored.last_corr_tick = Some(tick);
         true
     }
 
@@ -1455,5 +1477,73 @@ mod tests {
         let (tp, _) = TeleportToBody::read_with_padding(&complete_out[1].body).expect("0x0409");
         assert_eq!(tp.actor, u32::from(wire_id(hero.id)));
         assert_eq!(tp.flag, 1);
+    }
+
+    #[test]
+    fn non_hero_protective_sync_enforces_min_cadence_preventing_backjumps() {
+        let wolf_id: u32 = 692; // wire 2191 (Fortress Wolf tpl=284)
+        let mut spawn = EntitySpawnBody::new(
+            284,
+            EntitySpawnBody::MINION_SKIN,
+            u32::from(wire_id(wolf_id)),
+            55,
+            1,
+        );
+        spawn.position = [0.0, 0.0, 0.0];
+        let mut mirror = ClientActorMirror::default();
+        mirror.observe_declaration(&spawn.encode(), 10, true);
+        assert!(!mirror.get(wolf_id).unwrap().is_hero);
+
+        let mut out = Vec::new();
+        // First 1.0u correction at tick 12 emits 0x042E.
+        assert!(mirror.protective_position_sync(
+            wolf_id,
+            Position { x: 1.0, y: 0.0 },
+            12,
+            &mut out
+        ));
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].known_opcode(), Some(Opcode::MoveToCorrection));
+
+        // Reversal back to x=0.0 within 0.15s (ticks 14, 15) must be suppressed.
+        out.clear();
+        assert!(!mirror.protective_position_sync(
+            wolf_id,
+            Position { x: 0.0, y: 0.0 },
+            14,
+            &mut out
+        ));
+        assert!(!mirror.protective_position_sync(
+            wolf_id,
+            Position { x: 0.0, y: 0.0 },
+            15,
+            &mut out
+        ));
+        assert!(out.is_empty());
+
+        // At tick 16 (>= 4 ticks / 0.20s later), <=5u correction is allowed again.
+        assert!(mirror.protective_position_sync(
+            wolf_id,
+            Position { x: 0.0, y: 0.0 },
+            16,
+            &mut out
+        ));
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].known_opcode(), Some(Opcode::MoveToCorrection));
+
+        // Abnormal >5u desync still snaps immediately via 0x0409(0) + 0x042E even 1 tick later.
+        out.clear();
+        assert!(mirror.protective_position_sync(
+            wolf_id,
+            Position { x: 8.0, y: 0.0 },
+            17,
+            &mut out
+        ));
+        assert_eq!(
+            out.iter()
+                .filter_map(Message::known_opcode)
+                .collect::<Vec<_>>(),
+            [Opcode::TeleportTo, Opcode::MoveToCorrection]
+        );
     }
 }

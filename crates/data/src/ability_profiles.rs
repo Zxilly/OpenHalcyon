@@ -54,6 +54,8 @@ pub enum CombatChildTemplate {
     CelesteCore = 380,
     /// `*Rona_RupturedGround*` (paired with `Buff_Rona_RupturedGround = 575`).
     RonaRupturedGround = 381,
+    /// `*Reim_A*` (paired with `Buff_ReimSpawn_A = 653`).
+    ReimA = 382,
     /// `*Reim_C*` (paired with `Buff_ReimSpawn_C = 655`).
     ReimC = 383,
     /// `*Kestrel_Trap*` (paired with `Buff_Kestrel_TrapPerk_Stealth = 670` + `Arming = 671`).
@@ -88,7 +90,7 @@ pub enum CombatChildTemplate {
 
 impl CombatChildTemplate {
     /// Exhaustive list of all known [`CombatChildTemplate`] variants.
-    pub const ALL: [Self; 32] = [
+    pub const ALL: [Self; 33] = [
         Self::PetalMinion,
         Self::PetalSeed,
         Self::BaronAWarning,
@@ -106,6 +108,7 @@ impl CombatChildTemplate {
         Self::CelesteStar,
         Self::CelesteCore,
         Self::RonaRupturedGround,
+        Self::ReimA,
         Self::ReimC,
         Self::KestrelTrap,
         Self::LanceALandingIndicator,
@@ -150,7 +153,7 @@ impl CombatChildTemplate {
             Self::ArdanArena | Self::ArdanArenaWarningIndicator => "Ardan_DefaultSkin",
             Self::CelesteStar | Self::CelesteCore => "Celeste_DefaultSkin",
             Self::RonaRupturedGround => "Rona_DefaultSkin",
-            Self::ReimC => "Reim_DefaultSkin",
+            Self::ReimA | Self::ReimC => "Reim_DefaultSkin",
             Self::KestrelTrap => "Kestrel_DefaultSkin",
             Self::LanceALandingIndicator => "Lance_DefaultSkin",
             Self::FlickerFairyTrap => "Flicker_DefaultSkin",
@@ -194,6 +197,7 @@ impl CombatChildTemplate {
             379 => Some(Self::CelesteStar),
             380 => Some(Self::CelesteCore),
             381 => Some(Self::RonaRupturedGround),
+            382 => Some(Self::ReimA),
             383 => Some(Self::ReimC),
             386 => Some(Self::KestrelTrap),
             387 => Some(Self::LanceALandingIndicator),
@@ -2441,6 +2445,13 @@ static PROFILES: [HeroAbilityProfile; 61] = [
         SlotWireSpec::new("Ability__Reim__A", [4.0, 3.5, 3.0, 2.5, 2.0])
             .proj(POINT_PROJ, 20.0, 6.0, 2.0)
             .muzzle("CenterBody")
+            .child_entity(ChildEntityWireSpec {
+                template: CombatChildTemplate::ReimA,
+                primary_buff: Some(653),
+                secondary_buff: None,
+                duration_seconds: 1.5,
+                self_anchored: false,
+            })
             .zone(ZoneKind::DelayedBlast, 2.0, 0.5, false),
         SlotWireSpec::new("Ability__Reim__B", [12.0, 11.5, 11.0, 10.5, 10.0])
             .zone(ZoneKind::GroundAoE, 4.5, 0.5, true)
@@ -2855,7 +2866,16 @@ mod tests {
             CombatChildTemplate::KestrelTrap.default_skin_hash(),
             0x45f1_9f31
         );
+        assert_eq!(CombatChildTemplate::ReimA.default_skin_hash(), 0x689f_add8);
         assert_eq!(CombatChildTemplate::ReimC.default_skin_hash(), 0x689f_add8);
+        assert_eq!(
+            hero_ability_profile_by_template(EntityTemplate::Reim)
+                .unwrap()
+                .slot(AbilitySlot::A, 0)
+                .child_entity
+                .map(|c| c.template),
+            Some(CombatChildTemplate::ReimA)
+        );
         assert_eq!(
             CombatChildTemplate::RonaRupturedGround.default_skin_hash(),
             0x7bd2_186c

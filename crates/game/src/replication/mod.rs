@@ -1492,6 +1492,11 @@ impl Room {
 
         // Non-walk position changes (e.g. scripted displacement/set_position) routed through
         // protective sync so >5u jumps snap via 0x0409(0) + 0x042E and ForcedMove/Enter-AoI suppress 0x042E.
+        // Owned summons (e.g. Fortress wolves `tpl=284`, Petal munions `tpl=247`) advance via
+        // `set_position` without `movement_step`; emit throttled `0x03F8 MoveTo` toward their
+        // chase target / move goal so clients animate smooth running instead of sliding on 0x042E.
+        const SUMMON_ROUTE_UPDATE_DIST: f32 = 0.5;
+        const SUMMON_ROUTE_UPDATE_TICKS: u64 = 4;
         let use_delta_moved = !frame.deltas.moved.is_empty();
         if use_delta_moved {
             for &id in &frame.deltas.moved {
@@ -1501,7 +1506,61 @@ impl Room {
                 {
                     let pos = self.world.entities.position(idx);
                     if self.world.entities.walked_position(idx, tick) != Some(pos) {
+                        let actor_view = self.world.entities.view(idx);
+                        let is_owned_summon =
+                            actor_view.kind == Kind::Minion && actor_view.owner.is_some();
+                        let summon_goal = if is_owned_summon {
+                            let speed = self.world.actor_move_speed_snapshot(idx).effective;
+                            let (dest, target) = match actor_view.order() {
+                                halcyon_sim::Command::Attack(tid) => {
+                                    if current.contains(&tid)
+                                        && let Some(tidx) = self.world.entities.gameplay_index(tid)
+                                    {
+                                        (self.world.entities.position(tidx), Some(tid))
+                                    } else {
+                                        (pos, None)
+                                    }
+                                }
+                                halcyon_sim::Command::MoveTo(goal) => (goal, None),
+                                _ => (pos, None),
+                            };
+                            Some((dest, target, speed))
+                        } else {
+                            None
+                        };
                         for &seat in &team_seats {
+                            if let Some((dest, target, speed)) = summon_goal
+                                && let Some(slot) = self.scene_views[seat].slot(id)
+                                && let Some(mirrored) = self.scene_views[seat].mirror.get(id)
+                            {
+                                let seat_target =
+                                    target.filter(|&tid| self.scene_views[seat].knows(tid));
+                                let should_emit = mirrored.active_move.is_none_or(|active| {
+                                    active.target != seat_target
+                                        || (active.destination.x - dest.x)
+                                            .hypot(active.destination.y - dest.y)
+                                            >= SUMMON_ROUTE_UPDATE_DIST
+                                        || (active.destination != dest
+                                            && tick.saturating_sub(active.tick)
+                                                >= SUMMON_ROUTE_UPDATE_TICKS)
+                                });
+                                if should_emit {
+                                    seat_frames[seat]
+                                        .phase2_movement
+                                        .push(slots::point_move::destination(slot, dest));
+                                    self.scene_views[seat].mirror.record_move_issued(
+                                        id,
+                                        dest,
+                                        seat_target,
+                                        speed,
+                                        tick,
+                                    );
+                                } else {
+                                    self.scene_views[seat]
+                                        .mirror
+                                        .update_active_move_speed(id, speed);
+                                }
+                            }
                             if self.scene_views[seat].mirror.get(id).is_some() {
                                 self.scene_views[seat].mirror.protective_position_sync(
                                     id,
@@ -2237,5 +2296,124 @@ mod tests {
             .filter(|m| m.is(crate::Opcode::StopActor))
             .collect();
         assert_eq!(stops.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn owned_summon_delta_move_emits_smooth_move_to_without_rapid_backjumps() {
+        let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 2, None);
+        let id = Uuid::new_v4();
+        let players: Vec<Uuid> = (0..6).map(|_| Uuid::new_v4()).collect();
+        rooms
+            .reserve(Reservation {
+                talent_levels: Vec::new(),
+                match_id: id,
+                players,
+                teams: vec![0, 0, 0, 1, 1, 1],
+                mode: "3v3_pvp_casual".into(),
+                difficulty: None,
+            })
+            .unwrap();
+        let shared = rooms.room(id).unwrap();
+        let mut room = shared.lock().unwrap();
+        room.world.use_halcyon_fold().unwrap();
+        let (tx, mut rx) = mpsc::channel(512);
+        room.seats[0].peers[1] = Some(Peer {
+            generation: 1,
+            tx,
+            stalled: watch::channel(false).0,
+        });
+
+        let enemy_idx = room
+            .world
+            .entities
+            .iter()
+            .position(|e| e.kind == Kind::Hero && e.team == 1)
+            .unwrap();
+        // Place both heroes near each other so both and the wolf are visible to seat 0.
+        room.world
+            .entities
+            .set_position(0, Position { x: 0.0, y: 0.0 });
+        room.world
+            .entities
+            .set_position(enemy_idx, Position { x: 6.0, y: 0.0 });
+        let owner_id = room.world.entities[0].id;
+        let target_id = room.world.entities[enemy_idx].id;
+
+        // Spawn an owned Fortress Wolf (tpl=284).
+        let wolf_id = 692u32;
+        let mut wolf = room.world.entities[0].clone();
+        wolf.id = wolf_id;
+        wolf.kind = Kind::Minion;
+        wolf.type_id = 284;
+        wolf.team = 0;
+        wolf.owner = Some(owner_id);
+        let wolf_idx = room.world.entities.len();
+        room.world.entities.push(wolf);
+        room.world
+            .entities
+            .set_position(wolf_idx, Position { x: 1.0, y: 0.0 });
+        let wolf_wire = u32::from(wire_id(wolf_id));
+        let ev0 = room.world.step();
+        let d0 = room.world.take_actor_deltas();
+        room.replicate_with_camps(&ev0, &d0, &[Vec::new(), Vec::new()]);
+        while rx.try_recv().is_ok() {}
+        let wolf_slot = room.scene_views[0]
+            .slot(wolf_id)
+            .expect("wolf declared with dynamic slot");
+
+        // Simulate 8 ticks of SummonPet direct `set_position` + `Command::Attack` chase with a
+        // sudden target juke backwards mid-chase.
+        let wolf_steps = [
+            (Position { x: 1.325, y: 0.0 }, Position { x: 6.0, y: 0.0 }),
+            (Position { x: 1.650, y: 0.0 }, Position { x: 6.0, y: 0.0 }),
+            (Position { x: 1.975, y: 0.0 }, Position { x: 6.0, y: 0.0 }),
+            (Position { x: 2.300, y: 0.0 }, Position { x: 6.0, y: 0.0 }),
+            // Target jukes behind the wolf!
+            (Position { x: 1.975, y: 0.0 }, Position { x: -2.0, y: 0.0 }),
+            (Position { x: 1.650, y: 0.0 }, Position { x: -2.0, y: 0.0 }),
+            (Position { x: 1.325, y: 0.0 }, Position { x: -2.0, y: 0.0 }),
+            (Position { x: 1.000, y: 0.0 }, Position { x: -2.0, y: 0.0 }),
+        ];
+        let mut move_to_count = 0usize;
+        let mut corr_ticks = Vec::new();
+        for (wolf_pos, target_pos) in wolf_steps {
+            room.world.tick += 1;
+            let wolf_idx = room.world.entities.gameplay_index(wolf_id).unwrap();
+            room.world.entities.set_position(enemy_idx, target_pos);
+            room.world.entities.set_position(wolf_idx, wolf_pos);
+            room.world
+                .entities
+                .set_order(wolf_idx, Command::Attack(target_id));
+            let mut deltas = halcyon_sim::ActorDeltaBatch::default();
+            deltas.moved.push(wolf_id);
+            room.replicate_with_camps(&[], &deltas, &[Vec::new(), Vec::new()]);
+            let batch: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+                .flat_map(Delivery::into_records)
+                .collect();
+            for msg in &batch {
+                if msg.is(crate::Opcode::MoveTo)
+                    && let Ok(body) = halcyon_protocol::MoveToBody::read_body(&msg.body)
+                    && body.selector == wolf_slot
+                {
+                    move_to_count += 1;
+                }
+                if msg.is(crate::Opcode::MoveToCorrection)
+                    && let Ok(body) = halcyon_protocol::PositionBody::read_body(&msg.body)
+                    && body.actor == wolf_wire
+                {
+                    corr_ticks.push(room.world.tick);
+                }
+            }
+        }
+        assert!(
+            move_to_count >= 2,
+            "owned summon should emit smooth 0x03F8 MoveTo on chase start and target juke, got {move_to_count}"
+        );
+        for pair in corr_ticks.windows(2) {
+            assert!(
+                pair[1] - pair[0] >= 4,
+                "owned summon 0x042E corrections must be >= 4 ticks apart, got {corr_ticks:?}"
+            );
+        }
     }
 }
