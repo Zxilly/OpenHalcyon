@@ -1,6 +1,5 @@
 //! Native scene negotiation on an authenticated control stream.
 pub(crate) mod mode_variables;
-pub(crate) mod solo_bot_paths;
 pub(crate) mod spawn_common;
 pub(crate) mod spawn_stage;
 use crate::abilities::cooldowns as native_cooldown;
@@ -425,9 +424,10 @@ pub(crate) fn collect_shops_into_frames(
         if let Some((keeper_actor, store_operand)) = allow_msg {
             let due = room.scene_views[seat_idx].shop_allow_next_tick;
             if due.is_none_or(|tick| room.world.tick >= tick) {
-                let seq = room.scene_views[seat_idx].shop_allow_seq;
-                room.scene_views[seat_idx].shop_allow_seq = seq.wrapping_add(1);
-                let instance = 0x20_0000 + (seat_idx as u32) * 0x1_0000 + (seq & 0xFFFF);
+                // Reuse one stable Buff_Shop_AllowStorePurchase (174) instance per seat so
+                // 1 Hz refreshes overwrite in place instead of accumulating leaked instances.
+                const SHOP_ALLOW_INSTANCE_BASE: u32 = 0x20_0000;
+                let instance = SHOP_ALLOW_INSTANCE_BASE + seat_idx as u32;
                 seat_frame.phase5_cleanup_clock.push(match store_operand {
                     Some(op) => SoloStructure::shop_allow_purchase_for_store(
                         wire_actor,

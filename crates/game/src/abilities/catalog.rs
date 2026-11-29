@@ -1078,7 +1078,16 @@ pub(super) fn cast_message_with_selector(
     target: CastTarget,
 ) -> Option<Message> {
     let profile = hero_profile(type_id)?;
-    let selector = selector_override.unwrap_or(profile.learn_slots[slot_index(slot)]);
+    let selector = selector_override.unwrap_or_else(|| {
+        if type_id == halcyon_data::EntityTemplate::Idris.as_raw()
+            && slot == AbilitySlot::A
+            && world.idris_unlocked_paths(source).0
+        {
+            2
+        } else {
+            profile.learn_slots[slot_index(slot)]
+        }
+    });
     let actor_wire = u32::from(wire_id(source));
     let caster = world.entities.iter_views().find(|e| e.id == source);
     let caster_pos = caster.map_or(Position::default(), |e| e.position());
@@ -1604,6 +1613,16 @@ pub(crate) fn receive(room: &mut Room, seat: usize, m: Message) -> Vec<Message> 
                                 );
                             }
                         }
+                    }
+                    if hero == halcyon_data::EntityTemplate::Idris.as_raw()
+                        && slot == AbilitySlot::A
+                        && room.world.idris_unlocked_paths(id).0
+                        && reply.is(Opcode::PlayPointAbility)
+                        && let Ok(point_body) =
+                            halcyon_protocol::PlayPointAbilityBody::read_body(&reply.body)
+                        && point_body.selector == 0
+                    {
+                        reply = Message::ability_point_used(wire, point_body.coordinates, 2);
                     }
                     let effective_target = if room
                         .world

@@ -293,7 +293,7 @@ pub(super) fn is_empowered_aa_override_selector(type_id: u16, selector: u8) -> b
             )
             | (Hero::Anka | Hero::Warhawk, 4)
             | (Hero::Baptiste, 3..=5)
-            | (Hero::Idris, 6 | 9)
+            | (Hero::Idris, 6..=9)
             | (Hero::Malene, 6 | 7)
     )
 }
@@ -301,7 +301,7 @@ pub(super) fn is_empowered_aa_override_selector(type_id: u16, selector: u8) -> b
 /// Returns `true` when `selector` is any OBB CFF0-verified empowered basic-attack `0x041A`
 /// replacement slot emitted via `0x0415 PlayTargetAbility`.
 pub(super) const fn is_any_empowered_aa_override_selector(selector: u8) -> bool {
-    matches!(selector, 0..=7 | 9)
+    matches!(selector, 0..=9)
 }
 
 #[derive(Clone, Debug)]
@@ -310,9 +310,17 @@ struct ActiveSimBuffWire {
     source_wire: u32,
     wire_instance: u32,
     definition: BuffDefinition,
+    initial_seconds: f32,
     last_sent_remaining: f32,
     last_sent_tick: u64,
     last_sent_stacks: u32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct IdrisPathWireState {
+    wp_unlocked: bool,
+    cp_unlocked: bool,
+    path_buff: Option<(BuffDefinition, u32)>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -428,6 +436,8 @@ pub(crate) struct AbilityWireState {
     sim_buffs: BTreeMap<(u32, u32), ActiveSimBuffWire>,
     aa_overrides: BTreeMap<(u32, u32), EmpoweredAaOverride>,
     gwen_boomstick: BTreeMap<u32, u32>,
+    malene_dark_form_buff: BTreeMap<u32, u32>,
+    idris_paths: BTreeMap<u32, IdrisPathWireState>,
     legacy_buffs: Vec<ActiveLegacyBuff>,
     stealth_buffs: BTreeMap<u32, stealth::WireStealth>,
     rona_whirlwinds: BTreeMap<u32, RonaWhirlwindWire>,
@@ -458,6 +468,8 @@ impl Default for AbilityWireState {
             sim_buffs: BTreeMap::new(),
             aa_overrides: BTreeMap::new(),
             gwen_boomstick: BTreeMap::new(),
+            malene_dark_form_buff: BTreeMap::new(),
+            idris_paths: BTreeMap::new(),
             legacy_buffs: Vec::new(),
             stealth_buffs: BTreeMap::new(),
             rona_whirlwinds: BTreeMap::new(),
@@ -630,6 +642,23 @@ impl AbilityWireState {
                 ));
             }
         }
+        for (&actor_id, &paths) in &self.idris_paths {
+            if actor_visible(actor_id) {
+                let actor_wire = u32::from(wire_id(actor_id));
+                if let Some((def, inst)) = paths.path_buff
+                    && let Some(m) = packets::apply_buff(actor_wire, actor_wire, inst, def, -1.0)
+                {
+                    out.push(m);
+                }
+                if paths.wp_unlocked {
+                    out.push(packets::override_ability(actor_wire, 0, 2, 0));
+                }
+                if paths.cp_unlocked {
+                    out.push(packets::override_ability(actor_wire, 14, 7, 0));
+                    out.push(packets::override_ability(actor_wire, 15, 8, 0));
+                }
+            }
+        }
         for (&(actor_id, _), &ov) in &self.aa_overrides {
             if actor_visible(actor_id) {
                 ov.emit_apply(&mut out);
@@ -653,6 +682,17 @@ impl AbilityWireState {
         for (&actor_id, &form) in &self.last_form {
             if form != 0 && actor_visible(actor_id) {
                 let actor_wire = u32::from(wire_id(actor_id));
+                if let Some(&inst) = self.malene_dark_form_buff.get(&actor_id)
+                    && let Some(m) = packets::apply_buff(
+                        actor_wire,
+                        actor_wire,
+                        inst,
+                        BuffDefinition::MaleneDarkForm,
+                        -1.0,
+                    )
+                {
+                    out.push(m);
+                }
                 for (primary, shadow) in [(0u32, 1u32), (2, 3), (4, 5)] {
                     out.push(packets::override_ability(actor_wire, primary, shadow, 0));
                 }
@@ -731,6 +771,13 @@ impl AbilityWireState {
         }
         if self.gwen_boomstick.contains_key(&actor_id) {
             return Some(0);
+        }
+        if self
+            .idris_paths
+            .get(&actor_id)
+            .is_some_and(|paths| paths.cp_unlocked)
+        {
+            return Some(7);
         }
         None
     }
@@ -1433,6 +1480,13 @@ fn resolve_sim_buff_for_actor(
                     BuffDefinition::MaleneDarkEmpAttack
                 });
             }
+            if hero == Some(EntityTemplate::Idris) && kind == SimBuffKind::EmpowerAttacks {
+                return Some(if world.idris_unlocked_paths(target_id).1 {
+                    BuffDefinition::IdrisRangedEmpoweredAttackAvailable
+                } else {
+                    BuffDefinition::IdrisAEmpoweredAttackAvailable
+                });
+            }
             return Some(buff_kind_definition(type_id, bk));
         }
         // Hero-specific CC visuals (Root / Slow) from the verified KindredBuffs table.
@@ -1511,7 +1565,6 @@ fn emit_legacy_cast_buffs(
         return;
     }
     for &b in buffs {
-        let def = buff_kind_definition(caster_type_id, b.kind);
         let dur_ticks = seconds_to_ticks(b.duration);
         let mut recipients: Vec<(u32, u32)> = Vec::new();
         match b.target {
@@ -1544,23 +1597,11 @@ fn emit_legacy_cast_buffs(
             }
         }
         for (recv_id, recv_wire) in recipients {
-            // Skip duplicate `0x043E` when authoritative `CombatEvent::BuffApplied` already
-            // replicated this buff definition on `recv_id`.
-            let already_authoritative = state
-                .sim_buffs
-                .values()
-                .any(|active| active.target_wire == recv_wire && active.definition == def);
-            let instance = if already_authoritative {
-                None
-            } else {
-                let instance = state.alloc_buff();
-                packets::apply_buff(recv_wire, caster_wire, instance, def, b.duration).map(
-                    |applied| {
-                        batch.push(applied);
-                        instance
-                    },
-                )
-            };
+            // All 57 modern HeroKit heroes drive `0x043E` buffs authoritatively through
+            // `CombatEvent::BuffApplied`/`BuffRemoved` (and `MaleneDarkForm` via
+            // `sync_dual_form_override`). Never spray speculative duplicate/phantom `0x043E`
+            // buffs from `on_cast`; retain only explicit stat-undo deltas and one-shot flyouts.
+            let instance = None;
             // `StatBlock[18]` (move speed across all layers) is exclusively synchronized by
             // Track 2 `ClientActorMirror::reconcile_move_speed`; never emit duplicate `0x041C[18]`
             // add/undo deltas from `hero_wire`.
@@ -1612,15 +1653,110 @@ fn sync_dual_form_override(
     }
     state.last_form.insert(actor_id, current_form);
     if current_form != 0 {
+        if let Some(old_inst) = state.malene_dark_form_buff.remove(&actor_id)
+            && let Some(m) = packets::end_buff(actor_wire, old_inst, false)
+        {
+            batch.push(m);
+        }
+        let inst = state.alloc_buff();
+        if let Some(m) = packets::apply_buff(
+            actor_wire,
+            actor_wire,
+            inst,
+            BuffDefinition::MaleneDarkForm,
+            -1.0,
+        ) {
+            batch.push(m);
+            state.malene_dark_form_buff.insert(actor_id, inst);
+        }
         for (primary, shadow) in [(0u32, 1u32), (2, 3), (4, 5)] {
             batch.push(packets::override_ability(actor_wire, primary, shadow, 0));
         }
     } else {
+        if let Some(old_inst) = state.malene_dark_form_buff.remove(&actor_id)
+            && let Some(m) = packets::end_buff(actor_wire, old_inst, false)
+        {
+            batch.push(m);
+        }
         for primary in [0u32, 2, 4] {
             batch.push(packets::clear_override(actor_wire, primary));
         }
     }
     true
+}
+
+/// Synchronizes Idris Divergent Paths (`Talent_Idris_PathOfTheSeeker` `def=839` or `>= 100` WP/CP)
+/// onto the wire:
+/// - Path buff: `822` (`WeaponPath`), `823` (`CrystalPath`), or `824` (`HybridPath`) with `-1.0`
+/// - WP Blink unlock: `0x041A(idris, 0 -> 2)` (`Ability__Idris__A` -> `Ability__Idris__A_Blink`)
+/// - CP Ranged unlock: `0x041A(idris, 14 -> 7, 15 -> 8)` (`RangedAttack` / `AltRangedAttack`)
+fn sync_idris_divergent_paths(
+    batch: &mut Vec<Message>,
+    state: &mut AbilityWireState,
+    actor_id: u32,
+    actor_wire: u32,
+    wp_unlocked: bool,
+    cp_unlocked: bool,
+) {
+    let prev = state
+        .idris_paths
+        .get(&actor_id)
+        .copied()
+        .unwrap_or_default();
+    if prev.wp_unlocked == wp_unlocked && prev.cp_unlocked == cp_unlocked {
+        return;
+    }
+    let desired_buff = match (wp_unlocked, cp_unlocked) {
+        (true, true) => Some(BuffDefinition::IdrisPerkHybridPath),
+        (true, false) => Some(BuffDefinition::IdrisPerkWeaponPath),
+        (false, true) => Some(BuffDefinition::IdrisPerkCrystalPath),
+        (false, false) => None,
+    };
+    let next_path_buff = match (prev.path_buff, desired_buff) {
+        (Some((old_def, old_inst)), Some(new_def)) if old_def == new_def => {
+            Some((old_def, old_inst))
+        }
+        (old, new) => {
+            if let Some((_, old_inst)) = old
+                && let Some(m) = packets::end_buff(actor_wire, old_inst, false)
+            {
+                batch.push(m);
+            }
+            if let Some(new_def) = new {
+                let inst = state.alloc_buff();
+                packets::apply_buff(actor_wire, actor_wire, inst, new_def, -1.0).map(|m| {
+                    batch.push(m);
+                    (new_def, inst)
+                })
+            } else {
+                None
+            }
+        }
+    };
+    if wp_unlocked && !prev.wp_unlocked {
+        batch.push(packets::override_ability(actor_wire, 0, 2, 0));
+    } else if !wp_unlocked && prev.wp_unlocked {
+        batch.push(packets::clear_override(actor_wire, 0));
+    }
+    if cp_unlocked && !prev.cp_unlocked {
+        batch.push(packets::override_ability(actor_wire, 14, 7, 0));
+        batch.push(packets::override_ability(actor_wire, 15, 8, 0));
+    } else if !cp_unlocked && prev.cp_unlocked {
+        batch.push(packets::clear_override(actor_wire, 14));
+        batch.push(packets::clear_override(actor_wire, 15));
+    }
+    if wp_unlocked || cp_unlocked || next_path_buff.is_some() {
+        state.idris_paths.insert(
+            actor_id,
+            IdrisPathWireState {
+                wp_unlocked,
+                cp_unlocked,
+                path_buff: next_path_buff,
+            },
+        );
+    } else {
+        state.idris_paths.remove(&actor_id);
+    }
 }
 
 fn sync_rona_whirlwind(
@@ -1631,10 +1767,10 @@ fn sync_rona_whirlwind(
 ) {
     let wire = u32::from(wire_id(id));
     let Some((stacks, tail)) = whirlwind_state else {
-        if let Some(previous) = state.rona_whirlwinds.remove(&id)
-            && previous.channeling
-        {
-            batch.extend(packets::end_buff(wire, previous.whirlwind, false));
+        if let Some(previous) = state.rona_whirlwinds.remove(&id) {
+            if previous.channeling {
+                batch.extend(packets::end_buff(wire, previous.whirlwind, false));
+            }
             batch.extend(packets::end_buff(wire, previous.fortification, false));
         }
         return;
@@ -2340,8 +2476,32 @@ fn collect_housekeeping(
     }
     state.untracked_projectiles = keep_untracked;
 
-    // 2. Ring-arena zone teardowns (`0x0423`) and silent child-entity / tether snapshot expiry.
-    state.active_children.retain(|c| c.expires_tick > tick);
+    // 2. Ring-arena zone teardowns (`0x0423`), combat child-entity removals (`0x0445` + `0x040B`),
+    //    and tether snapshot expiry.
+    let mut keep_children = Vec::with_capacity(state.active_children.len());
+    for c in state.active_children.drain(..) {
+        if c.expires_tick <= tick {
+            let mut destroy_batch = Vec::with_capacity(3);
+            if let Some((_, inst)) = c.primary_buff
+                && let Some(m) = packets::end_buff(c.actor_id, inst, false)
+            {
+                destroy_batch.push(m);
+            }
+            if let Some((_, inst)) = c.secondary_buff
+                && let Some(m) = packets::end_buff(c.actor_id, inst, false)
+            {
+                destroy_batch.push(m);
+            }
+            destroy_batch.push(packets::destroy_entity(c.actor_id));
+            frames.impact_and_cleanup.push((
+                TargetedDelivery::AllDeclared { actor: c.owner_id },
+                destroy_batch,
+            ));
+        } else {
+            keep_children.push(c);
+        }
+    }
+    state.active_children = keep_children;
     state
         .churnwalker_chains
         .retain(|_, c| c.expires_tick > tick);
@@ -2409,6 +2569,11 @@ fn collect_housekeeping(
             let form = world.kit_form(e.id);
             let batch = per_source_cleanup.entry(e.id).or_default();
             sync_dual_form_override(batch, state, e.id, actor_wire, e.type_id, form);
+        }
+        if e.type_id == EntityTemplate::Idris.as_raw() && e.hp() > 0.0 {
+            let (wp_unlocked, cp_unlocked) = world.idris_unlocked_paths(e.id);
+            let batch = per_source_cleanup.entry(e.id).or_default();
+            sync_idris_divergent_paths(batch, state, e.id, actor_wire, wp_unlocked, cp_unlocked);
         }
         if e.type_id == EntityTemplate::Gwen.as_raw() {
             let ready = world.gwen_boomstick_ready(e.id) && e.hp() > 0.0;
@@ -2824,10 +2989,10 @@ pub(crate) fn collect_tick_frames(
                     }
                 } else if actor.type_id == EntityTemplate::Joule.as_raw() && slot == AbilitySlot::C
                 {
-                    // Joule C (`Big Red Button`) is a non-projectile 6 Hz `ChannelBeam` (1.5s);
-                    // emit verified `Effect_Joule_ProtonCannon_Beam` at most once per 0.40s (8 ticks,
-                    // ~3 frames per 60-80s ult) so multi-tick laser hits stay visually backed even
-                    // across mid-channel reconnects without `0x0419` spam.
+                    // Joule C (`Big Red Button`) is a 1.5s `ChannelBeam`: emit verified
+                    // `Effect_Joule_ProtonCannon_Beam` once per beam channel (1.60s gate)
+                    // with non-degenerate facing so multiple overlapping static beams never
+                    // linger after the channel ends.
                     let key = (source, source);
                     if !state
                         .channel_debuff_until
@@ -2841,9 +3006,14 @@ pub(crate) fn collect_tick_frames(
                             PfxArchetype::GroundZone,
                         );
                         let caster_wire = u32::from(wire_id(source));
+                        let beam_dir = if direction[0].hypot(direction[1]) > 1e-4 {
+                            (direction[0], direction[1])
+                        } else {
+                            state.last_dir.get(&source).copied().unwrap_or((1.0, 0.0))
+                        };
                         state
                             .channel_debuff_until
-                            .insert(key, world.tick + seconds_to_ticks(0.40));
+                            .insert(key, world.tick + seconds_to_ticks(1.60));
                         frames.cast_and_launch.push((
                             TargetedDelivery::VisibleTo {
                                 source,
@@ -2854,7 +3024,7 @@ pub(crate) fn collect_tick_frames(
                                 caster_wire,
                                 origin,
                                 packets::LAUNCH_Y,
-                                heading_from_dir((direction[0], direction[1])),
+                                heading_from_dir(beam_dir),
                             )],
                         ));
                     }
@@ -2991,6 +3161,7 @@ pub(crate) fn collect_tick_frames(
                             source_wire,
                             wire_instance,
                             definition: def,
+                            initial_seconds: buff.remaining_seconds,
                             last_sent_remaining: buff.remaining_seconds,
                             last_sent_tick: world.tick,
                             last_sent_stacks: buff.stacks.max(1),
@@ -3094,13 +3265,27 @@ pub(crate) fn collect_tick_frames(
             }) => {
                 if let Some(active) = state.sim_buffs.remove(&(target, instance)) {
                     let mut batch = Vec::new();
-                    if let Some(m) =
-                        packets::end_buff(active.target_wire, active.wire_instance, timed_out)
-                    {
+                    if let Some(m) = packets::end_buff_for_def(
+                        active.target_wire,
+                        active.wire_instance,
+                        active.definition,
+                        active.initial_seconds,
+                        timed_out,
+                    ) {
                         batch.push(m);
                     }
                     if let Some(ov) = state.aa_overrides.remove(&(target, active.wire_instance)) {
                         ov.emit_clear(&mut batch);
+                        // If Idris has Crystal Path unlocked (`14->7, 15->8`), restore his
+                        // ranged basic-attack overrides immediately after consuming `829` (`6`).
+                        if state
+                            .idris_paths
+                            .get(&target)
+                            .is_some_and(|paths| paths.cp_unlocked)
+                        {
+                            batch.push(packets::override_ability(active.target_wire, 14, 7, 0));
+                            batch.push(packets::override_ability(active.target_wire, 15, 8, 0));
+                        }
                     }
                     if !batch.is_empty() {
                         frames.impact_and_cleanup.push((
@@ -3345,6 +3530,52 @@ pub(crate) fn collect_tick_frames(
                         batch.push(m);
                     }
                     EmpoweredAaOverride::uniform(actor_wire, [8, 9, 10], 0).emit_clear(&mut batch);
+                }
+                if let Some(inst) = state.malene_dark_form_buff.remove(&id) {
+                    let actor_wire = u32::from(wire_id(id));
+                    if let Some(m) = packets::end_buff(actor_wire, inst, false) {
+                        batch.push(m);
+                    }
+                }
+                if let Some(previous) = state.rona_whirlwinds.remove(&id) {
+                    let actor_wire = u32::from(wire_id(id));
+                    if previous.channeling
+                        && let Some(m) = packets::end_buff(actor_wire, previous.whirlwind, false)
+                    {
+                        batch.push(m);
+                    }
+                    if let Some(m) = packets::end_buff(actor_wire, previous.fortification, false) {
+                        batch.push(m);
+                    }
+                }
+                if let Some(paths) = state.idris_paths.remove(&id) {
+                    let actor_wire = u32::from(wire_id(id));
+                    if let Some((_, inst)) = paths.path_buff
+                        && let Some(m) = packets::end_buff(actor_wire, inst, false)
+                    {
+                        batch.push(m);
+                    }
+                    if paths.wp_unlocked {
+                        batch.push(packets::clear_override(actor_wire, 0));
+                    }
+                    if paths.cp_unlocked {
+                        batch.push(packets::clear_override(actor_wire, 14));
+                        batch.push(packets::clear_override(actor_wire, 15));
+                    }
+                }
+                let dead_sim_buff_keys: Vec<(u32, u32)> = state
+                    .sim_buffs
+                    .keys()
+                    .copied()
+                    .filter(|(target, _)| *target == id)
+                    .collect();
+                for key in dead_sim_buff_keys {
+                    if let Some(active) = state.sim_buffs.remove(&key)
+                        && let Some(m) =
+                            packets::end_buff(active.target_wire, active.wire_instance, false)
+                    {
+                        batch.push(m);
+                    }
                 }
                 let dead_chain_keys: Vec<(u32, u32)> = state
                     .churnwalker_chains

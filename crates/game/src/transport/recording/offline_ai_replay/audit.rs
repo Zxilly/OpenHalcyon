@@ -376,9 +376,6 @@ fn actors_for_event(event: &Event) -> Option<(u32, u32)> {
         Event::Lifecycle(LifecycleEvent::Spawn { id } | LifecycleEvent::Respawn { id, .. }) => {
             Some((0, *id))
         }
-        Event::Lifecycle(LifecycleEvent::SoloBotPath { id, target, .. }) => {
-            Some((*id, target.unwrap_or_default()))
-        }
         Event::Progression(
             ProgressionEvent::GoldAward { id, .. }
             | ProgressionEvent::XpGain { id, .. }

@@ -159,18 +159,14 @@ impl Room {
                 self, 0, next_tick,
             ));
         }
-        #[cfg(feature = "qa-ai-owner")]
-        let automate_owner = crate::room::qa_ai_owner::activate(self);
-        #[cfg(feature = "qa-ai-owner")]
-        if automate_owner {
-            self.world.entities[0].bot = true;
+        self.world.set_external_bot_driver(true);
+        let mut virtual_events = self.drive_virtual_bot_players();
+        let mut events = step(&mut self.world);
+        if !virtual_events.is_empty() {
+            virtual_events.append(&mut events);
+            events = virtual_events;
         }
-        let events = step(&mut self.world);
         self.trace_projectiles(&events);
-        #[cfg(feature = "qa-ai-owner")]
-        if automate_owner {
-            self.world.entities[0].bot = false;
-        }
         let actor_deltas = self.world.take_actor_deltas();
         self.practice.observe_tick(&mut self.world, &events);
         fun_modes::on_tick(self, &events);
@@ -229,6 +225,55 @@ impl Room {
             }
         }
         events
+    }
+
+    /// Drives all AI hero seats (and any opted-in `qa-ai-owner` seat) as internal virtual
+    /// players by submitting their planned `Command`s through the exact same `Room` command
+    /// pipeline used by human TCP sessions before advancing the authoritative simulation step.
+    fn drive_virtual_bot_players(&mut self) -> Vec<Event> {
+        use halcyon_sim::{Command, ItemEvent, Kind, ProgressionEvent};
+
+        #[cfg(feature = "qa-ai-owner")]
+        let automate_owner = crate::room::qa_ai_owner::activate(self);
+        #[cfg(not(feature = "qa-ai-owner"))]
+        let automate_owner = false;
+
+        let virtual_seats: Vec<(usize, u32)> = self
+            .world
+            .entities
+            .iter()
+            .enumerate()
+            .filter(|&(seat, e)| e.kind == Kind::Hero && (e.bot || (automate_owner && seat == 0)))
+            .map(|(seat, e)| (seat, e.id))
+            .collect();
+
+        let mut virtual_events = Vec::new();
+        for (seat, actor_id) in virtual_seats {
+            let planned = self.world.plan_virtual_player_commands(actor_id);
+            for cmd in planned {
+                match cmd {
+                    Command::Buy(item) => {
+                        if fun_modes::allows_shop_purchase(self, seat, item.template())
+                            && let Ok(Some(receipt)) = self.world.try_purchase(actor_id, item)
+                        {
+                            virtual_events.push(Event::Item(ItemEvent::Purchase(receipt)));
+                        }
+                    }
+                    Command::Learn(slot) => {
+                        if self.submit_hero_command(seat, Command::Learn(slot)).is_ok() {
+                            virtual_events.push(Event::Progression(ProgressionEvent::Learned {
+                                source: actor_id,
+                                slot,
+                            }));
+                        }
+                    }
+                    other => {
+                        let _ = self.submit_hero_command(seat, other);
+                    }
+                }
+            }
+        }
+        virtual_events
     }
 
     fn advance_ending(&mut self) {
@@ -990,5 +1035,72 @@ mod surrender_tail_tests {
                 (1, EndMatchReason::Surrender)
             );
         }
+    }
+
+    #[tokio::test]
+    async fn virtual_bot_seats_drive_through_unified_room_command_pipeline() {
+        let (_rooms, _id, shared, _rx, _) = crate::protocol_invariants_tests::confirm_solo_room(
+            "blitz_bots_solo",
+            Some(["Ringo", "Gwen", "Koshka", "Reza", "Hero016", "Kestrel"]),
+            Some(halcyon_types::BotDifficulty::Medium),
+        );
+        let mut room = shared.lock().unwrap();
+        assert!(room.world.entities[1].bot);
+        // Bot seat accepts direct unified `submit_hero_command` identically to a human seat.
+        let bot_start = room.world.entities.position(1);
+        let bot_dest = halcyon_sim::Position {
+            x: bot_start.x - 4.0,
+            y: bot_start.y,
+        };
+        assert!(
+            room.submit_hero_command(1, halcyon_sim::Command::MoveTo(bot_dest))
+                .is_ok()
+                || room.world.blitz_prep_active(),
+            "bot hero seat must be accepted by unified Room::submit_hero_command"
+        );
+        // Stepping the room enables external bot driving and emits Purchase/Learned events
+        // through the unified virtual-player pipeline.
+        let mut saw_bot_purchase = false;
+        let mut saw_bot_learn = false;
+        let mut saw_bot_move = false;
+        let bot_id = room.world.entities[1].id;
+        for _ in 0..(20 * halcyon_sim::TICK_HZ) {
+            let events = room.tick_capturing_events();
+            assert!(
+                room.world.external_bot_driver(),
+                "Room ticks must run with external_bot_driver enabled"
+            );
+            for ev in &events {
+                match ev {
+                    Event::Item(halcyon_sim::ItemEvent::Purchase(r)) if r.actor == bot_id => {
+                        saw_bot_purchase = true;
+                    }
+                    Event::Progression(halcyon_sim::ProgressionEvent::Learned {
+                        source, ..
+                    }) if *source == bot_id => {
+                        saw_bot_learn = true;
+                    }
+                    Event::Lifecycle(LifecycleEvent::Move { id, .. }) if *id == bot_id => {
+                        saw_bot_move = true;
+                    }
+                    _ => {}
+                }
+            }
+            if saw_bot_purchase && saw_bot_learn && saw_bot_move {
+                break;
+            }
+        }
+        assert!(
+            saw_bot_purchase,
+            "virtual bot must purchase via unified Room pipeline"
+        );
+        assert!(
+            saw_bot_learn,
+            "virtual bot must learn abilities via unified Room pipeline"
+        );
+        assert!(
+            saw_bot_move,
+            "virtual bot must move via unified Room pipeline"
+        );
     }
 }

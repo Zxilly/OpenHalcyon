@@ -85,7 +85,7 @@ pub(crate) fn receive(room: &mut Room, seat: usize, channel: usize, m: Message) 
     let Some(peer) = connection.peers[channel].as_ref() else {
         return Vec::new();
     };
-    if actor.kind != Kind::Hero || actor.bot {
+    if actor.kind != Kind::Hero {
         return Vec::new();
     }
     if !room.legacy_aral() {

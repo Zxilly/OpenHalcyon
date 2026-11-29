@@ -305,6 +305,20 @@ fn sync_terminal_clock(batch: &mut Batch, tick: u64) {
         batch.insert(0, clock);
     }
 }
+const SOLO_SERVER_MOVE_HEIGHT: f32 = f32::from_bits(0x3d75be29);
+
+fn recordable_solo_server_move(message: &Message) -> bool {
+    matches!(
+        message.fields(),
+        Ok(halcyon_protocol::Fields::ServerMove {
+            selector: 14..=23,
+            values: [x, y, z],
+            flag: 1,
+            remaining: [],
+        }) if y == SOLO_SERVER_MOVE_HEIGHT && x.abs() <= 512.0 && z.abs() <= 512.0
+    )
+}
+
 #[cfg(test)]
 pub(crate) fn is_recordable_message(mut m: Message) -> bool {
     sanitize(&mut m)
@@ -357,7 +371,7 @@ fn sanitize(m: &mut Message) -> bool {
             | Opcode::ItemActivated
             | Opcode::SellItem,
         ) => return aral::item_actions::recordable(m),
-        Some(Opcode::MoveToServerAuthoritative) if scene::solo_bot_paths::recordable(m) => {}
+        Some(Opcode::MoveToServerAuthoritative) if recordable_solo_server_move(m) => {}
         // Audited outbound gameplay opcodes only. Unknown and control messages stay out.
         Some(Opcode::ModifyVisibility)
             if matches!(

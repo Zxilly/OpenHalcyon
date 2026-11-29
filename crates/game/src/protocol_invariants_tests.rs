@@ -183,11 +183,11 @@ async fn blitz_alpha_owner_turn_attack_and_cast_match_world_and_wire_timing() {
         world_releases == [(tick, target)] && wire_releases == [(tick, u32::from(wire_id(target)))]
     };
     assert!(
-        matches_attack(attack_input_tick + 4, target),
+        matches_attack(attack_input_tick + 1, target),
         "World {world_releases:?}, wire {wire_releases:?}"
     );
-    assert!(!matches_attack(attack_input_tick + 4, owner));
-    assert!(!matches_attack(attack_input_tick + 3, target));
+    assert!(!matches_attack(attack_input_tick + 1, owner));
+    assert!(!matches_attack(attack_input_tick, target));
     assert_eq!(swing_windups.len(), 1);
     let windup_ticks = swing_windups[0].2;
     assert!(
@@ -197,7 +197,7 @@ async fn blitz_alpha_owner_turn_attack_and_cast_match_world_and_wire_timing() {
     assert_eq!(world_hits.len(), 1);
     assert_eq!(
         (world_hits[0].0, world_hits[0].1),
-        (attack_input_tick + 4 + windup_ticks, target_wire)
+        (attack_input_tick + 1 + windup_ticks, target_wire)
     );
     assert_eq!(wire_hits, world_hits);
 

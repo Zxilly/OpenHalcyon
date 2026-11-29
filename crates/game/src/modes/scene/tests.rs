@@ -1526,6 +1526,27 @@ async fn solo_and_5v5_shops_grant_store_access_buff_174_and_cancel_on_exit() {
     assert!(saw_173, "expected Buff_Shop_CanShopIcon (173)");
     let allow_inst = allow_inst.expect("expected Buff_Shop_AllowStorePurchase (174)");
 
+    // Staying in shop past the 1s refresh interval must reuse the same stable instance ID.
+    for _ in 0..halcyon_sim::TICK_HZ {
+        shared.lock().unwrap().tick();
+    }
+    let refresh_msgs = drain_all(&mut rx);
+    let refreshed_inst = refresh_msgs.iter().find_map(|m| {
+        if let Ok(Fields::BuffApplication(b)) = m.fields()
+            && b.prefix.target == 1500
+            && b.prefix.definition == 174
+        {
+            Some(b.prefix.instance)
+        } else {
+            None
+        }
+    });
+    assert_eq!(
+        refreshed_inst,
+        Some(allow_inst),
+        "1 Hz Buff_Shop_AllowStorePurchase (174) refresh must reuse one stable instance per seat"
+    );
+
     // Walk outside shop -> expect CancelBuff (0x0445) for the active Buff 174 instance.
     {
         let mut r = shared.lock().unwrap();

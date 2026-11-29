@@ -354,9 +354,12 @@ pub(crate) fn append_movement(
             let suppress_minion_stop =
                 unowned_minion || (lane_minion && world.uses_standard_blitz_basic_attack_phases());
             if !suppress_minion_stop {
-                let snap_before_stop = view.mirror.get(id).is_some_and(|m| {
-                    (m.last_known_pos.x - pos.x).hypot(m.last_known_pos.y - pos.y) > 4.5
-                });
+                let snap_before_stop = !predicts_movement
+                    && view.mirror.get_mut(id).is_some_and(|m| {
+                        m.advance_prediction(tick);
+                        distance(m.predicted_pos, pos)
+                            > crate::replication::mirror::PROTECTIVE_CORRECTION_MAX_DIST
+                    });
                 if !view.mirror.try_emit_tracked_stop(id, pos, tick) {
                     continue;
                 }
@@ -792,5 +795,72 @@ mod tests {
             out.iter().any(|m| m.is(Opcode::StopActor)),
             "terrain-blocked hero must stop immediately via 0x03FB"
         );
+    }
+
+    #[test]
+    fn smooth_long_walk_stop_never_emits_spurious_0409_teleport() {
+        for predicting_viewer in [1u32, 2u32] {
+            let mut world = World::new(3, 4);
+            let start = Position { x: 0.0, y: 0.0 };
+            world.entities.set_position(0, start);
+            world.entities.set_position(1, Position { x: 2.0, y: 0.0 });
+            let mut view = View::default();
+            for index in 0..2 {
+                let mut spawn =
+                    messages::hero_spawn_body(Some(&world), world.entities.view(index), &[], None);
+                spawn.slot = 14 + index as u8;
+                view.declarations(&[spawn.encode()]);
+            }
+            let visible = HashSet::from([1, 2]);
+            let dest = Position { x: 10.0, y: 0.0 };
+            if predicting_viewer == 1 {
+                assert!(view.movement.record_move_request(1, dest, 0, false));
+            }
+            world
+                .command(1, halcyon_sim::Command::MoveTo(dest))
+                .unwrap();
+
+            let mut all_msgs = Vec::new();
+            // Walk smoothly > 7u so `last_known_pos` falls far behind while `predicted_pos` tracks `pos`.
+            for _ in 0..45 {
+                world.step();
+                append_movement(
+                    &world,
+                    Some(predicting_viewer),
+                    &mut view,
+                    &visible,
+                    false,
+                    &mut all_msgs,
+                );
+            }
+            let moved = distance(start, world.entities.position(0));
+            assert!(
+                moved > 6.0,
+                "expected smooth walk > 6u before stopping, got {moved:.2}u"
+            );
+
+            // Stop and flush past the 2-tick remote stop debounce.
+            world.command(1, halcyon_sim::Command::Stop).unwrap();
+            let mut stop_msgs = Vec::new();
+            for _ in 0..3 {
+                world.step();
+                append_movement(
+                    &world,
+                    Some(predicting_viewer),
+                    &mut view,
+                    &visible,
+                    false,
+                    &mut stop_msgs,
+                );
+            }
+            assert!(
+                stop_msgs.iter().any(|m| m.is(Opcode::StopActor)),
+                "viewer {predicting_viewer}: stopping after smooth walk must emit 0x03FB"
+            );
+            assert!(
+                stop_msgs.iter().all(|m| !m.is(Opcode::TeleportTo)),
+                "viewer {predicting_viewer}: smooth walk > 6u stop must never emit spurious 0x0409 TeleportTo"
+            );
+        }
     }
 }

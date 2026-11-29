@@ -454,12 +454,9 @@ async fn all_57_playable_heroes_emit_authentic_typed_wire_packets_for_abc() {
                     );
                 }
             }
-            if !is_vertical_slice_hero(type_id) && !slot_spec.buffs.is_empty() {
-                assert!(
-                    caster_msgs.iter().any(|m| m.is(Opcode::ApplyBuffCompact)),
-                    "{hero_name} {slot:?} missing ApplyBuffCompact"
-                );
-            }
+            // All 57 modern HeroKit heroes emit `0x043E` authoritatively via `CombatEvent::BuffApplied`
+            // (never speculative duplicate buffs from legacy `on_cast`); verify any emitted buff
+            // (such as child-entity or Adagio burn buffs) uses valid non-infusion definitions.
             assert!(!caster_msgs.iter().any(|m| matches!(
                 m.fields(),
                 Ok(Fields::BuffApplication(buff))
@@ -649,8 +646,25 @@ async fn projectiles_delayed_blasts_and_ardan_gauntlet_ring_complete_full_lifecy
         9
     );
 
-    assert_eq!(expire1.len(), 9);
-    assert!(expire1.iter().all(|m| m.is(Opcode::DestroyZoneOfControl)));
+    assert_eq!(
+        expire1
+            .iter()
+            .filter(|m| m.is(Opcode::DestroyZoneOfControl))
+            .count(),
+        9
+    );
+    assert_eq!(
+        expire1
+            .iter()
+            .filter(|m| m.is(Opcode::DestroyEntity))
+            .count(),
+        1,
+        "expired Ardan C 0x03F2 child entity must emit 0x040B DestroyEntity even after caster leaves vision"
+    );
+    assert!(expire1.iter().all(|m| matches!(
+        m.known_opcode(),
+        Some(Opcode::DestroyZoneOfControl | Opcode::DestroyEntity | Opcode::CancelBuff)
+    )));
 
     // 2. Baron A (261): Point projectile (`v[3]=0.0`, `opd=13`) + `0x03F2(262)` child warning + zero `0x0421`.
     let (baron_shared, mut brx0, _brx1, _brx5) = setup_5v5_room_with_two_peers(261, 244, 243);
@@ -961,6 +975,43 @@ async fn malene_dual_form_grace_resets_recasts_and_buff_timeouts_emit_typed_fram
                 target: CastTarget::SelfCast,
             }),
         );
+        // Authoritative sim buffs for Ringo B (`AttackSpeedBoost` -> TwirlingSilver 381;
+        // `MoveSpeedBoost` suppressed so no duplicate FlatSpeedBoost 21 is emitted).
+        let buff_events = [
+            Event::Combat(CombatEvent::BuffApplied {
+                buff: ActiveSimBuff {
+                    instance: 8801,
+                    kind: SimBuffKind::AttackSpeedBoost,
+                    target: rid,
+                    source: rid,
+                    remaining_seconds: 4.0,
+                    stacks: 1,
+                },
+            }),
+            Event::Combat(CombatEvent::BuffApplied {
+                buff: ActiveSimBuff {
+                    instance: 8802,
+                    kind: SimBuffKind::MoveSpeedBoost,
+                    target: rid,
+                    source: rid,
+                    remaining_seconds: 4.0,
+                    stacks: 1,
+                },
+            }),
+        ];
+        let frames = {
+            let mut state = std::mem::take(&mut room.ability_wire);
+            let f = collect_tick_frames(
+                &room.world,
+                &mut state,
+                &room.seats,
+                &room.scene_views,
+                &buff_events,
+            );
+            room.ability_wire = state;
+            f
+        };
+        deliver_frames_to_room(&mut room, frames);
     }
     let ringo_init = drain_deliveries(&mut rrx0);
     assert!(ringo_init.iter().any(|m| {
@@ -3060,9 +3111,10 @@ async fn sprint7_joule_c_channel_beam_emits_throttled_proton_cannon_pfx() {
             }
         }
     }
-    assert!(
-        (3..=4).contains(&emitted.len()),
-        "1.5s Joule C beam must emit 3-4 throttled PFX frames (<=0.40s gap, no spam), got {emitted:?}"
+    assert_eq!(
+        emitted.len(),
+        1,
+        "1.5s Joule C beam must emit a single PFX at channel start (no stacked lingering beams), got {emitted:?}"
     );
     assert!(
         emitted.iter().all(|&(_, hash)| hash == expected_hash),
@@ -3631,4 +3683,342 @@ fn sprint8_5v5_seats_1506_to_1509_accepted_by_ability_recordables() {
     }
     .message();
     assert!(!crate::abilities::recordable_dash(&oob_dash));
+}
+
+#[tokio::test]
+async fn sprint10_residual_effects_cleaned_child_040b_rona_580_malene_874_and_persistent_buffs() {
+    use EntityTemplate as Hero;
+    use halcyon_protocol::DestroyEntityBody;
+
+    // 1. Combat child entities (`0x03F2`) emit `0x0445` (child buff) + `0x040B DestroyEntity` on expiry.
+    let (room_arc, _rx0, _rx1, _rx5) = setup_5v5_room_with_two_peers(
+        Hero::Baron.as_raw(),
+        Hero::Malene.as_raw(),
+        Hero::Rona.as_raw(),
+    );
+    let mut room = room_arc.lock().unwrap();
+    let baron = room.world.entities[0].id;
+    let malene = room.world.entities[1].id;
+    let rona = room.world.entities[5].id;
+    let mut state = AbilityWireState::default();
+
+    let spawn_frames = collect_tick_frames(
+        &room.world,
+        &mut state,
+        &room.seats,
+        &room.scene_views,
+        &[Event::Combat(CombatEvent::Cast {
+            source: baron,
+            slot: AbilitySlot::A,
+            target: CastTarget::Point(Position { x: 15.0, y: 0.0 }),
+            projectiles: Vec::new(),
+        })],
+    );
+    let child_actor = spawn_frames
+        .cast_and_launch
+        .iter()
+        .flat_map(|(_, msgs)| msgs.iter())
+        .find_map(|m| {
+            m.is(Opcode::EntitySpawn)
+                .then(|| EntitySpawnBody::read_body(&m.body).ok().map(|b| b.actor))
+                .flatten()
+        })
+        .expect("Baron A spawns a 0x03F2 warning child entity");
+    assert!(child_actor >= 40_000);
+    assert_eq!(state.active_children.len(), 1);
+
+    // Advance past child expiry and verify `0x0445` + `0x040B DestroyEntity` fire.
+    room.world.tick += 5 * TICK_HZ;
+    let expiry_frames =
+        collect_tick_frames(&room.world, &mut state, &room.seats, &room.scene_views, &[]);
+    let cleanup_msgs: Vec<&Message> = expiry_frames
+        .impact_and_cleanup
+        .iter()
+        .flat_map(|(_, msgs)| msgs.iter())
+        .collect();
+    assert!(
+        cleanup_msgs.iter().any(|m| {
+            m.is(Opcode::DestroyEntity)
+                && DestroyEntityBody::read_padded_zero(&m.body)
+                    .is_ok_and(|b| b.actor == child_actor)
+        }),
+        "expired 0x03F2 child entity {child_actor} must emit 0x040B DestroyEntity"
+    );
+    assert!(
+        cleanup_msgs.iter().any(|m| m.is(Opcode::CancelBuff)),
+        "expired 0x03F2 child entity with warning buff must emit 0x0445 CancelBuff"
+    );
+    assert!(state.active_children.is_empty());
+
+    // 2. Rona whirlwind (`sync_rona_whirlwind`) must cancel `def=580` (`RonaWhirlwindFortification`)
+    //    even after channeling stops (`tail: Some(1.0)`) and the tail expires (`None`).
+    let mut rona_batch = Vec::new();
+    sync_rona_whirlwind(&mut state, &mut rona_batch, rona, Some((3, None)));
+    let fort_inst = state.rona_whirlwinds.get(&rona).unwrap().fortification;
+    rona_batch.clear();
+    sync_rona_whirlwind(&mut state, &mut rona_batch, rona, Some((3, Some(1.0))));
+    assert!(
+        rona_batch.iter().any(|m| m.is(Opcode::CancelBuff)),
+        "ending whirlwind channel cancels 579"
+    );
+    rona_batch.clear();
+    sync_rona_whirlwind(&mut state, &mut rona_batch, rona, None);
+    assert!(
+        rona_batch.iter().any(|m| {
+            m.is(Opcode::CancelBuff)
+                && matches!(m.fields(), Ok(Fields::BuffAction { key, .. }) if key == fort_inst)
+        }),
+        "Rona whirlwind tail expiry MUST emit 0x0445 CancelBuff for def=580 fortification"
+    );
+
+    // 3. Malene `sync_dual_form_override` pairs `MaleneDarkForm (874, -1.0)` on Dark shift
+    //    and `0x0445 CancelBuff` on Light shift.
+    let malene_wire = u32::from(wire_id(malene));
+    let mut malene_batch = Vec::new();
+    assert!(sync_dual_form_override(
+        &mut malene_batch,
+        &mut state,
+        malene,
+        malene_wire,
+        Hero::Malene.as_raw(),
+        1,
+    ));
+    let dark_inst = *state
+        .malene_dark_form_buff
+        .get(&malene)
+        .expect("Malene Dark form tracks 874 buff instance");
+    assert!(malene_batch.iter().any(|m| {
+        matches!(
+            m.fields(),
+            Ok(Fields::BuffApplication(app))
+                if app.prefix.definition == BuffDefinition::MaleneDarkForm.as_raw()
+                    && app.prefix.instance == dark_inst
+        )
+    }));
+    malene_batch.clear();
+    assert!(sync_dual_form_override(
+        &mut malene_batch,
+        &mut state,
+        malene,
+        malene_wire,
+        Hero::Malene.as_raw(),
+        0,
+    ));
+    assert!(state.malene_dark_form_buff.is_empty());
+    assert!(malene_batch.iter().any(|m| {
+        m.is(Opcode::CancelBuff)
+            && matches!(m.fields(), Ok(Fields::BuffAction { key, .. }) if key == dark_inst)
+    }));
+
+    // 4. `end_buff_for_def` emits `0x0445` on `timed_out: true` for persistent/barrier/infinite
+    //    buffs, while keeping `0x0446` at zero and suppressing generic timed buff timeouts.
+    for persistent in [
+        BuffDefinition::Untargetable,
+        BuffDefinition::Stasis,
+        BuffDefinition::IdrisABarrier,
+        BuffDefinition::RonaRupturedGroundFortifiedHealth,
+        BuffDefinition::RonaWhirlwindFortification,
+        BuffDefinition::MaleneDarkForm,
+        BuffDefinition::MaleneB1MirrorsBlessing,
+        BuffDefinition::MaleneB2ShadowWalk,
+        BuffDefinition::KenseiPassiveBehaviorsBarrier,
+    ] {
+        let msg = packets::end_buff_for_def(1500, 42, persistent, 2.0, true)
+            .expect("persistent visual buff must cancel on timeout");
+        assert!(msg.is(Opcode::CancelBuff));
+    }
+    assert!(
+        packets::end_buff_for_def(1500, 42, BuffDefinition::FlatSpeedBoost, -1.0, true)
+            .is_some_and(|m| m.is(Opcode::CancelBuff)),
+        "infinite-duration buff must cancel on timeout"
+    );
+    assert!(
+        packets::end_buff_for_def(
+            1500,
+            42,
+            BuffDefinition::BaronBQuickAttackAvailable,
+            4.0,
+            true
+        )
+        .is_none(),
+        "short timed non-persistent buff must still suppress timeout packet"
+    );
+}
+
+#[tokio::test]
+async fn sprint10_idris_path_of_the_seeker_unlocks_blink_ranged_and_reconnect_snapshot() {
+    use EntityTemplate as Hero;
+
+    let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
+    let id = Uuid::new_v4();
+    rooms
+        .reserve(halcyon_types::Reservation {
+            talent_levels: Vec::new(),
+            match_id: id,
+            players: (0..6).map(|_| Uuid::new_v4()).collect(),
+            teams: vec![0, 0, 0, 1, 1, 1],
+            difficulty: None,
+            mode: KnownQueue::BlitzBotsSolo.as_str().into(),
+        })
+        .unwrap();
+    let room_arc = rooms.room(id).unwrap();
+    let mut room = room_arc.lock().unwrap();
+    room.phase(RoomPhase::Running);
+    room.world
+        .use_blitz_variant(halcyon_sim::map_blitz::BlitzVariant::Standard)
+        .unwrap();
+    room.world.tick = 20 * TICK_HZ;
+    room.world.enable_builtin_hero_kits();
+    room.world.entities[0].type_id = Hero::Idris.as_raw();
+    room.world.entities[1].type_id = Hero::Baron.as_raw();
+    room.world.entities[3].type_id = Hero::Joule.as_raw();
+    let idris = room.world.entities[0].id;
+    let idris_wire = u32::from(wire_id(idris));
+    let mut decls = Vec::with_capacity(2);
+    let e0 = room.world.entities.view(0);
+    let mut body = messages::hero_spawn_body(Some(&room.world), e0, &room.picks, None);
+    body.slot = 16;
+    decls.push(body.encode());
+    messages::append_hero_snapshot(&mut decls, &room.world, e0);
+    room.scene_views[0].declarations(&decls);
+    room.visible[0].insert(idris);
+    let mut state = AbilityWireState::default();
+
+    // Before equipping PathOfTheSeeker (no WP/CP): neither path unlocked.
+    assert_eq!(room.world.idris_unlocked_paths(idris), (false, false));
+
+    // Equip `Talent_Idris_PathOfTheSeeker` (`def=839`) -> both WP Blink and CP Ranged unlock!
+    room.world
+        .set_named_talent(
+            idris,
+            Some((
+                "Talent_Idris_PathOfTheSeeker",
+                std::num::NonZeroU8::new(10).unwrap(),
+            )),
+            halcyon_data::GameData::builtin(),
+        )
+        .expect("equip PathOfTheSeeker");
+    assert_eq!(room.world.idris_unlocked_paths(idris), (true, true));
+
+    let frames = collect_tick_frames(&room.world, &mut state, &room.seats, &room.scene_views, &[]);
+    let msgs: Vec<&Message> = frames
+        .impact_and_cleanup
+        .iter()
+        .flat_map(|(_, batch)| batch.iter())
+        .collect();
+    assert!(
+        msgs.iter().any(|m| {
+            matches!(
+                m.fields(),
+                Ok(Fields::BuffApplication(app))
+                    if app.prefix.target == idris_wire
+                        && app.prefix.definition == BuffDefinition::IdrisPerkHybridPath.as_raw()
+            )
+        }),
+        "PathOfTheSeeker must apply IdrisPerkHybridPath (824)"
+    );
+    let overrides: Vec<(u32, u32)> = msgs
+        .iter()
+        .filter(|m| m.is(Opcode::OverrideAbility))
+        .filter_map(|m| OverrideAbilityBody::read_with_padding(&m.body).ok())
+        .filter(|(b, _)| b.actor == idris_wire)
+        .map(|(b, _)| (b.key, b.replacement))
+        .collect();
+    assert_eq!(
+        overrides,
+        vec![(0, 2), (14, 7), (15, 8)],
+        "PathOfTheSeeker must emit 0x041A(0->2 A_Blink) and 0x041A(14->7, 15->8 Ranged AA)"
+    );
+    assert_eq!(state.active_aa_override_selector(idris), Some(7));
+
+    // Default cast message for Idris A with WP path unlocked must use `sel=2` (`Ability__Idris__A_Blink`).
+    let cast_a = crate::abilities::catalog::default_cast_message(
+        &room.world,
+        idris,
+        Hero::Idris.as_raw(),
+        AbilitySlot::A,
+        CastTarget::Point(Position { x: 14.0, y: 0.0 }),
+    )
+    .expect("Idris A cast message");
+    let point_body = PlayPointAbilityBody::read_body(&cast_a.body).expect("PlayPointAbility");
+    assert_eq!(point_body.selector, 2);
+
+    // Empowered AA in CP path uses `IdrisRangedEmpoweredAttackAvailable (829 -> 6)` and
+    // restores `(14->7, 15->8)` immediately after consuming `829`.
+    let emp_frames = collect_tick_frames(
+        &room.world,
+        &mut state,
+        &room.seats,
+        &room.scene_views,
+        &[Event::Combat(CombatEvent::BuffApplied {
+            buff: ActiveSimBuff {
+                instance: 901,
+                kind: SimBuffKind::EmpowerAttacks,
+                target: idris,
+                source: idris,
+                remaining_seconds: 4.0,
+                stacks: 1,
+            },
+        })],
+    );
+    assert!(
+        emp_frames
+            .cast_and_launch
+            .iter()
+            .flat_map(|(_, b)| b.iter())
+            .any(|m| {
+                matches!(
+                    m.fields(),
+                    Ok(Fields::BuffApplication(app))
+                        if app.prefix.definition
+                            == BuffDefinition::IdrisRangedEmpoweredAttackAvailable.as_raw()
+                )
+            })
+    );
+    assert_eq!(state.active_aa_override_selector(idris), Some(6));
+
+    let consume_frames = collect_tick_frames(
+        &room.world,
+        &mut state,
+        &room.seats,
+        &room.scene_views,
+        &[Event::Combat(CombatEvent::BuffRemoved {
+            target: idris,
+            instance: 901,
+            timed_out: false,
+        })],
+    );
+    let restored: Vec<(u32, u32)> = consume_frames
+        .impact_and_cleanup
+        .iter()
+        .flat_map(|(_, b)| b.iter())
+        .filter(|m| m.is(Opcode::OverrideAbility))
+        .filter_map(|m| OverrideAbilityBody::read_with_padding(&m.body).ok())
+        .filter(|(b, _)| b.actor == idris_wire)
+        .map(|(b, _)| (b.key, b.replacement))
+        .collect();
+    assert_eq!(
+        restored,
+        vec![(14, 7), (15, 8)],
+        "consuming Idris ranged empowered AA (829) must restore CP ranged overrides (14->7, 15->8)"
+    );
+    assert_eq!(state.active_aa_override_selector(idris), Some(7));
+
+    // Reconnect snapshot replays `824`, `(0->2)`, and `(14->7, 15->8)`.
+    let snap = state.reconnect_frames(&room.world, &room.scene_views[0], 0);
+    assert!(snap.iter().any(|m| {
+        matches!(
+            m.fields(),
+            Ok(Fields::BuffApplication(app))
+                if app.prefix.definition == BuffDefinition::IdrisPerkHybridPath.as_raw()
+        )
+    }));
+    let snap_ovs: Vec<(u32, u32)> = snap
+        .iter()
+        .filter(|m| m.is(Opcode::OverrideAbility))
+        .filter_map(|m| OverrideAbilityBody::read_with_padding(&m.body).ok())
+        .filter(|(b, _)| b.actor == idris_wire)
+        .map(|(b, _)| (b.key, b.replacement))
+        .collect();
+    assert_eq!(snap_ovs, vec![(0, 2), (14, 7), (15, 8)]);
 }

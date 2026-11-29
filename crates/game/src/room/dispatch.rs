@@ -485,6 +485,41 @@ impl Room {
         Some(out)
     }
 
+    /// Unified hero command submission shared by authenticated human TCP requests,
+    /// player action calls, and internal virtual bot players. Both human and AI seats
+    /// pass through identical visibility-hold checks and `World::command` validation.
+    pub(crate) fn submit_hero_command(
+        &mut self,
+        seat: usize,
+        command: Command,
+    ) -> Result<(), &'static str> {
+        let Some(actor) = self
+            .world
+            .entities
+            .get_view(seat)
+            .filter(|e| e.kind == Kind::Hero)
+            .map(|e| e.id)
+        else {
+            return Err("unknown hero seat");
+        };
+        match command {
+            Command::Attack(target) => {
+                let team = usize::from(self.world.entities[seat].team);
+                let hold = self.visible[team]
+                    .contains(&target)
+                    .then(|| self.visibility_hold_until[team].get(&target).copied())
+                    .flatten();
+                match hold {
+                    Some(until) => self
+                        .world
+                        .command_attack_with_visibility_hold(actor, target, until),
+                    None => self.world.command(actor, Command::Attack(target)),
+                }
+            }
+            other => self.world.command(actor, other),
+        }
+    }
+
     fn handle_item_activation(&mut self, i: usize, instance: u32) -> bool {
         use halcyon_sim::{AralStarter, BasicItem, ItemTarget};
         let hero = self.world.entities.view(i);
@@ -510,12 +545,11 @@ impl Room {
                 None => return false,
             }
         };
-        let _ = self.world.command(hero.id, command);
+        let _ = self.submit_hero_command(i, command);
         true
     }
 
     fn handle_item_target_request(&mut self, i: usize, target_wire: u32, instance: u32) -> bool {
-        let hero_id = self.world.entities[i].id;
         let target = if target_wire == u32::MAX {
             halcyon_sim::ItemTarget::SelfCast
         } else if let Some(actor_id) = target_wire
@@ -526,16 +560,13 @@ impl Room {
         } else {
             return false;
         };
-        let _ = self
-            .world
-            .command(hero_id, Command::ActivateItem { instance, target });
+        let _ = self.submit_hero_command(i, Command::ActivateItem { instance, target });
         true
     }
 
     fn handle_item_vector_request(&mut self, i: usize, x_bits: u32, z_bits: u32, instance: u32) {
         let (x, y) = (f32::from_bits(x_bits), f32::from_bits(z_bits));
         if x.is_finite() && y.is_finite() {
-            let hero_id = self.world.entities[i].id;
             let point = Position { x, y };
             let cmd = if instance == halcyon_sim::AralStarter::VisionTotem.grant().instance {
                 Command::DeployVisionTotem { instance, point }
@@ -545,7 +576,7 @@ impl Room {
                     target: halcyon_sim::ItemTarget::Point(point),
                 }
             };
-            let _ = self.world.command(hero_id, cmd);
+            let _ = self.submit_hero_command(i, cmd);
         }
     }
 
@@ -574,7 +605,7 @@ impl Room {
         let slot = self.scene_views[seat]
             .slot(actor)
             .or_else(|| self.hero_slot(&self.world.entities[seat]));
-        match self.world.command(actor, Command::MoveTo(point)) {
+        match self.submit_hero_command(seat, Command::MoveTo(point)) {
             Ok(()) => {
                 let ack = slot
                     .filter(|_| {
@@ -608,7 +639,7 @@ impl Room {
         let actor = self.world.entities[i].id;
         if commands::clears_attack(&request) {
             if self.world.entities.attack_target(i).is_some()
-                && self.world.command(actor, Command::Stop).is_ok()
+                && self.submit_hero_command(i, Command::Stop).is_ok()
             {
                 out.push(abilities::modify_basic_attack_target_message(None));
             }
@@ -621,18 +652,7 @@ impl Room {
                 return;
             };
             if let Command::Attack(target) = command {
-                let team = usize::from(self.world.entities[i].team);
-                let hold = self.visible[team]
-                    .contains(&target)
-                    .then(|| self.visibility_hold_until[team].get(&target).copied())
-                    .flatten();
-                let accepted = match hold {
-                    Some(until) => self
-                        .world
-                        .command_attack_with_visibility_hold(actor, target, until),
-                    None => self.world.command(actor, command),
-                };
-                match accepted {
+                match self.submit_hero_command(i, command) {
                     Ok(()) if ch == 0 && self.blitz_pure_control_scene() => {
                         // Six-seat pure Blitz echoes the accepted target request
                         // to the owner and witnesses before the first play.
@@ -653,7 +673,7 @@ impl Room {
                     }
                 }
             } else {
-                let _ = self.world.command(actor, command);
+                let _ = self.submit_hero_command(i, command);
             }
         }
     }

@@ -6,9 +6,10 @@
 use crate::Message;
 use halcyon_protocol::{
     AttributeChange, BuffApplication, BuffChange, BuffDefinition, BuffMutation, BuffPrefix,
-    BuffStack, CancelAbilityBody, ClearAbilityOverrideBody, CooldownMode, EntitySpawnBody, Flyout,
-    FlyoutText, ModifyAbilityChargesBody, ModifyCooldownBody, OverrideAbilityBody,
-    PlayPfxAtLocation, ProjectileAction, ProjectileFire, ResourceChange, ZoneAction,
+    BuffStack, CancelAbilityBody, ClearAbilityOverrideBody, CooldownMode, DestroyEntityBody,
+    EntitySpawnBody, Flyout, FlyoutText, ModifyAbilityChargesBody, ModifyCooldownBody,
+    OverrideAbilityBody, PlayPfxAtLocation, ProjectileAction, ProjectileFire, ResourceChange,
+    ZoneAction,
 };
 use halcyon_sim::{NativeItemStat, Position};
 
@@ -294,11 +295,44 @@ pub(super) fn update_buff_stack(target: u32, instance: u32, count: u32) -> Optio
     .ok()
 }
 
+/// Emit `0x040b` `DestroyEntity` to remove an expired combat child entity (`0x03F2`) from clients.
+pub(super) fn destroy_entity(actor: u32) -> Message {
+    DestroyEntityBody { actor }.encode_padded()
+}
+
+/// Returns `true` for persistent/looping visual buffs (barriers, forms, untargetable/stasis,
+/// fortified auras, Idris path markers) that must emit an explicit `0x0445 CancelBuff` even
+/// when the simulation reports natural expiry so client visuals never linger.
+pub(super) const fn requires_cancel_on_timeout(def: BuffDefinition) -> bool {
+    matches!(
+        def,
+        BuffDefinition::Untargetable
+            | BuffDefinition::Stasis
+            | BuffDefinition::RonaRupturedGroundFortifiedHealth
+            | BuffDefinition::RonaWhirlwind
+            | BuffDefinition::RonaWhirlwindFortification
+            | BuffDefinition::IdrisPathHandler
+            | BuffDefinition::IdrisPerkWeaponPath
+            | BuffDefinition::IdrisPerkCrystalPath
+            | BuffDefinition::IdrisPerkHybridPath
+            | BuffDefinition::IdrisABarrier
+            | BuffDefinition::MaleneDarkForm
+            | BuffDefinition::MaleneB1MirrorsBlessing
+            | BuffDefinition::MaleneB2ShadowWalk
+            | BuffDefinition::KenseiPassiveBehaviorsBarrier
+            | BuffDefinition::KenseiBFortifiedHealth
+            | BuffDefinition::BlackfeatherSlashBarrier
+            | BuffDefinition::CatherineStormguard
+            | BuffDefinition::ArdanBarrier
+            | BuffDefinition::KoshkaBBarrier
+    )
+}
+
 /// Emit `0x0445` `CancelBuff` for early buff cancellations (`timed_out == false`).
 ///
-/// Official CE 4.13.4 replays emit zero `0x0446` (`TimeoutBuff`) frames: clients expire timed
-/// buffs locally without a server timeout packet, so natural timeouts (`timed_out == true`)
-/// intentionally return `None`.
+/// Official CE 4.13.4 replays emit zero `0x0446` (`TimeoutBuff`) frames: clients expire short
+/// timed buffs locally without a server timeout packet, so generic natural timeouts
+/// (`timed_out == true`) intentionally return `None`.
 pub(super) fn end_buff(target: u32, instance: u32, timed_out: bool) -> Option<Message> {
     if timed_out {
         return None;
@@ -311,6 +345,20 @@ pub(super) fn end_buff(target: u32, instance: u32, timed_out: bool) -> Option<Me
     }
     .to_message()
     .ok()
+}
+
+/// Emit `0x0445` `CancelBuff` when a simulation buff ends, ensuring infinite-duration buffs
+/// (`initial_seconds <= 0.0`) and persistent visual/barrier/form buffs are explicitly cancelled
+/// even on natural expiry while still emitting zero `0x0446 TimeoutBuff` frames.
+pub(super) fn end_buff_for_def(
+    target: u32,
+    instance: u32,
+    def: BuffDefinition,
+    initial_seconds: f32,
+    timed_out: bool,
+) -> Option<Message> {
+    let force_cancel = initial_seconds <= 0.0 || requires_cancel_on_timeout(def);
+    end_buff(target, instance, timed_out && !force_cancel)
 }
 
 /// Emit `0x03f2` `EntitySpawn` for an ability combat child entity (e.g. Baron A/C warning,

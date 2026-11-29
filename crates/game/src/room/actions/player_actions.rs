@@ -125,7 +125,7 @@ impl Rooms {
             PlayerAction::Sell { instance } => Command::Sell { instance },
             PlayerAction::HitScoutCam { device } => Command::HitScoutCam { device },
         };
-        let d = if room.world.command(actor, command).is_ok() {
+        let d = if room.submit_hero_command(seat, command).is_ok() {
             ActionDecision::Applied
         } else {
             ActionDecision::Rejected

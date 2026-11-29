@@ -330,7 +330,7 @@ mod tests {
         let snap = world.actor_move_speed_snapshot(0);
         assert!(
             (snap.flat_bonus - 0.5).abs() < 1e-4,
-            "expected Journey Boots + Blitz travel max() == 0.5 (excluding client-local ActionSpeedBoost 254), got {snap:?}"
+            "expected Blitz travel flat_bonus == 0.5 (matching official Blitz max_L1 and excluding client-local ActionSpeedBoost 254), got {snap:?}"
         );
         let mut spawn = HeroSpawnBody::new(0, 0, 1500, 1, 0);
         spawn.move_speed = snap.base;
