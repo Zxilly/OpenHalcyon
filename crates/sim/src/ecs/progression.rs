@@ -128,14 +128,44 @@ impl Room<'_> {
         view.set_progression(prog);
     }
     pub(crate) fn heal(&mut self, src: u32, i: usize, n: f32, events: &mut Vec<Event>) {
-        self.apply_heal(src, i, n * self.entities.recovery_multiplier(i), events);
+        self.heal_with_kind(src, i, n, crate::HealKind::Ability, events);
+    }
+
+    pub(crate) fn heal_with_kind(
+        &mut self,
+        src: u32,
+        i: usize,
+        n: f32,
+        kind: crate::HealKind,
+        events: &mut Vec<Event>,
+    ) {
+        self.apply_heal(
+            src,
+            i,
+            n * self.entities.recovery_multiplier(i),
+            kind,
+            events,
+        );
     }
 
     pub(crate) fn heal_regeneration(&mut self, i: usize, n: f32, events: &mut Vec<Event>) {
-        self.apply_heal(self.entities[i].id, i, n, events);
+        self.apply_heal(
+            self.entities[i].id,
+            i,
+            n,
+            crate::HealKind::PassiveRegen,
+            events,
+        );
     }
 
-    fn apply_heal(&mut self, src: u32, i: usize, n: f32, events: &mut Vec<Event>) {
+    fn apply_heal(
+        &mut self,
+        src: u32,
+        i: usize,
+        n: f32,
+        kind: crate::HealKind,
+        events: &mut Vec<Event>,
+    ) {
         if self.entities.hp(i) <= 0. || self.entities.is_rebooting(i) || n <= 0. {
             return;
         }
@@ -158,6 +188,7 @@ impl Room<'_> {
                     target: target_id,
                     amount: vitals.hp - was,
                     hp: vitals.hp,
+                    kind,
                 }
                 .into(),
             );

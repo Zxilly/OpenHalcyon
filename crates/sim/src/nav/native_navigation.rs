@@ -924,7 +924,7 @@ impl Room<'_> {
         Ok(())
     }
 
-    pub(crate) fn at_item_shop(&self, idx: usize) -> bool {
+    pub(crate) fn in_item_shop_zone(&self, idx: usize) -> bool {
         let actor = &self.entities[idx];
         let pos = self.entities.position(idx);
         self.layout.at_base(actor.team, pos, true)
@@ -937,6 +937,20 @@ impl Room<'_> {
                 .map_5v5
                 .as_ref()
                 .is_some_and(|map| map.at_river_shop(self.tick, pos))
+    }
+
+    pub(crate) fn at_item_shop(&self, idx: usize) -> bool {
+        if matches!(self.layout, Layout::Aral { .. })
+            && let Some(seat) = self.entities[idx]
+                .id
+                .checked_sub(1)
+                .and_then(|s| usize::try_from(s).ok())
+                .filter(|&s| s < 6)
+            && self.aral_left_spawn[seat]
+        {
+            return false;
+        }
+        self.in_item_shop_zone(idx)
     }
 }
 

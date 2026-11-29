@@ -361,6 +361,9 @@ pub struct RoomState {
     pub(crate) actor_deltas: ActorDeltaBatch,
     pub(crate) true_sight_active: bool,
     pub(crate) recall_states: [Option<crate::maps::sovereigns_5v5::RecallState>; 10],
+    /// In ARAL, once a hero leaves their spawn platform alive, the shop stays
+    /// locked until they die and respawn.
+    pub(crate) aral_left_spawn: [bool; 6],
     pub(crate) active_buff_cache:
         std::collections::BTreeMap<(u32, crate::SimBuffKind), crate::ActiveSimBuff>,
 }
@@ -504,12 +507,16 @@ impl Room<'_> {
         let mut pct_amp = (1. + base_amp) * pace - 1.;
         let mut stat18_effective = ((e.stats.speed + flat_bonus) * (1. + base_amp) * pace).max(0.);
         const MAX_HERO_STAT18_MOVE_SPEED: f32 = 7.5;
-        if e.kind == Kind::Hero && stat18_effective > MAX_HERO_STAT18_MOVE_SPEED {
+        if e.kind == Kind::Hero {
             let cap = MAX_HERO_STAT18_MOVE_SPEED.max(e.stats.speed);
             let mult = (1. + base_amp) * pace;
-            if mult > 0. {
-                let mut max_flat = ((cap / mult) - e.stats.speed).max(0.);
-                while max_flat > 0. && (e.stats.speed + max_flat) * (1. + pct_amp) > cap {
+            // Cap `flat_bonus` using `mult.max(1.0)` so `base + flat_bonus <= cap`
+            // holds even when a percentage slow (`mult < 1.0`) is active; otherwise
+            // replication emitting `sub=1` before `sub=2` spikes mid-tick StatBlock[18].
+            if e.stats.speed + flat_bonus > cap || stat18_effective > cap {
+                let eff_mult = mult.max(1.0);
+                let mut max_flat = ((cap / eff_mult) - e.stats.speed).max(0.);
+                while max_flat > 0. && (e.stats.speed + max_flat) * eff_mult > cap {
                     max_flat = f32::from_bits(max_flat.to_bits() - 1);
                 }
                 flat_bonus = flat_bonus.min(max_flat);
@@ -1565,6 +1572,7 @@ impl Room<'_> {
                 actor_deltas: ActorDeltaBatch::default(),
                 true_sight_active: false,
                 recall_states: [None; 10],
+                aral_left_spawn: [false; 6],
                 active_buff_cache: std::collections::BTreeMap::new(),
             }),
         };
@@ -2627,6 +2635,13 @@ impl Room<'_> {
                         view.set_position(home);
                     }
                     self.entities.ability_runtime_mut(i).status = Default::default();
+                    if let Some(seat) = id
+                        .checked_sub(1)
+                        .and_then(|s| usize::try_from(s).ok())
+                        .filter(|&s| s < 6)
+                    {
+                        self.state.aral_left_spawn[seat] = false;
+                    }
                     self.reset_secondary_resource_on_respawn(i, events);
                     crate::items::actives::clear_ephemeral_on_death(&mut self.entities, i);
                     self.entities.sync_shield_state(i, self.state.tick);
@@ -2672,6 +2687,7 @@ impl Room<'_> {
                             target: e.id,
                             amount: vitals.hp - before,
                             hp: vitals.hp,
+                            kind: crate::HealKind::ItemOverTime,
                         }
                         .into(),
                     );
@@ -2708,6 +2724,13 @@ impl Room<'_> {
                     || self.state.layout.at_base(e.team, e_pos, false),
                     |map| map.at_fountain(e.team, e_pos),
                 );
+            let aral_leave_seat = (is_hero && matches!(self.state.layout, Layout::Aral { .. }))
+                .then(|| {
+                    e.id.checked_sub(1)
+                        .and_then(|s| usize::try_from(s).ok())
+                        .filter(|&s| s < 6)
+                })
+                .flatten();
             if fountain {
                 vitals.hp = (vitals.hp + vitals.max_hp * 0.003).min(vitals.max_hp);
             }
@@ -2721,6 +2744,12 @@ impl Room<'_> {
                 .min(vitals.max_energy);
             }
             self.entities.set_vitals(i, vitals);
+            if let Some(seat) = aral_leave_seat
+                && !self.state.aral_left_spawn[seat]
+                && !self.in_item_shop_zone(i)
+            {
+                self.state.aral_left_spawn[seat] = true;
+            }
             if is_hero
                 && self.tick >= 35 * TICK_HZ
                 && self.tick.is_multiple_of(TICK_HZ)
@@ -3087,6 +3116,8 @@ impl Room<'_> {
                         let dx = goal.x - e_pos.x;
                         let dy = goal.y - e_pos.y;
                         let retreats_from_target = goal.dist(t_pos) > e_pos.dist(t_pos) + 1e-3;
+                        let backward_cell_settle = goal == crate::maps::blitz::combat_cell(e_pos)
+                            && ((e.team == 0 && dx < -0.15) || (e.team == 1 && dx > 0.15));
                         let reverses_walk = self
                             .entities
                             .navigation(i)
@@ -3101,7 +3132,8 @@ impl Room<'_> {
                                     && d_len > 1e-3
                                     && (vx * dx + vy * dy) < -0.1 * v_len * d_len
                             });
-                        !(reverses_walk && (retreats_from_target || !outside_range))
+                        !backward_cell_settle
+                            && !(reverses_walk && (retreats_from_target || !outside_range))
                     });
                     if contact_goal.map_or(outside_range, |goal| e_pos != goal)
                         || !self.combat_clear(e.kind, e_pos, t.kind, t_pos)
@@ -3430,7 +3462,11 @@ impl Room<'_> {
                             && (target_kind == Kind::Hero || target_lane_unit.is_some()))
                         .then_some(TICK_HZ / 2)
                     });
-                    let ranged = e.kind == Kind::Hero && e.stats.range >= 4.;
+                    // Lance is a melee spear hero whose reach is 4.5 units; every
+                    // other melee hero is <= 3.8 and every ranged hero is >= 5.3.
+                    let ranged = e.kind == Kind::Hero
+                        && e.stats.range >= 4.
+                        && e.type_id != EntityTemplate::Lance.as_raw();
                     let travel = basic_attack_travel_ticks(e_pos.dist(t_pos));
                     let deferred_gwen = is_gwen && ranged;
                     let standard_blitz = self.uses_standard_blitz_basic_attack_phases();
@@ -3452,6 +3488,11 @@ impl Room<'_> {
                     let deferred_catherine = standard_blitz
                         && e.kind == Kind::Hero
                         && e.type_id == EntityTemplate::Catherine.as_raw();
+                    let deferred_melee = deferred_catherine
+                        || deferred_alpha
+                        || (e.kind == Kind::Hero
+                            && !ranged
+                            && !matches!(self.layout, Layout::Validation));
                     let baron_splash = (e.type_id == EntityTemplate::Baron.as_raw()
                         && self.uses_baron_rocket_impact()
                         && ranged)
@@ -3628,16 +3669,31 @@ impl Room<'_> {
                             self.tick,
                             bonus_crystal,
                         ));
-                    } else if deferred_catherine || deferred_alpha {
-                        // The ordinary melee impact follows the play event without a muzzle.
+                    } else if deferred_melee {
+                        // Melee basic attacks use a real attack-speed-scaled swing
+                        // windup before landing impact damage (aligned with stock
+                        // ~180-300ms swing timing) and can be cancelled mid-swing.
+                        let windup = if deferred_alpha {
+                            hero_windup
+                        } else if deferred_catherine {
+                            TICK_HZ / 5
+                        } else {
+                            interval
+                                .div_ceil(5)
+                                .clamp(3, 6)
+                                .min(interval.saturating_sub(1).max(1))
+                        };
+                        events.push(
+                            CombatEvent::AttackSwingStarted {
+                                source,
+                                target: id,
+                                windup_ticks: windup,
+                            }
+                            .into(),
+                        );
                         self.entities.spawn_spell(
                             SpellEffect::impact(
-                                self.tick
-                                    + if deferred_alpha {
-                                        hero_windup
-                                    } else {
-                                        TICK_HZ / 5
-                                    },
+                                self.tick + windup,
                                 source,
                                 team,
                                 id,
@@ -3645,7 +3701,12 @@ impl Room<'_> {
                                 school,
                             )
                             .with_critical(was_crit)
-                            .melee_swing(impact_basic, bonus_crystal),
+                            .melee_swing_with_options(
+                                impact_basic,
+                                bonus_crystal,
+                                kit_atk.lifesteal,
+                                true,
+                            ),
                         );
                     } else if ranged {
                         let impact = if impact_basic {
@@ -3688,7 +3749,8 @@ impl Room<'_> {
                     if let Some(p) = pursuit {
                         self.pursuit_impact(i, j, p, events);
                     }
-                    if kit_atk.lifesteal > 0.
+                    if !deferred_melee
+                        && kit_atk.lifesteal > 0.
                         && damage > 0.
                         && matches!(target_kind, Kind::Hero | Kind::Minion | Kind::Neutral)
                     {
@@ -3705,6 +3767,7 @@ impl Room<'_> {
                                         target: source,
                                         amount: healed,
                                         hp: vitals.hp,
+                                        kind: crate::HealKind::Lifesteal,
                                     }
                                     .into(),
                                 );
@@ -3715,8 +3778,7 @@ impl Room<'_> {
                         && !deferred_gwen
                         && !deferred_ringo
                         && !deferred_kestrel
-                        && !deferred_alpha
-                        && !deferred_catherine
+                        && !deferred_melee
                         && baron_windup.is_none()
                     {
                         if ranged {
@@ -5942,5 +6004,279 @@ mod tests {
             })
         )));
         assert_eq!(w.actor_ability_recast_stage(1, AbilitySlot::C), None);
+    }
+
+    #[test]
+    fn melee_basic_attack_uses_real_swing_windup_and_supports_mid_swing_cancel() {
+        let data = halcyon_data::GameData::builtin();
+        let mut w = World::from_data(42, 6, data).unwrap();
+        w.use_six_human_roster().unwrap();
+        w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        w.select_hero(0, "Lance", data).unwrap();
+        w.select_hero(1, "Glaive", data).unwrap();
+        w.use_blitz().unwrap();
+        // Park seats 2..6 out of combat while keeping map crystals alive so the match stays active.
+        for seat in 2..6 {
+            w.entities.set_hp(seat, 0.0);
+            w.entities.set_respawn(seat, 10_000);
+        }
+        w.tick = 16 * TICK_HZ;
+        assert!(
+            w.entities[0].stats.range >= 4.0,
+            "Lance has extended spear melee reach (4.5) and must still use melee swing windup"
+        );
+        w.entities.set_position(0, Position { x: 0.0, y: 0.0 });
+        w.entities.set_position(1, Position { x: 1.5, y: 0.0 });
+        w.entities.set_hp(1, 2000.0);
+        w.entities.set_max_hp(1, 2000.0);
+        // Refresh team visibility at the dueling positions before issuing Attack.
+        w.step();
+
+        // Swing 1: Lance attacks Glaive -> swing starts without 0ms instant damage,
+        // then lands damage exactly `windup_ticks` later with no duplicate Attack.
+        w.command(1, Command::Attack(2)).unwrap();
+        let mut swing_start_tick = None;
+        let mut windup_ticks = 0;
+        let mut impact_tick = None;
+        let mut attack_events = 0;
+        for _ in 0..12 {
+            let evs = w.step();
+            let now = w.tick;
+            for ev in &evs {
+                match ev {
+                    Event::Combat(CombatEvent::Attack {
+                        source: 1,
+                        target: 2,
+                        ..
+                    }) => attack_events += 1,
+                    Event::Combat(CombatEvent::AttackSwingStarted {
+                        source: 1,
+                        target: 2,
+                        windup_ticks: wt,
+                    }) => {
+                        swing_start_tick = Some(now);
+                        windup_ticks = *wt;
+                    }
+                    Event::Combat(CombatEvent::Damage {
+                        source: 1,
+                        target: 2,
+                        amount,
+                        ..
+                    }) if *amount > 0.0 => {
+                        impact_tick = Some(now);
+                    }
+                    _ => {}
+                }
+            }
+            if impact_tick.is_some() {
+                break;
+            }
+        }
+        let start = swing_start_tick.expect("Lance melee swing must emit AttackSwingStarted");
+        let impact = impact_tick.expect("Lance melee swing must land Damage after windup");
+        assert!(
+            (3..=6).contains(&windup_ticks),
+            "expected melee windup in 3..=6 ticks, got {windup_ticks}"
+        );
+        assert_eq!(
+            impact - start,
+            windup_ticks,
+            "melee Damage must land exactly windup_ticks after AttackSwingStarted (never 0ms)"
+        );
+        assert_eq!(
+            attack_events, 1,
+            "melee swing must emit exactly one Attack event on windup start"
+        );
+
+        // Swing 2: Move away mid-swing -> emits AttackSwingCancelled and deals ZERO damage.
+        w.entities.combat_clock_mut(0).next_attack = 0;
+        let hp_before = w.entities.hp(1);
+        w.command(1, Command::Attack(2)).unwrap();
+        let mut started = false;
+        for _ in 0..6 {
+            let evs = w.step();
+            if evs.iter().any(|e| {
+                matches!(
+                    e,
+                    Event::Combat(CombatEvent::AttackSwingStarted {
+                        source: 1,
+                        target: 2,
+                        ..
+                    })
+                )
+            }) {
+                started = true;
+                break;
+            }
+        }
+        assert!(started, "second melee swing must start");
+        w.command(1, Command::MoveTo(Position { x: -10.0, y: 0.0 }))
+            .unwrap();
+        let mut cancelled = false;
+        let mut dealt_damage = false;
+        for _ in 0..8 {
+            for ev in w.step() {
+                match ev {
+                    Event::Combat(CombatEvent::AttackSwingCancelled {
+                        source: 1,
+                        target: 2,
+                    }) => cancelled = true,
+                    Event::Combat(CombatEvent::Damage {
+                        source: 1,
+                        target: 2,
+                        ..
+                    }) => dealt_damage = true,
+                    _ => {}
+                }
+            }
+        }
+        assert!(
+            cancelled,
+            "moving away mid-swing must emit AttackSwingCancelled"
+        );
+        assert!(
+            !dealt_damage,
+            "cancelled melee swing must not deal basic attack damage"
+        );
+        assert!(
+            w.entities.hp(1) >= hp_before,
+            "cancelled melee swing must not reduce target HP (hp={} before={hp_before})",
+            w.entities.hp(1)
+        );
+    }
+
+    #[test]
+    fn heal_kind_classifies_passive_regen_item_hot_lifesteal_and_ability() {
+        let mut w = World::new(7, 2);
+        w.entities.set_max_hp(0, 1000.0);
+        w.entities.set_hp(0, 400.0);
+        let mut evs = Vec::new();
+
+        w.heal_regeneration(0, 5.0, &mut evs);
+        w.heal(1, 0, 50.0, &mut evs);
+        w.heal_with_kind(1, 0, 20.0, crate::HealKind::Lifesteal, &mut evs);
+        w.heal_with_kind(1, 0, 30.0, crate::HealKind::Item, &mut evs);
+
+        let kinds: Vec<_> = evs
+            .iter()
+            .filter_map(|e| match e {
+                Event::Combat(CombatEvent::Heal { kind, .. }) => Some(*kind),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                crate::HealKind::PassiveRegen,
+                crate::HealKind::Ability,
+                crate::HealKind::Lifesteal,
+                crate::HealKind::Item,
+            ]
+        );
+        assert!(crate::HealKind::PassiveRegen.is_continuous_regen());
+        assert!(crate::HealKind::Fountain.is_continuous_regen());
+        assert!(crate::HealKind::ItemOverTime.is_continuous_regen());
+        assert!(!crate::HealKind::Ability.is_continuous_regen());
+        assert!(!crate::HealKind::Lifesteal.is_continuous_regen());
+        assert!(!crate::HealKind::Item.is_continuous_regen());
+
+        // Healing Flask ticks must be classified as ItemOverTime (continuous regen).
+        let data = halcyon_data::GameData::builtin();
+        let mut w_flask = World::from_data(7, 6, data).unwrap();
+        w_flask.use_six_human_roster().unwrap();
+        w_flask.use_aral_lane().unwrap();
+        w_flask.entities.truncate(1);
+        w_flask
+            .entities
+            .set_position(0, Position { x: 60.0, y: 20.0 });
+        w_flask.entities.set_max_hp(0, 1000.0);
+        w_flask.entities.set_hp(0, 400.0);
+        w_flask
+            .command(1, Command::ActivateHealingFlask { instance: 2000 })
+            .unwrap();
+        let step_evs = w_flask.step();
+        assert!(step_evs.iter().any(|e| matches!(
+            e,
+            Event::Combat(CombatEvent::Heal {
+                source: 1,
+                target: 1,
+                kind: crate::HealKind::ItemOverTime,
+                ..
+            })
+        )));
+    }
+
+    #[test]
+    fn aral_disables_recall_and_locks_shop_after_leaving_spawn_until_death() {
+        let mut w = World::new(11, 6);
+        w.use_six_human_roster().unwrap();
+        w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        w.use_aral_lane().unwrap();
+        w.entities.set_gold(0, 5000);
+        let home = w.entities.position(0);
+
+        // 1. Recall is strictly disabled in ARAL.
+        assert_eq!(
+            w.command(1, Command::Recall),
+            Err("recall disabled in ARAL")
+        );
+
+        // 2. Living ARAL hero CAN buy before leaving spawn.
+        let first = w.purchase(1, BasicItem::WeaponBlade).unwrap().granted;
+        assert!(w.at_item_shop(0));
+
+        // 3. After stepping out of spawn alive, walking back to spawn STILL locks the shop.
+        w.entities.set_position(0, Position { x: 0.0, y: 0.0 });
+        w.step();
+        w.entities.set_position(0, home);
+        assert!(
+            !w.at_item_shop(0),
+            "ARAL hero returning to spawn alive must remain shop-locked"
+        );
+        assert_eq!(
+            w.purchase(1, BasicItem::CrystalBit),
+            Err("outside base shop")
+        );
+        assert_eq!(w.sell_item(1, first.instance), Err("outside base shop"));
+
+        // 4. While dead, ARAL hero CAN buy and sell anywhere on the map.
+        w.entities.set_hp(0, 0.0);
+        w.entities.set_respawn(0, w.tick + 2);
+        w.entities.set_position(0, Position { x: 0.0, y: 0.0 });
+        assert!(w.purchase(1, BasicItem::CrystalBit).is_ok());
+
+        // 5. After respawning back on spawn pad, shop unlocks again until next departure.
+        for _ in 0..3 {
+            w.step();
+        }
+        assert!(w.entities.hp(0) > 0.0);
+        assert!(
+            w.at_item_shop(0),
+            "ARAL hero must be able to shop again immediately after respawn"
+        );
+        assert!(w.purchase(1, BasicItem::SwiftShooter).is_ok());
+    }
+
+    #[test]
+    fn move_speed_cap_never_inflates_flat_bonus_under_percentage_slow() {
+        let mut w = World::new(13, 2);
+        w.entities[0].stats.speed = 4.0;
+        // Stack large flat bonus (+5.06) while simultaneously slowed by -25% (mult = 0.75).
+        w.entities[0].item_stats.boot_speed = 5.06;
+        let until = w.tick + 40;
+        {
+            let status = w.entities.status_mut(0);
+            status.slow_until = until;
+            status.slow_factor = 0.75;
+        }
+        let snap = w.actor_move_speed_snapshot(0);
+        assert!(
+            snap.base + snap.flat_bonus <= 7.5 + 1e-5,
+            "base + flat_bonus must stay <= 7.5 even under slow so mid-tick StatBlock[18] never spikes: {snap:?}"
+        );
+        assert!(
+            snap.effective <= 7.5 + 1e-5,
+            "effective speed must remain <= 7.5: {snap:?}"
+        );
     }
 }

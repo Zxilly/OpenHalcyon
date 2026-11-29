@@ -304,7 +304,7 @@ impl Room<'_> {
             0.
         };
         if restoration > 0. {
-            self.heal(source, i, restoration, events);
+            self.heal_with_kind(source, i, restoration, crate::HealKind::Lifesteal, events);
         }
     }
 }

@@ -2019,6 +2019,8 @@ enum Area {
         school: DamageSchool,
         attack_passives: bool,
         bonus_crystal: f32,
+        lifesteal: f32,
+        require_attack_order: bool,
     },
     HeroWindup {
         id: crate::ProjectileId,
@@ -2157,7 +2159,18 @@ impl SpellEffect {
         self.defer_hero_projectile(id, release_tick, HeroWindup::Kestrel, bonus_crystal)
     }
 
+    #[cfg(test)]
     pub(crate) fn melee_swing(self, attack_passives: bool, bonus_crystal: f32) -> Self {
+        self.melee_swing_with_options(attack_passives, bonus_crystal, 0., false)
+    }
+
+    pub(crate) fn melee_swing_with_options(
+        self,
+        attack_passives: bool,
+        bonus_crystal: f32,
+        lifesteal: f32,
+        require_attack_order: bool,
+    ) -> Self {
         let Area::Target(target, school) = self.area else {
             unreachable!("a melee swing is aimed at one target");
         };
@@ -2167,6 +2180,8 @@ impl SpellEffect {
                 school,
                 attack_passives,
                 bonus_crystal,
+                lifesteal,
+                require_attack_order,
             },
             ..self
         }
@@ -2501,6 +2516,14 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
     }
 }
 
+impl Room<'_> {
+    pub(crate) fn has_pending_melee_swing(&self, actor: u32) -> bool {
+        self.entities
+            .spells::<SpellEffect>()
+            .any(|s| s.src == actor && matches!(s.area, Area::MeleeSwing { .. }))
+    }
+}
+
 impl SpellEffect {
     fn cancel_windup(self, events: &mut Vec<Event>) {
         if let Area::HeroWindup { id, target, .. } = self.area {
@@ -2520,6 +2543,116 @@ impl SpellEffect {
     fn resolve_effect(&mut self, world: &mut Room<'_>, events: &mut Vec<Event>) -> bool {
         if world.winner.is_some() {
             self.cancel_windup(events);
+            return false;
+        }
+        if let Area::MeleeSwing {
+            target,
+            school,
+            attack_passives,
+            bonus_crystal,
+            lifesteal,
+            require_attack_order,
+        } = self.area
+        {
+            let interrupted = match (world.index(self.src), world.index(target)) {
+                (Some(source), Some(victim)) => {
+                    let tick = world.state.tick;
+                    let status = world.entities.status(source);
+                    let kit_cc = world.entities.hero_kit(source).is_some_and(|k| {
+                        tick < k.fear_until || tick < k.sleep_until || tick < k.taunt_until
+                    });
+                    let recalling = self
+                        .src
+                        .checked_sub(1)
+                        .and_then(|s| usize::try_from(s).ok())
+                        .and_then(|s| world.state.recall_states.get(s))
+                        .is_some_and(Option::is_some);
+                    world.entities.hp(source) <= 0.
+                        || world.entities.hp(victim) <= 0.
+                        || world.is_untargetable(victim)
+                        || world.entities.is_rebooting(source)
+                        || status.stun_until > tick
+                        || kit_cc
+                        || world.entities.cast(source).is_some()
+                        || recalling
+                        || (require_attack_order
+                            && world.entities.order(source) != crate::Command::Attack(target))
+                }
+                _ => true,
+            };
+            if interrupted {
+                events.push(
+                    CombatEvent::AttackSwingCancelled {
+                        source: self.src,
+                        target,
+                    }
+                    .into(),
+                );
+                return false;
+            }
+            if self.due > world.tick {
+                return true;
+            }
+            let (Some(source), Some(victim)) = (world.index(self.src), world.index(target)) else {
+                return false;
+            };
+            let victim_kind = world.entities[victim].kind;
+            let timing = self.attack_damage(school);
+            if attack_passives {
+                world.basic_hit_with_critical(
+                    self.src,
+                    self.team,
+                    victim,
+                    self.damage,
+                    timing,
+                    events,
+                );
+            } else {
+                world.hurt_basic_with_critical(
+                    self.src,
+                    self.team,
+                    victim,
+                    self.damage,
+                    timing,
+                    events,
+                );
+            }
+            if world.entities[source].kind == Kind::Hero {
+                world.on_5v5_basic_hit(self.src, victim);
+            }
+            if lifesteal > 0.
+                && self.damage > 0.
+                && matches!(victim_kind, Kind::Hero | Kind::Minion | Kind::Neutral)
+            {
+                let mut vitals = world.entities.vitals(source);
+                if vitals.hp > 0. {
+                    let healed = (self.damage * lifesteal).min(vitals.max_hp - vitals.hp);
+                    if healed > 0. {
+                        vitals.hp += healed;
+                        world.entities.set_vitals(source, vitals);
+                        events.push(
+                            CombatEvent::Heal {
+                                source: self.src,
+                                target: self.src,
+                                amount: healed,
+                                hp: vitals.hp,
+                                kind: crate::HealKind::Lifesteal,
+                            }
+                            .into(),
+                        );
+                    }
+                }
+            }
+            if bonus_crystal > 0. {
+                world.hurt_item(
+                    self.src,
+                    self.team,
+                    victim,
+                    bonus_crystal,
+                    DamageSchool::Crystal,
+                    events,
+                );
+            }
             return false;
         }
         if self.due > world.tick {
@@ -2557,51 +2690,6 @@ impl SpellEffect {
                 if ctx.room.entities.hp(b) > 0. {
                     ctx.apply_slow(b, slow, duration);
                 }
-            }
-            return false;
-        }
-        if let Area::MeleeSwing {
-            target,
-            school,
-            attack_passives,
-            bonus_crystal,
-        } = self.area
-        {
-            let (Some(source), Some(victim)) = (world.index(self.src), world.index(target)) else {
-                return false;
-            };
-            if world.entities.hp(source) <= 0. || world.entities.hp(victim) <= 0. {
-                return false;
-            }
-            let timing = self.attack_damage(school);
-            if attack_passives {
-                world.basic_hit_with_critical(
-                    self.src,
-                    self.team,
-                    victim,
-                    self.damage,
-                    timing,
-                    events,
-                );
-            } else {
-                world.hurt_basic_with_critical(
-                    self.src,
-                    self.team,
-                    victim,
-                    self.damage,
-                    timing,
-                    events,
-                );
-            }
-            if bonus_crystal > 0. {
-                world.hurt_item(
-                    self.src,
-                    self.team,
-                    victim,
-                    bonus_crystal,
-                    DamageSchool::Crystal,
-                    events,
-                );
             }
             return false;
         }

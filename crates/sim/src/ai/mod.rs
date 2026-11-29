@@ -218,6 +218,7 @@ impl Room<'_> {
                 && !(t.kind == Kind::Hero && t_vitals.hp < t_vitals.max_hp * 0.18);
             let should_kite = profile.kite_cooldown_margin < u64::MAX
                 && t.kind == Kind::Hero
+                && !self.has_pending_melee_swing(e.id)
                 && self.entities.combat_clock(i).next_attack
                     > self.tick + profile.kite_cooldown_margin
                 && e_pos.dist(t_pos) < e.stats.range * profile.kite_range_ratio;
@@ -359,6 +360,7 @@ impl Room<'_> {
             }
             if e.kind == Kind::Hero
                 && t.kind == Kind::Hero
+                && !self.has_pending_melee_swing(e.id)
                 && self.entities.combat_clock(i).next_attack > self.tick + 4
                 && e_pos.dist(t_pos) < 4.
             {

@@ -859,7 +859,13 @@ pub(crate) fn on_damage_landed(room: &mut Room<'_>, ctx: DamageContext, events: 
             );
             let dealt = (before - room.entities.hp(si)).max(0.);
             if dealt > 0. && room.entities.hp(target_idx) > 0. {
-                room.heal(target_id, target_idx, dealt * rules.warmail_vamp, events);
+                room.heal_with_kind(
+                    target_id,
+                    target_idx,
+                    dealt * rules.warmail_vamp,
+                    crate::HealKind::Lifesteal,
+                    events,
+                );
             }
         }
     }
@@ -1042,7 +1048,7 @@ pub(crate) fn on_damage_landed(room: &mut Room<'_>, ctx: DamageContext, events: 
                 heal_amount += drained * rules.eve_vamp;
             }
             if heal_amount > 0. {
-                room.heal(src, si, heal_amount, events);
+                room.heal_with_kind(src, si, heal_amount, crate::HealKind::Lifesteal, events);
             }
         }
     }
@@ -1225,7 +1231,13 @@ pub(crate) fn on_basic_hit(
         );
         let dealt = (before - room.entities.hp(target_idx)).max(0.);
         if dealt > 0. {
-            room.heal(src_id, attacker_idx, dealt * rules.aftershock_vamp, events);
+            room.heal_with_kind(
+                src_id,
+                attacker_idx,
+                dealt * rules.aftershock_vamp,
+                crate::HealKind::Lifesteal,
+                events,
+            );
         }
     }
 
@@ -1289,7 +1301,13 @@ fn trigger_ironguard_contract_on_kill(
         let mut v = room.entities.vitals(recipient_idx);
         v.energy = (v.energy + rules.ironguard_energy).min(v.max_energy);
         room.entities.set_vitals(recipient_idx, v);
-        room.heal(holder_id, recipient_idx, rules.ironguard_heal, events);
+        room.heal_with_kind(
+            holder_id,
+            recipient_idx,
+            rules.ironguard_heal,
+            crate::HealKind::Item,
+            events,
+        );
     }
     if rules.ironguard_gold_share > 0 {
         let cur_gold = room.entities.gold(hj);

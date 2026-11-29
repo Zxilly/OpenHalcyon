@@ -95,6 +95,7 @@ impl Room<'_> {
         self.layout = Layout::Aral {
             hero_starts: starts,
         };
+        self.aral_left_spawn = [false; 6];
         self.entities.retain(|actor| actor.kind == Kind::Hero);
         for idx in 0..self.entities.len() {
             let (id, team, kind) = {

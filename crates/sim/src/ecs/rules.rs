@@ -1357,7 +1357,7 @@ impl Room<'_> {
             self.entities.set_hp(i, vitals.max_hp);
             events.push(LifecycleEvent::Spawn { id }.into());
         } else {
-            self.heal(id, i, vitals.max_hp, events);
+            self.heal_with_kind(id, i, vitals.max_hp, crate::HealKind::PassiveRegen, events);
         }
     }
 }

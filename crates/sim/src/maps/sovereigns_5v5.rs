@@ -975,6 +975,9 @@ impl Room<'_> {
         if self.entities[i].kind != Kind::Hero {
             return Err("not a hero");
         }
+        if matches!(self.layout, crate::ecs::rules::Layout::Aral { .. }) {
+            return Err("recall disabled in ARAL");
+        }
         if self.blitz_prep_active() {
             return Err("blitz prep active");
         }
@@ -1466,6 +1469,7 @@ impl Room<'_> {
                                     target: killer_id,
                                     amount: new_hp - before,
                                     hp: new_hp,
+                                    kind: crate::HealKind::Ability,
                                 }
                                 .into(),
                             );
@@ -2003,6 +2007,7 @@ impl Room<'_> {
                                 target: id,
                                 amount: v.hp - before,
                                 hp: v.hp,
+                                kind: crate::HealKind::PassiveRegen,
                             }
                             .into(),
                         );

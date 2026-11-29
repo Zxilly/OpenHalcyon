@@ -1373,6 +1373,7 @@ pub(crate) fn advance_active_effects(room: &mut Room<'_>, events: &mut Vec<Event
                                 target: room.entities[i].id,
                                 amount: v.hp - before,
                                 hp: v.hp,
+                                kind: crate::HealKind::ItemOverTime,
                             }
                             .into(),
                         );
@@ -1482,6 +1483,7 @@ pub(crate) fn advance_active_effects(room: &mut Room<'_>, events: &mut Vec<Event
                             target: room.entities[i].id,
                             amount: v.hp - before,
                             hp: v.hp,
+                            kind: crate::HealKind::ItemOverTime,
                         }));
                     }
                 }
@@ -2230,6 +2232,7 @@ impl Room<'_> {
                     target: actor_id,
                     amount: healed_now,
                     hp: post_hp,
+                    kind: crate::HealKind::Item,
                 }
                 .into(),
             );

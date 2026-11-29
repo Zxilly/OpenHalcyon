@@ -138,6 +138,36 @@ pub enum ProjectileLaunchKind {
     },
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum HealKind {
+    PassiveRegen,
+    Fountain,
+    #[default]
+    Ability,
+    Lifesteal,
+    Item,
+    ItemOverTime,
+}
+
+impl HealKind {
+    /// Returns `true` for the default [`HealKind::Ability`] variant so legacy
+    /// serialized traces remain wire-compatible.
+    #[must_use]
+    pub const fn is_default(&self) -> bool {
+        matches!(self, Self::Ability)
+    }
+
+    /// Returns `true` for continuous regeneration, fountain recovery, and per-tick
+    /// item HoTs that update HP smoothly without emitting combat impact numbers.
+    #[must_use]
+    pub const fn is_continuous_regen(self) -> bool {
+        matches!(
+            self,
+            Self::PassiveRegen | Self::Fountain | Self::ItemOverTime
+        )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum CombatEvent {
     BasicTargetChanged {
@@ -147,6 +177,17 @@ pub enum CombatEvent {
     Attack {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         projectile: Option<ProjectileId>,
+        source: u32,
+        target: u32,
+    },
+    /// A melee basic-attack swing has started its windup (`0x0415`).
+    AttackSwingStarted {
+        source: u32,
+        target: u32,
+        windup_ticks: u64,
+    },
+    /// A pending melee basic-attack swing was cancelled before landing (`0x043C`).
+    AttackSwingCancelled {
         source: u32,
         target: u32,
     },
@@ -229,6 +270,8 @@ pub enum CombatEvent {
         target: u32,
         amount: f32,
         hp: f32,
+        #[serde(default, skip_serializing_if = "HealKind::is_default")]
+        kind: HealKind,
     },
     Cast {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]

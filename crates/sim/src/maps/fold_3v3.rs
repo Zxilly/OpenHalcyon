@@ -1248,6 +1248,7 @@ impl Room<'_> {
                                 target: killer_id,
                                 amount: gained,
                                 hp: new_hp,
+                                kind: crate::HealKind::Ability,
                             }
                             .into(),
                         );

@@ -408,7 +408,11 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         }
         let actual_dmg = (hp_before - self.room.entities.hp(target_idx)).max(0.0);
         if caster_bonus.lifesteal > 0.0 && actual_dmg > 0.0 {
-            self.heal_unit(self.caster, actual_dmg * caster_bonus.lifesteal);
+            self.heal_unit_with_kind(
+                self.caster,
+                actual_dmg * caster_bonus.lifesteal,
+                crate::HealKind::Lifesteal,
+            );
         }
         if let Some(spec) = self.spec()
             && let Some(cb) = spec.perk.on_ability_damage
@@ -418,6 +422,15 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
     }
 
     pub(crate) fn heal_unit(&mut self, target_idx: usize, amount: f32) {
+        self.heal_unit_with_kind(target_idx, amount, crate::HealKind::Ability);
+    }
+
+    pub(crate) fn heal_unit_with_kind(
+        &mut self,
+        target_idx: usize,
+        amount: f32,
+        kind: crate::HealKind,
+    ) {
         if amount <= 0.0 || target_idx >= self.room.entities.len() {
             return;
         }
@@ -429,7 +442,8 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
             adjusted *= 0.67;
         }
         let src_id = self.caster_id();
-        self.room.heal(src_id, target_idx, adjusted, self.events);
+        self.room
+            .heal_with_kind(src_id, target_idx, adjusted, kind, self.events);
     }
 
     pub(crate) fn grant_barrier(
