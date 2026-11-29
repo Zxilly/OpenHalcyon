@@ -25,11 +25,17 @@ or a single `.vgr` file):
      subsequent `0x0432` respawn.
    - Zero `0x0415`/`0x0416` casts (>0.2s) or `0x041E` damage (>4.0s) from dead heroes.
 
-4. Combat Causal Ordering:
+4. Combat Causal Ordering & Damage Visibility:
    - Hero `0x041E HealthImpact` (damage) timing relative to caster's `0x0415`/`0x0416`:
      same-tick-before-cast count, same-tick 0ms ratio, delayed hit median (ms).
    - `0x0410 DetonateProjectile`: same-tick 0ms fire-and-detonate count and
      multi-detonated projectile IDs.
+   - Crystal damage `word=0x000A` uses official `ty=1` (`ty=0` share `<= 5.0%`).
+   - Zero premature 0ms `word=0x000A` (`>=50 dmg`) bonus bursts on ranged `0x040D` launch
+     before the follow-up `word=0x0005` hit arrives (`100..650ms` later).
+   - Player damage visual backing: `< 15.0%` orphan negative `0x041E` hits on player `1500`
+     lacking recent source visuals (`>2.0s` or unbacked multi-tick channel `>0.45s`) and
+     lacking an active non-visibility debuff from `src` on player.
 
 5. Ability Recast Anti-Loop & Team Effect Presence:
    - Zero rapid recast loops (`>= 6` casts at `<= 0.25s` or `>= 12` casts in `3.0s`).
@@ -97,6 +103,9 @@ OP_INIT_COOLDOWN = 0x048A
 
 HEAL_PFX_HASH = 0x4FD88F29
 PLACEHOLDER_PROJ_OPD = 14
+BASIC_ATTACK_IMPACT_WORD = 0x0005
+CRYSTAL_IMPACT_WORD = 0x000A
+VISIBILITY_BUFF_DEFS = {61, 62, 65, 66, 67, 68, 69, 70}
 SPAWN_SPEED_BUFF_DEFS = {253, 254, 256}
 BOOT_SPRINT_BUFF_DEFS = {278, 279, 280, 281, 282}
 # Client-local ActionSpeedBoost buffs that do not mutate StatBlock[18] (generic speed 55,
@@ -378,6 +387,36 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     impact_microheal_total = 0
     impact_microheal_self = 0
     impact_self_small_heal = 0
+    impact_000a_total = 0
+    impact_000a_ty0 = 0
+
+    # Sprint 4 premature 0ms ranged bonus & player orphan damage tracking
+    player_actor: Optional[int] = (
+        1500 if 1500 in hero_set else (hero_actors[0] if hero_actors else None)
+    )
+    aa_0415_ticks: set = set()
+    hero_040d_fires: List[Tuple[int, float, int, int, int]] = []
+    hero_040d_times: Dict[Tuple[int, int], List[float]] = defaultdict(list)
+    hero_040d_by_shooter: Dict[int, List[Tuple[float, int]]] = defaultdict(list)
+    hero_tgt_abc_casts: Dict[int, List[float]] = defaultdict(list)
+    hero_all_abc_casts: Dict[int, List[float]] = defaultdict(list)
+    proj_owner_fire_t: Dict[int, Tuple[int, float]] = {}
+    det_prior_proj_ticks: set = set()
+    impact_000a_by_tick: Dict[Tuple[int, float, int, int], List[Tuple[float, int]]] = defaultdict(list)
+    impact_000a_tgts_by_tick: Dict[Tuple[int, float, int], set] = defaultdict(set)
+    impact_0005_times: Dict[Tuple[int, int], List[float]] = defaultdict(list)
+
+    last_src_visual: Dict[int, float] = {}
+    src_hits_since_vis: Dict[int, int] = defaultdict(int)
+    last_player_hit_t: Dict[int, float] = {}
+    src_debuff_on_player_until: Dict[int, float] = defaultdict(float)
+    player_dmg_total = 0
+    orphan_player_hits: List[dict] = []
+
+    def mark_src_visual(actor_id: Optional[int], ts: float) -> None:
+        if actor_id is not None:
+            last_src_visual[actor_id] = ts
+            src_hits_since_vis[actor_id] = 0
 
     buff_inst_to_def: Dict[Tuple[int, int], int] = {}
     buff_0441_total = 0
@@ -403,6 +442,9 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
         elif op == OP_ENTITY_SPAWN and len(body) >= 117:
             a = struct.unpack_from(">I", body, 8)[0]
             dyn_slot_to_actor[body[116]] = a
+            owner = struct.unpack_from(">I", body, 112)[0]
+            if owner in hero_set:
+                mark_src_visual(owner, t)
         elif op == OP_MOD_ATTR and len(body) >= 15:
             a = struct.unpack_from(">I", body, 0)[0]
             if body[12] == 18:
@@ -427,13 +469,17 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                     if sm != 0 and abs(val) < 1e-4:
                         minion_ms18_set1_zero += 1
         elif op == OP_PLAY_TGT_ABILITY and len(body) >= 9:
-            a = struct.unpack_from(">I", body, 0)[0]
+            a, tgt_ab = struct.unpack_from(">II", body, 0)
             sel = body[8]
+            mark_src_visual(a, t)
             if a in hero_set:
+                aa_0415_ticks.add((ci, round(t, 4), a, tgt_ab))
                 if sel <= 5:
                     ability_casts[a].append(t)
                 if sel <= 2:
                     hero_abc_cast_times[(a, sel)].append(t)
+                    hero_tgt_abc_casts[a].append(t)
+                    hero_all_abc_casts[a].append(t)
                     tm = hero_meta[a]["team"]
                     team_abc_casts_total[tm] += 1
                     if a not in hero_dead_since or (t - hero_dead_since[a]) <= 0.2:
@@ -451,10 +497,12 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
         elif op == OP_PLAY_PT_ABILITY and len(body) >= 17:
             a = struct.unpack_from(">I", body, 0)[0]
             sel = body[16]
+            mark_src_visual(a, t)
             if a in hero_set:
                 ability_casts[a].append(t)
                 if sel <= 2:
                     hero_abc_cast_times[(a, sel)].append(t)
+                    hero_all_abc_casts[a].append(t)
                     tm = hero_meta[a]["team"]
                     team_abc_casts_total[tm] += 1
                     if a not in hero_dead_since or (t - hero_dead_since[a]) <= 0.2:
@@ -515,6 +563,15 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
         elif op in (OP_APPLY_BUFF_COMPACT, OP_APPLY_BUFF_EXTENDED) and len(body) >= 16:
             tgt, src, dur_b, inst, df = struct.unpack_from(">IIHIH", body, 0)
             buff_inst_to_def[(tgt, inst)] = df
+            if player_actor is not None and tgt == player_actor and df not in VISIBILITY_BUFF_DEFS:
+                debuff_dur = struct.unpack(">e", struct.pack(">H", dur_b))[0]
+                if not math.isfinite(debuff_dur) or debuff_dur <= 0.0:
+                    debuff_dur = 10.0
+                else:
+                    debuff_dur = min(debuff_dur, 60.0)
+                src_debuff_on_player_until[src] = max(
+                    src_debuff_on_player_until[src], t + debuff_dur
+                )
             if tgt in hero_set and df in SPAWN_SPEED_BUFF_DEFS:
                 spawn_boost_times[tgt].append(t)
             if tgt in hero_set and df in BOOT_SPRINT_BUFF_DEFS:
@@ -604,12 +661,15 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             ek, a = struct.unpack_from(">II", body, 0)
             pfx_keys[ek] += 1
             pfx_by_actor[a] += 1
+            if ek != HEAL_PFX_HASH:
+                mark_src_visual(a, t)
             if a in hero_set and ek != HEAL_PFX_HASH:
                 team_non_heal_pfx[hero_meta[a]["team"]] += 1
         elif op == OP_CREATE_ZONE:
             zone_total += 1
             if len(body) >= 4:
                 a = struct.unpack_from(">I", body, 0)[0]
+                mark_src_visual(a, t)
                 if a in hero_set:
                     team_zone_count[hero_meta[a]["team"]] += 1
         elif op == OP_INIT_COOLDOWN:
@@ -621,11 +681,18 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             pid = struct.unpack_from(">I", body, 0)[0]
             opd = struct.unpack_from(">H", body, 12)[0]
             shooter = dyn_slot_to_actor.get(body[14])
+            proj_target = dyn_slot_to_actor.get(body[16])
+            mark_src_visual(shooter, t)
             proj_fire_t[pid] = t
             proj_opd_hist[opd] += 1
             if opd == PLACEHOLDER_PROJ_OPD:
                 proj_opd14 += 1
             if shooter in hero_set:
+                proj_owner_fire_t[pid] = (shooter, t)
+                hero_040d_by_shooter[shooter].append((t, opd))
+                if proj_target is not None:
+                    hero_040d_fires.append((ci, t, shooter, proj_target, opd))
+                    hero_040d_times[(shooter, proj_target)].append(t)
                 tm = hero_meta[shooter]["team"]
                 if opd == PLACEHOLDER_PROJ_OPD:
                     team_proj_opd14[tm] += 1
@@ -636,11 +703,13 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             pid = struct.unpack_from(">I", body, 0)[0]
             opd = struct.unpack_from(">H", body, 24)[0]
             shooter = dyn_slot_to_actor.get(body[26])
+            mark_src_visual(shooter, t)
             proj_fire_t[pid] = t
             proj_opd_hist[opd] += 1
             if opd == PLACEHOLDER_PROJ_OPD:
                 proj_opd14 += 1
             if shooter in hero_set:
+                proj_owner_fire_t[pid] = (shooter, t)
                 tm = hero_meta[shooter]["team"]
                 if opd == PLACEHOLDER_PROJ_OPD:
                     team_proj_opd14[tm] += 1
@@ -651,11 +720,13 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             pid = struct.unpack_from(">I", body, 0)[0]
             opd = struct.unpack_from(">H", body, 40)[0]
             shooter = dyn_slot_to_actor.get(body[42])
+            mark_src_visual(shooter, t)
             proj_fire_t[pid] = t
             proj_opd_hist[opd] += 1
             if opd == PLACEHOLDER_PROJ_OPD:
                 proj_opd14 += 1
             if shooter in hero_set:
+                proj_owner_fire_t[pid] = (shooter, t)
                 tm = hero_meta[shooter]["team"]
                 if opd == PLACEHOLDER_PROJ_OPD:
                     team_proj_opd14[tm] += 1
@@ -668,9 +739,14 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             ft = proj_fire_t.get(pid)
             if ft is not None and abs(t - ft) < 0.001:
                 det_same_tick_0ms += 1
+            if pid in proj_owner_fire_t:
+                sh_det, ft_det = proj_owner_fire_t[pid]
+                if t - ft_det >= 0.15:
+                    det_prior_proj_ticks.add((ci, round(t, 4), sh_det))
         elif op == OP_HEALTH_IMPACT and len(body) >= 16:
             tgt, src, val = struct.unpack_from(">IIf", body, 0)
             word = struct.unpack_from(">H", body, 12)[0]
+            ty = body[14]
             impact_word_hist[word] += 1
             if val > 0.0:
                 impact_pos_total += 1
@@ -680,6 +756,39 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                         impact_microheal_self += 1
                 if tgt == src and val < 10.0:
                     impact_self_small_heal += 1
+            elif val < 0.0:
+                if word == CRYSTAL_IMPACT_WORD:
+                    impact_000a_total += 1
+                    if ty == 0:
+                        impact_000a_ty0 += 1
+                    if src in hero_set:
+                        impact_000a_tgts_by_tick[(ci, round(t, 4), src)].add(tgt)
+                        if abs(val) >= 50.0:
+                            impact_000a_by_tick[(ci, round(t, 4), src, tgt)].append((val, ty))
+                elif word == BASIC_ATTACK_IMPACT_WORD and src in hero_set:
+                    impact_0005_times[(src, tgt)].append(t)
+                if player_actor is not None and tgt == player_actor and src != player_actor:
+                    player_dmg_total += 1
+                    if t - last_player_hit_t.get(src, -999.0) > 0.08:
+                        src_hits_since_vis[src] += 1
+                    last_player_hit_t[src] = t
+                    dt_vis = t - last_src_visual.get(src, -999.0)
+                    has_debuff = t <= src_debuff_on_player_until.get(src, -999.0)
+                    no_vis_2s = dt_vis > 2.0 and not has_debuff
+                    unbacked_channel = (
+                        src_hits_since_vis[src] >= 2 and dt_vis > 0.45 and not has_debuff
+                    )
+                    if no_vis_2s or unbacked_channel:
+                        orphan_player_hits.append({
+                            "t": round(t, 3),
+                            "src": src,
+                            "hero": hero_meta[src]["name"] if src in hero_meta else str(src),
+                            "val": round(val, 1),
+                            "word": f"0x{word:04X}",
+                            "dt_vis": round(dt_vis, 2),
+                            "hits_since_vis": src_hits_since_vis[src],
+                            "reason": "no_vis_2s" if no_vis_2s else "unbacked_channel",
+                        })
             if src in hero_dead_since and val < 0.0 and tgt != src:
                 dt_d = t - hero_dead_since[src]
                 if dt_d > 4.0:
@@ -933,6 +1042,63 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
         impact_word_hist.get(0x0005, 0) / sum(impact_word_hist.values()) * 100.0
         if impact_word_hist else 0.0
     )
+    impact_000a_ty0_pct = (
+        impact_000a_ty0 / impact_000a_total * 100.0 if impact_000a_total else 0.0
+    )
+    orphan_player_dmg_pct = (
+        len(orphan_player_hits) / player_dmg_total * 100.0 if player_dmg_total else 0.0
+    )
+
+    # Evaluate premature 0ms ranged bonus damage bursts (e.g. SAW C / Silvernail / Karas firing
+    # >=50 crystal word=0x000A damage at the exact launch tick of 0x0415+0x040D, before the AA's
+    # follow-up word=0x0005 bullet lands 100..650ms later with no intervening 0x040D).
+    # Exclude coincidental delayed ability landings (e.g. Ringo C Hellfire Brew landing 1.75s
+    # after targeted cast / homing projectile / detonation / >=3-target AoE explosion).
+    premature_0ms_ranged_bonus: List[dict] = []
+    seen_premature_keys: set = set()
+    for ci_p, tp, sh, tg, cur_opd in hero_040d_fires:
+        tkey = round(tp, 4)
+        key = (ci_p, tkey, sh, tg)
+        if key in seen_premature_keys or key not in aa_0415_ticks:
+            continue
+        bonuses = impact_000a_by_tick.get(key)
+        if not bonuses:
+            continue
+        if (ci_p, tkey, sh) in det_prior_proj_ticks:
+            continue
+        if any(0.30 <= tp - ct <= 3.5 for ct in hero_tgt_abc_casts.get(sh, ())):
+            continue
+        if any(
+            0.15 <= tp - th <= 3.5 and opd_prev != cur_opd
+            for th, opd_prev in hero_040d_by_shooter.get(sh, ())
+        ):
+            continue
+        if (
+            len(impact_000a_tgts_by_tick.get((ci_p, tkey, sh), ())) >= 3
+            and any(0.30 <= tp - ct <= 4.0 for ct in hero_all_abc_casts.get(sh, ()))
+        ):
+            continue
+        followups = [
+            tf for tf in impact_0005_times.get((sh, tg), ())
+            if 0.10 <= tf - tp <= 0.65
+        ]
+        if not followups:
+            continue
+        tf_first = min(followups)
+        has_intervening_fire = any(
+            tp + 0.01 < t2 <= tf_first for t2 in hero_040d_times.get((sh, tg), ())
+        )
+        if not has_intervening_fire:
+            seen_premature_keys.add(key)
+            premature_0ms_ranged_bonus.append({
+                "t": round(tp, 3),
+                "shooter": sh,
+                "hero": hero_meta[sh]["name"],
+                "target": tg,
+                "bonus_val": round(bonuses[0][0], 1),
+                "bonus_ty": bonuses[0][1],
+                "followup_dt_ms": round((tf_first - tp) * 1000),
+            })
 
     # Contract Checks (PASS/FAIL)
     checks = {
@@ -1075,6 +1241,21 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             "value": f"{charges_0429_total} total ({charges_0429_per_min:.1f}/min)",
             "threshold": "<= 30.0 / min 0x0429 ModifyAbilityCharges",
         },
+        "impact_crystal_ty_official": {
+            "pass": impact_000a_total == 0 or impact_000a_ty0_pct <= 5.0,
+            "value": f"{impact_000a_ty0}/{impact_000a_total} ty=0 ({impact_000a_ty0_pct:.1f}%)",
+            "threshold": "<= 5.0% negative word=0x000A crystal damage with ty=0 (official uses ty=1)",
+        },
+        "no_premature_0ms_ranged_bonus": {
+            "pass": len(premature_0ms_ranged_bonus) == 0,
+            "value": f"{len(premature_0ms_ranged_bonus)} premature 0ms ranged bonus bursts",
+            "threshold": "0 premature 0ms word=0x000A (>=50 dmg) bursts on ranged 0x040D launch before 0x0005 lands",
+        },
+        "no_orphan_player_damage": {
+            "pass": orphan_player_dmg_pct < 15.0,
+            "value": f"{len(orphan_player_hits)}/{player_dmg_total} ({orphan_player_dmg_pct:.1f}%) orphan hits on player {player_actor}",
+            "threshold": "< 15.0% player negative 0x041E lacking recent source visuals or active non-vis debuff",
+        },
     }
 
     overall_pass = all(c["pass"] for c in checks.values())
@@ -1168,6 +1349,16 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 "impact_microheal_per_min": round(impact_microheal_per_min, 2),
                 "impact_self_small_heal": impact_self_small_heal,
                 "impact_self_small_heal_per_min": round(impact_self_small_heal_per_min, 2),
+                "impact_000a_total": impact_000a_total,
+                "impact_000a_ty0": impact_000a_ty0,
+                "impact_000a_ty0_pct": round(impact_000a_ty0_pct, 2),
+                "premature_0ms_ranged_bonus_count": len(premature_0ms_ranged_bonus),
+                "sample_premature_0ms_ranged_bonus": premature_0ms_ranged_bonus[:6],
+                "player_actor": player_actor,
+                "player_dmg_total": player_dmg_total,
+                "orphan_player_dmg_count": len(orphan_player_hits),
+                "orphan_player_dmg_pct": round(orphan_player_dmg_pct, 2),
+                "sample_orphan_player_hits": orphan_player_hits[:6],
                 "hero_spawn_total": hero_spawn_count,
                 "hero_spawn_with_items": hero_spawn_with_items,
             },
@@ -1235,6 +1426,20 @@ def print_report(result: dict) -> None:
             print(
                 f"    a={lp['actor']}({lp['hero']}) sel={lp['selector']} "
                 f"consec_250ms={lp['max_consecutive_250ms']} max_in_3s={lp['max_in_3s']} total={lp['total_casts']}"
+            )
+    if cb["sample_premature_0ms_ranged_bonus"]:
+        print("  Sample premature 0ms ranged bonus bursts:")
+        for p in cb["sample_premature_0ms_ranged_bonus"][:6]:
+            print(
+                f"    t={p['t']}s {p['shooter']}({p['hero']})->tgt={p['target']} "
+                f"bonus={p['bonus_val']} (ty={p['bonus_ty']}) followup_0005=+{p['followup_dt_ms']}ms"
+            )
+    if cb["sample_orphan_player_hits"] and not result["checks"]["no_orphan_player_damage"]["pass"]:
+        print(f"  Sample orphan hits on player {cb['player_actor']}:")
+        for o in cb["sample_orphan_player_hits"][:6]:
+            print(
+                f"    t={o['t']}s src={o['src']}({o['hero']}) val={o['val']} ({o['word']}) "
+                f"dt_vis={o['dt_vis']}s hits_since_vis={o['hits_since_vis']} reason={o['reason']}"
             )
     vfx = result["metrics"]["vfx"]
     if vfx["pfx_0419_top_hashes"]:
