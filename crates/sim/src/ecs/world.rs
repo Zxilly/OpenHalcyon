@@ -2757,7 +2757,7 @@ impl Room<'_> {
             }
             Command::Stop => {}
         }
-        let keep_kit_cast = matches!(cmd, Command::MoveTo(_) | Command::Attack(_))
+        let keep_kit_cast = matches!(cmd, Command::MoveTo(_) | Command::Attack(_) | Command::Stop)
             && self
                 .entities
                 .cast(i)
@@ -9395,5 +9395,167 @@ mod tests {
             )),
             "CP-path Idris basic attack must emit a ranged projectile immediately on tick+1, got {atk_events:?}"
         );
+    }
+
+    #[test]
+    fn sprint10_very_hard_virtual_bot_never_self_cancels_cast_windup() {
+        let data = halcyon_data::GameData::builtin();
+        let mut w = World::from_data(1005, 6, data).unwrap();
+        w.use_six_human_roster().unwrap();
+        w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        w.select_hero(0, "Celeste", data).unwrap();
+        w.select_hero(1, "Glaive", data).unwrap();
+        w.select_hero(2, "Kestrel", data).unwrap();
+        w.select_hero(3, "Phinn", data).unwrap();
+        w.select_hero(4, "SAW", data).unwrap();
+        w.select_hero(5, "Silvernail", data).unwrap();
+        w.use_blitz().unwrap();
+        w.install_map_data(data).unwrap();
+        w.enable_builtin_hero_kits();
+        w.set_bot_difficulty(Some(halcyon_data::BotDifficulty::VeryHard));
+        w.set_external_bot_driver(true);
+        for seat in 1..6 {
+            w.entities[seat].bot = true;
+            w.entities.set_skill_points(seat, 9);
+            w.entities.set_energy(seat, 2000.0);
+            w.entities.set_max_energy(seat, 2000.0);
+            let mut vit = w.entities.vitals(seat);
+            vit.max_hp = 5000.0;
+            vit.hp = 5000.0;
+            w.entities.set_vitals(seat, vit);
+        }
+        w.tick = crate::maps::blitz::BLITZ_PREP_TICKS + 40;
+        // Stage a close teamfight where Phinn/Kestrel/Glaive/Silvernail cast windup abilities.
+        let positions = [
+            Position { x: -6.0, y: 4.5 },
+            Position { x: 2.0, y: 4.5 },
+            Position { x: -4.0, y: 3.5 },
+            Position { x: 3.0, y: 4.0 },
+            Position { x: -3.0, y: 5.5 },
+            Position { x: 4.0, y: 5.0 },
+        ];
+        for (idx, pos) in positions.into_iter().enumerate() {
+            w.entities.set_position(idx, pos);
+        }
+
+        let mut cast_started = 0usize;
+        let mut cast_released = 0usize;
+        let mut self_cancelled = 0usize;
+        for _ in 0..160 {
+            for seat in 1..6 {
+                let actor_id = w.entities[seat].id;
+                let was_casting = w.entities.cast(seat).is_some();
+                let planned = w.plan_virtual_player_commands(actor_id);
+                if was_casting {
+                    assert!(
+                        planned.is_empty(),
+                        "VeryHard virtual bot {actor_id} must not emit commands mid-cast windup, got {planned:?}"
+                    );
+                }
+                for cmd in planned {
+                    match cmd {
+                        Command::Buy(item) => {
+                            let _ = w.try_purchase(actor_id, item);
+                        }
+                        other => {
+                            let _ = w.command(actor_id, other);
+                        }
+                    }
+                }
+            }
+            let evs = w.step();
+            for ev in evs {
+                match ev {
+                    Event::Combat(CombatEvent::CastStarted { source, .. }) if source >= 2 => {
+                        cast_started += 1;
+                    }
+                    Event::Combat(CombatEvent::CastReleased { source, .. }) if source >= 2 => {
+                        cast_released += 1;
+                    }
+                    Event::Combat(CombatEvent::CastCancelled { source, .. }) if source >= 2 => {
+                        let idx = w.index(source).unwrap();
+                        let cc_or_dead = w.entities.hp(idx) <= 0.0
+                            || w.entities.status(idx).stun_until > w.tick
+                            || w.entities.status(idx).silence_until > w.tick;
+                        if !cc_or_dead {
+                            self_cancelled += 1;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert!(
+            cast_started >= 4 && cast_released >= 4,
+            "expected real bot ability casts and releases under VeryHard external driver: started={cast_started} released={cast_released}"
+        );
+        assert_eq!(
+            self_cancelled, 0,
+            "VeryHard external bot driver must never self-cancel its own cast windups (started={cast_started} released={cast_released})"
+        );
+
+        // Both human and AI hero seats sending `Command::Stop` mid-cast windup must keep
+        // the cast active and emit 0 `CastCancelled` events until natural release.
+        for (seat, is_bot) in [(0usize, false), (3usize, true)] {
+            let actor_id = w.entities[seat].id;
+            w.entities[seat].bot = is_bot;
+            w.entities.set_hp(seat, w.entities.max_hp(seat));
+            w.entities.set_energy(seat, 2000.0);
+            w.entities.set_skill_points(seat, 9);
+            w.entities.status_mut(seat).stun_until = 0;
+            w.entities.status_mut(seat).silence_until = 0;
+            w.entities.cooldown_mut(seat)[2] = 0;
+            let _ = w.learn(seat, AbilitySlot::C);
+            w.entities.set_position(seat, Position { x: -2.0, y: 4.5 });
+            let aim = Position { x: 4.0, y: 4.5 };
+            w.command(
+                actor_id,
+                Command::Cast {
+                    slot: AbilitySlot::C,
+                    target: CastTarget::Point(aim),
+                },
+            )
+            .unwrap();
+            assert!(
+                w.entities.cast(seat).is_some(),
+                "seat {seat} (bot={is_bot}) must enter cast windup for Slot C"
+            );
+            w.command(actor_id, Command::Stop).unwrap();
+            assert!(
+                w.entities.cast(seat).is_some(),
+                "Command::Stop must never cancel an active HeroKit cast windup (seat={seat}, bot={is_bot})"
+            );
+            let mut cancelled = 0usize;
+            let mut released = 0usize;
+            for _ in 0..25 {
+                let evs = w.step();
+                for ev in evs {
+                    match ev {
+                        Event::Combat(CombatEvent::CastCancelled { source, .. })
+                            if source == actor_id =>
+                        {
+                            cancelled += 1;
+                        }
+                        Event::Combat(CombatEvent::CastReleased { source, .. })
+                            if source == actor_id =>
+                        {
+                            released += 1;
+                        }
+                        _ => {}
+                    }
+                }
+                if released > 0 {
+                    break;
+                }
+            }
+            assert_eq!(
+                cancelled, 0,
+                "Command::Stop during cast windup must produce 0 CastCancelled (seat={seat}, bot={is_bot})"
+            );
+            assert!(
+                released >= 1,
+                "cast windup must complete with CastReleased after Command::Stop (seat={seat}, bot={is_bot})"
+            );
+        }
     }
 }

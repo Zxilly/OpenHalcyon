@@ -233,7 +233,13 @@ impl Room<'_> {
         }
         let offset = self.tick + u64::from(actor_id);
         let winding = self.entities.combat_clock(i).winding.is_some();
-        if !winding && offset.is_multiple_of(5) {
+        let casting_or_channeling = self.entities.cast(i).is_some()
+            || self.entities.status(i).channel_until >= self.tick
+            || self
+                .entities
+                .item_runtime(i)
+                .is_some_and(|rt| rt.teleport_channel.is_some());
+        if !winding && !casting_or_channeling && offset.is_multiple_of(5) {
             if let Some(item) = self.bot_shop_intent(i) {
                 out.push(Command::Buy(item));
             }
@@ -241,7 +247,7 @@ impl Room<'_> {
                 out.push(Command::Learn(slot));
             }
         }
-        if self.blitz_prep_active() || winding {
+        if self.blitz_prep_active() || winding || casting_or_channeling {
             return out;
         }
         let interval = self
