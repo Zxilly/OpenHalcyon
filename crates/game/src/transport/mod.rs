@@ -551,8 +551,12 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
                         None
                     };
                     let mut records = replay_terminal.unwrap_or_else(|| batch.into_records());
-                    replay_health.append(&state, seat, &mut records, checkpoint.is_some());
-                    replay_locomotion.append(&state, seat, &mut records, checkpoint.is_some());
+                    // Only refresh seekable chunk-boundary keyframes; live non-checkpoint ticks
+                    // must record the exact live TCP stream without .vgr-only synthetic packets.
+                    if checkpoint.is_some() {
+                        replay_health.append(&state, seat, &mut records, true);
+                        replay_locomotion.append(&state, seat, &mut records, true);
+                    }
                     if let Err(reason) = recorder.record_scene_with_settlement(
                         tick,
                         records,

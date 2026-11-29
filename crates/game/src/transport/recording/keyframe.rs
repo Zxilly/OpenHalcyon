@@ -80,8 +80,11 @@ impl Snapshot {
             {
                 Some(message)
             } else {
-                let skin = halcyon_data::EntityTemplate::from_raw(actor.type_id)
-                    .and_then(fold_blitz::non_hero_skin)
+                let skin = spawn_common::extra_non_hero_skin(actor.type_id)
+                    .or_else(|| {
+                        halcyon_data::EntityTemplate::from_raw(actor.type_id)
+                            .and_then(fold_blitz::non_hero_skin)
+                    })
                     .unwrap_or(match actor.kind {
                         Kind::Tower | Kind::Crystal | Kind::Armory => {
                             halcyon_protocol::EntitySpawnBody::STRUCTURE_SKIN
@@ -241,7 +244,15 @@ impl BlitzInventory {
             match frame.known_opcode() {
                 Some(Opcode::HeroSpawn) => {
                     if let Ok(spawn) = HeroSpawnBody::read_unpadded_or_padded(&frame.body) {
-                        self.0.entry(spawn.actor).or_default();
+                        let items = self.0.entry(spawn.actor).or_default();
+                        let count = (spawn.item_count as usize).min(spawn.item_ids.len());
+                        for idx in 0..count {
+                            let handle = spawn.item_handles[idx];
+                            let id = spawn.item_ids[idx];
+                            if handle != 0 && id != 0 {
+                                items.insert(handle, id);
+                            }
+                        }
                     }
                 }
                 Some(Opcode::DestroyEntity) => {
@@ -314,7 +325,18 @@ impl BlitzInventory {
                 );
             } else {
                 missing.push(spawn.clone());
-                missing.extend(held.iter().map(|item| item.encode()));
+                let embedded_handles: std::collections::HashSet<u32> =
+                    HeroSpawnBody::read_unpadded_or_padded(&spawn.body)
+                        .map(|body| {
+                            let count = (body.item_count as usize).min(body.item_handles.len());
+                            body.item_handles[..count].iter().copied().collect()
+                        })
+                        .unwrap_or_default();
+                missing.extend(
+                    held.iter()
+                        .filter(|item| !embedded_handles.contains(&item.instance))
+                        .map(|item| item.encode()),
+                );
             }
         }
         self.observe(&missing);
@@ -617,12 +639,9 @@ mod tests {
             .map(|frame| ItemGrantBody::read_exact(&frame.body).unwrap())
             .collect();
         assert!(!grants.iter().any(|grant| grant.actor == *known));
-        assert_eq!(
-            grants
-                .iter()
-                .filter(|grant| grant.actor == *known_enemy)
-                .count(),
-            1
+        assert!(
+            !grants.iter().any(|grant| grant.actor == *known_enemy),
+            "known_enemy item was already embedded in its HeroSpawn; must not re-grant"
         );
         assert!(!batch.iter().any(|frame| {
             frame.is(Opcode::HeroSpawn)
@@ -630,7 +649,7 @@ mod tests {
                     .is_ok_and(|spawn| spawn.actor == *known_enemy)
         }));
         assert!(batch[0].is(Opcode::ConsumeItem));
-        let spawn = batch
+        let spawn_idx = batch
             .iter()
             .position(|frame| {
                 frame.is(Opcode::HeroSpawn)
@@ -638,9 +657,10 @@ mod tests {
                         .is_ok_and(|spawn| spawn.actor == *hidden)
             })
             .unwrap();
-        assert!(batch[spawn + 1].is(Opcode::ItemGrant));
-        let grant = ItemGrantBody::read_exact(&batch[spawn + 1].body).unwrap();
-        assert_eq!((grant.actor, grant.instance), (*hidden, destroyed.instance));
+        let hidden_spawn = HeroSpawnBody::read_unpadded_or_padded(&batch[spawn_idx].body).unwrap();
+        assert_eq!(hidden_spawn.item_count, 1);
+        assert_eq!(hidden_spawn.item_handles[0], destroyed.instance);
+        assert!(!grants.iter().any(|grant| grant.actor == *hidden));
         assert!(batch[batch.len() - 2].is(Opcode::PostMatchStats));
         assert!(batch.last().unwrap().is(Opcode::EndMatch));
     }

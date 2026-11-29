@@ -182,16 +182,16 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Batc
             let e = room.world.entities.view(idx);
             (
                 e.hp(),
-                room.world.visible(team, &e),
+                e.hp() > 0.0 && room.world.visible(team, &e),
                 e.kind == halcyon_sim::Kind::Hero,
             )
         };
-        if e_hp <= 0. {
+        if e_hp <= 0.0 && !is_hero {
             continue;
         }
-        // The recorded initial scene declares all ten starting heroes. On reconnect
-        // live opposing positions are subject to the team's usual visibility.
-        if (initial && is_hero) || (!initial && visible) {
+        // Declare all roster heroes at opening and mid-match reconnect (keeping fogged enemies
+        // masked via team visibility so scoreboard KDA/items/timers are complete).
+        if is_hero || (!initial && visible) {
             let Some(message) = room.solo_slots.declaration(
                 &room.world,
                 room.world.entities.view(idx),
@@ -201,16 +201,20 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Batc
                 continue;
             };
             let e = room.world.entities.view(idx);
-            out.push(crate::room::populate_hero_spawn(room, e, message));
-            if is_hero {
-                spawn_stage::opening(&room.world, e.id, &mut out);
-                crate::abilities::hero_wire::rona_whirlwind_opening_from_state(
-                    &room.world,
-                    &room.ability_wire,
-                    e.id,
-                    &mut out,
-                );
+            let mut decl = crate::room::populate_hero_spawn(room, e, message);
+            if !initial
+                && is_hero
+                && let Ok(mut body) =
+                    halcyon_protocol::HeroSpawnBody::read_unpadded_or_padded(&decl.body)
+            {
+                body.visibility_required =
+                    halcyon_protocol::EntitySpawnBody::VISIBILITY_ALL_REQUIRED;
+                body.visibility_mask = [0; 8];
+                body.visibility_mask[usize::from(e.team) + 1] =
+                    halcyon_protocol::EntitySpawnBody::VISIBILITY_ACTIVE_MASK;
+                decl = body.encode();
             }
+            out.push(decl);
             if initial {
                 let before = out.len();
                 native_cooldown::opening(&mut out, &e, halcyon_protocol::ce::NativeMode::SoloBots);
@@ -219,6 +223,32 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Batc
                 }
             }
             messages::append_hero_snapshot(&mut out, &room.world, e);
+            if is_hero && e_hp <= 0.0 {
+                messages::append_dead_hero_reconnect_state(&mut out, &room.world, e.id);
+            } else if is_hero {
+                spawn_stage::opening(&room.world, e.id, &mut out);
+                if visible {
+                    if !initial {
+                        crate::replication::mirror::append_active_sim_buffs_snapshot(
+                            &room.world,
+                            e.id,
+                            &mut out,
+                        );
+                    }
+                    crate::abilities::hero_wire::rona_whirlwind_opening_from_state(
+                        &room.world,
+                        &room.ability_wire,
+                        e.id,
+                        &mut out,
+                    );
+                }
+            } else if !initial {
+                crate::replication::mirror::append_active_sim_buffs_snapshot(
+                    &room.world,
+                    e.id,
+                    &mut out,
+                );
+            }
             if visible {
                 spawn_common::record_visible_declaration(&mut room.visible, team, e, &mut out);
             }

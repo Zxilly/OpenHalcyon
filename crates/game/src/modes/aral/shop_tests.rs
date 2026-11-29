@@ -281,11 +281,19 @@ pub(super) async fn shop_sequence(
             _ => {}
         }
     }
+    let spawn = spawn_body.expect("0x03F3 HeroSpawn on reconnect");
+    assert!(
+        restored.is_empty(),
+        "items embedded in 0x03F3 must not be re-emitted as duplicate 0x043D ItemGrant frames, got {restored:?}"
+    );
+    let embedded: Vec<_> = (0..spawn.item_count as usize)
+        .map(|i| (spawn.item_ids[i], spawn.item_handles[i]))
+        .collect();
     assert_eq!(
-        restored,
+        embedded,
         [(457, 2000), (526, 2001), (509, current), (478, boots)]
     );
-    let spawn = spawn_body.expect("0x03F3 HeroSpawn on reconnect");
+    assert_eq!(&spawn.item_stacks[..4], &[1, 1, 1, 1]);
     assert!(
         (spawn.move_speed_bonus - 0.3).abs() < 1e-4 || spawn.move_speed_bonus >= 0.3,
         "0x03F3 HeroSpawn must bake Travel Boots flat move speed without double-adding in append_inventory, got {}",

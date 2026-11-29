@@ -211,6 +211,20 @@ pub(crate) fn encode_active_sim_buff(buff: &ActiveSimBuff, out: &mut Batch) {
     }
 }
 
+/// Encodes all live runtime [`ActiveSimBuff`]s on `actor_id` (excluding spawn-stage opening buffs)
+/// with remaining durations for mid-match reconnect recovery.
+pub(crate) fn append_active_sim_buffs_snapshot(world: &World, actor_id: u32, out: &mut Batch) {
+    for buff in world.active_actor_buffs(actor_id) {
+        if matches!(
+            buff.kind,
+            SimBuffKind::SpawnStageMatchStartSpeedBoost | SimBuffKind::SpawnStageRechargeAndSpeed
+        ) {
+            continue;
+        }
+        encode_active_sim_buff(&buff, out);
+    }
+}
+
 /// Encodes a `CombatEvent::ForcedMove` into its wire displacement frame(s):
 /// - `Dash` / `Knockback` / `Pull` -> `0x0403 AutoMoveTo`
 /// - `Blink` -> `0x0409 TeleportTo(flag = 1)`
@@ -1075,6 +1089,16 @@ impl ClientActorMirror {
         let error = (mirrored.predicted_pos.x - authoritative.x)
             .hypot(mirrored.predicted_pos.y - authoritative.y);
         if error < PROTECTIVE_CORRECTION_MIN_DIST {
+            return false;
+        }
+        // Avoid firing a reversal 0x042E within 0.20s of an explicit 0x03FB stop
+        // (e.g. a jungle neutral hitting leash range and immediately walking home).
+        if error <= PROTECTIVE_CORRECTION_MAX_DIST
+            && mirrored.active_move.is_none()
+            && mirrored
+                .last_stop_tick
+                .is_some_and(|stop_tick| tick.saturating_sub(stop_tick) < 4)
+        {
             return false;
         }
         if error > PROTECTIVE_CORRECTION_MAX_DIST {

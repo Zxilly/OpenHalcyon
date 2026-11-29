@@ -38,7 +38,22 @@ pub(crate) fn record_delivery(view: &mut Option<ProjectedSlots>, owner: u32, bat
     for m in batch.iter().filter(|m| affects_owner(m, owner)) {
         match m.known_opcode() {
             Some(crate::Opcode::HeroSpawn) => {
-                view.get_or_insert_with(ProjectedSlots::default);
+                let fresh = view.is_none();
+                let slots = view.get_or_insert_with(ProjectedSlots::default);
+                if fresh
+                    && let Ok(spawn) =
+                        halcyon_protocol::HeroSpawnBody::read_unpadded_or_padded(&m.body)
+                {
+                    let count = (spawn.item_count as usize).min(spawn.item_handles.len());
+                    for &handle in &spawn.item_handles[..count] {
+                        if let Some(instance) = std::num::NonZeroU32::new(handle)
+                            && !slots.0.contains(&Some(instance))
+                            && let Some(slot) = slots.0.iter_mut().find(|slot| slot.is_none())
+                        {
+                            *slot = Some(instance);
+                        }
+                    }
+                }
             }
             Some(crate::Opcode::DestroyEntity) => *view = None,
             Some(crate::Opcode::ItemGrant) => {
@@ -233,11 +248,15 @@ mod tests {
         ] {
             room.world.purchase(1, item).unwrap();
         }
-        let mut own_view = vec![messages::spawn(
-            room.world.entities.view(0),
-            &room.picks,
-            None,
-        )];
+        let mut own_view = vec![
+            messages::hero_spawn_body(
+                Some(&room.world),
+                room.world.entities.view(0),
+                &room.picks,
+                None,
+            )
+            .encode(),
+        ];
         messages::append_inventory(&mut own_view, &room.world, room.world.entities.view(0));
         record_delivery(&mut room.seats[0].aral_reorder_view, 1500, &own_view);
         let request = |actor, slots| {
@@ -314,22 +333,26 @@ mod tests {
                 Message::known(crate::Opcode::ConfirmSceneOwner, [0, 0, 5, 220, 1, 0]),
             )
             .unwrap();
-        let grants: Vec<_> = scene
+        assert!(
+            scene.iter().all(|m| !matches!(
+                m.fields(),
+                Ok(halcyon_protocol::Fields::ItemGrant { actor: 1500, .. })
+            )),
+            "0x03F3-embedded items must not be duplicated via 0x043D ItemGrant on reconnect"
+        );
+        let hero_spawn = scene
             .iter()
-            .filter_map(|m| {
-                if let halcyon_protocol::Fields::ItemGrant {
-                    actor: 1500,
-                    item,
-                    instance,
-                } = m.fields().ok()?
-                {
-                    Some((item, instance))
-                } else {
-                    None
-                }
+            .find_map(|m| {
+                m.is(crate::Opcode::HeroSpawn)
+                    .then(|| halcyon_protocol::HeroSpawnBody::read_unpadded_or_padded(&m.body).ok())
+                    .flatten()
+                    .filter(|body| body.actor == 1500)
             })
+            .expect("owner HeroSpawn on reconnect");
+        let embedded: Vec<_> = (0..hero_spawn.item_count as usize)
+            .map(|i| (hero_spawn.item_ids[i], hero_spawn.item_handles[i]))
             .collect();
-        assert_eq!(grants, current);
+        assert_eq!(embedded, current);
         assert!(scene.iter().all(|m| !matches!(
             m.opcode,
             crate::wire_opcode::ReorderItem | crate::wire_opcode::ConsumeItem

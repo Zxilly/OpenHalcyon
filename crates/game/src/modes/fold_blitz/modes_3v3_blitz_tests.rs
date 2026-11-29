@@ -535,28 +535,34 @@ async fn blitz_reconnect_only_registers_hidden_roster_members_at_settlement() {
             .collect::<Vec<_>>()
     };
     let known = hero_declarations(&opening);
-    assert!(!known.is_empty());
-    let hidden: Vec<_> = room
-        .world
-        .entities
-        .iter_views()
-        .filter(|hero| hero.kind == Kind::Hero)
-        .map(|hero| {
-            (
-                u32::from(messages::wire_id(hero.id)),
-                hero_slot(&hero).unwrap(),
-            )
+    assert_eq!(
+        known.len(),
+        6,
+        "mid-match reconnect must declare all 6 roster heroes for complete scoreboard/KDA/items"
+    );
+    // Fogged enemy heroes must remain hidden on the map (no ModifyVisibility(true) emitted).
+    let enemy_actor = u32::from(messages::wire_id(room.world.entities[1].id));
+    let enemy_spawn = opening
+        .iter()
+        .find_map(|m| {
+            m.is(crate::Opcode::HeroSpawn)
+                .then(|| halcyon_protocol::HeroSpawnBody::read_unpadded_or_padded(&m.body).ok())
+                .flatten()
+                .filter(|b| b.actor == enemy_actor)
         })
-        .filter(|hero| !known.contains(hero))
-        .collect();
-    assert!(!hidden.is_empty(), "the reconnect must omit enemies in fog");
+        .expect("fogged enemy HeroSpawn on reconnect");
+    assert_eq!(
+        enemy_spawn.visibility_mask[usize::from(room.world.entities[0].team) + 1],
+        0,
+        "fogged enemy HeroSpawn must keep viewer team visibility bit masked off"
+    );
     assert!(solo_settlement_roster(&room, 0).is_empty());
     while rx.try_recv().is_ok() {}
 
-    let buyer = hidden[0].0 - 1499;
-    let known_buyer = known[0].0 - 1499;
+    let buyer = room.world.entities[1].id;
+    let known_buyer = room.world.entities[0].id;
     let item = halcyon_sim::BasicItem::WeaponBlade;
-    let receipt = room.world.purchase(buyer, item).unwrap();
+    room.world.purchase(buyer, item).unwrap();
     room.world.purchase(known_buyer, item).unwrap();
     let scores = [2, 7, 0, 0, 4, 0];
     for (index, value) in scores.into_iter().enumerate() {
@@ -566,18 +572,12 @@ async fn blitz_reconnect_only_registers_hidden_roster_members_at_settlement() {
     room.phase(crate::RoomPhase::Ending);
     room.finish_world();
     let settlement = rx.try_recv().unwrap().into_records();
-    assert_eq!(hero_declarations(&settlement), hidden);
-    let roster_end = hidden.len() + 1;
-    let grant = halcyon_protocol::ItemGrantBody::read_exact(&settlement[1].body).unwrap();
-    assert!(settlement[1].is(crate::Opcode::ItemGrant));
-    assert!(crate::transport::recording::is_recordable_message(
-        settlement[1].clone()
-    ));
-    assert_eq!(grant.actor, hidden[0].0);
-    assert_eq!(grant.item, item.template());
-    assert_eq!(grant.instance, receipt.granted.instance);
-    let result_start = roster_end + scores.len();
-    for (index, frame) in settlement[roster_end..result_start].iter().enumerate() {
+    assert!(
+        hero_declarations(&settlement).is_empty(),
+        "settlement must not redeclare already-known roster heroes"
+    );
+    let result_start = scores.len();
+    for (index, frame) in settlement[..result_start].iter().enumerate() {
         let score = halcyon_protocol::AttributeChange::read(frame).unwrap();
         assert_eq!(score.actor, 1500 + index as u32);
         assert_eq!(score.value, scores[index] as f32);
@@ -908,10 +908,11 @@ async fn five_v_five_pvp_surrender_broadcasts_five_slot_board_and_settles() {
         while rx.try_recv().is_ok() {}
     }
 
-    // Red team (seats 1, 3, 5, 7, 9) unanimously votes YES across ch=1 using padded and 1-byte votes.
+    // Red team (seats 1, 3, 5, 7, 9) passes 4/5 majority across ch=1 once past 12:00 (720s).
+    shared.lock().unwrap().world.tick = 720 * halcyon_sim::TICK_HZ;
     let yes_padded = Message::known(crate::Opcode::SetSurrenderStateRequest, [1, 0, 0, 0, 0, 0]);
     let yes_compact = Message::aral_surrender_request();
-    let red_seats = [1usize, 3, 5, 7, 9];
+    let red_seats = [1usize, 3, 5, 7];
     for (idx, &seat) in red_seats.iter().enumerate() {
         let mut room = shared.lock().unwrap();
         let vote = if idx % 2 == 0 {
@@ -933,7 +934,7 @@ async fn five_v_five_pvp_surrender_broadcasts_five_slot_board_and_settles() {
         )
         .filter(|m| m.opcode == wire_opcode::TeamSurrenderStateChanged)
         .collect();
-    assert_eq!(boards.len(), 5);
+    assert_eq!(boards.len(), 4);
     let Fields::Live(LiveFields::TeamSurrenderBoard(final_board)) =
         boards.last().unwrap().fields().unwrap()
     else {
@@ -943,7 +944,7 @@ async fn five_v_five_pvp_surrender_broadcasts_five_slot_board_and_settles() {
     assert_eq!(final_board.count, 5);
     assert_eq!(final_board.phase, 2);
     assert_eq!(&final_board.actors[..5], &[1501, 1503, 1505, 1507, 1509]);
-    assert_eq!(&final_board.votes[..5], &[1, 1, 1, 1, 1]);
+    assert_eq!(&final_board.votes[..5], &[1, 1, 1, 1, 0]);
 
     {
         let mut room = shared.lock().unwrap();
@@ -1050,7 +1051,8 @@ async fn solo_and_three_per_side_surrender_pass_without_bot_stalls() {
         rxs3.push(rx);
     }
     while rxs3[0].try_recv().is_ok() {}
-    for seat in [0usize, 2, 4] {
+    pvp3_room.lock().unwrap().world.tick = 720 * halcyon_sim::TICK_HZ;
+    for seat in [0usize, 2] {
         pvp3_room
             .lock()
             .unwrap()
@@ -1064,7 +1066,7 @@ async fn solo_and_three_per_side_surrender_pass_without_bot_stalls() {
         .unwrap();
     assert!(matches!(
         msg3.fields().unwrap(),
-        Fields::Live(LiveFields::AralSurrenderBoard(b)) if b.wire_team == 1 && b.phase == 2 && b.votes == [1, 1, 1]
+        Fields::Live(LiveFields::AralSurrenderBoard(b)) if b.wire_team == 1 && b.phase == 2 && b.votes == [1, 1, 0]
     ));
 
     // 3) 3v3 Solo Bots (`solo_bots`, 1 human + 5 bots) passes immediately on single human YES with 3-slot board.

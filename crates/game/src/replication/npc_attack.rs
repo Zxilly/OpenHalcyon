@@ -36,65 +36,79 @@ pub(crate) fn release(
         .entities
         .binary_search_by_key(&source, |e| e.id)
         .ok()?];
-    let template = EntityTemplate::from_raw(actor.type_id)?;
-    let standard_blitz = world
-        .blitz_state()
-        .is_some_and(|mode| mode.variant == halcyon_sim::map_blitz::BlitzVariant::Standard);
-    let selector = match (actor.kind, template.role()) {
-        (
-            Kind::Minion,
-            role @ (TemplateRole::MinionTank3v3
-            | TemplateRole::MinionRanged3v3
-            | TemplateRole::MinionLead3v3),
-        ) if standard_blitz => {
-            use halcyon_protocol::LaneBasicSwing;
-            let swings: &[_] = if role == TemplateRole::MinionTank3v3 {
-                &LaneBasicSwing::TANK
-            } else {
-                &LaneBasicSwing::RANGED
-            };
-            // Pick once from the release identity, so spectators and both teams
-            // see the same swing without consuming gameplay randomness.
-            let roll = crate::modes::fun_modes::splitmix64((u64::from(source) << 32) ^ world.tick);
-            swings[(roll % swings.len() as u64) as usize] as u8
-        }
-        (Kind::Hero, TemplateRole::Hero) => {
-            if template == EntityTemplate::Gwen && gwen_boomstick(source, target, frame_events) {
-                GWEN_BOOMSTICK_SELECTOR
-            } else {
-                hero_basic_attack_profile(template)?.selector_for_swing(alt_swing)
+    let selector = if actor.kind == Kind::Minion
+        && (crate::modes::scene::spawn_common::extra_non_hero_skin(actor.type_id).is_some()
+            || actor.owner.is_some())
+    {
+        0
+    } else {
+        let template = EntityTemplate::from_raw(actor.type_id)?;
+        let standard_blitz = world
+            .blitz_state()
+            .is_some_and(|mode| mode.variant == halcyon_sim::map_blitz::BlitzVariant::Standard);
+        match (actor.kind, template.role()) {
+            (
+                Kind::Minion,
+                role @ (TemplateRole::MinionTank3v3
+                | TemplateRole::MinionRanged3v3
+                | TemplateRole::MinionLead3v3),
+            ) if standard_blitz => {
+                use halcyon_protocol::LaneBasicSwing;
+                let swings: &[_] = if role == TemplateRole::MinionTank3v3 {
+                    &LaneBasicSwing::TANK
+                } else {
+                    &LaneBasicSwing::RANGED
+                };
+                // Pick once from the release identity, so spectators and both teams
+                // see the same swing without consuming gameplay randomness.
+                let roll =
+                    crate::modes::fun_modes::splitmix64((u64::from(source) << 32) ^ world.tick);
+                swings[(roll % swings.len() as u64) as usize] as u8
             }
+            (Kind::Hero, TemplateRole::Hero) => {
+                if template == EntityTemplate::Gwen && gwen_boomstick(source, target, frame_events)
+                {
+                    GWEN_BOOMSTICK_SELECTOR
+                } else {
+                    hero_basic_attack_profile(template)?.selector_for_swing(alt_swing)
+                }
+            }
+            (Kind::Tower, TemplateRole::Tower3v3 | TemplateRole::Tower5v5)
+            | (Kind::Crystal, TemplateRole::Crystal3v3 | TemplateRole::Crystal5v5)
+            | (
+                Kind::Minion,
+                TemplateRole::MinionRanged3v3
+                | TemplateRole::MinionLead3v3
+                | TemplateRole::MinionTank3v3
+                | TemplateRole::MinionRange5v5
+                | TemplateRole::MinionMelee5v5
+                | TemplateRole::MinionSiege5v5
+                | TemplateRole::MinionCaptain5v5,
+            )
+            | (Kind::Neutral, TemplateRole::CombatNeutral) => 0,
+            (
+                Kind::Hero
+                | Kind::Minion
+                | Kind::Tower
+                | Kind::Crystal
+                | Kind::Armory
+                | Kind::Neutral,
+                TemplateRole::Hero
+                | TemplateRole::Tower3v3
+                | TemplateRole::Tower5v5
+                | TemplateRole::Crystal3v3
+                | TemplateRole::Crystal5v5
+                | TemplateRole::MinionRanged3v3
+                | TemplateRole::MinionLead3v3
+                | TemplateRole::MinionTank3v3
+                | TemplateRole::MinionRange5v5
+                | TemplateRole::MinionMelee5v5
+                | TemplateRole::MinionSiege5v5
+                | TemplateRole::MinionCaptain5v5
+                | TemplateRole::CombatNeutral
+                | TemplateRole::SceneryOrShop,
+            ) => return None,
         }
-        (Kind::Tower, TemplateRole::Tower3v3 | TemplateRole::Tower5v5)
-        | (Kind::Crystal, TemplateRole::Crystal3v3 | TemplateRole::Crystal5v5)
-        | (
-            Kind::Minion,
-            TemplateRole::MinionRanged3v3
-            | TemplateRole::MinionLead3v3
-            | TemplateRole::MinionTank3v3
-            | TemplateRole::MinionRange5v5
-            | TemplateRole::MinionMelee5v5
-            | TemplateRole::MinionSiege5v5
-            | TemplateRole::MinionCaptain5v5,
-        )
-        | (Kind::Neutral, TemplateRole::CombatNeutral) => 0,
-        (
-            Kind::Hero | Kind::Minion | Kind::Tower | Kind::Crystal | Kind::Armory | Kind::Neutral,
-            TemplateRole::Hero
-            | TemplateRole::Tower3v3
-            | TemplateRole::Tower5v5
-            | TemplateRole::Crystal3v3
-            | TemplateRole::Crystal5v5
-            | TemplateRole::MinionRanged3v3
-            | TemplateRole::MinionLead3v3
-            | TemplateRole::MinionTank3v3
-            | TemplateRole::MinionRange5v5
-            | TemplateRole::MinionMelee5v5
-            | TemplateRole::MinionSiege5v5
-            | TemplateRole::MinionCaptain5v5
-            | TemplateRole::CombatNeutral
-            | TemplateRole::SceneryOrShop,
-        ) => return None,
     };
     let (a, b) = (wire_id(source), wire_id(target));
     if a == u16::MAX || b == u16::MAX {

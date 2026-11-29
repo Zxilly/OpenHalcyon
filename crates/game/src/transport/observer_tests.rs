@@ -542,15 +542,15 @@ async fn observer_respawn_and_purchase_emit_one_grant_and_actual_currency() {
             batch.iter().map(|m| m.opcode).collect::<Vec<_>>(),
             [
                 crate::wire_opcode::HeroSpawn,
-                crate::wire_opcode::ItemGrant,
                 crate::wire_opcode::ModifyActorResource,
                 crate::wire_opcode::ModifyActorResource
             ]
         );
-        assert!(
-            matches!(batch[1].fields().unwrap(),Fields::ItemGrant{instance,..} if instance==receipt.granted.instance)
-        );
-        for (message, delta) in batch[2..].iter().zip([-300., 17.]) {
+        let spawn =
+            halcyon_protocol::HeroSpawnBody::read_unpadded_or_padded(&batch[0].body).unwrap();
+        assert_eq!(spawn.item_count, 1);
+        assert_eq!(spawn.item_handles[0], receipt.granted.instance);
+        for (message, delta) in batch[1..].iter().zip([-300., 17.]) {
             assert!(
                 matches!(message.fields().unwrap(),Fields::EntityStat{stat:6,value,..} if value==delta)
             );

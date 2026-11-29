@@ -1692,8 +1692,10 @@ mod offline_ai_replay {
                 while let Ok(delivery) = rx.try_recv() {
                     messages.extend(delivery.into_records());
                 }
-                replay_health.append(&room, 0, &mut messages, checkpoint.is_some());
-                locomotion.append(&room, 0, &mut messages, checkpoint.is_some());
+                if checkpoint.is_some() {
+                    replay_health.append(&room, 0, &mut messages, true);
+                    locomotion.append(&room, 0, &mut messages, true);
+                }
                 if checkpoint.is_some() || !messages.is_empty() {
                     batches.push((room.world.tick, messages, checkpoint));
                 }
@@ -1862,7 +1864,15 @@ mod offline_ai_replay {
             match message.known_opcode() {
                 Some(Opcode::HeroSpawn) => {
                     let spawn = HeroSpawnBody::read_unpadded_or_padded(&message.body).unwrap();
-                    actors.entry(spawn.actor).or_default();
+                    let items = actors.entry(spawn.actor).or_default();
+                    let count = (spawn.item_count as usize).min(spawn.item_ids.len());
+                    for idx in 0..count {
+                        let handle = spawn.item_handles[idx];
+                        let id = spawn.item_ids[idx];
+                        if handle != 0 && id != 0 {
+                            items.insert(handle, id);
+                        }
+                    }
                 }
                 Some(Opcode::ItemGrant) => {
                     let (grant, _) =

@@ -247,6 +247,17 @@ impl Room {
             }
             self.scene_views[idx] = crate::replication::slots::tower_aggro::View::default();
             self.scene_views[idx].declarations(&batch);
+            if self.world.tick > 0 {
+                let ability_reconnect =
+                    self.ability_wire
+                        .reconnect_frames(&self.world, &self.scene_views[idx], team);
+                if !ability_reconnect.is_empty() {
+                    self.scene_views[idx]
+                        .mirror
+                        .observe_batch(&ability_reconnect, self.world.tick);
+                    batch.extend(ability_reconnect);
+                }
+            }
             for (actor_idx, actor) in self.world.entities.iter_views().enumerate() {
                 if actor.kind != halcyon_sim::Kind::Hero
                     || !self.scene_views[idx].knows(actor.id)
@@ -287,8 +298,14 @@ impl Room {
             return out;
         }
         let mut out = vec![];
+        let reconnect = self.world.tick > 0;
         for e in self.world.entities.iter_views() {
-            if e.hp() <= 0. || team.is_some_and(|t| !self.world.visible(t, &e)) {
+            let is_hero = e.kind == halcyon_sim::Kind::Hero;
+            let visible = e.hp() > 0.0 && team.is_none_or(|t| self.world.visible(t, &e));
+            if e.hp() <= 0.0 && !(reconnect && is_hero) {
+                continue;
+            }
+            if !visible && !(reconnect && is_hero && !self.legacy_aral()) {
                 continue;
             }
             let decl = point_move::full_spawn(
@@ -298,9 +315,22 @@ impl Room {
                 self.data.as_deref(),
                 self.legacy_aral(),
             );
-            out.push(crate::room::populate_hero_spawn(self, e, decl));
+            let mut decl = crate::room::populate_hero_spawn(self, e, decl);
+            if reconnect
+                && is_hero
+                && let Ok(mut body) =
+                    halcyon_protocol::HeroSpawnBody::read_unpadded_or_padded(&decl.body)
+            {
+                body.visibility_required =
+                    halcyon_protocol::EntitySpawnBody::VISIBILITY_ALL_REQUIRED;
+                body.visibility_mask = [0; 8];
+                body.visibility_mask[usize::from(e.team) + 1] =
+                    halcyon_protocol::EntitySpawnBody::VISIBILITY_ACTIVE_MASK;
+                decl = body.encode();
+            }
+            out.push(decl);
             messages::append_hero_snapshot(&mut out, &self.world, e);
-            if e.kind == halcyon_sim::Kind::Hero {
+            if is_hero {
                 let before = out.len();
                 crate::abilities::cooldowns::opening(
                     &mut out,
@@ -314,15 +344,35 @@ impl Room {
                         halcyon_protocol::ce::NativeMode::Aral,
                     );
                 }
-                scene::spawn_stage::opening(&self.world, e.id, &mut out);
-                crate::abilities::hero_wire::rona_whirlwind_opening_from_state(
+                if e.hp() <= 0.0 {
+                    messages::append_dead_hero_reconnect_state(&mut out, &self.world, e.id);
+                } else {
+                    scene::spawn_stage::opening(&self.world, e.id, &mut out);
+                    if visible {
+                        if reconnect {
+                            crate::replication::mirror::append_active_sim_buffs_snapshot(
+                                &self.world,
+                                e.id,
+                                &mut out,
+                            );
+                        }
+                        crate::abilities::hero_wire::rona_whirlwind_opening_from_state(
+                            &self.world,
+                            &self.ability_wire,
+                            e.id,
+                            &mut out,
+                        );
+                    }
+                }
+            } else if reconnect {
+                crate::replication::mirror::append_active_sim_buffs_snapshot(
                     &self.world,
-                    &self.ability_wire,
                     e.id,
                     &mut out,
                 );
             }
-            if let Some(viewer_team) = team
+            if visible
+                && let Some(viewer_team) = team
                 && replication::uses_visibility_toggle(viewer_team, &e)
             {
                 out.push(replication::actor_visibility_message(

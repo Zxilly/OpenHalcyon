@@ -118,7 +118,23 @@ impl ActorSlots {
         fresh: bool,
     ) -> Option<Message> {
         match entity.kind {
-            Kind::Minion => compact::minion(entity, slot, fresh),
+            Kind::Minion => {
+                if let Some(skin) =
+                    crate::modes::scene::spawn_common::summon_skin_for_template(entity.type_id)
+                        .or_else(|| entity.owner.map(|_| EntitySpawnBody::MINION_SKIN))
+                {
+                    return crate::modes::scene::spawn_common::dynamic_entity_spawn(
+                        slot,
+                        entity,
+                        skin,
+                        FIRST_MINION_SLOT,
+                        ACTOR_SLOTS,
+                        None,
+                        None,
+                    );
+                }
+                compact::minion(entity, slot, fresh)
+            }
             Kind::Neutral => compact::camp_unit(entity, slot),
             _ => None,
         }

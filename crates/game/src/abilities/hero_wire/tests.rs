@@ -2310,3 +2310,472 @@ async fn sprint5_mana_cast_writes_energy_res2_and_0428_uses_cdr_cooldown() {
     );
     assert!(fp2.cast_and_launch.is_empty());
 }
+
+#[tokio::test]
+async fn sprint6_reconnect_frames_rebuilds_children_zones_buffs_and_overrides() {
+    const EMPTY_SKIN_HASH: u32 = 0x3df6_41a9;
+    let (shared, _rx0, _rx1, _rx5) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Ardan.as_raw(),
+        EntityTemplate::Kestrel.as_raw(),
+        EntityTemplate::Baron.as_raw(),
+    );
+    let mut room = shared.lock().unwrap();
+    let ardan = room.world.entities[0].id;
+    let kestrel = room.world.entities[1].id;
+    let baron = room.world.entities[5].id;
+    room.world.entities.set_ability_ranks(0, [1, 1, 1]);
+    room.world.entities.set_ability_ranks(1, [1, 1, 1]);
+    room.world.entities.set_ability_ranks(5, [1, 1, 1]);
+    let ardan_pos = room.world.entities.position(0);
+    let baron_pos = room.world.entities.position(5);
+
+    let mut state = AbilityWireState::default();
+
+    // 1. Spawn Ardan C (ArdanArena 377 + 0x0421/0x0422 ring zone), Kestrel B (stealthed KestrelTrap 386),
+    //    and an authoritative stacked buff on Ardan + empowered AA override on Baron.
+    let tick0_events = vec![
+        Event::Combat(CombatEvent::CastReleased {
+            source: ardan,
+            slot: AbilitySlot::C,
+            target: CastTarget::Point(ardan_pos),
+        }),
+        Event::Combat(CombatEvent::CastReleased {
+            source: kestrel,
+            slot: AbilitySlot::B,
+            target: CastTarget::Point(ardan_pos),
+        }),
+        Event::Combat(CombatEvent::BuffApplied {
+            buff: ActiveSimBuff {
+                target: ardan,
+                source: ardan,
+                instance: 901,
+                kind: SimBuffKind::Barrier,
+                remaining_seconds: 6.0,
+                stacks: 3,
+            },
+        }),
+        Event::Combat(CombatEvent::BuffApplied {
+            buff: ActiveSimBuff {
+                target: baron,
+                source: baron,
+                instance: 902,
+                kind: SimBuffKind::BaronJumpJetsHaste,
+                remaining_seconds: 5.0,
+                stacks: 1,
+            },
+        }),
+    ];
+    let _ = collect_tick_frames(
+        &room.world,
+        &mut state,
+        &room.seats,
+        &room.scene_views,
+        &tick0_events,
+    );
+
+    // Advance 2.0s (40 ticks) so remaining buff/child durations decay visibly.
+    room.world.tick += 40;
+    let ally_snap = state.reconnect_frames(&room.world, &room.scene_views[1], 0);
+
+    // Ally sees both ArdanArena (377) and allied KestrelTrap (386) with verified skins (never EMPTY_SKIN).
+    let spawned_templates: Vec<(u32, u32)> = ally_snap
+        .iter()
+        .filter(|m| m.is(Opcode::EntitySpawn))
+        .filter_map(|m| EntitySpawnBody::read_body(&m.body).ok())
+        .map(|b| (b.template, b.skin))
+        .collect();
+    assert!(
+        spawned_templates
+            .iter()
+            .all(|&(_, skin)| skin != 0 && skin != EMPTY_SKIN_HASH),
+        "reconnect child entities must never carry EMPTY_SKIN: {spawned_templates:?}"
+    );
+    assert!(
+        spawned_templates
+            .iter()
+            .any(|&(t, _)| t == u32::from(CombatChildTemplate::ArdanArena.as_raw())),
+        "reconnect snapshot must include active ArdanArena (377)"
+    );
+    assert!(
+        spawned_templates
+            .iter()
+            .any(|&(t, _)| t == u32::from(CombatChildTemplate::KestrelTrap.as_raw())),
+        "allied reconnect snapshot must include active KestrelTrap (386)"
+    );
+    assert!(
+        ally_snap.iter().any(|m| m.is(Opcode::CreateZoneOfControl)),
+        "reconnect snapshot must replay active Ardan C 0x0421 ring zone"
+    );
+    assert!(
+        ally_snap
+            .iter()
+            .any(|m| m.is(Opcode::CreateRectZoneOfControl)),
+        "reconnect snapshot must replay active Ardan C 0x0422 ring segments"
+    );
+    assert!(
+        ally_snap.iter().any(|m| matches!(
+            m.fields(),
+            Ok(Fields::BuffApplication(b))
+                if b.prefix.target == u32::from(wire_id(ardan))
+                    && b.prefix.definition == BuffDefinition::ArdanBarrier.as_raw()
+                    && (b.prefix.duration() - 4.0).abs() < 0.25
+        )),
+        "reconnect snapshot must replay active Ardan barrier buff with decayed remaining time (~4s)"
+    );
+    assert!(
+        ally_snap.iter().any(|m| m.is(Opcode::ModifyBuffStack)),
+        "reconnect snapshot must replay active buff stacks via 0x0443"
+    );
+    assert!(
+        ally_snap.iter().any(|m| m.is(Opcode::OverrideAbility)),
+        "reconnect snapshot must replay active 0x041A ability overrides"
+    );
+
+    // Move Kestrel far into fog so enemy team 1 cannot see Kestrel or her stealthed trap.
+    room.world
+        .entities
+        .set_position(1, Position { x: -80.0, y: -80.0 });
+    room.world
+        .entities
+        .set_position(0, Position { x: -80.0, y: -80.0 });
+    room.world.entities.set_position(
+        5,
+        Position {
+            x: baron_pos.x + 60.0,
+            y: 0.0,
+        },
+    );
+    let enemy_snap = state.reconnect_frames(&room.world, &room.scene_views[5], 1);
+    assert!(
+        !enemy_snap.iter().any(|m| {
+            m.is(Opcode::EntitySpawn)
+                && EntitySpawnBody::read_body(&m.body).is_ok_and(|b| {
+                    b.template == u32::from(CombatChildTemplate::KestrelTrap.as_raw())
+                })
+        }),
+        "enemy reconnect snapshot must not leak hidden stealthed KestrelTrap"
+    );
+
+    // Advance past child expiry (400 ticks = 20s): housekeeping clears snapshots silently with ZERO 0x0446.
+    room.world.tick += 400;
+    let cleanup = collect_tick_frames(&room.world, &mut state, &room.seats, &room.scene_views, &[]);
+    assert!(
+        !cleanup
+            .impact_and_cleanup
+            .iter()
+            .flat_map(|(_, msgs)| msgs.iter())
+            .any(|m| m.is(Opcode::TimeoutBuff)),
+        "child-entity expiry must never emit 0x0446 TimeoutBuff"
+    );
+    let post_expiry_snap = state.reconnect_frames(&room.world, &room.scene_views[1], 0);
+    assert!(
+        !post_expiry_snap.iter().any(|m| m.is(Opcode::EntitySpawn)),
+        "expired child entities must not be replayed on reconnect"
+    );
+}
+
+#[tokio::test]
+async fn sprint6_official_0419_whitelist_emits_grace_silvernail_b_and_shin_c2() {
+    // 1. Grace A cast + Grace empowered AA slam (deduplicated across multiple slowed enemies).
+    let (grace_shared, _, _, _) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Grace.as_raw(),
+        EntityTemplate::Silvernail.as_raw(),
+        EntityTemplate::Shin.as_raw(),
+    );
+    let mut room = grace_shared.lock().unwrap();
+    let grace = room.world.entities[0].id;
+    let silvernail = room.world.entities[1].id;
+    let shin = room.world.entities[5].id;
+    let enemy2 = room.world.entities[6].id;
+    room.world.entities.set_ability_ranks(0, [1, 1, 1]);
+    room.world.entities.set_ability_ranks(1, [1, 1, 1]);
+    room.world.entities.set_ability_ranks(5, [1, 1, 1]);
+    let aim = room.world.entities.position(5);
+    let mut state = AbilityWireState::default();
+
+    let grace_a = collect_tick_frames(
+        &room.world,
+        &mut state,
+        &room.seats,
+        &room.scene_views,
+        &[Event::Combat(CombatEvent::CastReleased {
+            source: grace,
+            slot: AbilitySlot::A,
+            target: CastTarget::Entity(shin),
+        })],
+    );
+    let grace_a_pfx: Vec<u32> = grace_a
+        .cast_and_launch
+        .iter()
+        .flat_map(|(_, msgs)| msgs.iter())
+        .filter_map(|m| m.play_pfx_at_location().map(|p| p.effect_key))
+        .collect();
+    assert_eq!(grace_a_pfx, vec![EFFECT_GRACE_AA_IMPACT]);
+    assert!(halcyon_data::lookup_pfx_by_hash(EFFECT_GRACE_AA_IMPACT).is_some());
+
+    // Grace empowered AA slam slows 2 enemies on the same tick -> exactly 1 deduplicated 0x0419.
+    room.world.tick += 20;
+    let grace_slam = collect_tick_frames(
+        &room.world,
+        &mut state,
+        &room.seats,
+        &room.scene_views,
+        &[
+            Event::Combat(CombatEvent::BuffApplied {
+                buff: ActiveSimBuff {
+                    target: shin,
+                    source: grace,
+                    instance: 801,
+                    kind: SimBuffKind::Slow,
+                    remaining_seconds: 1.2,
+                    stacks: 1,
+                },
+            }),
+            Event::Combat(CombatEvent::BuffApplied {
+                buff: ActiveSimBuff {
+                    target: enemy2,
+                    source: grace,
+                    instance: 802,
+                    kind: SimBuffKind::Slow,
+                    remaining_seconds: 1.2,
+                    stacks: 1,
+                },
+            }),
+        ],
+    );
+    let slam_pfx: Vec<u32> = grace_slam
+        .cast_and_launch
+        .iter()
+        .flat_map(|(_, msgs)| msgs.iter())
+        .filter_map(|m| m.play_pfx_at_location().map(|p| p.effect_key))
+        .collect();
+    assert_eq!(slam_pfx, vec![EFFECT_GRACE_AA_IMPACT]);
+
+    // 2. Silvernail B emits Effect_Silvernail_B_Warning (0xcf2b933a).
+    room.world.tick += 5;
+    let sn_b = collect_tick_frames(
+        &room.world,
+        &mut state,
+        &room.seats,
+        &room.scene_views,
+        &[Event::Combat(CombatEvent::CastReleased {
+            source: silvernail,
+            slot: AbilitySlot::B,
+            target: CastTarget::Point(aim),
+        })],
+    );
+    let sn_b_pfx: Vec<u32> = sn_b
+        .cast_and_launch
+        .iter()
+        .flat_map(|(_, msgs)| msgs.iter())
+        .filter_map(|m| m.play_pfx_at_location().map(|p| p.effect_key))
+        .collect();
+    assert_eq!(sn_b_pfx, vec![EFFECT_SILVERNAIL_B_WARNING]);
+    assert!(halcyon_data::lookup_pfx_by_hash(EFFECT_SILVERNAIL_B_WARNING).is_some());
+
+    // 3. Shin C1 opens recast without 0x0419; Shin C2 recast emits Effect_Shin_C2_Cast_WIP (0xb0a02a4c).
+    room.world.tick += 5;
+    let shin_c1 = collect_tick_frames(
+        &room.world,
+        &mut state,
+        &room.seats,
+        &room.scene_views,
+        &[Event::Combat(CombatEvent::CastReleased {
+            source: shin,
+            slot: AbilitySlot::C,
+            target: CastTarget::Point(aim),
+        })],
+    );
+    assert!(
+        !shin_c1
+            .cast_and_launch
+            .iter()
+            .flat_map(|(_, msgs)| msgs.iter())
+            .any(|m| m.is(Opcode::PlayPfxAtLocation)),
+        "Shin C1 must not emit Shin C2 cast PFX"
+    );
+
+    room.world.tick += 10;
+    let shin_c2 = collect_tick_frames(
+        &room.world,
+        &mut state,
+        &room.seats,
+        &room.scene_views,
+        &[Event::Combat(CombatEvent::CastReleased {
+            source: shin,
+            slot: AbilitySlot::C,
+            target: CastTarget::Point(aim),
+        })],
+    );
+    let shin_c2_pfx: Vec<u32> = shin_c2
+        .cast_and_launch
+        .iter()
+        .flat_map(|(_, msgs)| msgs.iter())
+        .filter_map(|m| m.play_pfx_at_location().map(|p| p.effect_key))
+        .collect();
+    assert_eq!(shin_c2_pfx, vec![EFFECT_SHIN_C2_CAST]);
+    assert!(halcyon_data::lookup_pfx_by_hash(EFFECT_SHIN_C2_CAST).is_some());
+}
+
+#[tokio::test]
+async fn sprint6_churnwalker_chains_apply_775_pull_777_cancel_on_c_and_reconnect_safely() {
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Churnwalker.as_raw(),
+        EntityTemplate::Ringo.as_raw(),
+        EntityTemplate::Baron.as_raw(),
+    );
+    let mut room = shared.lock().unwrap();
+    let cw = room.world.entities[0].id;
+    let victim = room.world.entities[5].id;
+    let cw_wire = u32::from(wire_id(cw));
+    let victim_wire = u32::from(wire_id(victim));
+    room.world.entities.set_ability_ranks(0, [1, 1, 1]);
+    let victim_pos = room.world.entities.position(5);
+    let mut state = AbilityWireState::default();
+
+    let crystal_ability_hit = |amount: f32| {
+        Event::Combat(CombatEvent::Damage {
+            projectile: None,
+            effect: ImpactEffect::Standard,
+            presentation: Some(halcyon_sim::DamagePresentation {
+                origin: halcyon_sim::DamageOrigin::Ability,
+                school: halcyon_sim::DamageSchool::Crystal,
+                critical: false,
+                source_kind: Some(Kind::Hero),
+                basic_projectile_release_tick: None,
+                unclamped_hp_damage: amount,
+                absorbed: 0.0,
+                shield_before: Default::default(),
+                shield_after: Default::default(),
+            }),
+            source: cw,
+            target: victim,
+            amount,
+            hp: 2900.0,
+        })
+    };
+
+    // 1. Churnwalker A hits victim -> emits hero-safe Buff_Churnwalker_ChainTether (775)
+    //    with source == living Churnwalker hero wire ID (`0xc9eb64` safety).
+    let a_frames = collect_tick_frames(
+        &room.world,
+        &mut state,
+        &room.seats,
+        &room.scene_views,
+        &[
+            crystal_ability_hit(80.0),
+            Event::Combat(CombatEvent::CastReleased {
+                source: cw,
+                slot: AbilitySlot::A,
+                target: CastTarget::Point(victim_pos),
+            }),
+        ],
+    );
+    let tether_inst = a_frames
+        .cast_and_launch
+        .iter()
+        .flat_map(|(_, msgs)| msgs.iter())
+        .find_map(|m| match m.fields() {
+            Ok(Fields::BuffApplication(b))
+                if b.prefix.target == victim_wire
+                    && b.prefix.source == cw_wire
+                    && b.prefix.definition == BuffDefinition::ChurnwalkerChainTether.as_raw() =>
+            {
+                Some(b.prefix.instance)
+            }
+            _ => None,
+        })
+        .expect("Churnwalker A hit must apply BuffDefinition::ChurnwalkerChainTether (775)");
+
+    // 2. Subsequent tether DoT tick (without A/B/C cast) does NOT emit duplicate 775.
+    room.world.tick += 10;
+    let dot_frames = collect_tick_frames(
+        &room.world,
+        &mut state,
+        &room.seats,
+        &room.scene_views,
+        &[crystal_ability_hit(15.0)],
+    );
+    assert!(dot_frames.cast_and_launch.is_empty());
+
+    // 3. Reconnect while chained replays 775 with living Churnwalker source & decayed duration.
+    room.world.tick += 30;
+    let recon = state.reconnect_frames(&room.world, &room.scene_views[0], 0);
+    assert!(recon.iter().any(|m| matches!(
+        m.fields(),
+        Ok(Fields::BuffApplication(b))
+            if b.prefix.target == victim_wire
+                && b.prefix.source == cw_wire
+                && b.prefix.instance == tether_inst
+                && b.prefix.definition == BuffDefinition::ChurnwalkerChainTether.as_raw()
+                && (b.prefix.duration() - 6.0).abs() < 0.25
+    )));
+
+    // 4. Churnwalker B on chained target emits Buff_Churnwalker_ChainTetherPull (777).
+    room.world.tick += 5;
+    let b_frames = collect_tick_frames(
+        &room.world,
+        &mut state,
+        &room.seats,
+        &room.scene_views,
+        &[
+            Event::Combat(CombatEvent::CastReleased {
+                source: cw,
+                slot: AbilitySlot::B,
+                target: CastTarget::SelfCast,
+            }),
+            crystal_ability_hit(120.0),
+        ],
+    );
+    assert!(
+        b_frames
+            .cast_and_launch
+            .iter()
+            .flat_map(|(_, msgs)| msgs.iter())
+            .any(|m| matches!(
+                m.fields(),
+                Ok(Fields::BuffApplication(b))
+                    if b.prefix.target == victim_wire
+                        && b.prefix.source == cw_wire
+                        && b.prefix.definition == BuffDefinition::ChurnwalkerChainTetherPull.as_raw()
+            )),
+        "Churnwalker B on chained target must emit BuffDefinition::ChurnwalkerChainTetherPull (777)"
+    );
+
+    // 5. Churnwalker C cancels active chain cleanly via 0x0445 CancelBuff while Churnwalker is alive.
+    room.world.tick += 5;
+    let c_frames = collect_tick_frames(
+        &room.world,
+        &mut state,
+        &room.seats,
+        &room.scene_views,
+        &[
+            Event::Combat(CombatEvent::CastReleased {
+                source: cw,
+                slot: AbilitySlot::C,
+                target: CastTarget::Point(victim_pos),
+            }),
+            crystal_ability_hit(300.0),
+        ],
+    );
+    assert!(
+        c_frames
+            .cast_and_launch
+            .iter()
+            .flat_map(|(_, msgs)| msgs.iter())
+            .any(|m| m.is(Opcode::CancelBuff)
+                && matches!(m.fields(), Ok(Fields::BuffAction { key, .. }) if key == tether_inst)),
+        "Churnwalker C must cleanly cancel active 775 tether via 0x0445 CancelBuff"
+    );
+    assert!(
+        !state
+            .reconnect_frames(&room.world, &room.scene_views[0], 0)
+            .iter()
+            .any(|m| matches!(
+                m.fields(),
+                Ok(Fields::BuffApplication(b))
+                    if b.prefix.definition == BuffDefinition::ChurnwalkerChainTether.as_raw()
+            )),
+        "cancelled Churnwalker chain must no longer appear in reconnect snapshot"
+    );
+}

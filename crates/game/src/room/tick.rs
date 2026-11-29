@@ -904,7 +904,7 @@ mod surrender_tail_tests {
             );
             clients.push(rx);
         }
-        room.world.tick = 16 * TICK_HZ;
+        room.world.tick = 180 * TICK_HZ;
         room.world
             .entities
             .set_position(0, Position { x: -1., y: 0. });

@@ -38,11 +38,13 @@ pub(crate) fn control_opening(room: &mut Room, seat: usize) -> Batch {
     let declared = append_opening(room, Some(team), false, &mut out);
     let owner = room.world.entities.view(seat);
     if owner.hp() <= 0.0
+        && !declared.contains(&owner.id)
         && let Some(slot) = hero_slot(&owner)
     {
         out.push(hero_spawn(room, owner, slot, false));
         messages::append_hero_snapshot(&mut out, &room.world, owner);
         super::tick_sync::append_blitz_score_snapshot(&mut out, owner);
+        messages::append_dead_hero_reconnect_state(&mut out, &room.world, owner.id);
     }
     sync_opening_visibility(room, team, Some(&declared), &mut out);
     out.push(Message::known(Opcode::SceneLoadedDismiss, [0]));
@@ -76,12 +78,14 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Opti
         if !initial && room.known_queue == Some(KnownQueue::BlitzBotsSolo) {
             let owner = room.world.entities.view(seat);
             if owner.hp() <= 0.0
+                && !declared.contains(&owner.id)
                 && let Some(slot) = hero_slot(&owner)
             {
                 // A fresh scene needs its owned actor even during the respawn countdown.
                 out.push(hero_spawn(room, owner, slot, true));
                 messages::append_hero_snapshot(&mut out, &room.world, owner);
                 super::tick_sync::append_blitz_score_snapshot(&mut out, owner);
+                messages::append_dead_hero_reconnect_state(&mut out, &room.world, owner.id);
             }
         }
         sync_opening_visibility(room, team, Some(&declared), &mut out);
@@ -90,16 +94,13 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Opti
         out.extend(aral::spawn::scenery());
         for i in 0..room.world.entities.len() {
             let e = room.world.entities.view(i);
-            if e.hp() <= 0.0 {
+            let is_roster_hero = e.kind == Kind::Hero;
+            let is_structure = matches!(e.kind, Kind::Crystal | Kind::Tower);
+            if e.hp() <= 0.0 && !is_roster_hero && !is_structure {
                 continue;
             }
-            let visible = room.world.visible(team, &e);
-            let show = if initial {
-                matches!(e.kind, Kind::Hero | Kind::Crystal | Kind::Tower) || visible
-            } else {
-                visible
-            };
-            if !show {
+            let visible = e.hp() > 0.0 && room.world.visible(team, &e);
+            if !(is_roster_hero || is_structure || visible) {
                 continue;
             }
             let mut declared = false;
@@ -116,12 +117,23 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Opti
                     native_cooldown::opening(&mut out, &e, halcyon_protocol::ce::NativeMode::Aral);
                 }
                 messages::append_hero_snapshot(&mut out, &room.world, e);
-                crate::abilities::hero_wire::rona_whirlwind_opening_from_state(
-                    &room.world,
-                    &room.ability_wire,
-                    e.id,
-                    &mut out,
-                );
+                if e.hp() <= 0.0 {
+                    messages::append_dead_hero_reconnect_state(&mut out, &room.world, e.id);
+                } else {
+                    if !initial && visible {
+                        crate::replication::mirror::append_active_sim_buffs_snapshot(
+                            &room.world,
+                            e.id,
+                            &mut out,
+                        );
+                    }
+                    crate::abilities::hero_wire::rona_whirlwind_opening_from_state(
+                        &room.world,
+                        &room.ability_wire,
+                        e.id,
+                        &mut out,
+                    );
+                }
             } else if let Some(slot) = room.solo_slots.alloc_dynamic(e.id)
                 && let Some(msg) = entity_spawn(&room.world, slot, e, false)
             {
@@ -307,9 +319,17 @@ pub(crate) fn entity_spawn(
     entity: ActorView<'_>,
     born: bool,
 ) -> Option<Message> {
-    let template = EntityTemplate::from_raw(entity.type_id)?;
-    let skin = non_hero_skin(template)?;
-    let lane = standard_blitz_lane_index(world, entity);
+    let skin = crate::modes::scene::spawn_common::extra_non_hero_skin(entity.type_id)
+        .or_else(|| EntityTemplate::from_raw(entity.type_id).and_then(non_hero_skin))
+        .or_else(|| {
+            (entity.owner.is_some() && entity.kind == Kind::Minion)
+                .then_some(EntitySpawnBody::MINION_SKIN)
+        })?;
+    let lane = if entity.owner.is_some() {
+        None
+    } else {
+        standard_blitz_lane_index(world, entity)
+    };
     if let Some(team) = lane
         && born
         && entity.hp() == entity.max_hp()
@@ -341,7 +361,15 @@ fn hero_spawn(room: &Room, entity: ActorView<'_>, slot: u8, solo: bool) -> Messa
         messages::hero_spawn_body(Some(&room.world), entity, &room.picks, room.data.as_deref());
     if solo {
         body.apply_solo_profile(entity.bot, entity.team, room.world.tick);
-    } else if initial_standard_blitz(room) {
+        if room.world.tick > 0 {
+            // Mid-match reconnect declares all roster heroes for full scoreboard KDA/items/timers,
+            // while keeping enemy heroes hidden in fog until Enter-AoI visibility turns them on.
+            body.visibility_required = EntitySpawnBody::VISIBILITY_ALL_REQUIRED;
+            body.visibility_mask = [0; 8];
+            body.visibility_mask[usize::from(entity.team) + 1] =
+                EntitySpawnBody::VISIBILITY_ACTIVE_MASK;
+        }
+    } else if initial_standard_blitz(room) || room.world.tick > 0 {
         body.visibility_required = EntitySpawnBody::VISIBILITY_ALL_REQUIRED;
         body.visibility_mask[usize::from(entity.team) + 1] =
             EntitySpawnBody::VISIBILITY_ACTIVE_MASK;
@@ -375,12 +403,6 @@ pub(crate) fn solo_settlement_roster(room: &Room, seat: usize) -> Batch {
             continue;
         };
         out.push(hero_spawn(room, hero, slot, true));
-        let actor = u32::from(messages::wire_id(hero.id));
-        out.extend(
-            hero.inventory
-                .iter()
-                .map(|held| messages::item_grant(actor, held.kind.template(), held.instance)),
-        );
     }
     out
 }
@@ -405,12 +427,14 @@ fn append_opening_with_slot(
         .or_else(|| solo.then_some(room.world.entities[0].team))
         .map_or(0, |t| t + 1);
     room.camp_markers.append_opening(batch, &room.world, viewer);
+    let reconnect = room.world.tick > 0;
     for e in room.world.entities.iter_views() {
-        // CE declares the full hero roster at the starting fountains. The declaration's
-        // team masks keep enemy heroes hidden until a subsequent visibility update.
-        let roster_hero = e.kind == Kind::Hero && initial_standard_blitz(room);
-        let public_structure = standard_blitz && matches!(e.kind, Kind::Tower | Kind::Crystal);
-        if e.hp() <= 0.0
+        // CE declares the full hero roster at opening and mid-match reconnect so scoreboard
+        // KDA, items, level, and respawn timers are complete; team masks keep fogged enemies hidden.
+        let roster_hero = e.kind == Kind::Hero && (initial_standard_blitz(room) || reconnect);
+        let public_structure =
+            matches!(e.kind, Kind::Tower | Kind::Crystal) && (standard_blitz || reconnect);
+        if (e.hp() <= 0.0 && !roster_hero && !public_structure)
             || (!roster_hero
                 && !public_structure
                 && team.is_some_and(|side| !room.world.visible(side, &e)))
@@ -419,10 +443,11 @@ fn append_opening_with_slot(
         }
         if let Some(structure) = structure_spawn(&room.world, e) {
             batch.push(structure);
-            if let Some(slot) = room
-                .world
-                .halcyon_fold_structure_slot(e.id)
-                .or_else(|| room.world.blitz_structure_slot(e.id))
+            if e.hp() > 0.0
+                && let Some(slot) = room
+                    .world
+                    .halcyon_fold_structure_slot(e.id)
+                    .or_else(|| room.world.blitz_structure_slot(e.id))
                 && let Some(opening) = crate::replication::structure_effects::Opening::fold_blitz(
                     slot,
                     room.world.turret_guard_active(&e),
@@ -449,19 +474,33 @@ fn append_opening_with_slot(
                         halcyon_protocol::ce::NativeMode::SoloBots,
                     );
                 }
-                if blitz {
-                    scene::spawn_stage::opening_blitz_mode_buffs(&room.world, e.id, batch);
-                }
-                scene::spawn_stage::opening(&room.world, e.id, batch);
                 declared.insert(e.id);
                 messages::append_hero_snapshot(batch, &room.world, e);
                 super::tick_sync::append_blitz_score_snapshot(batch, e);
-                crate::abilities::hero_wire::rona_whirlwind_opening_from_state(
-                    &room.world,
-                    &room.ability_wire,
-                    e.id,
-                    batch,
-                );
+                if e.hp() <= 0.0 {
+                    messages::append_dead_hero_reconnect_state(batch, &room.world, e.id);
+                } else {
+                    if blitz {
+                        scene::spawn_stage::opening_blitz_mode_buffs(&room.world, e.id, batch);
+                    }
+                    scene::spawn_stage::opening(&room.world, e.id, batch);
+                    let visible_to_viewer = team.is_none_or(|side| room.world.visible(side, &e));
+                    if visible_to_viewer {
+                        if reconnect {
+                            crate::replication::mirror::append_active_sim_buffs_snapshot(
+                                &room.world,
+                                e.id,
+                                batch,
+                            );
+                        }
+                        crate::abilities::hero_wire::rona_whirlwind_opening_from_state(
+                            &room.world,
+                            &room.ability_wire,
+                            e.id,
+                            batch,
+                        );
+                    }
+                }
             }
             continue;
         }
@@ -469,6 +508,13 @@ fn append_opening_with_slot(
             && let Some(msg) = entity_spawn(&room.world, slot, e, false)
         {
             batch.push(msg);
+            if reconnect {
+                crate::replication::mirror::append_active_sim_buffs_snapshot(
+                    &room.world,
+                    e.id,
+                    batch,
+                );
+            }
             declared.insert(e.id);
         }
     }
@@ -690,5 +736,51 @@ mod tests {
             assert_eq!(store.hp, 450.0);
             assert_eq!(store.word84, 1.0);
         }
+    }
+
+    #[test]
+    fn sprint6_summon_spawn_uses_verified_default_skin_owner_and_face_dir_is_16_bytes() {
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(5, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.use_blitz().unwrap();
+        let owner_id = world.entities[0].id;
+        for (raw_tpl, expected_skin) in [
+            (
+                247u16,
+                halcyon_data::CombatChildTemplate::PetalMinion.default_skin_hash(),
+            ),
+            (
+                284u16,
+                halcyon_data::CombatChildTemplate::FortressMinion.default_skin_hash(),
+            ),
+            (
+                923u16,
+                halcyon_data::CombatChildTemplate::IshtarMinion.default_skin_hash(),
+            ),
+        ] {
+            let mut entity = world.entities[0].clone();
+            entity.id = 400 + u32::from(raw_tpl);
+            entity.kind = Kind::Minion;
+            entity.type_id = raw_tpl;
+            entity.owner = Some(owner_id);
+            let idx = world.entities.len();
+            world.entities.push(entity);
+            let msg = entity_spawn(&world, 60, world.entities.view(idx), false)
+                .expect("summon 0x03F2 spawn");
+            let body = EntitySpawnBody::read_body(&msg.body).unwrap();
+            assert_eq!(body.skin, expected_skin);
+            assert_ne!(body.skin, EntitySpawnBody::EMPTY_SKIN);
+            assert_eq!(
+                body.owner_actor(),
+                Some(u32::from(messages::wire_id(owner_id)))
+            );
+            assert_eq!(body.lane_index, EntitySpawnBody::NO_LANE_INDEX);
+        }
+        let face = point_move::face_dir(owner_id, 3.0, 4.0).expect("0x0401 FaceDir");
+        assert_eq!(face.opcode, crate::wire_opcode::FaceDir);
+        assert_eq!(face.body.len(), 16);
+        assert!(crate::transport::recording::is_recordable_message(face));
     }
 }

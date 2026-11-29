@@ -87,6 +87,19 @@ impl WaveSlots {
                 None,
                 Some(entity.team),
             )
+        } else if let Some(skin) =
+            crate::modes::scene::spawn_common::summon_skin_for_template(entity.type_id)
+                .or_else(|| entity.owner.map(|_| EntitySpawnBody::MINION_SKIN))
+        {
+            crate::modes::scene::spawn_common::dynamic_entity_spawn(
+                slot,
+                entity,
+                skin,
+                FIRST_WAVE_SLOT as u8,
+                200,
+                None,
+                None,
+            )
         } else {
             let mut body = messages::hero_spawn_body(Some(world), entity, picks, data);
             body.slot = slot;

@@ -494,15 +494,23 @@ async fn bot_inventory_is_stable_across_visibility_and_reconnect() {
     let id = r.world.entities[i].id;
     let actor = u32::from(wire_id(id));
     let grants = |messages: &[Message]| {
-        messages
-            .iter()
-            .filter_map(|m| match m.fields().unwrap() {
-                Fields::ItemGrant {
-                    actor: a, instance, ..
-                } if a == actor => Some(instance),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
+        let mut out = Vec::new();
+        for m in messages {
+            if let Ok(Fields::ItemGrant {
+                actor: a, instance, ..
+            }) = m.fields()
+                && a == actor
+            {
+                out.push(instance);
+            } else if m.is(crate::Opcode::HeroSpawn)
+                && let Ok(spawn) = halcyon_protocol::HeroSpawnBody::read_unpadded_or_padded(&m.body)
+                && spawn.actor == actor
+            {
+                let count = (spawn.item_count as usize).min(spawn.item_handles.len());
+                out.extend_from_slice(&spawn.item_handles[..count]);
+            }
+        }
+        out
     };
     r.world.entities.set_gold(i, 2000);
     let first = r.world.purchase(id, BasicItem::WeaponBlade).unwrap();
@@ -543,7 +551,18 @@ async fn bot_inventory_is_stable_across_visibility_and_reconnect() {
         [-300., 25.]
     );
     assert!(enemy.try_recv().is_err());
-    assert!(grants(&r.spawn_view(Some(1))).is_empty());
+    // Mid-match reconnect declares fogged enemy heroes for scoreboard/inventory completeness
+    // while keeping them masked hidden from the opposing team (no ModifyVisibility(true)).
+    let enemy_view = r.spawn_view(Some(1));
+    assert!(
+        !enemy_view.iter().any(|m| {
+            matches!(
+                m.fields(),
+                Ok(Fields::ActorVisibility { actor: a, state, .. }) if a == actor && state != 0
+            )
+        }),
+        "fogged enemy hero must remain hidden from team 1 on reconnect"
+    );
     assert_eq!(grants(&r.spawn_view(None)), expected);
     let generation = r.seats[0].peers[1].as_ref().unwrap().generation;
     r.detach(0, 1, generation);

@@ -1263,6 +1263,31 @@ impl Room {
                         }
                     }
                 }
+                Event::Combat(CombatEvent::DynamicStatDelta {
+                    actor, stat, delta, ..
+                }) => {
+                    if newly_declared.contains(actor)
+                        || !delta.is_finite()
+                        || delta.abs() <= 1e-4
+                        || matches!(
+                            stat,
+                            halcyon_sim::NativeItemStat::MoveSpeedFlat
+                                | halcyon_sim::NativeItemStat::MoveSpeedAmplifier
+                        )
+                    {
+                        continue;
+                    }
+                    let wire_actor = u32::from(messages::wire_id(*actor));
+                    if wire_actor == u32::from(u16::MAX) {
+                        continue;
+                    }
+                    let msg = messages::modifier(wire_actor, *stat, *delta);
+                    for &seat in &team_seats {
+                        if self.scene_views[seat].knows(*actor) {
+                            seat_frames[seat].phase1_declare_aoi.push(msg.clone());
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -1407,6 +1432,37 @@ impl Room {
                         }
                     }
                 }
+                Event::Combat(CombatEvent::Cast { source, target, .. }) if !legacy_aral => {
+                    if current.contains(&source)
+                        && let Some(src_idx) = self.world.entities.gameplay_index(source)
+                        && self.world.entities[src_idx].kind == Kind::Hero
+                        && self.world.entities.movement_step(src_idx, tick).is_none()
+                    {
+                        let src_pos = self.world.entities.position(src_idx);
+                        let aim_pos = match target {
+                            halcyon_sim::CastTarget::Point(pt) => Some(pt),
+                            halcyon_sim::CastTarget::Entity(tid) => self
+                                .world
+                                .entities
+                                .gameplay_index(tid)
+                                .map(|idx| self.world.entities.position(idx)),
+                            halcyon_sim::CastTarget::SelfCast => None,
+                        };
+                        if let Some(aim) = aim_pos
+                            && let Some(face_msg) = slots::point_move::face_dir(
+                                source,
+                                aim.x - src_pos.x,
+                                aim.y - src_pos.y,
+                            )
+                        {
+                            for &seat in &team_seats {
+                                if self.scene_views[seat].knows(source) {
+                                    seat_frames[seat].phase2_movement.push(face_msg.clone());
+                                }
+                            }
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -1420,7 +1476,7 @@ impl Room {
                 && seat_state.world_actor_written
                 && seat_state.preamble.confirmed()
                 && seat_state.peers[1].is_none();
-            let predicting_actor = Some(viewer.id);
+            let predicting_actor = (!viewer.bot).then_some(viewer.id);
             #[cfg(feature = "qa-ai-owner")]
             let predicting_actor =
                 predicting_actor.filter(|_| !crate::room::qa_ai_owner::owns_match(self.id));
@@ -1565,7 +1621,9 @@ impl Room {
                 Event::Item(ItemEvent::Purchase(_))
                     | Event::Progression(ProgressionEvent::TravelSpeedChanged { .. })
                     | Event::Lifecycle(LifecycleEvent::Move { .. })
-                    | Event::Combat(CombatEvent::ForcedMove { .. })
+                    | Event::Combat(
+                        CombatEvent::ForcedMove { .. } | CombatEvent::DynamicStatDelta { .. }
+                    )
             ) {
                 continue;
             }

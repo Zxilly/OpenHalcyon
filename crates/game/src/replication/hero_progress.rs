@@ -48,6 +48,23 @@ pub(crate) fn set_spawn(world: &World, body: &mut HeroSpawnBody, actor: ActorVie
         body.armor_pierce_bonus = layers.armor_pierce;
         body.shield_pierce_bonus = layers.shield_pierce;
 
+        let wire_items = world.hero_item_wire_slots(index);
+        let item_count = wire_items.len().min(body.item_ids.len());
+        body.item_count = item_count as u32;
+        body.item_ids = [0; 10];
+        body.item_handles = [0; 10];
+        body.item_stacks = [0; 10];
+        body.item_cooldowns = [0.0; 10];
+        body.item_charges = [0; 10];
+        for (slot_idx, slot) in wire_items.into_iter().take(item_count).enumerate() {
+            body.item_ids[slot_idx] = slot.item_id;
+            body.item_handles[slot_idx] = slot.handle;
+            // CE ActionSpawnHero (0xc03b80) requires item_stacks >= 1 for equipped items (#253).
+            body.item_stacks[slot_idx] = 1;
+            body.item_cooldowns[slot_idx] = slot.cooldown_remaining.max(0.0);
+            body.item_charges[slot_idx] = u32::from(slot.charges);
+        }
+
         let snap = world.actor_move_speed_snapshot(index);
         if snap.effective > 0.0 {
             let base = if body.move_speed > 0.0 {

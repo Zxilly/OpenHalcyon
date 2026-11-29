@@ -523,15 +523,18 @@ pub(crate) fn append_inventory(out: &mut Vec<Message>, world: &World, entity: Ac
         ActorShieldState::default(),
         entity.shield_state(),
     );
-    if let Some(slots) = &entity.aral_inventory {
+    let hero_layers_baked =
+        entity.kind == Kind::Hero && world.entities.gameplay_index(entity.id).is_some();
+    // CE ActionSpawnHero (`0xc03b80`) already equips every item embedded in `0x03F3`
+    // (`item_count`, `item_ids`, `item_handles`, `item_stacks`, `item_cooldowns`, `item_charges`).
+    // Never follow `0x03F3` with duplicate `0x043D ItemGrant` frames for those items (#253).
+    if !hero_layers_baked && let Some(slots) = &entity.aral_inventory {
         for held in slots.slots().iter().flatten() {
             out.push(item_grant(actor, held.template, held.instance));
         }
     }
-    let hero_layers_baked =
-        entity.kind == Kind::Hero && world.entities.gameplay_index(entity.id).is_some();
     for held in &entity.inventory {
-        if entity.aral_inventory.is_none() {
+        if !hero_layers_baked && entity.aral_inventory.is_none() {
             out.push(item_grant(actor, held.kind.template(), held.instance));
         }
         // Equipment/kit bonuses backed by `HeroStatLayers` and `actor_move_speed_snapshot`
@@ -941,6 +944,22 @@ pub(crate) fn append_respawn_timer(out: &mut Vec<Message>, world: &World, actor:
             seconds,
         ));
     }
+}
+
+/// Emits `0x0431 ActorDead` + remaining `0x0433 ActorRespawnTimer` after declaring a dead hero
+/// during mid-match reconnect so the client scoreboard and respawn countdown match live state.
+pub(crate) fn append_dead_hero_reconnect_state(out: &mut Vec<Message>, world: &World, actor: u32) {
+    let wire = wire_id(actor);
+    if wire == u16::MAX {
+        return;
+    }
+    out.push(
+        halcyon_protocol::ActorDeadBody {
+            actor: u32::from(wire),
+        }
+        .encode_padded(),
+    );
+    append_respawn_timer(out, world, actor);
 }
 
 fn hero_counter(id: u32, stat: u8) -> Message {

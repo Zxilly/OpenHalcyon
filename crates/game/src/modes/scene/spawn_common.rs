@@ -122,14 +122,18 @@ pub(crate) fn three_lane_structure_spawn(
     );
     body.position = [entity.position().x, height, entity.position().y];
     body.forward = forward;
-    body.hp = entity.hp();
+    body.hp = entity.hp().max(0.0);
     body.max_hp = entity.max_hp();
     if entity.kind == Kind::Tower {
         body.set_attack_speed(1.0);
     }
     body.set_stat_level(stat_level);
     body.set_owner_actor(None);
-    body.set_life_state(EntityLifeState::Alive);
+    body.set_life_state(if entity.hp() > 0.0 {
+        EntityLifeState::Alive
+    } else {
+        EntityLifeState::Dead
+    });
     body.set_team_visibility(1, EntitySpawnBody::VISIBILITY_ACTIVE_MASK);
     Some(body.encode())
 }
@@ -248,6 +252,26 @@ pub(crate) fn three_lane_scenery(
         .collect()
 }
 
+const HF_MINION_CAPTAIN_TEMPLATE: u16 = 368;
+
+/// Returns the verified `lookup2(0x12345678)` `<Hero>_DefaultSkin` hash for independent summon
+/// templates via `halcyon_data::CombatChildTemplate` (`#255`), never returning `EMPTY_SKIN`.
+pub(crate) fn summon_skin_for_template(type_id: u16) -> Option<u32> {
+    halcyon_data::CombatChildTemplate::from_raw(type_id).map(|t| t.default_skin_hash())
+}
+
+/// Returns the verified skin hash for non-hero templates outside `EntityTemplate`
+/// (independent summons and 3v3 `HF_Minion_Captain`).
+pub(crate) fn extra_non_hero_skin(type_id: u16) -> Option<u32> {
+    if let Some(skin) = summon_skin_for_template(type_id) {
+        return Some(skin);
+    }
+    match type_id {
+        HF_MINION_CAPTAIN_TEMPLATE => Some(EntitySpawnBody::MINION_SKIN),
+        _ => None,
+    }
+}
+
 /// Builds a compact `0x03F2` spawn frame for dynamic lane minions, jungle camps, or neutrals.
 pub(crate) fn dynamic_entity_spawn(
     slot: u8,
@@ -282,11 +306,16 @@ pub(crate) fn dynamic_entity_spawn(
             [sin, 0.0, cos]
         },
     );
+    let effective_skin = if entity.owner.is_some() && skin == EntitySpawnBody::EMPTY_SKIN {
+        summon_skin_for_template(entity.type_id).unwrap_or(EntitySpawnBody::MINION_SKIN)
+    } else {
+        skin
+    };
     let stats = entity.replicated_stats();
     let team_index = if entity.team < 2 { entity.team + 1 } else { 0 };
     let mut body = EntitySpawnBody::new(
         u32::from(entity.type_id),
-        skin,
+        effective_skin,
         u32::from(wire_id(entity.id)),
         slot,
         team_index,
@@ -303,14 +332,14 @@ pub(crate) fn dynamic_entity_spawn(
     body.set_attack_speed(stats.attack_speed);
     body.set_stat_level(f32::from(entity.level()));
     body.level = entity.level();
-    body.set_owner_actor(None);
+    body.set_owner_actor(entity.owner.map(|id| u32::from(wire_id(id))));
     body.set_life_state(if hp > 0.0 {
         EntityLifeState::Alive
     } else {
         EntityLifeState::Dead
     });
     body.lane_index = lane.unwrap_or_else(|| {
-        if entity.team < 2 && entity.kind == Kind::Minion {
+        if entity.team < 2 && entity.kind == Kind::Minion && entity.owner.is_none() {
             1 + 3 * entity.team
         } else {
             EntitySpawnBody::NO_LANE_INDEX

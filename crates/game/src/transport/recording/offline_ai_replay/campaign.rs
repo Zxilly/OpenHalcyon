@@ -302,8 +302,10 @@ async fn run(root: &Path, roster: [&'static str; 6], seed: u64) -> MatchEvidence
             while let Ok(delivery) = rx.try_recv() {
                 messages.extend(delivery.into_records());
             }
-            replay_health.append(&room, 0, &mut messages, snapshot.is_some());
-            locomotion.append(&room, 0, &mut messages, snapshot.is_some());
+            if snapshot.is_some() {
+                replay_health.append(&room, 0, &mut messages, true);
+                locomotion.append(&room, 0, &mut messages, true);
+            }
             if tick.is_multiple_of(HEALTH_WITNESS_INTERVAL) {
                 health_timeline.push(health_witness(&room));
             }

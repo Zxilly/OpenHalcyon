@@ -131,6 +131,13 @@ pub(super) fn recordable(m: &Message) -> bool {
         }
         Opcode::MoveAndFace => MoveAndFaceBody::read_with_padding(&m.body)
             .is_ok_and(|(b, p)| b.values.into_iter().all(f32::is_finite) && zero(p)),
+        Opcode::FaceDir => {
+            matches!(m.body.len(), 16 | 18)
+                && m.body[4..16]
+                    .chunks_exact(4)
+                    .all(|w| f32::from_be_bytes(w.try_into().unwrap()).is_finite())
+                && zero(&m.body[16..])
+        }
         Opcode::StopActor => StopActorBody::read_with_padding(&m.body)
             .is_ok_and(|(b, p)| b.flag <= 1 && b.values.into_iter().all(f32::is_finite) && zero(p)),
         Opcode::AutoActorBounce => ActorBounceBody::read_with_padding(&m.body)

@@ -16,6 +16,10 @@ impl Presence {
     pub(crate) fn is_deserter(&self) -> bool {
         self.ever_deserted || matches!(self.absence, Absence::Deserter)
     }
+
+    pub(crate) fn is_absent(&self) -> bool {
+        !matches!(self.absence, Absence::Present)
+    }
 }
 
 #[derive(Clone, Copy, Default)]

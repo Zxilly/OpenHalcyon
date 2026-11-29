@@ -45,6 +45,10 @@ const BARON_A_PROJ_DEF: u16 = 13;
 const GLAIVE_A_PROJ_DEF: u16 = 21;
 const KESTREL_A_PROJ_DEF: u16 = 52;
 const PHINN_C_PROJ_DEF: u16 = 85;
+/// Official `0x0419 PlayPfxAtLocation` server-whitelist hashes (`#76`/`#244`/`#251`/`#253`).
+const EFFECT_GRACE_AA_IMPACT: u32 = 0x8a57_5b41;
+const EFFECT_SILVERNAIL_B_WARNING: u32 = 0xcf2b_933a;
+const EFFECT_SHIN_C2_CAST: u32 = 0xb0a0_2a4c;
 
 const fn sim_slot_idx(slot: AbilitySlot) -> usize {
     match slot {
@@ -177,12 +181,43 @@ struct ActiveUntrackedProjectile {
     returning: bool,
 }
 
+#[derive(Clone, Copy, Debug)]
+enum ActiveZoneShape {
+    Circle {
+        caster_wire: u32,
+        pos: Position,
+        radius: f32,
+        heading_rad: f32,
+    },
+    Rect {
+        caster_wire: u32,
+        p0: Position,
+        p1: Position,
+    },
+}
+
 #[derive(Clone, Debug)]
 struct ActiveZone {
     id: u32,
     caster_id: u32,
     end_tick: u64,
     is_channel: bool,
+    shape: ActiveZoneShape,
+}
+
+#[derive(Clone, Debug)]
+struct ActiveReconnectChild {
+    template: CombatChildTemplate,
+    actor_id: u32,
+    owner_id: u32,
+    owner_wire: u32,
+    slot: u8,
+    team: u8,
+    pos: Position,
+    dir: (f32, f32),
+    primary_buff: Option<(u16, u32)>,
+    secondary_buff: Option<(u16, u32)>,
+    expires_tick: u64,
 }
 
 /// Returns `true` for vision/reveal buffs whose simulation timers refresh continuously while
@@ -222,6 +257,7 @@ const fn empowered_aa_override(def: BuffDefinition) -> Option<([u32; 3], u32)> {
 #[derive(Clone, Debug)]
 struct ActiveSimBuffWire {
     target_wire: u32,
+    source_wire: u32,
     wire_instance: u32,
     definition: BuffDefinition,
     last_sent_remaining: f32,
@@ -271,6 +307,7 @@ struct ActiveRecast {
     caster_wire: u32,
     slot: AbilitySlot,
     primary_selector: u8,
+    override_selector: u8,
     ability_id: &'static str,
     cd_seconds: f32,
     cd_on_recast: bool,
@@ -282,6 +319,14 @@ struct RonaWhirlwindWire {
     fortification: u32,
     stacks: u32,
     channeling: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ActiveChurnwalkerChain {
+    target_wire: u32,
+    source_wire: u32,
+    instance: u32,
+    expires_tick: u64,
 }
 
 /// Room-wide authoritative ability wire state (decoupled from `seats[0]`).
@@ -299,8 +344,10 @@ pub(crate) struct AbilityWireState {
     baron_tube_alt: BTreeMap<u32, bool>,
     cast_started: BTreeMap<(u32, DataAbilitySlot), u64>,
     channel_debuff_until: BTreeMap<(u32, u32), u64>,
+    churnwalker_chains: BTreeMap<(u32, u32), ActiveChurnwalkerChain>,
     active_projectiles: HashMap<ProjectileId, ActiveWireProjectile>,
     untracked_projectiles: Vec<ActiveUntrackedProjectile>,
+    active_children: Vec<ActiveReconnectChild>,
     zones: Vec<ActiveZone>,
     sim_buffs: BTreeMap<(u32, u32), ActiveSimBuffWire>,
     aa_overrides: BTreeMap<(u32, u32), EmpoweredAaOverride>,
@@ -327,8 +374,10 @@ impl Default for AbilityWireState {
             baron_tube_alt: BTreeMap::new(),
             cast_started: BTreeMap::new(),
             channel_debuff_until: BTreeMap::new(),
+            churnwalker_chains: BTreeMap::new(),
             active_projectiles: HashMap::new(),
             untracked_projectiles: Vec::new(),
+            active_children: Vec::new(),
             zones: Vec::new(),
             sim_buffs: BTreeMap::new(),
             aa_overrides: BTreeMap::new(),
@@ -342,6 +391,206 @@ impl Default for AbilityWireState {
 }
 
 impl AbilityWireState {
+    /// Reconstructs active combat child entities (`0x03F2`), ring-arena zones (`0x0421`/`0x0422`),
+    /// authoritative buffs (`0x043E`/`0x0443`), and ability overrides (`0x041A`) for a reconnecting
+    /// client view, respecting team vision and never emitting `EMPTY_SKIN` or hidden enemy traps.
+    pub(crate) fn reconnect_frames(
+        &self,
+        world: &World,
+        view: &View,
+        viewer_team: u8,
+    ) -> Vec<Message> {
+        let tick = world.tick;
+        let mut out = Vec::new();
+        let actor_visible = |actor_id: u32| -> bool {
+            if view.slot(actor_id).is_none() {
+                return false;
+            }
+            world
+                .entities
+                .iter()
+                .position(|e| e.id == actor_id)
+                .is_some_and(|idx| {
+                    world.entities[idx].team == viewer_team || world.visible_index(viewer_team, idx)
+                })
+        };
+
+        // 1. Active combat child entities (`0x03F2` with verified default skin + remaining buffs).
+        for c in &self.active_children {
+            if c.expires_tick <= tick || view.slot(c.owner_id).is_none() {
+                continue;
+            }
+            let can_see = c.team == viewer_team
+                || actor_visible(c.owner_id)
+                || (!is_stealthed_trap_template(c.template)
+                    && point_visible_to_team(world, viewer_team, c.pos));
+            if !can_see {
+                continue;
+            }
+            out.push(packets::spawn_child_entity(
+                c.template,
+                c.actor_id,
+                c.owner_wire,
+                c.slot,
+                c.team,
+                c.pos,
+                c.dir,
+            ));
+            let rem = ((c.expires_tick - tick) as f32 / TICK_HZ as f32).max(0.05);
+            for (buff_def, inst) in [c.primary_buff, c.secondary_buff].into_iter().flatten() {
+                if let Some(m) =
+                    packets::apply_buff_raw(c.actor_id, c.owner_wire, inst, buff_def, rem)
+                {
+                    out.push(m);
+                }
+            }
+        }
+
+        // 2. Active ring-arena zones (`0x0421` / `0x0422`).
+        for z in &self.zones {
+            if z.end_tick <= tick || view.slot(z.caster_id).is_none() {
+                continue;
+            }
+            let pos = match z.shape {
+                ActiveZoneShape::Circle { pos, .. } => pos,
+                ActiveZoneShape::Rect { p0, p1, .. } => Position {
+                    x: (p0.x + p1.x) * 0.5,
+                    y: (p0.y + p1.y) * 0.5,
+                },
+            };
+            if !actor_visible(z.caster_id) && !point_visible_to_team(world, viewer_team, pos) {
+                continue;
+            }
+            match z.shape {
+                ActiveZoneShape::Circle {
+                    caster_wire,
+                    radius,
+                    heading_rad,
+                    ..
+                } => {
+                    if let Some(m) = packets::zone_create(z.id, caster_wire, radius, heading_rad) {
+                        out.push(m);
+                    }
+                }
+                ActiveZoneShape::Rect {
+                    caster_wire,
+                    p0,
+                    p1,
+                } => {
+                    if let Some(m) = packets::zone_rect(z.id, caster_wire, p0, p1) {
+                        out.push(m);
+                    }
+                }
+            }
+        }
+
+        // 3. Active authoritative buffs (`0x043E` + `0x0443` stacks).
+        for (&(target_id, _), active) in &self.sim_buffs {
+            if !actor_visible(target_id) {
+                continue;
+            }
+            let rem = if active.last_sent_remaining <= 0.0 {
+                -1.0
+            } else {
+                let elapsed = (tick.saturating_sub(active.last_sent_tick)) as f32 / TICK_HZ as f32;
+                let left = active.last_sent_remaining - elapsed;
+                if left <= 0.05 {
+                    continue;
+                }
+                left
+            };
+            if let Some(m) = packets::apply_buff(
+                active.target_wire,
+                active.source_wire,
+                active.wire_instance,
+                active.definition,
+                rem,
+            ) {
+                out.push(m);
+                if active.last_sent_stacks > 1
+                    && let Some(stack_msg) = packets::update_buff_stack(
+                        active.target_wire,
+                        active.wire_instance,
+                        active.last_sent_stacks,
+                    )
+                {
+                    out.push(stack_msg);
+                }
+            }
+        }
+        // 3b. Active Churnwalker chain tethers (`775`); requires living Churnwalker owner in view
+        // to satisfy the `libGameKindred.so` `0xc9eb64` owner-actor crash invariant.
+        for (&(owner_id, target_id), chain) in &self.churnwalker_chains {
+            if chain.expires_tick <= tick
+                || view.slot(owner_id).is_none()
+                || !actor_visible(target_id)
+                || !world
+                    .entities
+                    .iter_views()
+                    .any(|e| e.id == owner_id && e.hp() > 0.0)
+            {
+                continue;
+            }
+            let rem = ((chain.expires_tick - tick) as f32 / TICK_HZ as f32).max(0.05);
+            if let Some(m) = packets::apply_buff(
+                chain.target_wire,
+                chain.source_wire,
+                chain.instance,
+                BuffDefinition::ChurnwalkerChainTether,
+                rem,
+            ) {
+                out.push(m);
+            }
+        }
+
+        // 4. Active ability overrides (`0x041A`: recasts, empowered AA, Gwen Boomstick, Malene form).
+        for r in &self.recasts {
+            if r.expires_tick > tick && actor_visible(r.caster_id) {
+                out.push(packets::override_ability(
+                    r.caster_wire,
+                    u32::from(r.primary_selector),
+                    u32::from(r.override_selector),
+                    0,
+                ));
+            }
+        }
+        for (&(actor_id, _), &ov) in &self.aa_overrides {
+            if actor_visible(actor_id) {
+                ov.emit_apply(&mut out);
+            }
+        }
+        for (&actor_id, &inst) in &self.gwen_boomstick {
+            if actor_visible(actor_id) {
+                let actor_wire = u32::from(wire_id(actor_id));
+                if let Some(m) = packets::apply_buff(
+                    actor_wire,
+                    actor_wire,
+                    inst,
+                    BuffDefinition::GwenPerkReady,
+                    -1.0,
+                ) {
+                    out.push(m);
+                }
+                EmpoweredAaOverride {
+                    actor_wire,
+                    keys: [8, 9, 10],
+                    replacement: 0,
+                }
+                .emit_apply(&mut out);
+            }
+        }
+        for (&actor_id, &form) in &self.last_form {
+            if form != 0 && actor_visible(actor_id) {
+                let actor_wire = u32::from(wire_id(actor_id));
+                for (primary, shadow) in [(0u32, 1u32), (2, 3), (4, 5)] {
+                    out.push(packets::override_ability(actor_wire, primary, shadow, 0));
+                }
+            }
+        }
+
+        out
+    }
+
     fn alloc_projectile(&mut self) -> u32 {
         let id = self.next_projectile_id;
         self.next_projectile_id = self.next_projectile_id.saturating_add(1).max(2200);
@@ -747,6 +996,12 @@ fn emit_ring_zone(
         caster_id,
         end_tick: tick + dur_ticks,
         is_channel: false,
+        shape: ActiveZoneShape::Circle {
+            caster_wire,
+            pos,
+            radius: zone.radius,
+            heading_rad,
+        },
     });
 
     if zone.ring_segments > 0 {
@@ -770,6 +1025,11 @@ fn emit_ring_zone(
                     caster_id,
                     end_tick: tick + dur_ticks,
                     is_channel: false,
+                    shape: ActiveZoneShape::Rect {
+                        caster_wire,
+                        p0,
+                        p1,
+                    },
                 });
             }
         }
@@ -790,6 +1050,7 @@ fn emit_child_entity(
     origin: Position,
     aim: Position,
     dir: (f32, f32),
+    tick: u64,
     spec: ChildEntityWireSpec,
 ) {
     let pos = if spec.self_anchored { origin } else { aim };
@@ -805,10 +1066,9 @@ fn emit_child_entity(
         pos,
         dir,
     ));
-    for buff_def in [spec.primary_buff, spec.secondary_buff]
-        .into_iter()
-        .flatten()
-    {
+    let mut primary_buff = None;
+    let mut secondary_buff = None;
+    if let Some(buff_def) = spec.primary_buff {
         let inst = state.alloc_buff();
         if let Some(m) = packets::apply_buff_raw(
             child_actor,
@@ -818,8 +1078,35 @@ fn emit_child_entity(
             spec.duration_seconds,
         ) {
             child_batch.push(m);
+            primary_buff = Some((buff_def, inst));
         }
     }
+    if let Some(buff_def) = spec.secondary_buff {
+        let inst = state.alloc_buff();
+        if let Some(m) = packets::apply_buff_raw(
+            child_actor,
+            caster_wire,
+            inst,
+            buff_def,
+            spec.duration_seconds,
+        ) {
+            child_batch.push(m);
+            secondary_buff = Some((buff_def, inst));
+        }
+    }
+    state.active_children.push(ActiveReconnectChild {
+        template: spec.template,
+        actor_id: child_actor,
+        owner_id: source,
+        owner_wire: caster_wire,
+        slot: child_slot,
+        team: caster_team,
+        pos,
+        dir,
+        primary_buff,
+        secondary_buff,
+        expires_tick: tick + seconds_to_ticks(spec.duration_seconds),
+    });
     let stealthed_trap = is_stealthed_trap_template(spec.template);
     for (seat_idx, view) in views.iter().enumerate() {
         let eligible = seats
@@ -1567,6 +1854,7 @@ fn collect_cast_release_followup(
             actor.position(),
             aim_pos,
             dir,
+            tick,
             child_spec,
         );
     }
@@ -1590,7 +1878,7 @@ fn collect_cast_release_followup(
         );
     }
 
-    // 3b. Explicit `0x0419` server-emitted PFX whitelist & Adagio A burn visual (verified `#187`).
+    // 3b. Explicit `0x0419` server-emitted PFX whitelist & Adagio A burn visual (verified `#76`/`#187`/`#244`).
     match slot_spec.ability_id {
         "Ability__Adagio__A" => {
             for e in world.entities.iter_views() {
@@ -1612,6 +1900,15 @@ fn collect_cast_release_followup(
                 }
             }
         }
+        "Ability__Grace__A" => {
+            batch.push(packets::play_pfx(
+                EFFECT_GRACE_AA_IMPACT,
+                caster_wire,
+                aim_pos,
+                packets::GROUND_Y,
+                heading_from_dir(dir),
+            ));
+        }
         "Ability__Silvernail__A" => {
             let stake_pfx = resolve_pfx_hash(
                 actor.type_id,
@@ -1626,6 +1923,41 @@ fn collect_cast_release_followup(
                 packets::GROUND_Y,
                 heading_from_dir(dir),
             ));
+        }
+        "Ability__Silvernail__B" => {
+            batch.push(packets::play_pfx(
+                EFFECT_SILVERNAIL_B_WARNING,
+                caster_wire,
+                aim_pos,
+                packets::GROUND_Y,
+                heading_from_dir(dir),
+            ));
+        }
+        "Ability__Shin__C" if recast_active => {
+            batch.push(packets::play_pfx(
+                EFFECT_SHIN_C2_CAST,
+                caster_wire,
+                aim_pos,
+                packets::GROUND_Y,
+                heading_from_dir(dir),
+            ));
+        }
+        "Ability__Churnwalker__C" => {
+            // Churnwalker C consumes every active tether; cancel each chain cleanly while
+            // the Churnwalker hero owner is alive (`0xc9eb64` safety invariant).
+            let broken: Vec<(u32, u32)> = state
+                .churnwalker_chains
+                .keys()
+                .copied()
+                .filter(|(owner, _)| *owner == source)
+                .collect();
+            for key in broken {
+                if let Some(chain) = state.churnwalker_chains.remove(&key)
+                    && let Some(m) = packets::end_buff(chain.target_wire, chain.instance, false)
+                {
+                    batch.push(m);
+                }
+            }
         }
         "Ability__Reim__B" => {
             // Official server-emitted Reim B Chill Winds AoE ring PFX (`Effect_Reim_B_AOE_Range`).
@@ -1688,6 +2020,7 @@ fn collect_cast_release_followup(
             caster_wire,
             slot,
             primary_selector,
+            override_selector: rec.override_selector,
             ability_id,
             cd_seconds,
             cd_on_recast: rec.cd_on_recast,
@@ -1885,7 +2218,11 @@ fn collect_housekeeping(
     }
     state.untracked_projectiles = keep_untracked;
 
-    // 2. Ring-arena zone teardowns (`0x0423`).
+    // 2. Ring-arena zone teardowns (`0x0423`) and silent child-entity / tether snapshot expiry.
+    state.active_children.retain(|c| c.expires_tick > tick);
+    state
+        .churnwalker_chains
+        .retain(|_, c| c.expires_tick > tick);
     let mut keep_zones = Vec::with_capacity(state.zones.len());
     for z in state.zones.drain(..) {
         if z.end_tick <= tick {
@@ -2053,17 +2390,32 @@ pub(crate) fn collect_tick_frames(
     let mut frames = AbilityTickFrames::default();
     let mut sim_spawned_slots: BTreeSet<(u32, DataAbilitySlot)> = BTreeSet::new();
     let mut cast_released_slots: BTreeSet<(u32, DataAbilitySlot)> = BTreeSet::new();
+    let mut churnwalker_cast_slots: BTreeSet<(u32, DataAbilitySlot)> = BTreeSet::new();
+    let mut grace_slam_pfx_emitted: BTreeSet<u32> = BTreeSet::new();
 
-    // Pre-scan which `(source, slot)` emitted authoritative `ProjectileSpawned` this tick
-    // so legacy `Cast` events never double-fire a second projectile.
+    // Pre-scan which `(source, slot)` emitted authoritative `ProjectileSpawned` or Churnwalker
+    // cast releases this tick so legacy `Cast` never double-fires and Churnwalker A/B/C chain
+    // events stay independent of intra-tick event order.
     for event in events {
-        if let Event::Combat(CombatEvent::ProjectileSpawned {
-            source,
-            slot: Some(slot),
-            ..
-        }) = *event
-        {
-            sim_spawned_slots.insert((source, data_slot(slot)));
+        match *event {
+            Event::Combat(CombatEvent::ProjectileSpawned {
+                source,
+                slot: Some(slot),
+                ..
+            }) => {
+                sim_spawned_slots.insert((source, data_slot(slot)));
+            }
+            Event::Combat(
+                CombatEvent::CastReleased { source, slot, .. }
+                | CombatEvent::Cast { source, slot, .. },
+            ) if world
+                .entities
+                .iter_views()
+                .any(|e| e.id == source && e.type_id == EntityTemplate::Churnwalker.as_raw()) =>
+            {
+                churnwalker_cast_slots.insert((source, data_slot(slot)));
+            }
+            _ => {}
         }
     }
 
@@ -2457,6 +2809,7 @@ pub(crate) fn collect_tick_frames(
                         (buff.target, buff.instance),
                         ActiveSimBuffWire {
                             target_wire,
+                            source_wire,
                             wire_instance,
                             definition: def,
                             last_sent_remaining: buff.remaining_seconds,
@@ -2464,6 +2817,30 @@ pub(crate) fn collect_tick_frames(
                             last_sent_stacks: buff.stacks.max(1),
                         },
                     );
+                }
+                // Official Grace empowered AA slam (`Effect_Grace_AA_Impact = 0x8a575b41`):
+                // Grace's heroic perk `Retribution` slows nearby enemies on every 2nd basic attack
+                // (her only kit slow); emit at most once per slam tick.
+                if buff.kind == SimBuffKind::Slow
+                    && buff.source != buff.target
+                    && world
+                        .entities
+                        .iter_views()
+                        .any(|e| e.id == buff.source && e.type_id == EntityTemplate::Grace.as_raw())
+                    && grace_slam_pfx_emitted.insert(buff.source)
+                    && let Some(target_pos) = world
+                        .entities
+                        .iter_views()
+                        .find(|e| e.id == buff.target)
+                        .map(|e| e.position())
+                {
+                    batch.push(packets::play_pfx(
+                        EFFECT_GRACE_AA_IMPACT,
+                        source_wire,
+                        target_pos,
+                        packets::GROUND_Y,
+                        0.0,
+                    ));
                 }
                 if !batch.is_empty() {
                     frames.cast_and_launch.push((
@@ -2603,6 +2980,7 @@ pub(crate) fn collect_tick_frames(
                                 caster_wire,
                                 slot,
                                 primary_selector,
+                                override_selector: rec.override_selector,
                                 ability_id,
                                 cd_seconds,
                                 cd_on_recast: rec.cd_on_recast,
@@ -2798,6 +3176,19 @@ pub(crate) fn collect_tick_frames(
                     }
                     .emit_clear(&mut batch);
                 }
+                let dead_chain_keys: Vec<(u32, u32)> = state
+                    .churnwalker_chains
+                    .keys()
+                    .copied()
+                    .filter(|(owner, victim)| *owner == id || *victim == id)
+                    .collect();
+                for key in dead_chain_keys {
+                    if let Some(chain) = state.churnwalker_chains.remove(&key)
+                        && let Some(m) = packets::end_buff(chain.target_wire, chain.instance, false)
+                    {
+                        batch.push(m);
+                    }
+                }
                 state.cast_started.retain(|(caster, _), _| *caster != id);
 
                 if !batch.is_empty() {
@@ -2844,6 +3235,83 @@ pub(crate) fn collect_tick_frames(
                         state
                             .channel_debuff_until
                             .insert(key, world.tick + seconds_to_ticks(2.5));
+                        frames.cast_and_launch.push((
+                            TargetedDelivery::VisibleTo {
+                                source: target,
+                                target: Some(source),
+                            },
+                            vec![m],
+                        ));
+                    }
+                }
+            }
+            Event::Combat(CombatEvent::Damage {
+                source,
+                target,
+                presentation: Some(pres),
+                ..
+            }) if source != target
+                && pres.origin == halcyon_sim::DamageOrigin::Ability
+                && pres.school == halcyon_sim::DamageSchool::Crystal
+                && world.entities.iter_views().any(|e| {
+                    e.id == source
+                        && e.type_id == EntityTemplate::Churnwalker.as_raw()
+                        && e.hp() > 0.0
+                }) =>
+            {
+                // Official Churnwalker chain tether visuals (`#253` binary spec):
+                // - A hit (`Hook & Chain`): `Buff_Churnwalker_ChainTether (775)` (8.0s)
+                // - B pull (`Torment`) on an already-chained target: `Buff_Churnwalker_ChainTetherPull (777)` (0.8s)
+                // `source` is guaranteed to be a living Churnwalker hero wire ID (`0xc9eb64` safety).
+                let target_wire = u32::from(wire_id(target));
+                let source_wire = u32::from(wire_id(source));
+                let key = (source, target);
+                if churnwalker_cast_slots.contains(&(source, DataAbilitySlot::A)) {
+                    let already_active = state
+                        .churnwalker_chains
+                        .get(&key)
+                        .is_some_and(|c| c.expires_tick > world.tick);
+                    if !already_active {
+                        let inst = state.alloc_buff();
+                        if let Some(m) = packets::apply_buff(
+                            target_wire,
+                            source_wire,
+                            inst,
+                            BuffDefinition::ChurnwalkerChainTether,
+                            8.0,
+                        ) {
+                            state.churnwalker_chains.insert(
+                                key,
+                                ActiveChurnwalkerChain {
+                                    target_wire,
+                                    source_wire,
+                                    instance: inst,
+                                    expires_tick: world.tick + seconds_to_ticks(8.0),
+                                },
+                            );
+                            frames.cast_and_launch.push((
+                                TargetedDelivery::VisibleTo {
+                                    source: target,
+                                    target: Some(source),
+                                },
+                                vec![m],
+                            ));
+                        }
+                    }
+                } else if churnwalker_cast_slots.contains(&(source, DataAbilitySlot::B))
+                    && state
+                        .churnwalker_chains
+                        .get(&key)
+                        .is_some_and(|c| c.expires_tick > world.tick)
+                {
+                    let inst = state.alloc_buff();
+                    if let Some(m) = packets::apply_buff(
+                        target_wire,
+                        source_wire,
+                        inst,
+                        BuffDefinition::ChurnwalkerChainTetherPull,
+                        0.8,
+                    ) {
                         frames.cast_and_launch.push((
                             TargetedDelivery::VisibleTo {
                                 source: target,

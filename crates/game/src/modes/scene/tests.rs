@@ -425,7 +425,8 @@ async fn solo_promotes_only_the_requesting_socket_and_reconnects_with_fog() {
                 [(2006, 205, 3), (2006, 180, 3)]
             );
             assert!(!restored.iter().any(|row| row.0 == 2007));
-            assert!(hero_ids.len() < 10 && hero_ids.contains(&1500));
+            assert_eq!(hero_ids.len(), 10);
+            assert!(hero_ids.contains(&1500));
             assert!(full_structures.is_empty());
             compact_structures.sort_unstable();
             assert_eq!(

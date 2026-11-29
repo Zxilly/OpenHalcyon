@@ -707,6 +707,24 @@ impl Room {
                         out.push(cancel);
                     }
                 }
+                Event::Combat(CombatEvent::DynamicStatDelta {
+                    actor, stat, delta, ..
+                }) => {
+                    if !spawned(actor)
+                        && delta.is_finite()
+                        && delta.abs() > 1e-4
+                        && !matches!(
+                            stat,
+                            halcyon_sim::NativeItemStat::MoveSpeedFlat
+                                | halcyon_sim::NativeItemStat::MoveSpeedAmplifier
+                        )
+                    {
+                        let wire_actor = u32::from(wire_id(actor));
+                        if wire_actor != u32::from(u16::MAX) {
+                            out.push(messages::modifier(wire_actor, stat, delta));
+                        }
+                    }
+                }
                 Event::Combat(CombatEvent::AttackSwingStarted { .. }) => {}
                 Event::Lifecycle(LifecycleEvent::RecallStarted { id, duration_ticks }) => {
                     if let Some(idx) = self.world.entities.gameplay_index(id) {

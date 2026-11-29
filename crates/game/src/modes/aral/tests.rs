@@ -1385,6 +1385,7 @@ async fn play_six_seats(scenario: Scenario) {
     clients[3] = returned;
 
     if surrender {
+        room.lock().unwrap().world.tick = 300 * halcyon_sim::TICK_HZ;
         let yes = cipher
             .encode(&Message::known(
                 crate::Opcode::SetSurrenderStateRequest,

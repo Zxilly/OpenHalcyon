@@ -274,8 +274,18 @@ pub(crate) fn append_movement(
             // correction. Their PlayTargetAbility carries the attack target.
             let blitz_lane = lane_minion && world.uses_standard_blitz_basic_attack_phases();
             if !blitz_lane {
+                let snap_before_stop = view.mirror.get(id).is_some_and(|m| {
+                    (m.last_known_pos.x - pos.x).hypot(m.last_known_pos.y - pos.y) > 4.5
+                });
                 if !view.mirror.try_emit_tracked_stop(id, pos, tick) {
                     continue;
+                }
+                if snap_before_stop && !entered_aoi_this_tick {
+                    out.push(Message::actor_relocation(
+                        u32::from(wire),
+                        [pos.x, 0.0, pos.y],
+                        0,
+                    ));
                 }
                 out.push(stop(id, pos));
                 if let Some(target) = actor.attack_target()
@@ -398,6 +408,24 @@ pub(crate) fn face(actor: u32, target: u32, point: Position) -> Message {
         values: [point.x, 0., point.y],
     }
     .encode_padded()
+}
+
+/// Encodes a 16-byte `0x0401 FaceDir` (`ActionFaceDir`) frame with unit XZ facing direction.
+pub(crate) fn face_dir(actor: u32, dx: f32, dz: f32) -> Option<Message> {
+    let len = dx.hypot(dz);
+    if !len.is_finite() || len <= 1e-3 {
+        return None;
+    }
+    let wire = messages::wire_id(actor);
+    if wire == u16::MAX {
+        return None;
+    }
+    let mut body = [0u8; 16];
+    body[0..4].copy_from_slice(&u32::from(wire).to_be_bytes());
+    body[4..8].copy_from_slice(&(dx / len).to_be_bytes());
+    body[8..12].copy_from_slice(&0.0f32.to_be_bytes());
+    body[12..16].copy_from_slice(&(dz / len).to_be_bytes());
+    Some(Message::known(halcyon_protocol::Opcode::FaceDir, body))
 }
 
 /// The native path action addresses the actor by the recipient's scene slot.

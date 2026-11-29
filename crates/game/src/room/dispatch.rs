@@ -814,6 +814,15 @@ impl Room {
                 scene::announce_aral_entry(self, i, &m);
                 aral::opening(self, team)
             };
+            if self.world.tick > 0 {
+                let viewer_team = self.world.entities[i].team;
+                let mut temp_view = crate::replication::slots::tower_aggro::View::default();
+                temp_view.declarations(&out);
+                let ability_reconnect =
+                    self.ability_wire
+                        .reconnect_frames(&self.world, &temp_view, viewer_team);
+                out.extend(ability_reconnect);
+            }
             out.push(Message::known(Opcode::RequestSceneSnapshot, [0; 6]));
             if blitz_control && self.phase == RoomPhase::Loading {
                 for (other, seat) in self.seats.iter().enumerate() {
