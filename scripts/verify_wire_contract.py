@@ -52,7 +52,10 @@ or a single `.vgr` file):
      lacking an active non-visibility debuff from `src` on player.
 
 5. Ability Recast Anti-Loop & Team Effect Presence:
-   - Zero rapid recast loops (`>= 6` casts at `<= 0.25s` or `>= 12` casts in `3.0s`).
+   - Zero rapid recast loops on hero skills (`sel <= 3`: `>= 6` casts at `<= 0.25s` or
+     `>= 12` casts in `3.0s`).
+   - Zero `0x043C CancelAbility` cast-cancel loops (0 hero `(actor, slot <= 5)` skills with
+     `>= 4` paired `cast -> 0x043C (<= 0.65s)` cancels in `3.0s`, and max paired rate `<= 5.0/min`).
    - Every active team (`>= 10` A/B/C casts) emits real hero effects (non-opd14
      projectiles, hero-specific buffs `def >= 301`, or non-heal `0x0419`) while alive.
 
@@ -647,6 +650,10 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     inf_hero_buff_mutated: set = set()
     inf_hero_buff_cancelled: set = set()
 
+    # Sprint 10.1 0x043C cast-cancel loop tracking (paired cast -> 0x043C within <=0.65s)
+    hero_last_slot_cast_t: Dict[Tuple[int, int], float] = {}
+    hero_paired_043c_times: Dict[Tuple[int, int], List[float]] = defaultdict(list)
+
     def advance_hero_sim(actor_id: int, ts: float) -> Optional[Tuple[float, float]]:
         st = hero_sim.get(actor_id)
         if st is None:
@@ -780,8 +787,10 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 aa_0415_ticks.add((ci, round(t, 4), a, tgt_ab))
                 if sel <= 5:
                     ability_casts[a].append(t)
-                if sel <= 2:
+                    hero_last_slot_cast_t[(a, sel)] = t
+                if sel <= 3:
                     hero_abc_cast_times[(a, sel)].append(t)
+                if sel <= 2:
                     hero_tgt_abc_casts[a].append(t)
                     hero_all_abc_casts[a].append(t)
                     if hero_max_energy.get(a, 0.0) > 1.0:
@@ -806,8 +815,11 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             mark_src_visual(a, t)
             if a in hero_set:
                 ability_casts[a].append(t)
-                if sel <= 2:
+                if sel <= 5:
+                    hero_last_slot_cast_t[(a, sel)] = t
+                if sel <= 3:
                     hero_abc_cast_times[(a, sel)].append(t)
+                if sel <= 2:
                     hero_all_abc_casts[a].append(t)
                     if sel <= 1:
                         hero_pt_ab_casts[a].append(t)
@@ -1198,6 +1210,14 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             jungle_0478_last[a] = (t, ph)
         elif op == OP_CANCEL_ABILITY:
             cancel_ab_total += 1
+            if len(body) >= 8:
+                a_c, slot_c = struct.unpack_from(">II", body, 0)
+                if a_c in hero_set and slot_c <= 5:
+                    lc_t = hero_last_slot_cast_t.get((a_c, slot_c))
+                    if lc_t is not None and 0.0 <= (t - lc_t) <= 0.65:
+                        pl_c = hero_paired_043c_times[(a_c, slot_c)]
+                        if not pl_c or abs(t - pl_c[-1]) > 1e-4:
+                            pl_c.append(t)
         elif op == OP_FIRE_PROJ and len(body) >= 17:
             proj_total += 1
             pid = struct.unpack_from(">I", body, 0)[0]
@@ -1450,7 +1470,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                     "grace_cutoff_s": round(grace_cutoff, 1),
                 })
 
-    # Evaluate rapid ability recast loops (sel <= 2)
+    # Evaluate rapid ability recast loops (sel <= 3)
     rapid_recast_loops: List[dict] = []
     max_3s_cast_burst = 0
     for (a, sel), ts_list in hero_abc_cast_times.items():
@@ -1671,6 +1691,36 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
         if (tgt_m, inst_m) not in inf_hero_buff_cancelled
         and inf_hero_buff_applied[(tgt_m, inst_m)][1] < t_max - 10.0
     ]
+
+    cancel_043c_loops: List[dict] = []
+    cancel_043c_max_3s = 0
+    cancel_043c_max_pm = 0.0
+    cancel_043c_max_actor: Optional[int] = None
+    cancel_043c_max_slot: Optional[int] = None
+    for (a_cl, sl_cl), ts_cl in sorted(hero_paired_043c_times.items()):
+        ts_cl.sort()
+        pm_cl = len(ts_cl) / duration_min
+        if pm_cl > cancel_043c_max_pm:
+            cancel_043c_max_pm = pm_cl
+            cancel_043c_max_actor = a_cl
+            cancel_043c_max_slot = sl_cl
+        left_cl = 0
+        best_3s_cl = 0
+        for right_cl, ti_cl in enumerate(ts_cl):
+            while ts_cl[left_cl] < ti_cl - 3.0:
+                left_cl += 1
+            best_3s_cl = max(best_3s_cl, right_cl - left_cl + 1)
+        if best_3s_cl > cancel_043c_max_3s:
+            cancel_043c_max_3s = best_3s_cl
+        if best_3s_cl >= 4:
+            cancel_043c_loops.append({
+                "actor": a_cl,
+                "hero": hero_meta[a_cl]["name"],
+                "slot": sl_cl,
+                "max_in_3s": best_3s_cl,
+                "total_paired_cancels": len(ts_cl),
+                "per_min": round(pm_cl, 1),
+            })
 
     # Evaluate fresh >=3-hit turret bursts on heroes (consecutive gap <= 5.0s, reset when the
     # turret switches to hit a non-hero between hero shots, and turret had no uninterrupted prior
@@ -2111,6 +2161,19 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             ),
             "threshold": "0 expired 0x03F2 combat children missing 0x040B, 0 accumulated (>=2) uncancelled persistent visual infinite buffs, 0 0x0441-mutated infinite buffs missing 0x0445",
         },
+        "hero_no_043c_cast_cancel_loop": {
+            "pass": len(cancel_043c_loops) == 0 and cancel_043c_max_pm <= 5.0,
+            "value": (
+                f"{len(cancel_043c_loops)} looping skills (max_3s={cancel_043c_max_3s} <4, "
+                f"max_rate={cancel_043c_max_pm:.1f}/m <=5.0"
+                + (
+                    f" on {cancel_043c_max_actor}:{hero_meta[cancel_043c_max_actor]['name']}[sel={cancel_043c_max_slot}])"
+                    if cancel_043c_max_actor is not None
+                    else ")"
+                )
+            ),
+            "threshold": "0 hero skills (slot<=5) with >=4 paired cast->0x043C (<=0.65s) cancels in 3s and max paired rate <= 5.0/min",
+        },
     }
 
     overall_pass = all(c["pass"] for c in checks.values())
@@ -2213,6 +2276,9 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 "team_effect_summary": team_effect_summary,
                 "init_cooldown_048a": init_cd_total,
                 "cancel_ability_043c": cancel_ab_total,
+                "cancel_043c_loops": cancel_043c_loops[:8],
+                "cancel_043c_max_3s": cancel_043c_max_3s,
+                "cancel_043c_max_per_min": round(cancel_043c_max_pm, 2),
                 "charges_0429_total": charges_0429_total,
                 "charges_0429_per_min": round(charges_0429_per_min, 2),
                 "buff_0441_total": buff_0441_total,
@@ -2354,6 +2420,13 @@ def print_report(result: dict) -> None:
             print(
                 f"    a={lp['actor']}({lp['hero']}) sel={lp['selector']} "
                 f"consec_250ms={lp['max_consecutive_250ms']} max_in_3s={lp['max_in_3s']} total={lp['total_casts']}"
+            )
+    if cb["cancel_043c_loops"]:
+        print("  Hero 0x043C cast-cancel loops:")
+        for cl in cb["cancel_043c_loops"][:6]:
+            print(
+                f"    a={cl['actor']}({cl['hero']}) slot={cl['slot']} "
+                f"max_in_3s={cl['max_in_3s']} paired_cancels={cl['total_paired_cancels']} ({cl['per_min']}/min)"
             )
     if cb["sample_premature_0ms_ranged_bonus"]:
         print("  Sample premature 0ms ranged bonus bursts:")
