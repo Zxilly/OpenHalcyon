@@ -827,9 +827,30 @@ impl Room {
             {
                 let e = self.world.entities.view(idx);
                 let stealthed = self.world.is_stealthed(idx);
-                let hold_eligible = !stealthed
-                    && !self.world.in_brush(e.position())
-                    && self.world.any_ally_within_sight(team as u8, e.position());
+                // Hold open-ground visibility for `VISIBILITY_HOLD_TICKS` (0.50s) across wall-LOS
+                // and sight-radius edges when neither actor nor observer teleported far away,
+                // eliminating 0x042B flicker while hiding immediately on brush/stealth or teleports.
+                let e_pos = e.position();
+                let walked_out = team_seats.iter().any(|&seat| {
+                    self.scene_views
+                        .get(seat)
+                        .and_then(|view| view.mirror.get(id))
+                        .is_some_and(|m| {
+                            (m.last_known_pos.x - e_pos.x).hypot(m.last_known_pos.y - e_pos.y)
+                                <= 3.5
+                                || (m.predicted_pos.x - e_pos.x).hypot(m.predicted_pos.y - e_pos.y)
+                                    <= 3.5
+                        })
+                });
+                let near_ally_vision = self.world.any_ally_within_sight(team as u8, e_pos)
+                    || (walked_out
+                        && self.world.entities.iter_views().any(|ally| {
+                            ally.team == team as u8
+                                && ally.hp() > 0.0
+                                && (ally.position().x - e_pos.x).hypot(ally.position().y - e_pos.y)
+                                    <= 22.0
+                        }));
+                let hold_eligible = !stealthed && !self.world.in_brush(e_pos) && near_ally_vision;
                 if hold_eligible {
                     let until = *self.visibility_hold_until[team]
                         .entry(id)
@@ -1343,14 +1364,42 @@ impl Room {
                         &mut forced_buf,
                     );
                     if !forced_buf.is_empty() {
+                        let is_slide = matches!(
+                            kind,
+                            halcyon_sim::ForcedMoveKind::Dash
+                                | halcyon_sim::ForcedMoveKind::Knockback
+                                | halcyon_sim::ForcedMoveKind::Pull
+                        );
+                        let flight_speed = if matches!(kind, halcyon_sim::ForcedMoveKind::Blink) {
+                            0.0
+                        } else {
+                            speed
+                        };
+                        let flight_dur = if matches!(kind, halcyon_sim::ForcedMoveKind::Blink) {
+                            0.0
+                        } else {
+                            duration_seconds
+                        };
                         for &seat in &team_seats {
                             if self.scene_views[seat].knows(actor) {
+                                if is_slide
+                                    && self.scene_views[seat].mirror.is_duplicate_forced_move(
+                                        actor,
+                                        destination,
+                                        tick,
+                                    )
+                                {
+                                    continue;
+                                }
                                 seat_frames[seat]
                                     .phase2_movement
                                     .extend(forced_buf.iter().cloned());
                                 self.scene_views[seat].mirror.mark_forced_move(
                                     actor,
+                                    origin,
                                     destination,
+                                    flight_speed,
+                                    flight_dur,
                                     tick,
                                 );
                                 self.scene_views[seat].movement.remove(actor);
@@ -1427,39 +1476,8 @@ impl Room {
                             }
                             self.scene_views[seat]
                                 .mirror
-                                .mark_forced_move(id, position, tick);
+                                .mark_forced_move(id, position, position, 0.0, 0.0, tick);
                             self.scene_views[seat].movement.remove(id);
-                        }
-                    }
-                }
-                Event::Combat(CombatEvent::Cast { source, target, .. }) if !legacy_aral => {
-                    if current.contains(&source)
-                        && let Some(src_idx) = self.world.entities.gameplay_index(source)
-                        && self.world.entities[src_idx].kind == Kind::Hero
-                        && self.world.entities.movement_step(src_idx, tick).is_none()
-                    {
-                        let src_pos = self.world.entities.position(src_idx);
-                        let aim_pos = match target {
-                            halcyon_sim::CastTarget::Point(pt) => Some(pt),
-                            halcyon_sim::CastTarget::Entity(tid) => self
-                                .world
-                                .entities
-                                .gameplay_index(tid)
-                                .map(|idx| self.world.entities.position(idx)),
-                            halcyon_sim::CastTarget::SelfCast => None,
-                        };
-                        if let Some(aim) = aim_pos
-                            && let Some(face_msg) = slots::point_move::face_dir(
-                                source,
-                                aim.x - src_pos.x,
-                                aim.y - src_pos.y,
-                            )
-                        {
-                            for &seat in &team_seats {
-                                if self.scene_views[seat].knows(source) {
-                                    seat_frames[seat].phase2_movement.push(face_msg.clone());
-                                }
-                            }
                         }
                     }
                 }
@@ -1589,7 +1607,8 @@ impl Room {
                     for &seat in &team_seats {
                         let mirrored = self.scene_views[seat].mirror.get(*id);
                         if mirrored.is_some_and(|m| {
-                            m.forced_move_tick == Some(tick) || m.enter_aoi_tick == Some(tick)
+                            m.forced_move_until_tick.is_some_and(|until| tick < until)
+                                || m.enter_aoi_tick == Some(tick)
                         }) {
                             continue;
                         }
@@ -1709,7 +1728,10 @@ impl Room {
                         .get(&source)
                         .copied()
                         .unwrap_or(true);
-                    if let Some(cancel) = npc_attack::cancel_swing(&self.world, source, alt_swing) {
+                    let aa_override = self.ability_wire.active_aa_override_selector(source);
+                    if let Some(cancel) =
+                        npc_attack::cancel_swing(&self.world, source, alt_swing, aa_override)
+                    {
                         for &seat in &team_seats {
                             if self.scene_views[seat].knows(source)
                                 || self.seats[seat].peers[1].is_some()
@@ -1733,11 +1755,18 @@ impl Room {
                 && matches!(*ev, Event::Combat(CombatEvent::Attack { source, target, .. }) if frame.events.iter().any(|e| {
                     matches!(e, Event::HeroAbility(HeroAbilityEvent::DoubleDown { source: s, attack_target: Some(t), .. }) if *s == source && *t == target)
                 }));
+            let aa_override = match *ev {
+                Event::Combat(CombatEvent::Attack { source, .. }) => {
+                    self.ability_wire.active_aa_override_selector(source)
+                }
+                _ => None,
+            };
             if !double_down_aral
-                && let Some(m) = npc_attack::release(
+                && let Some(m) = npc_attack::release_with_override(
                     &self.world,
                     ev,
                     frame.attack_parities.get(ev_idx).copied().unwrap_or(false),
+                    aa_override,
                     frame.events,
                     |id| {
                         current.contains(&id)

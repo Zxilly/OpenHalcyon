@@ -64,8 +64,8 @@ pub(crate) fn face_attack_target(
     };
     let seat = (source - 1) as usize;
     let actor = world.entities.view(seat);
-    if changed[seat] != Some(target)
-        || view.ringo_effects[seat].is_none()
+    if changed.get(seat).copied().flatten() != Some(target)
+        || view.ringo_effects.get(seat).copied().flatten().is_none()
         || actor.type_id != halcyon_data::EntityTemplate::Ringo.as_raw()
         || !observed_ground(actor.position().x, actor.position().y)
     {
@@ -88,7 +88,7 @@ pub(crate) fn face_attack_target(
 
 pub(crate) fn recordable_face(m: &Message) -> bool {
     matches!(m.fields(), Ok(halcyon_protocol::Fields::MoveAndFace {
-        actor: actor @ 1500..=1505, reference: target @ 1500..=65534,
+        actor: actor @ 1500..=1509, reference: target @ 1500..=65534,
         values: [x, height, z], remaining: [],
     }) if actor != target && height.to_bits() == LANE_HEIGHT.to_bits() && observed_ground(x,z))
 }
@@ -211,7 +211,7 @@ pub(crate) fn references(m: &Message) -> Option<(u32, Option<u32>)> {
         }
         _ => return None,
     };
-    (1500..=1505).contains(&wire).then(|| (wire - 1499, target))
+    (1500..=1509).contains(&wire).then(|| (wire - 1499, target))
 }
 
 /// A cancellation references the application delivered to this scene generation.
@@ -225,7 +225,9 @@ pub(crate) fn track(view: &mut View, message: &Message) -> bool {
     let Some((actor, _)) = references(message) else {
         return true;
     };
-    let active = &mut view.ringo_effects[(actor - 1) as usize];
+    let Some(active) = view.ringo_effects.get_mut((actor - 1) as usize) else {
+        return true;
+    };
     if message.is(crate::Opcode::ApplyBuffCompact) {
         let Ok(halcyon_protocol::Fields::BuffApplication(v)) = message.fields() else {
             return false;

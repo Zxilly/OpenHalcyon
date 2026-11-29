@@ -1159,8 +1159,14 @@ async fn play_six_seats(scenario: Scenario) {
                         && msg.body[..4] == wire_tower.to_be_bytes()
                         && msg.body[4..8] == 1501u32.to_be_bytes()
                     {
-                        assert_eq!(msg.body[8], 0);
-                        releases += 1;
+                        let sel = msg.body[8];
+                        assert!(
+                            sel == 0 || sel == 1,
+                            "expected turret DefaultAttack(0) or RotateTowardsTarget(1), got {sel}"
+                        );
+                        if sel == 0 {
+                            releases += 1;
+                        }
                     }
                     if let Fields::Projectile(halcyon_protocol::ProjectileAction::FireTracked(f)) =
                         msg.fields().unwrap()

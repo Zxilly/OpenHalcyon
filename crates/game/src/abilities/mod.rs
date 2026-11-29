@@ -382,7 +382,7 @@ fn aral_dash_message(source: u32, goal: Position, speed: f32) -> Message {
 pub(crate) fn recordable_dash(m: &Message) -> bool {
     m.is(crate::Opcode::AutoMoveTo)
         && halcyon_protocol::ForcedMove::read_with_padding(&m.body).is_ok_and(|(motion, tail)| {
-            (1500..1506).contains(&motion.actor)
+            (1500..=1509).contains(&motion.actor)
                 && motion.mode == halcyon_protocol::ForcedMoveMode::Dash
                 && motion.speed.is_finite()
                 && motion.speed > 0.

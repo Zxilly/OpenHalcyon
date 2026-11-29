@@ -326,12 +326,15 @@ pub(crate) fn sell(room: &mut Room, seat: usize, actor: u32, instance: u32) -> B
 /// unrelated trailing data. The player writer has already checked visibility.
 pub(crate) fn recordable(message: &Message) -> bool {
     use halcyon_protocol::{Fields, LiveFields};
-    const STARTER_FLASK: u32 = halcyon_sim::AralStarter::HealingFlask.grant().instance;
-    const STARTER_TOTEM: u32 = halcyon_sim::AralStarter::VisionTotem.grant().instance;
-    let hero = |actor: u32| (1500..1506).contains(&actor);
+    let hero = |actor: u32| (1500..=1509).contains(&actor);
     match message.fields() {
         Ok(Fields::Live(LiveFields::Item(ItemAction::Activate { instance, suffix }))) => {
-            (instance == STARTER_FLASK || instance >= 40000) && suffix.iter().all(|&v| v == 0)
+            instance != 0 && suffix.iter().all(|&v| v == 0)
+        }
+        Ok(Fields::Live(LiveFields::Item(ItemAction::TargetRequest { arguments, suffix }))) => {
+            arguments[0] != 0
+                && (arguments[1] == u32::MAX || (1500..65535).contains(&arguments[1]))
+                && suffix.iter().all(|&v| v == 0)
         }
         Ok(Fields::Live(LiveFields::Item(ItemAction::Activation {
             actor,
@@ -340,29 +343,40 @@ pub(crate) fn recordable(message: &Message) -> bool {
             coordinate_bits: [0, 0],
             mode: ItemActivationMode::Untargeted,
             suffix,
+        }))) => hero(actor) && instance != 0 && suffix.iter().all(|&v| v == 0),
+        Ok(Fields::Live(LiveFields::Item(ItemAction::Activation {
+            actor,
+            instance,
+            target_word,
+            coordinate_bits: [0, 0],
+            mode: ItemActivationMode::Target,
+            suffix,
         }))) => {
             hero(actor)
-                && (instance == STARTER_FLASK || instance >= 40000)
+                && instance != 0
+                && (1500..65535).contains(&target_word)
                 && suffix.iter().all(|&v| v == 0)
         }
         Ok(Fields::Live(LiveFields::Item(ItemAction::VectorRequest {
             vector_bits: [x, 0, z],
-            argument: STARTER_TOTEM,
+            argument,
             suffix,
         }))) => {
-            f32::from_bits(x).is_finite()
+            argument != 0
+                && f32::from_bits(x).is_finite()
                 && f32::from_bits(z).is_finite()
                 && suffix.iter().all(|&v| v == 0)
         }
         Ok(Fields::Live(LiveFields::Item(ItemAction::Activation {
             actor,
-            instance: STARTER_TOTEM,
+            instance,
             target_word: u32::MAX,
             coordinate_bits: [x, z],
             mode: ItemActivationMode::Position,
             suffix,
         }))) => {
             hero(actor)
+                && instance != 0
                 && f32::from_bits(x).is_finite()
                 && f32::from_bits(z).is_finite()
                 && suffix.iter().all(|&v| v == 0)

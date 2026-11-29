@@ -45,7 +45,7 @@ impl Snapshot {
             .collect();
         let mut actors = Vec::new();
         room.camp_markers
-            .append_opening(&mut actors, &room.world, viewer.team + 1);
+            .append_keyframe(&mut actors, &room.world, viewer.team + 1);
         let mut visible = BTreeSet::new();
         for (index, actor) in room.world.entities.iter_views().enumerate() {
             if actor.hp() <= 0. || !room.world.visible_index(viewer.team, index) {
@@ -137,6 +137,28 @@ impl Snapshot {
                     );
                     actors.push(row.message(actor.id, viewer.team));
                 }
+            }
+        }
+        // Orient any visible living turret toward its current visible target so seeking to a
+        // keyframe immediately rotates the barrel instead of leaving it frozen at rest pose.
+        for actor in room.world.entities.iter_views() {
+            if actor.kind != Kind::Tower || actor.hp() <= 0.0 {
+                continue;
+            }
+            let tower_wire = messages::wire_id(actor.id);
+            if tower_wire == u16::MAX || !visible.contains(&u32::from(tower_wire)) {
+                continue;
+            }
+            if let Some(target_id) = actor.attack_target()
+                && let Some(target_idx) = room.world.entities.gameplay_index(target_id)
+                && room.world.entities.hp(target_idx) > 0.0
+                && room.world.entities[target_idx].team != actor.team
+                && visible.contains(&u32::from(messages::wire_id(target_id)))
+                && let Some(rot) = replication::slots::tower_aggro::rotate_towards_target_message(
+                    actor.id, target_id,
+                )
+            {
+                actors.push(rot);
             }
         }
         Self {

@@ -26,7 +26,7 @@ pub(crate) fn stop(actor: u32, position: Position) -> Option<Message> {
 
 pub(crate) fn recordable_stop(message: &Message) -> bool {
     let Ok(Fields::StopActor {
-        actor: 1500..=1505,
+        actor: 1500..=1509,
         values: [x, height, z],
         flag: 0,
         remaining: [],

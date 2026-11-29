@@ -238,20 +238,70 @@ const fn is_vision_reveal_buff(def: BuffDefinition) -> bool {
 
 /// Official CE 4.13.4 empowered basic-attack `0x041A OverrideAbility` mappings.
 ///
-/// Verified against Layer A official Blitz captures:
-/// - Baron B (`BaronBQuickAttackAvailable`): overrides selectors `[8, 9, 10] -> 0`
-/// - Gwen Boomstick (`GwenPerkReady`): overrides selectors `[8, 9, 10] -> 0`
-/// - Ringo Double Down (`RingoDoubleDownCritNext`): overrides selectors `[8, 9, 10] -> 3`
-/// - Glaive Afterburn (`GlaiveAfterburnKnockbackWindUp`): overrides melee `[9, 10, 11] -> 1`
-const fn empowered_aa_override(def: BuffDefinition) -> Option<([u32; 3], u32)> {
+/// Every entry is verified against Layer A official captures or OBB CFF0 hero ability tables
+/// (`ba_start = active_count + 4`). Heroes confirmed to have NO standalone AA override slot
+/// (`Grace`, `Kestrel`, `Celeste`, `Ishtar`, `Leo`, `Sayoc`, `Yates`, `Ylva`) intentionally
+/// return `None` and must never emit `0x041A` for basic attacks.
+const fn empowered_aa_override(def: BuffDefinition) -> Option<[(u32, u32); 3]> {
     match def {
+        // Observed directly in official captures (5 heroes)
         BuffDefinition::BaronBQuickAttackAvailable | BuffDefinition::GwenPerkReady => {
-            Some(([8, 9, 10], 0))
+            Some([(8, 0), (9, 0), (10, 0)])
         }
-        BuffDefinition::RingoDoubleDownCritNext => Some(([8, 9, 10], 3)),
-        BuffDefinition::GlaiveAfterburnKnockbackWindUp => Some(([9, 10, 11], 1)),
+        BuffDefinition::RingoDoubleDownCritNext => Some([(8, 3), (9, 3), (10, 3)]),
+        BuffDefinition::GlaiveAfterburnKnockbackWindUp => Some([(9, 1), (10, 1), (11, 1)]),
+        BuffDefinition::TonyAChargedAttack1 => Some([(10, 1), (11, 1), (12, 1)]),
+        BuffDefinition::TonyAChargedAttack2 => Some([(10, 2), (11, 2), (12, 2)]),
+        BuffDefinition::TonyAChargedAttack3 => Some([(10, 3), (11, 3), (12, 3)]),
+        // OBB CFF0-verified empowered AA override slots
+        BuffDefinition::CatherineMercilessPursuitStun
+        | BuffDefinition::SamuelEmpoweredAttackAvailable => Some([(9, 0), (10, 0), (11, 0)]),
+        BuffDefinition::GrumpjawBFrenzy => Some([(10, 0), (11, 0), (12, 0)]),
+        BuffDefinition::KoshkaTwirlEmpoweredAttacks => Some([(9, 3), (10, 3), (11, 3)]),
+        BuffDefinition::LanceEmpoweredAutoattackAvailable
+        | BuffDefinition::RezaCNetherform
+        | BuffDefinition::MagnusPerkSpellMark => Some([(8, 3), (9, 3), (10, 3)]),
+        BuffDefinition::AnkaPerkReady => Some([(9, 4), (10, 4), (11, 4)]),
+        BuffDefinition::WarhawkEnhancedBasicAttack => Some([(11, 4), (12, 4), (13, 4)]),
+        BuffDefinition::BaptistePerkEmpowered => Some([(10, 3), (11, 4), (12, 5)]),
+        BuffDefinition::IdrisAEmpoweredAttackAvailable => Some([(14, 9), (15, 9), (16, 9)]),
+        BuffDefinition::IdrisRangedEmpoweredAttackAvailable => Some([(14, 6), (15, 6), (16, 6)]),
+        BuffDefinition::MaleneLightEmpAttack => Some([(15, 6), (16, 6), (17, 6)]),
+        BuffDefinition::MaleneDarkEmpAttack => Some([(15, 7), (16, 7), (17, 7)]),
         _ => None,
     }
+}
+
+/// Returns `true` when `selector` is an OBB CFF0-verified empowered basic-attack `0x041A`
+/// replacement slot for `type_id` (used to validate `0x0415` on empowered AA consume ticks).
+#[cfg(test)]
+pub(super) fn is_empowered_aa_override_selector(type_id: u16, selector: u8) -> bool {
+    use EntityTemplate as Hero;
+    let Some(hero) = Hero::from_raw(type_id) else {
+        return false;
+    };
+    matches!(
+        (hero, selector),
+        (
+            Hero::Baron | Hero::Gwen | Hero::Catherine | Hero::Grumpjaw | Hero::Samuel,
+            0
+        ) | (Hero::Glaive, 1)
+            | (Hero::Tony, 1..=3)
+            | (
+                Hero::Ringo | Hero::Koshka | Hero::Lance | Hero::Reza | Hero::Magnus,
+                3
+            )
+            | (Hero::Anka | Hero::Warhawk, 4)
+            | (Hero::Baptiste, 3..=5)
+            | (Hero::Idris, 6 | 9)
+            | (Hero::Malene, 6 | 7)
+    )
+}
+
+/// Returns `true` when `selector` is any OBB CFF0-verified empowered basic-attack `0x041A`
+/// replacement slot emitted via `0x0415 PlayTargetAbility`.
+pub(super) const fn is_any_empowered_aa_override_selector(selector: u8) -> bool {
+    matches!(selector, 0..=7 | 9)
 }
 
 #[derive(Clone, Debug)]
@@ -268,25 +318,51 @@ struct ActiveSimBuffWire {
 #[derive(Clone, Copy, Debug)]
 struct EmpoweredAaOverride {
     actor_wire: u32,
-    keys: [u32; 3],
-    replacement: u32,
+    pairs: [(u32, u32); 3],
 }
 
 impl EmpoweredAaOverride {
+    const fn uniform(actor_wire: u32, keys: [u32; 3], replacement: u32) -> Self {
+        Self {
+            actor_wire,
+            pairs: [
+                (keys[0], replacement),
+                (keys[1], replacement),
+                (keys[2], replacement),
+            ],
+        }
+    }
+
+    const fn mapped(actor_wire: u32, pairs: [(u32, u32); 3]) -> Self {
+        Self { actor_wire, pairs }
+    }
+
+    const fn primary_replacement(self) -> u32 {
+        self.pairs[0].1
+    }
+
     fn emit_apply(self, batch: &mut Vec<Message>) {
-        for key in self.keys {
+        for (key, replacement) in self.pairs {
             batch.push(packets::override_ability(
                 self.actor_wire,
                 key,
-                self.replacement,
+                replacement,
                 0,
             ));
         }
     }
 
     fn emit_clear(self, batch: &mut Vec<Message>) {
-        batch.push(packets::clear_override(self.actor_wire, self.replacement));
-        for key in self.keys {
+        let mut cleared_replacements = [u32::MAX; 3];
+        let mut cleared_count = 0usize;
+        for (_, replacement) in self.pairs {
+            if !cleared_replacements[..cleared_count].contains(&replacement) {
+                cleared_replacements[cleared_count] = replacement;
+                cleared_count += 1;
+                batch.push(packets::clear_override(self.actor_wire, replacement));
+            }
+        }
+        for (key, _) in self.pairs {
             batch.push(packets::clear_override(self.actor_wire, key));
         }
     }
@@ -571,12 +647,7 @@ impl AbilityWireState {
                 ) {
                     out.push(m);
                 }
-                EmpoweredAaOverride {
-                    actor_wire,
-                    keys: [8, 9, 10],
-                    replacement: 0,
-                }
-                .emit_apply(&mut out);
+                EmpoweredAaOverride::uniform(actor_wire, [8, 9, 10], 0).emit_apply(&mut out);
             }
         }
         for (&actor_id, &form) in &self.last_form {
@@ -645,6 +716,23 @@ impl AbilityWireState {
         self.cast_started
             .remove(&(source, data_slot(slot)))
             .is_some()
+    }
+
+    /// Returns the active empowered basic-attack override selector (`0x041A replacement`), e.g.
+    /// `Some(0)` for Baron B QuickAttack (`Buff_Baron_B_QuickAttackAvailable = 591`) or Gwen
+    /// Boomstick (`809`), `Some(3)` for Ringo Double Down (`379`), `Some(1)` for Glaive Afterburn (`408`).
+    pub(crate) fn active_aa_override_selector(&self, actor_id: u32) -> Option<u8> {
+        if let Some((_, ov)) = self
+            .aa_overrides
+            .iter()
+            .find(|((actor, _), _)| *actor == actor_id)
+        {
+            return u8::try_from(ov.primary_replacement()).ok();
+        }
+        if self.gwen_boomstick.contains_key(&actor_id) {
+            return Some(0);
+        }
+        None
     }
 
     pub(super) fn has_authoritative_stealth(&self, actor_id: u32) -> bool {
@@ -1170,13 +1258,20 @@ fn buff_kind_definition(caster_type_id: u16, kind: BuffKind) -> BuffDefinition {
             (Hero::Alpha, BuffKind::Speed) => Some(BuffDefinition::AlphaSelfDestructSelfSpeedBoost),
             (Hero::Anka, BuffKind::Speed) => Some(BuffDefinition::AnkaABlinkedSpeedBoost),
             (Hero::Anka, BuffKind::Untargetable) => Some(BuffDefinition::AnkaCIAmDashing),
+            (Hero::Anka, BuffKind::EmpowerAttacks) => Some(BuffDefinition::AnkaPerkReady),
             (Hero::Ardan, BuffKind::Barrier) => Some(BuffDefinition::ArdanBarrier),
             (Hero::Ardan, BuffKind::Speed) => Some(BuffDefinition::ArdanSpeedBoost),
             (Hero::Baptiste, BuffKind::Stasis) => Some(BuffDefinition::BaptisteBTetherTarget),
+            (Hero::Baptiste, BuffKind::EmpowerAttacks) => {
+                Some(BuffDefinition::BaptistePerkEmpowered)
+            }
             (Hero::Catherine, BuffKind::Speed) => {
                 Some(BuffDefinition::CatherineMercilessPursuitSpeed)
             }
             (Hero::Catherine, BuffKind::Barrier) => Some(BuffDefinition::CatherineStormguard),
+            (Hero::Catherine, BuffKind::EmpowerAttacks) => {
+                Some(BuffDefinition::CatherineMercilessPursuitStun)
+            }
             (Hero::Fortress, BuffKind::Speed) => Some(BuffDefinition::FortressRally),
             (Hero::Fortress, BuffKind::FortifiedHealth) => Some(BuffDefinition::FortressCSteroid),
             (Hero::Grace, BuffKind::DamageReduction) => Some(BuffDefinition::GraceAGuardOmni),
@@ -1206,9 +1301,11 @@ fn buff_kind_definition(caster_type_id: u16, kind: BuffKind) -> BuffDefinition {
             (Hero::Lorelai, BuffKind::Barrier) => Some(BuffDefinition::LorelaiWaterShield),
             (Hero::Lyra, BuffKind::HealOverTime) => Some(BuffDefinition::LyraSpiritFlameHeal),
             (Hero::Lyra, BuffKind::Speed) => Some(BuffDefinition::LyraSpiritFlameSpeedBoost),
+            (Hero::Magnus, BuffKind::EmpowerAttacks) => Some(BuffDefinition::MagnusPerkSpellMark),
             (Hero::Malene, BuffKind::Barrier) => Some(BuffDefinition::MaleneB1MirrorsBlessing),
             (Hero::Malene, BuffKind::Untargetable) => Some(BuffDefinition::MaleneB2ShadowWalk),
             (Hero::Malene, BuffKind::FormSwap) => Some(BuffDefinition::MaleneDarkForm),
+            (Hero::Malene, BuffKind::EmpowerAttacks) => Some(BuffDefinition::MaleneLightEmpAttack),
             (Hero::Ozo, BuffKind::FortifiedHealth) => {
                 Some(BuffDefinition::OzoAcrobounceFortifiedHealth)
             }
@@ -1220,6 +1317,9 @@ fn buff_kind_definition(caster_type_id: u16, kind: BuffKind) -> BuffDefinition {
             }
             (Hero::Samuel, BuffKind::HealOverTime) => {
                 Some(BuffDefinition::SamuelBStandingInDarkField)
+            }
+            (Hero::Samuel, BuffKind::EmpowerAttacks) => {
+                Some(BuffDefinition::SamuelEmpoweredAttackAvailable)
             }
             (Hero::Saw, BuffKind::Speed) => Some(BuffDefinition::SawRoadieRun),
             (Hero::Saw, BuffKind::EmpowerAttacks) => Some(BuffDefinition::SawStrafe),
@@ -1234,6 +1334,9 @@ fn buff_kind_definition(caster_type_id: u16, kind: BuffKind) -> BuffDefinition {
             (Hero::Varya, BuffKind::Barrier) => Some(BuffDefinition::VaryaBBarrier),
             (Hero::Viola, BuffKind::Barrier) => Some(BuffDefinition::ViolaAShield),
             (Hero::Viola, BuffKind::CleanseImmune) => Some(BuffDefinition::ViolaCleanseSpd),
+            (Hero::Warhawk, BuffKind::EmpowerAttacks) => {
+                Some(BuffDefinition::WarhawkEnhancedBasicAttack)
+            }
             (Hero::Yates, BuffKind::FortifiedHealth) => Some(BuffDefinition::YatesCUntouchable),
             _ => None,
         };
@@ -1322,6 +1425,13 @@ fn resolve_sim_buff_for_actor(
                 && matches!(kind, SimBuffKind::StatBoost | SimBuffKind::MoveSpeedBoost)
             {
                 return None;
+            }
+            if hero == Some(EntityTemplate::Malene) && kind == SimBuffKind::EmpowerAttacks {
+                return Some(if world.kit_form(target_id) == 0 {
+                    BuffDefinition::MaleneLightEmpAttack
+                } else {
+                    BuffDefinition::MaleneDarkEmpAttack
+                });
             }
             return Some(buff_kind_definition(type_id, bk));
         }
@@ -2315,12 +2425,7 @@ fn collect_housekeeping(
                     ) {
                         batch.push(m);
                     }
-                    EmpoweredAaOverride {
-                        actor_wire,
-                        keys: [8, 9, 10],
-                        replacement: 0,
-                    }
-                    .emit_apply(batch);
+                    EmpoweredAaOverride::uniform(actor_wire, [8, 9, 10], 0).emit_apply(batch);
                     state.gwen_boomstick.insert(e.id, inst);
                 }
                 (false, Some(inst)) => {
@@ -2329,12 +2434,7 @@ fn collect_housekeeping(
                     if let Some(m) = packets::end_buff(actor_wire, inst, false) {
                         batch.push(m);
                     }
-                    EmpoweredAaOverride {
-                        actor_wire,
-                        keys: [8, 9, 10],
-                        replacement: 0,
-                    }
-                    .emit_clear(batch);
+                    EmpoweredAaOverride::uniform(actor_wire, [8, 9, 10], 0).emit_clear(batch);
                 }
                 _ => {}
             }
@@ -2722,6 +2822,42 @@ pub(crate) fn collect_tick_frames(
                             batch,
                         ));
                     }
+                } else if actor.type_id == EntityTemplate::Joule.as_raw() && slot == AbilitySlot::C
+                {
+                    // Joule C (`Big Red Button`) is a non-projectile 6 Hz `ChannelBeam` (1.5s);
+                    // emit verified `Effect_Joule_ProtonCannon_Beam` at most once per 0.40s (8 ticks,
+                    // ~3 frames per 60-80s ult) so multi-tick laser hits stay visually backed even
+                    // across mid-channel reconnects without `0x0419` spam.
+                    let key = (source, source);
+                    if !state
+                        .channel_debuff_until
+                        .get(&key)
+                        .is_some_and(|&until| until > world.tick)
+                    {
+                        let beam_pfx = resolve_pfx_hash(
+                            actor.type_id,
+                            slot,
+                            PfxRole::Zone,
+                            PfxArchetype::GroundZone,
+                        );
+                        let caster_wire = u32::from(wire_id(source));
+                        state
+                            .channel_debuff_until
+                            .insert(key, world.tick + seconds_to_ticks(0.40));
+                        frames.cast_and_launch.push((
+                            TargetedDelivery::VisibleTo {
+                                source,
+                                target: None,
+                            },
+                            vec![packets::play_pfx(
+                                beam_pfx,
+                                caster_wire,
+                                origin,
+                                packets::LAUNCH_Y,
+                                heading_from_dir((direction[0], direction[1])),
+                            )],
+                        ));
+                    }
                 }
             }
             Event::Combat(CombatEvent::CastReleased {
@@ -2843,12 +2979,8 @@ pub(crate) fn collect_tick_frames(
                     {
                         batch.push(stack_msg);
                     }
-                    if let Some((keys, replacement)) = empowered_aa_override(def) {
-                        let ov = EmpoweredAaOverride {
-                            actor_wire: target_wire,
-                            keys,
-                            replacement,
-                        };
+                    if let Some(pairs) = empowered_aa_override(def) {
+                        let ov = EmpoweredAaOverride::mapped(target_wire, pairs);
                         ov.emit_apply(&mut batch);
                         state.aa_overrides.insert((buff.target, wire_instance), ov);
                     }
@@ -3087,11 +3219,7 @@ pub(crate) fn collect_tick_frames(
             }) => {
                 let actor_wire = u32::from(wire_id(source));
                 let wire_instance = instance.saturating_add(1499);
-                let ov = EmpoweredAaOverride {
-                    actor_wire,
-                    keys: [8, 9, 10],
-                    replacement: 3,
-                };
+                let ov = EmpoweredAaOverride::uniform(actor_wire, [8, 9, 10], 3);
                 if attack_target.is_some() {
                     let mut batch = Vec::new();
                     if let Some(m) = packets::end_buff(actor_wire, wire_instance, false) {
@@ -3216,12 +3344,7 @@ pub(crate) fn collect_tick_frames(
                     if let Some(m) = packets::end_buff(actor_wire, inst, false) {
                         batch.push(m);
                     }
-                    EmpoweredAaOverride {
-                        actor_wire,
-                        keys: [8, 9, 10],
-                        replacement: 0,
-                    }
-                    .emit_clear(&mut batch);
+                    EmpoweredAaOverride::uniform(actor_wire, [8, 9, 10], 0).emit_clear(&mut batch);
                 }
                 let dead_chain_keys: Vec<(u32, u32)> = state
                     .churnwalker_chains

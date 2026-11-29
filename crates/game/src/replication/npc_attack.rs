@@ -9,6 +9,7 @@ use halcyon_sim::{CombatEvent, HeroAbilityEvent};
 use halcyon_sim::{Event, Kind, World};
 
 const GWEN_BOOMSTICK_SELECTOR: u8 = 0;
+const BARON_QUICK_ATTACK_SELECTOR: u8 = 0;
 
 pub(super) fn gwen_boomstick(source: u32, target: u32, events: &[Event]) -> bool {
     events.iter().any(|event| {
@@ -19,10 +20,24 @@ pub(super) fn gwen_boomstick(source: u32, target: u32, events: &[Event]) -> bool
 }
 
 /// Native releases refer to actor IDs. The projectile record has a separate slot namespace.
+#[cfg(test)]
 pub(crate) fn release(
     world: &World,
     event: &Event,
     alt_swing: bool,
+    frame_events: &[Event],
+    visible: impl Fn(u32) -> bool,
+) -> Option<Message> {
+    release_with_override(world, event, alt_swing, None, frame_events, visible)
+}
+
+/// Same as [`release`], honoring any active `0x041A OverrideAbility` basic-attack replacement
+/// selector (e.g. Baron B `Buff_Baron_B_QuickAttackAvailable` -> `selector = 0`).
+pub(crate) fn release_with_override(
+    world: &World,
+    event: &Event,
+    alt_swing: bool,
+    aa_override_selector: Option<u8>,
     frame_events: &[Event],
     visible: impl Fn(u32) -> bool,
 ) -> Option<Message> {
@@ -43,18 +58,24 @@ pub(crate) fn release(
         0
     } else {
         let template = EntityTemplate::from_raw(actor.type_id)?;
-        let standard_blitz = world
-            .blitz_state()
-            .is_some_and(|mode| mode.variant == halcyon_sim::map_blitz::BlitzVariant::Standard);
         match (actor.kind, template.role()) {
             (
                 Kind::Minion,
                 role @ (TemplateRole::MinionTank3v3
                 | TemplateRole::MinionRanged3v3
-                | TemplateRole::MinionLead3v3),
-            ) if standard_blitz => {
+                | TemplateRole::MinionLead3v3
+                | TemplateRole::MinionRange5v5
+                | TemplateRole::MinionMelee5v5
+                | TemplateRole::MinionSiege5v5
+                | TemplateRole::MinionCaptain5v5),
+            ) => {
                 use halcyon_protocol::LaneBasicSwing;
-                let swings: &[_] = if role == TemplateRole::MinionTank3v3 {
+                // Verified across OBB CFF0 + 5v5 c65272bb + Blitz TSV (`#312`):
+                // Melee/Tank lane minions alternate [0, 1, 2]; Ranged/Lead/Siege/Captain [0, 1].
+                let swings: &[_] = if matches!(
+                    role,
+                    TemplateRole::MinionTank3v3 | TemplateRole::MinionMelee5v5
+                ) {
                     &LaneBasicSwing::TANK
                 } else {
                     &LaneBasicSwing::RANGED
@@ -66,25 +87,40 @@ pub(crate) fn release(
                 swings[(roll % swings.len() as u64) as usize] as u8
             }
             (Kind::Hero, TemplateRole::Hero) => {
-                if template == EntityTemplate::Gwen && gwen_boomstick(source, target, frame_events)
+                if let Some(override_sel) = aa_override_selector {
+                    override_sel
+                } else if template == EntityTemplate::Baron
+                    && world.is_baron_quick_attack_active(source)
+                {
+                    BARON_QUICK_ATTACK_SELECTOR
+                } else if template == EntityTemplate::Gwen
+                    && gwen_boomstick(source, target, frame_events)
                 {
                     GWEN_BOOMSTICK_SELECTOR
                 } else {
                     hero_basic_attack_profile(template)?.selector_for_swing(alt_swing)
                 }
             }
+            (Kind::Neutral, TemplateRole::CombatNeutral)
+                if matches!(
+                    template,
+                    EntityTemplate::HealingTreant
+                        | EntityTemplate::GoldTreant
+                        | EntityTemplate::CrystalTreant
+                        | EntityTemplate::BigBear
+                        | EntityTemplate::SmallBear
+                        | EntityTemplate::NeutralJungleMinionDefaultBig
+                        | EntityTemplate::JungleMinionTreeEnt
+                        | EntityTemplate::NeutralJungleMinionDefaultSmall
+                ) =>
+            {
+                use halcyon_protocol::LaneBasicSwing;
+                let roll =
+                    crate::modes::fun_modes::splitmix64((u64::from(source) << 32) ^ world.tick);
+                LaneBasicSwing::RANGED[(roll % LaneBasicSwing::RANGED.len() as u64) as usize] as u8
+            }
             (Kind::Tower, TemplateRole::Tower3v3 | TemplateRole::Tower5v5)
             | (Kind::Crystal, TemplateRole::Crystal3v3 | TemplateRole::Crystal5v5)
-            | (
-                Kind::Minion,
-                TemplateRole::MinionRanged3v3
-                | TemplateRole::MinionLead3v3
-                | TemplateRole::MinionTank3v3
-                | TemplateRole::MinionRange5v5
-                | TemplateRole::MinionMelee5v5
-                | TemplateRole::MinionSiege5v5
-                | TemplateRole::MinionCaptain5v5,
-            )
             | (Kind::Neutral, TemplateRole::CombatNeutral) => 0,
             (
                 Kind::Hero
@@ -121,16 +157,28 @@ pub(crate) fn release(
     ))
 }
 
-/// Encodes `0x043C CancelAbility` for an interrupted melee basic-attack windup using the exact
-/// 0-based `AbilitySet` selector previously sent in `0x0415` (`#153`).
-pub(crate) fn cancel_swing(world: &World, source: u32, alt_swing: bool) -> Option<Message> {
+/// Encodes `0x043C CancelAbility` for an interrupted basic-attack windup (heroes and NPCs)
+/// using the exact 0-based `AbilitySet` selector previously sent in `0x0415`.
+pub(crate) fn cancel_swing(
+    world: &World,
+    source: u32,
+    alt_swing: bool,
+    aa_override_selector: Option<u8>,
+) -> Option<Message> {
     let idx = world.entities.gameplay_index(source)?;
     let actor = &world.entities[idx];
-    if actor.kind != Kind::Hero {
-        return None;
-    }
-    let template = EntityTemplate::from_raw(actor.type_id)?;
-    let selector = hero_basic_attack_profile(template)?.selector_for_swing(alt_swing);
+    let selector = match actor.kind {
+        Kind::Hero => {
+            if let Some(override_sel) = aa_override_selector {
+                override_sel
+            } else {
+                let template = EntityTemplate::from_raw(actor.type_id)?;
+                hero_basic_attack_profile(template)?.selector_for_swing(alt_swing)
+            }
+        }
+        Kind::Minion | Kind::Neutral => 0,
+        _ => return None,
+    };
     let wire = wire_id(source);
     if wire == u16::MAX {
         return None;
@@ -319,7 +367,18 @@ pub(crate) fn append_into_frames(
                         &mut frame.phase3_cast_launch,
                     );
                 }
+                if m.is(crate::Opcode::MoveToCorrection)
+                    && let Ok(pos_body) = halcyon_protocol::PositionBody::read_body(&m.body)
+                    && let Some(actor_id) = pos_body.actor.checked_sub(1499)
+                    && (view.mirror.recent_hero_corr(actor_id, world.tick)
+                        || view.mirror.recent_non_hero_corr(actor_id, world.tick))
+                {
+                    continue;
+                }
                 frame.phase3_cast_launch.push(m.clone());
+                if m.is(crate::Opcode::MoveToCorrection) {
+                    view.mirror.observe_sent(m, world.tick);
+                }
             }
         }
     }
@@ -575,7 +634,23 @@ mod tests {
             )
             .unwrap_or_else(|| panic!("missing 0x0415 release for {kind:?}/{tpl:?}"));
             let body = halcyon_protocol::PlayTargetAbilityBody::read_exact(&msg.body).unwrap();
-            assert_eq!(body.selector, 0);
+            let max_sel = match (kind, tpl.role()) {
+                (Kind::Minion, TemplateRole::MinionTank3v3 | TemplateRole::MinionMelee5v5) => 2,
+                (
+                    Kind::Minion,
+                    TemplateRole::MinionRanged3v3
+                    | TemplateRole::MinionLead3v3
+                    | TemplateRole::MinionRange5v5
+                    | TemplateRole::MinionSiege5v5
+                    | TemplateRole::MinionCaptain5v5,
+                ) => 1,
+                _ => 0,
+            };
+            assert!(
+                body.selector <= max_sel,
+                "{kind:?}/{tpl:?} selector {} > {max_sel}",
+                body.selector
+            );
             assert_eq!(actors(&msg), Some((1, tid_target)));
         }
     }
@@ -590,7 +665,7 @@ mod tests {
             (false, profile.default_selector),
             (true, profile.alt_selector),
         ] {
-            let msg = cancel_swing(&world, 1, alt_swing).expect("0x043C");
+            let msg = cancel_swing(&world, 1, alt_swing, None).expect("0x043C");
             assert_eq!(msg.known_opcode(), Some(crate::Opcode::CancelAbility));
             let (body, tail) =
                 halcyon_protocol::CancelAbilityBody::read_with_padding(&msg.body).unwrap();
@@ -600,5 +675,12 @@ mod tests {
             assert_eq!(body.is_item, 0);
             assert_eq!(body.cancel_shared, 0);
         }
+        // NPC (Minion / Neutral) basic-attack cancel emits selector 0.
+        world.entities[0].kind = Kind::Minion;
+        world.entities[0].type_id = EntityTemplate::TankMinion.as_raw();
+        let npc_msg = cancel_swing(&world, 1, false, None).expect("NPC 0x043C");
+        let (npc_body, _) =
+            halcyon_protocol::CancelAbilityBody::read_with_padding(&npc_msg.body).unwrap();
+        assert_eq!(npc_body.reference, 0);
     }
 }

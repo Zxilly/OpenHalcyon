@@ -146,7 +146,7 @@ pub(super) async fn write<W: AsyncWrite + Unpin>(
     manager: &Manager,
     bytes: &[u8],
 ) -> io::Result<()> {
-    timeout(Duration::from_secs(5), writer.write_all(bytes)).await??;
+    timeout(Duration::from_secs(15), writer.write_all(bytes)).await??;
     manager
         .bytes
         .fetch_add(bytes.len() as u64, Ordering::Relaxed);
@@ -306,7 +306,9 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
         result=handshake=>result?,
     };
     let (stalled, mut slow) = watch::channel(false);
-    let (tx, mut rx) = mpsc::channel(16);
+    // Hold ~12.8s of 20 Hz gameplay batches so brief Android `onPause` interruptions
+    // (3–5s NFC popup / notification shade) never overflow backpressure and drop the socket.
+    let (tx, mut rx) = mpsc::channel(256);
     let (seat, ch, generation, initial) = room
         .lock()
         .unwrap()

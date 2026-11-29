@@ -109,12 +109,14 @@ pub(crate) fn append_pursuit_stop(
     }
     out.push(stop(source, position));
     out.push(face(source, target, position));
-    out.push(Message::position(
-        messages::wire_id(source),
-        position.x,
-        position.y,
-    ));
-    view.mirror.observe_sent(out.last().unwrap(), world.tick);
+    if !view.mirror.recent_hero_corr(source, world.tick) {
+        out.push(Message::position(
+            messages::wire_id(source),
+            position.x,
+            position.y,
+        ));
+        view.mirror.observe_sent(out.last().unwrap(), world.tick);
+    }
 }
 
 pub(crate) fn append_movement(
@@ -156,6 +158,7 @@ pub(crate) fn append_movement(
             })
         };
         let lane_minion = lane_minion(actor);
+        let unowned_minion = actor.kind == Kind::Minion && actor.owner.is_none();
         let holds_contact = |target: u32| {
             use halcyon_data::EntityTemplate;
             world.uses_standard_blitz_basic_attack_phases()
@@ -174,13 +177,20 @@ pub(crate) fn append_movement(
             .is_some_and(|m| m.enter_aoi_tick == Some(tick));
         if let Some((point, target)) = step {
             let predicts_movement = predicting_actor == Some(id);
+            if !predicts_movement && view.mirror.in_forced_move(id, tick) {
+                continue;
+            }
             let native_route = native_lane_routes && lane_minion;
             let reached_contact = actor.position() == point && target.is_some_and(holds_contact);
             let mut published_origin = false;
             let last = view.movement.active.get(&id);
             let should_emit = if actor.kind == Kind::Hero {
                 last.is_none_or(|path| {
-                    path.target != target || distance(path.point, point) >= PATH_UPDATE_DISTANCE
+                    if !predicts_movement && tick.saturating_sub(path.tick) < PATH_UPDATE_TICKS {
+                        false
+                    } else {
+                        path.target != target || distance(path.point, point) >= PATH_UPDATE_DISTANCE
+                    }
                 })
             } else {
                 last.is_none_or(|path| {
@@ -220,22 +230,8 @@ pub(crate) fn append_movement(
                             view.mirror.observe_sent(out.last().unwrap(), tick);
                             published_origin = true;
                         }
-                    } else if let Some(target) = target {
+                    } else if target.is_some() && !unowned_minion {
                         out.push(pursue(slot, point));
-                        if !entered_aoi_this_tick
-                            && !reached_contact
-                            && actor.kind == Kind::Hero
-                            && world.uses_standard_blitz_basic_attack_phases()
-                            && world
-                                .entities
-                                .gameplay_index(target)
-                                .is_some_and(|i| world.entities[i].kind == Kind::Hero)
-                            && let Some(origin) = actor.walk_origin(tick)
-                        {
-                            out.push(Message::position(wire, origin.x, origin.y));
-                            view.mirror.observe_sent(out.last().unwrap(), tick);
-                            published_origin = true;
-                        }
                     } else {
                         out.push(destination(slot, point));
                     }
@@ -254,8 +250,23 @@ pub(crate) fn append_movement(
                 // lane minion path/origin frames) to prevent duplicate/backwards same-tick 0x042E.
                 view.mirror
                     .update_active_move_speed(id, world.actor_move_speed_snapshot(index).effective);
-                view.mirror
-                    .protective_position_sync(id, actor.position(), tick, out);
+                let corrected =
+                    view.mirror
+                        .protective_position_sync(id, actor.position(), tick, out);
+                // When a mid-walk hero correction fires on a tick that did not emit a new route,
+                // re-affirm the currently active route (without bypassing the flip debounce) so
+                // the client continues walking cleanly from the corrected anchor.
+                if corrected
+                    && !should_emit
+                    && actor.kind == Kind::Hero
+                    && let Some(active) = view.movement.active.get(&id)
+                {
+                    out.push(if active.target.is_some() {
+                        pursue(slot, active.point)
+                    } else {
+                        destination(slot, active.point)
+                    });
+                }
             }
         } else if let Some(path) = view.movement.active.remove(&id) {
             let pos = actor.position();
@@ -271,10 +282,12 @@ pub(crate) fn append_movement(
                 }
                 continue;
             }
-            // Standard Blitz lane units finish a published leg with a position
-            // correction. Their PlayTargetAbility carries the attack target.
-            let blitz_lane = lane_minion && world.uses_standard_blitz_basic_attack_phases();
-            if !blitz_lane {
+            // Unowned lane minions (all modes: Blitz, 3v3 Fold, 5v5, ARAL) finish a walk leg
+            // without spamming `0x0409` teleports or `0x03FB` stops (official Minion `0x0409 == 0`,
+            // `0x03FB == 0.63/m`); their `0x0415 PlayTargetAbility` carries target orientation.
+            let suppress_minion_stop =
+                unowned_minion || (lane_minion && world.uses_standard_blitz_basic_attack_phases());
+            if !suppress_minion_stop {
                 let snap_before_stop = view.mirror.get(id).is_some_and(|m| {
                     (m.last_known_pos.x - pos.x).hypot(m.last_known_pos.y - pos.y) > 4.5
                 });
@@ -294,6 +307,12 @@ pub(crate) fn append_movement(
                     && view.knows(target)
                 {
                     out.push(face(id, target, pos));
+                } else if actor.kind == Kind::Neutral
+                    && let Some(face_msg) = face_dir(id, -pos.x, -pos.y)
+                {
+                    // Official CE emits `0x0401 ActionFaceDir` when jungle/sentry units settle
+                    // back at their camp anchor, orienting outward toward the map interior (`#312`).
+                    out.push(face_msg);
                 }
             } else if let Some(mirrored) = view.mirror.get_mut(id) {
                 mirrored.active_move = None;
@@ -301,7 +320,10 @@ pub(crate) fn append_movement(
                 mirrored.predicted_pos = pos;
                 mirrored.predicted_tick = tick;
             }
-            if !entered_aoi_this_tick {
+            if !entered_aoi_this_tick
+                && !view.mirror.recent_non_hero_corr(id, tick)
+                && !view.mirror.recent_hero_corr(id, tick)
+            {
                 out.push(Message::position(wire, pos.x, pos.y));
                 view.mirror.observe_sent(out.last().unwrap(), tick);
             }
@@ -518,7 +540,7 @@ mod tests {
     }
 
     #[test]
-    fn blitz_hero_pursuit_publishes_its_origin_to_owner_and_observer() {
+    fn blitz_hero_pursuit_omits_backward_origin_042e_and_debounces_flips() {
         let data = halcyon_data::GameData::builtin();
         let mut world = World::from_data(3, 6, data).unwrap();
         world.use_six_human_roster().unwrap();
@@ -553,14 +575,34 @@ mod tests {
                 false,
                 &mut out,
             );
-            let chase = out
-                .iter()
-                .position(|m| m.is(Opcode::MoveToServerAuthoritative))
-                .unwrap();
-            assert_eq!(
-                out[chase + 1],
-                Message::position(messages::wire_id(1), origin.x, origin.y)
+            assert!(
+                out.iter().any(|m| m.is(Opcode::MoveToServerAuthoritative)),
+                "pursuing hero should emit 0x03F9"
             );
+            assert!(
+                out.iter().all(|m| !m.is(Opcode::MoveToCorrection)),
+                "pursuing hero must not emit backward pre-step origin 0x042E"
+            );
+            if viewer == 2 {
+                // Flipping hero 1 to MoveTo 1 tick later must be debounced (< 4 ticks / 0.20s).
+                world
+                    .command(1, halcyon_sim::Command::MoveTo(Position { x: -6., y: 8. }))
+                    .unwrap();
+                world.step();
+                let mut flip_out = Vec::new();
+                append_movement(
+                    &world,
+                    Some(viewer),
+                    &mut view,
+                    &HashSet::from([1, 2]),
+                    false,
+                    &mut flip_out,
+                );
+                assert!(
+                    flip_out.iter().all(|m| !m.is(Opcode::MoveTo)),
+                    "rapid 0x03F9 -> 0x03F8 flip within < 4 ticks must be debounced"
+                );
+            }
         }
     }
 

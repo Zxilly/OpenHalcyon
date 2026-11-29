@@ -333,7 +333,8 @@ async fn client(
         _=handshake_stop.wait_for(|done|*done)=>return Ok(()),
         result=handshake=>result??,
     }
-    let (tx, mut rx) = mpsc::channel(16);
+    // Hold ~12.8s of 20 Hz gameplay batches so observer pauses never overflow backpressure.
+    let (tx, mut rx) = mpsc::channel(256);
     let (initial, initial_tick, history, notify, mut revoked) = {
         let mut r = room.lock().unwrap();
         if r.phase != crate::RoomPhase::Running {
@@ -658,11 +659,18 @@ impl Room {
                 && matches!(*ev, Event::Combat(CombatEvent::Attack { source, target, .. }) if events.iter().any(|e| {
                     matches!(e, Event::HeroAbility(HeroAbilityEvent::DoubleDown { source: s, attack_target: Some(t), .. }) if *s == source && *t == target)
                 }));
+            let aa_override = match *ev {
+                Event::Combat(CombatEvent::Attack { source, .. }) => {
+                    self.ability_wire.active_aa_override_selector(source)
+                }
+                _ => None,
+            };
             if !double_down_aral
-                && let Some(m) = npc_attack::release(
+                && let Some(m) = npc_attack::release_with_override(
                     &self.world,
                     ev,
                     parities.get(ev_idx).copied().unwrap_or(false),
+                    aa_override,
                     events,
                     |_| true,
                 )
@@ -703,7 +711,10 @@ impl Room {
                         .get(&source)
                         .copied()
                         .unwrap_or(true);
-                    if let Some(cancel) = npc_attack::cancel_swing(&self.world, source, alt_swing) {
+                    let aa_override = self.ability_wire.active_aa_override_selector(source);
+                    if let Some(cancel) =
+                        npc_attack::cancel_swing(&self.world, source, alt_swing, aa_override)
+                    {
                         out.push(cancel);
                     }
                 }

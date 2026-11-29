@@ -314,6 +314,28 @@ pub(crate) fn encode_forced_move(
     }
 }
 
+fn forced_move_flight_ticks(
+    origin: Position,
+    destination: Position,
+    speed: f32,
+    duration_seconds: f32,
+) -> u64 {
+    let dist = (destination.x - origin.x).hypot(destination.y - origin.y);
+    let mut secs = if duration_seconds.is_finite() && duration_seconds > 0.0 {
+        duration_seconds
+    } else {
+        0.0
+    };
+    if speed.is_finite() && speed > 0.1 && dist > 0.05 {
+        secs = secs.max(dist / speed);
+    }
+    if secs <= 0.0 {
+        1
+    } else {
+        (secs * TICK_HZ as f32).ceil().clamp(1.0, 24.0) as u64
+    }
+}
+
 fn world_move_speed_snapshot(world: &World, index: usize) -> MoveSpeedSnapshot {
     world.actor_move_speed_snapshot(index)
 }
@@ -349,7 +371,8 @@ pub(crate) struct MirroredActor {
     pub(crate) active_move: Option<MirroredMove>,
     pub(crate) stopped_sent: bool,
     pub(crate) last_visible_tick: Option<u64>,
-    pub(crate) forced_move_tick: Option<u64>,
+    pub(crate) forced_move_until_tick: Option<u64>,
+    pub(crate) forced_move_dest: Option<Position>,
     pub(crate) enter_aoi_tick: Option<u64>,
     pub(crate) last_stop_tick: Option<u64>,
     pub(crate) last_corr_tick: Option<u64>,
@@ -527,7 +550,8 @@ impl ClientActorMirror {
                 active_move: None,
                 stopped_sent: true,
                 last_visible_tick: visible.then_some(tick),
-                forced_move_tick: None,
+                forced_move_until_tick: None,
+                forced_move_dest: None,
                 enter_aoi_tick: None,
                 last_stop_tick: None,
                 last_corr_tick: None,
@@ -659,11 +683,16 @@ impl ClientActorMirror {
                         x: body.destination[0],
                         y: body.destination[2],
                     };
+                    let flight_ticks =
+                        forced_move_flight_ticks(actor.last_known_pos, pos, body.speed, 0.0);
+                    let until = tick + flight_ticks;
                     actor.last_known_pos = pos;
                     actor.predicted_pos = pos;
                     actor.predicted_tick = tick;
                     actor.active_move = None;
-                    actor.forced_move_tick = Some(tick);
+                    actor.forced_move_until_tick =
+                        Some(actor.forced_move_until_tick.map_or(until, |u| u.max(until)));
+                    actor.forced_move_dest = Some(pos);
                     actor.stopped_sent = false;
                 }
             }
@@ -730,7 +759,8 @@ impl ClientActorMirror {
                     actor.predicted_tick = tick;
                     actor.active_move = None;
                     actor.stopped_sent = true;
-                    actor.forced_move_tick = Some(tick);
+                    actor.forced_move_until_tick = Some(tick + 1);
+                    actor.forced_move_dest = Some(pos);
                 }
             }
             Some(Opcode::ActorDeath) => {
@@ -844,7 +874,8 @@ impl ClientActorMirror {
             actor.predicted_tick = tick;
             actor.active_move = None;
             actor.stopped_sent = true;
-            actor.forced_move_tick = Some(tick);
+            actor.forced_move_until_tick = Some(tick + 1);
+            actor.forced_move_dest = Some(pos);
         }
     }
 
@@ -856,15 +887,83 @@ impl ClientActorMirror {
         }
     }
 
-    /// Records a `0x0403`/`0x0409`/`0x0402` forced-move on this tick so protective `0x042E`
-    /// corrections are suppressed for the actor on the same tick.
-    pub(crate) fn mark_forced_move(&mut self, actor_id: u32, destination: Position, tick: u64) {
+    /// Minimum ticks between `<= 5u` hero `0x042E` micro-corrections (`0.40s` at 20 Hz),
+    /// eliminating `<= 0.35s` client glide-pull oscillation while preserving instant `> 5u` snaps.
+    pub(crate) const HERO_CORRECTION_MIN_TICKS: u64 = 8;
+
+    /// Returns `true` when `actor_id` is a non-hero actor that already received a `0x042E`
+    /// position correction within the last `< 4 ticks` (`< 0.20s`), preventing `<= 0.15s`
+    /// non-hero back-jumps across all `0x042E` emitters (`point_move` + `protective_position_sync`).
+    pub(crate) fn recent_non_hero_corr(&self, actor_id: u32, tick: u64) -> bool {
+        self.actors.get(&actor_id).is_some_and(|actor| {
+            !actor.is_hero
+                && actor
+                    .last_corr_tick
+                    .is_some_and(|corr_tick| tick.saturating_sub(corr_tick) < 4)
+        })
+    }
+
+    /// Returns `true` when `actor_id` is a hero actor that already received a `0x042E`
+    /// position correction within the last `< 8 ticks` (`< 0.40s`), preventing rapid
+    /// `<= 0.35s` stop/attack/drift glide-pull spam across `point_move`, `npc_attack`,
+    /// and `protective_position_sync`.
+    pub(crate) fn recent_hero_corr(&self, actor_id: u32, tick: u64) -> bool {
+        self.actors.get(&actor_id).is_some_and(|actor| {
+            actor.is_hero
+                && actor.last_corr_tick.is_some_and(|corr_tick| {
+                    tick.saturating_sub(corr_tick) < Self::HERO_CORRECTION_MIN_TICKS
+                })
+        })
+    }
+
+    /// Returns `true` while an active `0x0403` forced-move animation is still in flight on the
+    /// client, suppressing mid-dash `0x042E` glides and interrupting `0x03F8`/`0x03F9` routes.
+    pub(crate) fn in_forced_move(&self, actor_id: u32, tick: u64) -> bool {
+        self.actors.get(&actor_id).is_some_and(|actor| {
+            actor
+                .forced_move_until_tick
+                .is_some_and(|until| tick < until)
+        })
+    }
+
+    /// Returns `true` if a `0x0403` forced-move to nearly the same destination (`<= 1.0u`) is
+    /// already in flight on the client, preventing adjacent duplicate `0x0403` resets.
+    pub(crate) fn is_duplicate_forced_move(
+        &self,
+        actor_id: u32,
+        destination: Position,
+        tick: u64,
+    ) -> bool {
+        self.actors.get(&actor_id).is_some_and(|actor| {
+            actor
+                .forced_move_until_tick
+                .is_some_and(|until| tick < until)
+                && actor.forced_move_dest.is_some_and(|prev| {
+                    (prev.x - destination.x).hypot(prev.y - destination.y) <= 1.0
+                })
+        })
+    }
+
+    /// Records a `0x0403`/`0x0409`/`0x0402` forced-move so protective `0x042E` corrections and
+    /// interrupting `0x03F8` walks are suppressed for the full client flight window.
+    pub(crate) fn mark_forced_move(
+        &mut self,
+        actor_id: u32,
+        origin: Position,
+        destination: Position,
+        speed: f32,
+        duration_seconds: f32,
+        tick: u64,
+    ) {
         if let Some(actor) = self.actors.get_mut(&actor_id) {
+            let flight_ticks =
+                forced_move_flight_ticks(origin, destination, speed, duration_seconds);
             actor.last_known_pos = destination;
             actor.predicted_pos = destination;
-            actor.predicted_tick = tick;
+            actor.predicted_tick = tick + flight_ticks.saturating_sub(1);
             actor.active_move = None;
-            actor.forced_move_tick = Some(tick);
+            actor.forced_move_until_tick = Some(tick + flight_ticks);
+            actor.forced_move_dest = Some(destination);
             actor.stopped_sent = false;
         }
     }
@@ -1023,12 +1122,17 @@ impl ClientActorMirror {
         }
 
         // Step 1: Zero-glide, zero-VFX instant snap + clear nav_active.
-        out.push(Message::actor_relocation(
-            wire_actor,
-            [pos.x, 0.0, pos.y],
-            0,
-        ));
-        // Step 2: Zero-distance MoveToCorrection to clear residual v_corr / corr_timer.
+        // Official CE never emits `0x0409 TeleportTo` on unowned lane minions (Gate #38);
+        // they receive `0x042E(pos)` + `0x042B(vis)` + `0x03F8(dest)` on Enter-AoI.
+        let unowned_minion = actor.kind == Kind::Minion && actor.owner.is_none();
+        if !unowned_minion {
+            out.push(Message::actor_relocation(
+                wire_actor,
+                [pos.x, 0.0, pos.y],
+                0,
+            ));
+        }
+        // Step 2: MoveToCorrection at authoritative position (clears residual v_corr / corr_timer).
         out.push(Message::position(wire, pos.x, pos.y));
         // Step 3: Open visibility after snap so stale fog coordinates never render.
         out.extend(visibility_messages.iter().cloned());
@@ -1123,7 +1227,11 @@ impl ClientActorMirror {
         let Some(mirrored) = self.actors.get_mut(&actor_id) else {
             return false;
         };
-        if mirrored.forced_move_tick == Some(tick) || mirrored.enter_aoi_tick == Some(tick) {
+        if mirrored
+            .forced_move_until_tick
+            .is_some_and(|until| tick < until)
+            || mirrored.enter_aoi_tick == Some(tick)
+        {
             mirrored.last_known_pos = authoritative;
             mirrored.predicted_pos = authoritative;
             mirrored.predicted_tick = tick;
@@ -1146,14 +1254,18 @@ impl ClientActorMirror {
         {
             return false;
         }
-        // Non-hero actors (minions, summons, neutrals) never emit <=5u `0x042E`
-        // micro-corrections faster than every 4 ticks (0.20s) so rapid target jukes
-        // or collision nudges cannot produce <=0.15s direction-reversal back-jumps.
-        if !mirrored.is_hero
-            && error <= PROTECTIVE_CORRECTION_MAX_DIST
-            && mirrored.last_corr_tick.is_some_and(|corr_tick| {
-                tick.saturating_sub(corr_tick) < NON_HERO_CORRECTION_MIN_TICKS
-            })
+        // Rate-limit `<= 5u` `0x042E` micro-corrections (heroes: >= 8 ticks / 0.40s to eliminate
+        // <= 0.35s glide-pull spam; non-heroes: >= 4 ticks / 0.20s to prevent <= 0.15s back-jumps).
+        // Abnormal `> 5u` desyncs bypass this throttle and snap immediately via `0x0409(0) + 0x042E`.
+        let min_corr_ticks = if mirrored.is_hero {
+            Self::HERO_CORRECTION_MIN_TICKS
+        } else {
+            NON_HERO_CORRECTION_MIN_TICKS
+        };
+        if error <= PROTECTIVE_CORRECTION_MAX_DIST
+            && mirrored
+                .last_corr_tick
+                .is_some_and(|corr_tick| tick.saturating_sub(corr_tick) < min_corr_ticks)
         {
             return false;
         }
@@ -1631,5 +1743,38 @@ mod tests {
         // First 0x0432 clears the gate so a second consecutive 0x0432 is blocked.
         mirror.mark_respawn_emitted(hero_id, Position { x: 0.0, y: 0.0 }, 30);
         assert!(!mirror.can_emit_respawn(hero_id));
+    }
+
+    #[test]
+    fn forced_move_flight_window_suppresses_mid_dash_042e_and_duplicate_0403() {
+        let world = World::new(3, 2);
+        let mut spawn = messages::hero_spawn_body(Some(&world), world.entities.view(0), &[], None);
+        spawn.slot = 14;
+        spawn.position = [0.0, 0.0, 0.0];
+        let mut mirror = ClientActorMirror::default();
+        mirror.observe_declaration(&spawn.encode(), 0, true);
+
+        // 8.0u dash at 16.0 u/s takes 0.50s = 10 ticks (ticks 10..20).
+        let origin = Position { x: 0.0, y: 0.0 };
+        let dest = Position { x: 8.0, y: 0.0 };
+        mirror.mark_forced_move(1, origin, dest, 16.0, 0.0, 10);
+        assert!(mirror.in_forced_move(1, 10));
+        assert!(mirror.in_forced_move(1, 14));
+        assert!(mirror.in_forced_move(1, 19));
+        assert!(!mirror.in_forced_move(1, 20));
+
+        // Duplicate 0x0403 within 1.0u during flight is detected and suppressed.
+        assert!(mirror.is_duplicate_forced_move(1, Position { x: 8.45, y: 0.0 }, 13));
+        assert!(!mirror.is_duplicate_forced_move(1, Position { x: 2.0, y: 0.0 }, 13));
+
+        // Protective 0x042E is suppressed throughout the entire flight window.
+        let mut out = Vec::new();
+        assert!(!mirror.protective_position_sync(1, Position { x: 4.0, y: 0.0 }, 14, &mut out));
+        assert!(out.is_empty());
+
+        // After flight completes (tick 20), protective 0x042E works normally again.
+        assert!(mirror.protective_position_sync(1, Position { x: 6.0, y: 0.0 }, 20, &mut out));
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].known_opcode(), Some(Opcode::MoveToCorrection));
     }
 }

@@ -68,7 +68,7 @@ pub(crate) fn recordable(m: &Message) -> bool {
                 && b.prefix.duration() == 1.5
                 && b.prefix.source != b.prefix.target
                 && b.prefix.instance > 1505
-                && (1500..=1505).contains(&b.prefix.source)
+                && (1500..=1509).contains(&b.prefix.source)
                 && (1500..u32::from(u16::MAX)).contains(&b.prefix.target)
                 && b.extras.is_none()
                 && b.suffix.is_empty()

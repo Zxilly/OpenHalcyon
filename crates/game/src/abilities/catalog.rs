@@ -1013,6 +1013,11 @@ pub(crate) fn is_withdraw_request(hero: u16, actor_wire: u32, m: &Message) -> bo
 
 /// Replays can begin between a hero declaration and an ability release.
 pub(crate) fn known_release_selector(opcode: Opcode, selector: u8) -> bool {
+    if opcode == Opcode::PlayTargetAbility
+        && native_abilities::hero_wire::is_any_empowered_aa_override_selector(selector)
+    {
+        return true;
+    }
     HERO_SLOT_PROFILES.iter().any(|hero| {
         (opcode == Opcode::PlayTargetAbility && withdraw_selector(hero.type_id) == Some(selector))
             || hero.selectors.iter().any(|entry| {
@@ -1029,6 +1034,7 @@ pub(crate) fn known_release_selector(opcode: Opcode, selector: u8) -> bool {
 #[cfg(test)]
 pub(crate) fn is_valid_catalog_selector(type_id: u16, selector: u8) -> bool {
     selector_spec(type_id, selector).is_some()
+        || native_abilities::hero_wire::is_empowered_aa_override_selector(type_id, selector)
 }
 
 pub(super) fn primary_selector(type_id: u16, slot: AbilitySlot) -> Option<u8> {

@@ -77,7 +77,7 @@ pub(crate) fn root(room: &mut Room, source: u32, target: u32, instance: u32) {
 pub(crate) fn recordable_pfx(m: &Message) -> bool {
     m.play_pfx_at_location().is_some_and(|p| {
         p.effect_key == CHILL_WINDS_RANGE
-            && (1500..=1505).contains(&p.actor)
+            && (1500..=1509).contains(&p.actor)
             && p.padding.is_none()
             && p.position[1] == EFFECT_HEIGHT
             && p.position.iter().all(|v| v.is_finite())

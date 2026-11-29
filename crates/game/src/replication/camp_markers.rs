@@ -132,6 +132,39 @@ impl CampMarkers {
         }
     }
 
+    /// Appends camp marker declarations and visibility for a 10s replay keyframe without
+    /// re-emitting `0x0478 SetMinimapSpawnPhase` frames (matching official `OFF_SOLO_5V5`,
+    /// where `ci > 0` keyframe chunks emit zero `0x0478` and only `update()` emits transitions).
+    pub(crate) fn append_keyframe(&self, out: &mut Batch, world: &World, viewer: u8) {
+        if world.uses_standard_blitz_basic_attack_phases() {
+            return;
+        }
+        for camp in world.minimap_camps() {
+            out.push(camp_marker_spawn(
+                camp.actor,
+                camp.template.as_raw(),
+                camp.slot,
+                camp.position,
+            ));
+            let previous = self
+                .0
+                .get(&camp.actor)
+                .and_then(|states| states[usize::from(viewer)]);
+            let proj = Projection::next(
+                camp,
+                world.tick,
+                viewer,
+                is_visible(world, camp, viewer),
+                previous,
+            );
+            out.push(Message::camp_visibility(
+                camp.actor,
+                viewer,
+                proj.visibility,
+            ));
+        }
+    }
+
     pub(crate) fn update(&mut self, world: &World) -> (Batch, [Batch; 2]) {
         if world.uses_standard_blitz_basic_attack_phases() {
             return (Vec::new(), [Vec::new(), Vec::new()]);
@@ -216,5 +249,30 @@ mod tests {
         let countdown = SetMinimapSpawnPhaseBody::read_exact_or_padded(&messages[1].body).unwrap();
         assert_eq!(countdown.phase, MinimapSpawnPhase::Countdown);
         assert_eq!(countdown.duration_seconds, 47.0);
+    }
+
+    #[test]
+    fn keyframe_suppresses_redundant_0478_for_static_camps() {
+        let mut world = World::new(7, 10);
+        world.use_sovereigns_rise_5v5(None).unwrap();
+        let markers = CampMarkers::default();
+        let mut opening = Vec::new();
+        markers.append_opening(&mut opening, &world, 1);
+        let opening_0478 = opening
+            .iter()
+            .filter(|m| m.is(Opcode::SetMinimapSpawnPhase))
+            .count();
+        assert!(opening_0478 > 0);
+
+        let mut keyframe = Vec::new();
+        markers.append_keyframe(&mut keyframe, &world, 1);
+        let keyframe_0478 = keyframe
+            .iter()
+            .filter(|m| m.is(Opcode::SetMinimapSpawnPhase))
+            .count();
+        assert!(
+            keyframe_0478 < opening_0478,
+            "keyframe must not re-emit 0x0478 for static Dormant/Active camps (opening={opening_0478}, keyframe={keyframe_0478})"
+        );
     }
 }

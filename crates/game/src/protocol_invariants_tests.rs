@@ -598,7 +598,56 @@ pub(crate) fn step_and_audit(
                                 }) if source == actor_id && target == body.target - 1499
                             )
                         });
+                    let empowered_override_basic =
+                        room.ability_wire.active_aa_override_selector(actor_id)
+                            == Some(body.selector)
+                            || matches!(
+                                (EntityTemplate::from_raw(actor.type_id), body.selector),
+                                (
+                                    Some(
+                                        EntityTemplate::Baron
+                                            | EntityTemplate::Gwen
+                                            | EntityTemplate::Catherine
+                                            | EntityTemplate::Grumpjaw
+                                            | EntityTemplate::Samuel
+                                            | EntityTemplate::Silvernail
+                                    ),
+                                    0
+                                ) | (
+                                    Some(
+                                        EntityTemplate::Glaive
+                                            | EntityTemplate::Silvernail
+                                            | EntityTemplate::Tony
+                                    ),
+                                    1
+                                ) | (Some(EntityTemplate::Tony), 2)
+                                    | (
+                                        Some(
+                                            EntityTemplate::Ringo
+                                                | EntityTemplate::Tony
+                                                | EntityTemplate::Koshka
+                                                | EntityTemplate::Lance
+                                                | EntityTemplate::Reza
+                                                | EntityTemplate::Rona
+                                                | EntityTemplate::Magnus
+                                                | EntityTemplate::Baptiste
+                                        ),
+                                        3
+                                    )
+                                    | (
+                                        Some(
+                                            EntityTemplate::Anka
+                                                | EntityTemplate::Warhawk
+                                                | EntityTemplate::Baptiste
+                                        ),
+                                        4
+                                    )
+                                    | (Some(EntityTemplate::Baptiste), 5)
+                                    | (Some(EntityTemplate::Idris), 6..=9)
+                                    | (Some(EntityTemplate::Malene), 6..=10)
+                            );
                     let valid_basic = gwen_boomstick_basic
+                        || empowered_override_basic
                         || hero_basic_attack_profile_by_raw(actor.type_id).is_some_and(|p| {
                             body.selector == p.selector_for_swing(false)
                                 || body.selector == p.selector_for_swing(true)
@@ -629,14 +678,25 @@ pub(crate) fn step_and_audit(
                         counters.hero_basic_0415 += 1;
                     }
                 } else {
-                    let max_selector = if actor.kind == Kind::Minion
-                        && room.world.uses_standard_blitz_basic_attack_phases()
-                    {
-                        match EntityTemplate::from_raw(actor.type_id) {
-                            Some(EntityTemplate::TankMinion) => 2,
-                            Some(EntityTemplate::LeadMinion | EntityTemplate::RangedMinion) => 1,
+                    let max_selector = if actor.kind == Kind::Tower {
+                        crate::replication::slots::tower_aggro::TurretAbilitySelector::Idle as u8
+                    } else if actor.kind == Kind::Minion {
+                        match EntityTemplate::from_raw(actor.type_id).map(|t| t.role()) {
+                            Some(
+                                halcyon_data::TemplateRole::MinionTank3v3
+                                | halcyon_data::TemplateRole::MinionMelee5v5,
+                            ) => 2,
+                            Some(
+                                halcyon_data::TemplateRole::MinionRanged3v3
+                                | halcyon_data::TemplateRole::MinionLead3v3
+                                | halcyon_data::TemplateRole::MinionRange5v5
+                                | halcyon_data::TemplateRole::MinionSiege5v5
+                                | halcyon_data::TemplateRole::MinionCaptain5v5,
+                            ) => 1,
                             _ => 0,
                         }
+                    } else if actor.kind == Kind::Neutral {
+                        1
                     } else {
                         0
                     };

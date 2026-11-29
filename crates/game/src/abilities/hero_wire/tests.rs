@@ -234,10 +234,11 @@ async fn all_57_playable_heroes_emit_authentic_typed_wire_packets_for_abc() {
         let _ = drain_deliveries(&mut rx0);
         let _ = drain_deliveries(&mut rx1);
 
-        // Order slots cleanly when an ability unlocks a CastGate for another slot:
-        // e.g. Ardan C fills Vengeance for B.
+        // Order slots cleanly when an ability interacts with a CastGate:
+        // e.g. Ardan C fills Vengeance for B; Kestrel B requires not recently damaged.
         let slot_order = match type_id {
             257 => [AbilitySlot::A, AbilitySlot::C, AbilitySlot::B],
+            267 => [AbilitySlot::B, AbilitySlot::A, AbilitySlot::C],
             _ => ALL_SLOTS,
         };
 
@@ -797,7 +798,10 @@ async fn malene_dual_form_grace_resets_recasts_and_buff_timeouts_emit_typed_fram
                 .map(|(b, _)| (b.key, b.replacement))
         })
         .collect();
-    assert_eq!(overrides, vec![(0, 1), (2, 3), (4, 5)]);
+    assert_eq!(
+        overrides,
+        vec![(0, 1), (2, 3), (4, 5), (15, 7), (16, 7), (17, 7)]
+    );
 
     // Cast Shadow B2 (selector 3 = Wicked Escapade): untargetable flyout + Shadow Pool zone.
     {
@@ -3015,4 +3019,616 @@ async fn sprint6_1_reim_a_spire_debuff_attribution_and_0441_anti_flood() {
         mod_dur_count, 1,
         "12s Bloodsong near expiry (0.5s left) must emit 1x 0x0441 to keep timer alive"
     );
+}
+
+#[tokio::test]
+async fn sprint7_joule_c_channel_beam_emits_throttled_proton_cannon_pfx() {
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Joule.as_raw(),
+        EntityTemplate::Ringo.as_raw(),
+        EntityTemplate::Baron.as_raw(),
+    );
+    let mut room = shared.lock().unwrap();
+    let joule = room.world.entities[0].id;
+    let origin = room.world.entities.position(0);
+    let mut state = AbilityWireState::default();
+
+    let expected_hash = halcyon_data::pfx_hash("Effect_Joule_ProtonCannon_Beam");
+    let mut emitted = Vec::new();
+    // Simulate a 1.5s 6 Hz Joule C beam (pulses every 3 ticks = 0.15s across 30 ticks).
+    for step in 0..10u64 {
+        room.world.tick = 100 + step * 3;
+        let frames = collect_tick_frames(
+            &room.world,
+            &mut state,
+            &room.seats,
+            &room.scene_views,
+            &[Event::Combat(CombatEvent::ChannelPulse {
+                source: joule,
+                slot: AbilitySlot::C,
+                origin,
+                direction: [1.0, 0.0],
+            })],
+        );
+        for m in frames
+            .cast_and_launch
+            .iter()
+            .flat_map(|(_, msgs)| msgs.iter())
+        {
+            if let Some(pfx) = m.play_pfx_at_location() {
+                emitted.push((room.world.tick, pfx.effect_key));
+            }
+        }
+    }
+    assert!(
+        (3..=4).contains(&emitted.len()),
+        "1.5s Joule C beam must emit 3-4 throttled PFX frames (<=0.40s gap, no spam), got {emitted:?}"
+    );
+    assert!(
+        emitted.iter().all(|&(_, hash)| hash == expected_hash),
+        "Joule C ChannelPulse must emit Effect_Joule_ProtonCannon_Beam (0x{expected_hash:08x}): {emitted:?}"
+    );
+    assert!(halcyon_data::lookup_pfx_by_hash(expected_hash).is_some());
+}
+
+#[tokio::test]
+async fn sprint7_baron_b_two_shot_and_turbojets_three_shot_override_lifecycle() {
+    use halcyon_sim::Command;
+
+    for (equip_turbo_jets, expected_shots) in [(false, 2usize), (true, 3usize)] {
+        let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
+        let id = Uuid::new_v4();
+        rooms
+            .reserve(halcyon_types::Reservation {
+                talent_levels: Vec::new(),
+                match_id: id,
+                players: (0..6).map(|_| Uuid::new_v4()).collect(),
+                teams: vec![0, 0, 0, 1, 1, 1],
+                difficulty: None,
+                mode: KnownQueue::BlitzBotsSolo.as_str().into(),
+            })
+            .unwrap();
+        let shared = rooms.room(id).unwrap();
+        let mut room = shared.lock().unwrap();
+        room.phase(RoomPhase::Running);
+        room.world
+            .use_blitz_variant(halcyon_sim::map_blitz::BlitzVariant::Standard)
+            .unwrap();
+        room.world.tick = 20 * TICK_HZ;
+        room.world.enable_builtin_hero_kits();
+        room.world.entities[0].type_id = EntityTemplate::Baron.as_raw();
+        room.world.entities[3].type_id = EntityTemplate::Phinn.as_raw();
+        for idx in 0..room.world.entities.len() {
+            if room.world.entities[idx].kind == Kind::Hero {
+                room.world.entities.set_level(idx, 12);
+                room.world.entities.set_skill_points(idx, 12);
+                room.world.entities.set_hp(idx, 5000.0);
+                room.world.entities.set_max_hp(idx, 5000.0);
+                room.world.entities.set_energy(idx, 2000.0);
+                room.world.entities.set_max_energy(idx, 2000.0);
+            }
+        }
+        room.world
+            .entities
+            .set_position(0, Position { x: 10.0, y: 0.0 });
+        room.world
+            .entities
+            .set_position(3, Position { x: 14.0, y: 0.0 });
+        let baron = room.world.entities[0].id;
+        let enemy = room.world.entities[3].id;
+        for visible in &mut room.visible {
+            visible.insert(baron);
+            visible.insert(enemy);
+        }
+        let mut decls = Vec::with_capacity(4);
+        for idx in [0usize, 3] {
+            let e = room.world.entities.view(idx);
+            let mut body = messages::hero_spawn_body(Some(&room.world), e, &room.picks, None);
+            body.slot = 16 + idx as u8;
+            decls.push(body.encode());
+            messages::append_hero_snapshot(&mut decls, &room.world, e);
+        }
+        for view in &mut room.scene_views {
+            view.declarations(&decls);
+        }
+        let baron_wire = u32::from(wire_id(baron));
+        let enemy_pos = room.world.entities.position(3);
+        room.world
+            .command(baron, Command::Learn(AbilitySlot::B))
+            .unwrap();
+        if equip_turbo_jets {
+            room.world
+                .set_named_talent(
+                    baron,
+                    Some((
+                        "Talent_Baron_TurboJets",
+                        std::num::NonZeroU8::new(1).unwrap(),
+                    )),
+                    halcyon_data::GameData::builtin(),
+                )
+                .unwrap();
+        }
+        let mut state = AbilityWireState::default();
+
+        // 1. Cast Baron B and step until Buff_Baron_B_QuickAttackAvailable (591) applies.
+        let land_pos = Position {
+            x: enemy_pos.x - 2.5,
+            y: enemy_pos.y,
+        };
+        room.world
+            .command(
+                baron,
+                Command::Cast {
+                    slot: AbilitySlot::B,
+                    target: CastTarget::Point(land_pos),
+                },
+            )
+            .unwrap();
+
+        let mut saw_buff_591 = false;
+        let mut saw_override_8910 = Vec::new();
+        for _ in 0..8 {
+            let events = room.world.step();
+            let frames = collect_tick_frames(
+                &room.world,
+                &mut state,
+                &room.seats,
+                &room.scene_views,
+                &events,
+            );
+            for m in frames
+                .cast_and_launch
+                .iter()
+                .flat_map(|(_, msgs)| msgs.iter())
+            {
+                if let Ok(Fields::BuffApplication(b)) = m.fields()
+                    && b.prefix.target == baron_wire
+                    && b.prefix.definition == BuffDefinition::BaronBQuickAttackAvailable.as_raw()
+                {
+                    saw_buff_591 = true;
+                }
+                if m.is(Opcode::OverrideAbility)
+                    && let Ok((ov, _)) = OverrideAbilityBody::read_with_padding(&m.body)
+                    && ov.actor == baron_wire
+                {
+                    saw_override_8910.push((ov.key, ov.replacement));
+                }
+            }
+            if saw_buff_591 {
+                break;
+            }
+        }
+        assert!(
+            saw_buff_591,
+            "Baron B (turbo_jets={equip_turbo_jets}) must emit Buff_Baron_B_QuickAttackAvailable (591)"
+        );
+        assert_eq!(
+            saw_override_8910,
+            vec![(8, 0), (9, 0), (10, 0)],
+            "Baron B (turbo_jets={equip_turbo_jets}) must emit 0x041A OverrideAbility([8,9,10]->0)"
+        );
+        assert_eq!(state.active_aa_override_selector(baron), Some(0));
+        assert_eq!(
+            room.world.baron_quick_attack_charges(baron),
+            expected_shots as u8
+        );
+
+        // 2. Attack enemy: verify exact 2-shot / 3-shot rapid volley and ensure 0x041B / 0x0445(591)
+        //    are NEVER emitted prematurely before the final rocket of the volley fires.
+        room.world.command(baron, Command::Attack(enemy)).unwrap();
+        let mut shot_ticks = Vec::new();
+        let mut cleared_on_shot_count = None;
+        let mut cancelled_591_on_shot_count = None;
+
+        for _ in 0..20 {
+            let events = room.world.step();
+            let fired_this_tick = events.iter().any(|ev| {
+                matches!(
+                    ev,
+                    Event::Combat(CombatEvent::Attack { source, target, .. })
+                        if *source == baron && *target == enemy
+                )
+            });
+            if fired_this_tick {
+                shot_ticks.push(room.world.tick);
+                // Phase 3 (`build_replication_frames`) runs BEFORE `collect_tick_frames`:
+                // selector override MUST still read `Some(0)` for EVERY shot including the last!
+                if shot_ticks.len() <= expected_shots {
+                    assert_eq!(
+                        state.active_aa_override_selector(baron),
+                        Some(0),
+                        "shot #{} of {expected_shots} (turbo_jets={equip_turbo_jets}) must still see active selector=0 override during Phase 3",
+                        shot_ticks.len()
+                    );
+                }
+            }
+            let frames = collect_tick_frames(
+                &room.world,
+                &mut state,
+                &room.seats,
+                &room.scene_views,
+                &events,
+            );
+            let s45: Vec<&Message> = frames
+                .impact_and_cleanup
+                .iter()
+                .flat_map(|(_, msgs)| msgs.iter())
+                .collect();
+            if s45.iter().any(|m| {
+                m.is(Opcode::ClearAbilityOverride)
+                    && ClearAbilityOverrideBody::read_with_padding(&m.body)
+                        .is_ok_and(|(c, _)| c.actor == baron_wire && c.key == 8)
+            }) {
+                cleared_on_shot_count = Some(shot_ticks.len());
+            }
+            if s45.iter().any(|m| m.is(Opcode::CancelBuff)) {
+                cancelled_591_on_shot_count = Some(shot_ticks.len());
+            }
+            if shot_ticks.len() >= expected_shots && cleared_on_shot_count.is_some() {
+                break;
+            }
+        }
+
+        assert_eq!(
+            shot_ticks.len(),
+            expected_shots,
+            "Baron B (turbo_jets={equip_turbo_jets}) must fire exact {expected_shots}-shot volley, got ticks {shot_ticks:?}"
+        );
+        for pair in shot_ticks.windows(2) {
+            assert_eq!(
+                pair[1] - pair[0],
+                World::BARON_QUICK_VOLLEY_SPACING_TICKS,
+                "Baron B volley shots must be spaced by World::BARON_QUICK_VOLLEY_SPACING_TICKS (3 ticks = 0.15s)"
+            );
+        }
+        assert_eq!(
+            cleared_on_shot_count,
+            Some(expected_shots),
+            "0x041B ClearAbilityOverride must fire ONLY after final shot #{expected_shots}"
+        );
+        assert_eq!(
+            cancelled_591_on_shot_count,
+            Some(expected_shots),
+            "0x0445 CancelBuff(591) must fire ONLY after final shot #{expected_shots}"
+        );
+        assert_eq!(state.active_aa_override_selector(baron), None);
+    }
+}
+
+#[tokio::test]
+async fn sprint8_empowered_aa_overrides_match_cff0_and_exclude_non_override_heroes() {
+    use EntityTemplate as Hero;
+
+    // 1. Every OBB CFF0-verified empowered AA buff maps to its exact (key, replacement) triples.
+    type ExpectedOverride = (BuffDefinition, [(u32, u32); 3], Hero);
+    let expected: &[ExpectedOverride] = &[
+        (
+            BuffDefinition::BaronBQuickAttackAvailable,
+            [(8, 0), (9, 0), (10, 0)],
+            Hero::Baron,
+        ),
+        (
+            BuffDefinition::GwenPerkReady,
+            [(8, 0), (9, 0), (10, 0)],
+            Hero::Gwen,
+        ),
+        (
+            BuffDefinition::RingoDoubleDownCritNext,
+            [(8, 3), (9, 3), (10, 3)],
+            Hero::Ringo,
+        ),
+        (
+            BuffDefinition::GlaiveAfterburnKnockbackWindUp,
+            [(9, 1), (10, 1), (11, 1)],
+            Hero::Glaive,
+        ),
+        (
+            BuffDefinition::TonyAChargedAttack1,
+            [(10, 1), (11, 1), (12, 1)],
+            Hero::Tony,
+        ),
+        (
+            BuffDefinition::TonyAChargedAttack2,
+            [(10, 2), (11, 2), (12, 2)],
+            Hero::Tony,
+        ),
+        (
+            BuffDefinition::TonyAChargedAttack3,
+            [(10, 3), (11, 3), (12, 3)],
+            Hero::Tony,
+        ),
+        (
+            BuffDefinition::CatherineMercilessPursuitStun,
+            [(9, 0), (10, 0), (11, 0)],
+            Hero::Catherine,
+        ),
+        (
+            BuffDefinition::GrumpjawBFrenzy,
+            [(10, 0), (11, 0), (12, 0)],
+            Hero::Grumpjaw,
+        ),
+        (
+            BuffDefinition::SamuelEmpoweredAttackAvailable,
+            [(9, 0), (10, 0), (11, 0)],
+            Hero::Samuel,
+        ),
+        (
+            BuffDefinition::KoshkaTwirlEmpoweredAttacks,
+            [(9, 3), (10, 3), (11, 3)],
+            Hero::Koshka,
+        ),
+        (
+            BuffDefinition::LanceEmpoweredAutoattackAvailable,
+            [(8, 3), (9, 3), (10, 3)],
+            Hero::Lance,
+        ),
+        (
+            BuffDefinition::RezaCNetherform,
+            [(8, 3), (9, 3), (10, 3)],
+            Hero::Reza,
+        ),
+        (
+            BuffDefinition::MagnusPerkSpellMark,
+            [(8, 3), (9, 3), (10, 3)],
+            Hero::Magnus,
+        ),
+        (
+            BuffDefinition::AnkaPerkReady,
+            [(9, 4), (10, 4), (11, 4)],
+            Hero::Anka,
+        ),
+        (
+            BuffDefinition::WarhawkEnhancedBasicAttack,
+            [(11, 4), (12, 4), (13, 4)],
+            Hero::Warhawk,
+        ),
+        (
+            BuffDefinition::BaptistePerkEmpowered,
+            [(10, 3), (11, 4), (12, 5)],
+            Hero::Baptiste,
+        ),
+        (
+            BuffDefinition::IdrisAEmpoweredAttackAvailable,
+            [(14, 9), (15, 9), (16, 9)],
+            Hero::Idris,
+        ),
+        (
+            BuffDefinition::IdrisRangedEmpoweredAttackAvailable,
+            [(14, 6), (15, 6), (16, 6)],
+            Hero::Idris,
+        ),
+        (
+            BuffDefinition::MaleneLightEmpAttack,
+            [(15, 6), (16, 6), (17, 6)],
+            Hero::Malene,
+        ),
+        (
+            BuffDefinition::MaleneDarkEmpAttack,
+            [(15, 7), (16, 7), (17, 7)],
+            Hero::Malene,
+        ),
+    ];
+    for &(def, pairs, hero) in expected {
+        assert_eq!(empowered_aa_override(def), Some(pairs), "def {def:?}");
+        for (_, repl) in pairs {
+            let sel = u8::try_from(repl).expect("selector fits u8");
+            assert!(
+                crate::abilities::catalog::is_valid_catalog_selector(hero.as_raw(), sel),
+                "{hero:?} override selector {sel} must pass catalog validation"
+            );
+            assert!(
+                crate::abilities::catalog::known_release_selector(Opcode::PlayTargetAbility, sel),
+                "override selector {sel} must be accepted by recording filter"
+            );
+        }
+    }
+
+    // 2. Non-override heroes and non-AA buffs must NEVER emit 0x041A.
+    for forbidden in [
+        BuffDefinition::CatherineMercilessPursuitSpeed,
+        BuffDefinition::RezaBEmpoweredAttack,
+        BuffDefinition::IshtarPassiveBAttackSpeed,
+        BuffDefinition::GraceAGuardOmni,
+        BuffDefinition::KestrelAdrenaline,
+        BuffDefinition::TakaHeroicPerkKi,
+        BuffDefinition::YatesCUntouchable,
+        BuffDefinition::ItemAftershockAttackBuff,
+    ] {
+        assert_eq!(
+            empowered_aa_override(forbidden),
+            None,
+            "{forbidden:?} must not emit 0x041A empowered AA override"
+        );
+    }
+    for non_override_hero in [
+        Hero::Grace,
+        Hero::Kestrel,
+        Hero::Celeste,
+        Hero::Ishtar,
+        Hero::Leo,
+        Hero::Sayoc,
+        Hero::Yates,
+        Hero::Ylva,
+    ] {
+        for sel in 0..=15 {
+            assert!(
+                !is_empowered_aa_override_selector(non_override_hero.as_raw(), sel),
+                "{non_override_hero:?} confirmed to have no standalone AA override slot"
+            );
+        }
+        let def = buff_kind_definition(non_override_hero.as_raw(), BuffKind::EmpowerAttacks);
+        assert_eq!(
+            empowered_aa_override(def),
+            None,
+            "{non_override_hero:?} EmpowerAttacks must not trigger 0x041A"
+        );
+    }
+
+    // 3. Per-slot mapping (Baptiste `[(10,3),(11,4),(12,5)]`) emits all 3 pairs and clears
+    //    unique replacements `[3, 4, 5]` followed by keys `[10, 11, 12]`.
+    let baptiste_ov = EmpoweredAaOverride::mapped(1500, [(10, 3), (11, 4), (12, 5)]);
+    assert_eq!(baptiste_ov.primary_replacement(), 3);
+    let mut apply_batch = Vec::new();
+    baptiste_ov.emit_apply(&mut apply_batch);
+    let applied: Vec<(u32, u32)> = apply_batch
+        .iter()
+        .map(|m| {
+            let (b, _) = OverrideAbilityBody::read_with_padding(&m.body).unwrap();
+            (b.key, b.replacement)
+        })
+        .collect();
+    assert_eq!(applied, vec![(10, 3), (11, 4), (12, 5)]);
+
+    let mut clear_batch = Vec::new();
+    baptiste_ov.emit_clear(&mut clear_batch);
+    let cleared: Vec<u32> = clear_batch
+        .iter()
+        .map(|m| {
+            let (b, _) = ClearAbilityOverrideBody::read_with_padding(&m.body).unwrap();
+            b.key
+        })
+        .collect();
+    assert_eq!(cleared, vec![3, 4, 5, 10, 11, 12]);
+
+    // 4. End-to-end Ringo Double Down (`sel=3`) + Catherine A (`371 -> [9,10,11]->0`)
+    //    + Baptiste (`936 -> [(10,3),(11,4),(12,5)]`) via `collect_tick_frames`.
+    let (room_arc, _rx0, _rx1, _rx5) = setup_5v5_room_with_two_peers(
+        Hero::Catherine.as_raw(),
+        Hero::Ringo.as_raw(),
+        Hero::Baptiste.as_raw(),
+    );
+    let room = room_arc.lock().unwrap();
+    let cath = room.world.entities[0].id;
+    let ringo = room.world.entities[1].id;
+    let baptiste = room.world.entities[5].id;
+    let mut state = AbilityWireState::default();
+
+    // Arm Catherine A (`EmpowerAttacks` -> 371), Ringo Double Down (`sel=3`), Baptiste (`936`).
+    let arm_events = vec![
+        Event::Combat(CombatEvent::BuffApplied {
+            buff: ActiveSimBuff {
+                instance: 701,
+                kind: SimBuffKind::EmpowerAttacks,
+                target: cath,
+                source: cath,
+                remaining_seconds: 4.0,
+                stacks: 1,
+            },
+        }),
+        Event::Combat(CombatEvent::BuffApplied {
+            buff: ActiveSimBuff {
+                instance: 702,
+                kind: SimBuffKind::MoveSpeedBoost,
+                target: cath,
+                source: cath,
+                remaining_seconds: 4.0,
+                stacks: 1,
+            },
+        }),
+        Event::HeroAbility(HeroAbilityEvent::DoubleDown {
+            source: ringo,
+            instance: 5,
+            attack_target: None,
+        }),
+        Event::Combat(CombatEvent::BuffApplied {
+            buff: ActiveSimBuff {
+                instance: 703,
+                kind: SimBuffKind::EmpowerAttacks,
+                target: baptiste,
+                source: baptiste,
+                remaining_seconds: 6.0,
+                stacks: 1,
+            },
+        }),
+    ];
+    let arm_frames = collect_tick_frames(
+        &room.world,
+        &mut state,
+        &room.seats,
+        &room.scene_views,
+        &arm_events,
+    );
+    let s3: Vec<&Message> = arm_frames
+        .cast_and_launch
+        .iter()
+        .flat_map(|(_, msgs)| msgs.iter())
+        .collect();
+    let cath_overrides: Vec<(u32, u32)> = s3
+        .iter()
+        .filter(|m| m.is(Opcode::OverrideAbility))
+        .filter_map(|m| OverrideAbilityBody::read_with_padding(&m.body).ok())
+        .filter(|(b, _)| b.actor == u32::from(wire_id(cath)))
+        .map(|(b, _)| (b.key, b.replacement))
+        .collect();
+    // Catherine A must emit [9,10,11]->0 ONCE (from 371, never duplicated by 372 MoveSpeedBoost).
+    assert_eq!(cath_overrides, vec![(9, 0), (10, 0), (11, 0)]);
+    assert_eq!(state.active_aa_override_selector(cath), Some(0));
+    assert_eq!(state.active_aa_override_selector(ringo), Some(3));
+    assert_eq!(state.active_aa_override_selector(baptiste), Some(3));
+
+    // Consume Ringo Double Down + expire Catherine & Baptiste -> 0x041B clears all overrides.
+    let clear_events = vec![
+        Event::Combat(CombatEvent::BuffRemoved {
+            target: cath,
+            instance: 701,
+            timed_out: false,
+        }),
+        Event::HeroAbility(HeroAbilityEvent::DoubleDown {
+            source: ringo,
+            instance: 5,
+            attack_target: Some(baptiste),
+        }),
+        Event::Combat(CombatEvent::BuffRemoved {
+            target: baptiste,
+            instance: 703,
+            timed_out: true,
+        }),
+    ];
+    let _ = collect_tick_frames(
+        &room.world,
+        &mut state,
+        &room.seats,
+        &room.scene_views,
+        &clear_events,
+    );
+    assert_eq!(state.active_aa_override_selector(cath), None);
+    assert_eq!(state.active_aa_override_selector(ringo), None);
+    assert_eq!(state.active_aa_override_selector(baptiste), None);
+}
+
+#[test]
+fn sprint8_5v5_seats_1506_to_1509_accepted_by_ability_recordables() {
+    for actor in 1500u32..=1509 {
+        let dash = halcyon_protocol::ForcedMove {
+            actor,
+            speed: 12.0,
+            destination: [1.0, f32::from_bits(0x3d192e1f), 2.0],
+            mode: halcyon_protocol::ForcedMoveMode::Dash,
+        }
+        .message();
+        assert!(
+            crate::abilities::recordable_dash(&dash),
+            "actor wire {actor} must be recordable in 5v5"
+        );
+        let face = halcyon_protocol::Fields::MoveAndFace {
+            actor,
+            reference: if actor == 1500 { 1505 } else { 1500 },
+            values: [1.0, f32::from_bits(0x3d192e1f), 2.0],
+            remaining: &[],
+        }
+        .movement_message()
+        .expect("valid MoveAndFace");
+        assert!(
+            crate::abilities::legacy::ringo::recordable_face(&face),
+            "actor wire {actor} must be accepted by ringo::recordable_face in 5v5"
+        );
+    }
+    let oob_dash = halcyon_protocol::ForcedMove {
+        actor: 1510,
+        speed: 12.0,
+        destination: [1.0, f32::from_bits(0x3d192e1f), 2.0],
+        mode: halcyon_protocol::ForcedMoveMode::Dash,
+    }
+    .message();
+    assert!(!crate::abilities::recordable_dash(&oob_dash));
 }

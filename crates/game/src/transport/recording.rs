@@ -317,17 +317,17 @@ fn sanitize(m: &mut Message) -> bool {
     match m.known_opcode() {
         Some(Opcode::ModifyBuffStack)
             if m.buff_stack().is_some_and(|s| {
-                (1500..=1505).contains(&s.target)
-                    && s.instance > 1499
-                    && (1..=12).contains(&s.count)
-                    && s.suffix.is_empty()
+                (1500..=1509).contains(&s.target) && s.instance > 1499 && s.suffix.is_empty()
             }) => {}
         Some(Opcode::ApplyBuffCompact)
             if matches!(m.fields(), Ok(halcyon_protocol::Fields::BuffApplication(buff))
             if [halcyon_protocol::BuffDefinition::WeaponInfusion as u16,halcyon_protocol::BuffDefinition::CrystalInfusion as u16].contains(&buff.prefix.definition)
             && buff.prefix.duration_bits==0x58b0 && buff.prefix.target==buff.prefix.source
-            && (1500..=1505).contains(&buff.prefix.target) && buff.extras.is_none() && buff.suffix.is_empty()) =>
+            && (1500..=1509).contains(&buff.prefix.target) && buff.extras.is_none() && buff.suffix.is_empty()) =>
             {}
+        Some(Opcode::ActorUndead)
+            if halcyon_protocol::ActorUndeadBody::read_padded_zero(&m.body)
+                .is_ok_and(|b| (1500..=1509).contains(&b.actor)) => {}
         Some(
             Opcode::ActorUndead
             | Opcode::ApplyBuffCompact
@@ -392,6 +392,12 @@ fn sanitize(m: &mut Message) -> bool {
             if abilities::recordable_amael(m) => {}
         Some(Opcode::AutoMoveTo) if abilities::recordable_dash(m) => {}
         Some(Opcode::FireProjectile) if npc_projectile::recordable(m) => {}
+        Some(Opcode::DecrementBuffStack)
+            if m.buff_mutation().is_some_and(|e| {
+                (1500..=1509).contains(&e.target)
+                    && e.instance > 1499
+                    && e.padding.iter().all(|&v| v == 0)
+            }) => {}
         Some(Opcode::ApplyBuffExtended | Opcode::DecrementBuffStack)
             if aral::guard::recordable(m) => {}
         Some(Opcode::ApplyBuffCompact | Opcode::ShowFlyoutText | Opcode::ModifyCooldown)
@@ -408,9 +414,9 @@ fn sanitize(m: &mut Message) -> bool {
                     && effect.prefix.duration_bits == halcyon_sim::ATTACK_REVEAL_DURATION_BITS
                     && (1500..65535).contains(&effect.prefix.target))
                     || (effect.prefix.definition == halcyon_protocol::BuffDefinition::GwenPerkTimer.as_raw()
-                        && (1500..=1505).contains(&effect.prefix.target)
+                        && (1500..=1509).contains(&effect.prefix.target)
                         && effect.prefix.duration().is_finite() && effect.prefix.duration() > 0.)
-                    || ((1500..1506).contains(&effect.prefix.target)
+                    || ((1500..=1509).contains(&effect.prefix.target)
                         && matches!((effect.prefix.definition, effect.prefix.duration_bits), (268 | 18, 0x3e00)))
                     || ((1500..=1509).contains(&effect.prefix.target)
                         && effect.prefix.duration_bits == halcyon_protocol::BuffApplication::INFINITE_DURATION_BITS
@@ -423,19 +429,19 @@ fn sanitize(m: &mut Message) -> bool {
                         )))) => {}
         Some(Opcode::TimeoutBuff)
             if m.buff_mutation().is_some_and(|e| {
-                (1500..1506).contains(&e.target)
+                (1500..=1509).contains(&e.target)
                     && e.instance > 1505
                     && e.padding.iter().all(|&v| v == 0)
             }) => {}
         Some(Opcode::ApplyBuffCompact)
             if matches!(m.fields(), Ok(halcyon_protocol::Fields::BuffApplication(effect))
-            if effect.prefix.definition==654 && effect.prefix.duration_bits==0x3c00 && (1500..=1505).contains(&effect.prefix.source)
+            if effect.prefix.definition==654 && effect.prefix.duration_bits==0x3c00 && (1500..=1509).contains(&effect.prefix.source)
                 && effect.prefix.target!=effect.prefix.source && (1500..=u32::from(u16::MAX)).contains(&effect.prefix.target) && effect.prefix.instance>1505
                 && effect.suffix==[0;6]) => {}
         Some(Opcode::ApplyBuffCompact)
             if matches!(m.fields(), Ok(halcyon_protocol::Fields::BuffApplication(effect))
-                if (1500..=1505).contains(&effect.prefix.source)
-                    && (1500..=1505).contains(&effect.prefix.target)
+                if (1500..=1509).contains(&effect.prefix.source)
+                    && (1500..=1509).contains(&effect.prefix.target)
                     && effect.prefix.instance > 1505
                     && matches!((effect.prefix.definition, effect.prefix.duration_bits,
                                  effect.prefix.source == effect.prefix.target),
@@ -448,8 +454,16 @@ fn sanitize(m: &mut Message) -> bool {
             | Opcode::OverrideAbility
             | Opcode::ClearAbilityOverride,
         ) if ringo::references(m).is_some() => {}
+        Some(Opcode::OverrideAbility)
+            if halcyon_protocol::OverrideAbilityBody::read_padded_zero(&m.body)
+                .is_ok_and(|ov| (1500..=1509).contains(&ov.actor) && ov.flag == 0) => {}
+        Some(Opcode::ClearAbilityOverride)
+            if halcyon_protocol::ClearAbilityOverrideBody::read_padded_zero(&m.body)
+                .is_ok_and(|clr| (1500..=1509).contains(&clr.actor)) => {}
         Some(Opcode::PlayPfxAtLocation) if abilities::recordable_chill_winds(m) => {}
         Some(Opcode::PlayTargetAbility) if npc_attack::actors(m).is_some() => {}
+        Some(Opcode::PlayTargetAbility)
+            if crate::replication::slots::tower_aggro::recordable_turret_rotation(m) => {}
         Some(Opcode::PlayTargetAbility)
             if halcyon_protocol::PlayTargetAbilityBody::read_with_padding(&m.body).is_ok_and(
                 |(body, padding)| {
@@ -486,7 +500,7 @@ fn sanitize(m: &mut Message) -> bool {
             if halcyon_protocol::ModifyBasicAttackTargetBody::read_exact(&m.body).is_ok() => {}
         Some(Opcode::EquipTalent)
             if halcyon_protocol::EquippedTalent::read_exact(&m.body).is_ok_and(|talent| {
-                (1500..=1505).contains(&talent.actor)
+                (1500..=1509).contains(&talent.actor)
                     && match talent.selection {
                         halcyon_protocol::TalentSelection::NoTalent => talent.level == 0,
                         halcyon_protocol::TalentSelection::Slot0
@@ -544,27 +558,43 @@ fn sanitize(m: &mut Message) -> bool {
                     ..
                 })
             ) => {}
-        // A recorded vote contains only the authored three-seat view of this team.
-        Some(Opcode::TeamSurrenderStateChanged) => {
-            let Ok(halcyon_protocol::Fields::Live(
+        // Recorded surrender boards cover both 3-seat (ARAL/3v3/Blitz) and 5-seat (5v5) teams.
+        Some(Opcode::TeamSurrenderStateChanged) => match m.fields() {
+            Ok(halcyon_protocol::Fields::Live(
                 halcyon_protocol::LiveFields::AralSurrenderBoard(b),
-            )) = m.fields()
-            else {
-                return false;
-            };
-            if !Message::aral_surrender_board(
-                b.wire_team,
-                b.phase,
-                b.deadline,
-                b.actors,
-                b.votes,
-                b.cooldowns,
-            )
-            .is_ok_and(|canonical| canonical == *m)
-            {
-                return false;
+            )) => {
+                if !Message::aral_surrender_board(
+                    b.wire_team,
+                    b.phase,
+                    b.deadline,
+                    b.actors,
+                    b.votes,
+                    b.cooldowns,
+                )
+                .is_ok_and(|canonical| canonical == *m)
+                {
+                    return false;
+                }
             }
-        }
+            Ok(halcyon_protocol::Fields::Live(
+                halcyon_protocol::LiveFields::TeamSurrenderBoard(b),
+            )) => {
+                let n = usize::from(b.count);
+                if !Message::team_surrender_board(
+                    b.wire_team,
+                    b.phase,
+                    b.deadline,
+                    &b.actors[..n],
+                    &b.votes[..n],
+                    &b.cooldowns[..n],
+                )
+                .is_ok_and(|canonical| canonical == *m)
+                {
+                    return false;
+                }
+            }
+            _ => return false,
+        },
         Some(Opcode::StopActor) if abilities::recordable_stop(m) => {}
         Some(crate::Opcode::CrystalShattered)
             if halcyon_protocol::CrystalShatteredBody::read_exact(&m.body).is_ok() => {}
@@ -593,7 +623,7 @@ fn sanitize(m: &mut Message) -> bool {
                 m.fields(),
                 Ok(halcyon_protocol::Fields::Live(
                     halcyon_protocol::LiveFields::Item(halcyon_protocol::ItemAction::Reorder {
-                        actor: 1500..=1505,
+                        actor: 1500..=1509,
                         slots,
                     })
                 )) if slots[0] != slots[1]
@@ -1954,5 +1984,71 @@ mod offline_ai_replay {
             }),
             "Ringo basic attack and same-target weapon impact on the owner wire"
         );
+    }
+
+    #[test]
+    fn sprint8_recording_accepts_5v5_stacks_surrender_boards_and_shop_active_items() {
+        // 5v5 actor 1509 buff stacks > 12 and 0 clear must not be silently dropped.
+        for count in [0u32, 25u32] {
+            let stack = halcyon_protocol::BuffStack {
+                target: 1509,
+                instance: 9001,
+                count,
+                suffix: &[],
+            }
+            .to_message()
+            .unwrap();
+            assert!(
+                is_recordable_message(stack),
+                "5v5 ModifyBuffStack count={count} must be recordable"
+            );
+        }
+
+        // 5-seat surrender board must be recordable alongside 3-seat ARAL board.
+        let five_seat = Message::team_surrender_board(
+            2,
+            1,
+            30.0,
+            &[1501, 1503, 1505, 1507, 1509],
+            &[1, 0, 0, 0, 0],
+            &[120.0; 5],
+        )
+        .unwrap();
+        assert!(is_recordable_message(five_seat));
+
+        // 5v5 actor 1509 ActorUndead, EquipTalent, ReorderItem, and shop Position/Target items.
+        assert!(is_recordable_message(
+            halcyon_protocol::ActorUndeadBody { actor: 1509 }.encode()
+        ));
+        assert!(is_recordable_message(
+            halcyon_protocol::EquippedTalent {
+                actor: 1509,
+                selection: halcyon_protocol::TalentSelection::Slot0,
+                level: 1,
+            }
+            .encode()
+        ));
+        let shop_pos_item = halcyon_protocol::ItemAction::Activation {
+            actor: 1509,
+            instance: 55_123,
+            target_word: u32::MAX,
+            coordinate_bits: [10.0f32.to_bits(), (-5.0f32).to_bits()],
+            mode: halcyon_protocol::ItemActivationMode::Position,
+            suffix: &[],
+        }
+        .to_message()
+        .unwrap();
+        assert!(is_recordable_message(shop_pos_item));
+        let shop_target_item = halcyon_protocol::ItemAction::Activation {
+            actor: 1509,
+            instance: 55_124,
+            target_word: 1508,
+            coordinate_bits: [0, 0],
+            mode: halcyon_protocol::ItemActivationMode::Target,
+            suffix: &[],
+        }
+        .to_message()
+        .unwrap();
+        assert!(is_recordable_message(shop_target_item));
     }
 }

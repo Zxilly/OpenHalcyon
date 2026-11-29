@@ -170,7 +170,7 @@ pub(crate) fn publish(room: &mut Room, event: &Event) {
 
 pub(crate) fn recordable(m: &Message) -> bool {
     let dynamic = |id: u32| (2084..=65535).contains(&id);
-    let hero = |id: u32| (1500..1506).contains(&id);
+    let hero = |id: u32| (1500..=1509).contains(&id);
     let finite = |value: u32| f32::from_bits(value).is_finite();
     match m.known_opcode() {
         Some(Opcode::EntitySpawn) => {

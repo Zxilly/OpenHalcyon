@@ -2,13 +2,73 @@
 use halcyon_data::EntityTemplate;
 use std::collections::HashMap;
 
-use halcyon_protocol::{Message, TowerAggro};
+use halcyon_protocol::{Message, PlayTargetAbilityBody, TowerAggro};
 use halcyon_sim::{ActorView, Kind, World};
 
 use super::{actor_slots, point_move};
 use crate::modes::aral;
-use crate::replication::{Batch, mirror::ClientActorMirror};
+use crate::replication::{Batch, messages, mirror::ClientActorMirror};
 use crate::{Pick, Room};
+
+/// Closed vocabulary for turret `0x0415 PlayTargetAbility` slots verified across all 12
+/// turret templates in OBB CFF0 (`#292`).
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TurretAbilitySelector {
+    DefaultAttack = 0,
+    RotateTowardsTarget = 1,
+    StopRotatingToTarget = 2,
+    Idle = 3,
+}
+
+impl TurretAbilitySelector {
+    pub(crate) const fn from_raw(raw: u8) -> Option<Self> {
+        match raw {
+            0 => Some(Self::DefaultAttack),
+            1 => Some(Self::RotateTowardsTarget),
+            2 => Some(Self::StopRotatingToTarget),
+            3 => Some(Self::Idle),
+            _ => None,
+        }
+    }
+}
+
+/// Encodes `0x0415(turret, target, 1 RotateTowardsTarget)` for turret barrel tracking.
+pub(crate) fn rotate_towards_target_message(tower_id: u32, target_id: u32) -> Option<Message> {
+    let tower_wire = messages::wire_id(tower_id);
+    let target_wire = messages::wire_id(target_id);
+    if tower_wire == u16::MAX || target_wire == u16::MAX || tower_wire == target_wire {
+        return None;
+    }
+    Some(Message::ability_target_used(
+        u32::from(tower_wire),
+        u32::from(target_wire),
+        TurretAbilitySelector::RotateTowardsTarget as u8,
+    ))
+}
+
+/// Returns `true` for turret rotation/idle `0x0415` records (`selector = 1/2/3`) so `.vgr`
+/// replay recording preserves official turret barrel orientation state.
+pub(crate) fn recordable_turret_rotation(message: &Message) -> bool {
+    if !message.is(crate::Opcode::PlayTargetAbility) {
+        return false;
+    }
+    let Ok(body) = PlayTargetAbilityBody::read_exact(&message.body) else {
+        return false;
+    };
+    if !(2000..65535).contains(&body.actor) {
+        return false;
+    }
+    match TurretAbilitySelector::from_raw(body.selector) {
+        Some(TurretAbilitySelector::RotateTowardsTarget) => {
+            (1500..65535).contains(&body.target) && body.actor != body.target
+        }
+        Some(TurretAbilitySelector::StopRotatingToTarget | TurretAbilitySelector::Idle) => {
+            body.target == body.actor
+        }
+        _ => false,
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct View {
@@ -204,6 +264,7 @@ impl View {
                 pursuit,
             },
         );
+        let unowned_minion = actor.kind == Kind::Minion && actor.owner.is_none();
         if let Some(origin) = blitz_origin {
             point_move::append_blitz_path(
                 out,
@@ -212,7 +273,7 @@ impl View {
                 crate::replication::messages::wire_id(actor.id),
                 origin,
             );
-        } else if pursuit {
+        } else if pursuit && !unowned_minion {
             out.push(point_move::pursue(slot, destination));
         } else {
             out.push(point_move::destination(slot, destination));
@@ -238,8 +299,8 @@ impl View {
         }
     }
 
-    /// Emits `0x048C SendAggroState` for all visible turret targets across any mode
-    /// without emitting legacy lane-minion path overrides.
+    /// Emits `0x048C SendAggroState` (and `0x0415 sel 1/2/3` rotation for turrets) for all
+    /// visible turret and 5v5 crystal targets across any mode without legacy lane-minion overrides.
     pub fn append_tower_aggro(
         &mut self,
         world: &World,
@@ -247,7 +308,7 @@ impl View {
         out: &mut Batch,
     ) {
         for (_, actor) in point_move::movement_actors(world) {
-            if actor.kind == Kind::Tower {
+            if matches!(actor.kind, Kind::Tower | Kind::Crystal) {
                 self.append_single_tower_aggro(world, actor, &visible, out);
             }
         }
@@ -260,8 +321,8 @@ impl View {
         visible: &impl Fn(u32) -> bool,
         out: &mut Batch,
     ) {
-        if tower.kind != Kind::Tower
-            || !matches!(
+        let is_rotatable_turret = tower.kind == Kind::Tower
+            && matches!(
                 EntityTemplate::from_raw(tower.type_id),
                 Some(
                     EntityTemplate::Turret
@@ -274,8 +335,15 @@ impl View {
                         | EntityTemplate::HfBaseTurret
                         | EntityTemplate::HfVainTurret
                 )
-            )
-        {
+            );
+        // 5v5 VainCrystal emits `0x048C` aggro line only; per OBB CFF0 `#312`, VainCrystal
+        // does NOT have Turret `RotateTowardsTarget/StopRotating/Idle` slots (1/2/3).
+        let is_aggro_crystal = tower.kind == Kind::Crystal
+            && matches!(
+                EntityTemplate::from_raw(tower.type_id),
+                Some(EntityTemplate::VainCrystalHome5v5 | EntityTemplate::VainCrystalAway5v5)
+            );
+        if !is_rotatable_turret && !is_aggro_crystal {
             return;
         }
         let Some(&slot) = self.actors.get(&tower.id) else {
@@ -291,17 +359,43 @@ impl View {
                 .view(world.entities.binary_search_by_key(&id, |e| e.id).ok()?);
             if target.hp() <= 0.
                 || target.team == tower.team
-                || !matches!(target.kind, Kind::Hero | Kind::Minion)
+                || !matches!(target.kind, Kind::Hero | Kind::Minion | Kind::Neutral)
                 || !visible(id)
             {
                 return None;
             }
             self.actors.get(&id).map(|&slot| (id, slot))
         });
+        let previous_target = self.previous.get(&tower.id).copied().flatten();
         if self.previous.get(&tower.id) == Some(&target) {
             return;
         }
         self.previous.insert(tower.id, target);
+        if is_rotatable_turret {
+            let tower_wire = messages::wire_id(tower.id);
+            if tower_wire != u16::MAX {
+                let tower_wire = u32::from(tower_wire);
+                if previous_target.is_some() {
+                    out.push(Message::ability_target_used(
+                        tower_wire,
+                        tower_wire,
+                        TurretAbilitySelector::StopRotatingToTarget as u8,
+                    ));
+                    if target.is_none() {
+                        out.push(Message::ability_target_used(
+                            tower_wire,
+                            tower_wire,
+                            TurretAbilitySelector::Idle as u8,
+                        ));
+                    }
+                }
+                if let Some((target_id, _)) = target
+                    && let Some(rot) = rotate_towards_target_message(tower.id, target_id)
+                {
+                    out.push(rot);
+                }
+            }
+        }
         out.push(
             TowerAggro {
                 tower_slot: slot,
@@ -445,7 +539,7 @@ mod tests {
     fn frames(view: &mut View, world: &World, visible: impl Fn(u32) -> bool) -> Vec<TowerAggro> {
         let mut out = Vec::new();
         view.append(world, visible, &mut out);
-        out.iter().map(|m| TowerAggro::decode(m).unwrap()).collect()
+        out.iter().filter_map(TowerAggro::decode).collect()
     }
 
     #[test]
@@ -573,7 +667,7 @@ mod tests {
         assert!(out.is_empty(), "hidden pursuit target");
         let t = world.tick + 4;
         view.append_lane_path(t, minion, None, &|_| true, &mut out);
-        assert_eq!(out, [point_move::pursue(22, point)]);
+        assert_eq!(out, [point_move::destination(22, point)]);
         out.clear();
         view.append_lane_path(t, minion, Some(minion.position()), &|a| a != hero, &mut out);
         assert!(out.is_empty(), "contact cells still require a visible peer");
@@ -601,7 +695,7 @@ mod tests {
             &|_| true,
             &mut out,
         );
-        assert_eq!(out, [point_move::pursue(22, point)]);
+        assert_eq!(out, [point_move::destination(22, point)]);
         out.clear();
         world.entities[minion_idx].id = id;
         view.append_lane_path(
@@ -873,5 +967,48 @@ mod tests {
         let mut next = Vec::new();
         scene.prepare(&world, &picks, None, &mut view, &mut next, false);
         assert!(next.is_empty());
+    }
+
+    #[test]
+    fn turret_target_transitions_emit_official_0415_rotation_sequence() {
+        let (world, tower, hero) = test_world();
+        let tower_wire = u32::from(messages::wire_id(tower));
+        let hero_wire = u32::from(messages::wire_id(hero));
+        let mut view = View::default();
+        view.declarations(&[declaration(tower, 7), declaration(hero, 17)]);
+
+        // Lock onto target -> selector=1 RotateTowardsTarget + 0x048C.
+        let mut lock_out = Vec::new();
+        view.append_tower_aggro(&world, |_| true, &mut lock_out);
+        let lock_rot: Vec<_> = lock_out
+            .iter()
+            .filter_map(|m| PlayTargetAbilityBody::read_exact(&m.body).ok())
+            .map(|b| (b.actor, b.target, b.selector))
+            .collect();
+        assert_eq!(lock_rot, vec![(tower_wire, hero_wire, 1)]);
+        assert!(crate::transport::recording::is_recordable_message(
+            lock_out[0].clone()
+        ));
+
+        // Lose target -> selector=2 StopRotatingToTarget + selector=3 Idle + 0x048C(None).
+        let mut lose_out = Vec::new();
+        view.append_tower_aggro(&world, |id| id != hero, &mut lose_out);
+        let lose_rot: Vec<_> = lose_out
+            .iter()
+            .filter_map(|m| PlayTargetAbilityBody::read_exact(&m.body).ok())
+            .map(|b| (b.actor, b.target, b.selector))
+            .collect();
+        assert_eq!(
+            lose_rot,
+            vec![(tower_wire, tower_wire, 2), (tower_wire, tower_wire, 3)]
+        );
+        for m in lose_out
+            .iter()
+            .filter(|m| m.is(crate::Opcode::PlayTargetAbility))
+        {
+            assert!(crate::transport::recording::is_recordable_message(
+                m.clone()
+            ));
+        }
     }
 }
