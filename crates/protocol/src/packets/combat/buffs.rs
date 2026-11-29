@@ -253,6 +253,11 @@ pub enum BuffDefinition {
     LanceWithdraw = 754,
     // Samuel (*KindredBuffs* 768)
     SamuelBStandingInDarkField = 768,
+    // Churnwalker (*KindredBuffs* 775..=780; source/owner must always be living Churnwalker hero)
+    ChurnwalkerChainTether = 775,
+    ChurnwalkerChainTetherPull = 777,
+    ChurnwalkerBCloud = 779,
+    ChurnwalkerChainTetherDamagePfx = 780,
     FlickerBrushStealth = 793,
     FlickerCStealth = 800,
     // Gwen (*KindredBuffs* 806..=813)
@@ -535,6 +540,10 @@ impl BuffDefinition {
             753 => Self::LanceALandingIndicator,
             754 => Self::LanceWithdraw,
             768 => Self::SamuelBStandingInDarkField,
+            775 => Self::ChurnwalkerChainTether,
+            777 => Self::ChurnwalkerChainTetherPull,
+            779 => Self::ChurnwalkerBCloud,
+            780 => Self::ChurnwalkerChainTetherDamagePfx,
             793 => Self::FlickerBrushStealth,
             800 => Self::FlickerCStealth,
             806 => Self::GwenSelfCleanse,
@@ -1285,6 +1294,10 @@ mod tests {
             (BuffDefinition::LanceEmpoweredAutoattackAvailable, 739),
             (BuffDefinition::LanceGuard, 741),
             (BuffDefinition::LanceImmobilize, 748),
+            (BuffDefinition::ChurnwalkerChainTether, 775),
+            (BuffDefinition::ChurnwalkerChainTetherPull, 777),
+            (BuffDefinition::ChurnwalkerBCloud, 779),
+            (BuffDefinition::ChurnwalkerChainTetherDamagePfx, 780),
             (BuffDefinition::FlickerBrushStealth, 793),
             (BuffDefinition::FlickerCStealth, 800),
             (BuffDefinition::GwenSelfCleanse, 806),

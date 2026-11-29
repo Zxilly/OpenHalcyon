@@ -40,6 +40,8 @@ pub enum CombatChildTemplate {
     SamuelDarkField = 278,
     /// `*Malene_ShadowBurst*`.
     MaleneShadowBurst = 283,
+    /// `*FortressMinion*` (independent ECS summon entity; never statically spawned as a passive child).
+    FortressMinion = 284,
     /// `*JoulePreTarget*`.
     JoulePreTarget = 374,
     /// `*ArdanArena*`.
@@ -86,7 +88,7 @@ pub enum CombatChildTemplate {
 
 impl CombatChildTemplate {
     /// Exhaustive list of all known [`CombatChildTemplate`] variants.
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 32] = [
         Self::PetalMinion,
         Self::PetalSeed,
         Self::BaronAWarning,
@@ -97,6 +99,7 @@ impl CombatChildTemplate {
         Self::SamuelNightmareWarning,
         Self::SamuelDarkField,
         Self::MaleneShadowBurst,
+        Self::FortressMinion,
         Self::JoulePreTarget,
         Self::ArdanArena,
         Self::ArdanArenaWarningIndicator,
@@ -142,6 +145,7 @@ impl CombatChildTemplate {
             Self::LyraPortal | Self::LyraBulwark => "Lyra_DefaultSkin",
             Self::SamuelNightmareWarning | Self::SamuelDarkField => "Samuel_DefaultSkin",
             Self::MaleneShadowBurst => "Malene_DefaultSkin",
+            Self::FortressMinion => "Fortress_DefaultSkin",
             Self::JoulePreTarget => "Joule_DefaultSkin",
             Self::ArdanArena | Self::ArdanArenaWarningIndicator => "Ardan_DefaultSkin",
             Self::CelesteStar | Self::CelesteCore => "Celeste_DefaultSkin",
@@ -183,6 +187,7 @@ impl CombatChildTemplate {
             277 => Some(Self::SamuelNightmareWarning),
             278 => Some(Self::SamuelDarkField),
             283 => Some(Self::MaleneShadowBurst),
+            284 => Some(Self::FortressMinion),
             374 => Some(Self::JoulePreTarget),
             377 => Some(Self::ArdanArena),
             378 => Some(Self::ArdanArenaWarningIndicator),
@@ -1374,6 +1379,13 @@ static PROFILES: [HeroAbilityProfile; 61] = [
         "Silvernail",
         [None, Some(182), Some(183)],
         SlotWireSpec::new("Ability__Silvernail__A", [8.0, 8.0, 8.0, 8.0, 7.0])
+            .child_entity(ChildEntityWireSpec {
+                template: CombatChildTemplate::SilvernailGroundedBolt,
+                primary_buff: None,
+                secondary_buff: None,
+                duration_seconds: 12.0,
+                self_anchored: false,
+            })
             .hit(hit_cc(CcKind::Silence, 1.5, None))
             .charges(),
         SlotWireSpec::new("Ability__Silvernail__B", [8.0, 7.5, 7.0, 6.5, 5.0])
@@ -1490,10 +1502,10 @@ static PROFILES: [HeroAbilityProfile; 61] = [
         SlotWireSpec::new("Ability__Ardan__C", cd3(120.0, 105.0, 90.0))
             .motion(MotionKind::Dash, 8.0, 22.0, 2.0)
             .child_entity(ChildEntityWireSpec {
-                template: CombatChildTemplate::ArdanArenaWarningIndicator,
-                primary_buff: Some(522),
+                template: CombatChildTemplate::ArdanArena,
+                primary_buff: Some(514),
                 secondary_buff: None,
-                duration_seconds: 0.8,
+                duration_seconds: 3.5,
                 self_anchored: false,
             })
             .ring_arena(4.6, 3.5, 8)
@@ -1686,6 +1698,13 @@ static PROFILES: [HeroAbilityProfile; 61] = [
                     )]),
             ),
         SlotWireSpec::new("Ability__Lyra__B", [18.0, 17.0, 16.0, 15.0, 12.0])
+            .child_entity(ChildEntityWireSpec {
+                template: CombatChildTemplate::LyraBulwark,
+                primary_buff: Some(709),
+                secondary_buff: None,
+                duration_seconds: 2.5,
+                self_anchored: true,
+            })
             .zone(ZoneKind::RingArena, 5.5, 2.5, true)
             .hit(hit_cc(CcKind::Silence, 1.5, Some(FlyoutKind::Blocked))),
         SlotWireSpec::new("Ability__Lyra__C", cd3(90.0, 80.0, 70.0))
@@ -1986,6 +2005,13 @@ static PROFILES: [HeroAbilityProfile; 61] = [
             .muzzle("CenterBody")
             .hit(hit_cc(CcKind::Slow, 1.5, Some(FlyoutKind::Slowed))),
         SlotWireSpec::new("Ability__Malene__B2", [20.0, 19.0, 18.0, 17.0, 14.0])
+            .child_entity(ChildEntityWireSpec {
+                template: CombatChildTemplate::MaleneShadowBurst,
+                primary_buff: Some(883),
+                secondary_buff: None,
+                duration_seconds: 1.4,
+                self_anchored: true,
+            })
             .zone(ZoneKind::GroundAoE, 3.0, 1.4, true)
             .buffs(&[buff_fly(
                 BuffTarget::SelfCaster,
@@ -2849,6 +2875,74 @@ mod tests {
         assert_eq!(
             CombatChildTemplate::LyraBulwark.default_skin_hash(),
             0x34bd_643e
+        );
+        // Verified OBB CFF0 summon skin names (`Petal_DefaultSkin`, `Fortress_DefaultSkin`,
+        // `Ishtar_DefaultSkin`) hashed via client `lookup2` (`seed = 0x12345678`).
+        assert_eq!(
+            CombatChildTemplate::PetalMinion.default_skin_hash(),
+            0xacd7_b9dc
+        );
+        assert_eq!(
+            CombatChildTemplate::FortressMinion.default_skin_hash(),
+            0xf6ab_eea2
+        );
+        assert_eq!(
+            CombatChildTemplate::IshtarMinion.default_skin_hash(),
+            0xe9cf_96d9
+        );
+        assert_eq!(
+            hero_ability_profile_by_template(EntityTemplate::Silvernail)
+                .unwrap()
+                .slot(AbilitySlot::A, 0)
+                .child_entity
+                .map(|c| c.template),
+            Some(CombatChildTemplate::SilvernailGroundedBolt)
+        );
+        assert_eq!(
+            hero_ability_profile_by_template(EntityTemplate::Ardan)
+                .unwrap()
+                .slot(AbilitySlot::C, 0)
+                .child_entity
+                .map(|c| c.template),
+            Some(CombatChildTemplate::ArdanArena)
+        );
+        assert_eq!(
+            hero_ability_profile_by_template(EntityTemplate::Lyra)
+                .unwrap()
+                .slot(AbilitySlot::B, 0)
+                .child_entity
+                .map(|c| c.template),
+            Some(CombatChildTemplate::LyraBulwark)
+        );
+        assert_eq!(
+            hero_ability_profile_by_template(EntityTemplate::Malene)
+                .unwrap()
+                .slot(AbilitySlot::B, 1)
+                .child_entity
+                .map(|c| c.template),
+            Some(CombatChildTemplate::MaleneShadowBurst)
+        );
+        // Independent ECS summon heroes (Petal B / Fortress C / Ishtar B) must NOT mount static child entities.
+        assert!(
+            hero_ability_profile_by_template(EntityTemplate::Petal)
+                .unwrap()
+                .slot(AbilitySlot::B, 0)
+                .child_entity
+                .is_none()
+        );
+        assert!(
+            hero_ability_profile_by_template(EntityTemplate::Fortress)
+                .unwrap()
+                .slot(AbilitySlot::C, 0)
+                .child_entity
+                .is_none()
+        );
+        assert!(
+            hero_ability_profile_by_template(EntityTemplate::Ishtar)
+                .unwrap()
+                .slot(AbilitySlot::B, 0)
+                .child_entity
+                .is_none()
         );
     }
 }

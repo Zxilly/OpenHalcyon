@@ -3403,7 +3403,7 @@ static HERO_ABILITY_PFX: [HeroAbilityPfxRow; 583] = [
 ];
 
 /// Sorted by `hash` for `O(log n)` reverse lookup of all 563 cataloged `Effect_*` keys.
-static PFX_BY_HASH: [PfxEffectEntry; 563] = [
+static PFX_BY_HASH: [PfxEffectEntry; 564] = [
     PfxEffectEntry::new("Effect_Rona_Leap_Land"),
     PfxEffectEntry::new("Effect_Koshka_Perk_MoveFx"),
     PfxEffectEntry::new("Effect_Warhawk_B_Grenade_Proj"),
@@ -3701,6 +3701,7 @@ static PFX_BY_HASH: [PfxEffectEntry; 563] = [
     PfxEffectEntry::new("Effect_Silvernail_C"),
     PfxEffectEntry::new("Effect_Crucible_Beam"),
     PfxEffectEntry::new("Effect_Silvernail_B"),
+    PfxEffectEntry::new("Effect_Grace_AA_Impact"),
     PfxEffectEntry::new("Effect_Miho_C_ShotImpact"),
     PfxEffectEntry::new("Effect_Reza_C_Explosion"),
     PfxEffectEntry::new("Effect_Celeste_Star_Sm"),
