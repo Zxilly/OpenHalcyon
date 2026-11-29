@@ -48,12 +48,16 @@ or a single `.vgr` file):
    - `0x0421 CreateZoneOfControl`: total count and rate/min.
    - `0x040D`/`0x040E`/`0x040F`: placeholder `operand == 14` count and percentage.
 
-7. Buff, Charge & Regen Flood Cleanliness:
+7. Buff, Charge, Regen & Numeric Fidelity Cleanliness:
    - `0x0441 ModifyBuffDuration`: non-stack-refresh rate `<= 15.0/min` and `0` `def=61` floods.
    - `0x0446 TimeoutBuff`: `0` generic buff timeout emissions (excluding official callback defs).
    - `0x041E HealthImpact`: `0` self-regen micro-heals (`src==tgt`, `0 < val < 1.0`) and total
      micro-heal rate `<= 5.0/min`.
    - `0x0429 ModifyAbilityCharges`: rate `<= 30.0/min`.
+   - `0x041D res[2]` Energy sync: `> 0` hero energy updates whenever mana-using heroes cast.
+   - `0x041D res[0]` HP micro-spam: `0 < |val| < 0.2` delta updates `<= 10.0/min`.
+   - Turret damage ramping: fresh `>= 3`-hit turret bursts on a hero (`<= 5.0s` gap) ramp to
+     `max >= 1.4 * first` (official `1.00x -> 1.625x -> 2.250x`).
 """
 
 from __future__ import annotations
@@ -106,6 +110,7 @@ PLACEHOLDER_PROJ_OPD = 14
 BASIC_ATTACK_IMPACT_WORD = 0x0005
 CRYSTAL_IMPACT_WORD = 0x000A
 VISIBILITY_BUFF_DEFS = {61, 62, 65, 66, 67, 68, 69, 70}
+TURRET_TEMPLATES = {299, 300, 301, 339, 340, 341, 369, 370, 371, 372}
 SPAWN_SPEED_BUFF_DEFS = {253, 254, 256}
 BOOT_SPRINT_BUFF_DEFS = {278, 279, 280, 281, 282}
 # Client-local ActionSpeedBoost buffs that do not mutate StatBlock[18] (generic speed 55,
@@ -119,31 +124,45 @@ OFFICIAL_STACK_REFRESH_BUFF_DEFS = {373, 689, 690}
 OFFICIAL_TIMEOUT_CALLBACK_BUFF_DEFS = {25, 268, 676}
 
 HERO_TEMPLATE_NAMES = {
-    242: "Krul",
+    242: "Catherine",
     243: "Ringo",
-    246: "Celeste",
+    244: "Joule",
+    245: "Koshka",
+    246: "Petal",
+    247: "Adagio",
+    248: "Skaarf",
     249: "Glaive",
+    250: "SAW",
+    251: "Krul",
     253: "Joule",
-    254: "Ardan",
+    254: "Krul",
     255: "Hero010",
     256: "Sayoc",
-    257: "Catherine",
+    257: "Ardan",
+    258: "Celeste",
+    259: "Vox",
+    260: "Rona",
     261: "Baron",
     266: "Reim",
     267: "Kestrel",
     268: "Alpha",
-    269: "Reim",
-    274: "Lance",
+    269: "Lyra",
+    270: "Samuel",
+    273: "Idris",
+    274: "Ozo",
     275: "Lance",
     279: "Phinn",
     280: "Blackfeather",
-    281: "Blackfeather",
+    281: "Malene",
     395: "Gwen",
     396: "Grumpjaw",
-    406: "Grumpjaw",
+    406: "Grace",
+    413: "Varya",
     432: "Silvernail",
     440: "Inara",
     446: "Sanfeng",
+    925: "Amael",
+    927: "Shin",
 }
 
 
@@ -242,6 +261,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     # Pass 1: Discover hero actors, templates, teams, and slot->actor mappings
     slot_to_actor: Dict[int, int] = {}
     hero_meta: Dict[int, dict] = {}
+    hero_max_energy: Dict[int, float] = {}
     entity_tpl: Dict[int, int] = {}
     hero_spawn_count = 0
     hero_spawn_with_items = 0
@@ -252,6 +272,9 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             tpl = struct.unpack_from(">I", body, 0)[0] & 0xFFFF
             actor = struct.unpack_from(">I", body, 8)[0]
             team = struct.unpack_from(">I", body, 12)[0]
+            max_en = struct.unpack_from(">f", body, 126)[0]
+            if max_en > hero_max_energy.get(actor, 0.0):
+                hero_max_energy[actor] = max_en
             item_cnt = struct.unpack_from(">I", body, 350)[0]
             slot = body[745]
             if item_cnt > 0:
@@ -366,6 +389,31 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             budget += (max(cur_spd, 4.0) + boost_extra) * (t1 - seg_t)
         return budget
 
+    def avg_decl_ms(actor: int, t0: float, t1: float, fallback: float) -> float:
+        if t1 <= t0:
+            return fallback
+        tl = ms_timeline.get(actor)
+        if not tl:
+            return fallback
+        cur_spd = tl[0][1]
+        idx = 0
+        n_tl = len(tl)
+        while idx < n_tl and tl[idx][0] <= t0 + 1e-5:
+            cur_spd = tl[idx][1]
+            idx += 1
+        area = 0.0
+        seg_t = t0
+        while idx < n_tl and tl[idx][0] < t1:
+            ts_ev, next_spd = tl[idx]
+            if ts_ev > seg_t:
+                area += cur_spd * (ts_ev - seg_t)
+                seg_t = ts_ev
+            cur_spd = next_spd
+            idx += 1
+        if t1 > seg_t:
+            area += cur_spd * (t1 - seg_t)
+        return max(area / (t1 - t0), fallback)
+
     # Pass 3 accumulators (combat & VFX)
     pfx_total = 0
     pfx_keys: Counter = Counter()
@@ -400,10 +448,14 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     hero_040d_by_shooter: Dict[int, List[Tuple[float, int]]] = defaultdict(list)
     hero_tgt_abc_casts: Dict[int, List[float]] = defaultdict(list)
     hero_all_abc_casts: Dict[int, List[float]] = defaultdict(list)
+    hero_pt_ab_casts: Dict[int, List[float]] = defaultdict(list)
+    hero_child_or_zone_t: Dict[int, List[float]] = defaultdict(list)
+    summon_debuff_windows: Dict[Tuple[int, int], List[Tuple[float, float]]] = defaultdict(list)
     proj_owner_fire_t: Dict[int, Tuple[int, float]] = {}
     det_prior_proj_ticks: set = set()
     impact_000a_by_tick: Dict[Tuple[int, float, int, int], List[Tuple[float, int]]] = defaultdict(list)
     impact_000a_tgts_by_tick: Dict[Tuple[int, float, int], set] = defaultdict(set)
+    impact_000a_all_hits: Dict[Tuple[int, int], List[Tuple[int, float, float]]] = defaultdict(list)
     impact_0005_times: Dict[Tuple[int, int], List[float]] = defaultdict(list)
 
     last_src_visual: Dict[int, float] = {}
@@ -425,6 +477,14 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     buff_0446_by_def: Counter = Counter()
     charges_0429_total = 0
 
+    # Sprint 5 numeric fidelity tracking (mana res[2], HP res[0] micro-spam, turret ramp)
+    mana_hero_abc_casts = 0
+    hero_res2_total = 0
+    hero_res0_micro_total = 0
+    turret_hero_hits_all: Dict[int, List[Tuple[float, int, float]]] = defaultdict(list)
+    turret_hero_hits_pair: Dict[Tuple[int, int], List[Tuple[float, float]]] = defaultdict(list)
+    turret_hero_prior_shots: Dict[Tuple[int, int], List[float]] = defaultdict(list)
+
     for ci, t, op, body in records:
         if op == OP_HERO_SPAWN and len(body) >= 746:
             a = struct.unpack_from(">I", body, 8)[0]
@@ -445,6 +505,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             owner = struct.unpack_from(">I", body, 112)[0]
             if owner in hero_set:
                 mark_src_visual(owner, t)
+                hero_child_or_zone_t[owner].append(t)
         elif op == OP_MOD_ATTR and len(body) >= 15:
             a = struct.unpack_from(">I", body, 0)[0]
             if body[12] == 18:
@@ -472,6 +533,8 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             a, tgt_ab = struct.unpack_from(">II", body, 0)
             sel = body[8]
             mark_src_visual(a, t)
+            if entity_tpl.get(a) in TURRET_TEMPLATES and tgt_ab in hero_set:
+                turret_hero_prior_shots[(a, tgt_ab)].append(t)
             if a in hero_set:
                 aa_0415_ticks.add((ci, round(t, 4), a, tgt_ab))
                 if sel <= 5:
@@ -480,6 +543,8 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                     hero_abc_cast_times[(a, sel)].append(t)
                     hero_tgt_abc_casts[a].append(t)
                     hero_all_abc_casts[a].append(t)
+                    if hero_max_energy.get(a, 0.0) > 1.0:
+                        mana_hero_abc_casts += 1
                     tm = hero_meta[a]["team"]
                     team_abc_casts_total[tm] += 1
                     if a not in hero_dead_since or (t - hero_dead_since[a]) <= 0.2:
@@ -503,6 +568,10 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 if sel <= 2:
                     hero_abc_cast_times[(a, sel)].append(t)
                     hero_all_abc_casts[a].append(t)
+                    if sel <= 1:
+                        hero_pt_ab_casts[a].append(t)
+                    if hero_max_energy.get(a, 0.0) > 1.0:
+                        mana_hero_abc_casts += 1
                     tm = hero_meta[a]["team"]
                     team_abc_casts_total[tm] += 1
                     if a not in hero_dead_since or (t - hero_dead_since[a]) <= 0.2:
@@ -572,6 +641,11 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 src_debuff_on_player_until[src] = max(
                     src_debuff_on_player_until[src], t + debuff_dur
                 )
+            if df == 422 and src in hero_set:
+                debuff_dur = struct.unpack(">e", struct.pack(">H", dur_b))[0]
+                if not math.isfinite(debuff_dur) or debuff_dur <= 0.0:
+                    debuff_dur = 3.0
+                summon_debuff_windows[(src, tgt)].append((t - 0.10, t + min(debuff_dur, 10.0)))
             if tgt in hero_set and df in SPAWN_SPEED_BUFF_DEFS:
                 spawn_boost_times[tgt].append(t)
             if tgt in hero_set and df in BOOT_SPRINT_BUFF_DEFS:
@@ -594,6 +668,16 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 buff_0446_by_def[buff_inst_to_def.get((a, inst), -1)] += 1
         elif op == OP_MOD_CHARGES:
             charges_0429_total += 1
+        elif op == OP_MOD_RES and len(body) >= 10:
+            a = struct.unpack_from(">I", body, 0)[0]
+            if a in hero_set:
+                ridx, sm = body[8], body[9]
+                if ridx == 2:
+                    hero_res2_total += 1
+                elif ridx == 0 and sm == 0:
+                    val_r = struct.unpack_from(">f", body, 4)[0]
+                    if 0.0 < abs(val_r) < 0.2:
+                        hero_res0_micro_total += 1
         elif op == OP_MOVE_CORR and len(body) >= 12:
             corr_total += 1
             a = struct.unpack_from(">I", body, 0)[0]
@@ -672,6 +756,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 mark_src_visual(a, t)
                 if a in hero_set:
                     team_zone_count[hero_meta[a]["team"]] += 1
+                    hero_child_or_zone_t[a].append(t)
         elif op == OP_INIT_COOLDOWN:
             init_cd_total += 1
         elif op == OP_CANCEL_ABILITY:
@@ -698,6 +783,8 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                     team_proj_opd14[tm] += 1
                 else:
                     team_proj_real[tm] += 1
+            elif entity_tpl.get(shooter) in TURRET_TEMPLATES and proj_target in hero_set:
+                turret_hero_prior_shots[(shooter, proj_target)].append(t)
         elif op == OP_FIRE_PT_PROJ and len(body) >= 28:
             proj_total += 1
             pid = struct.unpack_from(">I", body, 0)[0]
@@ -765,8 +852,12 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                         impact_000a_tgts_by_tick[(ci, round(t, 4), src)].add(tgt)
                         if abs(val) >= 50.0:
                             impact_000a_by_tick[(ci, round(t, 4), src, tgt)].append((val, ty))
+                            impact_000a_all_hits[(src, tgt)].append((ci, t, val))
                 elif word == BASIC_ATTACK_IMPACT_WORD and src in hero_set:
                     impact_0005_times[(src, tgt)].append(t)
+                if tgt in hero_set and entity_tpl.get(src) in TURRET_TEMPLATES:
+                    turret_hero_hits_all[src].append((t, tgt, -val))
+                    turret_hero_hits_pair[(src, tgt)].append((t, -val))
                 if player_actor is not None and tgt == player_actor and src != player_actor:
                     player_dmg_total += 1
                     if t - last_player_hit_t.get(src, -999.0) > 0.08:
@@ -862,8 +953,9 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             walk_dt = t1 - walk_t0
             if walk_dt < 0.4:
                 continue
+            seg_ms_eff = avg_decl_ms(a, walk_t0, t1, seg_ms)
             obs_spd = dist / walk_dt
-            ratio = obs_spd / seg_ms
+            ratio = obs_spd / seg_ms_eff
             excess_pct = (ratio - 1.0) * 100.0
             walk_segments.append({
                 "actor": a,
@@ -877,7 +969,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 "to": [round(x1, 2), round(z1, 2)],
                 "dist": round(dist, 2),
                 "obs_speed": round(obs_spd, 3),
-                "decl_ms": round(seg_ms, 3),
+                "decl_ms": round(seg_ms_eff, 3),
                 "ratio": round(ratio, 3),
                 "excess_pct": round(excess_pct, 1),
             })
@@ -1048,6 +1140,58 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     orphan_player_dmg_pct = (
         len(orphan_player_hits) / player_dmg_total * 100.0 if player_dmg_total else 0.0
     )
+    hero_res0_micro_per_min = hero_res0_micro_total / duration_min
+
+    # Evaluate fresh >=3-hit turret bursts on heroes (consecutive gap <= 5.0s, and turret had no
+    # hero hit in the preceding 5.0s before the first shot of the burst). Official turrets ramp
+    # 1.00x -> 1.625x -> 2.250x, so max >= 1.4 * first.
+    turret_fresh_bursts: List[dict] = []
+    turret_unramped_bursts: List[dict] = []
+    for (turret_a, hero_a), pair_hits in turret_hero_hits_pair.items():
+        all_t_hits = turret_hero_hits_all.get(turret_a, ())
+        cur_burst: List[Tuple[float, float]] = []
+
+        def flush_burst(b: List[Tuple[float, float]]) -> None:
+            if len(b) < 3:
+                return
+            t0_b = b[0][0]
+            # Exclude bursts that started while turret was already ramped on another hero
+            if any(t0_b - 5.0 <= th < t0_b - 1e-4 for th, _, _ in all_t_hits):
+                return
+            first_d = b[0][1]
+            if first_d <= 1.0:
+                return
+            max_d = max(d for _, d in b)
+            ratio_b = max_d / first_d
+            # If the turret fired a shot 1.0..3.5s before b[0] that never landed an HP 0x041E
+            # (e.g. absorbed by Reflex Block / barrier), b[0] is already shot #2 (1.625x) so the
+            # official ramp to shot #3 (2.250x) yields 2.250 / 1.625 = 1.3846x (>= 1.35x).
+            had_absorbed_first = any(
+                t0_b - 3.5 <= ts <= t0_b - 1.0
+                for ts in turret_hero_prior_shots.get((turret_a, hero_a), ())
+            )
+            min_req_ratio = 1.35 if had_absorbed_first else 1.4
+            entry = {
+                "turret": turret_a,
+                "turret_tpl": entity_tpl.get(turret_a, 0),
+                "hero": hero_a,
+                "hero_name": hero_meta[hero_a]["name"],
+                "t0": round(t0_b, 2),
+                "hits": len(b),
+                "first_dmg": round(first_d, 1),
+                "max_dmg": round(max_d, 1),
+                "ratio": round(ratio_b, 3),
+            }
+            turret_fresh_bursts.append(entry)
+            if ratio_b < min_req_ratio:
+                turret_unramped_bursts.append(entry)
+
+        for t_h, d_h in pair_hits:
+            if cur_burst and t_h - cur_burst[-1][0] > 5.0:
+                flush_burst(cur_burst)
+                cur_burst = []
+            cur_burst.append((t_h, d_h))
+        flush_burst(cur_burst)
 
     # Evaluate premature 0ms ranged bonus damage bursts (e.g. SAW C / Silvernail / Karas firing
     # >=50 crystal word=0x000A damage at the exact launch tick of 0x0415+0x040D, before the AA's
@@ -1076,6 +1220,26 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
         if (
             len(impact_000a_tgts_by_tick.get((ci_p, tkey, sh), ())) >= 3
             and any(0.30 <= tp - ct <= 4.0 for ct in hero_all_abc_casts.get(sh, ()))
+        ):
+            continue
+        # Exclude summon/trap hits (e.g. Petal Munions/Brambleboom seeds carrying def=422
+        # PetalYummy, multi-bite >=2 same-tick hits, or delayed ground trap 0x0416 sel<=1 with
+        # spawned child/zone) and periodic summon/DoT ticks hitting on non-AA ticks within +-2.0s.
+        if any(w0 <= tp <= w1 for w0, w1 in summon_debuff_windows.get((sh, tg), ())):
+            continue
+        if len(bonuses) >= 2:
+            continue
+        if (
+            any(0.30 <= tp - ct <= 4.0 for ct in hero_pt_ab_casts.get(sh, ()))
+            and any(0.25 <= tp - zt <= 5.0 for zt in hero_child_or_zone_t.get(sh, ()))
+        ):
+            continue
+        bonus_v0 = bonuses[0][0]
+        if any(
+            0.05 < abs(t2 - tp) <= 2.0
+            and abs(v2 - bonus_v0) <= max(5.0, abs(bonus_v0) * 0.15)
+            and (ci2, round(t2, 4), sh, tg) not in aa_0415_ticks
+            for ci2, t2, v2 in impact_000a_all_hits.get((sh, tg), ())
         ):
             continue
         followups = [
@@ -1256,6 +1420,26 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             "value": f"{len(orphan_player_hits)}/{player_dmg_total} ({orphan_player_dmg_pct:.1f}%) orphan hits on player {player_actor}",
             "threshold": "< 15.0% player negative 0x041E lacking recent source visuals or active non-vis debuff",
         },
+        "mana_res2_synced": {
+            "pass": mana_hero_abc_casts < 3 or hero_res2_total > 0,
+            "value": f"{hero_res2_total} hero 0x041D res[2] updates (mana_hero_casts={mana_hero_abc_casts})",
+            "threshold": "> 0 hero 0x041D res[2] Energy updates when mana-using heroes cast (>=3 A/B/C casts)",
+        },
+        "hp_res0_no_micro_spam": {
+            "pass": hero_res0_micro_per_min <= 10.0,
+            "value": f"{hero_res0_micro_total} hero 0x041D res[0] <0.2 ({hero_res0_micro_per_min:.1f}/min)",
+            "threshold": "<= 10.0/min hero 0x041D res[0] delta updates with 0 < |val| < 0.2",
+        },
+        "turret_damage_ramps_on_heroes": {
+            "pass": len(turret_unramped_bursts) == 0,
+            "value": (
+                f"{len(turret_fresh_bursts) - len(turret_unramped_bursts)}/{len(turret_fresh_bursts)} fresh >=3-hit bursts ramped "
+                f"(min_ratio={min((b['ratio'] for b in turret_fresh_bursts), default=0.0):.2f}x)"
+                if turret_fresh_bursts
+                else "0 fresh >=3-hit hero turret bursts (N/A)"
+            ),
+            "threshold": "all fresh >=3-hit turret bursts on a hero (<=5.0s gap) ramp max >= 1.4x first (official 1.00/1.625/2.25x)",
+        },
     }
 
     overall_pass = all(c["pass"] for c in checks.values())
@@ -1359,6 +1543,12 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 "orphan_player_dmg_count": len(orphan_player_hits),
                 "orphan_player_dmg_pct": round(orphan_player_dmg_pct, 2),
                 "sample_orphan_player_hits": orphan_player_hits[:6],
+                "mana_hero_abc_casts": mana_hero_abc_casts,
+                "hero_res2_total": hero_res2_total,
+                "hero_res0_micro_total": hero_res0_micro_total,
+                "hero_res0_micro_per_min": round(hero_res0_micro_per_min, 2),
+                "turret_fresh_bursts": turret_fresh_bursts[:8],
+                "turret_unramped_bursts": turret_unramped_bursts[:8],
                 "hero_spawn_total": hero_spawn_count,
                 "hero_spawn_with_items": hero_spawn_with_items,
             },
@@ -1440,6 +1630,13 @@ def print_report(result: dict) -> None:
             print(
                 f"    t={o['t']}s src={o['src']}({o['hero']}) val={o['val']} ({o['word']}) "
                 f"dt_vis={o['dt_vis']}s hits_since_vis={o['hits_since_vis']} reason={o['reason']}"
+            )
+    if cb["turret_unramped_bursts"]:
+        print("  Unramped >=3-hit turret bursts on heroes (ratio < 1.4x):")
+        for tb in cb["turret_unramped_bursts"][:6]:
+            print(
+                f"    t={tb['t0']}s turret={tb['turret']}(tpl={tb['turret_tpl']})->hero={tb['hero']}({tb['hero_name']}) "
+                f"hits={tb['hits']} first={tb['first_dmg']} max={tb['max_dmg']} ({tb['ratio']}x)"
             )
     vfx = result["metrics"]["vfx"]
     if vfx["pfx_0419_top_hashes"]:
