@@ -2151,8 +2151,8 @@ async fn sprint4_fog_projectiles_child_warnings_channel_pulse_and_adagio_burn() 
         "Adagio A must apply BuffDefinition::AdagioArcaneFire (387) to enemies in burn radius"
     );
 
-    // Skaarf C non-projectile ChannelPulse emits BuffDefinition::SkaarfBurn (493) once per 2.5s
-    // without spamming 0x0419 or duplicate 0x043E frames on consecutive pulses.
+    // Skaarf's burn is emitted by a confirmed channel hit, with subsequent pulses
+    // going through the shared duration throttle.
     let (sk_shared, _srx0, _srx1, _srx5) = setup_5v5_room_with_two_peers(
         EntityTemplate::Skaarf.as_raw(),
         EntityTemplate::Adagio.as_raw(),
@@ -2161,54 +2161,54 @@ async fn sprint4_fog_projectiles_child_warnings_channel_pulse_and_adagio_burn() 
     let mut sk_room = sk_shared.lock().unwrap();
     let skaarf = sk_room.world.entities[0].id;
     let victim = sk_room.world.entities[5].id;
-    let sk_pos = sk_room.world.entities.position(0);
-    sk_room.world.entities.set_position(
-        5,
-        Position {
-            x: sk_pos.x + 4.0,
-            y: sk_pos.y,
-        },
-    );
-    let mut sk_state = AbilityWireState::default();
-    let sk_pulse = [Event::Combat(CombatEvent::ChannelPulse {
-        source: skaarf,
-        slot: AbilitySlot::C,
-        origin: sk_pos,
-        direction: [1.0, 0.0],
-    })];
-    let f_sk1 = collect_tick_frames(
-        &sk_room.world,
-        &mut sk_state,
-        &sk_room.seats,
-        &sk_room.scene_views,
-        &sk_pulse,
-    );
-    let sk_msgs1: Vec<&Message> = f_sk1
-        .cast_and_launch
-        .iter()
-        .flat_map(|(_, msgs)| msgs.iter())
-        .collect();
-    assert!(
-        sk_msgs1.iter().any(|m| matches!(
-            m.fields(),
-            Ok(Fields::BuffApplication(b))
-                if b.prefix.target == u32::from(wire_id(victim))
-                    && b.prefix.definition == BuffDefinition::SkaarfBurn.as_raw()
-        )),
-        "Skaarf C ChannelPulse must apply BuffDefinition::SkaarfBurn (493) to enemies in cone"
-    );
-    assert!(!sk_msgs1.iter().any(|m| m.is(Opcode::PlayPfxAtLocation)));
-
-    // Immediate next pulse (0.35s later) is deduplicated (no 0x043E spam).
-    sk_room.world.tick += 7;
-    let f_sk2 = collect_tick_frames(
-        &sk_room.world,
-        &mut sk_state,
-        &sk_room.seats,
-        &sk_room.scene_views,
-        &sk_pulse,
-    );
-    assert!(f_sk2.cast_and_launch.is_empty());
+    let aim = sk_room.world.entities.position(5);
+    sk_room
+        .world
+        .command(skaarf, halcyon_sim::Command::Learn(AbilitySlot::C))
+        .unwrap();
+    sk_room
+        .world
+        .command(
+            skaarf,
+            halcyon_sim::Command::Cast {
+                slot: AbilitySlot::C,
+                target: CastTarget::Point(aim),
+            },
+        )
+        .unwrap();
+    let mut state = AbilityWireState::default();
+    let mut applications = 0;
+    for _ in 0..55 {
+        let events = sk_room.world.step();
+        let frames = collect_tick_frames(
+            &sk_room.world,
+            &mut state,
+            &sk_room.seats,
+            &sk_room.scene_views,
+            &events,
+        );
+        applications += frames
+            .impact_and_cleanup
+            .iter()
+            .filter(|(delivery, _)| {
+                *delivery
+                    == TargetedDelivery::VisibleTo {
+                        source: victim,
+                        target: Some(skaarf),
+                    }
+            })
+            .flat_map(|(_, msgs)| msgs)
+            .filter(|m| {
+                matches!(
+                    m.fields(),
+                    Ok(Fields::BuffApplication(b))
+                        if b.prefix.target == u32::from(wire_id(victim))
+                            && b.prefix.definition == BuffDefinition::SkaarfBurn.as_raw()
+                )
+            })
+            .count();
+    }
+    assert_eq!(applications, 1);
 }
 
 #[tokio::test]
@@ -3426,11 +3426,6 @@ async fn sprint8_empowered_aa_overrides_match_cff0_and_exclude_non_override_hero
             Hero::Reza,
         ),
         (
-            BuffDefinition::MagnusPerkSpellMark,
-            [(8, 3), (9, 3), (10, 3)],
-            Hero::Magnus,
-        ),
-        (
             BuffDefinition::AnkaPerkReady,
             [(9, 4), (10, 4), (11, 4)],
             Hero::Anka,
@@ -3483,6 +3478,7 @@ async fn sprint8_empowered_aa_overrides_match_cff0_and_exclude_non_override_hero
 
     // 2. Non-override heroes and non-AA buffs must NEVER emit 0x041A.
     for forbidden in [
+        BuffDefinition::MagnusPerkSpellMark,
         BuffDefinition::CatherineMercilessPursuitSpeed,
         BuffDefinition::RezaBEmpoweredAttack,
         BuffDefinition::IshtarPassiveBAttackSpeed,
@@ -4374,5 +4370,582 @@ async fn stacking_kit_marks_emit_0443_without_per_hit_0441_flood() {
                 .any(|m| m.is(Opcode::ModifyBuffDuration)),
             "{hero:?} near-expiry refresh must emit 1x 0x0441 to keep timer alive"
         );
+    }
+}
+
+fn mage_cast(room: &mut Room, slot: AbilitySlot, target: CastTarget) {
+    let caster = room.world.entities[0].id;
+    room.world
+        .command(caster, halcyon_sim::Command::Cast { slot, target })
+        .unwrap();
+}
+
+fn mage_tick(room: &mut Room, state: &mut AbilityWireState) -> (Vec<Event>, AbilityTickFrames) {
+    let events = room.world.step();
+    let frames = collect_tick_frames(&room.world, state, &room.seats, &room.scene_views, &events);
+    (events, frames)
+}
+
+fn skin_checked_child(frames: &AbilityTickFrames, template: CombatChildTemplate) -> Option<u32> {
+    frames
+        .cast_and_launch
+        .iter()
+        .flat_map(|(_, batch)| batch)
+        .find_map(|msg| {
+            if !msg.is(Opcode::EntitySpawn) {
+                return None;
+            }
+            let spawn = EntitySpawnBody::read_body(&msg.body).ok()?;
+            if spawn.template != u32::from(template.as_raw()) {
+                return None;
+            }
+            assert_ne!(spawn.skin, EntitySpawnBody::EMPTY_SKIN);
+            assert_eq!(spawn.skin, template.default_skin_hash());
+            Some(spawn.actor)
+        })
+}
+
+#[tokio::test]
+async fn mage_wire_magnus_mark_and_secondary_arrival_use_verified_opcodes() {
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Magnus.as_raw(),
+        EntityTemplate::Catherine.as_raw(),
+        EntityTemplate::Ringo.as_raw(),
+    );
+    let mut room = shared.lock().unwrap();
+    let magnus = room.world.entities[0].id;
+    let primary = room.world.entities[5].id;
+    let secondary = room.world.entities[6].id;
+    let primary_pos = Position { x: 14.0, y: 0.0 };
+    room.world.entities.set_position(5, primary_pos);
+    room.world
+        .entities
+        .set_position(6, Position { x: 14.0, y: 3.0 });
+    let secondary_actor = room.world.entities.view(6);
+    let mut declaration =
+        messages::hero_spawn_body(Some(&room.world), secondary_actor, &room.picks, None);
+    declaration.slot = 22;
+    room.scene_views[0].declarations(&[declaration.encode()]);
+    for slot in [AbilitySlot::A, AbilitySlot::B] {
+        room.world
+            .command(magnus, halcyon_sim::Command::Learn(slot))
+            .unwrap();
+    }
+    let mut state = AbilityWireState::default();
+    mage_cast(&mut room, AbilitySlot::B, CastTarget::Point(primary_pos));
+    let mut mark_instance = None;
+    for _ in 0..40 {
+        let (_, frames) = mage_tick(&mut room, &mut state);
+        for msg in frames
+            .impact_and_cleanup
+            .iter()
+            .flat_map(|(_, batch)| batch)
+        {
+            if let Ok(Fields::BuffApplication(buff)) = msg.fields()
+                && buff.prefix.definition == 1013
+                && buff.prefix.target == u32::from(wire_id(primary))
+            {
+                mark_instance = Some(buff.prefix.instance);
+            }
+        }
+    }
+    let mark = mark_instance.expect("B applied 1013 to the first target");
+    mage_cast(&mut room, AbilitySlot::A, CastTarget::Point(primary_pos));
+    let mut launched = false;
+    let mut hit = false;
+    for _ in 0..35 {
+        let (events, frames) = mage_tick(&mut room, &mut state);
+        let damaged = events.iter().any(|event| {
+            matches!(event, Event::Combat(CombatEvent::Damage {
+            source, target, ..
+        }) if (*source, *target) == (magnus, secondary))
+        });
+        for msg in frames.project_observer_launches(&room.scene_views[0]) {
+            if let Ok(Fields::Projectile(ProjectileAction::FireTracked(shot))) = msg.fields()
+                && shot.operand == 139
+            {
+                assert!(msg.is(Opcode::FireProjectile));
+                assert_eq!(shot.profile_word, 0x3e32_70a0);
+                assert_eq!(shot.slots, [16, 21, 22]);
+                assert!(!damaged, "split damage landed on the launch tick");
+                assert!(
+                    frames
+                        .impact_and_cleanup
+                        .iter()
+                        .flat_map(|(_, batch)| batch)
+                        .any(|msg| {
+                            msg.buff_mutation().is_some_and(|mutation| {
+                                mutation.target == u32::from(wire_id(primary))
+                                    && mutation.instance == mark
+                                    && mutation.change == halcyon_protocol::BuffChange::Cancel
+                            })
+                        })
+                );
+                launched = true;
+            }
+        }
+        if damaged {
+            assert!(launched);
+            hit = true;
+        }
+    }
+    assert!(launched && hit);
+}
+
+#[tokio::test]
+async fn mage_wire_celeste_supernova_cancels_star_before_destroy() {
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Celeste.as_raw(),
+        EntityTemplate::Catherine.as_raw(),
+        EntityTemplate::Ringo.as_raw(),
+    );
+    let mut room = shared.lock().unwrap();
+    let celeste = room.world.entities[0].id;
+    room.world
+        .command(celeste, halcyon_sim::Command::Learn(AbilitySlot::A))
+        .unwrap();
+    let pos = room.world.entities.position(5);
+    let mut state = AbilityWireState::default();
+    mage_cast(&mut room, AbilitySlot::A, CastTarget::Point(pos));
+    let mut star = None;
+    for _ in 0..65 {
+        let (_, frames) = mage_tick(&mut room, &mut state);
+        if let Some(id) = skin_checked_child(&frames, CombatChildTemplate::CelesteStar) {
+            assert!(star.replace(id).is_none());
+            assert!(frames.cast_and_launch.iter().flat_map(|(_, batch)| batch).any(|msg| {
+                matches!(msg.fields(), Ok(Fields::BuffApplication(buff)) if buff.prefix.target == id && buff.prefix.definition == 528)
+            }));
+        }
+    }
+    let star = star.expect("formed Celeste star");
+    mage_cast(&mut room, AbilitySlot::A, CastTarget::Point(pos));
+    let mut destroyed = false;
+    for _ in 0..20 {
+        let (_, frames) = mage_tick(&mut room, &mut state);
+        assert!(skin_checked_child(&frames, CombatChildTemplate::CelesteStar).is_none());
+        for (_, batch) in frames.impact_and_cleanup {
+            if let Some(index) = batch.iter().position(|m| {
+                m.is(Opcode::DestroyEntity)
+                    && halcyon_protocol::DestroyEntityBody::read_body(&m.body)
+                        .is_ok_and(|body| body.actor == star)
+            }) {
+                assert!(batch[..index].iter().any(|m| {
+                    m.buff_mutation().is_some_and(|buff| {
+                        buff.target == star && buff.change == halcyon_protocol::BuffChange::Cancel
+                    })
+                }));
+                destroyed = true;
+            }
+        }
+    }
+    assert!(destroyed);
+}
+
+#[tokio::test]
+async fn mage_wire_skaarf_updates_goop_child_from_491_to_492() {
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Skaarf.as_raw(),
+        EntityTemplate::Catherine.as_raw(),
+        EntityTemplate::Ringo.as_raw(),
+    );
+    let mut room = shared.lock().unwrap();
+    let skaarf = room.world.entities[0].id;
+    let target = room.world.entities[5].id;
+    for slot in [AbilitySlot::A, AbilitySlot::B] {
+        room.world
+            .command(skaarf, halcyon_sim::Command::Learn(slot))
+            .unwrap();
+    }
+    let pos = room.world.entities.position(5);
+    let mut state = AbilityWireState::default();
+    mage_cast(&mut room, AbilitySlot::B, CastTarget::Point(pos));
+    let mut child = None;
+    for _ in 0..15 {
+        let (_, frames) = mage_tick(&mut room, &mut state);
+        if let Some(id) = skin_checked_child(&frames, CombatChildTemplate::SkaarfGoop) {
+            child = Some(id);
+            assert!(frames.cast_and_launch.iter().flat_map(|(_, batch)| batch).any(|msg| {
+                matches!(msg.fields(), Ok(Fields::BuffApplication(buff)) if buff.prefix.target == id && buff.prefix.definition == 491)
+            }));
+        }
+    }
+    let child = child.expect("unignited Goop child");
+    mage_cast(&mut room, AbilitySlot::A, CastTarget::Point(pos));
+    let mut ignited = false;
+    let mut burn = false;
+    for _ in 0..30 {
+        let (_, frames) = mage_tick(&mut room, &mut state);
+        assert!(skin_checked_child(&frames, CombatChildTemplate::SkaarfGoop).is_none());
+        for (_, batch) in frames.impact_and_cleanup {
+            for msg in &batch {
+                if let Ok(Fields::BuffApplication(buff)) = msg.fields() {
+                    if buff.prefix.target == child && buff.prefix.definition == 492 {
+                        ignited = true;
+                        assert!(batch.first().is_some_and(|m| m.is(Opcode::CancelBuff)));
+                    }
+                    if buff.prefix.target == u32::from(wire_id(target))
+                        && buff.prefix.definition == 493
+                    {
+                        burn = true;
+                    }
+                }
+            }
+        }
+    }
+    assert!(ignited && burn);
+}
+
+#[tokio::test]
+async fn mage_wire_varya_beams_cancel_and_skip_hero_targets() {
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Varya.as_raw(),
+        EntityTemplate::Catherine.as_raw(),
+        EntityTemplate::Ringo.as_raw(),
+    );
+    let room = shared.lock().unwrap();
+    let caster = room.world.entities[0].id;
+    let enemy = room.world.entities[5].id;
+    let units: Vec<_> = room
+        .world
+        .entities
+        .iter_views()
+        .filter(|e| e.kind != Kind::Hero)
+        .take(2)
+        .map(|e| e.id)
+        .collect();
+    assert_eq!(units.len(), 2);
+    let mut state = AbilityWireState::default();
+    for (i, (kind, raw)) in [
+        (SimBuffKind::VaryaChainBeamPrimary, 963),
+        (SimBuffKind::VaryaChainBeamSecondary, 964),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let target = units[i];
+        let instance = 730 + i as u32;
+        let apply = |target| {
+            Event::Combat(CombatEvent::BuffApplied {
+                buff: ActiveSimBuff {
+                    target,
+                    source: caster,
+                    instance,
+                    kind,
+                    remaining_seconds: 0.25,
+                    stacks: 1,
+                },
+            })
+        };
+        let events = [
+            apply(target),
+            apply(enemy),
+            Event::Combat(CombatEvent::BuffRemoved {
+                target,
+                instance,
+                timed_out: true,
+            }),
+        ];
+        let frames = collect_tick_frames(
+            &room.world,
+            &mut state,
+            &room.seats,
+            &room.scene_views,
+            &events,
+        );
+        let frames: Vec<_> = frames
+            .impact_and_cleanup
+            .iter()
+            .flat_map(|(_, batch)| batch)
+            .collect();
+        assert!(frames.iter().any(
+            |msg| matches!(msg.fields(), Ok(Fields::BuffApplication(buff))
+            if buff.prefix.target == u32::from(wire_id(target)) && buff.prefix.definition == raw)
+        ));
+        assert!(!frames.iter().any(
+            |msg| matches!(msg.fields(), Ok(Fields::BuffApplication(buff))
+            if buff.prefix.target == u32::from(wire_id(enemy)) && buff.prefix.definition == raw)
+        ));
+        assert!(frames.iter().any(|msg| {
+            msg.buff_mutation().is_some_and(|buff| {
+                buff.target == u32::from(wire_id(target))
+                    && buff.change == halcyon_protocol::BuffChange::Cancel
+            })
+        }));
+        assert!(state.sim_buffs.is_empty());
+    }
+}
+
+fn wire_applied(frames: &AbilityTickFrames, target: u32, definition: u16) -> Option<u32> {
+    frames
+        .cast_and_launch
+        .iter()
+        .chain(&frames.impact_and_cleanup)
+        .flat_map(|(_, batch)| batch)
+        .find_map(|msg| match msg.fields() {
+            Ok(Fields::BuffApplication(buff))
+                if buff.prefix.target == target && buff.prefix.definition == definition =>
+            {
+                Some(buff.prefix.instance)
+            }
+            _ => None,
+        })
+}
+
+#[tokio::test]
+async fn mage_wire_samuel_empowered_bolts_and_oblivion_warning() {
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Samuel.as_raw(),
+        EntityTemplate::Catherine.as_raw(),
+        EntityTemplate::Ringo.as_raw(),
+    );
+    let mut room = shared.lock().unwrap();
+    let samuel = room.world.entities[0].id;
+    let target = room.world.entities[5].id;
+    let aim = CastTarget::Point(room.world.entities.position(5));
+    room.world.entities.set_ability_ranks(0, [1, 1, 1]);
+    let mut state = AbilityWireState::default();
+    mage_cast(&mut room, AbilitySlot::B, aim);
+    let mut cloud = None;
+    let mut empowered = false;
+    for _ in 0..22 {
+        let (_, frames) = mage_tick(&mut room, &mut state);
+        cloud = cloud.or_else(|| skin_checked_child(&frames, CombatChildTemplate::SamuelDarkField));
+        empowered |= wire_applied(&frames, u32::from(wire_id(samuel)), 768).is_some();
+    }
+    assert!(cloud.is_some() && empowered);
+    mage_cast(&mut room, AbilitySlot::A, aim);
+    let mut bolts = 0;
+    for _ in 0..40 {
+        let (_, frames) = mage_tick(&mut room, &mut state);
+        bolts += frames.project_observer_launches(&room.scene_views[0]).iter().filter(|msg| matches!(
+            msg.fields(), Ok(Fields::Projectile(ProjectileAction::FireDirected(shot))) if shot.operand == 99
+        )).count();
+    }
+    assert_eq!(bolts, 2);
+    for _ in 0..85 {
+        mage_tick(&mut room, &mut state);
+    }
+    mage_cast(&mut room, AbilitySlot::C, aim);
+    let mut warning = None;
+    let mut sleep = None;
+    for _ in 0..33 {
+        let (_, frames) = mage_tick(&mut room, &mut state);
+        warning = warning
+            .or_else(|| skin_checked_child(&frames, CombatChildTemplate::SamuelNightmareWarning));
+        sleep = sleep.or_else(|| wire_applied(&frames, u32::from(wire_id(target)), 771));
+    }
+    assert!(warning.is_some() && sleep.is_some());
+}
+
+#[tokio::test]
+async fn mage_wire_lyra_bulwark_blocks_enemy_leap_and_only_sigil_child_uses_712() {
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Lyra.as_raw(),
+        EntityTemplate::Catherine.as_raw(),
+        EntityTemplate::Petal.as_raw(),
+    );
+    let mut room = shared.lock().unwrap();
+    let enemy = room.world.entities[5].id;
+    let ally = room.world.entities[1].id;
+    let ally_pos = room.world.entities.position(1);
+    let outside = Position { x: 16.0, y: 0.0 };
+    room.world.entities.set_position(5, outside);
+    room.world.entities.set_ability_ranks(0, [1, 1, 0]);
+    room.world.entities.set_ability_ranks(5, [0, 1, 0]);
+    let mut state = AbilityWireState::default();
+    mage_cast(&mut room, AbilitySlot::B, CastTarget::SelfCast);
+    let mut wall = None;
+    for _ in 0..12 {
+        let (_, frames) = mage_tick(&mut room, &mut state);
+        if let Some(id) = skin_checked_child(&frames, CombatChildTemplate::LyraBulwark) {
+            assert!(wire_applied(&frames, id, 709).is_some());
+            wall = Some(id);
+        }
+    }
+    assert!(wall.is_some());
+    room.world
+        .command(
+            enemy,
+            halcyon_sim::Command::Cast {
+                slot: AbilitySlot::B,
+                target: CastTarget::Point(Position { x: 11.0, y: 0.0 }),
+            },
+        )
+        .unwrap();
+    for _ in 0..16 {
+        let (events, _) = mage_tick(&mut room, &mut state);
+        assert!(!events.iter().any(|ev| matches!(ev,
+            Event::Combat(CombatEvent::ForcedMove { actor, .. }) if *actor == enemy
+        )));
+    }
+    assert_eq!(room.world.entities.position(5), outside);
+    mage_cast(&mut room, AbilitySlot::A, CastTarget::Point(ally_pos));
+    let mut sigil = None;
+    let mut heal = false;
+    for _ in 0..23 {
+        let (_, frames) = mage_tick(&mut room, &mut state);
+        if let Some(id) = skin_checked_child(&frames, CombatChildTemplate::LyraSigil) {
+            assert!(wire_applied(&frames, id, 712).is_some());
+            sigil = Some(id);
+        }
+        assert!(wire_applied(&frames, u32::from(wire_id(ally)), 712).is_none());
+        heal |= wire_applied(&frames, u32::from(wire_id(ally)), 715).is_some();
+    }
+    assert!(sigil.is_some() && heal);
+}
+
+#[tokio::test]
+async fn mage_wire_petal_combustion_replaces_munion_with_new_seed() {
+    let (shared, mut owner, _, _) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Petal.as_raw(),
+        EntityTemplate::Catherine.as_raw(),
+        EntityTemplate::Ringo.as_raw(),
+    );
+    let mut room = shared.lock().unwrap();
+    let actor = room.world.entities[0].id;
+    let origin = room.world.entities.position(0);
+    room.world.entities.set_ability_ranks(0, [1, 0, 1]);
+    mage_cast(&mut room, AbilitySlot::A, CastTarget::Point(origin));
+    let mut initial_seed = None;
+    let mut munion_spawn = None;
+    for _ in 0..27 {
+        room.tick();
+        for msg in drain_deliveries(&mut owner) {
+            if msg.is(Opcode::EntitySpawn)
+                && let Ok(body) = EntitySpawnBody::read_body(&msg.body)
+            {
+                match CombatChildTemplate::from_raw(body.template as u16) {
+                    Some(CombatChildTemplate::PetalSeed) => {
+                        assert_eq!(
+                            body.skin,
+                            CombatChildTemplate::PetalSeed.default_skin_hash()
+                        );
+                        initial_seed = Some(body.actor);
+                    }
+                    Some(CombatChildTemplate::PetalMinion) => {
+                        assert_eq!(
+                            body.skin,
+                            CombatChildTemplate::PetalMinion.default_skin_hash()
+                        );
+                        munion_spawn = Some(body.actor);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    let initial_seed = initial_seed.expect("initial seed packet");
+    let munion = room
+        .world
+        .entities
+        .iter_views()
+        .find(|e| e.owner == Some(actor) && e.type_id == 247)
+        .unwrap()
+        .id;
+    assert_eq!(munion_spawn, Some(u32::from(wire_id(munion))));
+    mage_cast(&mut room, AbilitySlot::C, CastTarget::SelfCast);
+    let mut fresh_seed = false;
+    let mut removed_pet = false;
+    for _ in 0..(5 * TICK_HZ) {
+        room.tick();
+        for msg in drain_deliveries(&mut owner) {
+            if msg.is(Opcode::EntitySpawn)
+                && let Ok(body) = EntitySpawnBody::read_body(&msg.body)
+                && body.template == 248
+            {
+                assert_ne!(body.actor, initial_seed);
+                assert_eq!(
+                    body.skin,
+                    CombatChildTemplate::PetalSeed.default_skin_hash()
+                );
+                fresh_seed = true;
+            }
+            if msg.is(Opcode::DestroyEntity)
+                && let Ok(body) = halcyon_protocol::DestroyEntityBody::read_body(&msg.body)
+            {
+                removed_pet |= body.actor == u32::from(wire_id(munion));
+            }
+        }
+    }
+    assert!(fresh_seed, "combustion emitted a fresh seed");
+    assert!(removed_pet, "combustion removed the declared Munion");
+}
+
+#[tokio::test]
+async fn mage_wire_lorelai_owned_pool_enables_empowered_waterwall() {
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Lorelai.as_raw(),
+        EntityTemplate::Catherine.as_raw(),
+        EntityTemplate::Ringo.as_raw(),
+    );
+    let mut room = shared.lock().unwrap();
+    let lorelai = room.world.entities[0].id;
+    let pos = room.world.entities.position(0);
+    room.world.entities.set_ability_ranks(0, [1, 1, 1]);
+    let mut state = AbilityWireState::default();
+    mage_cast(&mut room, AbilitySlot::B, CastTarget::Point(pos));
+    let mut pool = None;
+    let mut empowered = false;
+    for _ in 0..27 {
+        let (_, frames) = mage_tick(&mut room, &mut state);
+        pool = pool.or_else(|| skin_checked_child(&frames, CombatChildTemplate::LorelaiSplashdown));
+        empowered |= wire_applied(&frames, u32::from(wire_id(lorelai)), 947).is_some();
+    }
+    assert!(pool.is_some() && empowered);
+    mage_cast(&mut room, AbilitySlot::C, CastTarget::SelfCast);
+    let mut shield = false;
+    for _ in 0..12 {
+        let (_, frames) = mage_tick(&mut room, &mut state);
+        shield |= wire_applied(&frames, u32::from(wire_id(lorelai)), 954).is_some();
+    }
+    assert!(shield);
+    assert!(room.world.entities.shield_state(0).barrier >= 750.0);
+}
+
+#[tokio::test]
+async fn mage_wire_viola_selected_chords_grant_then_clear_native_buff() {
+    for discord_notes in 0..=3 {
+        let (shared, _, _, _) = setup_5v5_room_with_two_peers(
+            EntityTemplate::Viola.as_raw(),
+            EntityTemplate::Catherine.as_raw(),
+            EntityTemplate::Ringo.as_raw(),
+        );
+        let mut room = shared.lock().unwrap();
+        let viola = u32::from(wire_id(room.world.entities[0].id));
+        let point = CastTarget::Point(room.world.entities.position(5));
+        room.world.entities.set_ability_ranks(0, [1, 1, 1]);
+        room.world.entities.set_max_hp(0, 30_000.0);
+        room.world.entities.set_hp(0, 30_000.0);
+        let mut state = AbilityWireState::default();
+        let mut grant = None;
+        for index in 0..3 {
+            if index < discord_notes {
+                mage_cast(&mut room, AbilitySlot::B, point);
+            } else {
+                mage_cast(&mut room, AbilitySlot::A, CastTarget::SelfCast);
+            }
+            for _ in 0..85 {
+                let (_, frames) = mage_tick(&mut room, &mut state);
+                grant = grant.or_else(|| wire_applied(&frames, viola, 1308 + discord_notes));
+            }
+        }
+        let instance = grant.expect("selected chord grant buff");
+        mage_cast(&mut room, AbilitySlot::C, CastTarget::SelfCast);
+        let mut cleared = false;
+        for _ in 0..12 {
+            let (_, frames) = mage_tick(&mut room, &mut state);
+            cleared |= frames
+                .impact_and_cleanup
+                .iter()
+                .flat_map(|(_, batch)| batch)
+                .any(|m| {
+                    m.buff_mutation().is_some_and(|b| {
+                        b.target == viola
+                            && b.instance == instance
+                            && b.change == halcyon_protocol::BuffChange::Cancel
+                    })
+                });
+        }
+        assert!(cleared, "chord {discord_notes}");
     }
 }

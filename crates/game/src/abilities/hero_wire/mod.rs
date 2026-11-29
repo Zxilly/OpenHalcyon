@@ -135,6 +135,19 @@ pub(crate) const fn sim_buff_to_wire(kind: SimBuffKind) -> Option<BuffDefinition
         SimBuffKind::InaraTreantMarked => BuffDefinition::InaraPMarkedTreant,
         SimBuffKind::CaineOutOfAmmo => BuffDefinition::CaineOutOfAmmo,
         SimBuffKind::MihoUnguarded => BuffDefinition::MihoPerkExposeCooldown,
+        SimBuffKind::MagnusArcaneMark => BuffDefinition::MagnusPerkSpellMark,
+        SimBuffKind::VaryaChainBeamPrimary => BuffDefinition::VaryaChainBeamPrimary,
+        SimBuffKind::VaryaChainBeamSecondary => BuffDefinition::VaryaChainBeamSecondary,
+        SimBuffKind::SkaarfBurn => BuffDefinition::SkaarfBurn,
+        SimBuffKind::SamuelInDarkField => BuffDefinition::SamuelBStandingInDarkField,
+        SimBuffKind::LorelaiInPool => BuffDefinition::LorelaiWaterSourceEmpowered,
+        SimBuffKind::LyraSigilHeal => BuffDefinition::LyraSpiritFlameHeal,
+        SimBuffKind::ViolaHarmonyNotes => BuffDefinition::ViolaHarmonyNotes,
+        SimBuffKind::ViolaDiscordNotes => BuffDefinition::ViolaDiscordNotes,
+        SimBuffKind::ViolaTempestaReady => BuffDefinition::ViolaGrantTempesta,
+        SimBuffKind::ViolaBallataReady => BuffDefinition::ViolaGrantBallata,
+        SimBuffKind::ViolaDissonanzaReady => BuffDefinition::ViolaGrantDissonanza,
+        SimBuffKind::ViolaLullabyReady => BuffDefinition::ViolaGrantLullaby,
     })
 }
 
@@ -225,6 +238,7 @@ struct ActiveZone {
 
 #[derive(Clone, Debug)]
 struct ActiveReconnectChild {
+    simulation_id: Option<u64>,
     template: CombatChildTemplate,
     actor_id: u32,
     owner_id: u32,
@@ -277,9 +291,9 @@ const fn empowered_aa_override(def: BuffDefinition) -> Option<[(u32, u32); 3]> {
         | BuffDefinition::SamuelEmpoweredAttackAvailable => Some([(9, 0), (10, 0), (11, 0)]),
         BuffDefinition::GrumpjawBFrenzy => Some([(10, 0), (11, 0), (12, 0)]),
         BuffDefinition::KoshkaTwirlEmpoweredAttacks => Some([(9, 3), (10, 3), (11, 3)]),
-        BuffDefinition::LanceEmpoweredAutoattackAvailable
-        | BuffDefinition::RezaCNetherform
-        | BuffDefinition::MagnusPerkSpellMark => Some([(8, 3), (9, 3), (10, 3)]),
+        BuffDefinition::LanceEmpoweredAutoattackAvailable | BuffDefinition::RezaCNetherform => {
+            Some([(8, 3), (9, 3), (10, 3)])
+        }
         BuffDefinition::AnkaPerkReady => Some([(9, 4), (10, 4), (11, 4)]),
         BuffDefinition::WarhawkEnhancedBasicAttack => Some([(11, 4), (12, 4), (13, 4)]),
         BuffDefinition::BaptistePerkEmpowered => Some([(10, 3), (11, 4), (12, 5)]),
@@ -1201,6 +1215,132 @@ fn emit_ring_zone(
     }
 }
 
+fn sync_combat_children(
+    world: &World,
+    state: &mut AbilityWireState,
+    seats: &[Seat],
+    views: &[View],
+    frames: &mut AbilityTickFrames,
+) {
+    use CombatChildTemplate as Child;
+    let children: BTreeMap<_, _> = world.active_combat_children().map(|c| (c.id, c)).collect();
+    for active in &mut state.active_children {
+        if let Some(id) = active.simulation_id
+            && !children.contains_key(&id)
+        {
+            active.expires_tick = world.tick;
+        }
+    }
+    for child in children.into_values() {
+        let definition = if child.template == Child::WarhawkCWarning {
+            None
+        } else {
+            Some(
+                match child.template {
+                    Child::CelesteStar => BuffDefinition::CelesteStar,
+                    Child::CelesteCore => BuffDefinition::CelesteCoreCollapse,
+                    Child::SkaarfGoop if child.active_phase => BuffDefinition::SkaarfGoopPoolOnFire,
+                    Child::SkaarfGoop => BuffDefinition::SkaarfGoopPool,
+                    Child::SamuelDarkField => BuffDefinition::SamuelDarkField,
+                    Child::SamuelNightmareWarning => BuffDefinition::SamuelNightmareWarning,
+                    Child::PetalSeed => BuffDefinition::PetalSeedLandMine,
+                    Child::MaleneShadowBurst => BuffDefinition::MaleneShadowBurst,
+                    Child::LorelaiFishFood if child.active_phase => {
+                        BuffDefinition::LorelaiFishFoodDamagePerSecond
+                    }
+                    Child::LorelaiFishFood => BuffDefinition::LorelaiFishFoodDelay,
+                    Child::LorelaiSplashdown => BuffDefinition::LorelaiSplashdown,
+                    Child::LyraSigil => BuffDefinition::LyraSpiritFlame,
+                    Child::LyraBulwark => BuffDefinition::LyraBulwark,
+                    Child::LyraPortal => BuffDefinition::LyraPortal,
+                    Child::VaryaStrikeA => BuffDefinition::VaryaStrikeA,
+                    Child::VaryaStrikeB => BuffDefinition::VaryaStrikeB,
+                    Child::VaryaStrikeC => BuffDefinition::VaryaStrikeC,
+                    Child::VaryaStrikeTalent => BuffDefinition::VaryaStrikeTalent,
+                    _ => continue,
+                }
+                .as_raw(),
+            )
+        };
+        if let Some(index) = state
+            .active_children
+            .iter()
+            .position(|c| c.simulation_id == Some(child.id))
+        {
+            let old_buff = state.active_children[index].primary_buff;
+            let mut batch = Vec::new();
+            if let Some(definition) = definition
+                && !old_buff.is_some_and(|(old_def, _)| old_def == definition)
+            {
+                let inst = state.alloc_buff();
+                let active = &mut state.active_children[index];
+                if let Some((_, old_inst)) = old_buff {
+                    batch.extend(packets::end_buff(active.actor_id, old_inst, false));
+                }
+                batch.extend(packets::apply_buff_raw(
+                    active.actor_id,
+                    active.owner_wire,
+                    inst,
+                    definition,
+                    child.remaining_seconds,
+                ));
+                active.primary_buff = Some((definition, inst));
+            }
+            let active = &mut state.active_children[index];
+            active.expires_tick = world.tick + seconds_to_ticks(child.remaining_seconds);
+            // The field drifts in the simulation. Keep its reconnect position and live actor in sync.
+            if (active.pos.x - child.position.x).hypot(active.pos.y - child.position.y) >= 0.45 {
+                active.pos = child.position;
+                batch.push(
+                    halcyon_protocol::TeleportToBody {
+                        actor: active.actor_id,
+                        position: [child.position.x, packets::GROUND_Y, child.position.y],
+                        flag: 0,
+                    }
+                    .encode_padded(),
+                );
+            }
+            if !batch.is_empty() {
+                frames
+                    .impact_and_cleanup
+                    .push((TargetedDelivery::AllDeclared { actor: child.owner }, batch));
+            }
+            continue;
+        }
+        let Some((idx, caster)) = world
+            .entities
+            .iter_views()
+            .enumerate()
+            .find(|(_, caster)| caster.id == child.owner)
+        else {
+            continue;
+        };
+        emit_child_entity(
+            frames,
+            world,
+            seats,
+            views,
+            state,
+            child.owner,
+            idx,
+            u32::from(wire_id(child.owner)),
+            caster.team,
+            child.position,
+            child.position,
+            (1.0, 0.0),
+            world.tick,
+            ChildEntityWireSpec {
+                template: child.template,
+                primary_buff: definition,
+                secondary_buff: None,
+                duration_seconds: child.remaining_seconds,
+                self_anchored: false,
+            },
+            Some(child.id),
+        );
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn emit_child_entity(
     frames: &mut AbilityTickFrames,
@@ -1217,6 +1357,7 @@ fn emit_child_entity(
     dir: (f32, f32),
     tick: u64,
     spec: ChildEntityWireSpec,
+    simulation_id: Option<u64>,
 ) {
     let pos = if spec.self_anchored { origin } else { aim };
     let child_actor = state.alloc_child_actor();
@@ -1260,6 +1401,7 @@ fn emit_child_entity(
         }
     }
     state.active_children.push(ActiveReconnectChild {
+        simulation_id,
         template: spec.template,
         actor_id: child_actor,
         owner_id: source,
@@ -1378,7 +1520,6 @@ fn buff_kind_definition(caster_type_id: u16, kind: BuffKind) -> BuffDefinition {
             (Hero::Lorelai, BuffKind::Barrier) => Some(BuffDefinition::LorelaiWaterShield),
             (Hero::Lyra, BuffKind::HealOverTime) => Some(BuffDefinition::LyraSpiritFlameHeal),
             (Hero::Lyra, BuffKind::Speed) => Some(BuffDefinition::LyraSpiritFlameSpeedBoost),
-            (Hero::Magnus, BuffKind::EmpowerAttacks) => Some(BuffDefinition::MagnusPerkSpellMark),
             (Hero::Malene, BuffKind::Barrier) => Some(BuffDefinition::MaleneB1MirrorsBlessing),
             (Hero::Malene, BuffKind::Untargetable) => Some(BuffDefinition::MaleneB2ShadowWalk),
             (Hero::Malene, BuffKind::FormSwap) => Some(BuffDefinition::MaleneDarkForm),
@@ -1446,6 +1587,25 @@ fn resolve_sim_buff_for_actor(
     source_id: u32,
     kind: SimBuffKind,
 ) -> Option<BuffDefinition> {
+    // The client table has f24=0 for these two transient beam definitions.
+    if matches!(
+        kind,
+        SimBuffKind::VaryaChainBeamPrimary | SimBuffKind::VaryaChainBeamSecondary
+    ) && world
+        .entities
+        .iter_views()
+        .any(|actor| actor.id == target_id && actor.kind == halcyon_sim::Kind::Hero)
+    {
+        return None;
+    }
+    if kind == SimBuffKind::Sleep
+        && world
+            .entities
+            .iter_views()
+            .any(|actor| actor.id == source_id && actor.type_id == EntityTemplate::Samuel.as_raw())
+    {
+        return Some(BuffDefinition::SamuelNightmare);
+    }
     if kind == SimBuffKind::Stealth {
         return Some(
             world
@@ -1999,7 +2159,13 @@ fn collect_cast_release_followup(
 
     // 1. Legacy projectile fallback ONLY if `CombatEvent::ProjectileSpawned` did not fire
     //    AND the hero slot actually owns a verified client projectile factory `0..=237`.
-    if !sim_spawned_projectile
+    let scheduled_projectile = slot == AbilitySlot::C
+        && matches!(
+            EntityTemplate::from_raw(actor.type_id),
+            Some(EntityTemplate::Warhawk | EntityTemplate::Karas)
+        );
+    if !scheduled_projectile
+        && !sim_spawned_projectile
         && !(actor.type_id == EntityTemplate::Vox.as_raw() && slot == AbilitySlot::A)
         && let Some(spec) = proj_spec
         && let Some(operand) = hero_slot_projectile_def_idx(actor.type_id, data_slot(slot))
@@ -2131,7 +2297,21 @@ fn collect_cast_release_followup(
     }
 
     // 2. Combat child entities (`0x03F2`: Baron A/C, Kestrel B, Lance A, Celeste A/B, etc.).
-    if let Some(child_spec) = slot_spec.child_entity {
+    if let Some(child_spec) = slot_spec.child_entity.filter(|spec| {
+        !matches!(
+            spec.template,
+            CombatChildTemplate::CelesteStar
+                | CombatChildTemplate::CelesteCore
+                | CombatChildTemplate::PetalSeed
+                | CombatChildTemplate::SamuelDarkField
+                | CombatChildTemplate::SamuelNightmareWarning
+                | CombatChildTemplate::LyraBulwark
+                | CombatChildTemplate::LyraPortal
+                | CombatChildTemplate::LorelaiFishFood
+                | CombatChildTemplate::MaleneShadowBurst
+                | CombatChildTemplate::WarhawkCWarning
+        )
+    }) {
         emit_child_entity(
             frames,
             world,
@@ -2147,6 +2327,7 @@ fn collect_cast_release_followup(
             dir,
             tick,
             child_spec,
+            None,
         );
     }
 
@@ -2857,6 +3038,22 @@ pub(crate) fn collect_tick_frames(
                 use halcyon_sim::ProjectileDefinition;
                 let primary_muzzle = match def_override {
                     _ if origin_actor.is_some() => fnv1a_32_const("CenterBody"),
+                    Some(ProjectileDefinition::CelesteTrailStar) => {
+                        let offset = match kind {
+                            ProjectileLaunchKind::Directed {
+                                origin, direction, ..
+                            } => {
+                                let center = actor.position();
+                                (origin.y - center.y) * direction[0]
+                                    - (origin.x - center.x) * direction[1]
+                            }
+                            _ => 0.0,
+                        };
+                        const TRAIL_MUZZLES: [&str; 7] =
+                            ["C_L3", "C_L2", "C_L1", "C_Lead", "C_R1", "C_R2", "C_R3"];
+                        let lane = ((offset / 2.2).round() as i32 + 3).clamp(0, 6);
+                        fnv1a_32_const(TRAIL_MUZZLES[lane as usize])
+                    }
                     Some(ProjectileDefinition::SawMadCannon) => {
                         fnv1a_32_const("GunMuzzleTip_Attack")
                     }
@@ -2995,61 +3192,6 @@ pub(crate) fn collect_tick_frames(
                         end_tick: world.tick + flight_ticks,
                         returning: false,
                     });
-                } else if actor.type_id == EntityTemplate::Skaarf.as_raw() && slot == AbilitySlot::C
-                {
-                    // Skaarf C (`Dragon Breath`) has no projectile factory; apply official
-                    // hero-safe `Buff_Skaarf_Burn (493)` (`f24=1, f2c=1, f2d=1`) once per victim
-                    // per 2.5s window inside the breath cone so burning players receive authentic
-                    // flame VFX without `0x0419` or `0x043E` spam.
-                    let caster_wire = u32::from(wire_id(source));
-                    let (dx, dz) = (direction[0], direction[1]);
-                    let mut batch = Vec::new();
-                    for victim in world.entities.iter_views() {
-                        if victim.team == actor.team || victim.hp() <= 0.0 {
-                            continue;
-                        }
-                        let vp = victim.position();
-                        let rx = vp.x - origin.x;
-                        let rz = vp.y - origin.y;
-                        let dist = rx.hypot(rz);
-                        if dist > 8.5 {
-                            continue;
-                        }
-                        let in_cone = dist <= 2.5 || (rx * dx + rz * dz) / dist.max(1e-4) >= 0.2;
-                        if !in_cone {
-                            continue;
-                        }
-                        let key = (source, victim.id);
-                        if state
-                            .channel_debuff_until
-                            .get(&key)
-                            .is_some_and(|&until| until > world.tick)
-                        {
-                            continue;
-                        }
-                        let inst = state.alloc_buff();
-                        if let Some(m) = packets::apply_buff(
-                            u32::from(wire_id(victim.id)),
-                            caster_wire,
-                            inst,
-                            BuffDefinition::SkaarfBurn,
-                            3.0,
-                        ) {
-                            state
-                                .channel_debuff_until
-                                .insert(key, world.tick + seconds_to_ticks(2.5));
-                            batch.push(m);
-                        }
-                    }
-                    if !batch.is_empty() {
-                        frames.cast_and_launch.push((
-                            TargetedDelivery::VisibleTo {
-                                source,
-                                target: None,
-                            },
-                            batch,
-                        ));
-                    }
                 } else if actor.type_id == EntityTemplate::Joule.as_raw() && slot == AbilitySlot::C
                 {
                     // Joule C (`Big Red Button`) is a 1.5s `ChannelBeam`: emit verified
@@ -3798,6 +3940,7 @@ pub(crate) fn collect_tick_frames(
         }
     }
 
+    sync_combat_children(world, state, seats, views, &mut frames);
     collect_housekeeping(world, state, seats, &mut frames);
     frames
 }

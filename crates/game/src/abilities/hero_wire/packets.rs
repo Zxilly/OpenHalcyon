@@ -332,6 +332,12 @@ pub(super) const fn is_kit_mark(def: BuffDefinition) -> bool {
     matches!(
         def,
         BuffDefinition::VoxResonance
+            | BuffDefinition::MagnusPerkSpellMark
+            | BuffDefinition::VaryaChainBeamPrimary
+            | BuffDefinition::VaryaChainBeamSecondary
+            | BuffDefinition::SamuelBStandingInDarkField
+            | BuffDefinition::LorelaiWaterSourceEmpowered
+            | BuffDefinition::SkaarfBurn
             | BuffDefinition::TakaMortalWound
             | BuffDefinition::RezaVolatileSpark
             | BuffDefinition::BlackfeatherHeartThrob

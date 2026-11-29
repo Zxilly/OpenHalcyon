@@ -477,7 +477,11 @@ impl Room {
             }
             ReplicationMode::FiveVFive => {
                 let e = self.world.entities.view(index);
-                let decl = if profile.control_stream {
+                let known_summon = e.kind == Kind::Minion
+                    && e.owner.is_some()
+                    && crate::modes::scene::spawn_common::summon_skin_for_template(e.type_id)
+                        .is_some();
+                let decl = if profile.control_stream || known_summon {
                     self.solo_slots.declaration_at(
                         &self.world,
                         e,
