@@ -774,7 +774,7 @@ impl KitEffect {
                 tick_damage,
                 tick_heal,
                 school,
-                lock_caster,
+                lock_caster: _,
                 slow_pct,
                 stun_target,
                 global_all_heroes,
@@ -786,8 +786,32 @@ impl KitEffect {
                     return false;
                 }
                 let slot = slot_from_idx(*ability_slot);
-                if *lock_caster {
-                    world.entities.set_order(owner_idx, crate::Command::Stop);
+                let status = world.entities.status(owner_idx);
+                let kit_cc = world.entities.hero_kit(owner_idx).is_some_and(|k| {
+                    tick < k.fear_until || tick < k.sleep_until || tick < k.taunt_until
+                });
+                let recalling = self
+                    .owner_id
+                    .checked_sub(1)
+                    .and_then(|s| usize::try_from(s).ok())
+                    .and_then(|s| world.state.recall_states.get(s))
+                    .is_some_and(Option::is_some);
+                if world.entities.hp(owner_idx) <= 0.
+                    || world.entities.is_rebooting(owner_idx)
+                    || status.stun_until > tick
+                    || status.silence_until > tick
+                    || kit_cc
+                    || world.entities.cast(owner_idx).is_some()
+                    || recalling
+                {
+                    events.push(
+                        crate::CombatEvent::CastCancelled {
+                            source: self.owner_id,
+                            slot,
+                        }
+                        .into(),
+                    );
+                    return false;
                 }
                 if tick < *next_tick {
                     return true;
@@ -795,6 +819,23 @@ impl KitEffect {
                 *next_tick = tick + (*ticks_interval).max(1);
                 let origin = world.entities.position(owner_idx);
                 let end_pt = origin.advance(self.goal, *range);
+                let dir_dx = end_pt.x - origin.x;
+                let dir_dy = end_pt.y - origin.y;
+                let dir_len = dir_dx.hypot(dir_dy);
+                let direction = if dir_len > 1e-4 {
+                    [dir_dx / dir_len, dir_dy / dir_len]
+                } else {
+                    [1.0, 0.0]
+                };
+                events.push(
+                    crate::CombatEvent::ChannelPulse {
+                        source: self.owner_id,
+                        slot,
+                        origin,
+                        direction,
+                    }
+                    .into(),
+                );
                 let mut ctx = HeroKitContext::new(world, events, owner_idx);
                 let dmg_mult = ctx.talent_dmg_mult(slot);
                 let per_tick_dmg =
@@ -1742,6 +1783,11 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                     0
                 };
                 let interval = (TICK_HZ as f32 / ticks_per_sec.max(1.0)).round().max(1.0) as u64;
+                if lock_caster {
+                    self.room
+                        .entities
+                        .set_order(self.caster, crate::Command::Stop);
+                }
                 self.spawn_effect(
                     KitEffectKind::ChannelBeam {
                         ability_slot: slot.idx() as u8,

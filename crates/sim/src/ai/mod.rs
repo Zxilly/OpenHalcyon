@@ -103,7 +103,9 @@ impl Room<'_> {
         let e = &self.entities[i];
         let e_pos = self.entities.position(i);
         let e_vitals = self.entities.vitals(i);
-        if e.kind == Kind::Hero && self.blitz_prep_active() {
+        if e.kind == Kind::Hero
+            && (self.blitz_prep_active() || self.has_active_locked_channel_beam(e.id))
+        {
             return Command::Stop;
         }
         if self.entities.cast(i).is_some() {
@@ -313,7 +315,9 @@ impl Room<'_> {
         let e = &self.entities[i];
         let e_pos = self.entities.position(i);
         let e_vitals = self.entities.vitals(i);
-        if e.kind == Kind::Hero && self.blitz_prep_active() {
+        if e.kind == Kind::Hero
+            && (self.blitz_prep_active() || self.has_active_locked_channel_beam(e.id))
+        {
             return Command::Stop;
         }
         let home = self.layout.home(e.id, e.team, e.kind);

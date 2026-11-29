@@ -2099,7 +2099,12 @@ impl Room<'_> {
             Command::Learn(slot) => return self.learn(i, slot),
             Command::Cast { slot, target } => {
                 self.interrupt_recall_from_command(i);
-                return self.begin_cast(i, slot, target);
+                let actor_id = self.entities[i].id;
+                let result = self.begin_cast(i, slot, target);
+                if result.is_ok() {
+                    self.cancel_active_channel_beams_pending(actor_id, false);
+                }
+                return result;
             }
             Command::Attack(id) => {
                 let j = self.index(id).ok_or("unknown target")?;
@@ -2126,10 +2131,14 @@ impl Room<'_> {
                         clock.opening_tank_phase = Some(born % period);
                     }
                 }
+                let actor_id = self.entities[i].id;
                 self.interrupt_recall_from_command(i);
+                self.cancel_active_channel_beams_pending(actor_id, true);
             }
             Command::MoveTo(_) => {
+                let actor_id = self.entities[i].id;
                 self.interrupt_recall_from_command(i);
+                self.cancel_active_channel_beams_pending(actor_id, true);
             }
             Command::Stop => {}
         }
@@ -2717,7 +2726,27 @@ impl Room<'_> {
                     );
                 }
             } else if matches!(e.kind, Kind::Hero | Kind::Minion) {
+                let before = vitals.hp;
                 vitals.hp = (vitals.hp + regen / TICK_HZ as f32).min(vitals.max_hp);
+                // In 3v3 Halcyon Fold, 5v5 Sovereign's Rise, and ARAL (with hero kits),
+                // publish an aggregated 1 Hz HealthRegenerated event so live TCP clients
+                // smoothly reflect passive HP regen without altering per-tick HP math.
+                if is_hero
+                    && self.hero_kit_enabled()
+                    && matches!(
+                        self.state.layout,
+                        Layout::HalcyonFold { .. } | Layout::SoloMid { .. } | Layout::Aral { .. }
+                    )
+                    && self.state.tick > 0
+                    && self.state.tick.is_multiple_of(TICK_HZ)
+                    && regen > 0.
+                    && before < vitals.max_hp
+                {
+                    let delta = regen.min(vitals.max_hp - before);
+                    if delta > 0. {
+                        events.push(ProgressionEvent::HealthRegenerated { id: e.id, delta }.into());
+                    }
+                }
             }
             let fountain = is_hero
                 && self.state.native_navigation.as_ref().map_or_else(
@@ -2731,8 +2760,48 @@ impl Room<'_> {
                         .filter(|&s| s < 6)
                 })
                 .flatten();
-            if fountain {
-                vitals.hp = (vitals.hp + vitals.max_hp * 0.003).min(vitals.max_hp);
+            let fountain_active =
+                fountain && !aral_leave_seat.is_some_and(|seat| self.state.aral_left_spawn[seat]);
+            let validation_layout = matches!(self.state.layout, Layout::Validation);
+            // Official spawn fountain pulses every 0.30s (6 ticks) for +5.4% max HP
+            // (18%/s) via positive CombatEvent::Heal(Fountain) and +5.4% max Energy
+            // via ProgressionEvent::EnergyRestored. Keep Layout::Validation on its
+            // legacy checkpoint curve.
+            const FOUNTAIN_PULSE_TICKS: u64 = 6;
+            const FOUNTAIN_PULSE_FRACTION: f32 = 0.054;
+            if validation_layout {
+                if fountain_active {
+                    vitals.hp = (vitals.hp + vitals.max_hp * 0.003).min(vitals.max_hp);
+                }
+            } else if fountain_active && self.state.tick.is_multiple_of(FOUNTAIN_PULSE_TICKS) {
+                let hp_before = vitals.hp;
+                vitals.hp =
+                    (vitals.hp + vitals.max_hp * FOUNTAIN_PULSE_FRACTION).min(vitals.max_hp);
+                if vitals.hp > hp_before {
+                    events.push(
+                        CombatEvent::Heal {
+                            source: e.id,
+                            target: e.id,
+                            amount: vitals.hp - hp_before,
+                            hp: vitals.hp,
+                            kind: crate::HealKind::Fountain,
+                        }
+                        .into(),
+                    );
+                }
+                let en_before = vitals.energy;
+                vitals.energy = (vitals.energy + vitals.max_energy * FOUNTAIN_PULSE_FRACTION)
+                    .min(vitals.max_energy);
+                if vitals.energy > en_before {
+                    events.push(
+                        ProgressionEvent::EnergyRestored {
+                            id: e.id,
+                            amount: vitals.energy - en_before,
+                            energy: vitals.energy,
+                        }
+                        .into(),
+                    );
+                }
             }
             if is_hero {
                 vitals.energy = (vitals.energy
@@ -2740,7 +2809,11 @@ impl Room<'_> {
                     + e.stats.physiology.map_or(0.1, |p| {
                         (p.energy_regen + levels * p.energy_regen_growth) / TICK_HZ as f32
                     })
-                    + if fountain { 1.1 } else { 0. })
+                    + if validation_layout && fountain_active {
+                        1.1
+                    } else {
+                        0.
+                    })
                 .min(vitals.max_energy);
             }
             self.entities.set_vitals(i, vitals);
@@ -3627,6 +3700,7 @@ impl Room<'_> {
                         self.entities.spawn_blitz_ranged_windup(
                             impact(self.tick + windup, source, team, id, damage, school)
                                 .with_critical(was_crit)
+                                .with_kit_basic_hit()
                                 .defer_gwen_projectile(
                                     projectile.expect("ranged attack"),
                                     self.tick,
@@ -3643,6 +3717,7 @@ impl Room<'_> {
                         self.entities.spawn_spell(
                             impact(self.tick + windup, source, team, id, damage, school)
                                 .with_critical(was_crit)
+                                .with_kit_basic_hit()
                                 .with_baron_splash(baron_splash)
                                 .defer_baron_projectile(
                                     projectile.expect("ranged attack"),
@@ -3664,7 +3739,8 @@ impl Room<'_> {
                         };
                         self.entities.spawn_blitz_ranged_windup(defer(
                             impact(self.tick + hero_windup, source, team, id, damage, school)
-                                .with_critical(was_crit),
+                                .with_critical(was_crit)
+                                .with_kit_basic_hit(),
                             projectile.expect("ranged attack"),
                             self.tick,
                             bonus_crystal,
@@ -3701,6 +3777,7 @@ impl Room<'_> {
                                 school,
                             )
                             .with_critical(was_crit)
+                            .with_kit_basic_hit()
                             .melee_swing_with_options(
                                 impact_basic,
                                 bonus_crystal,
@@ -3715,8 +3792,9 @@ impl Room<'_> {
                             SpellEffect::impact
                         };
                         self.entities.spawn_spell(
-                            impact(self.tick + travel, source, team, id, damage, school)
+                            impact(self.tick + travel.max(1), source, team, id, damage, school)
                                 .with_critical(was_crit)
+                                .with_kit_basic_hit()
                                 .launched(projectile.expect("ranged attack"), id)
                                 .with_basic_projectile_release(self.tick)
                                 .with_baron_splash(baron_splash),
@@ -3809,7 +3887,16 @@ impl Room<'_> {
                             );
                         }
                     }
-                    self.kit_on_basic_attack(i, j, damage, was_crit, events);
+                    let deferred_basic_hit = deferred_gwen
+                        || baron_windup.is_some()
+                        || deferred_ringo
+                        || deferred_kestrel
+                        || deferred_melee
+                        || ranged;
+                    self.kit_on_basic_attack_started(i, id);
+                    if !deferred_basic_hit {
+                        self.kit_on_basic_attack(i, j, damage, was_crit, events);
+                    }
                     if self.winner.is_some() {
                         break;
                     }
@@ -6174,7 +6261,7 @@ mod tests {
             ]
         );
         assert!(crate::HealKind::PassiveRegen.is_continuous_regen());
-        assert!(crate::HealKind::Fountain.is_continuous_regen());
+        assert!(!crate::HealKind::Fountain.is_continuous_regen());
         assert!(crate::HealKind::ItemOverTime.is_continuous_regen());
         assert!(!crate::HealKind::Ability.is_continuous_regen());
         assert!(!crate::HealKind::Lifesteal.is_continuous_regen());
@@ -6278,5 +6365,311 @@ mod tests {
             snap.effective <= 7.5 + 1e-5,
             "effective speed must remain <= 7.5: {snap:?}"
         );
+    }
+
+    #[test]
+    fn fountain_pulses_official_5_4_pct_every_6_ticks_and_recall_grants_25_pct_burst() {
+        let data = halcyon_data::GameData::builtin();
+        let mut w = World::from_data(41, 6, data).unwrap();
+        w.use_six_human_roster().unwrap();
+        w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        w.select_hero(0, "Lance", data).unwrap();
+        w.use_blitz().unwrap();
+        // Stand at (-72.4, -0.1) (5.9u from pad center — within expanded 8.0u base fountain).
+        w.entities.set_position(0, Position { x: -72.4, y: -0.1 });
+        w.entities.set_max_hp(0, 2000.0);
+        w.entities.set_hp(0, 500.0);
+        w.entities.set_max_energy(0, 500.0);
+        w.entities.set_energy(0, 100.0);
+
+        let mut fountain_heals = Vec::new();
+        let mut energy_restores = Vec::new();
+        for _ in 0..12 {
+            for ev in w.step() {
+                match ev {
+                    Event::Combat(CombatEvent::Heal {
+                        source: 1,
+                        target: 1,
+                        amount,
+                        kind: crate::HealKind::Fountain,
+                        ..
+                    }) => fountain_heals.push((w.tick, amount)),
+                    Event::Progression(ProgressionEvent::EnergyRestored {
+                        id: 1, amount, ..
+                    }) => energy_restores.push((w.tick, amount)),
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(fountain_heals.len(), 2, "expected 2 pulses across 12 ticks");
+        assert_eq!(fountain_heals[0].0, 6);
+        assert_eq!(fountain_heals[1].0, 12);
+        assert!(
+            (fountain_heals[0].1 - 108.0).abs() < 0.5,
+            "expected +5.4% of 2000 HP (= 108.0), got {}",
+            fountain_heals[0].1
+        );
+        assert_eq!(energy_restores.len(), 2);
+        assert!(
+            (energy_restores[0].1 - 27.0).abs() < 0.5,
+            "expected +5.4% of 500 energy (= 27.0), got {}",
+            energy_restores[0].1
+        );
+
+        // Recall completion grants immediate +25% max HP and +25% max Energy burst.
+        w.tick = 16 * TICK_HZ;
+        w.entities.set_position(0, Position { x: 0.0, y: 0.0 });
+        w.entities.set_hp(0, 400.0);
+        w.entities.set_energy(0, 100.0);
+        w.command(1, Command::Recall).unwrap();
+        let mut recall_burst_hp = 0.0;
+        let mut recall_burst_en = 0.0;
+        for _ in 0..90 {
+            let evs = w.step();
+            if evs.iter().any(|e| {
+                matches!(
+                    e,
+                    Event::Lifecycle(LifecycleEvent::RecallComplete { id: 1, .. })
+                )
+            }) {
+                for e in &evs {
+                    match e {
+                        Event::Combat(CombatEvent::Heal {
+                            target: 1,
+                            amount,
+                            kind: crate::HealKind::Fountain,
+                            ..
+                        }) => recall_burst_hp += *amount,
+                        Event::Progression(ProgressionEvent::EnergyRestored {
+                            id: 1,
+                            amount,
+                            ..
+                        }) => recall_burst_en += *amount,
+                        _ => {}
+                    }
+                }
+                break;
+            }
+        }
+        assert!(
+            recall_burst_hp >= 500.0 - 0.5,
+            "expected >= +25% max HP recall burst (500.0), got {recall_burst_hp}"
+        );
+        assert!(
+            recall_burst_en >= 125.0 - 0.5,
+            "expected >= +25% max Energy recall burst (125.0), got {recall_burst_en}"
+        );
+    }
+
+    #[test]
+    fn ranged_empowered_basic_attack_defers_kit_bonus_damage_until_projectile_arrival() {
+        let data = halcyon_data::GameData::builtin();
+        let mut w = World::from_data(43, 6, data).unwrap();
+        w.use_six_human_roster().unwrap();
+        w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        w.select_hero(0, "SAW", data).unwrap();
+        w.select_hero(1, "Lance", data).unwrap();
+        w.use_blitz().unwrap();
+        for seat in 2..6 {
+            w.entities.set_hp(seat, 0.0);
+            w.entities.set_respawn(seat, 10_000);
+        }
+        w.tick = 16 * TICK_HZ;
+        w.entities.set_position(0, Position { x: 0.0, y: 0.0 });
+        w.entities.set_position(1, Position { x: 5.0, y: 0.0 });
+        w.entities.set_max_hp(1, 3000.0);
+        w.entities.set_hp(1, 3000.0);
+        w.step();
+
+        // Empower SAW's next basic attack (simulating SAW C Mad Cannon shell).
+        let emp_until = w.tick + 200;
+        {
+            let kit = w.entities.hero_kit_or_insert(0);
+            kit.empowered_attacks = 1;
+            kit.empowered_until = emp_until;
+            kit.empowered_bonus_damage = 320.0;
+            kit.empowered_is_crystal = true;
+        }
+        w.command(1, Command::Attack(2)).unwrap();
+        let mut launch_tick = None;
+        let mut damage_ticks = Vec::new();
+        for _ in 0..15 {
+            let evs = w.step();
+            let now = w.tick;
+            for ev in &evs {
+                match ev {
+                    Event::Combat(CombatEvent::Attack {
+                        source: 1,
+                        target: 2,
+                        projectile: Some(_),
+                    }) => {
+                        launch_tick = Some(now);
+                    }
+                    Event::Combat(CombatEvent::Damage {
+                        source: 1,
+                        target: 2,
+                        amount,
+                        ..
+                    }) if *amount > 0.0 => {
+                        damage_ticks.push((now, *amount));
+                    }
+                    _ => {}
+                }
+            }
+            if damage_ticks.len() >= 2 {
+                break;
+            }
+        }
+        let launched = launch_tick.expect("SAW ranged shot must launch projectile");
+        assert!(
+            damage_ticks.len() >= 2,
+            "expected both basic + empowered crystal damage on arrival, got {damage_ticks:?}"
+        );
+        for &(t, amt) in &damage_ticks {
+            assert!(
+                t > launched,
+                "ranged empowered basic attack must NOT deal 0ms damage at launch tick {launched} (got {amt} at tick {t})"
+            );
+        }
+    }
+
+    #[test]
+    fn channel_beam_emits_channel_pulse_cancels_on_interrupt_and_blocks_ai_self_interrupt() {
+        let data = halcyon_data::GameData::builtin();
+        let mut w = World::from_data(44, 6, data).unwrap();
+        w.use_six_human_roster().unwrap();
+        w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        w.select_hero(0, "SAW", data).unwrap();
+        w.select_hero(1, "Lance", data).unwrap();
+        w.use_blitz().unwrap();
+        for seat in 2..6 {
+            w.entities.set_hp(seat, 0.0);
+            w.entities.set_respawn(seat, 10_000);
+        }
+        w.tick = 16 * TICK_HZ;
+        w.entities.set_position(0, Position { x: 0.0, y: 0.0 });
+        w.entities.set_position(1, Position { x: 4.5, y: 0.0 });
+        w.entities.set_max_hp(1, 3000.0);
+        w.entities.set_hp(1, 3000.0);
+        w.entities.set_level(0, 9);
+        w.entities.set_skill_points(0, 6);
+        w.entities.set_energy(0, 1000.0);
+        w.entities.set_max_energy(0, 1000.0);
+        w.command(1, Command::Learn(AbilitySlot::B)).unwrap();
+        w.command(1, Command::Learn(AbilitySlot::C)).unwrap();
+        w.step();
+
+        // Cast SAW B (Suppressing Fire ChannelBeam).
+        w.command(
+            1,
+            Command::Cast {
+                slot: AbilitySlot::B,
+                target: CastTarget::Point(Position { x: 5.0, y: 0.0 }),
+            },
+        )
+        .unwrap();
+        let mut pulses = 0;
+        for _ in 0..16 {
+            let evs = w.step();
+            pulses += evs
+                .iter()
+                .filter(|e| {
+                    matches!(
+                        e,
+                        Event::Combat(CombatEvent::ChannelPulse {
+                            source: 1,
+                            slot: AbilitySlot::B,
+                            ..
+                        })
+                    )
+                })
+                .count();
+            if pulses > 0 {
+                break;
+            }
+        }
+        assert!(pulses > 0, "SAW B ChannelBeam must emit ChannelPulse");
+        assert!(w.has_active_locked_channel_beam(1));
+        assert_eq!(
+            w.decide(0),
+            Command::Stop,
+            "AI must not self-interrupt an active locked ChannelBeam"
+        );
+
+        // Moving cancels the locked ChannelBeam immediately and prevents further beam damage.
+        w.command(1, Command::MoveTo(Position { x: -5.0, y: 0.0 }))
+            .unwrap();
+        let mut cancelled = false;
+        let mut post_cancel_damage = 0;
+        for _ in 0..20 {
+            for ev in w.step() {
+                match ev {
+                    Event::Combat(CombatEvent::CastCancelled {
+                        source: 1,
+                        slot: AbilitySlot::B,
+                    }) => cancelled = true,
+                    Event::Combat(CombatEvent::Damage {
+                        source: 1,
+                        target: 2,
+                        ..
+                    }) => post_cancel_damage += 1,
+                    _ => {}
+                }
+            }
+        }
+        assert!(
+            cancelled,
+            "interrupting locked ChannelBeam with MoveTo must emit CastCancelled"
+        );
+        assert_eq!(
+            post_cancel_damage, 0,
+            "cancelled ChannelBeam must deal zero further damage"
+        );
+    }
+
+    #[test]
+    fn remote_neutrals_schedule_launch_delay_and_flight_ticks() {
+        let mut blitz = World::new(45, 6);
+        blitz.use_six_human_roster().unwrap();
+        blitz.use_blitz().unwrap();
+        let victim = blitz.entities[0].clone();
+        for tpl in [
+            EntityTemplate::BlitzMiddleSentry,
+            EntityTemplate::BlitzAllySentry,
+            EntityTemplate::HfGoldMiner,
+            EntityTemplate::HfCrystalMiner,
+        ] {
+            let mut neutral = victim.clone();
+            neutral.id = 900;
+            neutral.team = 2;
+            neutral.kind = Kind::Neutral;
+            neutral.type_id = tpl.as_raw();
+            neutral.stats.range = 5.0;
+            assert_eq!(blitz.npc_launch_delay(&neutral, &victim), Some(6));
+        }
+
+        let mut melee_neutral = victim.clone();
+        melee_neutral.id = 901;
+        melee_neutral.team = 2;
+        melee_neutral.kind = Kind::Neutral;
+        melee_neutral.type_id = EntityTemplate::HfElderTreant.as_raw();
+        melee_neutral.stats.range = 2.7;
+        assert_eq!(blitz.npc_launch_delay(&melee_neutral, &victim), None);
+
+        let mut solo = World::new(46, 10);
+        solo.use_solo_mid_lane().unwrap();
+        let hero_victim = solo.entities[0].clone();
+        for (tpl, range) in [
+            (EntityTemplate::Ghostwing, 9.0),
+            (EntityTemplate::BlackclawUncaptured, 4.0),
+        ] {
+            let mut boss = hero_victim.clone();
+            boss.id = 902;
+            boss.team = 2;
+            boss.kind = Kind::Neutral;
+            boss.type_id = tpl.as_raw();
+            boss.stats.range = range;
+            assert_eq!(solo.npc_launch_delay(&boss, &hero_victim), Some(6));
+        }
     }
 }

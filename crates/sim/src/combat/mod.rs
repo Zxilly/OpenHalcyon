@@ -1337,6 +1337,7 @@ impl Room<'_> {
                     projectile: None,
                     basic_projectile_release_tick: None,
                     baron_splash: None,
+                    trigger_kit_basic_hit: false,
                 });
             }
             Skill::Verse => unreachable!("Verse releases its paid channel separately"),
@@ -1500,6 +1501,7 @@ impl Room<'_> {
                         projectile: None,
                         basic_projectile_release_tick: None,
                         baron_splash: None,
+                        trigger_kit_basic_hit: false,
                     });
                 }
                 if let Some(creep) = creep_ratio {
@@ -1676,6 +1678,7 @@ impl Room<'_> {
                         projectile: None,
                         basic_projectile_release_tick: None,
                         baron_splash: None,
+                        trigger_kit_basic_hit: false,
                     };
                     self.entities.spawn_spell(base.launched(projectile, id));
                     for second in 1..=c.duration[r] as u64 {
@@ -1856,6 +1859,7 @@ impl Room<'_> {
                         projectile: None,
                         basic_projectile_release_tick: None,
                         baron_splash: None,
+                        trigger_kit_basic_hit: false,
                     });
                 }
             }
@@ -1905,6 +1909,7 @@ impl Room<'_> {
                         projectile: None,
                         basic_projectile_release_tick: None,
                         baron_splash: None,
+                        trigger_kit_basic_hit: false,
                     });
                 }
             }
@@ -1962,6 +1967,7 @@ impl Room<'_> {
                     projectile: None,
                     basic_projectile_release_tick: None,
                     baron_splash: None,
+                    trigger_kit_basic_hit: false,
                 });
                 if self.hero_kit_enabled() {
                     let mut ctx = crate::heroes::engine::HeroKitContext::new(self, events, i);
@@ -2059,6 +2065,8 @@ pub(crate) struct SpellEffect {
     basic_projectile_release_tick: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     baron_splash: Option<f32>,
+    #[serde(skip)]
+    trigger_kit_basic_hit: bool,
 }
 impl SpellEffect {
     pub(crate) fn launched(mut self, id: crate::ProjectileId, target: u32) -> Self {
@@ -2092,6 +2100,26 @@ impl SpellEffect {
     pub(crate) fn with_baron_splash(mut self, splash: Option<f32>) -> Self {
         self.baron_splash = splash;
         self
+    }
+
+    pub(crate) fn with_kit_basic_hit(mut self) -> Self {
+        self.trigger_kit_basic_hit = true;
+        self
+    }
+
+    fn finish_basic_kit_hit(
+        self,
+        world: &mut Room<'_>,
+        target: usize,
+        live_on_arrival: bool,
+        events: &mut Vec<Event>,
+    ) {
+        if self.trigger_kit_basic_hit
+            && live_on_arrival
+            && let Some(source) = world.index(self.src)
+        {
+            world.kit_on_basic_attack(source, target, self.damage, self.critical, events);
+        }
     }
 
     fn finish_baron_rocket(
@@ -2245,6 +2273,7 @@ impl SpellEffect {
             projectile: None,
             basic_projectile_release_tick: None,
             baron_splash: None,
+            trigger_kit_basic_hit: false,
         }
     }
 
@@ -2293,6 +2322,7 @@ impl SpellEffect {
             projectile: None,
             basic_projectile_release_tick: None,
             baron_splash: None,
+            trigger_kit_basic_hit: false,
         }
     }
 }
@@ -2335,11 +2365,11 @@ fn npc_flight_ticks(template: u16, victim: u16, distance: f32) -> u64 {
         TemplateRole::MinionLead3v3 => [2, 6, 10, 10, 10],
         TemplateRole::MinionRange5v5
         | TemplateRole::MinionSiege5v5
-        | TemplateRole::MinionCaptain5v5 => [2, 6, 10, 12, 14],
+        | TemplateRole::MinionCaptain5v5
+        | TemplateRole::CombatNeutral => [2, 6, 10, 12, 14],
         TemplateRole::Hero
         | TemplateRole::MinionTank3v3
         | TemplateRole::MinionMelee5v5
-        | TemplateRole::CombatNeutral
         | TemplateRole::SceneryOrShop => {
             unreachable!("only measured NPC ranged templates schedule a windup")
         }
@@ -2406,6 +2436,9 @@ impl Room<'_> {
                         | TemplateRole::MinionSiege5v5
                         | TemplateRole::MinionCaptain5v5,
                     ) => Some(6),
+                    (Kind::Neutral, TemplateRole::CombatNeutral) if attacker.stats.range >= 4.0 => {
+                        Some(6)
+                    }
                     (
                         Kind::Hero
                         | Kind::Minion
@@ -2435,6 +2468,9 @@ impl Room<'_> {
                     (Kind::Tower, TemplateRole::Tower3v3) => Some(6),
                     (Kind::Minion, TemplateRole::MinionRanged3v3 | TemplateRole::MinionLead3v3) => {
                         Some(10)
+                    }
+                    (Kind::Neutral, TemplateRole::CombatNeutral) if attacker.stats.range >= 4.0 => {
+                        Some(6)
                     }
                     (
                         Kind::Hero
@@ -2522,6 +2558,68 @@ impl Room<'_> {
             .spells::<SpellEffect>()
             .any(|s| s.src == actor && matches!(s.area, Area::MeleeSwing { .. }))
     }
+
+    pub(crate) fn has_active_channel_beam(&self, actor: u32) -> bool {
+        let tick = self.state.tick;
+        self.entities
+            .spells::<crate::heroes::engine::KitEffect>()
+            .any(|k| {
+                k.owner_id == actor
+                    && matches!(
+                        k.kind,
+                        crate::heroes::engine::KitEffectKind::ChannelBeam { end_tick, .. }
+                            if tick < end_tick
+                    )
+            })
+    }
+
+    pub(crate) fn has_active_locked_channel_beam(&self, actor: u32) -> bool {
+        let tick = self.state.tick;
+        self.entities
+            .spells::<crate::heroes::engine::KitEffect>()
+            .any(|k| {
+                k.owner_id == actor
+                    && matches!(
+                        k.kind,
+                        crate::heroes::engine::KitEffectKind::ChannelBeam {
+                            end_tick,
+                            lock_caster: true,
+                            ..
+                        } if tick < end_tick
+                    )
+            })
+    }
+
+    pub(crate) fn cancel_active_channel_beams_pending(&mut self, actor: u32, locked_only: bool) {
+        while let Some(removed) = self
+            .entities
+            .remove_spell::<crate::heroes::engine::KitEffect>(|k| {
+                k.owner_id == actor
+                    && matches!(
+                        k.kind,
+                        crate::heroes::engine::KitEffectKind::ChannelBeam { lock_caster, .. }
+                            if !locked_only || lock_caster
+                    )
+            })
+        {
+            if let crate::heroes::engine::KitEffectKind::ChannelBeam { ability_slot, .. } =
+                removed.kind
+            {
+                let slot = match ability_slot {
+                    0 => AbilitySlot::A,
+                    1 => AbilitySlot::B,
+                    _ => AbilitySlot::C,
+                };
+                self.state.pending_item_events.push(
+                    CombatEvent::CastCancelled {
+                        source: actor,
+                        slot,
+                    }
+                    .into(),
+                );
+            }
+        }
+    }
 }
 
 impl SpellEffect {
@@ -2596,6 +2694,7 @@ impl SpellEffect {
             let (Some(source), Some(victim)) = (world.index(self.src), world.index(target)) else {
                 return false;
             };
+            let live_on_arrival = world.entities.hp(victim) > 0.0;
             let victim_kind = world.entities[victim].kind;
             let timing = self.attack_damage(school);
             if attack_passives {
@@ -2653,6 +2752,7 @@ impl SpellEffect {
                     events,
                 );
             }
+            self.finish_basic_kit_hit(world, victim, live_on_arrival, events);
             return false;
         }
         if self.due > world.tick {
@@ -2888,6 +2988,7 @@ impl SpellEffect {
                     world.on_5v5_basic_hit(self.src, i);
                 }
                 self.finish_baron_rocket(world, i, live_on_arrival, events);
+                self.finish_basic_kit_hit(world, i, live_on_arrival, events);
             }
             return false;
         }
@@ -2926,6 +3027,7 @@ impl SpellEffect {
                     world.on_5v5_basic_hit(self.src, i);
                 }
                 self.finish_baron_rocket(world, i, live_on_arrival, events);
+                self.finish_basic_kit_hit(world, i, live_on_arrival, events);
             }
             return false;
         }

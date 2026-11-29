@@ -1005,6 +1005,7 @@ impl Room<'_> {
         let duration_ticks = self.recall_channel_ticks();
         self.entities.set_order(i, Command::Stop);
         self.entities.combat_clock_mut(i).winding = None;
+        self.cancel_active_channel_beams_pending(id, false);
         if let Some(cancelled) = self.entities.take_cast(i, tick) {
             self.state.pending_item_events.push(
                 crate::CombatEvent::CastCancelled {
@@ -1134,6 +1135,13 @@ impl Room<'_> {
                 if let Some(nav) = &mut self.native_navigation {
                     nav.forget_route(id);
                 }
+                // Official recall landing grants an immediate +25% max HP & Energy burst.
+                let mut vitals = self.entities.vitals(idx);
+                let hp_before = vitals.hp;
+                let en_before = vitals.energy;
+                vitals.hp = (vitals.hp + vitals.max_hp * 0.25).min(vitals.max_hp);
+                vitals.energy = (vitals.energy + vitals.max_energy * 0.25).min(vitals.max_energy);
+                self.entities.set_vitals(idx, vitals);
                 self.emit_sim_buff_removed(id, crate::SimBuffKind::RecallChannel, true, events);
                 events.push(
                     LifecycleEvent::RecallComplete {
@@ -1149,6 +1157,28 @@ impl Room<'_> {
                     }
                     .into(),
                 );
+                if vitals.hp > hp_before {
+                    events.push(
+                        crate::CombatEvent::Heal {
+                            source: id,
+                            target: id,
+                            amount: vitals.hp - hp_before,
+                            hp: vitals.hp,
+                            kind: crate::HealKind::Fountain,
+                        }
+                        .into(),
+                    );
+                }
+                if vitals.energy > en_before {
+                    events.push(
+                        crate::ProgressionEvent::EnergyRestored {
+                            id,
+                            amount: vitals.energy - en_before,
+                            energy: vitals.energy,
+                        }
+                        .into(),
+                    );
+                }
             }
         }
     }

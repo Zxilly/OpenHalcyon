@@ -157,14 +157,12 @@ impl HealKind {
         matches!(self, Self::Ability)
     }
 
-    /// Returns `true` for continuous regeneration, fountain recovery, and per-tick
-    /// item HoTs that update HP smoothly without emitting combat impact numbers.
+    /// Returns `true` for continuous regeneration and per-tick item HoTs that
+    /// update HP smoothly (`0x041D`) without emitting combat impact numbers.
+    /// Fountain heals (`Self::Fountain`) emit official positive impact pulses.
     #[must_use]
     pub const fn is_continuous_regen(self) -> bool {
-        matches!(
-            self,
-            Self::PassiveRegen | Self::Fountain | Self::ItemOverTime
-        )
+        matches!(self, Self::PassiveRegen | Self::ItemOverTime)
     }
 }
 
@@ -338,6 +336,13 @@ pub enum CombatEvent {
         stage: u8,
         remaining_seconds: f32,
     },
+    /// A channeled beam / barrage ability emitted one periodic damage pulse.
+    ChannelPulse {
+        source: u32,
+        slot: AbilitySlot,
+        origin: Position,
+        direction: [f32; 2],
+    },
 }
 
 impl From<CombatEvent> for Event {
@@ -422,6 +427,13 @@ pub enum ProgressionEvent {
     HealthRegenerated {
         id: u32,
         delta: f32,
+    },
+    /// Discrete or periodic Energy restoration (fountain recharge, recall burst)
+    /// synced to live clients via `ActorResource::Energy`.
+    EnergyRestored {
+        id: u32,
+        amount: f32,
+        energy: f32,
     },
     GoldAward {
         id: u32,

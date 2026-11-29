@@ -194,12 +194,19 @@ impl Layout {
     }
 
     pub fn at_base(&self, team: u8, pos: Position, inclusive: bool) -> bool {
+        let radius = match self {
+            Self::Validation => 3.,
+            Self::Aral { .. }
+            | Self::HalcyonFold { .. }
+            | Self::Blitz { .. }
+            | Self::SoloMid { .. } => 8.,
+        };
         let inside = |p| {
             let distance = pos.dist(p);
             if inclusive {
-                distance <= 3.
+                distance <= radius
             } else {
-                distance < 3.
+                distance < radius
             }
         };
         match self {

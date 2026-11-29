@@ -3466,6 +3466,26 @@ impl Room<'_> {
 
     /// Hook called when hero `attacker` releases a basic attack hitting `target_idx`.
     /// Handles empowered basic-attack charges, perk basic-attack callbacks, cleave, and Target Lock.
+    pub(crate) fn kit_on_basic_attack_started(&mut self, attacker: usize, target_id: u32) {
+        if !self.hero_kit_enabled() || attacker >= self.entities.len() {
+            return;
+        }
+        let type_id = self.entities[attacker].type_id;
+        let tick = self.tick;
+        self.break_stealth(attacker, false);
+        if type_id == halcyon_data::EntityTemplate::Ishtar.as_raw() {
+            self.entities.hero_kit_or_insert(attacker);
+        }
+        if let Some(k) = self.entities.hero_kit_mut(attacker) {
+            k.last_attack_tick = tick;
+            if k.lock_target_id == 0 || k.lock_target_id != target_id || tick >= k.lock_target_until
+            {
+                k.lock_target_id = target_id;
+            }
+            k.lock_target_until = tick + TICK_HZ * 4;
+        }
+    }
+
     pub(crate) fn kit_on_basic_attack(
         &mut self,
         attacker: usize,
@@ -3481,21 +3501,7 @@ impl Room<'_> {
             return;
         }
         let type_id = self.entities[attacker].type_id;
-        let target_id = self.entities[target_idx].id;
-
         let tick = self.tick;
-        self.break_stealth(attacker, false);
-        if type_id == halcyon_data::EntityTemplate::Ishtar.as_raw() {
-            self.entities.hero_kit_or_insert(attacker);
-        }
-        if let Some(k) = self.entities.hero_kit_mut(attacker) {
-            k.last_attack_tick = tick;
-            if k.lock_target_id == 0 || k.lock_target_id != target_id || tick >= k.lock_target_until
-            {
-                k.lock_target_id = target_id;
-            }
-            k.lock_target_until = tick + TICK_HZ * 4;
-        }
         // A charge tracks the active effect for Ishtar; only time ends her C empowerment.
         let emp = self.entities.hero_kit_mut(attacker).and_then(|k| {
             if k.empowered_attacks > 0 && tick < k.empowered_until {

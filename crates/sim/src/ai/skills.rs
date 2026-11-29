@@ -32,7 +32,9 @@ impl Room<'_> {
         let hero_pos = self.entities.position(caster);
         let hero_vitals = self.entities.vitals(caster);
         let hero_ranks = self.entities.ability_ranks(caster);
-        if self.entities.status(caster).silence_until > self.tick {
+        if self.entities.status(caster).silence_until > self.tick
+            || self.has_active_channel_beam(hero.id)
+        {
             return None;
         }
         let profile = self.effective_bot_difficulty(caster).behavior_profile();
@@ -626,6 +628,9 @@ impl Room<'_> {
         use AbilitySlot::{A, B, C};
         use CastTarget::SelfCast;
         let hero = &self.entities[caster];
+        if self.has_active_channel_beam(hero.id) {
+            return None;
+        }
         let hero_pos = self.entities.position(caster);
         let enemy = &self.entities[enemy_idx];
         let enemy_pos = self.entities.position(enemy_idx);

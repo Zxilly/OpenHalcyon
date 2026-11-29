@@ -1321,7 +1321,12 @@ fn koshka_c_cast(
         for ej in ctx.enemies_in_radius(dest, rad, true) {
             ctx.apply_stun(ej, dur);
         }
+    } else {
+        ctx.apply_stun(tj, dur);
     }
+    ctx.room
+        .entities
+        .set_order(ctx.caster, crate::Command::Stop);
     ctx.spawn_effect(
         KitEffectKind::channel_beam(
             2,
