@@ -112,7 +112,8 @@ pub enum BuffDefinition {
     ItemProtectorContractBarrier = 347,
     ItemPulseweaveActive = 352,
     ItemPulseweaveSlow = 353,
-    // Catherine (*KindredBuffs* 372..=373)
+    // Catherine (*KindredBuffs* 371..=373)
+    CatherineMercilessPursuitStun = 371,
     CatherineMercilessPursuitSpeed = 372,
     CatherineStormguard = 373,
     // Ringo (*KindredBuffs* 378..=382)
@@ -251,7 +252,8 @@ pub enum BuffDefinition {
     LanceImmobilize = 748,
     LanceALandingIndicator = 753,
     LanceWithdraw = 754,
-    // Samuel (*KindredBuffs* 768)
+    // Samuel (*KindredBuffs* 762..=768)
+    SamuelEmpoweredAttackAvailable = 762,
     SamuelBStandingInDarkField = 768,
     // Churnwalker (*KindredBuffs* 775..=780; source/owner must always be living Churnwalker hero)
     ChurnwalkerChainTether = 775,
@@ -269,9 +271,10 @@ pub enum BuffDefinition {
     GwenTravel = 811,
     GwenBTravel = 812,
     GwenBActiveSpeed = 813,
-    // Idris (*KindredBuffs* 827..=828)
+    // Idris (*KindredBuffs* 827..=829)
     IdrisABarrier = 827,
     IdrisAEmpoweredAttackAvailable = 828,
+    IdrisRangedEmpoweredAttackAvailable = 829,
     // Grumpjaw (*KindredBuffs* 841..=850)
     GrumpjawPerkArmor = 841,
     GrumpjawABiteSlow = 843,
@@ -283,11 +286,15 @@ pub enum BuffDefinition {
     GrumpjawCBeingTossed = 850,
     // Tony (*KindredBuffs* 860..=864)
     TonyAChargedAttack1 = 860,
+    TonyAChargedAttack2 = 861,
+    TonyAChargedAttack3 = 862,
     TonyASpeedBoostAndDamage = 863,
     TonyBDamageReduction = 864,
     // Malene (*KindredBuffs* 873..=881)
     MaleneLightFormPfx = 873,
     MaleneDarkForm = 874,
+    MaleneLightEmpAttack = 876,
+    MaleneDarkEmpAttack = 877,
     MaleneB1MirrorsBlessing = 880,
     MaleneB2ShadowWalk = 881,
     // Reza (*KindredBuffs* 891..=892)
@@ -297,7 +304,8 @@ pub enum BuffDefinition {
     GraceAGuardOmni = 923,
     GraceAGuardOmniVisuals = 924,
     GraceCTargetWarmup = 929,
-    // Baptiste (*KindredBuffs* 939)
+    // Baptiste (*KindredBuffs* 936..=939)
+    BaptistePerkEmpowered = 936,
     BaptisteBTetherTarget = 939,
     // Lorelai (*KindredBuffs* 954)
     LorelaiWaterShield = 954,
@@ -306,7 +314,10 @@ pub enum BuffDefinition {
     // Kensei (*KindredBuffs* 996..=1005)
     KenseiPassiveBehaviorsBarrier = 996,
     KenseiBFortifiedHealth = 1005,
-    // Anka (*KindredBuffs* 1098..=1101)
+    // Magnus (*KindredBuffs* 1013)
+    MagnusPerkSpellMark = 1013,
+    // Anka (*KindredBuffs* 1094..=1101)
+    AnkaPerkReady = 1094,
     AnkaABlinkedSpeedBoost = 1098,
     AnkaCIAmDashing = 1101,
     // Hero057 (*KindredBuffs* 1130..=1133)
@@ -329,6 +340,8 @@ pub enum BuffDefinition {
     SanfengAPostStanceAttack = 1184,
     SanfengBCharging = 1185,
     SanfengCCharging = 1186,
+    // Warhawk (*KindredBuffs* 1221)
+    WarhawkEnhancedBasicAttack = 1221,
     // Ishtar (*KindredBuffs* 1264)
     IshtarPassiveBAttackSpeed = 1264,
     // Viola (*KindredBuffs* 1324..=1336)
@@ -424,6 +437,7 @@ impl BuffDefinition {
             347 => Self::ItemProtectorContractBarrier,
             352 => Self::ItemPulseweaveActive,
             353 => Self::ItemPulseweaveSlow,
+            371 => Self::CatherineMercilessPursuitStun,
             372 => Self::CatherineMercilessPursuitSpeed,
             373 => Self::CatherineStormguard,
             378 => Self::RingoHeroicPerkDoubleDown,
@@ -539,6 +553,7 @@ impl BuffDefinition {
             748 => Self::LanceImmobilize,
             753 => Self::LanceALandingIndicator,
             754 => Self::LanceWithdraw,
+            762 => Self::SamuelEmpoweredAttackAvailable,
             768 => Self::SamuelBStandingInDarkField,
             775 => Self::ChurnwalkerChainTether,
             777 => Self::ChurnwalkerChainTetherPull,
@@ -556,6 +571,7 @@ impl BuffDefinition {
             813 => Self::GwenBActiveSpeed,
             827 => Self::IdrisABarrier,
             828 => Self::IdrisAEmpoweredAttackAvailable,
+            829 => Self::IdrisRangedEmpoweredAttackAvailable,
             841 => Self::GrumpjawPerkArmor,
             843 => Self::GrumpjawABiteSlow,
             845 => Self::GrumpjawBFrenzy,
@@ -565,10 +581,14 @@ impl BuffDefinition {
             849 => Self::GrumpjawCGrabbed,
             850 => Self::GrumpjawCBeingTossed,
             860 => Self::TonyAChargedAttack1,
+            861 => Self::TonyAChargedAttack2,
+            862 => Self::TonyAChargedAttack3,
             863 => Self::TonyASpeedBoostAndDamage,
             864 => Self::TonyBDamageReduction,
             873 => Self::MaleneLightFormPfx,
             874 => Self::MaleneDarkForm,
+            876 => Self::MaleneLightEmpAttack,
+            877 => Self::MaleneDarkEmpAttack,
             880 => Self::MaleneB1MirrorsBlessing,
             881 => Self::MaleneB2ShadowWalk,
             891 => Self::RezaCNetherform,
@@ -576,11 +596,14 @@ impl BuffDefinition {
             923 => Self::GraceAGuardOmni,
             924 => Self::GraceAGuardOmniVisuals,
             929 => Self::GraceCTargetWarmup,
+            936 => Self::BaptistePerkEmpowered,
             939 => Self::BaptisteBTetherTarget,
             954 => Self::LorelaiWaterShield,
             975 => Self::VaryaBBarrier,
             996 => Self::KenseiPassiveBehaviorsBarrier,
             1005 => Self::KenseiBFortifiedHealth,
+            1013 => Self::MagnusPerkSpellMark,
+            1094 => Self::AnkaPerkReady,
             1098 => Self::AnkaABlinkedSpeedBoost,
             1101 => Self::AnkaCIAmDashing,
             1130 => Self::Hero057PerkBarrier,
@@ -599,6 +622,7 @@ impl BuffDefinition {
             1184 => Self::SanfengAPostStanceAttack,
             1185 => Self::SanfengBCharging,
             1186 => Self::SanfengCCharging,
+            1221 => Self::WarhawkEnhancedBasicAttack,
             1264 => Self::IshtarPassiveBAttackSpeed,
             1324 => Self::ViolaAShield,
             1325 => Self::ViolaBShield,
@@ -1251,8 +1275,10 @@ mod tests {
             (BuffDefinition::ItemProtectorContractBarrier, 347),
             (BuffDefinition::ItemPulseweaveActive, 352),
             (BuffDefinition::ItemPulseweaveSlow, 353),
+            (BuffDefinition::CatherineMercilessPursuitStun, 371),
             (BuffDefinition::CatherineStormguard, 373),
             (BuffDefinition::RingoHeroicPerkDoubleDown, 378),
+            (BuffDefinition::RingoDoubleDownCritNext, 379),
             (BuffDefinition::RingoTwirlingSilver, 381),
             (BuffDefinition::RingoHellfireBrewBurn, 382),
             (BuffDefinition::AdagioArcaneFire, 387),
@@ -1294,6 +1320,7 @@ mod tests {
             (BuffDefinition::LanceEmpoweredAutoattackAvailable, 739),
             (BuffDefinition::LanceGuard, 741),
             (BuffDefinition::LanceImmobilize, 748),
+            (BuffDefinition::SamuelEmpoweredAttackAvailable, 762),
             (BuffDefinition::ChurnwalkerChainTether, 775),
             (BuffDefinition::ChurnwalkerChainTetherPull, 777),
             (BuffDefinition::ChurnwalkerBCloud, 779),
@@ -1308,15 +1335,27 @@ mod tests {
             (BuffDefinition::GwenTravel, 811),
             (BuffDefinition::GwenBTravel, 812),
             (BuffDefinition::GwenBActiveSpeed, 813),
+            (BuffDefinition::IdrisAEmpoweredAttackAvailable, 828),
+            (BuffDefinition::IdrisRangedEmpoweredAttackAvailable, 829),
             (BuffDefinition::GrumpjawPerkArmor, 841),
             (BuffDefinition::GrumpjawBFrenzy, 845),
             (BuffDefinition::GrumpjawEating, 847),
+            (BuffDefinition::TonyAChargedAttack1, 860),
+            (BuffDefinition::TonyAChargedAttack2, 861),
+            (BuffDefinition::TonyAChargedAttack3, 862),
+            (BuffDefinition::MaleneLightEmpAttack, 876),
+            (BuffDefinition::MaleneDarkEmpAttack, 877),
+            (BuffDefinition::RezaCNetherform, 891),
+            (BuffDefinition::BaptistePerkEmpowered, 936),
+            (BuffDefinition::MagnusPerkSpellMark, 1013),
+            (BuffDefinition::AnkaPerkReady, 1094),
             (BuffDefinition::InaraCSpeedBoost, 1164),
             (BuffDefinition::InaraCHasDashAvailable, 1165),
             (BuffDefinition::SanfengPerkDamageReduction, 1180),
             (BuffDefinition::SanfengAInCounterStance, 1182),
             (BuffDefinition::SanfengBCharging, 1185),
             (BuffDefinition::SanfengCCharging, 1186),
+            (BuffDefinition::WarhawkEnhancedBasicAttack, 1221),
         ] {
             assert_eq!(def.as_raw(), expected);
             assert_eq!(BuffDefinition::from_raw(expected), Some(def));
