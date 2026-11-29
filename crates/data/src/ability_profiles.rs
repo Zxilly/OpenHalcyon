@@ -32,6 +32,7 @@ pub enum CombatChildTemplate {
     BaronCWarning = 264,
     /// `*Lyra_Portal*`.
     LyraPortal = 270,
+    LyraSigil = 271,
     /// `*Lyra_Bulwark*`.
     LyraBulwark = 272,
     /// `*Samuel_NightmareShotWarningIndicator*`.
@@ -44,6 +45,7 @@ pub enum CombatChildTemplate {
     FortressMinion = 284,
     /// `*JoulePreTarget*`.
     JoulePreTarget = 374,
+    SkaarfGoop = 375,
     /// `*ArdanArena*`.
     ArdanArena = 377,
     /// `*ArdanArenaWarningIndicator*`.
@@ -70,6 +72,11 @@ pub enum CombatChildTemplate {
     RezaCWarningIndicator = 405,
     /// `*Lorelai_FishFood*` (paired with `Buff_Lorelai_FishFoodDelay = 949`).
     LorelaiFishFood = 410,
+    LorelaiSplashdown = 411,
+    VaryaStrikeA = 414,
+    VaryaStrikeB = 415,
+    VaryaStrikeC = 416,
+    VaryaStrikeTalent = 417,
     /// `*Anka_C_Clone*`.
     AnkaCClone = 431,
     /// `*Silvernail_GroundedBolt*`.
@@ -90,19 +97,21 @@ pub enum CombatChildTemplate {
 
 impl CombatChildTemplate {
     /// Exhaustive list of all known [`CombatChildTemplate`] variants.
-    pub const ALL: [Self; 33] = [
+    pub const ALL: [Self; 40] = [
         Self::PetalMinion,
         Self::PetalSeed,
         Self::BaronAWarning,
         Self::BaronAWarningTalent,
         Self::BaronCWarning,
         Self::LyraPortal,
+        Self::LyraSigil,
         Self::LyraBulwark,
         Self::SamuelNightmareWarning,
         Self::SamuelDarkField,
         Self::MaleneShadowBurst,
         Self::FortressMinion,
         Self::JoulePreTarget,
+        Self::SkaarfGoop,
         Self::ArdanArena,
         Self::ArdanArenaWarningIndicator,
         Self::CelesteStar,
@@ -116,6 +125,11 @@ impl CombatChildTemplate {
         Self::TonyCWarningIndicator,
         Self::RezaCWarningIndicator,
         Self::LorelaiFishFood,
+        Self::LorelaiSplashdown,
+        Self::VaryaStrikeA,
+        Self::VaryaStrikeB,
+        Self::VaryaStrikeC,
+        Self::VaryaStrikeTalent,
         Self::AnkaCClone,
         Self::SilvernailGroundedBolt,
         Self::YlvaTrap,
@@ -145,10 +159,11 @@ impl CombatChildTemplate {
             Self::BaronAWarning | Self::BaronAWarningTalent | Self::BaronCWarning => {
                 "Baron_DefaultSkin"
             }
-            Self::LyraPortal | Self::LyraBulwark => "Lyra_DefaultSkin",
+            Self::LyraPortal | Self::LyraSigil | Self::LyraBulwark => "Lyra_DefaultSkin",
             Self::SamuelNightmareWarning | Self::SamuelDarkField => "Samuel_DefaultSkin",
             Self::MaleneShadowBurst => "Malene_DefaultSkin",
             Self::FortressMinion => "Fortress_DefaultSkin",
+            Self::SkaarfGoop => "Skaarf_DefaultSkin",
             Self::JoulePreTarget => "Joule_DefaultSkin",
             Self::ArdanArena | Self::ArdanArenaWarningIndicator => "Ardan_DefaultSkin",
             Self::CelesteStar | Self::CelesteCore => "Celeste_DefaultSkin",
@@ -159,7 +174,11 @@ impl CombatChildTemplate {
             Self::FlickerFairyTrap => "Flicker_DefaultSkin",
             Self::TonyCWarningIndicator => "Tony_DefaultSkin",
             Self::RezaCWarningIndicator => "Reza_DefaultSkin",
-            Self::LorelaiFishFood => "Lorelai_DefaultSkin",
+            Self::VaryaStrikeA
+            | Self::VaryaStrikeB
+            | Self::VaryaStrikeC
+            | Self::VaryaStrikeTalent => "Varya_DefaultSkin",
+            Self::LorelaiFishFood | Self::LorelaiSplashdown => "Lorelai_DefaultSkin",
             Self::AnkaCClone => "Anka_DefaultSkin",
             Self::SilvernailGroundedBolt => "Silvernail_DefaultSkin",
             Self::YlvaTrap => "Ylva_DefaultSkin",
@@ -186,12 +205,14 @@ impl CombatChildTemplate {
             263 => Some(Self::BaronAWarningTalent),
             264 => Some(Self::BaronCWarning),
             270 => Some(Self::LyraPortal),
+            271 => Some(Self::LyraSigil),
             272 => Some(Self::LyraBulwark),
             277 => Some(Self::SamuelNightmareWarning),
             278 => Some(Self::SamuelDarkField),
             283 => Some(Self::MaleneShadowBurst),
             284 => Some(Self::FortressMinion),
             374 => Some(Self::JoulePreTarget),
+            375 => Some(Self::SkaarfGoop),
             377 => Some(Self::ArdanArena),
             378 => Some(Self::ArdanArenaWarningIndicator),
             379 => Some(Self::CelesteStar),
@@ -205,6 +226,11 @@ impl CombatChildTemplate {
             398 => Some(Self::TonyCWarningIndicator),
             405 => Some(Self::RezaCWarningIndicator),
             410 => Some(Self::LorelaiFishFood),
+            411 => Some(Self::LorelaiSplashdown),
+            414 => Some(Self::VaryaStrikeA),
+            415 => Some(Self::VaryaStrikeB),
+            416 => Some(Self::VaryaStrikeC),
+            417 => Some(Self::VaryaStrikeTalent),
             431 => Some(Self::AnkaCClone),
             433 => Some(Self::SilvernailGroundedBolt),
             437 => Some(Self::YlvaTrap),
@@ -1895,10 +1921,8 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Celeste,
         "Celeste",
-        [Some(16), Some(16), Some(19)],
+        [None, None, Some(18)],
         SlotWireSpec::new("Ability__Celeste__A", [2.8, 2.6, 2.4, 2.2, 1.8])
-            .proj(POINT_PROJ, 22.0, 9.0, 2.0)
-            .muzzle("Mouth")
             .child_entity(ChildEntityWireSpec {
                 template: CombatChildTemplate::CelesteStar,
                 primary_buff: Some(528),
@@ -1908,8 +1932,6 @@ static PROFILES: [HeroAbilityProfile; 61] = [
             })
             .zone(ZoneKind::GroundAoE, 2.0, 4.0, false),
         SlotWireSpec::new("Ability__Celeste__B", [14.0, 13.0, 12.0, 11.0, 9.0])
-            .proj(POINT_PROJ, 20.0, 7.5, 2.0)
-            .muzzle("Mouth")
             .child_entity(ChildEntityWireSpec {
                 template: CombatChildTemplate::CelesteCore,
                 primary_buff: Some(534),
@@ -1959,6 +1981,7 @@ static PROFILES: [HeroAbilityProfile; 61] = [
                 0.3,
             )]),
         SlotWireSpec::new("Ability__Karas__C", cd3(70.0, 60.0, 50.0))
+            .proj(DIR, 32.0, 10.0, 1.1)
             .muzzle("Ability03_FanShot")
             .zone(ZoneKind::ChannelZone, 5.5, 2.5, true)
             .channel(),
@@ -2073,13 +2096,11 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Samuel,
         "Samuel",
-        [Some(98), Some(98), Some(100)],
+        [Some(98), None, Some(100)],
         SlotWireSpec::new("Ability__Samuel__A", [4.0, 4.0, 4.0, 4.0, 3.0])
             .proj(DIR, 22.0, 10.0, 1.0)
             .muzzle("CenterBody"),
         SlotWireSpec::new("Ability__Samuel__B", cd1(26.0))
-            .proj(POINT_PROJ, 12.0, 18.0, 4.0)
-            .muzzle("CenterBody")
             .child_entity(ChildEntityWireSpec {
                 template: CombatChildTemplate::SamuelDarkField,
                 primary_buff: Some(767),
@@ -2174,6 +2195,7 @@ static PROFILES: [HeroAbilityProfile; 61] = [
         SlotWireSpec::new("Ability__Warhawk__C", cd3(70.0, 65.0, 60.0))
             .proj(POINT_PROJ, 20.0, 18.0, 4.5)
             .muzzle("GunEmpoweredHigher")
+            .recast(RecastWireSpec::new(1.2, 5))
             .child_entity(ChildEntityWireSpec {
                 template: CombatChildTemplate::WarhawkCWarning,
                 primary_buff: None,
