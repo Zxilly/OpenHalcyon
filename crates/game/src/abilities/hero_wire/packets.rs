@@ -325,6 +325,15 @@ pub(super) const fn requires_cancel_on_timeout(def: BuffDefinition) -> bool {
                 | BuffDefinition::CatherineStormguard
                 | BuffDefinition::ArdanBarrier
                 | BuffDefinition::KoshkaBBarrier
+                | BuffDefinition::TonyPerkBarrier
+                | BuffDefinition::GraceAGuardOmni
+                | BuffDefinition::GraceCSelfDuringChannel
+                | BuffDefinition::YatesCBarrier
+                | BuffDefinition::GrumpjawEating
+                | BuffDefinition::GrumpjawEaten
+                | BuffDefinition::OzoRolling
+                | BuffDefinition::ChurnwalkerChainTether
+                | BuffDefinition::BaptisteBTetherTarget
         )
 }
 
@@ -346,6 +355,7 @@ pub(super) const fn is_kit_mark(def: BuffDefinition) -> bool {
             | BuffDefinition::AnkaADaggerMark
             | BuffDefinition::MihoPerkExpose
             | BuffDefinition::MihoPerkMaxStacks
+            | BuffDefinition::KrulShadowsEmpowerMe
             | BuffDefinition::KrulSpectralSmiteDebuff
             | BuffDefinition::FortressPrey
             | BuffDefinition::FortressBleeding
@@ -356,6 +366,14 @@ pub(super) const fn is_kit_mark(def: BuffDefinition) -> bool {
             | BuffDefinition::InaraPMarkedTreant
             | BuffDefinition::CaineOutOfAmmo
             | BuffDefinition::MihoPerkExposeCooldown
+            | BuffDefinition::AlphaCoreOverloadStacksBuff
+            | BuffDefinition::OzoBounceSpeed
+            | BuffDefinition::KenseiBEmpowered
+            | BuffDefinition::LeoPerkSpeedBoost
+            | BuffDefinition::LeoCDashAndEmpower
+            | BuffDefinition::AdagioArcaneFire
+            | BuffDefinition::AdagioAgentOfWrath
+            | BuffDefinition::SanfengASuccessfulCounter
     )
 }
 

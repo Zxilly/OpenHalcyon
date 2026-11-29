@@ -149,6 +149,27 @@ pub enum SimBuffKind {
     ViolaBallataReady,
     ViolaDissonanzaReady,
     ViolaLullabyReady,
+    // Batch 3 & 4 hero semantic buffs (all verified f24=1 safe)
+    KrulShadowsEmpowerMe,
+    AlphaCoreOverload,
+    OzoAcrobounceSpeed,
+    OzoBangarangRoll,
+    KenseiEmpowered,
+    GrumpjawEating,
+    GrumpjawEaten,
+    BaptisteOrdainedTether,
+    TonyPerkBarrier,
+    LeoPerkSpeed,
+    LeoEmpowered,
+    CatherineStormguard,
+    ArdanVanguard,
+    AdagioArcaneFire,
+    AdagioAgentOfWrath,
+    GraceHolyShield,
+    GraceChannelingUlt,
+    ChurnwalkerChain,
+    YatesLandingBarrier,
+    SanfengCounterSuccess,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -165,12 +186,19 @@ pub struct ActiveSimBuff {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[repr(u16)]
 pub enum ProjectileDefinition {
+    AdagioEmpoweredBolt = 3,
+    BaptisteSoulFragment = 5,
+    BaptisteBadMojoEmpowered = 7,
+    CatherineReflectShot = 15,
     CelesteLeadStar = 18,
     CelesteTrailStar = 19,
+    ChurnwalkerChainHook = 20,
+    KrulHellrazor = 53,
+    MaleneTendril = 77,
+    PhinnForcedAccord = 85,
+    RingoHellfire = 94,
     SamuelBolt = 98,
     SamuelEmpoweredBolt = 99,
-    MaleneTendril = 77,
-    RingoHellfire = 94,
     SawMadCannon = 103,
     SkyeSuriStrike = 111,
     VoxResonance = 117,
@@ -188,6 +216,8 @@ pub enum ProjectileDefinition {
     SilvernailDoubleShot = 180,
     SilvernailFlask = 182,
     SilvernailBolt = 183,
+    YatesWolfHands = 185,
+    YatesWolfHandsReturn = 186,
     YlvaChargingShot = 191,
     YlvaChargedShot = 192,
     CaineTripleTap = 194,
@@ -196,6 +226,9 @@ pub enum ProjectileDefinition {
     SkyeDeathFromAbove = 217,
     KarasDustBlade = 227,
     KarasDustBurst = 228,
+    ShinFireShot = 230,
+    ShinFireShotEmpowered = 231,
+    BaptisteFearsomeShade = 232,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

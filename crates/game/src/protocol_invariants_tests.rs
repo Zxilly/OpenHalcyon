@@ -722,6 +722,10 @@ pub(crate) fn step_and_audit(
                                     halcyon_sim::ProjectileDefinition::RingoHellfire as u16,
                                     halcyon_sim::ProjectileDefinition::VoxResonance as u16,
                                     halcyon_sim::ProjectileDefinition::VoxResonanceSilent as u16,
+                                    halcyon_sim::ProjectileDefinition::MagnusSecondaryMissile
+                                        as u16,
+                                    halcyon_sim::ProjectileDefinition::BaptisteSoulFragment as u16,
+                                    halcyon_sim::ProjectileDefinition::YatesWolfHandsReturn as u16,
                                 ]
                                 .contains(&f.operand)
                                     && f.profile_word == 0x3e32_70a0))

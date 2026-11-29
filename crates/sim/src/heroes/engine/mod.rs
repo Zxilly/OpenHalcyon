@@ -93,6 +93,19 @@ pub(crate) mod marks {
     pub const ISHTAR_BLADE_DASH_HIT: u8 = 63;
     pub const MAGNUS_OBLIVION_HIT: u8 = 64;
     pub const WARHAWK_BARRAGE_HIT: u8 = 65;
+    pub const KRUL_SHADOWS: u8 = 66;
+    pub const GRUMPJAW_EATING: u8 = 67;
+    pub const GRUMPJAW_EATEN: u8 = 68;
+    pub const CATHERINE_STORMGUARD: u8 = 69;
+    pub const ADAGIO_WRATH: u8 = 70;
+    pub const GRACE_HOLY_SHIELD: u8 = 71;
+    pub const GRACE_ULT_CHANNEL: u8 = 72;
+    pub const YATES_LANDING_BARRIER: u8 = 73;
+    pub const TONY_PERK_BARRIER: u8 = 74;
+    pub const LEO_PERK_SPEED: u8 = 75;
+    pub const OZO_BOUNCE_SPEED: u8 = 76;
+    pub const OZO_ROLLING: u8 = 77;
+    pub const SANFENG_COUNTER_SUCCESS: u8 = 78;
 }
 
 pub(crate) const fn mark_buff(mark: u8) -> Option<crate::SimBuffKind> {
@@ -124,6 +137,26 @@ pub(crate) const fn mark_buff(mark: u8) -> Option<crate::SimBuffKind> {
         marks::INARA_TREANT => SimBuffKind::InaraTreantMarked,
         marks::WEAKNESS => SimBuffKind::KrulSpectralSmiteDebuff,
         marks::FORTRESS_MARK => SimBuffKind::FortressBleeding,
+        marks::KRUL_SHADOWS => SimBuffKind::KrulShadowsEmpowerMe,
+        marks::CORE_OVERLOAD => SimBuffKind::AlphaCoreOverload,
+        marks::OZO_BOUNCE_SPEED => SimBuffKind::OzoAcrobounceSpeed,
+        marks::OZO_ROLLING => SimBuffKind::OzoBangarangRoll,
+        marks::KENSHO_STANCE => SimBuffKind::KenseiEmpowered,
+        marks::GRUMPJAW_EATING => SimBuffKind::GrumpjawEating,
+        marks::GRUMPJAW_EATEN => SimBuffKind::GrumpjawEaten,
+        marks::ORDAINED_TETHER => SimBuffKind::BaptisteOrdainedTether,
+        marks::TONY_PERK_BARRIER => SimBuffKind::TonyPerkBarrier,
+        marks::LEO_PERK_SPEED => SimBuffKind::LeoPerkSpeed,
+        marks::LEO_EMPOWERED => SimBuffKind::LeoEmpowered,
+        marks::CATHERINE_STORMGUARD => SimBuffKind::CatherineStormguard,
+        marks::VANGUARD_GUARDED => SimBuffKind::ArdanVanguard,
+        marks::ARCANE_FIRE => SimBuffKind::AdagioArcaneFire,
+        marks::ADAGIO_WRATH => SimBuffKind::AdagioAgentOfWrath,
+        marks::GRACE_HOLY_SHIELD => SimBuffKind::GraceHolyShield,
+        marks::GRACE_ULT_CHANNEL => SimBuffKind::GraceChannelingUlt,
+        marks::CHURNWALKER_TETHER => SimBuffKind::ChurnwalkerChain,
+        marks::YATES_LANDING_BARRIER => SimBuffKind::YatesLandingBarrier,
+        marks::SANFENG_COUNTER_SUCCESS => SimBuffKind::SanfengCounterSuccess,
         _ => return None,
     })
 }
@@ -2360,6 +2393,7 @@ pub(crate) enum HomingImpact {
         damage: f32,
         stun: f32,
     },
+    VisualOnly,
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize)]
@@ -2399,6 +2433,24 @@ pub(crate) enum ProjectileImpact {
         wall_damage: f32,
         stun: f32,
         distance: f32,
+    },
+    KrulHellrazor {
+        base_damage: f32,
+        base_stun: f32,
+        slow_duration: f32,
+        apply_stacks: u8,
+        traveled: f32,
+    },
+    BaptisteShade {
+        fear: f32,
+        knockback: f32,
+    },
+    ChurnwalkerChain {
+        dps_pct: f32,
+        tether_range: f32,
+    },
+    YatesHook {
+        stun: f32,
     },
 }
 
@@ -2679,6 +2731,13 @@ pub(crate) enum KitEffectKind {
         end_tick: u64,
         minion_mult: f32,
     },
+    HealOverTime {
+        target_id: u32,
+        tick_heal: f32,
+        ticks_interval: u64,
+        next_tick: u64,
+        end_tick: u64,
+    },
 }
 
 #[allow(dead_code)]
@@ -2928,6 +2987,16 @@ impl KitEffectKind {
             next_tick: timing.1,
             end_tick: timing.2,
             minion_mult,
+        }
+    }
+
+    pub(crate) fn heal_over_time(target_id: u32, tick_heal: f32, timing: (u64, u64, u64)) -> Self {
+        Self::HealOverTime {
+            target_id,
+            tick_heal,
+            ticks_interval: timing.0,
+            next_tick: timing.1,
+            end_tick: timing.2,
         }
     }
 

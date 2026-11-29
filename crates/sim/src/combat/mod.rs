@@ -1085,6 +1085,43 @@ impl Room<'_> {
                 }
                 .into(),
             );
+            if windup > 0
+                && self.entities[i].type_id == EntityTemplate::Grace.as_raw()
+                && slot == AbilitySlot::C
+            {
+                let mut ev = Vec::new();
+                {
+                    let mut ctx = crate::heroes::engine::HeroKitContext::new(self, &mut ev, i);
+                    let ally = ctx.resolve_target_idx(target).unwrap_or(i);
+                    ctx.add_buff_ticks(
+                        i,
+                        crate::heroes::engine::BuffStatKind::DamageReduction,
+                        0.4,
+                        windup,
+                    );
+                    ctx.add_mark_ticks(
+                        i,
+                        crate::heroes::engine::marks::GRACE_ULT_CHANNEL,
+                        1,
+                        1,
+                        windup,
+                    );
+                    ctx.add_buff_ticks(
+                        ally,
+                        crate::heroes::engine::BuffStatKind::DamageReduction,
+                        0.4,
+                        windup,
+                    );
+                    ctx.add_mark_ticks(
+                        ally,
+                        crate::heroes::engine::marks::GRACE_HOLY_SHIELD,
+                        1,
+                        1,
+                        windup,
+                    );
+                }
+                self.state.pending_item_events.extend(ev);
+            }
             return Ok(());
         }
         let (skill, rank, rules) = self.castable(i, slot, target)?;

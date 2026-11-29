@@ -442,11 +442,21 @@ pub(super) static ALPHA: HeroKitSpec = HeroKitSpec::new(
 // 5. Baptiste (tid=399)
 // ============================================================================
 
-fn baptiste_collect_soul(ctx: &mut HeroKitContext<'_, '_>) {
+fn baptiste_collect_soul(ctx: &mut HeroKitContext<'_, '_>, victim_idx: Option<usize>) {
     if ctx.mark_stacks(ctx.caster, marks::BAPTISTE_EMPOWERED) > 0
         && ctx.talent_special() != TalentSpecial::BaptisteReaperOverflowSouls
     {
         return;
+    }
+    if let Some(vj) = victim_idx {
+        ctx.launch_homing(
+            ctx.caster,
+            Some(vj),
+            None,
+            crate::ProjectileDefinition::BaptisteSoulFragment,
+            6.0,
+            crate::heroes::engine::HomingImpact::VisualOnly,
+        );
     }
     let lvl = f32::from(ctx.room.entities.level(ctx.caster).saturating_sub(1));
     let cp = ctx.eval_inputs().cp;
@@ -462,17 +472,17 @@ fn baptiste_collect_soul(ctx: &mut HeroKitContext<'_, '_>) {
 
 fn baptiste_on_basic_attack(
     ctx: &mut HeroKitContext<'_, '_>,
-    _target: usize,
+    target: usize,
     _base: f32,
     _crit: bool,
 ) -> (f32, DamageSchool) {
-    baptiste_collect_soul(ctx);
+    baptiste_collect_soul(ctx, Some(target));
     (0.0, DamageSchool::Weapon)
 }
 
 fn baptiste_on_ability_hit(ctx: &mut HeroKitContext<'_, '_>, target_idx: usize, _dmg: f32) {
     if ctx.room.entities[target_idx].kind == Kind::Hero {
-        baptiste_collect_soul(ctx);
+        baptiste_collect_soul(ctx, Some(target_idx));
     }
 }
 
@@ -492,21 +502,36 @@ fn baptiste_c_cast(
             v.var3("DEBUFF_DURATION", [1.0, 1.3, 1.6]),
         )
     };
-    let count = if ctx.talent_special() == TalentSpecial::BaptisteArmyDualWave {
-        2
-    } else {
-        1
-    };
-    let aim = ctx.resolve_target_pos(target, range);
-    let origin = ctx.caster_pos();
-    let total_r = origin.dist(aim).clamp(4.0, range);
-    for _ in 0..count {
-        for j in ctx.enemies_in_radius(aim, total_r.min(8.0), false) {
-            ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);
-            if ctx.room.entities[j].kind == Kind::Hero {
-                ctx.apply_fear(j, fear);
-            }
-        }
+    let (origin, _, end) = ctx.aim_ray(target, range);
+    let wave = KitEffectKind::projectile(
+        slot.idx() as u8,
+        rank,
+        10.0 / TICK_HZ as f32,
+        2.8,
+        dmg,
+        DamageSchool::Crystal,
+    )
+    .with_piercing()
+    .with_impact(crate::heroes::engine::ProjectileImpact::BaptisteShade {
+        fear,
+        knockback: 2.5,
+    });
+    ctx.spawn_effect_with_projectile(
+        wave.clone(),
+        origin,
+        end,
+        Some(crate::ProjectileDefinition::BaptisteFearsomeShade),
+    );
+    if ctx.talent_special() == TalentSpecial::BaptisteArmyDualWave {
+        ctx.spawn_effect(
+            KitEffectKind::ScheduledProjectile {
+                release_tick: ctx.tick + TICK_HZ / 2,
+                shot: Box::new(wave),
+                definition: crate::ProjectileDefinition::BaptisteFearsomeShade,
+            },
+            origin,
+            end,
+        );
     }
     Ok(true)
 }
@@ -840,6 +865,7 @@ fn glaive_b_cast(
             );
         }
     }
+    ctx.reset_attack_cd();
     let dmg = (ctx.dmg(
         "Ability__Glaive__B",
         rank,
@@ -850,6 +876,8 @@ fn glaive_b_cast(
         * ctx.talent_dmg_mult(slot);
     if let Some(j) = ctx.resolve_target_idx(target) {
         ctx.deal_damage(j, dmg, DamageSchool::Weapon, 0.0, true);
+        // Twisted Stroke is a guaranteed critical strike triggering Hunt The Weak cleave + Bloodsong.
+        let _ = glaive_on_basic_attack(ctx, j, dmg, true);
     }
     Ok(true)
 }
@@ -941,11 +969,24 @@ fn grumpjaw_on_basic_attack(
 
 fn grumpjaw_on_take_damage(
     ctx: &mut HeroKitContext<'_, '_>,
-    _src: Option<usize>,
+    src: Option<usize>,
     _dmg: f32,
     _school: DamageSchool,
 ) -> f32 {
     let stacks = ctx.mark_stacks(ctx.caster, marks::LIVING_ARMOR);
+    let from_hero = src.is_some_and(|si| ctx.room.entities[si].kind == Kind::Hero);
+    if stacks > 0 && from_hero && ctx.kit().is_none_or(|k| ctx.tick >= k.timers[1]) {
+        let tick = ctx.tick;
+        if let Some(k) = ctx.kit_mut() {
+            k.timers[1] = tick + TICK_HZ;
+            if let Some(m) = k.marks.get_mut(&marks::LIVING_ARMOR) {
+                m.stacks = m.stacks.saturating_sub(1);
+                if m.stacks == 0 {
+                    k.marks.remove(&marks::LIVING_ARMOR);
+                }
+            }
+        }
+    }
     (1.0 - 0.06 * f32::from(stacks)).max(0.6)
 }
 
@@ -1060,6 +1101,7 @@ fn grumpjaw_c_cast(
             let host_id = ctx.room.entities[j].id;
             first_host.get_or_insert(host_id);
             ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);
+            ctx.add_mark(j, marks::GRUMPJAW_EATEN, 1, 1, dur);
             ctx.spawn_effect(
                 KitEffectKind::attachment(
                     2,
@@ -1075,6 +1117,7 @@ fn grumpjaw_c_cast(
             );
         }
         if let Some(hid) = first_host {
+            ctx.add_mark(ctx.caster, marks::GRUMPJAW_EATING, 1, 1, dur);
             ctx.open_recast(AbilitySlot::C, 1, hid, dur);
         }
         return Ok(true);
@@ -1090,6 +1133,8 @@ fn grumpjaw_c_cast(
     };
     let host_id = ctx.room.entities[j].id;
     ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);
+    ctx.add_mark(ctx.caster, marks::GRUMPJAW_EATING, 1, 1, dur);
+    ctx.add_mark(j, marks::GRUMPJAW_EATEN, 1, 1, dur);
     ctx.spawn_effect(
         KitEffectKind::attachment(
             2,
@@ -1115,6 +1160,7 @@ fn grumpjaw_c_spit(
 ) -> Result<bool, &'static str> {
     let tid = ctx.kit().map_or(0, |k| k.recast_target[2]);
     ctx.clear_recast(AbilitySlot::C);
+    ctx.consume_mark(ctx.caster, marks::GRUMPJAW_EATING);
     let eaten = ctx.pop_all_owned_effects(|eff| {
         matches!(
             eff.kind,
@@ -1130,11 +1176,42 @@ fn grumpjaw_c_spit(
         if let KitEffectKind::Attachment { host_id, .. } = eff.kind
             && let Some(j) = ctx.room.index(host_id)
         {
-            spat |= ctx.move_actor(j, dest);
+            ctx.consume_mark(j, marks::GRUMPJAW_EATEN);
+            let from = ctx.room.entities.position(j);
+            if ctx.move_actor(j, dest) {
+                spat = true;
+                let dist = from.dist(dest);
+                if dist > 0.01 {
+                    ctx.emit_forced_move(
+                        host_id,
+                        crate::ForcedMoveKind::Knockback,
+                        from,
+                        dest,
+                        (dist / 0.25).max(14.0),
+                        1.5,
+                        0.25,
+                    );
+                }
+            }
         }
     }
     if !spat && let Some(j) = ctx.room.index(tid) {
-        ctx.move_actor(j, dest);
+        ctx.consume_mark(j, marks::GRUMPJAW_EATEN);
+        let from = ctx.room.entities.position(j);
+        if ctx.move_actor(j, dest) {
+            let dist = from.dist(dest);
+            if dist > 0.01 {
+                ctx.emit_forced_move(
+                    tid,
+                    crate::ForcedMoveKind::Knockback,
+                    from,
+                    dest,
+                    (dist / 0.25).max(14.0),
+                    1.5,
+                    0.25,
+                );
+            }
+        }
     }
     Ok(true)
 }
@@ -1218,7 +1295,7 @@ fn joule_a_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     let goal = ctx.resolve_target_pos(target, 10.0);
-    ctx.move_self(goal);
+    ctx.move_self_forced(goal, crate::ForcedMoveKind::Bounce, 18.0, 3.0);
     let d_mult = ctx.talent_dmg_mult(slot);
     let (dmg, stun, slow) = {
         let v = ctx.vars("Ability__Joule__A", rank);
@@ -1243,6 +1320,7 @@ fn joule_a_cast(
         } else {
             ctx.deal_damage(j, dmg * 0.5, DamageSchool::Crystal, 0.0, false);
             ctx.apply_slow(j, slow, 1.5);
+            ctx.knockback(j, goal, 3.0, 0.0);
         }
     }
     if no_stun && hit_hero {
@@ -1472,8 +1550,9 @@ pub(super) static KENSEI: HeroKitSpec = HeroKitSpec::new(
 
 fn krul_on_tick(ctx: &mut HeroKitContext<'_, '_>) {
     let stat = ctx.kit().map_or(0, |k| k.stationary_ticks);
-    if u64::from(stat) == TICK_HZ + 10 {
+    if u64::from(stat) == TICK_HZ + 10 && ctx.room.in_brush(ctx.caster_pos()) {
         ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, 1.8, 2.5);
+        ctx.add_mark(ctx.caster, marks::KRUL_SHADOWS, 1, 1, 2.5);
         ctx.empower_next_attacks(1, 0.0, false, 0.0, 0.4, 1.5, 0.0, 3.0);
     }
 }
@@ -1584,15 +1663,28 @@ fn krul_c_cast(
             v.var3("Slow Duration", [2.6, 3.3, 4.0]),
         )
     };
-    let aim = ctx.resolve_target_pos(target, 12.0);
-    if let Some(&j) = ctx.enemies_in_radius(aim, 2.5, true).first() {
-        let dist_factor =
-            (ctx.caster_pos().dist(ctx.room.entities.position(j)) / 8.0).clamp(0.5, 1.5);
-        ctx.deal_damage(j, dmg * dist_factor, DamageSchool::Crystal, 0.0, false);
-        ctx.apply_stun(j, stun * dist_factor);
-        ctx.apply_slow(j, 0.45, slow_dur);
-        ctx.add_mark(j, marks::WEAKNESS, apply_stacks, 8, 4.0);
-    }
+    let (origin, _, end) = ctx.aim_ray(target, 12.0);
+    ctx.spawn_effect_with_projectile(
+        KitEffectKind::projectile(
+            slot.idx() as u8,
+            rank,
+            18.0 / TICK_HZ as f32,
+            1.4,
+            0.0,
+            DamageSchool::Crystal,
+        )
+        .with_return_to_caster(1.0)
+        .with_impact(crate::heroes::engine::ProjectileImpact::KrulHellrazor {
+            base_damage: dmg,
+            base_stun: stun,
+            slow_duration: slow_dur,
+            apply_stacks,
+            traveled: 0.0,
+        }),
+        origin,
+        end,
+        Some(crate::ProjectileDefinition::KrulHellrazor),
+    );
     Ok(true)
 }
 
@@ -1636,6 +1728,7 @@ fn leo_on_ability_cast(
         bonus += ctx.talent_mod("PASSIVE_MOVEMENT").unwrap_or(0.05) * 3.0;
     }
     ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, bonus, 3.0);
+    ctx.add_mark(ctx.caster, marks::LEO_PERK_SPEED, 1, 1, 3.0);
 }
 
 fn leo_consume_empowered(ctx: &mut HeroKitContext<'_, '_>) -> bool {
@@ -1737,6 +1830,7 @@ fn leo_c_cast(
         let origin = ctx.caster_pos();
         for j in nearby_heroes {
             ctx.knockback(j, origin, 3.5, 0.0);
+            ctx.apply_stun(j, 0.8);
             ctx.deal_damage(j, total, DamageSchool::Weapon, 0.0, false);
         }
     } else {
@@ -1851,7 +1945,7 @@ fn ozo_b_bounce_hop(
     let dest = tj
         .map(|j| ctx.room.entities.position(j))
         .unwrap_or_else(|| ctx.resolve_target_pos(target, 7.0));
-    move_toward_or_dash(ctx, dest);
+    ctx.move_self_forced(dest, crate::ForcedMoveKind::Bounce, 16.0, 2.2);
     let mult = ctx.talent_dmg_mult(slot);
     let (fort, fort_dur, dmg, rad, slow, fdmg, frad, spd, sdur) = {
         let v = ctx.vars("Ability__Ozo__B", rank);
@@ -1888,6 +1982,7 @@ fn ozo_b_bounce_hop(
             ctx.deal_damage(j, fdmg, DamageSchool::Crystal, 0.0, false);
         }
         ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, spd, sdur);
+        ctx.add_mark(ctx.caster, marks::OZO_BOUNCE_SPEED, 1, 1, sdur);
         if ctx.talent_special() == TalentSpecial::OzoThirdBounceReset {
             ctx.reset_slot_cd(AbilitySlot::B);
         }
@@ -1913,12 +2008,20 @@ fn ozo_c_cast(
         )
     };
     let tj = ctx.resolve_target_idx(target);
+    ctx.add_mark(ctx.caster, marks::OZO_ROLLING, 1, 1, 0.8);
     move_toward_or_dash(ctx, dest);
+    let (dx, dy) = unit_dir(origin, dest);
     for j in ctx.enemies_in_radius(lerp_pos(origin, dest, 0.5), 4.0, false) {
         if Some(j) == tj {
             ctx.deal_damage(j, primary_dmg, DamageSchool::Crystal, 0.0, false);
             ctx.apply_stun(j, stun);
-            ctx.knockback(j, origin, 2.5, 0.0);
+            // Bangarang flips the primary target over Ozo's shoulder behind Ozo (toward origin).
+            let tpos = ctx.room.entities.position(j);
+            let ahead_of_target = Position {
+                x: tpos.x + dx,
+                y: tpos.y + dy,
+            };
+            ctx.knockback(j, ahead_of_target, 3.5, 0.0);
         } else {
             ctx.deal_damage(j, secondary, DamageSchool::Crystal, 0.0, false);
             ctx.knockback(j, ctx.caster_pos(), 2.5, 0.0);
@@ -2452,13 +2555,41 @@ fn sanfeng_perk_cast(
 
 fn sanfeng_perk_damaged(
     ctx: &mut HeroKitContext<'_, '_>,
-    _src: Option<usize>,
+    src: Option<usize>,
     _amount: f32,
     _school: DamageSchool,
 ) -> f32 {
     let in_stance = ctx.kit().is_some_and(|k| ctx.tick < k.timers[0]);
     if in_stance {
-        ctx.add_mark(ctx.caster, marks::STANCE_COUNTER, 1, 1, 2.0);
+        if let Some(k) = ctx.kit_mut() {
+            k.timers[0] = 0;
+        }
+        let rank = ctx.room.entities.ability_ranks(ctx.caster)[0].max(1);
+        let d_mult = ctx.talent_dmg_mult(AbilitySlot::A);
+        let (dmg, stun) = {
+            let v = ctx.vars("Ability__Sanfeng__A", rank);
+            (
+                v.dmg(0, [35.0, 80.0, 125.0, 170.0, 260.0], 0.8, 0.0, 1.0) * d_mult * 1.5,
+                v.var("STUN_DURATION", [0.6, 0.7, 0.8, 0.9, 1.0]),
+            )
+        };
+        ctx.add_mark(ctx.caster, marks::SANFENG_COUNTER_SUCCESS, 1, 1, 2.0);
+        let mut victims = ctx.enemies_in_radius(ctx.caster_pos(), 3.5, false);
+        if let Some(si) = src
+            && ctx.room.entities[si].team != ctx.caster_team()
+            && ctx.room.entities.hp(si) > 0.0
+            && ctx.caster_pos().dist(ctx.room.entities.position(si)) <= 5.0
+            && !victims.contains(&si)
+        {
+            victims.push(si);
+        }
+        for j in victims {
+            ctx.deal_damage(j, dmg, DamageSchool::Weapon, 0.0, false);
+            ctx.apply_stun(j, stun);
+        }
+        if ctx.talent_special() == TalentSpecial::SanfengCounterRefreshesA {
+            ctx.reset_slot_cd(AbilitySlot::A);
+        }
         0.5
     } else {
         1.0
@@ -2467,33 +2598,16 @@ fn sanfeng_perk_damaged(
 
 fn sanfeng_a_cast(
     ctx: &mut HeroKitContext<'_, '_>,
-    slot: AbilitySlot,
+    _slot: AbilitySlot,
     rank: u8,
     _target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let d_mult = ctx.talent_dmg_mult(slot);
-    let (stance, dmg, stun) = {
-        let v = ctx.vars("Ability__Sanfeng__A", rank);
-        (
-            v.var("STANCE_DURATION", [0.9; 5]),
-            v.dmg(0, [35.0, 80.0, 125.0, 170.0, 260.0], 0.8, 0.0, 1.0) * d_mult,
-            v.var("STUN_DURATION", [0.6, 0.7, 0.8, 0.9, 1.0]),
-        )
-    };
+    let stance = ctx.var("Ability__Sanfeng__A", rank, "STANCE_DURATION", [0.9; 5]);
     if rank >= 5 {
         ctx.set_unstoppable(ctx.caster, 2.0);
     }
     let until = ctx.tick + seconds_to_ticks(stance);
     ctx.kit_or_insert().timers[0] = until;
-    let countered = ctx.consume_mark(ctx.caster, marks::STANCE_COUNTER) > 0;
-    for j in ctx.enemies_in_radius(ctx.caster_pos(), 3.2, false) {
-        let final_dmg = if countered { dmg * 1.5 } else { dmg };
-        ctx.deal_damage(j, final_dmg, DamageSchool::Weapon, 0.0, false);
-        ctx.apply_stun(j, stun);
-    }
-    if ctx.talent_special() == TalentSpecial::SanfengCounterRefreshesA && countered {
-        ctx.reset_slot_cd(AbilitySlot::A);
-    }
     Ok(true)
 }
 
@@ -2732,7 +2846,18 @@ fn shin_b_cast(
             1.5,
         ) * 0.55
             * d_mult;
-        for j in ctx.enemies_in_radius(pos, 2.8, false) {
+        let hits = ctx.enemies_in_radius(pos, 2.8, false);
+        if let Some(&first) = hits.first() {
+            ctx.launch_homing(
+                first,
+                None,
+                Some(AbilitySlot::B),
+                crate::ProjectileDefinition::ShinFireShotEmpowered,
+                15.0,
+                crate::heroes::engine::HomingImpact::VisualOnly,
+            );
+        }
+        for j in hits {
             ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);
             ctx.apply_root(j, root_dur);
         }
@@ -2756,7 +2881,23 @@ fn shin_b_cast(
             v.var("Root_Duration", [0.7, 0.7, 0.7, 0.7, 1.0]),
         )
     };
-    for j in ctx.enemies_in_radius(pos, 2.8, false) {
+    let hits = ctx.enemies_in_radius(pos, 2.8, false);
+    if let Some(&first) = hits.first() {
+        let def = if empowered {
+            crate::ProjectileDefinition::ShinFireShotEmpowered
+        } else {
+            crate::ProjectileDefinition::ShinFireShot
+        };
+        ctx.launch_homing(
+            first,
+            None,
+            Some(AbilitySlot::B),
+            def,
+            15.0,
+            crate::heroes::engine::HomingImpact::VisualOnly,
+        );
+    }
+    for j in hits {
         ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);
         ctx.apply_slow(j, slow, slow_dur);
         if empowered {
@@ -2935,6 +3076,7 @@ fn tony_perk_take_damage(
         };
         let barrier = ctx.room.entities.max_hp(ctx.caster) * 0.12 * mult;
         ctx.grant_barrier(ctx.caster, barrier, 3.0, None);
+        ctx.add_mark(ctx.caster, marks::TONY_PERK_BARRIER, 1, 1, 3.0);
         if let Some(k) = ctx.kit_mut() {
             k.counters[0] = seconds_to_ticks(10.0) as u32;
         }

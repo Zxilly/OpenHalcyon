@@ -70,6 +70,10 @@ fn seconds_to_ticks(sec: f32) -> u64 {
     ((sec.max(0.05)) * TICK_HZ as f32).round().max(1.0) as u64
 }
 
+fn sim_buff_expiry_tick(tick: u64, seconds: f32) -> Option<u64> {
+    (seconds > 0.0).then(|| tick.saturating_add(seconds_to_ticks(seconds)))
+}
+
 /// Maps a simulation [`SimBuffKind`] to its verified CE 4.13.4 `*KindredBuffs*` wire definition.
 #[must_use]
 pub(crate) const fn sim_buff_to_wire(kind: SimBuffKind) -> Option<BuffDefinition> {
@@ -148,6 +152,26 @@ pub(crate) const fn sim_buff_to_wire(kind: SimBuffKind) -> Option<BuffDefinition
         SimBuffKind::ViolaBallataReady => BuffDefinition::ViolaGrantBallata,
         SimBuffKind::ViolaDissonanzaReady => BuffDefinition::ViolaGrantDissonanza,
         SimBuffKind::ViolaLullabyReady => BuffDefinition::ViolaGrantLullaby,
+        SimBuffKind::KrulShadowsEmpowerMe => BuffDefinition::KrulShadowsEmpowerMe,
+        SimBuffKind::AlphaCoreOverload => BuffDefinition::AlphaCoreOverloadStacksBuff,
+        SimBuffKind::OzoAcrobounceSpeed => BuffDefinition::OzoBounceSpeed,
+        SimBuffKind::OzoBangarangRoll => BuffDefinition::OzoRolling,
+        SimBuffKind::KenseiEmpowered => BuffDefinition::KenseiBEmpowered,
+        SimBuffKind::GrumpjawEating => BuffDefinition::GrumpjawEating,
+        SimBuffKind::GrumpjawEaten => BuffDefinition::GrumpjawEaten,
+        SimBuffKind::BaptisteOrdainedTether => BuffDefinition::BaptisteBTetherTarget,
+        SimBuffKind::TonyPerkBarrier => BuffDefinition::TonyPerkBarrier,
+        SimBuffKind::LeoPerkSpeed => BuffDefinition::LeoPerkSpeedBoost,
+        SimBuffKind::LeoEmpowered => BuffDefinition::LeoCDashAndEmpower,
+        SimBuffKind::CatherineStormguard => BuffDefinition::CatherineStormguard,
+        SimBuffKind::ArdanVanguard => BuffDefinition::ArdanBarrier,
+        SimBuffKind::AdagioArcaneFire => BuffDefinition::AdagioArcaneFire,
+        SimBuffKind::AdagioAgentOfWrath => BuffDefinition::AdagioAgentOfWrath,
+        SimBuffKind::GraceHolyShield => BuffDefinition::GraceAGuardOmni,
+        SimBuffKind::GraceChannelingUlt => BuffDefinition::GraceCSelfDuringChannel,
+        SimBuffKind::ChurnwalkerChain => BuffDefinition::ChurnwalkerChainTether,
+        SimBuffKind::YatesLandingBarrier => BuffDefinition::YatesCBarrier,
+        SimBuffKind::SanfengCounterSuccess => BuffDefinition::SanfengASuccessfulCounter,
     })
 }
 
@@ -344,6 +368,8 @@ struct ActiveSimBuffWire {
     wire_instance: u32,
     definition: BuffDefinition,
     initial_seconds: f32,
+    // Reconnect uses simulation updates even when live duration packets are throttled.
+    expires_tick: Option<u64>,
     last_sent_remaining: f32,
     last_sent_tick: u64,
     last_sent_stacks: u32,
@@ -610,15 +636,10 @@ impl AbilityWireState {
             if !actor_visible(target_id) {
                 continue;
             }
-            let rem = if active.last_sent_remaining <= 0.0 {
-                -1.0
-            } else {
-                let elapsed = (tick.saturating_sub(active.last_sent_tick)) as f32 / TICK_HZ as f32;
-                let left = active.last_sent_remaining - elapsed;
-                if left <= 0.05 {
-                    continue;
-                }
-                left
+            let rem = match active.expires_tick {
+                Some(expires) if expires <= tick => continue,
+                Some(expires) => (expires - tick) as f32 / TICK_HZ as f32,
+                None => -1.0,
             };
             if let Some(m) = packets::apply_buff(
                 active.target_wire,
@@ -1130,6 +1151,7 @@ fn wire_speed_override_for_directed(operand: u16, speed: f32) -> f32 {
     if matches!(operand, KESTREL_A_PROJ_DEF | PHINN_C_PROJ_DEF)
         || operand == halcyon_sim::ProjectileDefinition::VoxInitialWave as u16
         || operand == halcyon_sim::ProjectileDefinition::VoxShockwave as u16
+        || operand == halcyon_sim::ProjectileDefinition::KrulHellrazor as u16
     {
         0.0
     } else if speed.is_finite() && speed > 0.0 {
@@ -1714,6 +1736,48 @@ fn resolve_sim_buff_for_actor(
                 }
                 (EntityTemplate::Skaarf, SimBuffKind::Slow) => {
                     return Some(BuffDefinition::SkaarfGoopPoolSlow);
+                }
+                (EntityTemplate::Hero009, SimBuffKind::Slow) => {
+                    return Some(BuffDefinition::KrulShadowsEmpowerMeSlow);
+                }
+                (EntityTemplate::Ardan, SimBuffKind::Slow) => {
+                    return Some(BuffDefinition::ArdanASlow);
+                }
+                (EntityTemplate::Fortress, SimBuffKind::Slow) => {
+                    return Some(BuffDefinition::FortressSlow);
+                }
+                (EntityTemplate::Alpha, SimBuffKind::Slow) => {
+                    return Some(BuffDefinition::AlphaASlow);
+                }
+                (EntityTemplate::Ozo, SimBuffKind::Slow) => {
+                    return Some(BuffDefinition::OzoBounceSlow);
+                }
+                (EntityTemplate::Flicker, SimBuffKind::Root) => {
+                    return Some(BuffDefinition::FlickerAImmobilize);
+                }
+                (EntityTemplate::Flicker, SimBuffKind::Slow) => {
+                    return Some(BuffDefinition::FlickerBSlow);
+                }
+                (EntityTemplate::Baptiste, SimBuffKind::Slow) => {
+                    return Some(BuffDefinition::BaptisteACc);
+                }
+                (EntityTemplate::Kensei, SimBuffKind::Slow) => {
+                    return Some(BuffDefinition::KenseiASlow);
+                }
+                (EntityTemplate::Yates, SimBuffKind::Slow) => {
+                    return Some(BuffDefinition::YatesCSlow);
+                }
+                (EntityTemplate::Leo, SimBuffKind::Slow) => {
+                    return Some(BuffDefinition::LeoBSlow);
+                }
+                (EntityTemplate::Leo, SimBuffKind::Root) => {
+                    return Some(BuffDefinition::LeoBRoot);
+                }
+                (EntityTemplate::Shin, SimBuffKind::Slow) => {
+                    return Some(BuffDefinition::ShinBSlow);
+                }
+                (EntityTemplate::Shin, SimBuffKind::Root) => {
+                    return Some(BuffDefinition::ShinBRoot);
                 }
                 _ => {}
             }
@@ -3065,6 +3129,24 @@ pub(crate) fn collect_tick_frames(
                         ProjectileDefinition::YlvaChargingShot
                         | ProjectileDefinition::YlvaChargedShot,
                     ) => fnv1a_32_const("ChargedAttack_Spawn"),
+                    Some(ProjectileDefinition::AdagioEmpoweredBolt) => {
+                        fnv1a_32_const("BasicAttack_RightHand")
+                    }
+                    Some(ProjectileDefinition::KrulHellrazor) => fnv1a_32_const("ThrowSword"),
+                    Some(ProjectileDefinition::PhinnForcedAccord) => fnv1a_32_const("C_Hook_Start"),
+                    Some(ProjectileDefinition::YatesWolfHands) => fnv1a_32_const("HookLocator"),
+                    Some(ProjectileDefinition::BaptisteFearsomeShade) => {
+                        fnv1a_32_const("ZombieForwardLeft")
+                    }
+                    Some(
+                        ProjectileDefinition::BaptisteSoulFragment
+                        | ProjectileDefinition::BaptisteBadMojoEmpowered
+                        | ProjectileDefinition::CatherineReflectShot
+                        | ProjectileDefinition::ChurnwalkerChainHook
+                        | ProjectileDefinition::YatesWolfHandsReturn
+                        | ProjectileDefinition::ShinFireShot
+                        | ProjectileDefinition::ShinFireShotEmpowered,
+                    ) => fnv1a_32_const("CenterBody"),
                     _ => slot_spec.map_or(fnv1a_32_const("CenterBody"), |spec| spec.muzzle_hash()),
                 };
                 let profile_word = if operand == BARON_A_PROJ_DEF {
@@ -3112,13 +3194,14 @@ pub(crate) fn collect_tick_frames(
                         },
                     ),
                 };
-                let returning = matches!(
-                    slot_spec.and_then(|spec| spec.projectile).map(|p| p.kind),
-                    Some(ProjectileKind::Directed {
-                        returning: true,
-                        ..
-                    })
-                );
+                let returning = def_override == Some(ProjectileDefinition::KrulHellrazor)
+                    || matches!(
+                        slot_spec.and_then(|spec| spec.projectile).map(|p| p.kind),
+                        Some(ProjectileKind::Directed {
+                            returning: true,
+                            ..
+                        })
+                    );
                 state.active_projectiles.insert(
                     projectile,
                     ActiveWireProjectile {
@@ -3332,6 +3415,17 @@ pub(crate) fn collect_tick_frames(
                 else {
                     continue;
                 };
+                // `Buff_Churnwalker_ChainTether (775)` dereferences its owner actor on the client
+                // (`libGameKindred.so` `0xc9eb64`): require a living Churnwalker source hero.
+                if def == BuffDefinition::ChurnwalkerChainTether
+                    && !world.entities.iter_views().any(|e| {
+                        e.id == effective_source
+                            && e.type_id == EntityTemplate::Churnwalker.as_raw()
+                            && e.hp() > 0.0
+                    })
+                {
+                    continue;
+                }
                 let target_wire = u32::from(wire_id(buff.target));
                 let source_wire = u32::from(wire_id(effective_source));
                 let wire_instance = if buff.instance != 0 {
@@ -3367,6 +3461,7 @@ pub(crate) fn collect_tick_frames(
                             wire_instance,
                             definition: def,
                             initial_seconds: buff.remaining_seconds,
+                            expires_tick: sim_buff_expiry_tick(world.tick, buff.remaining_seconds),
                             last_sent_remaining: buff.remaining_seconds,
                             last_sent_tick: world.tick,
                             last_sent_stacks: buff.stacks.max(1),
@@ -3419,6 +3514,9 @@ pub(crate) fn collect_tick_frames(
             }) => {
                 if let Some(active) = state.sim_buffs.get_mut(&(target, instance)) {
                     let mut batch = Vec::new();
+                    if let Some(secs) = remaining_seconds {
+                        active.expires_tick = sim_buff_expiry_tick(world.tick, secs);
+                    }
                     if let Some(secs) = remaining_seconds
                         && !is_vision_reveal_buff(active.definition)
                     {
@@ -3877,11 +3975,17 @@ pub(crate) fn collect_tick_frames(
                 let target_wire = u32::from(wire_id(target));
                 let source_wire = u32::from(wire_id(source));
                 let key = (source, target);
+                let has_sim_chain = state.sim_buffs.iter().any(|((t, _), active)| {
+                    *t == target
+                        && active.source_wire == source_wire
+                        && active.definition == BuffDefinition::ChurnwalkerChainTether
+                });
                 if churnwalker_cast_slots.contains(&(source, DataAbilitySlot::A)) {
-                    let already_active = state
-                        .churnwalker_chains
-                        .get(&key)
-                        .is_some_and(|c| c.expires_tick > world.tick);
+                    let already_active = has_sim_chain
+                        || state
+                            .churnwalker_chains
+                            .get(&key)
+                            .is_some_and(|c| c.expires_tick > world.tick);
                     if !already_active {
                         let inst = state.alloc_buff();
                         if let Some(m) = packets::apply_buff(
@@ -3910,10 +4014,11 @@ pub(crate) fn collect_tick_frames(
                         }
                     }
                 } else if churnwalker_cast_slots.contains(&(source, DataAbilitySlot::B))
-                    && state
-                        .churnwalker_chains
-                        .get(&key)
-                        .is_some_and(|c| c.expires_tick > world.tick)
+                    && (has_sim_chain
+                        || state
+                            .churnwalker_chains
+                            .get(&key)
+                            .is_some_and(|c| c.expires_tick > world.tick))
                 {
                     let inst = state.alloc_buff();
                     if let Some(m) = packets::apply_buff(

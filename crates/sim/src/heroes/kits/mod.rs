@@ -8,7 +8,10 @@ pub(crate) use assassins_snipers::{
     vox_resonance_impact, vox_sonic_zoom_volley,
 };
 mod captains_supports;
-pub(crate) use captains_supports::{LYRA_BULWARK_ZONE, LYRA_SIGIL_ZONE, lorelai_spawn_splash};
+pub(crate) use captains_supports::{
+    LYRA_BULWARK_ZONE, LYRA_SIGIL_ZONE, churnwalker_hook_impact, fortress_apply_bleed_stack,
+    lorelai_spawn_splash, yates_hook_impact,
+};
 mod mages;
 pub(crate) use mages::{
     WARHAWK_GRENADE_ZONE, magnus_apply_mark, magnus_oblivion, magnus_split, petal_seed_tick,

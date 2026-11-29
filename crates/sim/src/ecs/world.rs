@@ -4849,9 +4849,48 @@ impl Room<'_> {
 
 #[cfg(test)]
 mod tests {
-    use crate::{CombatEvent, LifecycleEvent};
+    use crate::{CombatEvent, LifecycleEvent, SimBuffKind};
 
     use super::*;
+
+    #[test]
+    fn timed_buff_refresh_preserves_instance_and_extends_expiry() {
+        let mut world = World::new(1, 0);
+        let actor = world.entities[0].id;
+        let instance = sim_buff_instance(actor, SimBuffKind::Stun);
+        let original_expiry = world.tick + TICK_HZ + 1;
+        world.entities.status_mut(0).stun_until = original_expiry;
+        let applied = world.step();
+        assert!(applied.iter().any(|event| matches!(
+            event,
+            Event::Combat(CombatEvent::BuffApplied { buff })
+                if buff.target == actor && buff.instance == instance && buff.remaining_seconds == 1.0
+        )));
+
+        let refreshed_expiry = original_expiry + TICK_HZ;
+        world.entities.status_mut(0).stun_until = refreshed_expiry;
+        let refreshed = world.step();
+        assert!(refreshed.iter().any(|event| matches!(
+            event,
+            Event::Combat(CombatEvent::BuffUpdated { target, instance: id, remaining_seconds: Some(seconds), stacks: None })
+                if *target == actor && *id == instance
+                    && *seconds == (refreshed_expiry - world.tick) as f32 / TICK_HZ as f32
+        )));
+
+        let removed = |event: &Event| {
+            matches!(event, Event::Combat(CombatEvent::BuffRemoved { target, instance: id, .. })
+                if *target == actor && *id == instance)
+        };
+        for _ in (world.tick + 1)..refreshed_expiry {
+            assert!(!world.step().iter().any(removed));
+        }
+        assert!(world.step().iter().any(|event| matches!(
+            event,
+            Event::Combat(CombatEvent::BuffRemoved { target, instance: id, timed_out: true })
+                if *target == actor && *id == instance
+        )));
+        assert!(!world.step().iter().any(removed));
+    }
 
     #[test]
     fn visibility_matches_radial_check_at_the_sight_boundary_and_during_play() {

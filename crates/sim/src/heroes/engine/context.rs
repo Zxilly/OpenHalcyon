@@ -1549,6 +1549,15 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                     crate::CastTarget::Point(goal),
                     self.events,
                 );
+                let resolved_def = if definition.is_none()
+                    && owner_type == halcyon_data::EntityTemplate::Baptiste.as_raw()
+                    && slot == AbilitySlot::A
+                    && self.mark_stacks(self.caster, marks::BAPTISTE_EMPOWERED) > 0
+                {
+                    Some(crate::ProjectileDefinition::BaptisteBadMojoEmpowered)
+                } else {
+                    definition
+                };
                 // Kestrel C is a global instant ray node rather than a 0x040F projectile.
                 if !(owner_type == halcyon_data::EntityTemplate::Kestrel.as_raw()
                     && slot == AbilitySlot::C)
@@ -1559,9 +1568,9 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                             source: owner_id,
                             slot: Some(slot),
                             origin_actor: None,
-                            def_override: definition,
+                            def_override: resolved_def,
                             kind: if matches!(
-                                definition,
+                                resolved_def,
                                 Some(
                                     crate::ProjectileDefinition::AnkaDagger
                                         | crate::ProjectileDefinition::KineticPlasma
@@ -1631,7 +1640,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                         source: owner_id,
                         slot: Some(AbilitySlot::C),
                         origin_actor: None,
-                        def_override: None,
+                        def_override: Some(crate::ProjectileDefinition::PhinnForcedAccord),
                         kind: crate::ProjectileLaunchKind::Directed {
                             origin: position,
                             direction: [dx, dy],
@@ -3539,6 +3548,17 @@ impl Room<'_> {
                     .take(3)
                     .collect();
                 for vj in victims {
+                    {
+                        let mut ctx = HeroKitContext::new(self, events, target_idx);
+                        ctx.launch_homing(
+                            vj,
+                            None,
+                            None,
+                            crate::ProjectileDefinition::CatherineReflectShot,
+                            10.0,
+                            super::HomingImpact::VisualOnly,
+                        );
+                    }
                     let applied = crate::items::shop::mitigated(
                         reflected,
                         self.entities[vj].stats.shield,
@@ -4009,13 +4029,65 @@ impl Room<'_> {
         });
         let mut ctx = HeroKitContext::new(self, events, attacker);
         if let Some((bonus_dmg, is_cp, stun_sec, slow_pct, slow_sec, kb)) = emp {
-            if bonus_dmg > 0.0 {
+            let mut total_bonus_dmg = bonus_dmg;
+            // Adagio Agent of Wrath (B): extra burn bonus per hit against Arcane Fire targets,
+            // plus synchronize/consume the authoritative Agent of Wrath buff stacks.
+            let wrath_meta = ctx.kit().and_then(|k| {
+                k.marks
+                    .get(&marks::ADAGIO_WRATH)
+                    .filter(|m| ctx.tick < m.until)
+                    .map(|m| (m.source_id, m.until, k.empowered_attacks, k.values[3]))
+            });
+            if let Some((source_id, until, remaining, burn_bonus)) = wrath_meta {
+                let target_burning = ctx
+                    .kit_of(target_idx)
+                    .and_then(|k| k.marks.get(&marks::ARCANE_FIRE))
+                    .is_some_and(|m| ctx.tick < m.until);
+                if target_burning && burn_bonus > 0.0 {
+                    total_bonus_dmg += burn_bonus;
+                }
+                let attacker_id = ctx.caster_id();
+                if remaining == 0 {
+                    if let Some(k) = ctx.kit_mut() {
+                        k.marks.remove(&marks::ADAGIO_WRATH);
+                        k.values[3] = 0.0;
+                    }
+                    ctx.room.emit_sim_buff_removed(
+                        attacker_id,
+                        crate::SimBuffKind::AdagioAgentOfWrath,
+                        false,
+                        ctx.events,
+                    );
+                } else {
+                    if let Some(k) = ctx.kit_mut()
+                        && let Some(m) = k.marks.get_mut(&marks::ADAGIO_WRATH)
+                    {
+                        m.stacks = remaining;
+                    }
+                    ctx.room.emit_sim_buff_applied(
+                        crate::ActiveSimBuff {
+                            instance: crate::ecs::world::sim_buff_instance(
+                                attacker_id,
+                                crate::SimBuffKind::AdagioAgentOfWrath,
+                            ),
+                            target: attacker_id,
+                            source: source_id,
+                            kind: crate::SimBuffKind::AdagioAgentOfWrath,
+                            remaining_seconds: until.saturating_sub(ctx.tick) as f32
+                                / TICK_HZ as f32,
+                            stacks: u32::from(remaining),
+                        },
+                        ctx.events,
+                    );
+                }
+            }
+            if total_bonus_dmg > 0.0 {
                 let sch = if is_cp {
                     DamageSchool::Crystal
                 } else {
                     DamageSchool::Weapon
                 };
-                ctx.deal_damage(target_idx, bonus_dmg, sch, 0.0, false);
+                ctx.deal_damage(target_idx, total_bonus_dmg, sch, 0.0, false);
             }
             if stun_sec > 0.0 {
                 ctx.apply_stun(target_idx, stun_sec);

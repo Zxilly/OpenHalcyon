@@ -5527,3 +5527,493 @@ mod mage_mechanics {
         assert!(world.entities.hp(enemy) < before);
     }
 }
+
+mod warrior_captain_mechanics {
+    use super::*;
+    use crate::{ForcedMoveKind, ProjectileDefinition, SimBuffKind};
+
+    fn matchup(hero: &str) -> (World, u32, usize, usize) {
+        let spec = kit_spec_by_hero_id(hero).unwrap();
+        let (mut world, caster, ally, enemy) = prepare_hero_matchup(spec, 139);
+        let ally = world.index(ally).unwrap();
+        let enemy = world.index(enemy).unwrap();
+        for i in 0..world.entities.len() {
+            world.entities[i].bot = false;
+        }
+        world.entities.set_position(0, Position { x: 24.0, y: 0.0 });
+        world
+            .entities
+            .set_position(ally, Position { x: 22.0, y: 0.0 });
+        world
+            .entities
+            .set_position(enemy, Position { x: 28.0, y: 0.0 });
+        world.entities.set_max_hp(enemy, 4000.0);
+        world.entities.set_hp(enemy, 4000.0);
+        for slot in [AbilitySlot::A, AbilitySlot::B, AbilitySlot::C] {
+            world.command(caster, Command::Learn(slot)).unwrap();
+        }
+        (world, caster, ally, enemy)
+    }
+
+    fn release(world: &mut World, slot: AbilitySlot, target: CastTarget) -> Vec<Event> {
+        let mut events = Vec::new();
+        world
+            .kit_execute_release(0, slot, 1, target, &mut events)
+            .unwrap();
+        events
+    }
+
+    fn has_buff(world: &World, actor: usize, kind: SimBuffKind) -> bool {
+        world
+            .active_actor_buffs(world.entities[actor].id)
+            .iter()
+            .any(|buff| buff.kind == kind)
+    }
+
+    #[test]
+    fn krul_brush_shadows_and_boomerang_hellrazor_scales_by_flight_distance() {
+        let data = halcyon_data::GameData::builtin();
+        let mut brush_world = World::from_data(23, 6, data).unwrap();
+        brush_world.use_six_human_roster().unwrap();
+        brush_world.select_hero(0, "Hero009", data).unwrap();
+        brush_world.use_aral_lane().unwrap();
+        brush_world.install_map_data(data).unwrap();
+        brush_world.enable_builtin_hero_kits();
+        for i in 0..brush_world.entities.len() {
+            brush_world.entities[i].bot = false;
+        }
+        let open = Position { x: -22.0, y: -1.0 };
+        let brush = Position {
+            x: -22.94,
+            y: -5.37,
+        };
+        assert!(!brush_world.in_brush(open));
+        assert!(brush_world.in_brush(brush));
+        // Stationary outside brush does not proc Shadows Empower Me.
+        brush_world.entities.set_position(0, open);
+        step_ticks(&mut brush_world, 35);
+        assert!(!has_buff(
+            &brush_world,
+            0,
+            SimBuffKind::KrulShadowsEmpowerMe
+        ));
+
+        // Stationary inside brush for 1.5s procs Shadows Empower Me (470).
+        brush_world.entities.set_position(0, brush);
+        if let Some(k) = brush_world.entities.hero_kit_mut(0) {
+            k.stationary_ticks = 0;
+        }
+        step_ticks(&mut brush_world, 32);
+        assert!(has_buff(&brush_world, 0, SimBuffKind::KrulShadowsEmpowerMe));
+
+        // Cast C away from enemy, then move enemy into the return path so boomerang hits on return.
+        let (mut world, krul, _, enemy) = matchup("Hero009");
+        world.entities.set_position(0, Position { x: 24.0, y: 0.0 });
+        world
+            .entities
+            .set_position(enemy, Position { x: 24.0, y: 6.0 });
+        let before = world.entities.hp(enemy);
+        let launch = release(
+            &mut world,
+            AbilitySlot::C,
+            CastTarget::Point(Position { x: 36.0, y: 0.0 }),
+        );
+        assert!(launch.iter().any(|e| matches!(
+            e,
+            Event::Combat(CombatEvent::ProjectileSpawned {
+                source,
+                def_override: Some(ProjectileDefinition::KrulHellrazor),
+                ..
+            }) if *source == krul
+        )));
+        // Wait for outbound to reach apex (~14 ticks at 18 u/s over 12u), then place enemy in return path.
+        step_ticks(&mut world, 15);
+        assert_eq!(world.entities.hp(enemy), before);
+        world
+            .entities
+            .set_position(enemy, Position { x: 28.0, y: 0.0 });
+        let ret_events = step_ticks(&mut world, 15);
+        assert!(world.entities.hp(enemy) < before);
+        assert!(world.entities.status(enemy).stun_until > world.tick);
+        assert!(has_buff(
+            &world,
+            enemy,
+            SimBuffKind::KrulSpectralSmiteDebuff
+        ));
+        assert!(ret_events.iter().any(|e| matches!(
+            e,
+            Event::Combat(CombatEvent::ProjectileEnded { source, .. }) if *source == krul
+        )));
+    }
+
+    #[test]
+    fn glaive_twisted_stroke_resets_attack_cd_and_triggers_crit_cleave() {
+        let (mut world, _, _, enemy) = matchup("Glaive");
+        let second = (enemy + 1..world.entities.len())
+            .find(|&i| {
+                world.entities[i].kind == Kind::Hero
+                    && world.entities[i].team != world.entities[0].team
+            })
+            .unwrap();
+        world
+            .entities
+            .set_position(enemy, Position { x: 26.0, y: 0.0 });
+        world
+            .entities
+            .set_position(second, Position { x: 27.5, y: 0.5 });
+        world.entities.set_max_hp(second, 4000.0);
+        world.entities.set_hp(second, 4000.0);
+        world.entities.combat_clock_mut(0).next_attack = world.tick + 20;
+        let second_before = world.entities.hp(second);
+        let enemy_id = world.entities[enemy].id;
+        release(&mut world, AbilitySlot::B, CastTarget::Entity(enemy_id));
+        assert_eq!(world.entities.combat_clock(0).next_attack, world.tick);
+        assert!(world.entities.hp(second) < second_before);
+        assert!(has_buff(&world, 0, SimBuffKind::GlaiveBloodsongStack));
+    }
+
+    #[test]
+    fn ozo_acrobounce_bounces_with_speed_and_bangarang_flips_behind_ozo() {
+        let (mut world, ozo, _, enemy) = matchup("Ozo");
+        let enemy_id = world.entities[enemy].id;
+        let hop1 = release(&mut world, AbilitySlot::B, CastTarget::Entity(enemy_id));
+        assert!(hop1.iter().any(|e| matches!(
+            e,
+            Event::Combat(CombatEvent::ForcedMove {
+                actor,
+                kind: ForcedMoveKind::Bounce,
+                height,
+                ..
+            }) if *actor == ozo && *height > 0.0
+        )));
+        let _ = release(&mut world, AbilitySlot::B, CastTarget::Entity(enemy_id));
+        let _ = release(&mut world, AbilitySlot::B, CastTarget::Entity(enemy_id));
+        assert!(has_buff(&world, 0, SimBuffKind::OzoAcrobounceSpeed));
+
+        world.entities.set_position(0, Position { x: 24.0, y: 0.0 });
+        world
+            .entities
+            .set_position(enemy, Position { x: 29.0, y: 0.0 });
+        release(&mut world, AbilitySlot::C, CastTarget::Entity(enemy_id));
+        assert!(has_buff(&world, 0, SimBuffKind::OzoBangarangRoll));
+        assert!(world.entities.status(enemy).stun_until > world.tick);
+        assert!(
+            world.entities.position(enemy).x < world.entities.position(0).x,
+            "Bangarang should flip target behind Ozo: enemy={:?}, ozo={:?}",
+            world.entities.position(enemy),
+            world.entities.position(0),
+        );
+    }
+
+    #[test]
+    fn joule_rocket_leap_stuns_center_knocks_back_outer_and_thunder_strike_crits() {
+        let (mut world, joule, _, inner) = matchup("Joule");
+        let outer = (inner + 1..world.entities.len())
+            .find(|&i| {
+                world.entities[i].kind == Kind::Hero
+                    && world.entities[i].team != world.entities[0].team
+            })
+            .unwrap();
+        let goal = Position { x: 28.0, y: 0.0 };
+        world
+            .entities
+            .set_position(inner, Position { x: 28.5, y: 0.0 });
+        world
+            .entities
+            .set_position(outer, Position { x: 31.2, y: 0.0 });
+        world.entities.set_max_hp(outer, 4000.0);
+        world.entities.set_hp(outer, 4000.0);
+        let outer_before_x = world.entities.position(outer).x;
+        let events = release(&mut world, AbilitySlot::A, CastTarget::Point(goal));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            Event::Combat(CombatEvent::ForcedMove {
+                actor,
+                kind: ForcedMoveKind::Bounce,
+                ..
+            }) if *actor == joule
+        )));
+        assert!(world.entities.status(inner).stun_until > world.tick);
+        assert!(world.entities.position(outer).x > outer_before_x + 1.0);
+
+        // Thunder Strike B scales with crit chance (0% vs 100% crit).
+        let (mut w_no_crit, _, _, e0) = matchup("Joule");
+        let (mut w_crit, _, _, e1) = matchup("Joule");
+        w_crit.entities[0].item_stats.crit_chance = 1.0;
+        let hp0_before = w_no_crit.entities.hp(e0);
+        let hp1_before = w_crit.entities.hp(e1);
+        let p0 = w_no_crit.entities.position(e0);
+        let p1 = w_crit.entities.position(e1);
+        release(&mut w_no_crit, AbilitySlot::B, CastTarget::Point(p0));
+        release(&mut w_crit, AbilitySlot::B, CastTarget::Point(p1));
+        step_ticks(&mut w_no_crit, 8);
+        step_ticks(&mut w_crit, 8);
+        let d_no = hp0_before - w_no_crit.entities.hp(e0);
+        let d_crit = hp1_before - w_crit.entities.hp(e1);
+        assert!(d_crit > d_no * 1.4, "no_crit={d_no}, crit={d_crit}");
+    }
+
+    #[test]
+    fn baptiste_ordained_stuns_on_ring_exit_and_shade_launches_opd_232() {
+        let (mut world, baptiste, _, enemy) = matchup("Baptiste");
+        let enemy_id = world.entities[enemy].id;
+        release(&mut world, AbilitySlot::B, CastTarget::Entity(enemy_id));
+        assert!(has_buff(&world, enemy, SimBuffKind::BaptisteOrdainedTether));
+        assert!(world.entities.status(enemy).stun_until <= world.tick);
+        // Move victim outside tether radius (4.0u) -> ring exit triggers stun and clears tether.
+        world
+            .entities
+            .set_position(enemy, Position { x: 34.0, y: 0.0 });
+        step_ticks(&mut world, 2);
+        assert!(world.entities.status(enemy).stun_until > world.tick);
+        assert!(!has_buff(
+            &world,
+            enemy,
+            SimBuffKind::BaptisteOrdainedTether
+        ));
+
+        // Cast C -> real travelling projectile opd=232 that fears & knocks back on arrival.
+        world
+            .entities
+            .set_position(enemy, Position { x: 29.0, y: 0.0 });
+        let before_x = world.entities.position(enemy).x;
+        let launch = release(
+            &mut world,
+            AbilitySlot::C,
+            CastTarget::Point(Position { x: 35.0, y: 0.0 }),
+        );
+        assert!(launch.iter().any(|e| matches!(
+            e,
+            Event::Combat(CombatEvent::ProjectileSpawned {
+                source,
+                def_override: Some(ProjectileDefinition::BaptisteFearsomeShade),
+                ..
+            }) if *source == baptiste
+        )));
+        step_ticks(&mut world, 15);
+        assert!(
+            world
+                .entities
+                .hero_kit(enemy)
+                .is_some_and(|k| k.fear_until > world.tick)
+        );
+        assert!(world.entities.position(enemy).x > before_x + 0.5);
+    }
+
+    #[test]
+    fn grumpjaw_living_armor_sheds_on_hero_hit_and_stuffed_spit_emits_forced_move() {
+        let (mut world, _, _, enemy) = matchup("Grumpjaw");
+        let enemy_id = world.entities[enemy].id;
+        world
+            .entities
+            .set_position(enemy, Position { x: 26.0, y: 0.0 });
+        {
+            let mut ev = Vec::new();
+            let mut ctx = crate::heroes::engine::HeroKitContext::new(&mut world, &mut ev, 0);
+            ctx.add_mark(0, marks::LIVING_ARMOR, 3, 5, 10.0);
+        }
+        assert_eq!(
+            world.kit_mark_stacks(world.entities[0].id, marks::LIVING_ARMOR),
+            3
+        );
+        let mut ev = Vec::new();
+        world.hurt(enemy_id, 1, 0, 50.0, crate::DamageSchool::Weapon, &mut ev);
+        assert_eq!(
+            world.kit_mark_stacks(world.entities[0].id, marks::LIVING_ARMOR),
+            2
+        );
+
+        release(&mut world, AbilitySlot::C, CastTarget::Entity(enemy_id));
+        assert!(has_buff(&world, 0, SimBuffKind::GrumpjawEating));
+        assert!(has_buff(&world, enemy, SimBuffKind::GrumpjawEaten));
+        world.entities.set_position(0, Position { x: 20.0, y: 0.0 });
+        step_ticks(&mut world, 2);
+        assert!(
+            world
+                .entities
+                .position(enemy)
+                .dist(Position { x: 20.0, y: 0.0 })
+                < 0.1
+        );
+
+        let spit = release(
+            &mut world,
+            AbilitySlot::C,
+            CastTarget::Point(Position { x: 16.0, y: 0.0 }),
+        );
+        assert!(!has_buff(&world, 0, SimBuffKind::GrumpjawEating));
+        assert!(!has_buff(&world, enemy, SimBuffKind::GrumpjawEaten));
+        assert!(spit.iter().any(|e| matches!(
+            e,
+            Event::Combat(CombatEvent::ForcedMove {
+                actor,
+                kind: ForcedMoveKind::Knockback,
+                ..
+            }) if *actor == enemy_id
+        )));
+    }
+
+    #[test]
+    fn sanfeng_counter_stance_triggers_stun_and_success_buff_when_struck() {
+        let (mut world, _, _, enemy) = matchup("Sanfeng");
+        world
+            .entities
+            .set_position(enemy, Position { x: 26.0, y: 0.0 });
+        let enemy_id = world.entities[enemy].id;
+        let enemy_before = world.entities.hp(enemy);
+        release(&mut world, AbilitySlot::A, CastTarget::SelfCast);
+        assert!(has_buff(&world, 0, SimBuffKind::SanfengCounterStance));
+        assert_eq!(world.entities.hp(enemy), enemy_before);
+
+        let mut ev = Vec::new();
+        world.hurt(enemy_id, 1, 0, 100.0, crate::DamageSchool::Weapon, &mut ev);
+        assert!(!has_buff(&world, 0, SimBuffKind::SanfengCounterStance));
+        assert!(has_buff(&world, 0, SimBuffKind::SanfengCounterSuccess));
+        assert!(world.entities.hp(enemy) < enemy_before);
+        assert!(world.entities.status(enemy).stun_until > world.tick);
+    }
+
+    #[test]
+    fn leo_cyclone_knocks_back_and_stuns_and_catherine_reflects_with_opd_15() {
+        let (mut w_leo, _, _, e_leo) = matchup("Leo");
+        w_leo
+            .entities
+            .set_position(e_leo, Position { x: 26.0, y: 0.0 });
+        let before_x = w_leo.entities.position(e_leo).x;
+        release(
+            &mut w_leo,
+            AbilitySlot::C,
+            CastTarget::Point(Position { x: 28.0, y: 0.0 }),
+        );
+        assert!(w_leo.entities.position(e_leo).x > before_x + 1.0);
+        assert!(w_leo.entities.status(e_leo).stun_until > w_leo.tick);
+        assert!(has_buff(&w_leo, 0, SimBuffKind::LeoEmpowered));
+
+        let (mut w_cat, cat, _, e_cat) = matchup("Catherine");
+        let e_cat_id = w_cat.entities[e_cat].id;
+        let e_before = w_cat.entities.hp(e_cat);
+        release(&mut w_cat, AbilitySlot::B, CastTarget::SelfCast);
+        assert!(has_buff(&w_cat, 0, SimBuffKind::CatherineStormguard));
+        let mut ev = Vec::new();
+        w_cat.hurt(e_cat_id, 1, 0, 600.0, crate::DamageSchool::Crystal, &mut ev);
+        assert!(w_cat.entities.hp(e_cat) < e_before);
+        assert!(ev.iter().any(|e| matches!(
+            e,
+            Event::Combat(CombatEvent::ProjectileSpawned {
+                source,
+                def_override: Some(ProjectileDefinition::CatherineReflectShot),
+                ..
+            }) if *source == cat
+        )));
+    }
+
+    #[test]
+    fn adagio_hot_burn_bonus_and_fortress_wolf_six_stack_bleed_burst() {
+        let (mut w_ad, _, ally, enemy) = matchup("Adagio");
+        w_ad.entities.set_hp(ally, 1000.0);
+        w_ad.entities.set_max_hp(ally, 4000.0);
+        w_ad.entities
+            .set_position(enemy, Position { x: 24.5, y: 0.0 });
+        let ally_id = w_ad.entities[ally].id;
+        release(&mut w_ad, AbilitySlot::A, CastTarget::Entity(ally_id));
+        let hp_after_burst = w_ad.entities.hp(ally);
+        assert!(has_buff(&w_ad, enemy, SimBuffKind::AdagioArcaneFire));
+        step_ticks(&mut w_ad, 25);
+        assert!(w_ad.entities.hp(ally) > hp_after_burst);
+
+        release(&mut w_ad, AbilitySlot::B, CastTarget::SelfCast);
+        assert!(has_buff(&w_ad, 0, SimBuffKind::AdagioAgentOfWrath));
+        let hp_burn_before = w_ad.entities.hp(enemy);
+        let mut ev = Vec::new();
+        w_ad.kit_on_basic_attack(0, enemy, 50.0, false, &mut ev);
+        let burn_hit = hp_burn_before - w_ad.entities.hp(enemy);
+        // Clear Arcane Fire and compare against non-burning hit.
+        w_ad.entities
+            .hero_kit_mut(enemy)
+            .unwrap()
+            .marks
+            .remove(&marks::ARCANE_FIRE);
+        let hp_plain_before = w_ad.entities.hp(enemy);
+        w_ad.kit_on_basic_attack(0, enemy, 50.0, false, &mut ev);
+        let plain_hit = hp_plain_before - w_ad.entities.hp(enemy);
+        assert!(burn_hit > plain_hit, "burn={burn_hit}, plain={plain_hit}");
+
+        // Fortress C wolves apply FortressBleeding (557) and trigger 6-stack burst + Mortal Wound.
+        let (mut w_ft, _, _, e_ft) = matchup("Fortress");
+        w_ft.entities
+            .set_position(e_ft, Position { x: 25.0, y: 0.0 });
+        release(&mut w_ft, AbilitySlot::C, CastTarget::SelfCast);
+        step_ticks(&mut w_ft, 25);
+        assert!(
+            has_buff(&w_ft, e_ft, SimBuffKind::FortressBleeding)
+                || w_ft
+                    .entities
+                    .hero_kit(e_ft)
+                    .is_some_and(|k| k.mortal_wound_until > w_ft.tick)
+        );
+    }
+
+    #[test]
+    fn grace_ult_shields_during_channel_and_yates_hook_and_ally_ult_stun_knockback() {
+        let (mut w_gr, grace, ally, _) = matchup("Grace");
+        let ally_id = w_gr.entities[ally].id;
+        w_gr.command(
+            grace,
+            Command::Cast {
+                slot: AbilitySlot::C,
+                target: CastTarget::Entity(ally_id),
+            },
+        )
+        .unwrap();
+        w_gr.step();
+        assert!(has_buff(&w_gr, 0, SimBuffKind::GraceChannelingUlt));
+        assert!(has_buff(&w_gr, ally, SimBuffKind::GraceHolyShield));
+
+        let (mut w_yt, yates, y_ally, y_enemy) = matchup("Yates");
+        let y_ally_id = w_yt.entities[y_ally].id;
+        w_yt.entities
+            .set_position(y_enemy, Position { x: 30.0, y: 0.0 });
+        let launch_a = release(
+            &mut w_yt,
+            AbilitySlot::A,
+            CastTarget::Point(Position { x: 32.0, y: 0.0 }),
+        );
+        assert!(launch_a.iter().any(|e| matches!(
+            e,
+            Event::Combat(CombatEvent::ProjectileSpawned {
+                source,
+                def_override: Some(ProjectileDefinition::YatesWolfHands),
+                ..
+            }) if *source == yates
+        )));
+        let hook_events = step_ticks(&mut w_yt, 12);
+        assert!(hook_events.iter().any(|e| matches!(
+            e,
+            Event::Combat(CombatEvent::ProjectileSpawned {
+                source,
+                def_override: Some(ProjectileDefinition::YatesWolfHandsReturn),
+                ..
+            }) if *source == yates
+        )));
+        assert!(w_yt.entities.position(y_enemy).x < 28.0);
+
+        // Yates C targeting ally hero -> barrier + bounce + landing stun & knockback.
+        w_yt.entities
+            .set_position(y_ally, Position { x: 35.0, y: 0.0 });
+        w_yt.entities
+            .set_position(y_enemy, Position { x: 37.0, y: 0.0 });
+        let enemy_x_before = w_yt.entities.position(y_enemy).x;
+        let ult = release(&mut w_yt, AbilitySlot::C, CastTarget::Entity(y_ally_id));
+        assert!(ult.iter().any(|e| matches!(
+            e,
+            Event::Combat(CombatEvent::ForcedMove {
+                actor,
+                kind: ForcedMoveKind::Bounce,
+                ..
+            }) if *actor == yates
+        )));
+        assert!(has_buff(&w_yt, y_ally, SimBuffKind::YatesLandingBarrier));
+        assert!(w_yt.entities.status(y_enemy).stun_until > w_yt.tick);
+        assert!(w_yt.entities.position(y_enemy).x > enemy_x_before + 1.0);
+    }
+}

@@ -55,8 +55,23 @@ fn adagio_a_cast(
     };
     ctx.heal_unit(tj, burst);
     let tpos = ctx.room.entities.position(tj);
-    // Apply 3s HoT via instant half-tick heal pulse.
-    ctx.heal_unit(tj, hot_per_sec * 1.5);
+    let tid = ctx.room.entities[tj].id;
+    // Apply real 3s HoT pulsing every 0.5s on the moving ally.
+    if hot_per_sec > 0.0 {
+        ctx.spawn_effect(
+            KitEffectKind::heal_over_time(
+                tid,
+                hot_per_sec * 0.5,
+                (
+                    TICK_HZ / 2,
+                    ctx.tick + TICK_HZ / 2,
+                    ctx.tick + seconds_to_ticks(3.0),
+                ),
+            ),
+            tpos,
+            tpos,
+        );
+    }
     if ctx.talent_special() == TalentSpecial::AdagioGiftFortified {
         let fort_ratio = ctx.talent_mod("HEAL_TO_FORTIFIED_RATIO").unwrap_or(0.8);
         ctx.grant_fortified(tj, burst * fort_ratio, 3.0);
@@ -113,31 +128,23 @@ fn adagio_b_cast(
             v.var_cp("BurnBonusDamage", [5.0, 15.0, 25.0, 35.0, 55.0], 0.6),
         )
     };
-    let tpos = ctx.room.entities.position(tj);
-    let any_burning = ctx
-        .enemies_in_radius(tpos, 9.0, false)
-        .into_iter()
-        .any(|ej| ctx.mark_stacks(ej, marks::ARCANE_FIRE) > 0);
+    let d_mult = ctx.talent_dmg_mult(slot);
     let burn_mult = ctx.talent_mod("BONUS_BURN_DAMAGE").unwrap_or(1.0);
-    let bonus_dmg = (base
-        + self_extra
-        + if any_burning {
-            burn_bonus * burn_mult
-        } else {
-            0.0
-        })
-        * ctx.talent_dmg_mult(slot);
-    ctx.add_buff(tj, BuffStatKind::WeaponPowerFlat, bonus_dmg * 0.5, dur);
+    let base_bonus = (base + self_extra) * d_mult;
+    let per_hit_burn_bonus = burn_bonus * burn_mult * d_mult;
+    ctx.add_buff(tj, BuffStatKind::WeaponPowerFlat, base_bonus * 0.5, dur);
+    ctx.add_mark(tj, marks::ADAGIO_WRATH, stacks, stacks, dur);
     let until = ctx.tick + seconds_to_ticks(dur).max(1);
     let k = ctx.kit_or_insert_at(tj);
     k.empowered_attacks = stacks;
-    k.empowered_bonus_damage = bonus_dmg;
+    k.empowered_bonus_damage = base_bonus;
     k.empowered_is_crystal = true;
     k.empowered_stun_sec = 0.0;
     k.empowered_slow_pct = 0.0;
     k.empowered_slow_sec = 0.0;
     k.empowered_knockback = 0.0;
     k.empowered_until = until;
+    k.values[3] = per_hit_burn_bonus;
     Ok(true)
 }
 
@@ -262,6 +269,7 @@ fn ardan_a_cast(
         )
     };
     ctx.grant_barrier(ally_idx, barrier, 2.0, None);
+    ctx.add_mark(ally_idx, marks::VANGUARD_GUARDED, 1, 1, 2.0);
     ctx.add_buff(ally_idx, BuffStatKind::MoveSpeedFlat, 2.0 * self_mult, 2.0);
     for j in ctx.enemies_in_radius(ally_pos, 5.0, false) {
         ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);
@@ -311,7 +319,7 @@ fn ardan_c_cast(
 ) -> Result<bool, &'static str> {
     ctx.add_resource(100.0);
     let goal = ctx.resolve_target_pos(target, 8.0);
-    ctx.move_self(goal);
+    ctx.move_self_forced(goal, crate::ForcedMoveKind::Bounce, 18.0, 2.5);
     let (dmg, stun) = {
         let v = ctx.vars("Ability__Ardan__C", rank);
         (
@@ -446,6 +454,7 @@ fn catherine_b_cast(
     };
     let until = ctx.tick + seconds_to_ticks(dur).max(1);
     ctx.kit_or_insert().timers[0] = until;
+    ctx.add_mark(ctx.caster, marks::CATHERINE_STORMGUARD, 1, 1, dur);
     let origin = ctx.caster_pos();
     ctx.spawn_effect(
         KitEffectKind::ground_zone(
@@ -534,6 +543,57 @@ pub(super) static CATHERINE: HeroKitSpec = HeroKitSpec::new(
 // 11. Churnwalker (tid=408)
 // ============================================================================
 
+pub(crate) fn churnwalker_hook_impact(
+    ctx: &mut HeroKitContext<'_, '_>,
+    j: usize,
+    dps_pct: f32,
+    tether_r: f32,
+) {
+    let t_id = ctx.room.entities[j].id;
+    ctx.add_mark(j, marks::CHURNWALKER_TETHER, 1, 1, 8.0);
+    let anchor = ctx.caster_pos();
+    ctx.spawn_effect(
+        KitEffectKind::marked_tether(
+            marks::CHURNWALKER_TETHER,
+            0,
+            t_id,
+            anchor,
+            (tether_r, 0.0, 0),
+            dps_pct,
+            (ctx.tick + TICK_HZ / 2, ctx.tick + seconds_to_ticks(8.0)),
+        )
+        .with_anchor_follows(),
+        anchor,
+        anchor,
+    );
+    ctx.reset_slot_cd(AbilitySlot::A);
+    if ctx.talent_special() == TalentSpecial::ChurnwalkerGrapplePull {
+        let origin = ctx.caster_pos();
+        let pull_pos = ctx.room.entities.position(j);
+        let stop_range = ctx.talent_mod("PULL_TO_RANGE").unwrap_or(2.0).max(0.0);
+        let pull_speed = ctx.talent_mod("PULL_TO_SPEED").unwrap_or(45.0).max(1.0);
+        let dist = origin.dist(pull_pos);
+        let dest = if dist > stop_range {
+            origin.advance(pull_pos, dist - stop_range)
+        } else {
+            origin
+        };
+        if dest != origin {
+            ctx.move_self(dest);
+            let moved = origin.dist(dest);
+            ctx.emit_forced_move(
+                ctx.caster_id(),
+                crate::ForcedMoveKind::Dash,
+                origin,
+                dest,
+                pull_speed,
+                0.0,
+                (moved / pull_speed).max(0.05),
+            );
+        }
+    }
+}
+
 fn churnwalker_a_cast(
     ctx: &mut HeroKitContext<'_, '_>,
     slot: AbilitySlot,
@@ -550,58 +610,25 @@ fn churnwalker_a_cast(
             v.dmg(1, [0.01, 0.01, 0.01, 0.01, 0.03], 0.0, 0.0, 0.0),
         )
     };
-    let aim = ctx.resolve_target_pos(target, range);
-    let target = ctx
-        .enemies_in_radius(aim, 2.5, true)
-        .into_iter()
-        .find(|&j| ctx.mark_stacks(j, marks::CHURNWALKER_TETHER) == 0);
-    if let Some(j) = target {
-        let t_id = ctx.room.entities[j].id;
-        ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);
-        ctx.add_mark(j, marks::CHURNWALKER_TETHER, 1, 1, 8.0);
-        let tether_r = 9.5 + ctx.talent_mod("BONUS_TETHER_RANGE").unwrap_or(0.0);
-        let anchor = ctx.caster_pos();
-        ctx.spawn_effect(
-            KitEffectKind::marked_tether(
-                marks::CHURNWALKER_TETHER,
-                0,
-                t_id,
-                anchor,
-                (tether_r, 0.0, 0),
-                dps_pct,
-                (ctx.tick + TICK_HZ / 2, ctx.tick + seconds_to_ticks(8.0)),
-            )
-            .with_anchor_follows(),
-            anchor,
-            anchor,
-        );
-        ctx.reset_slot_cd(AbilitySlot::A);
-        if ctx.talent_special() == TalentSpecial::ChurnwalkerGrapplePull {
-            let origin = ctx.caster_pos();
-            let pull_pos = ctx.room.entities.position(j);
-            let stop_range = ctx.talent_mod("PULL_TO_RANGE").unwrap_or(2.0).max(0.0);
-            let pull_speed = ctx.talent_mod("PULL_TO_SPEED").unwrap_or(45.0).max(1.0);
-            let dist = origin.dist(pull_pos);
-            let dest = if dist > stop_range {
-                origin.advance(pull_pos, dist - stop_range)
-            } else {
-                origin
-            };
-            if dest != origin {
-                ctx.move_self(dest);
-                let moved = origin.dist(dest);
-                ctx.emit_forced_move(
-                    ctx.caster_id(),
-                    crate::ForcedMoveKind::Dash,
-                    origin,
-                    dest,
-                    pull_speed,
-                    0.0,
-                    (moved / pull_speed).max(0.05),
-                );
-            }
-        }
-    }
+    let tether_r = 9.5 + ctx.talent_mod("BONUS_TETHER_RANGE").unwrap_or(0.0);
+    let (origin, _, end) = ctx.aim_ray(target, range);
+    ctx.spawn_effect_with_projectile(
+        KitEffectKind::projectile(
+            slot.idx() as u8,
+            rank,
+            24.0 / TICK_HZ as f32,
+            1.1,
+            dmg,
+            DamageSchool::Crystal,
+        )
+        .with_impact(crate::heroes::engine::ProjectileImpact::ChurnwalkerChain {
+            dps_pct,
+            tether_range: tether_r,
+        }),
+        origin,
+        end,
+        Some(crate::ProjectileDefinition::ChurnwalkerChainHook),
+    );
     Ok(true)
 }
 
@@ -705,6 +732,7 @@ fn churnwalker_c_cast(
     {}
     for j in targets {
         ctx.consume_mark(j, marks::CHURNWALKER_TETHER);
+        ctx.pull_toward(j, goal, 3.0);
         ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);
         ctx.apply_stun(j, stun);
     }
@@ -849,6 +877,28 @@ fn fortress_on_tick(ctx: &mut HeroKitContext<'_, '_>) {
     }
 }
 
+pub(crate) fn fortress_apply_bleed_stack(
+    ctx: &mut HeroKitContext<'_, '_>,
+    target_idx: usize,
+) -> f32 {
+    let stacks = ctx.add_mark(target_idx, marks::FORTRESS_MARK, 1, 6, 5.0);
+    if stacks >= 6 {
+        ctx.consume_mark(target_idx, marks::FORTRESS_MARK);
+        ctx.consume_mark(target_idx, marks::LAW_OF_THE_CLAW);
+        let max_hp = ctx.room.entities.max_hp(target_idx);
+        let r = ctx.room.entities.ability_ranks(ctx.caster)[1].max(1);
+        let burst = max_hp * if r >= 5 { 0.20 } else { 0.10 };
+        ctx.apply_mortal_wound(target_idx, 5.0);
+        if r >= 5 {
+            ctx.apply_slow(target_idx, 0.4, 2.5);
+        }
+        ctx.deal_damage(target_idx, burst, DamageSchool::Crystal, 0.0, false);
+        burst
+    } else {
+        0.0
+    }
+}
+
 fn fortress_on_basic_attack(
     ctx: &mut HeroKitContext<'_, '_>,
     target_idx: usize,
@@ -856,19 +906,7 @@ fn fortress_on_basic_attack(
     _crit: bool,
 ) -> (f32, DamageSchool) {
     if ctx.mark_stacks(target_idx, marks::LAW_OF_THE_CLAW) > 0 {
-        let stacks = ctx.add_mark(target_idx, marks::FORTRESS_MARK, 1, 6, 5.0);
-        if stacks >= 6 {
-            ctx.consume_mark(target_idx, marks::FORTRESS_MARK);
-            ctx.consume_mark(target_idx, marks::LAW_OF_THE_CLAW);
-            let max_hp = ctx.room.entities.max_hp(target_idx);
-            let r = ctx.room.entities.ability_ranks(ctx.caster)[1].max(1);
-            let burst = max_hp * if r >= 5 { 0.20 } else { 0.10 };
-            ctx.apply_mortal_wound(target_idx, 5.0);
-            if r >= 5 {
-                ctx.apply_slow(target_idx, 0.4, 2.5);
-            }
-            return (burst, DamageSchool::Crystal);
-        }
+        let _ = fortress_apply_bleed_stack(ctx, target_idx);
     }
     (0.0, DamageSchool::Weapon)
 }
@@ -916,7 +954,7 @@ static FORTRESS_C_EFFS: &[PrimitiveEffect] = &[
         DamageKind::Weapon,
     )
     .with_pet_opts(3, true, 1)
-    .with_mark(MarkKind::Custom(marks::BLEED), 1, 3.0),
+    .with_mark(MarkKind::Custom(marks::FORTRESS_MARK), 1, 5.0),
 ];
 
 fn fortress_maybe_spawn_flank_wolf(ctx: &mut HeroKitContext<'_, '_>, slot: AbilitySlot) {
@@ -940,7 +978,7 @@ fn fortress_maybe_spawn_flank_wolf(ctx: &mut HeroKitContext<'_, '_>, slot: Abili
         DamageKind::Weapon,
     )
     .with_pet_opts(3, false, 1)
-    .with_mark(MarkKind::Custom(marks::BLEED), 1, 3.0)];
+    .with_mark(MarkKind::Custom(marks::FORTRESS_MARK), 1, 5.0)];
     ctx.exec_primitives(
         "Ability__Fortress__C",
         slot,
@@ -1053,8 +1091,10 @@ fn grace_a_cast(
     }
     let dr = (0.4 * ctx.talent_mod("DAMAGE_REDUCTION_MODIFIER").unwrap_or(1.0)).clamp(0.0, 0.9);
     ctx.add_buff(ctx.caster, BuffStatKind::DamageReduction, dr, 3.0);
+    ctx.add_mark(ctx.caster, marks::GRACE_HOLY_SHIELD, 1, 1, 3.0);
     for aj in ctx.allies_in_radius(ctx.caster_pos(), 12.0, false, true) {
         ctx.add_buff(aj, BuffStatKind::DamageReduction, dr * 0.65, 2.0);
+        ctx.add_mark(aj, marks::GRACE_HOLY_SHIELD, 1, 1, 2.0);
     }
     Ok(true)
 }
@@ -1068,6 +1108,7 @@ fn grace_c_cast(
     let ally = ctx.resolve_target_idx(target).unwrap_or(ctx.caster);
     ctx.add_buff(ctx.caster, BuffStatKind::DamageReduction, 0.4, 1.8);
     ctx.add_buff(ally, BuffStatKind::DamageReduction, 0.4, 1.8);
+    ctx.add_mark(ally, marks::GRACE_HOLY_SHIELD, 1, 1, 1.8);
     let heal = ctx.var3_cp(
         "Ability__Grace__C",
         rank,
@@ -2282,6 +2323,25 @@ fn yates_perk_attack(
     (cleave, DamageSchool::Crystal)
 }
 
+pub(crate) fn yates_hook_impact(ctx: &mut HeroKitContext<'_, '_>, j: usize, stun: f32) {
+    let origin = ctx.caster_pos();
+    let dist = origin.dist(ctx.room.entities.position(j));
+    if dist > 1.5 {
+        ctx.pull_toward(j, origin, dist - 1.5);
+    }
+    if stun > 0.0 {
+        ctx.apply_stun(j, stun);
+    }
+    ctx.launch_homing(
+        ctx.caster,
+        Some(j),
+        None,
+        crate::ProjectileDefinition::YatesWolfHandsReturn,
+        24.0,
+        crate::heroes::engine::HomingImpact::VisualOnly,
+    );
+}
+
 fn yates_a_cast(
     ctx: &mut HeroKitContext<'_, '_>,
     slot: AbilitySlot,
@@ -2297,14 +2357,21 @@ fn yates_a_cast(
             v.dmg_cp(0, [165.0, 255.0, 345.0, 435.0, 525.0], 1.25) * d_mult,
         )
     };
-    let effects = [PrimitiveEffect::lunge_hook(
-        ValueSpec::constant(range),
-        ValueSpec::constant(dmg),
-        DamageKind::Crystal,
-    )
-    .with_lunge_pull(ValueSpec::constant(range - 1.2))
-    .with_lunge_knockback(ValueSpec::zero(), ValueSpec::constant(0.4))];
-    ctx.exec_primitives("Ability__Yates__A", slot, rank, target, &effects);
+    let (origin, _, end) = ctx.aim_ray(target, range);
+    ctx.spawn_effect_with_projectile(
+        KitEffectKind::projectile(
+            slot.idx() as u8,
+            rank,
+            24.0 / TICK_HZ as f32,
+            1.1,
+            dmg,
+            DamageSchool::Crystal,
+        )
+        .with_impact(crate::heroes::engine::ProjectileImpact::YatesHook { stun: 0.4 }),
+        origin,
+        end,
+        Some(crate::ProjectileDefinition::YatesWolfHands),
+    );
     Ok(true)
 }
 
@@ -2336,7 +2403,12 @@ fn yates_c_cast(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let dest = ctx.resolve_target_pos(target, 180.0);
+    let target_ally = ctx
+        .resolve_target_idx(target)
+        .filter(|&idx| ctx.room.entities[idx].team == ctx.caster_team());
+    let dest = target_ally
+        .map(|idx| ctx.room.entities.position(idx))
+        .unwrap_or_else(|| ctx.resolve_target_pos(target, 180.0));
     let d_mult = ctx.talent_dmg_mult(slot);
     let b_mult = ctx.talent_barrier_mult(slot);
     let max_hp = ctx.room.entities.max_hp(ctx.caster);
@@ -2356,12 +2428,24 @@ fn yates_c_cast(
         )
     };
     ctx.grant_barrier(ctx.caster, bar, 3.0, None);
+    ctx.add_mark(ctx.caster, marks::YATES_LANDING_BARRIER, 1, 1, 3.0);
+    if let Some(ally_idx) = target_ally {
+        ctx.grant_barrier(ally_idx, bar, 3.0, None);
+        ctx.add_mark(ally_idx, marks::YATES_LANDING_BARRIER, 1, 1, 3.0);
+    }
     for a in ctx.allies_in_radius(dest, rad, true, false) {
         ctx.grant_barrier(a, bar, 3.0, None);
+        if ctx.room.entities[a].kind == Kind::Hero {
+            ctx.add_mark(a, marks::YATES_LANDING_BARRIER, 1, 1, 3.0);
+        }
     }
-    move_toward_or_dash(ctx, dest);
+    ctx.move_self_forced(dest, crate::ForcedMoveKind::Bounce, 30.0, 5.0);
     for j in ctx.enemies_in_radius(dest, rad, false) {
         ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);
+        if ctx.room.entities[j].kind == Kind::Hero {
+            ctx.apply_stun(j, 0.8);
+            ctx.knockback(j, dest, 3.0, 0.0);
+        }
         ctx.apply_slow(j, slow, 3.0);
     }
     Ok(true)
@@ -2383,7 +2467,7 @@ pub(super) static YATES: HeroKitSpec = HeroKitSpec::new(
             [60.0, 65.0, 70.0, 75.0, 80.0],
         ))
         .with_effects(YATES_B_EFFECTS),
-    slot(T::Yates, S::C, CastTargeting::GroundPoint)
+    slot(T::Yates, S::C, CastTargeting::TargetLocationOrEntity)
         .with_startup(ValueSpec::var3("CHANNEL_TIME", [1.0; 3]))
         .with_range(ValueSpec::var3("RANGE", [180.0; 3]))
         .with_cost(ValueSpec::var3("ENERGY COST", [100.0; 3]))

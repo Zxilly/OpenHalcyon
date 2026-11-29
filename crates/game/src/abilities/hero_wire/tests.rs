@@ -3728,28 +3728,39 @@ async fn sprint10_residual_effects_cleaned_child_040b_rona_580_malene_874_and_pe
         .expect("Baron A spawns a 0x03F2 warning child entity");
     assert!(child_actor >= 40_000);
     assert_eq!(state.active_children.len(), 1);
+    let child_buff = spawn_frames
+        .cast_and_launch
+        .iter()
+        .flat_map(|(_, batch)| batch)
+        .find_map(|m| match m.fields() {
+            Ok(Fields::BuffApplication(b)) if b.prefix.target == child_actor => {
+                Some(b.prefix.instance)
+            }
+            _ => None,
+        })
+        .expect("warning buff attached to the child actor");
 
-    // Advance past child expiry and verify `0x0445` + `0x040B DestroyEntity` fire.
+    // Both teardown records must be sent in the same batch, with the buff cancelled first.
     room.world.tick += 5 * TICK_HZ;
     let expiry_frames =
         collect_tick_frames(&room.world, &mut state, &room.seats, &room.scene_views, &[]);
-    let cleanup_msgs: Vec<&Message> = expiry_frames
+    let (cleanup_batch, destroy_index) = expiry_frames
         .impact_and_cleanup
         .iter()
-        .flat_map(|(_, msgs)| msgs.iter())
-        .collect();
-    assert!(
-        cleanup_msgs.iter().any(|m| {
-            m.is(Opcode::DestroyEntity)
-                && DestroyEntityBody::read_padded_zero(&m.body)
-                    .is_ok_and(|b| b.actor == child_actor)
-        }),
-        "expired 0x03F2 child entity {child_actor} must emit 0x040B DestroyEntity"
-    );
-    assert!(
-        cleanup_msgs.iter().any(|m| m.is(Opcode::CancelBuff)),
-        "expired 0x03F2 child entity with warning buff must emit 0x0445 CancelBuff"
-    );
+        .find_map(|(_, batch)| {
+            let destroy_index = batch.iter().position(|m| {
+                m.is(Opcode::DestroyEntity)
+                    && DestroyEntityBody::read_padded_zero(&m.body)
+                        .is_ok_and(|b| b.actor == child_actor)
+            })?;
+            Some((batch, destroy_index))
+        })
+        .expect("expired combat child must emit DestroyEntity");
+    assert!(cleanup_batch[..destroy_index].iter().any(|m| {
+        m.buff_mutation().is_some_and(|b| {
+            b.target == child_actor && b.instance == child_buff && b.change == BuffChange::Cancel
+        })
+    }));
     assert!(state.active_children.is_empty());
 
     // 2. Rona whirlwind (`sync_rona_whirlwind`) must cancel `def=580` (`RonaWhirlwindFortification`)
@@ -4350,6 +4361,18 @@ async fn stacking_kit_marks_emit_0443_without_per_hit_0441_flood() {
 
         // Once expected client remaining drops to <= 0.6s (after >= 2s elapsed), 1x `0x0441` fires.
         room.world.tick += 50; // total 90 ticks = 4.5s elapsed -> 0.5s remaining <= 0.6s
+        let target_wire = u32::from(wire_id(target));
+        let snapshot = state.reconnect_frames(&room.world, &room.scene_views[5], 1);
+        assert!(snapshot.iter().any(|m| matches!(
+            m.fields(),
+            Ok(Fields::BuffApplication(b))
+                if b.prefix.target == target_wire
+                    && b.prefix.instance == instance
+                    && b.prefix.duration() == 2.5
+        )));
+        assert!(snapshot.iter().any(|m| m.buff_stack().is_some_and(|b| {
+            b.target == target_wire && b.instance == instance && b.count == 5
+        })));
         let near_exp = collect_tick_frames(
             &room.world,
             &mut state,
@@ -4371,6 +4394,209 @@ async fn stacking_kit_marks_emit_0443_without_per_hit_0441_flood() {
             "{hero:?} near-expiry refresh must emit 1x 0x0441 to keep timer alive"
         );
     }
+}
+
+#[tokio::test]
+async fn batches3_4_buffs_projectiles_and_profile_fixes_match_cff0_spec() {
+    use halcyon_data::CombatChildTemplate;
+    use halcyon_sim::ProjectileDefinition as Def;
+
+    // 1. Verify the 3 fixed ability_profiles.rs projectile slot mappings + verified child skins.
+    let baptiste_p = hero_wire_profile(EntityTemplate::Baptiste.as_raw()).unwrap();
+    assert_eq!(
+        baptiste_p.projectile_def_indices,
+        [Some(6), None, Some(232)]
+    );
+    let cath_p = hero_wire_profile(EntityTemplate::Catherine.as_raw()).unwrap();
+    assert_eq!(cath_p.projectile_def_indices, [None, None, None]);
+    let shin_p = hero_wire_profile(EntityTemplate::Shin.as_raw()).unwrap();
+    assert_eq!(shin_p.projectile_def_indices, [None, Some(230), None]);
+    for child in [
+        CombatChildTemplate::BaptisteSoulWellCorruptedGround,
+        CombatChildTemplate::GraceAGuard,
+    ] {
+        assert_ne!(child.default_skin_hash(), EntitySpawnBody::EMPTY_SKIN);
+    }
+
+    // 2. Verify all 20 Batch 3 & 4 SimBuffKind variants map to exact BuffDefinition IDs and cancel on expiry.
+    for (kind, expected_id) in [
+        (SimBuffKind::KrulShadowsEmpowerMe, 470u16),
+        (SimBuffKind::AlphaCoreOverload, 689),
+        (SimBuffKind::OzoAcrobounceSpeed, 732),
+        (SimBuffKind::OzoBangarangRoll, 734),
+        (SimBuffKind::KenseiEmpowered, 1003),
+        (SimBuffKind::GrumpjawEating, 847),
+        (SimBuffKind::GrumpjawEaten, 848),
+        (SimBuffKind::BaptisteOrdainedTether, 939),
+        (SimBuffKind::TonyPerkBarrier, 858),
+        (SimBuffKind::LeoPerkSpeed, 1191),
+        (SimBuffKind::LeoEmpowered, 1198),
+        (SimBuffKind::CatherineStormguard, 373),
+        (SimBuffKind::ArdanVanguard, 518),
+        (SimBuffKind::AdagioArcaneFire, 387),
+        (SimBuffKind::AdagioAgentOfWrath, 390),
+        (SimBuffKind::GraceHolyShield, 923),
+        (SimBuffKind::GraceChannelingUlt, 931),
+        (SimBuffKind::ChurnwalkerChain, 775),
+        (SimBuffKind::YatesLandingBarrier, 1151),
+        (SimBuffKind::SanfengCounterSuccess, 1183),
+    ] {
+        let def = sim_buff_to_wire(kind).expect("mapped Batch 3/4 buff");
+        assert_eq!(def.as_raw(), expected_id, "SimBuffKind::{kind:?}");
+        assert!(
+            packets::requires_cancel_on_timeout(def),
+            "Batch 3/4 visual/mark buff {def:?} must cancel cleanly on timeout"
+        );
+    }
+
+    // 3. Verify Krul C boomerang (`53`, `ThrowSword`, `speed=0.0`, `detonate flag=0`),
+    //    Baptiste Soul Fragment (`5`, 3-slot `[caster, victim, caster]`),
+    //    Yates A Return (`186`, 3-slot `[caster, victim, caster]`),
+    //    Catherine B Reflect (`15`, `[cath, cath, enemy]`),
+    //    and Baptiste C Fearsome Shade (`232`, `ZombieForwardLeft`).
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Hero009.as_raw(),
+        EntityTemplate::Baptiste.as_raw(),
+        EntityTemplate::Catherine.as_raw(),
+    );
+    let room = shared.lock().unwrap();
+    let krul = room.world.entities[0].id;
+    let baptiste = room.world.entities[1].id;
+    let enemy = room.world.entities[5].id;
+    let krul_pos = room.world.entities.position(0);
+    let mut state = AbilityWireState::default();
+
+    let spawn_events = vec![
+        Event::Combat(CombatEvent::ProjectileSpawned {
+            projectile: ProjectileId::Hero(7001),
+            source: krul,
+            slot: Some(AbilitySlot::C),
+            kind: ProjectileLaunchKind::Directed {
+                origin: krul_pos,
+                direction: [1.0, 0.0],
+                speed: 22.0,
+                range: 14.0,
+            },
+            origin_actor: None,
+            def_override: Some(Def::KrulHellrazor),
+        }),
+        Event::Combat(CombatEvent::ProjectileSpawned {
+            projectile: ProjectileId::Hero(7002),
+            source: baptiste,
+            slot: None,
+            kind: ProjectileLaunchKind::Tracked { target: baptiste },
+            origin_actor: Some(enemy),
+            def_override: Some(Def::BaptisteSoulFragment),
+        }),
+        Event::Combat(CombatEvent::ProjectileSpawned {
+            projectile: ProjectileId::Hero(7003),
+            source: enemy,
+            slot: Some(AbilitySlot::B),
+            kind: ProjectileLaunchKind::Tracked { target: krul },
+            origin_actor: None,
+            def_override: Some(Def::CatherineReflectShot),
+        }),
+        Event::Combat(CombatEvent::ProjectileSpawned {
+            projectile: ProjectileId::Hero(7004),
+            source: baptiste,
+            slot: Some(AbilitySlot::C),
+            kind: ProjectileLaunchKind::Directed {
+                origin: krul_pos,
+                direction: [0.0, 1.0],
+                speed: 18.0,
+                range: 20.0,
+            },
+            origin_actor: None,
+            def_override: Some(Def::BaptisteFearsomeShade),
+        }),
+    ];
+    let frames = collect_tick_frames(
+        &room.world,
+        &mut state,
+        &room.seats,
+        &room.scene_views,
+        &spawn_events,
+    );
+    let view0_msgs: Vec<&Message> = frames
+        .cast_and_launch
+        .iter()
+        .filter(|(d, _)| matches!(d, TargetedDelivery::PrivateSeat(0)))
+        .flat_map(|(_, msgs)| msgs.iter())
+        .collect();
+    let krul_fire = view0_msgs
+        .iter()
+        .find_map(|m| match m.fields() {
+            Ok(Fields::Projectile(ProjectileAction::FireDirected(f))) if f.operand == 53 => Some(f),
+            _ => None,
+        })
+        .expect("Krul C 0x040F opd=53");
+    assert_eq!(krul_fire.profile_word, fnv1a_32_const("ThrowSword"));
+    assert_eq!(
+        krul_fire.values[7], 0.0,
+        "Krul C boomerang uses factory default speed 0.0"
+    );
+
+    let soul_fire = view0_msgs
+        .iter()
+        .find_map(|m| match m.fields() {
+            Ok(Fields::Projectile(ProjectileAction::FireTracked(f))) if f.operand == 5 => Some(f),
+            _ => None,
+        })
+        .expect("Baptiste passive Soul Fragment 0x040D opd=5");
+    assert_eq!(
+        soul_fire.slots,
+        [
+            room.scene_views[0].slot(baptiste).unwrap(),
+            room.scene_views[0].slot(enemy).unwrap(),
+            room.scene_views[0].slot(baptiste).unwrap(),
+        ]
+    );
+    assert!(
+        view0_msgs.iter().any(|m| matches!(
+            m.fields(),
+            Ok(Fields::Projectile(ProjectileAction::FireTracked(f))) if f.operand == 15
+        )),
+        "Catherine B reflect shot must emit 0x040D opd=15"
+    );
+    let shade_fire = view0_msgs
+        .iter()
+        .find_map(|m| match m.fields() {
+            Ok(Fields::Projectile(ProjectileAction::FireDirected(f))) if f.operand == 232 => {
+                Some(f)
+            }
+            _ => None,
+        })
+        .expect("Baptiste C Fearsome Shade 0x040F opd=232");
+    assert_eq!(shade_fire.profile_word, fnv1a_32_const("ZombieForwardLeft"));
+
+    // Krul C boomerang return detonate carries `flag = 0` (`returning = true`).
+    let end_frames = collect_tick_frames(
+        &room.world,
+        &mut state,
+        &room.seats,
+        &room.scene_views,
+        &[Event::Combat(CombatEvent::ProjectileEnded {
+            projectile: ProjectileId::Hero(7001),
+            source: krul,
+            target: None,
+            position: Some(krul_pos),
+            reason: ProjectileEnd::Arrived,
+        })],
+    );
+    assert!(
+        end_frames
+            .impact_and_cleanup
+            .iter()
+            .flat_map(|(_, msgs)| msgs.iter())
+            .any(|m| matches!(
+                m.fields(),
+                Ok(Fields::Projectile(ProjectileAction::Detonate {
+                    flag: 0,
+                    ..
+                }))
+            )),
+        "Krul C boomerang detonate must carry flag=0"
+    );
 }
 
 fn mage_cast(room: &mut Room, slot: AbilitySlot, target: CastTarget) {
