@@ -1477,11 +1477,39 @@ impl Room<'_> {
                 .flatten();
         }
         let goals = self.bot_build_goals(i);
-        let goal = goals.into_iter().find(|&item| {
+        if let Some(goal) = goals.into_iter().find(|&item| {
             self.shop.offers_item(item, solo) && !actor.inventory.iter().any(|h| h.kind == item)
-        })?;
-        self.shop
-            .affordable_build_part(goal, &actor.inventory, &mut Vec::new(), gold, solo)
+        }) && let Some(part) =
+            self.shop
+                .affordable_build_part(goal, &actor.inventory, &mut Vec::new(), gold, solo)
+        {
+            return Some(part);
+        }
+        // Mid/late-game Bot AI: buy Weapon/Crystal Infusion when gold is abundant and no infusion is active.
+        let min_infusion_tick = if matches!(self.layout, Layout::Blitz { .. }) {
+            60 * TICK_HZ
+        } else {
+            180 * TICK_HZ
+        };
+        if self.tick >= min_infusion_tick
+            && actor.inventory.len() < 6
+            && actor.item_stats.infusion.is_none()
+            && !actor
+                .inventory
+                .iter()
+                .any(|h| matches!(h.kind, WeaponInfusion | CrystalInfusion))
+            && (actor.inventory.len() >= 4 || gold >= 2_500)
+        {
+            let infusion = match BotBuild::for_template(actor.type_id) {
+                BotBuild::Weapon => WeaponInfusion,
+                BotBuild::Crystal | BotBuild::Captain => CrystalInfusion,
+            };
+            if self.shop.offers_item(infusion, solo) && u64::from(gold) >= self.shop.cost(infusion)
+            {
+                return Some(infusion);
+            }
+        }
+        None
     }
 
     pub(crate) fn acquisition_value(&self, item: BasicItem) -> u64 {
@@ -1809,8 +1837,8 @@ impl Room<'_> {
 pub struct ItemStats {
     pub(super) attack_passives: crate::items::attack_items::Equipped,
     pub(crate) bonus_weapon: f32,
-    pub(super) infusion: Option<crate::items::infusions::Active>,
-    flask_ready: u64,
+    pub(crate) infusion: Option<crate::items::infusions::Active>,
+    pub(crate) flask_ready: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) reflex_ready: Option<u64>,
     pub(crate) boot_speed: f32,

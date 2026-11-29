@@ -914,25 +914,36 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
             }
             false
         } else {
-            // Stop at half step if blocked; stun if wall stun is configured.
-            let half = clamp_map_pos(Position {
-                x: tpos.x + dx * (distance * 0.4),
-                y: tpos.y + dy * (distance * 0.4),
-            });
-            if self.room.spell_motion_clear(tpos, half) {
-                self.room.place_spell_actor(target_idx, half, self.events);
-                let moved_dist = tpos.dist(half);
-                if moved_dist > 0.01 {
-                    self.emit_forced_move(
-                        target_id,
-                        crate::ForcedMoveKind::Knockback,
-                        tpos,
-                        half,
-                        (moved_dist / 0.25).max(12.0),
-                        0.0,
-                        0.25,
-                    );
+            // Sample the exact walkable `.navmesh` boundary along the knockback ray via binary search
+            // instead of a coarse half-step approximation; stun if wall stun is configured.
+            let mut lo = 0.0_f32;
+            let mut hi = 1.0_f32;
+            let mut best = tpos;
+            for _ in 0..8 {
+                let mid = 0.5 * (lo + hi);
+                let cand = clamp_map_pos(Position {
+                    x: tpos.x + dx * (distance * mid),
+                    y: tpos.y + dy * (distance * mid),
+                });
+                if self.room.spell_motion_clear(tpos, cand) {
+                    best = cand;
+                    lo = mid;
+                } else {
+                    hi = mid;
                 }
+            }
+            let moved_dist = tpos.dist(best);
+            if moved_dist > 0.01 {
+                self.room.place_spell_actor(target_idx, best, self.events);
+                self.emit_forced_move(
+                    target_id,
+                    crate::ForcedMoveKind::Knockback,
+                    tpos,
+                    best,
+                    (moved_dist / 0.25).max(12.0),
+                    0.0,
+                    0.25,
+                );
             }
             if wall_stun_sec > 0.0 {
                 self.apply_stun(target_idx, wall_stun_sec);

@@ -168,6 +168,19 @@ impl Room<'_> {
             return self.nav_move_to(e_pos, home);
         }
 
+        // Decisive crystal finish: when an enemy Vain Crystal is exposed and close, focus it down.
+        if e_vitals.hp > e_vitals.max_hp * 0.22
+            && let Some((_, crystal)) = self.entities.iter().enumerate().find(|&(ci, c)| {
+                c.kind == Kind::Crystal
+                    && c.team != e.team
+                    && self.entities.hp(ci) > 0.0
+                    && !self.solo_structure_protected(c)
+                    && e_pos.dist(self.entities.position(ci)) <= 14.0
+            })
+        {
+            return Command::Attack(crystal.id);
+        }
+
         if let Some(target) = self.safe_lane_last_hit(i, bb.mode, threat) {
             return Command::Attack(target);
         }

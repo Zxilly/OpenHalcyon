@@ -701,13 +701,14 @@ impl Room<'_> {
             return;
         }
         if self.entities[i].kind == Kind::Hero {
-            crate::items::actives::clear_ephemeral_on_death(&mut self.entities, i);
+            crate::items::actives::clear_ephemeral_on_death(&mut self.entities, i, events);
             self.entities.sync_shield_state(i, self.state.tick);
         }
         let pos = self.entities.position(i);
         let dead_level = self.entities.level(i);
         let t = &self.entities[i];
         let kind = t.kind;
+        let dead_owner = t.owner;
         let dead_type_id = t.type_id;
         let enemy = t.team != team;
         if enemy && team < 2 {
@@ -801,35 +802,41 @@ impl Room<'_> {
                 }
                 Kind::Crystal | Kind::Armory => (0, 0.),
                 Kind::Minion => {
-                    let template = EntityTemplate::from_raw(t.type_id);
-                    let measured = if matches!(self.state.layout, Layout::SoloMid { .. }) {
-                        self.state
-                            .solo_lane_rewards
-                            .and_then(|table| table.for_template(template?))
-                    } else if matches!(self.state.layout, Layout::Aral { .. })
-                        && template.is_some_and(EntityTemplate::is_aral_lane_minion)
-                    {
-                        // All three recorded templates pay twice their unit base before proximity sharing.
+                    if t.owner.is_some() {
                         t.stats
                             .physiology
-                            .map(|p| ((2. * p.gold_bounty) as u32, 2. * p.xp_bounty))
-                    } else if matches!(
-                        self.state.layout,
-                        Layout::HalcyonFold { .. } | Layout::Blitz { .. }
-                    ) {
-                        t.stats
-                            .physiology
-                            .filter(|p| p.gold_bounty > 0.0)
-                            .map(|p| (p.gold_bounty as u32, p.xp_bounty))
+                            .map_or((0, 0.), |p| (p.gold_bounty as u32, p.xp_bounty))
                     } else {
-                        None
-                    };
-                    measured.unwrap_or(match template {
-                        Some(EntityTemplate::MinionRange5v5) => (25, 6.),
-                        Some(EntityTemplate::MinionSiege5v5) => (60, 12.),
-                        Some(EntityTemplate::MinionCaptain5v5) => (100, 12.),
-                        _ => (35, 6.),
-                    })
+                        let template = EntityTemplate::from_raw(t.type_id);
+                        let measured = if matches!(self.state.layout, Layout::SoloMid { .. }) {
+                            self.state
+                                .solo_lane_rewards
+                                .and_then(|table| table.for_template(template?))
+                        } else if matches!(self.state.layout, Layout::Aral { .. })
+                            && template.is_some_and(EntityTemplate::is_aral_lane_minion)
+                        {
+                            // All three recorded templates pay twice their unit base before proximity sharing.
+                            t.stats
+                                .physiology
+                                .map(|p| ((2. * p.gold_bounty) as u32, 2. * p.xp_bounty))
+                        } else if matches!(
+                            self.state.layout,
+                            Layout::HalcyonFold { .. } | Layout::Blitz { .. }
+                        ) {
+                            t.stats
+                                .physiology
+                                .filter(|p| p.gold_bounty > 0.0)
+                                .map(|p| (p.gold_bounty as u32, p.xp_bounty))
+                        } else {
+                            None
+                        };
+                        measured.unwrap_or(match template {
+                            Some(EntityTemplate::MinionRange5v5) => (25, 6.),
+                            Some(EntityTemplate::MinionSiege5v5) => (60, 12.),
+                            Some(EntityTemplate::MinionCaptain5v5) => (100, 12.),
+                            _ => (35, 6.),
+                        })
+                    }
                 }
             }
         };
@@ -970,7 +977,7 @@ impl Room<'_> {
                 a_hp > 0. && (a_id == src || kind != Kind::Neutral && a_pos.dist(pos) <= 10.);
             let amount = if a_id == src {
                 bounty
-            } else if nearby && kind == Kind::Minion {
+            } else if nearby && kind == Kind::Minion && dead_owner.is_none() {
                 if matches!(self.state.layout, Layout::Blitz { .. }) {
                     // Official Blitz_3v3 ambient lane gold ratio = 0.75.
                     (bounty * 3 + 2) / 4

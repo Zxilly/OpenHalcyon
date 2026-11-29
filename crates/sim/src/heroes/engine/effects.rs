@@ -66,6 +66,87 @@ impl TimedSpell for KitEffect {
     }
 }
 
+pub(crate) fn despawn_pet_actor(
+    world: &mut Room<'_>,
+    actor_id: u32,
+    killer_id: u32,
+    events: &mut Vec<Event>,
+) {
+    if actor_id == 0 {
+        return;
+    }
+    let Some(idx) = world.index(actor_id) else {
+        return;
+    };
+    if world.entities.hp(idx) <= 0.0 {
+        return;
+    }
+    world.entities.set_hp(idx, 0.0);
+    world.entities.notify_actor_defeated(idx);
+    events.push(
+        crate::LifecycleEvent::Death {
+            id: actor_id,
+            killer: killer_id,
+        }
+        .into(),
+    );
+}
+
+fn summoned_pet_stats(
+    owner_type_id: u16,
+    owner_level: u8,
+    eval_hp: f32,
+    eval_dmg: f32,
+) -> crate::ecs::world::Stats {
+    // Official template IDs & stats from units_full.json (#253):
+    // PetalMinion=247, FortressMinion=284, Ishtar_Minion=923.
+    let (type_id, hp, armor, shield, range, speed, gold, xp) = match owner_type_id {
+        id if id == EntityTemplate::Petal.as_raw() => {
+            (247u16, eval_hp.max(150.0), 0.0, 0.0, 0.9, 6.0, 0.0, 2.0)
+        }
+        id if id == EntityTemplate::Fortress.as_raw() => (
+            284u16,
+            eval_hp.max(600.0 + 200.0 * f32::from(owner_level.saturating_sub(1))),
+            150.0,
+            150.0,
+            1.5,
+            6.5,
+            10.0,
+            0.0,
+        ),
+        id if id == EntityTemplate::Ishtar.as_raw() => {
+            (923u16, eval_hp.max(600.0), 0.0, 0.0, 2.2, 0.0, 0.0, 0.0)
+        }
+        _ => (247u16, eval_hp.max(150.0), 0.0, 0.0, 1.5, 4.5, 0.0, 0.0),
+    };
+    let mut s = crate::ecs::world::Stats::new(
+        EntityTemplate::TankMinion,
+        hp,
+        eval_dmg.max(0.0),
+        armor,
+        range,
+        speed,
+    );
+    s.id = type_id;
+    s.shield = shield;
+    s.growth = Default::default();
+    s.physiology = Some(crate::ecs::world::Physiology {
+        hp_regen: 0.0,
+        hp_regen_growth: 0.0,
+        energy_regen: 0.0,
+        energy_regen_growth: 0.0,
+        attack_speed: 1.0,
+        attack_speed_growth: 0.0,
+        as_scale_weight: 1.0,
+        attack_delay: 0.3,
+        collision_radius: 0.5,
+        sight: 8.0,
+        gold_bounty: gold,
+        xp_bounty: xp,
+    });
+    s
+}
+
 impl KitEffect {
     fn advance_effect(&mut self, world: &mut Room<'_>, events: &mut Vec<Event>) -> bool {
         let Some(owner_idx) = world.index(self.owner_id) else {
@@ -910,6 +991,7 @@ impl KitEffect {
             KitEffectKind::SummonPet {
                 ability_slot: _,
                 pet_kind: _,
+                actor_id,
                 hp: _,
                 hit_ticks_remaining,
                 damage,
@@ -920,12 +1002,21 @@ impl KitEffect {
                 applies_mark,
                 locked_target,
             } => {
-                if tick >= *end_tick || *hit_ticks_remaining == 0 {
-                    return false;
-                }
+                let pet_idx = if *actor_id != 0 {
+                    match world.index(*actor_id) {
+                        Some(idx) if world.entities.hp(idx) > 0.0 => Some(idx),
+                        // Enemy killed the pet actor -> terminate SummonPet effect.
+                        _ => return false,
+                    }
+                } else {
+                    None
+                };
                 let owner_pos = world.entities.position(owner_idx);
-                if self.position.dist(owner_pos) > 22.0 {
-                    // Pets despawn when straying too far from master.
+                if tick >= *end_tick
+                    || *hit_ticks_remaining == 0
+                    || self.position.dist(owner_pos) > 22.0
+                {
+                    despawn_pet_actor(world, *actor_id, *actor_id, events);
                     return false;
                 }
                 let can_target = |j: usize| {
@@ -937,6 +1028,9 @@ impl KitEffect {
                         && !world.is_untargetable(j)
                 };
                 if world.entities[owner_idx].type_id == EntityTemplate::Ishtar.as_raw() {
+                    if let Some(idx) = pet_idx {
+                        self.position = world.entities.position(idx);
+                    }
                     let Some(kit) = world.entities.hero_kit(owner_idx).filter(|kit| {
                         kit.last_attack_tick != 0 && kit.last_attack_tick >= *next_attack
                     }) else {
@@ -946,6 +1040,16 @@ impl KitEffect {
                     if let Some(target) = world.index(kit.lock_target_id).filter(|&j| can_target(j))
                         && self.position.dist(world.entities.position(target)) <= 2.2
                     {
+                        if *actor_id != 0 {
+                            events.push(
+                                crate::CombatEvent::Attack {
+                                    projectile: None,
+                                    source: *actor_id,
+                                    target: world.entities[target].id,
+                                }
+                                .into(),
+                            );
+                        }
                         let mut ctx = HeroKitContext::new(world, events, owner_idx);
                         ctx.deal_damage(target, *damage, *school, 0.0, false);
                     }
@@ -976,21 +1080,62 @@ impl KitEffect {
                                 },
                             )
                         });
+                let step_speed = pet_idx
+                    .map(|idx| world.entities[idx].stats.speed / TICK_HZ as f32)
+                    .filter(|&s| s > 0.0)
+                    .unwrap_or(0.3);
                 if let Some(tj) = target_idx {
-                    *locked_target = world.entities[tj].id;
+                    let target_id = world.entities[tj].id;
+                    *locked_target = target_id;
                     let tpos = world.entities.position(tj);
-                    self.position = self.position.advance(tpos, 0.35);
+                    self.position = self.position.advance(tpos, step_speed);
+                    if let Some(idx) = pet_idx {
+                        world.entities.set_position(idx, self.position);
+                        world
+                            .entities
+                            .set_order(idx, crate::Command::Attack(target_id));
+                    }
                     if self.position.dist(tpos) <= 2.2 && tick >= *next_attack {
                         *next_attack = tick + (*attack_interval).max(4);
-                        let mut ctx = HeroKitContext::new(world, events, owner_idx);
-                        ctx.deal_damage(tj, *damage, *school, 0.0, false);
+                        if *actor_id != 0 {
+                            events.push(
+                                crate::CombatEvent::Attack {
+                                    projectile: None,
+                                    source: *actor_id,
+                                    target: target_id,
+                                }
+                                .into(),
+                            );
+                            let dealt = match *school {
+                                DamageSchool::Weapon => {
+                                    let armor = world.entities[tj].stats.armor.max(0.0);
+                                    crate::items::shop::mitigated(*damage, armor, 0.0)
+                                }
+                                DamageSchool::Crystal => {
+                                    let shield = world.entities[tj].stats.shield.max(0.0);
+                                    crate::items::shop::mitigated(*damage, shield, 0.0)
+                                }
+                                DamageSchool::True => *damage,
+                            };
+                            world.hurt(*actor_id, self.team, tj, dealt, *school, events);
+                        } else {
+                            let mut ctx = HeroKitContext::new(world, events, owner_idx);
+                            ctx.deal_damage(tj, *damage, *school, 0.0, false);
+                        }
                         if let Some((m, add, dur)) = applies_mark {
+                            let mut ctx = HeroKitContext::new(world, events, owner_idx);
                             ctx.add_mark_ticks(tj, *m, *add, 10, *dur);
                         }
                     }
                 } else {
                     *locked_target = 0;
-                    self.position = self.position.advance(owner_pos, 0.3);
+                    self.position = self.position.advance(owner_pos, step_speed);
+                    if let Some(idx) = pet_idx {
+                        world.entities.set_position(idx, self.position);
+                        world
+                            .entities
+                            .set_order(idx, crate::Command::MoveTo(owner_pos));
+                    }
                 }
                 true
             }
@@ -1826,6 +1971,26 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
             } => {
                 let owner_id = self.caster_id();
                 if replace_existing {
+                    let old_actors: Vec<u32> = self
+                        .room
+                        .entities
+                        .spells::<KitEffect>()
+                        .filter_map(|eff| {
+                            (eff.owner_id == owner_id)
+                                .then_some(&eff.kind)
+                                .and_then(|k| match k {
+                                    KitEffectKind::SummonPet {
+                                        pet_kind: pk,
+                                        actor_id,
+                                        ..
+                                    } if *pk == pet_kind => Some(*actor_id),
+                                    _ => None,
+                                })
+                        })
+                        .collect();
+                    for aid in old_actors {
+                        despawn_pet_actor(self.room, aid, owner_id, self.events);
+                    }
                     self.remove_owned_effects(|eff| {
                         matches!(
                             eff.kind,
@@ -1841,7 +2006,16 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                         eff.owner_id == owner_id
                             && matches!(
                                 eff.kind,
-                                KitEffectKind::SummonPet { pet_kind: pk, .. } if pk == pet_kind
+                                KitEffectKind::SummonPet {
+                                    pet_kind: pk,
+                                    actor_id,
+                                    ..
+                                } if pk == pet_kind
+                                    && (actor_id == 0
+                                        || self
+                                            .room
+                                            .index(actor_id)
+                                            .is_some_and(|idx| self.room.entities.hp(idx) > 0.0))
                             )
                     })
                     .count();
@@ -1850,8 +2024,10 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                 let dur = self.eval_var(ability_id, rank, duration).max(1.0);
                 let hp = self.eval_var(ability_id, rank, pet_hp).max(100.0);
                 let dmg = self.eval_var(ability_id, rank, pet_damage);
-                let ishtar =
-                    self.room.entities[self.caster].type_id == EntityTemplate::Ishtar.as_raw();
+                let owner_type_id = self.room.entities[self.caster].type_id;
+                let owner_team = self.room.entities[self.caster].team;
+                let owner_level = self.room.entities.level(self.caster);
+                let ishtar = owner_type_id == EntityTemplate::Ishtar.as_raw();
                 for offset in 0..spawn_n {
                     let spawn_pos = if ishtar && slot == AbilitySlot::A {
                         let range = self.var(ability_id, rank, "Range", [8.0; 5]);
@@ -1862,11 +2038,25 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                             y: origin.y + 0.5,
                         }
                     };
+                    let pet_stats = summoned_pet_stats(owner_type_id, owner_level, hp, dmg);
+                    let pet_actor_id = self.room.spawn_with_stats(
+                        owner_team,
+                        Kind::Minion,
+                        pet_stats,
+                        spawn_pos,
+                        false,
+                    );
+                    if let Some(pet_idx) = self.room.index(pet_actor_id) {
+                        self.room.entities[pet_idx].owner = Some(owner_id);
+                    }
+                    self.events
+                        .push(crate::LifecycleEvent::Spawn { id: pet_actor_id }.into());
                     self.spawn_effect(
                         KitEffectKind::SummonPet {
                             ability_slot: slot.idx() as u8,
                             pet_kind,
-                            hp,
+                            actor_id: pet_actor_id,
+                            hp: pet_stats.hp,
                             hit_ticks_remaining: hit_ticks.max(1),
                             damage: dmg,
                             school: school.school(),

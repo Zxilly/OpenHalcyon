@@ -1,10 +1,10 @@
 //! Typed native attribute selectors, catalog sources, and authoritative deltas.
 use crate::BasicItem;
 use halcyon_data::items::{CffItemStat, ItemCatalog, ItemTuning};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(into = "u8")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(into = "u8", try_from = "u8")]
 #[repr(u8)]
 pub enum NativeItemStat {
     Health = 0,
@@ -31,6 +31,30 @@ pub enum NativeItemStat {
 impl From<NativeItemStat> for u8 {
     fn from(s: NativeItemStat) -> Self {
         s.wire_index()
+    }
+}
+impl TryFrom<u8> for NativeItemStat {
+    type Error = &'static str;
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(Self::Health),
+            2 => Ok(Self::Energy),
+            3 => Ok(Self::EnergyRegen),
+            4 => Ok(Self::WeaponPower),
+            5 => Ok(Self::CrystalPower),
+            7 => Ok(Self::Armor),
+            8 => Ok(Self::Shield),
+            9 => Ok(Self::ArmorPierce),
+            11 => Ok(Self::ShieldPierce),
+            15 => Ok(Self::AttackSpeed),
+            18 => Ok(Self::MoveSpeedAmplifier),
+            25 => Ok(Self::CooldownSpeed),
+            30 => Ok(Self::CritChance),
+            31 => Ok(Self::CritDamage),
+            255 => Ok(Self::MoveSpeedFlat),
+            _ => Err("unknown NativeItemStat wire index"),
+        }
     }
 }
 impl NativeItemStat {

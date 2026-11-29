@@ -799,11 +799,15 @@ pub(crate) struct ItemRuntimeState {
     pub atlas_debuff_until: u64,
     pub atlas_as_slow: f32,
     pub atlas_wp_reduction: f32,
+    #[serde(skip)]
+    pub atlas_applied_as: f32,
     pub mortal_wounds_until: u64,
     pub spellfire_burn: Option<SpellfireBurn>,
     pub armor_shred_stacks: u8,
     pub armor_shred_until: u64,
     pub armor_shred_per_stack: f32,
+    #[serde(skip)]
+    pub armor_shred_applied: f32,
     pub slumbering_fortify_until: u64,
     pub slumbering_fortified: f32,
     pub nullwave_item_silenced_until: u64,
@@ -973,7 +977,11 @@ pub(crate) fn is_item_silenced(rt: Option<&ItemRuntimeState>, tick: u64) -> bool
     rt.is_some_and(|rt| tick < rt.nullwave_item_silenced_until)
 }
 
-pub(crate) fn clear_ephemeral_on_death(actors: &mut crate::ecs::actors::Actors<'_>, index: usize) {
+pub(crate) fn clear_ephemeral_on_death(
+    actors: &mut crate::ecs::actors::Actors<'_>,
+    index: usize,
+    events: &mut Vec<Event>,
+) {
     actors.status_mut(index).spell_shield_up = false;
     let Some((mut e, mut rt)) = actors.components_mut::<(
         &mut Entity,
@@ -981,18 +989,39 @@ pub(crate) fn clear_ephemeral_on_death(actors: &mut crate::ecs::actors::Actors<'
     )>(index) else {
         return;
     };
+    let actor_id = e.id;
     let rt = &mut rt.0;
     if rt.bp_applied_wp != 0. {
-        e.stats.weapon = (e.stats.weapon - rt.bp_applied_wp).max(0.);
-        e.item_stats.bonus_weapon = (e.item_stats.bonus_weapon - rt.bp_applied_wp).max(0.);
+        let delta = -rt.bp_applied_wp;
+        e.stats.weapon = (e.stats.weapon + delta).max(0.);
+        e.item_stats.bonus_weapon = (e.item_stats.bonus_weapon + delta).max(0.);
         rt.bp_applied_wp = 0.;
+        events.push(
+            CombatEvent::DynamicStatDelta {
+                actor: actor_id,
+                source: actor_id,
+                stat: crate::NativeItemStat::WeaponPower,
+                delta,
+            }
+            .into(),
+        );
     }
     rt.bp_stacks = 0;
     rt.bp_accum = 0.;
     rt.bp_decay_accum = 0.;
     if rt.de_applied_cp != 0. {
-        e.item_stats.crystal = (e.item_stats.crystal - rt.de_applied_cp).max(0.);
+        let delta = -rt.de_applied_cp;
+        e.item_stats.crystal = (e.item_stats.crystal + delta).max(0.);
         rt.de_applied_cp = 0.;
+        events.push(
+            CombatEvent::DynamicStatDelta {
+                actor: actor_id,
+                source: actor_id,
+                stat: crate::NativeItemStat::CrystalPower,
+                delta,
+            }
+            .into(),
+        );
     }
     rt.de_stacks = 0;
     rt.de_decay_accum = 0.;
@@ -1007,9 +1036,35 @@ pub(crate) fn clear_ephemeral_on_death(actors: &mut crate::ecs::actors::Actors<'
     rt.pulseweave_burst = None;
     rt.tornado_ms_until = 0;
     rt.tornado_ms_bonus = 0.;
+    if rt.atlas_applied_as != 0. {
+        let delta = -rt.atlas_applied_as;
+        rt.atlas_applied_as = 0.;
+        events.push(
+            CombatEvent::DynamicStatDelta {
+                actor: actor_id,
+                source: actor_id,
+                stat: crate::NativeItemStat::AttackSpeed,
+                delta,
+            }
+            .into(),
+        );
+    }
     rt.atlas_debuff_until = 0;
     rt.mortal_wounds_until = 0;
     rt.spellfire_burn = None;
+    if rt.armor_shred_applied != 0. {
+        let delta = -rt.armor_shred_applied;
+        rt.armor_shred_applied = 0.;
+        events.push(
+            CombatEvent::DynamicStatDelta {
+                actor: actor_id,
+                source: actor_id,
+                stat: crate::NativeItemStat::Armor,
+                delta,
+            }
+            .into(),
+        );
+    }
     rt.armor_shred_stacks = 0;
     rt.armor_shred_until = 0;
     rt.slumbering_fortify_until = 0;
@@ -1398,6 +1453,7 @@ pub(crate) fn advance_active_effects(room: &mut Room<'_>, events: &mut Vec<Event
                 r.pending_atlas_tick = None;
             }
             if room.entities.hp(i) > 0. {
+                let caster_id = room.entities[i].id;
                 let origin = room.entities.position(i);
                 let team = room.entities[i].team;
                 for j in 0..n {
@@ -1410,12 +1466,54 @@ pub(crate) fn advance_active_effects(room: &mut Room<'_>, events: &mut Vec<Event
                     {
                         continue;
                     }
+                    let victim_id = victim.id;
+                    let total_as = (victim
+                        .base_attack_speed(room.entities.level(j))
+                        .unwrap_or(1.0)
+                        + victim.item_stats.attack_speed)
+                        .max(1.0);
+                    let target_applied = -(total_as * rules.atlas_as_slow.clamp(0.0, 0.9));
                     let rt = room.entities.item_runtime_or_insert(j);
+                    let delta = target_applied - rt.atlas_applied_as;
                     rt.atlas_debuff_until = rt.atlas_debuff_until.max(tick + rules.atlas_duration);
                     rt.atlas_as_slow = rules.atlas_as_slow;
                     rt.atlas_wp_reduction = rules.atlas_wp_reduction;
+                    rt.atlas_applied_as = target_applied;
+                    if delta.abs() > 1e-4 {
+                        events.push(
+                            CombatEvent::DynamicStatDelta {
+                                actor: victim_id,
+                                source: caster_id,
+                                stat: crate::NativeItemStat::AttackSpeed,
+                                delta,
+                            }
+                            .into(),
+                        );
+                    }
                 }
             }
+        }
+
+        // Expire Atlas Pauldron attack-speed debuff and emit restoring delta.
+        let expired_atlas = room
+            .entities
+            .item_runtime(i)
+            .filter(|r| r.atlas_applied_as != 0. && tick >= r.atlas_debuff_until)
+            .map(|r| r.atlas_applied_as);
+        if let Some(applied) = expired_atlas {
+            let actor_id = room.entities[i].id;
+            if let Some(r) = room.entities.item_runtime_mut(i) {
+                r.atlas_applied_as = 0.;
+            }
+            events.push(
+                CombatEvent::DynamicStatDelta {
+                    actor: actor_id,
+                    source: actor_id,
+                    stat: crate::NativeItemStat::AttackSpeed,
+                    delta: -applied,
+                }
+                .into(),
+            );
         }
 
         // Teleport Boots channel interruption / completion.

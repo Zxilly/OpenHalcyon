@@ -927,17 +927,26 @@ fn petal_c_cast(
     rank: u8,
     _target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let center = ctx
-        .pop_owned_effect(|eff| {
-            matches!(
-                eff.kind,
-                KitEffectKind::SummonPet {
-                    pet_kind: PETAL_MUNION_KIND,
-                    ..
-                }
-            )
-        })
-        .map_or_else(|| ctx.caster_pos(), |e| e.position);
+    let popped = ctx.pop_owned_effect(|eff| {
+        matches!(
+            eff.kind,
+            KitEffectKind::SummonPet {
+                pet_kind: PETAL_MUNION_KIND,
+                ..
+            }
+        )
+    });
+    let center = if let Some(eff) = popped {
+        if let KitEffectKind::SummonPet { actor_id, .. } = eff.kind {
+            let caster_id = ctx.caster_id();
+            crate::heroes::engine::effects::despawn_pet_actor(
+                ctx.room, actor_id, caster_id, ctx.events,
+            );
+        }
+        eff.position
+    } else {
+        ctx.caster_pos()
+    };
     let v = ctx.vars("Ability__Petal__C", rank);
     let dmg =
         v.var_cp("Damage", [180.0, 240.0, 300.0, 300.0, 300.0], 0.7) * ctx.talent_dmg_mult(slot);

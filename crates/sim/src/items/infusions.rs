@@ -50,7 +50,7 @@ impl Rule {
             ranges,
         })
     }
-    fn change(self, hero: &mut Entity, kind: BasicItem, level: u8, sign: f32) {
+    fn change(self, hero: &mut Entity, kind: BasicItem, level: u8, sign: f32) -> [f32; 4] {
         let fraction = f32::from(level.clamp(1, 12) - 1) / 11.;
         let [power, speed, armor, shield] = self
             .ranges
@@ -65,6 +65,39 @@ impl Rule {
         }
         hero.stats.armor += armor;
         hero.stats.shield += shield;
+        [power, speed, armor, shield]
+    }
+}
+
+fn emit_infusion_deltas(actor: u32, kind: BasicItem, deltas: [f32; 4], events: &mut Vec<Event>) {
+    let [power, speed, armor, shield] = deltas;
+    let pairs = if kind == WeaponInfusion {
+        [
+            (crate::NativeItemStat::WeaponPower, power),
+            (crate::NativeItemStat::AttackSpeed, speed),
+            (crate::NativeItemStat::Armor, armor),
+            (crate::NativeItemStat::Shield, shield),
+        ]
+    } else {
+        [
+            (crate::NativeItemStat::CrystalPower, power),
+            (crate::NativeItemStat::CooldownSpeed, speed),
+            (crate::NativeItemStat::Armor, armor),
+            (crate::NativeItemStat::Shield, shield),
+        ]
+    };
+    for (stat, delta) in pairs {
+        if delta.abs() > 1e-4 {
+            events.push(
+                crate::CombatEvent::DynamicStatDelta {
+                    actor,
+                    source: actor,
+                    stat,
+                    delta,
+                }
+                .into(),
+            );
+        }
     }
 }
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -116,9 +149,16 @@ pub(crate) fn update(
         return;
     }
     let rule = shop.infusion(active.kind).expect("active rule");
-    rule.change(hero, active.kind, active.level, -1.);
+    let removed = rule.change(hero, active.kind, active.level, -1.);
     hero.item_stats.infusion = if active.until > tick {
-        rule.change(hero, active.kind, hero_level, 1.);
+        let added = rule.change(hero, active.kind, hero_level, 1.);
+        let net = [
+            added[0] + removed[0],
+            added[1] + removed[1],
+            added[2] + removed[2],
+            added[3] + removed[3],
+        ];
+        emit_infusion_deltas(hero.id, active.kind, net, events);
         events.push(
             ItemEvent::InfusionLevel {
                 actor: hero.id,
@@ -132,6 +172,7 @@ pub(crate) fn update(
             ..active
         })
     } else {
+        emit_infusion_deltas(hero.id, active.kind, removed, events);
         None
     };
 }
@@ -167,14 +208,26 @@ impl Room<'_> {
         }
         self.state.next_id = next;
         hero.inventory.remove(pos);
-        if let Some(old) = hero.item_stats.infusion {
-            self.state
+        let hero_id = hero.id;
+        let removed_old = hero.item_stats.infusion.map(|old| {
+            let d = self
+                .state
                 .shop
                 .infusion(old.kind)
                 .expect("active rule")
                 .change(hero, old.kind, old.level, -1.);
+            (old.kind, d)
+        });
+        let added_new = rule.change(hero, held.kind, hero_level, 1.);
+        if let Some((old_kind, d)) = removed_old {
+            emit_infusion_deltas(hero_id, old_kind, d, &mut self.state.pending_item_events);
         }
-        rule.change(hero, held.kind, hero_level, 1.);
+        emit_infusion_deltas(
+            hero_id,
+            held.kind,
+            added_new,
+            &mut self.state.pending_item_events,
+        );
         self.state.pending_item_events.push(
             ItemEvent::InfusionApplied {
                 actor: hero.id,

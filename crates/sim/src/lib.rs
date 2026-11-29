@@ -32,8 +32,8 @@ pub use ecs::events::{
 pub use ecs::rules::{SOLO_CRYSTAL_START_INSTANCES, WorldRules};
 pub use ecs::score::{CombatCounters, DamageSchool, PlayerScore, TeamScore};
 pub use ecs::world::{
-    Command, Entity, HeroStatLayers, ImpactEffect, Kind, MoveSpeedSnapshot, Position, Room,
-    RoomState, TICK_HZ, World, rules_digest, rules_version,
+    Command, Entity, HeroStatLayers, HeroWireItemSlot, ImpactEffect, Kind, MoveSpeedSnapshot,
+    Position, Room, RoomState, TICK_HZ, World, rules_digest, rules_version,
 };
 pub use halcyon_data::RULES_VERSION;
 pub use heroes::engine::{ActiveStealth, StealthKind, StealthSource};

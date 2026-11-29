@@ -1,6 +1,7 @@
 //! Passive T2/T3 item mechanics, damage-triggered passives, and per-tick stacking/decay.
 
 use crate::BasicItem;
+use crate::CombatEvent;
 use crate::Entity;
 use crate::Event;
 use crate::Kind;
@@ -617,14 +618,25 @@ fn adjust_bp_stacks(
     index: usize,
     new_stacks: u8,
     wp_per_stack: f32,
+    events: &mut Vec<Event>,
 ) {
     let target_wp = f32::from(new_stacks) * wp_per_stack;
     let prev_wp = actors.item_runtime(index).map_or(0., |rt| rt.bp_applied_wp);
     let delta = target_wp - prev_wp;
+    let actor_id = actors[index].id;
     if delta != 0. {
         let e = &mut actors[index];
         e.stats.weapon = (e.stats.weapon + delta).max(0.);
         e.item_stats.bonus_weapon = (e.item_stats.bonus_weapon + delta).max(0.);
+        events.push(
+            CombatEvent::DynamicStatDelta {
+                actor: actor_id,
+                source: actor_id,
+                stat: crate::NativeItemStat::WeaponPower,
+                delta,
+            }
+            .into(),
+        );
     }
     let rt = actors.item_runtime_or_insert(index);
     rt.bp_stacks = new_stacks;
@@ -636,13 +648,24 @@ fn adjust_de_stacks(
     index: usize,
     new_stacks: u8,
     cp_per_stack: f32,
+    events: &mut Vec<Event>,
 ) {
     let target_cp = f32::from(new_stacks) * cp_per_stack;
     let prev_cp = actors.item_runtime(index).map_or(0., |rt| rt.de_applied_cp);
     let delta = target_cp - prev_cp;
+    let actor_id = actors[index].id;
     if delta != 0. {
         let e = &mut actors[index];
         e.item_stats.crystal = (e.item_stats.crystal + delta).max(0.);
+        events.push(
+            CombatEvent::DynamicStatDelta {
+                actor: actor_id,
+                source: actor_id,
+                stat: crate::NativeItemStat::CrystalPower,
+                delta,
+            }
+            .into(),
+        );
     }
     let rt = actors.item_runtime_or_insert(index);
     rt.de_stacks = new_stacks;
@@ -912,7 +935,13 @@ pub(crate) fn on_damage_landed(room: &mut Room<'_>, ctx: DamageContext, events: 
                     .item_runtime(si)
                     .map_or(1, |rt| rt.de_stacks + 1);
                 room.entities.item_runtime_or_insert(si).de_last_stack_tick = tick;
-                adjust_de_stacks(&mut room.entities, si, new_stacks, rules.de_cp_per_stack);
+                adjust_de_stacks(
+                    &mut room.entities,
+                    si,
+                    new_stacks,
+                    rules.de_cp_per_stack,
+                    events,
+                );
             }
         }
         if matches!(school, DamageSchool::Weapon)
@@ -955,7 +984,13 @@ pub(crate) fn on_damage_landed(room: &mut Room<'_>, ctx: DamageContext, events: 
                 }
             }
             if gained {
-                adjust_bp_stacks(&mut room.entities, si, stacks, rules.bp_wp_per_stack);
+                adjust_bp_stacks(
+                    &mut room.entities,
+                    si,
+                    stacks,
+                    rules.bp_wp_per_stack,
+                    events,
+                );
             }
         }
     }
@@ -1145,6 +1180,9 @@ pub(crate) fn on_basic_hit(
         && matches!(victim_kind, Kind::Hero | Kind::Neutral | Kind::Minion)
         && room.entities[attacker_idx].has_item(BasicItem::Bonesaw)
     {
+        let attacker_id = room.entities[attacker_idx].id;
+        let target_id = room.entities[target_idx].id;
+        let target_armor = room.entities[target_idx].stats.armor.max(0.);
         let t_rt = room.entities.item_runtime_or_insert(target_idx);
         if tick >= t_rt.armor_shred_until {
             t_rt.armor_shred_stacks = 1;
@@ -1153,6 +1191,22 @@ pub(crate) fn on_basic_hit(
         }
         t_rt.armor_shred_per_stack = rules.bonesaw_shred;
         t_rt.armor_shred_until = tick + rules.bonesaw_duration;
+        let shred_pct =
+            (f32::from(t_rt.armor_shred_stacks) * t_rt.armor_shred_per_stack).clamp(0.0, 0.9);
+        let target_applied = -(target_armor * shred_pct);
+        let delta = target_applied - t_rt.armor_shred_applied;
+        t_rt.armor_shred_applied = target_applied;
+        if delta.abs() > 1e-4 {
+            events.push(
+                CombatEvent::DynamicStatDelta {
+                    actor: target_id,
+                    source: attacker_id,
+                    stat: crate::NativeItemStat::Armor,
+                    delta,
+                }
+                .into(),
+            );
+        }
     }
 
     // 7. Stormguard (Stormcrown overrides StormguardBanner, non-stacking).
@@ -1462,9 +1516,38 @@ pub(crate) fn advance_passives(room: &mut Room<'_>, events: &mut Vec<Event>) {
                     }
                 };
                 if stacks {
-                    adjust_bp_stacks(&mut room.entities, i, new_stacks, rules.bp_wp_per_stack);
+                    adjust_bp_stacks(
+                        &mut room.entities,
+                        i,
+                        new_stacks,
+                        rules.bp_wp_per_stack,
+                        events,
+                    );
                 }
             }
+        }
+
+        // Expire Bonesaw armor shred and emit restoring armor delta.
+        let expired_shred = room
+            .entities
+            .item_runtime(i)
+            .filter(|rt| rt.armor_shred_applied != 0. && tick >= rt.armor_shred_until)
+            .map(|rt| rt.armor_shred_applied);
+        if let Some(applied) = expired_shred {
+            let actor_id = room.entities[i].id;
+            if let Some(rt) = room.entities.item_runtime_mut(i) {
+                rt.armor_shred_applied = 0.;
+                rt.armor_shred_stacks = 0;
+            }
+            events.push(
+                CombatEvent::DynamicStatDelta {
+                    actor: actor_id,
+                    source: actor_id,
+                    stat: crate::NativeItemStat::Armor,
+                    delta: -applied,
+                }
+                .into(),
+            );
         }
 
         // Dragon's Eye decay.
@@ -1489,7 +1572,13 @@ pub(crate) fn advance_passives(room: &mut Room<'_>, events: &mut Vec<Event>) {
                     }
                 };
                 if drop_now {
-                    adjust_de_stacks(&mut room.entities, i, new_stacks, rules.de_cp_per_stack);
+                    adjust_de_stacks(
+                        &mut room.entities,
+                        i,
+                        new_stacks,
+                        rules.de_cp_per_stack,
+                        events,
+                    );
                 }
             }
         }

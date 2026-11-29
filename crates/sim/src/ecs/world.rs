@@ -92,6 +92,16 @@ pub struct HeroStatLayers {
     pub shield_pierce: f32,
 }
 
+/// Authoritative wire snapshot of one equipped item slot for `0x03F3 HeroSpawn`
+/// embedded inventory encoding (keyframe / mid-match reconnect).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct HeroWireItemSlot {
+    pub item_id: u32,
+    pub handle: u32,
+    pub cooldown_remaining: f32,
+    pub charges: u8,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
     Hero,
@@ -331,6 +341,10 @@ pub struct Entity {
     pub kind: Kind,
     pub type_id: u16,
     pub bot: bool,
+    /// Summoning hero actor ID for independent summoned pet entities (Petal Munions,
+    /// Fortress Wolves, Ishtar Blades); `None` for normal heroes/minions/structures/neutrals.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<u32>,
     pub inventory: Vec<HeldItem>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub aral_inventory: Option<Box<AralInventory>>,
@@ -499,12 +513,23 @@ impl Room<'_> {
         let cp_bonus = total_cp_flat + total_cp_flat * kit_bonus.crystal_pct;
 
         let total_armor_flat = item_armor + kit_bonus.armor_flat;
-        let armor_bonus = total_armor_flat + (armor + total_armor_flat) * kit_bonus.armor_pct;
+        let mut armor_bonus = total_armor_flat + (armor + total_armor_flat) * kit_bonus.armor_pct;
 
         let total_shield_flat = item_shield + kit_bonus.shield_flat;
         let shield_bonus = total_shield_flat + (shield + total_shield_flat) * kit_bonus.shield_pct;
 
-        let attack_speed_bonus = e.item_stats.attack_speed + kit_bonus.attack_speed;
+        let mut attack_speed_bonus = e.item_stats.attack_speed + kit_bonus.attack_speed;
+        if let Some(rt) = self.entities.item_runtime(index) {
+            if self.state.tick < rt.armor_shred_until && rt.armor_shred_stacks > 0 {
+                let shred_pct =
+                    (f32::from(rt.armor_shred_stacks) * rt.armor_shred_per_stack).clamp(0.0, 0.9);
+                armor_bonus -= (armor + armor_bonus).max(0.0) * shred_pct;
+            }
+            if self.state.tick < rt.atlas_debuff_until && rt.atlas_as_slow > 0.0 {
+                let total_as = (attack_speed + attack_speed_bonus).max(1.0);
+                attack_speed_bonus -= total_as * rt.atlas_as_slow.clamp(0.0, 0.9);
+            }
+        }
         let cdr = (e.item_stats.cooldown + kit_bonus.cooldown_accel).max(0.0);
         let crit_chance = (e.item_stats.crit_chance + kit_bonus.crit_chance).max(0.0);
         let crit_damage_bonus = e.item_stats.crit_damage + kit_bonus.crit_damage;
@@ -557,6 +582,109 @@ impl Room<'_> {
         Some((current_alt_hp, max_alt_hp))
     }
 
+    /// Owner hero actor ID if `actor_id` is an independent summoned pet entity.
+    pub fn actor_owner(&self, actor_id: u32) -> Option<u32> {
+        let index = self.index(actor_id)?;
+        self.entities[index].owner
+    }
+
+    /// Authoritative equipped item wire slots for `0x03F3 HeroSpawn` embedded inventory
+    /// population (mid-match keyframe / reconnect with active cooldowns and charges).
+    pub fn hero_item_wire_slots(&self, index: usize) -> Vec<HeroWireItemSlot> {
+        let Some(e) = self.entities.get(index) else {
+            return Vec::new();
+        };
+        if e.kind != Kind::Hero {
+            return Vec::new();
+        }
+        let tick = self.state.tick;
+        let rt = self.entities.item_runtime(index);
+        let active_rules = &self.state.shop.effect_rules.active;
+        let rem_secs =
+            |ready_tick: u64| -> f32 { ready_tick.saturating_sub(tick) as f32 / TICK_HZ as f32 };
+        let slot_state = |template: u32| -> (f32, u8) {
+            if template == crate::AralStarter::HealingFlask.grant().template {
+                return (rem_secs(e.item_stats.flask_ready), 0);
+            }
+            if template == crate::AralStarter::VisionTotem.grant().template {
+                let (avail, rem) = self.cam_charge_snapshot(index);
+                return (rem as f32 / TICK_HZ as f32, avail);
+            }
+            let Some(kind) = BasicItem::from_template(template) else {
+                return (0.0, 0);
+            };
+            match kind {
+                BasicItem::SprintBoots
+                | BasicItem::TravelBoots
+                | BasicItem::JourneyBoots
+                | BasicItem::HalcyonChargers => (rem_secs(e.item_stats.sprint_ready), 0),
+                BasicItem::WarTreads => (rem_secs(rt.map_or(0, |r| r.war_treads_ready)), 0),
+                BasicItem::TeleportBoots => (rem_secs(rt.map_or(0, |r| r.teleport_ready)), 0),
+                BasicItem::ReflexBlock | BasicItem::Aegis => {
+                    (rem_secs(e.item_stats.reflex_ready.unwrap_or(0)), 0)
+                }
+                BasicItem::Crucible => (rem_secs(rt.map_or(0, |r| r.crucible_ready)), 0),
+                BasicItem::FountainOfRenewal => (rem_secs(rt.map_or(0, |r| r.fountain_ready)), 0),
+                BasicItem::AtlasPauldron => (rem_secs(rt.map_or(0, |r| r.atlas_ready)), 0),
+                BasicItem::Shiversteel => (rem_secs(rt.map_or(0, |r| r.shiversteel_ready)), 0),
+                BasicItem::ProtectorContract => (rem_secs(rt.map_or(0, |r| r.protector_ready)), 0),
+                BasicItem::DragonbloodContract => {
+                    (rem_secs(rt.map_or(0, |r| r.dragonblood_ready)), 0)
+                }
+                BasicItem::NullwaveGauntlet => (rem_secs(rt.map_or(0, |r| r.nullwave_ready)), 0),
+                BasicItem::HalcyonPotion => (rem_secs(rt.map_or(0, |r| r.halcyon_potion_ready)), 1),
+                BasicItem::Flare | BasicItem::ScoutTrap => (0.0, 1),
+                BasicItem::Flaregun | BasicItem::Contraption | BasicItem::FlareLoader => {
+                    let max_c = match kind {
+                        BasicItem::Contraption => active_rules.contraption_charges,
+                        BasicItem::FlareLoader => active_rules.flare_loader_charges,
+                        _ => active_rules.flaregun_charges,
+                    };
+                    let spent = rt.map_or(0, |r| r.flare_spent);
+                    let avail = max_c.saturating_sub(spent);
+                    let cd =
+                        rem_secs(rt.map_or(0, |r| r.flare_cast_ready.max(r.flare_recharge_at)));
+                    (cd, avail)
+                }
+                BasicItem::ScoutPak | BasicItem::ScoutTuff | BasicItem::SuperScout2000 => {
+                    let (avail, rem) = self.cam_charge_snapshot(index);
+                    (rem as f32 / TICK_HZ as f32, avail)
+                }
+                _ => (0.0, 0),
+            }
+        };
+
+        if let Some(aral) = &e.aral_inventory {
+            aral.slots()
+                .iter()
+                .flatten()
+                .map(|item| {
+                    let (cooldown_remaining, charges) = slot_state(item.template);
+                    HeroWireItemSlot {
+                        item_id: item.template,
+                        handle: item.instance,
+                        cooldown_remaining,
+                        charges,
+                    }
+                })
+                .collect()
+        } else {
+            e.inventory
+                .iter()
+                .map(|held| {
+                    let item_id = held.kind.template();
+                    let (cooldown_remaining, charges) = slot_state(item_id);
+                    HeroWireItemSlot {
+                        item_id,
+                        handle: held.instance,
+                        cooldown_remaining,
+                        charges,
+                    }
+                })
+                .collect()
+        }
+    }
+
     /// Whether the turret/crystal at `index` currently has official Backdoor Protection
     /// (`Buff_Turret_BackdoorBarrier`) active because no living enemy minions are within
     /// its protection radius.
@@ -574,6 +702,7 @@ impl Room<'_> {
         let radius = t.stats.range.max(8.5);
         !self.entities.iter().enumerate().any(|(j, other)| {
             other.kind == Kind::Minion
+                && other.owner.is_none()
                 && other.team != t.team
                 && self.entities.hp(j) > 0.0
                 && self.entities.position(j).dist(pos) <= radius
@@ -1822,6 +1951,7 @@ impl Room<'_> {
                 kind,
                 type_id: s.id,
                 bot,
+                owner: None,
                 inventory: Vec::new(),
                 aral_inventory: None,
                 item_stats: ItemStats::default(),
@@ -2850,7 +2980,7 @@ impl Room<'_> {
                         self.state.aral_left_spawn[seat] = false;
                     }
                     self.reset_secondary_resource_on_respawn(i, events);
-                    crate::items::actives::clear_ephemeral_on_death(&mut self.entities, i);
+                    crate::items::actives::clear_ephemeral_on_death(&mut self.entities, i, events);
                     self.entities.sync_shield_state(i, self.state.tick);
                     self.entities.sync_visibility_flags(i, self.state.tick);
                     let in_brush = self.in_brush(home);
@@ -3175,6 +3305,10 @@ impl Room<'_> {
                 continue;
             }
             let e = &self.entities[i];
+            if e.owner.is_some() {
+                // Independent summoned pets are driven by KitEffectKind::SummonPet.
+                continue;
+            }
             let e_vitals = self.entities.vitals(i);
             let automated = taunted.is_none()
                 && e.kind != Kind::Neutral
@@ -7306,5 +7440,308 @@ mod tests {
         let g_before = solo.entities.gold(0);
         solo.hurt(1, 0, 1, 50_000.0, DamageSchool::True, &mut ev);
         assert_eq!(solo.entities.gold(0) - g_before, 175);
+    }
+
+    #[test]
+    fn sprint6_independent_summoned_pet_actors_spawn_attack_take_damage_and_die() {
+        let data = halcyon_data::GameData::builtin();
+        let mut w = World::from_data(601, 6, data).unwrap();
+        w.use_six_human_roster().unwrap();
+        w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        w.select_hero(0, "Petal", data).unwrap();
+        w.select_hero(1, "Ringo", data).unwrap();
+        w.select_hero(2, "Fortress", data).unwrap();
+        w.use_blitz().unwrap();
+        w.install_map_data(data).unwrap();
+        w.enable_builtin_hero_kits();
+        for i in 0..6 {
+            w.entities[i].bot = false;
+        }
+        w.tick = 16 * TICK_HZ;
+        w.entities.set_position(0, Position { x: 0.0, y: 0.0 });
+        w.entities.set_position(1, Position { x: 3.0, y: 0.0 });
+        w.entities.set_position(2, Position { x: -2.0, y: 0.0 });
+        w.command(1, Command::Learn(AbilitySlot::A)).unwrap();
+        w.command(1, Command::Learn(AbilitySlot::C)).unwrap();
+        w.command(
+            1,
+            Command::Cast {
+                slot: AbilitySlot::A,
+                target: CastTarget::Point(Position { x: 1.0, y: 0.0 }),
+            },
+        )
+        .unwrap();
+        let mut spawned_munions = Vec::new();
+        for _ in 0..10 {
+            for ev in w.step() {
+                if let Event::Lifecycle(LifecycleEvent::Spawn { id }) = ev
+                    && w.actor_owner(id) == Some(1)
+                {
+                    spawned_munions.push(id);
+                }
+            }
+        }
+        assert!(
+            !spawned_munions.is_empty(),
+            "Petal A must spawn real Munion ECS actor"
+        );
+        let munion_id = spawned_munions[0];
+        let m_idx = w.index(munion_id).unwrap();
+        assert_eq!(w.entities[m_idx].type_id, 247);
+        assert_eq!(w.entities[m_idx].owner, Some(1));
+        assert!(w.entities.hp(m_idx) >= 150.0);
+
+        // Munion bites enemy Ringo using its own actor_id as damage source (zero orphan Petal damage).
+        let mut munion_hit = false;
+        for _ in 0..25 {
+            for ev in w.step() {
+                if let Event::Combat(CombatEvent::Damage {
+                    source, target: 2, ..
+                }) = ev
+                    && source == munion_id
+                {
+                    munion_hit = true;
+                }
+            }
+        }
+        assert!(
+            munion_hit,
+            "Munion ECS actor must deal damage under its own actor_id"
+        );
+
+        // Enemy hero can target and kill the Munion ECS actor cleanly.
+        let m_idx = w.index(munion_id).unwrap();
+        let mut death_ev = Vec::new();
+        w.hurt(2, 1, m_idx, 50_000.0, DamageSchool::True, &mut death_ev);
+        assert!(
+            death_ev.contains(&Event::Lifecycle(LifecycleEvent::Death {
+                id: munion_id,
+                killer: 2
+            })),
+            "killing Munion actor must emit LifecycleEvent::Death"
+        );
+
+        // Fortress C spawns independent FortressMinion (284) wolves owned by Fortress.
+        w.command(3, Command::Learn(AbilitySlot::C)).unwrap();
+        w.command(
+            3,
+            Command::Cast {
+                slot: AbilitySlot::C,
+                target: CastTarget::SelfCast,
+            },
+        )
+        .unwrap();
+        let mut wolves = Vec::new();
+        for _ in 0..15 {
+            for ev in w.step() {
+                if let Event::Lifecycle(LifecycleEvent::Spawn { id }) = ev
+                    && w.actor_owner(id) == Some(3)
+                {
+                    wolves.push(id);
+                }
+            }
+        }
+        assert!(
+            !wolves.is_empty(),
+            "Fortress C must spawn real FortressMinion (284) actors"
+        );
+        let w_idx = w.index(wolves[0]).unwrap();
+        assert_eq!(w.entities[w_idx].type_id, 284);
+        assert_eq!(w.entities[w_idx].armor(), 150.0);
+    }
+
+    #[test]
+    fn sprint6_dynamic_stat_delta_and_hero_item_wire_slots() {
+        let data = halcyon_data::GameData::builtin();
+        let mut w = World::from_data(602, 6, data).unwrap();
+        w.use_six_human_roster().unwrap();
+        w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        w.select_hero(0, "Catherine", data).unwrap();
+        w.select_hero(1, "Ringo", data).unwrap();
+        w.use_blitz().unwrap();
+        let store = halcyon_data::items::StoreSettings::BlitzStandard;
+        w.use_catalog_store(store);
+        w.use_item_store(data.store_for_settings(store.key()).unwrap());
+        w.install_map_data(data).unwrap();
+        w.enable_builtin_hero_kits();
+        for i in 0..6 {
+            w.entities[i].bot = false;
+        }
+        w.entities.set_gold(0, 20_000);
+        let inf = w.purchase(1, BasicItem::WeaponInfusion).unwrap().granted;
+        let boots = w.purchase(1, BasicItem::SprintBoots).unwrap().granted;
+        let slots_before = w.hero_item_wire_slots(0);
+        assert_eq!(slots_before.len(), 2);
+        assert!(
+            slots_before
+                .iter()
+                .any(|s| s.item_id == BasicItem::SprintBoots.template()
+                    && s.handle == boots.instance
+                    && s.cooldown_remaining == 0.0)
+        );
+
+        // Activating Sprint Boots exposes remaining cooldown in hero_item_wire_slots.
+        w.tick = 16 * TICK_HZ;
+        w.activate_sprint_boots(1, boots.instance).unwrap();
+        let slots_after = w.hero_item_wire_slots(0);
+        let sprint_slot = slots_after
+            .iter()
+            .find(|s| s.handle == boots.instance)
+            .unwrap();
+        assert!(sprint_slot.cooldown_remaining > 10.0);
+
+        // Consuming Weapon Infusion emits DynamicStatDelta for WP, AS, Armor, Shield.
+        w.consume_infusion(0, inf.instance).unwrap();
+        let inf_deltas: Vec<_> = w
+            .pending_item_events
+            .iter()
+            .filter_map(|ev| match ev {
+                Event::Combat(CombatEvent::DynamicStatDelta {
+                    actor: 1,
+                    stat,
+                    delta,
+                    ..
+                }) => Some((*stat, *delta)),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            inf_deltas
+                .iter()
+                .any(|(s, d)| *s == crate::NativeItemStat::WeaponPower && *d > 0.0),
+            "{inf_deltas:?}"
+        );
+        assert!(
+            inf_deltas
+                .iter()
+                .any(|(s, d)| *s == crate::NativeItemStat::AttackSpeed && *d > 0.0),
+            "{inf_deltas:?}"
+        );
+
+        // Catherine A emits passive +2.0 Armor and +2.0 Shield DynamicStatDelta.
+        w.command(1, Command::Learn(AbilitySlot::A)).unwrap();
+        w.command(
+            1,
+            Command::Cast {
+                slot: AbilitySlot::A,
+                target: CastTarget::SelfCast,
+            },
+        )
+        .unwrap();
+        let mut cath_armor = false;
+        let mut cath_shield = false;
+        for _ in 0..10 {
+            for ev in w.step() {
+                if let Event::Combat(CombatEvent::DynamicStatDelta {
+                    actor: 1,
+                    stat,
+                    delta,
+                    ..
+                }) = ev
+                {
+                    if stat == crate::NativeItemStat::Armor && (delta - 2.0).abs() < 1e-4 {
+                        cath_armor = true;
+                    }
+                    if stat == crate::NativeItemStat::Shield && (delta - 2.0).abs() < 1e-4 {
+                        cath_shield = true;
+                    }
+                }
+            }
+        }
+        assert!(
+            cath_armor && cath_shield,
+            "Catherine passive must emit +2 Armor & +2 Shield DynamicStatDelta"
+        );
+    }
+
+    #[test]
+    fn sprint6_fold_fourth_wave_captain_5v5_turret_growth_and_bot_infusion() {
+        let data = halcyon_data::GameData::builtin();
+
+        // 1. 3v3 Halcyon Fold 4th wave spawns HF_Minion_Captain (950 HP / 80g).
+        let mut fold = World::from_data(603, 6, data).unwrap();
+        fold.use_six_human_roster().unwrap();
+        fold.use_halcyon_fold().unwrap();
+        fold.install_map_data(data).unwrap();
+        // Wave 4 (wave_index = 3): siege/captain spawns at offset 2s within the wave.
+        fold.tick = crate::maps::fold_3v3::MINION_WAVE_START
+            + 3 * crate::maps::fold_3v3::MINION_WAVE_INTERVAL
+            + 2 * TICK_HZ;
+        let mut ev = Vec::new();
+        fold.advance_halcyon_fold(&mut ev);
+        let captain = fold
+            .entities
+            .iter()
+            .rev()
+            .find(|e| e.kind == Kind::Minion && e.type_id == EntityTemplate::LeadMinion.as_raw())
+            .expect("4th wave captain must spawn");
+        assert!(
+            (captain.stats.hp - 950.0).abs() < 0.1,
+            "{}",
+            captain.stats.hp
+        );
+        assert_eq!(captain.stats.physiology.unwrap().gold_bounty as u32, 80);
+
+        // 2. 5v5 Turret power grows +10 WP at t=64s and emits DynamicStatDelta.
+        let mut solo = World::from_data(604, 10, data).unwrap();
+        solo.use_solo_mid_lane().unwrap();
+        solo.install_map_data(data).unwrap();
+        let tower_idx = solo
+            .entities
+            .iter()
+            .position(|e| e.kind == Kind::Tower)
+            .unwrap();
+        let wp_before = solo.entities[tower_idx].weapon_power();
+        solo.tick = 64 * TICK_HZ;
+        ev.clear();
+        solo.advance_5v5(&mut ev);
+        assert!((solo.entities[tower_idx].weapon_power() - (wp_before + 10.0)).abs() < 1e-4);
+        assert!(ev.iter().any(|e| matches!(
+            e,
+            Event::Combat(CombatEvent::DynamicStatDelta {
+                stat: crate::NativeItemStat::WeaponPower,
+                delta,
+                ..
+            }) if (*delta - 10.0).abs() < 1e-4
+        )));
+
+        // 3. Mid/late-game Bot AI purchases & consumes an Infusion when gold is abundant.
+        let mut bw = World::from_data(605, 6, data).unwrap();
+        bw.use_six_human_roster().unwrap();
+        bw.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        bw.select_hero(0, "Ringo", data).unwrap();
+        bw.use_blitz().unwrap();
+        let store = halcyon_data::items::StoreSettings::BlitzStandard;
+        bw.use_catalog_store(store);
+        bw.use_item_store(data.store_for_settings(store.key()).unwrap());
+        bw.install_map_data(data).unwrap();
+        bw.entities[0].bot = true;
+        bw.entities.set_gold(0, 20_000);
+        bw.tick = 70 * TICK_HZ;
+        for _ in 0..4 {
+            if let Some(item) = bw.bot_shop_purchase(0) {
+                let _ = bw.buy(0, item);
+            }
+        }
+        // After buying core items, with spare slot & gold, bot buys WeaponInfusion and consumes it.
+        while bw.entities[0].inventory.len() < 5 {
+            let Some(item) = bw.bot_shop_purchase(0) else {
+                break;
+            };
+            let _ = bw.buy(0, item);
+        }
+        if !bw.entities[0]
+            .inventory
+            .iter()
+            .any(|h| h.kind == BasicItem::WeaponInfusion)
+            && bw.entities[0].inventory.len() < 6
+        {
+            let _ = bw.buy(0, BasicItem::WeaponInfusion);
+        }
+        let (_, active_cmd) = bw.modern_hero_policy_order(0);
+        assert!(
+            matches!(active_cmd, Some(Command::ConsumeInfusion { .. })),
+            "expected Bot AI to consume held infusion, got {active_cmd:?}"
+        );
     }
 }

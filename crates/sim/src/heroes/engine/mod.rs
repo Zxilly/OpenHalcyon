@@ -2341,6 +2341,8 @@ pub(crate) enum KitEffectKind {
     SummonPet {
         ability_slot: u8,
         pet_kind: u8,
+        #[serde(default)]
+        actor_id: u32,
         hp: f32,
         hit_ticks_remaining: u8,
         damage: f32,

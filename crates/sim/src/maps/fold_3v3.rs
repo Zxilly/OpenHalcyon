@@ -731,13 +731,25 @@ impl Room<'_> {
         let Some(&slot) = [2, 2, 1, 0].get((offset / TICK_HZ) as usize) else {
             return;
         };
+        let wave_index = elapsed / MINION_WAVE_INTERVAL;
+        let captain_wave = wave_index % 4 == 3;
         let Some(fold) = self.state.halcyon_fold.as_ref() else {
             return;
         };
         let units = fold.units;
         let empowers = [fold.minion_empowerment(0), fold.minion_empowerment(1)];
         for team in 0..2 {
-            let mut stats = units.rows[slot];
+            let mut stats = if slot == 1 && captain_wave {
+                // Official 3v3 4th-wave HF_Minion_Captain (950+169/L HP, 15+5/L WP, rng 6.0, ms 4.5, 80g/11xp).
+                with_growth(
+                    Stats::new(EntityTemplate::LeadMinion, 950.0, 15.0, 0.0, 6.0, 4.5),
+                    169.0,
+                    5.0,
+                    physiology(1.0, 10.0, 80.0, 11.0),
+                )
+            } else {
+                units.rows[slot]
+            };
             let (hp_mult, dmg_mult) = empowers[usize::from(team)];
             stats.hp *= hp_mult;
             stats.growth.hp *= hp_mult;

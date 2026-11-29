@@ -146,6 +146,17 @@ pub(crate) struct Charges {
     trap_ready: u64,
 }
 impl Charges {
+    pub(crate) fn snapshot(mut self, max: u8, tick: u64, period: u64) -> (u8, u64) {
+        self.recharge_with_period(tick, period);
+        let available = max.saturating_sub(self.spent);
+        let remaining_ticks = if self.spent > 0 {
+            self.next.saturating_sub(tick)
+        } else {
+            0
+        };
+        (available, remaining_ticks)
+    }
+
     fn recharge_with_period(&mut self, tick: u64, period: u64) {
         let step = period.max(TICK_HZ);
         while self.spent > 0 && self.next <= tick {
@@ -155,6 +166,41 @@ impl Charges {
     }
 }
 impl Room<'_> {
+    pub(crate) fn cam_charge_snapshot(&self, index: usize) -> (u8, u64) {
+        let Some(hero) = self.entities.get(index) else {
+            return (0, 0);
+        };
+        let active_rules = &self.state.shop.effect_rules.active;
+        let bonus_charges = if hero.has_item(BasicItem::SuperScout2000) {
+            active_rules.super_scout_bonus_charges
+        } else if hero.has_item(BasicItem::ScoutPak) {
+            active_rules.scout_pak_bonus_charges
+        } else {
+            0
+        };
+        let cd_reduction = if hero.has_item(BasicItem::SuperScout2000) {
+            active_rules.super_scout_cd_reduction
+        } else if hero.has_item(BasicItem::ScoutPak) {
+            active_rules.scout_pak_cd_reduction
+        } else {
+            0
+        };
+        let max_charges = self.state.shop.vision.charges.saturating_add(bonus_charges);
+        let period = (180 * TICK_HZ).saturating_sub(cd_reduction).max(TICK_HZ);
+        let charges = self
+            .state
+            .vision_charges
+            .get(index)
+            .copied()
+            .or_else(|| {
+                self.entities
+                    .item_runtime(index)
+                    .map(|rt| rt.scout_cam_charges)
+            })
+            .unwrap_or_default();
+        charges.snapshot(max_charges, self.state.tick, period)
+    }
+
     pub fn visible_enemy_cams(&self, actor: u32) -> Vec<u32> {
         let Some(i) = self.index(actor) else {
             return Vec::new();

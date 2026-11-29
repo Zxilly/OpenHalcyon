@@ -1702,10 +1702,38 @@ impl Room<'_> {
 
     pub(crate) fn advance_5v5(&mut self, events: &mut Vec<Event>) {
         self.advance_recalls(events);
+        let tick = self.tick;
+
+        // 0. Official 5v5 Buff_Turret_GainPowerOverTime_5v5 (#253 c65272bb):
+        // every 60s starting at t=64s (capped at 15 stacks = +150 WP), living 5v5 turrets gain +10 WP.
+        const TURRET_POWER_START_TICKS: u64 = 64 * TICK_HZ;
+        const TURRET_POWER_INTERVAL_TICKS: u64 = 60 * TICK_HZ;
+        const TURRET_POWER_MAX_STACKS: u64 = 15;
+        if matches!(self.layout, crate::ecs::rules::Layout::SoloMid { .. })
+            && let Some(elapsed) = tick.checked_sub(TURRET_POWER_START_TICKS)
+            && elapsed.is_multiple_of(TURRET_POWER_INTERVAL_TICKS)
+            && elapsed / TURRET_POWER_INTERVAL_TICKS < TURRET_POWER_MAX_STACKS
+        {
+            for idx in 0..self.entities.len() {
+                if self.entities[idx].kind == Kind::Tower && self.entities.hp(idx) > 0.0 {
+                    let tower_id = self.entities[idx].id;
+                    self.entities[idx].stats.weapon += 10.0;
+                    events.push(
+                        crate::CombatEvent::DynamicStatDelta {
+                            actor: tower_id,
+                            source: tower_id,
+                            stat: crate::NativeItemStat::WeaponPower,
+                            delta: 10.0,
+                        }
+                        .into(),
+                    );
+                }
+            }
+        }
+
         let Some(mut map) = self.map_5v5.take() else {
             return;
         };
-        let tick = self.tick;
 
         // 1. Spawn / respawn the 12 ordinary jungle camps.
         let camp_level = camp_level_at(tick, 120, 7);

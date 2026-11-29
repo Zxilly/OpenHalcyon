@@ -365,6 +365,25 @@ fn catherine_on_ability_cast(
         let stacks = st.counters[0] as f32;
         ctx.add_buff(ctx.caster, BuffStatKind::Armor, stacks * 2.0, 3600.0);
         ctx.add_buff(ctx.caster, BuffStatKind::Shield, stacks * 2.0, 3600.0);
+        let caster_id = ctx.caster_id();
+        ctx.events.push(
+            crate::CombatEvent::DynamicStatDelta {
+                actor: caster_id,
+                source: caster_id,
+                stat: crate::NativeItemStat::Armor,
+                delta: 2.0,
+            }
+            .into(),
+        );
+        ctx.events.push(
+            crate::CombatEvent::DynamicStatDelta {
+                actor: caster_id,
+                source: caster_id,
+                stat: crate::NativeItemStat::Shield,
+                delta: 2.0,
+            }
+            .into(),
+        );
         if ctx.talent_special() == TalentSpecial::CatherineAdvancingGuardPower {
             let dur = ctx.talent_mod("DURATION").unwrap_or(30.0);
             let wp = ctx.talent_mod("WEAPON_POWER_PER_STACK").unwrap_or(0.01);

@@ -1059,6 +1059,129 @@ impl Room<'_> {
         out
     }
 
+    /// Picks a consumable infusion or vision-device deployment command when a bot holds one
+    /// and no higher-priority combat active item is triggered this tick.
+    fn bot_utility_consumable_or_vision_order(
+        &self,
+        caster: usize,
+        threat: &ThreatAssessment,
+        mode: MacroMode,
+    ) -> Option<Command> {
+        let e = &self.entities[caster];
+        if e.kind != Kind::Hero || self.entities.hp(caster) <= 0.0 {
+            return None;
+        }
+        if crate::items::actives::is_item_silenced(self.entities.item_runtime(caster), self.tick) {
+            return None;
+        }
+        // 1. Consume held Weapon/Crystal Infusion immediately when no infusion is active.
+        if e.item_stats.infusion.is_none()
+            && let Some(inf) = e.inventory.iter().find(|h| {
+                matches!(
+                    h.kind,
+                    BasicItem::WeaponInfusion | BasicItem::CrystalInfusion
+                )
+            })
+        {
+            return Some(Command::ConsumeInfusion {
+                instance: inf.instance,
+            });
+        }
+        if mode == MacroMode::Retreat {
+            return None;
+        }
+        let e_pos = self.entities.position(caster);
+        let in_brush = self.in_brush(e_pos);
+        let contested = mode == MacroMode::ObjectiveContest || threat.nearby_enemy_heroes > 0;
+
+        // 2. Deploy Scout Cam at brush or contested objective when no allied cam is already nearby.
+        if (in_brush || contested) && self.cam_charge_snapshot(caster).0 > 0 {
+            let has_allied_cam = self.vision_devices().any(|v| {
+                v.team == e.team
+                    && v.kind == crate::VisionDeviceKind::ScoutCam
+                    && v.point.dist(e_pos) <= 14.0
+            });
+            if !has_allied_cam {
+                let cam_instance = e
+                    .aral_inventory
+                    .as_ref()
+                    .and_then(|inv| {
+                        inv.slots()
+                            .iter()
+                            .flatten()
+                            .find(|item| {
+                                item.template == crate::AralStarter::VisionTotem.grant().template
+                            })
+                            .map(|item| item.instance)
+                    })
+                    .or_else(|| {
+                        e.inventory
+                            .iter()
+                            .find(|h| {
+                                matches!(
+                                    h.kind,
+                                    BasicItem::ScoutPak
+                                        | BasicItem::ScoutTuff
+                                        | BasicItem::SuperScout2000
+                                )
+                            })
+                            .map(|h| h.instance)
+                    });
+                if let Some(instance) = cam_instance {
+                    return Some(Command::DeployVisionTotem {
+                        instance,
+                        point: e_pos,
+                    });
+                }
+            }
+        }
+
+        // 3. Deploy Scout Trap in brush when no allied trap is nearby.
+        if in_brush && let Some(trap) = e.inventory.iter().find(|h| h.kind == BasicItem::ScoutTrap)
+        {
+            let has_allied_trap = self.vision_devices().any(|v| {
+                v.team == e.team
+                    && v.kind == crate::VisionDeviceKind::ScoutTrap
+                    && v.point.dist(e_pos) <= 10.0
+            });
+            if !has_allied_trap {
+                return Some(Command::DeployScoutTrap {
+                    instance: trap.instance,
+                });
+            }
+        }
+
+        // 4. Fire Flare / Contraption / Flaregun during teamfight or objective contest.
+        if matches!(mode, MacroMode::Teamfight | MacroMode::ObjectiveContest) {
+            let has_allied_flare = self.vision_devices().any(|v| {
+                v.team == e.team
+                    && v.kind == crate::VisionDeviceKind::Flare
+                    && v.point.dist(e_pos) <= 16.0
+            });
+            if !has_allied_flare
+                && let Some(flare) = e.inventory.iter().find(|h| {
+                    matches!(
+                        h.kind,
+                        BasicItem::Flare
+                            | BasicItem::Flaregun
+                            | BasicItem::Contraption
+                            | BasicItem::FlareLoader
+                    )
+                })
+            {
+                let rt = self.entities.item_runtime(caster);
+                let ready = rt.is_none_or(|r| self.tick >= r.flare_cast_ready);
+                if ready {
+                    return Some(Command::ActivateItem {
+                        instance: flare.instance,
+                        target: crate::items::actives::ItemTarget::Point(e_pos),
+                    });
+                }
+            }
+        }
+        None
+    }
+
     /// Picks the highest-scoring currently executable active item command calibrated by bot difficulty.
     pub(crate) fn best_executable_active_item(
         &self,
@@ -1069,9 +1192,29 @@ impl Room<'_> {
     ) -> Option<Command> {
         use halcyon_data::BotDifficultyExt;
 
+        let e = &self.entities[caster];
+        if e.kind == Kind::Hero
+            && self.entities.hp(caster) > 0.0
+            && e.item_stats.infusion.is_none()
+            && !crate::items::actives::is_item_silenced(
+                self.entities.item_runtime(caster),
+                self.tick,
+            )
+            && let Some(inf) = e.inventory.iter().find(|h| {
+                matches!(
+                    h.kind,
+                    BasicItem::WeaponInfusion | BasicItem::CrystalInfusion
+                )
+            })
+        {
+            return Some(Command::ConsumeInfusion {
+                instance: inf.instance,
+            });
+        }
+
         let profile = self.effective_bot_difficulty(caster).behavior_profile();
         let intents = self.evaluate_active_item_intents(caster, threat, mode, move_goal_dist);
-        let best = intents
+        let Some(best) = intents
             .into_iter()
             .flatten()
             .filter(|intent| intent.executable_now && intent.score >= profile.active_item_min_score)
@@ -1079,7 +1222,10 @@ impl Room<'_> {
                 a.score
                     .total_cmp(&b.score)
                     .then_with(|| b.instance.cmp(&a.instance))
-            })?;
+            })
+        else {
+            return self.bot_utility_consumable_or_vision_order(caster, threat, mode);
+        };
         if profile.active_item_usage_pct < 100 {
             let hero_id = u64::from(self.entities[caster].id);
             let roll_key = self

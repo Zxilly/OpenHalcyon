@@ -343,6 +343,15 @@ pub enum CombatEvent {
         origin: Position,
         direction: [f32; 2],
     },
+    /// Real-time dynamic combat stat delta (stacking passives such as Breaking Point,
+    /// Dragon's Eye, Bonesaw armor shred, Atlas Pauldron AS slow, Infusions, or hero
+    /// passive armor stacks) for live `0x041C` replication.
+    DynamicStatDelta {
+        actor: u32,
+        source: u32,
+        stat: crate::NativeItemStat,
+        delta: f32,
+    },
 }
 
 impl From<CombatEvent> for Event {
