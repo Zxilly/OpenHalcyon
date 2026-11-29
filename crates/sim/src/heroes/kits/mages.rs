@@ -1736,16 +1736,16 @@ fn varya_a_cast(
     ) + ctx.talent_mod("BONUS_RANGE").unwrap_or(0.0);
     let (origin, _, end) = ctx.aim_ray(target, range);
     let impact_dmg = ctx.dmg_cp(
-        "Ability__Varya__AImpact",
+        "Ability__Varya__A",
         rank,
         0,
         [70.0, 110.0, 150.0, 190.0, 230.0],
         1.4,
     ) * ctx.talent_dmg_mult(slot);
     let chain_dmg = ctx.dmg_cp(
-        "Ability__Varya__AChain",
+        "Ability__Varya__A",
         rank,
-        0,
+        1,
         [60.0, 95.0, 130.0, 165.0, 200.0],
         1.3,
     ) * ctx.talent_dmg_mult(slot);
@@ -2024,13 +2024,13 @@ fn warhawk_c_cast(
     let v = ctx.vars("Ability__Warhawk__C", rank);
     let center = ctx.resolve_target_pos(target, v.var3("RANGE", [18.0; 3]));
     let impact = ctx.dmg3(
-        "Warhawk_C_Impact_Damage",
+        "Ability__Warhawk__C",
         rank,
         0,
         [150.0, 200.0, 250.0],
         (0.7, 2.0, 0.0),
     ) * ctx.talent_mod("IMPACT_DAMAGE_MODIFIER").unwrap_or(1.0);
-    let burn = ctx.dmg3_cp("Warhawk_C_Burn_Damage", rank, 1, [180.0, 240.0, 300.0], 1.0)
+    let burn = ctx.dmg3_cp("Ability__Warhawk__C", rank, 1, [180.0, 240.0, 300.0], 1.0)
         * ctx.talent_mod("BURN_DAMAGE_MODIFIER").unwrap_or(1.0);
     let dur = v.var3("DURATION", [8.0; 3]);
     let slow = v.var3("SLOW_STRENGTH", [0.25, 0.35, 0.45]);

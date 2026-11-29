@@ -686,6 +686,8 @@ fn phys(attack_speed: f32, gold_bounty: f32, xp_bounty: f32) -> Option<Physiolog
         energy_regen_growth: 0.0,
         attack_speed,
         attack_speed_growth: 0.0,
+        as_scale_weight: 1.0,
+        attack_delay: 0.3,
         collision_radius: 0.6,
         sight: 10.0,
         gold_bounty,
@@ -710,13 +712,13 @@ impl Default for BlitzUnits {
                     Stats::new(EntityTemplate::RangedMinion, 350.0, 10.0, 0.0, 4.5, 3.2),
                     56.0,
                     4.0,
-                    phys(1.0, 25.0, 6.0),
+                    phys(1.0, 35.0, 6.0),
                 ),
                 with_phys(
                     Stats::new(EntityTemplate::LeadMinion, 522.0, 32.0, 0.0, 2.9, 3.2),
                     272.0,
                     15.0,
-                    phys(1.0, 60.0, 12.0),
+                    phys(1.0, 80.0, 12.0),
                 ),
                 with_phys(
                     Stats::new(EntityTemplate::TankMinion, 400.0, 13.0, 0.0, 1.2, 3.2),
@@ -1094,8 +1096,11 @@ impl BlitzState {
     }
 }
 
-pub(crate) fn respawn_ticks(tick: u64) -> u64 {
-    10 * TICK_HZ + (tick / (60 * TICK_HZ)).min(5) * TICK_HZ
+pub(crate) fn respawn_ticks(variant: BlitzVariant) -> u64 {
+    match variant {
+        BlitzVariant::Standard => 12 * TICK_HZ,
+        BlitzVariant::Revamp => 4 * TICK_HZ,
+    }
 }
 
 impl Room<'_> {
@@ -2849,9 +2854,9 @@ mod tests {
         assert_eq!(w.blitz_state().unwrap().team_points, [3, 0]);
         assert!(w.winner.is_none());
 
-        // Fast respawn timer check (much shorter than 3v3/5v5 late timer).
+        // Official Standard Blitz constant 12.0s respawn timer.
         let respawn = w.respawn_seconds(w.entities[1].id).unwrap();
-        assert!((respawn - 10.0).abs() <= 0.1);
+        assert!((respawn - 12.0).abs() <= 0.1);
 
         // Destroy 2 enemy turrets (+6 -> 9 pts) and two sentries (+6 -> 15 pts).
         // The tower shields drop in lane order, from outer to inner.

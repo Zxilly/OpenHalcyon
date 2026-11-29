@@ -60,17 +60,26 @@ impl crate::Room<'_> {
 
 // Alpha's native perk parameters are separate from her A/B/C ability tables.
 fn cooldown(actors: &Actors<'_>, index: usize) -> f32 {
-    match actors.ability_ranks(index)[AbilitySlot::C.idx()] {
+    let base = match actors.ability_ranks(index)[AbilitySlot::C.idx()] {
         0 | 1 => 85.,
         2 => 75.,
         _ => 65.,
-    }
+    };
+    crate::combat::apply_linear_cdr(base, actors[index].item_stats.cooldown)
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
 pub(crate) enum Phase {
     Rebooting { until: u64, instance: u32 },
     Recharging { until: u64 },
+}
+
+pub(crate) fn max_reboot_hp(actors: &Actors<'_>, index: usize) -> f32 {
+    let level = f32::from(actors.level(index).clamp(1, 12) - 1);
+    let max_energy = actors.max_energy(index);
+    let actor = &actors[index];
+    let base_energy = actor.stats.energy + level * actor.stats.growth.energy;
+    600. + 2000. * level / 11. + 0.65 * (max_energy - base_energy).max(0.)
 }
 
 pub(crate) fn on_lethal(

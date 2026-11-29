@@ -154,6 +154,12 @@ pub(crate) struct ActorCombatClock {
     pub(crate) baron_followup_target: Option<u32>,
     pub winding: Option<(u64, u32)>,
     pub visibility_grace: Option<u64>,
+    /// Consecutive hero shots landed by this turret (`0..=2` -> `1.00x / 1.625x / 2.250x`).
+    #[serde(skip)]
+    pub(crate) turret_hero_ramp_stacks: u8,
+    /// Tick of the most recent hero shot fired by this turret (resets after 5s out of combat).
+    #[serde(skip)]
+    pub(crate) turret_last_hero_shot_tick: u64,
 }
 
 /// Dense simulation-internal cast, ability cooldowns, and status effects.

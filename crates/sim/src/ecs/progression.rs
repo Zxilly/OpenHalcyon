@@ -423,6 +423,11 @@ impl Room<'_> {
         {
             return;
         }
+        let n = if school != DamageSchool::True && self.turret_backdoor_active(i) {
+            n * 0.35
+        } else {
+            n
+        };
         let passive_rules = self.state.shop.effect_rules.passive;
         let mut ctx = crate::items::actives::DamageContext {
             src,
@@ -735,16 +740,65 @@ impl Room<'_> {
                     .physiology
                     .map_or((0, 0.), |p| (p.gold_bounty as u32, p.xp_bounty)),
                 Kind::Hero => {
-                    // Standard Blitz captures grant passive XP and lane bounties,
-                    // but no bonus XP to the killer or nearby heroes on a hero death.
-                    let xp = if self.uses_standard_blitz_basic_attack_phases() {
-                        0.
+                    if matches!(self.state.layout, Layout::Blitz { .. }) {
+                        // Official Blitz CFF0 & recordings (14/14 kills): 0g / 0 XP per hero kill.
+                        (0, 0.)
+                    } else if matches!(
+                        self.state.layout,
+                        Layout::Aral { .. } | Layout::HalcyonFold { .. } | Layout::SoloMid { .. }
+                    ) {
+                        // Official v7 CFF0 hero kill bounty: base 250 / max 1000 / FB +125 /
+                        // kill-streak +125 per kill / death-streak decay floor 75g.
+                        let (kill_streak, death_streak) = self
+                            .scores
+                            .get(t.id.saturating_sub(1) as usize)
+                            .map_or((0, 0), |s| {
+                                (
+                                    s.combat_counters.kill_streak,
+                                    s.combat_counters.death_streak,
+                                )
+                            });
+                        let base_gold = if kill_streak >= 2 {
+                            (250 + (kill_streak - 1).saturating_mul(125)).min(1000)
+                        } else if death_streak > 0 {
+                            250u32
+                                .saturating_sub(death_streak.saturating_mul(37) + death_streak / 2)
+                                .max(75)
+                        } else {
+                            250
+                        };
+                        let fb = if self.state.first_blood { 0 } else { 125 };
+                        (base_gold + fb, 90.)
                     } else {
-                        90.
-                    };
-                    (250 + if self.state.first_blood { 0 } else { 125 }, xp)
+                        (250 + if self.state.first_blood { 0 } else { 125 }, 90.)
+                    }
                 }
-                Kind::Tower => (300, 60.),
+                Kind::Tower => {
+                    if matches!(self.state.layout, Layout::Validation) {
+                        (300, 60.)
+                    } else {
+                        let gold = t
+                            .stats
+                            .physiology
+                            .map(|p| p.gold_bounty as u32)
+                            .filter(|&g| g > 0)
+                            .unwrap_or(match EntityTemplate::from_raw(t.type_id) {
+                                Some(
+                                    EntityTemplate::HfOuterTurret | EntityTemplate::HfVainTurret,
+                                ) => 100,
+                                Some(EntityTemplate::HfMiddleTurret) => 150,
+                                Some(EntityTemplate::HfBaseTurret) => 200,
+                                Some(
+                                    EntityTemplate::OuterTurret5v5
+                                    | EntityTemplate::Turret5v5
+                                    | EntityTemplate::ArmoryTurret5v5,
+                                ) => 50,
+                                _ => 300,
+                            });
+                        let xp = t.stats.physiology.map_or(60., |p| p.xp_bounty);
+                        (gold, xp)
+                    }
+                }
                 Kind::Crystal | Kind::Armory => (0, 0.),
                 Kind::Minion => {
                     let template = EntityTemplate::from_raw(t.type_id);
@@ -759,6 +813,14 @@ impl Room<'_> {
                         t.stats
                             .physiology
                             .map(|p| ((2. * p.gold_bounty) as u32, 2. * p.xp_bounty))
+                    } else if matches!(
+                        self.state.layout,
+                        Layout::HalcyonFold { .. } | Layout::Blitz { .. }
+                    ) {
+                        t.stats
+                            .physiology
+                            .filter(|p| p.gold_bounty > 0.0)
+                            .map(|p| (p.gold_bounty as u32, p.xp_bounty))
                     } else {
                         None
                     };
@@ -793,8 +855,12 @@ impl Room<'_> {
                     Layout::HalcyonFold { .. } => {
                         crate::maps::fold_3v3::respawn_ticks(self.state.tick)
                     }
-                    Layout::Blitz { .. } => crate::maps::blitz::respawn_ticks(self.state.tick),
-                    _ => RESPAWN + (self.state.tick / 60).min(900),
+                    Layout::Blitz { variant, .. } => crate::maps::blitz::respawn_ticks(variant),
+                    Layout::Aral { .. } => crate::maps::aral::respawn_ticks(self.state.tick),
+                    Layout::SoloMid { .. } => {
+                        crate::maps::sovereigns_5v5::hero_respawn_ticks(self.state.tick)
+                    }
+                    Layout::Validation => RESPAWN + (self.state.tick / 60).min(900),
                 };
             let team = self.entities[i].team;
             if kind != Kind::Armory {
@@ -905,7 +971,10 @@ impl Room<'_> {
             let amount = if a_id == src {
                 bounty
             } else if nearby && kind == Kind::Minion {
-                if hero_kill {
+                if matches!(self.state.layout, Layout::Blitz { .. }) {
+                    // Official Blitz_3v3 ambient lane gold ratio = 0.75.
+                    (bounty * 3 + 2) / 4
+                } else if hero_kill {
                     bounty / 2
                 } else {
                     bounty * 3 / 10

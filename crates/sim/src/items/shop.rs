@@ -994,6 +994,10 @@ pub(crate) struct FlaskRule {
     barrier: f32,
     heal: f32,
     energy_fraction: f32,
+    #[serde(skip)]
+    barrier_per_level: f32,
+    #[serde(skip)]
+    heal_per_level: f32,
 }
 impl FlaskRule {
     const ARAL_STARTER: Self = Self {
@@ -1002,9 +1006,18 @@ impl FlaskRule {
         barrier: 115.,
         heal: 200.,
         energy_fraction: 0.3,
+        barrier_per_level: 35.,
+        heal_per_level: 25.,
     };
     fn load(item: &halcyon_data::items::FullItem) -> Option<Self> {
         let positive = |key| item.passive_value(key).filter(|&v| v > 0.);
+        let extra = |key| {
+            item.passive_variables
+                .iter()
+                .find(|v| v.label == key)
+                .and_then(|v| v.extra_floats.first().copied())
+                .filter(|v| v.is_finite() && *v >= 0.)
+        };
         let energy_fraction = positive(ItemTuning::EnergyPercent.key()).filter(|&v| v <= 1.)?;
         Some(Self {
             duration: seconds_to_ticks(positive(ItemTuning::Duration.key())?)?,
@@ -1014,6 +1027,8 @@ impl FlaskRule {
             barrier: positive(ItemTuning::Barrier.key())?,
             heal: positive(ItemTuning::HealAmount.key())?,
             energy_fraction,
+            barrier_per_level: extra(ItemTuning::Barrier.key()).unwrap_or(35.),
+            heal_per_level: extra(ItemTuning::HealAmount.key()).unwrap_or(25.),
         })
     }
 }
@@ -1661,12 +1676,15 @@ impl Room<'_> {
             return Err("cannot activate flask");
         }
         h.item_stats.flask_ready = tick.saturating_add(rule.cooldown);
+        let extra_levels = f32::from(self.entities.level(index).clamp(1, 12) - 1);
+        let barrier = rule.barrier + rule.barrier_per_level * extra_levels;
+        let heal = rule.heal + rule.heal_per_level * extra_levels;
         let recovery = self.entities.recovery_multiplier(index);
         {
             let status = self.entities.status_mut(index);
             status.flask_until = tick.saturating_add(rule.duration);
-            status.flask_barrier = rule.barrier * recovery;
-            status.flask_heal_per_tick = rule.heal * recovery / rule.duration as f32;
+            status.flask_barrier = barrier * recovery;
+            status.flask_heal_per_tick = heal * recovery / rule.duration as f32;
             status.flask_energy_per_tick = max_energy * rule.energy_fraction / rule.duration as f32;
         }
         self.entities.sync_shield_state(index, tick);
@@ -2002,6 +2020,8 @@ mod tests {
             barrier: 115.,
             heal: 200.,
             energy_fraction: 0.3,
+            barrier_per_level: 0.,
+            heal_per_level: 0.,
         });
         w.entities.truncate(1);
         w.entities.set_position(0, Position { x: 60., y: 20. });

@@ -23,6 +23,12 @@ use halcyon_data::EntityTemplate;
 use halcyon_data::GameData;
 use serde::Deserialize;
 use serde::Serialize;
+/// Official CE 4.13.4 linear cooldown reduction (`0xc6d900` / `0xd60720`):
+/// `eff_cd = base_cd * (1.0 - clamp(cdr, 0.0, 0.35))`.
+pub(crate) fn apply_linear_cdr(base: f32, cdr: f32) -> f32 {
+    (base * (1.0 - cdr.clamp(0.0, 0.35))).max(0.0)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AbilitySlot {
     A,
@@ -1018,7 +1024,7 @@ impl Room<'_> {
             let energy = self.entities.energy(i) - rules.cost;
             self.entities.set_energy(i, energy);
             let cooldown_stat = self.entities[i].item_stats.cooldown;
-            let cd = tick + (rules.cooldown as f32 / (1. + cooldown_stat)).ceil() as u64;
+            let cd = tick + apply_linear_cdr(rules.cooldown as f32, cooldown_stat).ceil() as u64;
             self.entities.cooldown_mut(i)[slot.idx()] = cd;
             crate::items::passives::on_ability_cast(
                 &mut self.entities,
@@ -1236,7 +1242,7 @@ impl Room<'_> {
         }
         let item_cd = self.entities[i].item_stats.cooldown;
         self.entities.cooldown_mut(i)[c.slot.idx()] =
-            tick + (rule.cooldown as f32 / (1. + item_cd + kit_cdr).max(0.2)).ceil() as u64;
+            tick + apply_linear_cdr(rule.cooldown as f32, item_cd + kit_cdr).ceil() as u64;
         crate::items::passives::on_ability_cast(
             &mut self.entities,
             i,
@@ -3032,12 +3038,13 @@ impl SpellEffect {
             return false;
         }
         let mut shield_ignoring = false;
-        if let Area::Hellfire(id, radius, impact) = self.area {
+        if let Area::Hellfire(id, radius, _impact) = self.area {
             let Some(target_idx) = world.index(id).filter(|&i| world.entities.hp(i) > 0.) else {
                 return false;
             };
             self.area = Area::Circle(world.entities.position(target_idx), radius);
-            shield_ignoring = impact;
+            // Official Hellfire Brew pierces 100% shield on both impact and burn ticks.
+            shield_ignoring = true;
         }
         let pierce = world
             .index(self.src)
@@ -3706,7 +3713,7 @@ mod tests {
         }
         assert!(released);
         let deadline = w.entities.cooldown(0)[slot.idx()];
-        assert_eq!(deadline, w.tick + 149); // ceil(8 seconds * 20 Hz / 1.075).
+        assert_eq!(deadline, w.tick + 148); // ceil(8 seconds * 20 Hz * (1 - 0.075)).
         w.tick = deadline - 1;
         assert!(w.command(1, cast).is_err());
         w.tick = deadline;

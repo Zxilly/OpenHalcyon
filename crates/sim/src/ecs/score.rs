@@ -188,7 +188,7 @@ impl Room<'_> {
     pub(crate) fn native_passive_income(&mut self, events: &mut Vec<Event>) {
         let (first_second, gold, xp) = match self.layout {
             Layout::SoloMid { .. } => (40, 3, 0.6),
-            Layout::HalcyonFold { .. } => (35, 4, 0.6),
+            Layout::HalcyonFold { .. } => (35, 6, 1.0),
             Layout::Blitz {
                 variant: crate::map_blitz::BlitzVariant::Standard,
                 ..

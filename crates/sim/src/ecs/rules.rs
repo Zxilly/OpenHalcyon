@@ -1119,7 +1119,7 @@ mod layout_tests {
             assert!(
                 events.contains(&Event::Progression(ProgressionEvent::GoldAward {
                     id: 1,
-                    amount: 300,
+                    amount: 50,
                     reward: crate::RewardSource::Bounty
                 }))
             );
@@ -1129,7 +1129,7 @@ mod layout_tests {
             );
             events.clear();
         }
-        assert_eq!(world.entities.gold(0), 1500);
+        assert_eq!(world.entities.gold(0), 750);
         assert_eq!(world.team_scores()[0].structure_kills.towers, 3);
         assert_eq!(world.next_id + 1499, SOLO_CRYSTAL_START_INSTANCES.end);
     }

@@ -130,6 +130,8 @@ fn physiology(
         energy_regen_growth: 0.0,
         attack_speed,
         attack_speed_growth: 0.0,
+        as_scale_weight: 1.0,
+        attack_delay: 0.3,
         collision_radius: 0.6,
         sight,
         gold_bounty,
@@ -151,22 +153,22 @@ impl Default for FoldUnits {
         Self {
             rows: [
                 with_growth(
-                    Stats::new(EntityTemplate::RangedMinion, 350.0, 10.0, 0.0, 4.5, 3.2),
-                    56.0,
+                    Stats::new(EntityTemplate::RangedMinion, 475.0, 15.0, 0.0, 4.5, 4.5),
+                    30.0,
+                    5.0,
+                    physiology(1.0, 10.0, 40.0, 6.0),
+                ),
+                with_growth(
+                    Stats::new(EntityTemplate::LeadMinion, 880.0, 15.0, 0.0, 2.9, 4.5),
+                    142.0,
+                    5.0,
+                    physiology(1.0, 10.0, 60.0, 9.0),
+                ),
+                with_growth(
+                    Stats::new(EntityTemplate::TankMinion, 575.0, 13.0, 0.0, 1.2, 4.5),
+                    53.0,
                     4.0,
-                    physiology(1.0, 10.0, 25.0, 6.0),
-                ),
-                with_growth(
-                    Stats::new(EntityTemplate::LeadMinion, 522.0, 32.0, 0.0, 2.9, 3.2),
-                    272.0,
-                    15.0,
-                    physiology(1.0, 10.0, 60.0, 12.0),
-                ),
-                with_growth(
-                    Stats::new(EntityTemplate::TankMinion, 400.0, 13.0, 0.0, 1.2, 3.2),
-                    96.0,
-                    3.0,
-                    physiology(1.0, 10.0, 35.0, 6.0),
+                    physiology(1.0, 10.0, 40.0, 8.0),
                 ),
                 with_growth(
                     Stats::new(EntityTemplate::HfTreant, 750.0, 40.0, 0.0, 2.4, 3.6),
@@ -279,9 +281,9 @@ impl Default for FoldUnits {
 impl FoldUnits {
     pub fn load(&mut self, data: &GameData) {
         const NAMES: [&str; 17] = [
-            "RangedMinion",
-            "LeadMinion",
-            "TankMinion",
+            "HF_Minion_Range",
+            "HF_Minion_Siege",
+            "HF_Minion_Melee",
             "HF_Treant",
             "HF_ElderTreant",
             "HF_BigBear",
@@ -298,8 +300,44 @@ impl FoldUnits {
             "HF_Kraken_Captured",
         ];
         for (stats, name) in self.rows.iter_mut().zip(NAMES) {
+            let preserve_id = stats.id;
             if let Some(unit) = data.unit(name) {
-                *stats = Stats::load(stats.id, unit, data);
+                let mut loaded = Stats::load(preserve_id, unit, data);
+                if loaded.physiology.is_none()
+                    && let Some(full) = data.full_unit(name)
+                {
+                    loaded.physiology = Some(Physiology {
+                        hp_regen: full.hp_regen,
+                        hp_regen_growth: full.hp_regen_per_level,
+                        energy_regen: full.energy_regen,
+                        energy_regen_growth: full.energy_regen_per_level,
+                        attack_speed: if full.attack_speed > 0.0 {
+                            full.attack_speed
+                        } else {
+                            1.0
+                        },
+                        attack_speed_growth: full.attack_speed_per_level,
+                        as_scale_weight: if full.stat_308 > 0.0 {
+                            full.stat_308
+                        } else {
+                            1.0
+                        },
+                        attack_delay: if full.attack_delay_312 > 0.0 {
+                            full.attack_delay_312
+                        } else {
+                            0.3
+                        },
+                        collision_radius: full.collision_radius,
+                        sight: if full.vision_range > 0.0 {
+                            full.vision_range
+                        } else {
+                            10.0
+                        },
+                        gold_bounty: full.gold_bounty,
+                        xp_bounty: full.xp_bounty,
+                    });
+                }
+                *stats = loaded;
             }
         }
     }

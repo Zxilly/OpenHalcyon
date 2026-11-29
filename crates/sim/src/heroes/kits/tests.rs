@@ -199,7 +199,8 @@ fn standard_blitz_baron_basic_cadence_scales_without_adjusting_other_heroes() {
     world.install_map_data(data).unwrap();
     world.enable_builtin_hero_kits();
     assert_eq!(world.basic_attack_interval(0, 0.), 22);
-    assert_eq!(world.basic_attack_interval(0, 0.50), 15);
+    // Baron stat_308 = 0.90 AS scaling weight: ceil(23*0.1 + (23/1.58)*0.9) = 16.
+    assert_eq!(world.basic_attack_interval(0, 0.50), 16);
     assert_eq!(world.basic_attack_interval(1, 0.), 14);
 }
 

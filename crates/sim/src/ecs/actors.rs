@@ -1946,7 +1946,7 @@ mod tests {
         assert_eq!(
             world.state_digest(),
             // The shot allocator and in-flight identities are part of the authoritative state.
-            "e861c230cef64bde76fdfc48ac135ee1cb645c15655be6776f20693fb46bffd1"
+            "88587577a677e8e9803a567cb8be10c76f4f90e9289e46eaadd99251a362f7e3"
         );
     }
 

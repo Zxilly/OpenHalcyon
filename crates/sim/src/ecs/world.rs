@@ -65,6 +65,33 @@ pub struct MoveSpeedSnapshot {
     pub effective: f32,
 }
 
+/// Three-layer stat breakdown for hero replication (`0x03F3 HeroSpawn` & `0x041C` deltas).
+///
+/// Layer 0 holds pure hero base plus linear level growth; layer 1/2 fields hold
+/// equipment, infusion, passive-skill, and talent bonuses without mutating base stats.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct HeroStatLayers {
+    pub max_hp: f32,
+    pub max_energy: f32,
+    pub wp: f32,
+    pub armor: f32,
+    pub shield: f32,
+    pub attack_speed: f32,
+    pub crit_damage: f32,
+    pub max_hp_bonus: f32,
+    pub max_energy_bonus: f32,
+    pub wp_bonus: f32,
+    pub cp_bonus: f32,
+    pub armor_bonus: f32,
+    pub shield_bonus: f32,
+    pub attack_speed_bonus: f32,
+    pub cdr: f32,
+    pub crit_chance: f32,
+    pub crit_damage_bonus: f32,
+    pub armor_pierce: f32,
+    pub shield_pierce: f32,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
     Hero,
@@ -146,6 +173,12 @@ pub(crate) struct Physiology {
     pub(crate) energy_regen_growth: f32,
     pub(crate) attack_speed: f32,
     pub(crate) attack_speed_growth: f32,
+    /// Official `stat_308` attack-speed scaling weight (`1.0` default; Baron `0.90`, Lance `0.75`, Grace `0.50`).
+    #[serde(skip)]
+    pub(crate) as_scale_weight: f32,
+    /// Official `attack_delay_312` base attack delay seconds (`0.3` default; Amael `0.4`, Baron/Leo/Yates `0.5`, Lance `0.6`).
+    #[serde(skip)]
+    pub(crate) attack_delay: f32,
     pub(crate) collision_radius: f32,
     pub(crate) sight: f32,
     pub(crate) gold_bounty: f32,
@@ -259,6 +292,16 @@ impl Stats {
                     energy_regen_growth: unit.energy_regen_per_level,
                     attack_speed: unit.attack_speed,
                     attack_speed_growth: unit.attack_speed_per_level,
+                    as_scale_weight: if unit.stat_308 > 0.0 {
+                        unit.stat_308
+                    } else {
+                        1.0
+                    },
+                    attack_delay: if unit.attack_delay_312 > 0.0 {
+                        unit.attack_delay_312
+                    } else {
+                        0.3
+                    },
                     collision_radius: unit.collision_radius,
                     sight: unit.vision_range,
                     gold_bounty: unit.gold_bounty,
@@ -407,6 +450,136 @@ impl Room<'_> {
         &self.state.actor_deltas
     }
 
+    /// Three-layer stat breakdown for the hero at `index` (`0x03F3` / `0x041C` replication).
+    pub fn hero_stat_layers(&self, index: usize) -> HeroStatLayers {
+        let Some(e) = self.entities.get(index) else {
+            return HeroStatLayers::default();
+        };
+        let level = self.entities.level(index).clamp(1, 12);
+        let extra = f32::from(level - 1);
+        let vitals = self.entities.vitals(index);
+        let kit_bonus = if self.hero_kit_enabled() || self.entities.hero_kit(index).is_some() {
+            self.kit_bonus_stats(index)
+        } else {
+            crate::heroes::engine::KitStatBonus::default()
+        };
+
+        let raw_base_hp = e.stats.hp + extra * e.stats.growth.hp;
+        let max_hp = raw_base_hp.min(vitals.max_hp).max(0.0);
+        let max_hp_bonus = (vitals.max_hp - max_hp).max(0.0);
+
+        let raw_base_energy = e.stats.energy + extra * e.stats.growth.energy;
+        let max_energy = raw_base_energy.min(vitals.max_energy).max(0.0);
+        let max_energy_bonus = (vitals.max_energy - max_energy).max(0.0);
+
+        let mut item_armor = 0.0_f32;
+        let mut item_shield = 0.0_f32;
+        for held in &e.inventory {
+            for (stat, value) in self.item_modifiers(held.kind) {
+                match stat {
+                    crate::NativeItemStat::Armor => item_armor += value,
+                    crate::NativeItemStat::Shield => item_shield += value,
+                    _ => {}
+                }
+            }
+        }
+        let (inf_armor, inf_shield) = crate::items::infusions::active_defenses(e, &self.state.shop);
+        item_armor += inf_armor;
+        item_shield += inf_shield;
+
+        let wp = (e.stats.weapon - e.item_stats.bonus_weapon).max(0.0);
+        let armor = (e.stats.armor - item_armor).max(0.0);
+        let shield = (e.stats.shield - item_shield).max(0.0);
+        let attack_speed = e.base_attack_speed(level).unwrap_or(1.0);
+
+        let total_wp_flat = e.item_stats.bonus_weapon + kit_bonus.weapon_flat;
+        let wp_bonus = total_wp_flat + (wp + total_wp_flat) * kit_bonus.weapon_pct;
+
+        let total_cp_flat = e.item_stats.crystal + kit_bonus.crystal_flat;
+        let cp_bonus = total_cp_flat + total_cp_flat * kit_bonus.crystal_pct;
+
+        let total_armor_flat = item_armor + kit_bonus.armor_flat;
+        let armor_bonus = total_armor_flat + (armor + total_armor_flat) * kit_bonus.armor_pct;
+
+        let total_shield_flat = item_shield + kit_bonus.shield_flat;
+        let shield_bonus = total_shield_flat + (shield + total_shield_flat) * kit_bonus.shield_pct;
+
+        let attack_speed_bonus = e.item_stats.attack_speed + kit_bonus.attack_speed;
+        let cdr = (e.item_stats.cooldown + kit_bonus.cooldown_accel).max(0.0);
+        let crit_chance = (e.item_stats.crit_chance + kit_bonus.crit_chance).max(0.0);
+        let crit_damage_bonus = e.item_stats.crit_damage + kit_bonus.crit_damage;
+        let armor_pierce = (e.item_stats.armor_pierce + kit_bonus.armor_pierce).clamp(0.0, 1.0);
+        let shield_pierce = (e.item_stats.shield_pierce + kit_bonus.shield_pierce).clamp(0.0, 1.0);
+
+        HeroStatLayers {
+            max_hp,
+            max_energy,
+            wp,
+            armor,
+            shield,
+            attack_speed,
+            crit_damage: 0.5,
+            max_hp_bonus,
+            max_energy_bonus,
+            wp_bonus,
+            cp_bonus,
+            armor_bonus,
+            shield_bonus,
+            attack_speed_bonus,
+            cdr,
+            crit_chance,
+            crit_damage_bonus,
+            armor_pierce,
+            shield_pierce,
+        }
+    }
+
+    /// Alternate health pool `(current_alt_hp, max_alt_hp)` for heroes with a secondary HP bar
+    /// (`stat[44] max_alt_hp` / `res[1] alt_hp`, currently Alpha's Reboot pool).
+    pub fn actor_alt_hp(&self, actor_id: u32) -> Option<(f32, f32)> {
+        let index = self.index(actor_id)?;
+        let e = &self.entities[index];
+        if e.kind != Kind::Hero || e.type_id != EntityTemplate::Alpha.as_raw() {
+            return None;
+        }
+        let max_alt_hp = crate::heroes::native::reboot::max_reboot_hp(&self.entities, index);
+        let current_alt_hp = match self.entities.reboot(index) {
+            Some(crate::heroes::native::reboot::Phase::Rebooting { .. }) => {
+                self.entities.hp(index).clamp(0.0, max_alt_hp)
+            }
+            Some(crate::heroes::native::reboot::Phase::Recharging { until })
+                if self.state.tick < until =>
+            {
+                0.0
+            }
+            _ => max_alt_hp,
+        };
+        Some((current_alt_hp, max_alt_hp))
+    }
+
+    /// Whether the turret/crystal at `index` currently has official Backdoor Protection
+    /// (`Buff_Turret_BackdoorBarrier`) active because no living enemy minions are within
+    /// its protection radius.
+    pub fn turret_backdoor_active(&self, index: usize) -> bool {
+        if matches!(self.layout, Layout::Validation) {
+            return false;
+        }
+        let Some(t) = self.entities.get(index) else {
+            return false;
+        };
+        if t.kind != Kind::Tower || self.entities.hp(index) <= 0.0 {
+            return false;
+        }
+        let pos = self.entities.position(index);
+        let radius = t.stats.range.max(8.5);
+        !self.entities.iter().enumerate().any(|(j, other)| {
+            other.kind == Kind::Minion
+                && other.team != t.team
+                && self.entities.hp(j) > 0.0
+                && self.entities.position(j).dist(pos) <= radius
+        })
+    }
+
     /// Authoritative movement speed breakdown for the actor at `index`.
     pub fn actor_move_speed_snapshot(&self, index: usize) -> MoveSpeedSnapshot {
         let Some(e) = self.entities.get(index) else {
@@ -464,7 +637,8 @@ impl Room<'_> {
             .max(pursuit_speed)
             .max(skedaddle_speed)
             .max(kit_action_speed);
-        let item_active_ms = crate::items::actives::item_active_move_speed(rt, self.state.tick);
+        let item_active_ms =
+            crate::items::actives::item_active_move_speed(e.stats.speed, rt, self.state.tick);
         let twirl = self.state.abilities.ringo_b.as_ref().zip(
             status
                 .twirl_rank
@@ -1367,7 +1541,16 @@ impl Room<'_> {
             .as_ref()
             .zip(status.twirl_rank.filter(|_| haste));
         let speed = e.base_attack_speed(level).unwrap_or(1.0);
-        let eff = if self.hero_kit_enabled() {
+        let attack_delay = e.stats.physiology.map_or(0.3, |p| p.attack_delay);
+        let as_weight = e
+            .stats
+            .physiology
+            .map_or(1.0, |p| p.as_scale_weight)
+            .clamp(0.0, 1.0);
+        let eff = if as_weight < 1.0 {
+            // Official `stat_308` already weights attack-speed scaling per `0xbfb9e4`.
+            1.0
+        } else if self.hero_kit_enabled() {
             crate::heroes::kits::kit_spec(e.type_id).map_or(1.0, |s| s.perk.attack_speed_efficiency)
         } else {
             1.0
@@ -1393,13 +1576,20 @@ impl Room<'_> {
                 Some(EntityTemplate::TankMinion) => 23.0,
                 _ => 17.0,
             }
+        } else if e.kind == Kind::Hero && attack_delay > 0.3 {
+            // Official `attack_delay_312` adds heavier base windup (Amael 0.4s, Baron/Leo/Yates 0.5s, Lance 0.6s).
+            17.0 + ((attack_delay - 0.3) * TICK_HZ as f32).round()
         } else {
             17.0
         };
-        let interval = base_interval
-            / ((speed + bonus_as + twirl.map_or(0., |(b, r)| b.attack_speed[r]))
-                * crate::items::actives::atlas_attack_speed_multiplier(rt, self.tick))
-            .max(0.05);
+        // Official `0xbfb9e4` attack interval:
+        // `scaled = max(base_cd / max(as, 1.0), 0.10s)` (10.0 APS cap = 2 ticks),
+        // `final_cd = base_cd * (1 - stat_308) + scaled * stat_308`.
+        // Atlas Pauldron slow applies below 1.0 so slow debuffs remain effective.
+        let raw_as = (speed + bonus_as + twirl.map_or(0., |(b, r)| b.attack_speed[r])).max(1.0);
+        let atlas = crate::items::actives::atlas_attack_speed_multiplier(rt, self.tick).max(0.05);
+        let scaled = (base_interval / (raw_as * atlas)).max(2.0);
+        let interval = base_interval * (1.0 - as_weight) + scaled * as_weight;
         interval.ceil() as u64
     }
     pub(crate) fn decision_interval(&self, entity: &Entity) -> u64 {
@@ -2487,13 +2677,21 @@ impl Room<'_> {
             .blitz_state()
             .is_some_and(|blitz| blitz.variant == crate::maps::blitz::BlitzVariant::Standard);
         let level = if standard_blitz {
-            // Stock Standard lane births start at level four. Independent
-            // recordings reach level five on the first wave at 120 seconds.
-            4 + self.state.tick / level_step
+            // Official Blitz_3v3_MinionSettings: startLv=4, capLv=6.
+            (4 + self.state.tick / level_step).min(6)
+        } else if matches!(self.state.layout, Layout::HalcyonFold { .. }) {
+            // Official Standard_3v3_MinionSettings: startLv=2, scaleStart=240s, step=165s, capLv=6.
+            let scale_start = 240 * TICK_HZ;
+            let fold_step = 165 * TICK_HZ;
+            let extra = self
+                .state
+                .tick
+                .checked_sub(scale_start)
+                .map_or(0, |dt| 1 + dt / fold_step);
+            (2 + extra).min(6)
         } else {
-            2 + self.state.tick.saturating_sub(level_step) / level_step
-        }
-        .min(12) as u8;
+            (2 + self.state.tick.saturating_sub(level_step) / level_step).min(12)
+        } as u8;
         let extra = f32::from(level - 1);
         let growth = self.entities[idx].stats.growth;
         let mut vitals = self.entities.vitals(idx);
@@ -2804,17 +3002,40 @@ impl Room<'_> {
                 }
             }
             if is_hero {
+                let energy_before = vitals.energy;
+                let energy_regen_per_sec = e.item_stats.energy_regen
+                    + e.stats
+                        .physiology
+                        .map_or(2.0, |p| p.energy_regen + levels * p.energy_regen_growth);
                 vitals.energy = (vitals.energy
-                    + e.item_stats.energy_regen / TICK_HZ as f32
-                    + e.stats.physiology.map_or(0.1, |p| {
-                        (p.energy_regen + levels * p.energy_regen_growth) / TICK_HZ as f32
-                    })
+                    + energy_regen_per_sec / TICK_HZ as f32
                     + if validation_layout && fountain_active {
                         1.1
                     } else {
                         0.
                     })
                 .min(vitals.max_energy);
+                if self.hero_kit_enabled()
+                    && !validation_layout
+                    && self.state.tick > 0
+                    && self.state.tick.is_multiple_of(TICK_HZ)
+                    && vitals.max_energy > 1.0
+                    && energy_before < vitals.max_energy
+                    && energy_regen_per_sec > 0.0
+                    && self.actor_secondary_resource(e.id).is_none()
+                {
+                    let delta = energy_regen_per_sec.min(vitals.max_energy - energy_before);
+                    if delta > 0.0 {
+                        events.push(
+                            ProgressionEvent::EnergyRestored {
+                                id: e.id,
+                                amount: delta,
+                                energy: vitals.energy,
+                            }
+                            .into(),
+                        );
+                    }
+                }
             }
             self.entities.set_vitals(i, vitals);
             if let Some(seat) = aral_leave_seat
@@ -3468,10 +3689,27 @@ impl Room<'_> {
                         } else {
                             1.
                         };
+                        let turret_ramp_mult = if e.kind == Kind::Tower
+                            && target_kind == Kind::Hero
+                            && !matches!(self.layout, Layout::Validation)
+                        {
+                            let stacks = if e_clock.turret_last_hero_shot_tick > 0
+                                && self.tick.saturating_sub(e_clock.turret_last_hero_shot_tick)
+                                    <= 5 * TICK_HZ
+                            {
+                                e_clock.turret_hero_ramp_stacks.min(2)
+                            } else {
+                                0
+                            };
+                            1.0 + 0.625 * f32::from(stacks)
+                        } else {
+                            1.0
+                        };
                         let raw = (eff_wp * multiplier + bonus + perk_damage + boomstick_bonus)
                             * buff_mult
                             * (1. + kit_atk.damage_amp)
-                            * soul_multiplier;
+                            * soul_multiplier
+                            * turret_ramp_mult;
                         let dmg = if basic_crystal {
                             crate::items::shop::mitigated(
                                 raw,
@@ -3621,11 +3859,31 @@ impl Room<'_> {
                                 position: e_pos,
                                 tick: self.tick,
                             });
+                        let is_tower_ramp =
+                            e.kind == Kind::Tower && !matches!(self.layout, Layout::Validation);
+                        let now_tick = self.tick;
                         let clock = self.entities.combat_clock_mut(i);
                         clock.tank_hero_swing = tank_hero_swing;
                         clock.winding = None;
                         clock.next_attack = next_attack;
                         clock.opening_tank_phase = None;
+                        if is_tower_ramp {
+                            if target_kind == Kind::Hero {
+                                let prev = if clock.turret_last_hero_shot_tick > 0
+                                    && now_tick.saturating_sub(clock.turret_last_hero_shot_tick)
+                                        <= 5 * TICK_HZ
+                                {
+                                    clock.turret_hero_ramp_stacks.min(2)
+                                } else {
+                                    0
+                                };
+                                clock.turret_hero_ramp_stacks = (prev + 1).min(2);
+                                clock.turret_last_hero_shot_tick = now_tick;
+                            } else {
+                                clock.turret_hero_ramp_stacks = 0;
+                                clock.turret_last_hero_shot_tick = 0;
+                            }
+                        }
                         if baron_windup.is_some() {
                             clock.baron_followup_target = Some(id);
                         }
@@ -6671,5 +6929,382 @@ mod tests {
             boss.stats.range = range;
             assert_eq!(solo.npc_launch_delay(&boss, &hero_victim), Some(6));
         }
+    }
+
+    #[test]
+    fn sprint5_hero_stat_layers_and_alpha_alt_hp_match_official_lv9_and_items() {
+        let data = halcyon_data::GameData::builtin();
+        let mut w = World::from_data(501, 6, data).unwrap();
+        w.use_six_human_roster().unwrap();
+        w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        w.select_hero(0, "Ringo", data).unwrap();
+        w.select_hero(1, "Alpha", data).unwrap();
+        w.use_blitz().unwrap();
+        let store = halcyon_data::items::StoreSettings::BlitzStandard;
+        w.use_catalog_store(store);
+        w.use_item_store(data.store_for_settings(store.key()).unwrap());
+        w.install_map_data(data).unwrap();
+        w.enable_builtin_hero_kits();
+
+        let base = w.hero_stat_layers(0);
+        assert!((base.max_hp - 1724.12).abs() < 0.05, "{base:?}");
+        assert!((base.max_energy - 347.0).abs() < 0.05, "{base:?}");
+        assert!((base.wp - 122.0).abs() < 0.05, "{base:?}");
+        assert!((base.armor - 61.368).abs() < 0.05, "{base:?}");
+        assert!((base.shield - 45.456).abs() < 0.05, "{base:?}");
+        assert!((base.attack_speed - 1.264).abs() < 0.002, "{base:?}");
+        assert_eq!(base.crit_damage, 0.5);
+        assert_eq!(base.wp_bonus, 0.0);
+        assert_eq!(base.armor_bonus, 0.0);
+        assert_eq!(base.shield_bonus, 0.0);
+        assert_eq!(base.cp_bonus, 0.0);
+        assert_eq!(base.cdr, 0.0);
+
+        w.entities.set_gold(0, 50_000);
+        w.purchase(1, BasicItem::Sorrowblade).unwrap();
+        w.purchase(1, BasicItem::MetalJacket).unwrap();
+        w.purchase(1, BasicItem::Aegis).unwrap();
+        w.purchase(1, BasicItem::Clockwork).unwrap();
+        w.purchase(1, BasicItem::TyrantsMonocle).unwrap();
+
+        let geared = w.hero_stat_layers(0);
+        assert!((geared.max_hp - base.max_hp).abs() < 0.01);
+        assert!((geared.wp - base.wp).abs() < 0.01);
+        assert!((geared.armor - base.armor).abs() < 0.01);
+        assert!((geared.shield - base.shield).abs() < 0.01);
+        assert!((geared.max_hp_bonus - 200.0).abs() < 0.1, "{geared:?}");
+        assert!((geared.wp_bonus - 180.0).abs() < 0.1, "{geared:?}");
+        assert!((geared.armor_bonus - 140.0).abs() < 0.1, "{geared:?}");
+        assert!((geared.shield_bonus - 45.0).abs() < 0.1, "{geared:?}");
+        assert!((geared.cp_bonus - 30.0).abs() < 0.1, "{geared:?}");
+        assert!((geared.max_energy_bonus - 400.0).abs() < 0.1, "{geared:?}");
+        assert!((geared.cdr - 0.20).abs() < 1e-4, "{geared:?}");
+        assert!((geared.crit_chance - 0.35).abs() < 1e-4, "{geared:?}");
+        assert!((geared.crit_damage_bonus - 0.15).abs() < 1e-4, "{geared:?}");
+
+        assert_eq!(w.actor_alt_hp(1), None);
+        let (cur_alt, max_alt) = w.actor_alt_hp(2).expect("Alpha must expose alt_hp pool");
+        let expected_lv9_reboot = 600.0 + 2000.0 * 8.0 / 11.0;
+        assert!((max_alt - expected_lv9_reboot).abs() < 0.05, "{max_alt}");
+        assert!((cur_alt - max_alt).abs() < 0.05);
+    }
+
+    #[test]
+    fn sprint5_linear_cdr_35_cap_and_stat308_attack_speed_formula() {
+        assert!((crate::combat::apply_linear_cdr(85.0, 0.25) - 63.75).abs() < 1e-4);
+        assert!((crate::combat::apply_linear_cdr(85.0, 0.35) - 55.25).abs() < 1e-4);
+        assert!((crate::combat::apply_linear_cdr(85.0, 0.60) - 55.25).abs() < 1e-4);
+
+        let data = halcyon_data::GameData::builtin();
+        let mut w = World::from_data(502, 6, data).unwrap();
+        w.use_six_human_roster().unwrap();
+        w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        w.select_hero(0, "Grace", data).unwrap();
+        w.select_hero(1, "Lance", data).unwrap();
+        w.select_hero(2, "Ringo", data).unwrap();
+        w.enable_builtin_hero_kits();
+
+        // Grace has stat_308 = 0.50: at +1.0 AS (total 2.0), scaled = 17/2 = 8.5,
+        // final = 17*0.5 + 8.5*0.5 = 12.75 -> 13 ticks (vs 9 ticks for 1.0 weight).
+        assert_eq!(w.basic_attack_interval(0, 1.0), 13);
+        // Lance has attack_delay_312 = 0.6s (+6 ticks -> base 23) and stat_308 = 0.75.
+        assert_eq!(w.basic_attack_interval(1, 0.0), 23);
+        assert_eq!(w.basic_attack_interval(1, 1.0), 15);
+        // Ringo has stat_308 = 1.0 and 0.10s (2 tick) floor at extreme AS.
+        assert_eq!(w.basic_attack_interval(2, 20.0), 2);
+    }
+
+    #[test]
+    fn sprint5_turret_damage_ramps_1_1625_225_and_backdoor_protects() {
+        let data = halcyon_data::GameData::builtin();
+        let mut w = World::from_data(503, 6, data).unwrap();
+        w.use_six_human_roster().unwrap();
+        w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        w.select_hero(0, "Baron", data).unwrap();
+        w.select_hero(2, "Ringo", data).unwrap();
+        w.use_blitz().unwrap();
+        w.install_map_data(data).unwrap();
+        w.enable_builtin_hero_kits();
+        for i in 0..6 {
+            w.entities[i].bot = false;
+        }
+        let tower_idx = w
+            .entities
+            .iter()
+            .enumerate()
+            .find(|&(i, e)| e.kind == Kind::Tower && e.team == 1 && w.is_outer_tower(i))
+            .map(|(i, _)| i)
+            .unwrap();
+        let tower_id = w.entities[tower_idx].id;
+        let tower_pos = w.entities.position(tower_idx);
+
+        // Backdoor active without enemy minions in range: Weapon damage reduced by 65% (0.35x).
+        assert!(w.turret_backdoor_active(tower_idx));
+        let hp_before = w.entities.hp(tower_idx);
+        let mut ev = Vec::new();
+        w.hurt(1, 0, tower_idx, 100.0, DamageSchool::Weapon, &mut ev);
+        let bd_loss = hp_before - w.entities.hp(tower_idx);
+        assert!((bd_loss - 35.0).abs() < 0.05, "expected 35.0 got {bd_loss}");
+
+        // Move an enemy minion into turret range -> backdoor drops, full 100.0 damage lands.
+        let m_stats = w.blitz_state().unwrap().units.rows[2];
+        w.spawn_lane_minion(
+            0,
+            m_stats,
+            Position {
+                x: tower_pos.x - 3.0,
+                y: tower_pos.y,
+            },
+            &mut ev,
+        );
+        assert!(!w.turret_backdoor_active(tower_idx));
+        let hp_before2 = w.entities.hp(tower_idx);
+        w.hurt(1, 0, tower_idx, 100.0, DamageSchool::Weapon, &mut ev);
+        assert!((hp_before2 - w.entities.hp(tower_idx) - 100.0).abs() < 0.05);
+        // Remove minion and verify 4 consecutive turret shots on heroes ramp 1.0 -> 1.625 -> 2.25 -> 2.25.
+        let m_idx = w.entities.len() - 1;
+        w.entities.set_hp(m_idx, 0.0);
+        w.entities.set_max_hp(0, 10_000.0);
+        w.entities.set_hp(0, 10_000.0);
+        w.entities.set_position(
+            0,
+            Position {
+                x: tower_pos.x - 4.0,
+                y: tower_pos.y,
+            },
+        );
+        w.order(tower_idx, Command::Attack(1)).unwrap();
+
+        let mut shots = Vec::new();
+        for _ in 0..160 {
+            for event in w.step() {
+                if let Event::Combat(CombatEvent::Damage {
+                    source,
+                    target,
+                    amount,
+                    ..
+                }) = event
+                    && source == tower_id
+                    && target == 1
+                {
+                    shots.push(amount);
+                }
+            }
+            if shots.len() >= 4 {
+                break;
+            }
+        }
+        assert!(shots.len() >= 4, "expected >=4 turret shots, got {shots:?}");
+        assert!((shots[1] / shots[0] - 1.625).abs() < 0.02, "{shots:?}");
+        assert!((shots[2] / shots[0] - 2.250).abs() < 0.02, "{shots:?}");
+        assert!((shots[3] / shots[0] - 2.250).abs() < 0.02, "{shots:?}");
+    }
+
+    #[test]
+    fn sprint5_item_ability_and_1hz_mana_regen_calibrations() {
+        let data = halcyon_data::GameData::builtin();
+        let mut w = World::from_data(504, 6, data).unwrap();
+        w.use_six_human_roster().unwrap();
+        w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        w.select_hero(0, "Kestrel", data).unwrap();
+        w.select_hero(1, "Ringo", data).unwrap();
+        w.select_hero(2, "Lance", data).unwrap();
+        w.use_blitz().unwrap();
+        w.install_map_data(data).unwrap();
+        w.enable_builtin_hero_kits();
+        for i in 0..6 {
+            w.entities[i].bot = false;
+        }
+
+        // Aftershock vamp is official 0.50.
+        assert!((w.shop.effect_rules.passive.aftershock_vamp - 0.50).abs() < 1e-5);
+
+        // Tornado Trigger proc scales +10% of base move speed (not flat +0.1).
+        let base_ms = w.entities[0].stats.speed;
+        let t0 = w.tick;
+        let rt = w.entities.item_runtime_or_insert(0);
+        rt.tornado_ms_bonus = 0.1;
+        rt.tornado_ms_until = t0 + 24;
+        let active_ms = crate::items::actives::item_active_move_speed(
+            base_ms,
+            w.entities.item_runtime(0),
+            w.tick,
+        );
+        assert!((active_ms - 0.1 * base_ms).abs() < 1e-4, "{active_ms}");
+
+        // Healing Flask at Lv9 grants 395 barrier & 400 total heal.
+        let mut aral = World::from_data(505, 6, data).unwrap();
+        aral.use_six_human_roster().unwrap();
+        aral.use_aral_lane().unwrap();
+        aral.entities.set_level(0, 9);
+        aral.entities.set_hp(0, 100.0);
+        let flask_id = aral.flask_instance(0).unwrap();
+        aral.activate_healing_flask(1, flask_id).unwrap();
+        let status = aral.entities.status(0);
+        assert!(
+            (status.flask_barrier - 395.0).abs() < 0.1,
+            "{}",
+            status.flask_barrier
+        );
+        assert!(
+            (status.flask_heal_per_tick * 100.0 - 400.0).abs() < 0.5,
+            "{}",
+            status.flask_heal_per_tick * 100.0
+        );
+
+        // 1 Hz natural mana regen emits EnergyRestored for mana hero (Ringo) below max,
+        // and stays silent for non-mana hero (Lance Stamina).
+        w.entities.set_energy(1, 100.0);
+        w.entities.set_energy(2, 10.0);
+        let mut ringo_mana_events = 0usize;
+        let mut lance_mana_events = 0usize;
+        for _ in 0..TICK_HZ {
+            for ev in w.step() {
+                if let Event::Progression(ProgressionEvent::EnergyRestored { id, .. }) = ev {
+                    if id == 2 {
+                        ringo_mana_events += 1;
+                    } else if id == 3 {
+                        lance_mana_events += 1;
+                    }
+                }
+            }
+        }
+        assert!(
+            ringo_mana_events >= 1,
+            "mana hero must emit 1 Hz EnergyRestored"
+        );
+        assert_eq!(
+            lance_mana_events, 0,
+            "Stamina hero must not emit mana EnergyRestored"
+        );
+
+        // Kestrel C scales on bonus_wp (1.4x) rather than total_wp.
+        let mut kw = World::from_data(506, 6, data).unwrap();
+        kw.use_six_human_roster().unwrap();
+        kw.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        kw.select_hero(0, "Kestrel", data).unwrap();
+        kw.select_hero(1, "Baron", data).unwrap();
+        kw.use_blitz().unwrap();
+        kw.install_map_data(data).unwrap();
+        kw.enable_builtin_hero_kits();
+        for i in 0..6 {
+            kw.entities[i].bot = false;
+        }
+        kw.entities.set_gold(0, 10_000);
+        kw.purchase(1, BasicItem::Sorrowblade).unwrap();
+        kw.tick = 16 * TICK_HZ;
+        kw.entities.set_position(0, Position { x: 0.0, y: 0.0 });
+        kw.entities.set_position(1, Position { x: 6.0, y: 0.0 });
+        kw.entities[1].stats.armor = 57.1;
+        kw.command(1, Command::Learn(AbilitySlot::C)).unwrap();
+        kw.command(
+            1,
+            Command::Cast {
+                slot: AbilitySlot::C,
+                target: CastTarget::Point(Position { x: 10.0, y: 0.0 }),
+            },
+        )
+        .unwrap();
+        let mut hit = None;
+        for _ in 0..40 {
+            for ev in kw.step() {
+                if let Event::Combat(CombatEvent::Damage {
+                    source: 1,
+                    target: 2,
+                    amount,
+                    ..
+                }) = ev
+                {
+                    hit = Some(amount);
+                }
+            }
+        }
+        let dmg = hit.expect("Kestrel C must hit Baron");
+        // (600 + 120*1.4) * 100 / 157.1 = 488.86 (vs old ~599 with total WP).
+        assert!((dmg - 488.86).abs() < 3.0, "expected ~488.86, got {dmg}");
+    }
+
+    #[test]
+    fn sprint5_four_mode_economy_xp_respawn_and_non_hero_rules() {
+        let data = halcyon_data::GameData::builtin();
+
+        // 1. Blitz: 0g/0XP hero kill, 12.0s constant respawn, 0.75 ambient lane gold, capLv=6.
+        let mut blitz = World::from_data(507, 6, data).unwrap();
+        blitz.use_six_human_roster().unwrap();
+        blitz.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        blitz.use_blitz().unwrap();
+        blitz.install_map_data(data).unwrap();
+        let gold_before = blitz.entities.gold(0);
+        let xp_before = blitz.entities.xp(0);
+        let mut ev = Vec::new();
+        blitz.hurt(1, 0, 1, 50_000.0, DamageSchool::True, &mut ev);
+        assert_eq!(blitz.entities.gold(0), gold_before);
+        assert_eq!(blitz.entities.xp(0), xp_before);
+        assert_eq!(blitz.respawn_seconds(2), Some(12.0));
+        assert_eq!(
+            crate::maps::blitz::respawn_ticks(crate::maps::blitz::BlitzVariant::Revamp),
+            80
+        );
+
+        // 2. 3v3 Halcyon Fold: 6g/s passive, 1.0 XP/s passive, HF_Minion_* stats & 4.5 ms.
+        let mut fold = World::from_data(508, 6, data).unwrap();
+        fold.use_six_human_roster().unwrap();
+        fold.use_halcyon_fold().unwrap();
+        fold.install_map_data(data).unwrap();
+        let f_units = fold.halcyon_fold_state().unwrap().units.rows;
+        assert!((f_units[0].hp - 475.0).abs() < 0.1);
+        assert!((f_units[1].hp - 880.0).abs() < 0.1);
+        assert!((f_units[2].hp - 575.0).abs() < 0.1);
+        assert!((f_units[0].speed - 4.5).abs() < 0.01);
+        assert_eq!(fold.native_xp_required(1), Some(68.0));
+        assert_eq!(fold.native_xp_required(2), Some(84.0));
+        fold.tick = 35 * TICK_HZ;
+        let g0 = fold.entities.gold(0);
+        let x0 = fold.entities.xp(0);
+        fold.native_passive_income(&mut ev);
+        assert_eq!(fold.entities.gold(0) - g0, 6);
+        assert!((fold.entities.xp(0) - x0 - 1.0).abs() < 1e-4);
+
+        // 3. ARAL: turret armor/shield = 100, respawn 10s (0-6m) -> 50s (35m), streak bounty.
+        let mut aral = World::from_data(509, 6, data).unwrap();
+        aral.use_six_human_roster().unwrap();
+        aral.use_aral_lane().unwrap();
+        let aral_tower = aral
+            .entities
+            .iter()
+            .find(|e| e.kind == Kind::Tower)
+            .unwrap();
+        assert_eq!(aral_tower.armor(), 100.0);
+        assert_eq!(aral_tower.shield(), 100.0);
+        assert_eq!(crate::maps::aral::respawn_ticks(0), 10 * TICK_HZ);
+        assert_eq!(
+            crate::maps::aral::respawn_ticks(6 * 60 * TICK_HZ),
+            10 * TICK_HZ
+        );
+        assert_eq!(
+            crate::maps::aral::respawn_ticks(35 * 60 * TICK_HZ),
+            50 * TICK_HZ
+        );
+
+        // 4. 5v5: respawn 5s (0m) -> 32s (22m) -> 75s (45m) & streak bounty (FB 375g, 2-death 175g).
+        assert_eq!(
+            crate::maps::sovereigns_5v5::hero_respawn_ticks(0),
+            5 * TICK_HZ
+        );
+        assert_eq!(
+            crate::maps::sovereigns_5v5::hero_respawn_ticks(22 * 60 * TICK_HZ),
+            32 * TICK_HZ
+        );
+        assert_eq!(
+            crate::maps::sovereigns_5v5::hero_respawn_ticks(45 * 60 * TICK_HZ),
+            75 * TICK_HZ
+        );
+        let mut solo = World::from_data(510, 10, data).unwrap();
+        solo.use_solo_mid_lane().unwrap();
+        solo.state.first_blood = true;
+        solo.state.scores[1].combat_counters.death_streak = 2;
+        let g_before = solo.entities.gold(0);
+        solo.hurt(1, 0, 1, 50_000.0, DamageSchool::True, &mut ev);
+        assert_eq!(solo.entities.gold(0) - g_before, 175);
     }
 }

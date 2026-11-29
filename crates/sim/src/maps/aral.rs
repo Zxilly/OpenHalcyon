@@ -39,8 +39,8 @@ impl Default for Units {
             Stats::new(EntityTemplate::TankMinion, 400., 13., 0., 1.2, 3.2),
             Stats::new(EntityTemplate::VainCrystalHome3v3, 10000., 0., 0., 0., 0.),
             Stats::new(EntityTemplate::VainCrystalAway3v3, 10000., 0., 0., 0., 0.),
-            Stats::new(EntityTemplate::Turret, 3500., 300., 32., 9., 0.),
-            Stats::new(EntityTemplate::VainTurret, 2600., 400., 32., 9., 0.),
+            Stats::new(EntityTemplate::Turret, 3500., 300., 100., 9., 0.),
+            Stats::new(EntityTemplate::VainTurret, 2600., 400., 100., 9., 0.),
         ];
         for (s, (hp, weapon)) in rows.iter_mut().zip([(56., 4.), (272., 15.), (96., 3.)]) {
             s.growth.hp = hp;
@@ -61,9 +61,30 @@ impl Units {
             "VainTurret",
         ]) {
             if let Some(unit) = data.unit(name) {
-                *stats = Stats::load(stats.id, unit, data);
+                let mut loaded = Stats::load(stats.id, unit, data);
+                if matches!(name, "Turret" | "VainTurret") {
+                    // Official ARAL turrets carry 100 armor / 100 shield.
+                    loaded.armor = 100.;
+                    loaded.shield = 100.;
+                }
+                *stats = loaded;
             }
         }
+    }
+}
+
+/// Official v7 CFF0 ARAL respawn curve: `10s` (0–6m) linearly ramping to `50s` (35m).
+pub(crate) fn respawn_ticks(tick: u64) -> u64 {
+    const MIN_TICKS: u64 = 10 * TICK_HZ;
+    const MAX_TICKS: u64 = 50 * TICK_HZ;
+    const START_RAMP: u64 = 6 * 60 * TICK_HZ;
+    const END_RAMP: u64 = 35 * 60 * TICK_HZ;
+    if tick <= START_RAMP {
+        MIN_TICKS
+    } else if tick >= END_RAMP {
+        MAX_TICKS
+    } else {
+        MIN_TICKS + (tick - START_RAMP) * (MAX_TICKS - MIN_TICKS) / (END_RAMP - START_RAMP)
     }
 }
 

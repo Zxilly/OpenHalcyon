@@ -906,7 +906,11 @@ pub(crate) fn boot_travel_move_speed(
     }
 }
 
-pub(crate) fn item_active_move_speed(rt: Option<&ItemRuntimeState>, tick: u64) -> f32 {
+pub(crate) fn item_active_move_speed(
+    base_speed: f32,
+    rt: Option<&ItemRuntimeState>,
+    tick: u64,
+) -> f32 {
     let mut bonus = 0.;
     if let Some(rt) = rt {
         if tick < rt.capacitor_ms_until {
@@ -918,7 +922,8 @@ pub(crate) fn item_active_move_speed(rt: Option<&ItemRuntimeState>, tick: u64) -
             bonus += burst.ms_bonus;
         }
         if tick < rt.tornado_ms_until {
-            bonus += rt.tornado_ms_bonus;
+            // Official `Item_TornadoTrigger` `MSPD_STRENGTH = 0.1` is +10% of base move speed.
+            bonus += rt.tornado_ms_bonus * base_speed;
         }
     }
     bonus
@@ -931,7 +936,7 @@ pub(crate) fn extra_move_speed(
     shop: &crate::items::shop::Shop,
     tick: u64,
 ) -> f32 {
-    boot_travel_move_speed(e, rt, shop, tick) + item_active_move_speed(rt, tick)
+    boot_travel_move_speed(e, rt, shop, tick) + item_active_move_speed(e.stats.speed, rt, tick)
 }
 
 pub(crate) fn atlas_attack_speed_multiplier(rt: Option<&ItemRuntimeState>, tick: u64) -> f32 {

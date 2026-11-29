@@ -441,12 +441,30 @@ impl StatsGrowthExt for Stats {
             energy_regen_growth: 0.,
             attack_speed: 1.0,
             attack_speed_growth: 0.,
+            as_scale_weight: 1.0,
+            attack_delay: 0.3,
             collision_radius: 0.,
             sight: 10.0,
             gold_bounty: gold,
             xp_bounty: xp,
         });
         self
+    }
+}
+
+/// Official v7 CFF0 5v5 respawn curve: `5s` (0m) -> `32s` (22m) -> `75s` (45m).
+pub(crate) fn hero_respawn_ticks(tick: u64) -> u64 {
+    const T0: u64 = 5 * TICK_HZ;
+    const T22: u64 = 32 * TICK_HZ;
+    const T45: u64 = 75 * TICK_HZ;
+    const M22: u64 = 22 * 60 * TICK_HZ;
+    const M45: u64 = 45 * 60 * TICK_HZ;
+    if tick <= M22 {
+        T0 + tick * (T22 - T0) / M22
+    } else if tick <= M45 {
+        T22 + (tick - M22) * (T45 - T22) / (M45 - M22)
+    } else {
+        T45
     }
 }
 

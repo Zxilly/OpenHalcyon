@@ -83,6 +83,19 @@ impl Shop {
         }]
     }
 }
+pub(crate) fn active_defenses(hero: &Entity, shop: &Shop) -> (f32, f32) {
+    let Some(active) = hero.item_stats.infusion else {
+        return (0.0, 0.0);
+    };
+    let Some(rule) = shop.infusion(active.kind) else {
+        return (0.0, 0.0);
+    };
+    let fraction = f32::from(active.level.clamp(1, 12) - 1) / 11.0;
+    let armor = rule.ranges[2][0] + fraction * (rule.ranges[2][1] - rule.ranges[2][0]);
+    let shield = rule.ranges[3][0] + fraction * (rule.ranges[3][1] - rule.ranges[3][0]);
+    (armor, shield)
+}
+
 pub(crate) fn needs_update(hero: &Entity, level: u8, tick: u64) -> bool {
     hero.item_stats
         .infusion

@@ -118,7 +118,7 @@ impl Default for PassiveRules {
             aftershock_cooldown: TICK_HZ,
             aftershock_pct_max_hp: 0.10,
             aftershock_non_hero_cap: 300.0,
-            aftershock_vamp: 0.25,
+            aftershock_vamp: 0.50,
             spellfire_ratio: 0.5,
             spellfire_duration: 3 * TICK_HZ,
             spellfire_tps: 2.0,

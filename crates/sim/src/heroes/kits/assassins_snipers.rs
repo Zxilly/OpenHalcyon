@@ -1062,7 +1062,14 @@ fn kestrel_c_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     let mut p = PrimitiveEffect::skillshot(
-        ValueSpec::var3_scaled("Damage", [600.0, 800.0, 1000.0], 1.8),
+        ValueSpec::var_scaled(
+            "Damage",
+            [600.0, 800.0, 1000.0, 1000.0, 1000.0],
+            1.8,
+            0.0,
+            1.4,
+            0.0,
+        ),
         DamageKind::Weapon,
         ValueSpec::constant(200.0),
         ValueSpec::constant(45.0),
@@ -1721,28 +1728,13 @@ fn ringo_c_cast(
     let splash_r = v.var3("ImpactSplashRadius", [3.5; 3]);
     let burn_dur = v.var3("Burn_Duration", [4.0; 3]);
     let pos = ctx.room.entities.position(tj);
-    ctx.deal_damage(tj, impact, DamageSchool::Crystal, 0.0, false);
-    spawn_single_hit_dot(
-        ctx,
-        slot,
-        tj,
-        burn_tick,
-        DamageSchool::Crystal,
-        burn_dur,
-        1.0,
-    );
+    // Official Hellfire Brew: 100% shield-piercing impact + 100% splash + unmitigated burn.
+    ctx.deal_damage(tj, impact, DamageSchool::Crystal, 1.0, false);
+    spawn_single_hit_dot(ctx, slot, tj, burn_tick, DamageSchool::True, burn_dur, 1.0);
     for oj in ctx.enemies_in_radius(pos, splash_r, false) {
         if oj != tj {
-            ctx.deal_damage(oj, impact * 0.5, DamageSchool::Crystal, 0.0, false);
-            spawn_single_hit_dot(
-                ctx,
-                slot,
-                oj,
-                burn_tick,
-                DamageSchool::Crystal,
-                burn_dur,
-                0.7,
-            );
+            ctx.deal_damage(oj, impact, DamageSchool::Crystal, 1.0, false);
+            spawn_single_hit_dot(ctx, slot, oj, burn_tick, DamageSchool::True, burn_dur, 1.0);
         }
     }
     if ctx.talent_special() == TalentSpecial::RingoSpikedBrewBounce {
@@ -2418,7 +2410,7 @@ fn taka_c_cast(
         .max(1.0) as u8;
     let wound = v.var3("WOUND_DURATION", [3.0; 3]);
     let burst = v.dmg3(0, [250.0, 300.0, 350.0], 1.8, 1.0, 0.0) * ctx.talent_dmg_mult(slot);
-    let dot_tick = ctx.dmg3_cp("Ability__Taka__C_DoT", rank, 0, [30.0, 35.0, 40.0], 0.85)
+    let dot_tick = ctx.dmg3_cp("Ability__Taka__C", rank, 1, [30.0, 35.0, 40.0], 0.85)
         * ctx.talent_dmg_mult(slot);
     if let Some(j) = ctx.resolve_target_idx(target) {
         let tpos = ctx.room.entities.position(j);

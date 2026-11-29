@@ -119,6 +119,6 @@ fn overlapping_bulwark_and_fire_match_baseline() {
     let actual = format!("{:x}", trace.finalize());
     assert_eq!(
         actual,
-        "8edad8862372ca3c7462a6c01e6f27b028038eee7f9d2fd7bd5f7cafd4952d86"
+        "486b0428e913371399ecc6d99c0090d5311048f01307a4fe36e489991d0cfa26"
     );
 }

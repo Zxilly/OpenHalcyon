@@ -2406,8 +2406,8 @@ impl Room<'_> {
             cd_sec =
                 talents::apply_cooldown_modifier(t, slot, cd_sec, inputs.cp, inputs.wp, loaded);
         }
-        let cda = 1.0 + e.item_stats.cooldown + bonus.cooldown_accel;
-        let cd_ticks = seconds_to_ticks((cd_sec / cda.max(0.2)).max(0.0));
+        let cdr = e.item_stats.cooldown + bonus.cooldown_accel;
+        let cd_ticks = seconds_to_ticks(crate::combat::apply_linear_cdr(cd_sec, cdr));
         let windup_ticks = self.kit_windup_ticks(i, slot);
 
         Ok((
@@ -2836,9 +2836,9 @@ impl Room<'_> {
                             loaded,
                         );
                     }
-                    let cda = (1.0 + self.entities[i].item_stats.cooldown + bonus.cooldown_accel)
-                        .max(0.2);
-                    let cd_ticks = seconds_to_ticks((next_cd / cda).max(0.0)).max(1);
+                    let cdr = self.entities[i].item_stats.cooldown + bonus.cooldown_accel;
+                    let cd_ticks =
+                        seconds_to_ticks(crate::combat::apply_linear_cdr(next_cd, cdr)).max(1);
                     if let Some(k) = self.entities.hero_kit_mut(i) {
                         k.charges[slot.idx()] = (cur_c + 1).min(max_c);
                         k.charges_initialized[slot.idx()] = true;

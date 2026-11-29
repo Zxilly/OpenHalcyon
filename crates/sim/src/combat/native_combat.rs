@@ -907,7 +907,7 @@ mod tests {
                     _ => None,
                 })
                 .collect();
-            assert_eq!(hits, [250., 27.5, 27.5, 27.5, 27.5]);
+            assert_eq!(hits, [250., 55., 55., 55., 55.]);
         }
     }
 
