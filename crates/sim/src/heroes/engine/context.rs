@@ -625,13 +625,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         let speed_factor = (1.0 - eff_slow).clamp(0.15, 0.95);
         let tick = self.tick;
         let status = self.room.entities.status_mut(target_idx);
-        let existing_factor = if tick < status.slow_until {
-            status.slow_factor.min(speed_factor)
-        } else {
-            speed_factor
-        };
-        status.slow_until = status.slow_until.max(tick + dur);
-        status.slow_factor = existing_factor;
+        status.push_slow(speed_factor, tick + dur, tick);
     }
 
     pub(crate) fn apply_root(&mut self, target_idx: usize, sec: f32) {
@@ -659,8 +653,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         let tick = self.tick;
         let status = self.room.entities.status_mut(target_idx);
         if phinn {
-            status.slow_until = status.slow_until.max(tick + dur);
-            status.slow_factor = status.slow_factor.max(0.35);
+            status.push_slow(0.65, tick + dur, tick);
         } else {
             status.root_until = status.root_until.max(tick + dur);
         }
@@ -763,8 +756,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         let status = self.room.entities.status_mut(target_idx);
         status.stun_until = 0;
         status.root_until = 0;
-        status.slow_until = 0;
-        status.bulwark_slow_until = 0;
+        status.clear_slow();
         status.silence_until = 0;
         if let Some(k) = self.kit_of_mut(target_idx) {
             k.fear_until = 0;
@@ -1644,12 +1636,10 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
             if destination != origin {
                 let dist = origin.dist(destination);
                 let dur = (dist / speed.max(1.0)).max(0.05);
-                if self.room.entities[self.caster].bot {
-                    let lock_ticks = seconds_to_ticks(dur).max(2);
-                    let until = self.tick + lock_ticks;
-                    let k = self.kit_or_insert();
-                    k.forced_move_lock_until = k.forced_move_lock_until.max(until);
-                }
+                let lock_ticks = seconds_to_ticks(dur).max(2);
+                let until = self.tick + lock_ticks;
+                let k = self.kit_or_insert();
+                k.forced_move_lock_until = k.forced_move_lock_until.max(until);
                 self.emit_forced_move(
                     self.caster_id(),
                     kind,
@@ -2718,6 +2708,10 @@ impl Room<'_> {
         let mut b = KitStatBonus::default();
         let e = &self.entities[i];
         let kit = self.entities.hero_kit(i);
+        if self.idris_unlocked_paths_index(i).1 {
+            // Idris CP path (or Talent_Idris_PathOfTheSeeker) unlocks ranged chakram basic attacks.
+            b.attack_range += 4.0;
+        }
         if !self.hero_kit_enabled() && kit.is_none() {
             return b;
         }

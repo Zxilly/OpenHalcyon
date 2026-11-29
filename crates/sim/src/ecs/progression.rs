@@ -774,6 +774,25 @@ impl Room<'_> {
             return;
         }
         if self.entities[i].kind == Kind::Hero {
+            let dead_id = self.entities[i].id;
+            // Immediately clear all active debuffs/temporary buffs on death and emit
+            // BuffRemoved for every cached buff on this hero so slows (-40% def=35)
+            // and temporary buffs never linger across respawn.
+            self.entities.ability_runtime_mut(i).status = Default::default();
+            self.entities[i].item_stats.sprint_speed = 0.0;
+            self.entities[i].item_stats.sprint_until = 0;
+            self.entities[i].item_stats.sprint_fallback = None;
+            self.interrupt_blitz_spawn_speed(i, events);
+            self.interrupt_5v5_homeguard(i, events);
+            let cached_kinds: Vec<crate::SimBuffKind> = self
+                .state
+                .active_buff_cache
+                .keys()
+                .filter_map(|&(actor_id, kind)| (actor_id == dead_id).then_some(kind))
+                .collect();
+            for kind in cached_kinds {
+                self.emit_sim_buff_removed(dead_id, kind, false, events);
+            }
             crate::items::actives::clear_ephemeral_on_death(&mut self.entities, i, events);
             self.entities.sync_shield_state(i, self.state.tick);
         }
@@ -1534,11 +1553,14 @@ mod double_down_tests {
         world.entities[index].stats.armor = 0.;
         let weapon = world.entities[0].stats.weapon;
         let original_hp = world.entities.hp(index);
+        // Stopping while still on attack recovery must keep Double Down armed.
+        world.entities.combat_clock_mut(0).next_attack = world.tick + 3;
         world.command(1, Command::Attack(target)).unwrap();
         world.step();
         world.command(1, Command::Stop).unwrap();
         world.step();
         assert!(world.entities.status(0).double_down.is_some());
+        world.entities.combat_clock_mut(0).next_attack = world.tick;
         world.command(1, Command::Attack(target)).unwrap();
         let armed = world.entities.status(0).double_down.unwrap();
         let mut releases = 0;

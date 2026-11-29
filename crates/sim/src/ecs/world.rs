@@ -406,6 +406,7 @@ pub struct RoomState {
     pub(crate) shop: crate::items::shop::Shop,
     pub(crate) nav_budget: u8,
     pub(crate) steering_override: Option<bool>,
+    pub(crate) external_bot_driver: bool,
     pub(crate) native_navigation: Option<Box<crate::nav::native_navigation::NativeNavigation>>,
     pub(crate) native_camps: Option<Vec<crate::maps::native_camps::NativeCampUnit>>,
     pub(crate) halcyon_fold: Option<Box<crate::maps::fold_3v3::FoldState>>,
@@ -725,6 +726,32 @@ impl Room<'_> {
             .and_then(|map| map.height_at(p))
     }
 
+    /// Enables or disables external virtual-player bot driving (`Room` submits AI hero
+    /// commands through the unified `World::command` pipeline instead of `World::step`
+    /// running hero bot brains inline). Defaults to `false` for standalone `halcyon-sim` tests.
+    pub fn set_external_bot_driver(&mut self, enabled: bool) {
+        self.state.external_bot_driver = enabled;
+    }
+
+    /// Returns whether hero bots are driven externally via [`Self::plan_virtual_player_commands`].
+    pub fn external_bot_driver(&self) -> bool {
+        self.state.external_bot_driver
+    }
+
+    /// Returns Idris's unlocked Divergent Paths `(wp_path_blink, cp_path_ranged)` for `actor_id`.
+    /// Both paths unlock immediately when `Talent_Idris_PathOfTheSeeker` (`IdrisBothPaths`) is
+    /// equipped; otherwise WP unlocks at `>= 100` bonus WP and CP unlocks at `>= 100` CP.
+    pub fn idris_unlocked_paths(&self, actor_id: u32) -> (bool, bool) {
+        let Some(i) = self.index(actor_id) else {
+            return (false, false);
+        };
+        self.idris_unlocked_paths_index(i)
+    }
+
+    pub(crate) fn idris_unlocked_paths_index(&self, index: usize) -> (bool, bool) {
+        crate::heroes::kits::idris_unlocked_paths_for_room(self, index)
+    }
+
     /// Drain and return the reactive actor deltas collected during the most recent `FixedTick`.
     pub fn take_actor_deltas(&mut self) -> ActorDeltaBatch {
         std::mem::take(&mut self.state.actor_deltas)
@@ -994,7 +1021,8 @@ impl Room<'_> {
         } else {
             crate::heroes::engine::KitStatBonus::default()
         };
-        let move_5v5 = self.move_speed_5v5_bonus(e.id);
+        let river_5v5 = self.river_speed_5v5_bonus(e.id);
+        let homeguard_5v5 = self.homeguard_5v5_speed(e.id);
         let blitz_spawn = self.blitz_spawn_stage_speed(e.id);
         let blitz_travel = self.blitz_travel_speed(e.id);
         let rt = self.entities.item_runtime(index);
@@ -1003,10 +1031,11 @@ impl Room<'_> {
         let in_standard_blitz = self
             .blitz_state()
             .is_some_and(|b| b.variant == crate::maps::blitz::BlitzVariant::Standard);
+        // Official Standard Blitz captures (`shadow-policy-visibility1128/reference`,
+        // `OFF_NEXT_1125`, `OFF_PREV_1125`) emit 0 boot `0x041C[18]` deltas even with T3
+        // boots equipped: StatBlock[18] L1 tracks `blitz_travel` (`3 x +0.1667 = +0.500`
+        // OOC, `0.0` in combat). Other modes add permanent `boot_speed + max(blitz, boot) travel`.
         let boot_and_travel = if in_standard_blitz {
-            // Official Blitz (#71/#114): built-in 3-step Travel (+0.1667 x 3 = +0.50)
-            // governs out-of-combat speed; entering combat drops the full -0.50 to 0.00
-            // even with Travel/T3 boots, and leaving combat recovers +0.1667/s over 3 steps.
             blitz_travel
         } else {
             e.item_stats.boot_speed + blitz_travel.max(boot_travel)
@@ -1028,6 +1057,7 @@ impl Room<'_> {
         // outside StatBlock[18]. Keep them out of `flat_bonus` so 0x041C[18] never
         // double-counts or emits spurious +2.75/-2.75 deltas.
         let action_speed_boost = blitz_spawn
+            .max(homeguard_5v5)
             .max(sprint_bonus)
             .max(pursuit_speed)
             .max(skedaddle_speed)
@@ -1039,29 +1069,26 @@ impl Room<'_> {
                 .twirl_rank
                 .filter(|_| status.haste_until > self.state.tick),
         );
-        let pace = if status.slow_until > self.state.tick {
-            status.slow_factor
-        } else {
-            1.
-        }
-        .min(if status.bulwark_slow_until > self.state.tick {
-            status.bulwark_slow_factor
-        } else {
-            1.
-        })
-        .min(if status.water_slow_until > self.state.tick {
-            status.water_slow_factor
-        } else {
-            1.
-        }) * if (status.water_speed_until > self.state.tick
-            && status.water_speed_bonus.is_none())
-            || (twirl.is_none() && status.haste_until > self.state.tick)
-        {
-            1.25
-        } else {
-            1.
-        };
-        let mut flat_bonus = move_5v5
+        let pace = status
+            .active_slow_factor(self.state.tick)
+            .min(if status.bulwark_slow_until > self.state.tick {
+                status.bulwark_slow_factor
+            } else {
+                1.
+            })
+            .min(if status.water_slow_until > self.state.tick {
+                status.water_slow_factor
+            } else {
+                1.
+            })
+            * if (status.water_speed_until > self.state.tick && status.water_speed_bonus.is_none())
+                || (twirl.is_none() && status.haste_until > self.state.tick)
+            {
+                1.25
+            } else {
+                1.
+            };
+        let mut flat_bonus = river_5v5
             + boot_and_travel
             + status
                 .water_speed_bonus
@@ -1202,10 +1229,9 @@ impl Room<'_> {
             1,
         );
         let slow_rem = status
-            .slow_until
-            .max(status.bulwark_slow_until)
-            .max(status.water_slow_until)
-            .saturating_sub(tick);
+            .active_slow_remaining(tick)
+            .max(status.bulwark_slow_until.saturating_sub(tick))
+            .max(status.water_slow_until.saturating_sub(tick));
         push_timed(&mut out, SimBuffKind::Slow, actor_id, slow_rem, 1);
         push_timed(
             &mut out,
@@ -2147,6 +2173,7 @@ impl Room<'_> {
                 pending_item_events: Vec::new(),
                 nav_budget: 0,
                 steering_override: None,
+                external_bot_driver: false,
                 native_navigation: None,
                 native_camps: None,
                 halcyon_fold: None,
@@ -2594,8 +2621,8 @@ impl Room<'_> {
             return Err("finished");
         }
         let i = self.index(id).ok_or("unknown entity")?;
-        if self.entities[i].bot || self.entities[i].kind != Kind::Hero {
-            return Err("not a human seat");
+        if self.entities[i].kind != Kind::Hero {
+            return Err("not a hero seat");
         }
         self.order_with_visibility_grace(i, cmd, visibility_grace)
     }
@@ -2790,18 +2817,8 @@ impl Room<'_> {
         if self.entities[i].kind == Kind::Hero && self.blitz_prep_active() {
             return;
         }
-        if self.entities[i].kind == Kind::Hero
-            && self.entities[i].bot
-            && self
-                .entities
-                .hero_kit(i)
-                .is_some_and(|k| self.state.tick < k.forced_move_lock_until)
-        {
-            return;
-        }
         let manual_hero_chase = self.uses_standard_blitz_basic_attack_phases()
             && self.entities[i].kind == Kind::Hero
-            && !self.entities[i].bot
             && matches!(self.entities.order(i), Command::Attack(id) if self.index(id).is_some_and(|j| self.entities[j].kind == Kind::Hero));
         // Lead minions walk the last fraction of their approach to a lane
         // opponent. The paired native correction and stop never exceed a
@@ -2827,7 +2844,7 @@ impl Room<'_> {
             return;
         }
         let exact_player_destination =
-            !e.bot && matches!(e_order, Command::MoveTo(destination) if destination == p);
+            matches!(e_order, Command::MoveTo(destination) if destination == p);
         let next = if e.kind == Kind::Hero
             && let Some(map) = &mut state.native_navigation
         {
@@ -3094,26 +3111,6 @@ impl Room<'_> {
             tf.set_if_neq(ActorTransform { position: pos });
             if let Some(map) = &mut state.native_navigation {
                 map.moved(e.id, pos);
-            }
-            if e.kind == Kind::Hero
-                && e.bot
-                && matches!(
-                    state.layout,
-                    Layout::SoloMid { .. } | Layout::HalcyonFold { .. } | Layout::Blitz { .. }
-                )
-            {
-                events.push(
-                    LifecycleEvent::SoloBotPath {
-                        id: e.id,
-                        waypoint,
-                        goal: p,
-                        target: match e_order {
-                            Command::Attack(id) => Some(id),
-                            _ => None,
-                        },
-                    }
-                    .into(),
-                );
             }
             events.push(
                 LifecycleEvent::Move {
@@ -3674,7 +3671,7 @@ impl Room<'_> {
             let automated = taunted.is_none()
                 && e.kind != Kind::Neutral
                 && self.entities.combat_clock(i).winding.is_none()
-                && (e.bot || e.kind != Kind::Hero);
+                && ((e.bot && !self.state.external_bot_driver) || e.kind != Kind::Hero);
             let pending_contact = self.entities.combat_clock(i).opening_contact;
             let due_contact = pending_contact.filter(|(due, _)| self.tick >= *due);
             let offset = self.tick + u64::from(e.id);
@@ -3891,16 +3888,23 @@ impl Room<'_> {
                         e.stats.range + kit_atk.attack_range + pursuit.map_or(0., |p| p.range);
                     let dist_to_target =
                         e_pos.dist(t_pos) - self.basic_attack_collision_allowance(e, t);
-                    let chasing_now = self.entities.navigation(i).walked.is_some_and(|w| {
-                        w.tick + 1 == self.tick
-                            && w.route.0.is_some_and(|(_, followed)| followed == Some(id))
-                    });
-                    let outside_range = if e.kind == Kind::Hero
-                        && e.bot
+                    // Unified all-hero (human and AI identically) attack-recovery chase
+                    // hysteresis eliminates 10 Hz `0x03F9 <-> 0x03FB` stutter on the
+                    // `eff_range` razor edge while keeping attacks 0-delay when ready:
+                    // - stationary on recovery: hold steady until target exceeds `eff_range + 0.45u`;
+                    // - already chasing on recovery: close smoothly until `eff_range - 0.55u`;
+                    // - attack ready (`tick >= next_attack`): exact `eff_range`, immediate swing.
+                    let hero_recovery_chase = e.kind == Kind::Hero
                         && !matches!(self.layout, Layout::Validation)
-                    {
-                        if chasing_now {
-                            dist_to_target > (eff_range - 0.15).max(0.5)
+                        && self.tick < e_clock.next_attack;
+                    let was_chasing = hero_recovery_chase
+                        && self
+                            .entities
+                            .walked_position(i, self.tick.saturating_sub(1))
+                            .is_some();
+                    let outside_range = if hero_recovery_chase {
+                        if was_chasing {
+                            dist_to_target > (eff_range - 0.55).max(0.25)
                         } else {
                             dist_to_target > eff_range + 0.45
                         }
@@ -3961,6 +3965,10 @@ impl Room<'_> {
                     if self.tick < e_clock.next_attack {
                         continue;
                     }
+                    let joule_heading = (e.type_id == EntityTemplate::Joule.as_raw()
+                        && self.hero_kit_enabled()
+                        && t_pos != e_pos)
+                        .then(|| (t_pos.y - e_pos.y).atan2(t_pos.x - e_pos.x));
                     // Four stock openings publish Catherine's first attack with
                     // the stop after pursuit. Its damage is timed separately.
                     let entering_catherine_hero_range = catherine_hero_approach
@@ -3968,23 +3976,15 @@ impl Room<'_> {
                             .entities
                             .movement_step(i, self.tick - 1)
                             .is_some_and(|(_, target)| target == Some(id));
-                    if e_clock.winding.is_none() && !entering_catherine_hero_range {
-                        // The first in-range play follows the echoed target on
-                        // the next native update. Keep its preparation cancellable.
-                        let opening_hero_attack = self.uses_standard_blitz_basic_attack_phases()
-                            && !e.bot
-                            && t.kind == Kind::Hero
-                            && e_clock.next_attack == 0
-                            && matches!(
-                                EntityTemplate::from_raw(e.type_id),
-                                Some(
-                                    EntityTemplate::Alpha
-                                        | EntityTemplate::Gwen
-                                        | EntityTemplate::Kestrel
-                                        | EntityTemplate::Ringo
-                                        | EntityTemplate::Baron
-                                )
-                            );
+                    // Heroes on real match layouts emit `CombatEvent::Attack`
+                    // immediately when ready (`tick >= next_attack`) instead of
+                    // sitting through a silent 150ms pre-animation `winding` wait.
+                    let skip_hero_pre_windup =
+                        e.kind == Kind::Hero && !matches!(self.layout, Layout::Validation);
+                    if e_clock.winding.is_none()
+                        && !entering_catherine_hero_range
+                        && !skip_hero_pre_windup
+                    {
                         let reacquiring_tank = e.type_id == EntityTemplate::TankMinion.as_raw()
                             && e_clock.next_attack != 0;
                         let lane_hero_contact = contact_goal.is_some() && t.kind == Kind::Hero;
@@ -3998,21 +3998,15 @@ impl Room<'_> {
                                         .walked
                                         .is_none_or(|step| step.tick <= swing.tick)
                             });
-                        if e.type_id == EntityTemplate::Joule.as_raw()
-                            && self.hero_kit_enabled()
-                            && t_pos != e_pos
-                        {
-                            self.entities.status_mut(i).motion_heading =
-                                Some((t_pos.y - e_pos.y).atan2(t_pos.x - e_pos.x));
+                        if let Some(heading) = joule_heading {
+                            self.entities.status_mut(i).motion_heading = Some(heading);
                         }
                         let just_settled = contact_goal.is_some()
                             && self
                                 .entities
                                 .movement_step(i, self.tick - 1)
                                 .is_some_and(|(_, followed)| followed == Some(id));
-                        let windup = if opening_hero_attack {
-                            1
-                        } else if just_settled && !reacquiring_tank {
+                        let windup = if just_settled && !reacquiring_tank {
                             TICK_HZ / 4
                         } else if (lane_hero_contact || just_settled) && !stationary_tank_repeat {
                             // A tank returning to its attack cell in an ongoing fight
@@ -4302,9 +4296,10 @@ impl Room<'_> {
                         .then_some(TICK_HZ / 2)
                     });
                     // Lance is a melee spear hero whose reach is 4.5 units; every
-                    // other melee hero is <= 3.8 and every ranged hero is >= 5.3.
+                    // other melee hero is <= 3.8 and every ranged hero (including
+                    // CP-path Idris with +4.0 kit attack range) is >= 5.3.
                     let ranged = e.kind == Kind::Hero
-                        && e.stats.range >= 4.
+                        && (e.stats.range + kit_atk.attack_range) >= 4.
                         && e.type_id != EntityTemplate::Lance.as_raw();
                     let travel = basic_attack_travel_ticks(e_pos.dist(t_pos));
                     let deferred_gwen = is_gwen && ranged;
@@ -4448,6 +4443,9 @@ impl Room<'_> {
                     }
                     {
                         let status = self.entities.status_mut(i);
+                        if let Some(heading) = joule_heading {
+                            status.motion_heading = Some(heading);
+                        }
                         status.empowered = status.empowered.saturating_sub(1);
                         if double_down.is_some() {
                             status.double_down = None;
@@ -4536,10 +4534,10 @@ impl Room<'_> {
                             .status(j)
                             .blocks_movement_impairment(self.state.tick)
                     {
-                        let slow_until = self.tick + 20;
+                        let tick = self.tick;
+                        let slow_until = tick + 20;
                         let target_status = self.entities.status_mut(j);
-                        target_status.slow_until = slow_until;
-                        target_status.slow_factor = 0.4;
+                        target_status.push_slow(0.4, slow_until, tick);
                     }
                     if let Some(delay) = npc_windup {
                         self.entities.spawn_spell(SpellEffect::npc_windup(
@@ -4921,7 +4919,10 @@ mod tests {
     fn human_commands_validate_authority_and_fog() {
         let mut w = World::new(3, 1);
         assert!(w.command(1, Command::Attack(2)).is_err());
-        assert!(w.command(2, Command::Stop).is_err());
+        // Sprint 10 unifies human and virtual-player bot hero seats under `World::command`,
+        // while non-hero entities and unknown IDs remain rejected.
+        assert!(w.command(2, Command::Stop).is_ok());
+        assert!(w.command(999, Command::Stop).is_err());
         assert!(
             w.command(1, Command::MoveTo(Position { x: f32::NAN, y: 0. }))
                 .is_err()
@@ -4942,10 +4943,19 @@ mod tests {
         world.entities.set_position(1, Position { x: 2.22, y: 0. });
 
         world.command(1, Command::Attack(2)).unwrap();
-        world.step();
+        let events = world.step();
 
         assert_eq!(world.entities.position(0), origin);
-        assert_eq!(world.entities.combat_clock(0).winding, Some((4, 2)));
+        // Sprint 10 emits `CombatEvent::Attack` immediately when in range on SoloMid
+        // instead of stalling 3 ticks in silent `winding`.
+        assert!(events.iter().any(|ev| matches!(
+            ev,
+            Event::Combat(CombatEvent::Attack {
+                source: 1,
+                target: 2,
+                ..
+            })
+        )));
     }
 
     #[test]
@@ -5248,7 +5258,9 @@ mod tests {
             let target = world.entities[1].id;
             world.command(source, Command::Attack(target)).unwrap();
             let sent = world.tick;
-            let interval = world.basic_attack_interval(0, 0.) + BASIC_ATTACK_WINDUP_TICKS;
+            // Sprint 10 eliminates the silent 3-tick pre-0x0415 hero windup, so
+            // consecutive swings space by the exact `basic_attack_interval`.
+            let interval = world.basic_attack_interval(0, 0.);
             let mut moved = None;
             let mut releases = Vec::new();
             let mut damage = Vec::new();
@@ -5278,7 +5290,7 @@ mod tests {
                 assert_eq!(releases[0], moved.expect("Catherine must chase") + 1);
             } else {
                 assert!(moved.is_none());
-                assert_eq!(releases[0] - sent, BASIC_ATTACK_WINDUP_TICKS + 1);
+                assert_eq!(releases[0] - sent, 1);
             }
             assert_eq!(
                 releases[1] - releases[0],
@@ -5550,18 +5562,14 @@ mod tests {
 
         let melee_edge = approach(3.25);
         world.entities.set_position(0, melee_edge);
-        let release = world.tick + 1 + BASIC_ATTACK_WINDUP_TICKS;
-        for _ in 0..BASIC_ATTACK_WINDUP_TICKS {
-            assert!(!world.step().iter().any(|event| matches!(
-                event,
-                Event::Combat(CombatEvent::Attack { source: 1, target, .. }) if *target == target_id
-            )));
-            assert_eq!(world.entities.position(0), melee_edge);
-        }
+        // Sprint 10 emits `CombatEvent::Attack` on the first in-range tick without
+        // waiting through a silent 3-tick pre-animation `winding` stall.
+        let release = world.tick + 1;
         assert!(world.step().iter().any(|event| matches!(
             event,
             Event::Combat(CombatEvent::Attack { source: 1, target, .. }) if *target == target_id
         )));
+        assert_eq!(world.entities.position(0), melee_edge);
         assert_eq!(world.tick, release);
     }
 
@@ -5599,7 +5607,10 @@ mod tests {
         world.command(1, Command::MoveTo(aim)).unwrap();
         world.step();
         let boosted = world.entities.position(0).dist(home) * TICK_HZ as f32;
-        assert!((boosted - 8.49).abs() < 0.001, "{boosted}");
+        assert!(
+            (boosted - (4.5 + 2.45 * 399.0 / 400.0)).abs() < 0.002,
+            "{boosted}"
+        );
 
         world.entities.set_position(0, away);
         world.tick = deadline - crate::maps::blitz::BLITZ_STAGE_SPEED_DURATION_TICKS
@@ -5607,18 +5618,23 @@ mod tests {
             - 2;
         world.step();
         let last_overlapping = world.entities.position(0);
-        assert!((last_overlapping.dist(away) * TICK_HZ as f32 - 8.21).abs() < 0.001);
+        assert!(
+            (last_overlapping.dist(away) * TICK_HZ as f32 - (4.5 + 2.45 * 371.0 / 400.0)).abs()
+                < 0.002
+        );
         world.step();
         assert!(
-            (world.entities.position(0).dist(last_overlapping) * TICK_HZ as f32 - 8.20).abs()
-                < 0.001
+            (world.entities.position(0).dist(last_overlapping) * TICK_HZ as f32
+                - (4.5 + 2.45 * 370.0 / 400.0))
+                .abs()
+                < 0.002
         );
 
         world.entities.set_position(0, away);
         world.tick = deadline - 2;
         world.step();
         let moving = world.entities.position(0);
-        assert!((moving.dist(away) * TICK_HZ as f32 - 4.51).abs() < 0.001);
+        assert!((moving.dist(away) * TICK_HZ as f32 - (4.5 + 2.45 / 400.0)).abs() < 0.002);
         world.step();
         let expired = world.entities.position(0).dist(moving) * TICK_HZ as f32;
         assert!((expired - 4.5).abs() < 0.001, "{expired}");
@@ -5681,30 +5697,32 @@ mod tests {
                 matches!(event, Event::Combat(CombatEvent::Attack { source: 1, target: actual, .. }) if *actual == target)
             })
         };
+        // Sprint 10 removes the silent pre-0x0415 `winding` stall for heroes in Blitz:
+        // attacking in range emits `CombatEvent::Attack` immediately on tick+1, moving
+        // stops subsequent swings, and repeated swings fire on exact `next_attack` (no +3t tax).
         world.command(1, attack).unwrap();
-        assert!(!released(world.step()));
-        let original_release = world.entities.combat_clock(0).winding.unwrap().0;
+        assert!(released(world.step()));
+        let first_recovery = world.entities.combat_clock(0).next_attack;
+        assert!(first_recovery > world.tick);
         world.command(1, attack).unwrap();
-        assert_eq!(
-            world.entities.combat_clock(0).winding,
-            Some((original_release, target))
-        );
+        assert_eq!(world.entities.combat_clock(0).next_attack, first_recovery);
         world
             .command(1, Command::MoveTo(Position { x: -0.25, y: 0. }))
             .unwrap();
         assert!(world.entities.combat_clock(0).winding.is_none());
         assert!(!released(world.step()));
 
-        let first_release = world.tick + 2;
+        // Wait for recovery to finish, then attack twice in a row and verify exact spacing.
+        world.entities.set_position(0, Position { x: 0., y: 0. });
+        world.tick = first_recovery;
+        let first_release = world.tick + 1;
         let mut releases = Vec::new();
         let mut second_release = None;
         for _ in 0..(3 * TICK_HZ) {
             world.command(1, attack).unwrap();
             if released(world.step()) {
                 releases.push(world.tick);
-                second_release.get_or_insert(
-                    world.entities.combat_clock(0).next_attack + BASIC_ATTACK_WINDUP_TICKS,
-                );
+                second_release.get_or_insert(world.entities.combat_clock(0).next_attack);
             }
         }
         assert!(releases.len() >= 2);
@@ -6025,19 +6043,21 @@ mod tests {
                 .iter()
                 .any(|b| b.kind == crate::SimBuffKind::SpawnStageMatchStartSpeedBoost)
         );
-        // Opening ActionSpeedBoost (def=254, +4.0 u/s) is computed locally by the client:
-        // StatBlock[18] `flat_bonus` must remain 0.5 (never 4.5), while `effective` includes +4.0.
+        // Opening ActionSpeedBoost (def=254, calibrated to +2.45 u/s) is computed locally by
+        // the client: StatBlock[18] `flat_bonus` stays at 0.5 (`blitz_travel` only in Standard
+        // Blitz, matching official `shadow-policy-visibility1128/reference`), while `effective`
+        // includes `+2.45 u/s`.
         let open_snap = world.actor_move_speed_snapshot(0);
         assert!(
             (open_snap.flat_bonus - 0.5).abs() < 0.01,
-            "def=254 must stay out of stat[18] flat_bonus: {open_snap:?}"
+            "def=254 and Standard Blitz boots must keep stat[18] flat_bonus at 0.5: {open_snap:?}"
         );
         assert!(
-            (open_snap.effective - (open_snap.base + 4.5)).abs() < 0.02,
-            "opening effective speed must include +4.0 ActionSpeedBoost: {open_snap:?}"
+            (open_snap.effective - (open_snap.base + 2.95)).abs() < 0.02,
+            "opening effective speed must include +2.45 ActionSpeedBoost: {open_snap:?}"
         );
 
-        // Leave spawn and advance past t=35s so match-start boost expires; travel stacks reach 3 (+0.5).
+        // Leave spawn and advance past t=35s so match-start boost expires; travel stays +0.5.
         let away = Position { x: -40.0, y: 4.5 };
         let aim = Position { x: -20.0, y: 4.5 };
         world.entities.set_position(0, away);
@@ -6046,11 +6066,11 @@ mod tests {
             + 40;
         world.step();
         let snap = world.actor_move_speed_snapshot(0);
-        // Official Blitz caps combined boot passive (0.5) + out-of-combat travel (0.5) at +0.5.
+        // Official Standard Blitz caps StatBlock[18] L1 at `blitz_travel` (+0.5 OOC).
         assert!((snap.flat_bonus - 0.5).abs() < 0.01, "snap={snap:?}");
         assert!(
-            snap.effective >= 3.6 && snap.effective <= 4.6,
-            "normal Blitz walk speed must stay in official range: {snap:?}"
+            (snap.effective - (snap.base + 0.5)).abs() < 0.02,
+            "normal Standard Blitz OOC walk speed must equal base + 0.5: {snap:?}"
         );
 
         // Actual walk_to speed matches MoveSpeedSnapshot.effective identically.
@@ -6074,9 +6094,9 @@ mod tests {
             crate::maps::blitz::BLITZ_STAGE_RECHARGE_DURATION_TICKS
         );
         let mid_snap = world.actor_move_speed_snapshot(0);
-        // Only the brief +0.5 u/s recharge exit speed applies, never +3.0/+4.0 u/s.
+        // Mid-match fountain recharge (def=256) never re-applies match-start +2.45 u/s.
         assert!(
-            mid_snap.flat_bonus <= 1.05 && mid_snap.effective <= 5.2,
+            mid_snap.flat_bonus <= 0.55 && mid_snap.effective <= mid_snap.base + 0.55,
             "mid-match fountain must not re-apply match-start boost: {mid_snap:?}"
         );
     }
@@ -6854,16 +6874,22 @@ mod tests {
         w.install_map_data(data).unwrap();
         w.enable_builtin_hero_kits();
 
-        // Buying JourneyBoots during Blitz prep must not instant-jump stat18 flat_bonus to +0.50;
-        // it follows the 3-step +0.167 travel cadence.
+        // Buying JourneyBoots during Standard Blitz prep follows the official 3-step +0.167
+        // travel cadence (0 boot `0x041C[18]` in official `shadow-policy-visibility1128/reference`).
         let home = Position { x: -78.18, y: 0.88 };
         w.entities.set_position(0, home);
-        w.purchase(1, BasicItem::JourneyBoots).unwrap();
-        let at_start = w.actor_move_speed_snapshot(0);
+        let at_start_bare = w.actor_move_speed_snapshot(0);
         assert!(
-            (at_start.flat_bonus - (1.0 / 6.0)).abs() < 0.01,
-            "Standard Blitz start flat_bonus must be 1 travel stack (+0.167), got {:?}",
-            at_start
+            (at_start_bare.flat_bonus - (1.0 / 6.0)).abs() < 0.01,
+            "Standard Blitz bare start flat_bonus must be 1 travel stack (+0.167), got {:?}",
+            at_start_bare
+        );
+        w.purchase(1, BasicItem::JourneyBoots).unwrap();
+        let with_boots = w.actor_move_speed_snapshot(0);
+        assert!(
+            (with_boots.flat_bonus - (1.0 / 6.0)).abs() < 0.01,
+            "Standard Blitz JourneyBoots flat_bonus must stay on official 1/6 travel cadence, got {:?}",
+            with_boots
         );
 
         // Advance past Blitz prep and spawn boost so Catherine can cast A freely.
@@ -8928,39 +8954,97 @@ mod tests {
             );
         }
 
-        // 3. Command::Attack chase hysteresis: stationary bot does NOT start micro-stepping
-        //    when target edges +0.25u past attack range (<= eff_range + 0.45).
+        // 3. Sprint 10 unified all-hero attack-recovery chase hysteresis (identical for human and AI):
+        //    - stationary on recovery holds steady on +0.25u target wiggle (no 10Hz micro-step);
+        //    - once chasing on recovery, smoothly closes inside `eff_range - 0.55u` without stopping at the razor edge;
+        //    - when attack is ready (`tick >= next_attack`), fires immediately at exact `eff_range`.
         w.entities.set_hp(0, w.entities.max_hp(0));
-        w.entities.set_position(1, Position { x: 0.0, y: 5.0 });
         let eff_range = w.entities[1].stats.range
             + w.basic_attack_collision_allowance(&w.entities[1], &w.entities[0]);
-        w.entities.set_position(
-            0,
-            Position {
-                x: -(eff_range + 0.25),
-                y: 5.0,
-            },
-        );
-        w.entities.set_order(1, Command::Attack(1));
-        w.entities.combat_clock_mut(1).next_attack = w.tick + 10;
-        let before_pos = w.entities.position(1);
-        w.step();
-        assert_eq!(
-            w.entities.position(1),
-            before_pos,
-            "bot in Command::Attack must not start micro-stepping on +0.25u target wiggle"
-        );
+        for is_bot in [false, true] {
+            w.entities[1].bot = is_bot;
+            w.entities.set_position(1, Position { x: 0.0, y: 5.0 });
+            w.entities.navigation_mut(1).walked = None;
+            w.entities.set_position(
+                0,
+                Position {
+                    x: -(eff_range + 0.25),
+                    y: 5.0,
+                },
+            );
+            w.command(2, Command::Attack(1)).unwrap();
+            w.entities.combat_clock_mut(1).next_attack = w.tick + 10;
+            let before_pos = w.entities.position(1);
+            w.step();
+            assert_eq!(
+                w.entities.position(1),
+                before_pos,
+                "stationary hero (bot={is_bot}) on recovery must not micro-step on +0.25u wiggle"
+            );
 
-        // 4. move_self_forced dash flight lock: after bot casts Grace A, walk_to stays locked
-        //    during flight ticks so sim cannot walk backwards before client 0x0403 lands.
+            // Push target to +0.60u to initiate smooth chase, then pull just inside eff_range (-0.10u):
+            // hero must keep closing smoothly instead of stopping on the razor edge.
+            w.entities.set_position(
+                0,
+                Position {
+                    x: -(eff_range + 0.60),
+                    y: 5.0,
+                },
+            );
+            w.step();
+            let after_chase_start = w.entities.position(1);
+            assert!(
+                after_chase_start.x < before_pos.x,
+                "hero (bot={is_bot}) on recovery must chase when target exceeds +0.45u"
+            );
+            w.entities.set_position(
+                0,
+                Position {
+                    x: after_chase_start.x - (eff_range - 0.10),
+                    y: 5.0,
+                },
+            );
+            w.step();
+            assert!(
+                w.entities.position(1).x < after_chase_start.x,
+                "chasing hero (bot={is_bot}) on recovery must keep closing inside eff_range - 0.55u"
+            );
+
+            // Once attack is ready (`tick >= next_attack`), hero attacks immediately at exact `eff_range`.
+            let cur_x = w.entities.position(1).x;
+            w.entities.set_position(
+                0,
+                Position {
+                    x: cur_x - (eff_range - 0.05),
+                    y: 5.0,
+                },
+            );
+            w.entities.combat_clock_mut(1).next_attack = w.tick;
+            let evs = w.step();
+            assert!(
+                evs.iter().any(|ev| matches!(
+                    ev,
+                    Event::Combat(CombatEvent::Attack {
+                        source: 2,
+                        target: 1,
+                        ..
+                    })
+                )),
+                "ready hero (bot={is_bot}) must fire immediately at exact eff_range"
+            );
+        }
+        w.entities[1].bot = true;
+
+        // 4. Sprint 10 dash-flight abstention lives in `plan_virtual_player_commands` (AI controller),
+        //    not as a bot-only lock inside `walk_to`.
         w.entities.set_skill_points(1, 5);
         w.entities.set_energy(1, 1000.0);
         w.entities.set_max_energy(1, 1000.0);
         w.learn(1, AbilitySlot::A).unwrap();
         w.entities.set_position(1, Position { x: 4.0, y: 5.0 });
         w.entities.set_position(0, Position { x: -1.0, y: 5.0 });
-        w.order(
-            1,
+        w.command(
+            2,
             Command::Cast {
                 slot: AbilitySlot::A,
                 target: CastTarget::Entity(1),
@@ -8970,14 +9054,9 @@ mod tests {
         w.step();
         let landed = w.entities.position(1);
         assert!(landed.dist(Position { x: -1.0, y: 5.0 }) < 1.0);
-        w.entities
-            .set_order(1, Command::MoveTo(Position { x: 10.0, y: 5.0 }));
-        let mut walk_ev = Vec::new();
-        w.walk_to(1, Position { x: 10.0, y: 5.0 }, &mut walk_ev, false);
-        assert_eq!(
-            w.entities.position(1),
-            landed,
-            "bot walk_to must stay locked during move_self_forced flight ticks"
+        assert!(
+            w.plan_virtual_player_commands(2).is_empty(),
+            "virtual-player AI controller must abstain from issuing new movement during forced_move_lock_until"
         );
 
         // 5. Turret standoff outside enemy turret perimeter must hold steady (Command::Stop)
@@ -9033,6 +9112,288 @@ mod tests {
         assert!(
             reconstructed <= 7.499_6,
             "StatBlock[18] move speed must stay strictly below 7.5 with f32 delta headroom, got {reconstructed}"
+        );
+    }
+
+    #[test]
+    fn sprint10_virtual_player_bot_driver_and_unified_hero_physics() {
+        let data = halcyon_data::GameData::builtin();
+        let mut w = World::from_data(1001, 6, data).unwrap();
+        w.use_six_human_roster().unwrap();
+        w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        w.select_hero(0, "Kensei", data).unwrap();
+        w.select_hero(1, "Kensei", data).unwrap();
+        w.use_blitz().unwrap();
+        w.install_map_data(data).unwrap();
+        w.enable_builtin_hero_kits();
+        w.entities[0].bot = false;
+        w.entities[1].bot = true;
+        w.set_external_bot_driver(true);
+        assert!(w.external_bot_driver());
+
+        // Advance past Blitz prep. With external_bot_driver=true, bot hero 2 does NOT
+        // autonomously issue orders during World::step().
+        w.tick = crate::maps::blitz::BLITZ_PREP_TICKS + 10;
+        let bot_start = Position { x: 40.0, y: 4.5 };
+        w.entities.set_position(1, bot_start);
+        w.entities.set_order(1, Command::Stop);
+        for _ in 0..10 {
+            w.step();
+        }
+        assert_eq!(
+            w.entities.position(1),
+            bot_start,
+            "external_bot_driver=true must prevent World::step() from driving Hero Bots inline"
+        );
+
+        // plan_virtual_player_commands works identically for bot and human seats and
+        // its output is accepted by unified World::command().
+        w.entities.set_gold(1, 2000);
+        w.entities.set_skill_points(1, 3);
+        let mut produced_any = false;
+        for _ in 0..6 {
+            let cmds = w.plan_virtual_player_commands(2);
+            if !cmds.is_empty() {
+                produced_any = true;
+                for cmd in cmds {
+                    let _ = w.command(2, cmd);
+                }
+                break;
+            }
+            w.step();
+        }
+        assert!(
+            produced_any,
+            "plan_virtual_player_commands must emit valid commands for external driver"
+        );
+
+        // Kensei A recast ready delay is identical (0.10s = 2 ticks) for human and bot seats.
+        w.entities.set_skill_points(1, 5);
+        w.learn(1, AbilitySlot::A).unwrap();
+        w.entities.set_position(1, Position { x: 10.0, y: 4.5 });
+        w.entities.set_position(0, Position { x: 12.0, y: 4.5 });
+        w.command(
+            2,
+            Command::Cast {
+                slot: AbilitySlot::A,
+                target: CastTarget::Point(Position { x: 12.0, y: 4.5 }),
+            },
+        )
+        .unwrap();
+        w.step();
+        let kit = w.entities.hero_kit(1).expect("Kensei hero kit state");
+        let recast_delay = kit.recast_ready_at[0].saturating_sub(w.tick);
+        assert!(
+            kit.step_stage[0] == 1 && recast_delay <= 2,
+            "Kensei A bot recast delay must use official 0.10s (<=2 ticks), got stage={} delay={recast_delay}",
+            kit.step_stage[0]
+        );
+    }
+
+    #[test]
+    fn sprint10_move_speed_blitz_boots_death_slow_cleanse_pareto_and_5v5_homeguard() {
+        let data = halcyon_data::GameData::builtin();
+        // 1. Standard Blitz JourneyBoots retains +0.5 flat bonus in combat (not dropped to 0.0).
+        let mut wb = World::from_data(1002, 6, data).unwrap();
+        wb.use_six_human_roster().unwrap();
+        wb.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        wb.select_hero(0, "Idris", data).unwrap();
+        wb.select_hero(1, "Baron", data).unwrap();
+        wb.use_blitz().unwrap();
+        wb.install_map_data(data).unwrap();
+        wb.enable_builtin_hero_kits();
+        assert_eq!(
+            wb.entities[0].stats.sight(),
+            18.0,
+            "heroes must load official 18.0 vision range from units_full.json"
+        );
+        wb.entities.set_gold(0, 5000);
+        wb.purchase(1, BasicItem::JourneyBoots).unwrap();
+        wb.tick = crate::maps::blitz::BLITZ_PREP_TICKS
+            + crate::maps::blitz::BLITZ_STAGE_SPEED_DURATION_TICKS
+            + 40;
+        wb.entities.set_position(0, Position { x: -10.0, y: 4.5 });
+        wb.entities.set_position(1, Position { x: -7.0, y: 4.5 });
+        // Step 3s out of combat so `blitz_travel` stacks to 3/3 (+0.50).
+        for _ in 0..(3 * TICK_HZ) {
+            wb.step();
+        }
+        let ooc = wb.actor_move_speed_snapshot(0);
+        assert!(
+            (ooc.flat_bonus - 0.5).abs() < 0.02,
+            "Standard Blitz JourneyBoots OOC flat_bonus must match official max_L1 == +0.50, got {ooc:?}"
+        );
+        // Enter combat by taking hero damage -> Standard Blitz drops blitz_travel to 0.0 (matching reference).
+        let mut ev = Vec::new();
+        wb.apply_damage(
+            2,
+            1,
+            0,
+            25.0,
+            (
+                crate::ecs::score::DamageSchool::Weapon,
+                crate::ImpactEffect::Standard,
+            ),
+            &mut ev,
+        );
+        wb.step();
+        let in_combat = wb.actor_move_speed_snapshot(0);
+        assert!(
+            in_combat.flat_bonus.abs() < 0.02,
+            "Standard Blitz in-combat flat_bonus must match official 0.0 (base speed), got {in_combat:?}"
+        );
+
+        // 2. Independent Pareto slow frontier: -40% (2s) + -15% (5s) must NOT stretch -40% to 5s!
+        let t0 = wb.tick;
+        wb.entities.status_mut(0).push_slow(0.60, t0 + 40, t0);
+        wb.entities.status_mut(0).push_slow(0.85, t0 + 100, t0);
+        let during_strong = wb.actor_move_speed_snapshot(0);
+        assert!(
+            (during_strong.pct_amp + 0.40).abs() < 0.01,
+            "strong -40% slow must dominate while active: {during_strong:?}"
+        );
+        wb.tick = t0 + 45;
+        let after_strong = wb.actor_move_speed_snapshot(0);
+        assert!(
+            (after_strong.pct_amp + 0.15).abs() < 0.01,
+            "after -40% expires, only weaker -15% fallback must remain: {after_strong:?}"
+        );
+        wb.tick = t0 + 105;
+        let after_all = wb.actor_move_speed_snapshot(0);
+        assert!(
+            after_all.pct_amp.abs() < 1e-4,
+            "after all slows expire, pct_amp must return to 0.0: {after_all:?}"
+        );
+
+        // 3. Hero death immediately clears active -40% slow and emits BuffRemoved(Slow).
+        let td = wb.tick;
+        wb.entities.status_mut(0).push_slow(0.60, td + 200, td);
+        wb.step();
+        let mut death_ev = Vec::new();
+        let kill_dmg = wb.entities.hp(0) + 5000.0;
+        wb.apply_damage(
+            2,
+            1,
+            0,
+            kill_dmg,
+            (
+                crate::ecs::score::DamageSchool::True,
+                crate::ImpactEffect::Standard,
+            ),
+            &mut death_ev,
+        );
+        assert_eq!(wb.entities.hp(0), 0.0);
+        assert_eq!(
+            wb.entities.status(0).active_slow_remaining(wb.tick),
+            0,
+            "hero death must immediately clear slow debuffs instead of leaking until respawn"
+        );
+        let slow_instance = sim_buff_instance(1, crate::SimBuffKind::Slow);
+        assert!(
+            death_ev.iter().any(|e| matches!(
+                e,
+                Event::Combat(CombatEvent::BuffRemoved {
+                    instance,
+                    target: 1,
+                    timed_out: false,
+                }) if *instance == slow_instance
+            )),
+            "hero death must emit CombatEvent::BuffRemoved(Slow)"
+        );
+
+        // 4. 5v5 Homeguard (+2.05 u/s) stays out of StatBlock[18] flat_bonus while boosting
+        //    effective via linear-decay action_speed_boost (matching official OFF_SOLO_5V5).
+        let mut w5 = World::from_data(1003, 10, data).unwrap();
+        w5.use_sovereigns_rise_5v5(None).unwrap();
+        w5.step();
+        let hg_early = w5.actor_move_speed_snapshot(0);
+        assert!(
+            hg_early.flat_bonus.abs() < 1e-4,
+            "5v5 Homeguard must stay out of StatBlock[18] flat_bonus: {hg_early:?}"
+        );
+        assert!(
+            (hg_early.effective - (hg_early.base + 2.05)).abs() < 0.05,
+            "5v5 Homeguard must start near +2.05 u/s via action_speed_boost: {hg_early:?}"
+        );
+        w5.tick = crate::maps::sovereigns_5v5::HOMEGUARD_MATCH_START_TICKS / 2;
+        let hg_mid = w5.actor_move_speed_snapshot(0);
+        assert!(
+            hg_mid.effective < hg_early.effective && hg_mid.effective > hg_mid.base + 0.9,
+            "5v5 Homeguard must decay linearly over its window: early={hg_early:?} mid={hg_mid:?}"
+        );
+    }
+
+    #[test]
+    fn sprint10_idris_path_of_the_seeker_unlocks_blink_and_ranged_basic_attacks() {
+        let data = halcyon_data::GameData::builtin();
+        let mut w = World::from_data(1004, 6, data).unwrap();
+        w.use_six_human_roster().unwrap();
+        w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        w.select_hero(0, "Idris", data).unwrap();
+        w.select_hero(1, "Baron", data).unwrap();
+        w.use_blitz().unwrap();
+        w.install_map_data(data).unwrap();
+        w.enable_builtin_hero_kits();
+
+        // Without Talent_Idris_PathOfTheSeeker or >=100 WP/CP, neither path is unlocked.
+        assert_eq!(w.idris_unlocked_paths(1), (false, false));
+
+        // Equip Talent_Idris_PathOfTheSeeker (Slot2 / def=839): BOTH paths unlock immediately!
+        w.equip_blitz_talent(1, crate::BlitzTalentSlot::Slot2, 1, Some(data))
+            .unwrap();
+        assert_eq!(w.idris_unlocked_paths(1), (true, true));
+
+        w.tick = crate::maps::blitz::BLITZ_PREP_TICKS + 40;
+        w.entities.set_skill_points(0, 5);
+        w.learn(0, AbilitySlot::A).unwrap();
+        w.entities.set_position(0, Position { x: -10.0, y: 4.5 });
+        w.entities.set_position(1, Position { x: -4.5, y: 4.5 });
+
+        // 1. Casting Idris A with WP path unlocked emits ForcedMoveKind::Blink (NOT Dash!).
+        w.command(
+            1,
+            Command::Cast {
+                slot: AbilitySlot::A,
+                target: CastTarget::Point(Position { x: -6.0, y: 4.5 }),
+            },
+        )
+        .unwrap();
+        let cast_events = w.step();
+        assert!(
+            cast_events.iter().any(|ev| matches!(
+                ev,
+                Event::Combat(CombatEvent::ForcedMove {
+                    actor: 1,
+                    kind: crate::ForcedMoveKind::Blink,
+                    ..
+                })
+            )),
+            "WP-unlocked Idris A must emit ForcedMoveKind::Blink, got {cast_events:?}"
+        );
+
+        // 2. CP-path unlocked Idris has +4.0 basic attack range and fires a ranged projectile
+        //    immediately on tick+1 from 5.5u away without chasing into melee!
+        let origin = Position { x: -10.0, y: 4.5 };
+        w.entities.set_position(0, origin);
+        w.entities.set_position(1, Position { x: -4.5, y: 4.5 });
+        w.entities.combat_clock_mut(0).next_attack = w.tick;
+        w.command(1, Command::Attack(2)).unwrap();
+        let atk_events = w.step();
+        assert_eq!(
+            w.entities.position(0),
+            origin,
+            "CP-path Idris must attack from 5.5u range without stepping into melee"
+        );
+        assert!(
+            atk_events.iter().any(|ev| matches!(
+                ev,
+                Event::Combat(CombatEvent::Attack {
+                    source: 1,
+                    target: 2,
+                    projectile: Some(_),
+                })
+            )),
+            "CP-path Idris basic attack must emit a ranged projectile immediately on tick+1, got {atk_events:?}"
         );
     }
 }

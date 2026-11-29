@@ -650,11 +650,30 @@ pub(super) static GWEN: HeroKitSpec = HeroKitSpec::new(
 // 18. Idris (tid=273)
 // ============================================================================
 
+pub(crate) fn idris_unlocked_paths_for_room(
+    room: &crate::ecs::world::Room<'_>,
+    index: usize,
+) -> (bool, bool) {
+    let Some(e) = room.entities.get(index) else {
+        return (false, false);
+    };
+    if e.type_id != T::Idris.as_raw() {
+        return (false, false);
+    }
+    use crate::heroes::talents::TalentSpecial;
+    let both = room
+        .entities
+        .hero_kit(index)
+        .and_then(|k| k.talent.as_ref())
+        .and_then(|t| crate::heroes::talents::find_talent(&t.id))
+        .is_some_and(|spec| matches!(spec.special, TalentSpecial::IdrisBothPaths));
+    let bonus_wp = e.item_stats.bonus_weapon;
+    let cp = e.item_stats.crystal;
+    (both || bonus_wp >= 100.0, both || cp >= 100.0)
+}
+
 fn idris_paths(ctx: &HeroKitContext<'_, '_>) -> (bool, bool) {
-    let both = ctx.talent_special() == TalentSpecial::IdrisBothPaths;
-    let wp = ctx.room.entities[ctx.caster].weapon_power();
-    let cp = ctx.room.entities[ctx.caster].item_stats.crystal;
-    (both || wp >= 100.0, both || cp >= 100.0)
+    idris_unlocked_paths_for_room(ctx.room, ctx.caster)
 }
 
 fn idris_on_basic_attack(
@@ -684,8 +703,13 @@ fn idris_a_cast(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
+    let (wp_path, _cp_path) = idris_paths(ctx);
     let goal = ctx.resolve_target_pos(target, 5.5);
-    ctx.move_self(goal);
+    if wp_path {
+        ctx.move_self_forced(goal, crate::ForcedMoveKind::Blink, 80.0, 0.0);
+    } else {
+        ctx.move_self(goal);
+    }
     let last_dmg = ctx.kit().map_or(0, |k| k.last_damaged_tick);
     let lockout = (7.0 - ctx.room.entities[ctx.caster].item_stats.bonus_weapon * 0.03).max(1.5);
     if last_dmg == 0 || ctx.tick >= last_dmg + seconds_to_ticks(lockout) {

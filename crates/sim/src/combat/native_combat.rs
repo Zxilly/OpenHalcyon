@@ -626,11 +626,17 @@ mod tests {
         assert_eq!(w.entities.combat_clock(0).next_attack, 1);
         let origin = w.entities.position(0);
         w.command(1, Command::Attack(2)).unwrap();
-        let first: Vec<_> = (0..4).flat_map(|_| w.step()).collect();
+        // Sprint 10 fires Pursuit's empowered melee immediately on the first tick from `origin`
+        // (using Pursuit's bonus reach without stepping forward); damage lands 2 ticks later.
+        let mut first = w.step();
+        assert_eq!(w.entities.position(0), origin);
+        for _ in 0..3 {
+            first.extend(w.step());
+        }
         assert!(first.iter().any(
             |event| matches!(event,Event::Combat(CombatEvent::Damage{source:1,target:2,amount,..}) if *amount==75.)
         ));
-        assert_eq!(w.entities.status(1).stun_until, 19);
+        assert_eq!(w.entities.status(1).stun_until, 16);
         assert_eq!(
             w.entities
                 .status(0)
@@ -641,7 +647,6 @@ mod tests {
                 .armed_until,
             0
         );
-        assert_eq!(w.entities.position(0), origin);
         w.entities.set_position(1, origin);
         let next: Vec<_> = (0..30).flat_map(|_| w.step()).collect();
         assert!(next.iter().any(|e| matches!(

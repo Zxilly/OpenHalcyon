@@ -63,9 +63,7 @@ impl Status {
     fn clear_skedaddle_impairments(&mut self) {
         self.stun_until = 0;
         self.root_until = 0;
-        self.slow_until = 0;
-        self.bulwark_slow_until = 0;
-        self.water_slow_until = 0;
+        self.clear_slow();
     }
 }
 

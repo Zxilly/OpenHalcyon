@@ -1,7 +1,7 @@
 //! Registry of hero kit specifications across all 61 heroes in `abilities.json`.
 
 mod assassins_snipers;
-pub(crate) use assassins_snipers::baron_rocket_splash;
+pub(crate) use assassins_snipers::{baron_rocket_splash, idris_unlocked_paths_for_room};
 mod captains_supports;
 mod mages;
 #[cfg(test)]

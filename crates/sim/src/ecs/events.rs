@@ -369,13 +369,6 @@ pub enum LifecycleEvent {
         id: u32,
         position: Position,
     },
-    /// Legal navigation segment taken by a native Solo bot hero.
-    SoloBotPath {
-        id: u32,
-        waypoint: Position,
-        goal: Position,
-        target: Option<u32>,
-    },
     Death {
         id: u32,
         killer: u32,

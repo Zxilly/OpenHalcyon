@@ -71,7 +71,8 @@ const OOC_DELAY_TICKS: u64 = 5 * TICK_HZ;
 const COMBAT_LOCKOUT_TICKS: u64 = 3 * TICK_HZ;
 const RIVER_FLOW_SPEED_BONUS: f32 = 1.5;
 const RIVER_CROSS_SPEED_BONUS: f32 = 0.6;
-const HOMEGUARD_SPEED_BONUS: f32 = 2.5;
+// Native 5v5 Homeguard (`def=254`/`def=253`) calibrated to official `OFF_SOLO_5V5` (+1.9..2.1 u/s).
+const HOMEGUARD_SPEED_BONUS: f32 = 2.05;
 const STAGE_MURDER_TRUE_DAMAGE_PER_TICK: f32 = 500.0;
 const TEAM_SHARE_RADIUS: f32 = 10.0;
 const TURRET_TRUE_SIGHT_RADIUS: f32 = 10.5;
@@ -1204,7 +1205,20 @@ impl Room<'_> {
         }
     }
 
-    pub(crate) fn move_speed_5v5_bonus(&self, hero_id: u32) -> f32 {
+    /// Server-authoritative 5v5 river speed bonus (synced via `StatBlock[18] L1`).
+    pub(crate) fn river_speed_5v5_bonus(&self, hero_id: u32) -> f32 {
+        let Some(map) = self.map_5v5.as_ref() else {
+            return 0.;
+        };
+        let Some(seat) = hero_id.checked_sub(1).and_then(|s| usize::try_from(s).ok()) else {
+            return 0.;
+        };
+        map.heroes.get(seat).map_or(0., |b| b.river_bonus_speed)
+    }
+
+    /// Client-local 5v5 Homeguard (`def=254`/`def=253`) linearly decaying speed boost
+    /// (applied via `action_speed_boost` outside `StatBlock[18]` so it never double-counts).
+    pub(crate) fn homeguard_5v5_speed(&self, hero_id: u32) -> f32 {
         let Some(map) = self.map_5v5.as_ref() else {
             return 0.;
         };
@@ -1214,14 +1228,25 @@ impl Room<'_> {
         let Some(buffs) = map.heroes.get(seat) else {
             return 0.;
         };
-        let mut bonus = buffs.river_bonus_speed;
         if buffs.homeguard_until > self.tick
             && (buffs.last_combat_tick == 0
                 || self.tick >= buffs.last_combat_tick.saturating_add(COMBAT_LOCKOUT_TICKS))
         {
-            bonus += HOMEGUARD_SPEED_BONUS;
+            let rem = buffs.homeguard_until.saturating_sub(self.tick) as f32;
+            let span = if self.tick <= HOMEGUARD_MATCH_START_TICKS {
+                HOMEGUARD_MATCH_START_TICKS as f32
+            } else {
+                HOMEGUARD_DURATION_TICKS as f32
+            };
+            HOMEGUARD_SPEED_BONUS * (rem / span).clamp(0.0, 1.0)
+        } else {
+            0.
         }
-        bonus
+    }
+
+    #[cfg(test)]
+    pub(crate) fn move_speed_5v5_bonus(&self, hero_id: u32) -> f32 {
+        self.river_speed_5v5_bonus(hero_id) + self.homeguard_5v5_speed(hero_id)
     }
 
     /// Cancels 5v5 Homeguard immediately upon entering hero combat.
@@ -1419,12 +1444,11 @@ impl Room<'_> {
         let tick = self.state.tick;
         let status = self.entities.status_mut(target_idx);
         if !status.blocks_movement_impairment(tick) {
-            status.slow_until = status.slow_until.max(tick + WEAPON_TREANT_SLOW_TICKS);
-            status.slow_factor = if status.slow_until > tick && status.slow_factor > 0. {
-                status.slow_factor.min(WEAPON_TREANT_SLOW_FACTOR)
-            } else {
-                WEAPON_TREANT_SLOW_FACTOR
-            };
+            status.push_slow(
+                WEAPON_TREANT_SLOW_FACTOR,
+                tick + WEAPON_TREANT_SLOW_TICKS,
+                tick,
+            );
         }
     }
 }
@@ -2044,8 +2068,10 @@ impl Room<'_> {
             let in_own = self.in_spawn_stage(team, cur_pos);
             let in_enemy = self.in_spawn_stage(1 - team, cur_pos);
             if in_own {
-                // Buff_SpawnStage_Recharge + Homeguard refresh.
-                map.heroes[seat].homeguard_until = tick + HOMEGUARD_DURATION_TICKS;
+                // Buff_SpawnStage_Recharge + Homeguard refresh (preserve longer 20s match-start window).
+                map.heroes[seat].homeguard_until = map.heroes[seat]
+                    .homeguard_until
+                    .max(tick + HOMEGUARD_DURATION_TICKS);
                 let mut v = self.entities.vitals(idx);
                 let heal_amt = v.max_hp * 0.003;
                 if v.hp < v.max_hp {

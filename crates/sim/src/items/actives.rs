@@ -1096,13 +1096,7 @@ pub(crate) fn apply_slow(
         return;
     }
     let factor = (1. - strength).clamp(0.1, 1.);
-    if status.slow_until > tick {
-        status.slow_factor = status.slow_factor.min(factor);
-        status.slow_until = status.slow_until.max(tick + duration);
-    } else {
-        status.slow_factor = factor;
-        status.slow_until = tick + duration;
-    }
+    status.push_slow(factor, tick + duration, tick);
 }
 
 fn capacitor_heal_amp(source: &Entity, rules: &ActiveRules) -> f32 {

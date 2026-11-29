@@ -187,9 +187,7 @@ impl Room<'_> {
                 s.stun_until = 0;
                 s.root_until = 0;
                 s.silence_until = 0;
-                s.bulwark_slow_until = 0;
-                s.slow_until = 0;
-                s.water_slow_until = 0;
+                s.clear_slow();
                 let strength = rules.map_or_else(
                     || {
                         (500. + rank as f32 * 250. + 0.15 * bonus_hp)

@@ -43,10 +43,18 @@ impl Room<'_> {
     }
 
     /// First ability rank the automated hero can learn, in policy order.
+    /// Virtual-player AI only spends points on slots that have executable combat
+    /// behaviour (`modeled_skill` or `kit_can_learn`), leaving projection-only
+    /// legacy slots untouched while keeping [`Room::can_learn`] identical for
+    /// human and bot seats.
     pub(crate) fn bot_learn_intent(&self, i: usize) -> Option<AbilitySlot> {
+        let type_id = self.entities[i].type_id;
         [AbilitySlot::C, AbilitySlot::A, AbilitySlot::B]
             .into_iter()
-            .find(|&slot| self.can_learn(i, slot))
+            .find(|&slot| {
+                self.can_learn(i, slot)
+                    && (self.has_modeled_skill(type_id, slot) || self.kit_can_learn(i, slot))
+            })
     }
 
     /// Order and active item chosen by the modern hero policy.
@@ -195,6 +203,109 @@ impl Room<'_> {
             self.best_executable_active_item(i, &threat, bb.mode, move_goal_dist)
         };
         (cmd, active_item)
+    }
+
+    /// Evaluates the built-in hero AI controller for any living hero seat (`actor_id`) and
+    /// returns the ordered list of standard player [`Command`]s to submit for the current tick
+    /// through the unified [`Room::command`] pipeline.
+    ///
+    /// Respects decision cadence, Blitz prep lock, active basic-attack windup, dash flight lock,
+    /// and Kensei A bot recast pacing strictly inside the AI controller (never mutating physics
+    /// rules for bots).
+    pub fn plan_virtual_player_commands(&mut self, actor_id: u32) -> Vec<Command> {
+        let mut out = Vec::new();
+        if self.winner.is_some() {
+            return out;
+        }
+        let Some(i) = self.index(actor_id) else {
+            return out;
+        };
+        let e = &self.entities[i];
+        if e.kind != Kind::Hero || self.entities.hp(i) <= 0.0 {
+            return out;
+        }
+        if self.entities.status(i).stun_until > self.tick
+            || self.entities.hero_kit(i).is_some_and(|k| {
+                self.tick < k.fear_until || self.tick < k.sleep_until || self.tick < k.taunt_until
+            })
+        {
+            return out;
+        }
+        let offset = self.tick + u64::from(actor_id);
+        let winding = self.entities.combat_clock(i).winding.is_some();
+        if !winding && offset.is_multiple_of(5) {
+            if let Some(item) = self.bot_shop_intent(i) {
+                out.push(Command::Buy(item));
+            }
+            if let Some(slot) = self.bot_learn_intent(i) {
+                out.push(Command::Learn(slot));
+            }
+        }
+        if self.blitz_prep_active() || winding {
+            return out;
+        }
+        let interval = self
+            .bot_difficulty
+            .map_or(5, halcyon_data::BotDifficulty::decision_ticks);
+        if !offset.is_multiple_of(interval) {
+            return out;
+        }
+        // AI controller abstains from issuing walking/re-cast orders mid-dash flight.
+        if self
+            .entities
+            .hero_kit(i)
+            .is_some_and(|k| self.tick < k.forced_move_lock_until)
+        {
+            return out;
+        }
+        if self.uses_modern_ai() {
+            let (mut cmd, active_item) = self.modern_hero_policy_order(i);
+            if let Some(item_cmd) = active_item {
+                out.push(item_cmd);
+            }
+            // Pace Kensei A recast inside the AI controller (0.35s = 7 ticks) rather than
+            // mutating core ability cooldown rules for bots.
+            if matches!(
+                cmd,
+                Command::Cast {
+                    slot: AbilitySlot::A,
+                    ..
+                }
+            ) && self.entities[i].type_id == halcyon_data::EntityTemplate::Kensei.as_raw()
+                && self.entities.hero_kit(i).is_some_and(|k| {
+                    k.step_stage[0] > 0 && self.tick < k.recast_ready_at[0].saturating_add(5)
+                })
+            {
+                cmd = self.entities.order(i);
+            }
+            out.push(cmd);
+        } else {
+            let vitals = self.entities.vitals(i);
+            if vitals.hp < 0.3 * vitals.max_hp
+                && self.flask_available(i)
+                && let Some(instance) = self.flask_instance(i)
+            {
+                out.push(Command::ActivateHealingFlask { instance });
+            }
+            if self.tick >= self.entities[i].item_stats.sprint_ready
+                && matches!(
+                    self.entities.order(i),
+                    Command::MoveTo(goal) if self.entities.position(i).dist(goal) > 8.
+                )
+                && let Some(boot) = self.entities[i]
+                    .inventory
+                    .iter()
+                    .find(|item| item.kind == BasicItem::SprintBoots)
+            {
+                out.push(Command::ActivateSprintBoots {
+                    instance: boot.instance,
+                });
+            }
+            let proposed = self.decide(i);
+            let cmd = self.confirm_blitz_peer(i, proposed);
+            out.push(cmd);
+        }
+        out
     }
 
     /// Evaluates the built-in modern hero policy for `actor` once.

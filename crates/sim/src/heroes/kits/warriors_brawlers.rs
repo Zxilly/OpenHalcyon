@@ -1336,14 +1336,9 @@ fn kensei_a_cast(
     }
     let stage = ctx.kit().map_or(0, |k| k.step_stage[0]);
     if stage < 2 {
-        // Official COOLDOWN_OVERRIDE = 0.10s (2 ticks); pace bots to >= 0.35s (7 ticks)
-        // between Lotus Strike segments so AI does not double-fire 0x0403 0.10s apart.
-        let recast_cd_ticks = if ctx.room.entities[ctx.caster].bot {
-            seconds_to_ticks(0.35)
-        } else {
-            seconds_to_ticks(0.10)
-        };
-        ctx.open_recast_with_delay(AbilitySlot::A, stage + 1, 0, 7.5, recast_cd_ticks);
+        // Official COOLDOWN_OVERRIDE = 0.10s (2 ticks); identical rule for humans and AI
+        // (AI controller paces bot recasts to 0.35s in `plan_virtual_player_commands`).
+        ctx.open_recast_with_delay(AbilitySlot::A, stage + 1, 0, 7.5, seconds_to_ticks(0.10));
     } else {
         ctx.clear_recast(AbilitySlot::A);
     }

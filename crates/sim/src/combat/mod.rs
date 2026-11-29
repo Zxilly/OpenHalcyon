@@ -196,6 +196,8 @@ pub(crate) struct Status {
     pub(crate) barrier_until: u64,
     pub slow_until: u64,
     pub slow_factor: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) slow_fallback: Option<(f32, u64)>,
     pub haste_until: u64,
     pub(crate) twirl_rank: Option<usize>,
     pub empowered: u8,
@@ -209,6 +211,82 @@ pub(crate) struct Status {
     pub(crate) channel_until: u64,
     #[serde(skip)]
     pub(crate) attack_reveal_until: [u64; 2],
+}
+
+impl Status {
+    /// Records an independent movement-speed slow `(factor, until)` on a 2-slot
+    /// Pareto frontier so a weaker long-duration slow can never extend a
+    /// stronger short-duration slow past its own expiry.
+    pub(crate) fn push_slow(&mut self, factor: f32, until: u64, tick: u64) {
+        if until <= tick || factor <= 0.0 || factor >= 1.0 {
+            return;
+        }
+        let mut active = [(0.0_f32, 0_u64); 3];
+        let mut len = 0usize;
+        if self.slow_until > tick && self.slow_factor > 0.0 && self.slow_factor < 1.0 {
+            active[len] = (self.slow_factor, self.slow_until);
+            len += 1;
+        }
+        if let Some((fb_factor, fb_until)) = self.slow_fallback
+            && fb_until > tick
+            && fb_factor > 0.0
+            && fb_factor < 1.0
+        {
+            active[len] = (fb_factor, fb_until);
+            len += 1;
+        }
+        active[len] = (factor, until);
+        len += 1;
+
+        let slice = &mut active[..len];
+        slice.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
+
+        let primary = slice[0];
+        let fallback = slice[1..].iter().copied().find(|(_, u)| *u > primary.1);
+
+        self.slow_factor = primary.0;
+        self.slow_until = primary.1;
+        self.slow_fallback = fallback;
+    }
+
+    /// Strongest (minimum) active slow multiplier across primary and fallback slots.
+    pub(crate) fn active_slow_factor(&self, tick: u64) -> f32 {
+        let mut factor = 1.0_f32;
+        if self.slow_until > tick && self.slow_factor > 0.0 && self.slow_factor < 1.0 {
+            factor = factor.min(self.slow_factor);
+        }
+        if let Some((fb_factor, fb_until)) = self.slow_fallback
+            && fb_until > tick
+            && fb_factor > 0.0
+            && fb_factor < 1.0
+        {
+            factor = factor.min(fb_factor);
+        }
+        factor
+    }
+
+    /// Longest remaining ticks among active primary/fallback slow slots.
+    pub(crate) fn active_slow_remaining(&self, tick: u64) -> u64 {
+        let primary = if self.slow_until > tick && self.slow_factor > 0.0 {
+            self.slow_until - tick
+        } else {
+            0
+        };
+        let fallback = self
+            .slow_fallback
+            .filter(|(f, u)| *u > tick && *f > 0.0)
+            .map_or(0, |(_, u)| u - tick);
+        primary.max(fallback)
+    }
+
+    /// Clears all slow slots (primary, fallback, bulwark, and water).
+    pub(crate) fn clear_slow(&mut self) {
+        self.slow_until = 0;
+        self.slow_factor = 0.0;
+        self.slow_fallback = None;
+        self.bulwark_slow_until = 0;
+        self.water_slow_until = 0;
+    }
 }
 #[derive(Clone, Debug, Serialize)]
 #[serde(bound(serialize = "[f32; N]: Serialize"))]
@@ -762,7 +840,7 @@ impl Room<'_> {
         let e = &self.entities[i];
         let prog = self.entities.progression(i);
         if self.modeled_skill(e.type_id, slot).is_some()
-            || (!e.bot && native_learn::native_learn_operand(e.type_id, slot).is_some())
+            || native_learn::native_learn_operand(e.type_id, slot).is_some()
         {
             let rank = prog.ability_ranks[slot.idx()];
             let needed = if slot == AbilitySlot::C {
@@ -1626,9 +1704,9 @@ impl Room<'_> {
                     .blocks_movement_impairment(self.state.tick)
                 {
                     let until = self.tick + (duration * TICK_HZ as f32).ceil() as u64;
+                    let tick = self.tick;
                     let s = self.entities.status_mut(j);
-                    s.slow_until = until;
-                    s.slow_factor = factor;
+                    s.push_slow(factor, until, tick);
                 }
                 let dmg = crate::items::shop::mitigated(
                     raw * self.entities.long_shot(i).map_or(1., |t| t.damage),
@@ -3104,9 +3182,9 @@ impl SpellEffect {
                         .blocks_movement_impairment(world.state.tick)
                 {
                     let until = world.tick + ticks;
+                    let tick = world.tick;
                     let s = world.entities.status_mut(i);
-                    s.slow_factor = slow;
-                    s.slow_until = until;
+                    s.push_slow(slow, until, tick);
                 }
                 world.hurt(self.src, self.team, i, dmg, DamageSchool::Crystal, events)
             }

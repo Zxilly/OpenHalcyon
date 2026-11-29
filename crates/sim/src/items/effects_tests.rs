@@ -1009,9 +1009,7 @@ fn aftershock_spellfire_frostburn_and_clockwork_ability_passives() {
     assert!(w.entities.item_runtime(0).unwrap().aftershock_armed_until > w.tick);
     assert!(w.entities.status(1).slow_until > w.tick);
     // Ringo A applies its own stronger slow; verify Frostburn's exact 25% slow (factor 0.75) on a non-slowing ability hit.
-    let s1 = w.entities.status_mut(1);
-    s1.slow_until = 0;
-    s1.slow_factor = 1.0;
+    w.entities.status_mut(1).clear_slow();
     w.hurt(
         1,
         0,
