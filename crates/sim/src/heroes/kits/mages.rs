@@ -83,25 +83,35 @@ fn celeste_a_cast(
             );
         }
     } else {
-        let dmg = ctx.var_cp(
+        let base_dmg = ctx.var_cp(
             "Ability__Celeste__A",
             rank,
             "Damage",
             [60.0, 110.0, 160.0, 210.0, 260.0],
             0.8,
         ) * ctx.talent_dmg_mult(slot);
-        let star_dur = 10.0 + ctx.talent_mod("BONUS_DURATION").unwrap_or(0.0);
-        let dot_dps = if ctx.talent_special() == TalentSpecial::CelesteYoungStarDoT {
-            dmg * ctx.talent_mod("DAMAGE_PER_SECOND").unwrap_or(0.7)
+        let impact_dmg = if ctx.talent_special() == TalentSpecial::CelesteYoungStarDoT {
+            base_dmg * ctx.talent_mod("IMPACT_DAMAGE").unwrap_or(0.6)
         } else {
-            0.0
+            base_dmg
+        };
+        let star_dur = 10.0 + ctx.talent_mod("BONUS_DURATION").unwrap_or(0.0);
+        let (dot_dps, dot_interval) = if ctx.talent_special() == TalentSpecial::CelesteYoungStarDoT
+        {
+            let tps = ctx.talent_mod("TICKS_PER_SECOND").unwrap_or(2.0).max(0.5);
+            (
+                base_dmg * ctx.talent_mod("DAMAGE_PER_SECOND").unwrap_or(0.7),
+                (TICK_HZ as f32 / tps).round().max(1.0) as u64,
+            )
+        } else {
+            (0.0, TICK_HZ / 2)
         };
         ctx.spawn_effect(
             KitEffectKind::delayed_blast(
                 0,
                 ctx.tick + seconds_to_ticks(0.6),
                 2.1,
-                dmg,
+                impact_dmg,
                 DamageSchool::Crystal,
             )
             .with_reveal(seconds_to_ticks(2.0))
@@ -113,7 +123,7 @@ fn celeste_a_cast(
             KitEffectKind::ground_zone(
                 0,
                 2.1,
-                TICK_HZ / 2,
+                dot_interval,
                 ctx.tick + TICK_HZ,
                 ctx.tick + seconds_to_ticks(star_dur),
                 dot_dps,
@@ -954,16 +964,35 @@ fn petal_c_cast(
         v.var_cp("Heal", [75.0, 125.0, 175.0, 175.0, 175.0], 0.75) * ctx.talent_heal_mult(slot);
     let rad = v.var3("Explode Radius", [5.0; 3]);
     let slow = v.var3("Slow", [0.3; 3]);
-    let kb = if ctx.talent_special() == TalentSpecial::PetalUltKnockback {
-        ctx.talent_mod("KNOCKBACK_DISTANCE").unwrap_or(4.0)
+    let (kb, kb_height, kb_time) = if ctx.talent_special() == TalentSpecial::PetalUltKnockback {
+        (
+            ctx.talent_mod("KNOCKBACK_DISTANCE").unwrap_or(4.0),
+            ctx.talent_mod("KNOCKBACK_HEIGHT").unwrap_or(2.5),
+            ctx.talent_mod("KNOCKBACK_TIME").unwrap_or(0.5).max(0.1),
+        )
     } else {
-        0.0
+        (0.0, 0.0, 0.0)
     };
     for j in ctx.enemies_in_radius(center, rad, false) {
         ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);
         ctx.apply_slow(j, slow, 2.0);
         if kb > 0.0 {
+            let before = ctx.room.entities.position(j);
             ctx.knockback(j, center, kb, 0.0);
+            let after = ctx.room.entities.position(j);
+            if after != before && kb_height > 0.0 {
+                let target_id = ctx.room.entities[j].id;
+                let speed = (before.dist(after) / kb_time).max(1.0);
+                ctx.emit_forced_move(
+                    target_id,
+                    crate::ForcedMoveKind::Bounce,
+                    before,
+                    after,
+                    speed,
+                    kb_height,
+                    kb_time,
+                );
+            }
         }
     }
     for a in ctx.allies_in_radius(center, rad, true, true) {
@@ -1132,9 +1161,11 @@ fn samuel_b_cast(
     let hps = v.var_cp("Dark Field HPS Per Target", [2.0, 4.0, 6.0, 8.0, 10.0], 0.1);
     let mut dur = 6.0;
     let mut slow = 0.0;
+    let mut drift_speed = 1.0;
     if ctx.talent_special() == TalentSpecial::SamuelSlowingDriftingDark {
         dur += ctx.talent_mod("DURATION").unwrap_or(2.0);
         slow = ctx.talent_mod("SLOW_STRENGTH").unwrap_or(0.5);
+        drift_speed = ctx.talent_mod("SPEED").unwrap_or(1.0).max(0.1);
     }
     ctx.spawn_effect(
         KitEffectKind::ground_zone(
@@ -1146,7 +1177,13 @@ fn samuel_b_cast(
             dps,
             DamageSchool::Crystal,
         )
-        .with_zone_opts(SAMUEL_DARK_ZONE, hps, 0.0, false, (dx * 0.14, dy * 0.14))
+        .with_zone_opts(
+            SAMUEL_DARK_ZONE,
+            hps,
+            0.0,
+            false,
+            (dx * 0.14 * drift_speed, dy * 0.14 * drift_speed),
+        )
         .with_slow(slow, 0)
         .with_minion_mult(0.5),
         origin,
@@ -1250,10 +1287,21 @@ fn skaarf_a_cast(
     let minion_mult = v.var("MINION_DAMAGE_REDUCTION", [0.5; 5]);
     let (origin, (dx, dy), _) = ctx.aim_ray(target, range);
     let aim = ctx.resolve_target_pos(target, range);
-    let angles: &[f32] = if ctx.talent_special() == TalentSpecial::SkaarfSplitfireThreeCones {
-        &[0.0, 15.0_f32.to_radians(), -15.0_f32.to_radians()]
+    let is_splitfire = ctx.talent_special() == TalentSpecial::SkaarfSplitfireThreeCones;
+    let spread = ctx
+        .talent_mod("ANGLE_BETWEEN_FIREBALLS")
+        .unwrap_or(15.0)
+        .to_radians();
+    let repeat_mult = if is_splitfire {
+        ctx.talent_mod("DAMAGE_MODIFIER_PER_HIT").unwrap_or(0.5)
     } else {
-        &[0.0]
+        0.85
+    };
+    let angles_buf = [0.0, spread, -spread];
+    let angles: &[f32] = if is_splitfire {
+        &angles_buf
+    } else {
+        &angles_buf[..1]
     };
     for &ang in angles {
         let (s, c) = ang.sin_cos();
@@ -1270,7 +1318,7 @@ fn skaarf_a_cast(
                 dmg,
                 DamageSchool::Crystal,
             )
-            .with_repeat_mult(0.85)
+            .with_repeat_mult(repeat_mult)
             .with_minion_mult(minion_mult)
             .with_mark(marks::GOOP, 1, seconds_to_ticks(4.5)),
             origin,
@@ -1949,15 +1997,32 @@ fn warhawk_a_cast(
         origin,
         end,
     );
-    let back = if ctx.talent_special() == TalentSpecial::WarhawkRocketMoreKnockback {
-        6.0
+    let (back, dash_dur) = if ctx.talent_special() == TalentSpecial::WarhawkRocketMoreKnockback {
+        let kb_str = ctx.talent_mod("KNOCKBACK_STRING");
+        let kb_raw = ctx.talent_mod("KNOCKBACK").map(f32::abs);
+        let dur = ctx.talent_mod("DASH_DURATION").unwrap_or(0.3).max(0.05);
+        (kb_raw.or(kb_str).unwrap_or(6.0), dur)
     } else {
-        4.0
+        (4.0, 0.25)
     };
-    ctx.move_self(clamp_pos(Position {
+    let dest = clamp_pos(Position {
         x: origin.x - dx * back,
         y: origin.y - dy * back,
-    }));
+    });
+    ctx.move_self(dest);
+    let landed = ctx.caster_pos();
+    let moved = origin.dist(landed);
+    if moved > 0.05 {
+        ctx.emit_forced_move(
+            ctx.caster_id(),
+            crate::ForcedMoveKind::Dash,
+            origin,
+            landed,
+            (moved / dash_dur).max(1.0),
+            0.0,
+            dash_dur,
+        );
+    }
     Ok(true)
 }
 

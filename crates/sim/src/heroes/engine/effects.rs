@@ -1521,7 +1521,13 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                 minion_mult,
                 applies_mark,
             } => {
-                let d_ticks = seconds_to_ticks(self.eval_var(ability_id, rank, delay));
+                let mut delay_sec = self.eval_var(ability_id, rank, delay);
+                if let Some(speed_bonus) = self.talent_mod("SPEED")
+                    && speed_bonus > 0.0
+                {
+                    delay_sec /= 1.0 + speed_bonus;
+                }
+                let d_ticks = seconds_to_ticks(delay_sec);
                 let center = self.resolve_target_pos(target, 200.0);
                 self.spawn_effect(
                     KitEffectKind::DelayedBlast {

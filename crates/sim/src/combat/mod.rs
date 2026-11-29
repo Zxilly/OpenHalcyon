@@ -2139,6 +2139,10 @@ impl SpellEffect {
             && live_on_arrival
             && let Some(source) = world.index(self.src)
         {
+            let now_tick = world.tick;
+            if let Some(k) = world.entities.hero_kit_mut(source) {
+                k.timers[3] = now_tick;
+            }
             let mut ctx = crate::heroes::engine::HeroKitContext::new(world, events, source);
             crate::heroes::kits::baron_rocket_splash(&mut ctx, target, splash);
         }

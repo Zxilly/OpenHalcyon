@@ -13,6 +13,7 @@ pub struct ThreatAssessment {
     pub probe: Position,
     pub in_enemy_turret_range: bool,
     pub allied_minion_tanking_turret: bool,
+    pub targeted_by_enemy_turret: bool,
     pub enemy_hero_under_turret: bool,
     pub undefended_turret_threat: f32,
     pub nearest_turret_id: Option<u32>,
@@ -41,6 +42,7 @@ impl Default for ThreatAssessment {
             probe: Position::default(),
             in_enemy_turret_range: false,
             allied_minion_tanking_turret: false,
+            targeted_by_enemy_turret: false,
             enemy_hero_under_turret: false,
             undefended_turret_threat: 0.0,
             nearest_turret_id: None,
@@ -183,6 +185,13 @@ impl Room<'_> {
                         out.nearest_turret_pos = actor_pos;
                         out.nearest_turret_range = range;
                     }
+                    let targeting_hero = probe == hero_pos
+                        && (self.entities.order(actor_idx) == crate::Command::Attack(hero.id)
+                            || self.entities.combat_clock(actor_idx).turret_hero_aggro
+                                == Some(hero.id));
+                    if targeting_hero && d <= range + 1.5 {
+                        out.targeted_by_enemy_turret = true;
+                    }
                     if d <= range + 0.5 {
                         out.in_enemy_turret_range = true;
                         let tanked = self.entities.iter().enumerate().any(|(ai, ally)| {
@@ -193,7 +202,14 @@ impl Room<'_> {
                         });
                         if tanked {
                             out.allied_minion_tanking_turret = true;
-                        } else {
+                        }
+                        if targeting_hero {
+                            let depth = ((range + 0.5 - d) / range).clamp(0.25, 1.0);
+                            out.undefended_turret_threat = ((out.undefended_turret_threat
+                                + (1.25 + 0.35 * depth) * profile.turret_caution)
+                                .min(2.0))
+                            .clamp(0.0, 2.0);
+                        } else if !tanked {
                             let depth = ((range + 0.5 - d) / range).clamp(0.25, 1.0);
                             out.undefended_turret_threat = ((out.undefended_turret_threat
                                 + (0.75 + 0.35 * depth) * profile.turret_caution)
@@ -351,13 +367,28 @@ impl Room<'_> {
         };
 
         // 4. Combine raw danger minus allied cover & bush concealment.
+        let outnumbered_under_own_tower = out.allied_turret_cover
+            && out.nearby_enemy_heroes >= out.nearby_allied_heroes.saturating_add(2);
         let cover_mitigation = f32::from(out.allied_minion_cover.min(4)) * 0.05
             + f32::from(out.nearby_allied_heroes.min(3)) * 0.12
-            + if out.allied_turret_cover { 0.28 } else { 0.0 }
+            + if out.allied_turret_cover {
+                if outnumbered_under_own_tower {
+                    0.10
+                } else {
+                    0.28
+                }
+            } else {
+                0.0
+            }
             + if out.bush_concealed { 0.18 } else { 0.0 };
         let turret_danger = out.undefended_turret_threat
+            + if out.targeted_by_enemy_turret {
+                0.65 * profile.turret_caution
+            } else {
+                0.0
+            }
             + if out.in_enemy_turret_range && out.enemy_hero_under_turret {
-                0.22
+                0.45 * profile.turret_caution
             } else {
                 0.0
             };
@@ -410,19 +441,32 @@ impl Room<'_> {
             let ry = threat.hazard_repulsion.y;
             let mag = rx.hypot(ry);
             if mag > 0.01 {
-                let candidate = Position {
-                    x: hero_pos.x + (rx / mag) * 1.5,
-                    y: hero_pos.y + (ry / mag) * 1.5,
-                };
-                if self.is_position_walkable(candidate)
-                    && (self.map_5v5.is_some() || self.layout.clear(hero_pos, candidate))
-                    && !self.point_inside_undefended_enemy_turret(hero.team, candidate)
-                {
-                    return candidate;
+                for step in [3.0_f32, 1.5] {
+                    let candidate = Position {
+                        x: hero_pos.x + (rx / mag) * step,
+                        y: hero_pos.y + (ry / mag) * step,
+                    };
+                    if self.is_position_walkable(candidate)
+                        && (self.map_5v5.is_some() || self.layout.clear(hero_pos, candidate))
+                        && !self.point_inside_undefended_enemy_turret(hero.team, candidate)
+                    {
+                        return candidate;
+                    }
                 }
             }
         }
         self.retreat_step(hero_idx, home)
+    }
+
+    /// Returns `true` if `point` lies inside any living enemy turret's attack range.
+    pub(crate) fn point_inside_enemy_turret_range(&self, team: u8, point: Position) -> bool {
+        self.entities.iter().enumerate().any(|(ti, t)| {
+            let t_pos = self.entities.position(ti);
+            t.team != team
+                && t.kind == Kind::Tower
+                && self.entities.hp(ti) > 0.0
+                && point.dist(t_pos) <= t.stats.range + 0.5
+        })
     }
 
     /// Returns `true` if `point` lies inside an enemy turret's range with no allied minion cover.

@@ -10,6 +10,7 @@ use halcyon_data::EntityTemplate::{self, LeadMinion, RangedMinion, TankMinion};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Priority {
+    TurretHeroAggro,
     Preferred,
     AlliedHeroAttacker,
     LaneMinion,
@@ -48,6 +49,10 @@ impl Room<'_> {
             .lane_assist
             .filter(|aid| blitz_lane && self.tick < aid.until)
             .map(|aid| aid.attacker);
+        let turret_hero_aggro = (e.kind == Kind::Tower
+            && !matches!(self.layout, crate::ecs::rules::Layout::Validation))
+        .then_some(clock.turret_hero_aggro)
+        .flatten();
         let opening_ranged_lane = blitz_lane
             && clock.next_attack == 0
             && matches!(
@@ -93,6 +98,7 @@ impl Room<'_> {
                 return;
             }
             let priority = match t.kind {
+                Kind::Hero if turret_hero_aggro == Some(t.id) => Priority::TurretHeroAggro,
                 Kind::Minion if e.kind == Kind::Hero && predicted <= e.stats.weapon => {
                     Priority::Preferred
                 }
@@ -310,6 +316,7 @@ impl Room<'_> {
 
         let e = &self.entities[caster];
         let e_pos = self.entities.position(caster);
+        let e_vitals = self.entities.vitals(caster);
         let e_order = self.entities.order(caster);
         let profile = self.effective_bot_difficulty(caster).behavior_profile();
         let last_hit_cutoff = e.stats.weapon * profile.last_hit_threshold_mult;
@@ -351,6 +358,25 @@ impl Room<'_> {
                 && t.kind == Kind::Minion
                 && predicted > last_hit_cutoff
                 && self.predicted_hp_for(t.id, t_vitals.hp, self.tick + 12) <= e.stats.weapon;
+            let hero_in_undefended_turret = t.kind == Kind::Hero
+                && self.point_inside_undefended_enemy_turret(e.team, t_tf.position);
+            let hero_in_any_enemy_turret = hero_in_undefended_turret
+                || (t.kind == Kind::Hero
+                    && self.point_inside_enemy_turret_range(e.team, t_tf.position));
+            let hero_in_tanked_enemy_turret =
+                hero_in_any_enemy_turret && !hero_in_undefended_turret;
+            let safe_execute_under_turret = t.kind == Kind::Hero
+                && t_vitals.hp < t_vitals.max_hp * 0.18
+                && e_vitals.hp > e_vitals.max_hp * 0.45
+                && d <= e.stats.range
+                && !threat.targeted_by_enemy_turret;
+            if matches!(mode, MacroMode::Teamfight | MacroMode::LanePush)
+                && hero_in_any_enemy_turret
+                && !safe_execute_under_turret
+                && threat.targeted_by_enemy_turret
+            {
+                return;
+            }
 
             let tier: u8 = match mode {
                 MacroMode::Retreat => {
@@ -359,6 +385,7 @@ impl Room<'_> {
                         && d <= e.stats.range
                         && t_vitals.hp <= e.stats.weapon * 1.5
                         && !threat.in_enemy_turret_range
+                        && !threat.targeted_by_enemy_turret
                     {
                         0
                     } else {
@@ -390,6 +417,7 @@ impl Room<'_> {
                     }
                 }
                 MacroMode::Teamfight => match t.kind {
+                    Kind::Hero if hero_in_tanked_enemy_turret && !safe_execute_under_turret => 5,
                     Kind::Hero if is_focus => 0,
                     Kind::Hero => 1,
                     Kind::Minion
@@ -413,6 +441,7 @@ impl Room<'_> {
                 }
                 MacroMode::LanePush => match t.kind {
                     Kind::Minion if predicted <= last_hit_cutoff => 0,
+                    Kind::Hero if hero_in_tanked_enemy_turret && !safe_execute_under_turret => 5,
                     Kind::Hero => 1,
                     Kind::Minion if near_soon_lethal => 4,
                     Kind::Minion => 2,
@@ -642,6 +671,9 @@ mod last_hit_tests {
             recall_started_tick: None,
             retreat_committed: false,
             last_step_tick: 10_504,
+            turret_exit_until: 0,
+            motion_hold_until: 0,
+            last_motion_was_kite: false,
         };
         assert_eq!(
             world.choose_target_modern(0, blackboard.mode, None, &threat),

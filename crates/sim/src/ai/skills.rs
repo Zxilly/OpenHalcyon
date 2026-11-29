@@ -120,6 +120,22 @@ impl Room<'_> {
             {
                 continue;
             }
+            if classified.primary_role == AbilityRole::Engage
+                && let Some(ei) = enemy
+            {
+                let target_pos = self.entities.position(ei);
+                let in_undefended =
+                    self.point_inside_undefended_enemy_turret(hero.team, target_pos);
+                let in_any_turret =
+                    in_undefended || self.point_inside_enemy_turret_range(hero.team, target_pos);
+                let safe_execute = !in_undefended
+                    && enemy_kind == Kind::Hero
+                    && enemy_hp_ratio < 0.18
+                    && hero_hp_ratio > 0.55;
+                if in_any_turret && !safe_execute {
+                    continue;
+                }
+            }
             let eff_range = self.ai_effective_cast_range(caster, slot, Some(classified));
             let allow_out_of_range = matches!(
                 classified.primary_role,

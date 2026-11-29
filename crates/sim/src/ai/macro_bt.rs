@@ -69,6 +69,12 @@ pub struct MacroBlackboard {
     pub recall_started_tick: Option<u64>,
     pub retreat_committed: bool,
     pub last_step_tick: u64,
+    #[serde(default)]
+    pub turret_exit_until: u64,
+    #[serde(default)]
+    pub motion_hold_until: u64,
+    #[serde(default)]
+    pub last_motion_was_kite: bool,
 }
 
 impl MacroBlackboard {
@@ -81,6 +87,9 @@ impl MacroBlackboard {
             recall_started_tick: None,
             retreat_committed: false,
             last_step_tick: 0,
+            turret_exit_until: 0,
+            motion_hold_until: 0,
+            last_motion_was_kite: false,
         }
     }
 }
@@ -123,6 +132,12 @@ impl BotBrains {
 
     pub(crate) fn blackboard(&self, actor_id: u32) -> Option<&MacroBlackboard> {
         self.runtimes.get(&actor_id).map(|rt| rt.bt.blackboard())
+    }
+
+    pub(crate) fn blackboard_mut(&mut self, actor_id: u32) -> Option<&mut MacroBlackboard> {
+        self.runtimes
+            .get_mut(&actor_id)
+            .map(|rt| rt.bt.blackboard_mut())
     }
 
     pub(crate) fn tick_count(&self, actor_id: u32) -> Option<u64> {
@@ -193,17 +208,28 @@ fn eval_macro_action(action: MacroAction, bb: &mut MacroBlackboard, ctx: &MacroC
             let threatened_low = ctx.hp_ratio < ctx.threatened_retreat_hp_threshold
                 && ctx.total_threat > (0.65 + team_support)
                 && !ctx.finishable_duel;
+            let outnumbered_low = (ctx.nearby_enemy_heroes >= 3
+                || (ctx.nearby_enemy_heroes >= ctx.nearby_allied_heroes.saturating_add(2)
+                    && ctx.total_threat > 0.70))
+                && ctx.hp_ratio < (ctx.threatened_retreat_hp_threshold + 0.06).min(0.46)
+                && !ctx.finishable_duel;
             let fountain_recover =
                 ctx.at_fountain && ctx.hp_ratio < 0.70 && ctx.base_threat.is_none();
             let stay_committed = bb.retreat_committed
                 && if ctx.at_fountain {
                     ctx.hp_ratio < 0.72
                 } else {
-                    ctx.hp_ratio < (ctx.retreat_hp_threshold + 0.25).max(0.48)
+                    ctx.tick < bb.mode_entered_tick + 12
+                        || ctx.hp_ratio < (ctx.retreat_hp_threshold + 0.25).max(0.48)
                         || ctx.total_threat >= 0.20
                 };
 
-            if critical_low || threatened_low || fountain_recover || stay_committed {
+            if critical_low
+                || threatened_low
+                || outnumbered_low
+                || fountain_recover
+                || stay_committed
+            {
                 bb.retreat_committed = true;
                 if ctx.supports_recall
                     && ctx.smart_recall
@@ -651,6 +677,19 @@ impl Room<'_> {
                 continue;
             }
             let enemy_hp_ratio = (enemy_vitals.hp / enemy_vitals.max_hp.max(1.0)).clamp(0.0, 1.0);
+            let hero_vitals = self.entities.vitals(hero_idx);
+            let hero_hp_ratio = (hero_vitals.hp / hero_vitals.max_hp.max(1.0)).clamp(0.0, 1.0);
+            if self.point_inside_undefended_enemy_turret(hero.team, enemy_pos)
+                && !(enemy_hp_ratio < 0.18 && hero_hp_ratio > 0.50)
+            {
+                continue;
+            }
+            if self.point_inside_enemy_turret_range(hero.team, enemy_pos)
+                && (threat.targeted_by_enemy_turret || hero_hp_ratio < 0.60)
+                && enemy_hp_ratio >= 0.18
+            {
+                continue;
+            }
             let score =
                 (1.0 - enemy_hp_ratio) * 40.0 + if ally_engaged { 25.0 } else { 0.0 } - d * 1.1;
             let better = best.is_none_or(|(bs, bid, _)| {

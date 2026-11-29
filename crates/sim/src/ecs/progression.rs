@@ -668,6 +668,73 @@ impl Room<'_> {
                     }
                 }
             }
+            // All-mode turret call-for-help aggro switching (Blitz / ARAL / 3v3 / 5v5):
+            // when an enemy hero (or its summoned pet) damages an allied hero while the
+            // enemy hero is inside an allied turret's attack range, that turret immediately
+            // switches target priority onto the diving enemy hero until it dies, leaves
+            // range, or becomes invisible/untargetable.
+            if !matches!(self.layout, Layout::Validation)
+                && team < 2
+                && team != victim_team
+                && post_kind == Kind::Hero
+                && amount > 0.0
+            {
+                let aggro_hero_idx = if self.entities[src_idx].kind == Kind::Hero {
+                    Some(src_idx)
+                } else {
+                    self.entities[src_idx]
+                        .owner
+                        .and_then(|owner_id| self.index(owner_id))
+                        .filter(|&oi| {
+                            self.entities[oi].kind == Kind::Hero && self.entities[oi].team == team
+                        })
+                };
+                if let Some(hero_idx) = aggro_hero_idx
+                    && self.entities.hp(hero_idx) > 0.0
+                    && !self.is_untargetable(hero_idx)
+                    && self.visible_index(victim_team, hero_idx)
+                {
+                    let attacker_id = self.entities[hero_idx].id;
+                    let attacker_pos = self.entities.position(hero_idx);
+                    let victim_pos = self.entities.position(i);
+                    for tower in 0..self.entities.len() {
+                        let actor = &self.entities[tower];
+                        if actor.kind != Kind::Tower
+                            || actor.team != victim_team
+                            || self.entities.hp(tower) <= 0.0
+                        {
+                            continue;
+                        }
+                        let tower_pos = self.entities.position(tower);
+                        let tower_range = actor.stats.range.min(actor.stats.sight());
+                        if tower_pos.dist(attacker_pos) > tower_range
+                            || tower_pos.dist(victim_pos) > tower_range + 4.0
+                            || !self.layout.clear(tower_pos, attacker_pos)
+                        {
+                            continue;
+                        }
+                        // Retain an existing valid hero-aggro lock until that diver leaves or dies.
+                        let existing_valid = self
+                            .entities
+                            .combat_clock(tower)
+                            .turret_hero_aggro
+                            .and_then(|cur_id| self.index(cur_id))
+                            .is_some_and(|ci| {
+                                self.entities[ci].kind == Kind::Hero
+                                    && self.entities[ci].team != victim_team
+                                    && self.entities.hp(ci) > 0.0
+                                    && !self.is_untargetable(ci)
+                                    && self.visible_index(victim_team, ci)
+                                    && tower_pos.dist(self.entities.position(ci)) <= tower_range
+                            });
+                        if !existing_valid {
+                            self.entities.combat_clock_mut(tower).turret_hero_aggro =
+                                Some(attacker_id);
+                            let _ = self.order(tower, crate::Command::Attack(attacker_id));
+                        }
+                    }
+                }
+            }
         }
         if let Some(respawn) = armory_respawn {
             self.entities.set_respawn(i, respawn);

@@ -56,6 +56,29 @@ impl Room<'_> {
         let threat = self.evaluate_threat(i);
         let bb = self.step_bot_macro_bt(i, &threat);
         let cmd = self.decide_with_context(i, &bb, &threat);
+        let actor_id = self.entities[i].id;
+        let now_tick = self.tick;
+        if let Some(live_bb) = self.state.bot_brains.blackboard_mut(actor_id) {
+            if matches!(cmd, Command::MoveTo(_))
+                && (threat.targeted_by_enemy_turret
+                    || (threat.in_enemy_turret_range && !threat.allied_minion_tanking_turret))
+            {
+                live_bb.turret_exit_until = live_bb.turret_exit_until.max(now_tick + 12);
+            }
+            if bb.mode != MacroMode::Retreat {
+                match cmd {
+                    Command::MoveTo(_) if !live_bb.last_motion_was_kite => {
+                        live_bb.last_motion_was_kite = true;
+                        live_bb.motion_hold_until = now_tick + 12;
+                    }
+                    Command::Attack(_) if live_bb.last_motion_was_kite => {
+                        live_bb.last_motion_was_kite = false;
+                        live_bb.motion_hold_until = now_tick + 14;
+                    }
+                    _ => {}
+                }
+            }
+        }
         let move_goal_dist = match cmd {
             Command::MoveTo(goal) => self.entities.position(i).dist(goal),
             _ => 0.0,

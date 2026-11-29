@@ -318,8 +318,9 @@ fn alpha_a_cast(
     }
     if stacks > 0 && ctx.talent_special() == TalentSpecial::AlphaPrimeTimeFortified {
         let fort_pct = ctx.talent_mod("HEALTH_FORT_PER_STACK").unwrap_or(0.15);
+        let fort_dur = ctx.talent_mod("FORTIFIED_HEALTH_DURATION").unwrap_or(3.0);
         let fort = ctx.room.entities.max_hp(ctx.caster) * fort_pct * f32::from(stacks);
-        ctx.grant_fortified(ctx.caster, fort, 3.0);
+        ctx.grant_fortified(ctx.caster, fort, fort_dur);
     }
     Ok(true)
 }
@@ -371,10 +372,11 @@ fn alpha_b_cast(
     }
     let new_stacks = ctx.add_mark(ctx.caster, marks::CORE_OVERLOAD, 1, 4, 8.0);
     if ctx.talent_special() == TalentSpecial::None && ctx.has_talent("Talent_Alpha_CoreOverclock") {
+        let as_per_stack = ctx.talent_mod("ATTACK_SPEED_PER_STACK").unwrap_or(0.15);
         ctx.add_buff(
             ctx.caster,
             BuffStatKind::AttackSpeed,
-            0.15 * f32::from(new_stacks),
+            as_per_stack * f32::from(new_stacks),
             8.0,
         );
     }
@@ -800,8 +802,23 @@ fn glaive_b_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     if ctx.talent_special() == TalentSpecial::GlaiveTwistedDash {
+        let origin = ctx.caster_pos();
         let dest = ctx.resolve_target_pos(target, 8.0);
+        let dash_speed = ctx.talent_mod("DASH_SPEED").unwrap_or(14.0).max(1.0);
         ctx.move_self(dest);
+        let moved = origin.dist(ctx.caster_pos());
+        if moved > 0.05 {
+            let landed = ctx.caster_pos();
+            ctx.emit_forced_move(
+                ctx.caster_id(),
+                crate::ForcedMoveKind::Dash,
+                origin,
+                landed,
+                dash_speed,
+                0.0,
+                (moved / dash_speed).max(0.1),
+            );
+        }
     }
     let dmg = (ctx.dmg(
         "Ability__Glaive__B",
@@ -1512,7 +1529,10 @@ fn krul_c_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     let apply_stacks = if ctx.talent_special() == TalentSpecial::KrulUltMaxWeakness {
-        8
+        ctx.talent_mod("STACKS")
+            .unwrap_or(8.0)
+            .round()
+            .clamp(1.0, 12.0) as u8
     } else {
         match rank {
             1 => 2,
@@ -1816,7 +1836,8 @@ fn ozo_b_bounce_hop(
             v.var("SpeedBoostDuration", [2.0; 5]),
         )
     };
-    ctx.grant_fortified(ctx.caster, fort, fort_dur);
+    let fort_mult = ctx.talent_mod("FORTIFIED_HEALTH_MODIFIER").unwrap_or(1.0);
+    ctx.grant_fortified(ctx.caster, fort * fort_mult, fort_dur);
 
     if stage < 2 {
         for j in ctx.enemies_in_radius(dest, rad.max(2.0), false) {
@@ -2099,7 +2120,12 @@ const BLOODRAGE_DECAY_INTERVAL: u64 = TICK_HZ / 10;
 const BLOODRAGE_DECAY: f32 = 1.2;
 
 fn rona_gain_bloodrage(ctx: &mut HeroKitContext<'_, '_>, amount: f32) {
-    ctx.add_resource(amount);
+    let mult = if ctx.talent_special() == TalentSpecial::RonaMaxBloodrage {
+        1.25
+    } else {
+        1.0
+    };
+    ctx.add_resource(amount * mult);
     if amount > 0.0 {
         rona_refresh_bloodrage_decay(ctx);
     }
@@ -2126,7 +2152,12 @@ fn rona_perk_attack(
     _base_damage: f32,
     _was_crit: bool,
 ) -> (f32, DamageSchool) {
-    ctx.add_rona_basic_bloodrage(8.0);
+    let basic_rage = if ctx.talent_special() == TalentSpecial::RonaMaxBloodrage {
+        10.0
+    } else {
+        8.0
+    };
+    ctx.add_rona_basic_bloodrage(basic_rage);
     rona_refresh_bloodrage_decay(ctx);
     if ctx.talent_special() == TalentSpecial::RonaAttacksReduceA {
         ctx.reduce_slot_cd(AbilitySlot::A, 1.0);
@@ -2237,7 +2268,11 @@ fn rona_b_followup(
 ) -> Result<bool, &'static str> {
     ctx.end_rona_whirlwind();
     ctx.clear_recast(AbilitySlot::B);
-    let rage_frac = (ctx.resource() / ctx.resource_max().max(1.0)).clamp(0.25, 1.0);
+    let rage_frac = if ctx.talent_special() == TalentSpecial::RonaMaxBloodrage {
+        (ctx.resource() / 100.0).clamp(0.25, 2.5)
+    } else {
+        (ctx.resource() / ctx.resource_max().max(1.0)).clamp(0.25, 1.0)
+    };
     let spent = ctx.resource();
     ctx.spend_resource(spent);
     let d_mult = ctx.talent_dmg_mult(slot);

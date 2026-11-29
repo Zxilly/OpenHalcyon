@@ -454,6 +454,265 @@ impl Room<'_> {
                 .is_some_and(|mode| mode.variant == crate::maps::blitz::BlitzVariant::Standard)
     }
 
+    /// Tick spacing between rapid Jump Jets follow-up rockets (`3 ticks = 0.15s` at 20 Hz).
+    pub const BARON_QUICK_VOLLEY_SPACING_TICKS: u64 = 3;
+
+    /// Remaining rapid-volley rockets queued or armed by Baron's Jump Jets (B).
+    ///
+    /// Returns `2` on base Jump Jets landing, `3` when `Talent_Baron_TurboJets` is equipped,
+    /// decrements on each launched volley rocket (`3 -> 2 -> 1 -> 0`), and returns `0` when
+    /// inactive or expired.
+    pub fn baron_quick_attack_charges(&self, actor_id: u32) -> u8 {
+        let Some(index) = self.index(actor_id) else {
+            return 0;
+        };
+        let e = &self.entities[index];
+        if e.type_id != EntityTemplate::Baron.as_raw() || self.entities.hp(index) <= 0.0 {
+            return 0;
+        }
+        self.entities
+            .hero_kit(index)
+            .filter(|kit| kit.empowered_attacks > 0 && kit.empowered_until > self.tick)
+            .map_or(0, |kit| kit.empowered_attacks)
+    }
+
+    /// Whether Baron currently has an armed or in-progress Jump Jets rapid-volley window
+    /// (`SimBuffKind::BaronJumpJetsHaste` / `0x041A [8, 9, 10] -> 0`).
+    pub fn is_baron_quick_attack_active(&self, actor_id: u32) -> bool {
+        self.baron_quick_attack_charges(actor_id) > 0
+    }
+
+    fn step_baron_quick_volley(&mut self, i: usize, events: &mut Vec<Event>) {
+        let Some((remaining_before, locked_target, shot_mult)) =
+            self.entities.hero_kit(i).and_then(|k| {
+                (k.counters[0] > 0 && self.tick >= k.timers[0]).then_some((
+                    k.counters[0],
+                    k.counters[1],
+                    if k.values[0] > 0.0 { k.values[0] } else { 1.0 },
+                ))
+            })
+        else {
+            return;
+        };
+        let source = self.entities[i].id;
+        let team = self.entities[i].team;
+        let e_pos = self.entities.position(i);
+        let max_range = self.entity_attack_range(i) + 3.5;
+
+        let target_idx = self
+            .index(locked_target)
+            .filter(|&j| {
+                self.entities[j].team != team
+                    && self.entities.hp(j) > 0.0
+                    && !self.is_untargetable(j)
+                    && self.visible_index(team, j)
+                    && e_pos.dist(self.entities.position(j)) <= max_range
+            })
+            .or_else(|| {
+                let mut best: Option<(u8, f32, u32, usize)> = None;
+                for (j, cand) in self.entities.iter().enumerate() {
+                    if cand.team == team
+                        || self.entities.hp(j) <= 0.0
+                        || self.is_untargetable(j)
+                        || !self.visible_index(team, j)
+                        || self.solo_structure_protected(cand)
+                    {
+                        continue;
+                    }
+                    let d = e_pos.dist(self.entities.position(j));
+                    if d > max_range {
+                        continue;
+                    }
+                    let tier = match cand.kind {
+                        Kind::Hero => 0,
+                        Kind::Minion => 1,
+                        Kind::Tower | Kind::Armory | Kind::Crystal => 2,
+                        Kind::Neutral => 3,
+                    };
+                    if best.is_none_or(|(bt, bd, bid, _)| {
+                        tier.cmp(&bt)
+                            .then_with(|| d.total_cmp(&bd))
+                            .then_with(|| cand.id.cmp(&bid))
+                            == std::cmp::Ordering::Less
+                    }) {
+                        best = Some((tier, d, cand.id, j));
+                    }
+                }
+                best.map(|(_, _, _, j)| j)
+            });
+
+        let Some(j) = target_idx else {
+            if let Some(kit) = self.entities.hero_kit_mut(i) {
+                kit.counters[0] = 0;
+                kit.counters[1] = 0;
+                kit.timers[0] = 0;
+                kit.values[0] = 0.0;
+                kit.empowered_attacks = 0;
+                kit.empowered_until = 0;
+            }
+            self.emit_sim_buff_removed(
+                source,
+                crate::SimBuffKind::BaronJumpJetsHaste,
+                false,
+                events,
+            );
+            return;
+        };
+
+        let target_id = self.entities[j].id;
+        let target_kind = self.entities[j].kind;
+        let target_team = self.entities[j].team;
+        let t_pos = self.entities.position(j);
+        let kit_atk = self.kit_bonus_stats(i);
+        let kit_def = self.kit_bonus_stats(j);
+        let e = &self.entities[i];
+        let t = &self.entities[j];
+        let e_rt = self.entities.item_runtime(i);
+        let t_rt = self.entities.item_runtime(j);
+        let base_wp = (e.stats.weapon + kit_atk.weapon_flat) * (1.0 + kit_atk.weapon_pct);
+        let eff_wp = base_wp * 1.25;
+        let base_armor = crate::items::actives::armor_with_shred(t, t_rt, self.tick);
+        let eff_armor = ((base_armor + kit_def.armor_flat) * (1.0 + kit_def.armor_pct)).max(0.0);
+        let item_stats = e.item_stats;
+        let armor_pierce = item_stats.armor_pierce + kit_atk.armor_pierce;
+        let impact_basic = item_stats.has_attack_passives() || e_rt.is_some() || t_rt.is_some();
+        let multiplier = if matches!(target_kind, Kind::Hero | Kind::Minion) {
+            if kit_atk.crit_chance == 0.0 && kit_atk.crit_damage == 0.0 {
+                crate::items::shop::weapon_multiplier(&mut self.state.crit_rng, item_stats)
+            } else {
+                let mut items = item_stats;
+                items.crit_chance = (items.crit_chance + kit_atk.crit_chance).min(1.0);
+                items.crit_damage += kit_atk.crit_damage;
+                crate::items::shop::weapon_multiplier(&mut self.state.crit_rng, items)
+            }
+        } else {
+            1.0
+        };
+        let buff_mult = self.hero_5v5_weapon_multiplier(source, target_kind);
+        let raw = eff_wp * multiplier * buff_mult * (1.0 + kit_atk.damage_amp) * shot_mult;
+        let damage = crate::items::shop::mitigated(raw, eff_armor, armor_pierce);
+        let was_crit = multiplier > 1.01;
+        let baron_splash = base_wp * 0.9 * shot_mult;
+        let travel = basic_attack_travel_ticks(e_pos.dist(t_pos));
+        let proj_id = self.next_hero_projectile();
+
+        events.push(
+            CombatEvent::Attack {
+                projectile: Some(proj_id),
+                source,
+                target: target_id,
+            }
+            .into(),
+        );
+        self.reveal_attacker_to_team(i, target_team);
+
+        let impact = if impact_basic {
+            SpellEffect::basic_impact
+        } else {
+            SpellEffect::impact
+        };
+        if self.uses_baron_rocket_impact() {
+            self.entities.spawn_spell(
+                impact(
+                    self.tick + 1,
+                    source,
+                    team,
+                    target_id,
+                    damage,
+                    DamageSchool::Weapon,
+                )
+                .with_critical(was_crit)
+                .with_kit_basic_hit()
+                .with_baron_splash(Some(baron_splash))
+                .defer_baron_projectile(proj_id, self.tick, 0.0),
+            );
+        } else {
+            self.entities.spawn_spell(
+                impact(
+                    self.tick + travel.max(1),
+                    source,
+                    team,
+                    target_id,
+                    damage,
+                    DamageSchool::Weapon,
+                )
+                .with_critical(was_crit)
+                .with_kit_basic_hit()
+                .launched(proj_id, target_id)
+                .with_basic_projectile_release(self.tick)
+                .with_baron_splash(Some(baron_splash)),
+            );
+        }
+
+        if kit_atk.lifesteal > 0.0
+            && damage > 0.0
+            && matches!(target_kind, Kind::Hero | Kind::Minion | Kind::Neutral)
+        {
+            let mut vitals = self.entities.vitals(i);
+            if vitals.hp > 0.0 {
+                let healed = (damage * kit_atk.lifesteal).min(vitals.max_hp - vitals.hp);
+                if healed > 0.0 {
+                    vitals.hp += healed;
+                    self.entities.set_vitals(i, vitals);
+                    events.push(
+                        CombatEvent::Heal {
+                            source,
+                            target: source,
+                            amount: healed,
+                            hp: vitals.hp,
+                            kind: crate::HealKind::Lifesteal,
+                        }
+                        .into(),
+                    );
+                }
+            }
+        }
+        self.kit_on_basic_attack_started(i, target_id);
+
+        let remaining = remaining_before.saturating_sub(1);
+        let now_tick = self.tick;
+        if let Some(kit) = self.entities.hero_kit_mut(i) {
+            kit.counters[0] = remaining;
+            kit.empowered_attacks = remaining as u8;
+            if remaining > 0 {
+                kit.counters[1] = target_id;
+                kit.timers[0] = now_tick + Self::BARON_QUICK_VOLLEY_SPACING_TICKS;
+                kit.empowered_until = kit.empowered_until.max(
+                    now_tick + u64::from(remaining) * Self::BARON_QUICK_VOLLEY_SPACING_TICKS + 4,
+                );
+            } else {
+                kit.counters[1] = 0;
+                kit.timers[0] = 0;
+                kit.values[0] = 0.0;
+                kit.empowered_until = 0;
+            }
+        }
+        if remaining > 0 {
+            let rem_ticks = self
+                .entities
+                .hero_kit(i)
+                .map_or(0, |k| k.empowered_until.saturating_sub(now_tick));
+            self.emit_sim_buff_applied(
+                crate::ActiveSimBuff {
+                    instance: sim_buff_instance(source, crate::SimBuffKind::BaronJumpJetsHaste),
+                    target: source,
+                    source,
+                    kind: crate::SimBuffKind::BaronJumpJetsHaste,
+                    remaining_seconds: rem_ticks as f32 / TICK_HZ as f32,
+                    stacks: remaining,
+                },
+                events,
+            );
+        } else {
+            self.emit_sim_buff_removed(
+                source,
+                crate::SimBuffKind::BaronJumpJetsHaste,
+                false,
+                events,
+            );
+        }
+    }
+
     /// Drain and return the reactive actor deltas collected during the most recent `FixedTick`.
     pub fn take_actor_deltas(&mut self) -> ActorDeltaBatch {
         std::mem::take(&mut self.state.actor_deltas)
@@ -3226,6 +3485,12 @@ impl Room<'_> {
             {
                 continue;
             }
+            if hero.type_id == EntityTemplate::Baron.as_raw() {
+                self.step_baron_quick_volley(i, events);
+                if self.winner.is_some() {
+                    break;
+                }
+            }
             if let Some(fear_src) = self
                 .entities
                 .hero_kit(i)
@@ -3309,6 +3574,26 @@ impl Room<'_> {
                 // Independent summoned pets are driven by KitEffectKind::SummonPet.
                 continue;
             }
+            let mut turret_aggro_dropped = false;
+            if e.kind == Kind::Tower
+                && let Some(aggro_id) = self.entities.combat_clock(i).turret_hero_aggro
+            {
+                let tower_pos = self.entities.position(i);
+                let tower_range = e.stats.range.min(e.stats.sight());
+                let still_valid = self.index(aggro_id).is_some_and(|ai| {
+                    self.entities[ai].team != e.team
+                        && self.entities.hp(ai) > 0.0
+                        && !self.is_untargetable(ai)
+                        && self.visible_index(e.team, ai)
+                        && tower_pos.dist(self.entities.position(ai)) <= tower_range
+                        && self.layout.clear(tower_pos, self.entities.position(ai))
+                });
+                if !still_valid {
+                    self.entities.combat_clock_mut(i).turret_hero_aggro = None;
+                    turret_aggro_dropped = true;
+                }
+            }
+            let e = &self.entities[i];
             let e_vitals = self.entities.vitals(i);
             let automated = taunted.is_none()
                 && e.kind != Kind::Neutral
@@ -3320,10 +3605,11 @@ impl Room<'_> {
             // First contact occurs on the same update for opposing units born together.
             const BLITZ_MARCH_SCAN_TICKS: u64 = 3 * TICK_HZ / 10;
             let decide = automated
-                && self.entities.combat_clock(i).lane_march_start.map_or_else(
-                    || offset.is_multiple_of(self.decision_interval(e)),
-                    |born| (self.tick - born).is_multiple_of(BLITZ_MARCH_SCAN_TICKS),
-                );
+                && (turret_aggro_dropped
+                    || self.entities.combat_clock(i).lane_march_start.map_or_else(
+                        || offset.is_multiple_of(self.decision_interval(e)),
+                        |born| (self.tick - born).is_multiple_of(BLITZ_MARCH_SCAN_TICKS),
+                    ));
             let modern_hero_bot = self.uses_modern_ai() && e.kind == Kind::Hero && e.bot;
             if decide
                 && !modern_hero_bot
@@ -3839,11 +4125,26 @@ impl Room<'_> {
                         } else {
                             1.0
                         };
+                        let baron_quick_mult = if e.type_id == EntityTemplate::Baron.as_raw()
+                            && e.stats.range >= 4.0
+                        {
+                            self.entities
+                                .hero_kit(i)
+                                .filter(|k| {
+                                    k.empowered_attacks > 0
+                                        && k.empowered_until > self.tick
+                                        && k.counters[0] == 0
+                                })
+                                .map_or(1.0, |k| if k.values[0] > 0.0 { k.values[0] } else { 1.0 })
+                        } else {
+                            1.0
+                        };
                         let raw = (eff_wp * multiplier + bonus + perk_damage + boomstick_bonus)
                             * buff_mult
                             * (1. + kit_atk.damage_amp)
                             * soul_multiplier
-                            * turret_ramp_mult;
+                            * turret_ramp_mult
+                            * baron_quick_mult;
                         let dmg = if basic_crystal {
                             crate::items::shop::mitigated(
                                 raw,
@@ -3938,32 +4239,59 @@ impl Room<'_> {
                         || (e.kind == Kind::Hero
                             && !ranged
                             && !matches!(self.layout, Layout::Validation));
+                    let baron_quick_volley = (e.type_id == EntityTemplate::Baron.as_raw()
+                        && ranged)
+                        .then(|| {
+                            self.entities.hero_kit(i).and_then(|k| {
+                                (k.empowered_attacks > 0
+                                    && k.empowered_until > self.tick
+                                    && k.counters[0] == 0)
+                                    .then_some((
+                                        k.empowered_attacks,
+                                        if k.values[0] > 0.0 { k.values[0] } else { 1.0 },
+                                    ))
+                            })
+                        })
+                        .flatten();
                     let baron_splash = (e.type_id == EntityTemplate::Baron.as_raw()
+                        && ranged
+                        && (self.uses_baron_rocket_impact() || baron_quick_volley.is_some()))
+                    .then_some({
+                        let scale = baron_quick_volley.map_or(1.0, |(_, m)| m);
+                        (e.stats.weapon + kit_atk.weapon_flat)
+                            * (1.0 + kit_atk.weapon_pct)
+                            * 0.9
+                            * scale
+                    });
+                    let baron_windup = (e.type_id == EntityTemplate::Baron.as_raw()
                         && self.uses_baron_rocket_impact()
                         && ranged)
-                        .then_some({
-                            (e.stats.weapon + kit_atk.weapon_flat)
-                                * (1.0 + kit_atk.weapon_pct)
-                                * 0.9
+                        .then(|| {
+                            if baron_quick_volley.is_some() {
+                                return 2;
+                            }
+                            let clock = self.entities.combat_clock(i);
+                            let previous_ready = clock.next_attack;
+                            // Stock openings mostly show 0.30s to the first rocket,
+                            // with one 0.20s held-out observation; consecutive shots
+                            // against the same target cluster near 0.40s. These are
+                            // phase estimates, separate from the attack interval.
+                            let same_target = clock.baron_followup_target == Some(id);
+                            if previous_ready != 0
+                                && same_target
+                                && self.tick <= previous_ready + BASIC_ATTACK_WINDUP_TICKS
+                            {
+                                8
+                            } else {
+                                6
+                            }
                         });
-                    let baron_windup = baron_splash.map(|_| {
-                        let clock = self.entities.combat_clock(i);
-                        let previous_ready = clock.next_attack;
-                        // Stock openings mostly show 0.30s to the first rocket,
-                        // with one 0.20s held-out observation; consecutive shots
-                        // against the same target cluster near 0.40s. These are
-                        // phase estimates, separate from the attack interval.
-                        let same_target = clock.baron_followup_target == Some(id);
-                        if previous_ready != 0
-                            && same_target
-                            && self.tick <= previous_ready + BASIC_ATTACK_WINDUP_TICKS
-                        {
-                            8
-                        } else {
-                            6
-                        }
-                    });
                     let interval = self.basic_attack_interval(i, kit_atk.attack_speed);
+                    let baron_volley_min_recovery = baron_quick_volley.map_or(0, |(charges, _)| {
+                        u64::from(charges.saturating_sub(1))
+                            * Self::BARON_QUICK_VOLLEY_SPACING_TICKS
+                            + 2
+                    });
                     {
                         // First-to-second play spacing differs from subsequent
                         // swings. The native chase-stop play for Catherine occurs
@@ -3984,7 +4312,7 @@ impl Room<'_> {
                             } else {
                                 interval
                             };
-                        let next_attack = self.tick + recovery;
+                        let next_attack = self.tick + recovery.max(baron_volley_min_recovery);
                         let tank_hero_swing = (standard_blitz
                             && e.type_id == EntityTemplate::TankMinion.as_raw()
                             && target_kind == Kind::Hero)
@@ -4041,6 +4369,56 @@ impl Room<'_> {
                         }
                         .into(),
                     );
+                    if let Some((charges, shot_mult)) = baron_quick_volley {
+                        let remaining = charges.saturating_sub(1);
+                        let now_tick = self.tick;
+                        let extended_until = now_tick
+                            + u64::from(remaining) * Self::BARON_QUICK_VOLLEY_SPACING_TICKS
+                            + 6;
+                        if let Some(kit) = self.entities.hero_kit_mut(i) {
+                            kit.empowered_attacks = remaining;
+                            if remaining > 0 {
+                                kit.counters[0] = u32::from(remaining);
+                                kit.counters[1] = id;
+                                kit.timers[0] = now_tick + Self::BARON_QUICK_VOLLEY_SPACING_TICKS;
+                                kit.values[0] = shot_mult;
+                                kit.empowered_until = kit.empowered_until.max(extended_until);
+                            } else {
+                                kit.counters[0] = 0;
+                                kit.counters[1] = 0;
+                                kit.timers[0] = 0;
+                                kit.values[0] = 0.0;
+                                kit.empowered_until = 0;
+                            }
+                        }
+                        if remaining > 0 {
+                            let rem_ticks = self
+                                .entities
+                                .hero_kit(i)
+                                .map_or(0, |k| k.empowered_until.saturating_sub(now_tick));
+                            self.emit_sim_buff_applied(
+                                crate::ActiveSimBuff {
+                                    instance: sim_buff_instance(
+                                        source,
+                                        crate::SimBuffKind::BaronJumpJetsHaste,
+                                    ),
+                                    target: source,
+                                    source,
+                                    kind: crate::SimBuffKind::BaronJumpJetsHaste,
+                                    remaining_seconds: rem_ticks as f32 / TICK_HZ as f32,
+                                    stacks: u32::from(remaining),
+                                },
+                                events,
+                            );
+                        } else {
+                            self.emit_sim_buff_removed(
+                                source,
+                                crate::SimBuffKind::BaronJumpJetsHaste,
+                                false,
+                                events,
+                            );
+                        }
+                    }
                     if boomstick {
                         events.push(HeroAbilityEvent::GwenBoomstick { source, target: id }.into());
                     }
@@ -7742,6 +8120,398 @@ mod tests {
         assert!(
             matches!(active_cmd, Some(Command::ConsumeInfusion { .. })),
             "expected Bot AI to consume held infusion, got {active_cmd:?}"
+        );
+    }
+
+    #[test]
+    fn sprint7_baron_b_double_shot_and_turbo_jets_zero_startup_triple_shot() {
+        let data = GameData::builtin();
+        let setup_baron_blitz = |equip_turbo: bool| {
+            let mut w = World::from_data(701, 6, data).unwrap();
+            w.use_six_human_roster().unwrap();
+            w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+            w.select_hero(0, "Baron", data).unwrap();
+            w.select_hero(1, "Phinn", data).unwrap();
+            w.select_hero(3, "Ringo", data).unwrap();
+            w.use_blitz().unwrap();
+            w.install_map_data(data).unwrap();
+            w.enable_builtin_hero_kits();
+            if equip_turbo {
+                w.equip_blitz_talent(1, crate::BlitzTalentSlot::Slot0, 10, Some(data))
+                    .unwrap();
+            }
+            for idx in 2..w.entities.len() {
+                if idx != 3 && w.entities[idx].kind == Kind::Hero {
+                    w.entities.set_hp(idx, 0.0);
+                }
+            }
+            w.tick = 30 * TICK_HZ;
+            w.entities.set_ability_ranks(0, [1, 1, 1]);
+            w.entities.set_energy(0, 500.0);
+            w.entities.set_position(0, Position { x: -4.0, y: 0.0 });
+            w.entities.set_position(1, Position { x: 2.5, y: 0.0 });
+            w.entities.set_position(3, Position { x: 3.8, y: 0.0 });
+            w.entities.set_hp(1, 5000.0);
+            w.entities.set_hp(3, 5000.0);
+            w
+        };
+
+        // 1. Base Baron B: 2-tick (0.1s) windup, resets attack CD, fires rapid 2-rocket volley
+        //    at 3-tick spacing with splash, removing BaronJumpJetsHaste only after rocket #2.
+        let mut base_w = setup_baron_blitz(false);
+        assert_eq!(base_w.kit_windup_ticks(0, AbilitySlot::B), 2);
+        base_w.entities.combat_clock_mut(0).next_attack = base_w.tick + 25;
+        base_w
+            .command(
+                1,
+                Command::Cast {
+                    slot: AbilitySlot::B,
+                    target: CastTarget::Point(Position { x: -2.0, y: 0.0 }),
+                },
+            )
+            .unwrap();
+        for _ in 0..4 {
+            base_w.step();
+        }
+        assert_eq!(base_w.baron_quick_attack_charges(1), 2);
+        assert!(base_w.is_baron_quick_attack_active(1));
+        assert!(
+            base_w.entities.combat_clock(0).next_attack <= base_w.tick,
+            "Baron B landing must reset attack cooldown"
+        );
+        let target_id = base_w.entities[1].id;
+        let splash_id = base_w.entities[3].id;
+        base_w.command(1, Command::Attack(target_id)).unwrap();
+        let mut attack_ticks = Vec::new();
+        let mut baron_proj_count = 0usize;
+        let mut splash_hits = 0usize;
+        let mut buff_removed_tick = None;
+        for _ in 0..14 {
+            let evs = base_w.step();
+            let now = base_w.tick;
+            for ev in evs {
+                match ev {
+                    Event::Combat(CombatEvent::Attack {
+                        source: 1,
+                        target,
+                        projectile: Some(_),
+                    }) if target == target_id => attack_ticks.push(now),
+                    Event::Combat(CombatEvent::BaronProjectile {
+                        source: 1, target, ..
+                    }) if target == target_id => baron_proj_count += 1,
+                    Event::Combat(CombatEvent::Damage {
+                        source: 1,
+                        target,
+                        effect: crate::ImpactEffect::BaronRocketSplash,
+                        ..
+                    }) if target == splash_id => splash_hits += 1,
+                    Event::Combat(CombatEvent::BuffRemoved {
+                        target: 1,
+                        instance,
+                        timed_out: false,
+                    }) if instance
+                        == sim_buff_instance(1, crate::SimBuffKind::BaronJumpJetsHaste) =>
+                    {
+                        buff_removed_tick = Some(now);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(
+            attack_ticks.len(),
+            2,
+            "base Baron B must fire exactly 2 rapid volley rockets, got {attack_ticks:?}"
+        );
+        assert_eq!(
+            attack_ticks[1] - attack_ticks[0],
+            World::BARON_QUICK_VOLLEY_SPACING_TICKS
+        );
+        assert_eq!(baron_proj_count, 2);
+        assert_eq!(splash_hits, 2);
+        assert_eq!(buff_removed_tick, Some(attack_ticks[1]));
+        assert_eq!(base_w.baron_quick_attack_charges(1), 0);
+
+        // 2. Talent_Baron_TurboJets (Lv10): 0.0s startup, fires rapid 3-rocket volley at 3-tick
+        //    spacing with TRIPLE_SHOT_DAMAGE scaling, keeping BaronJumpJetsHaste until rocket #3.
+        let mut turbo_w = setup_baron_blitz(true);
+        assert_eq!(
+            turbo_w.kit_windup_ticks(0, AbilitySlot::B),
+            0,
+            "Talent_Baron_TurboJets must eliminate Baron B startup delay"
+        );
+        turbo_w
+            .command(
+                1,
+                Command::Cast {
+                    slot: AbilitySlot::B,
+                    target: CastTarget::Point(Position { x: -2.0, y: 0.0 }),
+                },
+            )
+            .unwrap();
+        turbo_w.step();
+        assert_eq!(turbo_w.baron_quick_attack_charges(1), 3);
+        let t_id = turbo_w.entities[1].id;
+        let s_id = turbo_w.entities[3].id;
+        turbo_w.command(1, Command::Attack(t_id)).unwrap();
+        let mut t_attacks = Vec::new();
+        let mut t_projs = 0usize;
+        let mut t_splashes = 0usize;
+        let mut t_removed_tick = None;
+        for _ in 0..16 {
+            let evs = turbo_w.step();
+            let now = turbo_w.tick;
+            for ev in evs {
+                match ev {
+                    Event::Combat(CombatEvent::Attack {
+                        source: 1,
+                        target,
+                        projectile: Some(_),
+                    }) if target == t_id => t_attacks.push(now),
+                    Event::Combat(CombatEvent::BaronProjectile {
+                        source: 1, target, ..
+                    }) if target == t_id => t_projs += 1,
+                    Event::Combat(CombatEvent::Damage {
+                        source: 1,
+                        target,
+                        effect: crate::ImpactEffect::BaronRocketSplash,
+                        ..
+                    }) if target == s_id => t_splashes += 1,
+                    Event::Combat(CombatEvent::BuffRemoved {
+                        target: 1,
+                        instance,
+                        timed_out: false,
+                    }) if instance
+                        == sim_buff_instance(1, crate::SimBuffKind::BaronJumpJetsHaste) =>
+                    {
+                        t_removed_tick = Some(now);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(
+            t_attacks.len(),
+            3,
+            "Talent_Baron_TurboJets must fire 3 rapid volley rockets, got {t_attacks:?}"
+        );
+        assert_eq!(
+            t_attacks[1] - t_attacks[0],
+            World::BARON_QUICK_VOLLEY_SPACING_TICKS
+        );
+        assert_eq!(
+            t_attacks[2] - t_attacks[1],
+            World::BARON_QUICK_VOLLEY_SPACING_TICKS
+        );
+        assert_eq!(t_projs, 3);
+        assert_eq!(t_splashes, 3);
+        assert_eq!(t_removed_tick, Some(t_attacks[2]));
+        assert_eq!(turbo_w.baron_quick_attack_charges(1), 0);
+    }
+
+    #[test]
+    fn sprint7_turret_call_for_help_aggro_switches_over_minions_across_all_modes() {
+        let data = GameData::builtin();
+        for mode in ["blitz", "aral", "fold", "5v5"] {
+            let mut w = if mode == "5v5" {
+                let mut w5 = World::from_data(702, 10, data).unwrap();
+                w5.use_sovereigns_rise_5v5(None).unwrap();
+                w5
+            } else {
+                let mut w3 = World::from_data(702, 6, data).unwrap();
+                w3.use_six_human_roster().unwrap();
+                w3.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+                match mode {
+                    "blitz" => w3.use_blitz().unwrap(),
+                    "aral" => w3.use_aral_lane().unwrap(),
+                    "fold" => w3.use_halcyon_fold().unwrap(),
+                    _ => unreachable!(),
+                }
+                w3
+            };
+            w.install_map_data(data).unwrap();
+            for idx in 2..w.entities.len() {
+                if w.entities[idx].kind == Kind::Hero {
+                    w.entities.set_hp(idx, 0.0);
+                }
+            }
+            let tower_idx = w
+                .entities
+                .iter()
+                .enumerate()
+                .find(|&(idx, e)| {
+                    e.kind == Kind::Tower
+                        && e.team == 0
+                        && w.entities.hp(idx) > 0.0
+                        && !w.solo_structure_protected(e)
+                })
+                .map(|(idx, _)| idx)
+                .unwrap_or_else(|| panic!("expected living team-0 outer tower in {mode}"));
+            let tower_pos = w.entities.position(tower_idx);
+            let tower_range = w.entities[tower_idx]
+                .stats
+                .range
+                .min(w.entities[tower_idx].stats.sight());
+            let dir = if tower_pos.x < 0.0 { 1.0 } else { -1.0 };
+            let inside_pos = Position {
+                x: tower_pos.x + dir * (tower_range * 0.45),
+                y: tower_pos.y,
+            };
+            let ally_pos = Position {
+                x: tower_pos.x + dir * (tower_range * 0.30),
+                y: tower_pos.y,
+            };
+            let minion_pos = Position {
+                x: tower_pos.x + dir * (tower_range * 0.55),
+                y: tower_pos.y,
+            };
+            w.entities.set_position(0, ally_pos);
+            w.entities.set_position(1, inside_pos);
+            w.entities.set_hp(0, 2000.0);
+            w.entities.set_hp(1, 3000.0);
+            let minion_id = w.spawn(1, Kind::Minion, 4, minion_pos, false);
+            let minion_idx = w.index(minion_id).unwrap();
+            let diver_id = w.entities[1].id;
+
+            // Before enemy hero damages allied hero: turret prioritizes the enemy minion.
+            assert_eq!(
+                w.choose_target(tower_idx),
+                Some(minion_idx),
+                "{mode}: turret should prioritize enemy minion before hero aggression"
+            );
+
+            // Enemy hero damages allied hero inside turret range -> turret IMMEDIATELY switches!
+            let mut ev = Vec::new();
+            w.apply_damage(
+                diver_id,
+                1,
+                0,
+                50.0,
+                (DamageSchool::Weapon, crate::ImpactEffect::Standard),
+                &mut ev,
+            );
+            assert_eq!(
+                w.entities.order(tower_idx),
+                Command::Attack(diver_id),
+                "{mode}: turret must immediately switch order onto diving enemy hero"
+            );
+            assert_eq!(
+                w.choose_target(tower_idx),
+                Some(1),
+                "{mode}: choose_target must rank aggroed enemy hero above enemy minion"
+            );
+
+            // Once the diver leaves turret range, turret drops hero aggro and returns to minion.
+            w.entities.set_position(
+                1,
+                Position {
+                    x: tower_pos.x + dir * (tower_range + 5.0),
+                    y: tower_pos.y,
+                },
+            );
+            w.step();
+            assert_eq!(
+                w.entities.combat_clock(tower_idx).turret_hero_aggro,
+                None,
+                "{mode}: turret must clear hero aggro once diver exits range"
+            );
+            assert_eq!(
+                w.choose_target(tower_idx),
+                Some(minion_idx),
+                "{mode}: turret must revert to enemy minion after diver leaves"
+            );
+        }
+    }
+
+    #[test]
+    fn sprint7_bot_ai_exits_turret_aggro_blocks_dives_and_eliminates_melee_jitter() {
+        let data = GameData::builtin();
+        let mut w = World::from_data(703, 6, data).unwrap();
+        w.use_six_human_roster().unwrap();
+        w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        w.set_bot_difficulty(Some(halcyon_data::BotDifficulty::VeryHard));
+        w.use_blitz().unwrap();
+        w.install_map_data(data).unwrap();
+        w.select_hero(0, "Hero016", data).unwrap();
+        w.select_hero(1, "Baron", data).unwrap();
+        w.entities[0].bot = true;
+        w.entities[1].bot = true;
+        w.tick = 40 * TICK_HZ;
+        for idx in 2..w.entities.len() {
+            if w.entities[idx].kind == Kind::Hero {
+                w.entities.set_hp(idx, 0.0);
+            }
+        }
+
+        // 1. Even at 100% HP and with an allied minion in range, a bot actively targeted by an
+        //    enemy turret MUST immediately exit turret range instead of tanking 5 shots.
+        let enemy_tower_idx = w
+            .entities
+            .iter()
+            .enumerate()
+            .find(|&(idx, e)| {
+                e.kind == Kind::Tower
+                    && e.team == 1
+                    && w.entities.hp(idx) > 0.0
+                    && !w.solo_structure_protected(e)
+            })
+            .map(|(idx, _)| idx)
+            .unwrap();
+        let t_pos = w.entities.position(enemy_tower_idx);
+        let t_range = w.entities[enemy_tower_idx].stats.range;
+        w.entities.set_position(
+            0,
+            Position {
+                x: t_pos.x - t_range * 0.5,
+                y: t_pos.y,
+            },
+        );
+        w.entities.set_position(
+            1,
+            Position {
+                x: t_pos.x - t_range * 0.3,
+                y: t_pos.y,
+            },
+        );
+        w.spawn(
+            0,
+            Kind::Minion,
+            4,
+            Position {
+                x: t_pos.x - t_range * 0.4,
+                y: t_pos.y,
+            },
+            false,
+        );
+        let bot_id = w.entities[0].id;
+        w.entities
+            .set_order(enemy_tower_idx, Command::Attack(bot_id));
+        w.entities
+            .combat_clock_mut(enemy_tower_idx)
+            .turret_hero_aggro = Some(bot_id);
+        let threat = w.evaluate_threat(0);
+        assert!(threat.targeted_by_enemy_turret);
+        let (cmd, _) = w.modern_hero_policy_order(0);
+        assert!(
+            matches!(cmd, Command::MoveTo(p) if p.dist(t_pos) > t_range),
+            "bot targeted by enemy turret must exit turret range even at 100% HP with minions, got {cmd:?}"
+        );
+
+        // 2. Melee hero (Rona, range < 4.0) on VeryHard in open lane must NOT oscillate
+        //    Attack <-> MoveTo between basic swings (zero 10Hz melee kiting jitter).
+        w.entities.set_order(enemy_tower_idx, Command::Stop);
+        w.entities
+            .combat_clock_mut(enemy_tower_idx)
+            .turret_hero_aggro = None;
+        w.bot_brains
+            .reset_hero(bot_id, Position { x: -40.0, y: 0.0 });
+        w.entities.set_position(0, Position { x: -1.5, y: 0.0 });
+        w.entities.set_position(1, Position { x: 0.0, y: 0.0 });
+        w.entities.combat_clock_mut(0).next_attack = w.tick + 12;
+        let (melee_cmd, _) = w.modern_hero_policy_order(0);
+        assert!(
+            !matches!(melee_cmd, Command::MoveTo(_)),
+            "melee hero must not kite-retreat between basic attacks (10Hz jitter root cause), got {melee_cmd:?}"
         );
     }
 }

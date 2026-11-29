@@ -1972,7 +1972,15 @@ impl Room<'_> {
                 e.item_stats.crystal,
                 e.stats.weapon,
                 loaded,
-            );
+            )
+            .saturating_add(talents::talent_overdrive_bonus_charges(
+                t,
+                slot,
+                rank,
+                e.item_stats.crystal,
+                e.stats.weapon,
+                loaded,
+            ));
             if bonus > 0 {
                 base = base.max(1).saturating_add(bonus);
             }
@@ -2265,7 +2273,17 @@ impl Room<'_> {
                 inputs.cp,
                 inputs.wp,
                 loaded,
-            ) && find_talent(&t.id).is_some_and(|s| s.scope.matches(slot))
+            )
+            .or_else(|| {
+                talents::eval_talent_mod(
+                    &t.id,
+                    "FOCUS_MODIFIER",
+                    t.level,
+                    inputs.cp,
+                    inputs.wp,
+                    loaded,
+                )
+            }) && find_talent(&t.id).is_some_and(|s| s.scope.matches(slot))
             {
                 cost *= em.max(0.0);
             }
@@ -2711,6 +2729,44 @@ impl Room<'_> {
                             )
                             .unwrap_or(0.06);
                             b.attack_speed += f32::from(stacks) * per_stack;
+                        }
+                    } else if sp == TalentSpecial::IshtarKillStackDefenses {
+                        let stacks = k
+                            .marks
+                            .get(&marks::ISHTAR_INDOMITABLE)
+                            .filter(|m| self.tick < m.until)
+                            .map_or(0, |m| m.stacks);
+                        if stacks > 0 {
+                            let armor_per = talents::eval_talent_mod(
+                                &t.id,
+                                "ARMOR_PER_STACK",
+                                t.level,
+                                cp,
+                                wp,
+                                loaded,
+                            )
+                            .unwrap_or(10.0);
+                            let shield_per = talents::eval_talent_mod(
+                                &t.id,
+                                "SHIELD_PER_STACK",
+                                t.level,
+                                cp,
+                                wp,
+                                loaded,
+                            )
+                            .unwrap_or(10.0);
+                            let ls_per = talents::eval_talent_mod(
+                                &t.id,
+                                "LIFESTEAL_PER_STACK",
+                                t.level,
+                                cp,
+                                wp,
+                                loaded,
+                            )
+                            .unwrap_or(0.05);
+                            b.armor_flat += f32::from(stacks) * armor_per;
+                            b.shield_flat += f32::from(stacks) * shield_per;
+                            b.lifesteal += f32::from(stacks) * ls_per;
                         }
                     }
                 }
@@ -3208,14 +3264,33 @@ impl Room<'_> {
             && let Some(cw_idx) = self.index(cw_id)
             && self.entities.hp(cw_idx) > 0.0
         {
-            let (heal_ratio, share_ratio) = if self
+            let (heal_ratio, share_ratio) = if let Some(t) = self
                 .entities
                 .hero_kit(cw_idx)
                 .and_then(|k| k.talent.as_ref())
-                .and_then(|t| find_talent(&t.id))
-                .is_some_and(|s| s.special == TalentSpecial::ChurnwalkerHealShareTrade)
-            {
-                (0.5, 0.15)
+                .filter(|t| {
+                    find_talent(&t.id)
+                        .is_some_and(|s| s.special == TalentSpecial::ChurnwalkerHealShareTrade)
+                }) {
+                let loaded = self.abilities.hero_kits.as_ref().map(|b| &b.talents);
+                let cp = self.entities[cw_idx].item_stats.crystal;
+                let wp = self.entities[cw_idx].stats.weapon;
+                let heal_mult =
+                    talents::eval_talent_mod(&t.id, "HEAL_MULTIPLIER", t.level, cp, wp, loaded)
+                        .unwrap_or(2.1);
+                let dec_share = talents::eval_talent_mod(
+                    &t.id,
+                    "DECREASE_DAMAGE_SHARE",
+                    t.level,
+                    cp,
+                    wp,
+                    loaded,
+                )
+                .unwrap_or(0.5);
+                (
+                    (0.25 * heal_mult).clamp(0.05, 1.0),
+                    (0.30 * (1.0 - dec_share.clamp(0.0, 0.95))).max(0.0),
+                )
             } else {
                 (0.25, 0.30)
             };
@@ -3514,9 +3589,16 @@ impl Room<'_> {
         let type_id = self.entities[attacker].type_id;
         let tick = self.tick;
         // A charge tracks the active effect for Ishtar; only time ends her C empowerment.
+        // Baron consumes Jump Jets Quick Attack charges per rocket launch in `world.rs`
+        // so `SimBuffKind::BaronJumpJetsHaste` remains active through the final volley shot.
         let emp = self.entities.hero_kit_mut(attacker).and_then(|k| {
             if k.empowered_attacks > 0 && tick < k.empowered_until {
-                if type_id != halcyon_data::EntityTemplate::Ishtar.as_raw() {
+                if !matches!(
+                    halcyon_data::EntityTemplate::from_raw(type_id),
+                    Some(
+                        halcyon_data::EntityTemplate::Ishtar | halcyon_data::EntityTemplate::Baron
+                    )
+                ) {
                     k.empowered_attacks -= 1;
                 }
                 Some((
@@ -3681,7 +3763,12 @@ impl Room<'_> {
                     ctx.reset_slot_cd(AbilitySlot::C);
                 }
                 TalentSpecial::IshtarKillStackDefenses => {
-                    ctx.add_mark(actor, marks::ISHTAR_INDOMITABLE, 1, 10, 3600.0);
+                    let max_stacks = ctx
+                        .talent_mod("MAX_STACKS")
+                        .unwrap_or(10.0)
+                        .round()
+                        .clamp(1.0, 30.0) as u8;
+                    ctx.add_mark(actor, marks::ISHTAR_INDOMITABLE, 1, max_stacks, 3600.0);
                 }
                 TalentSpecial::None
                 | TalentSpecial::ModeledLongShot

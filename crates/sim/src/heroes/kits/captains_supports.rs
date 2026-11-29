@@ -116,7 +116,14 @@ fn adagio_b_cast(
         .enemies_in_radius(tpos, 9.0, false)
         .into_iter()
         .any(|ej| ctx.mark_stacks(ej, marks::ARCANE_FIRE) > 0);
-    let bonus_dmg = (base + self_extra + if any_burning { burn_bonus } else { 0.0 })
+    let burn_mult = ctx.talent_mod("BONUS_BURN_DAMAGE").unwrap_or(1.0);
+    let bonus_dmg = (base
+        + self_extra
+        + if any_burning {
+            burn_bonus * burn_mult
+        } else {
+            0.0
+        })
         * ctx.talent_dmg_mult(slot);
     ctx.add_buff(tj, BuffStatKind::WeaponPowerFlat, bonus_dmg * 0.5, dur);
     let until = ctx.tick + seconds_to_ticks(dur).max(1);
@@ -568,8 +575,29 @@ fn churnwalker_a_cast(
         );
         ctx.reset_slot_cd(AbilitySlot::A);
         if ctx.talent_special() == TalentSpecial::ChurnwalkerGrapplePull {
+            let origin = ctx.caster_pos();
             let pull_pos = ctx.room.entities.position(j);
-            ctx.move_self(pull_pos);
+            let stop_range = ctx.talent_mod("PULL_TO_RANGE").unwrap_or(2.0).max(0.0);
+            let pull_speed = ctx.talent_mod("PULL_TO_SPEED").unwrap_or(45.0).max(1.0);
+            let dist = origin.dist(pull_pos);
+            let dest = if dist > stop_range {
+                origin.advance(pull_pos, dist - stop_range)
+            } else {
+                origin
+            };
+            if dest != origin {
+                ctx.move_self(dest);
+                let moved = origin.dist(dest);
+                ctx.emit_forced_move(
+                    ctx.caster_id(),
+                    crate::ForcedMoveKind::Dash,
+                    origin,
+                    dest,
+                    pull_speed,
+                    0.0,
+                    (moved / pull_speed).max(0.05),
+                );
+            }
         }
     }
     Ok(true)
@@ -608,11 +636,16 @@ fn churnwalker_b_cast(
         let dps = ctx.talent_mod("CLOUD_DAMAGE_PER_SECOND").unwrap_or(50.0);
         let dur = ctx.talent_mod("CLOUD_DURATION").unwrap_or(3.0);
         let rad = ctx.talent_mod("CLOUD_RADIUS").unwrap_or(4.0);
+        let tps = ctx
+            .talent_mod("CLOUD_DAMAGE_TICKS_PER_SECOND")
+            .unwrap_or(2.0)
+            .max(0.5);
+        let interval = (TICK_HZ as f32 / tps).round().max(1.0) as u64;
         ctx.spawn_effect(
             KitEffectKind::ground_zone(
                 1,
                 rad,
-                TICK_HZ / 2,
+                interval,
                 ctx.tick,
                 ctx.tick + seconds_to_ticks(dur),
                 dps,
@@ -1013,7 +1046,7 @@ fn grace_a_cast(
         ) * ctx.talent_dmg_mult(slot);
         ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);
     }
-    let dr = 0.4;
+    let dr = (0.4 * ctx.talent_mod("DAMAGE_REDUCTION_MODIFIER").unwrap_or(1.0)).clamp(0.0, 0.9);
     ctx.add_buff(ctx.caster, BuffStatKind::DamageReduction, dr, 3.0);
     for aj in ctx.allies_in_radius(ctx.caster_pos(), 12.0, false, true) {
         ctx.add_buff(aj, BuffStatKind::DamageReduction, dr * 0.65, 2.0);
@@ -1756,9 +1789,10 @@ fn phinn_b_cast(
         ctx.pull_toward(j, origin, 3.0);
     }
     let grant_spd = ctx.talent_special() == TalentSpecial::PhinnBGrantsSpeed;
+    let fort_mult = ctx.talent_mod("FORTIFIED_HEALTH_MODIFIER").unwrap_or(1.0);
     let ms = ctx.talent_mod("BONUS_MOVESPEED_STRENGTH").unwrap_or(1.3);
     for a in ctx.allies_in_radius(origin, rad, true, true) {
-        ctx.grant_fortified(a, fort, dur);
+        ctx.grant_fortified(a, fort * fort_mult, dur);
         if grant_spd {
             ctx.add_buff(a, BuffStatKind::MoveSpeedFlat, ms, dur);
         }
@@ -1887,7 +1921,12 @@ fn viola_a_cast(
     };
     let bar = (base + max_hp * ratio + cp * 0.4) * mult;
     let max_stacks = if ctx.talent_special() == TalentSpecial::ViolaDoubleHarmonyStacks {
-        4
+        2u8.saturating_add(
+            ctx.talent_mod("BARRIER_STACKS")
+                .unwrap_or(2.0)
+                .round()
+                .max(0.0) as u8,
+        )
     } else {
         2
     };
@@ -1954,10 +1993,13 @@ fn viola_c_cast(
         k.musical_note_count = 0;
     }
     let center = ctx.caster_pos();
-    let dr_bonus = if ctx.talent_special() == TalentSpecial::ViolaBalladAmpAndDr {
-        ctx.talent_mod("DAMAGE_REDUCTION").unwrap_or(0.05)
+    let (dr_bonus, amp_bonus) = if ctx.talent_special() == TalentSpecial::ViolaBalladAmpAndDr {
+        (
+            ctx.talent_mod("DAMAGE_REDUCTION").unwrap_or(0.05),
+            ctx.talent_mod("DAMAGE_AMP").unwrap_or(0.1),
+        )
     } else {
-        0.0
+        (0.0, 0.0)
     };
     match b_notes {
         0 => {
@@ -1969,6 +2011,9 @@ fn viola_c_cast(
                 if dr_bonus > 0.0 {
                     ctx.add_buff(a, BuffStatKind::DamageReduction, dr_bonus, 4.0);
                 }
+                if amp_bonus > 0.0 {
+                    ctx.add_buff(a, BuffStatKind::DamageAmp, amp_bonus, 4.0);
+                }
             }
         }
         1 => {
@@ -1978,6 +2023,9 @@ fn viola_c_cast(
                 ctx.add_buff(a, BuffStatKind::CooldownReduction, 0.15, 5.0);
                 if dr_bonus > 0.0 {
                     ctx.add_buff(a, BuffStatKind::DamageReduction, dr_bonus, 4.0);
+                }
+                if amp_bonus > 0.0 {
+                    ctx.add_buff(a, BuffStatKind::DamageAmp, amp_bonus, 4.0);
                 }
             }
         }

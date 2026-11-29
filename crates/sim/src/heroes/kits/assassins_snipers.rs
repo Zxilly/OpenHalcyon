@@ -176,7 +176,16 @@ fn baron_on_basic_attack(
     _crit: bool,
 ) -> (f32, DamageSchool) {
     ctx.reduce_slot_cd(AbilitySlot::B, 1.5);
-    if !ctx.room.uses_baron_rocket_impact() {
+    let now_tick = ctx.tick;
+    let already_splashed = ctx.kit_mut().is_some_and(|k| {
+        if k.timers[3] == now_tick && now_tick > 0 {
+            k.timers[3] = 0;
+            true
+        } else {
+            false
+        }
+    });
+    if !ctx.room.uses_baron_rocket_impact() && !already_splashed {
         let splash = ctx.eval_inputs().wp * 0.9;
         baron_rocket_splash(ctx, target_idx, splash);
     }
@@ -250,20 +259,22 @@ fn baron_b_cast(
     let spd = v.var_wp("Quick Attack Speed", [0.5, 0.6, 0.7, 0.8, 1.0], 0.003);
     let dur = v.var("Quick Attack Duration", [2.1; 5]);
     ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, spd, dur);
-    ctx.empower_next_attacks(
-        if ctx.talent_special() == TalentSpecial::BaronTurboJetsTripleShot {
-            2
-        } else {
-            1
-        },
-        ctx.room.entities[ctx.caster].weapon_power() * 0.65,
-        false,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        dur,
-    );
+    // Landing from Jump Jets immediately reloads Baron's rocket launcher so his
+    // next basic attack fires a rapid 2-rocket volley (3 rockets with Talent_Baron_TurboJets).
+    ctx.reset_attack_cd();
+    let is_turbo_jets = ctx.talent_special() == TalentSpecial::BaronTurboJetsTripleShot;
+    let total_rockets: u8 = if is_turbo_jets { 3 } else { 2 };
+    let shot_mult = if is_turbo_jets {
+        ctx.talent_mod("TRIPLE_SHOT_DAMAGE").unwrap_or(0.70)
+    } else {
+        1.0
+    };
+    ctx.empower_next_attacks(total_rockets, 0.0, false, 0.0, 0.0, 0.0, 0.0, dur);
+    let kit = ctx.kit_or_insert();
+    kit.counters[0] = 0;
+    kit.counters[1] = 0;
+    kit.timers[0] = 0;
+    kit.values[0] = shot_mult;
     Ok(true)
 }
 
@@ -1892,7 +1903,12 @@ fn saw_a_cast(
     ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, ms, dur);
     ctx.empower_next_attacks(1, shank_dmg, false, 0.0, 0.0, 0.0, 0.0, dur);
     if ctx.talent_special() == TalentSpecial::SawRoadieGrantsSpinUpAndCdr {
-        ctx.add_mark(ctx.caster, marks::SPIN_UP, 6, 12, 4.0);
+        let stacks = ctx
+            .talent_mod("STACKS")
+            .unwrap_or(6.0)
+            .round()
+            .clamp(1.0, 12.0) as u8;
+        ctx.add_mark(ctx.caster, marks::SPIN_UP, stacks, 12, 4.0);
     } else {
         ctx.consume_mark(ctx.caster, marks::SPIN_UP);
     }

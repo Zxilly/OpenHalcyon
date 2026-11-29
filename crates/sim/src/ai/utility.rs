@@ -651,6 +651,7 @@ pub fn score_classified_ability(ability: &ClassifiedAbility, ctx: &UtilityContex
         }
         AbilityRole::Engage => {
             if ctx.macro_mode == MacroMode::Retreat
+                || ctx.threat.targeted_by_enemy_turret
                 || (ctx.threat.in_enemy_turret_range && !ctx.threat.allied_minion_tanking_turret)
             {
                 0.05

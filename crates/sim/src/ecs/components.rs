@@ -160,6 +160,9 @@ pub(crate) struct ActorCombatClock {
     /// Tick of the most recent hero shot fired by this turret (resets after 5s out of combat).
     #[serde(skip)]
     pub(crate) turret_last_hero_shot_tick: u64,
+    /// Enemy hero currently holding call-for-help aggro on this turret (all non-Validation modes).
+    #[serde(skip)]
+    pub(crate) turret_hero_aggro: Option<u32>,
 }
 
 /// Dense simulation-internal cast, ability cooldowns, and status effects.

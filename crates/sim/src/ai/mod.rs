@@ -77,7 +77,31 @@ impl Room<'_> {
         } else {
             home
         };
+        if matches!(self.layout, Layout::Validation) {
+            return pos.advance(waypoint, 1.);
+        }
+        for step in [3.2_f32, 2.0, 1.0] {
+            let candidate = pos.advance(waypoint, step);
+            if self.is_position_walkable(candidate)
+                && (self.map_5v5.is_some() || self.layout.clear(pos, candidate))
+            {
+                return candidate;
+            }
+        }
         pos.advance(waypoint, 1.)
+    }
+
+    /// Reuses the active `Command::MoveTo` goal when the newly computed goal is almost
+    /// identical (`<= 1.8u`) and not yet reached (`> 0.8u`), preventing short-interval
+    /// micro-repathing jitter (`<= 0.35s` `0x042E` snaps).
+    fn stabilized_move_to(&self, hero_idx: usize, goal: Position) -> Command {
+        if let Command::MoveTo(prev) = self.entities.order(hero_idx) {
+            let pos = self.entities.position(hero_idx);
+            if prev.dist(goal) <= 1.8 && pos.dist(prev) > 0.8 {
+                return Command::MoveTo(prev);
+            }
+        }
+        Command::MoveTo(goal)
     }
 
     pub(crate) fn decide(&self, i: usize) -> Command {
@@ -157,7 +181,9 @@ impl Room<'_> {
             if let Some(escape_cast) = self.hero_utility_cast_order(i, None, threat, bb) {
                 return escape_cast;
             }
-            if threat.in_enemy_turret_range && !threat.allied_minion_tanking_turret {
+            if threat.targeted_by_enemy_turret
+                || (threat.in_enemy_turret_range && !threat.allied_minion_tanking_turret)
+            {
                 return Command::MoveTo(self.safe_turret_exit_point(
                     i,
                     threat.nearest_turret_pos,
@@ -166,6 +192,22 @@ impl Room<'_> {
                 ));
             }
             return self.nav_move_to(e_pos, home);
+        }
+
+        // Committed turret-exit hysteresis: finish backing outside turret perimeter (+2.0u)
+        // before re-engaging to prevent 10Hz boundary ping-pong.
+        if (threat.targeted_by_enemy_turret
+            || (self.tick < bb.turret_exit_until
+                && threat.nearest_turret_id.is_some()
+                && e_pos.dist(threat.nearest_turret_pos) <= threat.nearest_turret_range + 2.0))
+            && threat.nearest_turret_id.is_some()
+        {
+            return Command::MoveTo(self.safe_turret_exit_point(
+                i,
+                threat.nearest_turret_pos,
+                threat.nearest_turret_range,
+                home,
+            ));
         }
 
         // Decisive crystal finish: when an enemy Vain Crystal is exposed and close, focus it down.
@@ -200,18 +242,41 @@ impl Room<'_> {
             {
                 return Command::MoveTo(self.safe_turret_exit_point(i, t_pos, t.stats.range, home));
             }
-            // Avoid taking undefended enemy turret shots when injured or chasing out of range.
-            if threat.in_enemy_turret_range
-                && !threat.allied_minion_tanking_turret
-                && !(t.kind == Kind::Hero && t_vitals.hp < t_vitals.max_hp * 0.22)
-                && (e_vitals.hp < e_vitals.max_hp * turret_hp_caution
-                    || e_pos.dist(t_pos) > e.stats.range)
+            let immediate_safe_execute = !threat.targeted_by_enemy_turret
+                && t.kind == Kind::Hero
+                && t_vitals.hp < t_vitals.max_hp * 0.18
+                && e_pos.dist(t_pos) <= e.stats.range
+                && e_vitals.hp > e_vitals.max_hp * 0.45;
+            // If actively targeted by an enemy turret, immediately exit regardless of HP.
+            if threat.targeted_by_enemy_turret {
+                return Command::MoveTo(self.safe_turret_exit_point(
+                    i,
+                    threat.nearest_turret_pos,
+                    threat.nearest_turret_range,
+                    home,
+                ));
+            }
+            // Allow non-Engage utility/poke casts when not yet targeted by the turret
+            // (and either safely outside turret range or healthy enough to trade one cast).
+            if (t.kind == Kind::Hero || bb.mode == MacroMode::ObjectiveContest)
+                && (!threat.in_enemy_turret_range
+                    || threat.allied_minion_tanking_turret
+                    || e_vitals.hp >= e_vitals.max_hp * turret_hp_caution
+                    || immediate_safe_execute)
+                && let Some(cast) = self.hero_utility_cast_order(i, Some(ti), threat, bb)
             {
-                let has_cast = (t.kind == Kind::Hero || bb.mode == MacroMode::ObjectiveContest)
-                    && self
-                        .hero_utility_cast_order(i, Some(ti), threat, bb)
-                        .is_some();
-                if e_vitals.hp < e_vitals.max_hp * turret_hp_caution || !has_cast {
+                return cast;
+            }
+            // Never linger inside an undefended enemy turret or walk into one to basic-attack.
+            let chase_into_undefended_turret = t.kind == Kind::Hero
+                && !immediate_safe_execute
+                && self.point_inside_undefended_enemy_turret(e.team, t_pos)
+                && e_pos.dist(t_pos) > e.stats.range;
+            if ((threat.in_enemy_turret_range && !threat.allied_minion_tanking_turret)
+                || chase_into_undefended_turret)
+                && !immediate_safe_execute
+            {
+                if threat.nearest_turret_id.is_some() {
                     return Command::MoveTo(self.safe_turret_exit_point(
                         i,
                         threat.nearest_turret_pos,
@@ -219,28 +284,56 @@ impl Room<'_> {
                         home,
                     ));
                 }
+                return Command::MoveTo(self.retreat_step(i, home));
             }
-
-            if (t.kind == Kind::Hero || bb.mode == MacroMode::ObjectiveContest)
-                && let Some(cast) = self.hero_utility_cast_order(i, Some(ti), threat, bb)
+            // Even when minions are tanking, avoid walking into a turret to poke a healthy hero
+            // (which triggers turret call-for-help aggro) if our own HP is below 60%.
+            if t.kind == Kind::Hero
+                && !immediate_safe_execute
+                && e_vitals.hp < e_vitals.max_hp * 0.60
+                && self.point_inside_enemy_turret_range(e.team, t_pos)
             {
-                return cast;
+                return Command::MoveTo(self.retreat_step(i, home));
             }
             let has_spatial_hazard =
                 threat.hazard_repulsion.x != 0.0 || threat.hazard_repulsion.y != 0.0;
             let should_dodge_hazard = has_spatial_hazard
                 && threat.hazard_threat >= profile.hazard_dodge_threshold
                 && !(t.kind == Kind::Hero && t_vitals.hp < t_vitals.max_hp * 0.18);
-            let should_kite = profile.kite_cooldown_margin < u64::MAX
+            // Only ranged heroes (`range >= 4.0`) orb-walk kite between auto-attacks;
+            // melee heroes stepping back after every swing causes severe 10Hz jitter.
+            let is_ranged_hero = e.stats.range >= 4.0;
+            let attack_cooling = self.entities.combat_clock(i).next_attack
+                > self.tick + profile.kite_cooldown_margin;
+            let hold_active = self.tick < bb.motion_hold_until;
+            let should_kite = is_ranged_hero
+                && profile.kite_cooldown_margin < u64::MAX
                 && t.kind == Kind::Hero
                 && !self.has_pending_melee_swing(e.id)
-                && self.entities.combat_clock(i).next_attack
-                    > self.tick + profile.kite_cooldown_margin
-                && e_pos.dist(t_pos) < e.stats.range * profile.kite_range_ratio;
+                && if hold_active {
+                    bb.last_motion_was_kite && self.entities.combat_clock(i).next_attack > self.tick
+                } else {
+                    attack_cooling && e_pos.dist(t_pos) < e.stats.range * profile.kite_range_ratio
+                };
             if should_dodge_hazard || should_kite {
-                return Command::MoveTo(self.safe_kite_point(i, threat, home));
+                return self.stabilized_move_to(i, self.safe_kite_point(i, threat, home));
             }
             return Command::Attack(t.id);
+        }
+
+        if (threat.targeted_by_enemy_turret
+            || (threat.in_enemy_turret_range && !threat.allied_minion_tanking_turret))
+            && threat.nearest_turret_id.is_some()
+        {
+            return self.stabilized_move_to(
+                i,
+                self.safe_turret_exit_point(
+                    i,
+                    threat.nearest_turret_pos,
+                    threat.nearest_turret_range,
+                    home,
+                ),
+            );
         }
 
         if let Some(support_cast) = self.hero_utility_cast_order(i, None, threat, bb) {
@@ -250,7 +343,7 @@ impl Room<'_> {
         if (threat.hazard_repulsion.x != 0.0 || threat.hazard_repulsion.y != 0.0)
             && threat.hazard_threat >= profile.hazard_dodge_threshold
         {
-            return Command::MoveTo(self.safe_kite_point(i, threat, home));
+            return self.stabilized_move_to(i, self.safe_kite_point(i, threat, home));
         }
 
         // If Layer 3 directed us to base defense, objective contest, teamfight, or camp farm, move to anchor.
@@ -262,8 +355,12 @@ impl Room<'_> {
                 | MacroMode::JungleFarm
         ) && e_pos.dist(bb.anchor) > 1.0
             && self.is_position_walkable(bb.anchor)
+            && !self.point_inside_undefended_enemy_turret(e.team, bb.anchor)
         {
-            return self.nav_move_to(e_pos, bb.anchor);
+            return match self.nav_move_to(e_pos, bb.anchor) {
+                Command::MoveTo(goal) => self.stabilized_move_to(i, goal),
+                other => other,
+            };
         }
 
         if let Some((_, point, at)) = self.entities.last_seen(i)
@@ -313,7 +410,17 @@ impl Room<'_> {
                 && front.dist(home) > 25.0);
             let candidate = front.advance(home, 1.5);
             if forward_rally && self.is_position_walkable(candidate) {
-                return Command::MoveTo(candidate);
+                if e_pos.dist(candidate) < 2.2 {
+                    // Already riding smoothly behind the minion front: march toward the lane
+                    // goal instead of emitting tiny 0.4u stop-start steps every 0.25s.
+                    let lead = front.advance(enemy_goal, 2.5);
+                    if self.is_position_walkable(lead)
+                        && !self.point_inside_undefended_enemy_turret(e.team, lead)
+                    {
+                        return self.stabilized_move_to(i, lead);
+                    }
+                }
+                return self.stabilized_move_to(i, candidate);
             }
         }
 
@@ -907,6 +1014,9 @@ mod tests {
             recall_started_tick: None,
             retreat_committed: false,
             last_step_tick: 0,
+            turret_exit_until: 0,
+            motion_hold_until: 0,
+            last_motion_was_kite: false,
         };
 
         // Flicker B must NOT be cast when enemy is 16.3 units away.
