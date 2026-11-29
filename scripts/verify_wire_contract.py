@@ -99,7 +99,10 @@ HEAL_PFX_HASH = 0x4FD88F29
 PLACEHOLDER_PROJ_OPD = 14
 SPAWN_SPEED_BUFF_DEFS = {253, 254, 256}
 BOOT_SPRINT_BUFF_DEFS = {278, 279, 280, 281, 282}
-SPEED_BUFF_DEFS = {21, 253, 254, 256, 278, 279, 280, 281, 282}
+# Client-local ActionSpeedBoost buffs that do not mutate StatBlock[18] (generic speed 55,
+# 5v5 river/lane boost 187, Skye target-lock 606).
+LOCAL_ACTION_SPEED_BUFF_DEFS = {55, 187, 606}
+SPEED_BUFF_DEFS = {21, 55, 187, 253, 254, 256, 278, 279, 280, 281, 282, 606}
 NON_HERO_HIGH_BUFF_DEFS = {1062}
 # Official server only uses 0x0441 heavily for stack-refresh passives (Alpha 689/690, Krul 373)
 # and 0x0446 strictly for timeout-callback buffs (Withdraw 25, Reflex/Crucible 268, Kestrel Stealth 676).
@@ -317,6 +320,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     moves: Dict[int, List[Tuple[float, int, float, float]]] = defaultdict(list)
     spawn_boost_times: Dict[int, List[float]] = defaultdict(list)
     boot_sprint_times: Dict[int, List[float]] = defaultdict(list)
+    local_speed_buff_windows: Dict[int, List[Tuple[float, float]]] = defaultdict(list)
     respawn_times: Dict[int, List[float]] = defaultdict(list)
 
     def update_known_pos(actor: int, t_now: float, x: float, z: float, src: str) -> None:
@@ -373,6 +377,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     impact_pos_total = 0
     impact_microheal_total = 0
     impact_microheal_self = 0
+    impact_self_small_heal = 0
 
     buff_inst_to_def: Dict[Tuple[int, int], int] = {}
     buff_0441_total = 0
@@ -508,12 +513,16 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             elif op == OP_AUTO_MOVE:
                 minion_corr_hist.pop(a, None)
         elif op in (OP_APPLY_BUFF_COMPACT, OP_APPLY_BUFF_EXTENDED) and len(body) >= 16:
-            tgt, src, _dur_b, inst, df = struct.unpack_from(">IIHIH", body, 0)
+            tgt, src, dur_b, inst, df = struct.unpack_from(">IIHIH", body, 0)
             buff_inst_to_def[(tgt, inst)] = df
             if tgt in hero_set and df in SPAWN_SPEED_BUFF_DEFS:
                 spawn_boost_times[tgt].append(t)
             if tgt in hero_set and df in BOOT_SPRINT_BUFF_DEFS:
                 boot_sprint_times[tgt].append(t)
+            if tgt in hero_set and df in LOCAL_ACTION_SPEED_BUFF_DEFS:
+                dur_s = struct.unpack(">e", struct.pack(">H", dur_b))[0]
+                dur_s = max(dur_s if math.isfinite(dur_s) and dur_s > 0.0 else 2.5, 1.5)
+                local_speed_buff_windows[tgt].append((t, t + dur_s))
             if src in hero_set and df >= 301 and df not in NON_HERO_HIGH_BUFF_DEFS:
                 team_hero_spec_buffs[hero_meta[src]["team"]] += 1
         elif op == OP_MOD_BUFF_DURATION:
@@ -549,6 +558,8 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                     if any(bt <= t and pt <= bt + 20.0 for bt in spawn_boost_times[a]):
                         boost_extra = max(boost_extra, 4.0)
                     if any(bs <= t and pt <= bs + 3.5 for bs in boot_sprint_times[a]):
+                        boost_extra = max(boost_extra, 3.0)
+                    if any(b0 - 0.2 <= t and b1 + 0.2 >= pt for b0, b1 in local_speed_buff_windows[a]):
                         boost_extra = max(boost_extra, 3.0)
                     walk_budget = integrate_walk_budget(a, pt, t, boost_extra)
                     # Unexplained snap > 5u: immediate jump (>5u and >walk_budget+1.5u in <=0.6s without dash/tp),
@@ -667,6 +678,8 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                     impact_microheal_total += 1
                     if tgt == src:
                         impact_microheal_self += 1
+                if tgt == src and val < 10.0:
+                    impact_self_small_heal += 1
             if src in hero_dead_since and val < 0.0 and tgt != src:
                 dt_d = t - hero_dead_since[src]
                 if dt_d > 4.0:
@@ -689,6 +702,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
         mv_list = moves[a]
         boost_list = spawn_boost_times[a]
         sprint_list = boot_sprint_times[a]
+        local_spd_list = local_speed_buff_windows[a]
         resp_list = respawn_times[a]
         for i in range(len(pts) - 1):
             t0, x0, z0, op0, ms0 = pts[i]
@@ -702,6 +716,8 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             if any(t0 - 0.5 <= st <= t1 + 0.1 for st, _ in sp_list):
                 continue
             if any(t0 - 3.5 <= bs <= t1 + 0.1 for bs in sprint_list):
+                continue
+            if any(b0 - 0.2 <= t1 and b1 + 0.2 >= t0 for b0, b1 in local_spd_list):
                 continue
             # Opening-period walk speed check (t0 < 35s, non-dash, non-sprint, dt <= 10.5s)
             if t0 < 35.0 and dt <= 10.5:
@@ -911,6 +927,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
         cnt for df, cnt in buff_0446_by_def.items() if df not in OFFICIAL_TIMEOUT_CALLBACK_BUFF_DEFS
     )
     impact_microheal_per_min = impact_microheal_total / duration_min
+    impact_self_small_heal_per_min = impact_self_small_heal / duration_min
     charges_0429_per_min = charges_0429_total / duration_min
     word_0005_pct = (
         impact_word_hist.get(0x0005, 0) / sum(impact_word_hist.values()) * 100.0
@@ -1041,9 +1058,17 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             "threshold": "0 generic 0x0446 TimeoutBuff (excluding official callback defs 25/268/676)",
         },
         "impact_041e_no_microheal_flood": {
-            "pass": impact_microheal_self == 0 and impact_microheal_per_min <= 5.0,
-            "value": f"{impact_microheal_self} self-regen <1.0, {impact_microheal_total}/{impact_pos_total} total ({impact_microheal_per_min:.1f}/min)",
-            "threshold": "0 self-regen (src==tgt) micro-heals <1.0 and <= 5.0/min total micro-heals",
+            "pass": (
+                impact_microheal_self == 0
+                and impact_microheal_per_min <= 5.0
+                and impact_self_small_heal_per_min <= 20.0
+            ),
+            "value": (
+                f"{impact_microheal_self} self <1.0, {impact_self_small_heal} self <10 "
+                f"({impact_self_small_heal_per_min:.1f}/min <=20), "
+                f"{impact_microheal_total}/{impact_pos_total} micro ({impact_microheal_per_min:.1f}/min)"
+            ),
+            "threshold": "0 self <1.0, <=20.0/min self <10 HP (no passive/fountain 0x041E flood), <=5.0/min micro",
         },
         "charges_0429_no_spam": {
             "pass": charges_0429_per_min <= 30.0,
@@ -1141,6 +1166,8 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 "impact_microheal_total": impact_microheal_total,
                 "impact_microheal_self": impact_microheal_self,
                 "impact_microheal_per_min": round(impact_microheal_per_min, 2),
+                "impact_self_small_heal": impact_self_small_heal,
+                "impact_self_small_heal_per_min": round(impact_self_small_heal_per_min, 2),
                 "hero_spawn_total": hero_spawn_count,
                 "hero_spawn_with_items": hero_spawn_with_items,
             },
