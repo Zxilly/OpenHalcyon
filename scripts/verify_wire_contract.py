@@ -167,9 +167,10 @@ BOOT_SPRINT_BUFF_DEFS = {278, 279, 280, 281, 282}
 LOCAL_ACTION_SPEED_BUFF_DEFS = {55, 187, 606}
 SPEED_BUFF_DEFS = {21, 55, 187, 253, 254, 256, 278, 279, 280, 281, 282, 606}
 NON_HERO_HIGH_BUFF_DEFS = {1062}
-# Official server only uses 0x0441 heavily for stack-refresh passives (Alpha 689/690, Krul 373)
-# and 0x0446 strictly for timeout-callback buffs (Withdraw 25, Reflex/Crucible 268, Kestrel Stealth 676).
-OFFICIAL_STACK_REFRESH_BUFF_DEFS = {373, 689, 690}
+# Official server uses 0x0441 for stack-refresh passives (Alpha 689/690, Krul 373/474,
+# SAW 445, Fortress 557, Blackfeather 641, Miho 1240) and 0x0446 strictly for
+# timeout-callback buffs (Withdraw 25, Reflex/Crucible 268, Kestrel Stealth 676).
+OFFICIAL_STACK_REFRESH_BUFF_DEFS = {373, 445, 474, 557, 641, 689, 690, 1240}
 OFFICIAL_TIMEOUT_CALLBACK_BUFF_DEFS = {25, 268, 676}
 
 HERO_TEMPLATE_NAMES = {
@@ -583,6 +584,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     turret_hero_hits_pair: Dict[Tuple[int, int], List[Tuple[float, float]]] = defaultdict(list)
     turret_hero_prior_shots: Dict[Tuple[int, int], List[float]] = defaultdict(list)
     turret_nonhero_hits: Dict[int, List[float]] = defaultdict(list)
+    turret_nonhero_shots: Dict[int, List[float]] = defaultdict(list)
 
     # Sprint 6 embedded items, child/pet skin_hash, and crash-buff invariants
     item_grants_total = 0
@@ -781,10 +783,13 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             mark_src_visual(a, t)
             if entity_tpl.get(a) in TURRET_TEMPLATES:
                 turret_0415_by_sel[sel] += 1
-                if tgt_ab in hero_set:
+                if sel == 0 and tgt_ab not in hero_set:
+                    turret_nonhero_shots[a].append(t)
+                elif tgt_ab in hero_set:
                     turret_hero_prior_shots[(a, tgt_ab)].append(t)
             if a in hero_set:
-                aa_0415_ticks.add((ci, round(t, 4), a, tgt_ab))
+                if sel >= 3:
+                    aa_0415_ticks.add((ci, round(t, 4), a, tgt_ab))
                 if sel <= 5:
                     ability_casts[a].append(t)
                     hero_last_slot_cast_t[(a, sel)] = t
@@ -1731,17 +1736,25 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     for (turret_a, hero_a), pair_hits in turret_hero_hits_pair.items():
         all_t_hits = turret_hero_hits_all.get(turret_a, ())
         nonhero_t_list = turret_nonhero_hits.get(turret_a, ())
+        nonhero_shot_list = turret_nonhero_shots.get(turret_a, ())
         cur_burst: List[Tuple[float, float]] = []
+
+        def turret_reset_between(t_prev: float, t_next: float) -> bool:
+            if any(t_prev < t_nh < t_next for t_nh in nonhero_t_list):
+                return True
+            # Turret fired at a non-hero (0x0415 sel=0) before the next hero shot's launch
+            # (~0.70s flight), resetting ramp even if the minion died before projectile impact.
+            return any(t_prev - 0.15 < t_ns < t_next - 0.70 for t_ns in nonhero_shot_list)
 
         def flush_burst(b: List[Tuple[float, float]]) -> None:
             if len(b) < 3:
                 return
             t0_b = b[0][0]
             # Exclude bursts that started while turret was already ramped on another hero
-            # (unless an intervening non-hero hit reset ramp stacks back to 1.0x).
+            # (unless an intervening non-hero hit or idle reset ramp stacks back to 1.0x).
             if any(
                 t0_b - 5.0 <= th < t0_b - 1e-4
-                and not any(th < t_nh < t0_b for t_nh in nonhero_t_list)
+                and not turret_reset_between(th, t0_b)
                 for th, _, _ in all_t_hits
             ):
                 return
@@ -1776,7 +1789,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
         for t_h, d_h in pair_hits:
             if cur_burst and (
                 t_h - cur_burst[-1][0] > 5.0
-                or any(cur_burst[-1][0] < t_nh < t_h for t_nh in nonhero_t_list)
+                or turret_reset_between(cur_burst[-1][0], t_h)
             ):
                 flush_burst(cur_burst)
                 cur_burst = []
