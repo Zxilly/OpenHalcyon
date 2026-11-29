@@ -14,6 +14,9 @@ pub enum AnnouncementKey {
     /// First blood kill announcement (`0x46482c5d`).
     #[brw(magic = 0x4648_2c5du32)]
     FirstBlood,
+    /// Official Blitz match start announcement (`0xc1091f9b`), emitted after prep `def=255` ends.
+    #[brw(magic = 0xc109_1f9bu32)]
+    BlitzMatchStart,
     /// Uncatalogued wire announcement key.
     Unknown(u32),
 }
@@ -23,6 +26,8 @@ impl AnnouncementKey {
     pub const FIRST_WAVE_WIRE: u32 = 0x140b_e4b6;
     /// Wire constant for [`Self::FirstBlood`].
     pub const FIRST_BLOOD_WIRE: u32 = 0x4648_2c5d;
+    /// Wire constant for [`Self::BlitzMatchStart`].
+    pub const BLITZ_MATCH_START_WIRE: u32 = 0xc109_1f9b;
 
     /// Converts a raw big-endian wire key into [`AnnouncementKey`].
     #[must_use]
@@ -30,6 +35,7 @@ impl AnnouncementKey {
         match raw {
             Self::FIRST_WAVE_WIRE => Self::FirstWave,
             Self::FIRST_BLOOD_WIRE => Self::FirstBlood,
+            Self::BLITZ_MATCH_START_WIRE => Self::BlitzMatchStart,
             other => Self::Unknown(other),
         }
     }
@@ -40,6 +46,7 @@ impl AnnouncementKey {
         match self {
             Self::FirstWave => Self::FIRST_WAVE_WIRE,
             Self::FirstBlood => Self::FIRST_BLOOD_WIRE,
+            Self::BlitzMatchStart => Self::BLITZ_MATCH_START_WIRE,
             Self::Unknown(other) => other,
         }
     }
@@ -103,6 +110,25 @@ mod tests {
             &AnnouncementKey::FIRST_BLOOD_WIRE.to_be_bytes()
         );
         assert_eq!(AnnouncementBody::read_exact(&ann_msg.body).ok(), Some(ann));
+
+        let blitz_ann = AnnouncementBody {
+            key: AnnouncementKey::BlitzMatchStart,
+            ..ann
+        };
+        let blitz_msg = blitz_ann.encode();
+        assert_eq!(
+            &blitz_msg.body[8..12],
+            &AnnouncementKey::BLITZ_MATCH_START_WIRE.to_be_bytes()
+        );
+        assert_eq!(
+            AnnouncementKey::from_wire(0xc109_1f9b),
+            AnnouncementKey::BlitzMatchStart
+        );
+        assert_eq!(AnnouncementKey::BlitzMatchStart.to_wire(), 0xc109_1f9b);
+        assert_eq!(
+            AnnouncementBody::read_exact(&blitz_msg.body).ok(),
+            Some(blitz_ann)
+        );
 
         let unknown_ann = AnnouncementBody {
             key: AnnouncementKey::Unknown(0xdead_beef),
