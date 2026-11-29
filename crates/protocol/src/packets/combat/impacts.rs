@@ -119,12 +119,16 @@ impl From<ActorResource> for u8 {
 }
 
 /// Closed lossless `0x041E` (`HealthImpact`) damage-type selector (`body[14]`).
+///
+/// Official CE 4.13.4 wire mapping (`libGameKindred.so` `0xc01624..0xc01924` + `OFF_NEXT_1125` /
+/// `OFF_PREV_1125`): `0` = Weapon / red damage (also used for positive heals), `1` = Crystal /
+/// blue ability damage (`word = 0x000A`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HealthImpactType {
-    /// Crystal / blue damage (`0`; also used for heals).
-    Crystal,
-    /// Weapon / red damage (`1`).
+    /// Weapon / red damage (`0`; also used for positive heals).
     Weapon,
+    /// Crystal / blue ability damage (`1`).
+    Crystal,
     /// True / white damage (`2`).
     True,
     /// Turret / jungle NPC damage (`3`).
@@ -139,8 +143,8 @@ impl HealthImpactType {
     #[must_use]
     pub const fn from_raw(raw: u8) -> Self {
         match raw {
-            0 => Self::Crystal,
-            1 => Self::Weapon,
+            0 => Self::Weapon,
+            1 => Self::Crystal,
             2 => Self::True,
             3 => Self::StructureOrJungle,
             4 => Self::Minion,
@@ -156,8 +160,8 @@ impl HealthImpactType {
     #[must_use]
     pub const fn raw(self) -> u8 {
         match self {
-            Self::Crystal => 0,
-            Self::Weapon => 1,
+            Self::Weapon => 0,
+            Self::Crystal => 1,
             Self::True => 2,
             Self::StructureOrJungle => 3,
             Self::Minion => 4,
@@ -637,8 +641,8 @@ mod tests {
         }
 
         let known_impacts = [
-            (0, HealthImpactType::Crystal),
-            (1, HealthImpactType::Weapon),
+            (0, HealthImpactType::Weapon),
+            (1, HealthImpactType::Crystal),
             (2, HealthImpactType::True),
             (3, HealthImpactType::StructureOrJungle),
             (4, HealthImpactType::Minion),

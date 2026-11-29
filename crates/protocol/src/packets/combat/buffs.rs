@@ -105,8 +105,12 @@ pub enum BuffDefinition {
     ItemTeleportBootsStructureBarrier = 294,
     ItemSerpentMask = 305,
     ItemSlumberingHuskFortifiedHealth = 315,
+    ItemSpellfireDamage = 324,
     ItemMidVamp = 327,
+    ItemStormguardBannerHitPfx = 334,
     ItemProtectorContractBarrier = 347,
+    ItemPulseweaveActive = 352,
+    ItemPulseweaveSlow = 353,
     // Catherine (*KindredBuffs* 372..=373)
     CatherineMercilessPursuitSpeed = 372,
     CatherineStormguard = 373,
@@ -116,8 +120,10 @@ pub enum BuffDefinition {
     RingoAchillesShotSlow = 380,
     RingoTwirlingSilver = 381,
     RingoHellfireBrewBurn = 382,
-    // Adagio (*KindredBuffs* 388..=391)
+    // Adagio (*KindredBuffs* 387..=391)
+    AdagioArcaneFire = 387,
     AdagioArcaneFireHeal = 388,
+    AdagioArcaneFireSlow = 389,
     AdagioAgentOfWrath = 390,
     AdagioVerseOfJudgementFortifiedHealth = 391,
     // Koshka (*KindredBuffs* 396..=400)
@@ -143,7 +149,10 @@ pub enum BuffDefinition {
     SawStrafe = 450,
     // Krul (*KindredBuffs* 473)
     KrulDeadMansRushBarrier = 473,
-    // Skaarf (*KindredBuffs* 495)
+    // Skaarf (*KindredBuffs* 483..=495)
+    SkaarfUltSlow = 483,
+    SkaarfGoopPoolSlow = 488,
+    SkaarfBurn = 493,
     SkaarfUltFortifiedHealth = 495,
     // Sayoc / Taka (*KindredBuffs* 501..=508)
     TakaWithdraw = 501,
@@ -401,8 +410,12 @@ impl BuffDefinition {
             294 => Self::ItemTeleportBootsStructureBarrier,
             305 => Self::ItemSerpentMask,
             315 => Self::ItemSlumberingHuskFortifiedHealth,
+            324 => Self::ItemSpellfireDamage,
             327 => Self::ItemMidVamp,
+            334 => Self::ItemStormguardBannerHitPfx,
             347 => Self::ItemProtectorContractBarrier,
+            352 => Self::ItemPulseweaveActive,
+            353 => Self::ItemPulseweaveSlow,
             372 => Self::CatherineMercilessPursuitSpeed,
             373 => Self::CatherineStormguard,
             378 => Self::RingoHeroicPerkDoubleDown,
@@ -410,7 +423,9 @@ impl BuffDefinition {
             380 => Self::RingoAchillesShotSlow,
             381 => Self::RingoTwirlingSilver,
             382 => Self::RingoHellfireBrewBurn,
+            387 => Self::AdagioArcaneFire,
             388 => Self::AdagioArcaneFireHeal,
+            389 => Self::AdagioArcaneFireSlow,
             390 => Self::AdagioAgentOfWrath,
             391 => Self::AdagioVerseOfJudgementFortifiedHealth,
             396 => Self::KoshkaHeroicPerkBloodRush,
@@ -431,6 +446,9 @@ impl BuffDefinition {
             446 => Self::SawRoadieRun,
             450 => Self::SawStrafe,
             473 => Self::KrulDeadMansRushBarrier,
+            483 => Self::SkaarfUltSlow,
+            488 => Self::SkaarfGoopPoolSlow,
+            493 => Self::SkaarfBurn,
             495 => Self::SkaarfUltFortifiedHealth,
             501 => Self::TakaWithdraw,
             502 => Self::TakaHeroicPerkKi,
@@ -629,11 +647,15 @@ impl BuffDefinition {
                 | Self::ItemTeleportBootsChanneling
                 | Self::ItemTeleportBootsEndPoint
                 | Self::ItemTeleportBootsStructureBarrier
+                | Self::ItemPulseweaveSlow
                 | Self::CatherineMercilessPursuitSpeed
                 | Self::RingoAchillesShotSlow
                 | Self::RingoTwirlingSilver
+                | Self::AdagioArcaneFireSlow
                 | Self::KoshkaHeroicPerkBloodRush
                 | Self::SawRoadieRun
+                | Self::SkaarfUltSlow
+                | Self::SkaarfGoopPoolSlow
                 | Self::TakaSpeedBoost
                 | Self::TakaSmokeBombInvisibility
                 | Self::ArdanSpeedBoost
@@ -1209,14 +1231,25 @@ mod tests {
             (BuffDefinition::ItemAftershockAttackBuff, 272),
             (BuffDefinition::ItemSerpentMask, 305),
             (BuffDefinition::ItemSlumberingHuskFortifiedHealth, 315),
+            (BuffDefinition::ItemSpellfireDamage, 324),
             (BuffDefinition::ItemMidVamp, 327),
+            (BuffDefinition::ItemStormguardBannerHitPfx, 334),
             (BuffDefinition::ItemProtectorContractBarrier, 347),
+            (BuffDefinition::ItemPulseweaveActive, 352),
+            (BuffDefinition::ItemPulseweaveSlow, 353),
+            (BuffDefinition::CatherineStormguard, 373),
             (BuffDefinition::RingoHeroicPerkDoubleDown, 378),
             (BuffDefinition::RingoTwirlingSilver, 381),
             (BuffDefinition::RingoHellfireBrewBurn, 382),
+            (BuffDefinition::AdagioArcaneFire, 387),
+            (BuffDefinition::AdagioArcaneFireHeal, 388),
+            (BuffDefinition::AdagioArcaneFireSlow, 389),
             (BuffDefinition::GlaiveCritPfx, 406),
             (BuffDefinition::GlaiveAfterburnKnockbackWindUp, 408),
             (BuffDefinition::GlaiveAbilityPerkBloodsong, 411),
+            (BuffDefinition::SkaarfUltSlow, 483),
+            (BuffDefinition::SkaarfGoopPoolSlow, 488),
+            (BuffDefinition::SkaarfBurn, 493),
             (BuffDefinition::TakaHeroicPerkKi, 502),
             (BuffDefinition::TakaSpeedBoost, 505),
             (BuffDefinition::TakaMortalWound, 506),

@@ -1040,6 +1040,13 @@ static PROFILES: [HeroAbilityProfile; 61] = [
             .zone(ZoneKind::GroundAoE, 4.0, 0.25, true),
         SlotWireSpec::new("Ability__Anka__C", cd3(100.0, 80.0, 60.0))
             .motion(MotionKind::Blink, 6.0, 26.0, 0.0)
+            .child_entity(ChildEntityWireSpec {
+                template: CombatChildTemplate::AnkaCClone,
+                primary_buff: Some(1102),
+                secondary_buff: None,
+                duration_seconds: 1.0,
+                self_anchored: true,
+            })
             .zone(ZoneKind::GroundAoE, 3.5, 0.6, false)
             .buffs(&[buff_fly(
                 BuffTarget::SelfCaster,
@@ -1256,6 +1263,13 @@ static PROFILES: [HeroAbilityProfile; 61] = [
         SlotWireSpec::new("Ability__Miho__B", [12.0, 11.0, 10.0, 9.0, 5.0])
             .proj(PIERCE, 22.0, 9.0, 1.5)
             .muzzle("B_L1")
+            .child_entity(ChildEntityWireSpec {
+                template: CombatChildTemplate::MihoBWave,
+                primary_buff: Some(1245),
+                secondary_buff: None,
+                duration_seconds: 1.0,
+                self_anchored: false,
+            })
             .recast(RecastWireSpec::new(3.0, 3).cd_on_recast().motion(
                 MotionKind::Dash,
                 9.0,
@@ -1264,6 +1278,13 @@ static PROFILES: [HeroAbilityProfile; 61] = [
             )),
         SlotWireSpec::new("Ability__Miho__C", cd3(90.0, 80.0, 70.0))
             .proj(PIERCE, 26.0, 25.0, 2.0)
+            .child_entity(ChildEntityWireSpec {
+                template: CombatChildTemplate::MihoCCenterWave,
+                primary_buff: Some(1245),
+                secondary_buff: None,
+                duration_seconds: 1.0,
+                self_anchored: false,
+            })
             .hit(hit_cc(CcKind::Stun, 1.5, None)),
     ),
     HeroAbilityProfile::new(
@@ -1279,6 +1300,13 @@ static PROFILES: [HeroAbilityProfile; 61] = [
             .charges(),
         SlotWireSpec::new("Ability__Reza__C", cd3(90.0, 70.0, 50.0))
             .motion(MotionKind::Blink, 7.5, 28.0, 0.0)
+            .child_entity(ChildEntityWireSpec {
+                template: CombatChildTemplate::RezaCWarningIndicator,
+                primary_buff: None,
+                secondary_buff: None,
+                duration_seconds: 0.8,
+                self_anchored: false,
+            })
             .zone(ZoneKind::GroundAoE, 4.0, 0.8, false)
             .buffs(&[
                 buff_fly(
@@ -1403,6 +1431,13 @@ static PROFILES: [HeroAbilityProfile; 61] = [
             .muzzle("ChargedAttack_Spawn")
             .hit(hit_cc(CcKind::Slow, 1.5, Some(FlyoutKind::Slowed))),
         SlotWireSpec::new("Ability__Ylva__C", cd3(25.0, 20.0, 15.0))
+            .child_entity(ChildEntityWireSpec {
+                template: CombatChildTemplate::YlvaTrap,
+                primary_buff: Some(1051),
+                secondary_buff: Some(1052),
+                duration_seconds: 20.0,
+                self_anchored: false,
+            })
             .zone(ZoneKind::Trap, 3.2, 20.0, false)
             .hit(hit_cc(CcKind::Root, 1.5, Some(FlyoutKind::Rooted)))
             .charges(),
@@ -1454,6 +1489,13 @@ static PROFILES: [HeroAbilityProfile; 61] = [
             .hit(hit_kb(None, 2.0, None)),
         SlotWireSpec::new("Ability__Ardan__C", cd3(120.0, 105.0, 90.0))
             .motion(MotionKind::Dash, 8.0, 22.0, 2.0)
+            .child_entity(ChildEntityWireSpec {
+                template: CombatChildTemplate::ArdanArenaWarningIndicator,
+                primary_buff: Some(522),
+                secondary_buff: None,
+                duration_seconds: 0.8,
+                self_anchored: false,
+            })
             .ring_arena(4.6, 3.5, 8)
             .hit(hit_cc(CcKind::Stun, 1.4, None)),
     ),
@@ -1506,6 +1548,13 @@ static PROFILES: [HeroAbilityProfile; 61] = [
         "Flicker",
         [None, None, None],
         SlotWireSpec::new("Ability__Flicker__A", [6.0, 5.5, 5.0, 4.5, 4.0])
+            .child_entity(ChildEntityWireSpec {
+                template: CombatChildTemplate::FlickerFairyTrap,
+                primary_buff: Some(794),
+                secondary_buff: None,
+                duration_seconds: 2.0,
+                self_anchored: false,
+            })
             .zone(ZoneKind::GroundAoE, 2.0, 2.0, false)
             .hit(hit_cc(CcKind::Root, 1.8, Some(FlyoutKind::Rooted))),
         SlotWireSpec::new("Ability__Flicker__B", [12.0, 11.0, 10.0, 9.0, 7.0])
@@ -1641,6 +1690,13 @@ static PROFILES: [HeroAbilityProfile; 61] = [
             .hit(hit_cc(CcKind::Silence, 1.5, Some(FlyoutKind::Blocked))),
         SlotWireSpec::new("Ability__Lyra__C", cd3(90.0, 80.0, 70.0))
             .motion(MotionKind::Blink, 20.0, 40.0, 0.0)
+            .child_entity(ChildEntityWireSpec {
+                template: CombatChildTemplate::LyraPortal,
+                primary_buff: Some(703),
+                secondary_buff: None,
+                duration_seconds: 3.5,
+                self_anchored: false,
+            })
             .zone(ZoneKind::GroundAoE, 2.5, 3.5, false)
             .buffs(&[buff_stat(
                 BuffTarget::AllAllies,
@@ -1818,10 +1874,24 @@ static PROFILES: [HeroAbilityProfile; 61] = [
         SlotWireSpec::new("Ability__Celeste__A", [2.8, 2.6, 2.4, 2.2, 1.8])
             .proj(POINT_PROJ, 22.0, 9.0, 2.0)
             .muzzle("Mouth")
+            .child_entity(ChildEntityWireSpec {
+                template: CombatChildTemplate::CelesteStar,
+                primary_buff: Some(528),
+                secondary_buff: None,
+                duration_seconds: 4.0,
+                self_anchored: false,
+            })
             .zone(ZoneKind::GroundAoE, 2.0, 4.0, false),
         SlotWireSpec::new("Ability__Celeste__B", [14.0, 13.0, 12.0, 11.0, 9.0])
             .proj(POINT_PROJ, 20.0, 7.5, 2.0)
             .muzzle("Mouth")
+            .child_entity(ChildEntityWireSpec {
+                template: CombatChildTemplate::CelesteCore,
+                primary_buff: Some(534),
+                secondary_buff: None,
+                duration_seconds: 0.85,
+                self_anchored: false,
+            })
             .zone(ZoneKind::DelayedBlast, 2.0, 0.85, false)
             .hit(hit_cc(CcKind::Stun, 1.2, None)),
         SlotWireSpec::new("Ability__Celeste__C", cd3(70.0, 65.0, 60.0))
@@ -1936,6 +2006,13 @@ static PROFILES: [HeroAbilityProfile; 61] = [
         SlotWireSpec::new("Ability__Petal__A", cd1(2.0))
             .proj(POINT_PROJ, 20.0, 6.0, 1.5)
             .muzzle("GunMuzzle")
+            .child_entity(ChildEntityWireSpec {
+                template: CombatChildTemplate::PetalSeed,
+                primary_buff: Some(430),
+                secondary_buff: None,
+                duration_seconds: 30.0,
+                self_anchored: false,
+            })
             .zone(ZoneKind::Trap, 1.5, 45.0, false)
             .hit(hit_cc(CcKind::Slow, 1.2, Some(FlyoutKind::Slowed))),
         SlotWireSpec::new("Ability__Petal__B", [15.0, 14.5, 14.0, 13.5, 12.0])
@@ -1983,6 +2060,13 @@ static PROFILES: [HeroAbilityProfile; 61] = [
         SlotWireSpec::new("Ability__Samuel__C", cd3(90.0, 75.0, 60.0))
             .proj(POINT_PROJ, 18.0, 12.0, 4.0)
             .muzzle("OverHead")
+            .child_entity(ChildEntityWireSpec {
+                template: CombatChildTemplate::SamuelNightmareWarning,
+                primary_buff: Some(770),
+                secondary_buff: None,
+                duration_seconds: 1.1,
+                self_anchored: false,
+            })
             .zone(ZoneKind::DelayedBlast, 4.0, 1.1, false)
             .hit(hit_cc(CcKind::Sleep, 2.2, None)),
     ),
@@ -2058,6 +2142,13 @@ static PROFILES: [HeroAbilityProfile; 61] = [
         SlotWireSpec::new("Ability__Warhawk__C", cd3(70.0, 65.0, 60.0))
             .proj(POINT_PROJ, 20.0, 18.0, 4.5)
             .muzzle("GunEmpoweredHigher")
+            .child_entity(ChildEntityWireSpec {
+                template: CombatChildTemplate::WarhawkCWarning,
+                primary_buff: None,
+                secondary_buff: None,
+                duration_seconds: 0.8,
+                self_anchored: false,
+            })
             .zone(ZoneKind::GroundAoE, 4.5, 5.0, false)
             .hit(hit_cc(CcKind::Slow, 1.5, Some(FlyoutKind::Slowed))),
     ),
@@ -2221,6 +2312,13 @@ static PROFILES: [HeroAbilityProfile; 61] = [
         [None, None, None],
         SlotWireSpec::new("Ability__Joule__A", [15.0, 14.0, 13.0, 12.0, 8.0])
             .motion(MotionKind::Dash, 10.0, 22.0, 3.0)
+            .child_entity(ChildEntityWireSpec {
+                template: CombatChildTemplate::JoulePreTarget,
+                primary_buff: Some(459),
+                secondary_buff: None,
+                duration_seconds: 0.8,
+                self_anchored: false,
+            })
             .hit(hit_bounce(Some((CcKind::Stun, 1.3)), 0.0, 3.0, 0.7)),
         SlotWireSpec::new("Ability__Joule__B", [3.0, 2.8, 2.6, 2.4, 2.0]),
         SlotWireSpec::new("Ability__Joule__C", cd3(80.0, 70.0, 60.0))
@@ -2433,6 +2531,13 @@ static PROFILES: [HeroAbilityProfile; 61] = [
             .hit(hit_cc(CcKind::Taunt, 1.5, Some(FlyoutKind::Taunted))),
         SlotWireSpec::new("Ability__Tony__C", cd3(80.0, 70.0, 60.0))
             .motion(MotionKind::Dash, 9.0, 26.0, 0.0)
+            .child_entity(ChildEntityWireSpec {
+                template: CombatChildTemplate::TonyCWarningIndicator,
+                primary_buff: Some(867),
+                secondary_buff: None,
+                duration_seconds: 0.8,
+                self_anchored: false,
+            })
             .hit(hit_bounce(Some((CcKind::Stun, 1.2)), 5.0, 4.0, 0.8)),
     ),
 ];
