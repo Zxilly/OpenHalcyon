@@ -2613,7 +2613,7 @@ mod wave_a_hero_kit_gap_tests {
             },
         )
         .unwrap();
-        step_n(&mut wv, 6);
+        step_n(&mut wv, 24);
         assert!(wv.entities.item_runtime(ev_idx).unwrap().armor_shred_stacks >= 2);
     }
 
@@ -4446,7 +4446,8 @@ mod directed_b_slots {
         assert!(world.command(actor, b(CastTarget::Point(dest))).is_err());
         world.command(actor, Command::Attack(enemy)).unwrap();
         assert!((0..80).any(|_| world.step().iter().any(|event| matches!(event,
-            Event::Combat(CombatEvent::Attack { source, target, .. }) if *source == actor && *target == enemy
+            Event::Combat(CombatEvent::BuffApplied { buff })
+                if buff.source == actor && buff.target == enemy && buff.kind == crate::SimBuffKind::SkyeTargetLock
         ))));
         world.command(actor, Command::Stop).unwrap();
         let hp = world.entities.hp(enemy_index);
@@ -4522,4 +4523,490 @@ mod directed_b_slots {
             );
         }
     }
+}
+
+fn quiet_marksman_match(hero: &str) -> (World, u32, usize) {
+    let spec = kit_spec_by_hero_id(hero).unwrap();
+    let (mut world, source, _, enemy) = prepare_hero_matchup(spec, 1107);
+    let primary = world.index(enemy).unwrap();
+    for i in 0..world.entities.len() {
+        if world.entities[i].kind == Kind::Hero {
+            world.entities[i].bot = false;
+            if i != 0 && i != primary {
+                world
+                    .entities
+                    .set_position(i, Position { x: 60.0, y: 20.0 });
+            }
+        }
+    }
+    world.entities.set_ability_ranks(0, [5, 5, 3]);
+    (world, source, primary)
+}
+
+#[test]
+fn vox_pulse_basic_attack_and_sonic_zoom_launch_resonance_at_impact() {
+    use crate::{ProjectileDefinition as Def, ProjectileLaunchKind, SimBuffKind};
+
+    for echo_chamber in [false, true] {
+        let (mut world, vox, primary) = quiet_marksman_match("Vox");
+        let marked = world.entities[primary].id;
+        let hostiles: Vec<_> = world
+            .entities
+            .iter()
+            .enumerate()
+            .filter(|&(i, e)| i != primary && e.kind == Kind::Hero && e.team == 1)
+            .map(|(i, _)| i)
+            .take(3)
+            .collect();
+        assert_eq!(hostiles.len(), 3);
+        for (i, &enemy) in hostiles.iter().enumerate() {
+            world.entities.set_position(
+                enemy,
+                Position {
+                    x: 26.5,
+                    y: 3.0 + i as f32,
+                },
+            );
+        }
+        if echo_chamber {
+            world.entities.hero_kit_or_insert(0).talent = Some(ActiveTalentState {
+                id: "Talent_Vox_EchoChamber".into(),
+                level: NonZeroU8::new(1).unwrap(),
+            });
+        }
+
+        let mut events = Vec::new();
+        world
+            .kit_execute_release(0, AbilitySlot::B, 5, CastTarget::SelfCast, &mut events)
+            .unwrap();
+        assert!(events.iter().any(|event| matches!(event,
+            Event::Combat(CombatEvent::BuffApplied { buff })
+                if buff.source == vox && buff.target == marked && buff.kind == SimBuffKind::VoxResonance
+        )));
+        events.clear();
+        world.kit_on_basic_attack(0, primary, 60.0, false, &mut events);
+        let inspect_bounces = |events: &[Event]| {
+            events
+                .iter()
+                .filter_map(|e| match e {
+                    Event::Combat(CombatEvent::ProjectileSpawned {
+                        projectile,
+                        source,
+                        slot: None,
+                        origin_actor: Some(origin),
+                        def_override: Some(def),
+                        kind: ProjectileLaunchKind::Tracked { target },
+                    }) if *source == vox && *origin == marked => Some((*projectile, *def, *target)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let bounces = inspect_bounces(&events);
+        assert_eq!(bounces.len(), if echo_chamber { 3 } else { 2 });
+        assert_eq!(bounces[0].1, Def::VoxResonance);
+        assert_eq!(
+            bounces.last().unwrap().1,
+            if echo_chamber {
+                Def::VoxResonanceSilent
+            } else {
+                Def::VoxResonance
+            }
+        );
+        assert!(!events.iter().any(
+            |e| matches!(e, Event::Combat(CombatEvent::Damage { target, .. }) if *target != marked)
+        ));
+        let early = step_ticks(&mut world, 3);
+        assert!(!early.iter().any(|e| matches!(e, Event::Combat(CombatEvent::Damage { projectile: Some(id), .. }) if bounces.iter().any(|p| p.0 == *id))));
+        let arrivals = step_ticks(&mut world, 15);
+        for (projectile, _, victim) in bounces {
+            assert!(arrivals.iter().any(|e| matches!(e,
+                Event::Combat(CombatEvent::Damage { projectile: Some(id), target, .. })
+                    if *target == victim && *id == projectile
+            )));
+        }
+
+        events.clear();
+        world
+            .kit_execute_release(
+                0,
+                AbilitySlot::A,
+                5,
+                CastTarget::Point(Position { x: 24.5, y: 0.0 }),
+                &mut events,
+            )
+            .unwrap();
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, Event::Combat(CombatEvent::ProjectileSpawned { .. })))
+        );
+        let events = step_ticks(&mut world, 40);
+        assert_eq!(events.iter().filter(|e| matches!(e,
+            Event::Combat(CombatEvent::ProjectileSpawned {
+                source, origin_actor: None, slot: Some(AbilitySlot::A),
+                def_override: Some(Def::VoxSonicZoom), kind: ProjectileLaunchKind::Tracked { target }, ..
+            }) if *source == vox && *target == marked
+        )).count(), 2);
+        assert_eq!(
+            inspect_bounces(&events).len(),
+            if echo_chamber { 6 } else { 4 }
+        );
+    }
+}
+
+#[test]
+fn vox_wait_for_it_sends_delayed_second_wave_and_silences_at_impact() {
+    use crate::{ProjectileDefinition as Def, SimBuffKind};
+    let (mut world, vox, primary) = quiet_marksman_match("Vox");
+    let victim = world.entities[primary].id;
+    let position = world.entities.position(primary);
+    let mut launch = Vec::new();
+    world
+        .kit_execute_release(
+            0,
+            AbilitySlot::C,
+            3,
+            CastTarget::Point(position),
+            &mut launch,
+        )
+        .unwrap();
+    let launched = |events: &[Event], definition| {
+        events.iter().find_map(|e| match e {
+            Event::Combat(CombatEvent::ProjectileSpawned {
+                source,
+                projectile,
+                def_override: Some(def),
+                ..
+            }) if *source == vox && *def == definition => Some(*projectile),
+            _ => None,
+        })
+    };
+    let first_id = launched(&launch, Def::VoxInitialWave).unwrap();
+    let early = step_ticks(&mut world, 10);
+    assert!(early.iter().any(|e| matches!(e, Event::Combat(CombatEvent::Damage { projectile: Some(id), target, .. }) if *id == first_id && *target == victim)));
+    assert!(
+        world
+            .active_actor_buffs(victim)
+            .iter()
+            .any(|b| b.kind == SimBuffKind::VoxResonance)
+    );
+    assert!(
+        !world
+            .active_actor_buffs(victim)
+            .iter()
+            .any(|b| b.kind == SimBuffKind::Silence)
+    );
+    assert!(launched(&early, Def::VoxShockwave).is_none());
+    let late = step_ticks(&mut world, 18);
+    let second_id = launched(&late, Def::VoxShockwave).unwrap();
+    assert!(late.iter().any(|e| matches!(e, Event::Combat(CombatEvent::Damage { projectile: Some(id), target, .. }) if *id == second_id && *target == victim)));
+    assert!(
+        world
+            .active_actor_buffs(victim)
+            .iter()
+            .any(|b| b.kind == SimBuffKind::Silence)
+    );
+}
+
+#[test]
+fn marksman_buffs_apply_update_and_end_on_consume_expiry_and_death() {
+    use crate::SimBuffKind;
+    for (hero, mark, kind, cap, mark_self) in [
+        (
+            "Reza",
+            marks::FIRESTARTER,
+            SimBuffKind::RezaVolatileSpark,
+            1,
+            false,
+        ),
+        (
+            "Blackfeather",
+            marks::HEARTTHROB,
+            SimBuffKind::BlackfeatherHeartthrob,
+            5,
+            false,
+        ),
+        ("SAW", marks::SPIN_UP, SimBuffKind::SawSpinUp, 12, true),
+        (
+            "Anka",
+            marks::ANKA_MARKED,
+            SimBuffKind::AnkaDaggerMark,
+            1,
+            false,
+        ),
+        ("Miho", marks::KEEN_EYE, SimBuffKind::MihoExpose, 3, false),
+        (
+            "Miho",
+            marks::MIHO_READY,
+            SimBuffKind::MihoMaxStacks,
+            1,
+            false,
+        ),
+    ] {
+        let (mut world, source, primary) = quiet_marksman_match(hero);
+        let index = if mark_self { 0 } else { primary };
+        let target = world.entities[index].id;
+        let mut events = Vec::new();
+        {
+            let mut ctx = HeroKitContext::new(&mut world, &mut events, 0);
+            for _ in 0..cap {
+                ctx.add_mark(index, mark, 1, cap, 1.0);
+            }
+        }
+        let instance = events
+            .iter()
+            .find_map(|e| match e {
+                Event::Combat(CombatEvent::BuffApplied { buff })
+                    if buff.kind == kind
+                        && buff.source == source
+                        && buff.target == target
+                        && buff.stacks == 1 =>
+                {
+                    Some(buff.instance)
+                }
+                _ => None,
+            })
+            .unwrap();
+        for count in 2..=cap {
+            assert!(events.iter().any(|e| matches!(e,
+                Event::Combat(CombatEvent::BuffUpdated { instance: id, stacks: Some(stacks), .. })
+                    if *id == instance && *stacks == u32::from(count)
+            )));
+        }
+        assert!(
+            world
+                .active_actor_buffs(target)
+                .iter()
+                .any(|b| b.instance == instance && b.stacks == u32::from(cap))
+        );
+        let removals = |events: &[Event], timeout| {
+            events.iter().filter(|e| matches!(e,
+            Event::Combat(CombatEvent::BuffRemoved { instance: id, timed_out, .. }) if *id == instance && *timed_out == timeout
+        )).count()
+        };
+        HeroKitContext::new(&mut world, &mut events, 0).consume_mark(index, mark);
+        assert_eq!(removals(&events, false), 1);
+        HeroKitContext::new(&mut world, &mut events, 0).add_mark(index, mark, 1, cap, 0.10);
+        assert_eq!(removals(&step_ticks(&mut world, 4), true), 1);
+        events.clear();
+        HeroKitContext::new(&mut world, &mut events, 0).add_mark(index, mark, 1, cap, 1.0);
+        let killer = if mark_self {
+            world.entities[primary].id
+        } else {
+            source
+        };
+        let team = if mark_self { 1 } else { 0 };
+        world.hurt(
+            killer,
+            team,
+            index,
+            50_000.0,
+            crate::DamageSchool::True,
+            &mut events,
+        );
+        events.extend(world.step());
+        assert_eq!(removals(&events, false), 1);
+        assert!(
+            !world
+                .active_actor_buffs(target)
+                .iter()
+                .any(|b| b.instance == instance)
+        );
+        assert_eq!(world.kit_mark_stacks(target, mark), 0);
+    }
+}
+
+#[test]
+fn reza_and_miho_detonate_their_own_marks_on_a_basic_hit() {
+    use crate::SimBuffKind;
+    for (hero, mark, definition, stacks) in [
+        (
+            "Reza",
+            marks::FIRESTARTER,
+            SimBuffKind::RezaVolatileSpark,
+            1,
+        ),
+        ("Miho", marks::KEEN_EYE, SimBuffKind::MihoExpose, 3),
+    ] {
+        let (mut world, source, primary) = quiet_marksman_match(hero);
+        let victim = world.entities[primary].id;
+        let mut events = Vec::new();
+        {
+            let mut ctx = HeroKitContext::new(&mut world, &mut events, 0);
+            if hero == "Miho" {
+                super::miho_apply_keen_eye(&mut ctx, primary, stacks);
+            } else {
+                ctx.add_mark(primary, mark, stacks, stacks, 5.0);
+            }
+        }
+        let applied = world.active_actor_buffs(victim);
+        let exposed = applied.iter().find(|b| b.kind == definition).unwrap();
+        let ready = applied
+            .iter()
+            .find(|b| b.kind == SimBuffKind::MihoMaxStacks);
+        assert_eq!(ready.is_some(), hero == "Miho");
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, Event::Combat(CombatEvent::Damage { .. })))
+        );
+        world.kit_on_basic_attack(0, primary, 50.0, false, &mut events);
+        assert!(events.iter().any(|e| matches!(e, Event::Combat(CombatEvent::Damage { source: actor, target, .. }) if *actor == source && *target == victim)));
+        for instance in std::iter::once(exposed.instance).chain(ready.map(|b| b.instance)) {
+            assert!(events.iter().any(|e| matches!(e,
+                Event::Combat(CombatEvent::BuffRemoved { instance: id, timed_out: false, .. }) if *id == instance
+            )));
+        }
+        assert_eq!(world.kit_mark_stacks(victim, mark), 0);
+    }
+}
+
+#[test]
+fn anka_dagger_only_opens_blink_after_impact_and_consumes_the_target_mark() {
+    use crate::{ForcedMoveKind, ProjectileDefinition, SimBuffKind};
+    let (mut world, anka, victim) = quiet_marksman_match("Anka");
+    let target = world.entities[victim].id;
+    let aim = world.entities.position(victim);
+    let mut launch = Vec::new();
+    world
+        .kit_execute_release(0, AbilitySlot::A, 5, CastTarget::Point(aim), &mut launch)
+        .unwrap();
+    let projectile = launch
+        .iter()
+        .find_map(|e| match e {
+            Event::Combat(CombatEvent::ProjectileSpawned {
+                projectile,
+                def_override: Some(ProjectileDefinition::AnkaDagger),
+                ..
+            }) => Some(*projectile),
+            _ => None,
+        })
+        .unwrap();
+    assert!(world.active_actor_buffs(target).is_empty());
+    assert!(
+        !launch
+            .iter()
+            .any(|e| matches!(e, Event::Combat(CombatEvent::AbilityOverrideChanged { .. })))
+    );
+    let arrival = step_ticks(&mut world, 4);
+    assert!(arrival.iter().any(|e| matches!(e,
+        Event::Combat(CombatEvent::Damage { projectile: Some(id), target: actor, .. }) if *id == projectile && *actor == target
+    )));
+    let instance = world
+        .active_actor_buffs(target)
+        .into_iter()
+        .find(|b| b.kind == SimBuffKind::AnkaDaggerMark)
+        .unwrap()
+        .instance;
+    assert!(arrival.iter().any(|e| matches!(e,
+        Event::Combat(CombatEvent::AbilityOverrideChanged { source, slot: AbilitySlot::A, stage: 1, .. })
+            if *source == anka
+    )));
+
+    world
+        .command(
+            anka,
+            Command::Cast {
+                slot: AbilitySlot::A,
+                target: CastTarget::Point(aim),
+            },
+        )
+        .unwrap();
+    let blink = step_ticks(&mut world, 5);
+    assert!(
+        blink
+            .iter()
+            .any(|e| matches!(e, Event::Combat(CombatEvent::ForcedMove {
+        actor, kind: ForcedMoveKind::Blink, ..
+    }) if *actor == anka))
+    );
+    assert!(
+        blink
+            .iter()
+            .any(|e| matches!(e, Event::Combat(CombatEvent::BuffRemoved {
+        target: actor, instance: gone, timed_out: false
+    }) if *actor == target && *gone == instance))
+    );
+    assert_eq!(world.kit_mark_stacks(target, marks::ANKA_MARKED), 0);
+}
+
+#[test]
+fn kestrel_mist_trap_requires_kestrel_damage_after_arming() {
+    let (mut world, kestrel, victim) = quiet_marksman_match("Kestrel");
+    let target = world.entities[victim].id;
+    let vitals = world.entities.hp(victim);
+    let mut windup = Vec::new();
+    world
+        .kit_execute_release(0, AbilitySlot::B, 5, CastTarget::SelfCast, &mut windup)
+        .unwrap();
+    let armed = step_ticks(&mut world, 26);
+    assert!(!armed.iter().any(
+        |e| matches!(e, Event::Combat(CombatEvent::Damage { source, target: actor, .. })
+            if *source == kestrel && *actor == target
+        )
+    ));
+    assert_eq!(world.entities.hp(victim), vitals);
+
+    world.hurt(
+        kestrel,
+        0,
+        victim,
+        1.0,
+        crate::DamageSchool::Weapon,
+        &mut windup,
+    );
+    let trap = world.step();
+    assert!(trap.iter().any(
+        |e| matches!(e, Event::Combat(CombatEvent::Damage { source, target: actor, .. })
+            if *source == kestrel && *actor == target
+        )
+    ));
+    assert!(world.entities.status(victim).stun_until > world.tick);
+}
+
+#[test]
+fn miho_wave_obstructs_enemy_projectiles_without_an_orphan_impact() {
+    use crate::{ProjectileDefinition, ProjectileEnd};
+    let (mut world, miho, enemy) = quiet_marksman_match("Miho");
+    world.entities[enemy].type_id = halcyon_data::EntityTemplate::Vox.as_raw();
+    let enemy_id = world.entities[enemy].id;
+    let mut events = Vec::new();
+    HeroKitContext::new(&mut world, &mut events, enemy).launch_homing(
+        0,
+        None,
+        Some(AbilitySlot::A),
+        ProjectileDefinition::VoxSonicZoom,
+        8.0,
+        crate::heroes::engine::HomingImpact::VoxSonicZoom { damage: 250.0 },
+    );
+    let shot = events
+        .iter()
+        .find_map(|event| match event {
+            Event::Combat(CombatEvent::ProjectileSpawned {
+                projectile, source, ..
+            }) if *source == enemy_id => Some(*projectile),
+            _ => None,
+        })
+        .unwrap();
+    let aim = world.entities.position(enemy);
+    world
+        .kit_execute_release(0, AbilitySlot::C, 3, CastTarget::Point(aim), &mut events)
+        .unwrap();
+    let events = step_ticks(&mut world, 15);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, Event::Combat(CombatEvent::ProjectileEnded {
+        projectile, target: Some(actor), reason: ProjectileEnd::Obstructed, ..
+    }) if *projectile == shot && *actor == miho))
+            .count(),
+        1
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::Combat(CombatEvent::Damage {
+        projectile: Some(id), ..
+    }) if *id == shot))
+    );
 }

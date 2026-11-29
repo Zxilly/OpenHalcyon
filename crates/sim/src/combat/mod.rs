@@ -1730,15 +1730,11 @@ impl Room<'_> {
                 self.entities.combat_clock_mut(i).next_attack = tick;
             }
             Skill::Hellfire => {
-                let (dmg_mult, bounce_range) = if self.hero_kit_enabled() {
-                    let ctx = crate::heroes::engine::HeroKitContext::new(self, events, i);
-                    let m = ctx.talent_dmg_mult(c.slot);
-                    let br = (ctx.talent_special()
-                        == crate::heroes::talents::TalentSpecial::RingoSpikedBrewBounce)
-                        .then(|| ctx.talent_mod("BOUNCE_RANGE").unwrap_or(8.0));
-                    (m, br)
+                let dmg_mult = if self.hero_kit_enabled() {
+                    crate::heroes::engine::HeroKitContext::new(self, events, i)
+                        .talent_dmg_mult(c.slot)
                 } else {
-                    (1.0, None)
+                    1.0
                 };
                 let projectile =
                     self.launch_ability_projectile(src, c.slot, CastTarget::Entity(id), events);
@@ -1775,33 +1771,6 @@ impl Room<'_> {
                             }
                             .bonus_payload(projectile, id),
                         );
-                    }
-                    if let Some(br) = bounce_range {
-                        let tpos = self.entities.position(j);
-                        if let Some(next_j) = self
-                            .entities
-                            .iter()
-                            .enumerate()
-                            .filter_map(|(k, e)| {
-                                (k != j
-                                    && e.team != team
-                                    && self.entities.hp(k) > 0.
-                                    && matches!(e.kind, Kind::Hero | Kind::Neutral | Kind::Minion)
-                                    && self.entities.position(k).dist(tpos) <= br)
-                                    .then_some(k)
-                            })
-                            .next()
-                        {
-                            let mut ctx =
-                                crate::heroes::engine::HeroKitContext::new(self, events, i);
-                            ctx.deal_damage(
-                                next_j,
-                                impact_dmg * 0.7,
-                                DamageSchool::Crystal,
-                                0.0,
-                                false,
-                            );
-                        }
                     }
                     return;
                 }
@@ -3120,11 +3089,20 @@ impl SpellEffect {
             return false;
         }
         let mut shield_ignoring = false;
-        if let Area::Hellfire(id, radius, _impact) = self.area {
+        if let Area::Hellfire(id, radius, impact) = self.area {
             let Some(target_idx) = world.index(id).filter(|&i| world.entities.hp(i) > 0.) else {
                 return false;
             };
             self.area = Area::Circle(world.entities.position(target_idx), radius);
+            if impact
+                && world.hero_kit_enabled()
+                && let Some(source) = world
+                    .index(self.src)
+                    .filter(|&i| world.entities.hp(i) > 0.0)
+            {
+                let mut ctx = crate::heroes::engine::HeroKitContext::new(world, events, source);
+                crate::heroes::kits::ringo_spiked_brew_bounce(&mut ctx, target_idx, self.damage);
+            }
             // Official Hellfire Brew pierces 100% shield on both impact and burn ticks.
             shield_ignoring = true;
         }

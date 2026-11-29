@@ -1,7 +1,12 @@
 //! Registry of hero kit specifications across all 61 heroes in `abilities.json`.
 
 mod assassins_snipers;
-pub(crate) use assassins_snipers::{baron_rocket_splash, idris_unlocked_paths_for_room};
+pub(crate) use assassins_snipers::{
+    anka_dagger_impact, baron_rocket_splash, caine_execution_impact, caine_fire_basic,
+    idris_unlocked_paths_for_room, inara_treant_leap, kinetic_plasma_impact, miho_apply_keen_eye,
+    ringo_hellfire_impact, ringo_spiked_brew_bounce, silvernail_bolt_impact, vox_resonance_bounce,
+    vox_resonance_impact, vox_sonic_zoom_volley,
+};
 mod captains_supports;
 mod mages;
 #[cfg(test)]

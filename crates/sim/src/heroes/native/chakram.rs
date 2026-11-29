@@ -32,6 +32,16 @@ pub(crate) struct Chakram {
 }
 
 impl Chakram {
+    pub(crate) fn intersects_wave(
+        &self,
+        team: u8,
+        start: Position,
+        end: Position,
+        radius: f32,
+    ) -> bool {
+        self.team != team && crate::combat::line_distance(self.position, start, end) <= radius
+    }
+
     pub(crate) fn end_event(&self, reason: crate::ProjectileEnd) -> Event {
         crate::CombatEvent::ProjectileEnded {
             projectile: self.projectile,

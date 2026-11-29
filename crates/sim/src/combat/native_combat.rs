@@ -516,6 +516,8 @@ mod tests {
             Event::Combat(CombatEvent::ProjectileSpawned {
                 source: 1,
                 slot: Some(AbilitySlot::A),
+                origin_actor: None,
+                def_override: None,
                 kind: crate::ProjectileLaunchKind::Directed { .. },
                 ..
             })

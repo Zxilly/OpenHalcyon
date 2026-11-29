@@ -27,7 +27,8 @@ pub use ecs::components::{
 pub use ecs::events::{
     ActiveSimBuff, CastProjectile, CombatEvent, DamagePresentation, Event, ForcedMoveKind,
     HealKind, HeroAbilityEvent, ItemEvent, LifecycleEvent, ObjectiveEvent, ProgressionEvent,
-    ProjectileEnd, ProjectileId, ProjectileLaunchKind, RewardSource, SimBuffKind,
+    ProjectileDefinition, ProjectileEnd, ProjectileId, ProjectileLaunchKind, RewardSource,
+    SimBuffKind,
 };
 pub use ecs::rules::{SOLO_CRYSTAL_START_INSTANCES, WorldRules};
 pub use ecs::score::{CombatCounters, DamageSchool, PlayerScore, TeamScore};

@@ -1,7 +1,7 @@
 use super::{
-    BuffStatKind, DamageKind, HeroKitContext, KitEffect, KitEffectKind, PrimitiveEffect,
-    RONA_WHIRLWIND_PULSE_COST, RONA_WHIRLWIND_ZONE, clamp_map_pos, dir_between, marks,
-    point_to_segment_dist, seconds_to_ticks, slot_from_idx,
+    BuffStatKind, DamageKind, HeroKitContext, HomingImpact, KitEffect, KitEffectKind,
+    PrimitiveEffect, ProjectileImpact, RONA_WHIRLWIND_PULSE_COST, RONA_WHIRLWIND_ZONE,
+    clamp_map_pos, dir_between, marks, point_to_segment_dist, seconds_to_ticks, slot_from_idx,
 };
 use crate::combat::persistent_spells::TimedSpell;
 use crate::combat::{AbilitySlot, CastTarget};
@@ -20,8 +20,12 @@ impl TimedSpell for KitEffect {
             | KitEffectKind::SummonPet { end_tick, .. }
             | KitEffectKind::Tether { end_tick, .. }
             | KitEffectKind::Attachment { end_tick, .. }
-            | KitEffectKind::DoT { end_tick, .. } => tick > *end_tick,
+            | KitEffectKind::DoT { end_tick, .. }
+            | KitEffectKind::RoseTrail { end_tick, .. } => tick > *end_tick,
             KitEffectKind::DelayedBlast { .. }
+            | KitEffectKind::Homing { .. }
+            | KitEffectKind::ScheduledProjectile { .. }
+            | KitEffectKind::VoxSonicZoomVolley { .. }
             | KitEffectKind::Projectile { .. }
             | KitEffectKind::KestrelGlimmerArrow { .. }
             | KitEffectKind::PhinnHook { .. }
@@ -34,6 +38,14 @@ impl TimedSpell for KitEffect {
     }
 
     fn advance(&mut self, world: &mut Room<'_>, events: &mut Vec<Event>) -> bool {
+        if let KitEffectKind::Homing {
+            target,
+            speed_per_tick,
+            impact,
+        } = self.kind
+        {
+            return self.advance_homing(world, events, target, speed_per_tick, impact);
+        }
         if let Some(id) = self.projectile {
             let source = self.owner_id;
             let reason = if world.winner.is_some() {
@@ -148,6 +160,139 @@ fn summoned_pet_stats(
 }
 
 impl KitEffect {
+    fn advance_homing(
+        &mut self,
+        world: &mut Room<'_>,
+        events: &mut Vec<Event>,
+        target: u32,
+        speed_per_tick: f32,
+        impact: HomingImpact,
+    ) -> bool {
+        use crate::ProjectileEnd;
+        let projectile = self.projectile.expect("homing effect has a projectile");
+        let owner = world
+            .index(self.owner_id)
+            .filter(|&i| world.entities.hp(i) > 0.0);
+        let victim = world
+            .index(target)
+            .filter(|&i| world.entities.hp(i) > 0.0 && !world.is_untargetable(i));
+        let mut impact_actor = target;
+        let reason = match (world.winner, owner, victim) {
+            (Some(_), _, _) => ProjectileEnd::MatchEnded,
+            (_, None, _) => ProjectileEnd::SourceLost,
+            (_, _, None) => ProjectileEnd::TargetLost,
+            (None, Some(owner), Some(victim)) => {
+                let destination = world.entities.position(victim);
+                let previous = self.position;
+                self.position = previous.advance(destination, speed_per_tick);
+                let intercept = if matches!(impact, HomingImpact::KineticChargedBlast { .. }) {
+                    world
+                        .entities
+                        .iter()
+                        .enumerate()
+                        .filter(|&(i, actor)| {
+                            i != victim
+                                && actor.team != self.team
+                                && (matches!(
+                                    actor.kind,
+                                    Kind::Hero | Kind::Tower | Kind::Armory | Kind::Crystal
+                                ) || matches!(
+                                    EntityTemplate::from_raw(actor.type_id),
+                                    Some(
+                                        EntityTemplate::Ghostwing
+                                            | EntityTemplate::BlackclawUncaptured
+                                            | EntityTemplate::KrakenJungle
+                                            | EntityTemplate::HfKrakenJungle
+                                    )
+                                ))
+                                && world.entities.hp(i) > 0.0
+                                && !world.is_untargetable(i)
+                        })
+                        .filter(|&(i, _)| {
+                            point_to_segment_dist(
+                                world.entities.position(i),
+                                previous,
+                                self.position,
+                            ) <= 0.75
+                        })
+                        .min_by(|&(a, _), &(b, _)| {
+                            world
+                                .entities
+                                .position(a)
+                                .dist(previous)
+                                .total_cmp(&world.entities.position(b).dist(previous))
+                        })
+                        .map(|(i, _)| i)
+                } else {
+                    None
+                };
+                if intercept.is_none() && self.position.dist(destination) > 1e-5 {
+                    return true;
+                }
+                let victim = intercept.unwrap_or(victim);
+                impact_actor = world.entities[victim].id;
+                if intercept.is_some() {
+                    self.position = world.entities.position(victim);
+                }
+                world.resolve_projectile(projectile, events, |world, events| {
+                    let mut ctx = HeroKitContext::new(world, events, owner);
+                    match impact {
+                        HomingImpact::VoxSonicZoom { damage } => {
+                            crate::heroes::kits::vox_resonance_bounce(&mut ctx, victim);
+                            ctx.deal_damage(victim, damage, DamageSchool::Weapon, 0.0, true);
+                        }
+                        HomingImpact::VoxResonance { damage } => {
+                            crate::heroes::kits::vox_resonance_impact(&mut ctx, victim, damage);
+                        }
+                        HomingImpact::RingoHellfire {
+                            impact,
+                            burn,
+                            radius,
+                            duration,
+                        } => {
+                            crate::heroes::kits::ringo_hellfire_impact(
+                                &mut ctx, victim, impact, burn, radius, duration,
+                            );
+                        }
+                        HomingImpact::RingoSpikedBrew { damage } => {
+                            ctx.deal_damage(victim, damage, DamageSchool::Crystal, 1.0, false);
+                        }
+                        HomingImpact::BasicBonus { damage } => {
+                            ctx.deal_damage(victim, damage, DamageSchool::Weapon, 0.0, false);
+                        }
+                        HomingImpact::KineticChargedBlast { damage } => {
+                            ctx.deal_damage(victim, damage, DamageSchool::Crystal, 0.0, false);
+                        }
+                        HomingImpact::SawMadCannon { damage, radius } => {
+                            let center = ctx.room.entities.position(victim);
+                            for j in ctx.enemies_in_radius(center, radius, false) {
+                                ctx.deal_damage(j, damage, DamageSchool::Crystal, 0.0, false);
+                            }
+                        }
+                        HomingImpact::YlvaChargedShot { damage, stun } => {
+                            ctx.deal_damage(victim, damage, DamageSchool::Crystal, 0.0, false);
+                            if stun > 0.0 {
+                                ctx.apply_stun(victim, stun);
+                            }
+                        }
+                    }
+                });
+                ProjectileEnd::Arrived
+            }
+        };
+        events.push(
+            crate::CombatEvent::ProjectileEnded {
+                projectile,
+                source: self.owner_id,
+                target: Some(impact_actor),
+                position: Some(self.position),
+                reason,
+            }
+            .into(),
+        );
+        false
+    }
+
     fn advance_effect(&mut self, world: &mut Room<'_>, events: &mut Vec<Event>) -> bool {
         let Some(owner_idx) = world.index(self.owner_id) else {
             return false;
@@ -173,6 +318,57 @@ impl KitEffect {
         }
 
         match &mut self.kind {
+            KitEffectKind::RoseTrail { end_tick, speed } => {
+                if tick >= *end_tick {
+                    return false;
+                }
+                let mut ctx = HeroKitContext::new(world, events, owner_idx);
+                let midpoint = Position {
+                    x: (self.position.x + self.goal.x) * 0.5,
+                    y: (self.position.y + self.goal.y) * 0.5,
+                };
+                for ally in
+                    ctx.allies_in_radius(midpoint, midpoint.dist(self.goal) + 1.2, true, true)
+                {
+                    if point_to_segment_dist(
+                        ctx.room.entities.position(ally),
+                        self.position,
+                        self.goal,
+                    ) <= 1.2
+                    {
+                        ctx.add_buff_ticks(ally, BuffStatKind::MoveSpeedFlat, *speed, 3);
+                        ctx.room.entities.status_mut(ally).clear_slow();
+                    }
+                }
+                true
+            }
+            KitEffectKind::Homing { .. } => unreachable!("homing projectiles advance separately"),
+            KitEffectKind::ScheduledProjectile {
+                release_tick,
+                shot,
+                definition,
+            } => {
+                if tick < *release_tick {
+                    return true;
+                }
+                HeroKitContext::new(world, events, owner_idx).spawn_effect_with_projectile(
+                    (**shot).clone(),
+                    self.position,
+                    self.goal,
+                    Some(*definition),
+                );
+                false
+            }
+            KitEffectKind::VoxSonicZoomVolley { release_tick, rank } => {
+                if tick < *release_tick {
+                    return true;
+                }
+                crate::heroes::kits::vox_sonic_zoom_volley(
+                    &mut HeroKitContext::new(world, events, owner_idx),
+                    *rank,
+                );
+                false
+            }
             KitEffectKind::DelayedBlast {
                 ability_slot,
                 release_tick,
@@ -213,6 +409,16 @@ impl KitEffect {
                         raw *= *minion_mult;
                     }
                     let slot = slot_from_idx(*ability_slot);
+                    if ctx.caster_type() == EntityTemplate::Skye.as_raw() && slot == AbilitySlot::B
+                    {
+                        if ctx.mark_stacks(j, marks::SKYE_MISSILE_HIT) > 0 {
+                            let rank = ctx.room.entities.ability_ranks(ctx.caster)[1].max(1);
+                            raw *= ctx
+                                .vars("Ability__Skye__B", rank)
+                                .var("MULTI_HIT_DECAY", [0.2; 5]);
+                        }
+                        ctx.add_mark(j, marks::SKYE_MISSILE_HIT, 1, 1, 0.1);
+                    }
                     let mult = ctx.talent_dmg_mult(slot);
                     ctx.deal_damage(j, raw * mult, *school, 0.0, false);
                     if *stun_ticks > 0 {
@@ -258,7 +464,8 @@ impl KitEffect {
                 minion_mult,
                 resets_cd_on_hit,
                 applies_mark,
-                destroys_projectiles: _,
+                destroys_projectiles,
+                impact,
                 hit_actors,
             } => {
                 if *returning {
@@ -268,6 +475,9 @@ impl KitEffect {
                 let next = prev.advance(self.goal, *speed_per_tick);
                 self.position = next;
 
+                if *destroys_projectiles {
+                    world.destroy_projectiles_on_segment(self.team, prev, next, *radius, events);
+                }
                 let owner_tid = world.entities[owner_idx].type_id;
                 let owner_kestrel_pierce_turrets = owner_tid == 267
                     && *ability_slot == 2
@@ -282,6 +492,7 @@ impl KitEffect {
                     let e = &world.entities[j];
                     if e.team == self.team
                         || world.entities.hp(j) <= 0.0
+                        || world.is_untargetable(j)
                         || !(matches!(e.kind, Kind::Hero | Kind::Minion | Kind::Neutral)
                             || (owner_kestrel_pierce_turrets && e.kind == Kind::Tower))
                     {
@@ -297,6 +508,22 @@ impl KitEffect {
                     }
                 }
 
+                let stops_at_first = matches!(
+                    impact,
+                    ProjectileImpact::AnkaDagger | ProjectileImpact::KineticPlasma { .. }
+                ) || owner_tid == EntityTemplate::Caine.as_raw()
+                    && *ability_slot == AbilitySlot::A.idx() as u8;
+                let stops_at_neutral =
+                    owner_tid == EntityTemplate::Reza.as_raw() && *ability_slot == 0;
+                if stops_at_first || stops_at_neutral {
+                    hit_targets.sort_by(|&a, &b| {
+                        world
+                            .entities
+                            .position(a)
+                            .dist(prev)
+                            .total_cmp(&world.entities.position(b).dist(prev))
+                    });
+                }
                 let mut stop_now = false;
                 if !hit_targets.is_empty() {
                     let slot = slot_from_idx(*ability_slot);
@@ -337,10 +564,18 @@ impl KitEffect {
                         if hit_actors.len() > 1 {
                             raw *= *repeat_mult;
                         }
+                        if let ProjectileImpact::AnkaKnife { extra_hit } = *impact {
+                            if ctx.mark_stacks(j, marks::ANKA_KNIFE_HIT) > 0 {
+                                raw *= extra_hit;
+                            }
+                            ctx.add_mark(j, marks::ANKA_KNIFE_HIT, 1, 1, 0.5);
+                        }
                         if owner_tid == 273 && slot == AbilitySlot::B && is_hero {
                             ctx.add_resource(10.0);
                         }
-                        ctx.deal_damage(j, raw, *school, 0.0, false);
+                        let caine_bullet = owner_tid == EntityTemplate::Caine.as_raw()
+                            && matches!(slot, AbilitySlot::A | AbilitySlot::C);
+                        ctx.deal_damage(j, raw, *school, 0.0, caine_bullet);
                         if *stun_ticks > 0 && is_hero {
                             ctx.apply_stun_ticks(j, *stun_ticks);
                         }
@@ -356,7 +591,47 @@ impl KitEffect {
                         if kind != Kind::Tower
                             && let Some((m, add, dur_ticks)) = applies_mark
                         {
-                            ctx.add_mark_ticks(j, *m, *add, 10, *dur_ticks);
+                            if *m == marks::KEEN_EYE {
+                                crate::heroes::kits::miho_apply_keen_eye(&mut ctx, j, *add);
+                            } else {
+                                let max = if matches!(*m, marks::RESONANCE | marks::FIRESTARTER) {
+                                    1
+                                } else {
+                                    10
+                                };
+                                ctx.add_mark_ticks(j, *m, *add, max, *dur_ticks);
+                            }
+                        }
+                        match *impact {
+                            ProjectileImpact::AnkaDagger => {
+                                crate::heroes::kits::anka_dagger_impact(&mut ctx, j, *rank);
+                            }
+                            ProjectileImpact::KineticPlasma { grant_stack } if is_hero => {
+                                crate::heroes::kits::kinetic_plasma_impact(&mut ctx, grant_stack);
+                            }
+                            ProjectileImpact::SilvernailBolt {
+                                wall_damage,
+                                stun,
+                                distance,
+                            } => {
+                                crate::heroes::kits::silvernail_bolt_impact(
+                                    &mut ctx,
+                                    j,
+                                    prev,
+                                    next,
+                                    wall_damage,
+                                    stun,
+                                    distance,
+                                );
+                            }
+                            _ => {}
+                        }
+                        if owner_tid == EntityTemplate::Vox.as_raw()
+                            && slot == AbilitySlot::C
+                            && *silence_ticks > 0
+                            && is_hero
+                        {
+                            crate::heroes::kits::vox_resonance_bounce(&mut ctx, j);
                         }
                         if *resets_cd_on_hit && is_hero {
                             ctx.reset_slot_cd(slot);
@@ -377,13 +652,22 @@ impl KitEffect {
                                 }
                             }
                         }
-                        if !*piercing && is_hero {
+                        if stops_at_first
+                            || (!*piercing
+                                && (is_hero || stops_at_neutral && kind == Kind::Neutral))
+                        {
                             stop_now = true;
                             break;
                         }
                     }
                 }
                 if stop_now || next.dist(self.goal) <= 0.05 {
+                    if let ProjectileImpact::CaineExecution { blast, threshold } = *impact {
+                        let mut ctx = HeroKitContext::new(world, events, owner_idx);
+                        crate::heroes::kits::caine_execution_impact(
+                            &mut ctx, next, blast, threshold,
+                        );
+                    }
                     if *return_to_caster && !*returning {
                         *returning = true;
                         hit_actors.clear();
@@ -637,7 +921,7 @@ impl KitEffect {
                 stun_ticks,
                 slow_pct,
                 reveals,
-                detonate_on_caster_damage: _,
+                detonate_on_caster_damage,
             } => {
                 if tick >= *end_tick {
                     return false;
@@ -648,9 +932,22 @@ impl KitEffect {
                 let center = self.position;
                 let triggered = (0..world.entities.len()).any(|j| {
                     let e = &world.entities[j];
+                    let trigger = if *detonate_on_caster_damage {
+                        world
+                            .entities
+                            .hero_kit(j)
+                            .and_then(|k| k.marks.get(&marks::KESTREL_TRAP_TRIGGER))
+                            .is_some_and(|mark| {
+                                mark.source_id == self.owner_id
+                                    && mark.until > tick
+                                    && mark.until.saturating_sub(2) >= *armed_at
+                            })
+                    } else {
+                        world.entities.hp(j) > 0.0
+                    };
                     e.team != self.team
-                        && world.entities.hp(j) > 0.0
                         && e.kind == Kind::Hero
+                        && trigger
                         && world.entities.position(j).dist(center) <= *trigger_radius
                 });
                 if !triggered {
@@ -658,6 +955,25 @@ impl KitEffect {
                 }
                 let slot = slot_from_idx(*ability_slot);
                 let mut ctx = HeroKitContext::new(world, events, owner_idx);
+                if ctx.caster_type() == EntityTemplate::Ylva.as_raw() && slot == AbilitySlot::C {
+                    let rank = ctx.room.entities.ability_ranks(owner_idx)[2].max(1);
+                    let delay = ctx
+                        .vars("Ability__Ylva__C", rank)
+                        .var3("ExplosionDelay", [0.7; 3]);
+                    ctx.spawn_effect(
+                        KitEffectKind::delayed_blast(
+                            *ability_slot,
+                            tick + seconds_to_ticks(delay),
+                            *blast_radius,
+                            *damage,
+                            *school,
+                        )
+                        .with_cc(*stun_ticks, *root_ticks, 0),
+                        center,
+                        center,
+                    );
+                    return false;
+                }
                 let dmg = *damage * ctx.talent_dmg_mult(slot);
                 let petal_knockback = ctx.room.entities[owner_idx].type_id == 246
                     && slot == AbilitySlot::A
@@ -1229,7 +1545,12 @@ impl KitEffect {
                 if *dps > 0.0 && tick >= *next_tick {
                     *next_tick = tick + TICK_HZ / 2;
                     let mut ctx = HeroKitContext::new(world, events, owner_idx);
-                    ctx.deal_damage(hj, *dps * 0.5, *school, 0.0, false);
+                    let dot_school = if *is_devour {
+                        *school
+                    } else {
+                        DamageSchool::Crystal
+                    };
+                    ctx.deal_damage(hj, *dps * 0.5, dot_school, 0.0, false);
                 }
                 if tick >= *end_tick {
                     if *end_damage > 0.0 {
@@ -1436,6 +1757,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                         resets_cd_on_hit: resets_cast_cd_on_hit,
                         applies_mark: mark,
                         destroys_projectiles: destroys_enemy_projectiles,
+                        impact: ProjectileImpact::Standard,
                         hit_actors: Vec::new(),
                     },
                     origin,

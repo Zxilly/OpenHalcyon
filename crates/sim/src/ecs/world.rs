@@ -1178,6 +1178,20 @@ impl Room<'_> {
             }
         };
 
+        if let Some(kit) = self.entities.hero_kit(index) {
+            for (&mark, state) in &kit.marks {
+                if let Some(kind) = crate::heroes::engine::mark_buff(mark) {
+                    push_timed(
+                        &mut out,
+                        kind,
+                        state.source_id,
+                        state.until.saturating_sub(tick),
+                        u32::from(state.stacks),
+                    );
+                }
+            }
+        }
+
         let spawn_speed_rem = self.blitz_spawn_speed_remaining_ticks(actor_id);
         push_timed(
             &mut out,
@@ -1353,18 +1367,6 @@ impl Room<'_> {
                     ki.source_id,
                     ki.until.saturating_sub(tick),
                     u32::from(ki.stacks),
-                );
-            }
-            if let Some(bleed) = kit.marks.get(&crate::heroes::engine::marks::BLEED)
-                && bleed.until > tick
-                && bleed.stacks > 0
-            {
-                push_timed(
-                    &mut out,
-                    SimBuffKind::SayocXRetributionBleed,
-                    bleed.source_id,
-                    bleed.until.saturating_sub(tick),
-                    u32::from(bleed.stacks),
                 );
             }
             if e.type_id == EntityTemplate::Baron.as_raw()
@@ -1613,10 +1615,27 @@ impl Room<'_> {
     }
 
     pub(crate) fn reconcile_sim_buffs(&mut self, events: &mut Vec<Event>) {
+        let dead_sources: std::collections::BTreeSet<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Lifecycle(LifecycleEvent::Death { id, .. }) => Some(*id),
+                _ => None,
+            })
+            .collect();
         let mut current = std::collections::BTreeMap::new();
         let count = self.entities.len();
         for idx in 0..count {
             let actor_id = self.entities[idx].id;
+            // Finish simultaneous on-hit effects before clearing marks after a death.
+            let alive = self.entities.hp(idx) > 0.0;
+            if (!alive || !dead_sources.is_empty())
+                && let Some(kit) = self.entities.hero_kit_mut(idx)
+            {
+                kit.marks.retain(|&mark, state| {
+                    crate::heroes::engine::mark_buff(mark).is_none()
+                        || (alive && !dead_sources.contains(&state.source_id))
+                });
+            }
             for buff in self.active_actor_buffs(actor_id) {
                 current.insert((buff.target, buff.kind), buff);
             }
@@ -1637,7 +1656,9 @@ impl Room<'_> {
                 CombatEvent::BuffRemoved {
                     target: prev.target,
                     instance: prev.instance,
-                    timed_out: alive && prev.remaining_seconds > 0.0,
+                    timed_out: alive
+                        && prev.remaining_seconds > 0.0
+                        && !dead_sources.contains(&prev.source),
                 }
                 .into(),
             );
@@ -3839,6 +3860,14 @@ impl Room<'_> {
                         continue;
                     };
                     self.track_blitz_tank_peer(i, j);
+                    if self.entities[i].type_id == EntityTemplate::Inara.as_raw()
+                        && self.hero_kit_enabled()
+                    {
+                        crate::heroes::kits::inara_treant_leap(
+                            &mut crate::heroes::engine::HeroKitContext::new(self, events, i),
+                            j,
+                        );
+                    }
                     let kit_active = self.hero_kit_enabled()
                         || self.entities.hero_kit(i).is_some()
                         || self.entities.hero_kit(j).is_some();
@@ -4437,6 +4466,14 @@ impl Room<'_> {
                         if baron_windup.is_some() {
                             clock.baron_followup_target = Some(id);
                         }
+                    }
+                    if self.hero_kit_enabled()
+                        && self.entities[i].type_id == EntityTemplate::Caine.as_raw()
+                        && !crate::heroes::kits::caine_fire_basic(
+                            &mut crate::heroes::engine::HeroKitContext::new(self, events, i),
+                        )
+                    {
+                        continue;
                     }
                     if consume_minions_foot && let Some(rt) = self.entities.item_runtime_mut(i) {
                         rt.minions_foot_ready = false;

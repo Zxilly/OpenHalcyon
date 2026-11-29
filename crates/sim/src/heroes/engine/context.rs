@@ -1138,7 +1138,12 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         if target_idx >= self.room.entities.len() {
             return 0;
         }
+        let buff_kind = super::mark_buff(mark);
+        if buff_kind.is_some() && self.room.entities.hp(target_idx) <= 0.0 {
+            return 0;
+        }
         let src_id = self.caster_id();
+        let target = self.room.entities[target_idx].id;
         let until = self.tick + dur;
         let tick = self.tick;
         let k = self.kit_or_insert_at(target_idx);
@@ -1147,13 +1152,32 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
             until,
             source_id: src_id,
         });
-        if entry.until <= tick {
+        let source_changed = buff_kind.is_some() && entry.source_id != src_id;
+        if entry.until <= tick || source_changed {
             entry.stacks = 0;
         }
         entry.stacks = entry.stacks.saturating_add(add).min(max.max(1));
         entry.until = until;
         entry.source_id = src_id;
-        entry.stacks
+        let stacks = entry.stacks;
+        if let Some(kind) = buff_kind {
+            if source_changed {
+                self.room
+                    .emit_sim_buff_removed(target, kind, false, self.events);
+            }
+            self.room.emit_sim_buff_applied(
+                crate::ActiveSimBuff {
+                    instance: crate::ecs::world::sim_buff_instance(target, kind),
+                    target,
+                    source: src_id,
+                    kind,
+                    remaining_seconds: dur as f32 / TICK_HZ as f32,
+                    stacks: u32::from(stacks),
+                },
+                self.events,
+            );
+        }
+        stacks
     }
 
     pub(crate) fn mark_stacks(&self, target_idx: usize, mark: u8) -> u8 {
@@ -1162,7 +1186,10 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         }
         self.kit_of(target_idx)
             .and_then(|k| k.marks.get(&mark))
-            .filter(|m| m.until > self.tick)
+            .filter(|m| {
+                m.until > self.tick
+                    && (super::mark_buff(mark).is_none() || m.source_id == self.caster_id())
+            })
             .map_or(0, |m| m.stacks)
     }
 
@@ -1170,17 +1197,17 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         if target_idx >= self.room.entities.len() {
             return 0;
         }
-        let tick = self.tick;
-        let Some(k) = self.kit_of_mut(target_idx) else {
+        let stacks = self.mark_stacks(target_idx, mark);
+        if stacks == 0 {
             return 0;
-        };
-        if let Some(m) = k.marks.remove(&mark)
-            && m.until > tick
-        {
-            m.stacks
-        } else {
-            0
         }
+        self.kit_or_insert_at(target_idx).marks.remove(&mark);
+        if let Some(kind) = super::mark_buff(mark) {
+            let target = self.room.entities[target_idx].id;
+            self.room
+                .emit_sim_buff_removed(target, kind, false, self.events);
+        }
+        stacks
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1456,6 +1483,16 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
     }
 
     pub(crate) fn spawn_effect(&mut self, kind: KitEffectKind, position: Position, goal: Position) {
+        self.spawn_effect_with_projectile(kind, position, goal, None);
+    }
+
+    pub(crate) fn spawn_effect_with_projectile(
+        &mut self,
+        kind: KitEffectKind,
+        position: Position,
+        goal: Position,
+        definition: Option<crate::ProjectileDefinition>,
+    ) {
         let owner_id = self.caster_id();
         let owner_type = self.caster_type();
         let team = self.caster_team();
@@ -1483,11 +1520,30 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                             projectile: id,
                             source: owner_id,
                             slot: Some(slot),
-                            kind: crate::ProjectileLaunchKind::Directed {
-                                origin: position,
-                                direction: [dx, dy],
-                                speed: *speed_per_tick * TICK_HZ as f32,
-                                range,
+                            origin_actor: None,
+                            def_override: definition,
+                            kind: if matches!(
+                                definition,
+                                Some(
+                                    crate::ProjectileDefinition::AnkaDagger
+                                        | crate::ProjectileDefinition::KineticPlasma
+                                        | crate::ProjectileDefinition::KineticChargedPlasma
+                                        | crate::ProjectileDefinition::SilvernailBolt
+                                        | crate::ProjectileDefinition::CaineTripleTap
+                                        | crate::ProjectileDefinition::CaineExecution
+                                )
+                            ) {
+                                crate::ProjectileLaunchKind::Point {
+                                    destination: goal,
+                                    radius: 0.0,
+                                }
+                            } else {
+                                crate::ProjectileLaunchKind::Directed {
+                                    origin: position,
+                                    direction: [dx, dy],
+                                    speed: *speed_per_tick * TICK_HZ as f32,
+                                    range,
+                                }
                             },
                         }
                         .into(),
@@ -1511,6 +1567,8 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                         projectile: id,
                         source: owner_id,
                         slot: Some(AbilitySlot::A),
+                        origin_actor: None,
+                        def_override: None,
                         kind: crate::ProjectileLaunchKind::Directed {
                             origin: position,
                             direction: *dir,
@@ -1534,6 +1592,8 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                         projectile: id,
                         source: owner_id,
                         slot: Some(AbilitySlot::C),
+                        origin_actor: None,
+                        def_override: None,
                         kind: crate::ProjectileLaunchKind::Directed {
                             origin: position,
                             direction: [dx, dy],
@@ -1549,12 +1609,14 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                 ability_slot,
                 radius,
                 ..
-            } if owner_type == halcyon_data::EntityTemplate::Baron.as_raw()
-                && super::slot_from_idx(*ability_slot) == AbilitySlot::A =>
+            } if definition.is_some()
+                || (owner_type == halcyon_data::EntityTemplate::Baron.as_raw()
+                    && super::slot_from_idx(*ability_slot) == AbilitySlot::A) =>
             {
+                let slot = super::slot_from_idx(*ability_slot);
                 let id = self.room.launch_ability_projectile(
                     owner_id,
-                    AbilitySlot::A,
+                    slot,
                     crate::CastTarget::Point(position),
                     self.events,
                 );
@@ -1562,7 +1624,9 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                     crate::CombatEvent::ProjectileSpawned {
                         projectile: id,
                         source: owner_id,
-                        slot: Some(AbilitySlot::A),
+                        slot: Some(slot),
+                        origin_actor: None,
+                        def_override: definition,
                         kind: crate::ProjectileLaunchKind::Point {
                             destination: position,
                             radius: *radius,
@@ -1587,6 +1651,8 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                         projectile: id,
                         source: owner_id,
                         slot: Some(AbilitySlot::A),
+                        origin_actor: None,
+                        def_override: None,
                         kind: crate::ProjectileLaunchKind::Tracked { target: owner_id },
                     }
                     .into(),
@@ -1602,6 +1668,54 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
             position,
             goal,
             kind,
+        });
+    }
+
+    pub(crate) fn launch_homing(
+        &mut self,
+        target_idx: usize,
+        origin_idx: Option<usize>,
+        slot: Option<AbilitySlot>,
+        definition: crate::ProjectileDefinition,
+        speed: f32,
+        impact: super::HomingImpact,
+    ) {
+        let source = self.caster_id();
+        let target = self.room.entities[target_idx].id;
+        let projectile = match slot {
+            Some(slot) => self.room.launch_ability_projectile(
+                source,
+                slot,
+                CastTarget::Entity(target),
+                self.events,
+            ),
+            None => self.room.next_hero_projectile(),
+        };
+        self.events.push(
+            crate::CombatEvent::ProjectileSpawned {
+                projectile,
+                source,
+                slot,
+                origin_actor: origin_idx.map(|idx| self.room.entities[idx].id),
+                def_override: Some(definition),
+                kind: crate::ProjectileLaunchKind::Tracked { target },
+            }
+            .into(),
+        );
+        self.room.entities.spawn_spell(KitEffect {
+            projectile: Some(projectile),
+            owner_id: source,
+            team: self.caster_team(),
+            position: self
+                .room
+                .entities
+                .position(origin_idx.unwrap_or(self.caster)),
+            goal: self.room.entities.position(target_idx),
+            kind: KitEffectKind::Homing {
+                target,
+                speed_per_tick: speed / TICK_HZ as f32,
+                impact,
+            },
         });
     }
 
@@ -2258,6 +2372,12 @@ impl Room<'_> {
         }
 
         // Check preconditions.
+        if e.type_id == halcyon_data::EntityTemplate::Caine.as_raw()
+            && slot != AbilitySlot::B
+            && kit.is_some_and(|k| k.counters[0] == 0 && self.tick < k.timers[0])
+        {
+            return Err("no ammunition");
+        }
         match ab.gate {
             CastGate::None => {}
             CastGate::RequiresFullResource => {
@@ -2280,8 +2400,12 @@ impl Room<'_> {
                 }
             }
             CastGate::RequiresLockedTarget => {
-                let has_lock =
-                    kit.is_some_and(|k| k.lock_target_id != 0 && self.tick < k.lock_target_until);
+                let has_lock = kit.is_some_and(|k| {
+                    self.tick < k.lock_target_until
+                        && self
+                            .index(k.lock_target_id)
+                            .is_some_and(|j| self.entities.hp(j) > 0.0)
+                });
                 if !has_lock {
                     return Err("no locked target");
                 }
@@ -2708,6 +2832,48 @@ impl Room<'_> {
         let mut b = KitStatBonus::default();
         let e = &self.entities[i];
         let kit = self.entities.hero_kit(i);
+        if let Some(mark) = kit
+            .and_then(|k| k.marks.get(&marks::SPIN_UP))
+            .filter(|mark| self.tick < mark.until)
+        {
+            let stacks = f32::from(mark.stacks);
+            let speed_per_stack = kit
+                .and_then(|k| k.talent.as_ref())
+                .filter(|talent| {
+                    find_talent(&talent.id)
+                        .is_some_and(|spec| spec.special == TalentSpecial::SawSpinUpSpeedNotSlow)
+                })
+                .and_then(|talent| {
+                    talents::eval_talent_mod(
+                        &talent.id,
+                        "SPEED_BOOST_PER_STACK",
+                        talent.level,
+                        0.0,
+                        0.0,
+                        self.abilities.hero_kits.as_ref().map(|book| &book.talents),
+                    )
+                })
+                .unwrap_or(-0.05);
+            b.attack_speed += stacks * 0.08;
+            b.move_speed_flat += stacks * speed_per_stack;
+        }
+        if let Some(kit) = kit
+            && kit
+                .marks
+                .get(&marks::SAW_ROADIE)
+                .is_some_and(|m| self.tick < m.until)
+        {
+            b.move_speed_flat += kit.values[1];
+            b.attack_range += 2.4 - e.stats.range;
+        }
+        if let Some(kit) = kit
+            && kit
+                .marks
+                .get(&marks::YLVA_CHARGING)
+                .is_some_and(|m| self.tick < m.until)
+        {
+            b.move_speed_pct -= kit.values[2];
+        }
         if self.idris_unlocked_paths_index(i).1 {
             // Idris CP path (or Talent_Idris_PathOfTheSeeker) unlocks ranged chakram basic attacks.
             b.attack_range += 4.0;
@@ -3535,6 +3701,24 @@ impl Room<'_> {
         HeroKitContext::new(self, &mut Vec::new(), i).end_rona_whirlwind()
     }
 
+    /// End Ylva's Charge Shot stance when the client presses its cancel selector.
+    pub fn cancel_ylva_charge(&mut self, actor_id: u32) -> bool {
+        let Some(index) = self.index(actor_id) else {
+            return false;
+        };
+        if self.entities[index].type_id != halcyon_data::EntityTemplate::Ylva.as_raw() {
+            return false;
+        }
+        let mut events = Vec::new();
+        let mut ctx = HeroKitContext::new(self, &mut events, index);
+        if ctx.consume_mark(index, marks::YLVA_CHARGING) == 0 {
+            return false;
+        }
+        ctx.clear_recast(AbilitySlot::A);
+        self.state.pending_item_events.extend(events);
+        true
+    }
+
     /// Cancel Skye's Forward Barrage windup or stop an active channel.
     pub fn cancel_skye_barrage(&mut self, actor_id: u32) -> bool {
         let Some(i) = self.index(actor_id) else {
@@ -3633,6 +3817,11 @@ impl Room<'_> {
         )
     }
 
+    /// Whether SAW's Roadie Run currently replaces his ranged attack with a shank.
+    pub fn saw_roadie_ready(&self, actor_id: u32) -> bool {
+        self.kit_mark_stacks(actor_id, marks::SAW_ROADIE) > 0
+    }
+
     /// Telemetry helper: query active mark stacks on an actor.
     pub fn kit_mark_stacks(&self, actor_id: u32, mark: u8) -> u8 {
         self.index(actor_id)
@@ -3678,7 +3867,10 @@ impl Room<'_> {
         }
         if let Some(k) = self.entities.hero_kit_mut(attacker) {
             k.last_attack_tick = tick;
-            if k.lock_target_id == 0 || k.lock_target_id != target_id || tick >= k.lock_target_until
+            if type_id != halcyon_data::EntityTemplate::Skye.as_raw()
+                && (k.lock_target_id == 0
+                    || k.lock_target_id != target_id
+                    || tick >= k.lock_target_until)
             {
                 k.lock_target_id = target_id;
             }
@@ -4092,6 +4284,12 @@ impl Room<'_> {
         if type_id == halcyon_data::EntityTemplate::Skye.as_raw() {
             k.timers[..2].fill(0);
             k.counters[..2].fill(0);
+            k.lock_target_id = 0;
+            k.lock_target_until = 0;
+        }
+        if type_id == halcyon_data::EntityTemplate::Saw.as_raw() {
+            k.timers[2] = 0;
+            k.counters[2] = 0;
         }
         if crate::heroes::kits::kit_spec(type_id).is_some_and(|s| s.hero_id == "Ishtar")
             && let Some(m) = k.marks.get_mut(&marks::ISHTAR_INDOMITABLE)

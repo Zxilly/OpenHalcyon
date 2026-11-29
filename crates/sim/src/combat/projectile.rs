@@ -93,6 +93,81 @@ impl Room<'_> {
         events
     }
 
+    pub(crate) fn destroy_projectiles_on_segment(
+        &mut self,
+        team: u8,
+        start: Position,
+        end: Position,
+        radius: f32,
+        events: &mut Vec<Event>,
+    ) {
+        use crate::heroes::engine::{KitEffect, KitEffectKind};
+
+        let crosses_wave = |position| super::line_distance(position, start, end) <= radius;
+        while let Some(effect) = self.entities.remove_spell::<KitEffect>(|effect| {
+            effect.team != team
+                && effect.projectile.is_some()
+                && matches!(
+                    effect.kind,
+                    KitEffectKind::Projectile { .. }
+                        | KitEffectKind::Homing { .. }
+                        | KitEffectKind::KestrelGlimmerArrow { .. }
+                        | KitEffectKind::PhinnHook { .. }
+                )
+                && crosses_wave(effect.position)
+        }) {
+            let target = match effect.kind {
+                KitEffectKind::Homing { target, .. } => Some(target),
+                _ => None,
+            };
+            events.push(
+                CombatEvent::ProjectileEnded {
+                    projectile: effect.projectile.expect("selected launched projectile"),
+                    source: effect.owner_id,
+                    target,
+                    position: Some(effect.position),
+                    reason: ProjectileEnd::Obstructed,
+                }
+                .into(),
+            );
+        }
+        while let Some(effect) = self.entities.remove_spell::<super::SpellEffect>(|effect| {
+            effect.team != team
+                && effect.projectile.is_some_and(|shot| {
+                    matches!(shot.flight,
+                    Flight::Homing { position, .. } if crosses_wave(position))
+                })
+        }) {
+            let shot = effect.projectile.expect("selected launched projectile");
+            let Flight::Homing { position, .. } = shot.flight else {
+                unreachable!("selected homing projectile");
+            };
+            shot.end(
+                effect.src,
+                Some(position),
+                ProjectileEnd::Obstructed,
+                events,
+            );
+            while self
+                .entities
+                .remove_spell::<super::SpellEffect>(|effect| {
+                    effect
+                        .projectile
+                        .is_some_and(|p| p.id == shot.id && matches!(p.flight, Flight::Bonus))
+                })
+                .is_some()
+            {}
+        }
+        while let Some(chakram) = self
+            .entities
+            .remove_spell::<crate::heroes::native::chakram::Chakram>(|shot| {
+                shot.intersects_wave(team, start, end, radius)
+            })
+        {
+            events.push(chakram.end_event(ProjectileEnd::Obstructed));
+        }
+    }
+
     pub(crate) fn launch_ability_projectile(
         &mut self,
         source: u32,

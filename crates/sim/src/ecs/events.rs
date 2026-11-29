@@ -108,6 +108,24 @@ pub enum SimBuffKind {
     GlaiveBloodsongStack,
     PhinnPoliteCompanyFortify,
     PhinnUnstoppable,
+    VoxResonance,
+    RezaVolatileSpark,
+    BlackfeatherHeartthrob,
+    SawSpinUp,
+    SawRoadieRun,
+    AnkaDaggerMark,
+    MihoExpose,
+    MihoMaxStacks,
+    KrulSpectralSmiteDebuff,
+    FortressPrey,
+    FortressBleeding,
+    SkyeTargetLock,
+    YlvaCharging,
+    KineticChargedPlasma,
+    InaraBanishMark,
+    InaraTreantMarked,
+    CaineOutOfAmmo,
+    MihoUnguarded,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -119,6 +137,33 @@ pub struct ActiveSimBuff {
     /// Remaining duration in seconds. Negative values denote permanent / untimed buffs.
     pub remaining_seconds: f32,
     pub stacks: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[repr(u16)]
+pub enum ProjectileDefinition {
+    RingoHellfire = 94,
+    SawMadCannon = 103,
+    SkyeSuriStrike = 111,
+    VoxResonance = 117,
+    VoxResonanceSilent = 118,
+    VoxSonicZoom = 119,
+    VoxInitialWave = 120,
+    VoxShockwave = 121,
+    KineticTracer = 143,
+    KineticPlasma = 145,
+    KineticChargedPlasma = 146,
+    KineticChargedBlast = 147,
+    AnkaDagger = 174,
+    AnkaKnives = 175,
+    SilvernailDoubleShot = 180,
+    SilvernailFlask = 182,
+    SilvernailBolt = 183,
+    YlvaChargingShot = 191,
+    YlvaChargedShot = 192,
+    CaineTripleTap = 194,
+    CaineExecution = 195,
+    SkyeDeathFromAbove = 217,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -311,6 +356,10 @@ pub enum CombatEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         slot: Option<AbilitySlot>,
         kind: ProjectileLaunchKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin_actor: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        def_override: Option<ProjectileDefinition>,
     },
     BuffApplied {
         buff: ActiveSimBuff,

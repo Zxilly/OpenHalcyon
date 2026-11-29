@@ -1464,7 +1464,18 @@ fn skye_perk_attack(
     _raw: f32,
     _crit: bool,
 ) -> (f32, DamageSchool) {
+    if ctx.room.entities.hp(target_idx) <= 0.0 {
+        return (0.0, DamageSchool::Weapon);
+    }
     let tid = ctx.room.entities[target_idx].id;
+    if let Some(previous) = ctx
+        .kit()
+        .map(|k| k.lock_target_id)
+        .filter(|&id| id != tid)
+        .and_then(|id| ctx.room.index(id))
+    {
+        ctx.consume_mark(previous, marks::SKYE_LOCK);
+    }
     let b_rank = ctx.room.entities.ability_ranks(ctx.caster)[1];
     let bonus_dur = if b_rank > 0 {
         ctx.var(
@@ -1480,6 +1491,7 @@ fn skye_perk_attack(
     let k = ctx.kit_or_insert();
     k.lock_target_id = tid;
     k.lock_target_until = tick + seconds_to_ticks(3.5 + bonus_dur);
+    ctx.add_mark(target_idx, marks::SKYE_LOCK, 1, 1, 3.5 + bonus_dur);
     ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, 1.4, 2.0);
     (0.0, DamageSchool::Weapon)
 }
@@ -1578,6 +1590,32 @@ fn skye_a_cancel(
 /// Per-tick Forward Barrage upkeep: fire the next bullet from the current
 /// position along the locked aim direction at the native shot cadence.
 fn skye_barrage_tick(ctx: &mut HeroKitContext<'_, '_>) {
+    if let Some((id, until)) = ctx.kit().map(|k| (k.lock_target_id, k.lock_target_until))
+        && id != 0
+    {
+        let rank = ctx.room.entities.ability_ranks(ctx.caster)[2];
+        let range = 10.0
+            + if rank == 0 {
+                0.0
+            } else {
+                ctx.vars("Ability__Skye__C", rank)
+                    .var3("LockOnMaxDistanceBonus", [2.0, 3.0, 4.0])
+            };
+        let locked = ctx.room.index(id);
+        if ctx.tick >= until
+            || locked.is_none_or(|j| {
+                ctx.room.entities.hp(j) <= 0.0
+                    || ctx.caster_pos().dist(ctx.room.entities.position(j)) > range
+            })
+        {
+            if let Some(j) = locked {
+                ctx.consume_mark(j, marks::SKYE_LOCK);
+            }
+            let k = ctx.kit_or_insert();
+            k.lock_target_id = 0;
+            k.lock_target_until = 0;
+        }
+    }
     let tick = ctx.tick;
     let Some((end, next, remaining, interval)) = ctx
         .kit()
@@ -1633,23 +1671,39 @@ fn skye_b_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     let dest = ctx.resolve_target_pos(target, 10.0);
-    ctx.move_self(dest);
-    let lock_pos = ctx
+    let Some(locked) = ctx
         .kit()
-        .and_then(|k| (ctx.tick < k.lock_target_until).then_some(k.lock_target_id))
-        .and_then(|id| ctx.room.index(id))
-        .map(|j| ctx.room.entities.position(j))
-        .unwrap_or(dest);
-    let (dmg, aoe_r, reset_pct) = {
-        let v = ctx.vars("Ability__Skye__B", rank);
-        (
-            v.dmg_cp(0, [90.0, 150.0, 210.0, 270.0, 330.0], 1.0) * ctx.talent_dmg_mult(slot),
-            v.var("MissileAOERadius", [2.2; 5]),
-            v.var("AbilityAreset", [0.4, 0.55, 0.7, 0.85, 1.0]),
-        )
+        .and_then(|k| ctx.room.index(k.lock_target_id))
+        .filter(|&i| ctx.room.entities.hp(i) > 0.0)
+    else {
+        return Ok(false);
     };
-    for j in ctx.enemies_in_radius(lock_pos, aoe_r, false) {
-        ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);
+    let origin = ctx.caster_pos();
+    let lock_pos = ctx.room.entities.position(locked);
+    let v = ctx.vars("Ability__Skye__B", rank);
+    let dmg = v.dmg_cp(0, [90.0, 150.0, 210.0, 270.0, 330.0], 1.0);
+    let aoe_r = v.var("MissileAOERadius", [2.2; 5]);
+    let reset_pct = v.var("AbilityAreset", [0.4, 0.55, 0.7, 0.85, 1.0]);
+    let dash_speed = v.var("DashSpeed", [18.0; 5]);
+    let count = v.var("NumberOfShots", [4.0; 5]).round().max(1.0) as u32;
+    let flight = v.var("ShotTravelTime", [0.7; 5]);
+    ctx.move_self_forced(dest, crate::ForcedMoveKind::Dash, dash_speed, 0.0);
+    for i in 1..=count {
+        let fraction = i as f32 / count as f32;
+        let center = super::lerp_pos(origin, lock_pos, fraction);
+        ctx.spawn_effect_with_projectile(
+            KitEffectKind::delayed_blast(
+                slot.idx() as u8,
+                ctx.tick + seconds_to_ticks(flight),
+                aoe_r,
+                dmg,
+                DamageSchool::Crystal,
+            )
+            .with_minion_mult(0.7),
+            center,
+            center,
+            Some(crate::ProjectileDefinition::SkyeSuriStrike),
+        );
     }
     ctx.reduce_slot_cd(AbilitySlot::A, 6.0 * reset_pct);
     if ctx.talent_special() == TalentSpecial::SkyeSuriGrantsSpeed {
@@ -1675,37 +1729,53 @@ fn skye_c_cast(
     let dur = v.var3("Duration", [2.0, 3.0, 4.0]);
     let slow = v.var3("SlowMagnitude", [0.55, 0.6, 0.65]);
     let stun = v.var3("STUN_DURATION", [0.5; 3]);
-    let dmg = v.dmg3_cp(0, [250.0, 300.0, 350.0], 0.5) * ctx.talent_dmg_mult(slot);
-    ctx.spawn_effect(
-        KitEffectKind::delayed_blast(
-            slot.idx() as u8,
-            ctx.tick + seconds_to_ticks(delay),
-            3.5,
-            dmg,
-            DamageSchool::Crystal,
-        )
-        .with_cc(seconds_to_ticks(stun), 0, 0)
-        .with_slow(slow, seconds_to_ticks(dur))
-        .with_minion_mult(0.7),
-        center,
-        center,
-    );
-    ctx.spawn_effect(
-        KitEffectKind::ground_zone(
-            slot.idx() as u8,
-            3.5,
-            TICK_HZ / 2,
-            ctx.tick + seconds_to_ticks(delay),
-            ctx.tick + seconds_to_ticks(delay + dur),
-            dmg * 0.25,
-            DamageSchool::Crystal,
-        )
-        .with_zone_opts(48, 0.0, 0.0, false, (0.0, 0.0))
-        .with_slow(slow, 0)
-        .with_minion_mult(0.7),
-        center,
-        center,
-    );
+    let damage = v.dmg3_cp(0, [250.0, 300.0, 350.0], 0.5);
+    let locked = ctx
+        .kit()
+        .and_then(|k| ctx.room.index(k.lock_target_id))
+        .map_or(center, |i| ctx.room.entities.position(i));
+    let cluster_range = v.var3("Cluster Missile Range", [2.0; 3]);
+    let (dx, dy) = unit_dir(locked, center);
+    let cluster = locked.dist(center) <= cluster_range;
+    let offsets: &[f32] = if cluster { &[0.0] } else { &[-2.5, 0.0, 2.5] };
+    for &offset in offsets {
+        let point = clamp_pos(Position {
+            x: center.x - dy * offset,
+            y: center.y + dx * offset,
+        });
+        let radius = if cluster { 3.5 } else { 1.65 };
+        let modifier = if cluster { 1.0 } else { 0.6 };
+        ctx.spawn_effect_with_projectile(
+            KitEffectKind::delayed_blast(
+                slot.idx() as u8,
+                ctx.tick + seconds_to_ticks(delay),
+                radius,
+                damage * modifier,
+                DamageSchool::Crystal,
+            )
+            .with_cc(seconds_to_ticks(stun), 0, 0)
+            .with_slow(slow, seconds_to_ticks(dur))
+            .with_minion_mult(0.7),
+            point,
+            point,
+            Some(crate::ProjectileDefinition::SkyeDeathFromAbove),
+        );
+        ctx.spawn_effect(
+            KitEffectKind::ground_zone(
+                slot.idx() as u8,
+                radius,
+                TICK_HZ / 2,
+                ctx.tick + seconds_to_ticks(delay),
+                ctx.tick + seconds_to_ticks(delay + dur),
+                damage * modifier * 0.25,
+                DamageSchool::Crystal,
+            )
+            .with_slow(slow, 0)
+            .with_minion_mult(0.7),
+            point,
+            point,
+        );
+    }
     Ok(true)
 }
 

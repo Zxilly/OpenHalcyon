@@ -541,6 +541,18 @@ impl Room<'_> {
             && team != self.entities[i].team
             && let Some(src_idx) = self.index(src)
         {
+            if self.entities[src_idx].type_id == EntityTemplate::Kestrel.as_raw()
+                && self.hero_kit_enabled()
+            {
+                let mut ctx = crate::heroes::engine::HeroKitContext::new(self, events, src_idx);
+                ctx.add_mark_ticks(
+                    i,
+                    crate::heroes::engine::marks::KESTREL_TRAP_TRIGGER,
+                    1,
+                    1,
+                    2,
+                );
+            }
             self.interrupt_blitz_travel(i, events);
             self.interrupt_blitz_spawn_speed(i, events);
             self.interrupt_5v5_homeguard(i, events);

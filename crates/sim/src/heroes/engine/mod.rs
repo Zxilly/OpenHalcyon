@@ -71,6 +71,43 @@ pub(crate) mod marks {
     pub const BAPTISTE_EMPOWERED: u8 = 41;
     pub const ANKA_MARKED: u8 = 42;
     pub const WARHAWK_GRENADE_OUT: u8 = 43;
+    pub const MIHO_READY: u8 = 44;
+    pub const SKYE_LOCK: u8 = 45;
+    pub const CAINE_EMPTY: u8 = 46;
+    pub const FORTRESS_PREY: u8 = 47;
+    pub const YLVA_CHARGING: u8 = 48;
+    pub const SKYE_MISSILE_HIT: u8 = 49;
+    pub const KESTREL_TRAP_TRIGGER: u8 = 50;
+    pub const TAKA_WOUND: u8 = 51;
+    pub const SAW_ROADIE: u8 = 52;
+    pub const ANKA_KNIFE_HIT: u8 = 53;
+    pub const INARA_TREANT: u8 = 54;
+}
+
+pub(crate) const fn mark_buff(mark: u8) -> Option<crate::SimBuffKind> {
+    use crate::SimBuffKind;
+    Some(match mark {
+        marks::RESONANCE => SimBuffKind::VoxResonance,
+        marks::FIRESTARTER => SimBuffKind::RezaVolatileSpark,
+        marks::HEARTTHROB => SimBuffKind::BlackfeatherHeartthrob,
+        marks::SPIN_UP => SimBuffKind::SawSpinUp,
+        marks::SAW_ROADIE => SimBuffKind::SawRoadieRun,
+        marks::TAKA_WOUND => SimBuffKind::SayocXRetributionBleed,
+        marks::ANKA_MARKED => SimBuffKind::AnkaDaggerMark,
+        marks::KEEN_EYE => SimBuffKind::MihoExpose,
+        marks::MIHO_READY => SimBuffKind::MihoMaxStacks,
+        marks::UNGUARDED => SimBuffKind::MihoUnguarded,
+        marks::SKYE_LOCK => SimBuffKind::SkyeTargetLock,
+        marks::CAINE_EMPTY => SimBuffKind::CaineOutOfAmmo,
+        marks::FORTRESS_PREY => SimBuffKind::FortressPrey,
+        marks::CHARGED_KINETIC => SimBuffKind::KineticChargedPlasma,
+        marks::YLVA_CHARGING => SimBuffKind::YlvaCharging,
+        marks::BANISHING_MARK => SimBuffKind::InaraBanishMark,
+        marks::INARA_TREANT => SimBuffKind::InaraTreantMarked,
+        marks::WEAKNESS => SimBuffKind::KrulSpectralSmiteDebuff,
+        marks::FORTRESS_MARK => SimBuffKind::FortressBleeding,
+        _ => return None,
+    })
 }
 
 /// Resource bar model used by a hero.
@@ -2242,9 +2279,83 @@ pub(crate) struct KitEffect {
     pub kind: KitEffectKind,
 }
 
+/// Gameplay resolved when a kit's homing projectile reaches its target.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub(crate) enum HomingImpact {
+    VoxSonicZoom {
+        damage: f32,
+    },
+    VoxResonance {
+        damage: f32,
+    },
+    RingoHellfire {
+        impact: f32,
+        burn: f32,
+        radius: f32,
+        duration: f32,
+    },
+    RingoSpikedBrew {
+        damage: f32,
+    },
+    BasicBonus {
+        damage: f32,
+    },
+    KineticChargedBlast {
+        damage: f32,
+    },
+    SawMadCannon {
+        damage: f32,
+        radius: f32,
+    },
+    YlvaChargedShot {
+        damage: f32,
+        stun: f32,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+pub(crate) enum ProjectileImpact {
+    #[default]
+    Standard,
+    AnkaDagger,
+    AnkaKnife {
+        extra_hit: f32,
+    },
+    KineticPlasma {
+        grant_stack: bool,
+    },
+    CaineExecution {
+        blast: f32,
+        threshold: f32,
+    },
+    SilvernailBolt {
+        wall_damage: f32,
+        stun: f32,
+        distance: f32,
+    },
+}
+
 /// Behavior payload for `KitEffect`.
 #[derive(Clone, Debug, Serialize)]
 pub(crate) enum KitEffectKind {
+    RoseTrail {
+        end_tick: u64,
+        speed: f32,
+    },
+    Homing {
+        target: u32,
+        speed_per_tick: f32,
+        impact: HomingImpact,
+    },
+    ScheduledProjectile {
+        release_tick: u64,
+        shot: Box<KitEffectKind>,
+        definition: crate::ProjectileDefinition,
+    },
+    VoxSonicZoomVolley {
+        release_tick: u64,
+        rank: u8,
+    },
     Projectile {
         ability_slot: u8,
         rank: u8,
@@ -2267,6 +2378,7 @@ pub(crate) enum KitEffectKind {
         resets_cd_on_hit: bool,
         applies_mark: Option<(u8, u8, u64)>,
         destroys_projectiles: bool,
+        impact: ProjectileImpact,
         hit_actors: Vec<u32>,
     },
     KestrelGlimmerArrow {
@@ -2447,6 +2559,13 @@ pub(crate) enum KitEffectKind {
 
 #[allow(dead_code)]
 impl KitEffectKind {
+    pub(crate) fn with_impact(mut self, behavior: ProjectileImpact) -> Self {
+        if let Self::Projectile { impact, .. } = &mut self {
+            *impact = behavior;
+        }
+        self
+    }
+
     pub(crate) fn projectile(
         ability_slot: u8,
         rank: u8,
@@ -2477,6 +2596,7 @@ impl KitEffectKind {
             resets_cd_on_hit: false,
             applies_mark: None,
             destroys_projectiles: false,
+            impact: ProjectileImpact::Standard,
             hit_actors: Vec::new(),
         }
     }

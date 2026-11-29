@@ -623,8 +623,13 @@ fn bf_a_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     if let Some(j) = ctx.resolve_target_idx(target) {
+        let origin = ctx.caster_pos();
         let dest = ctx.room.entities.position(j);
-        ctx.move_self(dest);
+        let vars = ctx.vars("Ability__Blackfeather__A", rank);
+        let speed = vars.var("MoveSpeed", [2.2; 5]);
+        let duration = vars.var("SpeedDuration", [3.0; 5]);
+        let lunge_speed = vars.var("LungeSpeed", [30.0; 5]);
+        ctx.move_self_forced(dest, crate::ForcedMoveKind::Dash, lunge_speed, 0.0);
         let apply = rank.clamp(1, 5);
         let dur = 4.0 + ctx.talent_mod("BONUS_DURATION").unwrap_or(0.0);
         let stacks = ctx.add_mark(j, marks::HEARTTHROB, apply, 5, dur);
@@ -643,7 +648,17 @@ fn bf_a_cast(
             let exec = (tv.max_hp - tv.hp).max(0.0) * pct * d_mult;
             ctx.deal_damage(j, exec, DamageSchool::Weapon, 0.0, false);
         }
-        ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, 2.2, 3.0);
+        ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, speed, duration);
+        if stacks >= 5 {
+            ctx.spawn_effect(
+                KitEffectKind::RoseTrail {
+                    end_tick: ctx.tick + seconds_to_ticks(duration),
+                    speed,
+                },
+                origin,
+                ctx.caster_pos(),
+            );
+        }
         if rank >= 5 && ctx.room.entities.hp(j) <= 0.0 {
             ctx.reset_slot_cd(AbilitySlot::A);
         }
@@ -669,10 +684,15 @@ fn bf_b_cast(
                 * b_mult,
         )
     };
-    let aim = ctx.resolve_target_pos(target, range);
+    let (origin, _, end) = ctx.aim_ray(target, range);
     let dur = 4.0 + ctx.talent_mod("BONUS_DURATION").unwrap_or(0.0);
     let mut hit_hero = false;
-    for j in ctx.enemies_in_radius(aim, 2.8, false) {
+    for j in ctx.enemies_in_radius(origin, range + 1.0, false) {
+        if crate::heroes::engine::point_to_segment_dist(ctx.room.entities.position(j), origin, end)
+            > 1.2
+        {
+            continue;
+        }
         if ctx.room.entities[j].kind == Kind::Hero {
             hit_hero = true;
             ctx.add_mark(j, marks::HEARTTHROB, 1, 5, dur);

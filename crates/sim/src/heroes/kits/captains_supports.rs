@@ -955,6 +955,9 @@ fn fortress_a_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     ctx.exec_primitives("Ability__Fortress__A", slot, rank, target, FORTRESS_A_EFFS);
+    if let Some(victim) = ctx.resolve_target_idx(target) {
+        ctx.add_mark(victim, marks::FORTRESS_PREY, 1, 1, 4.0);
+    }
     fortress_maybe_spawn_flank_wolf(ctx, slot);
     Ok(true)
 }
