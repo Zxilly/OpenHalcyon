@@ -58,6 +58,11 @@ or a single `.vgr` file):
    - `0x041D res[0]` HP micro-spam: `0 < |val| < 0.2` delta updates `<= 10.0/min`.
    - Turret damage ramping: fresh `>= 3`-hit turret bursts on a hero (`<= 5.0s` gap) ramp to
      `max >= 1.4 * first` (official `1.00x -> 1.625x -> 2.250x`).
+   - `0x03F3` embedded items: valid `item_count <= 10`, non-zero ids/handles/stacks, unique
+     handles per packet, and mid/late (`t > 60s`) keyframes carry items when `0x043D` occurred.
+   - `0x03F2` combat-child/pet skins: zero `skin_hash == 0` (`EMPTY_SKIN`) on `CombatChildTemplate`s.
+   - Crash-buff safety: zero child-only buffs (e.g. `def=712`) on heroes, and Churnwalker
+     chains (`def=775/777`) always reference a valid non-zero hero `source`.
 """
 
 from __future__ import annotations
@@ -111,6 +116,19 @@ BASIC_ATTACK_IMPACT_WORD = 0x0005
 CRYSTAL_IMPACT_WORD = 0x000A
 VISIBILITY_BUFF_DEFS = {61, 62, 65, 66, 67, 68, 69, 70}
 TURRET_TEMPLATES = {299, 300, 301, 339, 340, 341, 369, 370, 371, 372}
+# Exhaustive 32 `CombatChildTemplate` IDs (including Petal 247/248, Fortress 284, Ishtar 923)
+# that must never spawn with `skin_hash == 0` (Android `0xc567f0` EMPTY_SKIN crash).
+COMBAT_CHILD_AND_PET_TEMPLATES = {
+    247, 248, 262, 263, 264, 270, 272, 277, 278, 283, 284,
+    374, 377, 378, 379, 380, 381, 383, 386, 387, 394, 398,
+    405, 410, 431, 433, 437, 448, 918, 920, 921, 923,
+}
+# Child-entity-only controller buffs (e.g. `712` Buff_Lyra_SpiritFlame dereferencing target->owner
+# at `0xd30668`) that must never be applied to hero actors.
+CHILD_ONLY_CRASH_BUFF_DEFS = {
+    587, 588, 594, 595, 653, 655, 670, 671, 672, 673, 712, 753, 767, 867, 949,
+}
+CHURNWALKER_CHAIN_BUFF_DEFS = {775, 777}
 SPAWN_SPEED_BUFF_DEFS = {253, 254, 256}
 BOOT_SPRINT_BUFF_DEFS = {278, 279, 280, 281, 282}
 # Client-local ActionSpeedBoost buffs that do not mutate StatBlock[18] (generic speed 55,
@@ -129,8 +147,6 @@ HERO_TEMPLATE_NAMES = {
     244: "Joule",
     245: "Koshka",
     246: "Petal",
-    247: "Adagio",
-    248: "Skaarf",
     249: "Glaive",
     250: "SAW",
     251: "Krul",
@@ -485,6 +501,17 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     turret_hero_hits_pair: Dict[Tuple[int, int], List[Tuple[float, float]]] = defaultdict(list)
     turret_hero_prior_shots: Dict[Tuple[int, int], List[float]] = defaultdict(list)
 
+    # Sprint 6 embedded items, child/pet skin_hash, and crash-buff invariants
+    item_grants_total = 0
+    hero_spawn_gt60_total = 0
+    hero_spawn_gt60_with_items = 0
+    hero_spawn_bad_items: List[dict] = []
+    child_pet_spawn_total = 0
+    child_pet_zero_skin: List[dict] = []
+    child_only_buff_on_hero: List[dict] = []
+    churn_chain_total = 0
+    churn_chain_invalid_src: List[dict] = []
+
     for ci, t, op, body in records:
         if op == OP_HERO_SPAWN and len(body) >= 746:
             a = struct.unpack_from(">I", body, 8)[0]
@@ -499,13 +526,55 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 max_stat18_actor = a
             update_known_pos(a, t, x, z, "03F3")
             auth_pts[a].append((t, x, z, "03F3", cur_eff))
+            # Validate 0x03F3 embedded item table (+350 item_count, +354 ids, +394 handles, +434 stacks)
+            icnt = struct.unpack_from(">I", body, 350)[0]
+            if t > 60.0:
+                hero_spawn_gt60_total += 1
+                if icnt > 0:
+                    hero_spawn_gt60_with_items += 1
+            if icnt > 10:
+                hero_spawn_bad_items.append({
+                    "t": round(t, 2),
+                    "actor": a,
+                    "reason": f"item_count={icnt}>10",
+                })
+            elif icnt > 0:
+                iids = struct.unpack_from(">10I", body, 354)[:icnt]
+                ihs = struct.unpack_from(">10I", body, 394)[:icnt]
+                ists = struct.unpack_from(">10I", body, 434)[:icnt]
+                if len(set(ihs)) != icnt:
+                    hero_spawn_bad_items.append({
+                        "t": round(t, 2),
+                        "actor": a,
+                        "reason": f"duplicate_handles={list(ihs)}",
+                    })
+                for k_slot in range(icnt):
+                    if iids[k_slot] == 0 or ihs[k_slot] == 0 or ists[k_slot] < 1:
+                        hero_spawn_bad_items.append({
+                            "t": round(t, 2),
+                            "actor": a,
+                            "reason": f"slot={k_slot} id={iids[k_slot]} h={ihs[k_slot]} stacks={ists[k_slot]}",
+                        })
         elif op == OP_ENTITY_SPAWN and len(body) >= 117:
+            tpl_e = struct.unpack_from(">I", body, 0)[0] & 0xFFFF
+            skin_e = struct.unpack_from(">I", body, 4)[0]
             a = struct.unpack_from(">I", body, 8)[0]
             dyn_slot_to_actor[body[116]] = a
             owner = struct.unpack_from(">I", body, 112)[0]
+            if tpl_e in COMBAT_CHILD_AND_PET_TEMPLATES:
+                child_pet_spawn_total += 1
+                if skin_e == 0:
+                    child_pet_zero_skin.append({
+                        "t": round(t, 2),
+                        "actor": a,
+                        "template": tpl_e,
+                        "owner": owner,
+                    })
             if owner in hero_set:
                 mark_src_visual(owner, t)
                 hero_child_or_zone_t[owner].append(t)
+        elif op == OP_ITEM_GRANT and len(body) >= 12:
+            item_grants_total += 1
         elif op == OP_MOD_ATTR and len(body) >= 15:
             a = struct.unpack_from(">I", body, 0)[0]
             if body[12] == 18:
@@ -646,6 +715,23 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 if not math.isfinite(debuff_dur) or debuff_dur <= 0.0:
                     debuff_dur = 3.0
                 summon_debuff_windows[(src, tgt)].append((t - 0.10, t + min(debuff_dur, 10.0)))
+            if df in CHILD_ONLY_CRASH_BUFF_DEFS and tgt in hero_set:
+                child_only_buff_on_hero.append({
+                    "t": round(t, 2),
+                    "target": tgt,
+                    "hero": hero_meta[tgt]["name"],
+                    "source": src,
+                    "def": df,
+                })
+            if df in CHURNWALKER_CHAIN_BUFF_DEFS:
+                churn_chain_total += 1
+                if src == 0 or src not in hero_set:
+                    churn_chain_invalid_src.append({
+                        "t": round(t, 2),
+                        "target": tgt,
+                        "source": src,
+                        "def": df,
+                    })
             if tgt in hero_set and df in SPAWN_SPEED_BUFF_DEFS:
                 spawn_boost_times[tgt].append(t)
             if tgt in hero_set and df in BOOT_SPRINT_BUFF_DEFS:
@@ -1440,6 +1526,37 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             ),
             "threshold": "all fresh >=3-hit turret bursts on a hero (<=5.0s gap) ramp max >= 1.4x first (official 1.00/1.625/2.25x)",
         },
+        "hero_spawn_embedded_items_valid": {
+            "pass": (
+                len(hero_spawn_bad_items) == 0
+                and (
+                    item_grants_total == 0
+                    or hero_spawn_gt60_total == 0
+                    or hero_spawn_gt60_with_items > 0
+                )
+            ),
+            "value": (
+                f"{len(hero_spawn_bad_items)} bad slots, "
+                f"t>60s 0x03F3 w/items={hero_spawn_gt60_with_items}/{hero_spawn_gt60_total} "
+                f"(0x043D={item_grants_total})"
+            ),
+            "threshold": "0 malformed 0x03F3 item slots (count<=10, non-zero id/handle/stacks, unique handles) and t>60s keyframes carry items when 0x043D occurred",
+        },
+        "combat_child_and_pet_skin_nonzero": {
+            "pass": len(child_pet_zero_skin) == 0,
+            "value": f"{len(child_pet_zero_skin)}/{child_pet_spawn_total} combat-child/pet 0x03F2 with skin_hash==0",
+            "threshold": "0 CombatChildTemplate / pet 0x03F2 spawns with EMPTY_SKIN (skin_hash==0)",
+        },
+        "no_child_only_buff_on_hero": {
+            "pass": len(child_only_buff_on_hero) == 0,
+            "value": f"{len(child_only_buff_on_hero)} child-only crash buffs on heroes",
+            "threshold": "0 child-only controller buffs (e.g. def=712) applied to hero actors",
+        },
+        "churnwalker_chain_source_valid": {
+            "pass": len(churn_chain_invalid_src) == 0,
+            "value": f"{len(churn_chain_invalid_src)}/{churn_chain_total} invalid Churnwalker chain (775/777) sources",
+            "threshold": "all 0x043E/0x043F def=775/777 buffs reference a valid non-zero hero source",
+        },
     }
 
     overall_pass = all(c["pass"] for c in checks.values())
@@ -1549,6 +1666,15 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 "hero_res0_micro_per_min": round(hero_res0_micro_per_min, 2),
                 "turret_fresh_bursts": turret_fresh_bursts[:8],
                 "turret_unramped_bursts": turret_unramped_bursts[:8],
+                "item_grants_total": item_grants_total,
+                "hero_spawn_gt60_total": hero_spawn_gt60_total,
+                "hero_spawn_gt60_with_items": hero_spawn_gt60_with_items,
+                "hero_spawn_bad_items": hero_spawn_bad_items[:6],
+                "child_pet_spawn_total": child_pet_spawn_total,
+                "child_pet_zero_skin": child_pet_zero_skin[:6],
+                "child_only_buff_on_hero": child_only_buff_on_hero[:6],
+                "churn_chain_total": churn_chain_total,
+                "churn_chain_invalid_src": churn_chain_invalid_src[:6],
                 "hero_spawn_total": hero_spawn_count,
                 "hero_spawn_with_items": hero_spawn_with_items,
             },
@@ -1638,6 +1764,22 @@ def print_report(result: dict) -> None:
                 f"    t={tb['t0']}s turret={tb['turret']}(tpl={tb['turret_tpl']})->hero={tb['hero']}({tb['hero_name']}) "
                 f"hits={tb['hits']} first={tb['first_dmg']} max={tb['max_dmg']} ({tb['ratio']}x)"
             )
+    if cb["hero_spawn_bad_items"]:
+        print("  Malformed 0x03F3 embedded item slots:")
+        for bi in cb["hero_spawn_bad_items"][:6]:
+            print(f"    t={bi['t']}s actor={bi['actor']} {bi['reason']}")
+    if cb["child_pet_zero_skin"]:
+        print("  Combat-child/pet 0x03F2 with EMPTY_SKIN (skin_hash==0):")
+        for zs in cb["child_pet_zero_skin"][:6]:
+            print(f"    t={zs['t']}s actor={zs['actor']} tpl={zs['template']} owner={zs['owner']}")
+    if cb["child_only_buff_on_hero"]:
+        print("  Child-only crash buffs applied to heroes:")
+        for bo in cb["child_only_buff_on_hero"][:6]:
+            print(f"    t={bo['t']}s tgt={bo['target']}({bo['hero']}) src={bo['source']} def={bo['def']}")
+    if cb["churn_chain_invalid_src"]:
+        print("  Invalid Churnwalker chain (775/777) sources:")
+        for cs in cb["churn_chain_invalid_src"][:6]:
+            print(f"    t={cs['t']}s tgt={cs['target']} src={cs['source']} def={cs['def']}")
     vfx = result["metrics"]["vfx"]
     if vfx["pfx_0419_top_hashes"]:
         top_pfx = ", ".join(f"{h['hash']}:{h['count']}" for h in vfx["pfx_0419_top_hashes"][:6])
