@@ -2215,10 +2215,18 @@ pub(crate) fn collect_tick_frames(
                     if let Some(secs) = remaining_seconds
                         && !is_vision_reveal_buff(active.definition)
                     {
-                        let elapsed = (world.tick.saturating_sub(active.last_sent_tick)) as f32
-                            / TICK_HZ as f32;
+                        let elapsed_ticks = world.tick.saturating_sub(active.last_sent_tick);
+                        let elapsed = elapsed_ticks as f32 / TICK_HZ as f32;
                         let expected_remaining = (active.last_sent_remaining - elapsed).max(0.0);
-                        if (secs - expected_remaining).abs() >= 0.5
+                        let delta = secs - expected_remaining;
+                        // Match official VG (`~1.5–4.5/min`): suppress per-hit combat refreshes
+                        // while plenty of client timer remains; emit `0x0441` only when nearing
+                        // expiry (after a >= 2s per-instance cooldown) or on a large >= 2.0s jump.
+                        let near_expiry_refresh = expected_remaining <= 0.6
+                            && delta >= 1.25
+                            && elapsed_ticks >= 2 * TICK_HZ;
+                        let large_duration_jump = delta.abs() >= 2.0;
+                        if (near_expiry_refresh || large_duration_jump)
                             && let Some(m) = packets::update_buff_duration(
                                 active.target_wire,
                                 active.wire_instance,

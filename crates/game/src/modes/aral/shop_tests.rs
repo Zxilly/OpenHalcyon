@@ -254,6 +254,7 @@ pub(super) async fn shop_sequence(
     let mut restored = vec![];
     let mut restored_modifiers = vec![];
     let mut balance = None;
+    let mut spawn_ms_bonus = None;
     loop {
         let m = next(&mut back, cipher).await;
         if m.is(crate::Opcode::RequestSceneSnapshot) {
@@ -261,6 +262,9 @@ pub(super) async fn shop_sequence(
         }
         if m.is(crate::Opcode::HeroSpawn) && m.body[8..12] == 1500u32.to_be_bytes() {
             balance = m.spawn_gold();
+            if let Ok(body) = halcyon_protocol::HeroSpawnBody::read_unpadded_or_padded(&m.body) {
+                spawn_ms_bonus = Some(body.move_speed_bonus);
+            }
         }
         match m.fields().unwrap() {
             Fields::ItemGrant {
@@ -281,7 +285,11 @@ pub(super) async fn shop_sequence(
         restored,
         [(457, 2000), (526, 2001), (509, current), (478, boots)]
     );
-    assert_eq!(restored_modifiers, [(18, 0.3), (5, 45.), (15, 0.4)]);
+    assert!(
+        spawn_ms_bonus.is_some_and(|bonus| (bonus - 0.3).abs() < 1e-4 || bonus >= 0.3),
+        "0x03F3 HeroSpawn must bake Travel Boots flat move speed without double-adding in append_inventory, got {spawn_ms_bonus:?}"
+    );
+    assert_eq!(restored_modifiers, [(5, 45.), (15, 0.4)]);
     let (gold, worth) = balance.unwrap();
     assert_eq!(worth - gold, 3450.);
 

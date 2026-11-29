@@ -212,7 +212,11 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Batc
                 );
             }
             if initial {
+                let before = out.len();
                 native_cooldown::opening(&mut out, &e, halcyon_protocol::ce::NativeMode::SoloBots);
+                if out.len() == before {
+                    native_cooldown::opening(&mut out, &e, halcyon_protocol::ce::NativeMode::Aral);
+                }
             }
             messages::append_hero_snapshot(&mut out, &room.world, e);
             if visible {

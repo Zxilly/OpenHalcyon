@@ -301,6 +301,19 @@ impl Room {
             out.push(crate::room::populate_hero_spawn(self, e, decl));
             messages::append_hero_snapshot(&mut out, &self.world, e);
             if e.kind == halcyon_sim::Kind::Hero {
+                let before = out.len();
+                crate::abilities::cooldowns::opening(
+                    &mut out,
+                    &e,
+                    halcyon_protocol::ce::NativeMode::SoloBots,
+                );
+                if out.len() == before {
+                    crate::abilities::cooldowns::opening(
+                        &mut out,
+                        &e,
+                        halcyon_protocol::ce::NativeMode::Aral,
+                    );
+                }
                 scene::spawn_stage::opening(&self.world, e.id, &mut out);
                 crate::abilities::hero_wire::rona_whirlwind_opening_from_state(
                     &self.world,

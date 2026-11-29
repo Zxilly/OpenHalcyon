@@ -732,6 +732,7 @@ async fn projectiles_delayed_blasts_and_ardan_gauntlet_ring_complete_full_lifecy
                 target: gid,
                 amount: 200.0,
                 hp: 3000.0,
+                kind: halcyon_sim::HealKind::Ability,
             }),
         ];
         crate::abilities::publish(&mut room, &events);
@@ -1078,6 +1079,7 @@ async fn pfx_hashes_are_whitelisted_and_heal_never_spams_burst_heal() {
                 target: ally,
                 amount: 420.0,
                 hp: 1500.0,
+                kind: halcyon_sim::HealKind::Ability,
             })],
         );
     }
@@ -1684,7 +1686,7 @@ async fn collect_tick_frames_projects_authoritative_lifecycle_without_speculatio
         Event::Combat(CombatEvent::BuffUpdated {
             target: kestrel,
             instance: 901,
-            remaining_seconds: Some(6.0),
+            remaining_seconds: Some(7.0),
             stacks: Some(3),
         }),
         Event::Combat(CombatEvent::BuffRemoved {
@@ -1838,8 +1840,10 @@ async fn sprint2_buff_anti_flood_zero_timeout_overrides_and_tracked_speed_zero()
         )
     }));
 
-    // 2. Per-tick Revealed (def=61) refresh + minor Baron B drift + unchanged stacks must emit ZERO 0x0441/0x0443.
-    room.world.tick += 1;
+    // 2. Per-tick Revealed (def=61) refresh + frequent combat refresh (+0.6s while > 0.6s left)
+    //    + unchanged stacks must emit ZERO 0x0441/0x0443; near-expiry refresh (<= 0.6s left,
+    //    >= 2s elapsed) still emits 0x0441 so the client timer never drops prematurely.
+    room.world.tick += 12; // 0.6s elapsed -> expected_remaining = 2.2s on Baron B (2.8s)
     let t2_events = vec![
         Event::Combat(CombatEvent::BuffUpdated {
             target: baron,
@@ -1850,7 +1854,7 @@ async fn sprint2_buff_anti_flood_zero_timeout_overrides_and_tracked_speed_zero()
         Event::Combat(CombatEvent::BuffUpdated {
             target: baron,
             instance: 1002,
-            remaining_seconds: Some(2.75),
+            remaining_seconds: Some(2.8),
             stacks: Some(1),
         }),
     ];
@@ -1868,6 +1872,27 @@ async fn sprint2_buff_anti_flood_zero_timeout_overrides_and_tracked_speed_zero()
         .collect();
     assert!(!s45_2.iter().any(|m| m.is(Opcode::ModifyBuffDuration)));
     assert!(!s45_2.iter().any(|m| m.is(Opcode::ModifyBuffStack)));
+
+    // After 2.3s total elapsed (expected_remaining = 0.5s <= 0.6s), refreshing to 2.8s emits 0x0441.
+    room.world.tick += 34; // total 46 ticks = 2.3s
+    let f2b = collect_tick_frames(
+        &room.world,
+        &mut state,
+        &room.seats,
+        &room.scene_views,
+        &[Event::Combat(CombatEvent::BuffUpdated {
+            target: baron,
+            instance: 1002,
+            remaining_seconds: Some(2.8),
+            stacks: None,
+        })],
+    );
+    assert!(
+        f2b.impact_and_cleanup
+            .iter()
+            .flat_map(|(_, msgs)| msgs.iter())
+            .any(|m| m.is(Opcode::ModifyBuffDuration))
+    );
 
     // 3. Natural timeout on Baron B suppresses 0x0446 but still emits 0x041B [0, 8, 9, 10];
     //    early cancel on Revealed emits 0x0445; Ringo DoubleDown consume emits 0x0445 + 0x041B [3, 8, 9, 10].

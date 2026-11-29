@@ -20,16 +20,33 @@ pub(crate) struct Announcements {
 impl Announcements {
     fn events(&mut self, world: &World, events: &[Event]) -> Vec<Message> {
         let mut out = Vec::new();
+        let hero_count = world
+            .entities
+            .iter()
+            .filter(|e| e.kind == Kind::Hero)
+            .count()
+            .clamp(1, 10) as u32;
         for event in events {
             match *event {
                 Event::Lifecycle(LifecycleEvent::Spawn { id }) if !self.wave_started => {
                     if world.entities.iter().any(|e| {
                         e.id == id
                             && e.kind == Kind::Minion
-                            && e.type_id == EntityTemplate::TankMinion.as_raw()
+                            && matches!(
+                                EntityTemplate::from_raw(e.type_id),
+                                Some(
+                                    EntityTemplate::TankMinion
+                                        | EntityTemplate::LeadMinion
+                                        | EntityTemplate::RangedMinion
+                                        | EntityTemplate::MinionMelee5v5
+                                        | EntityTemplate::MinionRange5v5
+                                        | EntityTemplate::MinionSiege5v5
+                                        | EntityTemplate::MinionCaptain5v5
+                                )
+                            )
                     }) {
                         self.wave_started = true;
-                        append(&mut out, FIRST_WAVE, None);
+                        append(&mut out, FIRST_WAVE, None, hero_count);
                     }
                 }
                 Event::Lifecycle(LifecycleEvent::Death {
@@ -48,7 +65,12 @@ impl Announcements {
                             .gameplay_index(killer)
                             .is_some_and(|i| world.entities[i].kind == Kind::Hero)
                     {
-                        append(&mut out, FIRST_BLOOD, Some(u32::from(wire_id(killer))));
+                        append(
+                            &mut out,
+                            FIRST_BLOOD,
+                            Some(u32::from(wire_id(killer))),
+                            hero_count,
+                        );
                     }
                 }
                 _ => {}
@@ -58,9 +80,9 @@ impl Announcements {
     }
 }
 
-fn append(out: &mut Vec<Message>, key: u32, killer: Option<u32>) {
+fn append(out: &mut Vec<Message>, key: u32, killer: Option<u32>, hero_count: u32) {
     let wire_key = halcyon_protocol::AnnouncementKey::from_wire(key);
-    for recipient in (1500..=1505).rev().chain([NONE]) {
+    for recipient in (1500..(1500 + hero_count)).rev().chain([NONE]) {
         out.push(
             halcyon_protocol::AnnouncementBody {
                 recipient,

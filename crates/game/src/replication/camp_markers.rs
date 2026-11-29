@@ -106,6 +106,10 @@ fn is_visible(world: &World, camp: MinimapCamp, viewer: u8) -> bool {
 
 impl CampMarkers {
     pub(crate) fn append_opening(&self, out: &mut Batch, world: &World, viewer: u8) {
+        // Official Standard Blitz never emits opening `0x042C CampVisibility` / `0x0478` frames (`#114`).
+        if world.uses_standard_blitz_basic_attack_phases() {
+            return;
+        }
         for camp in world.minimap_camps() {
             out.push(camp_marker_spawn(
                 camp.actor,
@@ -129,6 +133,9 @@ impl CampMarkers {
     }
 
     pub(crate) fn update(&mut self, world: &World) -> (Batch, [Batch; 2]) {
+        if world.uses_standard_blitz_basic_attack_phases() {
+            return (Vec::new(), [Vec::new(), Vec::new()]);
+        }
         let mut out = std::array::from_fn::<_, 3, _>(|_| Vec::new());
         for camp in world.minimap_camps() {
             let states = self.0.entry(camp.actor).or_default();

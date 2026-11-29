@@ -526,16 +526,11 @@ pub(crate) fn append_inventory(out: &mut Vec<Message>, world: &World, entity: Ac
         if entity.aral_inventory.is_none() {
             out.push(item_grant(actor, held.kind.template(), held.instance));
         }
-        // HP, max energy, armor, shield and weapon power already include
-        // equipment in the full declaration. Restore the remaining modifiers.
-        // Modern hero declarations (`aral_inventory.is_none()`) also bake the full
-        // authoritative `StatBlock[18]` move-speed layers directly into `0x03F3`,
-        // so skip additive `MoveSpeedFlat` there to avoid double-adding boots.
+        // HP, max energy, armor, shield, weapon power, and authoritative `StatBlock[18]`
+        // move-speed layers are already baked into `0x03F3` across all modes, so skip
+        // additive `MoveSpeedFlat` here to avoid double-adding boots on spawn/keyframe.
         for (stat, bonus) in world.item_modifiers(held.kind) {
-            if stat.restore_after_spawn()
-                && (entity.aral_inventory.is_some()
-                    || stat != halcyon_sim::NativeItemStat::MoveSpeedFlat)
-            {
+            if stat.restore_after_spawn() && stat != halcyon_sim::NativeItemStat::MoveSpeedFlat {
                 out.push(modifier(actor, stat, bonus));
             }
         }
@@ -603,6 +598,25 @@ pub(crate) fn modifier(actor: u32, stat: halcyon_sim::NativeItemStat, value: f32
 /// Smaller per-tick passive/fountain micro-regen ticks sync via `0x041D ActorResource::Hp`
 /// instead of flooding `0x041E` (matches official CE captures `#114` / `#120`).
 pub(crate) const MIN_HEAL_IMPACT_AMOUNT: f32 = 1.0;
+
+/// Minimum self-heal amount (`>= 10.0 HP`) that emits a visible `0x041E HealthImpact` frame.
+/// Small per-hit lifesteal or passive-perk self-heals (`1..10 HP`, e.g. Ardan's Julia's Gift
+/// or Eve of Harvest / Serpent Mask procs on minions) sync smoothly via `0x041D ActorResource::Hp`
+/// so `0x041E` matches official CE captures (`0.0/min` self `<10 HP` in Blitz, `#152`).
+pub(crate) const MIN_SELF_HEAL_IMPACT_AMOUNT: f32 = 10.0;
+
+/// Returns `true` when a `CombatEvent::Heal` should sync smoothly through `0x041D ActorResource::Hp`
+/// instead of emitting a floating green `0x041E HealthImpact` number.
+pub(crate) fn heal_routes_to_hp_resource_only(
+    source: u32,
+    target: u32,
+    kind: halcyon_sim::HealKind,
+    amount: f32,
+) -> bool {
+    kind.is_continuous_regen()
+        || amount < MIN_HEAL_IMPACT_AMOUNT
+        || (source == target && amount < MIN_SELF_HEAL_IMPACT_AMOUNT)
+}
 
 /// Both references must be known to the recipient. For a lethal tick the victim
 /// may already have left the post-step visibility set.
@@ -730,8 +744,14 @@ fn combat_event(
                 u8::from(presentation.is_some_and(|damage| damage.critical)),
             )
         }
-        Event::Combat(CombatEvent::Heal { amount, .. }) => {
-            if amount < MIN_HEAL_IMPACT_AMOUNT {
+        Event::Combat(CombatEvent::Heal {
+            source,
+            target: heal_target,
+            amount,
+            kind,
+            ..
+        }) => {
+            if heal_routes_to_hp_resource_only(source, heal_target, kind, amount) {
                 return None;
             }
             Message::health_impact(
@@ -818,9 +838,15 @@ pub(crate) fn append_combat(
     event: &halcyon_sim::Event,
     visible: impl Fn(u32) -> bool,
 ) {
-    if let halcyon_sim::Event::Combat(CombatEvent::Heal { target, amount, .. }) = *event
+    if let halcyon_sim::Event::Combat(CombatEvent::Heal {
+        source,
+        target,
+        amount,
+        kind,
+        ..
+    }) = *event
         && amount > 0.0
-        && amount < MIN_HEAL_IMPACT_AMOUNT
+        && heal_routes_to_hp_resource_only(source, target, kind, amount)
     {
         if visible(target) {
             out.push(
@@ -1249,6 +1275,7 @@ mod combat_tests {
             target: 4,
             amount: 3.5,
             hp: 8.,
+            kind: halcyon_sim::HealKind::Ability,
         });
         let death = Event::Lifecycle(LifecycleEvent::Death { id: 4, killer: 2 });
         for (e, expected) in [(&damage, -7.25), (&heal, 3.5)] {
@@ -1302,6 +1329,7 @@ mod combat_tests {
             target: 1,
             amount: 0.09,
             hp: 500.09,
+            kind: halcyon_sim::HealKind::Ability,
         });
         assert!(combat_event(&world, &micro_heal, |_| true).is_none());
         let mut out = Vec::new();
@@ -1312,6 +1340,53 @@ mod combat_tests {
         assert_eq!(rc.index, ActorResource::Hp.raw());
         assert_eq!(rc.set_mode, 0);
         assert!((rc.value - 0.09).abs() < 1e-5);
+    }
+
+    #[test]
+    fn continuous_regen_heal_over_1hp_uses_041d_never_041e() {
+        let world = World::new(7, 6);
+        for kind in [
+            halcyon_sim::HealKind::PassiveRegen,
+            halcyon_sim::HealKind::Fountain,
+            halcyon_sim::HealKind::ItemOverTime,
+        ] {
+            let regen = Event::Combat(CombatEvent::Heal {
+                source: 1,
+                target: 1,
+                amount: 4.5,
+                hp: 504.5,
+                kind,
+            });
+            assert!(
+                combat_event(&world, &regen, |_| true).is_none(),
+                "{kind:?} must never emit 0x041E HealthImpact"
+            );
+            let mut out = Vec::new();
+            append_combat(&mut out, &world, &regen, |_| true);
+            assert_eq!(out.len(), 1);
+            let rc = ResourceChange::read(&out[0]).expect("continuous regen emits 0x041D Hp");
+            assert_eq!(rc.actor, 1500);
+            assert_eq!(rc.index, ActorResource::Hp.raw());
+            assert!((rc.value - 4.5).abs() < 1e-5);
+        }
+        // Genuine combat healing (`Ability` / `Lifesteal` / `Item`) still emits 0x041E when >= 1.0.
+        for kind in [
+            halcyon_sim::HealKind::Ability,
+            halcyon_sim::HealKind::Lifesteal,
+            halcyon_sim::HealKind::Item,
+        ] {
+            let burst = Event::Combat(CombatEvent::Heal {
+                source: 1,
+                target: 1,
+                amount: 45.0,
+                hp: 545.0,
+                kind,
+            });
+            assert!(
+                combat_event(&world, &burst, |_| true).is_some(),
+                "{kind:?} >= 1.0 HP should emit 0x041E HealthImpact"
+            );
+        }
     }
 
     #[test]

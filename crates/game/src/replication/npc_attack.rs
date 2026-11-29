@@ -107,6 +107,31 @@ pub(crate) fn release(
     ))
 }
 
+/// Encodes `0x043C CancelAbility` for an interrupted melee basic-attack windup using the exact
+/// 0-based `AbilitySet` selector previously sent in `0x0415` (`#153`).
+pub(crate) fn cancel_swing(world: &World, source: u32, alt_swing: bool) -> Option<Message> {
+    let idx = world.entities.gameplay_index(source)?;
+    let actor = &world.entities[idx];
+    if actor.kind != Kind::Hero {
+        return None;
+    }
+    let template = EntityTemplate::from_raw(actor.type_id)?;
+    let selector = hero_basic_attack_profile(template)?.selector_for_swing(alt_swing);
+    let wire = wire_id(source);
+    if wire == u16::MAX {
+        return None;
+    }
+    Some(
+        halcyon_protocol::CancelAbilityBody {
+            actor: u32::from(wire),
+            reference: u32::from(selector),
+            is_item: 0,
+            cancel_shared: 0,
+        }
+        .encode(),
+    )
+}
+
 pub(crate) fn release_position(world: &World, event: &Event) -> Option<Message> {
     let source = match *event {
         Event::Combat(CombatEvent::Attack { source, .. })
@@ -538,6 +563,28 @@ mod tests {
             let body = halcyon_protocol::PlayTargetAbilityBody::read_exact(&msg.body).unwrap();
             assert_eq!(body.selector, 0);
             assert_eq!(actors(&msg), Some((1, tid_target)));
+        }
+    }
+
+    #[test]
+    fn cancel_swing_encodes_matching_basic_attack_selector() {
+        let mut world = World::new(7, 6);
+        world.entities[0].kind = Kind::Hero;
+        world.entities[0].type_id = EntityTemplate::Lance.as_raw();
+        let profile = hero_basic_attack_profile(EntityTemplate::Lance).unwrap();
+        for (alt_swing, expected_sel) in [
+            (false, profile.default_selector),
+            (true, profile.alt_selector),
+        ] {
+            let msg = cancel_swing(&world, 1, alt_swing).expect("0x043C");
+            assert_eq!(msg.known_opcode(), Some(crate::Opcode::CancelAbility));
+            let (body, tail) =
+                halcyon_protocol::CancelAbilityBody::read_with_padding(&msg.body).unwrap();
+            assert!(tail.iter().all(|&b| b == 0));
+            assert_eq!(body.actor, u32::from(wire_id(1)));
+            assert_eq!(body.reference, u32::from(expected_sel));
+            assert_eq!(body.is_item, 0);
+            assert_eq!(body.cancel_shared, 0);
         }
     }
 }

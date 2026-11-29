@@ -21,9 +21,7 @@ pub(crate) fn set_spawn(world: &World, body: &mut HeroSpawnBody, actor: ActorVie
     if actor.kind != Kind::Hero {
         return;
     }
-    if actor.aral_inventory.is_none()
-        && let Some(index) = world.entities.gameplay_index(actor.id)
-    {
+    if let Some(index) = world.entities.gameplay_index(actor.id) {
         let snap = world.actor_move_speed_snapshot(index);
         if snap.effective > 0.0 {
             let base = if body.move_speed > 0.0 {

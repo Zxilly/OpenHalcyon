@@ -3,7 +3,7 @@ use crate::Room;
 use crate::replication::{Batch, messages::wire_id, slots::point_move};
 use halcyon_protocol::{
     ActorRespawnBody, DeathBody, HeroSpawnBody, MoveToBody, Opcode, PlayTargetAbilityBody,
-    PositionBody, ServerMoveBody, StopActorBody, TeleportToBody, ce::KnownQueue,
+    PositionBody, ServerMoveBody, StopActorBody, TeleportToBody,
 };
 use halcyon_sim::{Kind, Position, TICK_HZ};
 use std::collections::{HashMap, HashSet};
@@ -23,7 +23,7 @@ pub(crate) struct ReplayLocomotion {
 
 impl ReplayLocomotion {
     pub(crate) fn append(&mut self, room: &Room, seat: usize, batch: &mut Batch, checkpoint: bool) {
-        if room.known_queue != Some(KnownQueue::BlitzBotsSolo)
+        if !room.solo_scene()
             || batch
                 .iter()
                 .any(|m| m.is(Opcode::EndMatch) || m.is(Opcode::PostMatchStats))

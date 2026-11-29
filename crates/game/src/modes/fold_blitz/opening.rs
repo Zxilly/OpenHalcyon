@@ -434,20 +434,20 @@ fn append_opening_with_slot(
         if e.kind == Kind::Hero {
             if let Some(slot) = hero_slot(&e) {
                 batch.push(hero_spawn(room, e, slot, solo));
-                if blitz {
-                    let before = batch.len();
+                let before = batch.len();
+                crate::abilities::cooldowns::opening(
+                    batch,
+                    &e,
+                    halcyon_protocol::ce::NativeMode::Aral,
+                );
+                if batch.len() == before {
                     crate::abilities::cooldowns::opening(
                         batch,
                         &e,
-                        halcyon_protocol::ce::NativeMode::Aral,
+                        halcyon_protocol::ce::NativeMode::SoloBots,
                     );
-                    if batch.len() == before {
-                        crate::abilities::cooldowns::opening(
-                            batch,
-                            &e,
-                            halcyon_protocol::ce::NativeMode::SoloBots,
-                        );
-                    }
+                }
+                if blitz {
                     scene::spawn_stage::opening_blitz_mode_buffs(&room.world, e.id, batch);
                 }
                 scene::spawn_stage::opening(&room.world, e.id, batch);

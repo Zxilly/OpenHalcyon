@@ -886,6 +886,23 @@ async fn play_six_seats(scenario: Scenario) {
             let id = room.world.entities[0].id;
             room.world.command(id, halcyon_sim::Command::Stop).unwrap();
             room.tick();
+            // Official ARAL rule: leaving spawn while alive locks the shop even after returning
+            // to the fountain until the hero dies and respawns.
+            assert!(
+                room.world
+                    .try_purchase(id, halcyon_sim::BasicItem::WeaponBlade)
+                    .is_err(),
+                "ARAL shop must remain locked while alive after leaving spawn"
+            );
+            let _ = room.world.apply_true_damage(id, f32::MAX);
+            if let Some(secs) = room.world.respawn_seconds(id) {
+                room.world.tick += (secs * halcyon_sim::TICK_HZ as f32).ceil() as u64;
+            }
+            room.tick();
+            assert!(
+                room.world.entities.hp(0) > 0.0,
+                "hero 0 must respawn cleanly at fountain to unlock ARAL shop"
+            );
         }
         {
             let mut state = room.lock().unwrap();

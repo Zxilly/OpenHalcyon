@@ -20,7 +20,7 @@ pub(crate) struct ReplayHealth {
 
 impl ReplayHealth {
     pub(crate) fn append(&mut self, room: &Room, seat: usize, batch: &mut Batch, checkpoint: bool) {
-        if !fold_blitz::is_blitz(room.known_queue) {
+        if !(fold_blitz::is_managed(room.known_queue) || room.world.is_5v5_enabled()) {
             return;
         }
         // Settlement contains an ordered group of score attributes followed by

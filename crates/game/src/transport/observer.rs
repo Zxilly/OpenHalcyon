@@ -697,6 +697,17 @@ impl Room {
                         &mut out,
                     );
                 }
+                Event::Combat(CombatEvent::AttackSwingCancelled { source, .. }) => {
+                    let alt_swing = !self
+                        .attack_swing_parity
+                        .get(&source)
+                        .copied()
+                        .unwrap_or(true);
+                    if let Some(cancel) = npc_attack::cancel_swing(&self.world, source, alt_swing) {
+                        out.push(cancel);
+                    }
+                }
+                Event::Combat(CombatEvent::AttackSwingStarted { .. }) => {}
                 Event::Lifecycle(LifecycleEvent::RecallStarted { id, duration_ticks }) => {
                     if let Some(idx) = self.world.entities.gameplay_index(id) {
                         let pos = self.world.entities.position(idx);

@@ -1539,7 +1539,75 @@ mod offline_ai_replay {
             "use an absolute, separate QA output directory"
         );
         std::fs::create_dir(&root).expect("choose a fresh QA output directory");
-        run_match(&root, "blitz_bots_solo", None, BotDifficulty::Medium, false).await;
+        run_match(
+            &root,
+            "blitz_bots_solo",
+            None,
+            BotDifficulty::Medium,
+            false,
+            3600 * TICK_HZ,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    #[ignore = "explicit offline QA artifact; set HALCYON_QA_AI_REPLAY_DIR to a separate output directory"]
+    async fn offline_ai_aral_generates_native_owner_replay() {
+        let root = PathBuf::from(
+            std::env::var_os("HALCYON_QA_AI_REPLAY_DIR")
+                .expect("set HALCYON_QA_AI_REPLAY_DIR for this explicit offline run"),
+        );
+        assert!(root.is_absolute());
+        std::fs::create_dir_all(&root).expect("create QA output directory");
+        run_match(
+            &root,
+            "battle_royale_bots_solo",
+            None,
+            BotDifficulty::Medium,
+            false,
+            3600 * TICK_HZ,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    #[ignore = "explicit offline QA artifact; set HALCYON_QA_AI_REPLAY_DIR to a separate output directory"]
+    async fn offline_ai_fold_3v3_generates_native_owner_replay() {
+        let root = PathBuf::from(
+            std::env::var_os("HALCYON_QA_AI_REPLAY_DIR")
+                .expect("set HALCYON_QA_AI_REPLAY_DIR for this explicit offline run"),
+        );
+        assert!(root.is_absolute());
+        std::fs::create_dir_all(&root).expect("create QA output directory");
+        run_match(
+            &root,
+            "standard_bots_solo",
+            None,
+            BotDifficulty::Medium,
+            false,
+            3600 * TICK_HZ,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    #[ignore = "explicit offline QA artifact; set HALCYON_QA_AI_REPLAY_DIR to a separate output directory"]
+    async fn offline_ai_5v5_generates_native_owner_replay() {
+        let root = PathBuf::from(
+            std::env::var_os("HALCYON_QA_AI_REPLAY_DIR")
+                .expect("set HALCYON_QA_AI_REPLAY_DIR for this explicit offline run"),
+        );
+        assert!(root.is_absolute());
+        std::fs::create_dir_all(&root).expect("create QA output directory");
+        run_match(
+            &root,
+            "5v5_bots_solo",
+            None,
+            BotDifficulty::Medium,
+            false,
+            600 * TICK_HZ,
+        )
+        .await;
     }
 
     #[tokio::test]
@@ -1552,7 +1620,7 @@ mod offline_ai_replay {
         std::fs::create_dir(&root).expect("choose a fresh QA output directory");
         for (heroes, difficulty) in audit::ROSTERS {
             for mode in ["standard_bots_solo", "blitz_bots_solo"] {
-                run_match(&root, mode, Some(heroes), difficulty, true).await;
+                run_match(&root, mode, Some(heroes), difficulty, true, 3600 * TICK_HZ).await;
             }
         }
     }
@@ -1566,6 +1634,7 @@ mod offline_ai_replay {
         heroes: Option<[&str; 6]>,
         difficulty: BotDifficulty,
         write_audit: bool,
+        max_ticks: u64,
     ) {
         let (rooms, id, shared, mut rx, mut opening) =
             confirm_solo_room(mode, heroes, Some(difficulty));
@@ -1591,7 +1660,7 @@ mod offline_ai_replay {
             if let Some(audit) = &mut audit {
                 audit.capture(&room, &[]);
             }
-            while room.world.winner.is_none() && room.world.tick < 3600 * TICK_HZ {
+            while room.world.winner.is_none() && room.world.tick < max_ticks {
                 let next = room.world.tick + 1;
                 let checkpoint = next
                     .is_multiple_of(CHUNK_TICKS)
@@ -1629,6 +1698,19 @@ mod offline_ai_replay {
                     batches.push((room.world.tick, messages, checkpoint));
                 }
             }
+            if room.world.winner.is_some()
+                && room.phase == crate::RoomPhase::Ending
+                && !*room.stop.borrow()
+            {
+                room.finish_world();
+                let mut final_messages = Vec::new();
+                while let Ok(delivery) = rx.try_recv() {
+                    final_messages.extend(delivery.into_records());
+                }
+                if !final_messages.is_empty() {
+                    batches.push((room.world.tick, final_messages, None));
+                }
+            }
             assert!(
                 movements > 0 && attacks > 0 && damage > 0,
                 "seat 0 sim movement={movements} attacks={attacks} casts={casts} damage={damage}"
@@ -1658,7 +1740,7 @@ mod offline_ai_replay {
             (
                 u32::from(wire_id(id)),
                 room.world.tick,
-                room.world.winner.expect("natural result"),
+                room.world.winner,
                 metadata,
                 batches,
                 keyframe::BlitzSettlement::capture(&room, 0),
@@ -1677,7 +1759,7 @@ mod offline_ai_replay {
                 && HeroSpawnBody::read_unpadded_or_padded(&record.message.body)
                     .is_ok_and(|body| body.actor == owner_wire)
         }));
-        if !write_audit {
+        if !write_audit && mode == "blitz_bots_solo" {
             assert_eq!(owner.hero, "Ringo");
             verify_ringo_hit(&records, owner_wire);
             let last_chunk = rooms
@@ -1685,20 +1767,24 @@ mod offline_ai_replay {
                 .unwrap();
             verify_blitz_terminal_chunk(&last_chunk);
         }
-        assert!(
-            records
-                .iter()
-                .any(|record| record.message.is(Opcode::PostMatchStats))
-        );
-        let game_over = records.last().expect("final VGR record");
-        assert_eq!(game_over.time, tick as f32 / TICK_HZ as f32);
-        assert!(game_over.message.is(Opcode::EndMatch));
-        assert_eq!(
-            game_over.message.body[..4],
-            (u32::from(winner) + 1).to_be_bytes()
-        );
+        if let Some(winner) = winner {
+            assert!(
+                records
+                    .iter()
+                    .any(|record| record.message.is(Opcode::PostMatchStats))
+            );
+            let game_over = records.last().expect("final VGR record");
+            assert_eq!(game_over.time, tick as f32 / TICK_HZ as f32);
+            assert!(game_over.message.is(Opcode::EndMatch));
+            assert_eq!(
+                game_over.message.body[..4],
+                (u32::from(winner) + 1).to_be_bytes()
+            );
+        } else {
+            assert_eq!(mode, "5v5_bots_solo", "non-5v5 mode must finish naturally");
+        }
         println!(
-            "AI owner replay {id}, {mode}, {:?}, tick {tick}, winner {winner}, {} chunks, {} records, path {}",
+            "AI owner replay {id}, {mode}, {:?}, tick {tick}, winner {winner:?}, {} chunks, {} records, path {}",
             difficulty,
             manifest.chunk_count,
             records.len(),

@@ -130,15 +130,26 @@ async fn blitz_alpha_owner_turn_attack_and_cast_match_world_and_wire_timing() {
     }));
     let mut world_releases = Vec::new();
     let mut wire_releases = Vec::new();
+    let mut swing_windups = Vec::new();
     let mut world_hits = Vec::new();
     let mut wire_hits = Vec::new();
-    for _ in 0..4 {
+    let mut steps = 0;
+    while world_hits.is_empty() && steps < 10 {
+        steps += 1;
         let events = room.tick_capturing_events();
         let tick = room.world.tick;
         world_releases.extend(events.iter().filter_map(|event| match event {
             Event::Combat(CombatEvent::Attack { source, target, .. }) if *source == owner => {
                 Some((tick, *target))
             }
+            _ => None,
+        }));
+        swing_windups.extend(events.iter().filter_map(|event| match event {
+            Event::Combat(CombatEvent::AttackSwingStarted {
+                source,
+                target,
+                windup_ticks,
+            }) if *source == owner => Some((tick, *target, *windup_ticks)),
             _ => None,
         }));
         world_hits.extend(events.iter().filter_map(|event| match event {
@@ -177,10 +188,16 @@ async fn blitz_alpha_owner_turn_attack_and_cast_match_world_and_wire_timing() {
     );
     assert!(!matches_attack(attack_input_tick + 4, owner));
     assert!(!matches_attack(attack_input_tick + 3, target));
+    assert_eq!(swing_windups.len(), 1);
+    let windup_ticks = swing_windups[0].2;
+    assert!(
+        windup_ticks >= 3,
+        "melee swing must defer impact past release tick, got windup_ticks={windup_ticks}"
+    );
     assert_eq!(world_hits.len(), 1);
     assert_eq!(
         (world_hits[0].0, world_hits[0].1),
-        (attack_input_tick + 4, target_wire)
+        (attack_input_tick + 4 + windup_ticks, target_wire)
     );
     assert_eq!(wire_hits, world_hits);
 
@@ -1187,5 +1204,107 @@ async fn layer1_aral_and_5v5_solo_damage_visual_closure_and_attack_reveal() {
     assert!(
         saw_reveal_043e,
         "stealth break + attack reveal must publish 0x043E Buff_Revealed (id=61, 0x4066) for Taka"
+    );
+}
+
+#[tokio::test]
+async fn melee_swing_mid_cancel_emits_matching_043c_and_zero_041e() {
+    let (_rooms, _id, shared, mut rx, _opening) = confirm_solo_room(
+        "blitz_bots_solo",
+        Some(["Lance", "Catherine", "Ringo", "Gwen", "Baron", "Kestrel"]),
+        None,
+    );
+    let mut room = shared.lock().unwrap();
+    room.world.tick = 20 * halcyon_sim::TICK_HZ;
+    for _ in 0..4 {
+        room.tick();
+        drain(&mut rx);
+    }
+    let owner = room.world.entities[0].id;
+    let owner_wire = u32::from(wire_id(owner));
+    let target_idx = (1..room.world.entities.len())
+        .find(|&idx| {
+            let e = room.world.entities.view(idx);
+            e.kind == Kind::Hero && e.team != room.world.entities[0].team && e.hp() > 0.0
+        })
+        .expect("living enemy hero");
+    let target = room.world.entities[target_idx].id;
+    let target_wire = u32::from(wire_id(target));
+    let duel_pos = Position { x: 0.0, y: 0.0 };
+    room.world.entities.set_position(0, duel_pos);
+    room.world
+        .entities
+        .set_position(target_idx, Position { x: 2.0, y: 0.0 });
+    room.world
+        .command(owner, halcyon_sim::Command::Stop)
+        .unwrap();
+    room.tick();
+    drain(&mut rx);
+
+    room.world
+        .command(owner, halcyon_sim::Command::Attack(target))
+        .unwrap();
+    let mut started_selector = None;
+    for _ in 0..6 {
+        let events = room.tick_capturing_events();
+        let msgs = drain(&mut rx);
+        if let Some(body) = msgs
+            .iter()
+            .filter(|m| m.is(Opcode::PlayTargetAbility))
+            .filter_map(|m| PlayTargetAbilityBody::read_exact_or_padded(&m.body).ok())
+            .find(|b| b.actor == owner_wire && b.target == target_wire)
+        {
+            assert!(
+                events.iter().any(|e| matches!(
+                    e,
+                    Event::Combat(CombatEvent::AttackSwingStarted { source, target: t, windup_ticks })
+                        if *source == owner && *t == target && *windup_ticks >= 3
+                )),
+                "Lance melee attack must start with a real swing windup"
+            );
+            started_selector = Some(body.selector);
+            break;
+        }
+    }
+    let started_selector = started_selector.expect("Lance 0x0415 basic attack start");
+
+    // Cancel mid-swing via Stop / Move command on the very next tick before windup lands.
+    room.world
+        .command(owner, halcyon_sim::Command::Stop)
+        .unwrap();
+    let mut cancel_match = None;
+    let mut saw_damage = false;
+    for _ in 0..8 {
+        let _ = room.tick_capturing_events();
+        let msgs = drain(&mut rx);
+        for msg in msgs {
+            if msg.is(Opcode::CancelAbility)
+                && let Ok((cancel, pad)) =
+                    halcyon_protocol::CancelAbilityBody::read_with_padding(&msg.body)
+                && cancel.actor == owner_wire
+            {
+                assert!(pad.iter().all(|&b| b == 0));
+                assert_eq!(cancel.is_item, 0);
+                assert_eq!(cancel.cancel_shared, 0);
+                cancel_match = Some(cancel.reference);
+            }
+            if msg.is(Opcode::HealthImpact)
+                && let Ok(impact) = halcyon_protocol::ImpactBody::read_body(&msg.body)
+                && impact.source == owner_wire
+                && impact.target == target_wire
+                && impact.operand < 0.0
+            {
+                saw_damage = true;
+            }
+        }
+    }
+    assert_eq!(
+        cancel_match,
+        Some(u32::from(started_selector)),
+        "0x043C CancelAbility must echo the exact 0-based basic-attack selector from 0x0415"
+    );
+    assert!(
+        !saw_damage,
+        "cancelled melee swing must never emit 0x041E weapon damage"
     );
 }

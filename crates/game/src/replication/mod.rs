@@ -1585,6 +1585,28 @@ impl Room {
                 has_attack_release = true;
                 continue;
             }
+            if let Event::Combat(CombatEvent::AttackSwingCancelled { source, .. }) = *ev {
+                if current.contains(&source) {
+                    let alt_swing = !self
+                        .attack_swing_parity
+                        .get(&source)
+                        .copied()
+                        .unwrap_or(true);
+                    if let Some(cancel) = npc_attack::cancel_swing(&self.world, source, alt_swing) {
+                        for &seat in &team_seats {
+                            if self.scene_views[seat].knows(source)
+                                || self.seats[seat].peers[1].is_some()
+                            {
+                                seat_frames[seat].phase3_cast_launch.push(cancel.clone());
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            if matches!(ev, Event::Combat(CombatEvent::AttackSwingStarted { .. })) {
+                continue;
+            }
             let double_down_aral = legacy_aral
                 && matches!(*ev, Event::Combat(CombatEvent::Attack { source, target, .. }) if frame.events.iter().any(|e| {
                     matches!(e, Event::HeroAbility(HeroAbilityEvent::DoubleDown { source: s, attack_target: Some(t), .. }) if *s == source && *t == target)
