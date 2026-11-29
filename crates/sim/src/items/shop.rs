@@ -1748,8 +1748,8 @@ impl Room<'_> {
         {
             return Err("cannot activate sprint");
         }
-        h.item_stats.sprint_speed = rule.speed;
-        h.item_stats.sprint_until = tick.saturating_add(rule.duration);
+        h.item_stats
+            .push_sprint(rule.speed, tick.saturating_add(rule.duration), tick);
         h.item_stats.sprint_ready = tick.saturating_add(rule.cooldown);
         let buff = crate::ActiveSimBuff {
             instance: crate::ecs::world::sim_buff_instance(actor, crate::SimBuffKind::BootsSprint),
@@ -1844,6 +1844,8 @@ pub struct ItemStats {
     pub(crate) boot_speed: f32,
     pub(crate) sprint_speed: f32,
     pub(crate) sprint_until: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) sprint_fallback: Option<(f32, u64)>,
     pub(crate) sprint_ready: u64,
     pub crit_chance: f32,
     pub crit_damage: f32,
@@ -1854,6 +1856,86 @@ pub struct ItemStats {
     pub attack_speed: f32,
     pub energy_regen: f32,
     pub cooldown: f32,
+}
+
+impl ItemStats {
+    /// Registers a timed sprint speed boost without letting a weaker/later boost
+    /// extend the expiry of a stronger earlier boost (`max(speed) x max(until)` bug).
+    pub(crate) fn push_sprint(&mut self, speed: f32, until: u64, tick: u64) {
+        if speed <= 0.0 || until <= tick {
+            return;
+        }
+        let mut candidates = [(0.0_f32, 0_u64); 3];
+        let mut len = 0usize;
+        if self.sprint_until > tick && self.sprint_speed > 0.0 {
+            candidates[len] = (self.sprint_speed, self.sprint_until);
+            len += 1;
+        }
+        if let Some((fb_spd, fb_until)) = self.sprint_fallback
+            && fb_until > tick
+            && fb_spd > 0.0
+        {
+            candidates[len] = (fb_spd, fb_until);
+            len += 1;
+        }
+        candidates[len] = (speed, until);
+        len += 1;
+
+        // Keep only the non-dominated Pareto frontier sorted by speed descending.
+        let mut frontier = [(0.0_f32, 0_u64); 3];
+        let mut flen = 0usize;
+        for i in 0..len {
+            let (s_i, u_i) = candidates[i];
+            let dominated = (0..len).any(|j| {
+                if i == j {
+                    return false;
+                }
+                let (s_j, u_j) = candidates[j];
+                if s_j == s_i && u_j == u_i {
+                    j < i
+                } else {
+                    s_j >= s_i && u_j >= u_i
+                }
+            });
+            if !dominated {
+                frontier[flen] = (s_i, u_i);
+                flen += 1;
+            }
+        }
+        frontier[..flen].sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+        if flen >= 1 {
+            self.sprint_speed = frontier[0].0;
+            self.sprint_until = frontier[0].1;
+        } else {
+            self.sprint_speed = 0.0;
+            self.sprint_until = 0;
+        }
+        self.sprint_fallback = (flen >= 2).then_some(frontier[1]);
+    }
+
+    #[inline]
+    pub(crate) fn active_sprint_speed(&self, tick: u64) -> f32 {
+        let mut best = if tick < self.sprint_until {
+            self.sprint_speed
+        } else {
+            0.0
+        };
+        if let Some((fb_spd, fb_until)) = self.sprint_fallback
+            && tick < fb_until
+        {
+            best = best.max(fb_spd);
+        }
+        best
+    }
+
+    #[inline]
+    pub(crate) fn active_sprint_remaining(&self, tick: u64) -> u64 {
+        let primary = self.sprint_until.saturating_sub(tick);
+        let fallback = self
+            .sprint_fallback
+            .map_or(0, |(_, u)| u.saturating_sub(tick));
+        primary.max(fallback)
+    }
 }
 /// One SplitMix64 draw per eligible released weapon attack. The top 24 bits
 /// map uniformly onto the f32 grid in [0, 1). This is the host's RNG policy.

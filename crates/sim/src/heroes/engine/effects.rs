@@ -1818,6 +1818,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                 stat,
                 amount,
                 duration,
+                decaying,
                 empowered_attacks,
                 empowered_bonus_damage,
                 empowered_stun_seconds,
@@ -1832,7 +1833,11 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                 let amt = self.eval_var(ability_id, rank, amount);
                 let dur = self.eval_var(ability_id, rank, duration).max(0.5);
                 if amt != 0.0 {
-                    self.add_buff(self.caster, stat, amt, dur);
+                    if decaying {
+                        self.add_decaying_buff(self.caster, stat, amt, dur);
+                    } else {
+                        self.add_buff(self.caster, stat, amt, dur);
+                    }
                 }
                 if empowered_attacks > 0 {
                     let bonus = self.eval_var(ability_id, rank, empowered_bonus_damage) * dmg_mult;

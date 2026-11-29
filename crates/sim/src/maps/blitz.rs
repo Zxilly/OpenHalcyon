@@ -1466,6 +1466,28 @@ impl Room<'_> {
         }
     }
 
+    /// Cancels opening Homeguard (`SpawnStageMatchStartSpeedBoost`, `def=254`) immediately
+    /// upon entering combat (dealing or taking combat damage), matching official Blitz captures.
+    pub(crate) fn interrupt_blitz_spawn_speed(&mut self, seat: usize, events: &mut Vec<Event>) {
+        let tick = self.tick;
+        let Some(state) = self.state.blitz.as_mut() else {
+            return;
+        };
+        let Some(until) = state.spawn_speed_until.get_mut(seat) else {
+            return;
+        };
+        if *until > tick {
+            *until = 0;
+            let actor = self.entities[seat].id;
+            self.emit_sim_buff_removed(
+                actor,
+                crate::SimBuffKind::SpawnStageMatchStartSpeedBoost,
+                false,
+                events,
+            );
+        }
+    }
+
     fn advance_blitz_travel(&mut self, events: &mut Vec<Event>) {
         let tick = self.tick;
         if tick % TICK_HZ != TICK_HZ / 2 {

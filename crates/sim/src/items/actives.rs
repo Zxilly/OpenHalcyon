@@ -1226,15 +1226,7 @@ fn recharge_flare_charges(rt: &mut ItemRuntimeState, max_charges: u8, recharge: 
 }
 
 fn apply_sprint_buff(target: &mut Entity, speed: f32, until: u64, tick: u64) {
-    if target.item_stats.sprint_until > tick {
-        if speed > target.item_stats.sprint_speed || until > target.item_stats.sprint_until {
-            target.item_stats.sprint_speed = target.item_stats.sprint_speed.max(speed);
-            target.item_stats.sprint_until = target.item_stats.sprint_until.max(until);
-        }
-    } else {
-        target.item_stats.sprint_speed = speed;
-        target.item_stats.sprint_until = until;
-    }
+    target.item_stats.push_sprint(speed, until, tick);
 }
 
 fn allied_hero_indices(

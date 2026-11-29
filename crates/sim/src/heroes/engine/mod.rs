@@ -319,6 +319,7 @@ pub(crate) enum PrimitiveEffect {
         stat: BuffStatKind,
         amount: ValueSpec,
         duration: ValueSpec,
+        decaying: bool,
         empowered_attacks: u8,
         empowered_bonus_damage: ValueSpec,
         empowered_stun_seconds: f32,
@@ -623,6 +624,7 @@ impl PrimitiveEffect {
             stat,
             amount,
             duration,
+            decaying: false,
             empowered_attacks: 0,
             empowered_bonus_damage: ValueSpec::zero(),
             empowered_stun_seconds: 0.0,
@@ -631,6 +633,13 @@ impl PrimitiveEffect {
             empowered_knockback: 0.0,
             resets_attack_cd: false,
         }
+    }
+
+    pub(crate) const fn with_decay(mut self) -> Self {
+        if let Self::SelfBuff { decaying, .. } = &mut self {
+            *decaying = true;
+        }
+        self
     }
 
     pub(crate) const fn ally_heal(
@@ -1963,6 +1972,24 @@ pub(crate) struct TimedBuff {
     pub stat: BuffStatKind,
     pub amount: f32,
     pub until: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub decay_start: u64,
+}
+
+impl TimedBuff {
+    #[inline]
+    pub(crate) fn effective_amount(&self, tick: u64) -> f32 {
+        if tick >= self.until {
+            return 0.0;
+        }
+        if self.decay_start > 0 && self.until > self.decay_start {
+            let span = (self.until - self.decay_start) as f32;
+            let rem = self.until.saturating_sub(tick) as f32;
+            self.amount * (rem / span).clamp(0.0, 1.0)
+        } else {
+            self.amount
+        }
+    }
 }
 
 /// Hero effect that currently grants stealth.
@@ -2021,6 +2048,8 @@ pub(crate) struct HeroKitState {
     pub form: u8,
     pub step_stage: [u8; 3],
     pub recast_until: [u64; 3],
+    #[serde(default, skip_serializing_if = "is_zero_u64_3")]
+    pub recast_ready_at: [u64; 3],
     pub recast_target: [u32; 3],
     pub charges: [u8; 3],
     pub charges_initialized: [bool; 3],
@@ -2044,6 +2073,10 @@ pub(crate) struct HeroKitState {
     pub action_speed_bonus: f32,
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub action_speed_until: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub action_speed_entries: Vec<(f32, u64)>,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub forced_move_lock_until: u64,
     pub fear_until: u64,
     pub fear_source: u32,
     pub sleep_until: u64,
@@ -2080,6 +2113,10 @@ fn is_zero_u64(v: &u64) -> bool {
     *v == 0
 }
 
+fn is_zero_u64_3(v: &[u64; 3]) -> bool {
+    *v == [0; 3]
+}
+
 impl HeroKitState {
     /// True when no runtime state or talent differs from `Default::default()`, allowing pruning to `None`.
     pub(crate) fn is_inert_default(&self) -> bool {
@@ -2089,6 +2126,7 @@ impl HeroKitState {
             && self.form == 0
             && self.step_stage == [0; 3]
             && self.recast_until == [0; 3]
+            && self.recast_ready_at == [0; 3]
             && self.recast_target == [0; 3]
             && self.charges == [0; 3]
             && self.charges_initialized == [false; 3]
@@ -2107,6 +2145,8 @@ impl HeroKitState {
             && self.stealth_speed == 0.0
             && self.action_speed_bonus == 0.0
             && self.action_speed_until == 0
+            && self.action_speed_entries.is_empty()
+            && self.forced_move_lock_until == 0
             && self.fear_until == 0
             && self.fear_source == 0
             && self.sleep_until == 0
@@ -2133,6 +2173,22 @@ impl HeroKitState {
             && self.counters == [0; 4]
             && self.timers == [0; 4]
             && self.values == [0.0; 4]
+    }
+
+    /// Evaluates the maximum active client-local `ActionSpeedBoost` without letting
+    /// shorter/weaker overlapping boosts extend the duration of stronger ones.
+    pub(crate) fn active_action_speed(&self, tick: u64) -> f32 {
+        let mut best = if tick < self.action_speed_until {
+            self.action_speed_bonus
+        } else {
+            0.0
+        };
+        for &(spd, until) in &self.action_speed_entries {
+            if tick < until {
+                best = best.max(spd);
+            }
+        }
+        best
     }
 }
 

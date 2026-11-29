@@ -932,7 +932,8 @@ pub(super) static INARA: HeroKitSpec = HeroKitSpec::new(
                 BuffStatKind::MoveSpeedFlat,
                 ValueSpec::var3("DECAYING_MSPD_STRENGTH", [2.5; 3]),
                 ValueSpec::var3("MSPD_DURATION", [7.0, 8.0, 9.0]),
-            ),
+            )
+            .with_decay(),
             PrimitiveEffect::open_recast(
                 HeroSlot::C,
                 ValueSpec::var3("DASH_AVAILABLE_DURATION", [10.0; 3]),

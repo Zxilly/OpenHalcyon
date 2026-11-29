@@ -408,17 +408,15 @@ impl Room<'_> {
         let hero = &self.entities[hero_idx];
         let hero_pos = self.entities.position(hero_idx);
         let mut preferred = turret_pos;
-        preferred.x += (if hero.team == 0 { -1.0 } else { 1.0 }) * (turret_range + 1.0);
+        preferred.x += (if hero.team == 0 { -1.0 } else { 1.0 }) * (turret_range + 1.5);
         if self.is_position_walkable(preferred)
             && (self.map_5v5.is_some() || self.layout.clear(hero_pos, preferred))
-            && hero_pos.dist(preferred) > 0.05
         {
             return preferred;
         }
-        let radial = turret_pos.advance(home, turret_range + 1.25);
+        let radial = turret_pos.advance(home, turret_range + 1.5);
         if self.is_position_walkable(radial)
             && (self.map_5v5.is_some() || self.layout.clear(hero_pos, radial))
-            && hero_pos.dist(radial) > 0.05
         {
             return radial;
         }

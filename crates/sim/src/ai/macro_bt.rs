@@ -75,6 +75,10 @@ pub struct MacroBlackboard {
     pub motion_hold_until: u64,
     #[serde(default)]
     pub last_motion_was_kite: bool,
+    #[serde(default)]
+    pub last_move_heading: Option<(f32, f32)>,
+    #[serde(default)]
+    pub heading_locked_until: u64,
 }
 
 impl MacroBlackboard {
@@ -90,6 +94,8 @@ impl MacroBlackboard {
             turret_exit_until: 0,
             motion_hold_until: 0,
             last_motion_was_kite: false,
+            last_move_heading: None,
+            heading_locked_until: 0,
         }
     }
 }
@@ -184,6 +190,8 @@ struct MacroContext {
     jungle_camp: Option<(u32, Position)>,
 }
 
+const MACRO_MODE_DWELL_TICKS: u64 = 15;
+
 fn enter_mode(
     bb: &mut MacroBlackboard,
     ctx: &MacroContext,
@@ -192,6 +200,13 @@ fn enter_mode(
     anchor: Position,
 ) {
     if bb.mode != mode {
+        let urgent = matches!(mode, MacroMode::Retreat | MacroMode::BaseDefense);
+        let dwell_active = ctx.tick > bb.mode_entered_tick
+            && ctx.tick < bb.mode_entered_tick.saturating_add(MACRO_MODE_DWELL_TICKS);
+        if !urgent && dwell_active && bb.mode != MacroMode::Retreat {
+            bb.last_step_tick = ctx.tick;
+            return;
+        }
         bb.mode = mode;
         bb.mode_entered_tick = ctx.tick;
     }

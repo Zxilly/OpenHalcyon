@@ -539,9 +539,15 @@ impl Room<'_> {
         }
         if self.entities[i].kind == Kind::Hero
             && team != self.entities[i].team
-            && self.index(src).is_some()
+            && let Some(src_idx) = self.index(src)
         {
             self.interrupt_blitz_travel(i, events);
+            self.interrupt_blitz_spawn_speed(i, events);
+            self.interrupt_5v5_homeguard(i, events);
+            if self.entities[src_idx].kind == Kind::Hero {
+                self.interrupt_blitz_spawn_speed(src_idx, events);
+                self.interrupt_5v5_homeguard(src_idx, events);
+            }
         }
         self.break_stealth(i, true);
         let t = &self.entities[i];

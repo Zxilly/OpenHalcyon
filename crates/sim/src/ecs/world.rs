@@ -549,6 +549,8 @@ impl Room<'_> {
                 kit.values[0] = 0.0;
                 kit.empowered_attacks = 0;
                 kit.empowered_until = 0;
+                kit.buffs
+                    .retain(|b| b.stat != crate::heroes::engine::BuffStatKind::MoveSpeedFlat);
             }
             self.emit_sim_buff_removed(
                 source,
@@ -685,6 +687,8 @@ impl Room<'_> {
                 kit.timers[0] = 0;
                 kit.values[0] = 0.0;
                 kit.empowered_until = 0;
+                kit.buffs
+                    .retain(|b| b.stat != crate::heroes::engine::BuffStatKind::MoveSpeedFlat);
             }
         }
         if remaining > 0 {
@@ -711,6 +715,14 @@ impl Room<'_> {
                 events,
             );
         }
+    }
+
+    /// Returns the native `.navmesh` ground height (`y`) at world horizontal coordinates `p`, if loaded.
+    pub fn ground_height(&self, p: Position) -> Option<f32> {
+        self.state
+            .native_navigation
+            .as_ref()
+            .and_then(|map| map.height_at(p))
     }
 
     /// Drain and return the reactive actor deltas collected during the most recent `FixedTick`.
@@ -999,11 +1011,7 @@ impl Room<'_> {
         } else {
             e.item_stats.boot_speed + blitz_travel.max(boot_travel)
         };
-        let sprint_bonus = if self.state.tick < e.item_stats.sprint_until {
-            e.item_stats.sprint_speed
-        } else {
-            0.
-        };
+        let sprint_bonus = e.item_stats.active_sprint_speed(self.state.tick);
         let skedaddle_speed = crate::heroes::native::skedaddle::speed(status, self.state.tick);
         let pursuit_speed = status
             .captain_effects
@@ -1014,8 +1022,7 @@ impl Room<'_> {
         let kit_action_speed = self
             .entities
             .hero_kit(index)
-            .filter(|k| self.state.tick < k.action_speed_until)
-            .map_or(0., |k| k.action_speed_bonus);
+            .map_or(0., |k| k.active_action_speed(self.state.tick));
         // Client MovementComponent (0xc47700 / 0xc774fc) applies ActionSpeedBoost buffs
         // (254/253/278..282, Catherine A Pursuit, Gwen B Skedaddle) locally via MAX()
         // outside StatBlock[18]. Keep them out of `flat_bonus` so 0x041C[18] never
@@ -1068,7 +1075,9 @@ impl Room<'_> {
         let base_amp = e.item_stats.move_speed_amp + kit_bonus.move_speed_pct;
         let mut pct_amp = (1. + base_amp) * pace - 1.;
         let mut stat18_effective = ((e.stats.speed + flat_bonus) * (1. + base_amp) * pace).max(0.);
-        const MAX_HERO_STAT18_MOVE_SPEED: f32 = 7.5;
+        // Reserve 5e-4 headroom below 7.5 so cumulative f32 0x041C[18] wire deltas never
+        // drift to 7.500001 on the client.
+        const MAX_HERO_STAT18_MOVE_SPEED: f32 = 7.499_5;
         if e.kind == Kind::Hero {
             let cap = MAX_HERO_STAT18_MOVE_SPEED.max(e.stats.speed);
             let mult = (1. + base_amp) * pace;
@@ -1173,7 +1182,7 @@ impl Room<'_> {
             &mut out,
             SimBuffKind::BootsSprint,
             actor_id,
-            e.item_stats.sprint_until.saturating_sub(tick),
+            e.item_stats.active_sprint_remaining(tick),
             1,
         );
 
@@ -2781,6 +2790,15 @@ impl Room<'_> {
         if self.entities[i].kind == Kind::Hero && self.blitz_prep_active() {
             return;
         }
+        if self.entities[i].kind == Kind::Hero
+            && self.entities[i].bot
+            && self
+                .entities
+                .hero_kit(i)
+                .is_some_and(|k| self.state.tick < k.forced_move_lock_until)
+        {
+            return;
+        }
         let manual_hero_chase = self.uses_standard_blitz_basic_attack_phases()
             && self.entities[i].kind == Kind::Hero
             && !self.entities[i].bot
@@ -2977,12 +2995,70 @@ impl Room<'_> {
             if ground_ok(direct) {
                 direct
             } else if let Some(map) = &state.native_navigation {
-                map.project_within(direct, 0.5).unwrap_or(old_pos)
+                let projected = map.project_within(direct, 0.5).unwrap_or(old_pos);
+                let wx = waypoint.x - old_pos.x;
+                let wy = waypoint.y - old_pos.y;
+                let w_len = wx.hypot(wy);
+                let px = projected.x - old_pos.x;
+                let py = projected.y - old_pos.y;
+                let forward = if w_len > 1e-4 {
+                    (px * wx + py * wy) / w_len
+                } else {
+                    0.0
+                };
+                if forward >= (step_dist * 0.35).min(0.08) {
+                    projected
+                } else {
+                    old_pos
+                }
             } else {
                 old_pos
             }
         } else {
             old_pos.advance(waypoint, step_dist)
+        };
+        let (waypoint, pos) = if hero_navmesh_direct
+            && pos == old_pos
+            && old_pos.dist(p) > 0.1
+            && let Some(map) = &mut state.native_navigation
+        {
+            // Blocked against a navmesh wall/seam: clear the stale cached route and
+            // attempt one fresh Detour replan before giving up (never emit a bogus WalkStep).
+            map.forget_route(e.id);
+            if let Some(retry_wp) = map.next(
+                e.id,
+                old_pos,
+                state.tick,
+                p,
+                &mut state.nav_budget,
+                exact_player_destination,
+            ) {
+                let retry_direct = old_pos.advance(retry_wp, step_dist);
+                if map.has_ground(retry_direct) {
+                    (retry_wp, retry_direct)
+                } else {
+                    let retry_proj = map.project_within(retry_direct, 0.5).unwrap_or(old_pos);
+                    let wx = retry_wp.x - old_pos.x;
+                    let wy = retry_wp.y - old_pos.y;
+                    let w_len = wx.hypot(wy);
+                    let px = retry_proj.x - old_pos.x;
+                    let py = retry_proj.y - old_pos.y;
+                    let forward = if w_len > 1e-4 {
+                        (px * wx + py * wy) / w_len
+                    } else {
+                        0.0
+                    };
+                    if forward >= (step_dist * 0.35).min(0.08) {
+                        (retry_wp, retry_proj)
+                    } else {
+                        (waypoint, old_pos)
+                    }
+                }
+            } else {
+                (waypoint, old_pos)
+            }
+        } else {
+            (waypoint, pos)
         };
         if pos != old_pos {
             if steering_active {
@@ -3811,9 +3887,26 @@ impl Room<'_> {
                         && self.blitz_state().is_some_and(|blitz| {
                             blitz.variant == crate::maps::blitz::BlitzVariant::Standard
                         });
-                    let outside_range = e_pos.dist(t_pos)
-                        - self.basic_attack_collision_allowance(e, t)
-                        > e.stats.range + kit_atk.attack_range + pursuit.map_or(0., |p| p.range);
+                    let eff_range =
+                        e.stats.range + kit_atk.attack_range + pursuit.map_or(0., |p| p.range);
+                    let dist_to_target =
+                        e_pos.dist(t_pos) - self.basic_attack_collision_allowance(e, t);
+                    let chasing_now = self.entities.navigation(i).walked.is_some_and(|w| {
+                        w.tick + 1 == self.tick
+                            && w.route.0.is_some_and(|(_, followed)| followed == Some(id))
+                    });
+                    let outside_range = if e.kind == Kind::Hero
+                        && e.bot
+                        && !matches!(self.layout, Layout::Validation)
+                    {
+                        if chasing_now {
+                            dist_to_target > (eff_range - 0.15).max(0.5)
+                        } else {
+                            dist_to_target > eff_range + 0.45
+                        }
+                    } else {
+                        dist_to_target > eff_range
+                    };
                     use crate::maps::blitz::LaneContact;
                     let contact_goal = match self.blitz_lane_contact_goal(i, j) {
                         LaneContact::Cell(goal) => Some(goal),
@@ -4389,6 +4482,9 @@ impl Room<'_> {
                                 kit.timers[0] = 0;
                                 kit.values[0] = 0.0;
                                 kit.empowered_until = 0;
+                                kit.buffs.retain(|b| {
+                                    b.stat != crate::heroes::engine::BuffStatKind::MoveSpeedFlat
+                                });
                             }
                         }
                         if remaining > 0 {
@@ -8512,6 +8608,431 @@ mod tests {
         assert!(
             !matches!(melee_cmd, Command::MoveTo(_)),
             "melee hero must not kite-retreat between basic attacks (10Hz jitter root cause), got {melee_cmd:?}"
+        );
+    }
+
+    #[test]
+    fn sprint9_speed_buff_stacking_decay_and_combat_homeguard_cancellation() {
+        let data = GameData::builtin();
+
+        // 1. TimedBuff independent expiry: recurring small passive (+0.5/3t) MUST NOT
+        //    extend a larger temporary speed boost (+2.0/20t) past its own expiry tick.
+        {
+            let mut w = World::from_data(901, 2, data).unwrap();
+            w.select_hero(0, "Baron", data).unwrap();
+            w.tick = 100;
+            let mut ev = Vec::new();
+            {
+                let mut ctx = crate::heroes::engine::HeroKitContext::new(&mut w, &mut ev, 0);
+                ctx.add_buff_ticks(
+                    0,
+                    crate::heroes::engine::BuffStatKind::MoveSpeedFlat,
+                    2.0,
+                    20,
+                );
+                ctx.add_buff_ticks(
+                    0,
+                    crate::heroes::engine::BuffStatKind::MoveSpeedFlat,
+                    0.5,
+                    3,
+                );
+            }
+            assert!((w.kit_bonus_stats(0).move_speed_flat - 2.0).abs() < 1e-4);
+            for _ in 0..20 {
+                w.tick += 1;
+                let mut ctx = crate::heroes::engine::HeroKitContext::new(&mut w, &mut ev, 0);
+                ctx.add_buff_ticks(
+                    0,
+                    crate::heroes::engine::BuffStatKind::MoveSpeedFlat,
+                    0.5,
+                    3,
+                );
+            }
+            // At tick 120, the +2.0 buff expired; recurring +0.5 MUST NOT have extended it!
+            assert!(
+                (w.kit_bonus_stats(0).move_speed_flat - 0.5).abs() < 1e-4,
+                "recurring small MoveSpeedFlat extended large buff: {}",
+                w.kit_bonus_stats(0).move_speed_flat
+            );
+        }
+
+        // 2. ItemStats::push_sprint independent expiry: War Treads (+3.0/60t) overlapped
+        //    by Journey Boots (+2.0/40t) at t+50 drops from 3.0 -> 2.0 at t+60 (not 3.0 -> 3.0!).
+        {
+            let mut stats = crate::items::shop::ItemStats::default();
+            stats.push_sprint(3.0, 160, 100);
+            stats.push_sprint(2.0, 190, 150);
+            assert_eq!(stats.active_sprint_speed(159), 3.0);
+            assert_eq!(stats.active_sprint_speed(160), 2.0);
+            assert_eq!(stats.active_sprint_speed(189), 2.0);
+            assert_eq!(stats.active_sprint_speed(190), 0.0);
+        }
+
+        // 3. Hero speed fixes: Glaive A flat +0.55 & clear on knockback, Kensei B decaying +1.0
+        //    & Kensei A bot recast >= 0.35s, Inara C decaying +2.5, Baron B clear after final rocket.
+        {
+            let mut w = World::from_data(902, 6, data).unwrap();
+            w.use_six_human_roster().unwrap();
+            w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+            w.use_blitz().unwrap();
+            w.install_map_data(data).unwrap();
+            w.select_hero(0, "Glaive", data).unwrap();
+            w.select_hero(1, "Baron", data).unwrap();
+            w.select_hero(2, "Kensei", data).unwrap();
+            w.select_hero(3, "Inara", data).unwrap();
+            w.tick = 40 * TICK_HZ;
+            for idx in 0..4 {
+                w.entities.set_skill_points(idx, 12);
+                w.entities.set_energy(idx, 2000.0);
+                w.entities.set_max_energy(idx, 2000.0);
+                w.learn(idx, AbilitySlot::A).unwrap();
+                w.learn(idx, AbilitySlot::B).unwrap();
+                w.learn(idx, AbilitySlot::C).unwrap();
+            }
+
+            // Ground height API returns native Halcyon Fold fountain platform elevation (~1.25 / ~1.75).
+            let t0_home = w.layout.home(1, 0, Kind::Hero);
+            let t1_home = w.layout.home(2, 1, Kind::Hero);
+            let h0 = w.ground_height(t0_home).expect("Team 0 navmesh height");
+            let h1 = w.ground_height(t1_home).expect("Team 1 navmesh height");
+            assert!(h0 > 1.0 && h0 < 1.5, "blue fountain height={h0}");
+            assert!(h1 > 1.5 && h1 < 2.0, "red fountain height={h1}");
+
+            // Glaive A: flat +0.55 (NOT +55% MoveSpeedPct), cleared upon knockback attack.
+            w.entities.set_position(0, Position { x: -4.0, y: 5.0 });
+            w.entities.set_position(1, Position { x: 0.0, y: 5.0 });
+            w.command(
+                1,
+                Command::Cast {
+                    slot: AbilitySlot::A,
+                    target: CastTarget::Point(Position { x: -1.0, y: 5.0 }),
+                },
+            )
+            .unwrap();
+            for _ in 0..8 {
+                w.step();
+            }
+            let glaive_bonus = w.kit_bonus_stats(0);
+            assert!(
+                (glaive_bonus.move_speed_flat - 0.55).abs() < 1e-3,
+                "Glaive A must grant flat +0.55, got {}",
+                glaive_bonus.move_speed_flat
+            );
+            assert_eq!(
+                glaive_bonus.move_speed_pct, 0.0,
+                "Glaive A must not grant +55% MoveSpeedPct"
+            );
+            let target_id = w.entities[1].id;
+            w.entities.set_position(0, Position { x: -0.5, y: 5.0 });
+            w.entities.set_position(1, Position { x: 0.0, y: 5.0 });
+            w.command(1, Command::Attack(target_id)).unwrap();
+            for _ in 0..20 {
+                w.step();
+                if w.kit_bonus_stats(0).move_speed_flat == 0.0 {
+                    break;
+                }
+            }
+            assert_eq!(
+                w.kit_bonus_stats(0).move_speed_flat,
+                0.0,
+                "Glaive A speed boost must clear after consuming knockback attack"
+            );
+
+            // Kensei B: decaying +1.0 over 2.5s; Kensei A bot recast enforces >= 0.35s (7 ticks).
+            w.entities.set_position(2, Position { x: -3.0, y: 5.0 });
+            w.entities.set_position(1, Position { x: 0.0, y: 5.0 });
+            w.order(
+                2,
+                Command::Cast {
+                    slot: AbilitySlot::B,
+                    target: CastTarget::Point(Position { x: 0.0, y: 5.0 }),
+                },
+            )
+            .unwrap();
+            w.step();
+            let b_start = w.kit_bonus_stats(2).move_speed_flat;
+            assert!(
+                (b_start - 1.0).abs() < 0.05,
+                "Kensei B initial speed should be ~1.0, got {b_start}"
+            );
+            for _ in 0..20 {
+                w.step();
+            }
+            let b_mid = w.kit_bonus_stats(2).move_speed_flat;
+            assert!(
+                b_mid > 0.1 && b_mid < b_start - 0.25,
+                "Kensei B speed must decay linearly: start={b_start} mid={b_mid}"
+            );
+            // Enable bot mode and cast Kensei A stage 0 (consumes KENSHO_STANCE -> clears B speed & sets >= 7t bot recast CD).
+            w.entities[2].bot = true;
+            w.order(
+                2,
+                Command::Cast {
+                    slot: AbilitySlot::A,
+                    target: CastTarget::Point(Position { x: 0.0, y: 5.0 }),
+                },
+            )
+            .unwrap();
+            w.step();
+            assert_eq!(
+                w.kit_bonus_stats(2).move_speed_flat,
+                0.0,
+                "Consuming Kensho Stance on Kensei A must clear Kensei B speed boost"
+            );
+            let early_recast = w.order(
+                2,
+                Command::Cast {
+                    slot: AbilitySlot::A,
+                    target: CastTarget::Point(Position { x: 1.0, y: 5.0 }),
+                },
+            );
+            assert!(
+                early_recast.is_err(),
+                "Kensei bot A recast must be gated for 0.35s (7 ticks)"
+            );
+            // Advance 7 ticks without auto-AI consuming the recast so we verify exact 0.35s unlock.
+            w.entities[2].bot = false;
+            for _ in 0..7 {
+                w.step();
+            }
+            assert!(
+                w.order(
+                    2,
+                    Command::Cast {
+                        slot: AbilitySlot::A,
+                        target: CastTarget::Point(Position { x: 1.0, y: 5.0 }),
+                    },
+                )
+                .is_ok(),
+                "Kensei bot A recast must succeed after 0.35s"
+            );
+
+            // Inara C: decaying +2.5 over 7.0s.
+            let inara_id = w.entities[3].id;
+            w.entities.set_position(3, Position { x: 4.0, y: 5.0 });
+            w.command(
+                inara_id,
+                Command::Cast {
+                    slot: AbilitySlot::C,
+                    target: CastTarget::SelfCast,
+                },
+            )
+            .unwrap();
+            w.step();
+            let inara_start = w.kit_bonus_stats(3).move_speed_flat;
+            for _ in 0..70 {
+                w.step();
+            }
+            let inara_mid = w.kit_bonus_stats(3).move_speed_flat;
+            assert!(
+                inara_start > 2.2 && inara_mid < inara_start * 0.65,
+                "Inara C must decay linearly: start={inara_start} mid={inara_mid}"
+            );
+        }
+
+        // 4. Blitz & 5v5 Homeguard (def=254) cancel immediately upon hero combat damage (#339).
+        {
+            let mut w = World::from_data(903, 6, data).unwrap();
+            w.use_six_human_roster().unwrap();
+            w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+            w.use_blitz().unwrap();
+            w.install_map_data(data).unwrap();
+            w.tick = crate::maps::blitz::BLITZ_PREP_TICKS - 1;
+            w.step();
+            assert_eq!(
+                w.blitz_spawn_speed_remaining_ticks(1),
+                crate::maps::blitz::BLITZ_STAGE_SPEED_DURATION_TICKS
+            );
+            assert_eq!(
+                w.blitz_spawn_speed_remaining_ticks(2),
+                crate::maps::blitz::BLITZ_STAGE_SPEED_DURATION_TICKS
+            );
+            let mut ev = Vec::new();
+            w.hurt(1, 0, 1, 25.0, DamageSchool::Weapon, &mut ev);
+            assert_eq!(
+                w.blitz_spawn_speed_remaining_ticks(1),
+                0,
+                "attacker must lose Blitz Homeguard immediately on hero combat damage"
+            );
+            assert_eq!(
+                w.blitz_spawn_speed_remaining_ticks(2),
+                0,
+                "victim must lose Blitz Homeguard immediately on hero combat damage"
+            );
+            assert!(ev.iter().any(|e| matches!(
+                e,
+                Event::Combat(CombatEvent::BuffRemoved { target: 1, instance, .. })
+                if *instance == sim_buff_instance(1, crate::SimBuffKind::SpawnStageMatchStartSpeedBoost)
+            )));
+            assert!(ev.iter().any(|e| matches!(
+                e,
+                Event::Combat(CombatEvent::BuffRemoved { target: 2, instance, .. })
+                if *instance == sim_buff_instance(2, crate::SimBuffKind::SpawnStageMatchStartSpeedBoost)
+            )));
+        }
+        {
+            let mut w = World::from_data(904, 10, data).unwrap();
+            w.use_sovereigns_rise_5v5(None).unwrap();
+            w.tick = 10;
+            assert!(w.move_speed_5v5_bonus(1) > 0.0);
+            assert!(w.move_speed_5v5_bonus(2) > 0.0);
+            let mut ev = Vec::new();
+            w.hurt(1, 0, 1, 25.0, DamageSchool::Weapon, &mut ev);
+            assert_eq!(w.move_speed_5v5_bonus(1), 0.0);
+            assert_eq!(w.move_speed_5v5_bonus(2), 0.0);
+        }
+    }
+
+    #[test]
+    fn sprint9_bot_anti_oscillation_attack_hysteresis_and_dash_flight_lock() {
+        let data = GameData::builtin();
+        let mut w = World::from_data(905, 6, data).unwrap();
+        w.use_six_human_roster().unwrap();
+        w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        w.set_bot_difficulty(Some(halcyon_data::BotDifficulty::VeryHard));
+        w.use_blitz().unwrap();
+        w.install_map_data(data).unwrap();
+        w.select_hero(0, "Baron", data).unwrap();
+        w.select_hero(1, "Grace", data).unwrap();
+        w.entities[1].bot = true;
+        w.tick = 40 * TICK_HZ;
+        for idx in 2..w.entities.len() {
+            if w.entities[idx].kind == Kind::Hero {
+                w.entities.set_hp(idx, 0.0);
+            }
+        }
+
+        // 1. Retreat mode MUST NOT issue Command::Attack charging back into enemies.
+        w.entities.set_position(0, Position { x: -2.0, y: 5.0 });
+        w.entities.set_position(1, Position { x: 2.0, y: 5.0 });
+        let max_hp = w.entities.max_hp(1);
+        w.entities.set_hp(1, max_hp * 0.15);
+        let (retreat_cmd, _) = w.modern_hero_policy_order(1);
+        assert!(
+            !matches!(retreat_cmd, Command::Attack(_)),
+            "bot in MacroMode::Retreat must not charge into enemies with Command::Attack, got {retreat_cmd:?}"
+        );
+
+        // 2. Rally marching: Team 1 bot ahead of minion front never reverses 180 deg back east.
+        w.entities.set_hp(1, max_hp);
+        w.entities.set_hp(0, 0.0);
+        let home1 = w.layout.home(2, 1, Kind::Hero);
+        w.bot_brains.reset_hero(2, home1);
+        w.rally[1] = Some(Position { x: 10.0, y: 5.0 });
+        w.entities.set_position(1, Position { x: 8.0, y: 5.0 });
+        let (rally_cmd, _) = w.modern_hero_policy_order(1);
+        if let Command::MoveTo(goal) = rally_cmd {
+            assert!(
+                goal.x < 8.0,
+                "Team 1 bot ahead of rally must continue west, not ping-pong east to {goal:?}"
+            );
+        }
+
+        // 3. Command::Attack chase hysteresis: stationary bot does NOT start micro-stepping
+        //    when target edges +0.25u past attack range (<= eff_range + 0.45).
+        w.entities.set_hp(0, w.entities.max_hp(0));
+        w.entities.set_position(1, Position { x: 0.0, y: 5.0 });
+        let eff_range = w.entities[1].stats.range
+            + w.basic_attack_collision_allowance(&w.entities[1], &w.entities[0]);
+        w.entities.set_position(
+            0,
+            Position {
+                x: -(eff_range + 0.25),
+                y: 5.0,
+            },
+        );
+        w.entities.set_order(1, Command::Attack(1));
+        w.entities.combat_clock_mut(1).next_attack = w.tick + 10;
+        let before_pos = w.entities.position(1);
+        w.step();
+        assert_eq!(
+            w.entities.position(1),
+            before_pos,
+            "bot in Command::Attack must not start micro-stepping on +0.25u target wiggle"
+        );
+
+        // 4. move_self_forced dash flight lock: after bot casts Grace A, walk_to stays locked
+        //    during flight ticks so sim cannot walk backwards before client 0x0403 lands.
+        w.entities.set_skill_points(1, 5);
+        w.entities.set_energy(1, 1000.0);
+        w.entities.set_max_energy(1, 1000.0);
+        w.learn(1, AbilitySlot::A).unwrap();
+        w.entities.set_position(1, Position { x: 4.0, y: 5.0 });
+        w.entities.set_position(0, Position { x: -1.0, y: 5.0 });
+        w.order(
+            1,
+            Command::Cast {
+                slot: AbilitySlot::A,
+                target: CastTarget::Entity(1),
+            },
+        )
+        .unwrap();
+        w.step();
+        let landed = w.entities.position(1);
+        assert!(landed.dist(Position { x: -1.0, y: 5.0 }) < 1.0);
+        w.entities
+            .set_order(1, Command::MoveTo(Position { x: 10.0, y: 5.0 }));
+        let mut walk_ev = Vec::new();
+        w.walk_to(1, Position { x: 10.0, y: 5.0 }, &mut walk_ev, false);
+        assert_eq!(
+            w.entities.position(1),
+            landed,
+            "bot walk_to must stay locked during move_self_forced flight ticks"
+        );
+
+        // 5. Turret standoff outside enemy turret perimeter must hold steady (Command::Stop)
+        //    instead of oscillating 0.78u between preferred (7.06, 1.93) and radial (6.84, 1.18).
+        w.entities.set_hp(0, 0.0);
+        w.entities.set_position(1, Position { x: -5.56, y: 1.93 });
+        w.entities.set_order(1, Command::Stop);
+        let home1_again = w.layout.home(2, 1, Kind::Hero);
+        w.bot_brains.reset_hero(2, home1_again);
+        let (standoff_cmd, _) = w.modern_hero_policy_order(1);
+        assert!(
+            !matches!(standoff_cmd, Command::MoveTo(p) if p.dist(Position { x: -5.56, y: 1.93 }) < 1.0),
+            "bot waiting outside undefended enemy turret must not emit <1.0u standoff twitch, got {standoff_cmd:?}"
+        );
+
+        // 6. 5v5 bot ahead of its own opening minion wave must continue forward, never
+        //    reversing 19u backwards toward base to chase a trailing allied minion.
+        let mut w5 = World::from_data(906, 10, data).unwrap();
+        w5.use_sovereigns_rise_5v5(None).unwrap();
+        w5.entities[1].bot = true;
+        w5.tick = 20 * TICK_HZ;
+        for idx in 0..w5.entities.len() {
+            if w5.entities[idx].kind == Kind::Hero && idx != 1 {
+                w5.entities.set_hp(idx, 0.0);
+            }
+        }
+        // Team 1 hero ahead at (-5, 0), allied Team 1 mid minion trailing behind at (+12, -3).
+        w5.entities.set_position(1, Position { x: -5.0, y: 0.0 });
+        w5.spawn(1, Kind::Minion, 4, Position { x: 12.0, y: -3.0 }, false);
+        let (cmd5, _) = w5.modern_hero_policy_order(1);
+        if let Command::MoveTo(goal) = cmd5 {
+            assert!(
+                goal.x < -5.0,
+                "5v5 Team 1 bot ahead of trailing minion must push west, not run 19u east to {goal:?}"
+            );
+        }
+
+        // 7. Hero StatBlock[18] move speed cap stays strictly <= 7.5 with float headroom.
+        w5.entities[0].stats.speed = 3.6;
+        w5.entities.set_hp(0, w5.entities.max_hp(0));
+        let mut ev = Vec::new();
+        {
+            let mut ctx = crate::heroes::engine::HeroKitContext::new(&mut w5, &mut ev, 0);
+            ctx.add_buff(
+                0,
+                crate::heroes::engine::BuffStatKind::MoveSpeedFlat,
+                6.0,
+                5.0,
+            );
+        }
+        let snap = w5.actor_move_speed_snapshot(0);
+        let reconstructed = (snap.base + snap.flat_bonus) * (1.0 + snap.pct_amp);
+        assert!(
+            reconstructed <= 7.499_6,
+            "StatBlock[18] move speed must stay strictly below 7.5 with f32 delta headroom, got {reconstructed}"
         );
     }
 }

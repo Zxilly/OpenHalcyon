@@ -51,8 +51,10 @@ pub const BLACKCLAW_DESCENT_TICKS: u64 = 15 * TICK_HZ;
 pub const BOSS_RESPAWN_TICKS: u64 = 240 * TICK_HZ;
 /// Recall (`Withdraw`) channel duration (`4.0s`, verified in official Blitz and 5v5 captures).
 pub const RECALL_CHANNEL_TICKS: u64 = 4 * TICK_HZ;
-/// Homeguard spawn-stage speed boost window (`6s`).
-pub const HOMEGUARD_DURATION_TICKS: u64 = 6 * TICK_HZ;
+/// Homeguard mid-match spawn-stage speed boost window (`5s`, `def=253`).
+pub const HOMEGUARD_DURATION_TICKS: u64 = 5 * TICK_HZ;
+/// Match-start Homeguard speed boost window (`20s`, `def=254`).
+pub const HOMEGUARD_MATCH_START_TICKS: u64 = 20 * TICK_HZ;
 /// River shop activation time (`4:00`).
 pub const RIVER_SHOP_SPAWN_TICK: u64 = 240 * TICK_HZ;
 
@@ -713,7 +715,7 @@ impl Map5v5State {
                 weapon_treant_until: 0,
                 crystal_treant_until: 0,
                 ghostwing_until: 0,
-                homeguard_until: HOMEGUARD_DURATION_TICKS * 4,
+                homeguard_until: HOMEGUARD_MATCH_START_TICKS,
                 river_bonus_speed: 0.,
                 last_combat_tick: 0,
                 recall: None,
@@ -846,7 +848,8 @@ impl Room<'_> {
             crystal_treant_active: buffs.crystal_treant_until > self.tick,
             ghostwing_active: buffs.ghostwing_until > self.tick,
             homeguard_active: buffs.homeguard_until > self.tick
-                && self.tick >= buffs.last_combat_tick.saturating_add(COMBAT_LOCKOUT_TICKS),
+                && (buffs.last_combat_tick == 0
+                    || self.tick >= buffs.last_combat_tick.saturating_add(COMBAT_LOCKOUT_TICKS)),
             river_bonus_speed: buffs.river_bonus_speed,
             recalling_until: buffs.recall.map(|r| r.complete_at),
             in_own_spawn_stage: self.in_spawn_stage(entity.team, pos),
@@ -1213,11 +1216,34 @@ impl Room<'_> {
         };
         let mut bonus = buffs.river_bonus_speed;
         if buffs.homeguard_until > self.tick
-            && self.tick >= buffs.last_combat_tick.saturating_add(COMBAT_LOCKOUT_TICKS)
+            && (buffs.last_combat_tick == 0
+                || self.tick >= buffs.last_combat_tick.saturating_add(COMBAT_LOCKOUT_TICKS))
         {
             bonus += HOMEGUARD_SPEED_BONUS;
         }
         bonus
+    }
+
+    /// Cancels 5v5 Homeguard immediately upon entering hero combat.
+    pub(crate) fn interrupt_5v5_homeguard(&mut self, seat: usize, events: &mut Vec<Event>) {
+        let tick = self.tick;
+        let Some(map) = self.state.map_5v5.as_mut() else {
+            return;
+        };
+        let Some(hero_buffs) = map.heroes.get_mut(seat) else {
+            return;
+        };
+        if hero_buffs.homeguard_until > tick {
+            hero_buffs.homeguard_until = 0;
+            if let Some(actor) = self.entities.get(seat).map(|e| e.id) {
+                self.emit_sim_buff_removed(
+                    actor,
+                    crate::SimBuffKind::SpawnStageMatchStartSpeedBoost,
+                    false,
+                    events,
+                );
+            }
+        }
     }
 
     pub(crate) fn hero_5v5_weapon_multiplier(&self, src_id: u32, target_kind: Kind) -> f32 {

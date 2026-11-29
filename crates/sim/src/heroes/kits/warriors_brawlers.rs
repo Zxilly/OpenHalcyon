@@ -787,7 +787,7 @@ static GLAIVE_A_EFFS: &[PrimitiveEffect] = &[
     )
     .with_arrival(2.0, ValueSpec::zero()),
     PrimitiveEffect::self_buff(
-        BuffStatKind::MoveSpeedPct,
+        BuffStatKind::MoveSpeedFlat,
         ValueSpec::var("SpeedBoostStrength", [0.55; 5]),
         ValueSpec::var("AfterburnBuffDuration", [5.0; 5]),
     )
@@ -1314,6 +1314,9 @@ fn kensei_a_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     let kensho = ctx.consume_mark(ctx.caster, marks::KENSHO_STANCE) > 0;
+    if kensho {
+        ctx.clear_buff_stat(ctx.caster, BuffStatKind::MoveSpeedFlat);
+    }
     let range = if kensho { 5.5 } else { 3.1 };
     let goal = ctx.resolve_target_pos(target, range);
     ctx.move_self(goal);
@@ -1333,7 +1336,14 @@ fn kensei_a_cast(
     }
     let stage = ctx.kit().map_or(0, |k| k.step_stage[0]);
     if stage < 2 {
-        ctx.open_recast(AbilitySlot::A, stage + 1, 0, 7.5);
+        // Official COOLDOWN_OVERRIDE = 0.10s (2 ticks); pace bots to >= 0.35s (7 ticks)
+        // between Lotus Strike segments so AI does not double-fire 0x0403 0.10s apart.
+        let recast_cd_ticks = if ctx.room.entities[ctx.caster].bot {
+            seconds_to_ticks(0.35)
+        } else {
+            seconds_to_ticks(0.10)
+        };
+        ctx.open_recast_with_delay(AbilitySlot::A, stage + 1, 0, 7.5, recast_cd_ticks);
     } else {
         ctx.clear_recast(AbilitySlot::A);
     }
@@ -1348,7 +1358,7 @@ fn kensei_b_cast(
 ) -> Result<bool, &'static str> {
     let aim = ctx.resolve_target_pos(target, 3.5);
     let d_mult = ctx.talent_dmg_mult(slot);
-    let (dmg, fort) = {
+    let (dmg, fort, decay_spd, decay_dur) = {
         let v = ctx.vars("Ability__Kensei__B", rank);
         (
             v.dmg_wp(0, [20.0, 35.0, 50.0, 65.0, 110.0], 1.0) * d_mult,
@@ -1357,14 +1367,21 @@ fn kensei_b_cast(
                 [30.0, 50.0, 70.0, 90.0, 110.0],
                 0.5,
             ) * 4.0,
+            v.var("DECAYING_SPEED_AFTER_CAST", [1.0; 5]),
+            v.var("DECAYING_SPEED_DURATION", [2.5; 5]),
         )
     };
     for j in ctx.enemies_in_radius(aim, 2.5, false) {
         ctx.deal_damage(j, dmg, DamageSchool::Weapon, 0.0, false);
     }
     ctx.grant_fortified(ctx.caster, fort, 4.0);
-    ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, 1.5, 2.5);
-    ctx.add_mark(ctx.caster, marks::KENSHO_STANCE, 1, 1, 2.5);
+    ctx.add_decaying_buff(
+        ctx.caster,
+        BuffStatKind::MoveSpeedFlat,
+        decay_spd,
+        decay_dur,
+    );
+    ctx.add_mark(ctx.caster, marks::KENSHO_STANCE, 1, 1, decay_dur);
     if ctx.talent_special() == TalentSpecial::KenseiEmpoweredInvuln {
         let inv = ctx.talent_mod("DURATION").unwrap_or(1.1);
         ctx.set_untargetable(ctx.caster, inv);
@@ -1379,6 +1396,9 @@ fn kensei_c_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     let kensho = ctx.consume_mark(ctx.caster, marks::KENSHO_STANCE) > 0;
+    if kensho {
+        ctx.clear_buff_stat(ctx.caster, BuffStatKind::MoveSpeedFlat);
+    }
     let goal = ctx.resolve_target_pos(target, 10.0);
     ctx.move_self(goal);
     let d_mult = ctx.talent_dmg_mult(slot);

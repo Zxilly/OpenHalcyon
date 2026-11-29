@@ -674,6 +674,8 @@ mod last_hit_tests {
             turret_exit_until: 0,
             motion_hold_until: 0,
             last_motion_was_kite: false,
+            last_move_heading: None,
+            heading_locked_until: 0,
         };
         assert_eq!(
             world.choose_target_modern(0, blackboard.mode, None, &threat),

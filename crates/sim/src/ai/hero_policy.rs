@@ -55,25 +55,125 @@ impl Room<'_> {
     pub(crate) fn modern_hero_policy_order(&mut self, i: usize) -> (Command, Option<Command>) {
         let threat = self.evaluate_threat(i);
         let bb = self.step_bot_macro_bt(i, &threat);
-        let cmd = self.decide_with_context(i, &bb, &threat);
+        let prev_order = self.entities.order(i);
+        let hero_pos = self.entities.position(i);
+        let hero_team = self.entities[i].team;
+        let hero_range = self.entities[i].stats.range;
+        let mut cmd = self.decide_with_context(i, &bb, &threat);
         let actor_id = self.entities[i].id;
         let now_tick = self.tick;
+        let urgent_move = threat.targeted_by_enemy_turret
+            || bb.mode == MacroMode::Retreat
+            || (threat.in_enemy_turret_range && !threat.allied_minion_tanking_turret);
+
+        // Suppress tiny <0.9u non-urgent standoff micro-steps into a clean Stop.
+        if !urgent_move
+            && threat.hazard_threat == 0.0
+            && let Command::MoveTo(goal) = cmd
+            && hero_pos.dist(goal) < 0.9
+        {
+            cmd = Command::Stop;
+        }
+
+        let order_heading = |room: &Self, order: Command| -> Option<(f32, f32)> {
+            let dest = match order {
+                Command::MoveTo(goal) if hero_pos.dist(goal) > 0.25 => goal,
+                Command::Attack(tid) => {
+                    let j = room.index(tid)?;
+                    let t_pos = room.entities.position(j);
+                    if hero_pos.dist(t_pos) > hero_range + 0.45 {
+                        t_pos
+                    } else {
+                        return None;
+                    }
+                }
+                _ => return None,
+            };
+            let dx = dest.x - hero_pos.x;
+            let dy = dest.y - hero_pos.y;
+            let len = dx.hypot(dy);
+            (len > 0.25).then_some((dx / len, dy / len))
+        };
+
+        // Universal non-urgent reversal guard: suppress >=110 deg direction flips
+        // within 16 ticks (0.80s) of a committed heading across MoveTo & Attack chases.
+        if !urgent_move
+            && now_tick < bb.heading_locked_until
+            && let (Some(new_dir), Some(prev_dir)) =
+                (order_heading(self, cmd), bb.last_move_heading)
+            && (new_dir.0 * prev_dir.0 + new_dir.1 * prev_dir.1) < -0.35
+        {
+            cmd = match prev_order {
+                Command::MoveTo(prev)
+                    if hero_pos.dist(prev) > 0.9
+                        && self.is_position_walkable(prev)
+                        && !self.point_inside_undefended_enemy_turret(hero_team, prev) =>
+                {
+                    Command::MoveTo(prev)
+                }
+                Command::Attack(prev_id)
+                    if self.index(prev_id).is_some_and(|j| {
+                        self.entities.hp(j) > 0.0
+                            && self.visible_index(hero_team, j)
+                            && !self.point_inside_undefended_enemy_turret(
+                                hero_team,
+                                self.entities.position(j),
+                            )
+                    }) =>
+                {
+                    Command::Attack(prev_id)
+                }
+                _ => Command::Stop,
+            };
+        }
+
+        let final_heading = order_heading(self, cmd);
         if let Some(live_bb) = self.state.bot_brains.blackboard_mut(actor_id) {
             if matches!(cmd, Command::MoveTo(_))
                 && (threat.targeted_by_enemy_turret
-                    || (threat.in_enemy_turret_range && !threat.allied_minion_tanking_turret))
+                    || threat.in_enemy_turret_range
+                    || threat.nearest_turret_id.is_some_and(|_| {
+                        hero_pos.dist(threat.nearest_turret_pos)
+                            <= threat.nearest_turret_range + 1.5
+                            && !threat.allied_minion_tanking_turret
+                    }))
             {
-                live_bb.turret_exit_until = live_bb.turret_exit_until.max(now_tick + 12);
+                live_bb.turret_exit_until = live_bb.turret_exit_until.max(now_tick + 16);
+            }
+            if let Some(dir) = final_heading {
+                let turned = live_bb
+                    .last_move_heading
+                    .is_none_or(|prev| (prev.0 * dir.0 + prev.1 * dir.1) < 0.2);
+                if turned {
+                    live_bb.heading_locked_until = now_tick + 16;
+                }
+                live_bb.last_move_heading = Some(dir);
             }
             if bb.mode != MacroMode::Retreat {
                 match cmd {
-                    Command::MoveTo(_) if !live_bb.last_motion_was_kite => {
-                        live_bb.last_motion_was_kite = true;
-                        live_bb.motion_hold_until = now_tick + 12;
+                    Command::MoveTo(goal) => {
+                        let sharply_changed = match prev_order {
+                            Command::MoveTo(prev) => {
+                                let px = prev.x - hero_pos.x;
+                                let py = prev.y - hero_pos.y;
+                                let gx = goal.x - hero_pos.x;
+                                let gy = goal.y - hero_pos.y;
+                                let p_len = px.hypot(py);
+                                let g_len = gx.hypot(gy);
+                                p_len > 0.25
+                                    && g_len > 0.25
+                                    && (px * gx + py * gy) / (p_len * g_len) < 0.5
+                            }
+                            _ => true,
+                        };
+                        if !live_bb.last_motion_was_kite || sharply_changed {
+                            live_bb.last_motion_was_kite = true;
+                            live_bb.motion_hold_until = now_tick + 15;
+                        }
                     }
                     Command::Attack(_) if live_bb.last_motion_was_kite => {
                         live_bb.last_motion_was_kite = false;
-                        live_bb.motion_hold_until = now_tick + 14;
+                        live_bb.motion_hold_until = now_tick + 15;
                     }
                     _ => {}
                 }

@@ -996,6 +996,22 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         );
     }
 
+    pub(crate) fn add_decaying_buff(
+        &mut self,
+        target_idx: usize,
+        stat: BuffStatKind,
+        amount: f32,
+        duration_sec: f32,
+    ) {
+        self.add_buff_internal(
+            target_idx,
+            stat,
+            amount,
+            seconds_to_ticks(duration_sec).max(1),
+            true,
+        );
+    }
+
     pub(crate) fn add_buff_ticks(
         &mut self,
         target_idx: usize,
@@ -1003,25 +1019,54 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         amount: f32,
         dur: u64,
     ) {
+        self.add_buff_internal(target_idx, stat, amount, dur, false);
+    }
+
+    fn add_buff_internal(
+        &mut self,
+        target_idx: usize,
+        stat: BuffStatKind,
+        amount: f32,
+        dur: u64,
+        decaying: bool,
+    ) {
         if dur == 0 || target_idx >= self.room.entities.len() {
             return;
         }
-        let until = self.tick + dur;
         let tick = self.tick;
+        let until = tick + dur;
+        let decay_start = if decaying { tick } else { 0 };
         let k = self.kit_or_insert_at(target_idx);
-        if let Some(existing) = k
-            .buffs
-            .iter_mut()
-            .find(|b| b.stat == stat && b.until > tick)
-        {
-            existing.amount = existing.amount.max(amount);
+        k.buffs.retain(|b| b.until > tick);
+        // Refresh in-place only when an existing buff has the same stat, amount, and decay mode
+        // so recurring small passives never extend the expiry of a larger temporary boost.
+        if let Some(existing) = k.buffs.iter_mut().find(|b| {
+            b.stat == stat
+                && b.amount.to_bits() == amount.to_bits()
+                && (b.decay_start > 0) == decaying
+        }) {
             existing.until = existing.until.max(until);
-        } else {
-            k.buffs.push(TimedBuff {
-                stat,
-                amount,
-                until,
-            });
+            if decaying {
+                existing.decay_start = tick;
+            }
+            return;
+        }
+        // Drop strictly dominated entries of the same stat to keep the buffer compact.
+        if !decaying {
+            k.buffs
+                .retain(|b| !(b.stat == stat && b.amount <= amount && b.until <= until));
+        }
+        k.buffs.push(TimedBuff {
+            stat,
+            amount,
+            until,
+            decay_start,
+        });
+    }
+
+    pub(crate) fn clear_buff_stat(&mut self, target_idx: usize, stat: BuffStatKind) {
+        if let Some(k) = self.room.entities.hero_kit_mut(target_idx) {
+            k.buffs.retain(|b| b.stat != stat);
         }
     }
 
@@ -1040,12 +1085,36 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         let tick = self.tick;
         let until = tick + dur;
         let k = self.kit_or_insert_at(target_idx);
-        if k.action_speed_until > tick {
-            k.action_speed_bonus = k.action_speed_bonus.max(speed);
-            k.action_speed_until = k.action_speed_until.max(until);
+        // Migrate legacy primary slot into entries, prune expired/dominated entries,
+        // and keep primary synced to the strongest active boost without extending its expiry.
+        if k.action_speed_until > tick && k.action_speed_bonus > 0.0 {
+            let primary = (k.action_speed_bonus, k.action_speed_until);
+            if !k
+                .action_speed_entries
+                .iter()
+                .any(|&(s, u)| s.to_bits() == primary.0.to_bits() && u == primary.1)
+            {
+                k.action_speed_entries.push(primary);
+            }
+        }
+        k.action_speed_entries
+            .retain(|&(s, u)| u > tick && !(s <= speed && u <= until));
+        if let Some(existing) = k
+            .action_speed_entries
+            .iter_mut()
+            .find(|(s, _)| s.to_bits() == speed.to_bits())
+        {
+            existing.1 = existing.1.max(until);
         } else {
-            k.action_speed_bonus = speed;
-            k.action_speed_until = until;
+            k.action_speed_entries.push((speed, until));
+        }
+        if let Some(&(best_spd, best_until)) = k
+            .action_speed_entries
+            .iter()
+            .max_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)))
+        {
+            k.action_speed_bonus = best_spd;
+            k.action_speed_until = best_until;
         }
     }
 
@@ -1196,12 +1265,25 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         target_id: u32,
         window_sec: f32,
     ) {
+        self.open_recast_with_delay(slot, stage, target_id, window_sec, 0);
+    }
+
+    pub(crate) fn open_recast_with_delay(
+        &mut self,
+        slot: AbilitySlot,
+        stage: u8,
+        target_id: u32,
+        window_sec: f32,
+        ready_delay_ticks: u64,
+    ) {
         let dur_ticks = seconds_to_ticks(window_sec).max(1);
         let until = self.tick + dur_ticks;
+        let ready_at = self.tick + ready_delay_ticks;
         let caster_id = self.caster_id();
         let k = self.kit_or_insert();
         k.step_stage[slot.idx()] = stage;
         k.recast_until[slot.idx()] = until;
+        k.recast_ready_at[slot.idx()] = ready_at;
         k.recast_target[slot.idx()] = target_id;
         self.events.push(
             crate::CombatEvent::AbilityOverrideChanged {
@@ -1221,6 +1303,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
             let active = k.step_stage[slot.idx()] != 0 || k.recast_until[slot.idx()] > tick;
             k.step_stage[slot.idx()] = 0;
             k.recast_until[slot.idx()] = 0;
+            k.recast_ready_at[slot.idx()] = 0;
             k.recast_target[slot.idx()] = 0;
             active
         } else {
@@ -1561,6 +1644,12 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
             if destination != origin {
                 let dist = origin.dist(destination);
                 let dur = (dist / speed.max(1.0)).max(0.05);
+                if self.room.entities[self.caster].bot {
+                    let lock_ticks = seconds_to_ticks(dur).max(2);
+                    let until = self.tick + lock_ticks;
+                    let k = self.kit_or_insert();
+                    k.forced_move_lock_until = k.forced_move_lock_until.max(until);
+                }
                 self.emit_forced_move(
                     self.caster_id(),
                     kind,
@@ -2166,14 +2255,16 @@ impl Room<'_> {
         let is_recast = kit.is_some_and(|k| self.tick < k.recast_until[slot.idx()]);
 
         let max_c = self.kit_max_charges(i, slot);
-        if !is_recast {
-            if max_c > 0 {
-                if self.kit_ammo_charges(i, slot) == 0 || self.tick < rt.cooldown[slot.idx()] {
-                    return Err("cooldown");
-                }
-            } else if self.tick < rt.cooldown[slot.idx()] {
+        if is_recast {
+            if kit.is_some_and(|k| self.tick < k.recast_ready_at[slot.idx()]) {
                 return Err("cooldown");
             }
+        } else if max_c > 0 {
+            if self.kit_ammo_charges(i, slot) == 0 || self.tick < rt.cooldown[slot.idx()] {
+                return Err("cooldown");
+            }
+        } else if self.tick < rt.cooldown[slot.idx()] {
+            return Err("cooldown");
         }
 
         // Check preconditions.
@@ -2650,12 +2741,40 @@ impl Room<'_> {
                 .min(super::MISTRAL_SPEED_STACK_CAP) as f32
                 * super::MISTRAL_SPEED_PER_STACK;
             let mut active_buff_ms_flat = 0.0_f32;
+            let mut active_buff_ms_pct = 0.0_f32;
+            let mut active_buff_max = [0.0_f32; 16];
+            let mut active_buff_set = [false; 16];
             for buff in &k.buffs {
                 if self.tick < buff.until {
+                    let eff = buff.effective_amount(self.tick);
                     if buff.stat == BuffStatKind::MoveSpeedFlat {
-                        active_buff_ms_flat = active_buff_ms_flat.max(buff.amount);
+                        active_buff_ms_flat = active_buff_ms_flat.max(eff);
+                    } else if buff.stat == BuffStatKind::MoveSpeedPct {
+                        active_buff_ms_pct = active_buff_ms_pct.max(eff);
                     } else {
-                        apply_stat_to_bonus(&mut b, buff.stat, buff.amount);
+                        let slot = buff.stat as usize;
+                        if slot < active_buff_max.len() {
+                            if active_buff_set[slot] {
+                                active_buff_max[slot] = active_buff_max[slot].max(eff);
+                            } else {
+                                active_buff_max[slot] = eff;
+                                active_buff_set[slot] = true;
+                            }
+                        } else {
+                            apply_stat_to_bonus(&mut b, buff.stat, eff);
+                        }
+                    }
+                }
+            }
+            for buff in &k.buffs {
+                if self.tick < buff.until
+                    && buff.stat != BuffStatKind::MoveSpeedFlat
+                    && buff.stat != BuffStatKind::MoveSpeedPct
+                {
+                    let slot = buff.stat as usize;
+                    if slot < active_buff_max.len() && active_buff_set[slot] {
+                        active_buff_set[slot] = false;
+                        apply_stat_to_bonus(&mut b, buff.stat, active_buff_max[slot]);
                     }
                 }
             }
@@ -2663,6 +2782,7 @@ impl Room<'_> {
                 active_buff_ms_flat = active_buff_ms_flat.max(k.stealth_speed);
             }
             b.move_speed_flat += active_buff_ms_flat;
+            b.move_speed_pct += active_buff_ms_pct;
             if let Some(t) = &k.talent {
                 let loaded = self.abilities.hero_kits.as_ref().map(|bk| &bk.talents);
                 let tb =
@@ -3633,6 +3753,9 @@ impl Room<'_> {
                 let pos = ctx.caster_pos();
                 let before_pos = ctx.room.entities.position(target_idx);
                 ctx.knockback(target_idx, pos, kb, 0.0);
+                if type_id == halcyon_data::EntityTemplate::Glaive.as_raw() {
+                    ctx.clear_buff_stat(ctx.caster, BuffStatKind::MoveSpeedFlat);
+                }
                 let after_pos = ctx.room.entities.position(target_idx);
                 if type_id == 249 && ctx.talent_special() == TalentSpecial::GlaiveAfterburnPuntStun
                 {
@@ -3956,6 +4079,8 @@ impl Room<'_> {
         k.stealth_speed = 0.0;
         k.action_speed_bonus = 0.0;
         k.action_speed_until = 0;
+        k.action_speed_entries.clear();
+        k.forced_move_lock_until = 0;
         k.unstoppable_until = 0;
         k.untargetable_until = 0;
         k.fortified_health = 0.0;
@@ -3965,6 +4090,7 @@ impl Room<'_> {
         k.empowered_attacks = 0;
         k.empowered_until = 0;
         k.recast_until = [0; 3];
+        k.recast_ready_at = [0; 3];
         k.recast_target = [0; 3];
         k.step_stage = [0; 3];
         k.buffs.retain(|b| b.until >= tick + TICK_HZ * 600);

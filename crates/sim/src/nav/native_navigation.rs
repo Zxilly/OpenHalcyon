@@ -584,6 +584,10 @@ impl NativeNavigation {
         self.walk.height_at(p.x, p.y).is_some()
     }
 
+    pub(crate) fn height_at(&self, p: Position) -> Option<f32> {
+        self.walk.height_at(p.x, p.y)
+    }
+
     pub(crate) fn project_within(&self, p: Position, radius: f32) -> Option<Position> {
         self.walk.nearest_ground(horizontal(p), radius).map(point)
     }
@@ -672,7 +676,7 @@ impl NativeNavigation {
         });
         if changed || (cache.steps.is_empty() && cache.goal != Some(goal) && tick >= cache.retry_at)
         {
-            if exact_goal && walk.ground_segment(horizontal(pos), horizontal(goal)) {
+            if walk.ground_segment(horizontal(pos), horizontal(goal)) {
                 cache.goal = Some(goal);
                 cache.steps.clear();
                 cache.steps.push_back(goal);
