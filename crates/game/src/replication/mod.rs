@@ -1789,16 +1789,93 @@ impl Room {
                 }
                 .encode_padded();
                 for &seat in &team_seats {
-                    if self.scene_views[seat].knows(id)
-                        || self.seats[seat].peers[1].is_some()
-                        || current.contains(&id)
-                    {
+                    if self.scene_views[seat].mirror.can_emit_respawn(id) {
                         seat_frames[seat].phase4_impacts_health.push(msg.clone());
+                        self.scene_views[seat]
+                            .mirror
+                            .mark_respawn_emitted(id, position, tick);
                     }
                 }
                 continue;
             }
-            let before = phase4_shared.len();
+            if let Event::Lifecycle(LifecycleEvent::Death { id, .. }) = *ev {
+                let is_hero = self
+                    .world
+                    .entities
+                    .gameplay_index(id)
+                    .is_some_and(|idx| self.world.entities[idx].kind == Kind::Hero);
+                let mut death_sent = false;
+                if known(id) {
+                    let before = phase4_shared.len();
+                    messages::append_combat(&mut phase4_shared, &self.world, ev, known);
+                    death_sent = phase4_shared.len() != before;
+                    if death_sent {
+                        if legacy_aral {
+                            guard_deaths.extend(self.world.aral_structure_slot(id));
+                        }
+                        aral::death::witness(
+                            &mut self.dead_actors,
+                            id,
+                            team as u8,
+                            &self.seats,
+                            &self.world,
+                        );
+                        messages::append_respawn_timer(&mut phase4_shared, &self.world, id);
+                    }
+                } else if is_hero {
+                    for &seat in &team_seats {
+                        if self.scene_views[seat].knows(id) {
+                            let before = seat_frames[seat].phase4_impacts_health.len();
+                            let view = &self.scene_views[seat];
+                            let declared = |actor_id: u32| view.knows(actor_id);
+                            messages::append_combat_with_source(
+                                &mut seat_frames[seat].phase4_impacts_health,
+                                &self.world,
+                                ev,
+                                known,
+                                Some(&declared),
+                            );
+                            if seat_frames[seat].phase4_impacts_health.len() != before {
+                                death_sent = true;
+                                messages::append_respawn_timer(
+                                    &mut seat_frames[seat].phase4_impacts_health,
+                                    &self.world,
+                                    id,
+                                );
+                            }
+                        }
+                    }
+                    if death_sent {
+                        aral::death::witness(
+                            &mut self.dead_actors,
+                            id,
+                            team as u8,
+                            &self.seats,
+                            &self.world,
+                        );
+                    }
+                }
+                if !death_sent {
+                    let known_ally = self
+                        .world
+                        .entities
+                        .binary_search_by_key(&id, |actor| actor.id)
+                        .ok()
+                        .is_some_and(|idx| {
+                            let actor = self.world.entities.view(idx);
+                            let (kind, actor_team) = self
+                                .world
+                                .entities
+                                .component::<ActorIdentity>(idx)
+                                .map_or((actor.kind, actor.team), |ident| (ident.kind, ident.team));
+                            kind == halcyon_sim::Kind::Hero && usize::from(actor_team) == team
+                        });
+                    if known_ally {
+                        messages::append_respawn_timer(&mut phase4_shared, &self.world, id);
+                    }
+                }
+                continue;
+            }
             messages::prepare_shield_impact(
                 &mut phase4_shared,
                 &mut self.actor_shields[team],
@@ -1877,38 +1954,6 @@ impl Room {
                             );
                         }
                     }
-                }
-            }
-            if let Event::Lifecycle(LifecycleEvent::Death { id, .. }) = ev {
-                let death_sent = phase4_shared.len() != before;
-                if death_sent {
-                    if legacy_aral {
-                        guard_deaths.extend(self.world.aral_structure_slot(*id));
-                    }
-                    aral::death::witness(
-                        &mut self.dead_actors,
-                        *id,
-                        team as u8,
-                        &self.seats,
-                        &self.world,
-                    );
-                }
-                let known_ally = self
-                    .world
-                    .entities
-                    .binary_search_by_key(id, |actor| actor.id)
-                    .ok()
-                    .is_some_and(|idx| {
-                        let actor = self.world.entities.view(idx);
-                        let (kind, actor_team) = self
-                            .world
-                            .entities
-                            .component::<ActorIdentity>(idx)
-                            .map_or((actor.kind, actor.team), |ident| (ident.kind, ident.team));
-                        kind == halcyon_sim::Kind::Hero && usize::from(actor_team) == team
-                    });
-                if death_sent || known_ally {
-                    messages::append_respawn_timer(&mut phase4_shared, &self.world, *id);
                 }
             }
         }
@@ -2415,5 +2460,122 @@ mod tests {
                 "owned summon 0x042E corrections must be >= 4 ticks apart, got {corr_ticks:?}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn fog_enemy_hero_death_emits_0430_before_0432_and_blocks_duplicate_0432() {
+        let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 2, None);
+        let id = Uuid::new_v4();
+        let players: Vec<Uuid> = (0..6).map(|_| Uuid::new_v4()).collect();
+        rooms
+            .reserve(Reservation {
+                talent_levels: Vec::new(),
+                match_id: id,
+                players,
+                teams: vec![0, 0, 0, 1, 1, 1],
+                mode: "3v3_pvp_casual".into(),
+                difficulty: None,
+            })
+            .unwrap();
+        let shared = rooms.room(id).unwrap();
+        let mut room = shared.lock().unwrap();
+        room.world.use_halcyon_fold().unwrap();
+        let (tx, mut rx) = mpsc::channel(512);
+        room.seats[0].peers[1] = Some(Peer {
+            generation: 1,
+            tx,
+            stalled: watch::channel(false).0,
+        });
+
+        let enemy_idx = room
+            .world
+            .entities
+            .iter()
+            .position(|e| e.kind == Kind::Hero && e.team == 1)
+            .unwrap();
+        let enemy_id = room.world.entities[enemy_idx].id;
+        let enemy_wire = u32::from(wire_id(enemy_id));
+
+        // Declare all heroes into seat 0 (as real opening does), then move enemy hero deep into fog.
+        let mut opening = Vec::new();
+        crate::modes::fold_blitz::append_opening(&mut room, None, false, &mut opening);
+        room.scene_views[0].declarations(&opening);
+        assert!(room.scene_views[0].knows(enemy_id));
+        room.world
+            .entities
+            .set_position(enemy_idx, Position { x: 80.0, y: 0.0 });
+        room.visible[0].remove(&enemy_id);
+
+        // An unpaired Respawn before any 0x0430 must be suppressed (0 orphan 0x0432).
+        room.replicate_with_camps(
+            &[Event::Lifecycle(LifecycleEvent::Respawn {
+                id: enemy_id,
+                position: Position { x: 80.0, y: 0.0 },
+            })],
+            &halcyon_sim::ActorDeltaBatch::default(),
+            &[Vec::new(), Vec::new()],
+        );
+        let orphan_batch: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+            .flat_map(Delivery::into_records)
+            .collect();
+        assert!(
+            orphan_batch
+                .iter()
+                .all(|m| !m.is(crate::Opcode::ActorRespawn)),
+            "unpaired 0x0432 must never be emitted before 0x0430"
+        );
+
+        // Enemy hero dies in fog (killed by an undeclared jungle creep id=999):
+        // seat 0 MUST receive 0x0430(victim=enemy_wire, source=u32::MAX) through fog.
+        room.world.tick += 1;
+        room.world.entities.set_hp(enemy_idx, 0.0);
+        room.replicate_with_camps(
+            &[Event::Lifecycle(LifecycleEvent::Death {
+                id: enemy_id,
+                killer: 999,
+            })],
+            &halcyon_sim::ActorDeltaBatch::default(),
+            &[Vec::new(), Vec::new()],
+        );
+        let death_batch: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+            .flat_map(Delivery::into_records)
+            .collect();
+        assert!(
+            death_batch.iter().any(|m| matches!(
+                m.fields(),
+                Ok(halcyon_protocol::Fields::ActorDeath { victim, source, .. })
+                    if victim == enemy_wire && source == u32::MAX
+            )),
+            "fog enemy hero death must broadcast 0x0430 with source=u32::MAX for undeclared killer"
+        );
+        assert!(room.scene_views[0].mirror.can_emit_respawn(enemy_id));
+
+        // Enemy hero respawns in fog: first 0x0432 succeeds, duplicate 0x0432 is blocked.
+        room.world.tick += 1;
+        room.world.entities.set_hp(enemy_idx, 900.0);
+        let respawn_ev = Event::Lifecycle(LifecycleEvent::Respawn {
+            id: enemy_id,
+            position: Position { x: 80.0, y: 0.0 },
+        });
+        room.replicate_with_camps(
+            &[respawn_ev.clone(), respawn_ev],
+            &halcyon_sim::ActorDeltaBatch::default(),
+            &[Vec::new(), Vec::new()],
+        );
+        let respawn_batch: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+            .flat_map(Delivery::into_records)
+            .collect();
+        let respawn_count = respawn_batch
+            .iter()
+            .filter(|m| {
+                m.is(crate::Opcode::ActorRespawn)
+                    && halcyon_protocol::ActorRespawnBody::read_with_padding(&m.body)
+                        .is_ok_and(|(b, _)| b.actor == enemy_wire)
+            })
+            .count();
+        assert_eq!(
+            respawn_count, 1,
+            "paired fog death -> respawn must emit exactly one 0x0432"
+        );
     }
 }

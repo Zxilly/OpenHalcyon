@@ -1833,7 +1833,9 @@ async fn dead_hero_aral_reconnect_clears_afk_and_sets_world_actor_written() {
     ready(&mut returned, &cipher).await;
     until(&mut returned, &cipher, crate::wire_opcode::StartMatch).await;
 
-    // Advance simulation until hero 0 respawns; verify 0x03F3 + 0x0432 arrive on reconnect stream.
+    // Advance simulation until hero 0 respawns; verify fresh 0x03F3 arrives on reconnect stream
+    // without an unpaired 0x0432 (hero 0 was never declared dead via 0x0430 on this socket, so an
+    // unpaired 0x0432 would leak a client MinimapIcon pool slot).
     {
         let mut r = room.lock().unwrap();
         while r.world.entities.hp(0) <= 0.0 {
@@ -1841,17 +1843,16 @@ async fn dead_hero_aral_reconnect_clears_afk_and_sets_world_actor_written() {
         }
     }
     let mut saw_spawn = false;
-    let mut saw_respawn = false;
     timeout(Duration::from_secs(4), async {
-        while !(saw_spawn && saw_respawn) {
+        while !saw_spawn {
             let msg = next(&mut returned, &cipher).await;
             if msg.is(crate::Opcode::HeroSpawn) && msg.body[8..12] == 1500u32.to_be_bytes() {
                 saw_spawn = true;
             }
-            if msg.is(crate::Opcode::ActorRespawn) && msg.body[..4] == 1500u32.to_be_bytes() {
-                assert!(saw_spawn);
-                saw_respawn = true;
-            }
+            assert!(
+                !(msg.is(crate::Opcode::ActorRespawn) && msg.body[..4] == 1500u32.to_be_bytes()),
+                "unpaired 0x0432 must not follow a fresh 0x03F3 without prior 0x0430"
+            );
         }
     })
     .await

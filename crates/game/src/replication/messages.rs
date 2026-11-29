@@ -639,6 +639,7 @@ pub(crate) fn heal_routes_to_hp_resource_only(
 
 /// Both references must be known to the recipient. For a lethal tick the victim
 /// may already have left the post-step visibility set.
+#[cfg(test)]
 fn combat_event(
     world: &World,
     event: &halcyon_sim::Event,
@@ -677,14 +678,28 @@ fn combat_event_with_source(
         );
     }
     if let Event::Lifecycle(LifecycleEvent::Death { id, killer }) = *event {
-        if !visible(id) {
+        let is_hero = world
+            .entities
+            .gameplay_index(id)
+            .is_some_and(|idx| world.entities[idx].kind == Kind::Hero);
+        if !visible(id) && !is_hero {
             return None;
         }
         let target = u32::from(wire_id(id));
+        let killer_is_hero = killer != 0
+            && world
+                .entities
+                .gameplay_index(killer)
+                .is_some_and(|idx| world.entities[idx].kind == Kind::Hero);
         let source_wire = if killer == 0 {
             u32::MAX
-        } else {
+        } else if visible(killer)
+            || killer_is_hero
+            || source_declared.is_some_and(|declared| declared(killer))
+        {
             u32::from(wire_id(killer))
+        } else {
+            u32::MAX
         };
         return Some(Message::actor_death(target, source_wire));
     }
@@ -881,6 +896,16 @@ pub(crate) fn append_combat(
     event: &halcyon_sim::Event,
     visible: impl Fn(u32) -> bool,
 ) {
+    append_combat_with_source(out, world, event, visible, None);
+}
+
+pub(crate) fn append_combat_with_source(
+    out: &mut Vec<Message>,
+    world: &World,
+    event: &halcyon_sim::Event,
+    visible: impl Fn(u32) -> bool,
+    source_declared: Option<&dyn Fn(u32) -> bool>,
+) {
     if let halcyon_sim::Event::Combat(CombatEvent::Heal {
         source,
         target,
@@ -905,7 +930,7 @@ pub(crate) fn append_combat(
         }
         return;
     }
-    let Some(message) = combat_event(world, event, visible) else {
+    let Some(message) = combat_event_with_source(world, event, &visible, source_declared) else {
         return;
     };
     out.push(message);
@@ -946,19 +971,19 @@ pub(crate) fn append_respawn_timer(out: &mut Vec<Message>, world: &World, actor:
     }
 }
 
-/// Emits `0x0431 ActorDead` + remaining `0x0433 ActorRespawnTimer` after declaring a dead hero
-/// during mid-match reconnect so the client scoreboard and respawn countdown match live state.
+/// Emits `0x0430 ActorDeath` -> `0x0431 ActorDead` -> remaining `0x0433 ActorRespawnTimer`
+/// after declaring a dead hero during mid-match reconnect. The leading `0x0430` is required so
+/// `libGameKindred.so` sets `actor->state = 3` and releases its process-global `MinimapIcon`
+/// slot; `0x0431` alone is a no-op and a later `0x0432` would leak the slot and crash the next
+/// match on frame 0.
 pub(crate) fn append_dead_hero_reconnect_state(out: &mut Vec<Message>, world: &World, actor: u32) {
     let wire = wire_id(actor);
     if wire == u16::MAX {
         return;
     }
-    out.push(
-        halcyon_protocol::ActorDeadBody {
-            actor: u32::from(wire),
-        }
-        .encode_padded(),
-    );
+    let wire_actor = u32::from(wire);
+    out.push(Message::actor_death(wire_actor, u32::MAX));
+    out.push(halcyon_protocol::ActorDeadBody { actor: wire_actor }.encode_padded());
     append_respawn_timer(out, world, actor);
 }
 
@@ -1237,11 +1262,13 @@ mod combat_tests {
     fn visible_hero_death_adds_the_authoritative_counters_once() {
         let world = World::new(0, 10);
         let mut out = vec![];
+        // Non-hero deaths in fog emit nothing.
+        let fog_minion = Event::Lifecycle(LifecycleEvent::Death { id: 500, killer: 7 });
+        append_combat(&mut out, &world, &fog_minion, |_| false);
+        assert!(out.is_empty());
+        // Hero deaths broadcast 0x0430 + counters globally (even when killer/victim are in fog).
         let hero = Event::Lifecycle(LifecycleEvent::Death { id: 3, killer: 7 });
         append_combat(&mut out, &world, &hero, |_| false);
-        assert!(out.is_empty());
-        // Even if the killer is in fog, a visible/declared dying hero must emit 0x0430.
-        append_combat(&mut out, &world, &hero, |id| id == 3);
         assert_eq!(
             out.iter().take(3).map(|m| m.opcode).collect::<Vec<_>>(),
             [
@@ -1431,8 +1458,33 @@ mod combat_tests {
                 }
             );
         }
-        // Death requires only the victim to be visible (even when the killer is hidden in fog).
-        assert!(combat_event(&world, &death, |id| id == 2).is_none());
+        // Hero deaths broadcast 0x0430 globally (even through fog) so every client releases its
+        // MinimapIcon slot before a future 0x0432 ActorRespawn; non-hero fog deaths stay hidden.
+        assert_eq!(
+            combat_event(&world, &death, |id| id == 2)
+                .unwrap()
+                .fields()
+                .unwrap(),
+            Fields::ActorDeath {
+                victim: 1503,
+                source: 1501,
+                remaining: &[0; 6]
+            }
+        );
+        let fog_minion_death = Event::Lifecycle(LifecycleEvent::Death { id: 500, killer: 2 });
+        assert!(combat_event(&world, &fog_minion_death, |id| id == 2).is_none());
+        let fog_jungle_hero_death = Event::Lifecycle(LifecycleEvent::Death { id: 4, killer: 500 });
+        assert_eq!(
+            combat_event(&world, &fog_jungle_hero_death, |_| false)
+                .unwrap()
+                .fields()
+                .unwrap(),
+            Fields::ActorDeath {
+                victim: 1503,
+                source: u32::MAX,
+                remaining: &[0; 6]
+            }
+        );
         assert_eq!(
             combat_event(&world, &death, |id| id == 4)
                 .unwrap()

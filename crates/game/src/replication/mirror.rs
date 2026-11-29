@@ -332,6 +332,10 @@ pub(crate) struct MirroredActor {
     pub(crate) is_hero: bool,
     pub(crate) visible: bool,
     pub(crate) dead: bool,
+    /// True iff this seat has observed `0x0430 ActorDeath` without a matching `0x0432 ActorRespawn`
+    /// yet. `0x0431 ActorDead` never sets this flag because `libGameKindred.so` only releases the
+    /// process-global `MinimapIcon` pool slot on `0x0430`.
+    pub(crate) client_dead_via_0430: bool,
     pub(crate) last_known_hp: f32,
     pub(crate) last_known_pos: Position,
     pub(crate) predicted_pos: Position,
@@ -509,6 +513,7 @@ impl ClientActorMirror {
                 is_hero,
                 visible,
                 dead,
+                client_dead_via_0430: false,
                 last_known_hp,
                 last_known_pos: pos,
                 predicted_pos: pos,
@@ -718,6 +723,7 @@ impl ClientActorMirror {
                         y: body.position[2],
                     };
                     actor.dead = false;
+                    actor.client_dead_via_0430 = false;
                     actor.last_known_hp = -1.0;
                     actor.last_known_pos = pos;
                     actor.predicted_pos = pos;
@@ -733,6 +739,7 @@ impl ClientActorMirror {
                     && let Some(actor) = self.actors.get_mut(&id)
                 {
                     actor.dead = true;
+                    actor.client_dead_via_0430 = true;
                     actor.last_known_hp = 0.0;
                     actor.active_move = None;
                     actor.stopped_sent = true;
@@ -745,6 +752,8 @@ impl ClientActorMirror {
                     && let Some(id) = body.actor.checked_sub(1499)
                     && let Some(actor) = self.actors.get_mut(&id)
                 {
+                    // `0x0431 ActorDead` never releases the client's MinimapIcon slot;
+                    // intentionally leave `client_dead_via_0430` unchanged.
                     actor.dead = true;
                     actor.last_known_hp = 0.0;
                     actor.active_move = None;
@@ -812,6 +821,30 @@ impl ClientActorMirror {
                 }
                 _ => self.observe_sent(message, tick),
             }
+        }
+    }
+
+    /// Returns `true` iff this seat observed `0x0430 ActorDeath` for `actor_id` without a
+    /// matching `0x0432 ActorRespawn` yet (guaranteeing `0x0432` will not leak a `MinimapIcon` slot).
+    pub(crate) fn can_emit_respawn(&self, actor_id: u32) -> bool {
+        self.actors
+            .get(&actor_id)
+            .is_some_and(|actor| actor.client_dead_via_0430)
+    }
+
+    /// Marks `0x0432 ActorRespawn` as emitted immediately during frame assembly so a second
+    /// `0x0432` cannot be sent on the same tick before `observe_flush` runs.
+    pub(crate) fn mark_respawn_emitted(&mut self, actor_id: u32, pos: Position, tick: u64) {
+        if let Some(actor) = self.actors.get_mut(&actor_id) {
+            actor.dead = false;
+            actor.client_dead_via_0430 = false;
+            actor.last_known_hp = -1.0;
+            actor.last_known_pos = pos;
+            actor.predicted_pos = pos;
+            actor.predicted_tick = tick;
+            actor.active_move = None;
+            actor.stopped_sent = true;
+            actor.forced_move_tick = Some(tick);
         }
     }
 
@@ -968,13 +1001,14 @@ impl ClientActorMirror {
         let pos = actor.position();
         let tick = world.tick;
 
-        // Step 0: If the client still considers this living hero Dead (e.g. missed fog respawn),
-        // force-emit `0x0432 ActorRespawn` before relocation/visibility so `ActionPlayAbility`
-        // does not drop animations on `state == 3`.
+        // Step 0: If the client received `0x0430 ActorDeath` for this living hero (e.g. missed
+        // fog respawn), force-emit `0x0432 ActorRespawn` before relocation/visibility so
+        // `ActionPlayAbility` does not drop animations on `state == 3`. Strictly gated on
+        // `client_dead_via_0430` so an unpaired `0x0432` never leaks a `MinimapIcon` pool slot.
         if actor.kind == Kind::Hero
             && actor.hp() > 0.0
             && let Some(mirrored) = self.actors.get_mut(&actor.id)
-            && mirrored.dead
+            && mirrored.client_dead_via_0430
         {
             out.push(
                 ActorRespawnBody {
@@ -984,6 +1018,7 @@ impl ClientActorMirror {
                 .encode_padded(),
             );
             mirrored.dead = false;
+            mirrored.client_dead_via_0430 = false;
             mirrored.last_known_hp = -1.0;
         }
 
@@ -1545,5 +1580,56 @@ mod tests {
                 .collect::<Vec<_>>(),
             [Opcode::TeleportTo, Opcode::MoveToCorrection]
         );
+    }
+
+    #[test]
+    fn respawn_0432_requires_prior_0430_and_never_fires_from_0431_alone_or_twice() {
+        let mut world = World::new(7, 6);
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.use_blitz().unwrap();
+        let (hero_id, spawn_msg) = {
+            let hero = world.entities.view(1);
+            let mut spawn = messages::hero_spawn_body(Some(&world), hero, &[], None);
+            spawn.slot = 15;
+            (hero.id, spawn.encode())
+        };
+        let wire = u32::from(wire_id(hero_id));
+        let mut mirror = ClientActorMirror::default();
+        mirror.observe_declaration(&spawn_msg, 0, false);
+
+        // Fresh HeroSpawn must never allow 0x0432 without 0x0430.
+        assert!(!mirror.can_emit_respawn(hero_id));
+
+        // 0x0431 ActorDead alone never releases the client's MinimapIcon slot and must not arm 0x0432.
+        mirror.observe_sent(&ActorDeadBody { actor: wire }.encode_padded(), 10);
+        assert!(mirror.get(hero_id).unwrap().dead);
+        assert!(!mirror.can_emit_respawn(hero_id));
+        let vis = vec![super::super::actor_visibility_message(hero_id, 0, true)];
+        let mut aoi_out = Vec::new();
+        mirror.reconcile_enter_aoi(&world, 1, &vis, false, &mut aoi_out);
+        assert!(
+            aoi_out.iter().all(|m| !m.is(Opcode::ActorRespawn)),
+            "Enter-AoI must never emit orphan 0x0432 after 0x0431-only"
+        );
+
+        // Reconnect sequence `0x03F3 -> 0x0430 -> 0x0431 -> 0x0433` arms exactly one 0x0432.
+        let mut reconnect_batch = vec![spawn_msg];
+        world.entities.set_hp(1, 0.0);
+        messages::append_dead_hero_reconnect_state(&mut reconnect_batch, &world, hero_id);
+        let reconnect_ops: Vec<_> = reconnect_batch
+            .iter()
+            .filter_map(Message::known_opcode)
+            .collect();
+        assert_eq!(
+            &reconnect_ops[..3],
+            &[Opcode::HeroSpawn, Opcode::ActorDeath, Opcode::ActorDead]
+        );
+        mirror.observe_batch(&reconnect_batch, 20);
+        assert!(mirror.can_emit_respawn(hero_id));
+
+        // First 0x0432 clears the gate so a second consecutive 0x0432 is blocked.
+        mirror.mark_respawn_emitted(hero_id, Position { x: 0.0, y: 0.0 }, 30);
+        assert!(!mirror.can_emit_respawn(hero_id));
     }
 }
