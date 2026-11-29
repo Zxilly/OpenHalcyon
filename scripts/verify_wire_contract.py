@@ -19,6 +19,8 @@ or a single `.vgr` file):
      (`max_hero <= 15.0/min` and `avg_hero <= 8.0/min`), and hero oscillation /
      interpolated drift (`<= 12.0/min` 180° reversals `<=0.6s`, `<= 1.0/min` `0x042E`
      client-interpolated `err > 1.0u`, `<= 5.0/min` `0x03F9<->0x03FB <=0.20s` stutters).
+   - `0x0409 TeleportTo`: zero spurious mid-walk stop teleports (`0x0409` same-tick with
+     `0x03FB` on an already-visible hero outside recall/respawn/blink-cast windows).
    - Turret rotation (`0x0415`): whenever turrets fire (`sel=0`), they also emit
      `sel=1 (RotateTowardsTarget)`.
 
@@ -75,8 +77,10 @@ or a single `.vgr` file):
    - `0x03F3` embedded items: valid `item_count <= 10`, non-zero ids/handles/stacks, unique
      handles per packet, and mid/late (`t > 60s`) keyframes carry items when `0x043D` occurred.
    - `0x03F2` combat-child/pet skins: zero `skin_hash == 0` (`EMPTY_SKIN`) on `CombatChildTemplate`s.
-   - Crash-buff safety: zero child-only buffs (e.g. `def=712`) on heroes, and Churnwalker
-     chains (`def=775/777`) always reference a valid non-zero hero `source`.
+   - Crash-buff & cleanup safety: zero child-only buffs (e.g. `def=712`) on heroes,
+     Churnwalker chains (`def=775/777`) always reference a valid non-zero hero `source`,
+     expired `0x03F2` combat children emit `0x040B DestroyEntity` cleanup, and infinite-duration
+     persistent visual/form/shield buffs do not accumulate uncancelled instances.
 """
 
 from __future__ import annotations
@@ -100,6 +104,7 @@ OP_STOP_ACTOR = 0x03FB
 OP_FACE_DIR = 0x0401
 OP_AUTO_MOVE = 0x0403
 OP_TELEPORT_TO = 0x0409
+OP_DESTROY_ENTITY = 0x040B
 OP_FIRE_PROJ = 0x040D
 OP_FIRE_PT_PROJ = 0x040E
 OP_FIRE_DIR_PROJ = 0x040F
@@ -115,6 +120,7 @@ OP_MOD_CHARGES = 0x0429
 OP_MOD_VIS = 0x042B
 OP_MOVE_CORR = 0x042E
 OP_ACTOR_DEATH = 0x0430
+OP_ACTOR_DEAD = 0x0431
 OP_ACTOR_RESPAWN = 0x0432
 OP_RESPAWN_TIMER = 0x0433
 OP_CANCEL_ABILITY = 0x043C
@@ -122,6 +128,7 @@ OP_ITEM_GRANT = 0x043D
 OP_APPLY_BUFF_COMPACT = 0x043E
 OP_APPLY_BUFF_EXTENDED = 0x043F
 OP_MOD_BUFF_DURATION = 0x0441
+OP_CANCEL_BUFF = 0x0445
 OP_TIMEOUT_BUFF = 0x0446
 OP_ITEM_ACTIVATED = 0x044C
 OP_SET_MINIMAP_SPAWN_PHASE = 0x0478
@@ -147,6 +154,9 @@ CHILD_ONLY_CRASH_BUFF_DEFS = {
     587, 588, 594, 595, 653, 655, 670, 671, 672, 673, 712, 753, 767, 867, 949,
 }
 CHURNWALKER_CHAIN_BUFF_DEFS = {775, 777}
+# Persistent visual/form/channel/shield/untargetable buffs whose infinite-duration instances
+# must be cancelled via 0x0445 when ended rather than leaking duplicate uncancelled instances.
+PERSISTENT_VISUAL_BUFF_DEFS = {28, 43, 576, 579, 580, 827, 874, 880, 881, 996}
 SPAWN_SPEED_BUFF_DEFS = {253, 254, 256}
 BOOT_SPRINT_BUFF_DEFS = {278, 279, 280, 281, 282}
 # Client-local ActionSpeedBoost buffs that do not mutate StatBlock[18] (generic speed 55,
@@ -316,8 +326,20 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     entity_owner: Dict[int, int] = {}
     hero_spawn_count = 0
     hero_spawn_with_items = 0
+    chunk_start_t: Dict[int, float] = {}
+    max_ci = 0
+    p1_stop_ticks: Dict[int, set] = defaultdict(set)
+    p1_first_spawn_t: Dict[int, float] = {}
+    p1_vis_gain_times: Dict[int, List[float]] = defaultdict(list)
+    p1_cast_times: Dict[int, List[float]] = defaultdict(list)
+    p1_respawn_times: Dict[int, List[float]] = defaultdict(list)
+    p1_recall_times: Dict[int, List[float]] = defaultdict(list)
 
     for ci, t, op, body in records:
+        if ci not in chunk_start_t:
+            chunk_start_t[ci] = t
+        if ci > max_ci:
+            max_ci = ci
         if op == OP_HERO_SPAWN and len(body) >= 746:
             hero_spawn_count += 1
             tpl = struct.unpack_from(">I", body, 0)[0] & 0xFFFF
@@ -332,6 +354,8 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 hero_spawn_with_items += 1
             slot_to_actor[slot] = actor
             entity_tpl[actor] = tpl
+            if actor not in p1_first_spawn_t:
+                p1_first_spawn_t[actor] = t
             if actor not in hero_meta:
                 hero_meta[actor] = {
                     "actor": actor,
@@ -348,6 +372,23 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             slot_to_actor[slot] = actor
             entity_tpl[actor] = tpl
             entity_owner[actor] = owner_p1
+        elif op == OP_STOP_ACTOR and len(body) >= 4:
+            p1_stop_ticks[struct.unpack_from(">I", body, 0)[0]].add((ci, round(t, 4)))
+        elif op == OP_MOD_VIS and len(body) >= 6:
+            if body[5] != 0:
+                p1_vis_gain_times[struct.unpack_from(">I", body, 0)[0]].append(t)
+        elif op == OP_PLAY_TGT_ABILITY and len(body) >= 9:
+            if body[8] <= 5:
+                p1_cast_times[struct.unpack_from(">I", body, 0)[0]].append(t)
+        elif op == OP_PLAY_PT_ABILITY and len(body) >= 17:
+            if body[16] <= 5:
+                p1_cast_times[struct.unpack_from(">I", body, 0)[0]].append(t)
+        elif op == OP_ACTOR_RESPAWN and len(body) >= 4:
+            p1_respawn_times[struct.unpack_from(">I", body, 0)[0]].append(t)
+        elif op in (OP_APPLY_BUFF_COMPACT, OP_APPLY_BUFF_EXTENDED) and len(body) >= 16:
+            tgt_p1, _src_p1, _db_p1, _inst_p1, df_p1 = struct.unpack_from(">IIHIH", body, 0)
+            if df_p1 == 25:
+                p1_recall_times[tgt_p1].append(t)
 
     hero_actors = sorted(hero_meta.keys())
     hero_set = set(hero_actors)
@@ -592,6 +633,20 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     hero_f9fb_stutter_by_actor: Counter = Counter()
     hero_042e_err1_samples: List[dict] = []
 
+    # Sprint 10 spurious stop-0x0409 blink & combat-child/infinite-buff cleanup tracking
+    spurious_stop_0409_total = 0
+    spurious_stop_0409_sub5u = 0
+    spurious_stop_0409_samples: List[dict] = []
+    combat_child_first_ci: Dict[int, int] = {}
+    combat_child_last_ci: Dict[int, int] = {}
+    combat_child_tpl: Dict[int, int] = {}
+    destroyed_or_dead_entities: set = set()
+    pv_inf_active: Dict[Tuple[int, int], set] = defaultdict(set)
+    pv_inf_inst_map: Dict[Tuple[int, int], int] = {}
+    inf_hero_buff_applied: Dict[Tuple[int, int], Tuple[int, float]] = {}
+    inf_hero_buff_mutated: set = set()
+    inf_hero_buff_cancelled: set = set()
+
     def advance_hero_sim(actor_id: int, ts: float) -> Optional[Tuple[float, float]]:
         st = hero_sim.get(actor_id)
         if st is None:
@@ -671,6 +726,10 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             owner = struct.unpack_from(">I", body, 112)[0]
             if tpl_e in COMBAT_CHILD_AND_PET_TEMPLATES:
                 child_pet_spawn_total += 1
+                if a not in combat_child_first_ci:
+                    combat_child_first_ci[a] = ci
+                    combat_child_tpl[a] = tpl_e
+                combat_child_last_ci[a] = ci
                 if skin_e == 0:
                     child_pet_zero_skin.append({
                         "t": round(t, 2),
@@ -854,6 +913,31 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             a = struct.unpack_from(">I", body, 0)[0]
             x, _y, z = struct.unpack_from(">3f", body, 4)
             if a in hero_set:
+                pred_tp = advance_hero_sim(a, t)
+                pred_tp_err = (
+                    math.hypot(x - pred_tp[0], z - pred_tp[1]) if pred_tp is not None else 999.0
+                )
+                has_same_tick_stop = (ci, round(t, 4)) in p1_stop_ticks[a]
+                near_aoi = (t - p1_first_spawn_t.get(a, -999.0)) <= 0.5 or any(
+                    0.0 <= t - vt <= 0.5 for vt in p1_vis_gain_times[a]
+                )
+                near_respawn = any(abs(t - rt) <= 1.0 for rt in p1_respawn_times[a])
+                near_cast = any(-0.05 <= t - ct <= 0.55 for ct in p1_cast_times[a])
+                is_recall = abs(x) > 60.0 and any(
+                    0.0 <= t - wt <= 10.0 for wt in p1_recall_times[a]
+                )
+                if has_same_tick_stop and not (near_aoi or near_respawn or near_cast or is_recall):
+                    spurious_stop_0409_total += 1
+                    if pred_tp_err <= 5.0 or a == player_actor:
+                        spurious_stop_0409_sub5u += 1
+                    if len(spurious_stop_0409_samples) < 8:
+                        spurious_stop_0409_samples.append({
+                            "t": round(t, 2),
+                            "actor": a,
+                            "hero": hero_meta[a]["name"],
+                            "pred_err": round(pred_tp_err, 2),
+                            "pos": [round(x, 2), round(z, 2)],
+                        })
                 specials[a].append((t, op))
                 update_known_pos(a, t, x, z, "0409")
                 hero_sim[a] = [x, z, t, x, z, False, eff_ms(a), t]
@@ -862,8 +946,12 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 minion_corr_hist.pop(a, None)
                 if is_unowned_lane_minion(a):
                     minion_0409_total += 1
+        elif op in (OP_DESTROY_ENTITY, OP_ACTOR_DEAD) and len(body) >= 4:
+            destroyed_or_dead_entities.add(struct.unpack_from(">I", body, 0)[0])
         elif op in (OP_AUTO_MOVE, OP_ACTOR_DEATH, OP_ACTOR_RESPAWN, OP_ITEM_ACTIVATED) and len(body) >= 4:
             a = struct.unpack_from(">I", body, 0)[0]
+            if op == OP_ACTOR_DEATH:
+                destroyed_or_dead_entities.add(a)
             if a in hero_set:
                 specials[a].append((t, op))
                 if op == OP_AUTO_MOVE and len(body) >= 20:
@@ -904,6 +992,14 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
         elif op in (OP_APPLY_BUFF_COMPACT, OP_APPLY_BUFF_EXTENDED) and len(body) >= 16:
             tgt, src, dur_b, inst, df = struct.unpack_from(">IIHIH", body, 0)
             buff_inst_to_def[(tgt, inst)] = df
+            is_chunk_kf_buff = ci > 0 and (t - chunk_start_t[ci]) <= 0.25
+            if tgt in hero_set and not is_chunk_kf_buff:
+                dur_h = struct.unpack(">e", struct.pack(">H", dur_b))[0]
+                if not math.isfinite(dur_h) or dur_h <= 0.0:
+                    inf_hero_buff_applied[(tgt, inst)] = (df, t)
+                    if df in PERSISTENT_VISUAL_BUFF_DEFS and t < t_max - 10.0:
+                        pv_inf_active[(tgt, df)].add(inst)
+                        pv_inf_inst_map[(tgt, inst)] = df
             if player_actor is not None and tgt == player_actor and df not in VISIBILITY_BUFF_DEFS:
                 debuff_dur = struct.unpack(">e", struct.pack(">H", dur_b))[0]
                 if not math.isfinite(debuff_dur) or debuff_dur <= 0.0:
@@ -950,11 +1046,26 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             if len(body) >= 8:
                 a, inst = struct.unpack_from(">II", body, 0)
                 buff_0441_by_def[buff_inst_to_def.get((a, inst), -1)] += 1
+                if (a, inst) in inf_hero_buff_applied:
+                    inf_hero_buff_mutated.add((a, inst))
+        elif op == OP_CANCEL_BUFF:
+            if len(body) >= 8:
+                a, inst = struct.unpack_from(">II", body, 0)
+                if (a, inst) in inf_hero_buff_applied:
+                    inf_hero_buff_cancelled.add((a, inst))
+                df_c = pv_inf_inst_map.get((a, inst))
+                if df_c is not None:
+                    pv_inf_active[(a, df_c)].discard(inst)
         elif op == OP_TIMEOUT_BUFF:
             buff_0446_total += 1
             if len(body) >= 8:
                 a, inst = struct.unpack_from(">II", body, 0)
                 buff_0446_by_def[buff_inst_to_def.get((a, inst), -1)] += 1
+                if (a, inst) in inf_hero_buff_applied:
+                    inf_hero_buff_cancelled.add((a, inst))
+                df_t = pv_inf_inst_map.get((a, inst))
+                if df_t is not None:
+                    pv_inf_active[(a, df_t)].discard(inst)
         elif op == OP_MOD_CHARGES:
             charges_0429_total += 1
         elif op == OP_MOD_RES and len(body) >= 10:
@@ -1527,6 +1638,40 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             hero_f9fb_stutter_max_pm = pm_s
             hero_f9fb_stutter_max_actor = a_s
 
+    spurious_stop_0409_per_min = spurious_stop_0409_total / duration_min
+    leaked_combat_children = [
+        {
+            "actor": a_c,
+            "template": combat_child_tpl[a_c],
+            "first_ci": combat_child_first_ci[a_c],
+            "last_ci": last_ci_c,
+        }
+        for a_c, last_ci_c in sorted(combat_child_last_ci.items())
+        if a_c not in destroyed_or_dead_entities and last_ci_c < max_ci - 1
+    ]
+    leaked_pv_inf_buffs = [
+        {
+            "actor": tgt_b,
+            "hero": hero_meta[tgt_b]["name"],
+            "def": df_b,
+            "uncancelled_count": len(insts_b),
+        }
+        for (tgt_b, df_b), insts_b in sorted(pv_inf_active.items())
+        if len(insts_b) >= 2
+    ]
+    leaked_mutated_inf_buffs = [
+        {
+            "actor": tgt_m,
+            "hero": hero_meta[tgt_m]["name"],
+            "inst": inst_m,
+            "def": inf_hero_buff_applied[(tgt_m, inst_m)][0],
+            "t": round(inf_hero_buff_applied[(tgt_m, inst_m)][1], 2),
+        }
+        for tgt_m, inst_m in sorted(inf_hero_buff_mutated)
+        if (tgt_m, inst_m) not in inf_hero_buff_cancelled
+        and inf_hero_buff_applied[(tgt_m, inst_m)][1] < t_max - 10.0
+    ]
+
     # Evaluate fresh >=3-hit turret bursts on heroes (consecutive gap <= 5.0s, reset when the
     # turret switches to hit a non-hero between hero shots, and turret had no uninterrupted prior
     # hero hit in the preceding 5.0s before the first shot of the burst). Official turrets ramp
@@ -1945,6 +2090,27 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             ),
             "threshold": "per-hero <= 12.0/min 180-deg reversals (<=0.6s), <= 1.0/min 0x042E err>1.0u, <= 5.0/min 0x03F9<->0x03FB (<=0.20s)",
         },
+        "hero_no_spurious_stop_0409_blink": {
+            "pass": spurious_stop_0409_sub5u == 0 and spurious_stop_0409_per_min <= 0.5,
+            "value": (
+                f"{spurious_stop_0409_total} spurious stop-0x0409 "
+                f"({spurious_stop_0409_per_min:.1f}/min <=0.5, sub5u_or_player={spurious_stop_0409_sub5u} ==0)"
+            ),
+            "threshold": "0 <=5u/player spurious same-tick 0x0409+0x03FB blinks and <=0.5/min total outside AoI/respawn/cast/recall",
+        },
+        "combat_children_and_infinite_buffs_cleaned": {
+            "pass": (
+                len(leaked_combat_children) == 0
+                and len(leaked_pv_inf_buffs) == 0
+                and len(leaked_mutated_inf_buffs) == 0
+            ),
+            "value": (
+                f"dropped_children={len(leaked_combat_children)}, "
+                f"leaked_pv_inf={len(leaked_pv_inf_buffs)}, "
+                f"mutated_inf_no_0445={len(leaked_mutated_inf_buffs)}"
+            ),
+            "threshold": "0 expired 0x03F2 combat children missing 0x040B, 0 accumulated (>=2) uncancelled persistent visual infinite buffs, 0 0x0441-mutated infinite buffs missing 0x0445",
+        },
     }
 
     overall_pass = all(c["pass"] for c in checks.values())
@@ -2011,6 +2177,10 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 "hero_f9fb_stutter_max_per_min": round(hero_f9fb_stutter_max_pm, 2),
                 "hero_f9fb_stutter_max_actor": hero_f9fb_stutter_max_actor,
                 "sample_hero_042e_err1": hero_042e_err1_samples[:6],
+                "spurious_stop_0409_total": spurious_stop_0409_total,
+                "spurious_stop_0409_sub5u": spurious_stop_0409_sub5u,
+                "spurious_stop_0409_per_min": round(spurious_stop_0409_per_min, 2),
+                "sample_spurious_stop_0409": spurious_stop_0409_samples[:6],
                 "top_corr_jumps": sorted(corr_large_jumps, key=lambda x: -x["dist"])[:8],
             },
             "respawn": {
@@ -2090,6 +2260,9 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 "child_only_buff_on_hero": child_only_buff_on_hero[:6],
                 "churn_chain_total": churn_chain_total,
                 "churn_chain_invalid_src": churn_chain_invalid_src[:6],
+                "leaked_combat_children": leaked_combat_children[:6],
+                "leaked_pv_inf_buffs": leaked_pv_inf_buffs[:6],
+                "leaked_mutated_inf_buffs": leaked_mutated_inf_buffs[:6],
                 "hero_spawn_total": hero_spawn_count,
                 "hero_spawn_with_items": hero_spawn_with_items,
             },
@@ -2152,6 +2325,15 @@ def print_report(result: dict) -> None:
             print(
                 f"    t={e['t']}s a={e['actor']}({e['hero']}) pred={e['pred']} -> corr={e['corr']} err={e['err']}u"
             )
+    if (
+        mv["sample_spurious_stop_0409"]
+        and not result["checks"]["hero_no_spurious_stop_0409_blink"]["pass"]
+    ):
+        print("  Sample spurious stop-0x0409 blinks:")
+        for sp in mv["sample_spurious_stop_0409"][:5]:
+            print(
+                f"    t={sp['t']}s a={sp['actor']}({sp['hero']}) pos={sp['pos']} pred_err={sp['pred_err']}u"
+            )
     rs = result["metrics"]["respawn"]
     if rs["unmatched_deaths"]:
         print("  Unmatched hero deaths (missing 0x0432):")
@@ -2210,6 +2392,14 @@ def print_report(result: dict) -> None:
         print("  Invalid Churnwalker chain (775/777) sources:")
         for cs in cb["churn_chain_invalid_src"][:6]:
             print(f"    t={cs['t']}s tgt={cs['target']} src={cs['source']} def={cs['def']}")
+    if cb["leaked_combat_children"]:
+        print("  Expired 0x03F2 combat children missing 0x040B cleanup:")
+        for lc in cb["leaked_combat_children"][:6]:
+            print(f"    a={lc['actor']} tpl={lc['template']} chunks={lc['first_ci']}..{lc['last_ci']}")
+    if cb["leaked_pv_inf_buffs"]:
+        print("  Accumulated uncancelled persistent visual infinite buffs:")
+        for lb in cb["leaked_pv_inf_buffs"][:6]:
+            print(f"    a={lb['actor']}({lb['hero']}) def={lb['def']} uncancelled={lb['uncancelled_count']}")
     vfx = result["metrics"]["vfx"]
     if vfx["pfx_0419_top_hashes"]:
         top_pfx = ", ".join(f"{h['hash']}:{h['count']}" for h in vfx["pfx_0419_top_hashes"][:6])
