@@ -23,6 +23,9 @@ or a single `.vgr` file):
 3. Respawn Completeness & Dead-Hero Action Gate:
    - Every hero `0x0430` death (with >35s remaining or followed by actions) has a
      subsequent `0x0432` respawn.
+   - Every hero `0x0432` respawn is strictly paired with a preceding `0x0430` death
+     (`0x0431` never substitutes for `0x0430`; prevents client global `MinimapIcon`
+     pool leak causing next-match frame-1 `SIGSEGV`).
    - Zero `0x0415`/`0x0416` casts (>0.2s) or `0x041E` damage (>4.0s) from dead heroes.
 
 4. Combat Causal Ordering & Damage Visibility:
@@ -528,6 +531,11 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     churn_chain_total = 0
     churn_chain_invalid_src: List[dict] = []
 
+    # Sprint 6.2 cross-match MinimapIcon leak guard (0x0432 must be preceded by 0x0430)
+    hero_seen_03f3: set = set()
+    hero_dead_via_0430: Dict[int, bool] = {}
+    orphan_respawns_0432: List[dict] = []
+
     for ci, t, op, body in records:
         if op == OP_HERO_SPAWN and len(body) >= 746:
             a = struct.unpack_from(">I", body, 8)[0]
@@ -542,6 +550,12 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 max_stat18_actor = a
             update_known_pos(a, t, x, z, "03F3")
             auth_pts[a].append((t, x, z, "03F3", cur_eff))
+            death_state_03f3 = struct.unpack_from(">I", body, 330)[0]
+            if a not in hero_seen_03f3:
+                hero_seen_03f3.add(a)
+                hero_dead_via_0430[a] = False
+            elif death_state_03f3 == 0:
+                hero_dead_via_0430[a] = False
             # Validate 0x03F3 embedded item table (+350 item_count, +354 ids, +394 handles, +434 stacks)
             icnt = struct.unpack_from(">I", body, 350)[0]
             if t > 60.0:
@@ -708,7 +722,17 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 if op == OP_ACTOR_DEATH:
                     hero_dead_since[a] = t
                     hero_death_times[a].append(t)
+                    hero_dead_via_0430[a] = True
                 elif op == OP_ACTOR_RESPAWN:
+                    if not hero_dead_via_0430.get(a, False):
+                        orphan_respawns_0432.append({
+                            "chunk": ci,
+                            "t": round(t, 2),
+                            "actor": a,
+                            "hero": hero_meta[a]["name"],
+                            "team": hero_meta[a]["team"],
+                        })
+                    hero_dead_via_0430[a] = False
                     hero_dead_since.pop(a, None)
                     hero_respawn_times_map[a].append(t)
                     respawn_times[a].append(t)
@@ -1573,6 +1597,11 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             "value": f"{len(churn_chain_invalid_src)}/{churn_chain_total} invalid Churnwalker chain (775/777) sources",
             "threshold": "all 0x043E/0x043F def=775/777 buffs reference a valid non-zero hero source",
         },
+        "hero_respawn_0432_paired_with_0430": {
+            "pass": len(orphan_respawns_0432) == 0,
+            "value": f"{len(orphan_respawns_0432)}/{total_hero_respawns} unpaired hero 0x0432 respawns (missing prior 0x0430)",
+            "threshold": "0 hero 0x0432 respawns without a preceding 0x0430 death (prevents client MinimapIcon slot leak / next-match SIGSEGV)",
+        },
     }
 
     overall_pass = all(c["pass"] for c in checks.values())
@@ -1620,6 +1649,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 "hero_deaths": total_hero_deaths,
                 "hero_respawns": total_hero_respawns,
                 "unmatched_deaths": unmatched_deaths,
+                "orphan_respawns_0432": orphan_respawns_0432,
                 "dead_hero_casts": len(dead_hero_casts),
                 "dead_hero_impacts_gt4s": len(dead_hero_impacts),
                 "sample_dead_casts": dead_hero_casts[:6],
@@ -1750,6 +1780,12 @@ def print_report(result: dict) -> None:
         for u in rs["unmatched_deaths"][:6]:
             print(
                 f"    a={u['actor']}({u['hero']},t{u['team']}) died@{u['t_death']}s acted_while_dead={u['acted_while_dead']}"
+            )
+    if rs["orphan_respawns_0432"]:
+        print("  Unpaired hero 0x0432 respawns (missing prior 0x0430):")
+        for o in rs["orphan_respawns_0432"][:6]:
+            print(
+                f"    chunk={o['chunk']} t={o['t']}s a={o['actor']}({o['hero']},t{o['team']})"
             )
     cb = result["metrics"]["combat"]
     if cb["rapid_recast_loops"]:
