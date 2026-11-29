@@ -1466,7 +1466,11 @@ mod batch_b_tests {
                     k.lock_target_until = 500;
                 } else if spec.hero_id == "Viola" {
                     let k = w.entities.hero_kit_or_insert(0);
-                    k.musical_notes = [1, 2, 2];
+                    k.musical_notes = [
+                        Some(crate::heroes::engine::MusicalNote::Harmony),
+                        Some(crate::heroes::engine::MusicalNote::Discord),
+                        Some(crate::heroes::engine::MusicalNote::Discord),
+                    ];
                     k.musical_note_count = 3;
                 } else if spec.type_id == halcyon_data::EntityTemplate::Rona.as_raw() {
                     let k = w.entities.hero_kit_or_insert(0);
@@ -1594,7 +1598,13 @@ mod batch_b_tests {
             w.command(hid, Command::Learn(AbilitySlot::C)).unwrap();
             {
                 let k = w.entities.hero_kit_or_insert(0);
-                k.musical_notes = notes;
+                k.musical_notes = notes.map(|n| {
+                    Some(if n == 1 {
+                        crate::heroes::engine::MusicalNote::Harmony
+                    } else {
+                        crate::heroes::engine::MusicalNote::Discord
+                    })
+                });
                 k.musical_note_count = 3;
             }
             w.command(
@@ -2269,7 +2279,7 @@ mod wave_a_hero_kit_gap_tests {
                 hkd,
                 Command::Cast {
                     slot: AbilitySlot::C,
-                    target: CastTarget::SelfCast,
+                    target: CastTarget::Point(Position { x: 26.8, y: 0.4 }),
                 },
             )
             .unwrap();
@@ -3096,6 +3106,7 @@ fn churnwalker_rejects_repeat_hooks_and_clears_broken_links() {
 
     // Generic LungeHook effects have no required mark, even from the same caster.
     world.entities.spawn_spell(KitEffect {
+        child: None,
         projectile: None,
         owner_id: source,
         team: world.entities[0].team,
@@ -3394,15 +3405,11 @@ fn karas_mistral_layers_expire_independently_and_allow_a_later_cast() {
     }
 
     fn cast(world: &mut World, source: u32, slot: AbilitySlot) {
-        let target = if slot == AbilitySlot::C {
-            CastTarget::SelfCast
-        } else {
-            let position = world.entities.position(0);
-            CastTarget::Point(Position {
-                x: position.x + 1.5,
-                y: position.y,
-            })
-        };
+        let position = world.entities.position(0);
+        let target = CastTarget::Point(Position {
+            x: position.x + 1.5,
+            y: position.y,
+        });
         world
             .command(source, Command::Cast { slot, target })
             .unwrap();
@@ -5009,4 +5016,514 @@ fn miho_wave_obstructs_enemy_projectiles_without_an_orphan_impact() {
         projectile: Some(id), ..
     }) if *id == shot))
     );
+}
+
+mod mage_mechanics {
+    use super::*;
+    use crate::heroes::engine::{KitEffect, KitEffectKind};
+    use crate::{ProjectileDefinition, SimBuffKind, TICK_HZ};
+    use halcyon_data::{CombatChildTemplate as Child, EntityTemplate};
+
+    fn matchup(hero: &str) -> (World, u32, usize) {
+        let spec = kit_spec_by_hero_id(hero).unwrap();
+        let (mut world, caster, _, enemy) = prepare_hero_matchup(spec, 127);
+        let enemy = world.index(enemy).unwrap();
+        for i in 0..world.entities.len() {
+            world.entities[i].bot = false;
+        }
+        for (i, x) in [(0, 24.0), (enemy, 28.0)] {
+            world.entities.set_position(i, Position { x, y: 0.0 });
+        }
+        for slot in [AbilitySlot::A, AbilitySlot::B, AbilitySlot::C] {
+            world.command(caster, Command::Learn(slot)).unwrap();
+        }
+        (world, caster, enemy)
+    }
+
+    fn release(world: &mut World, slot: AbilitySlot, target: CastTarget) -> Vec<Event> {
+        let mut events = Vec::new();
+        world
+            .kit_execute_release(0, slot, 1, target, &mut events)
+            .unwrap();
+        events
+    }
+
+    fn has_buff(world: &World, actor: usize, kind: SimBuffKind) -> bool {
+        world
+            .active_actor_buffs(world.entities[actor].id)
+            .iter()
+            .any(|buff| buff.kind == kind)
+    }
+
+    fn sample(world: &mut World, index: usize, x: f32, y: f32) {
+        world.entities.set_position(index, Position { x, y });
+        world.entities.set_hp(index, 4000.0);
+        world.entities.set_max_hp(index, 4000.0);
+    }
+
+    #[test]
+    fn magnus_marks_split_on_arrival_then_remove_mark_on_proc_and_death() {
+        let (mut world, magnus, primary) = matchup("Magnus");
+        let primary_id = world.entities[primary].id;
+        let secondary = (primary + 1..world.entities.len())
+            .find(|&i| {
+                world.entities[i].kind == Kind::Hero
+                    && world.entities[i].team != world.entities[0].team
+            })
+            .unwrap();
+        let secondary_id = world.entities[secondary].id;
+        sample(&mut world, secondary, 28.0, 3.0);
+        let aim = CastTarget::Point(world.entities.position(primary));
+        release(&mut world, AbilitySlot::A, aim);
+        step_ticks(&mut world, 8);
+        assert!(has_buff(&world, primary, SimBuffKind::MagnusArcaneMark));
+        assert_eq!(world.entities.hp(secondary), 4000.0);
+
+        let instance = world
+            .active_actor_buffs(primary_id)
+            .into_iter()
+            .find(|b| b.kind == SimBuffKind::MagnusArcaneMark)
+            .unwrap()
+            .instance;
+        release(&mut world, AbilitySlot::A, aim);
+        let mut seeded = false;
+        for _ in 0..10 {
+            let events = world.step();
+            if events.iter().any(|event| {
+                matches!(event,
+                    Event::Combat(CombatEvent::ProjectileSpawned {
+                        source, origin_actor: Some(origin),
+                        def_override: Some(ProjectileDefinition::MagnusSecondaryMissile),
+                        kind: crate::ProjectileLaunchKind::Tracked { target }, ..
+                    }) if (*source, *origin, *target) == (magnus, primary_id, secondary_id)
+                )
+            }) {
+                seeded = true;
+                assert_eq!(world.entities.hp(secondary), 4000.0);
+                assert!(events.iter().any(|event| matches!(event,
+                    Event::Combat(CombatEvent::BuffRemoved { target, instance: removed, .. })
+                        if (*target, *removed) == (primary_id, instance)
+                )));
+                break;
+            }
+        }
+        assert!(seeded);
+        step_ticks(&mut world, 7);
+        assert!(world.entities.hp(secondary) < 4000.0);
+        assert!(has_buff(&world, secondary, SimBuffKind::MagnusArcaneMark));
+        assert!(!has_buff(&world, primary, SimBuffKind::MagnusArcaneMark));
+        world.hurt(
+            magnus,
+            world.entities[0].team,
+            secondary,
+            10000.0,
+            crate::DamageSchool::True,
+            &mut Vec::new(),
+        );
+        assert!(!has_buff(&world, secondary, SimBuffKind::MagnusArcaneMark));
+    }
+
+    #[test]
+    fn varya_chain_prioritizes_nearest_and_cleans_up_both_beam_marks() {
+        let (mut world, _, _) = matchup("Varya");
+        let enemy_team = 1 - world.entities[0].team;
+        let ids: Vec<_> = [0.0, 1.5, 2.5, 3.5, 4.5]
+            .into_iter()
+            .map(|y| {
+                world.spawn_with_stats(
+                    enemy_team,
+                    Kind::Minion,
+                    crate::ecs::world::Stats::new(
+                        EntityTemplate::TankMinion,
+                        600.0,
+                        1.0,
+                        0.0,
+                        0.0,
+                        0.0,
+                    ),
+                    Position { x: 20.0, y },
+                    false,
+                )
+            })
+            .collect();
+        let indices: Vec<_> = ids.iter().map(|&id| world.index(id).unwrap()).collect();
+        let mut prog = world.entities.progression(0);
+        prog.ability_ranks[2] = 0;
+        world.entities.set_progression(0, prog);
+        world.entities.hero_kit_or_insert(0).stationary_ticks = 12;
+        let mut events = Vec::new();
+        let mut ctx = HeroKitContext::new(&mut world, &mut events, 0);
+        let attack = kit_spec_by_hero_id("Varya")
+            .unwrap()
+            .perk
+            .on_basic_attack
+            .unwrap();
+        attack(&mut ctx, indices[0], 100.0, false);
+        assert!(!has_buff(
+            &world,
+            indices[0],
+            SimBuffKind::VaryaChainBeamPrimary
+        ));
+        step_ticks(&mut world, 6);
+        assert!(has_buff(
+            &world,
+            indices[0],
+            SimBuffKind::VaryaChainBeamPrimary
+        ));
+        assert!(has_buff(
+            &world,
+            indices[1],
+            SimBuffKind::VaryaChainBeamSecondary
+        ));
+        assert!(world.entities.hp(indices[1]) < 600.0);
+        assert!(world.entities.hp(indices[2]) < 600.0);
+        assert!(world.entities.hp(indices[3]) < 600.0);
+        assert_eq!(world.entities.hp(indices[4]), 600.0);
+        step_ticks(&mut world, 8);
+        assert!(!has_buff(
+            &world,
+            indices[0],
+            SimBuffKind::VaryaChainBeamPrimary
+        ));
+        assert!(!has_buff(
+            &world,
+            indices[1],
+            SimBuffKind::VaryaChainBeamSecondary
+        ));
+    }
+
+    #[test]
+    fn celeste_supernova_consumes_exact_star_and_tail_shots_fly() {
+        let (mut world, _, enemy) = matchup("Celeste");
+        let aim = CastTarget::Point(world.entities.position(enemy));
+        release(&mut world, AbilitySlot::A, aim);
+        assert_eq!(world.active_combat_children().count(), 0);
+        step_ticks(&mut world, 13);
+        let star = world.active_combat_children().next().unwrap();
+        assert_eq!(star.template, Child::CelesteStar);
+        let hp = world.entities.hp(enemy);
+        release(&mut world, AbilitySlot::A, aim);
+        assert!(
+            world
+                .active_combat_children()
+                .all(|child| child.id != star.id)
+        );
+        assert_eq!(world.entities.hp(enemy), hp);
+        step_ticks(&mut world, 9);
+        assert!(world.entities.hp(enemy) < hp);
+        let launch = release(&mut world, AbilitySlot::C, aim);
+        assert_eq!(
+            launch
+                .iter()
+                .filter(|event| matches!(
+                    event,
+                    Event::Combat(CombatEvent::ProjectileSpawned {
+                        def_override: Some(ProjectileDefinition::CelesteLeadStar),
+                        ..
+                    })
+                ))
+                .count(),
+            1
+        );
+        assert_eq!(
+            launch
+                .iter()
+                .filter(|event| matches!(
+                    event,
+                    Event::Combat(CombatEvent::ProjectileSpawned {
+                        def_override: Some(ProjectileDefinition::CelesteTrailStar),
+                        ..
+                    })
+                ))
+                .count(),
+            3
+        );
+    }
+
+    #[test]
+    fn skaarf_spitfire_ignites_goop_on_flight_and_burn_cancels() {
+        let (mut world, _, enemy) = matchup("Hero010");
+        let point = CastTarget::Point(world.entities.position(enemy));
+        release(&mut world, AbilitySlot::B, point);
+        assert!(!world.active_combat_children().next().unwrap().active_phase);
+        assert!(!has_buff(&world, enemy, SimBuffKind::SkaarfBurn));
+        release(&mut world, AbilitySlot::A, point);
+        assert!(!world.active_combat_children().next().unwrap().active_phase);
+        step_ticks(&mut world, 15);
+        let pool = world.active_combat_children().next().unwrap();
+        assert_eq!(pool.template, Child::SkaarfGoop);
+        assert!(pool.active_phase);
+        assert!(has_buff(&world, enemy, SimBuffKind::SkaarfBurn));
+        let hp = world.entities.hp(enemy);
+        step_ticks(&mut world, 20);
+        assert!(world.entities.hp(enemy) < hp);
+        step_ticks(&mut world, 200);
+        assert!(world.active_combat_children().all(|c| c.id != pool.id));
+        assert!(!has_buff(&world, enemy, SimBuffKind::SkaarfBurn));
+    }
+
+    #[test]
+    fn samuel_cloud_empowers_two_bolts_and_damage_wakes_oblivion() {
+        let (mut world, samuel, enemy) = matchup("Samuel");
+        let point = CastTarget::Point(world.entities.position(enemy));
+        let [normal, ..] = release(&mut world, AbilitySlot::A, point)
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::Combat(CombatEvent::ProjectileSpawned { def_override, .. }) => def_override,
+                _ => None,
+            })
+            .collect::<Vec<_>>()[..]
+        else {
+            panic!("normal bolt")
+        };
+        assert_eq!(normal, ProjectileDefinition::SamuelBolt);
+        release(&mut world, AbilitySlot::B, point);
+        step_ticks(&mut world, 9);
+        let cast = release(&mut world, AbilitySlot::A, point);
+        assert!(cast.iter().any(|event| matches!(
+            event,
+            Event::Combat(CombatEvent::ProjectileSpawned {
+                def_override: Some(ProjectileDefinition::SamuelEmpoweredBolt),
+                ..
+            })
+        )));
+        let later = step_ticks(&mut world, TICK_HZ as usize + 1);
+        assert!(later.iter().any(|event| matches!(
+            event,
+            Event::Combat(CombatEvent::ProjectileSpawned {
+                def_override: Some(ProjectileDefinition::SamuelEmpoweredBolt),
+                ..
+            })
+        )));
+        world.entities.remove_spell::<KitEffect>(|e| {
+            e.child
+                .is_some_and(|c| c.template == Child::SamuelDarkField)
+        });
+        step_ticks(&mut world, 8);
+        release(&mut world, AbilitySlot::C, point);
+        step_ticks(&mut world, TICK_HZ as usize + 1);
+        assert!(has_buff(&world, enemy, SimBuffKind::Sleep));
+        world.hurt(
+            samuel,
+            world.entities[0].team,
+            enemy,
+            1.0,
+            crate::DamageSchool::True,
+            &mut Vec::new(),
+        );
+        assert!(!has_buff(&world, enemy, SimBuffKind::Sleep));
+    }
+
+    #[test]
+    fn lorelai_uses_own_pool_for_attack_damage_and_waterwall() {
+        let (mut world, _, enemy) = matchup("Lorelai");
+        let aim = CastTarget::Point(world.entities.position(0));
+        let attack = kit_spec_by_hero_id("Lorelai")
+            .unwrap()
+            .perk
+            .on_basic_attack
+            .unwrap();
+        let normal = attack(
+            &mut HeroKitContext::new(&mut world, &mut Vec::new(), 0),
+            enemy,
+            100.0,
+            false,
+        );
+        assert_eq!(normal.0, 0.0);
+        release(&mut world, AbilitySlot::B, aim);
+        step_ticks(&mut world, 17);
+        assert!(has_buff(&world, 0, SimBuffKind::LorelaiInPool));
+        let empowered = attack(
+            &mut HeroKitContext::new(&mut world, &mut Vec::new(), 0),
+            enemy,
+            100.0,
+            false,
+        );
+        assert!(empowered.0 > 0.0);
+        release(&mut world, AbilitySlot::C, CastTarget::SelfCast);
+        assert!(world.entities.status(0).barrier >= 750.0);
+        assert!(
+            world
+                .active_combat_children()
+                .all(|child| child.template != Child::LorelaiSplashdown)
+        );
+    }
+
+    #[test]
+    fn lyra_bulwark_blocks_enemy_dash_and_blink() {
+        let (mut world, _, enemy) = matchup("Lyra");
+        let start = Position { x: 31.0, y: 0.0 };
+        let goal = Position { x: 27.0, y: 0.0 };
+        world.entities.set_position(enemy, start);
+        assert!(!world.bulwark_blocks_leap(enemy, goal));
+        release(&mut world, AbilitySlot::B, CastTarget::SelfCast);
+        assert!(world.bulwark_blocks_leap(enemy, goal));
+        for kind in [crate::ForcedMoveKind::Dash, crate::ForcedMoveKind::Blink] {
+            let mut events = Vec::new();
+            assert!(
+                !HeroKitContext::new(&mut world, &mut events, enemy)
+                    .move_self_forced(goal, kind, 30.0, 0.0)
+            );
+            assert_eq!(world.entities.position(enemy), start);
+        }
+        step_ticks(&mut world, 3 * TICK_HZ as usize + 1);
+        assert!(!world.bulwark_blocks_leap(enemy, goal));
+    }
+
+    #[test]
+    fn petal_munion_is_live_until_combustion_then_drops_new_seed() {
+        let (mut world, petal, enemy) = matchup("Petal");
+        let origin = world.entities.position(0);
+        release(&mut world, AbilitySlot::A, CastTarget::Point(origin));
+        assert!(
+            world
+                .active_combat_children()
+                .any(|c| c.template == Child::PetalSeed)
+        );
+        step_ticks(&mut world, TICK_HZ as usize + 2);
+        let munion = world
+            .entities
+            .iter_views()
+            .find(|a| a.owner == Some(petal) && a.type_id == Child::PetalMinion.as_raw())
+            .unwrap();
+        let id = munion.id;
+        let center = munion.position();
+        assert_eq!(world.active_combat_children().count(), 0);
+        let hp = world.entities.hp(enemy);
+        world.entities.set_hp(0, 2000.0);
+        let events = release(&mut world, AbilitySlot::C, CastTarget::SelfCast);
+        assert!(events.iter().any(|ev| matches!(ev, Event::Lifecycle(crate::LifecycleEvent::Death { id: dead, .. }) if *dead == id)));
+        assert!(world.entities.hp(enemy) < hp);
+        assert!(world.entities.hp(0) > 2000.0);
+        assert!(
+            world
+                .active_combat_children()
+                .any(|c| c.template == Child::PetalSeed && c.position == center)
+        );
+        assert!(!world.entities.spells::<KitEffect>().any(
+            |e| matches!(e.kind, KitEffectKind::SummonPet { actor_id, .. } if actor_id == id)
+        ));
+    }
+
+    #[test]
+    fn viola_three_note_chords_apply_their_own_effects_and_clear_note_buffs() {
+        use crate::heroes::engine::BuffStatKind;
+        for discord in 0..=3 {
+            let (mut world, _, enemy) = matchup("Viola");
+            let target = CastTarget::Point(world.entities.position(enemy));
+            let before = world.entities.hp(enemy);
+            for i in 0..3 {
+                if i < discord {
+                    release(&mut world, AbilitySlot::B, target);
+                } else {
+                    release(&mut world, AbilitySlot::A, CastTarget::SelfCast);
+                }
+            }
+            assert_eq!(
+                has_buff(&world, 0, SimBuffKind::ViolaHarmonyNotes),
+                discord < 3
+            );
+            assert_eq!(
+                has_buff(&world, 0, SimBuffKind::ViolaDiscordNotes),
+                discord > 0
+            );
+            release(&mut world, AbilitySlot::C, CastTarget::SelfCast);
+            assert!(!has_buff(&world, 0, SimBuffKind::ViolaHarmonyNotes));
+            assert!(!has_buff(&world, 0, SimBuffKind::ViolaDiscordNotes));
+            match discord {
+                0 => assert!(
+                    world
+                        .entities
+                        .hero_kit(0)
+                        .unwrap()
+                        .buffs
+                        .iter()
+                        .any(|b| b.stat == BuffStatKind::MoveSpeedFlat)
+                ),
+                1 => assert!(
+                    world
+                        .entities
+                        .hero_kit(0)
+                        .unwrap()
+                        .buffs
+                        .iter()
+                        .any(|b| b.stat == BuffStatKind::AttackSpeed)
+                ),
+                2 => assert!(world.entities.hp(enemy) < before),
+                _ => {
+                    assert!(!has_buff(&world, enemy, SimBuffKind::Sleep));
+                    step_ticks(&mut world, 3 * TICK_HZ as usize + 1);
+                    assert!(has_buff(&world, enemy, SimBuffKind::Sleep));
+                }
+            }
+        }
+    }
+    #[test]
+    fn varya_arc_recursion_spends_one_or_two_moves_based_on_charge() {
+        for fully_charged in [false, true] {
+            let (mut world, varya, _) = matchup("Varya");
+            release(&mut world, AbilitySlot::B, CastTarget::SelfCast);
+            if fully_charged {
+                step_ticks(&mut world, TICK_HZ as usize);
+            }
+            world
+                .command(varya, Command::MoveTo(Position { x: 26.0, y: 0.0 }))
+                .unwrap();
+            let events = world.step();
+            assert!(events.iter().any(|event| matches!(event,
+                Event::Combat(CombatEvent::ForcedMove { actor, kind: crate::ForcedMoveKind::Dash, .. }) if *actor == varya
+            )));
+            assert_eq!(
+                world
+                    .actor_ability_recast_stage(varya, AbilitySlot::B)
+                    .map(|(stage, _)| stage),
+                fully_charged.then_some(2)
+            );
+            if fully_charged {
+                world
+                    .command(varya, Command::MoveTo(Position { x: 27.0, y: 0.0 }))
+                    .unwrap();
+                step_ticks(&mut world, 8);
+                assert!(
+                    world
+                        .actor_ability_recast_stage(varya, AbilitySlot::B)
+                        .is_none()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn warhawk_barrage_waits_for_selected_points_and_impacts_after_launch() {
+        let (mut world, _, enemy) = matchup("Warhawk");
+        let points = [
+            Position { x: 25.0, y: -2.0 },
+            Position { x: 27.0, y: 2.0 },
+            world.entities.position(enemy),
+        ];
+        for (index, &position) in points.iter().enumerate() {
+            let events = release(&mut world, AbilitySlot::C, CastTarget::Point(position));
+            let launches: Vec<_> = events
+                .iter()
+                .filter_map(|event| match event {
+                    Event::Combat(CombatEvent::ProjectileSpawned {
+                        def_override: Some(ProjectileDefinition::WarhawkBarrage),
+                        kind: crate::ProjectileLaunchKind::Point { destination, .. },
+                        ..
+                    }) => Some(*destination),
+                    _ => None,
+                })
+                .collect();
+            if index < 2 {
+                assert!(launches.is_empty());
+            } else {
+                assert_eq!(launches, points);
+            }
+        }
+        let before = world.entities.hp(enemy);
+        step_ticks(&mut world, 10);
+        assert_eq!(world.entities.hp(enemy), before);
+        step_ticks(&mut world, 13);
+        assert!(world.entities.hp(enemy) < before);
+    }
 }

@@ -69,11 +69,15 @@ impl crate::Actors<'_> {
     }
 
     pub(crate) fn spells<T: TimedSpell>(&self) -> impl Iterator<Item = &T> {
+        self.spells_with_handles::<T>().map(|(_, spell)| spell)
+    }
+
+    pub(crate) fn spells_with_handles<T: TimedSpell>(&self) -> impl Iterator<Item = (Entity, &T)> {
         self.ecs
             .get_resource::<CastOrder<T>>()
             .into_iter()
-            .flat_map(|order| order.handles.iter())
-            .filter_map(|id| self.ecs.get::<T>(*id))
+            .flat_map(|order| order.handles.iter().copied())
+            .filter_map(|id| self.ecs.get::<T>(id).map(|spell| (id, spell)))
     }
     pub(crate) fn spell_snapshot<T: TimedSpell>(&self) -> Vec<&T> {
         self.spells::<T>().collect()

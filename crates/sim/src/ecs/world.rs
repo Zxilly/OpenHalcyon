@@ -1179,6 +1179,39 @@ impl Room<'_> {
         };
 
         if let Some(kit) = self.entities.hero_kit(index) {
+            use crate::heroes::engine::MusicalNote;
+            for (note, kind) in [
+                (MusicalNote::Harmony, SimBuffKind::ViolaHarmonyNotes),
+                (MusicalNote::Discord, SimBuffKind::ViolaDiscordNotes),
+            ] {
+                let stacks = kit.count_notes(note) as u32;
+                if stacks > 0 {
+                    out.push(ActiveSimBuff {
+                        instance: sim_buff_instance(actor_id, kind),
+                        target: actor_id,
+                        source: actor_id,
+                        kind,
+                        remaining_seconds: -1.0,
+                        stacks,
+                    });
+                }
+            }
+            if kit.musical_note_count == 3 {
+                let kind = match kit.count_notes(MusicalNote::Discord) {
+                    0 => SimBuffKind::ViolaTempestaReady,
+                    1 => SimBuffKind::ViolaBallataReady,
+                    2 => SimBuffKind::ViolaDissonanzaReady,
+                    _ => SimBuffKind::ViolaLullabyReady,
+                };
+                out.push(ActiveSimBuff {
+                    instance: sim_buff_instance(actor_id, kind),
+                    target: actor_id,
+                    source: actor_id,
+                    kind,
+                    remaining_seconds: -1.0,
+                    stacks: 1,
+                });
+            }
             for (&mark, state) in &kit.marks {
                 if let Some(kind) = crate::heroes::engine::mark_buff(mark) {
                     push_timed(
@@ -1314,7 +1347,11 @@ impl Room<'_> {
             push_timed(
                 &mut out,
                 SimBuffKind::Sleep,
-                actor_id,
+                if kit.sleep_source != 0 {
+                    kit.sleep_source
+                } else {
+                    actor_id
+                },
                 kit.sleep_until.saturating_sub(tick),
                 1,
             );
@@ -8004,12 +8041,12 @@ mod tests {
             1,
             Command::Cast {
                 slot: AbilitySlot::A,
-                target: CastTarget::Point(Position { x: 1.0, y: 0.0 }),
+                target: CastTarget::Point(Position { x: 0.0, y: 0.0 }),
             },
         )
         .unwrap();
         let mut spawned_munions = Vec::new();
-        for _ in 0..10 {
+        for _ in 0..30 {
             for ev in w.step() {
                 if let Event::Lifecycle(LifecycleEvent::Spawn { id }) = ev
                     && w.actor_owner(id) == Some(1)

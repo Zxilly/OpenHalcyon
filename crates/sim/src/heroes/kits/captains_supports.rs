@@ -1,14 +1,14 @@
 //! Captain, support & event hero kit specifications (17 heroes).
 
-#[allow(unused_imports)]
 use super::{
-    S, T, clamp_pos, has_nearby_active_zone, lerp_pos, move_toward_or_dash, slot,
-    spawn_single_hit_dot, sub, unit_dir, variant,
+    S, T, clamp_pos, has_nearby_active_zone, move_toward_or_dash, slot, spawn_single_hit_dot, sub,
+    unit_dir, variant,
 };
 #[allow(unused_imports)]
 use crate::combat::{AbilitySlot, CastTarget};
 #[allow(unused_imports)]
 use crate::ecs::score::DamageSchool;
+use crate::heroes::engine::ProjectileImpact;
 #[allow(unused_imports)]
 use crate::heroes::engine::{
     AbilityKitSpec, AbilityVariantSpec, BuffStatKind, CastGate, CastTargeting, DamageKind,
@@ -19,6 +19,8 @@ use crate::heroes::engine::{
 use crate::heroes::talents::TalentSpecial;
 #[allow(unused_imports)]
 use crate::{Kind, Position, TICK_HZ};
+#[allow(unused_imports)]
+use halcyon_data::CombatChildTemplate as Child;
 
 // ============================================================================
 // 1. Adagio (tid=244) - bespoke A/B/C; adds Arcane Renewal perk
@@ -1268,44 +1270,47 @@ pub(super) static LANCE: HeroKitSpec = HeroKitSpec::new(
 // 30. Lorelai (tid=409)
 // ============================================================================
 
-const LORELAI_POOL_ZONE: u8 = 30;
+pub(crate) const LORELAI_POOL_ZONE: u8 = 30;
 
-fn lorelai_consume_pool_near(ctx: &mut HeroKitContext<'_, '_>, pos: Position) -> bool {
-    ctx.pop_owned_effect(|eff| {
+fn lorelai_empowered(ctx: &HeroKitContext<'_, '_>) -> bool {
+    has_nearby_active_zone(ctx, ctx.caster_pos(), LORELAI_POOL_ZONE, 0.0)
+}
+
+fn lorelai_consume_pool(ctx: &mut HeroKitContext<'_, '_>) -> bool {
+    let position = ctx.caster_pos();
+    let tick = ctx.tick;
+    ctx.pop_owned_effect(|e| {
         matches!(
-            eff.kind,
-            KitEffectKind::GroundZone { zone_kind: LORELAI_POOL_ZONE, radius, .. }
-            if eff.position.dist(pos) <= radius + 1.5
+            e.kind, KitEffectKind::GroundZone { zone_kind: LORELAI_POOL_ZONE, radius, end_tick, .. }
+                if tick < end_tick && e.position.dist(position) <= radius
+                    && e.child.is_none_or(|child| tick >= child.visible_from)
         )
     })
     .is_some()
 }
 
 fn lorelai_perk_tick(ctx: &mut HeroKitContext<'_, '_>) {
-    if has_nearby_active_zone(ctx, ctx.caster_pos(), LORELAI_POOL_ZONE, 0.5) {
-        ctx.add_mark(ctx.caster, marks::WATER_POOL_BUFF, 1, 1, 0.6);
-        let bonus_cp = 10.0 + f32::from(ctx.room.entities.level(ctx.caster)) * 2.5;
-        ctx.add_buff(ctx.caster, BuffStatKind::CrystalPowerFlat, bonus_cp, 0.5);
+    if lorelai_empowered(ctx) {
+        ctx.add_mark(ctx.caster, marks::LORELAI_IN_POOL, 1, 1, 0.15);
+        let cp = 10.0 * f32::from(ctx.room.entities.level(ctx.caster).max(1));
+        ctx.add_buff(ctx.caster, BuffStatKind::CrystalPowerFlat, cp, 0.15);
+    } else {
+        ctx.consume_mark(ctx.caster, marks::LORELAI_IN_POOL);
     }
 }
 
 fn lorelai_perk_attack(
     ctx: &mut HeroKitContext<'_, '_>,
-    target_idx: usize,
+    _target_idx: usize,
     _base_damage: f32,
     _was_crit: bool,
 ) -> (f32, DamageSchool) {
-    let pos = ctx.caster_pos();
-    let tpos = ctx.room.entities.position(target_idx);
-    let in_pool = has_nearby_active_zone(ctx, pos, LORELAI_POOL_ZONE, 0.5)
-        || has_nearby_active_zone(ctx, tpos, LORELAI_POOL_ZONE, 0.5);
-    if in_pool {
-        let cp = ctx.eval_inputs().cp;
-        let bonus = 15.0 + f32::from(ctx.room.entities.level(ctx.caster)) * 3.0 + cp * 0.4;
-        (bonus, DamageSchool::Crystal)
+    let bonus = if lorelai_empowered(ctx) {
+        15.0 + f32::from(ctx.room.entities.level(ctx.caster)) * 3.0 + ctx.eval_inputs().cp * 0.4
     } else {
-        (0.0, DamageSchool::Crystal)
-    }
+        0.0
+    };
+    (bonus, DamageSchool::Crystal)
 }
 
 fn lorelai_a_cast(
@@ -1321,7 +1326,7 @@ fn lorelai_a_cast(
         [8.0, 8.0, 8.0, 8.0, 9.5],
     );
     let center = ctx.resolve_target_pos(target, range);
-    let empowered = lorelai_consume_pool_near(ctx, center);
+    let empowered = lorelai_consume_pool(ctx);
     let d_mult = ctx.talent_dmg_mult(slot);
     let cp = ctx.eval_inputs().cp;
     let extra_stun = if ctx.talent_special() == TalentSpecial::LorelaiStunExtended {
@@ -1333,11 +1338,7 @@ fn lorelai_a_cast(
         let v = ctx.vars("Ability__Lorelai__A", rank);
         let base_stun = (v.var("STUN_DURATION", [0.5; 5]) + cp * 0.0002).min(1.0);
         (
-            if empowered {
-                v.dmg_cp(1, [55.0, 95.0, 135.0, 175.0, 255.0], 1.1)
-            } else {
-                v.dmg_cp(0, [40.0, 75.0, 110.0, 145.0, 215.0], 0.8)
-            } * d_mult,
+            v.dmg_cp(0, [40.0, 75.0, 110.0, 145.0, 215.0], 0.8) * d_mult,
             (if empowered {
                 base_stun * 2.0
             } else {
@@ -1346,11 +1347,12 @@ fn lorelai_a_cast(
             v.var("REG_DELAY_TIME", [0.8; 5]),
         )
     };
-    ctx.spawn_effect(
+    let impact_tick = ctx.tick + seconds_to_ticks(delay);
+    ctx.spawn_child_effect(
         KitEffectKind::delayed_blast(
             slot.idx() as u8,
-            ctx.tick + seconds_to_ticks(delay),
-            2.5,
+            impact_tick,
+            2.0,
             dmg,
             DamageSchool::Crystal,
         )
@@ -1358,35 +1360,74 @@ fn lorelai_a_cast(
         .with_minion_mult(0.65),
         center,
         center,
+        Child::LorelaiFishFood,
+        ctx.tick,
+        impact_tick,
+    );
+    let pool_expiry = impact_tick + seconds_to_ticks(8.0);
+    let dps = ctx
+        .vars("Ability__Lorelai__A", rank)
+        .dmg_cp(1, [55., 95., 135., 175., 255.], 1.1);
+    ctx.spawn_child_effect(
+        KitEffectKind::ground_zone(
+            slot.idx() as u8,
+            2.0,
+            TICK_HZ / 2,
+            impact_tick + TICK_HZ / 2,
+            pool_expiry,
+            dps,
+            DamageSchool::Crystal,
+        )
+        .with_zone_opts(LORELAI_POOL_ZONE, 0.0, 0.0, false, (0.0, 0.0)),
+        center,
+        center,
+        Child::LorelaiFishFood,
+        impact_tick,
+        pool_expiry,
     );
     Ok(true)
 }
 
 fn lorelai_b_cast(
     ctx: &mut HeroKitContext<'_, '_>,
-    slot: AbilitySlot,
+    _slot: AbilitySlot,
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     let center = ctx.resolve_target_pos(target, 9.0);
-    let empowered = lorelai_consume_pool_near(ctx, center);
-    let cp = ctx.eval_inputs().cp;
-    let (speed, slow) = {
-        let v = ctx.vars("Ability__Lorelai__B", rank);
-        (
-            v.var("SPEED_BOOST", [1.0, 1.2, 1.4, 1.6, 2.0]),
-            (v.var("SLOW", [0.2; 5]) + cp * 0.0002).min(0.5),
-        )
+    let empowered = lorelai_consume_pool(ctx);
+    let v = ctx.vars("Ability__Lorelai__B", rank);
+    let delay = if empowered {
+        v.var("SHOT_SPEED_EMPOWERED", [0.2; 5])
+    } else {
+        v.var("SHOT_SPEED", [0.8; 5])
     };
+    lorelai_spawn_splash(ctx, center, rank, delay, empowered);
+    Ok(true)
+}
+
+pub(crate) fn lorelai_spawn_splash(
+    ctx: &mut HeroKitContext<'_, '_>,
+    center: Position,
+    rank: u8,
+    delay: f32,
+    empowered: bool,
+) {
+    let bonus_hp = ctx.room.entities.bonus_hp(ctx.caster);
+    let v = ctx.vars("Ability__Lorelai__B", rank);
+    let speed = v.var("SPEED_BOOST", [1., 1.2, 1.4, 1.6, 2.]);
+    let slow = (v.var("SLOW", [0.2; 5]) + bonus_hp * v.var("SLOW_RATIO", [0.0002; 5]))
+        .min(v.var("SLOW_CAP", [0.5; 5]));
     let radius = if empowered { 4.2 } else { 3.2 };
-    let dur = if empowered { 6.0 } else { 4.0 };
-    ctx.spawn_effect(
+    let starts = ctx.tick + seconds_to_ticks(delay);
+    let expiry = starts + seconds_to_ticks(8.0);
+    ctx.spawn_child_effect(
         KitEffectKind::ground_zone(
-            slot.idx() as u8,
+            AbilitySlot::B.idx() as u8,
             radius,
             TICK_HZ / 2,
-            ctx.tick,
-            ctx.tick + seconds_to_ticks(dur),
+            starts,
+            expiry,
             0.0,
             DamageSchool::Crystal,
         )
@@ -1394,8 +1435,10 @@ fn lorelai_b_cast(
         .with_slow(slow, 0),
         center,
         center,
+        Child::LorelaiSplashdown,
+        starts,
+        expiry,
     );
-    Ok(true)
 }
 
 fn lorelai_c_cast(
@@ -1405,7 +1448,7 @@ fn lorelai_c_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     let tj = ctx.resolve_target_idx(target).unwrap_or(ctx.caster);
-    let empowered = lorelai_consume_pool_near(ctx, ctx.room.entities.position(tj));
+    let empowered = lorelai_consume_pool(ctx);
     let bonus_hp = ctx.room.entities.bonus_hp(ctx.caster);
     let b_mult = ctx.talent_barrier_mult(slot);
     let (hp_ratio, base_bar, dur) = {
@@ -1435,6 +1478,20 @@ fn lorelai_c_cast(
     let bar = (base_bar + bonus_hp * hp_ratio) * b_mult;
     ctx.cleanse_cc(tj);
     ctx.grant_barrier(tj, bar, dur, None);
+    let splash_rank = ctx.room.entities.ability_ranks(ctx.caster)[1];
+    if splash_rank > 0 {
+        let pos = ctx.room.entities.position(tj);
+        ctx.spawn_effect(
+            KitEffectKind::LorelaiWaterwall {
+                target: ctx.room.entities[tj].id,
+                rank: splash_rank,
+                release_tick: ctx.tick + seconds_to_ticks(dur),
+            },
+            pos,
+            pos,
+        );
+    }
+
     if ctx.talent_special() == TalentSpecial::LorelaiUltInvulnerability {
         let inv_dur = ctx.talent_mod("INVULN_DURATION").unwrap_or(3.0);
         ctx.set_untargetable(tj, inv_dur);
@@ -1475,7 +1532,8 @@ pub(super) static LORELAI: HeroKitSpec = HeroKitSpec::new(
 // 31. Lyra (tid=269)
 // ============================================================================
 
-const LYRA_SIGIL_ZONE: u8 = 31;
+pub(crate) const LYRA_SIGIL_ZONE: u8 = 31;
+pub(crate) const LYRA_BULWARK_ZONE: u8 = 32;
 
 fn lyra_perk_attack(
     ctx: &mut HeroKitContext<'_, '_>,
@@ -1530,22 +1588,26 @@ fn lyra_a_cast(
         )
     };
     let center = ctx.resolve_target_pos(target, range);
-    ctx.spawn_effect(
+    let expiry = ctx.tick + seconds_to_ticks(dur);
+    ctx.spawn_child_effect(
         KitEffectKind::ground_zone(
             slot.idx() as u8,
             rad,
             TICK_HZ / 2,
             ctx.tick,
-            ctx.tick + seconds_to_ticks(dur),
+            expiry,
             dps,
             DamageSchool::Crystal,
         )
         .with_zone_opts(LYRA_SIGIL_ZONE, hps, 0.0, false, (0.0, 0.0))
-        .with_minion_mult(0.75),
+        .with_minion_mult(0.5),
         center,
         center,
+        Child::LyraSigil,
+        ctx.tick,
+        expiry,
     );
-    ctx.open_recast(AbilitySlot::A, 1, 0, dur.min(8.0));
+    ctx.open_recast(AbilitySlot::A, 1, 0, dur);
     Ok(true)
 }
 
@@ -1556,18 +1618,27 @@ fn lyra_a_detonate(
     _target: CastTarget,
 ) -> Result<bool, &'static str> {
     ctx.clear_recast(AbilitySlot::A);
-    let sigil_center = ctx
-        .pop_owned_effect(|eff| {
-            matches!(
-                eff.kind,
-                KitEffectKind::GroundZone {
-                    zone_kind: LYRA_SIGIL_ZONE,
-                    ..
-                }
-            )
-        })
-        .map(|eff| eff.position);
-    let center = sigil_center.unwrap_or_else(|| ctx.caster_pos());
+    let sigil = ctx.pop_owned_effect(|eff| {
+        matches!(
+            eff.kind,
+            KitEffectKind::GroundZone {
+                zone_kind: LYRA_SIGIL_ZONE,
+                ..
+            }
+        )
+    });
+    let Some(sigil) = sigil else {
+        return Ok(true);
+    };
+    let center = sigil.position;
+    let remaining_heal = match sigil.kind {
+        KitEffectKind::GroundZone {
+            tick_heal,
+            end_tick,
+            ..
+        } => tick_heal * end_tick.saturating_sub(ctx.tick) as f32 / TICK_HZ as f32,
+        _ => 0.0,
+    };
     let d_mult = ctx.talent_dmg_mult(slot);
     let h_mult = ctx.talent_heal_mult(slot);
     let (dmg, heal, ms, ms_dur) = {
@@ -1590,7 +1661,9 @@ fn lyra_a_detonate(
             v.var("SpeedBoostDuration", [2.0; 5]),
         )
     };
-    let rad = 3.5;
+    let v = ctx.vars("Ability__Lyra__A", rank);
+    let rad = v.var("Radius", [3.5; 5]);
+    let heal = heal + remaining_heal * v.var("DETONATION_EFFECT_RATIO", [0.3; 5]) * h_mult;
     for j in ctx.enemies_in_radius(center, rad, false) {
         let m = if ctx.room.entities[j].kind == Kind::Hero {
             1.0
@@ -1601,7 +1674,8 @@ fn lyra_a_detonate(
     }
     for a in ctx.allies_in_radius(center, rad, true, true) {
         ctx.heal_unit(a, heal);
-        ctx.add_buff(a, BuffStatKind::MoveSpeedFlat, ms, ms_dur);
+        ctx.consume_mark(a, marks::LYRA_SIGIL_HEAL);
+        ctx.add_decaying_buff(a, BuffStatKind::MoveSpeedFlat, ms, ms_dur);
     }
     Ok(true)
 }
@@ -1628,20 +1702,24 @@ fn lyra_b_cast(
         ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);
         ctx.apply_slow(j, slow, slow_dur);
     }
-    ctx.spawn_effect(
+    let expiry = ctx.tick + seconds_to_ticks(dur);
+    ctx.spawn_child_effect(
         KitEffectKind::ground_zone(
             slot.idx() as u8,
             rad,
             TICK_HZ / 2,
             ctx.tick + TICK_HZ / 2,
-            ctx.tick + seconds_to_ticks(dur),
+            expiry,
             0.0,
             DamageSchool::Crystal,
         )
-        .with_zone_opts(32, 0.0, 0.0, false, (0.0, 0.0))
+        .with_zone_opts(LYRA_BULWARK_ZONE, 0.0, 0.0, false, (0.0, 0.0))
         .with_slow(slow, 0),
         origin,
         origin,
+        Child::LyraBulwark,
+        ctx.tick,
+        expiry,
     );
     if ctx.talent_special() == TalentSpecial::LyraGythianWardCleanseBarrier {
         let b_dur = ctx.talent_mod("BARRIER_DURATION").unwrap_or(2.0);
@@ -1657,7 +1735,7 @@ fn lyra_b_cast(
 
 fn lyra_c_cast(
     ctx: &mut HeroKitContext<'_, '_>,
-    slot: AbilitySlot,
+    _slot: AbilitySlot,
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
@@ -1672,25 +1750,34 @@ fn lyra_c_cast(
             v.var3("Speed Boost Duration", [1.0; 3]),
         )
     };
-    let dest = ctx.resolve_target_pos(target, range);
-    move_toward_or_dash(ctx, dest);
-    for portal_pos in [origin, dest] {
-        ctx.spawn_effect(
-            KitEffectKind::ground_zone(
-                slot.idx() as u8,
-                portal_rad.max(1.2),
-                TICK_HZ / 2,
-                ctx.tick,
-                ctx.tick + seconds_to_ticks(portal_dur),
-                0.0,
-                DamageSchool::Crystal,
-            )
-            .with_zone_opts(33, 0.0, speed, false, (0.0, 0.0)),
-            portal_pos,
-            portal_pos,
+    let enemy_delay = ctx
+        .vars("Ability__Lyra__C", rank)
+        .var3("Portal Enemy Use Delay", [1.; 3]);
+    let aim = ctx.resolve_target_pos(target, range);
+    let Some(dest) = ctx.room.project_spell_landing(aim) else {
+        return Ok(true);
+    };
+    if dest.dist(origin) <= portal_rad {
+        return Ok(true);
+    }
+    let end_tick = ctx.tick + seconds_to_ticks(portal_dur);
+    let enemy_open_tick = ctx.tick + seconds_to_ticks(enemy_delay);
+    for (position, goal) in [(origin, dest), (dest, origin)] {
+        ctx.spawn_child_effect(
+            KitEffectKind::LyraPortal {
+                radius: portal_rad,
+                enemy_open_tick,
+                end_tick,
+                speed,
+                speed_duration: spd_dur,
+            },
+            position,
+            goal,
+            Child::LyraPortal,
+            ctx.tick,
+            end_tick,
         );
     }
-    ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, speed, spd_dur);
     Ok(true)
 }
 
@@ -1864,16 +1951,18 @@ pub(super) static PHINN: HeroKitSpec = HeroKitSpec::new(
 // 52. Viola (tid=924)
 // ============================================================================
 
-fn viola_push_note(ctx: &mut HeroKitContext<'_, '_>, note: u8) {
+use crate::heroes::engine::MusicalNote;
+
+fn viola_push_note(ctx: &mut HeroKitContext<'_, '_>, note: MusicalNote) {
     let k = ctx.kit_or_insert();
     if k.musical_note_count < 3 {
         let idx = usize::from(k.musical_note_count);
-        k.musical_notes[idx] = note;
+        k.musical_notes[idx] = Some(note);
         k.musical_note_count += 1;
     } else {
         k.musical_notes[0] = k.musical_notes[1];
         k.musical_notes[1] = k.musical_notes[2];
-        k.musical_notes[2] = note;
+        k.musical_notes[2] = Some(note);
     }
     let stacks = ctx.add_mark(ctx.caster, marks::MELODIOUS_TUNE, 1, 7, 5.0);
     if stacks > 0 {
@@ -1906,7 +1995,7 @@ fn viola_a_cast(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
-    viola_push_note(ctx, 1);
+    viola_push_note(ctx, MusicalNote::Harmony);
     let ally_idx = ctx
         .resolve_target_idx(target)
         .filter(|&j| ctx.room.entities[j].team == ctx.caster_team())
@@ -1933,12 +2022,23 @@ fn viola_a_cast(
     } else {
         2
     };
-    ctx.grant_barrier(
-        ally_idx,
-        bar,
-        dur,
-        Some((bar * max_stacks as f32, max_stacks)),
-    );
+    let origin = ctx.caster_pos();
+    let end = ctx.room.entities.position(ally_idx);
+    for ally in ctx.allies_in_radius(origin, origin.dist(end) + 1.0, true, true) {
+        if crate::heroes::engine::point_to_segment_dist(
+            ctx.room.entities.position(ally),
+            origin,
+            end,
+        ) <= 1.0
+        {
+            ctx.grant_barrier(
+                ally,
+                bar,
+                dur,
+                Some((bar * f32::from(max_stacks), max_stacks)),
+            );
+        }
+    }
     Ok(true)
 }
 
@@ -1948,7 +2048,7 @@ fn viola_b_cast(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
-    viola_push_note(ctx, 2);
+    viola_push_note(ctx, MusicalNote::Discord);
     let dmg = ctx.dmg_cp(
         "Viola_B_Damage",
         rank,
@@ -1974,7 +2074,8 @@ fn viola_b_cast(
             DamageSchool::Crystal,
         )
         .with_slow(slow, seconds_to_ticks(slow_dur))
-        .with_minion_mult(0.7),
+        .with_minion_mult(0.7)
+        .with_impact(ProjectileImpact::ViolaDiscord),
         origin,
         end,
     );
@@ -1989,10 +2090,10 @@ fn viola_c_cast(
 ) -> Result<bool, &'static str> {
     let b_notes = ctx
         .kit()
-        .map(|k| k.musical_notes.iter().filter(|&&n| n == 2).count())
+        .map(|k| k.count_notes(MusicalNote::Discord))
         .unwrap_or(0);
     if let Some(k) = ctx.kit_mut() {
-        k.musical_notes = [0; 3];
+        k.musical_notes = [None; 3];
         k.musical_note_count = 0;
     }
     let center = ctx.caster_pos();
@@ -2004,13 +2105,24 @@ fn viola_c_cast(
     } else {
         (0.0, 0.0)
     };
+    let v = ctx.vars("Ability__Viola__C0", rank);
+    let cleanse_dur = v.var3("CLEANSE_DURATION", [0.5; 3]);
+    let move_speed = v.var3("MOVE_SPEED_STRENGTH", [1., 1.5, 2.]);
+    let move_dur = v.var3("MOVE_SPEED_DURATION", [3.; 3]);
+    let attack_speed = v.var3("ATK_SPEED_BOOST", [0.15, 0.3, 0.45]);
+    let cdr = v.var3("CDR_BOOST", [0.1, 0.15, 0.2]);
+    let haste_dur = v.var3("ATK_CDR_DURATION", [5.; 3]);
+    let drowsy_dur = v.var3("DROWSY_DURATION", [3.; 3]);
+    let sleep_dur = v.var3("SLEEP_DURATION", [3.; 3]);
+    let lullaby_slow = v.var3("SLOW_STRENGTH", [1.; 3]);
+    let lullaby_immunity = v.var3("SONG_DOWN_TIME", [45.; 3]);
     match b_notes {
         0 => {
             // AAA: Tempesta — Cleanse + Move Speed
             for a in ctx.allies_in_radius(center, 6.5, true, true) {
                 ctx.cleanse_cc(a);
-                ctx.set_unstoppable(a, 0.8);
-                ctx.add_buff(a, BuffStatKind::MoveSpeedFlat, 1.8, 3.0);
+                ctx.set_unstoppable(a, cleanse_dur);
+                ctx.add_buff(a, BuffStatKind::MoveSpeedFlat, move_speed, move_dur);
                 if dr_bonus > 0.0 {
                     ctx.add_buff(a, BuffStatKind::DamageReduction, dr_bonus, 4.0);
                 }
@@ -2022,8 +2134,8 @@ fn viola_c_cast(
         1 => {
             // AAB: Ballata — Attack Speed + Cooldown Reduction
             for a in ctx.allies_in_radius(center, 6.5, true, true) {
-                ctx.add_buff(a, BuffStatKind::AttackSpeed, 0.4, 5.0);
-                ctx.add_buff(a, BuffStatKind::CooldownReduction, 0.15, 5.0);
+                ctx.add_buff(a, BuffStatKind::AttackSpeed, attack_speed, haste_dur);
+                ctx.add_buff(a, BuffStatKind::CooldownReduction, cdr, haste_dur);
                 if dr_bonus > 0.0 {
                     ctx.add_buff(a, BuffStatKind::DamageReduction, dr_bonus, 4.0);
                 }
@@ -2036,7 +2148,7 @@ fn viola_c_cast(
             // ABB: Dissonanza — Burst + DoT + Mortal Wound
             let d_mult = ctx.talent_dmg_mult(AbilitySlot::C);
             let (burst, dot_tick) = {
-                let v = ctx.vars("Ability__Viola__C3", rank);
+                let v = ctx.vars("Ability__Viola__C0", rank);
                 (
                     v.dmg3_cp(0, [150.0, 250.0, 350.0], 0.7) * d_mult,
                     v.dmg3_cp(1, [30.0, 60.0, 90.0], 0.15),
@@ -2057,11 +2169,23 @@ fn viola_c_cast(
             }
         }
         _ => {
-            // BBB: Lullaby — Heavy Slow + Unwaking Sleep
-            let sleep_ticks = seconds_to_ticks(3.0);
-            for j in ctx.enemies_in_radius(center, 6.5, false) {
-                ctx.apply_slow(j, 0.65, 2.0);
-                ctx.apply_sleep_ticks(j, sleep_ticks, false);
+            for j in ctx.enemies_in_radius(center, 6.5, true) {
+                if ctx.mark_stacks(j, marks::VIOLA_LULLABY_IMMUNITY) > 0
+                    || ctx.target_blocks_debuffs(j)
+                {
+                    continue;
+                }
+                ctx.add_mark(j, marks::VIOLA_LULLABY_IMMUNITY, 1, 1, lullaby_immunity);
+                ctx.spawn_effect(
+                    KitEffectKind::ViolaDrowsy {
+                        target: ctx.room.entities[j].id,
+                        sleep_tick: ctx.tick + seconds_to_ticks(drowsy_dur),
+                        sleep_ticks: seconds_to_ticks(sleep_dur),
+                        slow: lullaby_slow,
+                    },
+                    center,
+                    center,
+                );
             }
         }
     }

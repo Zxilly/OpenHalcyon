@@ -114,6 +114,14 @@ impl Room<'_> {
                     .native_navigation
                     .as_ref()
                     .is_none_or(|map| map.can_see(f.center, p))
+        }) || self.entities.spells::<crate::heroes::engine::KitEffect>().any(|effect| {
+            use crate::heroes::engine::KitEffectKind;
+            effect.team == team && matches!(
+                effect.kind, KitEffectKind::GroundZone { zone_kind: crate::heroes::kits::LYRA_SIGIL_ZONE, radius, end_tick, .. }
+                    if self.tick < end_tick && effect.position.dist(p) <= radius
+                        && self.layout.clear(effect.position, p)
+                        && self.native_navigation.as_ref().is_none_or(|map| map.can_see(effect.position, p))
+            )
         })
     }
     pub(crate) fn sigil_order(&self, i: usize, enemy_idx: usize) -> Option<Command> {

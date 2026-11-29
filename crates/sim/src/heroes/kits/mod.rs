@@ -8,7 +8,12 @@ pub(crate) use assassins_snipers::{
     vox_resonance_impact, vox_sonic_zoom_volley,
 };
 mod captains_supports;
+pub(crate) use captains_supports::{LYRA_BULWARK_ZONE, LYRA_SIGIL_ZONE, lorelai_spawn_splash};
 mod mages;
+pub(crate) use mages::{
+    WARHAWK_GRENADE_ZONE, magnus_apply_mark, magnus_oblivion, magnus_split, petal_seed_tick,
+    skaarf_burn, skaarf_ignite_goop, varya_chain, varya_chain_charge, warhawk_fire_barrage,
+};
 #[cfg(test)]
 mod tests;
 mod warriors_brawlers;
@@ -125,13 +130,15 @@ pub(super) fn has_nearby_active_zone(
     let owner_id = ctx.caster_id();
     ctx.room.entities.spells::<KitEffect>().any(|eff| {
         eff.owner_id == owner_id
+            && eff.child.is_none_or(|visual| visual.visible_from <= ctx.tick)
             && matches!(
                 eff.kind,
                 KitEffectKind::GroundZone {
                     zone_kind: zk,
                     radius,
+                    end_tick,
                     ..
-                } if zk == zone_kind && eff.position.dist(pos) <= radius + pad
+                } if end_tick > ctx.tick && zk == zone_kind && eff.position.dist(pos) <= radius + pad
             )
     })
 }

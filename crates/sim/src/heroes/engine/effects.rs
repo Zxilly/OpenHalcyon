@@ -21,10 +21,19 @@ impl TimedSpell for KitEffect {
             | KitEffectKind::Tether { end_tick, .. }
             | KitEffectKind::Attachment { end_tick, .. }
             | KitEffectKind::DoT { end_tick, .. }
+            | KitEffectKind::PetalSeed { end_tick, .. }
+            | KitEffectKind::LyraPortal { end_tick, .. }
             | KitEffectKind::RoseTrail { end_tick, .. } => tick > *end_tick,
             KitEffectKind::DelayedBlast { .. }
             | KitEffectKind::Homing { .. }
             | KitEffectKind::ScheduledProjectile { .. }
+            | KitEffectKind::WarhawkAim { .. }
+            | KitEffectKind::WarhawkWarning { .. }
+            | KitEffectKind::ViolaDrowsy { .. }
+            | KitEffectKind::LorelaiWaterwall { .. }
+            | KitEffectKind::VaryaChain { .. }
+            | KitEffectKind::VaryaStrike { .. }
+            | KitEffectKind::MagnusOblivion { .. }
             | KitEffectKind::VoxSonicZoomVolley { .. }
             | KitEffectKind::Projectile { .. }
             | KitEffectKind::KestrelGlimmerArrow { .. }
@@ -241,6 +250,10 @@ impl KitEffect {
                             crate::heroes::kits::vox_resonance_bounce(&mut ctx, victim);
                             ctx.deal_damage(victim, damage, DamageSchool::Weapon, 0.0, true);
                         }
+                        HomingImpact::MagnusSecondaryMissile { damage } => {
+                            ctx.deal_damage(victim, damage, DamageSchool::Crystal, 0.0, false);
+                            crate::heroes::kits::magnus_apply_mark(&mut ctx, victim);
+                        }
                         HomingImpact::VoxResonance { damage } => {
                             crate::heroes::kits::vox_resonance_impact(&mut ctx, victim, damage);
                         }
@@ -299,6 +312,9 @@ impl KitEffect {
         };
         let tick = world.tick;
         let owner_alive = world.entities.hp(owner_idx) > 0.;
+        if !owner_alive && let KitEffectKind::SummonPet { actor_id, .. } = self.kind {
+            despawn_pet_actor(world, actor_id, actor_id, events);
+        }
         if !owner_alive
             && !matches!(
                 self.kind,
@@ -351,11 +367,212 @@ impl KitEffect {
                 if tick < *release_tick {
                     return true;
                 }
+                let (origin, goal) = if matches!(
+                    definition,
+                    crate::ProjectileDefinition::SamuelBolt
+                        | crate::ProjectileDefinition::SamuelEmpoweredBolt
+                ) {
+                    let start = world.entities.position(owner_idx);
+                    let end = clamp_map_pos(Position {
+                        x: start.x + self.goal.x - self.position.x,
+                        y: start.y + self.goal.y - self.position.y,
+                    });
+                    (start, end)
+                } else {
+                    (self.position, self.goal)
+                };
                 HeroKitContext::new(world, events, owner_idx).spawn_effect_with_projectile(
                     (**shot).clone(),
+                    origin,
+                    goal,
+                    Some(*definition),
+                );
+                false
+            }
+            KitEffectKind::WarhawkAim {
+                rank,
+                release_tick,
+                targets,
+            } => {
+                if tick < *release_tick {
+                    return true;
+                }
+                crate::heroes::kits::warhawk_fire_barrage(
+                    &mut HeroKitContext::new(world, events, owner_idx),
+                    *rank,
+                    targets,
+                );
+                false
+            }
+            KitEffectKind::WarhawkWarning { impact_tick } => tick < *impact_tick,
+            KitEffectKind::ViolaDrowsy {
+                target,
+                sleep_tick,
+                sleep_ticks,
+                slow,
+            } => {
+                let Some(victim) = world.index(*target).filter(|&i| world.entities.hp(i) > 0.0)
+                else {
+                    return false;
+                };
+                let mut ctx = HeroKitContext::new(world, events, owner_idx);
+                if tick >= *sleep_tick {
+                    ctx.apply_sleep_ticks(victim, *sleep_ticks, false);
+                    return false;
+                }
+                let ramp = 1.0 - sleep_tick.saturating_sub(tick) as f32 / (3 * TICK_HZ) as f32;
+                ctx.apply_slow_ticks(victim, *slow * ramp.clamp(0.0, 1.0), 2);
+                true
+            }
+            KitEffectKind::PetalSeed {
+                rank,
+                sprout_tick,
+                armed_tick,
+                end_tick,
+            } => {
+                tick < *end_tick
+                    && crate::heroes::kits::petal_seed_tick(
+                        &mut HeroKitContext::new(world, events, owner_idx),
+                        self.position,
+                        *rank,
+                        *sprout_tick,
+                        *armed_tick,
+                    )
+            }
+            KitEffectKind::LorelaiWaterwall {
+                target,
+                rank,
+                release_tick,
+            } => {
+                if tick < *release_tick {
+                    return true;
+                }
+                if let Some(ally) = world.index(*target).filter(|&i| world.entities.hp(i) > 0.0) {
+                    let center = world.entities.position(ally);
+                    crate::heroes::kits::lorelai_spawn_splash(
+                        &mut HeroKitContext::new(world, events, owner_idx),
+                        center,
+                        *rank,
+                        0.0,
+                        false,
+                    );
+                }
+                false
+            }
+            KitEffectKind::LyraPortal {
+                radius,
+                enemy_open_tick,
+                end_tick,
+                speed,
+                speed_duration,
+            } => {
+                if tick >= *end_tick {
+                    return false;
+                }
+                let mut ctx = HeroKitContext::new(world, events, owner_idx);
+                let nearby: Vec<_> = ctx
+                    .room
+                    .entities
+                    .iter_views()
+                    .enumerate()
+                    .filter_map(|(i, actor)| {
+                        (actor.kind == Kind::Hero && actor.hp() > 0.0).then_some(i)
+                    })
+                    .collect();
+                for i in nearby {
+                    let pos = ctx.room.entities.position(i);
+                    if pos.dist(self.position) > *radius {
+                        if pos.dist(self.goal) > *radius {
+                            ctx.consume_mark(i, marks::LYRA_PORTAL_USED);
+                        }
+                        continue;
+                    }
+                    if (ctx.room.entities[i].team != self.team && tick < *enemy_open_tick)
+                        || ctx.mark_stacks(i, marks::LYRA_PORTAL_USED) > 0
+                        || ctx.room.bulwark_blocks_leap(i, self.goal)
+                    {
+                        continue;
+                    }
+                    let actor = ctx.room.entities[i].id;
+                    let origin = ctx.room.entities.position(i);
+                    ctx.room.place_spell_actor(i, self.goal, ctx.events);
+                    ctx.add_mark_ticks(
+                        i,
+                        marks::LYRA_PORTAL_USED,
+                        1,
+                        1,
+                        end_tick.saturating_sub(tick),
+                    );
+                    ctx.add_decaying_buff(i, BuffStatKind::MoveSpeedFlat, *speed, *speed_duration);
+                    ctx.emit_forced_move(
+                        actor,
+                        crate::ForcedMoveKind::Blink,
+                        origin,
+                        self.goal,
+                        80.0,
+                        0.0,
+                        0.05,
+                    );
+                }
+                true
+            }
+            KitEffectKind::VaryaChain {
+                target,
+                release_tick,
+            } => {
+                if tick < *release_tick {
+                    return true;
+                }
+                crate::heroes::kits::varya_chain_charge(
+                    &mut HeroKitContext::new(world, events, owner_idx),
+                    self.position,
+                    *target,
+                );
+                false
+            }
+            KitEffectKind::VaryaStrike {
+                target,
+                warning_tick,
+                impact_tick,
+                template,
+                radius,
+                damage,
+            } => {
+                if tick < *warning_tick {
+                    return true;
+                }
+                if let Some(target_idx) =
+                    world.index(*target).filter(|&i| world.entities.hp(i) > 0.0)
+                {
+                    let center = world.entities.position(target_idx);
+                    let mut ctx = HeroKitContext::new(world, events, owner_idx);
+                    ctx.spawn_child_effect(
+                        KitEffectKind::delayed_blast(
+                            AbilitySlot::C.idx() as u8,
+                            *impact_tick,
+                            *radius,
+                            *damage,
+                            DamageSchool::Crystal,
+                        )
+                        .with_minion_mult(0.5),
+                        center,
+                        center,
+                        *template,
+                        tick,
+                        *impact_tick,
+                    );
+                }
+                false
+            }
+            KitEffectKind::MagnusOblivion { release_tick, rank } => {
+                if tick < *release_tick {
+                    return true;
+                }
+                crate::heroes::kits::magnus_oblivion(
+                    &mut HeroKitContext::new(world, events, owner_idx),
                     self.position,
                     self.goal,
-                    Some(*definition),
+                    *rank,
                 );
                 false
             }
@@ -474,6 +691,13 @@ impl KitEffect {
                 let prev = self.position;
                 let next = prev.advance(self.goal, *speed_per_tick);
                 self.position = next;
+                if let ProjectileImpact::IshtarBlade { actor } = *impact {
+                    let Some(blade) = world.index(actor).filter(|&i| world.entities.hp(i) > 0.0)
+                    else {
+                        return false;
+                    };
+                    world.entities.set_position(blade, next);
+                }
 
                 if *destroys_projectiles {
                     world.destroy_projectiles_on_segment(self.team, prev, next, *radius, events);
@@ -510,12 +734,25 @@ impl KitEffect {
 
                 let stops_at_first = matches!(
                     impact,
-                    ProjectileImpact::AnkaDagger | ProjectileImpact::KineticPlasma { .. }
+                    ProjectileImpact::AnkaDagger
+                        | ProjectileImpact::MaleneRibbon
+                        | ProjectileImpact::ViolaDiscord
+                        | ProjectileImpact::MagnusMissile
+                        | ProjectileImpact::SamuelBolt { .. }
+                        | ProjectileImpact::KineticPlasma { .. }
                 ) || owner_tid == EntityTemplate::Caine.as_raw()
                     && *ability_slot == AbilitySlot::A.idx() as u8;
                 let stops_at_neutral =
                     owner_tid == EntityTemplate::Reza.as_raw() && *ability_slot == 0;
-                if stops_at_first || stops_at_neutral {
+                if stops_at_first
+                    || stops_at_neutral
+                    || matches!(
+                        impact,
+                        ProjectileImpact::VaryaSpear { .. }
+                            | ProjectileImpact::SkaarfSpitfire
+                            | ProjectileImpact::CelesteSolarStar
+                    )
+                {
                     hit_targets.sort_by(|&a, &b| {
                         world
                             .entities
@@ -523,6 +760,19 @@ impl KitEffect {
                             .dist(prev)
                             .total_cmp(&world.entities.position(b).dist(prev))
                     });
+                }
+                if matches!(impact, ProjectileImpact::SkaarfSpitfire) {
+                    let flame_end = hit_targets
+                        .iter()
+                        .copied()
+                        .find(|&target| world.entities[target].kind == Kind::Hero)
+                        .map_or(next, |target| world.entities.position(target));
+                    crate::heroes::kits::skaarf_ignite_goop(
+                        &mut HeroKitContext::new(world, events, owner_idx),
+                        prev,
+                        flame_end,
+                        *radius,
+                    );
                 }
                 let mut stop_now = false;
                 if !hit_targets.is_empty() {
@@ -538,6 +788,15 @@ impl KitEffect {
                         ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, ms, dur);
                     }
                     for j in hit_targets {
+                        if ctx.room.entities.hp(j) <= 0.0 {
+                            continue;
+                        }
+                        if matches!(impact, ProjectileImpact::CelesteSolarStar) {
+                            if ctx.mark_stacks(j, marks::CELESTE_SOLAR_HIT) > 0 {
+                                continue;
+                            }
+                            ctx.add_mark(j, marks::CELESTE_SOLAR_HIT, 1, 1, 8.0);
+                        }
                         let target_id = ctx.room.entities[j].id;
                         hit_actors.push(target_id);
                         let kind = ctx.room.entities[j].kind;
@@ -564,6 +823,17 @@ impl KitEffect {
                         if hit_actors.len() > 1 {
                             raw *= *repeat_mult;
                         }
+                        if matches!(impact, ProjectileImpact::IshtarBlade { .. }) {
+                            let repeats = ctx.mark_stacks(j, marks::ISHTAR_BLADE_DASH_HIT);
+                            let reduction = ctx.var(
+                                "Ability__Ishtar__A",
+                                *rank,
+                                "MULTIHIT_DAMAGE_REDUCTION",
+                                [0.25; 5],
+                            );
+                            raw *= (1.0 - reduction).powi(i32::from(repeats));
+                            ctx.add_mark(j, marks::ISHTAR_BLADE_DASH_HIT, 1, 4, 1.0);
+                        }
                         if let ProjectileImpact::AnkaKnife { extra_hit } = *impact {
                             if ctx.mark_stacks(j, marks::ANKA_KNIFE_HIT) > 0 {
                                 raw *= extra_hit;
@@ -575,8 +845,20 @@ impl KitEffect {
                         }
                         let caine_bullet = owner_tid == EntityTemplate::Caine.as_raw()
                             && matches!(slot, AbilitySlot::A | AbilitySlot::C);
+                        let arcane_mark = match impact {
+                            ProjectileImpact::MagnusMissile => {
+                                ctx.consume_mark(j, marks::ARCANE_MARK) > 0
+                            }
+                            ProjectileImpact::MagnusBinding => {
+                                ctx.mark_stacks(j, marks::ARCANE_MARK) > 0
+                            }
+                            _ => false,
+                        };
                         ctx.deal_damage(j, raw, *school, 0.0, caine_bullet);
-                        if *stun_ticks > 0 && is_hero {
+                        if *stun_ticks > 0
+                            && is_hero
+                            && (!matches!(impact, ProjectileImpact::MagnusBinding) || arcane_mark)
+                        {
                             ctx.apply_stun_ticks(j, *stun_ticks);
                         }
                         if *root_ticks > 0 && kind != Kind::Tower {
@@ -603,6 +885,32 @@ impl KitEffect {
                             }
                         }
                         match *impact {
+                            ProjectileImpact::VaryaSpear { chain_damage } if is_hero => {
+                                crate::heroes::kits::varya_chain(
+                                    &mut ctx,
+                                    j,
+                                    chain_damage * dmg_mult,
+                                );
+                            }
+                            ProjectileImpact::MaleneTendril { fear } if fear > 0.0 && is_hero => {
+                                ctx.apply_fear(j, fear);
+                            }
+                            ProjectileImpact::SkaarfSpitfire => {
+                                crate::heroes::kits::skaarf_burn(&mut ctx, j);
+                            }
+                            ProjectileImpact::SamuelBolt { heal } if is_hero => {
+                                ctx.heal_unit(ctx.caster, heal);
+                            }
+                            ProjectileImpact::MagnusMissile => {
+                                if arcane_mark || ctx.room.entities.hp(j) <= 0.0 {
+                                    crate::heroes::kits::magnus_split(&mut ctx, j, slot, *rank);
+                                } else {
+                                    crate::heroes::kits::magnus_apply_mark(&mut ctx, j);
+                                }
+                            }
+                            ProjectileImpact::MagnusBinding => {
+                                crate::heroes::kits::magnus_apply_mark(&mut ctx, j);
+                            }
                             ProjectileImpact::AnkaDagger => {
                                 crate::heroes::kits::anka_dagger_impact(&mut ctx, j, *rank);
                             }
@@ -642,6 +950,11 @@ impl KitEffect {
                                 ctx.enemies_in_radius(splash_pos, *splash_radius, false);
                             for sj in splash_hits {
                                 if sj != j {
+                                    if let ProjectileImpact::SamuelBolt { heal } = *impact
+                                        && ctx.room.entities[sj].kind == Kind::Hero
+                                    {
+                                        ctx.heal_unit(ctx.caster, heal);
+                                    }
                                     ctx.deal_damage(
                                         sj,
                                         *splash_damage * dmg_mult,
@@ -816,9 +1129,13 @@ impl KitEffect {
                 drift_dy,
                 follow_caster,
                 ignited,
+                ignition: _,
                 minion_mult,
                 applies_mark,
             } => {
+                if self.child.is_some_and(|visual| tick < visual.visible_from) {
+                    return true;
+                }
                 if *follow_caster {
                     self.position = world.entities.position(owner_idx);
                 } else if *drift_dx != 0.0 || *drift_dy != 0.0 {
@@ -828,8 +1145,33 @@ impl KitEffect {
                     });
                 }
                 let center = self.position;
+                let owner_type = world.entities[owner_idx].type_id;
                 let slot = slot_from_idx(*ability_slot);
                 let mut ctx = HeroKitContext::new(world, events, owner_idx);
+                if *zone_kind == crate::heroes::kits::LYRA_SIGIL_ZONE {
+                    let occupants = ctx
+                        .room
+                        .entities
+                        .iter_views()
+                        .filter(|actor| {
+                            actor.kind == Kind::Hero
+                                && actor.hp() > 0.0
+                                && (actor.team != self.team || actor.hp() < actor.max_hp())
+                                && actor.position().dist(center) <= *radius
+                                && ctx.room.layout.clear(center, actor.position())
+                        })
+                        .count();
+                    if occupants > 0 {
+                        let rank = ctx.room.entities.ability_ranks(ctx.caster)[0].max(1);
+                        let v = ctx.vars("Ability__Lyra__A", rank);
+                        let decay = v.var("ActiveDecay", [4.0; 5]) * occupants as f32
+                            - v.var("PassiveDecay", [1.0; 5]);
+                        *end_tick = end_tick.saturating_sub(decay.max(0.0).round() as u64);
+                        if let Some(visual) = &mut self.child {
+                            visual.until = *end_tick;
+                        }
+                    }
+                }
                 if *ally_speed_bonus > 0.0 {
                     let allies = ctx.allies_in_radius(center, *radius, true, true);
                     for a in allies {
@@ -869,6 +1211,28 @@ impl KitEffect {
                                 eff_dmg * *minion_mult
                             };
                             ctx.deal_damage(e, d, *school, 0.0, false);
+                            if *ignited && owner_type == EntityTemplate::Skaarf.as_raw() {
+                                crate::heroes::kits::skaarf_burn(&mut ctx, e);
+                            }
+                            if owner_type == EntityTemplate::Samuel.as_raw()
+                                && slot == AbilitySlot::B
+                            {
+                                let rank = ctx.room.entities.ability_ranks(ctx.caster)[1].max(1);
+                                let v = ctx.vars("Ability__Samuel__B", rank);
+                                let hps = if is_hero {
+                                    v.var_cp(
+                                        "Dark Field HPS Per Target",
+                                        [2., 4., 6., 8., 10.],
+                                        0.1,
+                                    )
+                                } else {
+                                    v.var_cp("Dark Field HPS Per Minion", [1., 2., 3., 4., 5.], 0.1)
+                                };
+                                ctx.heal_unit(
+                                    ctx.caster,
+                                    hps * *ticks_interval as f32 / TICK_HZ as f32,
+                                );
+                            }
                             if let Some((m, add, dur)) = applies_mark {
                                 ctx.add_mark_ticks(e, *m, *add, 10, *dur);
                             }
@@ -881,10 +1245,24 @@ impl KitEffect {
                         let allies = ctx.allies_in_radius(center, *radius, true, true);
                         for a in allies {
                             ctx.heal_unit(a, heal_amt);
+                            if *zone_kind == crate::heroes::kits::LYRA_SIGIL_ZONE
+                                && ctx.room.entities[a].kind == Kind::Hero
+                            {
+                                ctx.add_mark_ticks(
+                                    a,
+                                    marks::LYRA_SIGIL_HEAL,
+                                    1,
+                                    1,
+                                    *ticks_interval + 1,
+                                );
+                            }
                         }
                     }
                 }
                 if tick >= *end_tick {
+                    if *zone_kind == crate::heroes::kits::LYRA_SIGIL_ZONE {
+                        ctx.clear_recast(AbilitySlot::A);
+                    }
                     if *end_damage > 0.0 || *end_root_ticks > 0 || *end_stun_ticks > 0 {
                         let enemies = ctx.enemies_in_radius(center, *radius, false);
                         let dmg = *end_damage * ctx.talent_dmg_mult(slot);
@@ -902,6 +1280,9 @@ impl KitEffect {
                             }
                             if *end_stun_ticks > 0 {
                                 ctx.apply_stun_ticks(e, *end_stun_ticks);
+                            }
+                            if *zone_kind == crate::heroes::kits::WARHAWK_GRENADE_ZONE {
+                                ctx.pull_toward(e, center, 2.5);
                             }
                         }
                     }
@@ -1104,6 +1485,9 @@ impl KitEffect {
                     x: start.x + (self.goal.x - start.x) * frac,
                     y: start.y + (self.goal.y - start.y) * frac,
                 };
+                if world.bulwark_blocks_leap(owner_idx, target_pos) {
+                    return false;
+                }
                 if world.spell_motion_clear(world.entities.position(owner_idx), target_pos) {
                     world.place_spell_actor(owner_idx, target_pos, events);
                 }
@@ -1116,7 +1500,7 @@ impl KitEffect {
                 if *unstoppable {
                     ctx.set_unstoppable(owner_idx, 0.15);
                 }
-                if *path_damage > 0.0 {
+                if *path_damage > 0.0 || *slow_ticks > 0 && *slow_pct > 0.0 {
                     let mult = ctx.talent_dmg_mult(slot);
                     let triggers_basic =
                         ctx.room.entities[owner_idx].type_id == 280 && slot == AbilitySlot::C;
@@ -1277,6 +1661,11 @@ impl KitEffect {
                     return true;
                 }
 
+                let skaarf_breath =
+                    ctx.caster_type() == EntityTemplate::Skaarf.as_raw() && slot == AbilitySlot::C;
+                if skaarf_breath {
+                    crate::heroes::kits::skaarf_ignite_goop(&mut ctx, origin, end_pt, *width);
+                }
                 let mut hits = Vec::new();
                 for j in 0..ctx.room.entities.len() {
                     let e = &ctx.room.entities[j];
@@ -1297,6 +1686,14 @@ impl KitEffect {
                     };
                     if per_tick_dmg > 0.0 {
                         ctx.deal_damage(j, per_tick_dmg * mult, *school, *shield_pierce, false);
+                        if skaarf_breath
+                            && matches!(
+                                ctx.room.entities[j].kind,
+                                Kind::Hero | Kind::Minion | Kind::Neutral
+                            )
+                        {
+                            crate::heroes::kits::skaarf_burn(&mut ctx, j);
+                        }
                     }
                     if *slow_pct > 0.0 {
                         ctx.apply_slow_ticks(j, *slow_pct, (*ticks_interval).max(1) + 2);
@@ -1305,7 +1702,7 @@ impl KitEffect {
                 true
             }
             KitEffectKind::SummonPet {
-                ability_slot: _,
+                ability_slot,
                 pet_kind: _,
                 actor_id,
                 hp: _,
@@ -1335,7 +1732,7 @@ impl KitEffect {
                     despawn_pet_actor(world, *actor_id, *actor_id, events);
                     return false;
                 }
-                let can_target = |j: usize| {
+                let can_target = |world: &Room<'_>, j: usize| {
                     let e = &world.entities[j];
                     e.team != self.team
                         && world.entities.hp(j) > 0.0
@@ -1345,7 +1742,18 @@ impl KitEffect {
                 };
                 if world.entities[owner_idx].type_id == EntityTemplate::Ishtar.as_raw() {
                     if let Some(idx) = pet_idx {
-                        self.position = world.entities.position(idx);
+                        if *ability_slot == AbilitySlot::C.idx() as u8 {
+                            let angle = tick as f32 * 0.12
+                                + (*actor_id % 4) as f32 * std::f32::consts::FRAC_PI_2;
+                            let (sin, cos) = angle.sin_cos();
+                            self.position = clamp_map_pos(Position {
+                                x: owner_pos.x + cos,
+                                y: owner_pos.y + sin,
+                            });
+                            world.entities.set_position(idx, self.position);
+                        } else {
+                            self.position = world.entities.position(idx);
+                        }
                     }
                     let Some(kit) = world.entities.hero_kit(owner_idx).filter(|kit| {
                         kit.last_attack_tick != 0 && kit.last_attack_tick >= *next_attack
@@ -1353,7 +1761,9 @@ impl KitEffect {
                         return true;
                     };
                     *next_attack = kit.last_attack_tick + 1;
-                    if let Some(target) = world.index(kit.lock_target_id).filter(|&j| can_target(j))
+                    if let Some(target) = world
+                        .index(kit.lock_target_id)
+                        .filter(|&j| can_target(world, j))
                         && self.position.dist(world.entities.position(target)) <= 2.2
                     {
                         if *actor_id != 0 {
@@ -1374,10 +1784,11 @@ impl KitEffect {
                 let target_idx =
                     world
                         .index(*locked_target)
-                        .filter(|&j| can_target(j))
+                        .filter(|&j| can_target(world, j))
                         .or_else(|| {
-                            (0..world.entities.len()).filter(|&j| can_target(j)).min_by(
-                                |&ja, &jb| {
+                            (0..world.entities.len())
+                                .filter(|&j| can_target(world, j))
+                                .min_by(|&ja, &jb| {
                                     let ha = if world.entities[ja].kind == Kind::Hero {
                                         0
                                     } else {
@@ -1393,8 +1804,7 @@ impl KitEffect {
                                             &world.entities.position(jb).dist(self.position),
                                         )
                                     })
-                                },
-                            )
+                                })
                         });
                 let step_speed = pet_idx
                     .map(|idx| world.entities[idx].stats.speed / TICK_HZ as f32)
@@ -1818,6 +2228,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                         drift_dy,
                         follow_caster: false,
                         ignited: false,
+                        ignition: None,
                         minion_mult,
                         applies_mark: applies_mark
                             .map(|(m, add, sec)| (m.id(), add, seconds_to_ticks(sec))),
@@ -1975,6 +2386,9 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                     raw_goal
                 };
                 let dur = self.eval_var(ability_id, rank, duration);
+                if self.room.bulwark_blocks_leap(self.caster, goal) {
+                    return;
+                }
                 if instant_blink || dur <= 0.05 {
                     self.move_self_forced(goal, crate::ForcedMoveKind::Blink, 80.0, 0.0);
                     let arr_dmg = self.eval_var(ability_id, rank, arrival_damage) * dmg_mult;
@@ -2362,9 +2776,21 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                 let owner_level = self.room.entities.level(self.caster);
                 let ishtar = owner_type_id == EntityTemplate::Ishtar.as_raw();
                 for offset in 0..spawn_n {
-                    let spawn_pos = if ishtar && slot == AbilitySlot::A {
+                    let spawn_pos = if owner_type_id == EntityTemplate::Petal.as_raw()
+                        && let CastTarget::Point(position) = target
+                    {
+                        position
+                    } else if ishtar && slot == AbilitySlot::A {
                         let range = self.var(ability_id, rank, "Range", [8.0; 5]);
                         self.resolve_target_pos(target, range)
+                    } else if ishtar && slot == AbilitySlot::C {
+                        let angle =
+                            (self.tick as f32 * 0.12) + offset as f32 * std::f32::consts::FRAC_PI_2;
+                        let (sin, cos) = angle.sin_cos();
+                        clamp_map_pos(Position {
+                            x: origin.x + cos,
+                            y: origin.y + sin,
+                        })
                     } else {
                         Position {
                             x: origin.x + (offset as f32 - 1.0) * 0.8,

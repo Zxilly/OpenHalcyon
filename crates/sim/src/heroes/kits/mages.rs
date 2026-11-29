@@ -9,17 +9,21 @@ use crate::ecs::score::DamageSchool;
 #[allow(unused_imports)]
 use crate::heroes::engine::{
     AbilityKitSpec, AbilityVariantSpec, BuffStatKind, CastGate, CastTargeting, DamageKind,
-    HeroKitContext, HeroKitSpec, HeroSlot, HeroicPerkSpec, KitEffect, KitEffectKind, MarkKind,
-    PrimitiveEffect, ResourceKind, ValueSpec, clamp_map_pos, marks, seconds_to_ticks,
+    HeroKitContext, HeroKitSpec, HeroSlot, HeroicPerkSpec, HomingImpact, KitEffect, KitEffectKind,
+    MarkKind, PrimitiveEffect, ProjectileImpact, ResourceKind, ValueSpec, clamp_map_pos, marks,
+    seconds_to_ticks,
 };
 #[allow(unused_imports)]
 use crate::heroes::talents::TalentSpecial;
 #[allow(unused_imports)]
-use crate::{Kind, Position, TICK_HZ};
+use crate::{Kind, Position, ProjectileDefinition, TICK_HZ};
+use halcyon_data::CombatChildTemplate as Child;
 
 // ============================================================================
 // 10. Celeste (tid=285)
 // ============================================================================
+
+const CELESTE_STAR_ZONE: u8 = 1;
 
 fn celeste_on_basic_attack(
     ctx: &mut HeroKitContext<'_, '_>,
@@ -46,18 +50,21 @@ fn celeste_a_cast(
         [7.0, 7.0, 7.0, 7.0, 9.0],
     );
     let pos = ctx.resolve_target_pos(target, range);
-    if let Some(first) = ctx.pop_owned_effect(|eff| {
-        matches!(eff.kind, KitEffectKind::GroundZone { zone_kind: 1, .. })
-            && eff.position.dist(pos) <= 2.3
-    }) {
+    let radius = ctx.var("Ability__Celeste__A", rank, "Star AOE Range", [2.1; 5]);
+    let tick = ctx.tick;
+    let is_formed_star = |eff: &KitEffect| {
+        matches!(eff.kind, KitEffectKind::GroundZone { zone_kind: CELESTE_STAR_ZONE, end_tick, .. } if end_tick > tick)
+            && eff.child.is_some_and(|child| tick >= child.visible_from)
+    };
+    if let Some(first) =
+        ctx.pop_owned_effect(|eff| is_formed_star(eff) && eff.position.dist(pos) <= radius)
+    {
         let mut stars = vec![first.position];
         if ctx.talent_special() == TalentSpecial::CelesteChainSupernova {
             stars.extend(
-                ctx.pop_all_owned_effects(|eff| {
-                    matches!(eff.kind, KitEffectKind::GroundZone { zone_kind: 1, .. })
-                })
-                .into_iter()
-                .map(|e| e.position),
+                ctx.pop_all_owned_effects(|eff| is_formed_star(eff))
+                    .into_iter()
+                    .map(|e| e.position),
             );
         }
         let nova = ctx.var_cp(
@@ -67,12 +74,14 @@ fn celeste_a_cast(
             [80.0, 145.0, 210.0, 275.0, 340.0],
             1.75,
         ) * ctx.talent_mod("NOVA_DAMAGE_MODIFIER").unwrap_or(1.0);
+        let delay = ctx.var("Ability__Celeste__A", rank, "Nova Damage Delay", [0.4; 5]);
+        let nova_radius = ctx.var("Ability__Celeste__A", rank, "Nova AOE Range", [3.5; 5]);
         for det_pos in stars {
             ctx.spawn_effect(
                 KitEffectKind::delayed_blast(
                     0,
-                    ctx.tick + seconds_to_ticks(0.4),
-                    3.5,
+                    ctx.tick + seconds_to_ticks(delay),
+                    nova_radius,
                     nova,
                     DamageSchool::Crystal,
                 )
@@ -95,7 +104,15 @@ fn celeste_a_cast(
         } else {
             base_dmg
         };
-        let star_dur = 10.0 + ctx.talent_mod("BONUS_DURATION").unwrap_or(0.0);
+        let impact_tick = ctx.tick
+            + seconds_to_ticks(ctx.var("Ability__Celeste__A", rank, "Star Damage Delay", [0.6; 5]));
+        let star_dur = ctx.var(
+            "Ability__Celeste__A",
+            rank,
+            "Celeste Star Duration",
+            [10.; 5],
+        ) + ctx.talent_mod("BONUS_DURATION").unwrap_or(0.0);
+        let expiry = impact_tick + seconds_to_ticks(star_dur);
         let (dot_dps, dot_interval) = if ctx.talent_special() == TalentSpecial::CelesteYoungStarDoT
         {
             let tps = ctx.talent_mod("TICKS_PER_SECOND").unwrap_or(2.0).max(0.5);
@@ -107,32 +124,29 @@ fn celeste_a_cast(
             (0.0, TICK_HZ / 2)
         };
         ctx.spawn_effect(
-            KitEffectKind::delayed_blast(
-                0,
-                ctx.tick + seconds_to_ticks(0.6),
-                2.1,
-                impact_dmg,
-                DamageSchool::Crystal,
-            )
-            .with_reveal(seconds_to_ticks(2.0))
-            .with_minion_mult(0.5),
+            KitEffectKind::delayed_blast(0, impact_tick, radius, impact_dmg, DamageSchool::Crystal)
+                .with_reveal(seconds_to_ticks(2.0))
+                .with_minion_mult(0.5),
             pos,
             pos,
         );
-        ctx.spawn_effect(
+        ctx.spawn_child_effect(
             KitEffectKind::ground_zone(
                 0,
-                2.1,
+                radius,
                 dot_interval,
-                ctx.tick + TICK_HZ,
-                ctx.tick + seconds_to_ticks(star_dur),
+                impact_tick + dot_interval,
+                expiry,
                 dot_dps,
                 DamageSchool::Crystal,
             )
-            .with_zone_opts(1, 0.0, 0.0, false, (0.0, 0.0))
+            .with_zone_opts(CELESTE_STAR_ZONE, 0.0, 0.0, false, (0.0, 0.0))
             .with_minion_mult(0.5),
             pos,
             pos,
+            Child::CelesteStar,
+            impact_tick,
+            expiry,
         );
     }
     Ok(true)
@@ -161,10 +175,11 @@ fn celeste_b_cast(
             x: center.x + ox,
             y: center.y + oy,
         });
-        ctx.spawn_effect(
+        let release = ctx.tick + seconds_to_ticks(delay);
+        ctx.spawn_child_effect(
             KitEffectKind::delayed_blast(
                 slot.idx() as u8,
-                ctx.tick + seconds_to_ticks(delay),
+                release,
                 rad,
                 dmg,
                 DamageSchool::Crystal,
@@ -173,20 +188,66 @@ fn celeste_b_cast(
             .with_reveal(seconds_to_ticks(1.5)),
             p,
             p,
+            Child::CelesteCore,
+            ctx.tick,
+            release,
         );
     }
     Ok(true)
 }
 
-static CELESTE_C_EFFS: &[PrimitiveEffect] = &[PrimitiveEffect::skillshot(
-    ValueSpec::dmg3_cp(0, [300.0, 325.0, 350.0], 0.9),
-    DamageKind::Crystal,
-    ValueSpec::constant(150.0),
-    ValueSpec::constant(24.0),
-    ValueSpec::constant(2.2),
-)
-.with_splash(ValueSpec::dmg3_cp(1, [150.0, 160.0, 170.0], 0.2), 2.2)
-.with_minion_mult(0.65)];
+fn celeste_c_cast(
+    ctx: &mut HeroKitContext<'_, '_>,
+    slot: AbilitySlot,
+    rank: u8,
+    target: CastTarget,
+) -> Result<bool, &'static str> {
+    const RANGE: f32 = 150.0;
+    const STAR_SPEED: f32 = 20.0;
+    const TAIL_SPACING: f32 = 2.2;
+    let v = ctx.vars("Ability__Celeste__C", rank);
+    let lead = v.dmg3_cp(0, [300., 325., 350.], 0.9);
+    let trail = v.dmg3_cp(1, [150., 160., 170.], 0.2);
+    let tail_count = v.var3("Tail Comets", [3., 5., 7.]) as i32;
+    let tail_radius = v.var3("Tail AOE Range", [2.2; 3]);
+    let (origin, (dx, dy), end) = ctx.aim_ray(target, RANGE);
+    let shot = |damage, radius| {
+        KitEffectKind::projectile(
+            slot.idx() as u8,
+            rank,
+            STAR_SPEED / TICK_HZ as f32,
+            radius,
+            damage,
+            DamageSchool::Crystal,
+        )
+        .with_minion_mult(0.65)
+        .with_impact(ProjectileImpact::CelesteSolarStar)
+    };
+    ctx.spawn_effect_with_projectile(
+        shot(lead, 1.1),
+        origin,
+        end,
+        Some(ProjectileDefinition::CelesteLeadStar),
+    );
+    for lane in -(tail_count / 2)..=(tail_count / 2) {
+        let lateral = lane as f32 * TAIL_SPACING;
+        let start = Position {
+            x: origin.x - dx * 1.1 - dy * lateral,
+            y: origin.y - dy * 1.1 + dx * lateral,
+        };
+        let end = clamp_pos(Position {
+            x: start.x + dx * RANGE,
+            y: start.y + dy * RANGE,
+        });
+        ctx.spawn_effect_with_projectile(
+            shot(trail, tail_radius),
+            start,
+            end,
+            Some(ProjectileDefinition::CelesteTrailStar),
+        );
+    }
+    Ok(true)
+}
 
 pub(super) static CELESTE: HeroKitSpec = HeroKitSpec::new(
     T::Celeste,
@@ -210,7 +271,7 @@ pub(super) static CELESTE: HeroKitSpec = HeroKitSpec::new(
     slot(T::Celeste, S::C, CastTargeting::Directional)
         .with_range(ValueSpec::constant(150.0))
         .with_cost(ValueSpec::var3("Energy Cost", [150.0, 175.0, 200.0]))
-        .with_effects(CELESTE_C_EFFS),
+        .with_exec(celeste_c_cast),
 );
 
 // ============================================================================
@@ -264,7 +325,8 @@ fn ishtar_b_cast(
     let centers: Vec<_> = std::iter::once(ctx.caster_pos())
         .chain(ctx.room.entities.spells::<KitEffect>().filter_map(|blade| {
             if blade.owner_id == owner
-                && matches!(blade.kind, KitEffectKind::SummonPet { pet_kind: ISHTAR_BLADE_KIND, hp, end_tick, .. } if hp > 0. && ctx.tick < end_tick)
+                && matches!(blade.kind, KitEffectKind::SummonPet { pet_kind: ISHTAR_BLADE_KIND, actor_id, end_tick, .. }
+                    if ctx.tick < end_tick && ctx.room.index(actor_id).is_some_and(|i| ctx.room.entities.hp(i) > 0.0))
             {
                 Some(blade.position)
             } else {
@@ -298,27 +360,70 @@ fn ishtar_b_cast(
     Ok(true)
 }
 
-static ISHTAR_A_EFFS: &[PrimitiveEffect] = &[
-    PrimitiveEffect::skillshot(
-        ValueSpec::var_cp("DASH_DAMAGE", [30.0, 60.0, 90.0, 120.0, 150.0], 0.5),
-        DamageKind::Crystal,
-        ValueSpec::var("Range", [8.0; 5]),
-        ValueSpec::constant(24.0),
-        ValueSpec::constant(1.2),
-    )
-    .with_piercing()
-    .with_repeat_mult(0.75)
-    .with_minion_mult(0.5),
-    PrimitiveEffect::summon_pet(
+fn ishtar_a_cast(
+    ctx: &mut HeroKitContext<'_, '_>,
+    slot: AbilitySlot,
+    rank: u8,
+    target: CastTarget,
+) -> Result<bool, &'static str> {
+    const BLADE_DASH_SPEED: f32 = 24.0;
+    const SUMMON: PrimitiveEffect = PrimitiveEffect::summon_pet(
         1,
         4,
         ValueSpec::constant(15.0),
         ValueSpec::constant(300.0),
-        ValueSpec::var_cp("PET_DAMAGE", [10.0; 5], 0.3),
+        ValueSpec::var_cp("PET_DAMAGE", [10.; 5], 0.3),
         DamageKind::Crystal,
     )
-    .with_pet_opts(4, false, ISHTAR_BLADE_KIND),
-];
+    .with_pet_opts(u8::MAX, false, ISHTAR_BLADE_KIND);
+    let ability = "Ability__Ishtar__A";
+    let v = ctx.vars(ability, rank);
+    let dest = ctx.resolve_target_pos(target, v.var("Range", [8.; 5]));
+    let damage = v.var_cp("DASH_DAMAGE", [30., 60., 90., 120., 150.], 0.5);
+    ctx.exec_primitives(
+        ability,
+        slot,
+        rank,
+        CastTarget::Point(ctx.caster_pos()),
+        &[SUMMON],
+    );
+    let owner = ctx.caster_id();
+    let blades: Vec<_> = ctx
+        .room
+        .entities
+        .spells::<KitEffect>()
+        .filter_map(|effect| match effect.kind {
+            KitEffectKind::SummonPet {
+                pet_kind: ISHTAR_BLADE_KIND,
+                actor_id,
+                ..
+            } if effect.owner_id == owner => ctx
+                .room
+                .index(actor_id)
+                .filter(|&i| ctx.room.entities.hp(i) > 0.0)
+                .map(|i| (actor_id, ctx.room.entities.position(i))),
+            _ => None,
+        })
+        .collect();
+    for (actor, position) in blades {
+        ctx.spawn_effect(
+            KitEffectKind::projectile(
+                slot.idx() as u8,
+                rank,
+                BLADE_DASH_SPEED / TICK_HZ as f32,
+                1.2,
+                damage,
+                DamageSchool::Crystal,
+            )
+            .with_piercing()
+            .with_minion_mult(0.5)
+            .with_impact(ProjectileImpact::IshtarBlade { actor }),
+            position,
+            dest,
+        );
+    }
+    Ok(true)
+}
 
 static ISHTAR_C_EFFS: &[PrimitiveEffect] = &[
     PrimitiveEffect::summon_pet(
@@ -353,7 +458,7 @@ pub(super) static ISHTAR: HeroKitSpec = HeroKitSpec::new(
             "ENERGY COST",
             [20.0, 25.0, 30.0, 35.0, 40.0],
         ))
-        .with_effects(ISHTAR_A_EFFS),
+        .with_exec(ishtar_a_cast),
     slot(T::Ishtar, S::B, CastTargeting::InstantSelf)
         .with_range(ValueSpec::constant(3.5))
         .with_cost(ValueSpec::var(
@@ -382,37 +487,6 @@ fn karas_on_ability_cast(
 ) {
     let expires = ctx.tick + 5 * TICK_HZ;
     ctx.kit_or_insert().mistral_stacks_until.push(expires);
-}
-
-fn karas_on_basic_attack(
-    ctx: &mut HeroKitContext<'_, '_>,
-    target_idx: usize,
-    _base: f32,
-    _crit: bool,
-) -> (f32, DamageSchool) {
-    let shroud = ctx.kit().map_or(0, |k| k.counters[1]);
-    if shroud > 0 {
-        let r = ctx.room.entities.ability_ranks(ctx.caster)[2].max(1);
-        let every_hit = ctx.talent_special() == TalentSpecial::KarasDevilsDustAoE;
-        let hits = {
-            let st = ctx.kit_mut().unwrap();
-            st.counters[1] -= 1;
-            st.counters[2] = (st.counters[2] + 1) % 4;
-            every_hit || st.counters[2] == 0
-        };
-        if hits {
-            let aoe = ctx.dmg3_cp("Ability__Karas__C", r, 1, [225.0, 275.0, 325.0], 0.5)
-                * ctx.talent_dmg_mult(AbilitySlot::C);
-            let center = ctx.room.entities.position(target_idx);
-            for j in ctx.enemies_in_radius(center, 2.5, false) {
-                ctx.deal_damage(j, aoe, DamageSchool::Crystal, 0.0, false);
-            }
-        }
-        let d = ctx.dmg3_cp("Ability__Karas__C", r, 0, [175.0, 200.0, 225.0], 0.5)
-            * ctx.talent_dmg_mult(AbilitySlot::C);
-        return (d, DamageSchool::Crystal);
-    }
-    (0.0, DamageSchool::Crystal)
 }
 
 fn karas_a_cast(
@@ -507,24 +581,55 @@ fn karas_b_cast(
 
 fn karas_c_cast(
     ctx: &mut HeroKitContext<'_, '_>,
-    _slot: AbilitySlot,
+    slot: AbilitySlot,
     rank: u8,
-    _target: CastTarget,
+    target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let st = ctx.kit_or_insert();
-    st.counters[1] = match rank {
-        1 => 8,
-        2 => 10,
-        _ => 12,
-    };
-    st.counters[2] = 0;
+    let v = ctx.vars("Ability__Karas__C", rank);
+    let range = v.var3("Range", [10.0; 3]);
+    let speed = v.var3("SpeedBlade", [32.0; 3]);
+    let radius = v.var3("AreaOfEffect", [2.5; 3]);
+    let slow = v.var3("C_Slow", [0.12; 3]);
+    let slow_duration = v.var3("C_Slow_Duration", [1.2; 3]);
+    let damage = v.dmg3_cp(0, [175., 200., 225.], 0.5);
+    let burst = v.dmg3_cp(1, [225., 275., 325.], 0.5);
+    let (origin, _, end) = ctx.aim_ray(target, range);
+    let always_burst = ctx.talent_special() == TalentSpecial::KarasDevilsDustAoE;
+    for index in 0..(6 + 2 * u64::from(rank.clamp(1, 3))) {
+        let area = always_burst || (index + 1).is_multiple_of(4);
+        let mut shot = KitEffectKind::projectile(
+            slot.idx() as u8,
+            rank,
+            speed / TICK_HZ as f32,
+            0.8,
+            if area { burst } else { damage },
+            DamageSchool::Crystal,
+        )
+        .with_slow(slow, seconds_to_ticks(slow_duration))
+        .with_minion_mult(0.7);
+        let definition = if area {
+            shot = shot.with_splash(burst, radius);
+            ProjectileDefinition::KarasDustBurst
+        } else {
+            ProjectileDefinition::KarasDustBlade
+        };
+        ctx.spawn_effect(
+            KitEffectKind::ScheduledProjectile {
+                release_tick: ctx.tick + index * seconds_to_ticks(0.2),
+                shot: Box::new(shot),
+                definition,
+            },
+            origin,
+            end,
+        );
+    }
     Ok(true)
 }
 
 pub(super) static KARAS: HeroKitSpec = HeroKitSpec::new(
     T::Karas,
     HeroicPerkSpec::new("Mistral Blade")
-        .on_attack(karas_on_basic_attack)
+        .crystal_aa()
         .on_cast(karas_on_ability_cast),
     slot(T::Karas, S::A, CastTargeting::Directional)
         .with_range(ValueSpec::var("Range", [7.0, 7.5, 8.0, 8.5, 10.0]))
@@ -540,7 +645,7 @@ pub(super) static KARAS: HeroKitSpec = HeroKitSpec::new(
             [60.0, 70.0, 80.0, 90.0, 100.0],
         ))
         .with_exec(karas_b_cast),
-    slot(T::Karas, S::C, CastTargeting::InstantSelf)
+    slot(T::Karas, S::C, CastTargeting::Directional)
         .with_range(ValueSpec::var3("Range", [10.0; 3]))
         .with_cost(ValueSpec::var3("Energy Cost", [120.0, 140.0, 160.0]))
         .with_exec(karas_c_cast),
@@ -573,6 +678,12 @@ fn magnus_perk_attack(
         ctx.consume_mark(target_idx, marks::ARCANE_MARK)
     };
     if stacks > 0 {
+        magnus_split(
+            ctx,
+            target_idx,
+            AbilitySlot::A,
+            ctx.room.entities.ability_ranks(ctx.caster)[0],
+        );
         let lvl = f32::from(ctx.room.entities.level(ctx.caster));
         if sp == TalentSpecial::MagnusHitReducesAllCdr {
             let cdr = ctx.talent_mod("COOLDOWN_ON_HIT").unwrap_or(0.15);
@@ -589,24 +700,135 @@ fn magnus_perk_attack(
     }
 }
 
-fn magnus_perk_ability_hit(ctx: &mut HeroKitContext<'_, '_>, target_idx: usize, _dealt: f32) {
-    let dur = magnus_mark_dur(ctx);
-    ctx.add_mark(target_idx, marks::ARCANE_MARK, 1, 1, dur);
+pub(crate) fn magnus_apply_mark(ctx: &mut HeroKitContext<'_, '_>, target: usize) {
+    if ctx.room.entities.hp(target) <= 0.0 {
+        return;
+    }
+    let duration = magnus_mark_dur(ctx);
+    ctx.add_mark(target, marks::ARCANE_MARK, 1, 1, duration);
     if ctx.talent_special() == TalentSpecial::MagnusMarkReveals {
-        ctx.apply_reveal(target_idx, dur);
+        ctx.apply_reveal(target, duration);
     }
 }
 
-fn magnus_perk_kill(ctx: &mut HeroKitContext<'_, '_>, victim_idx: usize, _k: bool, is_hero: bool) {
-    if is_hero {
-        let pos = ctx.room.entities.position(victim_idx);
-        let chain_dmg = 120.0 + ctx.eval_inputs().cp * 0.6;
-        for j in ctx.enemies_in_radius(pos, 5.0, false) {
-            if j != victim_idx {
-                ctx.deal_damage(j, chain_dmg, DamageSchool::Crystal, 0.0, false);
+pub(crate) fn magnus_split(
+    ctx: &mut HeroKitContext<'_, '_>,
+    primary: usize,
+    slot: AbilitySlot,
+    rank: u8,
+) {
+    let v = ctx.vars("Ability__Magnus__A", rank.max(1));
+    let damage = v.dmg_cp(1, [60., 110., 160., 210., 260.], 0.8) * ctx.talent_dmg_mult(slot);
+    let speed = v.var("SPREAD_SHOTSPEED", [12.; 5]);
+    let center = ctx.room.entities.position(primary);
+    for target in ctx.enemies_in_radius(center, 3.5, false) {
+        if target != primary {
+            ctx.launch_homing(
+                target,
+                Some(primary),
+                Some(slot),
+                crate::ProjectileDefinition::MagnusSecondaryMissile,
+                speed,
+                HomingImpact::MagnusSecondaryMissile { damage },
+            );
+        }
+    }
+}
+
+fn magnus_a_cast(
+    ctx: &mut HeroKitContext<'_, '_>,
+    slot: AbilitySlot,
+    rank: u8,
+    target: CastTarget,
+) -> Result<bool, &'static str> {
+    let v = ctx.vars("Ability__Magnus__A", rank);
+    let (origin, _, end) = ctx.aim_ray(target, v.var("RANGE", [10., 10., 10., 10., 12.]));
+    let shot = KitEffectKind::projectile(
+        slot.idx() as u8,
+        rank,
+        v.var("MAIN_SHOTSPEED", [20.; 5]) / TICK_HZ as f32,
+        0.9,
+        v.dmg_cp(0, [80., 140., 200., 260., 320.], 1.0),
+        DamageSchool::Crystal,
+    )
+    .with_minion_mult(0.65)
+    .with_impact(ProjectileImpact::MagnusMissile);
+    ctx.spawn_effect(shot, origin, end);
+    Ok(true)
+}
+
+pub(crate) fn magnus_oblivion(
+    ctx: &mut HeroKitContext<'_, '_>,
+    origin: Position,
+    end: Position,
+    rank: u8,
+) {
+    let v = ctx.vars("Ability__Magnus__C", rank);
+    let damage = v.var_cp("DAMAGE", [250., 375., 500., 500., 500.], 1.2)
+        * ctx.talent_dmg_mult(AbilitySlot::C);
+    let marked_mult = 1.0 + v.var3("MARKED_MULTIPLIER", [0.5; 3]);
+    let a_rank = ctx.room.entities.ability_ranks(ctx.caster)[0];
+    for target in ctx.enemies_in_radius(origin, origin.dist(end) + 2.0, false) {
+        let pos = ctx.room.entities.position(target);
+        if crate::heroes::engine::point_to_segment_dist(pos, origin, end) > 2.0 {
+            continue;
+        }
+        let marked = ctx.consume_mark(target, marks::ARCANE_MARK) > 0;
+        let unit_mult = if ctx.room.entities[target].kind == Kind::Hero {
+            1.0
+        } else {
+            0.5
+        };
+        ctx.deal_damage(
+            target,
+            damage * unit_mult * if marked { marked_mult } else { 1.0 },
+            DamageSchool::Crystal,
+            0.0,
+            false,
+        );
+        if marked
+            || ctx.room.entities.hp(target) <= 0.0 && ctx.room.entities[target].kind == Kind::Hero
+        {
+            magnus_split(ctx, target, AbilitySlot::C, a_rank);
+        } else {
+            magnus_apply_mark(ctx, target);
+            if ctx.room.entities[target].kind == Kind::Hero {
+                ctx.add_mark(target, marks::MAGNUS_OBLIVION_HIT, 1, 1, 0.3);
             }
         }
     }
+}
+
+fn magnus_oblivion_kill(
+    ctx: &mut HeroKitContext<'_, '_>,
+    target: usize,
+    killed: bool,
+    is_hero: bool,
+) {
+    if killed && is_hero && ctx.consume_mark(target, marks::MAGNUS_OBLIVION_HIT) > 0 {
+        let a_rank = ctx.room.entities.ability_ranks(ctx.caster)[0];
+        magnus_split(ctx, target, AbilitySlot::C, a_rank);
+    }
+}
+
+fn magnus_c_cast(
+    ctx: &mut HeroKitContext<'_, '_>,
+    _slot: AbilitySlot,
+    rank: u8,
+    target: CastTarget,
+) -> Result<bool, &'static str> {
+    let v = ctx.vars("Ability__Magnus__C", rank);
+    let (origin, _, end) = ctx.aim_ray(target, v.var3("RANGE", [22.; 3]));
+    let delay = v.var3("CAST_DELAY", [1.; 3]);
+    ctx.spawn_effect(
+        KitEffectKind::MagnusOblivion {
+            release_tick: ctx.tick + seconds_to_ticks(delay),
+            rank,
+        },
+        origin,
+        end,
+    );
+    Ok(true)
 }
 
 fn magnus_b_cast(
@@ -633,46 +855,18 @@ fn magnus_b_cast(
         .with_return_to_caster(0.75)
         .with_cc(seconds_to_ticks(stun), 0, 0)
         .with_minion_mult(0.6)
-        .with_mark(
-            marks::ARCANE_MARK,
-            1,
-            seconds_to_ticks(magnus_mark_dur(ctx)),
-        ),
+        .with_impact(ProjectileImpact::MagnusBinding),
         origin,
         end,
     );
     Ok(true)
 }
 
-const MAGNUS_A_EFFECTS: &[PrimitiveEffect] = &[PrimitiveEffect::skillshot(
-    ValueSpec::dmg_cp(0, [80.0, 140.0, 200.0, 260.0, 320.0], 1.0),
-    DamageKind::Crystal,
-    ValueSpec::var("RANGE", [10.0, 10.0, 10.0, 10.0, 12.0]),
-    ValueSpec::var("MAIN_SHOTSPEED", [20.0; 5]),
-    ValueSpec::constant(0.9),
-)
-.with_splash(
-    ValueSpec::dmg_cp(1, [60.0, 110.0, 160.0, 210.0, 260.0], 0.8),
-    3.5,
-)
-.with_minion_mult(0.65)
-.with_mark(MarkKind::Custom(marks::ARCANE_MARK), 1, 4.0)];
-
-const MAGNUS_C_EFFECTS: &[PrimitiveEffect] = &[PrimitiveEffect::delayed_blast(
-    ValueSpec::var3("CAST_DELAY", [1.0; 3]),
-    ValueSpec::constant(4.0),
-    ValueSpec::var_cp("DAMAGE", [250.0, 375.0, 500.0, 500.0, 500.0], 1.2),
-    DamageKind::Crystal,
-)
-.with_bonus_if_marked_mult(MarkKind::Custom(marks::ARCANE_MARK), 0.5)
-.with_minion_mult(0.5)];
-
 pub(super) static MAGNUS: HeroKitSpec = HeroKitSpec::new(
     T::Magnus,
     HeroicPerkSpec::new("Perk__Magnus")
         .on_attack(magnus_perk_attack)
-        .on_ability_dmg(magnus_perk_ability_hit)
-        .on_kill(magnus_perk_kill),
+        .on_kill(magnus_oblivion_kill),
     slot(T::Magnus, S::A, CastTargeting::Directional)
         .with_startup(ValueSpec::var("CAST_DELAY", [0.3; 5]))
         .with_range(ValueSpec::var("RANGE", [10.0, 10.0, 10.0, 10.0, 12.0]))
@@ -680,7 +874,7 @@ pub(super) static MAGNUS: HeroKitSpec = HeroKitSpec::new(
             "ENERGY COST",
             [40.0, 45.0, 50.0, 55.0, 60.0],
         ))
-        .with_effects(MAGNUS_A_EFFECTS),
+        .with_exec(magnus_a_cast),
     slot(T::Magnus, S::B, CastTargeting::Directional)
         .with_startup(ValueSpec::var("CAST_DELAY", [0.3; 5]))
         .with_range(ValueSpec::var("RANGE", [10.0; 5]))
@@ -689,11 +883,10 @@ pub(super) static MAGNUS: HeroKitSpec = HeroKitSpec::new(
             [60.0, 70.0, 80.0, 90.0, 100.0],
         ))
         .with_exec(magnus_b_cast),
-    slot(T::Magnus, S::C, CastTargeting::GroundPoint)
-        .with_startup(ValueSpec::constant(0.3))
+    slot(T::Magnus, S::C, CastTargeting::Directional)
         .with_range(ValueSpec::var3("RANGE", [22.0; 3]))
         .with_cost(ValueSpec::var3("ENERGY COST", [100.0, 125.0, 150.0]))
-        .with_effects(MAGNUS_C_EFFECTS),
+        .with_exec(magnus_c_cast),
 );
 
 // ============================================================================
@@ -713,6 +906,7 @@ fn malene_b1_cast(
     let ms = v.var("Movespeed Boost", [0.8, 1.0, 1.2, 1.4, 1.8]);
     if ctx.talent_special() == TalentSpecial::MaleneLightBAllyBarrierBoom {
         for a in ctx.allies_in_radius(ctx.caster_pos(), 6.0, true, true) {
+            ctx.cleanse_cc(ctx.caster);
             ctx.grant_barrier(a, bar, dur, None);
             ctx.add_buff(a, BuffStatKind::MoveSpeedFlat, ms, dur);
         }
@@ -721,6 +915,7 @@ fn malene_b1_cast(
             ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);
         }
     } else {
+        ctx.cleanse_cc(ctx.caster);
         ctx.grant_barrier(ctx.caster, bar, dur, None);
         ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, ms, dur);
     }
@@ -783,19 +978,32 @@ fn malene_c2_cast(
     Ok(true)
 }
 
-const MALENE_A1_EFFECTS: &[PrimitiveEffect] = &[PrimitiveEffect::skillshot(
-    ValueSpec::dmg_cp(0, [60.0, 105.0, 150.0, 195.0, 240.0], 1.1),
-    DamageKind::Crystal,
-    ValueSpec::var("RANGE", [9.0; 5]),
-    ValueSpec::var("Shot Speed", [12.0; 5]),
-    ValueSpec::constant(0.9),
-)
-.with_cc(
-    ValueSpec::zero(),
-    ValueSpec::var("Root Duration", [1.0, 1.0, 1.0, 1.0, 1.5]),
-    ValueSpec::zero(),
-)
-.with_minion_mult(0.7)];
+fn malene_a1_cast(
+    ctx: &mut HeroKitContext<'_, '_>,
+    slot: AbilitySlot,
+    rank: u8,
+    target: CastTarget,
+) -> Result<bool, &'static str> {
+    let v = ctx.vars("Ability__Malene__A1", rank);
+    let (origin, _, end) = ctx.aim_ray(target, v.var("RANGE", [9.; 5]));
+    let shot = KitEffectKind::projectile(
+        slot.idx() as u8,
+        rank,
+        v.var("Shot Speed", [12.; 5]) / TICK_HZ as f32,
+        0.9,
+        v.dmg_cp(0, [60., 105., 150., 195., 240.], 1.1),
+        DamageSchool::Crystal,
+    )
+    .with_cc(
+        0,
+        seconds_to_ticks(v.var("Root Duration", [1., 1., 1., 1., 1.5])),
+        0,
+    )
+    .with_minion_mult(0.7)
+    .with_impact(ProjectileImpact::MaleneRibbon);
+    ctx.spawn_effect(shot, origin, end);
+    Ok(true)
+}
 
 fn malene_a2_cast(
     ctx: &mut HeroKitContext<'_, '_>,
@@ -808,20 +1016,35 @@ fn malene_a2_cast(
     } else {
         0.0
     };
-    let eff = PrimitiveEffect::cone_wave(
-        ValueSpec::var("RANGE", [8.5; 5]),
-        28.0,
-        ValueSpec::dmg_cp(0, [30.0, 60.0, 90.0, 120.0, 150.0], 0.65),
-        DamageKind::Crystal,
-    )
-    .with_multi_bolts(3, 0.5)
-    .with_cc(
-        ValueSpec::zero(),
-        ValueSpec::constant(fear),
-        ValueSpec::zero(),
-    )
-    .with_minion_mult(0.7);
-    ctx.exec_primitives("Ability__Malene__A2", slot, rank, target, &[eff]);
+    let v = ctx.vars("Ability__Malene__A2", rank);
+    let range = v.var("RANGE", [8.5; 5]);
+    let speed = v.var("Shot Speed", [20.; 5]);
+    let damage = v.dmg_cp(0, [30., 60., 90., 120., 150.], 0.65);
+    let (origin, (dx, dy), _) = ctx.aim_ray(target, range);
+    for angle in [0.0_f32, -0.22, 0.22] {
+        let (sin, cos) = angle.sin_cos();
+        let end = clamp_pos(Position {
+            x: origin.x + range * (dx * cos - dy * sin),
+            y: origin.y + range * (dx * sin + dy * cos),
+        });
+        let shot = KitEffectKind::projectile(
+            slot.idx() as u8,
+            rank,
+            speed / TICK_HZ as f32,
+            0.65,
+            damage,
+            DamageSchool::Crystal,
+        )
+        .with_piercing()
+        .with_minion_mult(0.7)
+        .with_impact(ProjectileImpact::MaleneTendril { fear });
+        ctx.spawn_effect_with_projectile(
+            shot,
+            origin,
+            end,
+            Some(ProjectileDefinition::MaleneTendril),
+        );
+    }
     Ok(true)
 }
 
@@ -839,17 +1062,25 @@ fn malene_b2_cast(
             v.var("Shadow Slow Duration", [2.0; 5]),
         )
     };
-    for j in ctx.enemies_in_radius(ctx.caster_pos(), 3.5, false) {
-        ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);
-        ctx.apply_slow(j, slow, slow_dur);
-    }
+    let origin = ctx.caster_pos();
+    let travel = ctx.var("Ability__Malene__B2", rank, "Travel Time", [1.5; 5]);
+    let release = ctx.tick
+        + seconds_to_ticks(ctx.var("Ability__Malene__B2", rank, "Shadow Burst Delay", [2.; 5]));
+    ctx.spawn_child_effect(
+        KitEffectKind::delayed_blast(slot.idx() as u8, release, 3.5, dmg, DamageSchool::Crystal),
+        origin,
+        origin,
+        Child::MaleneShadowBurst,
+        ctx.tick,
+        release,
+    );
     let arrival_dmg = if ctx.talent_special() == TalentSpecial::MaleneShadowBExplosion {
         ValueSpec::constant(dmg)
     } else {
         ValueSpec::zero()
     };
     let eff = [
-        PrimitiveEffect::cleanse(false, ValueSpec::zero(), ValueSpec::constant(1.5)),
+        PrimitiveEffect::cleanse(false, ValueSpec::zero(), ValueSpec::constant(travel)),
         PrimitiveEffect::dash(
             ValueSpec::var("Range", [10.0; 5]),
             ValueSpec::var("Travel Time", [1.5; 5]),
@@ -908,7 +1139,7 @@ pub(super) static MALENE: HeroKitSpec = HeroKitSpec::new(
             "Energy Cost",
             [40.0, 50.0, 60.0, 70.0, 35.0],
         ))
-        .with_effects(MALENE_A1_EFFECTS),
+        .with_exec(malene_a1_cast),
     slot(T::Malene, S::B, CastTargeting::InstantSelf)
         .with_range(ValueSpec::constant(1.5))
         .with_cost(ValueSpec::var(
@@ -937,26 +1168,30 @@ fn petal_c_cast(
     rank: u8,
     _target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let popped = ctx.pop_owned_effect(|eff| {
-        matches!(
-            eff.kind,
-            KitEffectKind::SummonPet {
-                pet_kind: PETAL_MUNION_KIND,
-                ..
-            }
-        )
-    });
-    let center = if let Some(eff) = popped {
-        if let KitEffectKind::SummonPet { actor_id, .. } = eff.kind {
-            let caster_id = ctx.caster_id();
-            crate::heroes::engine::effects::despawn_pet_actor(
-                ctx.room, actor_id, caster_id, ctx.events,
-            );
-        }
-        eff.position
-    } else {
-        ctx.caster_pos()
+    let tick = ctx.tick;
+    let live: std::collections::BTreeSet<_> = ctx
+        .room
+        .entities
+        .iter_views()
+        .filter(|actor| actor.owner == Some(ctx.caster_id()) && actor.hp() > 0.0)
+        .map(|actor| actor.id)
+        .collect();
+    let Some(eff) = ctx.pop_owned_effect(|eff| {
+        matches!(eff.kind, KitEffectKind::SummonPet {
+            pet_kind: PETAL_MUNION_KIND, actor_id, end_tick, ..
+        } if end_tick > tick && live.contains(&actor_id))
+    }) else {
+        return Ok(true);
     };
+    let center = eff.position;
+    if let KitEffectKind::SummonPet { actor_id, .. } = eff.kind {
+        crate::heroes::engine::effects::despawn_pet_actor(
+            ctx.room,
+            actor_id,
+            ctx.caster_id(),
+            ctx.events,
+        );
+    }
     let v = ctx.vars("Ability__Petal__C", rank);
     let dmg =
         v.var_cp("Damage", [180.0, 240.0, 300.0, 300.0, 300.0], 0.7) * ctx.talent_dmg_mult(slot);
@@ -995,40 +1230,141 @@ fn petal_c_cast(
             }
         }
     }
-    for a in ctx.allies_in_radius(center, rad, true, true) {
+    let heal_rad = ctx.var("Ability__Petal__C", rank, "Heal Radius", [5.; 5]);
+    for a in ctx.allies_in_radius(center, heal_rad, true, true) {
         ctx.heal_unit(a, heal);
     }
+    let seed_rank = ctx.room.entities.ability_ranks(ctx.caster)[0].max(1);
+    petal_plant_seed(ctx, center, seed_rank);
     Ok(true)
 }
 
-const PETAL_A_EFFECTS: &[PrimitiveEffect] = &[
-    PrimitiveEffect::trap_zone(
-        ValueSpec::var("DelayBeforeExplode", [1.2; 5]),
-        ValueSpec::var("Seed Lifetime", [12.0; 5]),
-        ValueSpec::var("LandMine Radius", [1.9; 5]),
-        ValueSpec::var("Explosion Radius", [1.9; 5]),
-        ValueSpec::var_cp("Explosion Damage", [75.0, 125.0, 175.0, 225.0, 275.0], 1.0),
-        DamageKind::Crystal,
-    )
-    .with_slow(ValueSpec::constant(0.25), ValueSpec::zero())
-    .with_max_traps(6)
-    .with_reveal(1.0),
-    PrimitiveEffect::summon_pet(
+fn petal_plant_seed(ctx: &mut HeroKitContext<'_, '_>, pos: Position, rank: u8) {
+    let v = ctx.vars("Ability__Petal__A", rank);
+    let sprout = v.var("DelayBeforeSpawnMinion", [1.; 5]);
+    let arm = v.var("DelayBeforeExplode", [1.2; 5]);
+    let end_tick = ctx.tick + seconds_to_ticks(v.var("Seed Lifetime", [12.; 5]));
+    let owner = ctx.caster_id();
+    if ctx
+        .room
+        .entities
+        .spells::<KitEffect>()
+        .filter(|e| e.owner_id == owner && matches!(e.kind, KitEffectKind::PetalSeed { .. }))
+        .count()
+        >= 6
+    {
+        ctx.pop_owned_effect(|e| matches!(e.kind, KitEffectKind::PetalSeed { .. }));
+    }
+    ctx.spawn_child_effect(
+        KitEffectKind::PetalSeed {
+            rank,
+            sprout_tick: ctx.tick + seconds_to_ticks(sprout),
+            armed_tick: ctx.tick + seconds_to_ticks(arm),
+            end_tick,
+        },
+        pos,
+        pos,
+        Child::PetalSeed,
+        ctx.tick,
+        end_tick,
+    );
+}
+
+fn petal_a_cast(
+    ctx: &mut HeroKitContext<'_, '_>,
+    _slot: AbilitySlot,
+    rank: u8,
+    target: CastTarget,
+) -> Result<bool, &'static str> {
+    petal_plant_seed(ctx, ctx.resolve_target_pos(target, 6.0), rank);
+    Ok(true)
+}
+
+pub(crate) fn petal_seed_tick(
+    ctx: &mut HeroKitContext<'_, '_>,
+    position: Position,
+    rank: u8,
+    sprout_tick: u64,
+    armed_tick: u64,
+) -> bool {
+    let v = ctx.vars("Ability__Petal__A", rank);
+    let trigger_radius = v.var("LandMine Radius", [1.9; 5]);
+    if ctx.tick >= armed_tick
+        && !ctx
+            .enemies_in_radius(position, trigger_radius, true)
+            .is_empty()
+    {
+        let damage = v.var_cp("Explosion Damage", [75., 125., 175., 225., 275.], 1.0)
+            * ctx.talent_dmg_mult(AbilitySlot::A);
+        let radius = v.var("Explosion Radius", [1.9; 5]);
+        let knockback = v.var("KnockBackRange", [1.0; 5]);
+        let heavy = ctx.talent_special() == TalentSpecial::PetalSeedHeavyNoKnockback;
+        for target in ctx.enemies_in_radius(position, radius, false) {
+            let mult = if ctx.room.entities[target].kind == Kind::Hero {
+                1.0
+            } else {
+                0.5
+            };
+            ctx.deal_damage(target, damage * mult, DamageSchool::Crystal, 0.0, false);
+            ctx.apply_reveal(target, 1.0);
+            if !heavy && ctx.room.entities[target].kind == Kind::Hero {
+                ctx.knockback(target, position, knockback, 0.2);
+            }
+        }
+        return false;
+    }
+    if ctx.tick < sprout_tick
+        || ctx.caster_pos().dist(position) > 6.0
+        || !ctx
+            .enemies_in_radius(position, trigger_radius, true)
+            .is_empty()
+    {
+        return true;
+    }
+    let owner = ctx.caster_id();
+    let active = ctx.room.entities.spells::<KitEffect>().filter(|eff| {
+        eff.owner_id == owner && matches!(eff.kind, KitEffectKind::SummonPet { actor_id, pet_kind: PETAL_MUNION_KIND, .. }
+            if ctx.room.index(actor_id).is_some_and(|idx| ctx.room.entities.hp(idx) > 0.0))
+    }).count();
+    if active >= 3 {
+        return true;
+    }
+    let summon = PrimitiveEffect::summon_pet(
         1,
         3,
         ValueSpec::constant(45.0),
-        ValueSpec::var_cp("Munion Health", [100.0, 180.0, 260.0, 340.0, 500.0], 0.7),
-        ValueSpec::var_cp("Munion Damage", [7.0, 14.0, 21.0, 28.0, 42.0], 0.4),
+        ValueSpec::var_cp("Munion Health", [100., 180., 260., 340., 500.], 0.7),
+        ValueSpec::var_cp("Munion Damage", [7., 14., 21., 28., 42.], 0.4),
         DamageKind::Crystal,
     )
-    .with_pet_opts(3, false, PETAL_MUNION_KIND),
-];
+    .with_pet_opts(u8::MAX, false, PETAL_MUNION_KIND);
+    ctx.exec_primitives(
+        "Ability__Petal__A",
+        AbilitySlot::A,
+        rank,
+        CastTarget::Point(position),
+        &[summon],
+    );
+    false
+}
+
+fn petal_b_cast(
+    ctx: &mut HeroKitContext<'_, '_>,
+    slot: AbilitySlot,
+    rank: u8,
+    target: CastTarget,
+) -> Result<bool, &'static str> {
+    let seed_rank = ctx.room.entities.ability_ranks(ctx.caster)[0].max(1);
+    petal_plant_seed(ctx, ctx.caster_pos(), seed_rank);
+    ctx.exec_primitives("Ability__Petal__B", slot, rank, target, PETAL_B_EFFECTS);
+    Ok(true)
+}
 
 const PETAL_B_EFFECTS: &[PrimitiveEffect] = &[
     PrimitiveEffect::dash(
         ValueSpec::var("MOVE_DISTANCE", [6.5; 5]),
-        ValueSpec::constant(0.2),
-        true,
+        ValueSpec::var("Dash Duration", [0.7; 5]),
+        false,
     )
     .with_school(DamageKind::Crystal)
     .with_path(1.0, ValueSpec::zero())
@@ -1057,14 +1393,14 @@ pub(super) static PETAL: HeroKitSpec = HeroKitSpec::new(
         .with_startup(ValueSpec::constant(0.1))
         .with_range(ValueSpec::constant(6.0))
         .with_cost(ValueSpec::var("Energy Cost", [40.0; 5]))
-        .with_effects(PETAL_A_EFFECTS),
+        .with_exec(petal_a_cast),
     slot(T::Petal, S::B, CastTargeting::Directional)
         .with_range(ValueSpec::var("MOVE_DISTANCE", [6.5; 5]))
         .with_cost(ValueSpec::var(
             "Energy Cost",
             [80.0, 85.0, 90.0, 95.0, 100.0],
         ))
-        .with_effects(PETAL_B_EFFECTS),
+        .with_exec(petal_b_cast),
     slot(T::Petal, S::C, CastTargeting::InstantSelf)
         .with_startup(ValueSpec::constant(0.2))
         .with_range(ValueSpec::var3("Explode Radius", [5.0; 3]))
@@ -1084,7 +1420,7 @@ const SAMUEL_DARK_ZONE: u8 = 42;
 
 fn samuel_perk_attack(
     ctx: &mut HeroKitContext<'_, '_>,
-    _t: usize,
+    target: usize,
     _r: f32,
     _c: bool,
 ) -> (f32, DamageSchool) {
@@ -1097,13 +1433,19 @@ fn samuel_perk_attack(
         let lvl = f32::from(ctx.room.entities.level(ctx.caster));
         let cp = ctx.eval_inputs().cp;
         ctx.kit_or_insert().timers[0] = ctx.tick + seconds_to_ticks(cd_sec);
-        let mut heal = 50.0 + lvl * 15.0 + cp * 0.25;
+        let restore_multiplier = if ctx.room.entities[target].kind == Kind::Hero {
+            1.0
+        } else {
+            0.25
+        };
+        let mut heal = (10.0 * lvl) * restore_multiplier;
+        let energy = (30.0 + (lvl - 1.0) * (170.0 / 11.0)) * restore_multiplier;
         if ctx.talent_special() == TalentSpecial::SamuelFrequentPerk {
             heal *= ctx.talent_mod("HEALING_MODIFIER").unwrap_or(1.5);
         }
         ctx.heal_unit(ctx.caster, heal);
         let mut v = ctx.room.entities.vitals(ctx.caster);
-        v.energy = (v.energy + 45.0).min(v.max_energy);
+        v.energy = (v.energy + energy).min(v.max_energy);
         ctx.room.entities.set_vitals(ctx.caster, v);
         (50.0 + lvl * 15.0 + cp * 0.6, DamageSchool::Crystal)
     } else {
@@ -1117,34 +1459,80 @@ fn samuel_a_cast(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let empowered = has_nearby_active_zone(ctx, ctx.caster_pos(), SAMUEL_DARK_ZONE, 0.5);
-    let range = if empowered { 12.0 } else { 10.0 };
-    let (dmg, spd) = {
-        let v = ctx.vars("Ability__Samuel__A", rank);
-        let dmg = if empowered {
-            v.dmg_cp(1, [75.0, 105.0, 135.0, 165.0, 225.0], 1.0)
-        } else {
-            v.dmg_cp(0, [60.0, 90.0, 120.0, 150.0, 210.0], 0.9)
-        };
-        (dmg, v.var("Speed Boost While Firing", [1.2; 5]))
+    let empowered = has_nearby_active_zone(ctx, ctx.caster_pos(), SAMUEL_DARK_ZONE, 0.0);
+    let v = ctx.vars("Ability__Samuel__A", rank);
+    let range = if empowered {
+        ctx.var("Ability__Samuel__A_Empowered", rank, "Range", [12.; 5])
+    } else {
+        v.var("Range", [10.; 5])
+    };
+    let delay = v.var("Delay Before Second Shot", [1.; 5]);
+    let speed_boost = v.var("Speed Boost While Firing", [1.2; 5]);
+    let (damage, splash, splash_radius, width, heal, definition) = if empowered {
+        let heal = ctx
+            .vars(
+                "Ability__Samuel__B",
+                ctx.room.entities.ability_ranks(ctx.caster)[1].max(1),
+            )
+            .var_cp("Dark Field HPS Per Target", [2., 4., 6., 8., 10.], 0.1);
+        (
+            v.dmg_cp(1, [75., 105., 135., 165., 225.], 1.0),
+            v.dmg_cp(2, [75., 105., 135., 165., 225.], 1.0),
+            v.var("Empowered Splash Radius", [3.; 5]),
+            1.25,
+            heal,
+            ProjectileDefinition::SamuelEmpoweredBolt,
+        )
+    } else {
+        (
+            v.dmg_cp(0, [60., 90., 120., 150., 210.], 0.9),
+            0.0,
+            0.0,
+            0.85,
+            0.0,
+            ProjectileDefinition::SamuelBolt,
+        )
     };
     let (origin, _, end) = ctx.aim_ray(target, range);
-    ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, spd, 1.0);
+    let bolt = KitEffectKind::projectile(
+        slot.idx() as u8,
+        rank,
+        30.0 / TICK_HZ as f32,
+        width,
+        damage,
+        DamageSchool::Crystal,
+    )
+    .with_splash(splash, splash_radius)
+    .with_minion_mult(0.7)
+    .with_impact(ProjectileImpact::SamuelBolt { heal });
+    ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, speed_boost, delay);
+    if empowered {
+        let cd = v_cooldown_samuel(ctx, rank);
+        ctx.reduce_slot_cd(slot, cd * 0.5);
+    }
+    ctx.spawn_effect_with_projectile(bolt.clone(), origin, end, Some(definition));
     ctx.spawn_effect(
-        KitEffectKind::projectile(
-            slot.idx() as u8,
-            rank,
-            18.0 / TICK_HZ as f32,
-            0.85,
-            dmg,
-            DamageSchool::Crystal,
-        )
-        .with_splash(if empowered { dmg * 0.7 } else { 0.0 }, 3.0)
-        .with_minion_mult(0.7),
+        KitEffectKind::ScheduledProjectile {
+            release_tick: ctx.tick + seconds_to_ticks(delay),
+            shot: Box::new(bolt),
+            definition,
+        },
         origin,
         end,
     );
     Ok(true)
+}
+
+fn v_cooldown_samuel(ctx: &HeroKitContext<'_, '_>, rank: u8) -> f32 {
+    ctx.var("Ability__Samuel__A", rank, "Cooldown", [4., 4., 4., 4., 3.])
+}
+
+fn samuel_perk_tick(ctx: &mut HeroKitContext<'_, '_>) {
+    if has_nearby_active_zone(ctx, ctx.caster_pos(), SAMUEL_DARK_ZONE, 0.0) {
+        ctx.add_mark(ctx.caster, marks::SAMUEL_IN_DARK_FIELD, 1, 1, 0.15);
+    } else {
+        ctx.consume_mark(ctx.caster, marks::SAMUEL_IN_DARK_FIELD);
+    }
 }
 
 fn samuel_b_cast(
@@ -1158,7 +1546,8 @@ fn samuel_b_cast(
     let (origin, (dx, dy), _) = ctx.aim_ray(target, range);
     let rad = v.var("Dark Field Radius", [6.0; 5]);
     let dps = v.var_cp("Dark Field DPS", [20.0, 30.0, 40.0, 50.0, 60.0], 0.1);
-    let hps = v.var_cp("Dark Field HPS Per Target", [2.0, 4.0, 6.0, 8.0, 10.0], 0.1);
+    let drift = v.var("Dark Field Speed", [2.8; 5]);
+    let form_delay = v.var("Dark Field Formation Time", [0.4; 5]);
     let mut dur = 6.0;
     let mut slow = 0.0;
     let mut drift_speed = 1.0;
@@ -1167,27 +1556,35 @@ fn samuel_b_cast(
         slow = ctx.talent_mod("SLOW_STRENGTH").unwrap_or(0.5);
         drift_speed = ctx.talent_mod("SPEED").unwrap_or(1.0).max(0.1);
     }
-    ctx.spawn_effect(
+    let formation_tick = ctx.tick + seconds_to_ticks(form_delay);
+    let expiry = formation_tick + seconds_to_ticks(dur);
+    ctx.spawn_child_effect(
         KitEffectKind::ground_zone(
             slot.idx() as u8,
             rad,
             TICK_HZ / 2,
-            ctx.tick + seconds_to_ticks(0.4),
-            ctx.tick + seconds_to_ticks(dur),
+            formation_tick,
+            expiry,
             dps,
             DamageSchool::Crystal,
         )
         .with_zone_opts(
             SAMUEL_DARK_ZONE,
-            hps,
+            0.0,
             0.0,
             false,
-            (dx * 0.14 * drift_speed, dy * 0.14 * drift_speed),
+            (
+                dx * drift * drift_speed / TICK_HZ as f32,
+                dy * drift * drift_speed / TICK_HZ as f32,
+            ),
         )
         .with_slow(slow, 0)
         .with_minion_mult(0.5),
         origin,
         origin,
+        Child::SamuelDarkField,
+        formation_tick,
+        expiry,
     );
     Ok(true)
 }
@@ -1208,25 +1605,30 @@ fn samuel_c_cast(
     if unwaking && let Some(s) = ctx.talent_mod("SLEEP_DURATION") {
         sleep_dur += s;
     }
-    let mut blast = KitEffectKind::delayed_blast(
-        slot.idx() as u8,
-        ctx.tick + seconds_to_ticks(warn),
-        rad,
-        dmg,
-        DamageSchool::Crystal,
-    )
-    .with_cc(0, 0, seconds_to_ticks(sleep_dur))
-    .with_minion_mult(0.5);
+    let release = ctx.tick + seconds_to_ticks(warn);
+    let mut blast =
+        KitEffectKind::delayed_blast(slot.idx() as u8, release, rad, dmg, DamageSchool::Crystal)
+            .with_cc(0, 0, seconds_to_ticks(sleep_dur))
+            .with_minion_mult(0.5);
     if unwaking {
         blast = blast.with_sleep_unwaking();
     }
-    ctx.spawn_effect(blast, center, center);
+    ctx.spawn_child_effect(
+        blast,
+        center,
+        center,
+        Child::SamuelNightmareWarning,
+        ctx.tick,
+        release,
+    );
     Ok(true)
 }
 
 pub(super) static SAMUEL: HeroKitSpec = HeroKitSpec::new(
     T::Samuel,
-    HeroicPerkSpec::new("Perk__Samuel").on_attack(samuel_perk_attack),
+    HeroicPerkSpec::new("Perk__Samuel")
+        .on_attack(samuel_perk_attack)
+        .on_tick(samuel_perk_tick),
     slot(T::Samuel, S::A, CastTargeting::Directional)
         .with_startup(ValueSpec::var("Delay Before First Shot", [0.1; 5]))
         .with_range(ValueSpec::var("Range", [10.0; 5]))
@@ -1254,15 +1656,113 @@ pub(super) static SAMUEL: HeroKitSpec = HeroKitSpec::new(
 // 47. Hero010 / Skaarf (tid=255)
 // ============================================================================
 
+const SKAARF_GOOP_ZONE: u8 = 47;
+const SKAARF_BURN_DURATION: f32 = 4.0;
+
+pub(crate) fn skaarf_burn(ctx: &mut HeroKitContext<'_, '_>, target: usize) {
+    if ctx.room.entities.hp(target) <= 0.0 {
+        return;
+    }
+    let target_id = ctx.room.entities[target].id;
+    let until = ctx.tick + seconds_to_ticks(SKAARF_BURN_DURATION);
+    let handles = ctx.owned_effect_handles(|effect| {
+        matches!(
+            effect.kind,
+            KitEffectKind::DoT { target_id: id, .. } if id == target_id
+        )
+    });
+    if let Some(&handle) = handles.first() {
+        if let Some(mut effect) = ctx.room.entities.ecs.get_mut::<KitEffect>(handle)
+            && let KitEffectKind::DoT { end_tick, .. } = &mut effect.kind
+        {
+            *end_tick = until;
+        }
+    } else {
+        let level = f32::from(ctx.room.entities.level(ctx.caster).max(1));
+        let damage = 12.0 + 2.0 * (level - 1.0) + 0.15 * ctx.eval_inputs().cp;
+        super::spawn_single_hit_dot(
+            ctx,
+            AbilitySlot::A,
+            target,
+            damage,
+            DamageSchool::Crystal,
+            SKAARF_BURN_DURATION,
+            1.0,
+        );
+    }
+    ctx.add_mark(target, marks::GOOP, 1, 1, SKAARF_BURN_DURATION);
+}
+
+pub(crate) fn skaarf_ignite_goop(
+    ctx: &mut HeroKitContext<'_, '_>,
+    from: Position,
+    to: Position,
+    width: f32,
+) {
+    let handles = ctx.owned_effect_handles(|effect| matches!(
+        effect.kind,
+        KitEffectKind::GroundZone { zone_kind: SKAARF_GOOP_ZONE, radius, ignited: false, .. }
+            if crate::heroes::engine::point_to_segment_dist(effect.position, from, to) <= radius + width
+    ));
+    let tick = ctx.tick;
+    for handle in handles {
+        let Some(mut effect) = ctx.room.entities.ecs.get_mut::<KitEffect>(handle) else {
+            continue;
+        };
+        let center = effect.position;
+        let KitEffectKind::GroundZone {
+            ignited,
+            ignition: Some(config),
+            tick_damage,
+            slow_pct,
+            radius,
+            end_tick,
+            next_tick,
+            minion_mult,
+            ..
+        } = &mut effect.kind
+        else {
+            continue;
+        };
+        *ignited = true;
+        *tick_damage = config.dps;
+        *slow_pct = config.slow;
+        *end_tick = tick + config.duration;
+        *next_tick = tick + TICK_HZ / 2;
+        let (radius, burst, minion_mult, until) = (*radius, config.burst, *minion_mult, *end_tick);
+        if let Some(visual) = &mut effect.child {
+            visual.until = until;
+        }
+        for target in ctx.enemies_in_radius(center, radius, false) {
+            let multiplier = if ctx.room.entities[target].kind == Kind::Hero {
+                1.0
+            } else {
+                minion_mult
+            };
+            ctx.deal_damage(
+                target,
+                burst * multiplier,
+                DamageSchool::Crystal,
+                0.0,
+                false,
+            );
+            skaarf_burn(ctx, target);
+        }
+    }
+}
+
 fn skaarf_perk_attack(
     ctx: &mut HeroKitContext<'_, '_>,
     target_idx: usize,
     _raw: f32,
     _crit: bool,
 ) -> (f32, DamageSchool) {
-    if ctx.mark_stacks(target_idx, marks::GOOP) > 0 {
-        let lvl = f32::from(ctx.room.entities.level(ctx.caster).max(1));
-        let bonus = ctx.room.entities.max_hp(target_idx) * (0.02 + 0.0025 * lvl);
+    let pos = ctx.room.entities.position(target_idx);
+    let was_burning = ctx.mark_stacks(target_idx, marks::GOOP) > 0;
+    skaarf_ignite_goop(ctx, pos, pos, 0.0);
+    if was_burning {
+        skaarf_burn(ctx, target_idx);
+        let bonus = ctx.room.entities.max_hp(target_idx) * 0.025;
         (bonus, DamageSchool::Crystal)
     } else {
         (0.0, DamageSchool::Weapon)
@@ -1320,7 +1820,7 @@ fn skaarf_a_cast(
             )
             .with_repeat_mult(repeat_mult)
             .with_minion_mult(minion_mult)
-            .with_mark(marks::GOOP, 1, seconds_to_ticks(4.5)),
+            .with_impact(ProjectileImpact::SkaarfSpitfire),
             origin,
             end,
         );
@@ -1358,34 +1858,34 @@ fn skaarf_b_cast(
 ) -> Result<bool, &'static str> {
     let center = ctx.resolve_target_pos(target, 9.0);
     let v = ctx.vars("Ability__Skaarf__B", rank);
-    let burst =
-        v.var_cp("Damage", [60.0, 105.0, 150.0, 195.0, 240.0], 0.7) * ctx.talent_dmg_mult(slot);
-    let dot = v.var_cp("DamageOverTime", [40.0, 70.0, 100.0, 130.0, 160.0], 0.5)
-        * ctx.talent_dmg_mult(slot);
+    let burst = v.var_cp("Damage", [60., 105., 150., 195., 240.], 0.7) * ctx.talent_dmg_mult(slot);
+    let dps = v.var_cp("DamageOverTime", [40., 70., 100., 130., 160.], 0.5);
     let slow = v.var("Slow", [0.4; 5]);
-    let dur = v.var("Duration", [8.0, 8.0, 8.0, 8.0, 10.0]);
-    for j in ctx.enemies_in_radius(center, 3.2, false) {
-        ctx.deal_damage(j, burst * 0.35, DamageSchool::Crystal, 0.0, false);
-        ctx.add_mark(j, marks::GOOP, 1, 1, 4.5);
+    let expiry = ctx.tick + seconds_to_ticks(v.var("Duration", [8., 8., 8., 8., 10.]));
+    let burn_slow = v.var("SlowOnFire", [0.2; 5]);
+    let burn_duration = seconds_to_ticks(v.var("DurationOnFire", [5., 5., 5., 5., 7.]));
+    let minion_mult = v.var("MinionDmgReduce", [0.5; 5]);
+    let mut pool = KitEffectKind::ground_zone(
+        slot.idx() as u8,
+        3.2,
+        TICK_HZ / 2,
+        ctx.tick + TICK_HZ / 2,
+        expiry,
+        0.0,
+        DamageSchool::Crystal,
+    )
+    .with_zone_opts(SKAARF_GOOP_ZONE, 0.0, 0.0, false, (0.0, 0.0))
+    .with_slow(slow, 0)
+    .with_minion_mult(minion_mult);
+    if let KitEffectKind::GroundZone { ignition, .. } = &mut pool {
+        *ignition = Some(crate::heroes::engine::GoopIgnition {
+            burst,
+            dps,
+            slow: burn_slow,
+            duration: burn_duration,
+        });
     }
-    ctx.spawn_effect(
-        KitEffectKind::ground_zone(
-            slot.idx() as u8,
-            3.2,
-            TICK_HZ / 2,
-            ctx.tick + TICK_HZ / 2,
-            ctx.tick + seconds_to_ticks(dur),
-            dot * 0.5,
-            DamageSchool::Crystal,
-        )
-        .with_zone_opts(47, 0.0, 0.0, false, (0.0, 0.0))
-        .with_slow(slow, 0)
-        .with_zone_end(burst * 0.65, 0, 0, false)
-        .with_minion_mult(0.5)
-        .with_mark(marks::GOOP, 1, seconds_to_ticks(4.5)),
-        center,
-        center,
-    );
+    ctx.spawn_child_effect(pool, center, center, Child::SkaarfGoop, ctx.tick, expiry);
     Ok(true)
 }
 
@@ -1447,8 +1947,8 @@ pub(super) static SKAARF: HeroKitSpec = HeroKitSpec::new(
             [40.0, 50.0, 60.0, 70.0, 80.0],
         ))
         .with_exec(skaarf_b_cast),
-    slot(T::Skaarf, S::C, CastTargeting::InstantSelf)
-        .with_startup(ValueSpec::constant(0.8))
+    slot(T::Skaarf, S::C, CastTargeting::Directional)
+        .with_startup(ValueSpec::var3("CHARGE_DUR", [1.5; 3]))
         .with_range(ValueSpec::constant(7.5))
         .with_cost(ValueSpec::var3("Energy Cost", [100.0, 125.0, 150.0]))
         .with_exec(skaarf_c_cast),
@@ -1687,14 +2187,17 @@ fn skye_b_cast(
     let dash_speed = v.var("DashSpeed", [18.0; 5]);
     let count = v.var("NumberOfShots", [4.0; 5]).round().max(1.0) as u32;
     let flight = v.var("ShotTravelTime", [0.7; 5]);
-    ctx.move_self_forced(dest, crate::ForcedMoveKind::Dash, dash_speed, 0.0);
+    let lock_extension = v.var("LockOnDurationBonus", [1., 1.5, 2., 2.5, 4.]);
+    if !ctx.move_self_forced(dest, crate::ForcedMoveKind::Dash, dash_speed, 0.0) {
+        return Ok(true);
+    }
+    ctx.kit_or_insert().lock_target_until += seconds_to_ticks(lock_extension);
     for i in 1..=count {
-        let fraction = i as f32 / count as f32;
-        let center = super::lerp_pos(origin, lock_pos, fraction);
+        let center = super::lerp_pos(origin, lock_pos, i as f32 / count as f32);
         ctx.spawn_effect_with_projectile(
             KitEffectKind::delayed_blast(
                 slot.idx() as u8,
-                ctx.tick + seconds_to_ticks(flight),
+                ctx.tick + seconds_to_ticks(flight + 0.08 * (i - 1) as f32),
                 aoe_r,
                 dmg,
                 DamageSchool::Crystal,
@@ -1824,29 +2327,87 @@ pub(super) static SKYE: HeroKitSpec = HeroKitSpec::new(
 // 51. Varya (tid=413)
 // ============================================================================
 
+const VARYA_BEAM_PULSE: f32 = 0.25;
+const VARYA_CHAIN_ENERGY: f32 = 170.0;
+const VARYA_CHAIN_COOLDOWN: f32 = 1.1;
+
 fn varya_perk_attack(
     ctx: &mut HeroKitContext<'_, '_>,
     target_idx: usize,
     _raw: f32,
     _crit: bool,
 ) -> (f32, DamageSchool) {
-    if !ctx.kit().is_some_and(|k| k.stationary_ticks >= 6) {
-        return (0.0, DamageSchool::Weapon);
+    let origin = ctx.caster_pos();
+    ctx.add_decaying_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, 1.1, 2.2);
+    if ctx.room.entities.energy(ctx.caster) >= VARYA_CHAIN_ENERGY
+        && ctx.kit().is_none_or(|k| ctx.tick >= k.timers[2])
+    {
+        ctx.spawn_effect(
+            KitEffectKind::VaryaChain {
+                target: ctx.room.entities[target_idx].id,
+                release_tick: ctx.tick + seconds_to_ticks(0.3),
+            },
+            origin,
+            origin,
+        );
     }
-    let chain_bonus = usize::from(ctx.room.entities.ability_ranks(ctx.caster)[2]);
+    (0.0, DamageSchool::Crystal)
+}
+
+pub(crate) fn varya_chain_charge(ctx: &mut HeroKitContext<'_, '_>, origin: Position, target: u32) {
+    let Some(target) = ctx
+        .room
+        .index(target)
+        .filter(|&idx| ctx.room.entities.hp(idx) > 0.0 && !ctx.room.is_untargetable(idx))
+    else {
+        return;
+    };
+    let energy = ctx.room.entities.energy(ctx.caster);
+    if ctx.caster_pos().dist(origin) > 0.1
+        || energy < VARYA_CHAIN_ENERGY
+        || ctx.kit().is_some_and(|kit| ctx.tick < kit.timers[2])
+    {
+        return;
+    }
+    ctx.room
+        .entities
+        .set_energy(ctx.caster, energy - VARYA_CHAIN_ENERGY);
+    ctx.kit_or_insert().timers[2] = ctx.tick + seconds_to_ticks(VARYA_CHAIN_COOLDOWN);
     let cp = ctx.eval_inputs().cp;
-    let tpos = ctx.room.entities.position(target_idx);
-    let bounce_dmg = 20.0 + cp * 0.25;
-    let targets: Vec<usize> = ctx
-        .enemies_in_radius(tpos, 4.5, false)
-        .into_iter()
-        .filter(|&j| j != target_idx)
-        .take(1 + chain_bonus)
-        .collect();
-    for j in targets {
-        ctx.deal_damage(j, bounce_dmg, DamageSchool::Crystal, 0.0, false);
+    varya_chain(ctx, target, 20.0 + cp * 0.25);
+    ctx.deal_damage(target, 20.0 + cp * 0.35, DamageSchool::Crystal, 0.0, false);
+}
+
+pub(crate) fn varya_chain(ctx: &mut HeroKitContext<'_, '_>, primary: usize, damage: f32) {
+    let rank = ctx.room.entities.ability_ranks(ctx.caster)[2];
+    let bonus = if rank == 0 {
+        0
+    } else {
+        ctx.vars("Ability__Varya__C", rank)
+            .var3("PASSIVE_CHAIN_BONUS", [1., 2., 3.]) as usize
+    };
+    let pos = ctx.room.entities.position(primary);
+    let level = f32::from(ctx.room.entities.level(ctx.caster).max(1));
+    let radius = 3.75 + 0.15 * (level - 1.0);
+    let mut targets = ctx.enemies_in_radius(pos, radius, false);
+    targets.retain(|&target| target != primary);
+    targets.sort_by(|&a, &b| {
+        ctx.room
+            .entities
+            .position(a)
+            .dist(pos)
+            .total_cmp(&ctx.room.entities.position(b).dist(pos))
+            .then_with(|| ctx.room.entities[a].id.cmp(&ctx.room.entities[b].id))
+    });
+    if !targets.is_empty() && ctx.room.entities[primary].kind != Kind::Hero {
+        ctx.add_mark(primary, marks::VARYA_CHAIN_PRIMARY, 1, 1, VARYA_BEAM_PULSE);
     }
-    (20.0 + cp * 0.35, DamageSchool::Crystal)
+    for target in targets.into_iter().take(3 + bonus) {
+        if ctx.room.entities[target].kind != Kind::Hero {
+            ctx.add_mark(target, marks::VARYA_CHAIN_SECONDARY, 1, 1, VARYA_BEAM_PULSE);
+        }
+        ctx.deal_damage(target, damage, DamageSchool::Crystal, 0.0, false);
+    }
 }
 
 fn varya_a_cast(
@@ -1868,7 +2429,7 @@ fn varya_a_cast(
         0,
         [70.0, 110.0, 150.0, 190.0, 230.0],
         1.4,
-    ) * ctx.talent_dmg_mult(slot);
+    );
     let chain_dmg = ctx.dmg_cp(
         "Ability__Varya__A",
         rank,
@@ -1885,12 +2446,14 @@ fn varya_a_cast(
         KitEffectKind::projectile(
             slot.idx() as u8,
             rank,
-            24.0 / TICK_HZ as f32,
+            30.0 / TICK_HZ as f32,
             1.1,
             impact_dmg,
             DamageSchool::Crystal,
         )
-        .with_splash(chain_dmg * 0.75, 4.5)
+        .with_impact(ProjectileImpact::VaryaSpear {
+            chain_damage: chain_dmg,
+        })
         .with_cc(seconds_to_ticks(stun), 0, 0)
         .with_minion_mult(0.7),
         origin,
@@ -1903,12 +2466,31 @@ fn varya_b_cast(
     ctx: &mut HeroKitContext<'_, '_>,
     slot: AbilitySlot,
     rank: u8,
+    _target: CastTarget,
+) -> Result<bool, &'static str> {
+    let v = ctx.vars("Ability__Varya__B", rank);
+    let charge_time = v.var("TIME_TO_FULL_CHARGE", [0.9; 5]);
+    let window = v.var("CHARGE_AND_DASH_WINDOW", [3.; 5]);
+    ctx.kit_or_insert().timers[0] = ctx.tick + seconds_to_ticks(charge_time);
+    ctx.room
+        .entities
+        .set_order(ctx.caster, crate::Command::Stop);
+    ctx.open_recast(slot, 1, 0, window);
+    Ok(true)
+}
+
+fn varya_b_dash(
+    ctx: &mut HeroKitContext<'_, '_>,
+    slot: AbilitySlot,
+    rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let is_recast = slot == AbilitySlot::B
-        && ctx
-            .kit()
-            .is_some_and(|k| k.step_stage[1] == 1 && ctx.tick < k.recast_until[1]);
+    let (stage, full_charge) = ctx.kit().map_or((0, false), |kit| {
+        (kit.step_stage[slot.idx()], ctx.tick >= kit.timers[0])
+    });
+    if stage == 0 {
+        return Ok(false);
+    }
     let range = ctx.var(
         "Ability__Varya__B_Move",
         rank,
@@ -1916,76 +2498,108 @@ fn varya_b_cast(
         [4.5, 4.5, 4.5, 4.5, 6.5],
     );
     let dest = ctx.resolve_target_pos(target, range);
-    ctx.move_self(dest);
-    let (search_r, dmg, bar_pct, window) = {
-        let v = ctx.vars("Ability__Varya__B", rank);
-        (
-            v.var("TARGET_SEARCH_RADIUS", [7.3, 7.3, 7.3, 7.3, 8.3]),
-            v.dmg_cp(0, [40.0, 70.0, 100.0, 130.0, 190.0], 0.6)
-                * ctx.talent_dmg_mult(AbilitySlot::B),
-            v.var("BARRIER_PER_STRIKE", [0.03; 5]) * ctx.talent_barrier_mult(AbilitySlot::B),
-            v.var("REDASH_WINDOW", [1.8; 5]),
-        )
-    };
-    let hits: Vec<usize> = ctx
-        .enemies_in_radius(dest, search_r, false)
-        .into_iter()
-        .take(3)
-        .collect();
-    for &j in &hits {
-        ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);
+    if !ctx.move_self_forced(dest, crate::ForcedMoveKind::Dash, 30.0, 0.0) {
+        return Ok(true);
+    }
+    let v = ctx.vars("Ability__Varya__B", rank);
+    let search_radius = v.var("TARGET_SEARCH_RADIUS", [7.3, 7.3, 7.3, 7.3, 8.3]);
+    let damage = v.dmg_cp(0, [40., 70., 100., 130., 190.], 0.6) * ctx.talent_dmg_mult(slot);
+    let barrier = v.var("BARRIER_PER_STRIKE", [0.03; 5]) * ctx.talent_barrier_mult(slot);
+    let energy = v.var("ENERGY_PER_STRIKE", [0.05; 5]);
+    let barrier_duration = v.var("BARRIER_DURATION", [2.; 5]);
+    let redash = v.var("REDASH_WINDOW", [1.8; 5]);
+    let quick_window = v.var("QUICK_SPEAR_WINDOW", [2.5; 5]);
+    let max_targets = v.var("TARGETS_TO_DAMAGE", [3.; 5]) as usize;
+    let landed = ctx.caster_pos();
+    let mut hits = ctx.enemies_in_radius(landed, search_radius, false);
+    hits.sort_by(|&a, &b| {
+        ctx.room
+            .entities
+            .position(a)
+            .dist(landed)
+            .total_cmp(&ctx.room.entities.position(b).dist(landed))
+    });
+    hits.truncate(max_targets);
+    for &target in &hits {
+        ctx.deal_damage(target, damage, DamageSchool::Crystal, 0.0, false);
     }
     if !hits.is_empty() {
-        let amt = ctx.room.entities.max_hp(ctx.caster) * bar_pct * hits.len() as f32;
-        ctx.grant_barrier(ctx.caster, amt, 2.0, None);
+        let amount = ctx.room.entities.max_hp(ctx.caster) * barrier * hits.len() as f32;
+        ctx.grant_barrier(ctx.caster, amount, barrier_duration, None);
+        let mut vitals = ctx.room.entities.vitals(ctx.caster);
+        vitals.energy =
+            (vitals.energy + vitals.max_energy * energy * hits.len() as f32).min(vitals.max_energy);
+        ctx.room.entities.set_vitals(ctx.caster, vitals);
     }
-    if is_recast {
-        ctx.clear_recast(AbilitySlot::B);
+    ctx.kit_or_insert().timers[1] = ctx.tick + seconds_to_ticks(quick_window);
+    if stage == 1 && full_charge {
+        ctx.open_recast(slot, 2, 0, redash);
     } else {
-        ctx.open_recast(AbilitySlot::B, 1, 0, window);
+        ctx.clear_recast(slot);
     }
     Ok(true)
 }
 
+fn varya_perk_tick(ctx: &mut HeroKitContext<'_, '_>) {
+    if !ctx
+        .kit()
+        .is_some_and(|kit| kit.step_stage[1] > 0 && ctx.tick < kit.recast_until[1])
+        || ctx.room.entities.cast(ctx.caster).is_some()
+        || ctx.room.entities.status(ctx.caster).stun_until > ctx.tick
+    {
+        return;
+    }
+    if let crate::Command::MoveTo(pos) = ctx.room.entities.order(ctx.caster) {
+        let rank = ctx.room.entities.ability_ranks(ctx.caster)[1];
+        if varya_b_dash(ctx, AbilitySlot::B, rank, CastTarget::Point(pos)) == Ok(true) {
+            ctx.room
+                .entities
+                .set_order(ctx.caster, crate::Command::Stop);
+        }
+    }
+}
+
 fn varya_c_cast(
     ctx: &mut HeroKitContext<'_, '_>,
-    slot: AbilitySlot,
+    _slot: AbilitySlot,
     rank: u8,
     _target: CastTarget,
 ) -> Result<bool, &'static str> {
     let v = ctx.vars("Ability__Varya__C", rank);
-    let strike_dmg = v.var_cp(
-        "PER_STRIKE_DAMAGE",
-        [120.0, 180.0, 240.0, 240.0, 240.0],
-        0.75,
-    ) * ctx.talent_dmg_mult(slot);
-    let rad = v.var3("PER_STRIKE_RADIUS", [1.6, 1.8, 2.0]);
-    let strikes = if ctx.talent_special() == TalentSpecial::VaryaExtraGlobalStrikes {
-        3
-    } else {
-        2
-    };
-    let caster_team = ctx.caster_team();
-    let targets: Vec<Position> = (0..ctx.room.entities.len())
-        .filter(|&j| {
-            let e = &ctx.room.entities[j];
-            e.kind == Kind::Hero && e.team != caster_team && ctx.room.entities.hp(j) > 0.0
-        })
-        .map(|j| ctx.room.entities.position(j))
+    let damage = v.var_cp("PER_STRIKE_DAMAGE", [120., 180., 240., 240., 240.], 0.75);
+    let radius = v.var3("PER_STRIKE_RADIUS", [1.6, 1.8, 2.0]);
+    let windup = v.var3("CAST_DURATION", [2.4; 3]);
+    let first_delay = (v.var3("FIRST_STRIKE_DELAY", [3.; 3]) - windup).max(0.0);
+    let interval = v.var3("STRIKE_AGAIN_DELAY", [1.2; 3]);
+    let warning = v.var3("PER_STRIKE_WARNING", [0.8; 3]);
+    let repeat = v.var3("REPEAT_DAMAGE_REDUCED", [0.5; 3]);
+    let mut strikes = vec![
+        Child::VaryaStrikeA,
+        Child::VaryaStrikeB,
+        Child::VaryaStrikeC,
+    ];
+    if ctx.talent_special() == TalentSpecial::VaryaExtraGlobalStrikes {
+        strikes.push(Child::VaryaStrikeTalent);
+    }
+    let targets: Vec<_> = ctx
+        .room
+        .entities
+        .iter_views()
+        .filter(|e| e.kind == Kind::Hero && e.team != ctx.caster_team() && e.hp() > 0.0)
+        .map(|e| (e.id, e.position()))
         .collect();
-    for pos in targets {
-        for s in 0..strikes {
-            let delay = 0.8 + s as f32 * 0.7;
-            let mult = if s == 0 { 1.0 } else { 0.5 };
+    for (target, pos) in targets {
+        for (count, &template) in strikes.iter().enumerate() {
+            let delay = first_delay + count as f32 * interval;
             ctx.spawn_effect(
-                KitEffectKind::delayed_blast(
-                    slot.idx() as u8,
-                    ctx.tick + seconds_to_ticks(delay),
-                    rad,
-                    strike_dmg * mult,
-                    DamageSchool::Crystal,
-                )
-                .with_minion_mult(0.5),
+                KitEffectKind::VaryaStrike {
+                    target,
+                    warning_tick: ctx.tick + seconds_to_ticks((delay - warning).max(0.0)),
+                    impact_tick: ctx.tick + seconds_to_ticks(delay),
+                    template,
+                    radius,
+                    damage: damage * if count == 0 { 1.0 } else { repeat },
+                },
                 pos,
                 pos,
             );
@@ -1999,26 +2613,25 @@ static VARYA_VARIANTS: &[AbilityVariantSpec] = &[variant(
     sub("Ability__Varya__B_Move", CastTargeting::GroundPoint)
         .with_range(ValueSpec::var("Range", [4.5, 4.5, 4.5, 4.5, 6.5]))
         .with_cd(ValueSpec::constant(1.0))
-        .with_exec(varya_b_cast),
+        .with_exec(varya_b_dash),
 )];
 
 pub(super) static VARYA: HeroKitSpec = HeroKitSpec::new(
     T::Varya,
-    HeroicPerkSpec::new("Perk__Varya").on_attack(varya_perk_attack),
+    HeroicPerkSpec::new("Perk__Varya")
+        .crystal_aa()
+        .on_attack(varya_perk_attack)
+        .on_tick(varya_perk_tick),
     slot(T::Varya, S::A, CastTargeting::Directional)
-        .with_startup(ValueSpec::constant(0.6))
+        .with_startup(ValueSpec::var("DEFAULT_STARTUP", [1.1; 5]))
         .with_range(ValueSpec::var("Range", [12.0, 12.0, 12.0, 12.0, 14.0]))
         .with_cost(ValueSpec::constant(60.0))
         .with_exec(varya_a_cast),
-    slot(T::Varya, S::B, CastTargeting::GroundPoint)
-        .with_startup(ValueSpec::constant(0.25))
-        .with_range(ValueSpec::constant(6.5))
-        .with_cost(ValueSpec::constant(60.0))
-        .with_exec(varya_b_cast),
+    slot(T::Varya, S::B, CastTargeting::InstantSelf).with_exec(varya_b_cast),
     slot(T::Varya, S::C, CastTargeting::InstantSelf)
-        .with_startup(ValueSpec::constant(0.6))
+        .with_startup(ValueSpec::var3("CAST_DURATION", [2.4; 3]))
         .with_range(ValueSpec::constant(180.0))
-        .with_cost(ValueSpec::constant(120.0))
+        .with_cost(ValueSpec::var3("Energy Cost", [300., 450., 600.]))
         .with_passive(
             BuffStatKind::AttackSpeed,
             ValueSpec::var3("PASSIVE_ASPD_BONUS", [0.1, 0.2, 0.3]),
@@ -2052,7 +2665,7 @@ fn warhawk_a_cast(
         0,
         [95.0, 145.0, 195.0, 245.0, 345.0],
         (1.25, 0.8, 0.0),
-    ) * ctx.talent_dmg_mult(slot);
+    );
     ctx.spawn_effect(
         KitEffectKind::projectile(
             slot.idx() as u8,
@@ -2073,28 +2686,26 @@ fn warhawk_a_cast(
         let dur = ctx.talent_mod("DASH_DURATION").unwrap_or(0.3).max(0.05);
         (kb_raw.or(kb_str).unwrap_or(6.0), dur)
     } else {
-        (4.0, 0.25)
+        (
+            ctx.var("Ability__Warhawk__A", rank, "DASH_DISTANCE", [-4.0; 5])
+                .abs(),
+            ctx.var("Ability__Warhawk__A", rank, "DASH_DURATION", [0.2; 5]),
+        )
     };
     let dest = clamp_pos(Position {
         x: origin.x - dx * back,
         y: origin.y - dy * back,
     });
-    ctx.move_self(dest);
-    let landed = ctx.caster_pos();
-    let moved = origin.dist(landed);
-    if moved > 0.05 {
-        ctx.emit_forced_move(
-            ctx.caster_id(),
-            crate::ForcedMoveKind::Dash,
-            origin,
-            landed,
-            (moved / dash_dur).max(1.0),
-            0.0,
-            dash_dur,
-        );
-    }
+    ctx.move_self_forced(
+        dest,
+        crate::ForcedMoveKind::Dash,
+        (back / dash_dur).max(1.0),
+        0.0,
+    );
     Ok(true)
 }
+
+pub(crate) const WARHAWK_GRENADE_ZONE: u8 = 54;
 
 fn warhawk_b_cast(
     ctx: &mut HeroKitContext<'_, '_>,
@@ -2119,13 +2730,19 @@ fn warhawk_b_cast(
         ctx.clear_recast(AbilitySlot::B);
         let center = ctx
             .pop_owned_effect(|eff| {
-                matches!(eff.kind, KitEffectKind::GroundZone { zone_kind: 54, .. })
+                matches!(
+                    eff.kind,
+                    KitEffectKind::GroundZone {
+                        zone_kind: WARHAWK_GRENADE_ZONE,
+                        ..
+                    }
+                )
             })
             .map_or_else(|| ctx.resolve_target_pos(target, 9.0), |e| e.position);
         for j in ctx.enemies_in_radius(center, 3.6, false) {
             ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);
             ctx.apply_stun(j, stun);
-            ctx.knockback(j, center, 2.5, stun);
+            ctx.pull_toward(j, center, 2.5);
         }
         if ctx.talent_special() == TalentSpecial::WarhawkGrenadeHealsAllies {
             let heal = ctx.talent_mod("HEAL_AMOUNT").unwrap_or(250.0)
@@ -2150,7 +2767,7 @@ fn warhawk_b_cast(
             0.0,
             DamageSchool::Crystal,
         )
-        .with_zone_opts(54, 0.0, 0.0, false, (0.0, 0.0))
+        .with_zone_opts(WARHAWK_GRENADE_ZONE, 0.0, 0.0, false, (0.0, 0.0))
         .with_zone_end(dmg, 0, seconds_to_ticks(stun), false)
         .with_minion_mult(0.7),
         center,
@@ -2165,8 +2782,55 @@ fn warhawk_c_cast(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
+    let range = ctx
+        .vars("Ability__Warhawk__C", rank)
+        .var3("RANGE", [18.; 3]);
+    let pos = ctx.resolve_target_pos(target, range);
+    let previous =
+        ctx.pop_owned_effect(|effect| matches!(effect.kind, KitEffectKind::WarhawkAim { .. }));
+    let (mut targets, release_tick) = match previous.map(|effect| effect.kind) {
+        Some(KitEffectKind::WarhawkAim {
+            targets,
+            release_tick,
+            ..
+        }) => (targets, release_tick),
+        _ => {
+            let window = 1.2;
+            ctx.open_recast(slot, 1, 0, window);
+            (Vec::new(), ctx.tick + seconds_to_ticks(window))
+        }
+    };
+    if !matches!(target, CastTarget::SelfCast) {
+        targets.push(pos);
+    }
+    let limit = if ctx.talent_special() == TalentSpecial::WarhawkFiveBarrageMissiles {
+        5
+    } else {
+        3
+    };
+    if targets.len() >= limit || matches!(target, CastTarget::SelfCast) {
+        warhawk_fire_barrage(ctx, rank, &targets);
+    } else {
+        ctx.spawn_effect(
+            KitEffectKind::WarhawkAim {
+                rank,
+                release_tick,
+                targets,
+            },
+            pos,
+            pos,
+        );
+    }
+    Ok(true)
+}
+
+pub(crate) fn warhawk_fire_barrage(
+    ctx: &mut HeroKitContext<'_, '_>,
+    rank: u8,
+    positions: &[Position],
+) {
+    ctx.clear_recast(AbilitySlot::C);
     let v = ctx.vars("Ability__Warhawk__C", rank);
-    let center = ctx.resolve_target_pos(target, v.var3("RANGE", [18.0; 3]));
     let impact = ctx.dmg3(
         "Ability__Warhawk__C",
         rank,
@@ -2178,28 +2842,43 @@ fn warhawk_c_cast(
         * ctx.talent_mod("BURN_DAMAGE_MODIFIER").unwrap_or(1.0);
     let dur = v.var3("DURATION", [8.0; 3]);
     let slow = v.var3("SLOW_STRENGTH", [0.25, 0.35, 0.45]);
-    let count = if ctx.talent_special() == TalentSpecial::WarhawkFiveBarrageMissiles {
-        5
-    } else {
-        3
-    };
-    for idx in 0..count {
-        let offset = (idx as f32 - (count - 1) as f32 * 0.5) * 2.2;
-        let pos = clamp_pos(Position {
-            x: center.x + offset,
-            y: center.y,
-        });
-        for j in ctx.enemies_in_radius(pos, 2.8, false) {
-            ctx.deal_damage(j, impact, DamageSchool::Weapon, 0.0, false);
-        }
+    let repeat = v.var3("DAMAGE_REDUCTION", [0.33; 3]);
+    let slot = AbilitySlot::C;
+    for (idx, &pos) in positions.iter().enumerate() {
+        let arrival = ctx.tick + seconds_to_ticks(0.8 + 0.1 * idx as f32);
+        ctx.spawn_effect_with_projectile(
+            KitEffectKind::delayed_blast(
+                slot.idx() as u8,
+                arrival,
+                2.8,
+                impact,
+                DamageSchool::Crystal,
+            )
+            .with_minion_mult(0.67)
+            .with_bonus_mark(marks::WARHAWK_BARRAGE_HIT, repeat - 1.0)
+            .with_mark(marks::WARHAWK_BARRAGE_HIT, 1, seconds_to_ticks(1.0)),
+            pos,
+            pos,
+            Some(ProjectileDefinition::WarhawkBarrage),
+        );
+        ctx.spawn_child_effect(
+            KitEffectKind::WarhawkWarning {
+                impact_tick: arrival,
+            },
+            pos,
+            pos,
+            Child::WarhawkCWarning,
+            ctx.tick,
+            arrival,
+        );
         ctx.spawn_effect(
             KitEffectKind::ground_zone(
                 slot.idx() as u8,
                 2.8,
                 TICK_HZ / 2,
-                ctx.tick + TICK_HZ / 2,
-                ctx.tick + seconds_to_ticks(dur),
-                (burn / dur) * 0.5,
+                arrival + TICK_HZ / 2,
+                arrival + seconds_to_ticks(dur),
+                burn / dur,
                 DamageSchool::Crystal,
             )
             .with_zone_opts(55, 0.0, 0.0, false, (0.0, 0.0))
@@ -2209,16 +2888,28 @@ fn warhawk_c_cast(
             pos,
         );
     }
-    Ok(true)
 }
 
-static WARHAWK_VARIANTS: &[AbilityVariantSpec] = &[variant(
-    HeroSlot::B2,
-    sub("Ability__Warhawk__B_Detonate", CastTargeting::InstantSelf)
-        .with_range(ValueSpec::constant(9.0))
-        .with_cd(ValueSpec::constant(3.0))
-        .with_exec(warhawk_b_cast),
-)];
+static WARHAWK_VARIANTS: &[AbilityVariantSpec] = &[
+    variant(
+        HeroSlot::B2,
+        sub("Ability__Warhawk__B_Detonate", CastTargeting::InstantSelf)
+            .with_range(ValueSpec::constant(9.0))
+            .with_cd(ValueSpec::constant(3.0))
+            .with_exec(warhawk_b_cast),
+    ),
+    variant(
+        HeroSlot::C2,
+        sub(
+            "Ability__Warhawk__C_Aim",
+            CastTargeting::TargetLocationOrEntity,
+        )
+        .with_max_rank(3)
+        .with_range(ValueSpec::constant(18.0))
+        .with_cd(ValueSpec::zero())
+        .with_exec(warhawk_c_cast),
+    ),
+];
 
 pub(super) static WARHAWK: HeroKitSpec = HeroKitSpec::new(
     T::Warhawk,

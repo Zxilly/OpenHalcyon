@@ -18,6 +18,16 @@ pub enum Event {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ActiveCombatChild {
+    pub id: u64,
+    pub owner: u32,
+    pub template: halcyon_data::CombatChildTemplate,
+    pub position: Position,
+    pub remaining_seconds: f32,
+    pub active_phase: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DamagePresentation {
     pub origin: crate::DamageOrigin,
     pub school: DamageSchool,
@@ -126,6 +136,19 @@ pub enum SimBuffKind {
     InaraTreantMarked,
     CaineOutOfAmmo,
     MihoUnguarded,
+    MagnusArcaneMark,
+    VaryaChainBeamPrimary,
+    VaryaChainBeamSecondary,
+    SkaarfBurn,
+    SamuelInDarkField,
+    LorelaiInPool,
+    LyraSigilHeal,
+    ViolaHarmonyNotes,
+    ViolaDiscordNotes,
+    ViolaTempestaReady,
+    ViolaBallataReady,
+    ViolaDissonanzaReady,
+    ViolaLullabyReady,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -142,6 +165,11 @@ pub struct ActiveSimBuff {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[repr(u16)]
 pub enum ProjectileDefinition {
+    CelesteLeadStar = 18,
+    CelesteTrailStar = 19,
+    SamuelBolt = 98,
+    SamuelEmpoweredBolt = 99,
+    MaleneTendril = 77,
     RingoHellfire = 94,
     SawMadCannon = 103,
     SkyeSuriStrike = 111,
@@ -150,6 +178,7 @@ pub enum ProjectileDefinition {
     VoxSonicZoom = 119,
     VoxInitialWave = 120,
     VoxShockwave = 121,
+    MagnusSecondaryMissile = 139,
     KineticTracer = 143,
     KineticPlasma = 145,
     KineticChargedPlasma = 146,
@@ -163,7 +192,10 @@ pub enum ProjectileDefinition {
     YlvaChargedShot = 192,
     CaineTripleTap = 194,
     CaineExecution = 195,
+    WarhawkBarrage = 201,
     SkyeDeathFromAbove = 217,
+    KarasDustBlade = 227,
+    KarasDustBurst = 228,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

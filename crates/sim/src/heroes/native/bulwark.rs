@@ -255,6 +255,18 @@ impl Room<'_> {
         }
         let e = &self.entities[i];
         let e_pos = self.entities.position(i);
+        use crate::heroes::engine::{KitEffect, KitEffectKind};
+        if self.entities.spells::<KitEffect>().any(|field| {
+            field.team != e.team && matches!(
+                field.kind,
+                KitEffectKind::GroundZone { zone_kind: crate::heroes::kits::LYRA_BULWARK_ZONE, radius, end_tick, .. }
+                    if self.tick < end_tick
+                        && self.index(field.owner_id).is_some_and(|owner| self.entities.hp(owner) > 0.0)
+                        && crate::combat::line_distance(field.position, e_pos, destination) <= radius
+            )
+        }) {
+            return true;
+        }
         self.entities.spells::<Field>().any(|f| {
             if f.team == e.team || self.tick >= f.end {
                 return false;

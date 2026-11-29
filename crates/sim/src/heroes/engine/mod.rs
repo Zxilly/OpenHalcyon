@@ -82,11 +82,29 @@ pub(crate) mod marks {
     pub const SAW_ROADIE: u8 = 52;
     pub const ANKA_KNIFE_HIT: u8 = 53;
     pub const INARA_TREANT: u8 = 54;
+    pub const VARYA_CHAIN_PRIMARY: u8 = 55;
+    pub const VARYA_CHAIN_SECONDARY: u8 = 56;
+    pub const CELESTE_SOLAR_HIT: u8 = 57;
+    pub const SAMUEL_IN_DARK_FIELD: u8 = 58;
+    pub const LORELAI_IN_POOL: u8 = 59;
+    pub const LYRA_PORTAL_USED: u8 = 60;
+    pub const LYRA_SIGIL_HEAL: u8 = 61;
+    pub const VIOLA_LULLABY_IMMUNITY: u8 = 62;
+    pub const ISHTAR_BLADE_DASH_HIT: u8 = 63;
+    pub const MAGNUS_OBLIVION_HIT: u8 = 64;
+    pub const WARHAWK_BARRAGE_HIT: u8 = 65;
 }
 
 pub(crate) const fn mark_buff(mark: u8) -> Option<crate::SimBuffKind> {
     use crate::SimBuffKind;
     Some(match mark {
+        marks::ARCANE_MARK => SimBuffKind::MagnusArcaneMark,
+        marks::VARYA_CHAIN_PRIMARY => SimBuffKind::VaryaChainBeamPrimary,
+        marks::VARYA_CHAIN_SECONDARY => SimBuffKind::VaryaChainBeamSecondary,
+        marks::GOOP => SimBuffKind::SkaarfBurn,
+        marks::SAMUEL_IN_DARK_FIELD => SimBuffKind::SamuelInDarkField,
+        marks::LORELAI_IN_POOL => SimBuffKind::LorelaiInPool,
+        marks::LYRA_SIGIL_HEAL => SimBuffKind::LyraSigilHeal,
         marks::RESONANCE => SimBuffKind::VoxResonance,
         marks::FIRESTARTER => SimBuffKind::RezaVolatileSpark,
         marks::HEARTTHROB => SimBuffKind::BlackfeatherHeartthrob,
@@ -2117,6 +2135,8 @@ pub(crate) struct HeroKitState {
     pub fear_until: u64,
     pub fear_source: u32,
     pub sleep_until: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub sleep_source: u32,
     pub sleep_unwaking: bool,
     pub taunt_until: u64,
     pub taunt_target: u32,
@@ -2135,7 +2155,7 @@ pub(crate) struct HeroKitState {
     pub stationary_ticks: u16,
     pub lock_target_id: u32,
     pub lock_target_until: u64,
-    pub musical_notes: [u8; 3],
+    pub musical_notes: [Option<MusicalNote>; 3],
     pub musical_note_count: u8,
     pub counters: [u32; 4],
     pub timers: [u64; 4],
@@ -2146,6 +2166,10 @@ fn is_zero_f32(v: &f32) -> bool {
     *v == 0.0
 }
 
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+
 fn is_zero_u64(v: &u64) -> bool {
     *v == 0
 }
@@ -2154,7 +2178,20 @@ fn is_zero_u64_3(v: &[u64; 3]) -> bool {
     *v == [0; 3]
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub(crate) enum MusicalNote {
+    Harmony,
+    Discord,
+}
+
 impl HeroKitState {
+    pub(crate) fn count_notes(&self, note: MusicalNote) -> usize {
+        self.musical_notes
+            .iter()
+            .filter(|&&current| current == Some(note))
+            .count()
+    }
+
     /// True when no runtime state or talent differs from `Default::default()`, allowing pruning to `None`.
     pub(crate) fn is_inert_default(&self) -> bool {
         !self.resource_initialized
@@ -2187,6 +2224,7 @@ impl HeroKitState {
             && self.fear_until == 0
             && self.fear_source == 0
             && self.sleep_until == 0
+            && self.sleep_source == 0
             && !self.sleep_unwaking
             && self.taunt_until == 0
             && self.taunt_target == 0
@@ -2205,7 +2243,7 @@ impl HeroKitState {
             && self.stationary_ticks == 0
             && self.lock_target_id == 0
             && self.lock_target_until == 0
-            && self.musical_notes == [0; 3]
+            && self.musical_notes == [None; 3]
             && self.musical_note_count == 0
             && self.counters == [0; 4]
             && self.timers == [0; 4]
@@ -2270,6 +2308,7 @@ pub(crate) struct KitPendingCast {
 /// Active multi-tick effect stored as sparse ECS `TimedSpell`.
 #[derive(Component, Clone, Debug, Serialize)]
 pub(crate) struct KitEffect {
+    pub child: Option<ChildVisual>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub projectile: Option<crate::ProjectileId>,
     pub owner_id: u32,
@@ -2279,6 +2318,13 @@ pub(crate) struct KitEffect {
     pub kind: KitEffectKind,
 }
 
+#[derive(Clone, Copy, Debug, Serialize)]
+pub(crate) struct ChildVisual {
+    pub template: halcyon_data::CombatChildTemplate,
+    pub visible_from: u64,
+    pub until: u64,
+}
+
 /// Gameplay resolved when a kit's homing projectile reaches its target.
 #[derive(Clone, Copy, Debug, Serialize)]
 pub(crate) enum HomingImpact {
@@ -2286,6 +2332,9 @@ pub(crate) enum HomingImpact {
         damage: f32,
     },
     VoxResonance {
+        damage: f32,
+    },
+    MagnusSecondaryMissile {
         damage: f32,
     },
     RingoHellfire {
@@ -2317,6 +2366,24 @@ pub(crate) enum HomingImpact {
 pub(crate) enum ProjectileImpact {
     #[default]
     Standard,
+    CelesteSolarStar,
+    IshtarBlade {
+        actor: u32,
+    },
+    MaleneRibbon,
+    MaleneTendril {
+        fear: f32,
+    },
+    ViolaDiscord,
+    MagnusMissile,
+    MagnusBinding,
+    VaryaSpear {
+        chain_damage: f32,
+    },
+    SkaarfSpitfire,
+    SamuelBolt {
+        heal: f32,
+    },
     AnkaDagger,
     AnkaKnife {
         extra_hit: f32,
@@ -2335,6 +2402,14 @@ pub(crate) enum ProjectileImpact {
     },
 }
 
+#[derive(Clone, Copy, Debug, Serialize)]
+pub(crate) struct GoopIgnition {
+    pub burst: f32,
+    pub dps: f32,
+    pub slow: f32,
+    pub duration: u64,
+}
+
 /// Behavior payload for `KitEffect`.
 #[derive(Clone, Debug, Serialize)]
 pub(crate) enum KitEffectKind {
@@ -2351,6 +2426,54 @@ pub(crate) enum KitEffectKind {
         release_tick: u64,
         shot: Box<KitEffectKind>,
         definition: crate::ProjectileDefinition,
+    },
+    WarhawkAim {
+        rank: u8,
+        release_tick: u64,
+        targets: Vec<Position>,
+    },
+    WarhawkWarning {
+        impact_tick: u64,
+    },
+    ViolaDrowsy {
+        target: u32,
+        sleep_tick: u64,
+        sleep_ticks: u64,
+        slow: f32,
+    },
+    PetalSeed {
+        rank: u8,
+        sprout_tick: u64,
+        armed_tick: u64,
+        end_tick: u64,
+    },
+    LyraPortal {
+        radius: f32,
+        enemy_open_tick: u64,
+        end_tick: u64,
+        speed: f32,
+        speed_duration: f32,
+    },
+    LorelaiWaterwall {
+        target: u32,
+        rank: u8,
+        release_tick: u64,
+    },
+    VaryaChain {
+        target: u32,
+        release_tick: u64,
+    },
+    VaryaStrike {
+        target: u32,
+        warning_tick: u64,
+        impact_tick: u64,
+        template: halcyon_data::CombatChildTemplate,
+        radius: f32,
+        damage: f32,
+    },
+    MagnusOblivion {
+        release_tick: u64,
+        rank: u8,
     },
     VoxSonicZoomVolley {
         release_tick: u64,
@@ -2436,6 +2559,7 @@ pub(crate) enum KitEffectKind {
         drift_dy: f32,
         follow_caster: bool,
         ignited: bool,
+        ignition: Option<GoopIgnition>,
         minion_mult: f32,
         applies_mark: Option<(u8, u8, u64)>,
     },
@@ -2657,6 +2781,7 @@ impl KitEffectKind {
             drift_dy: 0.0,
             follow_caster: false,
             ignited: false,
+            ignition: None,
             minion_mult: 1.0,
             applies_mark: None,
         }

@@ -709,10 +709,24 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
             self.apply_silence_ticks(target_idx, dur);
             return;
         }
-        let until = self.tick + dur;
+        let tick = self.tick;
+        let until = tick + dur;
+        let source = self.caster_id();
+        let target = self.room.entities[target_idx].id;
         let state = self.kit_or_insert_at(target_idx);
+        state.sleep_unwaking = unwaking || state.sleep_until > tick && state.sleep_unwaking;
         state.sleep_until = state.sleep_until.max(until);
-        state.sleep_unwaking |= unwaking;
+        state.sleep_source = source;
+        if let Some(cancelled) = self.room.entities.take_cast(target_idx, tick) {
+            self.events.push(
+                crate::CombatEvent::CastCancelled {
+                    source: target,
+                    slot: cancelled.slot,
+                }
+                .into(),
+            );
+        }
+        self.room.entities.combat_clock_mut(target_idx).winding = None;
     }
 
     pub(crate) fn apply_taunt(&mut self, target_idx: usize, sec: f32) {
@@ -1486,6 +1500,30 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         self.spawn_effect_with_projectile(kind, position, goal, None);
     }
 
+    pub(crate) fn spawn_child_effect(
+        &mut self,
+        kind: KitEffectKind,
+        position: Position,
+        goal: Position,
+        template: halcyon_data::CombatChildTemplate,
+        visible_from: u64,
+        until: u64,
+    ) {
+        self.room.entities.spawn_spell(KitEffect {
+            child: Some(super::ChildVisual {
+                template,
+                visible_from,
+                until,
+            }),
+            projectile: None,
+            owner_id: self.caster_id(),
+            team: self.caster_team(),
+            position,
+            goal,
+            kind,
+        });
+    }
+
     pub(crate) fn spawn_effect_with_projectile(
         &mut self,
         kind: KitEffectKind,
@@ -1662,6 +1700,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
             _ => None,
         };
         self.room.entities.spawn_spell(KitEffect {
+            child: None,
             projectile,
             owner_id,
             team,
@@ -1703,6 +1742,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
             .into(),
         );
         self.room.entities.spawn_spell(KitEffect {
+            child: None,
             projectile: Some(projectile),
             owner_id: source,
             team: self.caster_team(),
@@ -1745,7 +1785,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         height: f32,
     ) -> bool {
         let origin = self.caster_pos();
-        if self.move_actor(self.caster, dest) {
+        if !self.room.bulwark_blocks_leap(self.caster, dest) && self.move_actor(self.caster, dest) {
             let destination = self.caster_pos();
             if destination != origin {
                 let dist = origin.dist(destination);
@@ -2032,7 +2072,7 @@ impl Room<'_> {
                     && let Some(k) = kit
                     && k.musical_note_count >= 3
                 {
-                    let b_count = k.musical_notes.iter().filter(|&&n| n == 2).count();
+                    let b_count = k.count_notes(super::MusicalNote::Discord);
                     let chord = match b_count {
                         0 => HeroSlot::C,  // AAA -> Fleeting Song
                         1 => HeroSlot::C2, // AAB -> Tempo
@@ -2785,6 +2825,24 @@ impl Room<'_> {
         } else {
             ab.startup.eval_fallback(rank, inputs)
         };
+        if self.entities[i].type_id == halcyon_data::EntityTemplate::Varya.as_raw()
+            && slot == AbilitySlot::A
+            && self.entities.hero_kit(i).is_some_and(|kit| {
+                self.tick < kit.timers[1]
+                    || kit.step_stage[1] > 0 && self.tick < kit.recast_until[1]
+            })
+        {
+            let startup = super::ValueSpec::var("FAST_STARTUP", [0.5; 5]);
+            sec = self.abilities.hero_kits.as_ref().map_or(0.5, |book| {
+                book.eval_value(
+                    self.entities[i].type_id,
+                    ab.ability_id,
+                    rank,
+                    startup,
+                    inputs,
+                )
+            });
+        }
         if let Some(t) = self.entities.hero_kit(i).and_then(|k| k.talent.as_ref()) {
             let loaded = self.abilities.hero_kits.as_ref().map(|b| &b.talents);
             sec = talents::talent_startup_seconds(
@@ -3521,6 +3579,13 @@ impl Room<'_> {
             k.last_damaged_tick = tick;
             if tick < k.sleep_until && !k.sleep_unwaking {
                 k.sleep_until = 0;
+                k.sleep_source = 0;
+                self.emit_sim_buff_removed(
+                    self.entities[target_idx].id,
+                    crate::SimBuffKind::Sleep,
+                    false,
+                    events,
+                );
             }
         }
         if self.hero_kit_enabled()
@@ -3625,6 +3690,29 @@ impl Room<'_> {
     }
 
     /// Telemetry helper for UI and unit tests: query active alternate form (`0` or `1`).
+    pub fn active_combat_children(&self) -> impl Iterator<Item = crate::ActiveCombatChild> + '_ {
+        self.entities
+            .spells_with_handles::<KitEffect>()
+            .filter_map(move |(id, effect)| {
+                let visual = effect.child?;
+                (self.tick >= visual.visible_from && self.tick < visual.until).then_some(
+                    crate::ActiveCombatChild {
+                        id: id.to_bits(),
+                        owner: effect.owner_id,
+                        template: visual.template,
+                        position: effect.position,
+                        remaining_seconds: (visual.until.saturating_sub(self.tick)) as f32
+                            / TICK_HZ as f32,
+                        active_phase: matches!(
+                            effect.kind,
+                            KitEffectKind::GroundZone { ignited, .. }
+                                if ignited || visual.template == halcyon_data::CombatChildTemplate::LorelaiFishFood
+                        ),
+                    },
+                )
+            })
+    }
+
     pub fn kit_form(&self, actor_id: u32) -> u8 {
         self.index(actor_id)
             .and_then(|i| self.entities.hero_kit(i))
@@ -4257,6 +4345,9 @@ impl Room<'_> {
         k.fear_source = 0;
         k.sleep_until = 0;
         k.sleep_unwaking = false;
+        k.sleep_source = 0;
+        k.musical_notes = [None; 3];
+        k.musical_note_count = 0;
         k.taunt_until = 0;
         k.taunt_target = 0;
         k.stealth_source = None;
