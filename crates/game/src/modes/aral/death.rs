@@ -219,7 +219,7 @@ pub(crate) fn publish_approaches(room: &mut Room, events: &[Event]) {
         let height = if legacy {
             if team == 0 { 1.3 } else { 1.5 }
         } else {
-            0.0
+            crate::replication::messages::spawn_stage_height(&room.world, home, 0.0)
         };
         let actor = wire_id(id);
         let mut out = vec![Message::actor_relocation(

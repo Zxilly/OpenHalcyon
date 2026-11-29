@@ -273,6 +273,9 @@ impl View {
                 crate::replication::messages::wire_id(actor.id),
                 origin,
             );
+            if let Some(corr) = out.last() {
+                self.mirror.observe_sent(corr, tick);
+            }
         } else if pursuit && !unowned_minion {
             out.push(point_move::pursue(slot, destination));
         } else {

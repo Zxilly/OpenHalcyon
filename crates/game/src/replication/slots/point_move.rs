@@ -47,6 +47,12 @@ struct Path {
 pub(crate) struct Tracker {
     requested: Option<Path>,
     active: HashMap<u32, Path>,
+    /// First `step == None` tick for a remote hero, enforcing a 2-tick stop debounce
+    /// to eliminate 7–10Hz `0x03F9 <-> 0x03FB` animation-reset twitching.
+    pending_stop: HashMap<u32, u64>,
+    /// Last authoritative `(position, tick)` observed for each visible actor to detect
+    /// terrain-blocked heroes (`< 0.05u` forward progress toward `point`).
+    last_pos: HashMap<u32, (Position, u64)>,
 }
 
 impl Tracker {
@@ -72,11 +78,13 @@ impl Tracker {
         };
         self.requested = joystick.then_some(path);
         self.active.insert(actor, path);
+        self.pending_stop.remove(&actor);
         true
     }
 
     pub fn remove(&mut self, actor: u32) {
         self.active.remove(&actor);
+        self.pending_stop.remove(&actor);
     }
 }
 
@@ -131,6 +139,12 @@ pub(crate) fn append_movement(
     view.movement
         .active
         .retain(|actor, _| visible.contains(actor));
+    view.movement
+        .pending_stop
+        .retain(|actor, _| visible.contains(actor));
+    view.movement
+        .last_pos
+        .retain(|actor, _| visible.contains(actor));
     for (index, actor) in movement_actors(world) {
         let id = actor.id;
         if !visible.contains(&id) || actor.hp() <= 0. {
@@ -143,6 +157,9 @@ pub(crate) fn append_movement(
         if wire == u16::MAX {
             continue;
         }
+        let pos = actor.position();
+        let prev_pos = view.movement.last_pos.insert(id, (pos, tick));
+        let predicts_movement = predicting_actor == Some(id);
         let raw_step = world.entities.movement_step(index, tick);
         let step = if actor.kind == Kind::Hero {
             // Never discard a visible hero's route merely because its target or waypoint is in fog.
@@ -157,6 +174,24 @@ pub(crate) fn append_movement(
                 target.is_none_or(|tid| visible.contains(&tid) && view.knows(tid))
             })
         };
+        // Stuck-actor guard: if a remote hero's authoritative position made `< 0.05u` forward
+        // progress toward a distant waypoint (`> 0.35u`), it is blocked by terrain/collision;
+        // do not keep emitting `0x03F8`/`0x03F9` into the wall (which launches the client `2.6u`
+        // past the obstacle before `0x042E` snaps it back). Emit `0x03FB` once instead.
+        let stuck_hero = actor.kind == Kind::Hero
+            && !predicts_movement
+            && step.is_some_and(|(point, _)| {
+                let remaining = distance(pos, point);
+                if remaining <= 0.35 {
+                    return false;
+                }
+                let progress = actor
+                    .walk_origin(tick)
+                    .or_else(|| prev_pos.and_then(|(p, pt)| (tick == pt + 1).then_some(p)))
+                    .map(|prev| distance(prev, point) - remaining);
+                progress.is_some_and(|delta| delta < 0.05)
+            });
+        let effective_step = if stuck_hero { None } else { step };
         let lane_minion = lane_minion(actor);
         let unowned_minion = actor.kind == Kind::Minion && actor.owner.is_none();
         let holds_contact = |target: u32| {
@@ -175,18 +210,32 @@ pub(crate) fn append_movement(
             .mirror
             .get(id)
             .is_some_and(|m| m.enter_aoi_tick == Some(tick));
-        if let Some((point, target)) = step {
-            let predicts_movement = predicting_actor == Some(id);
+        if let Some((point, target)) = effective_step {
+            view.movement.pending_stop.remove(&id);
             if !predicts_movement && view.mirror.in_forced_move(id, tick) {
                 continue;
             }
             let native_route = native_lane_routes && lane_minion;
-            let reached_contact = actor.position() == point && target.is_some_and(holds_contact);
+            let reached_contact = pos == point && target.is_some_and(holds_contact);
             let mut published_origin = false;
             let last = view.movement.active.get(&id);
             let should_emit = if actor.kind == Kind::Hero {
                 last.is_none_or(|path| {
-                    if !predicts_movement && tick.saturating_sub(path.tick) < PATH_UPDATE_TICKS {
+                    // Genuine >= 90-degree direction reversals emit immediately (never delayed
+                    // by `PATH_UPDATE_TICKS = 4`) so real turns incur 0.0u dead-reckoning drift.
+                    let old_dx = path.point.x - pos.x;
+                    let old_dy = path.point.y - pos.y;
+                    let new_dx = point.x - pos.x;
+                    let new_dy = point.y - pos.y;
+                    let old_len = old_dx.hypot(old_dy);
+                    let new_len = new_dx.hypot(new_dy);
+                    let reversed_direction = old_len > 0.25
+                        && new_len > 0.25
+                        && (old_dx * new_dx + old_dy * new_dy) / (old_len * new_len) <= 0.0;
+                    if !predicts_movement
+                        && !reversed_direction
+                        && tick.saturating_sub(path.tick) < PATH_UPDATE_TICKS
+                    {
                         false
                     } else {
                         path.target != target || distance(path.point, point) >= PATH_UPDATE_DISTANCE
@@ -268,8 +317,25 @@ pub(crate) fn append_movement(
                     });
                 }
             }
-        } else if let Some(path) = view.movement.active.remove(&id) {
-            let pos = actor.position();
+        } else if view.movement.active.contains_key(&id) {
+            // Stop debounce: require 2 consecutive `step == None` ticks before emitting `0x03FB`
+            // on remote heroes unless terrain-blocked, attacking, or in a forced-move, eliminating
+            // 7–10Hz `0x03F9 <-> 0x03FB` animation-reset twitching.
+            let immediate_stop = actor.kind != Kind::Hero
+                || predicts_movement
+                || stuck_hero
+                || actor.attack_target().is_some()
+                || view.mirror.in_forced_move(id, tick);
+            if !immediate_stop {
+                let first_stop_tick = *view.movement.pending_stop.entry(id).or_insert(tick);
+                if tick <= first_stop_tick {
+                    continue;
+                }
+            }
+            view.movement.pending_stop.remove(&id);
+            let Some(path) = view.movement.active.remove(&id) else {
+                continue;
+            };
             if path.point == pos && path.target.is_some_and(holds_contact) {
                 // Arrival was corrected on the moving tick. Repeat the contact
                 // waypoint once while the observer can still see the same target.
@@ -584,23 +650,41 @@ mod tests {
                 "pursuing hero must not emit backward pre-step origin 0x042E"
             );
             if viewer == 2 {
-                // Flipping hero 1 to MoveTo 1 tick later must be debounced (< 4 ticks / 0.20s).
+                // Same-hemisphere (< 90 deg) MoveTo 1 tick later must be debounced (< 4 ticks / 0.20s).
                 world
-                    .command(1, halcyon_sim::Command::MoveTo(Position { x: -6., y: 8. }))
+                    .command(1, halcyon_sim::Command::MoveTo(Position { x: 6., y: 2. }))
                     .unwrap();
                 world.step();
-                let mut flip_out = Vec::new();
+                let mut same_dir_out = Vec::new();
                 append_movement(
                     &world,
                     Some(viewer),
                     &mut view,
                     &HashSet::from([1, 2]),
                     false,
-                    &mut flip_out,
+                    &mut same_dir_out,
                 );
                 assert!(
-                    flip_out.iter().all(|m| !m.is(Opcode::MoveTo)),
-                    "rapid 0x03F9 -> 0x03F8 flip within < 4 ticks must be debounced"
+                    same_dir_out.iter().all(|m| !m.is(Opcode::MoveTo)),
+                    "same-hemisphere < 90 deg 0x03F9 -> 0x03F8 flip within < 4 ticks must be debounced"
+                );
+                // Genuine >= 90 deg direction reversal must emit immediately for 0.0u turn drift.
+                world
+                    .command(1, halcyon_sim::Command::MoveTo(Position { x: -12., y: 0. }))
+                    .unwrap();
+                world.step();
+                let mut rev_out = Vec::new();
+                append_movement(
+                    &world,
+                    Some(viewer),
+                    &mut view,
+                    &HashSet::from([1, 2]),
+                    false,
+                    &mut rev_out,
+                );
+                assert!(
+                    rev_out.iter().any(|m| m.is(Opcode::MoveTo)),
+                    "genuine >= 90 deg direction reversal must emit 0x03F8 immediately"
                 );
             }
         }
@@ -640,5 +724,73 @@ mod tests {
         );
         let (stop_body, _) = StopActorBody::read_with_padding(&out[0].body).unwrap();
         assert_eq!(stop_body.flag, 0);
+    }
+
+    #[test]
+    fn remote_hero_debounces_single_tick_stop_and_guards_stuck_actor() {
+        let mut world = World::new(3, 4);
+        world.entities.set_position(0, Position { x: 0., y: 0. });
+        world.entities.set_position(1, Position { x: 2., y: 0. });
+        let mut view = View::default();
+        for index in 0..2 {
+            let mut spawn =
+                messages::hero_spawn_body(Some(&world), world.entities.view(index), &[], None);
+            spawn.slot = 14 + index as u8;
+            view.declarations(&[spawn.encode()]);
+        }
+        let visible = HashSet::from([1, 2]);
+        // Start remote hero 1 walking east.
+        world
+            .command(1, halcyon_sim::Command::MoveTo(Position { x: 10., y: 0. }))
+            .unwrap();
+        world.step();
+        let mut out = Vec::new();
+        append_movement(&world, Some(2), &mut view, &visible, false, &mut out);
+        assert!(out.iter().any(|m| m.is(Opcode::MoveTo)));
+
+        // Single-tick stop must be debounced (no immediate 0x03FB reset).
+        world.command(1, halcyon_sim::Command::Stop).unwrap();
+        world.step();
+        out.clear();
+        append_movement(&world, Some(2), &mut view, &visible, false, &mut out);
+        assert!(
+            out.iter().all(|m| !m.is(Opcode::StopActor)),
+            "1st isolated step=None tick on remote hero must not immediately emit 0x03FB"
+        );
+
+        // 2nd consecutive stopped tick emits 0x03FB cleanly.
+        world.step();
+        out.clear();
+        append_movement(&world, Some(2), &mut view, &visible, false, &mut out);
+        assert!(
+            out.iter().any(|m| m.is(Opcode::StopActor)),
+            "2nd consecutive step=None tick on remote hero must emit 0x03FB"
+        );
+
+        // Resume walking, then freeze position in place (simulating terrain block): stuck guard
+        // suppresses 0x03F8 and emits 0x03FB immediately.
+        world
+            .command(1, halcyon_sim::Command::MoveTo(Position { x: 12., y: 0. }))
+            .unwrap();
+        world.step();
+        out.clear();
+        append_movement(&world, Some(2), &mut view, &visible, false, &mut out);
+        assert!(out.iter().any(|m| m.is(Opcode::MoveTo)));
+
+        let stuck_pos = world.entities.position(0);
+        world.step();
+        // Simulate terrain block: movement_step stays active while authoritative position made 0u progress.
+        world.entities.set_position(0, stuck_pos);
+        out.clear();
+        append_movement(&world, Some(2), &mut view, &visible, false, &mut out);
+        assert!(
+            out.iter()
+                .all(|m| !m.is(Opcode::MoveTo) && !m.is(Opcode::MoveToServerAuthoritative)),
+            "terrain-blocked hero must not emit 0x03F8/0x03F9 into obstacle"
+        );
+        assert!(
+            out.iter().any(|m| m.is(Opcode::StopActor)),
+            "terrain-blocked hero must stop immediately via 0x03FB"
+        );
     }
 }

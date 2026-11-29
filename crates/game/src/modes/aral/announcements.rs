@@ -9,6 +9,7 @@ use halcyon_sim::{Event, Kind, World};
 
 const NONE: u32 = u32::MAX;
 const FIRST_WAVE: u32 = 0x140b_e4b6;
+const BLITZ_MATCH_START: u32 = halcyon_protocol::AnnouncementKey::BLITZ_MATCH_START_WIRE;
 const FIRST_BLOOD: u32 = 0x4648_2c5d;
 
 #[derive(Default)]
@@ -26,9 +27,30 @@ impl Announcements {
             .filter(|e| e.kind == Kind::Hero)
             .count()
             .clamp(1, 10) as u32;
+        let prep_ticks = world
+            .blitz_state()
+            .map(|state| state.variant.prep_ticks())
+            .or_else(|| {
+                world
+                    .is_5v5_enabled()
+                    .then_some(crate::modes::scene::spawn_stage::FIVE_LANE_PREP_TICKS)
+            });
+        // Official Blitz (`seat-0-game.down.tsv`, `#339`): zero `0x0435` during `def=255`
+        // shopping delay; emit `BlitzMatchStart` (`0xc109_1f9b`) right when `def=255` unlocks.
+        if world.blitz_state().is_some()
+            && !self.wave_started
+            && prep_ticks.is_some_and(|end| world.tick >= end)
+        {
+            self.wave_started = true;
+            append(&mut out, BLITZ_MATCH_START, None, hero_count);
+        }
         for event in events {
             match *event {
-                Event::Lifecycle(LifecycleEvent::Spawn { id }) if !self.wave_started => {
+                Event::Lifecycle(LifecycleEvent::Spawn { id })
+                    if !self.wave_started
+                        && world.blitz_state().is_none()
+                        && prep_ticks.is_none_or(|end| world.tick >= end) =>
+                {
                     if world.entities.iter().any(|e| {
                         e.id == id
                             && e.kind == Kind::Minion
@@ -104,7 +126,9 @@ pub(crate) fn recordable(body: &[u8]) -> bool {
     (packet.recipient == NONE || (1500..=1509).contains(&packet.recipient))
         && [packet.param1, packet.param2] == [NONE; 2]
         && match packet.key.to_wire() {
-            FIRST_WAVE => packet.subject == packet.recipient && packet.arg == NONE,
+            FIRST_WAVE | BLITZ_MATCH_START => {
+                packet.subject == packet.recipient && packet.arg == NONE
+            }
             FIRST_BLOOD => (1500..=1509).contains(&packet.subject) && packet.arg == 125,
             _ => false,
         }
@@ -259,5 +283,36 @@ mod tests {
                 )
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn blitz_suppresses_early_wave_announcement_and_emits_match_start_at_unlock() {
+        let mut world = World::new(7, 6);
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.use_blitz().unwrap();
+        let mut state = Announcements::default();
+        // First Blitz minion wave spawns at t=5s while `def=255` prep is still active:
+        // must emit ZERO `0x0435` announcements during prep (`#339`).
+        for _ in 1..halcyon_sim::map_blitz::BLITZ_PREP_TICKS {
+            let events = world.step();
+            assert!(
+                state.events(&world, &events).is_empty(),
+                "Blitz must not emit 0x0435 during prep tick {}",
+                world.tick
+            );
+        }
+        // At `tick == BLITZ_PREP_TICKS` (15.0s), emit 7x `BlitzMatchStart` (`0xc109_1f9b`).
+        let unlock_events = world.step();
+        let announced = state.events(&world, &unlock_events);
+        assert_eq!(announced.len(), 7);
+        for (row, recipient) in announced.iter().zip((1500u32..=1505).rev().chain([NONE])) {
+            assert!(recordable(&row.body));
+            let body = halcyon_protocol::AnnouncementBody::read_exact(&row.body).unwrap();
+            assert_eq!(body.recipient, recipient);
+            assert_eq!(body.subject, recipient);
+            assert_eq!(body.key, halcyon_protocol::AnnouncementKey::BlitzMatchStart);
+        }
+        assert!(state.events(&world, &unlock_events).is_empty());
     }
 }

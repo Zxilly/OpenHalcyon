@@ -754,7 +754,14 @@ impl Room {
                     crate::replication::mirror::encode_recall_cancel_buffs(id, &mut out);
                 }
                 Event::Lifecycle(LifecycleEvent::RecallComplete { id, position }) => {
-                    crate::replication::mirror::encode_recall_complete(id, position, &mut out);
+                    let height = crate::replication::messages::spawn_stage_height(
+                        &self.world,
+                        position,
+                        0.0,
+                    );
+                    crate::replication::mirror::encode_recall_complete(
+                        id, position, height, &mut out,
+                    );
                 }
                 Event::Lifecycle(LifecycleEvent::Move { id, position }) => {
                     out.push(Message::position(wire_id(id), position.x, position.y))

@@ -256,6 +256,47 @@ pub(crate) fn snapshot(world: &World, players: &[Uuid], picks: &[Pick]) -> Messa
     )
 }
 
+/// Official Vainglory Halcyon Fold blue fountain platform elevation (`seat-0-game.down.tsv`, `#339`).
+const FOLD_BLUE_FOUNTAIN_HEIGHT: f32 = 1.27;
+/// Official Vainglory Halcyon Fold red fountain platform elevation (`seat-0-game.down.tsv`, `#339`).
+const FOLD_RED_FOUNTAIN_HEIGHT: f32 = 1.75;
+/// Official Vainglory 5v5 Sovereign's Rise fountain elevation (`c65272bb`, `#339`).
+const FIVE_V_FIVE_FOUNTAIN_HEIGHT: f32 = 0.06;
+
+/// Resolves the authoritative ground elevation `Y` for a hero spawn/respawn/recall anchor
+/// using the loaded `.navmesh` height when available, falling back to official fountain
+/// platform heights (`1.27` blue / `1.75` red on Halcyon Fold, `0.06` on 5v5) (`#339`).
+/// Preserves existing non-zero authored elevations (`fallback > 0.1`, e.g. legacy ARAL `1.2974`)
+/// and 5v5 `SOLO_HEIGHT` (`0x3d75be29`).
+pub(crate) fn spawn_stage_height(world: &World, pos: halcyon_sim::Position, fallback: f32) -> f32 {
+    if fallback > 0.1 {
+        return fallback;
+    }
+    if world.is_5v5_enabled() {
+        if fallback > 0.0 {
+            return fallback;
+        }
+        return if world.in_spawn_stage(0, pos) || world.in_spawn_stage(1, pos) {
+            FIVE_V_FIVE_FOUNTAIN_HEIGHT
+        } else {
+            fallback
+        };
+    }
+    if world.in_spawn_stage(0, pos) {
+        return world
+            .ground_height(pos)
+            .filter(|y| y.is_finite() && *y > 0.5)
+            .unwrap_or(FOLD_BLUE_FOUNTAIN_HEIGHT);
+    }
+    if world.in_spawn_stage(1, pos) {
+        return world
+            .ground_height(pos)
+            .filter(|y| y.is_finite() && *y > 0.5)
+            .unwrap_or(FOLD_RED_FOUNTAIN_HEIGHT);
+    }
+    fallback
+}
+
 /// Populates `0x03F3` combat progression, death/respawn state, ability slots/cooldowns,
 /// and secondary resource defaults when `world` context is available.
 pub(crate) fn populate_hero_world_fields(
@@ -265,6 +306,9 @@ pub(crate) fn populate_hero_world_fields(
 ) {
     if e.kind != Kind::Hero {
         return;
+    }
+    if let Some(w) = world {
+        body.position[1] = spawn_stage_height(w, e.position(), body.position[1]);
     }
     body.set_crit_damage_base(0.5);
     body.set_owner(None);
@@ -671,8 +715,11 @@ fn combat_event_with_source(
         return Some(
             ActorRespawnBody {
                 actor: u32::from(wire_id(id)),
-                // OpenHalcyon's authoritative world is planar, with height zero.
-                position: [position.x, 0.0, position.y],
+                position: [
+                    position.x,
+                    spawn_stage_height(world, position, 0.0),
+                    position.y,
+                ],
             }
             .encode_padded(),
         );

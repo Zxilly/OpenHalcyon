@@ -8,8 +8,11 @@ use halcyon_sim::{Kind, TICK_HZ, World};
 
 const SHOPPING_DELAY_BASE_INSTANCE: u32 = 2250;
 const SPEED_BOOST_BASE_INSTANCE: u32 = 2260;
-const FIVE_LANE_PREP_TICKS: u64 = 10 * TICK_HZ;
+pub(crate) const FIVE_LANE_PREP_TICKS: u64 = 10 * TICK_HZ;
 const BOOST_TICKS: u64 = 20 * TICK_HZ;
+/// One-time `0x043F(def=255, remaining)` + `0x0451` HUD countdown calibration tick (`3.0s`)
+/// right after client scene fade-in finishes, keeping HUD 0s aligned with server unlock (`#339`).
+const PREP_CALIBRATION_TICK: u64 = 3 * TICK_HZ;
 
 fn refreshes_match_start_boost(world: &World) -> bool {
     world
@@ -84,15 +87,18 @@ pub(crate) fn opening(world: &World, hero: u32, batch: &mut Vec<Message>) {
     let Some(end) = prep_ticks(world) else { return };
     let actor = u32::from(wire_id(hero));
     if world.tick < end {
-        batch.push(
-            BuffApplication::shopping_delay(
-                actor,
-                instance(SHOPPING_DELAY_BASE_INSTANCE, hero),
-                end as f32 / TICK_HZ as f32,
-            )
-            .to_message()
-            .expect("extended shopping-delay buff"),
-        );
+        let remaining = end.saturating_sub(world.tick) as f32 / TICK_HZ as f32;
+        if remaining > 0.0 {
+            batch.push(
+                BuffApplication::shopping_delay(
+                    actor,
+                    instance(SHOPPING_DELAY_BASE_INSTANCE, hero),
+                    remaining,
+                )
+                .to_message()
+                .expect("extended shopping-delay buff"),
+            );
+        }
     } else {
         let ticks = if refreshes_match_start_boost(world) {
             world.blitz_spawn_speed_remaining_ticks(hero)
@@ -132,9 +138,12 @@ pub(crate) fn recordable_shopping_delay(buff: BuffApplication<'_>) -> bool {
     let standard =
         halcyon_sim::map_blitz::BlitzVariant::Standard.prep_ticks() as f32 / TICK_HZ as f32;
     let five_lane = FIVE_LANE_PREP_TICKS as f32 / TICK_HZ as f32;
+    let max_prep = standard.max(five_lane);
     if !matches!(buff.prefix.target, 1500..=65534)
         || buff.prefix.instance == 0
-        || (seconds != standard && seconds != five_lane)
+        || !seconds.is_finite()
+        || seconds <= 0.0
+        || seconds > max_prep
         || !buff.suffix.iter().all(|&byte| byte == 0)
     {
         return false;
@@ -148,16 +157,92 @@ pub(crate) fn collect_into_frames(
     room: &mut Room,
     frames_by_seat: &mut [crate::replication::SeatTickFrame],
 ) {
+    if !super::modes_3v3_blitz::is_managed(room.known_queue) && !room.world.is_5v5_enabled() {
+        return;
+    }
+    let prep_end = prep_ticks(&room.world);
+    let refresh_match_start = refreshes_match_start_boost(&room.world);
+
+    // Every tick after prep: detect early combat cancellation of `def=254` Homeguard (`#339`)
+    // and immediately cancel it via `0x0445` on every seat that observed it active.
+    if let Some(end) = prep_end
+        && room.world.tick > end
+    {
+        for index in 0..room.world.entities.len() {
+            let hero = room.world.entities.view(index);
+            if hero.kind != Kind::Hero || hero.hp() <= 0. || hero.team > 1 {
+                continue;
+            }
+            let id = hero.id;
+            let speed_inst = instance(SPEED_BOOST_BASE_INSTANCE, id);
+            let sim_active = if refresh_match_start {
+                room.world.blitz_spawn_speed_remaining_ticks(id) > 0
+            } else if room.world.is_5v5_enabled() {
+                room.world.tick < end + BOOST_TICKS
+                    && room
+                        .world
+                        .hero_5v5_status(id)
+                        .is_some_and(|s| s.homeguard_active)
+            } else {
+                room.world.tick < end + BOOST_TICKS
+            };
+            if sim_active {
+                continue;
+            }
+            let early_cancel = room.world.tick < end + BOOST_TICKS;
+            let cancel_msg = early_cancel.then(|| {
+                BuffMutation {
+                    target: u32::from(wire_id(id)),
+                    instance: speed_inst,
+                    change: BuffChange::Cancel,
+                    padding: &[],
+                }
+                .to_message()
+                .expect("cancel homeguard speed boost")
+            });
+            let mut emitted_cancel = false;
+            for (seat_idx, seat) in room.seats.iter().enumerate() {
+                let had_active = room.scene_views[seat_idx]
+                    .mirror
+                    .get_mut(id)
+                    .is_some_and(|m| m.active_buffs.remove(&speed_inst).is_some());
+                if had_active
+                    && let Some(msg) = &cancel_msg
+                    && (seat.world_actor_written || seat.peers[1].is_some())
+                    && seat.gameplay_peer().is_some()
+                    && let Some(seat_frame) = frames_by_seat.get_mut(seat_idx)
+                {
+                    seat_frame.phase1_declare_aoi.push(msg.clone());
+                    emitted_cancel = true;
+                }
+            }
+            if emitted_cancel && let Some(msg) = cancel_msg {
+                room.publish_observer_actors(&[id], &[msg]);
+            }
+        }
+    }
+
     if !room
         .world
         .tick
         .is_multiple_of(BLITZ_STAGE_SPEED_PULSE_TICKS)
-        || (!super::modes_3v3_blitz::is_managed(room.known_queue) && !room.world.is_5v5_enabled())
     {
         return;
     }
-    let unlock = prep_ticks(&room.world) == Some(room.world.tick);
-    let refresh_match_start = refreshes_match_start_boost(&room.world);
+    let unlock = prep_end == Some(room.world.tick);
+    let calibrate_prep = prep_end
+        .is_some_and(|end| room.world.tick == PREP_CALIBRATION_TICK && room.world.tick < end);
+    if calibrate_prep {
+        let clock = crate::replication::messages::world_clock(room.world.tick);
+        for (seat_idx, seat) in room.seats.iter().enumerate() {
+            if (seat.world_actor_written || seat.peers[1].is_some())
+                && seat.gameplay_peer().is_some()
+                && let Some(seat_frame) = frames_by_seat.get_mut(seat_idx)
+            {
+                seat_frame.phase1_declare_aoi.push(clock.clone());
+            }
+        }
+    }
     for index in 0..room.world.entities.len() {
         let hero = room.world.entities.view(index);
         if hero.kind != Kind::Hero || hero.hp() <= 0. || hero.team > 1 {
@@ -165,9 +250,13 @@ pub(crate) fn collect_into_frames(
         }
         let id = hero.id;
         let actor = u32::from(wire_id(id));
+        let mut unlock_cancel = Vec::new();
         let mut frames = Vec::new();
+        if calibrate_prep {
+            opening(&room.world, id, &mut unlock_cancel);
+        }
         if unlock {
-            frames.push(
+            unlock_cancel.push(
                 BuffMutation {
                     target: actor,
                     instance: instance(SHOPPING_DELAY_BASE_INSTANCE, id),
@@ -205,19 +294,30 @@ pub(crate) fn collect_into_frames(
         {
             opening(&room.world, id, &mut frames);
         }
-        if !frames.is_empty() {
+        if !unlock_cancel.is_empty() || !frames.is_empty() {
             for (seat_idx, seat) in room.seats.iter().enumerate() {
                 let team = usize::from(room.world.entities[seat_idx].team);
                 if (seat.world_actor_written || seat.peers[1].is_some())
-                    && room.visible[team].contains(&id)
                     && room.scene_views[seat_idx].knows(id)
                     && seat.gameplay_peer().is_some()
                     && let Some(seat_frame) = frames_by_seat.get_mut(seat_idx)
                 {
-                    seat_frame.phase1_declare_aoi.extend(frames.iter().cloned());
+                    // `def=255` (`ShoppingDelay`) was applied to every declared hero at opening;
+                    // always cancel it on all declared seats (including fogged enemies) so it
+                    // never lingers in subsequent keyframes.
+                    if !unlock_cancel.is_empty() {
+                        seat_frame
+                            .phase1_declare_aoi
+                            .extend(unlock_cancel.iter().cloned());
+                    }
+                    if room.visible[team].contains(&id) && !frames.is_empty() {
+                        seat_frame.phase1_declare_aoi.extend(frames.iter().cloned());
+                    }
                 }
             }
-            room.publish_observer_actors(&[id], &frames);
+            let mut observer_frames = unlock_cancel;
+            observer_frames.extend(frames);
+            room.publish_observer_actors(&[id], &observer_frames);
         }
     }
 }
@@ -357,5 +457,58 @@ mod tests {
             room.world.blitz_spawn_recharge_remaining_ticks(1),
             3 * TICK_HZ / 2
         );
+    }
+
+    #[tokio::test]
+    async fn sprint9_opening_fountain_height_and_remaining_shopping_delay_countdown() {
+        let (_rooms, _id, shared, _rx, opening_batch) =
+            confirm_solo_room("blitz_bots_solo", None, None);
+        // Opening 0x03F3 on Halcyon Fold must place Blue heroes at y=1.27 and Red heroes at y=1.75.
+        let mut saw_blue = false;
+        let mut saw_red = false;
+        for msg in &opening_batch {
+            if msg.is(crate::Opcode::HeroSpawn)
+                && let Ok(body) = halcyon_protocol::HeroSpawnBody::read_body(&msg.body)
+            {
+                if body.team == 1 {
+                    assert!(
+                        (1.20..=1.35).contains(&body.position[1]),
+                        "blue hero {} y={} must match Halcyon Fold blue fountain elevation (~1.25..1.27)",
+                        body.actor,
+                        body.position[1]
+                    );
+                    saw_blue = true;
+                } else if body.team == 2 {
+                    assert!(
+                        (1.65..=1.85).contains(&body.position[1]),
+                        "red hero {} y={} must match Halcyon Fold red fountain elevation (~1.75)",
+                        body.actor,
+                        body.position[1]
+                    );
+                    saw_red = true;
+                }
+            }
+        }
+        assert!(saw_blue && saw_red);
+
+        // At t=5.0s (tick 100), `opening` emits remaining 10.0s (not hardcoded 15.0s) and is recordable.
+        let mut room = shared.lock().unwrap();
+        room.world.tick = 5 * TICK_HZ;
+        let mut mid_prep = Vec::new();
+        opening(&room.world, 1, &mut mid_prep);
+        let delay = mid_prep
+            .iter()
+            .find_map(|m| match m.fields() {
+                Ok(Fields::BuffApplication(b))
+                    if b.prefix.definition
+                        == BuffDefinition::SpawnStageMatchStartShoppingDelay.as_raw() =>
+                {
+                    Some(b)
+                }
+                _ => None,
+            })
+            .expect("mid-prep ShoppingDelay");
+        assert!(recordable_shopping_delay(delay));
+        assert_eq!(f32::from_bits(delay.extras.unwrap().words[0]), 10.0);
     }
 }

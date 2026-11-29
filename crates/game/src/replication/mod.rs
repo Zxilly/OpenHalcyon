@@ -154,7 +154,7 @@ fn dedup_same_tick_position_corrections(batch: &mut Batch, phase1_len: usize) {
     });
 }
 
-const VISIBILITY_HOLD_TICKS: u64 = 10;
+const VISIBILITY_HOLD_TICKS: u64 = 36;
 
 /// Closed replication mode vocabulary derived once per tick from queue and control state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -827,29 +827,17 @@ impl Room {
             {
                 let e = self.world.entities.view(idx);
                 let stealthed = self.world.is_stealthed(idx);
-                // Hold open-ground visibility for `VISIBILITY_HOLD_TICKS` (0.50s) across wall-LOS
-                // and sight-radius edges when neither actor nor observer teleported far away,
-                // eliminating 0x042B flicker while hiding immediately on brush/stealth or teleports.
+                // Hold open-ground visibility for `VISIBILITY_HOLD_TICKS` (1.80s) across wall-LOS
+                // and sight-radius edges when an ally is still within `<= 22.0u`, eliminating
+                // 0x042B flicker on smooth walkers and ranged pokers while hiding immediately on brush/stealth or teleports.
                 let e_pos = e.position();
-                let walked_out = team_seats.iter().any(|&seat| {
-                    self.scene_views
-                        .get(seat)
-                        .and_then(|view| view.mirror.get(id))
-                        .is_some_and(|m| {
-                            (m.last_known_pos.x - e_pos.x).hypot(m.last_known_pos.y - e_pos.y)
-                                <= 3.5
-                                || (m.predicted_pos.x - e_pos.x).hypot(m.predicted_pos.y - e_pos.y)
-                                    <= 3.5
-                        })
-                });
                 let near_ally_vision = self.world.any_ally_within_sight(team as u8, e_pos)
-                    || (walked_out
-                        && self.world.entities.iter_views().any(|ally| {
-                            ally.team == team as u8
-                                && ally.hp() > 0.0
-                                && (ally.position().x - e_pos.x).hypot(ally.position().y - e_pos.y)
-                                    <= 22.0
-                        }));
+                    || self.world.entities.iter_views().any(|ally| {
+                        ally.team == team as u8
+                            && ally.hp() > 0.0
+                            && (ally.position().x - e_pos.x).hypot(ally.position().y - e_pos.y)
+                                <= 22.0
+                    });
                 let hold_eligible = !stealthed && !self.world.in_brush(e_pos) && near_ally_vision;
                 if hold_eligible {
                     let until = *self.visibility_hold_until[team]
@@ -1466,7 +1454,8 @@ impl Room {
                 }
                 Event::Lifecycle(LifecycleEvent::RecallComplete { id, position }) => {
                     let mut complete_buf = Vec::new();
-                    mirror::encode_recall_complete(id, position, &mut complete_buf);
+                    let height = messages::spawn_stage_height(&self.world, position, 0.0);
+                    mirror::encode_recall_complete(id, position, height, &mut complete_buf);
                     for &seat in &team_seats {
                         if self.scene_views[seat].knows(id) || self.seats[seat].peers[1].is_some() {
                             if current.contains(&id) {
@@ -1812,9 +1801,10 @@ impl Room {
                 continue;
             }
             if let Event::Lifecycle(LifecycleEvent::Respawn { id, position }) = *ev {
+                let height = messages::spawn_stage_height(&self.world, position, 0.0);
                 let msg = halcyon_protocol::ActorRespawnBody {
                     actor: u32::from(wire_id(id)),
-                    position: [position.x, 0.0, position.y],
+                    position: [position.x, height, position.y],
                 }
                 .encode_padded();
                 for &seat in &team_seats {
