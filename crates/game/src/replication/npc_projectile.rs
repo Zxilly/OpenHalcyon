@@ -19,6 +19,7 @@ use crate::{Message, Room};
 
 const TOWER_PROFILE: u32 = 403_962_522;
 const MINION_PROFILE: u32 = 6_148_364;
+const DRAGON_MOUTH_PROFILE: u32 = 0x4620_047c;
 
 pub(crate) struct Shot {
     perk_timer: Option<BuffPrefix>,
@@ -96,6 +97,21 @@ fn profile(source: &Entity, target: &Entity) -> Option<(u32, f32, u16)> {
             | TemplateRole::MinionSiege5v5
             | TemplateRole::MinionCaptain5v5,
         ) => Some((MINION_PROFILE, minion_scalar(role, target)?, 79)),
+        (Kind::Neutral, TemplateRole::CombatNeutral) => match shooter {
+            EntityTemplate::BlitzMiddleSentry
+            | EntityTemplate::JungleMinionBlitzMiddleSentry
+            | EntityTemplate::BlitzAllySentry
+            | EntityTemplate::HfGoldMiner
+            | EntityTemplate::JungleMinionGoldMiner => Some((MINION_PROFILE, 0.0, 42)),
+            EntityTemplate::HfCrystalMiner | EntityTemplate::JungleMinionCrystalMiner => {
+                Some((MINION_PROFILE, 0.0, 43))
+            }
+            EntityTemplate::Ghostwing => Some((DRAGON_MOUTH_PROFILE, 0.0, 60)),
+            EntityTemplate::BlackclawUncaptured | EntityTemplate::BlackclawCaptured => {
+                Some((DRAGON_MOUTH_PROFILE, 0.0, 59))
+            }
+            _ => None,
+        },
         (
             Kind::Hero | Kind::Minion | Kind::Tower | Kind::Crystal | Kind::Armory | Kind::Neutral,
             TemplateRole::Hero
@@ -445,6 +461,12 @@ pub(crate) fn recordable(m: &Message) -> bool {
                                     blitz_lane_peer_weapon(template, level) == Some(f.values[0])
                                 })
                     }))
+        }
+        (MINION_PROFILE, 42..=44) => {
+            (2..=199).contains(&a) && (2..=199).contains(&b) && f.values[0].to_bits() == 0
+        }
+        (DRAGON_MOUTH_PROFILE, 59 | 60) => {
+            (2..=199).contains(&a) && (2..=199).contains(&b) && f.values[0].to_bits() == 0
         }
         (profile_word, operand) if is_valid_hero_basic_projectile(profile_word, operand) => {
             f.values[0].to_bits() == 0 && (1..200).contains(&b)
@@ -971,5 +993,50 @@ mod tests {
         .unwrap();
         assert_eq!(idris_cp.operand, 122);
         assert!(recordable(&idris_cp.project(&view, &|_| true).unwrap()));
+    }
+
+    #[test]
+    fn ranged_neutrals_and_dragons_encode_verified_040d_profiles() {
+        let mut world = World::new(9, 6);
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        let target = &world.entities[0];
+        let mut view = View::default();
+        register(&mut view, 99, 55);
+        register(&mut view, target.id, 17);
+        for (template, expected_profile, expected_opd) in [
+            (EntityTemplate::BlitzMiddleSentry, MINION_PROFILE, 42),
+            (EntityTemplate::BlitzAllySentry, MINION_PROFILE, 42),
+            (EntityTemplate::HfGoldMiner, MINION_PROFILE, 42),
+            (EntityTemplate::HfCrystalMiner, MINION_PROFILE, 43),
+            (EntityTemplate::Ghostwing, DRAGON_MOUTH_PROFILE, 60),
+            (
+                EntityTemplate::BlackclawUncaptured,
+                DRAGON_MOUTH_PROFILE,
+                59,
+            ),
+            (EntityTemplate::BlackclawCaptured, DRAGON_MOUTH_PROFILE, 59),
+        ] {
+            let mut neutral = target.clone();
+            neutral.id = 99;
+            neutral.team = 2;
+            neutral.kind = Kind::Neutral;
+            neutral.type_id = template.as_raw();
+            let got = profile(&neutral, target).expect("ranged neutral projectile profile");
+            assert_eq!(got, (expected_profile, 0.0, expected_opd), "{template:?}");
+            let shot = Shot {
+                perk_timer: None,
+                committed_lane: false,
+                wire_id: 31_000,
+                source: neutral.id,
+                target: target.id,
+                profile: got.0,
+                scalar: got.1,
+                operand: got.2,
+                projectile: None,
+            };
+            let msg = shot.project(&view, &|_| true).expect("0x040D message");
+            assert!(recordable(&msg), "{template:?} must be recordable");
+        }
     }
 }

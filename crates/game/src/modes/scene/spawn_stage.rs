@@ -187,15 +187,13 @@ pub(crate) fn collect_into_frames(
             frames.push(timed(actor, instance, definition, duration, source));
         };
         if room.world.in_spawn_stage(hero.team, hero.position()) {
-            if room.world.blitz_state().is_some()
-                && (!refresh_match_start || room.world.blitz_prep_active())
-            {
+            if room.world.blitz_state().is_some() {
                 pulse(
                     BuffDefinition::SpawnStageRechargeAndAlwaysSpeedBoost,
                     1.5,
                     actor,
                 );
-            } else if room.world.blitz_state().is_none() {
+            } else {
                 pulse(BuffDefinition::SpawnStageRecharge, 1.5, actor);
                 pulse(BuffDefinition::SpawnStageMidMatchSpeedBoost, 5., actor);
             }
@@ -328,8 +326,33 @@ mod tests {
         opening(&room.world, 1, &mut snapshot);
         assert!(snapshot.is_empty());
         room.world.entities.set_position(0, home);
-        // Mid-match fountain return must NOT re-grant the 20s match-start speed boost.
-        assert!(advance_to(&mut room, 65).is_empty());
+        // Mid-match fountain return must NOT re-grant the 20s match-start speed boost,
+        // but MUST pulse `def=256 SpawnStageRechargeAndAlwaysSpeedBoost (1.5s)`.
+        room.world.tick = 65 * TICK_HZ - 1;
+        room.tick();
+        let mut t65_records = Vec::new();
+        while let Ok(batch) = rx.try_recv() {
+            t65_records.extend(batch.into_records());
+        }
+        assert!(
+            !t65_records.iter().any(|m| matches!(
+                m.fields(),
+                Ok(Fields::BuffApplication(b))
+                    if b.prefix.target == 1500
+                        && b.prefix.definition == BuffDefinition::SpawnStageMatchStartSpeedBoost.as_raw()
+            )),
+            "mid-match fountain return must not re-grant def=254"
+        );
+        assert!(
+            t65_records.iter().any(|m| matches!(
+                m.fields(),
+                Ok(Fields::BuffApplication(b))
+                    if b.prefix.target == 1500
+                        && b.prefix.definition == BuffDefinition::SpawnStageRechargeAndAlwaysSpeedBoost.as_raw()
+                        && b.prefix.duration() == 1.5
+            )),
+            "mid-match Standard Blitz fountain return must pulse def=256 (1.5s)"
+        );
         assert_eq!(
             room.world.blitz_spawn_recharge_remaining_ticks(1),
             3 * TICK_HZ / 2

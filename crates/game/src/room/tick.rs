@@ -606,7 +606,18 @@ impl Room {
                         continue;
                     }
                     let visible = &self.visible[usize::from(actor.team)];
-                    if !visible.contains(&source) {
+                    let source_visible = visible.contains(&source);
+                    let view = self.scene_views.get(seat_idx);
+                    let intersects_vision = !source_visible
+                        && view.is_some_and(|v| v.knows(source))
+                        && batch_intersects_team_vision(
+                            &self.world,
+                            actor.team,
+                            visible,
+                            view,
+                            batch,
+                        );
+                    if !source_visible && !intersects_vision {
                         if !teardowns.is_empty() {
                             frame.phase5_cleanup_clock.extend(teardowns.iter().cloned());
                         }
@@ -677,6 +688,168 @@ impl Room {
             }
         }
     }
+}
+
+fn wire_to_sim_id(wire: u32) -> Option<u32> {
+    (1500..u32::from(u16::MAX))
+        .contains(&wire)
+        .then(|| wire - 1499)
+}
+
+fn point_visible_to_team(world: &halcyon_sim::World, team: u8, pos: halcyon_sim::Position) -> bool {
+    const TEAM_VISION_RADIUS: f32 = 12.0;
+    if !pos.x.is_finite() || !pos.y.is_finite() {
+        return false;
+    }
+    world.entities.iter_views().any(|e| {
+        e.team == team
+            && e.hp() > 0.0
+            && (e.position().x - pos.x).hypot(e.position().y - pos.y) <= TEAM_VISION_RADIUS
+    })
+}
+
+/// Returns `true` when an ability batch cast from brush/fog targets a visible actor or
+/// launches a projectile, warning entity, VFX, or zone intersecting `team`'s vision.
+fn batch_intersects_team_vision(
+    world: &halcyon_sim::World,
+    team: u8,
+    visible: &std::collections::HashSet<u32>,
+    view: Option<&crate::replication::slots::tower_aggro::View>,
+    batch: &[crate::Message],
+) -> bool {
+    use crate::Opcode;
+    use halcyon_protocol::{
+        EntitySpawnBody, Fields, PlayPointAbilityBody, PlayTargetAbilityBody, ProjectileAction,
+        TeleportToBody, ZoneAction,
+    };
+    use halcyon_sim::Position;
+
+    let point_seen = |x: f32, z: f32| point_visible_to_team(world, team, Position { x, y: z });
+
+    for msg in batch {
+        match msg.known_opcode() {
+            Some(Opcode::FireProjectile) => {
+                if let Ok(Fields::Projectile(ProjectileAction::FireTracked(fire))) = msg.fields()
+                    && let Some(view) = view
+                    && visible
+                        .iter()
+                        .any(|&id| view.slot(id) == Some(fire.slots[2]))
+                {
+                    return true;
+                }
+            }
+            Some(Opcode::FirePointProjectile) => {
+                if let Ok(Fields::Projectile(ProjectileAction::FirePoint(fire))) = msg.fields()
+                    && point_seen(fire.values[0], fire.values[2])
+                {
+                    return true;
+                }
+            }
+            Some(Opcode::FireDirectedProjectile) => {
+                if let Ok(Fields::Projectile(ProjectileAction::FireDirected(fire))) = msg.fields() {
+                    let (ox, oz, dx, dz) = (
+                        fire.values[0],
+                        fire.values[2],
+                        fire.values[3],
+                        fire.values[4],
+                    );
+                    if [0.0_f32, 4.0, 8.0, 12.0]
+                        .into_iter()
+                        .any(|step| point_seen(ox + dx * step, oz + dz * step))
+                    {
+                        return true;
+                    }
+                }
+            }
+            Some(Opcode::DetonateProjectile) => {
+                if let Ok(Fields::Projectile(ProjectileAction::Detonate { position, .. })) =
+                    msg.fields()
+                    && point_seen(position[0], position[2])
+                {
+                    return true;
+                }
+            }
+            Some(Opcode::EntitySpawn) => {
+                if let Ok(body) = EntitySpawnBody::read_body(&msg.body)
+                    && point_seen(body.position[0], body.position[2])
+                {
+                    return true;
+                }
+            }
+            Some(Opcode::PlayPfxAtLocation) => {
+                if let Some(pfx) = msg.play_pfx_at_location()
+                    && point_seen(pfx.position[0], pfx.position[2])
+                {
+                    return true;
+                }
+            }
+            Some(Opcode::CreateZoneOfControl | Opcode::CreateRectZoneOfControl) => {
+                if let Some(zone) = msg.zone_action() {
+                    match zone {
+                        ZoneAction::Create { anchor, .. } => {
+                            if wire_to_sim_id(anchor).is_some_and(|id| visible.contains(&id)) {
+                                return true;
+                            }
+                        }
+                        ZoneAction::Rectangle {
+                            p0_xz_bits,
+                            p1_xz_bits,
+                            ..
+                        } => {
+                            let (x0, z0) =
+                                (f32::from_bits(p0_xz_bits[0]), f32::from_bits(p0_xz_bits[1]));
+                            let (x1, z1) =
+                                (f32::from_bits(p1_xz_bits[0]), f32::from_bits(p1_xz_bits[1]));
+                            if point_seen(x0, z0)
+                                || point_seen(x1, z1)
+                                || point_seen((x0 + x1) * 0.5, (z0 + z1) * 0.5)
+                            {
+                                return true;
+                            }
+                        }
+                        ZoneAction::Destroy { .. } => {}
+                    }
+                }
+            }
+            Some(Opcode::ApplyBuffCompact | Opcode::ApplyBuffExtended) => {
+                if let Ok(Fields::BuffApplication(buff)) = msg.fields()
+                    && wire_to_sim_id(buff.prefix.target).is_some_and(|id| visible.contains(&id))
+                {
+                    return true;
+                }
+            }
+            Some(Opcode::PlayTargetAbility) => {
+                if let Ok(body) = PlayTargetAbilityBody::read_exact_or_padded(&msg.body)
+                    && wire_to_sim_id(body.target).is_some_and(|id| visible.contains(&id))
+                {
+                    return true;
+                }
+            }
+            Some(Opcode::PlayPointAbility) => {
+                if let Ok(body) = PlayPointAbilityBody::read_exact_or_padded(&msg.body)
+                    && point_seen(body.coordinates[0], body.coordinates[2])
+                {
+                    return true;
+                }
+            }
+            Some(Opcode::AutoMoveTo) => {
+                if let Some(dash) = msg.forced_move()
+                    && point_seen(dash.destination[0], dash.destination[2])
+                {
+                    return true;
+                }
+            }
+            Some(Opcode::TeleportTo) => {
+                if let Ok((tp, _)) = TeleportToBody::read_with_padding(&msg.body)
+                    && point_seen(tp.position[0], tp.position[2])
+                {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 #[cfg(test)]

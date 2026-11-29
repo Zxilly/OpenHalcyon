@@ -89,6 +89,20 @@ pub(crate) fn append(
                 );
             }
         }
+        Event::Progression(ProgressionEvent::EnergyRestored { id, amount, .. }) => {
+            if previously_declared(id) && amount > 0.0 {
+                out.push(
+                    ResourceChange {
+                        actor: u32::from(wire_id(id)),
+                        value: amount,
+                        index: ActorResource::Energy.raw(),
+                        set_mode: 0,
+                        flags: [1, 0],
+                    }
+                    .message(),
+                );
+            }
+        }
         Event::Progression(ProgressionEvent::Bloodrage { id, delta }) => {
             if previously_declared(id) {
                 out.push(bloodrage_change(id, delta, false));
@@ -345,6 +359,29 @@ mod tests {
         assert_eq!(update.actor, u32::from(wire_id(1)));
         assert_eq!(update.value, 27.31);
         assert_eq!(update.index, ActorResource::Hp.raw());
+        assert_eq!(update.set_mode, 0);
+        assert_eq!(update.flags, [1, 0]);
+    }
+
+    #[test]
+    fn fountain_energy_restored_emits_incremental_energy_resource_change() {
+        let world = World::new(3, 10);
+        let event = ProgressionEvent::EnergyRestored {
+            id: 1,
+            amount: 42.5,
+            energy: 242.5,
+        }
+        .into();
+        let mut messages = Vec::new();
+        assert!(append(&world, &mut messages, &event, |_| false));
+        assert!(messages.is_empty());
+
+        assert!(append(&world, &mut messages, &event, |id| id == 1));
+        assert_eq!(messages.len(), 1);
+        let update = ResourceChange::read(&messages[0]).unwrap();
+        assert_eq!(update.actor, u32::from(wire_id(1)));
+        assert_eq!(update.value, 42.5);
+        assert_eq!(update.index, ActorResource::Energy.raw());
         assert_eq!(update.set_mode, 0);
         assert_eq!(update.flags, [1, 0]);
     }

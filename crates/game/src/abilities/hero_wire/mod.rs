@@ -8,9 +8,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use halcyon_data::{
-    AbilityForm, AbilitySlot as DataAbilitySlot, ChildEntityWireSpec, EntityTemplate, PfxArchetype,
-    PfxRole, fnv1a_32_const, hero_slot_projectile_def_idx, lookup_hero_ability_slots_by_raw,
-    resolve_slot_pfx,
+    AbilityForm, AbilitySlot as DataAbilitySlot, ChildEntityWireSpec, CombatChildTemplate,
+    EntityTemplate, PfxArchetype, PfxRole, fnv1a_32_const, hero_slot_projectile_def_idx,
+    lookup_hero_ability_slots_by_raw, resolve_slot_pfx,
 };
 use halcyon_protocol::{
     BuffChange, BuffDefinition, BuffMutation, BuffStack, CooldownMode, Message,
@@ -298,6 +298,7 @@ pub(crate) struct AbilityWireState {
     last_ammo: BTreeMap<(u32, u8), u8>,
     baron_tube_alt: BTreeMap<u32, bool>,
     cast_started: BTreeMap<(u32, DataAbilitySlot), u64>,
+    channel_debuff_until: BTreeMap<(u32, u32), u64>,
     active_projectiles: HashMap<ProjectileId, ActiveWireProjectile>,
     untracked_projectiles: Vec<ActiveUntrackedProjectile>,
     zones: Vec<ActiveZone>,
@@ -325,6 +326,7 @@ impl Default for AbilityWireState {
             last_ammo: BTreeMap::new(),
             baron_tube_alt: BTreeMap::new(),
             cast_started: BTreeMap::new(),
+            channel_debuff_until: BTreeMap::new(),
             active_projectiles: HashMap::new(),
             untracked_projectiles: Vec::new(),
             zones: Vec::new(),
@@ -566,6 +568,65 @@ impl PendingProjectileFire {
     }
 }
 
+fn point_visible_to_team(world: &World, team: u8, pos: Position) -> bool {
+    world.entities.iter_views().any(|e| {
+        if e.team != team || e.hp() <= 0.0 {
+            return false;
+        }
+        let sight: f32 = match e.kind {
+            Kind::Minion => 10.0,
+            _ => 14.0,
+        };
+        let ep = e.position();
+        (ep.x - pos.x).abs() <= sight && (ep.x - pos.x).hypot(ep.y - pos.y) <= sight
+    })
+}
+
+fn projectile_visible_to_team(world: &World, team: u8, payload: &PendingProjectilePayload) -> bool {
+    match *payload {
+        PendingProjectilePayload::Tracked {
+            target_id: Some(tid),
+            ..
+        } => world
+            .entities
+            .iter()
+            .position(|e| e.id == tid)
+            .is_some_and(|tidx| {
+                world.entities[tidx].team == team || world.visible_index(team, tidx)
+            }),
+        PendingProjectilePayload::Tracked {
+            target_id: None, ..
+        } => false,
+        PendingProjectilePayload::Point { destination, .. } => {
+            point_visible_to_team(world, team, destination)
+        }
+        PendingProjectilePayload::Directed {
+            origin, direction, ..
+        } => {
+            let (dx, dz) = (direction[0], direction[1]);
+            [0.0f32, 4.0, 8.0, 12.0].iter().any(|&dist| {
+                point_visible_to_team(
+                    world,
+                    team,
+                    Position {
+                        x: origin.x + dx * dist,
+                        y: origin.y + dz * dist,
+                    },
+                )
+            })
+        }
+    }
+}
+
+const fn is_stealthed_trap_template(template: CombatChildTemplate) -> bool {
+    matches!(
+        template,
+        CombatChildTemplate::KestrelTrap
+            | CombatChildTemplate::YlvaTrap
+            | CombatChildTemplate::FlickerFairyTrap
+    )
+}
+
 fn emit_projected_projectile(
     frames: &mut AbilityTickFrames,
     views: &[View],
@@ -582,12 +643,14 @@ fn emit_projected_projectile(
         if !eligible {
             continue;
         }
-        // Only deliver to seats whose team can see the caster (or the caster itself).
+        // Deliver when the caster is allied/visible OR when the projectile target / flight path /
+        // landing point enters this team's vision (prevents invisible bush/fog skillshots).
         if let (Some(src_idx), Some(src_team)) = (source_idx, source_team)
             && let Some(viewer) = world.entities.get(seat_idx)
             && viewer.id != pending.source
             && viewer.team != src_team
             && !world.visible_index(viewer.team, src_idx)
+            && !projectile_visible_to_team(world, viewer.team, &pending.payload)
         {
             continue;
         }
@@ -678,8 +741,13 @@ fn emit_ring_zone(
 
 #[allow(clippy::too_many_arguments)]
 fn emit_child_entity(
-    batch: &mut Vec<Message>,
+    frames: &mut AbilityTickFrames,
+    world: &World,
+    seats: &[Seat],
+    views: &[View],
     state: &mut AbilityWireState,
+    source: u32,
+    source_idx: usize,
     caster_wire: u32,
     caster_team: u8,
     origin: Position,
@@ -690,7 +758,8 @@ fn emit_child_entity(
     let pos = if spec.self_anchored { origin } else { aim };
     let child_actor = state.alloc_child_actor();
     let child_slot = state.alloc_child_slot();
-    batch.push(packets::spawn_child_entity(
+    let mut child_batch = Vec::with_capacity(3);
+    child_batch.push(packets::spawn_child_entity(
         spec.template,
         child_actor,
         caster_wire,
@@ -711,9 +780,37 @@ fn emit_child_entity(
             buff_def,
             spec.duration_seconds,
         ) {
-            batch.push(m);
+            child_batch.push(m);
         }
     }
+    let stealthed_trap = is_stealthed_trap_template(spec.template);
+    for (seat_idx, view) in views.iter().enumerate() {
+        let eligible = seats
+            .get(seat_idx)
+            .is_none_or(|seat| seat.world_actor_written || seat.peers[1].is_some());
+        if !eligible || view.slot(source).is_none() {
+            continue;
+        }
+        let Some(viewer) = world.entities.get(seat_idx) else {
+            continue;
+        };
+        let can_see = viewer.id == source
+            || viewer.team == caster_team
+            || world.visible_index(viewer.team, source_idx)
+            || (!stealthed_trap && point_visible_to_team(world, viewer.team, pos));
+        if can_see {
+            frames
+                .cast_and_launch
+                .push((TargetedDelivery::PrivateSeat(seat_idx), child_batch.clone()));
+        }
+    }
+    frames.cast_and_launch.push((
+        TargetedDelivery::Observers {
+            source,
+            target: None,
+        },
+        child_batch,
+    ));
 }
 
 /// Resolves a hero's verified `*KindredBuffs*` wire definition for a cast-level [`BuffKind`],
@@ -921,6 +1018,12 @@ fn resolve_sim_buff_for_actor(
                 }
                 (EntityTemplate::Gwen, SimBuffKind::Slow) => {
                     return Some(BuffDefinition::GwenSlow);
+                }
+                (EntityTemplate::Adagio, SimBuffKind::Slow) => {
+                    return Some(BuffDefinition::AdagioArcaneFireSlow);
+                }
+                (EntityTemplate::Skaarf, SimBuffKind::Slow) => {
+                    return Some(BuffDefinition::SkaarfGoopPoolSlow);
                 }
                 _ => {}
             }
@@ -1414,11 +1517,16 @@ fn collect_cast_release_followup(
         }
     }
 
-    // 2. Combat child entities (`0x03F2`: Baron A `262`, Baron C `264`, Kestrel B `386`).
+    // 2. Combat child entities (`0x03F2`: Baron A/C, Kestrel B, Lance A, Celeste A/B, etc.).
     if let Some(child_spec) = slot_spec.child_entity {
         emit_child_entity(
-            &mut batch,
+            frames,
+            world,
+            seats,
+            views,
             state,
+            source,
+            idx,
             caster_wire,
             actor.team,
             actor.position(),
@@ -1447,8 +1555,28 @@ fn collect_cast_release_followup(
         );
     }
 
-    // 3b. Explicit `0x0419` server-emitted PFX whitelist (verified against `libGameKindred.so`).
+    // 3b. Explicit `0x0419` server-emitted PFX whitelist & Adagio A burn visual (verified `#187`).
     match slot_spec.ability_id {
+        "Ability__Adagio__A" => {
+            for e in world.entities.iter_views() {
+                let ep = e.position();
+                if e.team != actor.team
+                    && e.hp() > 0.0
+                    && (ep.x - aim_pos.x).hypot(ep.y - aim_pos.y) <= 4.2
+                {
+                    let inst = state.alloc_buff();
+                    if let Some(m) = packets::apply_buff(
+                        u32::from(wire_id(e.id)),
+                        caster_wire,
+                        inst,
+                        BuffDefinition::AdagioArcaneFire,
+                        3.0,
+                    ) {
+                        batch.push(m);
+                    }
+                }
+            }
+        }
         "Ability__Silvernail__A" => {
             let stake_pfx = resolve_pfx_hash(
                 actor.type_id,
@@ -2062,6 +2190,113 @@ pub(crate) fn collect_tick_frames(
                         payload,
                     },
                 );
+            }
+            Event::Combat(CombatEvent::ChannelPulse {
+                source,
+                slot,
+                origin,
+                direction,
+            }) => {
+                let dslot = data_slot(slot);
+                let Some(actor) = world.entities.iter_views().find(|e| e.id == source) else {
+                    continue;
+                };
+                let Some(profile) = hero_wire_profile(actor.type_id) else {
+                    continue;
+                };
+                if let Some(operand) = profile.slot_projectile_def_idx(dslot) {
+                    if cast_released_slots.contains(&(source, dslot)) {
+                        continue;
+                    }
+                    let form = world.kit_form(source);
+                    let slot_spec = profile.slot(dslot, form);
+                    let profile_word = slot_spec.muzzle_hash();
+                    let speed = slot_spec.projectile.map_or(28.0, |p| p.speed);
+                    let range = slot_spec.projectile.map_or(10.5, |p| p.range);
+                    let proj_id = state.alloc_projectile();
+                    emit_projected_projectile(
+                        &mut frames,
+                        views,
+                        seats,
+                        world,
+                        PendingProjectileFire {
+                            source,
+                            proj_id,
+                            profile_word,
+                            operand,
+                            payload: PendingProjectilePayload::Directed {
+                                origin,
+                                direction,
+                                speed_override: wire_speed_override_for_directed(operand, speed),
+                            },
+                        },
+                    );
+                    let flight_ticks = seconds_to_ticks((range / speed.max(1.0)).clamp(0.15, 1.0));
+                    state.untracked_projectiles.push(ActiveUntrackedProjectile {
+                        wire_id: proj_id,
+                        caster_id: source,
+                        origin,
+                        dir: (direction[0], direction[1]),
+                        range,
+                        end_tick: world.tick + flight_ticks,
+                        returning: false,
+                    });
+                } else if actor.type_id == EntityTemplate::Skaarf.as_raw() && slot == AbilitySlot::C
+                {
+                    // Skaarf C (`Dragon Breath`) has no projectile factory; apply official
+                    // hero-safe `Buff_Skaarf_Burn (493)` (`f24=1, f2c=1, f2d=1`) once per victim
+                    // per 2.5s window inside the breath cone so burning players receive authentic
+                    // flame VFX without `0x0419` or `0x043E` spam.
+                    let caster_wire = u32::from(wire_id(source));
+                    let (dx, dz) = (direction[0], direction[1]);
+                    let mut batch = Vec::new();
+                    for victim in world.entities.iter_views() {
+                        if victim.team == actor.team || victim.hp() <= 0.0 {
+                            continue;
+                        }
+                        let vp = victim.position();
+                        let rx = vp.x - origin.x;
+                        let rz = vp.y - origin.y;
+                        let dist = rx.hypot(rz);
+                        if dist > 8.5 {
+                            continue;
+                        }
+                        let in_cone = dist <= 2.5 || (rx * dx + rz * dz) / dist.max(1e-4) >= 0.2;
+                        if !in_cone {
+                            continue;
+                        }
+                        let key = (source, victim.id);
+                        if state
+                            .channel_debuff_until
+                            .get(&key)
+                            .is_some_and(|&until| until > world.tick)
+                        {
+                            continue;
+                        }
+                        let inst = state.alloc_buff();
+                        if let Some(m) = packets::apply_buff(
+                            u32::from(wire_id(victim.id)),
+                            caster_wire,
+                            inst,
+                            BuffDefinition::SkaarfBurn,
+                            3.0,
+                        ) {
+                            state
+                                .channel_debuff_until
+                                .insert(key, world.tick + seconds_to_ticks(2.5));
+                            batch.push(m);
+                        }
+                    }
+                    if !batch.is_empty() {
+                        frames.cast_and_launch.push((
+                            TargetedDelivery::VisibleTo {
+                                source,
+                                target: None,
+                            },
+                            batch,
+                        ));
+                    }
+                }
             }
             Event::Combat(CombatEvent::CastReleased {
                 source,

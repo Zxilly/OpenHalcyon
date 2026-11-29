@@ -1604,7 +1604,12 @@ impl Room {
                 }
                 continue;
             }
-            if matches!(ev, Event::Combat(CombatEvent::AttackSwingStarted { .. })) {
+            if matches!(
+                ev,
+                Event::Combat(
+                    CombatEvent::AttackSwingStarted { .. } | CombatEvent::ChannelPulse { .. }
+                )
+            ) {
                 continue;
             }
             let double_down_aral = legacy_aral
@@ -1687,47 +1692,74 @@ impl Room {
             if let Event::Combat(CombatEvent::Damage {
                 source,
                 target,
-                presentation: Some(damage),
-                projectile: Some(projectile),
+                presentation,
+                projectile,
                 ..
             }) = *ev
                 && !known(source)
                 && current.contains(&target)
-                && damage.basic_projectile_release_tick.is_some()
-                && let Some(source_idx) = self.world.entities.gameplay_index(source)
-                && self.world.entities.hp(source_idx) <= 0.
             {
-                let template = EntityTemplate::from_raw(self.world.entities[source_idx].type_id);
-                if (template == Some(EntityTemplate::Gwen)
-                    && self.world.uses_deferred_gwen_projectile())
-                    || (template == Some(EntityTemplate::Baron)
-                        && self.world.uses_baron_rocket_impact())
+                let source_idx = self.world.entities.gameplay_index(source);
+                let dead_basic_projectile = presentation
+                    .and_then(|d| d.basic_projectile_release_tick)
+                    .is_some()
+                    && projectile.is_some()
+                    && source_idx.is_some_and(|idx| self.world.entities.hp(idx) <= 0.0);
+                if dead_basic_projectile
+                    && let (Some(source_idx), Some(projectile)) = (source_idx, projectile)
                 {
+                    let template =
+                        EntityTemplate::from_raw(self.world.entities[source_idx].type_id);
+                    if (template == Some(EntityTemplate::Gwen)
+                        && self.world.uses_deferred_gwen_projectile())
+                        || (template == Some(EntityTemplate::Baron)
+                            && self.world.uses_baron_rocket_impact())
+                    {
+                        for &seat in &team_seats {
+                            if let Some(peer) = self.seats[seat].gameplay_peer()
+                                && self.scene_views[seat].knows(target)
+                                && self.scene_views[seat]
+                                    .saw_projectile(projectile, peer.generation)
+                            {
+                                messages::append_combat(
+                                    &mut seat_frames[seat].phase4_impacts_health,
+                                    &self.world,
+                                    ev,
+                                    |id| id == source || id == target,
+                                );
+                            }
+                        }
+                    } else if usize::from(self.world.entities[source_idx].team) == team
+                        && let Some(peer) = self.seats.get(source_idx).and_then(Seat::gameplay_peer)
+                        && let Some(view) = self.scene_views.get(source_idx)
+                        && view.knows(target)
+                        && view.saw_own_basic_release(projectile, peer.generation)
+                    {
+                        messages::append_combat(
+                            &mut seat_frames[source_idx].phase4_impacts_health,
+                            &self.world,
+                            ev,
+                            |id| id == source || id == target,
+                        );
+                    }
+                } else {
+                    // Visible victim taking damage from a dead or fog/brush-hidden source
+                    // (e.g. bush ability, delayed blast, DoT, or post-death spell): always
+                    // deliver 0x041E HealthImpact so the player's HUD and HP stay authoritative.
                     for &seat in &team_seats {
-                        if let Some(peer) = self.seats[seat].gameplay_peer()
-                            && self.scene_views[seat].knows(target)
-                            && self.scene_views[seat].saw_projectile(projectile, peer.generation)
+                        if self.scene_views[seat].knows(target)
+                            || self.seats[seat].peers[1].is_some()
                         {
-                            messages::append_combat(
+                            let knows_source = self.scene_views[seat].knows(source);
+                            messages::append_combat_damage_for_visible_target(
                                 &mut seat_frames[seat].phase4_impacts_health,
                                 &self.world,
                                 ev,
-                                |id| id == source || id == target,
+                                |id| id == target,
+                                |id| id == source && knows_source,
                             );
                         }
                     }
-                } else if usize::from(self.world.entities[source_idx].team) == team
-                    && let Some(peer) = self.seats.get(source_idx).and_then(Seat::gameplay_peer)
-                    && let Some(view) = self.scene_views.get(source_idx)
-                    && view.knows(target)
-                    && view.saw_own_basic_release(projectile, peer.generation)
-                {
-                    messages::append_combat(
-                        &mut seat_frames[source_idx].phase4_impacts_health,
-                        &self.world,
-                        ev,
-                        |id| id == source || id == target,
-                    );
                 }
             }
             if let Event::Lifecycle(LifecycleEvent::Death { id, .. }) = ev {

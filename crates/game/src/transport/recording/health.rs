@@ -40,6 +40,7 @@ impl ReplayHealth {
             return;
         };
         let mut deaths = Vec::new();
+        let mut hp_resource_sent = HashSet::new();
         for message in batch.iter() {
             // Impacts and resource updates can change the native display even
             // when the net change in simulation HP over the tick is zero.
@@ -80,9 +81,14 @@ impl ReplayHealth {
                     }
                     None
                 }
-                Some(Opcode::ModifyActorResource) => ResourceChange::read(message)
-                    .filter(|m| m.resource() == ActorResource::Hp)
-                    .map(|m| m.actor),
+                Some(Opcode::ModifyActorResource) => {
+                    if let Some(row) =
+                        ResourceChange::read(message).filter(|m| m.resource() == ActorResource::Hp)
+                    {
+                        hp_resource_sent.insert(row.actor);
+                    }
+                    None
+                }
                 Some(Opcode::ActorDeath) => {
                     if let Ok(m) = DeathBody::read_body(&message.body) {
                         deaths.push(m.victim);
@@ -106,7 +112,17 @@ impl ReplayHealth {
                 || scene.knows(hero.id)
                 || (hero.id == viewer.id && room.hero_slot(&hero).is_some());
             if declared && (visible || witnessed_death) {
-                self.update(actor, hero.hp().max(0.0), hero.max_hp(), checkpoint, batch);
+                let live_hp_sent = hp_resource_sent.contains(&actor)
+                    && self.last.contains_key(&actor)
+                    && !checkpoint;
+                self.update_with_live(
+                    actor,
+                    hero.hp().max(0.0),
+                    hero.max_hp(),
+                    checkpoint,
+                    live_hp_sent,
+                    batch,
+                );
             } else {
                 // No hidden HP updates. Reappearance gets a fresh value even
                 // if its HP happens to equal the last visible value.
@@ -116,7 +132,20 @@ impl ReplayHealth {
         }
     }
 
+    #[cfg(test)]
     fn update(&mut self, actor: u32, hp: f32, max_hp: f32, checkpoint: bool, out: &mut Batch) {
+        self.update_with_live(actor, hp, max_hp, checkpoint, false, out);
+    }
+
+    fn update_with_live(
+        &mut self,
+        actor: u32,
+        hp: f32,
+        max_hp: f32,
+        checkpoint: bool,
+        live_hp_sent: bool,
+        out: &mut Batch,
+    ) {
         let refresh_max = self.last_max.insert(actor, max_hp) != Some(max_hp) || checkpoint;
         if refresh_max {
             // HeroSpawnBody stores a base, flat bonus and percentage. Our full
@@ -140,7 +169,8 @@ impl ReplayHealth {
                 );
             }
         }
-        if self.last.insert(actor, hp) != Some(hp) || refresh_max {
+        let changed = self.last.insert(actor, hp) != Some(hp);
+        if (!live_hp_sent && changed) || refresh_max {
             out.push(
                 ResourceChange {
                     actor,

@@ -1954,3 +1954,198 @@ async fn sprint2_buff_anti_flood_zero_timeout_overrides_and_tracked_speed_zero()
         .collect();
     assert_eq!(ringo_clears, vec![3, 8, 9, 10]);
 }
+
+#[tokio::test]
+async fn sprint4_fog_projectiles_child_warnings_channel_pulse_and_adagio_burn() {
+    use halcyon_data::EntityTemplate;
+    use halcyon_sim::{ProjectileId, ProjectileLaunchKind};
+
+    let (shared, _rx0, _rx1, _rx5) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Saw.as_raw(),
+        EntityTemplate::Adagio.as_raw(),
+        EntityTemplate::Baron.as_raw(),
+    );
+    let mut room = shared.lock().unwrap();
+    let saw = room.world.entities[0].id;
+    let adagio = room.world.entities[1].id;
+    let baron = room.world.entities[5].id;
+
+    // Place enemy Baron far out of team 0's sight (fog/bush), aiming Baron A onto SAW's feet.
+    let saw_pos = room.world.entities.position(0);
+    room.world.entities.set_position(
+        5,
+        Position {
+            x: saw_pos.x + 25.0,
+            y: saw_pos.y,
+        },
+    );
+    assert!(
+        !room.world.visible_index(0, 5),
+        "enemy Baron must be hidden from team 0 for fog-of-war test"
+    );
+
+    let mut state = AbilityWireState::default();
+    let fog_events = vec![
+        Event::Combat(CombatEvent::ProjectileSpawned {
+            projectile: ProjectileId::Hero(901),
+            source: baron,
+            slot: Some(AbilitySlot::A),
+            kind: ProjectileLaunchKind::Point {
+                destination: saw_pos,
+                radius: 3.0,
+            },
+        }),
+        Event::Combat(CombatEvent::CastReleased {
+            source: baron,
+            slot: AbilitySlot::A,
+            target: CastTarget::Point(saw_pos),
+        }),
+    ];
+    let f_fog = collect_tick_frames(
+        &room.world,
+        &mut state,
+        &room.seats,
+        &room.scene_views,
+        &fog_events,
+    );
+    let seat0_msgs: Vec<&Message> = f_fog
+        .cast_and_launch
+        .iter()
+        .filter(|(d, _)| matches!(d, TargetedDelivery::PrivateSeat(0)))
+        .flat_map(|(_, msgs)| msgs.iter())
+        .collect();
+    assert!(
+        seat0_msgs.iter().any(|m| m.is(Opcode::FirePointProjectile)),
+        "fogged Baron A projectile aimed at visible player must be delivered to seat 0"
+    );
+    assert!(
+        seat0_msgs.iter().any(|m| {
+            m.is(Opcode::EntitySpawn)
+                && EntitySpawnBody::read_body(&m.body).is_ok_and(|b| {
+                    b.template
+                        == u32::from(halcyon_data::CombatChildTemplate::BaronAWarning.as_raw())
+                        && b.skin == 0x5b65_dad4
+                })
+        }),
+        "fogged Baron A warning child entity (262) at visible landing spot must reach seat 0"
+    );
+
+    // SAW B ChannelPulse on a subsequent tick emits a fresh visible 0x040F (opd=101) bullet.
+    room.world.tick += 7;
+    let pulse_frames = collect_tick_frames(
+        &room.world,
+        &mut state,
+        &room.seats,
+        &room.scene_views,
+        &[Event::Combat(CombatEvent::ChannelPulse {
+            source: saw,
+            slot: AbilitySlot::B,
+            origin: saw_pos,
+            direction: [1.0, 0.0],
+        })],
+    );
+    assert!(
+        pulse_frames
+            .cast_and_launch
+            .iter()
+            .flat_map(|(_, msgs)| msgs.iter())
+            .any(|m| matches!(
+                ProjectileAction::read_body(Opcode::FireDirectedProjectile, &m.body),
+                Some(ProjectileAction::FireDirected(f)) if f.operand == 101
+            )),
+        "SAW B ChannelPulse must emit a periodic visible 0x040F (opd=101) barrage bullet"
+    );
+
+    // Adagio A near enemy Baron applies authentic Buff_Adagio_ArcaneFire (387) burn visual.
+    room.world.entities.set_position(
+        5,
+        Position {
+            x: saw_pos.x + 2.0,
+            y: saw_pos.y,
+        },
+    );
+    room.world.tick += 1;
+    let adagio_frames = collect_tick_frames(
+        &room.world,
+        &mut state,
+        &room.seats,
+        &room.scene_views,
+        &[Event::Combat(CombatEvent::CastReleased {
+            source: adagio,
+            slot: AbilitySlot::A,
+            target: CastTarget::Entity(saw),
+        })],
+    );
+    assert!(
+        adagio_frames
+            .cast_and_launch
+            .iter()
+            .flat_map(|(_, msgs)| msgs.iter())
+            .any(|m| matches!(
+                m.fields(),
+                Ok(Fields::BuffApplication(b))
+                    if b.prefix.target == u32::from(wire_id(baron))
+                        && b.prefix.definition == BuffDefinition::AdagioArcaneFire.as_raw()
+            )),
+        "Adagio A must apply BuffDefinition::AdagioArcaneFire (387) to enemies in burn radius"
+    );
+
+    // Skaarf C non-projectile ChannelPulse emits BuffDefinition::SkaarfBurn (493) once per 2.5s
+    // without spamming 0x0419 or duplicate 0x043E frames on consecutive pulses.
+    let (sk_shared, _srx0, _srx1, _srx5) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Skaarf.as_raw(),
+        EntityTemplate::Adagio.as_raw(),
+        EntityTemplate::Baron.as_raw(),
+    );
+    let mut sk_room = sk_shared.lock().unwrap();
+    let skaarf = sk_room.world.entities[0].id;
+    let victim = sk_room.world.entities[5].id;
+    let sk_pos = sk_room.world.entities.position(0);
+    sk_room.world.entities.set_position(
+        5,
+        Position {
+            x: sk_pos.x + 4.0,
+            y: sk_pos.y,
+        },
+    );
+    let mut sk_state = AbilityWireState::default();
+    let sk_pulse = [Event::Combat(CombatEvent::ChannelPulse {
+        source: skaarf,
+        slot: AbilitySlot::C,
+        origin: sk_pos,
+        direction: [1.0, 0.0],
+    })];
+    let f_sk1 = collect_tick_frames(
+        &sk_room.world,
+        &mut sk_state,
+        &sk_room.seats,
+        &sk_room.scene_views,
+        &sk_pulse,
+    );
+    let sk_msgs1: Vec<&Message> = f_sk1
+        .cast_and_launch
+        .iter()
+        .flat_map(|(_, msgs)| msgs.iter())
+        .collect();
+    assert!(
+        sk_msgs1.iter().any(|m| matches!(
+            m.fields(),
+            Ok(Fields::BuffApplication(b))
+                if b.prefix.target == u32::from(wire_id(victim))
+                    && b.prefix.definition == BuffDefinition::SkaarfBurn.as_raw()
+        )),
+        "Skaarf C ChannelPulse must apply BuffDefinition::SkaarfBurn (493) to enemies in cone"
+    );
+    assert!(!sk_msgs1.iter().any(|m| m.is(Opcode::PlayPfxAtLocation)));
+
+    // Immediate next pulse (0.35s later) is deduplicated (no 0x043E spam).
+    sk_room.world.tick += 7;
+    let f_sk2 = collect_tick_frames(
+        &sk_room.world,
+        &mut sk_state,
+        &sk_room.seats,
+        &sk_room.scene_views,
+        &sk_pulse,
+    );
+    assert!(f_sk2.cast_and_launch.is_empty());
+}

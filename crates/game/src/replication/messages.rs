@@ -625,6 +625,15 @@ fn combat_event(
     event: &halcyon_sim::Event,
     visible: impl Fn(u32) -> bool,
 ) -> Option<Message> {
+    combat_event_with_source(world, event, &visible, None)
+}
+
+fn combat_event_with_source(
+    world: &World,
+    event: &halcyon_sim::Event,
+    visible: &impl Fn(u32) -> bool,
+    source_declared: Option<&dyn Fn(u32) -> bool>,
+) -> Option<Message> {
     use halcyon_sim::Event;
     if let Event::Progression(ProgressionEvent::Level { id, .. }) = *event {
         if !visible(id) {
@@ -660,17 +669,27 @@ fn combat_event(
         };
         return Some(Message::actor_death(target, source_wire));
     }
-    let (target, source) = match *event {
-        Event::Combat(
-            CombatEvent::Damage { source, target, .. } | CombatEvent::Heal { source, target, .. },
-        ) => (target, source),
+    let (target, source, is_damage) = match *event {
+        Event::Combat(CombatEvent::Damage { source, target, .. }) => (target, source, true),
+        Event::Combat(CombatEvent::Heal { source, target, .. }) => (target, source, false),
         _ => return None,
     };
-    if !visible(target) || !visible(source) {
+    if !visible(target) {
         return None;
     }
+    let source_wire = if let Some(declared) = source_declared.filter(|_| is_damage) {
+        if source != 0 && (visible(source) || declared(source)) {
+            u32::from(wire_id(source))
+        } else {
+            u32::MAX
+        }
+    } else {
+        if !visible(source) {
+            return None;
+        }
+        u32::from(wire_id(source))
+    };
     let target = u32::from(wire_id(target));
-    let source_wire = u32::from(wire_id(source));
     const STANDARD_PRESENTATION: u16 = 5;
     const KNOCKBACK_PRESENTATION: u16 = 74;
     Some(match *event {
@@ -706,25 +725,16 @@ fn combat_event(
             };
             let damage_type = presentation.map_or(
                 if knockback {
-                    HealthImpactType::Weapon
-                } else {
                     HealthImpactType::Crystal
+                } else {
+                    HealthImpactType::Weapon
                 },
                 health_impact_type,
             );
-            // In Standard Blitz, ordinary hero weapon attacks and Baron's secondary
-            // rocket hits use wire class zero. Mitigation still uses the weapon school.
             let class = if effect == halcyon_sim::ImpactEffect::RingoAchillesShot {
-                HealthImpactType::Weapon.raw()
-            } else if blitz_splash
-                || world.uses_standard_blitz_basic_attack_phases()
-                    && presentation.is_some_and(|damage| {
-                        damage.origin == halcyon_sim::DamageOrigin::BasicAttack
-                            && damage.source_kind == Some(Kind::Hero)
-                            && damage.school == DamageSchool::Weapon
-                    })
-            {
                 HealthImpactType::Crystal.raw()
+            } else if blitz_splash {
+                HealthImpactType::Weapon.raw()
             } else {
                 damage_type.raw()
             };
@@ -759,7 +769,7 @@ fn combat_event(
                 source_wire,
                 amount,
                 STANDARD_PRESENTATION,
-                HealthImpactType::Crystal.raw(),
+                HealthImpactType::Weapon.raw(),
                 0,
             )
         }
@@ -817,18 +827,32 @@ pub(crate) fn prepare_shield_impact(
     known: impl Fn(u32) -> bool,
 ) {
     if let halcyon_sim::Event::Combat(CombatEvent::Damage {
-        source,
         target,
         presentation: Some(damage),
         ..
     }) = *event
-        && known(source)
         && known(target)
     {
         let previous = shields
             .insert(target, damage.shield_after)
             .unwrap_or_default();
         append_shields(out, target, previous, damage.shield_before);
+    }
+}
+
+/// Appends a `0x041E HealthImpact` damage frame whenever `target` is visible to the seat,
+/// even if `source` is dead or hidden in brush/fog. Uses `wire_id(source)` when `source_declared`
+/// reports the attacker is already known to the seat, falling back to `u32::MAX` otherwise.
+pub(crate) fn append_combat_damage_for_visible_target(
+    out: &mut Vec<Message>,
+    world: &World,
+    event: &halcyon_sim::Event,
+    visible: impl Fn(u32) -> bool,
+    source_declared: impl Fn(u32) -> bool,
+) {
+    if let Some(message) = combat_event_with_source(world, event, &visible, Some(&source_declared))
+    {
+        out.push(message);
     }
 }
 
@@ -1255,7 +1279,7 @@ mod combat_tests {
         )
         .unwrap();
         let impact = halcyon_protocol::ImpactBody::read_body(&packet.body).unwrap();
-        assert_eq!((impact.word, impact.byte, impact.flag), (5, 1, 0));
+        assert_eq!((impact.word, impact.byte, impact.flag), (5, 0, 0));
     }
 
     #[test]
@@ -1347,7 +1371,6 @@ mod combat_tests {
         let world = World::new(7, 6);
         for kind in [
             halcyon_sim::HealKind::PassiveRegen,
-            halcyon_sim::HealKind::Fountain,
             halcyon_sim::HealKind::ItemOverTime,
         ] {
             let regen = Event::Combat(CombatEvent::Heal {
@@ -1369,8 +1392,10 @@ mod combat_tests {
             assert_eq!(rc.index, ActorResource::Hp.raw());
             assert!((rc.value - 4.5).abs() < 1e-5);
         }
-        // Genuine combat healing (`Ability` / `Lifesteal` / `Item`) still emits 0x041E when >= 1.0.
+        // Official CE fountain pulses (+5.4% max HP / +25% recall) and burst combat heals
+        // emit positive 0x041E HealthImpact with word=5 and ty=Weapon(0).
         for kind in [
+            halcyon_sim::HealKind::Fountain,
             halcyon_sim::HealKind::Ability,
             halcyon_sim::HealKind::Lifesteal,
             halcyon_sim::HealKind::Item,
@@ -1378,15 +1403,74 @@ mod combat_tests {
             let burst = Event::Combat(CombatEvent::Heal {
                 source: 1,
                 target: 1,
-                amount: 45.0,
-                hp: 545.0,
+                amount: 145.0,
+                hp: 645.0,
                 kind,
             });
-            assert!(
-                combat_event(&world, &burst, |_| true).is_some(),
-                "{kind:?} >= 1.0 HP should emit 0x041E HealthImpact"
+            let msg = combat_event(&world, &burst, |_| true)
+                .unwrap_or_else(|| panic!("{kind:?} burst heal should emit 0x041E HealthImpact"));
+            let impact = halcyon_protocol::ImpactBody::read_body(&msg.body).unwrap();
+            assert_eq!(
+                (impact.word, impact.byte, impact.flag),
+                (5, HealthImpactType::Weapon.raw(), 0)
             );
+            assert_eq!(impact.operand, 145.0);
         }
+    }
+
+    #[test]
+    fn damage_from_hidden_or_dead_source_still_emits_041e_for_visible_target() {
+        let world = World::new(7, 6);
+        let damage = Event::Combat(CombatEvent::Damage {
+            projectile: None,
+            effect: halcyon_sim::ImpactEffect::Standard,
+            presentation: Some(DamagePresentation {
+                origin: halcyon_sim::DamageOrigin::Ability,
+                school: DamageSchool::Crystal,
+                source_kind: Some(Kind::Hero),
+                critical: false,
+                unclamped_hp_damage: 85.0,
+                absorbed: 0.0,
+                shield_before: ActorShieldState::default(),
+                shield_after: ActorShieldState::default(),
+                basic_projectile_release_tick: None,
+            }),
+            source: 2,
+            target: 1,
+            amount: 85.0,
+            hp: 400.0,
+        });
+        // Attacker declared on this seat but hidden in brush/fog -> preserves attacker wire_id.
+        let mut declared_out = Vec::new();
+        append_combat_damage_for_visible_target(
+            &mut declared_out,
+            &world,
+            &damage,
+            |id| id == 1,
+            |id| id == 2,
+        );
+        assert_eq!(declared_out.len(), 1);
+        let impact = halcyon_protocol::ImpactBody::read_body(&declared_out[0].body).unwrap();
+        assert_eq!(
+            (impact.target, impact.source, impact.word, impact.byte),
+            (1500, 1501, 10, HealthImpactType::Crystal.raw())
+        );
+
+        // Attacker undeclared on this seat -> falls back safely to u32::MAX.
+        let mut unknown_out = Vec::new();
+        append_combat_damage_for_visible_target(
+            &mut unknown_out,
+            &world,
+            &damage,
+            |id| id == 1,
+            |_| false,
+        );
+        assert_eq!(unknown_out.len(), 1);
+        let impact = halcyon_protocol::ImpactBody::read_body(&unknown_out[0].body).unwrap();
+        assert_eq!(
+            (impact.target, impact.source, impact.word, impact.byte),
+            (1500, u32::MAX, 10, HealthImpactType::Crystal.raw())
+        );
     }
 
     #[test]
