@@ -238,7 +238,7 @@ async fn all_57_playable_heroes_emit_authentic_typed_wire_packets_for_abc() {
         // e.g. Ardan C fills Vengeance for B; Kestrel B requires not recently damaged.
         let slot_order = match type_id {
             257 => [AbilitySlot::A, AbilitySlot::C, AbilitySlot::B],
-            267 => [AbilitySlot::B, AbilitySlot::A, AbilitySlot::C],
+            267 | 258 => [AbilitySlot::B, AbilitySlot::A, AbilitySlot::C],
             _ => ALL_SLOTS,
         };
 
@@ -932,7 +932,7 @@ async fn malene_dual_form_grace_resets_recasts_and_buff_timeouts_emit_typed_fram
             }),
         );
         let stage1 = drain_deliveries(&mut arx0);
-        assert!(stage1.iter().any(|m| m.is(Opcode::FireDirectedProjectile)));
+        assert!(stage1.iter().any(|m| m.is(Opcode::FirePointProjectile)));
         assert!(stage1.iter().any(|m| {
             OverrideAbilityBody::read_with_padding(&m.body)
                 .is_ok_and(|(b, _)| b.key == 0 && b.replacement == 1)
@@ -1376,7 +1376,7 @@ async fn caine_and_kinetic_b_publish_actual_resets_without_infusion_or_attack_sp
         }
         let ammo = room.world.kit_ammo(1, AbilitySlot::A);
         if template == EntityTemplate::Caine {
-            assert_eq!(ammo, 3);
+            assert_eq!(ammo, 2);
         }
         drain_deliveries(&mut caster);
 
@@ -1414,11 +1414,11 @@ async fn caine_and_kinetic_b_publish_actual_resets_without_infusion_or_attack_sp
                     && cd.cooldown_mode() == Some(CooldownMode::Set))));
         }
         if template == EntityTemplate::Caine {
-            assert_eq!(room.world.kit_ammo(1, AbilitySlot::A), 5);
+            assert_eq!(room.world.kit_ammo(1, AbilitySlot::A), 4);
             assert!(records.iter().any(|m| {
                 m.is(Opcode::ModifyAbilityCharges)
                     && ModifyAbilityChargesBody::read_exact_or_padded(&m.body)
-                        .is_ok_and(|c| c.owner == 1500 && c.ability_slot == 0 && c.operand == 5)
+                        .is_ok_and(|c| c.owner == 1500 && c.ability_slot == 0 && c.operand == 4)
             }));
         }
     }
@@ -1662,6 +1662,8 @@ async fn collect_tick_frames_projects_authoritative_lifecycle_without_speculatio
             projectile: proj_id,
             source: kestrel,
             slot: Some(AbilitySlot::A),
+            origin_actor: None,
+            def_override: None,
             kind: ProjectileLaunchKind::Directed {
                 origin: Position { x: 10.0, y: 0.0 },
                 direction: [1.0, 0.0],
@@ -1843,6 +1845,8 @@ async fn sprint2_buff_anti_flood_zero_timeout_overrides_and_tracked_speed_zero()
             projectile: ProjectileId::Hero(777),
             source: ringo,
             slot: Some(AbilitySlot::C),
+            origin_actor: None,
+            def_override: None,
             kind: ProjectileLaunchKind::Tracked { target: glaive },
         }),
     ];
@@ -2045,6 +2049,8 @@ async fn sprint4_fog_projectiles_child_warnings_channel_pulse_and_adagio_burn() 
             projectile: ProjectileId::Hero(901),
             source: baron,
             slot: Some(AbilitySlot::A),
+            origin_actor: None,
+            def_override: None,
             kind: ProjectileLaunchKind::Point {
                 destination: saw_pos,
                 radius: 3.0,
@@ -4021,4 +4027,352 @@ async fn sprint10_idris_path_of_the_seeker_unlocks_blink_ranged_and_reconnect_sn
         .map(|(b, _)| (b.key, b.replacement))
         .collect();
     assert_eq!(snap_ovs, vec![(0, 2), (14, 7), (15, 8)]);
+}
+
+#[tokio::test]
+async fn vox_authoritative_projectiles_project_all_three_slots_per_view() {
+    use halcyon_sim::ProjectileDefinition as Def;
+
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Vox.as_raw(),
+        EntityTemplate::Catherine.as_raw(),
+        EntityTemplate::Ringo.as_raw(),
+    );
+    let mut room = shared.lock().unwrap();
+    let vox = room.world.entities[0].id;
+    let origin = room.world.entities[1].id;
+    let target = room.world.entities[5].id;
+    assert!(room.scene_views[1].release_effect(origin));
+    let tracked = |id, slot, origin_actor, definition| {
+        Event::Combat(CombatEvent::ProjectileSpawned {
+            projectile: ProjectileId::Hero(id),
+            source: vox,
+            slot,
+            origin_actor,
+            def_override: Some(definition),
+            kind: ProjectileLaunchKind::Tracked { target },
+        })
+    };
+    let directed = |id, definition| {
+        Event::Combat(CombatEvent::ProjectileSpawned {
+            projectile: ProjectileId::Hero(id),
+            source: vox,
+            slot: Some(AbilitySlot::C),
+            origin_actor: None,
+            def_override: Some(definition),
+            kind: ProjectileLaunchKind::Directed {
+                origin: Position { x: 10.0, y: 0.0 },
+                direction: [1.0, 0.0],
+                speed: 30.0,
+                range: 12.0,
+            },
+        })
+    };
+    let events = [
+        tracked(1, Some(AbilitySlot::A), None, Def::VoxSonicZoom),
+        tracked(2, Some(AbilitySlot::A), None, Def::VoxSonicZoom),
+        tracked(3, None, Some(origin), Def::VoxResonance),
+        tracked(4, None, Some(origin), Def::VoxResonanceSilent),
+        directed(5, Def::VoxInitialWave),
+        directed(6, Def::VoxShockwave),
+    ];
+    let frames = collect_tick_frames(
+        &room.world,
+        &mut AbilityWireState::default(),
+        &room.seats,
+        &room.scene_views,
+        &events,
+    );
+    let full = frames.project_observer_launches(&room.scene_views[0]);
+    let projected_tracked: Vec<_> = full
+        .iter()
+        .filter_map(|m| match m.fields() {
+            Ok(Fields::Projectile(ProjectileAction::FireTracked(shot))) => {
+                Some((shot.operand, shot.profile_word, shot.slots, shot.values))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        projected_tracked,
+        [
+            (119, 0x17f2_cf05, [16, 16, 21], [0.0]),
+            (119, 0x17f2_cf05, [16, 16, 21], [0.0]),
+            (117, 0x3e32_70a0, [16, 17, 21], [0.0]),
+            (118, 0x3e32_70a0, [16, 17, 21], [0.0]),
+        ]
+    );
+    let waves: Vec<_> = full
+        .iter()
+        .filter_map(|m| match m.fields() {
+            Ok(Fields::Projectile(ProjectileAction::FireDirected(shot))) => Some(shot.operand),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(waves, [120, 121]);
+
+    let missing_origin = frames.project_observer_launches(&room.scene_views[1]);
+    assert_eq!(
+        missing_origin
+            .iter()
+            .filter(|m| m.is(Opcode::FireProjectile))
+            .count(),
+        2
+    );
+    assert!(room.scene_views[1].release_effect(target));
+    let missing_target = frames.project_observer_launches(&room.scene_views[1]);
+    assert!(!missing_target.iter().any(|m| m.is(Opcode::FireProjectile)));
+    assert!(room.scene_views[1].release_effect(vox));
+    assert!(
+        frames
+            .project_observer_launches(&room.scene_views[1])
+            .is_empty()
+    );
+
+    let dash_release = [Event::Combat(CombatEvent::CastReleased {
+        source: vox,
+        slot: AbilitySlot::A,
+        target: CastTarget::Point(Position { x: 11.0, y: 0.0 }),
+    })];
+    let dash = collect_tick_frames(
+        &room.world,
+        &mut AbilityWireState::default(),
+        &room.seats,
+        &room.scene_views,
+        &dash_release,
+    );
+    assert!(
+        dash.project_observer_launches(&room.scene_views[0])
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn marksman_buff_packets_apply_stack_and_cancel_in_authoritative_order() {
+    for (hero, kind, definition, stacks, on_self) in [
+        (
+            EntityTemplate::Vox,
+            SimBuffKind::VoxResonance,
+            545,
+            1,
+            false,
+        ),
+        (
+            EntityTemplate::Reza,
+            SimBuffKind::RezaVolatileSpark,
+            889,
+            1,
+            false,
+        ),
+        (
+            EntityTemplate::Blackfeather,
+            SimBuffKind::BlackfeatherHeartthrob,
+            641,
+            5,
+            false,
+        ),
+        (EntityTemplate::Saw, SimBuffKind::SawSpinUp, 445, 12, true),
+        (
+            EntityTemplate::Anka,
+            SimBuffKind::AnkaDaggerMark,
+            1096,
+            1,
+            false,
+        ),
+        (
+            EntityTemplate::Miho,
+            SimBuffKind::MihoExpose,
+            1240,
+            3,
+            false,
+        ),
+        (
+            EntityTemplate::Miho,
+            SimBuffKind::MihoMaxStacks,
+            1241,
+            1,
+            false,
+        ),
+    ] {
+        let (shared, _, _, _) = setup_5v5_room_with_two_peers(
+            hero.as_raw(),
+            EntityTemplate::Catherine.as_raw(),
+            EntityTemplate::Ringo.as_raw(),
+        );
+        let room = shared.lock().unwrap();
+        let source = room.world.entities[0].id;
+        let target = if on_self {
+            source
+        } else {
+            room.world.entities[5].id
+        };
+        for timed_out in [true, false] {
+            let instance = 20001;
+            let mut events = vec![Event::Combat(CombatEvent::BuffApplied {
+                buff: ActiveSimBuff {
+                    instance,
+                    target,
+                    source,
+                    kind,
+                    remaining_seconds: 4.0,
+                    stacks: 1,
+                },
+            })];
+            if stacks > 1 {
+                events.push(
+                    CombatEvent::BuffUpdated {
+                        target,
+                        instance,
+                        remaining_seconds: None,
+                        stacks: Some(stacks),
+                    }
+                    .into(),
+                );
+            }
+            events.push(
+                CombatEvent::BuffRemoved {
+                    target,
+                    instance,
+                    timed_out,
+                }
+                .into(),
+            );
+            let mut state = AbilityWireState::default();
+            let frames = collect_tick_frames(
+                &room.world,
+                &mut state,
+                &room.seats,
+                &room.scene_views,
+                &events,
+            );
+            let ordered: Vec<_> = frames
+                .cast_and_launch
+                .iter()
+                .chain(&frames.impact_and_cleanup)
+                .flat_map(|(_, batch)| batch.iter())
+                .filter(|m| {
+                    m.is(Opcode::ApplyBuffCompact)
+                        || m.is(Opcode::ModifyBuffStack)
+                        || m.is(Opcode::CancelBuff)
+                })
+                .collect();
+            assert_eq!(ordered.len(), if stacks > 1 { 3 } else { 2 }, "{hero:?}");
+            assert!(matches!(ordered[0].fields(), Ok(Fields::BuffApplication(b))
+                if b.prefix.definition == definition && b.prefix.instance == instance
+                   && b.prefix.source == u32::from(wire_id(source)) && b.prefix.target == u32::from(wire_id(target))));
+            if stacks > 1 {
+                assert!(
+                    ordered[1]
+                        .buff_stack()
+                        .is_some_and(|b| b.instance == instance && b.count == stacks)
+                );
+            }
+            assert!(
+                ordered
+                    .last()
+                    .unwrap()
+                    .buff_mutation()
+                    .is_some_and(|b| b.instance == instance
+                        && b.change == halcyon_protocol::BuffChange::Cancel)
+            );
+            assert!(!state.sim_buffs.contains_key(&(target, instance)));
+        }
+    }
+}
+
+#[tokio::test]
+async fn stacking_kit_marks_emit_0443_without_per_hit_0441_flood() {
+    for (hero, kind) in [
+        (
+            EntityTemplate::Blackfeather,
+            SimBuffKind::BlackfeatherHeartthrob,
+        ),
+        (
+            EntityTemplate::Hero009,
+            SimBuffKind::KrulSpectralSmiteDebuff,
+        ),
+        (EntityTemplate::Fortress, SimBuffKind::FortressBleeding),
+    ] {
+        let (shared, _, _, _) = setup_5v5_room_with_two_peers(
+            hero.as_raw(),
+            EntityTemplate::Catherine.as_raw(),
+            EntityTemplate::Ringo.as_raw(),
+        );
+        let mut room = shared.lock().unwrap();
+        let source = room.world.entities[0].id;
+        let target = room.world.entities[5].id;
+        let mut state = AbilityWireState::default();
+        let instance = 20_501;
+
+        let _ = collect_tick_frames(
+            &room.world,
+            &mut state,
+            &room.seats,
+            &room.scene_views,
+            &[Event::Combat(CombatEvent::BuffApplied {
+                buff: ActiveSimBuff {
+                    instance,
+                    target,
+                    source,
+                    kind,
+                    remaining_seconds: 5.0,
+                    stacks: 1,
+                },
+            })],
+        );
+
+        // Rapid per-AA stack refreshes every 0.5s (10 ticks) must emit `0x0443` stack updates
+        // and ZERO `0x0441 ModifyBuffDuration` while plenty of client duration remains.
+        for next_stack in 2u32..=5 {
+            room.world.tick += 10;
+            let frames = collect_tick_frames(
+                &room.world,
+                &mut state,
+                &room.seats,
+                &room.scene_views,
+                &[Event::Combat(CombatEvent::BuffUpdated {
+                    target,
+                    instance,
+                    remaining_seconds: Some(5.0),
+                    stacks: Some(next_stack),
+                })],
+            );
+            let msgs: Vec<&Message> = frames
+                .impact_and_cleanup
+                .iter()
+                .flat_map(|(_, batch)| batch.iter())
+                .collect();
+            assert!(
+                msgs.iter().any(|m| m.is(Opcode::ModifyBuffStack)),
+                "{hero:?} stack {next_stack} must emit 0x0443 ModifyBuffStack"
+            );
+            assert!(
+                !msgs.iter().any(|m| m.is(Opcode::ModifyBuffDuration)),
+                "{hero:?} early top-up must NOT flood 0x0441 ModifyBuffDuration"
+            );
+        }
+
+        // Once expected client remaining drops to <= 0.6s (after >= 2s elapsed), 1x `0x0441` fires.
+        room.world.tick += 50; // total 90 ticks = 4.5s elapsed -> 0.5s remaining <= 0.6s
+        let near_exp = collect_tick_frames(
+            &room.world,
+            &mut state,
+            &room.seats,
+            &room.scene_views,
+            &[Event::Combat(CombatEvent::BuffUpdated {
+                target,
+                instance,
+                remaining_seconds: Some(5.0),
+                stacks: Some(5),
+            })],
+        );
+        assert!(
+            near_exp
+                .impact_and_cleanup
+                .iter()
+                .flat_map(|(_, batch)| batch.iter())
+                .any(|m| m.is(Opcode::ModifyBuffDuration)),
+            "{hero:?} near-expiry refresh must emit 1x 0x0441 to keep timer alive"
+        );
+    }
 }

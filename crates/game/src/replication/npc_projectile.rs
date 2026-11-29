@@ -244,6 +244,9 @@ impl Shot {
             return None;
         }
         let template = EntityTemplate::from_raw(a.type_id)?;
+        if template == EntityTemplate::Saw && world.saw_roadie_ready(source) {
+            return None;
+        }
         if deferred_charge.is_none()
             && (template == EntityTemplate::Gwen && world.uses_deferred_gwen_projectile()
                 || template == EntityTemplate::Baron && world.uses_baron_rocket_impact()

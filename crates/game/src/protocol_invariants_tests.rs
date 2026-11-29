@@ -717,7 +717,14 @@ pub(crate) fn step_and_audit(
                 if f.padding.is_empty() {
                     assert!(
                         f.operand <= halcyon_protocol::MAX_PROJECTILE_DEF_IDX
-                            && f.slots[0] == f.slots[1]
+                            && (f.slots[0] == f.slots[1]
+                                || ([
+                                    halcyon_sim::ProjectileDefinition::RingoHellfire as u16,
+                                    halcyon_sim::ProjectileDefinition::VoxResonance as u16,
+                                    halcyon_sim::ProjectileDefinition::VoxResonanceSilent as u16,
+                                ]
+                                .contains(&f.operand)
+                                    && f.profile_word == 0x3e32_70a0))
                             && f.values[0].is_finite()
                             && f.values[0] >= 0.0,
                         "[{mode}] tick={tick} invalid hero-ability 0x040D FireTracked: {f:?}"

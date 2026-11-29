@@ -117,6 +117,24 @@ pub(crate) const fn sim_buff_to_wire(kind: SimBuffKind) -> Option<BuffDefinition
         SimBuffKind::GlaiveBloodsongStack => BuffDefinition::GlaiveAbilityPerkBloodsong,
         SimBuffKind::PhinnPoliteCompanyFortify => BuffDefinition::PhinnPoliteCompanyFortifiedHealth,
         SimBuffKind::PhinnUnstoppable => BuffDefinition::PhinnPerkResistCc,
+        SimBuffKind::VoxResonance => BuffDefinition::VoxResonance,
+        SimBuffKind::RezaVolatileSpark => BuffDefinition::RezaVolatileSpark,
+        SimBuffKind::BlackfeatherHeartthrob => BuffDefinition::BlackfeatherHeartThrob,
+        SimBuffKind::SawSpinUp => BuffDefinition::SawHeroicPerkSpinUp,
+        SimBuffKind::SawRoadieRun => BuffDefinition::SawRoadieRun,
+        SimBuffKind::AnkaDaggerMark => BuffDefinition::AnkaADaggerMark,
+        SimBuffKind::MihoExpose => BuffDefinition::MihoPerkExpose,
+        SimBuffKind::MihoMaxStacks => BuffDefinition::MihoPerkMaxStacks,
+        SimBuffKind::KrulSpectralSmiteDebuff => BuffDefinition::KrulSpectralSmiteDebuff,
+        SimBuffKind::FortressPrey => BuffDefinition::FortressPrey,
+        SimBuffKind::FortressBleeding => BuffDefinition::FortressBleeding,
+        SimBuffKind::SkyeTargetLock => BuffDefinition::SkyeLockedOnTarget,
+        SimBuffKind::YlvaCharging => BuffDefinition::YlvaACharging,
+        SimBuffKind::KineticChargedPlasma => BuffDefinition::KineticChargedPlasma,
+        SimBuffKind::InaraBanishMark => BuffDefinition::InaraBIsMarkedHero,
+        SimBuffKind::InaraTreantMarked => BuffDefinition::InaraPMarkedTreant,
+        SimBuffKind::CaineOutOfAmmo => BuffDefinition::CaineOutOfAmmo,
+        SimBuffKind::MihoUnguarded => BuffDefinition::MihoPerkExposeCooldown,
     })
 }
 
@@ -249,6 +267,7 @@ const fn empowered_aa_override(def: BuffDefinition) -> Option<[(u32, u32); 3]> {
             Some([(8, 0), (9, 0), (10, 0)])
         }
         BuffDefinition::RingoDoubleDownCritNext => Some([(8, 3), (9, 3), (10, 3)]),
+        BuffDefinition::SawRoadieRun => Some([(9, 0), (10, 0), (11, 0)]),
         BuffDefinition::GlaiveAfterburnKnockbackWindUp => Some([(9, 1), (10, 1), (11, 1)]),
         BuffDefinition::TonyAChargedAttack1 => Some([(10, 1), (11, 1), (12, 1)]),
         BuffDefinition::TonyAChargedAttack2 => Some([(10, 2), (11, 2), (12, 2)]),
@@ -932,6 +951,7 @@ enum PendingProjectilePayload {
         param: f32,
     },
     Tracked {
+        origin_actor: Option<u32>,
         target_id: Option<u32>,
         speed: f32,
     },
@@ -971,7 +991,15 @@ impl PendingProjectileFire {
                 destination,
                 param,
             ),
-            PendingProjectilePayload::Tracked { target_id, speed } => {
+            PendingProjectilePayload::Tracked {
+                origin_actor,
+                target_id,
+                speed,
+            } => {
+                let origin_slot = match origin_actor {
+                    Some(id) => view.slot(id)?,
+                    None => caster_slot,
+                };
                 let target_slot = match target_id {
                     Some(id) => view.slot(id)?,
                     None => caster_slot,
@@ -980,8 +1008,7 @@ impl PendingProjectileFire {
                     self.proj_id,
                     self.profile_word,
                     self.operand,
-                    caster_slot,
-                    target_slot,
+                    [caster_slot, origin_slot, target_slot],
                     speed,
                 )
             }
@@ -1086,7 +1113,10 @@ fn emit_projected_projectile(
 
 fn wire_speed_override_for_directed(operand: u16, speed: f32) -> f32 {
     // Verified official VGR/ARM64 contract: 0.0 uses the C++ ProjectileDef factory default speed.
-    if matches!(operand, KESTREL_A_PROJ_DEF | PHINN_C_PROJ_DEF) {
+    if matches!(operand, KESTREL_A_PROJ_DEF | PHINN_C_PROJ_DEF)
+        || operand == halcyon_sim::ProjectileDefinition::VoxInitialWave as u16
+        || operand == halcyon_sim::ProjectileDefinition::VoxShockwave as u16
+    {
         0.0
     } else if speed.is_finite() && speed > 0.0 {
         speed
@@ -1970,6 +2000,7 @@ fn collect_cast_release_followup(
     // 1. Legacy projectile fallback ONLY if `CombatEvent::ProjectileSpawned` did not fire
     //    AND the hero slot actually owns a verified client projectile factory `0..=237`.
     if !sim_spawned_projectile
+        && !(actor.type_id == EntityTemplate::Vox.as_raw() && slot == AbilitySlot::A)
         && let Some(spec) = proj_spec
         && let Some(operand) = hero_slot_projectile_def_idx(actor.type_id, data_slot(slot))
     {
@@ -2002,6 +2033,7 @@ fn collect_cast_release_followup(
                     param: wire_point_param(operand, spec.radius),
                 },
                 ProjectileKind::Tracked => PendingProjectilePayload::Tracked {
+                    origin_actor: None,
                     target_id: if operand == GLAIVE_A_PROJ_DEF {
                         Some(source)
                     } else {
@@ -2063,6 +2095,7 @@ fn collect_cast_release_followup(
                         param: wire_point_param(operand, spec.radius),
                     },
                     ProjectileKind::Tracked => PendingProjectilePayload::Tracked {
+                        origin_actor: None,
                         target_id: if operand == GLAIVE_A_PROJ_DEF {
                             Some(source)
                         } else {
@@ -2266,7 +2299,11 @@ fn collect_cast_release_followup(
             cd_seconds,
             CooldownMode::Set,
         ));
-    } else if let Some(rec) = slot_spec.recast {
+    } else if let Some(rec) = slot_spec.recast
+        && !(actor.type_id == EntityTemplate::Anka.as_raw()
+            && slot == AbilitySlot::A
+            && sim_spawned_projectile)
+    {
         batch.push(packets::override_ability(
             caster_wire,
             u32::from(primary_selector),
@@ -2795,8 +2832,10 @@ pub(crate) fn collect_tick_frames(
             Event::Combat(CombatEvent::ProjectileSpawned {
                 projectile,
                 source,
-                slot: Some(slot),
+                slot,
                 kind,
+                origin_actor,
+                def_override,
             }) => {
                 let Some(actor) = world.entities.iter_views().find(|e| e.id == source) else {
                     continue;
@@ -2804,12 +2843,33 @@ pub(crate) fn collect_tick_frames(
                 let Some(profile) = hero_wire_profile(actor.type_id) else {
                     continue;
                 };
-                let Some(operand) = profile.slot_projectile_def_idx(data_slot(slot)) else {
+                let Some(operand) =
+                    def_override
+                        .map(|definition| definition as u16)
+                        .or_else(|| {
+                            slot.and_then(|slot| profile.slot_projectile_def_idx(data_slot(slot)))
+                        })
+                else {
                     continue;
                 };
                 let form = world.kit_form(source);
-                let slot_spec = profile.slot(data_slot(slot), form);
-                let primary_muzzle = slot_spec.muzzle_hash();
+                let slot_spec = slot.map(|slot| profile.slot(data_slot(slot), form));
+                use halcyon_sim::ProjectileDefinition;
+                let primary_muzzle = match def_override {
+                    _ if origin_actor.is_some() => fnv1a_32_const("CenterBody"),
+                    Some(ProjectileDefinition::SawMadCannon) => {
+                        fnv1a_32_const("GunMuzzleTip_Attack")
+                    }
+                    Some(ProjectileDefinition::KineticTracer) => fnv1a_32_const("Aemit"),
+                    Some(ProjectileDefinition::SilvernailDoubleShot) => {
+                        fnv1a_32_const("BasicAttack_RightHand")
+                    }
+                    Some(
+                        ProjectileDefinition::YlvaChargingShot
+                        | ProjectileDefinition::YlvaChargedShot,
+                    ) => fnv1a_32_const("ChargedAttack_Spawn"),
+                    _ => slot_spec.map_or(fnv1a_32_const("CenterBody"), |spec| spec.muzzle_hash()),
+                };
                 let profile_word = if operand == BARON_A_PROJ_DEF {
                     state.next_baron_muzzle(source, primary_muzzle)
                 } else {
@@ -2818,8 +2878,11 @@ pub(crate) fn collect_tick_frames(
                 let proj_id = state.alloc_projectile();
                 let (origin, payload) = match kind {
                     ProjectileLaunchKind::Tracked { target } => (
-                        actor.position(),
+                        origin_actor
+                            .and_then(|id| world.entities.iter_views().find(|e| e.id == id))
+                            .map_or(actor.position(), |origin| origin.position()),
                         PendingProjectilePayload::Tracked {
+                            origin_actor,
                             target_id: if operand == GLAIVE_A_PROJ_DEF {
                                 Some(source)
                             } else {
@@ -2853,7 +2916,7 @@ pub(crate) fn collect_tick_frames(
                     ),
                 };
                 let returning = matches!(
-                    slot_spec.projectile.map(|p| p.kind),
+                    slot_spec.and_then(|spec| spec.projectile).map(|p| p.kind),
                     Some(ProjectileKind::Directed {
                         returning: true,
                         ..
@@ -3192,7 +3255,12 @@ pub(crate) fn collect_tick_frames(
                     ));
                 }
                 if !batch.is_empty() {
-                    frames.cast_and_launch.push((
+                    let delivery = if packets::is_kit_mark(def) {
+                        &mut frames.impact_and_cleanup
+                    } else {
+                        &mut frames.cast_and_launch
+                    };
+                    delivery.push((
                         TargetedDelivery::VisibleTo {
                             source: buff.target,
                             target: (effective_source != buff.target).then_some(effective_source),

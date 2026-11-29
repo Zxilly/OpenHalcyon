@@ -522,7 +522,7 @@ static HERO_SLOT_PROFILES: [HeroCatalogSpec; 61] = [
         learn_slots: [0, 1, 2],
         selectors: &[
             p(0, AbilitySlot::A, CatalogInputKind::SelfOnly),
-            p(1, AbilitySlot::B, CatalogInputKind::Point),
+            p(1, AbilitySlot::B, CatalogInputKind::PointOrTarget),
             p(2, AbilitySlot::C, CatalogInputKind::SelfOnly),
             r(3, AbilitySlot::C, CatalogInputKind::Point),
         ],
@@ -570,7 +570,11 @@ static HERO_SLOT_PROFILES: [HeroCatalogSpec; 61] = [
         type_id: 420,
         hero_id: "Kinetic",
         learn_slots: [0, 1, 2],
-        selectors: SEL_PPP_012,
+        selectors: &[
+            p(0, AbilitySlot::A, CatalogInputKind::Point),
+            p(1, AbilitySlot::B, CatalogInputKind::Point),
+            p(2, AbilitySlot::C, CatalogInputKind::PointOrTarget),
+        ],
     },
     HeroCatalogSpec {
         type_id: 245,
@@ -1496,7 +1500,10 @@ pub(crate) fn receive(room: &mut Room, seat: usize, m: Message) -> Vec<Message> 
 
     match m.known_opcode() {
         Some(Opcode::RequestCancelAbility)
-            if hero == halcyon_data::EntityTemplate::Skye.as_raw() =>
+            if matches!(
+                halcyon_data::EntityTemplate::from_raw(hero),
+                Some(halcyon_data::EntityTemplate::Skye | halcyon_data::EntityTemplate::Ylva)
+            ) =>
         {
             let Ok(request) = halcyon_protocol::RequestCancelAbilityBody::read_padded_zero(&m.body)
             else {
@@ -1506,7 +1513,9 @@ pub(crate) fn receive(room: &mut Room, seat: usize, m: Message) -> Vec<Message> 
                 return Vec::new();
             };
             let slot = spec.role.slot();
-            if slot == AbilitySlot::A && room.world.cancel_skye_barrage(id) {
+            if slot == AbilitySlot::A
+                && (room.world.cancel_skye_barrage(id) || room.world.cancel_ylva_charge(id))
+            {
                 room.seats[seat].native_abilities.catalog_cast = None;
                 native_abilities::hero_wire::on_cancel(room, id);
             }

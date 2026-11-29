@@ -128,8 +128,7 @@ pub(super) fn fire_tracked(
     projectile: u32,
     profile_word: u32,
     operand: u16,
-    caster_slot: u8,
-    target_slot: u8,
+    slots: [u8; 3],
     speed: f32,
 ) -> Option<Message> {
     if operand > halcyon_protocol::MAX_PROJECTILE_DEF_IDX {
@@ -145,7 +144,7 @@ pub(super) fn fire_tracked(
         profile_word,
         values: [wire_speed],
         operand,
-        slots: [caster_slot, caster_slot, target_slot],
+        slots,
         padding: &[],
     })
     .message()
@@ -304,27 +303,53 @@ pub(super) fn destroy_entity(actor: u32) -> Message {
 /// fortified auras, Idris path markers) that must emit an explicit `0x0445 CancelBuff` even
 /// when the simulation reports natural expiry so client visuals never linger.
 pub(super) const fn requires_cancel_on_timeout(def: BuffDefinition) -> bool {
+    is_kit_mark(def)
+        || matches!(
+            def,
+            BuffDefinition::Untargetable
+                | BuffDefinition::Stasis
+                | BuffDefinition::RonaRupturedGroundFortifiedHealth
+                | BuffDefinition::RonaWhirlwind
+                | BuffDefinition::RonaWhirlwindFortification
+                | BuffDefinition::IdrisPathHandler
+                | BuffDefinition::IdrisPerkWeaponPath
+                | BuffDefinition::IdrisPerkCrystalPath
+                | BuffDefinition::IdrisPerkHybridPath
+                | BuffDefinition::IdrisABarrier
+                | BuffDefinition::MaleneDarkForm
+                | BuffDefinition::MaleneB1MirrorsBlessing
+                | BuffDefinition::MaleneB2ShadowWalk
+                | BuffDefinition::KenseiPassiveBehaviorsBarrier
+                | BuffDefinition::KenseiBFortifiedHealth
+                | BuffDefinition::BlackfeatherSlashBarrier
+                | BuffDefinition::CatherineStormguard
+                | BuffDefinition::ArdanBarrier
+                | BuffDefinition::KoshkaBBarrier
+        )
+}
+
+pub(super) const fn is_kit_mark(def: BuffDefinition) -> bool {
     matches!(
         def,
-        BuffDefinition::Untargetable
-            | BuffDefinition::Stasis
-            | BuffDefinition::RonaRupturedGroundFortifiedHealth
-            | BuffDefinition::RonaWhirlwind
-            | BuffDefinition::RonaWhirlwindFortification
-            | BuffDefinition::IdrisPathHandler
-            | BuffDefinition::IdrisPerkWeaponPath
-            | BuffDefinition::IdrisPerkCrystalPath
-            | BuffDefinition::IdrisPerkHybridPath
-            | BuffDefinition::IdrisABarrier
-            | BuffDefinition::MaleneDarkForm
-            | BuffDefinition::MaleneB1MirrorsBlessing
-            | BuffDefinition::MaleneB2ShadowWalk
-            | BuffDefinition::KenseiPassiveBehaviorsBarrier
-            | BuffDefinition::KenseiBFortifiedHealth
-            | BuffDefinition::BlackfeatherSlashBarrier
-            | BuffDefinition::CatherineStormguard
-            | BuffDefinition::ArdanBarrier
-            | BuffDefinition::KoshkaBBarrier
+        BuffDefinition::VoxResonance
+            | BuffDefinition::TakaMortalWound
+            | BuffDefinition::RezaVolatileSpark
+            | BuffDefinition::BlackfeatherHeartThrob
+            | BuffDefinition::SawHeroicPerkSpinUp
+            | BuffDefinition::SawRoadieRun
+            | BuffDefinition::AnkaADaggerMark
+            | BuffDefinition::MihoPerkExpose
+            | BuffDefinition::MihoPerkMaxStacks
+            | BuffDefinition::KrulSpectralSmiteDebuff
+            | BuffDefinition::FortressPrey
+            | BuffDefinition::FortressBleeding
+            | BuffDefinition::SkyeLockedOnTarget
+            | BuffDefinition::YlvaACharging
+            | BuffDefinition::KineticChargedPlasma
+            | BuffDefinition::InaraBIsMarkedHero
+            | BuffDefinition::InaraPMarkedTreant
+            | BuffDefinition::CaineOutOfAmmo
+            | BuffDefinition::MihoPerkExposeCooldown
     )
 }
 
@@ -558,16 +583,22 @@ mod tests {
 
     #[test]
     fn fire_tracked_preserves_zero_factory_speed_and_end_buff_suppresses_timeout() {
-        let msg = fire_tracked(2203, 0x79e6_3356, 94, 16, 17, 0.0).expect("valid 0x040D");
+        let msg = fire_tracked(2203, 0x3e32_70a0, 117, [16, 19, 17], 0.0).expect("valid 0x040D");
+        // ARM64 0xc02c18 reads the owner, muzzle actor and target as three independent slots.
+        let expected_body = [
+            0x00, 0x00, 0x08, 0x9b, 0x3e, 0x32, 0x70, 0xa0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x75,
+            0x10, 0x13, 0x11,
+        ];
+        assert_eq!(&msg.body[..], &expected_body);
         let ProjectileAction::FireTracked(wire) =
             ProjectileAction::read_body(Opcode::FireProjectile, &msg.body).expect("decode 0x040D")
         else {
             panic!("expected FireTracked");
         };
         assert_eq!(wire.projectile, 2203);
-        assert_eq!(wire.profile_word, 0x79e6_3356);
-        assert_eq!(wire.operand, 94);
-        assert_eq!(wire.slots, [16, 16, 17]);
+        assert_eq!(wire.profile_word, 0x3e32_70a0);
+        assert_eq!(wire.operand, 117);
+        assert_eq!(wire.slots, [16, 19, 17]);
         assert_eq!(wire.values, [0.0]);
 
         assert!(end_buff(1500, 9001, true).is_none());
