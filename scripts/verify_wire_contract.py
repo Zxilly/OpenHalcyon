@@ -9,16 +9,22 @@ or a single `.vgr` file):
    - Per-hero continuous normal-walk segments (excluding dashes 0x0403, teleports 0x0409,
      deaths/respawns 0x0430/0x0432, item actives 0x044C, and spawn-stage boost windows):
      measured speed vs client-known `StatBlock.stat[18]` (`< 10%` excess target),
-     absolute normal walk cap (`<= 6.5 u/s`), opening walk cap (`<= 8.1 u/s`), and
-     `StatBlock[18]` effective speed cap (`<= 7.5 u/s`).
+     absolute normal walk cap (`<= 7.5 u/s`, aligned with `StatBlock[18]`), opening walk cap
+     (`<= 8.1 u/s`), and `StatBlock[18]` effective speed cap (`<= 7.5 u/s`).
    - Hero `0x041C[18]` emission rate cap (`<= 120/min`, `set_mode != 0` `<= 10`).
+   - Hero `0x0401 ActionFaceDir`: `0` emissions (official sends `0x0401` only for Jungle/Sentry).
    - `0x03FB StopActor`: non-zero `flag` count and same-tick duplicate count.
-   - `0x042E MoveToCorrection`: total count, emission rate (Hz), and abnormal >5u
-     unexplained snaps/pulls.
+   - `0x042E MoveToCorrection`: total count, emission rate (Hz), abnormal >5u
+     unexplained snaps/pulls, and rapid `<= 0.35s` hero glide-pull spam
+     (`max_hero <= 15.0/min` and `avg_hero <= 8.0/min`).
+   - Turret rotation (`0x0415`): whenever turrets fire (`sel=0`), they also emit
+     `sel=1 (RotateTowardsTarget)`.
 
 2. Minion Movement Cleanliness:
    - Non-hero same-tick duplicate / backwards `0x042E` jumps == 0.
    - Non-hero `0x041C[18] set_mode!=0 val==0.0` overwrite == 0.
+   - Unowned lane minions (`MINION_TEMPLATES`): `0` `0x03F9` (`MoveToTarget`/pursue),
+     `0x0409` (`TeleportTo`) `<= 5.0/min`, and `0x03FB` (`StopActor`) `<= 5.0/min`.
 
 3. Respawn Completeness & Dead-Hero Action Gate:
    - Every hero `0x0430` death (with >35s remaining or followed by actions) has a
@@ -59,8 +65,10 @@ or a single `.vgr` file):
    - `0x0429 ModifyAbilityCharges`: rate `<= 30.0/min`.
    - `0x041D res[2]` Energy sync: `> 0` hero energy updates whenever mana-using heroes cast.
    - `0x041D res[0]` HP micro-spam: `0 < |val| < 0.2` delta updates `<= 10.0/min`.
-   - Turret damage ramping: fresh `>= 3`-hit turret bursts on a hero (`<= 5.0s` gap) ramp to
-     `max >= 1.4 * first` (official `1.00x -> 1.625x -> 2.250x`).
+   - Turret damage ramping: fresh `>= 3`-hit turret bursts on a hero (`<= 5.0s` gap, reset on
+     non-hero target switch) ramp to `max >= 1.4 * first` (official `1.00x -> 1.625x -> 2.250x`).
+   - Jungle minimap spawn phase (`0x0478`): `<= 10.0/min` total and `<= 2.0/min` consecutive
+     same-phase repeats (`dt > 0.5s`; official emits only on real phase changes, `0` keyframe repeats).
    - `0x03F3` embedded items: valid `item_count <= 10`, non-zero ids/handles/stacks, unique
      handles per packet, and mid/late (`t > 60s`) keyframes carry items when `0x043D` occurred.
    - `0x03F2` combat-child/pet skins: zero `skin_hash == 0` (`EMPTY_SKIN`) on `CombatChildTemplate`s.
@@ -86,6 +94,7 @@ OP_MOVE_TO = 0x03F8
 OP_SRV_MOVE = 0x03F9
 OP_MOVE_AND_FACE = 0x03FA
 OP_STOP_ACTOR = 0x03FB
+OP_FACE_DIR = 0x0401
 OP_AUTO_MOVE = 0x0403
 OP_TELEPORT_TO = 0x0409
 OP_FIRE_PROJ = 0x040D
@@ -111,6 +120,7 @@ OP_APPLY_BUFF_EXTENDED = 0x043F
 OP_MOD_BUFF_DURATION = 0x0441
 OP_TIMEOUT_BUFF = 0x0446
 OP_ITEM_ACTIVATED = 0x044C
+OP_SET_MINIMAP_SPAWN_PHASE = 0x0478
 OP_INIT_COOLDOWN = 0x048A
 
 HEAL_PFX_HASH = 0x4FD88F29
@@ -119,6 +129,7 @@ BASIC_ATTACK_IMPACT_WORD = 0x0005
 CRYSTAL_IMPACT_WORD = 0x000A
 VISIBILITY_BUFF_DEFS = {61, 62, 65, 66, 67, 68, 69, 70}
 TURRET_TEMPLATES = {299, 300, 301, 339, 340, 341, 369, 370, 371, 372}
+MINION_TEMPLATES = {286, 287, 288, 289, 290, 318, 335, 336, 337, 338, 364, 365, 366, 367, 368}
 # Exhaustive 32 `CombatChildTemplate` IDs (including Petal 247/248, Fortress 284, Ishtar 923)
 # that must never spawn with `skin_hash == 0` (Android `0xc567f0` EMPTY_SKIN crash).
 COMBAT_CHILD_AND_PET_TEMPLATES = {
@@ -298,6 +309,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     hero_meta: Dict[int, dict] = {}
     hero_max_energy: Dict[int, float] = {}
     entity_tpl: Dict[int, int] = {}
+    entity_owner: Dict[int, int] = {}
     hero_spawn_count = 0
     hero_spawn_with_items = 0
 
@@ -327,9 +339,11 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
         elif op == OP_ENTITY_SPAWN and len(body) >= 117:
             tpl = struct.unpack_from(">I", body, 0)[0] & 0xFFFF
             actor = struct.unpack_from(">I", body, 8)[0]
+            owner_p1 = struct.unpack_from(">I", body, 112)[0]
             slot = body[116]
             slot_to_actor[slot] = actor
             entity_tpl[actor] = tpl
+            entity_owner[actor] = owner_p1
 
     hero_actors = sorted(hero_meta.keys())
     hero_set = set(hero_actors)
@@ -519,6 +533,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     turret_hero_hits_all: Dict[int, List[Tuple[float, int, float]]] = defaultdict(list)
     turret_hero_hits_pair: Dict[Tuple[int, int], List[Tuple[float, float]]] = defaultdict(list)
     turret_hero_prior_shots: Dict[Tuple[int, int], List[float]] = defaultdict(list)
+    turret_nonhero_hits: Dict[int, List[float]] = defaultdict(list)
 
     # Sprint 6 embedded items, child/pet skin_hash, and crash-buff invariants
     item_grants_total = 0
@@ -535,6 +550,29 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     hero_seen_03f3: set = set()
     hero_dead_via_0430: Dict[int, bool] = {}
     orphan_respawns_0432: List[dict] = []
+
+    # Sprint 7 turret rotation (0x0415 sel=0/1/2/3) & hero rapid 0x042E glide-spam tracking
+    turret_0415_by_sel: Counter = Counter()
+    hero_corr_last_t: Dict[int, float] = {}
+    hero_rapid_042e_by_actor: Counter = Counter()
+
+    # Sprint 8 minion locomotion (03F9/0409/03FB), hero 0x0401 FaceDir, & jungle 0x0478 spam tracking
+    minion_03f9_total = 0
+    minion_0409_total = 0
+    minion_03fb_total = 0
+    hero_0401_total = 0
+    hero_0401_by_actor: Counter = Counter()
+    jungle_0478_total = 0
+    jungle_0478_dup_total = 0
+    jungle_0478_static_dup_total = 0
+    jungle_0478_last: Dict[int, Tuple[float, int]] = {}
+
+    def is_unowned_lane_minion(actor_id: Optional[int]) -> bool:
+        return (
+            actor_id is not None
+            and entity_tpl.get(actor_id) in MINION_TEMPLATES
+            and entity_owner.get(actor_id, 0xFFFFFFFF) in (0, 0xFFFFFFFF)
+        )
 
     for ci, t, op, body in records:
         if op == OP_HERO_SPAWN and len(body) >= 746:
@@ -632,8 +670,10 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             a, tgt_ab = struct.unpack_from(">II", body, 0)
             sel = body[8]
             mark_src_visual(a, t)
-            if entity_tpl.get(a) in TURRET_TEMPLATES and tgt_ab in hero_set:
-                turret_hero_prior_shots[(a, tgt_ab)].append(t)
+            if entity_tpl.get(a) in TURRET_TEMPLATES:
+                turret_0415_by_sel[sel] += 1
+                if tgt_ab in hero_set:
+                    turret_hero_prior_shots[(a, tgt_ab)].append(t)
             if a in hero_set:
                 aa_0415_ticks.add((ci, round(t, 4), a, tgt_ab))
                 if sel <= 5:
@@ -691,10 +731,12 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 x, z = struct.unpack_from(">2f", body, 1)
                 moves[a].append((t, op, x, z))
         elif op == OP_SRV_MOVE and len(body) >= 14:
-            a = slot_to_actor.get(body[0])
+            a = dyn_slot_to_actor.get(body[0], slot_to_actor.get(body[0]))
             if a in hero_set:
                 x, _y, z = struct.unpack_from(">3f", body, 1)
                 moves[a].append((t, op, x, z))
+            elif is_unowned_lane_minion(a):
+                minion_03f9_total += 1
         elif op == OP_STOP_ACTOR and len(body) >= 17:
             stop_total += 1
             a = struct.unpack_from(">I", body, 0)[0]
@@ -707,6 +749,13 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 stop_hero_per_tick_actor[(ci, round(t, 4), a)] += 1
                 update_known_pos(a, t, x, z, "03FB")
                 auth_pts[a].append((t, x, z, "03FB", eff_ms(a)))
+            elif is_unowned_lane_minion(a):
+                minion_03fb_total += 1
+        elif op == OP_FACE_DIR and len(body) >= 4:
+            a = struct.unpack_from(">I", body, 0)[0]
+            if a in hero_set:
+                hero_0401_total += 1
+                hero_0401_by_actor[a] += 1
         elif op == OP_TELEPORT_TO and len(body) >= 17:
             a = struct.unpack_from(">I", body, 0)[0]
             x, _y, z = struct.unpack_from(">3f", body, 4)
@@ -715,6 +764,8 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 update_known_pos(a, t, x, z, "0409")
             else:
                 minion_corr_hist.pop(a, None)
+                if is_unowned_lane_minion(a):
+                    minion_0409_total += 1
         elif op in (OP_AUTO_MOVE, OP_ACTOR_DEATH, OP_ACTOR_RESPAWN, OP_ITEM_ACTIVATED) and len(body) >= 4:
             a = struct.unpack_from(">I", body, 0)[0]
             if a in hero_set:
@@ -810,6 +861,10 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             x, z = struct.unpack_from(">2f", body, 4)
             if a in hero_set:
                 corr_hero += 1
+                prev_corr_t = hero_corr_last_t.get(a)
+                if prev_corr_t is not None and 0.0 < (t - prev_corr_t) <= 0.35:
+                    hero_rapid_042e_by_actor[a] += 1
+                hero_corr_last_t[a] = t
                 # Use strictly prior-tick known position if a same-tick 0x03FB just preceded this 0x042E
                 prev = last_known_pos.get(a)
                 if prev is not None and abs(t - prev[0]) < 1e-5 and prev[3] == "03FB":
@@ -885,6 +940,16 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                     hero_child_or_zone_t[a].append(t)
         elif op == OP_INIT_COOLDOWN:
             init_cd_total += 1
+        elif op == OP_SET_MINIMAP_SPAWN_PHASE and len(body) >= 9:
+            a = struct.unpack_from(">I", body, 0)[0]
+            ph = body[8]
+            jungle_0478_total += 1
+            prev_478 = jungle_0478_last.get(a)
+            if prev_478 is not None and prev_478[1] == ph and (t - prev_478[0]) > 0.5:
+                jungle_0478_dup_total += 1
+                if ph != 2:
+                    jungle_0478_static_dup_total += 1
+            jungle_0478_last[a] = (t, ph)
         elif op == OP_CANCEL_ABILITY:
             cancel_ab_total += 1
         elif op == OP_FIRE_PROJ and len(body) >= 17:
@@ -981,9 +1046,12 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                             impact_000a_all_hits[(src, tgt)].append((ci, t, val))
                 elif word == BASIC_ATTACK_IMPACT_WORD and src in hero_set:
                     impact_0005_times[(src, tgt)].append(t)
-                if tgt in hero_set and entity_tpl.get(src) in TURRET_TEMPLATES:
-                    turret_hero_hits_all[src].append((t, tgt, -val))
-                    turret_hero_hits_pair[(src, tgt)].append((t, -val))
+                if entity_tpl.get(src) in TURRET_TEMPLATES:
+                    if tgt in hero_set:
+                        turret_hero_hits_all[src].append((t, tgt, -val))
+                        turret_hero_hits_pair[(src, tgt)].append((t, -val))
+                    else:
+                        turret_nonhero_hits[src].append(t)
                 if player_actor is not None and tgt == player_actor and src != player_actor:
                     player_dmg_total += 1
                     if t - last_player_hit_t.get(src, -999.0) > 0.08:
@@ -1267,14 +1335,40 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
         len(orphan_player_hits) / player_dmg_total * 100.0 if player_dmg_total else 0.0
     )
     hero_res0_micro_per_min = hero_res0_micro_total / duration_min
+    turret_0415_sel0 = turret_0415_by_sel.get(0, 0)
+    turret_0415_sel1 = turret_0415_by_sel.get(1, 0)
+    turret_0415_sel2 = turret_0415_by_sel.get(2, 0)
+    turret_0415_sel3 = turret_0415_by_sel.get(3, 0)
+    hero_rapid_042e_total = sum(hero_rapid_042e_by_actor.values())
+    hero_rapid_042e_per_min = hero_rapid_042e_total / duration_min
+    hero_rapid_042e_avg_hero_pm = (
+        hero_rapid_042e_per_min / max(len(hero_actors), 1)
+    )
+    hero_rapid_042e_max_hero_actor: Optional[int] = None
+    hero_rapid_042e_max_hero_pm = 0.0
+    for a_r, cnt_r in hero_rapid_042e_by_actor.items():
+        pm_r = cnt_r / duration_min
+        if pm_r > hero_rapid_042e_max_hero_pm:
+            hero_rapid_042e_max_hero_pm = pm_r
+            hero_rapid_042e_max_hero_actor = a_r
 
-    # Evaluate fresh >=3-hit turret bursts on heroes (consecutive gap <= 5.0s, and turret had no
+    minion_03f9_per_min = minion_03f9_total / duration_min
+    minion_0409_per_min = minion_0409_total / duration_min
+    minion_03fb_per_min = minion_03fb_total / duration_min
+    hero_0401_per_min = hero_0401_total / duration_min
+    jungle_0478_per_min = jungle_0478_total / duration_min
+    jungle_0478_dup_per_min = jungle_0478_dup_total / duration_min
+    jungle_0478_static_dup_per_min = jungle_0478_static_dup_total / duration_min
+
+    # Evaluate fresh >=3-hit turret bursts on heroes (consecutive gap <= 5.0s, reset when the
+    # turret switches to hit a non-hero between hero shots, and turret had no uninterrupted prior
     # hero hit in the preceding 5.0s before the first shot of the burst). Official turrets ramp
     # 1.00x -> 1.625x -> 2.250x, so max >= 1.4 * first.
     turret_fresh_bursts: List[dict] = []
     turret_unramped_bursts: List[dict] = []
     for (turret_a, hero_a), pair_hits in turret_hero_hits_pair.items():
         all_t_hits = turret_hero_hits_all.get(turret_a, ())
+        nonhero_t_list = turret_nonhero_hits.get(turret_a, ())
         cur_burst: List[Tuple[float, float]] = []
 
         def flush_burst(b: List[Tuple[float, float]]) -> None:
@@ -1282,7 +1376,12 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 return
             t0_b = b[0][0]
             # Exclude bursts that started while turret was already ramped on another hero
-            if any(t0_b - 5.0 <= th < t0_b - 1e-4 for th, _, _ in all_t_hits):
+            # (unless an intervening non-hero hit reset ramp stacks back to 1.0x).
+            if any(
+                t0_b - 5.0 <= th < t0_b - 1e-4
+                and not any(th < t_nh < t0_b for t_nh in nonhero_t_list)
+                for th, _, _ in all_t_hits
+            ):
                 return
             first_d = b[0][1]
             if first_d <= 1.0:
@@ -1313,7 +1412,10 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 turret_unramped_bursts.append(entry)
 
         for t_h, d_h in pair_hits:
-            if cur_burst and t_h - cur_burst[-1][0] > 5.0:
+            if cur_burst and (
+                t_h - cur_burst[-1][0] > 5.0
+                or any(cur_burst[-1][0] < t_nh < t_h for t_nh in nonhero_t_list)
+            ):
                 flush_burst(cur_burst)
                 cur_burst = []
             cur_burst.append((t_h, d_h))
@@ -1399,16 +1501,16 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
         },
         "abs_walk_speed_within_cap": {
             "pass": (
-                max_normal_obs_speed <= 6.5
+                max_normal_obs_speed <= 7.5
                 and max_opening_obs_speed <= 8.1
                 and max_stat18_eff <= 7.5
             ),
             "value": (
-                f"normal_max={max_normal_obs_speed:.2f}u/s (<=6.5), "
+                f"normal_max={max_normal_obs_speed:.2f}u/s (<=7.5), "
                 f"opening_max={max_opening_obs_speed:.2f}u/s (<=8.1), "
                 f"stat18_max={max_stat18_eff:.2f}u/s (<=7.5)"
             ),
-            "threshold": "normal <= 6.5 u/s, opening <= 8.1 u/s, StatBlock[18] <= 7.5 u/s",
+            "threshold": "normal <= 7.5 u/s, opening <= 8.1 u/s, StatBlock[18] <= 7.5 u/s",
         },
         "ms18_rate_and_set_mode_clean": {
             "pass": hero_ms18_per_min <= 120.0 and hero_ms18_set1 <= 10,
@@ -1602,6 +1704,52 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             "value": f"{len(orphan_respawns_0432)}/{total_hero_respawns} unpaired hero 0x0432 respawns (missing prior 0x0430)",
             "threshold": "0 hero 0x0432 respawns without a preceding 0x0430 death (prevents client MinimapIcon slot leak / next-match SIGSEGV)",
         },
+        "turret_rotates_via_0415_selectors": {
+            "pass": turret_0415_sel0 == 0 or turret_0415_sel1 > 0,
+            "value": f"sel0={turret_0415_sel0}, sel1={turret_0415_sel1}, sel2={turret_0415_sel2}, sel3={turret_0415_sel3}",
+            "threshold": "turrets emitting 0x0415(sel=0) attacks must also emit 0x0415(sel=1 RotateTowardsTarget)",
+        },
+        "hero_no_rapid_042e_glide_spam": {
+            "pass": hero_rapid_042e_max_hero_pm <= 15.0 and hero_rapid_042e_avg_hero_pm <= 8.0,
+            "value": (
+                f"{hero_rapid_042e_total} rapid(<=0.35s) hero 0x042E "
+                f"({hero_rapid_042e_per_min:.1f}/min total, avg={hero_rapid_042e_avg_hero_pm:.1f}/hero/min, "
+                f"max={hero_rapid_042e_max_hero_pm:.1f}/min"
+                + (
+                    f" on {hero_rapid_042e_max_hero_actor}:{hero_meta[hero_rapid_042e_max_hero_actor]['name']})"
+                    if hero_rapid_042e_max_hero_actor is not None
+                    else ")"
+                )
+            ),
+            "threshold": "max_hero <= 15.0/min and avg_hero <= 8.0/min rapid (<=0.35s) hero 0x042E glide pulls",
+        },
+        "minion_no_pursue_or_teleport_spam": {
+            "pass": (
+                minion_03f9_total == 0
+                and minion_0409_per_min <= 5.0
+                and minion_03fb_per_min <= 5.0
+            ),
+            "value": (
+                f"03F9={minion_03f9_total} ({minion_03f9_per_min:.1f}/m ==0), "
+                f"0409={minion_0409_total} ({minion_0409_per_min:.1f}/m <=5), "
+                f"03FB={minion_03fb_total} ({minion_03fb_per_min:.1f}/m <=5)"
+            ),
+            "threshold": "unowned lane minions: 0 0x03F9, <= 5.0/min 0x0409, <= 5.0/min 0x03FB",
+        },
+        "hero_no_spurious_0401_facedir": {
+            "pass": hero_0401_total == 0,
+            "value": f"{hero_0401_total} hero 0x0401 ActionFaceDir ({hero_0401_per_min:.1f}/min)",
+            "threshold": "0 hero 0x0401 ActionFaceDir emissions (official sends 0x0401 only on Jungle/Sentry)",
+        },
+        "jungle_no_0478_spam": {
+            "pass": jungle_0478_per_min <= 10.0 and jungle_0478_dup_per_min <= 2.0,
+            "value": (
+                f"{jungle_0478_total} total ({jungle_0478_per_min:.1f}/min <=10), "
+                f"dup={jungle_0478_dup_total} ({jungle_0478_dup_per_min:.1f}/min <=2, "
+                f"static_dup={jungle_0478_static_dup_total})"
+            ),
+            "threshold": "<= 10.0/min total 0x0478 and <= 2.0/min consecutive same-phase repeats (dt>0.5s)",
+        },
     }
 
     overall_pass = all(c["pass"] for c in checks.values())
@@ -1643,6 +1791,24 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 "corr_042e_nonhero": corr_nonhero,
                 "corr_042e_hz": round(corr_hz, 2),
                 "corr_042e_gt5u_jumps": len(corr_large_jumps),
+                "hero_rapid_042e_total": hero_rapid_042e_total,
+                "hero_rapid_042e_per_min": round(hero_rapid_042e_per_min, 2),
+                "hero_rapid_042e_avg_hero_per_min": round(hero_rapid_042e_avg_hero_pm, 2),
+                "hero_rapid_042e_max_hero_per_min": round(hero_rapid_042e_max_hero_pm, 2),
+                "hero_rapid_042e_max_hero_actor": hero_rapid_042e_max_hero_actor,
+                "minion_03f9_total": minion_03f9_total,
+                "minion_03f9_per_min": round(minion_03f9_per_min, 2),
+                "minion_0409_total": minion_0409_total,
+                "minion_0409_per_min": round(minion_0409_per_min, 2),
+                "minion_03fb_total": minion_03fb_total,
+                "minion_03fb_per_min": round(minion_03fb_per_min, 2),
+                "hero_0401_total": hero_0401_total,
+                "hero_0401_per_min": round(hero_0401_per_min, 2),
+                "jungle_0478_total": jungle_0478_total,
+                "jungle_0478_per_min": round(jungle_0478_per_min, 2),
+                "jungle_0478_dup_total": jungle_0478_dup_total,
+                "jungle_0478_dup_per_min": round(jungle_0478_dup_per_min, 2),
+                "jungle_0478_static_dup_total": jungle_0478_static_dup_total,
                 "top_corr_jumps": sorted(corr_large_jumps, key=lambda x: -x["dist"])[:8],
             },
             "respawn": {
@@ -1712,6 +1878,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 "hero_res0_micro_per_min": round(hero_res0_micro_per_min, 2),
                 "turret_fresh_bursts": turret_fresh_bursts[:8],
                 "turret_unramped_bursts": turret_unramped_bursts[:8],
+                "turret_0415_by_sel": {str(k): v for k, v in sorted(turret_0415_by_sel.items())},
                 "item_grants_total": item_grants_total,
                 "hero_spawn_gt60_total": hero_spawn_gt60_total,
                 "hero_spawn_gt60_with_items": hero_spawn_gt60_with_items,
