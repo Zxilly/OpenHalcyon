@@ -192,18 +192,34 @@ def resolve_vgr_files(target: Path, include_partial: bool = False) -> Tuple[str,
     manifest_path = target / "replay_manifest.json"
     if manifest_path.is_file():
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        entries = [
+            entry for entry in manifest.get("chunks", [])
+            if include_partial or entry.get("complete", False)
+        ]
         seat_dirs = sorted(p for p in target.glob("seat-0-*") if p.is_dir())
         if not seat_dirs:
             seat_dirs = sorted(p for p in target.glob("seat-*") if p.is_dir())
-        if not seat_dirs:
-            raise FileNotFoundError(f"No seat-* directory under {target}")
-        seat_dir = seat_dirs[0]
+        # Support passing a single `seat-0-k-*` directory directly (it may also contain its own manifest).
+        candidate_dirs = seat_dirs if seat_dirs else [target]
+        best_dir = candidate_dirs[0]
+        best_hits = -1
+        for sd in candidate_dirs:
+            hits = sum(1 for e in entries if (sd / e["file_name"]).is_file())
+            if hits > best_hits or (hits == best_hits and sd > best_dir):
+                best_hits = hits
+                best_dir = sd
         chunks = [
-            seat_dir / entry["file_name"]
-            for entry in manifest.get("chunks", [])
-            if (include_partial or entry.get("complete", False))
-            and (seat_dir / entry["file_name"]).is_file()
+            best_dir / entry["file_name"]
+            for entry in entries
+            if (best_dir / entry["file_name"]).is_file()
         ]
+        if not chunks and len(candidate_dirs) > 1:
+            for entry in entries:
+                for sd in reversed(candidate_dirs):
+                    p = sd / entry["file_name"]
+                    if p.is_file():
+                        chunks.append(p)
+                        break
         if not chunks:
             raise FileNotFoundError(f"No matching chunk files found via {manifest_path}")
         return (f"manifest:{manifest.get('queue', 'unknown')}", chunks)
