@@ -127,32 +127,11 @@ pub(crate) fn append_pursuit_stop(
     }
 }
 
-#[cfg(test)]
 pub(crate) fn append_movement(
     world: &World,
     predicting_actor: Option<u32>,
     view: &mut View,
-    visible: &HashSet<u32>,
-    native_lane_routes: bool,
-    out: &mut Vec<Message>,
-) {
-    append_movement_with_presync(
-        world,
-        predicting_actor,
-        view,
-        visible,
-        visible,
-        native_lane_routes,
-        out,
-    );
-}
-
-pub(crate) fn append_movement_with_presync(
-    world: &World,
-    predicting_actor: Option<u32>,
-    view: &mut View,
     tracked: &HashSet<u32>,
-    visible_targets: &HashSet<u32>,
     native_lane_routes: bool,
     out: &mut Vec<Message>,
 ) {
@@ -183,17 +162,16 @@ pub(crate) fn append_movement_with_presync(
         let predicts_movement = predicting_actor == Some(id);
         let raw_step = world.entities.movement_step(index, tick);
         let step = if actor.kind == Kind::Hero {
-            // Never discard a visible hero's route merely because its target or waypoint is in fog.
+            // Never discard a hero's route merely because its target or waypoint is in fog.
             // Emit the current legal Detour corner (`point`) instead of a cross-wall `route_goal()`
             // so heroes bend cleanly around walls without straight-line dead-reckoning drift.
             raw_step.map(|(point, target)| {
-                let visible_target =
-                    target.filter(|tid| visible_targets.contains(tid) && view.knows(*tid));
-                (point, visible_target)
+                let known_target = target.filter(|tid| tracked.contains(tid) && view.knows(*tid));
+                (point, known_target)
             })
         } else {
             raw_step.filter(|(_, target)| {
-                target.is_none_or(|tid| visible_targets.contains(&tid) && view.knows(tid))
+                target.is_none_or(|tid| tracked.contains(&tid) && view.knows(tid))
             })
         };
         // Stuck-actor guard: if a remote hero's authoritative position made `< 0.05u` forward
@@ -231,7 +209,7 @@ pub(crate) fn append_movement_with_presync(
         let corr_emitted_this_tick = view
             .mirror
             .get(id)
-            .is_some_and(|m| m.enter_aoi_tick == Some(tick) || m.last_corr_tick == Some(tick));
+            .is_some_and(|m| m.last_corr_tick == Some(tick));
         if let Some((point, target)) = effective_step {
             view.movement.pending_stop.remove(&id);
             if !predicts_movement && view.mirror.in_forced_move(id, tick) {
@@ -362,9 +340,9 @@ pub(crate) fn append_movement_with_presync(
                 // Arrival was corrected on the moving tick. Repeat the contact
                 // waypoint once while the observer can still see the same target.
                 if path.target == actor.attack_target()
-                    && path.target.is_some_and(|target| {
-                        visible_targets.contains(&target) && view.knows(target)
-                    })
+                    && path
+                        .target
+                        .is_some_and(|target| tracked.contains(&target) && view.knows(target))
                 {
                     out.push(destination(slot, pos));
                 }
@@ -394,7 +372,7 @@ pub(crate) fn append_movement_with_presync(
                 }
                 out.push(stop(id, pos));
                 if let Some(target) = actor.attack_target()
-                    && visible_targets.contains(&target)
+                    && tracked.contains(&target)
                     && view.knows(target)
                 {
                     out.push(face(id, target, pos));

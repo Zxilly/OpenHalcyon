@@ -2583,18 +2583,6 @@ impl Room<'_> {
         hp: f32,
         actor_idx: Option<usize>,
     ) -> bool {
-        self.visible_raw_with_margin(team, actor, pos, hp, actor_idx, 0.0)
-    }
-
-    fn visible_raw_with_margin(
-        &self,
-        team: u8,
-        actor: ActorIdentity,
-        pos: Position,
-        hp: f32,
-        actor_idx: Option<usize>,
-        extra_margin: f32,
-    ) -> bool {
         if actor.team == team {
             return true;
         }
@@ -2613,30 +2601,22 @@ impl Room<'_> {
         if actor_idx.is_some_and(|idx| self.is_stealthed(idx)) {
             return revealed;
         }
-        let margin = if extra_margin.is_finite() {
-            extra_margin.max(0.0)
-        } else {
-            0.0
-        };
         let target_radius = actor_idx.map_or(0.0, |idx| {
             basic_attack_collision_radius(&self.entities[idx])
         });
-        let require_los = margin <= 0.0;
         revealed
             || self.entities.any_unordered(|(a, a_tf, a_vitals)| {
-                let reach =
-                    a.stats.sight() + basic_attack_collision_radius(a) + target_radius + margin;
+                let reach = a.stats.sight() + basic_attack_collision_radius(a) + target_radius;
                 a.team == team
                     && a_vitals.hp > 0.
                     && (a_tf.position.x - pos.x).abs() <= reach
                     && a_tf.position.dist(pos) <= reach
-                    && (!require_los
-                        || ((self.map_5v5.is_some()
-                            || self.combat_clear(a.kind, a_tf.position, actor.kind, pos))
-                            && self
-                                .native_navigation
-                                .as_ref()
-                                .is_none_or(|map| map.can_see(a_tf.position, pos))))
+                    && (self.map_5v5.is_some()
+                        || self.combat_clear(a.kind, a_tf.position, actor.kind, pos))
+                    && self
+                        .native_navigation
+                        .as_ref()
+                        .is_none_or(|map| map.can_see(a_tf.position, pos))
             })
     }
 
@@ -2655,43 +2635,17 @@ impl Room<'_> {
     }
 
     pub fn visible_index(&self, team: u8, idx: usize) -> bool {
-        self.visible_index_with_margin(team, idx, 0.0)
-    }
-
-    pub fn visible_index_with_margin(&self, team: u8, idx: usize, extra_margin: f32) -> bool {
         let e = &self.entities[idx];
         let pos = self.entities.position(idx);
         let hp = self.entities.hp(idx);
-        self.visible_raw_with_margin(
-            team,
-            ActorIdentity::from_entity(e),
-            pos,
-            hp,
-            Some(idx),
-            extra_margin,
-        )
+        self.visible_raw(team, ActorIdentity::from_entity(e), pos, hp, Some(idx))
     }
 
-    /// Returns all living actor IDs currently visible to `team` (equivalent to
-    /// `visible_actors_for_team_with_margin(team, 0.0)`).
+    /// Returns all living actor IDs currently visible to `team`.
     pub fn visible_actors_for_team(&self, team: u8) -> std::collections::HashSet<u32> {
-        self.visible_actors_for_team_with_margin(team, 0.0)
-    }
-
-    /// Returns all living actor IDs within `team`'s vision expanded by `extra_margin` world units.
-    /// When `extra_margin == 0.0`, strictly matches [`Self::visible_actors_for_team`]; when
-    /// `extra_margin > 0.0`, forms a bounded fog-edge pre-sync ring while excluding dead and
-    /// unrevealed stealthed actors.
-    pub fn visible_actors_for_team_with_margin(
-        &self,
-        team: u8,
-        extra_margin: f32,
-    ) -> std::collections::HashSet<u32> {
         let mut out = std::collections::HashSet::new();
         for idx in 0..self.entities.len() {
-            if self.entities.hp(idx) > 0.0
-                && self.visible_index_with_margin(team, idx, extra_margin)
-            {
+            if self.entities.hp(idx) > 0.0 && self.visible_index(team, idx) {
                 out.insert(self.entities[idx].id);
             }
         }
@@ -9757,7 +9711,7 @@ mod tests {
     }
 
     #[test]
-    fn edge_visibility_margin_ring_and_blitz_open_mid_lane_have_zero_spurious_occlusion() {
+    fn edge_visibility_and_blitz_open_mid_lane_have_zero_spurious_occlusion() {
         let data = GameData::builtin();
         let mut w = World::from_data(443, 6, data).unwrap();
         w.use_six_human_roster().unwrap();
@@ -9784,44 +9738,27 @@ mod tests {
         }
 
         // Edge-to-edge visibility: Celeste (sight=18.0, r=0.7) sees Ardan (r=0.7) at 19.3u (<= 19.4u),
-        // not at 19.6u, while margin=6.0 pre-sync ring covers 19.6u..25.3u and excludes 26.0u.
+        // and loses vision at 19.6u (> 19.4u).
         let ardan_id = w.entities[1].id;
         w.entities.set_position(0, Position { x: -10.0, y: 2.0 });
         w.entities.set_position(1, Position { x: 9.3, y: 2.0 });
         assert!(w.visible_index(0, 1));
-        assert_eq!(
-            w.visible_actors_for_team(0),
-            w.visible_actors_for_team_with_margin(0, 0.0)
-        );
         assert!(w.visible_actors_for_team(0).contains(&ardan_id));
 
-        // 19.6u: outside strict vision (19.4u), inside 6.0u pre-sync ring (25.4u).
+        // 19.6u: outside edge-to-edge sight radius (19.4u).
         w.entities.set_position(1, Position { x: 9.6, y: 2.0 });
         assert!(!w.visible_index(0, 1));
         assert!(!w.visible_actors_for_team(0).contains(&ardan_id));
-        assert!(
-            w.visible_actors_for_team_with_margin(0, 6.0)
-                .contains(&ardan_id)
-        );
 
-        // 26.0u: outside both strict vision and 6.0u pre-sync ring.
-        w.entities.set_position(1, Position { x: 16.0, y: 2.0 });
-        assert!(
-            !w.visible_actors_for_team_with_margin(0, 6.0)
-                .contains(&ardan_id)
-        );
-
-        // Stealthed enemy inside 6.0u ring must NEVER leak into pre-sync ring.
-        w.entities.set_position(1, Position { x: 9.6, y: 2.0 });
+        // Stealthed enemy inside vision radius (19.3u) remains hidden without true sight.
+        w.entities.set_position(1, Position { x: 9.3, y: 2.0 });
         {
             let mut ev = Vec::new();
             let mut ctx = crate::heroes::engine::HeroKitContext::new(&mut w, &mut ev, 1);
             ctx.set_stealth(1, crate::StealthKind::TakaSmokeBomb, 4.0, 1.0, 0.0);
         }
-        assert!(
-            !w.visible_actors_for_team_with_margin(0, 6.0)
-                .contains(&ardan_id)
-        );
+        assert!(!w.visible_index(0, 1));
+        assert!(!w.visible_actors_for_team(0).contains(&ardan_id));
     }
 
     #[test]

@@ -473,15 +473,16 @@ pub(crate) fn publish_before_impacts(room: &mut Room, events: &[Event]) {
     }
 }
 
-/// All actor references must belong to the recipient's visible, registered scene.
+/// All actor references must belong to the recipient's registered scene (and visible in legacy ARAL).
 pub(crate) fn publish_visible(room: &mut Room, actors: &[u32], frames: &[Message]) {
+    let legacy = room.legacy_aral();
     let mut shared = None;
     for (i, seat) in room.seats.iter().enumerate() {
         let team = usize::from(room.world.entities[i].team);
         if (seat.world_actor_written || seat.peers[1].is_some())
-            && actors
-                .iter()
-                .all(|id| room.visible[team].contains(id) && room.scene_views[i].knows(*id))
+            && actors.iter().all(|id| {
+                room.scene_views[i].knows(*id) && (!legacy || room.visible[team].contains(id))
+            })
             && let Some(peer) = seat.gameplay_peer()
         {
             peer.send(Delivery::Team(

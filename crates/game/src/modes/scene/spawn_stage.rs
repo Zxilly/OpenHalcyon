@@ -273,6 +273,7 @@ pub(crate) fn collect_into_frames(
             opening(&room.world, id, &mut frames);
         }
         if !unlock_cancel.is_empty() || !frames.is_empty() {
+            let legacy = room.legacy_aral();
             for (seat_idx, seat) in room.seats.iter().enumerate() {
                 let team = usize::from(room.world.entities[seat_idx].team);
                 if (seat.world_actor_written || seat.peers[1].is_some())
@@ -280,15 +281,12 @@ pub(crate) fn collect_into_frames(
                     && seat.gameplay_peer().is_some()
                     && let Some(seat_frame) = frames_by_seat.get_mut(seat_idx)
                 {
-                    // `def=255` (`ShoppingDelay`) was applied to every declared hero at opening;
-                    // always cancel it on all declared seats (including fogged enemies) so it
-                    // never lingers in subsequent keyframes.
                     if !unlock_cancel.is_empty() {
                         seat_frame
                             .phase1_declare_aoi
                             .extend(unlock_cancel.iter().cloned());
                     }
-                    if room.visible[team].contains(&id) && !frames.is_empty() {
+                    if (!legacy || room.visible[team].contains(&id)) && !frames.is_empty() {
                         seat_frame.phase1_declare_aoi.extend(frames.iter().cloned());
                     }
                 }

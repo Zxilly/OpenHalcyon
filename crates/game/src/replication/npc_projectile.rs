@@ -374,6 +374,7 @@ pub(crate) fn collect_into_frames(
     if shots.is_empty() {
         return;
     }
+    let full_broadcast = !room.legacy_aral();
     for (i, seat) in room.seats.iter().enumerate() {
         let ready =
             seat.peers[1].is_some() || (seat.world_actor_written && seat.preamble.confirmed());
@@ -393,7 +394,8 @@ pub(crate) fn collect_into_frames(
             if shot.append_messages(
                 view,
                 &|id| {
-                    visible.contains(&id)
+                    full_broadcast
+                        || visible.contains(&id)
                         || (shot.committed_lane
                             && id == shot.target
                             && room

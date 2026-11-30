@@ -1242,10 +1242,27 @@ async fn solo_fog_reentry_emits_no_duplicate_declarations_or_additive_modifiers(
     )
     .await;
     read_until(&mut socket, &cipher, crate::wire_opcode::StartMatch).await;
-    // Run the first authoritative tick so `initial_structures` and `solo_structure_snapshot` start.
+    // Run the first authoritative tick so `initial_structures`, `solo_structure_snapshot`, and
+    // full-map structure declarations (including away crystal 2007 + its 4 buffs) are delivered.
     shared.lock().unwrap().tick();
     send(&mut socket, &cipher, Message::clock(5.0)).await;
-    read_until(&mut socket, &cipher, crate::wire_opcode::ClockSync).await;
+    let tick1 = read_until(&mut socket, &cipher, crate::wire_opcode::ClockSync).await;
+    assert_eq!(
+        tick1
+            .iter()
+            .filter(|m| m.is(crate::Opcode::EntitySpawn) && m.body[8..12] == 2007u32.to_be_bytes())
+            .count(),
+        1
+    );
+    assert_eq!(
+        tick1
+            .iter()
+            .filter(|m| {
+                m.is(crate::Opcode::ApplyBuffExtended) && m.body[..4] == 2007u32.to_be_bytes()
+            })
+            .count(),
+        4
+    );
 
     let (home_pos, away_crystal_pos, enemy_pos) = {
         let mut r = shared.lock().unwrap();
@@ -1273,32 +1290,17 @@ async fn solo_fog_reentry_emits_no_duplicate_declarations_or_additive_modifiers(
     assert!(
         first_sight.iter().all(|m| {
             !(m.is(crate::Opcode::HeroSpawn) && m.body[8..12] == 1501u32.to_be_bytes())
+                && !(m.is(crate::Opcode::EntitySpawn) && m.body[8..12] == 2007u32.to_be_bytes())
                 && !m.is(crate::Opcode::ModifyActorAttribute)
                 && !m.is(crate::Opcode::ItemGrant)
         }),
-        "enemy hero declared at solo_opening must not re-declare on first sighting"
+        "already-declared actors must not re-declare on first sighting"
     );
     assert!(
         first_sight.iter().any(|m| {
             m.is(crate::Opcode::MoveToCorrection) && m.body[..4] == 1501u32.to_be_bytes()
         }),
         "enemy hero entering vision must still receive 0x042E movement"
-    );
-    assert_eq!(
-        first_sight
-            .iter()
-            .filter(|m| m.is(crate::Opcode::EntitySpawn) && m.body[8..12] == 2007u32.to_be_bytes())
-            .count(),
-        1
-    );
-    assert_eq!(
-        first_sight
-            .iter()
-            .filter(|m| {
-                m.is(crate::Opcode::ApplyBuffExtended) && m.body[..4] == 2007u32.to_be_bytes()
-            })
-            .count(),
-        4
     );
 
     // Return to fog, then re-enter vision of both 1501 and 2007.
@@ -1626,34 +1628,11 @@ async fn enemy_turrets_2011_and_2012_spawn_compact_03f2_after_tick_zero() {
     {
         let mut r = shared.lock().unwrap();
         r.world.use_solo_mid_lane().unwrap();
-    }
-    shared.lock().unwrap().tick();
-    while rx.try_recv().is_ok() {}
-
-    {
-        let mut r = shared.lock().unwrap();
         r.world.tick = 1800;
         for (wire, hp) in [(2011u32, 2438.125f32), (2012u32, 2750.0f32)] {
             let idx = r.world.entities.gameplay_index(wire - 1499).unwrap();
             r.world.entities.set_hp(idx, hp);
         }
-        let pos_2012 = r
-            .world
-            .entities
-            .iter_views()
-            .find(|e| e.id == 2012 - 1499)
-            .unwrap()
-            .position();
-        r.world.entities.set_position(0, pos_2012);
-        r.tick();
-        let pos_2011 = r
-            .world
-            .entities
-            .iter_views()
-            .find(|e| e.id == 2011 - 1499)
-            .unwrap()
-            .position();
-        r.world.entities.set_position(0, pos_2011);
         r.tick();
     }
 

@@ -259,8 +259,8 @@ async fn learns_once_and_only_confirms_the_registered_caster_after_release() {
     let aral = room.known_queue.take();
     publish(&mut room, &reboot);
     assert_eq!(recipients[0].try_recv().unwrap().into_records(), frames);
+    assert_eq!(recipients[1].try_recv().unwrap().into_records(), frames);
     assert_eq!(recipients[2].try_recv().unwrap().into_records(), frames);
-    assert!(recipients[1].try_recv().is_err());
     room.known_queue = aral;
 
     room.world.entities[0].type_id = IDRIS;

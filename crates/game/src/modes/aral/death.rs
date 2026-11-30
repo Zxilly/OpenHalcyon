@@ -41,6 +41,7 @@ pub(crate) fn schedule(room: &mut Room, events: &[Event]) {
         let mut generations = [None; MAX_SEATS];
         let mut teams = 0u8;
         if !legacy && minion {
+            let _ = solo_scene;
             for (index, (seat, actor)) in room
                 .seats
                 .iter()
@@ -48,13 +49,11 @@ pub(crate) fn schedule(room: &mut Room, events: &[Event]) {
                 .enumerate()
                 .take(MAX_SEATS)
             {
-                let known = if solo_scene {
-                    room.scene_views
-                        .get(index)
-                        .is_some_and(|view| view.knows(id))
-                } else {
-                    room.visible[usize::from(actor.team)].contains(&id)
-                };
+                let known = room
+                    .scene_views
+                    .get(index)
+                    .is_some_and(|view| view.knows(id))
+                    || room.visible[usize::from(actor.team)].contains(&id);
                 if known {
                     teams |= 1 << actor.team;
                     if let Some(peer) = seat.gameplay_peer() {

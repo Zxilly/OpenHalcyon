@@ -723,7 +723,7 @@ mod dead_bloodrage_tests {
         for (seat, registered, should_receive) in [
             (0, true, true),
             (2, true, true),
-            (1, true, false),
+            (1, true, true),
             (4, false, false),
         ] {
             let (tx, rx) = mpsc::channel(128);

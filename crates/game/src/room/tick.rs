@@ -632,6 +632,7 @@ impl Room {
                     .cloned()
                     .collect();
 
+                let full_broadcast = !self.legacy_aral();
                 for (seat_idx, (seat, actor)) in
                     self.seats.iter().zip(&self.world.entities).enumerate()
                 {
@@ -643,8 +644,15 @@ impl Room {
                     let Some(frame) = seat_frames.get_mut(seat_idx) else {
                         continue;
                     };
-                    if actor.id == source {
-                        let msgs = filter_for_view(self.scene_views.get(seat_idx));
+                    if actor.id == source || full_broadcast {
+                        let view = self.scene_views.get(seat_idx);
+                        if actor.id != source && !view.is_some_and(|v| v.knows(source)) {
+                            if !teardowns.is_empty() {
+                                frame.phase5_cleanup_clock.extend(teardowns.iter().cloned());
+                            }
+                            continue;
+                        }
+                        let msgs = filter_for_view(view);
                         if !msgs.is_empty() {
                             push_to_frame(frame, &msgs);
                         }
@@ -705,6 +713,7 @@ impl Room {
         include_lane_paths: bool,
         seat_frames: &mut [crate::replication::SeatTickFrame],
     ) {
+        let full_broadcast = !self.legacy_aral();
         for (i, (seat, actor)) in self.seats.iter().zip(&self.world.entities).enumerate() {
             let Some(frame) = seat_frames.get_mut(i) else {
                 continue;
@@ -718,7 +727,7 @@ impl Room {
             {
                 self.scene_views[i].append(
                     &self.world,
-                    |id| visible.contains(&id),
+                    |id| full_broadcast || visible.contains(&id),
                     &mut frame.phase2_movement,
                 );
             } else if (seat.peers[1].is_some()
@@ -727,7 +736,7 @@ impl Room {
             {
                 self.scene_views[i].append_tower_aggro(
                     &self.world,
-                    |id| visible.contains(&id),
+                    |id| full_broadcast || visible.contains(&id),
                     &mut frame.phase3_cast_launch,
                 );
             }

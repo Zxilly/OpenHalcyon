@@ -101,9 +101,8 @@ fn dedup_same_tick_stop_actors(batch: &mut Batch) {
 }
 
 /// Deduplicates `0x042E MoveToCorrection` within a single tick's flush:
-/// - If Phase 1 (`reconcile_enter_aoi`) emitted `0x042E(pos)` right after `0x0409(flag=0)`,
-///   preserve that Phase 1 packet and drop any later redundant/pre-step `0x042E` in Phases 2–5
-///   for that actor (both heroes and non-heroes).
+/// - If Phase 1 emitted `0x042E(pos)`, preserve that Phase 1 packet and drop any later
+///   redundant/pre-step `0x042E` in Phases 2–5 for that actor (both heroes and non-heroes).
 /// - Otherwise, for non-hero actors (`wire_actor >= 2000`), if Phases 2–5 emitted multiple
 ///   `0x042E` frames (e.g. `append_blitz_path` pre-step `origin` followed by `reached_contact`
 ///   or `npc_attack` post-step `pos`), keep only the latest authoritative `0x042E`.
@@ -155,10 +154,6 @@ fn dedup_same_tick_position_corrections(batch: &mut Batch, phase1_len: usize) {
 }
 
 const VISIBILITY_HOLD_TICKS: u64 = 36;
-/// Hidden fog pre-sync halo (`6.0u`) outside normal sight radius where approaching enemy
-/// heroes and lane minions receive hidden (`vis=0`) positioning and movement so they walk
-/// smoothly across the fog boundary without visible `0x0409` pop-in or `0x042E` slingshot.
-const FOG_PRE_SYNC_MARGIN: f32 = 6.0;
 
 /// Closed replication mode vocabulary derived once per tick from queue and control state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -256,10 +251,8 @@ impl VisibilityRow {
 
 fn blitz_unit_rows(
     world: &World,
-    idx: usize,
     actor: ActorView<'_>,
-    viewer: u8,
-    visible: bool,
+    team_visible: &[HashSet<u32>; 2],
 ) -> [VisibilityRow; 8] {
     let owner = if actor.team < 2 { actor.team + 1 } else { 0 };
     let revealed = actor.visibility_state().attack_revealed_mask != 0
@@ -267,8 +260,8 @@ fn blitz_unit_rows(
     std::array::from_fn(|index| {
         let row = index as u8;
         let normal = match row {
-            1 | 2 if row == viewer + 1 => visible,
-            1 | 2 => world.visible_index(row - 1, idx),
+            1 => team_visible[0].contains(&actor.id),
+            2 => team_visible[1].contains(&actor.id),
             _ => false,
         };
         let mask = if row == owner {
@@ -682,8 +675,9 @@ impl Room {
             facing_targets,
         };
         let mut seat_frames = vec![SeatTickFrame::default(); self.seats.len()];
+        let team_visible = self.compute_team_visibility(profile);
         for (team, camps) in team_camps.iter().enumerate() {
-            self.replicate_team_into_frames(team, &frame, camps, &mut seat_frames);
+            self.replicate_team_into_frames(team, &frame, &team_visible, camps, &mut seat_frames);
         }
         for event in events {
             if let Event::Combat(CombatEvent::ProjectileEnded { projectile, .. }) = event {
@@ -756,10 +750,85 @@ impl Room {
         }
     }
 
+    fn compute_team_visibility(&mut self, profile: ReplicationModeProfile) -> [HashSet<u32>; 2] {
+        let tick = self.world.tick;
+        let standard_blitz = self.is_standard_blitz();
+        let legacy_aral = profile.uses_legacy_aral();
+        let mut active_team = [false; 2];
+        for (seat, actor) in self.seats.iter().zip(&self.world.entities) {
+            if seat.gameplay_peer().is_some() && usize::from(actor.team) < 2 {
+                active_team[usize::from(actor.team)] = true;
+            }
+        }
+        let mut sets = [HashSet::new(), HashSet::new()];
+        for team in 0..2 {
+            // In modern full-broadcast modes, compute both teams' visibility even if only one
+            // team has an attached human seat so `blitz_unit_rows` and hero rows stay identical.
+            if legacy_aral && !active_team[team] {
+                continue;
+            }
+            for idx in 0..self.world.entities.len() {
+                let (id, hp, mut is_visible) = {
+                    let e = self.world.entities.view(idx);
+                    (
+                        e.id,
+                        e.hp(),
+                        e.hp() > 0.
+                            && ((standard_blitz && matches!(e.kind, Kind::Tower | Kind::Crystal))
+                                || self.world.visible(team as u8, &e)),
+                    )
+                };
+                if hp <= 0. {
+                    self.visibility_hold_until[team].remove(&id);
+                    continue;
+                }
+                if is_visible {
+                    self.visibility_hold_until[team].remove(&id);
+                } else if self.visible[team].contains(&id)
+                    && uses_visibility_toggle(team as u8, &self.world.entities.view(idx))
+                {
+                    let e = self.world.entities.view(idx);
+                    let stealthed = self.world.is_stealthed(idx);
+                    // Hold open-ground visibility for `VISIBILITY_HOLD_TICKS` (1.80s) across
+                    // wall-LOS and sight-radius edges when an ally is still within `<= 22.0u`,
+                    // eliminating 0x042B flicker on smooth walkers while hiding immediately on
+                    // brush/stealth or teleports.
+                    let e_pos = e.position();
+                    let near_ally_vision = self.world.any_ally_within_sight(team as u8, e_pos)
+                        || self.world.entities.iter_views().any(|ally| {
+                            ally.team == team as u8
+                                && ally.hp() > 0.0
+                                && (ally.position().x - e_pos.x).hypot(ally.position().y - e_pos.y)
+                                    <= 22.0
+                        });
+                    let hold_eligible =
+                        !stealthed && !self.world.in_brush(e_pos) && near_ally_vision;
+                    if hold_eligible {
+                        let until = *self.visibility_hold_until[team]
+                            .entry(id)
+                            .or_insert(tick + VISIBILITY_HOLD_TICKS);
+                        if tick < until {
+                            is_visible = true;
+                        }
+                    } else {
+                        self.visibility_hold_until[team].remove(&id);
+                    }
+                } else {
+                    self.visibility_hold_until[team].remove(&id);
+                }
+                if is_visible {
+                    sets[team].insert(id);
+                }
+            }
+        }
+        sets
+    }
+
     fn replicate_team_into_frames(
         &mut self,
         team: usize,
         frame: &ReplicationFrame<'_>,
+        team_visible: &[HashSet<u32>; 2],
         team_camps: &Batch,
         seat_frames: &mut [SeatTickFrame],
     ) {
@@ -794,9 +863,13 @@ impl Room {
         } else {
             Vec::new()
         };
+        // 1:1 Official SEMC 4.13.4 architecture: all modern slot-tracked modes broadcast
+        // the full-map gameplay stream to every seat and hide/reveal strictly via `0x042B`
+        // + `0x03F2.visibility_mask[8]` (zero FoW spatial filtering, zero Enter-AoI `0x0409`).
+        let full_broadcast = !legacy_aral && !declaration_seats.is_empty();
 
         // ------------------------------------------------------------------
-        // Phase 1: Declarations, center shop birth, visibility & Enter-AoI
+        // Phase 1: Declarations, center shop birth, authoritative 0x042B visibility
         // ------------------------------------------------------------------
         let mut shared_decls = Vec::new();
         if standard_blitz && tick == halcyon_sim::map_blitz::BLITZ_WAVE_START {
@@ -810,86 +883,21 @@ impl Room {
         let mut bloodrage_redeclared = HashSet::new();
         let mut guard_deaths = Vec::new();
 
-        // Compute new team visibility into `self.next_visible[team]` without aliasing `self`.
+        // Authoritative visibility set for this team (drives `0x042B` only in `full_broadcast`).
         let mut current = std::mem::take(&mut self.next_visible[team]);
         current.clear();
-        let raw_presync = if !legacy_aral {
-            self.world
-                .visible_actors_for_team_with_margin(team as u8, FOG_PRE_SYNC_MARGIN)
-        } else {
-            HashSet::new()
-        };
-        let mut pre_sync: HashSet<u32> = HashSet::new();
+        // Full-map living gameplay entities broadcast continuously in `full_broadcast` modes.
+        let mut broadcast_actors = HashSet::new();
         for idx in 0..self.world.entities.len() {
-            let (id, hp, mut is_visible) = {
+            let (id, hp) = {
                 let e = self.world.entities.view(idx);
-                (
-                    e.id,
-                    e.hp(),
-                    e.hp() > 0.
-                        && ((standard_blitz && matches!(e.kind, Kind::Tower | Kind::Crystal))
-                            || self.world.visible(team as u8, &e)),
-                )
+                (e.id, e.hp())
             };
             if hp <= 0. {
-                self.visibility_hold_until[team].remove(&id);
                 continue;
             }
-            if is_visible {
-                self.visibility_hold_until[team].remove(&id);
-            } else if self.visible[team].contains(&id)
-                && uses_visibility_toggle(team as u8, &self.world.entities.view(idx))
-            {
-                let e = self.world.entities.view(idx);
-                let stealthed = self.world.is_stealthed(idx);
-                // Hold open-ground visibility for `VISIBILITY_HOLD_TICKS` (1.80s) across wall-LOS
-                // and sight-radius edges when an ally is still within `<= 22.0u`, eliminating
-                // 0x042B flicker on smooth walkers and ranged pokers while hiding immediately on brush/stealth or teleports.
-                let e_pos = e.position();
-                let near_ally_vision = self.world.any_ally_within_sight(team as u8, e_pos)
-                    || self.world.entities.iter_views().any(|ally| {
-                        ally.team == team as u8
-                            && ally.hp() > 0.0
-                            && (ally.position().x - e_pos.x).hypot(ally.position().y - e_pos.y)
-                                <= 22.0
-                    });
-                let hold_eligible = !stealthed && !self.world.in_brush(e_pos) && near_ally_vision;
-                if hold_eligible {
-                    let until = *self.visibility_hold_until[team]
-                        .entry(id)
-                        .or_insert(tick + VISIBILITY_HOLD_TICKS);
-                    if tick < until {
-                        is_visible = true;
-                    }
-                } else {
-                    self.visibility_hold_until[team].remove(&id);
-                }
-            } else {
-                self.visibility_hold_until[team].remove(&id);
-            }
-            let in_pre_sync = !legacy_aral && !is_visible && raw_presync.contains(&id) && {
-                let e = self.world.entities.view(idx);
-                e.team != team as u8
-                    && matches!(e.kind, Kind::Hero | Kind::Minion)
-                    && !self.world.in_brush(e.position())
-                    && !self.world.is_stealthed(idx)
-            };
-            // In Standard Blitz, both teams learn non-hero births at spawn anchor (including through fog).
-            let shared_birth = standard_blitz
-                && frame.is_born(id)
-                && !declaration_seats.is_empty()
-                && matches!(self.world.entities[idx].kind, Kind::Minion | Kind::Neutral);
-            // In non-Standard-Blitz modes, declare approaching enemy lane minions hidden (`vis=0`)
-            // when they enter the `6.0u` fog pre-sync halo so they walk smoothly across the fog edge.
-            let presync_minion_decl =
-                in_pre_sync && !standard_blitz && !declaration_seats.is_empty() && {
-                    let e = self.world.entities.view(idx);
-                    e.kind == Kind::Minion && e.owner.is_none()
-                };
-            if !is_visible && !shared_birth && !presync_minion_decl {
-                if in_pre_sync {
-                    pre_sync.insert(id);
-                }
+            let is_visible = team_visible[team].contains(&id);
+            if !is_visible && !full_broadcast {
                 continue;
             }
             if !declaration_seats.is_empty() {
@@ -900,8 +908,9 @@ impl Room {
                 if missing == 0 {
                     if is_visible {
                         current.insert(id);
-                    } else if in_pre_sync {
-                        pre_sync.insert(id);
+                    }
+                    if full_broadcast {
+                        broadcast_actors.insert(id);
                     }
                     continue;
                 }
@@ -915,8 +924,9 @@ impl Room {
                 };
                 if is_visible {
                     current.insert(id);
-                } else if in_pre_sync {
-                    pre_sync.insert(id);
+                }
+                if full_broadcast {
+                    broadcast_actors.insert(id);
                 }
                 let e = self.world.entities.view(idx);
                 if missing == declaration_seats.len() {
@@ -950,22 +960,15 @@ impl Room {
                             let viewer = team as u8;
                             let enemy_toggle = uses_visibility_toggle(viewer, &e);
                             if standard_blitz && matches!(e.kind, Kind::Minion | Kind::Neutral) {
-                                for (index, row) in
-                                    blitz_unit_rows(&self.world, idx, e, viewer, is_visible)
-                                        .into_iter()
-                                        .enumerate()
+                                for (index, row) in blitz_unit_rows(&self.world, e, team_visible)
+                                    .into_iter()
+                                    .enumerate()
                                 {
                                     decls.push(row.wire_message(id, index as u8));
                                 }
-                            } else if enemy_toggle && !is_visible && in_pre_sync {
-                                let (row, _) =
-                                    actor_visibility_rows(&self.world, idx, e, viewer, false);
-                                decls.push(row.message(id, viewer));
-                            } else if (enemy_toggle && self.visible[team].contains(&id))
-                                || (e.kind == Kind::Hero && e.team == viewer)
-                            {
+                            } else if enemy_toggle || (e.kind == Kind::Hero && e.team == viewer) {
                                 let (row, enemy_row) =
-                                    actor_visibility_rows(&self.world, idx, e, viewer, true);
+                                    actor_visibility_rows(&self.world, idx, e, viewer, is_visible);
                                 if enemy_toggle || row.state != VISIBILITY_BIT_NORMAL {
                                     decls.push(row.message(id, viewer));
                                     if let Some(enemy_row) = enemy_row {
@@ -979,12 +982,6 @@ impl Room {
                     }
                 }
             } else {
-                if !is_visible {
-                    if in_pre_sync {
-                        pre_sync.insert(id);
-                    }
-                    continue;
-                }
                 if !self.visible[team].contains(&id) {
                     let Some(message) = self.allocate_declaration_for_profile(
                         frame.profile,
@@ -1038,9 +1035,8 @@ impl Room {
             }
         }
 
-        // Visibility updates and Enter-AoI 5-step zero-glide reconciliation.
+        // Authoritative `0x042B ModifyVisibility` updates (zero Enter-AoI `0x0409`/`0x042E`).
         let viewer_team = team as u8;
-        let mut entered_aoi_actors: HashSet<u32> = HashSet::new();
         for id in &frame.deltas.removed {
             for index in 0..8 {
                 self.visibility_rows[team].remove(&(*id, index));
@@ -1074,12 +1070,10 @@ impl Room {
                 if !known_by_any {
                     continue;
                 }
-                let was_visible = self.visible[team].contains(&actor_id);
                 let now_visible = current.contains(&actor_id);
-                let in_pre_sync = pre_sync.contains(&actor_id);
                 let unit_rows = {
                     let e = self.world.entities.view(idx);
-                    blitz_unit_rows(&self.world, idx, e, viewer_team, now_visible)
+                    blitz_unit_rows(&self.world, e, team_visible)
                 };
                 let mut changed_vis = Vec::new();
                 for (index, row) in unit_rows.into_iter().enumerate() {
@@ -1090,72 +1084,16 @@ impl Room {
                         changed_vis.push(row.wire_message(actor_id, index));
                     }
                 }
-                if !was_visible && now_visible && !newly_declared.contains(&actor_id) {
-                    entered_aoi_actors.insert(actor_id);
-                    for &seat in &team_seats {
-                        if self.scene_views[seat].knows(actor_id) {
-                            let smooth = self.scene_views[seat].mirror.reconcile_enter_aoi(
-                                &self.world,
-                                idx,
-                                &changed_vis,
-                                false,
-                                &mut seat_frames[seat].phase1_declare_aoi,
-                            );
-                            if !smooth {
-                                self.scene_views[seat].movement.remove(actor_id);
-                            }
+                for &seat in &team_seats {
+                    if self.scene_views[seat].knows(actor_id) {
+                        if !changed_vis.is_empty() {
+                            seat_frames[seat]
+                                .phase1_declare_aoi
+                                .extend(changed_vis.iter().cloned());
                         }
-                    }
-                } else {
-                    if !changed_vis.is_empty() {
-                        for &seat in &team_seats {
-                            if self.scene_views[seat].knows(actor_id) {
-                                seat_frames[seat]
-                                    .phase1_declare_aoi
-                                    .extend(changed_vis.iter().cloned());
-                            }
-                        }
-                    }
-                    if was_visible && !now_visible {
-                        for &seat in &team_seats {
-                            if in_pre_sync {
-                                self.scene_views[seat].mirror.mark_hidden_presync(actor_id);
-                            } else {
-                                self.scene_views[seat].mirror.mark_hidden(actor_id);
-                                self.scene_views[seat].movement.remove(actor_id);
-                            }
-                        }
-                    } else if !was_visible && !now_visible && in_pre_sync {
-                        if newly_declared.contains(&actor_id) {
-                            for &seat in &team_seats {
-                                if self.scene_views[seat].knows(actor_id) {
-                                    self.scene_views[seat]
-                                        .mirror
-                                        .mark_pre_synced_newly_declared(actor_id, actor_pos, tick);
-                                }
-                            }
-                        } else {
-                            for &seat in &team_seats {
-                                if self.scene_views[seat].knows(actor_id)
-                                    && !self.scene_views[seat].mirror.is_pre_synced(actor_id)
-                                {
-                                    self.scene_views[seat].mirror.reconcile_enter_presync(
-                                        &self.world,
-                                        idx,
-                                        &mut seat_frames[seat].phase1_declare_aoi,
-                                    );
-                                }
-                            }
-                        }
-                    } else if !was_visible && !now_visible && !in_pre_sync {
-                        for &seat in &team_seats {
-                            if newly_declared.contains(&actor_id) {
-                                self.scene_views[seat].mirror.mark_hidden(actor_id);
-                            } else if self.scene_views[seat].mirror.is_pre_synced(actor_id) {
-                                self.scene_views[seat].mirror.mark_hidden(actor_id);
-                                self.scene_views[seat].movement.remove(actor_id);
-                            }
-                        }
+                        self.scene_views[seat]
+                            .mirror
+                            .set_visible(actor_id, now_visible, tick);
                     }
                 }
                 continue;
@@ -1173,42 +1111,22 @@ impl Room {
             }
             let was_visible = self.visible[team].contains(&actor_id);
             let now_visible = current.contains(&actor_id);
-            let in_pre_sync = enemy_toggle && pre_sync.contains(&actor_id);
             if !now_visible && !was_visible {
-                if in_pre_sync {
-                    if newly_declared.contains(&actor_id) {
-                        let (row, _) = {
-                            let e = self.world.entities.view(idx);
-                            actor_visibility_rows(&self.world, idx, e, viewer_team, false)
-                        };
-                        self.visibility_rows[team].insert((actor_id, viewer_team), row);
-                        let vis_msg = row.message(actor_id, viewer_team);
-                        for &seat in &team_seats {
-                            if self.scene_views[seat].knows(actor_id) {
-                                seat_frames[seat].phase1_declare_aoi.push(vis_msg.clone());
-                                self.scene_views[seat]
-                                    .mirror
-                                    .mark_pre_synced_newly_declared(actor_id, actor_pos, tick);
-                            }
-                        }
-                    } else {
-                        for &seat in &team_seats {
-                            if self.scene_views[seat].knows(actor_id)
-                                && !self.scene_views[seat].mirror.is_pre_synced(actor_id)
-                            {
-                                self.scene_views[seat].mirror.reconcile_enter_presync(
-                                    &self.world,
-                                    idx,
-                                    &mut seat_frames[seat].phase1_declare_aoi,
-                                );
-                            }
-                        }
-                    }
-                } else if enemy_toggle {
+                // Newly declared hidden enemy unit (3v3 Fold / 5v5 / ARAL Solo) must receive
+                // an immediate `0x042B(MASK_HIDDEN)` row right after `0x03F2` so client hides it.
+                if full_broadcast && enemy_toggle && newly_declared.contains(&actor_id) {
+                    let (row, _) = {
+                        let e = self.world.entities.view(idx);
+                        actor_visibility_rows(&self.world, idx, e, viewer_team, false)
+                    };
+                    self.visibility_rows[team].insert((actor_id, viewer_team), row);
+                    let vis_msg = row.message(actor_id, viewer_team);
                     for &seat in &team_seats {
-                        if self.scene_views[seat].mirror.is_pre_synced(actor_id) {
-                            self.scene_views[seat].mirror.mark_hidden(actor_id);
-                            self.scene_views[seat].movement.remove(actor_id);
+                        if self.scene_views[seat].knows(actor_id) {
+                            seat_frames[seat].phase1_declare_aoi.push(vis_msg.clone());
+                            self.scene_views[seat]
+                                .mirror
+                                .set_visible(actor_id, false, tick);
                         }
                     }
                 }
@@ -1221,7 +1139,11 @@ impl Room {
                     || self.world.in_brush(actor_pos)
                     || self.visibility_rows[team].contains_key(&key))
             {
-                if now_visible && !was_visible && !newly_declared.contains(&actor_id) {
+                if !full_broadcast
+                    && now_visible
+                    && !was_visible
+                    && !newly_declared.contains(&actor_id)
+                {
                     let mut snap = Vec::new();
                     hero_progress::append_counter_snapshot(&mut snap, &self.world, actor_id);
                     if !bloodrage_redeclared.contains(&actor_id)
@@ -1282,7 +1204,7 @@ impl Room {
             }
             let mut vis_msgs = Vec::new();
             if changed || newly_declared.contains(&actor_id) {
-                vis_msgs = mirror::ClientActorMirror::enter_aoi_rows_for_hero(
+                vis_msgs = mirror::ClientActorMirror::visibility_rows_for_actor(
                     actor_id,
                     viewer_team,
                     row,
@@ -1293,63 +1215,38 @@ impl Room {
                 self.visibility_rows[team].remove(&key);
                 self.visibility_rows[team].remove(&(actor_id, 1 - viewer_team));
             }
-            if enemy_toggle && !was_visible && now_visible && !newly_declared.contains(&actor_id) {
-                entered_aoi_actors.insert(actor_id);
-                let include_bloodrage = !bloodrage_redeclared.contains(&actor_id);
+            if !vis_msgs.is_empty() {
                 for &seat in &team_seats {
-                    if self.scene_views[seat].knows(actor_id) {
-                        let smooth = self.scene_views[seat].mirror.reconcile_enter_aoi(
-                            &self.world,
-                            idx,
-                            &vis_msgs,
-                            include_bloodrage,
-                            &mut seat_frames[seat].phase1_declare_aoi,
-                        );
-                        if !smooth {
-                            self.scene_views[seat].movement.remove(actor_id);
-                        }
-                    } else if !vis_msgs.is_empty() {
-                        seat_frames[seat]
-                            .phase1_declare_aoi
-                            .extend(vis_msgs.iter().cloned());
-                    }
+                    seat_frames[seat]
+                        .phase1_declare_aoi
+                        .extend(vis_msgs.iter().cloned());
                 }
-            } else {
-                if !vis_msgs.is_empty() {
-                    for &seat in &team_seats {
-                        seat_frames[seat]
-                            .phase1_declare_aoi
-                            .extend(vis_msgs.iter().cloned());
-                    }
+            }
+            if enemy_toggle {
+                for &seat in &team_seats {
+                    self.scene_views[seat]
+                        .mirror
+                        .set_visible(actor_id, now_visible, tick);
                 }
-                if now_visible
-                    && !was_visible
-                    && !newly_declared.contains(&actor_id)
-                    && kind == Kind::Hero
+            }
+            if !full_broadcast
+                && now_visible
+                && !was_visible
+                && !newly_declared.contains(&actor_id)
+                && kind == Kind::Hero
+            {
+                let mut snap = Vec::new();
+                hero_progress::append_counter_snapshot(&mut snap, &self.world, actor_id);
+                if !bloodrage_redeclared.contains(&actor_id)
+                    && let Some((value, _)) = self.world.actor_secondary_resource(actor_id)
                 {
-                    let mut snap = Vec::new();
-                    hero_progress::append_counter_snapshot(&mut snap, &self.world, actor_id);
-                    if !bloodrage_redeclared.contains(&actor_id)
-                        && let Some((value, _)) = self.world.actor_secondary_resource(actor_id)
-                    {
-                        snap.push(hero_progress::bloodrage_change(actor_id, value, true));
-                    }
-                    if !snap.is_empty() {
-                        for &seat in &team_seats {
-                            seat_frames[seat]
-                                .phase1_declare_aoi
-                                .extend(snap.iter().cloned());
-                        }
-                    }
+                    snap.push(hero_progress::bloodrage_change(actor_id, value, true));
                 }
-                if enemy_toggle && was_visible && !now_visible {
+                if !snap.is_empty() {
                     for &seat in &team_seats {
-                        if in_pre_sync {
-                            self.scene_views[seat].mirror.mark_hidden_presync(actor_id);
-                        } else {
-                            self.scene_views[seat].mirror.mark_hidden(actor_id);
-                            self.scene_views[seat].movement.remove(actor_id);
-                        }
+                        seat_frames[seat]
+                            .phase1_declare_aoi
+                            .extend(snap.iter().cloned());
                     }
                 }
             }
@@ -1434,11 +1331,7 @@ impl Room {
         // never overwritten with `set_mode=1` here.
         for idx in 0..self.world.entities.len() {
             let e = self.world.entities.view(idx);
-            if e.kind != Kind::Hero
-                || e.hp() <= 0.0
-                || newly_declared.contains(&e.id)
-                || entered_aoi_actors.contains(&e.id)
-            {
+            if e.kind != Kind::Hero || e.hp() <= 0.0 || newly_declared.contains(&e.id) {
                 continue;
             }
             for &seat in &team_seats {
@@ -1456,6 +1349,11 @@ impl Room {
         // ------------------------------------------------------------------
         // Phase 2: ForcedMove, unified movement projector, protective 0x042E
         // ------------------------------------------------------------------
+        let stream_set = if full_broadcast {
+            &broadcast_actors
+        } else {
+            &current
+        };
         for ev in frame.events {
             match *ev {
                 Event::Combat(CombatEvent::ForcedMove {
@@ -1467,7 +1365,7 @@ impl Room {
                     height,
                     duration_seconds,
                     ..
-                }) if current.contains(&actor) => {
+                }) if stream_set.contains(&actor) => {
                     let mut forced_buf = Vec::new();
                     mirror::encode_forced_move(
                         actor,
@@ -1524,7 +1422,7 @@ impl Room {
                     }
                 }
                 Event::Lifecycle(LifecycleEvent::RecallStarted { id, duration_ticks })
-                    if current.contains(&id) =>
+                    if stream_set.contains(&id) =>
                 {
                     if let Some(idx) = self.world.entities.gameplay_index(id) {
                         let pos = self.world.entities.position(idx);
@@ -1569,7 +1467,7 @@ impl Room {
                             seat_frames[seat]
                                 .phase5_cleanup_clock
                                 .extend(cancel_buf.iter().cloned());
-                            if current.contains(&id)
+                            if stream_set.contains(&id)
                                 && let Some(cur_pos) = pos
                                 && let Some(slot) = self.scene_views[seat].slot(id)
                             {
@@ -1586,7 +1484,7 @@ impl Room {
                     mirror::encode_recall_complete(id, position, height, &mut complete_buf);
                     for &seat in &team_seats {
                         if self.scene_views[seat].knows(id) || self.seats[seat].peers[1].is_some() {
-                            if current.contains(&id) {
+                            if stream_set.contains(&id) {
                                 seat_frames[seat]
                                     .phase2_movement
                                     .extend(complete_buf.iter().cloned());
@@ -1604,14 +1502,6 @@ impl Room {
 
         // Unified movement projector (both humans & bots; solo_bot_paths removed).
         let dedicated_lane_paths = frame.profile.uses_legacy_aral() || self.solo_scene();
-        let tracked_movement = if pre_sync.is_empty() {
-            None
-        } else {
-            let mut combined = current.clone();
-            combined.extend(pre_sync.iter().copied());
-            Some(combined)
-        };
-        let tracked_ref = tracked_movement.as_ref().unwrap_or(&current);
         for &seat in &team_seats {
             let seat_state = &self.seats[seat];
             let viewer = &self.world.entities[seat];
@@ -1623,19 +1513,18 @@ impl Room {
             #[cfg(feature = "qa-ai-owner")]
             let predicting_actor =
                 predicting_actor.filter(|_| !crate::room::qa_ai_owner::owns_match(self.id));
-            slots::point_move::append_movement_with_presync(
+            slots::point_move::append_movement(
                 &self.world,
                 predicting_actor,
                 &mut self.scene_views[seat],
-                tracked_ref,
-                &current,
+                stream_set,
                 native_lane_routes,
                 &mut seat_frames[seat].phase2_movement,
             );
         }
 
         // Non-walk position changes (e.g. scripted displacement/set_position) routed through
-        // protective sync so >5u jumps snap via 0x0409(0) + 0x042E and ForcedMove/Enter-AoI suppress 0x042E.
+        // protective sync so >5u hero jumps snap via 0x0409(0) + 0x042E and ForcedMove suppresses 0x042E.
         // Owned summons (e.g. Fortress wolves `tpl=284`, Petal munions `tpl=247`) advance via
         // `set_position` without `movement_step`; emit throttled `0x03F8 MoveTo` toward their
         // chase target / move goal so clients animate smooth running instead of sliding on 0x042E.
@@ -1644,7 +1533,7 @@ impl Room {
         let use_delta_moved = !frame.deltas.moved.is_empty();
         if use_delta_moved {
             for &id in &frame.deltas.moved {
-                if current.contains(&id)
+                if stream_set.contains(&id)
                     && !newly_declared.contains(&id)
                     && let Ok(idx) = self.world.entities.binary_search_by_key(&id, |e| e.id)
                 {
@@ -1657,7 +1546,7 @@ impl Room {
                             let speed = self.world.actor_move_speed_snapshot(idx).effective;
                             let (dest, target) = match actor_view.order() {
                                 halcyon_sim::Command::Attack(tid) => {
-                                    if current.contains(&tid)
+                                    if stream_set.contains(&tid)
                                         && let Some(tidx) = self.world.entities.gameplay_index(tid)
                                     {
                                         (self.world.entities.position(tidx), Some(tid))
@@ -1726,7 +1615,7 @@ impl Room {
         } else {
             for ev in frame.events {
                 if let Event::Lifecycle(LifecycleEvent::Move { id, position }) = ev
-                    && current.contains(id)
+                    && stream_set.contains(id)
                     && let Some(index) = self.world.entities.gameplay_index(*id)
                     && self.world.entities.walked_position(index, tick) != Some(*position)
                 {
@@ -1734,15 +1623,15 @@ impl Room {
                         let mirrored = self.scene_views[seat].mirror.get(*id);
                         if mirrored.is_some_and(|m| {
                             m.forced_move_until_tick.is_some_and(|until| tick < until)
-                                || m.enter_aoi_tick == Some(tick)
                         }) {
                             continue;
                         }
                         let large_jump = !newly_declared.contains(id)
                             && mirrored.is_some_and(|m| {
-                                (m.last_known_pos.x - position.x)
-                                    .hypot(m.last_known_pos.y - position.y)
-                                    > mirror::PROTECTIVE_CORRECTION_MAX_DIST
+                                m.is_hero
+                                    && (m.last_known_pos.x - position.x)
+                                        .hypot(m.last_known_pos.y - position.y)
+                                        > mirror::PROTECTIVE_CORRECTION_MAX_DIST
                             });
                         if large_jump {
                             seat_frames[seat]
@@ -1768,20 +1657,22 @@ impl Room {
         // ------------------------------------------------------------------
         let previous = &self.visible[team];
         let known = |actor: u32| {
-            current.contains(&actor) || (frame.fallen.contains(&actor) && previous.contains(&actor))
+            stream_set.contains(&actor)
+                || (frame.fallen.contains(&actor) && (full_broadcast || previous.contains(&actor)))
         };
         let mut attack_batch = Vec::new();
         let mut phase4_shared = Vec::new();
         let mut has_attack_release = false;
 
-        // Secondary resource snapshot for newly visible non-enemy-toggle actors (e.g. dual-stream reconnects).
-        for &id in current.difference(previous) {
-            if !newly_declared.contains(&id)
-                && !bloodrage_redeclared.contains(&id)
-                && !entered_aoi_actors.contains(&id)
-                && let Some((value, _)) = self.world.actor_secondary_resource(id)
-            {
-                phase4_shared.push(hero_progress::bloodrage_change(id, value, true));
+        // Secondary resource snapshot for newly visible actors in non-full-broadcast modes.
+        if !full_broadcast {
+            for &id in current.difference(previous) {
+                if !newly_declared.contains(&id)
+                    && !bloodrage_redeclared.contains(&id)
+                    && let Some((value, _)) = self.world.actor_secondary_resource(id)
+                {
+                    phase4_shared.push(hero_progress::bloodrage_change(id, value, true));
+                }
             }
         }
 
@@ -1791,9 +1682,9 @@ impl Room {
                 | ProgressionEvent::SecondaryResource { id, .. },
             ) = *ev
             {
-                if !current.contains(&id)
+                if !stream_set.contains(&id)
                     && let Some(actor) = self.world.entities.gameplay_index(id)
-                    && usize::from(self.world.entities[actor].team) == team
+                    && (full_broadcast || usize::from(self.world.entities[actor].team) == team)
                     && self.world.entities.hp(actor) <= 0.0
                 {
                     let msg = match *ev {
@@ -1812,8 +1703,8 @@ impl Room {
                     }
                 }
                 hero_progress::append(&self.world, &mut phase4_shared, ev, |_| {
-                    current.contains(&id)
-                        && previous.contains(&id)
+                    stream_set.contains(&id)
+                        && (full_broadcast || previous.contains(&id))
                         && !newly_declared.contains(&id)
                         && !bloodrage_redeclared.contains(&id)
                 });
@@ -1848,7 +1739,7 @@ impl Room {
                 continue;
             }
             if let Event::Combat(CombatEvent::AttackSwingCancelled { source, .. }) = *ev {
-                if current.contains(&source) {
+                if stream_set.contains(&source) {
                     let alt_swing = !self
                         .attack_swing_parity
                         .get(&source)
@@ -1894,10 +1785,7 @@ impl Room {
                     frame.attack_parities.get(ev_idx).copied().unwrap_or(false),
                     aa_override,
                     frame.events,
-                    |id| {
-                        current.contains(&id)
-                            || frame.fallen.contains(&id) && previous.contains(&id)
-                    },
+                    known,
                 )
             {
                 attack_batch.push(m);
@@ -2116,22 +2004,25 @@ impl Room {
 
         // Shield deltas (Phase 4).
         let shields = &mut self.actor_shields[team];
+        let extra_shield_actors: Box<dyn Iterator<Item = u32> + '_> = if full_broadcast {
+            Box::new(newly_declared.iter().copied())
+        } else {
+            Box::new(current.difference(previous).copied())
+        };
         for id in frame
             .deltas
             .shield_changed
             .iter()
             .copied()
-            .chain(current.difference(previous).copied())
+            .chain(extra_shield_actors)
         {
-            if !current.contains(&id) {
+            if !stream_set.contains(&id) {
                 continue;
             }
             if let Some(index) = self.world.entities.gameplay_index(id) {
                 let shield = self.world.entities.shield_state(index);
                 let seen = shields.insert(id, shield).unwrap_or_default();
-                if !entered_aoi_actors.contains(&id) {
-                    messages::append_shields(&mut phase4_shared, id, seen, shield);
-                }
+                messages::append_shields(&mut phase4_shared, id, seen, shield);
             }
         }
         shields.retain(|id, shield| {
@@ -2142,7 +2033,7 @@ impl Room {
 
         // AttackReveal buffs follow their matching attack release in Phase 3.
         for reveal in frame.attack_reveals {
-            if current.contains(&reveal.actor) {
+            if stream_set.contains(&reveal.actor) {
                 reveal.append(&mut attack_batch);
             }
         }
@@ -2736,22 +2627,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fog_presync_ring_smoothly_walks_enemy_minion_and_hero_into_vision_and_snaps_on_blink()
-    {
+    async fn official_full_map_broadcast_streams_hidden_actors_and_flips_042b_with_zero_enter_aoi_0409()
+     {
         let (_rooms, _id, shared, mut rx, _opening) =
             crate::protocol_invariants_tests::confirm_solo_room("blitz_bots_solo", None, None);
         let mut room = shared.lock().unwrap();
         for seat in 1..6 {
             room.world.entities[seat].bot = false;
         }
-        // Park allies 1 & 2 and viewer 0 at blue base, enemies 3/4/5 at red base while the first
-        // enemy lane wave marches naturally down mid lane toward x <= 14.0.
         let blue_base = room.world.entities.position(0);
-        let first_enemy_seat = (1..6)
-            .find(|&s| room.world.entities[s].team != room.world.entities[0].team)
-            .expect("enemy hero seat");
-        let red_base = room.world.entities.position(first_enemy_seat);
+        let enemy_seats: Vec<usize> = (1..6)
+            .filter(|&s| room.world.entities[s].team != room.world.entities[0].team)
+            .collect();
+        let red_base = room.world.entities.position(enemy_seats[0]);
+
+        // Advance past prep & wave birth while all heroes stay at base (`> 50u` deep in fog).
+        // Verify enemy lane minions stream `0x03F8` movement continuously while `vis=0` deep in fog
+        // (no 6.0u halo) and NEVER emit `0x0409`.
         let mut minion_id = None;
+        let mut minion_deep_fog_moves = 0usize;
+        let mut minion_any_0409 = false;
         for _ in 0..(25 * halcyon_sim::TICK_HZ) {
             for seat in 0..6 {
                 let home = if room.world.entities[seat].team == 0 {
@@ -2768,44 +2663,62 @@ mod tests {
                 }
             }
             room.tick();
-            while rx.try_recv().is_ok() {}
-            if let Some(m) = (0..room.world.entities.len()).find_map(|idx| {
-                let e = room.world.entities.view(idx);
-                (e.kind == Kind::Minion
-                    && e.team == 1
-                    && e.owner.is_none()
-                    && e.hp() > 0.0
-                    && e.position().x <= 13.5)
-                    .then_some(e.id)
-            }) {
-                minion_id = Some(m);
-                break;
+            let batch: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+                .flat_map(Delivery::into_records)
+                .collect();
+            if minion_id.is_none() {
+                minion_id = (0..room.world.entities.len()).find_map(|idx| {
+                    let e = room.world.entities.view(idx);
+                    (e.kind == Kind::Minion && e.team == 1 && e.owner.is_none() && e.hp() > 0.0)
+                        .then_some(e.id)
+                });
+            }
+            if let Some(mid) = minion_id {
+                let mwire = u32::from(wire_id(mid));
+                let mslot = room.scene_views[0].slot(mid);
+                for msg in &batch {
+                    if msg.is(crate::Opcode::MoveTo)
+                        && let Ok(body) = halcyon_protocol::MoveToBody::read_body(&msg.body)
+                        && Some(body.selector) == mslot
+                        && !room.visible[0].contains(&mid)
+                    {
+                        minion_deep_fog_moves += 1;
+                    }
+                    if msg.is(crate::Opcode::TeleportTo)
+                        && halcyon_protocol::TeleportToBody::read_with_padding(&msg.body)
+                            .is_ok_and(|(b, _)| b.actor == mwire)
+                    {
+                        minion_any_0409 = true;
+                    }
+                }
+                if let Some(idx) = room.world.entities.gameplay_index(mid)
+                    && room.world.entities.position(idx).x <= 13.5
+                {
+                    break;
+                }
             }
         }
-        let minion_id = minion_id.expect("natural enemy Blitz lane minion reached mid lane");
+        let minion_id = minion_id.expect("enemy Blitz lane minion spawned");
         let minion_idx = room.world.entities.gameplay_index(minion_id).unwrap();
         let minion_pos = room.world.entities.position(minion_idx);
         let minion_wire = u32::from(wire_id(minion_id));
-        let minion_slot = room.scene_views[0]
-            .slot(minion_id)
-            .expect("enemy lane minion already declared at birth");
+        assert!(
+            minion_deep_fog_moves > 0,
+            "official full-map broadcast must stream enemy lane minion 0x03F8 while hidden deep in fog"
+        );
         assert!(
             !room.visible[0].contains(&minion_id),
-            "enemy lane minion starts hidden in fog"
+            "enemy lane minion must still be hidden (`vis=0`) before viewer approaches"
         );
-        // Place viewer seat 0 23.0u west of the natural marching minion (inside the 6.0u pre-sync
-        // halo <= 19.2 + 6.0 = 25.2u, outside normal vision ~19.2u).
+
+        // Place viewer 22u west so the marching enemy minion crosses into vision cleanly.
         let viewer_pos = Position {
-            x: minion_pos.x - 23.0,
+            x: minion_pos.x - 22.0,
             y: minion_pos.y,
         };
         room.world.entities.set_position(0, viewer_pos);
-
-        let mut minion_saw_hidden_corr = false;
-        let mut minion_saw_hidden_move = false;
-        let mut minion_any_0409 = false;
-        let mut minion_enter_aoi_tick = None;
-        let mut minion_enter_aoi_had_corr = false;
+        let mut minion_crossed = false;
+        let mut minion_enter_had_corr = false;
         for _ in 0..60 {
             room.tick();
             let batch: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
@@ -2819,57 +2732,35 @@ mod tests {
                             && (b.masks[0] & halcyon_protocol::VISIBILITY_BIT_NORMAL) != 0
                     })
             });
-            let had_corr = batch.iter().any(|m| {
-                m.is(crate::Opcode::MoveToCorrection)
-                    && halcyon_protocol::PositionBody::read_body(&m.body)
-                        .is_ok_and(|b| b.actor == minion_wire)
-            });
-            let had_move = batch.iter().any(|m| {
-                m.is(crate::Opcode::MoveTo)
-                    && halcyon_protocol::MoveToBody::read_body(&m.body)
-                        .is_ok_and(|b| b.selector == minion_slot)
-            });
             let had_0409 = batch.iter().any(|m| {
                 m.is(crate::Opcode::TeleportTo)
                     && halcyon_protocol::TeleportToBody::read_with_padding(&m.body)
                         .is_ok_and(|(b, _)| b.actor == minion_wire)
             });
+            let had_corr = batch.iter().any(|m| {
+                m.is(crate::Opcode::MoveToCorrection)
+                    && halcyon_protocol::PositionBody::read_body(&m.body)
+                        .is_ok_and(|b| b.actor == minion_wire)
+            });
             minion_any_0409 |= had_0409;
             if became_visible {
-                minion_enter_aoi_tick = Some(room.world.tick);
-                minion_enter_aoi_had_corr = had_corr;
+                minion_crossed = true;
+                minion_enter_had_corr = had_corr;
                 break;
             }
-            if had_corr {
-                minion_saw_hidden_corr = true;
-            }
-            if had_move {
-                minion_saw_hidden_move = true;
-            }
         }
-        assert!(
-            minion_saw_hidden_corr && minion_saw_hidden_move,
-            "enemy lane minion must pre-sync hidden 0x042E ({minion_saw_hidden_corr}) and 0x03F8 ({minion_saw_hidden_move}) inside 6.0u fog halo"
-        );
         assert!(
             !minion_any_0409,
             "unowned enemy lane minion must NEVER emit 0x0409 TeleportTo (Gate #38)"
         );
+        assert!(minion_crossed, "enemy lane minion must flip 0x042B(vis=1)");
         assert!(
-            minion_enter_aoi_tick.is_some(),
-            "enemy lane minion must walk across the fog edge into vision"
-        );
-        assert!(
-            !minion_enter_aoi_had_corr,
-            "smooth pre-synced enemy lane minion Enter-AoI must NOT emit visible 0x042E slingshot"
+            !minion_enter_had_corr,
+            "enemy lane minion crossing fog edge must NOT emit Enter-AoI 0x042E slingshot"
         );
 
-        // --- Part B: Enemy hero walking smoothly from 6.0u hidden halo into vision ---
-        let enemy_seats: Vec<usize> = (1..6)
-            .filter(|&s| room.world.entities[s].team != room.world.entities[0].team)
-            .collect();
+        // --- Part B: Enemy hero walks from 35u deep in fog straight into vision ---
         let walk_enemy_seat = enemy_seats[0];
-        let blink_enemy_seat = enemy_seats[1];
         let enemy_hero_id = room.world.entities[walk_enemy_seat].id;
         let enemy_hero_wire = u32::from(wire_id(enemy_hero_id));
         let enemy_hero_slot = room.scene_views[0]
@@ -2878,20 +2769,23 @@ mod tests {
         room.world.entities.set_position(
             walk_enemy_seat,
             Position {
-                x: viewer_pos.x + 23.5,
+                x: viewer_pos.x + 35.0,
                 y: viewer_pos.y,
             },
         );
+        // Tick once to sync test placement, then walk naturally from 35u deep fog into vision.
+        room.tick();
+        while rx.try_recv().is_ok() {}
+        assert!(!room.visible[0].contains(&enemy_hero_id));
         room.world
             .command(enemy_hero_id, Command::MoveTo(viewer_pos))
             .unwrap();
 
-        let mut hero_saw_hidden_0409 = false;
-        let mut hero_saw_hidden_move = false;
-        let mut hero_same_tick_stop_with_0409 = false;
-        let mut hero_enter_aoi_tick = None;
-        let mut hero_enter_aoi_had_snap_or_corr = false;
-        for _ in 0..40 {
+        let mut hero_fog_moves = 0usize;
+        let mut hero_any_0409 = false;
+        let mut hero_enter_had_snap_or_corr = false;
+        let mut hero_crossed = false;
+        for _ in 0..120 {
             room.tick();
             let batch: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
                 .flat_map(Delivery::into_records)
@@ -2914,98 +2808,119 @@ mod tests {
                     && halcyon_protocol::PositionBody::read_body(&m.body)
                         .is_ok_and(|b| b.actor == enemy_hero_wire)
             });
-            let had_stop = batch.iter().any(|m| {
-                m.is(crate::Opcode::StopActor)
-                    && halcyon_protocol::StopActorBody::read_with_padding(&m.body)
-                        .is_ok_and(|(b, _)| b.actor == enemy_hero_wire)
-            });
             let had_move = batch.iter().any(|m| {
                 m.is(crate::Opcode::MoveTo)
                     && halcyon_protocol::MoveToBody::read_body(&m.body)
                         .is_ok_and(|b| b.selector == enemy_hero_slot)
             });
-            if had_0409 && had_stop {
-                hero_same_tick_stop_with_0409 = true;
-            }
+            hero_any_0409 |= had_0409;
             if became_visible {
-                hero_enter_aoi_tick = Some(room.world.tick);
-                hero_enter_aoi_had_snap_or_corr = had_0409 || had_corr;
+                hero_crossed = true;
+                hero_enter_had_snap_or_corr = had_0409 || had_corr;
                 break;
             }
-            if had_0409 {
-                hero_saw_hidden_0409 = true;
-            }
             if had_move {
-                hero_saw_hidden_move = true;
+                hero_fog_moves += 1;
             }
         }
         assert!(
-            hero_saw_hidden_0409 && hero_saw_hidden_move,
-            "enemy hero must pre-sync hidden 0x0409 ({hero_saw_hidden_0409}) and 0x03F8 ({hero_saw_hidden_move}) inside 6.0u halo"
+            hero_fog_moves > 0,
+            "official full-map broadcast must stream enemy hero 0x03F8 continuously from deep fog"
         );
         assert!(
-            !hero_same_tick_stop_with_0409,
-            "hidden pre-sync 0x0409 must never pair with same-tick 0x03FB StopActor (Gate #42)"
+            !hero_any_0409,
+            "walking enemy hero must NEVER emit Enter-AoI 0x0409 TeleportTo"
         );
+        assert!(hero_crossed, "enemy hero must flip 0x042B(vis=1)");
         assert!(
-            hero_enter_aoi_tick.is_some(),
-            "enemy hero must walk smoothly across the fog edge into vision"
+            !hero_enter_had_snap_or_corr,
+            "enemy hero crossing fog edge must emit ONLY 0x042B(vis=1) with zero 0x0409/0x042E pop-in"
         );
-        assert!(
-            !hero_enter_aoi_had_snap_or_corr,
-            "smooth pre-synced enemy hero Enter-AoI must emit ONLY 0x042B(vis=1) with zero visible 0x0409/0x042E pop-in"
-        );
+    }
 
-        // --- Part C: Fallback when enemy hero blinks straight from deep fog into vision ---
-        let blink_hero_id = room.world.entities[blink_enemy_seat].id;
-        let blink_hero_wire = u32::from(wire_id(blink_hero_id));
-        room.world.entities.set_position(blink_enemy_seat, red_base);
-        room.world.command(blink_hero_id, Command::Stop).unwrap();
-        room.tick();
-        while rx.try_recv().is_ok() {}
-        assert!(!room.visible[0].contains(&blink_hero_id));
-        assert!(!room.scene_views[0].mirror.is_pre_synced(blink_hero_id));
-        room.world.entities.set_position(
-            blink_enemy_seat,
-            Position {
-                x: viewer_pos.x + 6.0,
-                y: viewer_pos.y,
-            },
-        );
-        room.tick();
-        let blink_batch: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
-            .flat_map(Delivery::into_records)
+    #[tokio::test]
+    async fn official_full_map_broadcast_delivers_identical_blitz_gameplay_stream_to_both_teams() {
+        let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 2, None);
+        let id = Uuid::new_v4();
+        let players: Vec<Uuid> = (0..6).map(|_| Uuid::new_v4()).collect();
+        rooms
+            .reserve(Reservation {
+                talent_levels: Vec::new(),
+                match_id: id,
+                players,
+                teams: vec![0, 0, 0, 1, 1, 1],
+                mode: "blitz_pvp_pure".into(),
+                difficulty: None,
+            })
+            .unwrap();
+        let shared = rooms.room(id).unwrap();
+        let mut room = shared.lock().unwrap();
+        room.world.use_blitz().unwrap();
+        let (tx0, mut rx0) = mpsc::channel(512);
+        let (tx3, mut rx3) = mpsc::channel(512);
+        room.seats[0].peers[1] = Some(Peer {
+            generation: 1,
+            tx: tx0,
+            stalled: watch::channel(false).0,
+        });
+        room.seats[3].peers[1] = Some(Peer {
+            generation: 1,
+            tx: tx3,
+            stalled: watch::channel(false).0,
+        });
+        room.seats[0].world_actor_written = true;
+        room.seats[3].world_actor_written = true;
+        // Declare identical initial roster to both seats, then advance through wave spawn + march.
+        let mut opening = Vec::new();
+        crate::modes::fold_blitz::append_opening(&mut room, None, false, &mut opening);
+        room.scene_views[0].declarations(&opening);
+        room.scene_views[3].declarations(&opening);
+        room.phase = crate::RoomPhase::Running;
+
+        let mut team0_stream = Vec::new();
+        let mut team1_stream = Vec::new();
+        // Step across wave birth (t=5.05s) and opening march (t=15..18s).
+        room.world.tick = halcyon_sim::map_blitz::BLITZ_WAVE_START - 2;
+        for _ in 0..10 {
+            room.tick();
+            for batch in std::iter::from_fn(|| rx0.try_recv().ok()) {
+                team0_stream.extend(batch.into_records());
+            }
+            for batch in std::iter::from_fn(|| rx3.try_recv().ok()) {
+                team1_stream.extend(batch.into_records());
+            }
+        }
+        // Exclude seat-private shop proximity UI buffs (`def=173`/`174`, per-seat own hero only);
+        // every shared gameplay packet (`0x03F2`, `0x041C`, `0x042B` 8-row, `0x03F8`, `0x042E`,
+        // `0x043E`, `0x048C`, `0x0459`) must be 100% byte-identical and order-identical across teams.
+        let is_seat_private_shop_buff = |m: &Message| {
+            matches!(
+                m.fields(),
+                Ok(halcyon_protocol::Fields::BuffApplication(b))
+                    if matches!(b.prefix.definition, 173 | 174)
+            )
+        };
+        let team0_gameplay: Vec<_> = team0_stream
+            .into_iter()
+            .filter(|m| !is_seat_private_shop_buff(m))
             .collect();
-        let idx_0409 = blink_batch
-            .iter()
-            .position(|m| {
-                m.is(crate::Opcode::TeleportTo)
-                    && halcyon_protocol::TeleportToBody::read_with_padding(&m.body)
-                        .is_ok_and(|(b, _)| b.actor == blink_hero_wire)
-            })
-            .expect("blink fallback Enter-AoI must emit 0x0409");
-        let idx_042e = blink_batch
-            .iter()
-            .position(|m| {
-                m.is(crate::Opcode::MoveToCorrection)
-                    && halcyon_protocol::PositionBody::read_body(&m.body)
-                        .is_ok_and(|b| b.actor == blink_hero_wire)
-            })
-            .expect("blink fallback Enter-AoI must emit 0x042E");
-        let idx_042b = blink_batch
-            .iter()
-            .position(|m| {
-                m.is(crate::Opcode::ModifyVisibility)
-                    && halcyon_protocol::ModifyVisibilityBody::read_body(&m.body).is_ok_and(|b| {
-                        b.actor == blink_hero_wire
-                            && b.index == 1
-                            && (b.masks[0] & halcyon_protocol::VISIBILITY_BIT_NORMAL) != 0
-                    })
-            })
-            .expect("blink fallback Enter-AoI must emit 0x042B(vis=1)");
+        let team1_gameplay: Vec<_> = team1_stream
+            .into_iter()
+            .filter(|m| !is_seat_private_shop_buff(m))
+            .collect();
         assert!(
-            idx_0409 < idx_042e && idx_042e < idx_042b,
-            "blink fallback must strictly order 0x0409 ({idx_0409}) < 0x042E ({idx_042e}) < 0x042B ({idx_042b})"
+            team0_gameplay
+                .iter()
+                .any(|m| m.is(crate::Opcode::EntitySpawn)),
+            "both teams must receive wave EntitySpawn declarations"
+        );
+        assert!(
+            team0_gameplay.iter().any(|m| m.is(crate::Opcode::MoveTo)),
+            "both teams must receive continuous full-map MoveTo frames"
+        );
+        assert_eq!(
+            team0_gameplay, team1_gameplay,
+            "Team 0 and Team 1 seats must receive byte-identical full-map Blitz gameplay streams"
         );
     }
 }

@@ -2088,15 +2088,12 @@ async fn blitz_visibility_transitions_emit_042b_for_enemies_minions_and_neutrals
         has_vis(&enter, sentry_wire, halcyon_protocol::MASK_NORMAL)
             || has_vis(&enter, sentry_wire, halcyon_protocol::MASK_BRUSH)
     );
-    assert!(enter.iter().any(|m| {
-        m.is(crate::Opcode::MoveToCorrection) && m.body[..4] == enemy_hero_wire.to_be_bytes()
-    }));
     assert!(enter.iter().all(|m| {
         !(m.is(crate::Opcode::HeroSpawn)
             && m.body[10..12] == (enemy_hero_wire as u16).to_be_bytes())
     }));
     // Standard Blitz declares MiddleSentry at birth through fog with 8-row visibility,
-    // so first sight opens visibility after Enter-AoI snap without re-declaring 0x03F2.
+    // and official full-map broadcast flips ONLY 0x042B on sight without Enter-AoI 0x0409.
     assert!(
         birth_batch.iter().any(|m| {
             m.is(crate::Opcode::EntitySpawn) && m.body[8..12] == sentry_wire.to_be_bytes()
@@ -2109,17 +2106,16 @@ async fn blitz_visibility_transitions_emit_042b_for_enemies_minions_and_neutrals
         }),
         "first sight must not re-declare already-born sentry"
     );
-    let sentry_teleport = enter
-        .iter()
-        .position(|m| m.is(crate::Opcode::TeleportTo) && m.body[..4] == sentry_wire.to_be_bytes())
-        .expect("first sight snaps sentry via 0x0409(0)");
-    let sentry_visibility = enter
-        .iter()
-        .position(|m| {
+    assert!(
+        enter.iter().all(|m| !m.is(crate::Opcode::TeleportTo)),
+        "official full-map broadcast must emit zero Enter-AoI 0x0409 teleports"
+    );
+    assert!(
+        enter.iter().any(|m| {
             m.is(crate::Opcode::ModifyVisibility) && m.body[..4] == sentry_wire.to_be_bytes()
-        })
-        .expect("first sight sends sentry visibility");
-    assert!(sentry_teleport < sentry_visibility);
+        }),
+        "first sight sends sentry visibility"
+    );
     for m in &enter {
         if m.is(crate::Opcode::ModifyVisibility) {
             assert!(matches!(
@@ -2174,7 +2170,9 @@ async fn blitz_visibility_transitions_emit_042b_for_enemies_minions_and_neutrals
     }
     room.world.entities.set_position(0, home_pos);
     room.replicate(&[]);
-    while rx.try_recv().is_ok() {}
+    let minion_birth: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+        .flat_map(transport::Delivery::into_records)
+        .collect();
 
     let enemy_minion_id = room
         .world
@@ -2184,19 +2182,47 @@ async fn blitz_visibility_transitions_emit_042b_for_enemies_minions_and_neutrals
         .expect("unseen enemy minion present")
         .id;
     let minion_wire = u32::from(messages::wire_id(enemy_minion_id));
-    let index = room.world.entities.gameplay_index(enemy_minion_id).unwrap();
-    room.world.entities.set_position(index, home_pos);
-    room.replicate(&[]);
-    let minion_enter = rx.try_recv().unwrap().into_records();
-    let spawn_pos = minion_enter
+    let spawn_pos = minion_birth
         .iter()
         .position(|m| {
             m.is(crate::Opcode::EntitySpawn) && m.body[8..12] == minion_wire.to_be_bytes()
         })
-        .expect("enemy minion 0x03F2 EntitySpawn emitted");
-    let vis_pos = minion_enter
+        .expect("enemy minion 0x03F2 EntitySpawn emitted immediately on birth through fog");
+    let hidden_vis_pos = minion_birth
         .iter()
         .position(|m| {
+            m.is(crate::Opcode::ModifyVisibility)
+                && m.body[..8]
+                    == [
+                        minion_wire.to_be_bytes()[0],
+                        minion_wire.to_be_bytes()[1],
+                        minion_wire.to_be_bytes()[2],
+                        minion_wire.to_be_bytes()[3],
+                        1,
+                        1,
+                        halcyon_protocol::MASK_HIDDEN,
+                        0,
+                    ]
+        })
+        .expect("enemy minion birth emits hidden 0x042B row");
+    assert!(
+        spawn_pos < hidden_vis_pos,
+        "0x03F2 must precede initial hidden 0x042B"
+    );
+
+    let index = room.world.entities.gameplay_index(enemy_minion_id).unwrap();
+    room.world.entities.set_position(index, home_pos);
+    room.replicate(&[]);
+    let minion_enter = rx.try_recv().unwrap().into_records();
+    assert!(
+        minion_enter.iter().all(|m| {
+            !(m.is(crate::Opcode::EntitySpawn) && m.body[8..12] == minion_wire.to_be_bytes())
+                && !m.is(crate::Opcode::TeleportTo)
+        }),
+        "enemy minion entering vision must not re-declare 0x03F2 or emit 0x0409"
+    );
+    assert!(
+        minion_enter.iter().any(|m| {
             m.is(crate::Opcode::ModifyVisibility)
                 && m.body[..8]
                     == [
@@ -2209,9 +2235,9 @@ async fn blitz_visibility_transitions_emit_042b_for_enemies_minions_and_neutrals
                         halcyon_protocol::MASK_NORMAL,
                         0,
                     ]
-        })
-        .expect("enemy minion 0x042B ModifyVisibility emitted");
-    assert!(spawn_pos < vis_pos, "0x03F2 must precede 0x042B");
+        }),
+        "enemy minion 0x042B ModifyVisibility emitted on entering vision"
+    );
 
     // Step 6: Mid-match solo_opening reconnect snapshot reveals visible enemy & neutral actors.
     room.world.entities.set_position(0, sentry_pos);
@@ -2837,7 +2863,7 @@ async fn rona_bloodrage_is_replicated_once_and_restored_by_reconnect() {
 
 #[tokio::test]
 async fn blitz_bots_solo_enter_aoi_snaps_without_glide_and_fog_purchase_penetrates() {
-    use halcyon_protocol::{ItemGrantBody, Opcode, PositionBody, StopActorBody, TeleportToBody};
+    use halcyon_protocol::{ItemGrantBody, Opcode, StopActorBody, TeleportToBody};
     use halcyon_sim::Position;
 
     let (_rooms, _id, shared, mut rx, opening) =
@@ -2887,7 +2913,7 @@ async fn blitz_bots_solo_enter_aoi_snaps_without_glide_and_fog_purchase_penetrat
         "declared enemy purchase must penetrate fog"
     );
 
-    // 2. Enemy hero travels 78u while hidden and enters AoI: must emit 0x0409(0) -> 0x042E -> 0x042B.
+    // 2. Enemy hero enters vision: official full-map broadcast flips ONLY 0x042B (zero Enter-AoI 0x0409).
     let ally_pos = room.world.entities.position(0);
     let reveal_pos = Position {
         x: ally_pos.x + 2.0,
@@ -2898,38 +2924,19 @@ async fn blitz_bots_solo_enter_aoi_snaps_without_glide_and_fog_purchase_penetrat
     let enter_batch: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
         .flat_map(transport::Delivery::into_records)
         .collect();
-    let tp_pos = enter_batch
-        .iter()
-        .position(|m| {
-            m.is(Opcode::TeleportTo)
-                && TeleportToBody::read_with_padding(&m.body).is_ok_and(|(b, _)| {
-                    b.actor == enemy_wire
-                        && b.flag == 0
-                        && (b.position[0] - reveal_pos.x).abs() < 1e-3
-                        && (b.position[2] - reveal_pos.y).abs() < 1e-3
-                })
-        })
-        .expect("Enter-AoI must start with 0x0409 TeleportTo(flag=0)");
-    let corr_pos = enter_batch
-        .iter()
-        .position(|m| {
-            m.is(Opcode::MoveToCorrection)
-                && PositionBody::read_body(&m.body).is_ok_and(|b| {
-                    b.actor == enemy_wire
-                        && (b.x - reveal_pos.x).abs() < 1e-3
-                        && (b.y - reveal_pos.y).abs() < 1e-3
-                })
-        })
-        .expect("Enter-AoI must follow 0x0409 with zero-distance 0x042E");
-    let vis_pos = enter_batch
-        .iter()
-        .position(|m| {
-            m.is(Opcode::ModifyVisibility) && m.body.starts_with(&enemy_wire.to_be_bytes())
-        })
-        .expect("Enter-AoI must emit 0x042B ModifyVisibility");
     assert!(
-        tp_pos < corr_pos && corr_pos < vis_pos,
-        "Enter-AoI sequence must be 0x0409(0) -> 0x042E -> 0x042B, got {tp_pos}/{corr_pos}/{vis_pos}"
+        enter_batch.iter().all(|m| {
+            !(m.is(Opcode::TeleportTo)
+                && TeleportToBody::read_with_padding(&m.body)
+                    .is_ok_and(|(b, _)| b.actor == enemy_wire))
+        }),
+        "official full-map broadcast must emit zero Enter-AoI 0x0409 on visibility gain"
+    );
+    assert!(
+        enter_batch.iter().any(|m| {
+            m.is(Opcode::ModifyVisibility) && m.body.starts_with(&enemy_wire.to_be_bytes())
+        }),
+        "entering vision must emit authoritative 0x042B ModifyVisibility"
     );
 
     // 3. Verify StopActor always uses flag == 0.

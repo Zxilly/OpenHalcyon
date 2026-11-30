@@ -230,9 +230,7 @@ impl View {
         let Some(&slot) = self.actors.get(&actor.id) else {
             return;
         };
-        let is_visible = visible(actor.id);
-        let tracked = is_visible || self.mirror.is_pre_synced(actor.id);
-        if actor.hp() <= 0. || !tracked {
+        if actor.hp() <= 0. || !visible(actor.id) {
             self.spawn_visibility.remove(&slot);
             self.lane_paths.remove(&slot);
             return;
@@ -269,7 +267,7 @@ impl View {
         let corr_emitted_this_tick = self
             .mirror
             .get(actor.id)
-            .is_some_and(|m| m.enter_aoi_tick == Some(tick) || m.last_corr_tick == Some(tick));
+            .is_some_and(|m| m.last_corr_tick == Some(tick));
         if let Some(origin) = blitz_origin {
             if corr_emitted_this_tick {
                 out.push(point_move::destination(slot, destination));
@@ -290,17 +288,21 @@ impl View {
         } else {
             out.push(point_move::destination(slot, destination));
         }
-        if is_visible && let Some(initial) = self.spawn_visibility.remove(&slot) {
+        if let Some(initial) = self.spawn_visibility.remove(&slot) {
             out.extend(initial.rows());
         }
     }
 
     pub fn append(&mut self, world: &World, visible: impl Fn(u32) -> bool, out: &mut Batch) {
-        for (_, actor) in point_move::movement_actors(world) {
+        for (index, actor) in point_move::movement_actors(world) {
             if actor.kind == Kind::Minion
                 && EntityTemplate::from_raw(actor.type_id)
                     .is_some_and(|t| t.is_aral_lane_minion() || t.is_solo_lane_minion())
             {
+                self.mirror.update_active_move_speed(
+                    actor.id,
+                    world.actor_move_speed_snapshot(index).effective,
+                );
                 let origin = actor
                     .lane_step()
                     .and_then(|(_, target)| point_move::blitz_lane_origin(world, actor, target));

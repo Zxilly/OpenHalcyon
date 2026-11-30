@@ -324,7 +324,8 @@ async fn fog_and_disconnected_solo_deaths_recycle_minion_slots_without_exhaustio
     assert!(dummy > 50_000);
     assert_eq!(room.solo_slots.minion(90_001), None);
 
-    // Move the enemy minion into fog and kill it there (no 0x0430 emitted).
+    // Move the enemy minion into fog and kill it there: official full-map broadcast delivers
+    // 0x0430 to declared seats and still releases the minion slot cleanly.
     let index = room.world.entities.gameplay_index(minion).unwrap();
     room.world
         .entities
@@ -338,15 +339,11 @@ async fn fog_and_disconnected_solo_deaths_recycle_minion_slots_without_exhaustio
         id: minion,
         killer: 2,
     })]);
-    if let Ok(batch) = rx.try_recv() {
-        assert!(
-            batch
-                .into_records()
-                .iter()
-                .all(|m| !m.is(crate::Opcode::ActorDeath)),
-            "fog death must not emit 0x0430"
-        );
-    }
+    let batch = rx.try_recv().unwrap().into_records();
+    assert!(
+        batch.iter().any(|m| m.is(crate::Opcode::ActorDeath)),
+        "full-map broadcast delivers 0x0430 for fogged minion death"
+    );
     let recycled = room
         .solo_slots
         .minion(90_001)
