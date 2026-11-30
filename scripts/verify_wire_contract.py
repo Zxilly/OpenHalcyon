@@ -1153,7 +1153,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                     unexplained = (not had_sp) and (
                         (dt <= 0.6 and dist > max(5.0, walk_budget + 1.5))
                         or (dt <= 10.0 and dist > walk_budget + 5.0)
-                        or (dt > 10.0 and dist > 20.0 and psrc == "03F3" and not any(pt < mt < t - 2.0 for mt, _, _, _ in moves[a]))
+                        or (dt > 10.0 and dist > 20.0 and psrc == "03F3" and not any(pt <= mt < t - 2.0 for mt, _, _, _ in moves[a]))
                     )
                     if unexplained:
                         corr_large_jumps.append({
