@@ -117,6 +117,9 @@ pub struct FoldUnits {
     pub(crate) rows: [Stats; 17],
 }
 
+/// Official CFF0 `GameplaySettings[+0x00]` opening countdown for 3v3 Halcyon Fold (`10.0s`).
+pub const FOLD_3V3_PREP_TICKS: u64 = 10 * TICK_HZ;
+
 fn physiology(
     attack_speed: f32,
     sight: f32,
@@ -156,19 +159,19 @@ impl Default for FoldUnits {
                     Stats::new(EntityTemplate::RangedMinion, 475.0, 15.0, 0.0, 4.5, 4.5),
                     30.0,
                     5.0,
-                    physiology(1.0, 10.0, 40.0, 6.0),
+                    physiology(1.0, 9.0, 40.0, 6.0),
                 ),
                 with_growth(
                     Stats::new(EntityTemplate::LeadMinion, 880.0, 15.0, 0.0, 2.9, 4.5),
                     142.0,
                     5.0,
-                    physiology(1.0, 10.0, 60.0, 9.0),
+                    physiology(1.0, 9.0, 60.0, 9.0),
                 ),
                 with_growth(
                     Stats::new(EntityTemplate::TankMinion, 575.0, 13.0, 0.0, 1.2, 4.5),
                     53.0,
                     4.0,
-                    physiology(1.0, 10.0, 40.0, 8.0),
+                    physiology(1.0, 9.0, 40.0, 8.0),
                 ),
                 with_growth(
                     Stats::new(EntityTemplate::HfTreant, 750.0, 40.0, 0.0, 2.4, 3.6),
@@ -745,7 +748,7 @@ impl Room<'_> {
                     Stats::new(EntityTemplate::LeadMinion, 950.0, 15.0, 0.0, 6.0, 4.5),
                     169.0,
                     5.0,
-                    physiology(1.0, 10.0, 80.0, 11.0),
+                    physiology(1.0, 9.0, 80.0, 11.0),
                 )
             } else {
                 units.rows[slot]

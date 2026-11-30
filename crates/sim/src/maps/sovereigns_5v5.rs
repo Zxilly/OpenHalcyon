@@ -31,6 +31,9 @@ pub const TEMPLATE_GHOSTWING: u16 = 331;
 pub const TEMPLATE_BLACKCLAW_UNCAPTURED: u16 = 332;
 pub const TEMPLATE_BLACKCLAW_CAPTURED: u16 = 333;
 
+/// Official CFF0 `GameplaySettings[+0x00]` opening countdown for 5v5 Sovereign's Rise (`10.0s`).
+pub const SOVEREIGNS_5V5_PREP_TICKS: u64 = 10 * TICK_HZ;
+
 /// Initial ordinary camp spawn (`35s`, 3.9/5v5 rules).
 pub const CAMP_SPAWN_TICK: u64 = 35 * TICK_HZ;
 /// Standard non-buff camp respawn delay after final unit clears (`105s`).

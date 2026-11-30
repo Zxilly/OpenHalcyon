@@ -10,6 +10,9 @@ use halcyon_data::EntityTemplate;
 use halcyon_data::GameData;
 use serde::Serialize;
 
+/// Official CFF0 `GameplaySettings[+0x00]` opening countdown for ARAL (`15.0s`).
+pub const ARAL_PREP_TICKS: u64 = 15 * TICK_HZ;
+
 // Slots 0, 2, 8 and 10 are presentation-only shop/beacon declarations.
 // Native scene IDs use simulation ID + 1499. Opening actors and tower attachments occupy wire IDs through 2083.
 const FIRST_STATIC_ACTOR: u32 = 501;

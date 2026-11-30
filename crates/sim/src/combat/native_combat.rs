@@ -989,9 +989,9 @@ mod tests {
         w.set_named_talent(1, None, data).unwrap();
         w.tick = 500;
         assert_eq!(w.command(1, cast), Err("cast out of range"));
-        w.entities.set_position(1, Position { x: 17.5, y: 0. });
+        w.entities.set_position(1, Position { x: 19.3, y: 0. });
         assert!(w.visible_index(0, 1));
-        w.entities.set_position(1, Position { x: 18.5, y: 0. });
+        w.entities.set_position(1, Position { x: 19.5, y: 0. });
         assert!(!w.visible_index(0, 1));
         w.entities.set_hp(0, 100.);
         w.entities.set_energy(0, 100.);

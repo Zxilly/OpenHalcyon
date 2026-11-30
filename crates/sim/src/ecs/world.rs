@@ -2583,6 +2583,18 @@ impl Room<'_> {
         hp: f32,
         actor_idx: Option<usize>,
     ) -> bool {
+        self.visible_raw_with_margin(team, actor, pos, hp, actor_idx, 0.0)
+    }
+
+    fn visible_raw_with_margin(
+        &self,
+        team: u8,
+        actor: ActorIdentity,
+        pos: Position,
+        hp: f32,
+        actor_idx: Option<usize>,
+        extra_margin: f32,
+    ) -> bool {
         if actor.team == team {
             return true;
         }
@@ -2601,18 +2613,30 @@ impl Room<'_> {
         if actor_idx.is_some_and(|idx| self.is_stealthed(idx)) {
             return revealed;
         }
+        let margin = if extra_margin.is_finite() {
+            extra_margin.max(0.0)
+        } else {
+            0.0
+        };
+        let target_radius = actor_idx.map_or(0.0, |idx| {
+            basic_attack_collision_radius(&self.entities[idx])
+        });
+        let require_los = margin <= 0.0;
         revealed
             || self.entities.any_unordered(|(a, a_tf, a_vitals)| {
+                let reach =
+                    a.stats.sight() + basic_attack_collision_radius(a) + target_radius + margin;
                 a.team == team
                     && a_vitals.hp > 0.
-                    && (a_tf.position.x - pos.x).abs() <= a.stats.sight()
-                    && a_tf.position.dist(pos) <= a.stats.sight()
-                    && (self.map_5v5.is_some()
-                        || self.combat_clear(a.kind, a_tf.position, actor.kind, pos))
-                    && self
-                        .native_navigation
-                        .as_ref()
-                        .is_none_or(|map| map.can_see(a_tf.position, pos))
+                    && (a_tf.position.x - pos.x).abs() <= reach
+                    && a_tf.position.dist(pos) <= reach
+                    && (!require_los
+                        || ((self.map_5v5.is_some()
+                            || self.combat_clear(a.kind, a_tf.position, actor.kind, pos))
+                            && self
+                                .native_navigation
+                                .as_ref()
+                                .is_none_or(|map| map.can_see(a_tf.position, pos))))
             })
     }
 
@@ -2631,10 +2655,66 @@ impl Room<'_> {
     }
 
     pub fn visible_index(&self, team: u8, idx: usize) -> bool {
+        self.visible_index_with_margin(team, idx, 0.0)
+    }
+
+    pub fn visible_index_with_margin(&self, team: u8, idx: usize, extra_margin: f32) -> bool {
         let e = &self.entities[idx];
         let pos = self.entities.position(idx);
         let hp = self.entities.hp(idx);
-        self.visible_raw(team, ActorIdentity::from_entity(e), pos, hp, Some(idx))
+        self.visible_raw_with_margin(
+            team,
+            ActorIdentity::from_entity(e),
+            pos,
+            hp,
+            Some(idx),
+            extra_margin,
+        )
+    }
+
+    /// Returns all living actor IDs currently visible to `team` (equivalent to
+    /// `visible_actors_for_team_with_margin(team, 0.0)`).
+    pub fn visible_actors_for_team(&self, team: u8) -> std::collections::HashSet<u32> {
+        self.visible_actors_for_team_with_margin(team, 0.0)
+    }
+
+    /// Returns all living actor IDs within `team`'s vision expanded by `extra_margin` world units.
+    /// When `extra_margin == 0.0`, strictly matches [`Self::visible_actors_for_team`]; when
+    /// `extra_margin > 0.0`, forms a bounded fog-edge pre-sync ring while excluding dead and
+    /// unrevealed stealthed actors.
+    pub fn visible_actors_for_team_with_margin(
+        &self,
+        team: u8,
+        extra_margin: f32,
+    ) -> std::collections::HashSet<u32> {
+        let mut out = std::collections::HashSet::new();
+        for idx in 0..self.entities.len() {
+            if self.entities.hp(idx) > 0.0
+                && self.visible_index_with_margin(team, idx, extra_margin)
+            {
+                out.insert(self.entities[idx].id);
+            }
+        }
+        out
+    }
+
+    /// Canonical CFF0 `GameplaySettings[+0x00]` opening countdown duration (`matchStartDelay`)
+    /// in simulation ticks: Blitz Standard / ARAL = `300` (`15.0s`), 3v3 Halcyon Fold /
+    /// 5v5 Sovereign's Rise / Blitz Revamp = `200` (`10.0s`).
+    pub fn match_prep_ticks(&self) -> Option<u64> {
+        if let Some(blitz) = self.state.blitz.as_ref() {
+            return Some(blitz.variant.prep_ticks());
+        }
+        if self.map_5v5.is_some() {
+            return Some(crate::maps::sovereigns_5v5::SOVEREIGNS_5V5_PREP_TICKS);
+        }
+        match self.layout {
+            Layout::Blitz { .. } => Some(crate::maps::blitz::BLITZ_PREP_TICKS),
+            Layout::Aral { .. } => Some(crate::maps::aral::ARAL_PREP_TICKS),
+            Layout::HalcyonFold { .. } => Some(crate::maps::fold_3v3::FOLD_3V3_PREP_TICKS),
+            Layout::SoloMid { .. } => Some(crate::maps::sovereigns_5v5::SOVEREIGNS_5V5_PREP_TICKS),
+            Layout::Validation => None,
+        }
     }
 
     pub fn visible(&self, team: u8, e: &Entity) -> bool {
@@ -4901,6 +4981,7 @@ mod tests {
             entity_team: u8,
             entity_pos: Position,
             entity_hp: f32,
+            target_radius: f32,
         ) -> bool {
             let attack_revealed = world.index(entity_id).is_some_and(|idx| {
                 team < 2
@@ -4913,9 +4994,10 @@ mod tests {
                         || world.entities.iter().enumerate().any(|(ai, ally)| {
                             let ally_pos = world.entities.position(ai);
                             let ally_hp = world.entities.hp(ai);
+                            let reach = SIGHT + basic_attack_collision_radius(ally) + target_radius;
                             ally.team == team
                                 && ally_hp > 0.
-                                && ally_pos.dist(entity_pos) <= SIGHT
+                                && ally_pos.dist(entity_pos) <= reach
                                 && world.layout.clear(ally_pos, entity_pos)
                         })))
         }
@@ -4926,10 +5008,11 @@ mod tests {
                 for (idx, entity) in world.entities.iter().enumerate() {
                     let pos = world.entities.position(idx);
                     let hp = world.entities.hp(idx);
+                    let radius = basic_attack_collision_radius(entity);
                     for team in 0..2 {
                         assert_eq!(
                             world.visible_index(team, idx),
-                            baseline(&world, team, entity.id, entity.team, pos, hp)
+                            baseline(&world, team, entity.id, entity.team, pos, hp, radius)
                         );
                     }
                 }
@@ -4946,21 +5029,22 @@ mod tests {
             ..ActorIdentity::from_entity(&world.entities[0])
         };
         let enemy_hp = world.entities.hp(0);
+        let reach = SIGHT + basic_attack_collision_radius(&world.entities[0]);
         for x in [
             0.,
-            SIGHT.next_down(),
-            SIGHT,
-            SIGHT.next_up(),
-            -SIGHT,
-            -SIGHT.next_up(),
+            reach.next_down(),
+            reach,
+            reach.next_up(),
+            -reach,
+            -reach.next_up(),
             f32::MAX,
             f32::NAN,
         ] {
-            for y in [0., 0.001, SIGHT, SIGHT.next_up()] {
+            for y in [0., 0.001, reach, reach.next_up()] {
                 let pos = Position { x, y };
                 assert_eq!(
                     world.visible_raw(team, enemy, pos, enemy_hp, None),
-                    baseline(&world, team, enemy_id, enemy_team, pos, enemy_hp)
+                    baseline(&world, team, enemy_id, enemy_team, pos, enemy_hp, 0.0)
                 );
             }
         }
@@ -9670,5 +9754,188 @@ mod tests {
                 "cast windup must complete with CastReleased after Command::Stop (seat={seat}, bot={is_bot})"
             );
         }
+    }
+
+    #[test]
+    fn edge_visibility_margin_ring_and_blitz_open_mid_lane_have_zero_spurious_occlusion() {
+        let data = GameData::builtin();
+        let mut w = World::from_data(443, 6, data).unwrap();
+        w.use_six_human_roster().unwrap();
+        w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        w.select_hero(0, "Celeste", data).unwrap();
+        w.select_hero(1, "Ardan", data).unwrap();
+        w.use_blitz().unwrap();
+        w.install_map_data(data).unwrap();
+        w.enable_builtin_hero_kits();
+        for i in 0..w.entities.len() {
+            w.entities[i].bot = false;
+        }
+        // Park all other team-0 heroes at fountain so only Celeste (idx 0) observes mid lane.
+        for i in [2usize, 4] {
+            w.entities.set_position(i, Position { x: -80.0, y: 0.0 });
+        }
+        // Confirm Blitz open mid lane (y in [0.0, 2.0, 4.0], x in [-10..+10]) has zero spurious vismesh occlusion.
+        let nav = w.native_navigation.as_ref().unwrap();
+        for y in [0.0_f32, 2.0, 4.0] {
+            assert!(
+                nav.can_see(Position { x: -10.0, y }, Position { x: 8.5, y }),
+                "open Blitz mid lane at y={y} must have unobstructed LOS"
+            );
+        }
+
+        // Edge-to-edge visibility: Celeste (sight=18.0, r=0.7) sees Ardan (r=0.7) at 19.3u (<= 19.4u),
+        // not at 19.6u, while margin=6.0 pre-sync ring covers 19.6u..25.3u and excludes 26.0u.
+        let ardan_id = w.entities[1].id;
+        w.entities.set_position(0, Position { x: -10.0, y: 2.0 });
+        w.entities.set_position(1, Position { x: 9.3, y: 2.0 });
+        assert!(w.visible_index(0, 1));
+        assert_eq!(
+            w.visible_actors_for_team(0),
+            w.visible_actors_for_team_with_margin(0, 0.0)
+        );
+        assert!(w.visible_actors_for_team(0).contains(&ardan_id));
+
+        // 19.6u: outside strict vision (19.4u), inside 6.0u pre-sync ring (25.4u).
+        w.entities.set_position(1, Position { x: 9.6, y: 2.0 });
+        assert!(!w.visible_index(0, 1));
+        assert!(!w.visible_actors_for_team(0).contains(&ardan_id));
+        assert!(
+            w.visible_actors_for_team_with_margin(0, 6.0)
+                .contains(&ardan_id)
+        );
+
+        // 26.0u: outside both strict vision and 6.0u pre-sync ring.
+        w.entities.set_position(1, Position { x: 16.0, y: 2.0 });
+        assert!(
+            !w.visible_actors_for_team_with_margin(0, 6.0)
+                .contains(&ardan_id)
+        );
+
+        // Stealthed enemy inside 6.0u ring must NEVER leak into pre-sync ring.
+        w.entities.set_position(1, Position { x: 9.6, y: 2.0 });
+        {
+            let mut ev = Vec::new();
+            let mut ctx = crate::heroes::engine::HeroKitContext::new(&mut w, &mut ev, 1);
+            ctx.set_stealth(1, crate::StealthKind::TakaSmokeBomb, 4.0, 1.0, 0.0);
+        }
+        assert!(
+            !w.visible_actors_for_team_with_margin(0, 6.0)
+                .contains(&ardan_id)
+        );
+    }
+
+    #[test]
+    fn four_modes_match_cff0_sight_radii_and_prep_ticks() {
+        let data = GameData::builtin();
+
+        // 1. Blitz Standard: prep=300 (15.0s), Hero=18.0, Minion=7.0, Turret=10.625, Crystal=15.0.
+        let mut w_blitz = World::from_data(1, 6, data).unwrap();
+        w_blitz.use_six_human_roster().unwrap();
+        w_blitz.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        w_blitz.use_blitz().unwrap();
+        w_blitz.install_map_data(data).unwrap();
+        assert_eq!(w_blitz.match_prep_ticks(), Some(300));
+        assert_eq!(w_blitz.entities[0].stats.sight(), 18.0);
+        let blitz_tower = w_blitz
+            .entities
+            .iter()
+            .find(|e| e.kind == Kind::Tower)
+            .unwrap();
+        assert_eq!(blitz_tower.stats.sight(), 10.625);
+        let blitz_crystal = w_blitz
+            .entities
+            .iter()
+            .find(|e| e.kind == Kind::Crystal)
+            .unwrap();
+        assert_eq!(blitz_crystal.stats.sight(), 15.0);
+        for _ in 0..105 {
+            w_blitz.step();
+        }
+        let blitz_minion = w_blitz
+            .entities
+            .iter()
+            .find(|e| e.kind == Kind::Minion)
+            .unwrap();
+        assert_eq!(blitz_minion.stats.sight(), 7.0);
+
+        // 2. ARAL: prep=300 (15.0s), Hero=18.0, Minion=7.0, Turret=10.625, Crystal=15.0.
+        let mut w_aral = World::from_data(2, 6, data).unwrap();
+        w_aral.use_six_human_roster().unwrap();
+        w_aral.use_aral_lane().unwrap();
+        w_aral.install_map_data(data).unwrap();
+        assert_eq!(w_aral.match_prep_ticks(), Some(300));
+        assert_eq!(w_aral.entities[0].stats.sight(), 18.0);
+        let aral_tower = w_aral
+            .entities
+            .iter()
+            .find(|e| e.kind == Kind::Tower)
+            .unwrap();
+        assert_eq!(aral_tower.stats.sight(), 10.625);
+        let aral_crystal = w_aral
+            .entities
+            .iter()
+            .find(|e| e.kind == Kind::Crystal)
+            .unwrap();
+        assert_eq!(aral_crystal.stats.sight(), 15.0);
+        for _ in 0..420 {
+            w_aral.step();
+            if w_aral.entities.iter().any(|e| e.kind == Kind::Minion) {
+                break;
+            }
+        }
+        let aral_minion = w_aral
+            .entities
+            .iter()
+            .find(|e| e.kind == Kind::Minion)
+            .unwrap();
+        assert_eq!(aral_minion.stats.sight(), 7.0);
+
+        // 3. 3v3 Halcyon Fold: prep=200 (10.0s), Hero=18.0, Minion=9.0, Turret=12.0, Crystal=15.0.
+        let mut w_3v3 = World::from_data(3, 6, data).unwrap();
+        w_3v3.use_six_human_roster().unwrap();
+        w_3v3.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        w_3v3.use_halcyon_fold().unwrap();
+        w_3v3.install_map_data(data).unwrap();
+        assert_eq!(w_3v3.match_prep_ticks(), Some(200));
+        assert_eq!(w_3v3.entities[0].stats.sight(), 18.0);
+        let hf_tower = w_3v3
+            .entities
+            .iter()
+            .find(|e| e.kind == Kind::Tower)
+            .unwrap();
+        assert_eq!(hf_tower.stats.sight(), 12.0);
+        let hf_crystal = w_3v3
+            .entities
+            .iter()
+            .find(|e| e.kind == Kind::Crystal)
+            .unwrap();
+        assert_eq!(hf_crystal.stats.sight(), 15.0);
+        let hf_units = w_3v3.state.halcyon_fold.as_ref().unwrap().units;
+        assert_eq!(hf_units.rows[0].sight(), 9.0);
+        assert_eq!(hf_units.rows[1].sight(), 9.0);
+        assert_eq!(hf_units.rows[2].sight(), 9.0);
+
+        // 4. 5v5 Sovereign's Rise: prep=200 (10.0s), Hero=18.0, Minion=9.0, Turret=13.8, Crystal=30.0.
+        let mut w_5v5 = World::from_data(4, 10, data).unwrap();
+        w_5v5.use_solo_mid_lane().unwrap();
+        w_5v5.install_map_data(data).unwrap();
+        assert_eq!(w_5v5.match_prep_ticks(), Some(200));
+        assert_eq!(w_5v5.entities[0].stats.sight(), 18.0);
+        let t_5v5 = w_5v5
+            .entities
+            .iter()
+            .find(|e| e.kind == Kind::Tower)
+            .unwrap();
+        assert_eq!(t_5v5.stats.sight(), 13.8);
+        let c_5v5 = w_5v5
+            .entities
+            .iter()
+            .find(|e| e.kind == Kind::Crystal)
+            .unwrap();
+        assert_eq!(c_5v5.stats.sight(), 30.0);
+        assert_eq!(w_5v5.stats[4].sight(), 9.0);
+        assert_eq!(w_5v5.stats[5].sight(), 9.0);
+        assert_eq!(w_5v5.stats[6].sight(), 9.0);
+        assert_eq!(w_5v5.stats[7].sight(), 9.0);
     }
 }

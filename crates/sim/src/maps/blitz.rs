@@ -690,7 +690,7 @@ fn phys(attack_speed: f32, gold_bounty: f32, xp_bounty: f32) -> Option<Physiolog
         as_scale_weight: 1.0,
         attack_delay: 0.3,
         collision_radius: 0.6,
-        sight: 10.0,
+        sight: 7.0,
         gold_bounty,
         xp_bounty,
     })
