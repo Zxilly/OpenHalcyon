@@ -230,7 +230,9 @@ impl View {
         let Some(&slot) = self.actors.get(&actor.id) else {
             return;
         };
-        if actor.hp() <= 0. || !visible(actor.id) {
+        let is_visible = visible(actor.id);
+        let tracked = is_visible || self.mirror.is_pre_synced(actor.id);
+        if actor.hp() <= 0. || !tracked {
             self.spawn_visibility.remove(&slot);
             self.lane_paths.remove(&slot);
             return;
@@ -264,23 +266,31 @@ impl View {
             },
         );
         let unowned_minion = actor.kind == Kind::Minion && actor.owner.is_none();
+        let corr_emitted_this_tick = self
+            .mirror
+            .get(actor.id)
+            .is_some_and(|m| m.enter_aoi_tick == Some(tick) || m.last_corr_tick == Some(tick));
         if let Some(origin) = blitz_origin {
-            point_move::append_blitz_path(
-                out,
-                slot,
-                destination,
-                crate::replication::messages::wire_id(actor.id),
-                origin,
-            );
-            if let Some(corr) = out.last() {
-                self.mirror.observe_sent(corr, tick);
+            if corr_emitted_this_tick {
+                out.push(point_move::destination(slot, destination));
+            } else {
+                point_move::append_blitz_path(
+                    out,
+                    slot,
+                    destination,
+                    crate::replication::messages::wire_id(actor.id),
+                    origin,
+                );
+                if let Some(corr) = out.last() {
+                    self.mirror.observe_sent(corr, tick);
+                }
             }
         } else if pursuit && !unowned_minion {
             out.push(point_move::pursue(slot, destination));
         } else {
             out.push(point_move::destination(slot, destination));
         }
-        if let Some(initial) = self.spawn_visibility.remove(&slot) {
+        if is_visible && let Some(initial) = self.spawn_visibility.remove(&slot) {
             out.extend(initial.rows());
         }
     }

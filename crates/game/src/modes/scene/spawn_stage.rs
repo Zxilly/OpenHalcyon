@@ -8,11 +8,8 @@ use halcyon_sim::{Kind, TICK_HZ, World};
 
 const SHOPPING_DELAY_BASE_INSTANCE: u32 = 2250;
 const SPEED_BOOST_BASE_INSTANCE: u32 = 2260;
-pub(crate) const FIVE_LANE_PREP_TICKS: u64 = 10 * TICK_HZ;
+pub(crate) const FIVE_LANE_PREP_TICKS: u64 = halcyon_sim::SOVEREIGNS_5V5_PREP_TICKS;
 const BOOST_TICKS: u64 = 20 * TICK_HZ;
-/// One-time `0x043F(def=255, remaining)` + `0x0451` HUD countdown calibration tick (`3.0s`)
-/// right after client scene fade-in finishes, keeping HUD 0s aligned with server unlock (`#339`).
-const PREP_CALIBRATION_TICK: u64 = 3 * TICK_HZ;
 
 fn refreshes_match_start_boost(world: &World) -> bool {
     world
@@ -21,10 +18,7 @@ fn refreshes_match_start_boost(world: &World) -> bool {
 }
 
 fn prep_ticks(world: &World) -> Option<u64> {
-    world
-        .blitz_state()
-        .map(|state| state.variant.prep_ticks())
-        .or_else(|| world.is_5v5_enabled().then_some(FIVE_LANE_PREP_TICKS))
+    world.match_prep_ticks()
 }
 
 fn timed(
@@ -230,19 +224,6 @@ pub(crate) fn collect_into_frames(
         return;
     }
     let unlock = prep_end == Some(room.world.tick);
-    let calibrate_prep = prep_end
-        .is_some_and(|end| room.world.tick == PREP_CALIBRATION_TICK && room.world.tick < end);
-    if calibrate_prep {
-        let clock = crate::replication::messages::world_clock(room.world.tick);
-        for (seat_idx, seat) in room.seats.iter().enumerate() {
-            if (seat.world_actor_written || seat.peers[1].is_some())
-                && seat.gameplay_peer().is_some()
-                && let Some(seat_frame) = frames_by_seat.get_mut(seat_idx)
-            {
-                seat_frame.phase1_declare_aoi.push(clock.clone());
-            }
-        }
-    }
     for index in 0..room.world.entities.len() {
         let hero = room.world.entities.view(index);
         if hero.kind != Kind::Hero || hero.hp() <= 0. || hero.team > 1 {
@@ -252,9 +233,6 @@ pub(crate) fn collect_into_frames(
         let actor = u32::from(wire_id(id));
         let mut unlock_cancel = Vec::new();
         let mut frames = Vec::new();
-        if calibrate_prep {
-            opening(&room.world, id, &mut unlock_cancel);
-        }
         if unlock {
             unlock_cancel.push(
                 BuffMutation {
@@ -510,5 +488,106 @@ mod tests {
             .expect("mid-prep ShoppingDelay");
         assert!(recordable_shopping_delay(delay));
         assert_eq!(f32::from_bits(delay.extras.unwrap().words[0]), 10.0);
+    }
+
+    #[tokio::test]
+    async fn start_match_preceded_by_zero_world_clock_and_no_t3s_duplicate_shopping_delay() {
+        use crate::host::manager::Rooms;
+        use halcyon_types::{MatchHost, Reservation};
+        use uuid::Uuid;
+
+        // 1. Fresh solo room: `ClockSync` confirmation must emit `0x0451 SyncWorldClock(0.0)`
+        // immediately before `0x03EF StartMatch` in the same batch so `libGameKindred.so`
+        // snapshots `banner.start_clock == 0.0` with 0.00s drift.
+        let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 2, None);
+        let id = Uuid::new_v4();
+        let owner = Uuid::new_v4();
+        rooms
+            .reserve(Reservation {
+                talent_levels: Vec::new(),
+                match_id: id,
+                players: vec![owner],
+                teams: vec![0],
+                mode: "blitz_bots_solo".into(),
+                difficulty: None,
+            })
+            .unwrap();
+        let raw_shared = rooms.room(id).unwrap();
+        let reply = {
+            let mut raw = raw_shared.lock().unwrap();
+            let (tx, _rx) = tokio::sync::mpsc::channel(16);
+            raw.attach(owner, tx, tokio::sync::watch::channel(false).0)
+                .unwrap();
+            raw.receive(0, 0, Message::known(crate::Opcode::DraftLockHero, [0; 6]))
+                .unwrap();
+            raw.phase_start = std::time::Instant::now() - std::time::Duration::from_secs(8);
+            raw.tick();
+            raw.receive(
+                0,
+                0,
+                Message::known(crate::Opcode::RequestSceneSnapshot, [0; 6]),
+            )
+            .unwrap();
+            raw.receive(
+                0,
+                0,
+                Message::known(crate::Opcode::ConfirmSceneOwner, [0, 0, 5, 220, 1, 0]),
+            )
+            .unwrap();
+            raw.seats[0].scene_written = true;
+            raw.receive(0, 0, Message::known(crate::Opcode::ClockSync, [0; 6]))
+                .unwrap()
+        };
+        let start_idx = reply
+            .iter()
+            .position(|m| m.is(crate::Opcode::StartMatch))
+            .expect("ClockSync reply contains StartMatch");
+        assert!(
+            start_idx > 0,
+            "StartMatch must be preceded by SyncWorldClock"
+        );
+        let clock_msg = &reply[start_idx - 1];
+        assert!(
+            clock_msg.is(crate::Opcode::SyncWorldClock),
+            "message immediately before StartMatch must be SyncWorldClock, got {:?}",
+            clock_msg.known_opcode()
+        );
+        let clock_sec = f32::from_be_bytes(clock_msg.body[..4].try_into().unwrap());
+        assert_eq!(clock_sec, 0.0);
+
+        // 2. Stepping through t=3.0s (tick 60) must NOT emit a duplicate def=255 ShoppingDelay.
+        let (_rooms, _id, shared, mut rx, _opening_batch) =
+            confirm_solo_room("blitz_bots_solo", None, None);
+        let mut room = shared.lock().unwrap();
+        let mut saw_duplicate_delay = false;
+        let mut saw_unlock_cancel = false;
+        while room.world.tick < 15 * TICK_HZ {
+            room.tick();
+            while let Ok(batch) = rx.try_recv() {
+                for msg in batch.into_records() {
+                    if let Ok(Fields::BuffApplication(b)) = msg.fields()
+                        && b.prefix.definition
+                            == BuffDefinition::SpawnStageMatchStartShoppingDelay.as_raw()
+                    {
+                        saw_duplicate_delay = true;
+                    }
+                    if let Some(mutation) = msg.buff_mutation()
+                        && mutation.target == 1500
+                        && mutation.instance == SHOPPING_DELAY_BASE_INSTANCE
+                        && mutation.change == BuffChange::Cancel
+                    {
+                        saw_unlock_cancel = true;
+                    }
+                }
+            }
+        }
+        assert!(
+            !saw_duplicate_delay,
+            "prep ticks must not re-emit duplicate def=255 ShoppingDelay at t=3s"
+        );
+        assert!(
+            saw_unlock_cancel,
+            "ShoppingDelay instance 2250 must cancel cleanly at t=15.0s unlock"
+        );
     }
 }

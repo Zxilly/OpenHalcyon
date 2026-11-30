@@ -155,6 +155,10 @@ fn dedup_same_tick_position_corrections(batch: &mut Batch, phase1_len: usize) {
 }
 
 const VISIBILITY_HOLD_TICKS: u64 = 36;
+/// Hidden fog pre-sync halo (`6.0u`) outside normal sight radius where approaching enemy
+/// heroes and lane minions receive hidden (`vis=0`) positioning and movement so they walk
+/// smoothly across the fog boundary without visible `0x0409` pop-in or `0x042E` slingshot.
+const FOG_PRE_SYNC_MARGIN: f32 = 6.0;
 
 /// Closed replication mode vocabulary derived once per tick from queue and control state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -809,6 +813,13 @@ impl Room {
         // Compute new team visibility into `self.next_visible[team]` without aliasing `self`.
         let mut current = std::mem::take(&mut self.next_visible[team]);
         current.clear();
+        let raw_presync = if !legacy_aral {
+            self.world
+                .visible_actors_for_team_with_margin(team as u8, FOG_PRE_SYNC_MARGIN)
+        } else {
+            HashSet::new()
+        };
+        let mut pre_sync: HashSet<u32> = HashSet::new();
         for idx in 0..self.world.entities.len() {
             let (id, hp, mut is_visible) = {
                 let e = self.world.entities.view(idx);
@@ -856,12 +867,29 @@ impl Room {
             } else {
                 self.visibility_hold_until[team].remove(&id);
             }
+            let in_pre_sync = !legacy_aral && !is_visible && raw_presync.contains(&id) && {
+                let e = self.world.entities.view(idx);
+                e.team != team as u8
+                    && matches!(e.kind, Kind::Hero | Kind::Minion)
+                    && !self.world.in_brush(e.position())
+                    && !self.world.is_stealthed(idx)
+            };
             // In Standard Blitz, both teams learn non-hero births at spawn anchor (including through fog).
             let shared_birth = standard_blitz
                 && frame.is_born(id)
                 && !declaration_seats.is_empty()
                 && matches!(self.world.entities[idx].kind, Kind::Minion | Kind::Neutral);
-            if !is_visible && !shared_birth {
+            // In non-Standard-Blitz modes, declare approaching enemy lane minions hidden (`vis=0`)
+            // when they enter the `6.0u` fog pre-sync halo so they walk smoothly across the fog edge.
+            let presync_minion_decl =
+                in_pre_sync && !standard_blitz && !declaration_seats.is_empty() && {
+                    let e = self.world.entities.view(idx);
+                    e.kind == Kind::Minion && e.owner.is_none()
+                };
+            if !is_visible && !shared_birth && !presync_minion_decl {
+                if in_pre_sync {
+                    pre_sync.insert(id);
+                }
                 continue;
             }
             if !declaration_seats.is_empty() {
@@ -872,6 +900,8 @@ impl Room {
                 if missing == 0 {
                     if is_visible {
                         current.insert(id);
+                    } else if in_pre_sync {
+                        pre_sync.insert(id);
                     }
                     continue;
                 }
@@ -885,6 +915,8 @@ impl Room {
                 };
                 if is_visible {
                     current.insert(id);
+                } else if in_pre_sync {
+                    pre_sync.insert(id);
                 }
                 let e = self.world.entities.view(idx);
                 if missing == declaration_seats.len() {
@@ -925,6 +957,10 @@ impl Room {
                                 {
                                     decls.push(row.wire_message(id, index as u8));
                                 }
+                            } else if enemy_toggle && !is_visible && in_pre_sync {
+                                let (row, _) =
+                                    actor_visibility_rows(&self.world, idx, e, viewer, false);
+                                decls.push(row.message(id, viewer));
                             } else if (enemy_toggle && self.visible[team].contains(&id))
                                 || (e.kind == Kind::Hero && e.team == viewer)
                             {
@@ -943,6 +979,12 @@ impl Room {
                     }
                 }
             } else {
+                if !is_visible {
+                    if in_pre_sync {
+                        pre_sync.insert(id);
+                    }
+                    continue;
+                }
                 if !self.visible[team].contains(&id) {
                     let Some(message) = self.allocate_declaration_for_profile(
                         frame.profile,
@@ -1034,6 +1076,7 @@ impl Room {
                 }
                 let was_visible = self.visible[team].contains(&actor_id);
                 let now_visible = current.contains(&actor_id);
+                let in_pre_sync = pre_sync.contains(&actor_id);
                 let unit_rows = {
                     let e = self.world.entities.view(idx);
                     blitz_unit_rows(&self.world, idx, e, viewer_team, now_visible)
@@ -1051,14 +1094,16 @@ impl Room {
                     entered_aoi_actors.insert(actor_id);
                     for &seat in &team_seats {
                         if self.scene_views[seat].knows(actor_id) {
-                            self.scene_views[seat].movement.remove(actor_id);
-                            self.scene_views[seat].mirror.reconcile_enter_aoi(
+                            let smooth = self.scene_views[seat].mirror.reconcile_enter_aoi(
                                 &self.world,
                                 idx,
                                 &changed_vis,
                                 false,
                                 &mut seat_frames[seat].phase1_declare_aoi,
                             );
+                            if !smooth {
+                                self.scene_views[seat].movement.remove(actor_id);
+                            }
                         }
                     }
                 } else {
@@ -1073,8 +1118,43 @@ impl Room {
                     }
                     if was_visible && !now_visible {
                         for &seat in &team_seats {
-                            self.scene_views[seat].mirror.mark_hidden(actor_id);
-                            self.scene_views[seat].movement.remove(actor_id);
+                            if in_pre_sync {
+                                self.scene_views[seat].mirror.mark_hidden_presync(actor_id);
+                            } else {
+                                self.scene_views[seat].mirror.mark_hidden(actor_id);
+                                self.scene_views[seat].movement.remove(actor_id);
+                            }
+                        }
+                    } else if !was_visible && !now_visible && in_pre_sync {
+                        if newly_declared.contains(&actor_id) {
+                            for &seat in &team_seats {
+                                if self.scene_views[seat].knows(actor_id) {
+                                    self.scene_views[seat]
+                                        .mirror
+                                        .mark_pre_synced_newly_declared(actor_id, actor_pos, tick);
+                                }
+                            }
+                        } else {
+                            for &seat in &team_seats {
+                                if self.scene_views[seat].knows(actor_id)
+                                    && !self.scene_views[seat].mirror.is_pre_synced(actor_id)
+                                {
+                                    self.scene_views[seat].mirror.reconcile_enter_presync(
+                                        &self.world,
+                                        idx,
+                                        &mut seat_frames[seat].phase1_declare_aoi,
+                                    );
+                                }
+                            }
+                        }
+                    } else if !was_visible && !now_visible && !in_pre_sync {
+                        for &seat in &team_seats {
+                            if newly_declared.contains(&actor_id) {
+                                self.scene_views[seat].mirror.mark_hidden(actor_id);
+                            } else if self.scene_views[seat].mirror.is_pre_synced(actor_id) {
+                                self.scene_views[seat].mirror.mark_hidden(actor_id);
+                                self.scene_views[seat].movement.remove(actor_id);
+                            }
                         }
                     }
                 }
@@ -1093,7 +1173,45 @@ impl Room {
             }
             let was_visible = self.visible[team].contains(&actor_id);
             let now_visible = current.contains(&actor_id);
+            let in_pre_sync = enemy_toggle && pre_sync.contains(&actor_id);
             if !now_visible && !was_visible {
+                if in_pre_sync {
+                    if newly_declared.contains(&actor_id) {
+                        let (row, _) = {
+                            let e = self.world.entities.view(idx);
+                            actor_visibility_rows(&self.world, idx, e, viewer_team, false)
+                        };
+                        self.visibility_rows[team].insert((actor_id, viewer_team), row);
+                        let vis_msg = row.message(actor_id, viewer_team);
+                        for &seat in &team_seats {
+                            if self.scene_views[seat].knows(actor_id) {
+                                seat_frames[seat].phase1_declare_aoi.push(vis_msg.clone());
+                                self.scene_views[seat]
+                                    .mirror
+                                    .mark_pre_synced_newly_declared(actor_id, actor_pos, tick);
+                            }
+                        }
+                    } else {
+                        for &seat in &team_seats {
+                            if self.scene_views[seat].knows(actor_id)
+                                && !self.scene_views[seat].mirror.is_pre_synced(actor_id)
+                            {
+                                self.scene_views[seat].mirror.reconcile_enter_presync(
+                                    &self.world,
+                                    idx,
+                                    &mut seat_frames[seat].phase1_declare_aoi,
+                                );
+                            }
+                        }
+                    }
+                } else if enemy_toggle {
+                    for &seat in &team_seats {
+                        if self.scene_views[seat].mirror.is_pre_synced(actor_id) {
+                            self.scene_views[seat].mirror.mark_hidden(actor_id);
+                            self.scene_views[seat].movement.remove(actor_id);
+                        }
+                    }
+                }
                 continue;
             }
             let key = (actor_id, viewer_team);
@@ -1180,14 +1298,16 @@ impl Room {
                 let include_bloodrage = !bloodrage_redeclared.contains(&actor_id);
                 for &seat in &team_seats {
                     if self.scene_views[seat].knows(actor_id) {
-                        self.scene_views[seat].movement.remove(actor_id);
-                        self.scene_views[seat].mirror.reconcile_enter_aoi(
+                        let smooth = self.scene_views[seat].mirror.reconcile_enter_aoi(
                             &self.world,
                             idx,
                             &vis_msgs,
                             include_bloodrage,
                             &mut seat_frames[seat].phase1_declare_aoi,
                         );
+                        if !smooth {
+                            self.scene_views[seat].movement.remove(actor_id);
+                        }
                     } else if !vis_msgs.is_empty() {
                         seat_frames[seat]
                             .phase1_declare_aoi
@@ -1224,8 +1344,12 @@ impl Room {
                 }
                 if enemy_toggle && was_visible && !now_visible {
                     for &seat in &team_seats {
-                        self.scene_views[seat].mirror.mark_hidden(actor_id);
-                        self.scene_views[seat].movement.remove(actor_id);
+                        if in_pre_sync {
+                            self.scene_views[seat].mirror.mark_hidden_presync(actor_id);
+                        } else {
+                            self.scene_views[seat].mirror.mark_hidden(actor_id);
+                            self.scene_views[seat].movement.remove(actor_id);
+                        }
                     }
                 }
             }
@@ -1480,6 +1604,14 @@ impl Room {
 
         // Unified movement projector (both humans & bots; solo_bot_paths removed).
         let dedicated_lane_paths = frame.profile.uses_legacy_aral() || self.solo_scene();
+        let tracked_movement = if pre_sync.is_empty() {
+            None
+        } else {
+            let mut combined = current.clone();
+            combined.extend(pre_sync.iter().copied());
+            Some(combined)
+        };
+        let tracked_ref = tracked_movement.as_ref().unwrap_or(&current);
         for &seat in &team_seats {
             let seat_state = &self.seats[seat];
             let viewer = &self.world.entities[seat];
@@ -1491,10 +1623,11 @@ impl Room {
             #[cfg(feature = "qa-ai-owner")]
             let predicting_actor =
                 predicting_actor.filter(|_| !crate::room::qa_ai_owner::owns_match(self.id));
-            slots::point_move::append_movement(
+            slots::point_move::append_movement_with_presync(
                 &self.world,
                 predicting_actor,
                 &mut self.scene_views[seat],
+                tracked_ref,
                 &current,
                 native_lane_routes,
                 &mut seat_frames[seat].phase2_movement,
@@ -2599,6 +2732,280 @@ mod tests {
         assert_eq!(
             respawn_count, 1,
             "paired fog death -> respawn must emit exactly one 0x0432"
+        );
+    }
+
+    #[tokio::test]
+    async fn fog_presync_ring_smoothly_walks_enemy_minion_and_hero_into_vision_and_snaps_on_blink()
+    {
+        let (_rooms, _id, shared, mut rx, _opening) =
+            crate::protocol_invariants_tests::confirm_solo_room("blitz_bots_solo", None, None);
+        let mut room = shared.lock().unwrap();
+        for seat in 1..6 {
+            room.world.entities[seat].bot = false;
+        }
+        // Park allies 1 & 2 and viewer 0 at blue base, enemies 3/4/5 at red base while the first
+        // enemy lane wave marches naturally down mid lane toward x <= 14.0.
+        let blue_base = room.world.entities.position(0);
+        let first_enemy_seat = (1..6)
+            .find(|&s| room.world.entities[s].team != room.world.entities[0].team)
+            .expect("enemy hero seat");
+        let red_base = room.world.entities.position(first_enemy_seat);
+        let mut minion_id = None;
+        for _ in 0..(25 * halcyon_sim::TICK_HZ) {
+            for seat in 0..6 {
+                let home = if room.world.entities[seat].team == 0 {
+                    blue_base
+                } else {
+                    red_base
+                };
+                room.world.entities.set_position(seat, home);
+            }
+            for idx in 0..room.world.entities.len() {
+                let e = room.world.entities.view(idx);
+                if e.kind == Kind::Minion && e.team == 0 {
+                    room.world.entities.set_position(idx, blue_base);
+                }
+            }
+            room.tick();
+            while rx.try_recv().is_ok() {}
+            if let Some(m) = (0..room.world.entities.len()).find_map(|idx| {
+                let e = room.world.entities.view(idx);
+                (e.kind == Kind::Minion
+                    && e.team == 1
+                    && e.owner.is_none()
+                    && e.hp() > 0.0
+                    && e.position().x <= 13.5)
+                    .then_some(e.id)
+            }) {
+                minion_id = Some(m);
+                break;
+            }
+        }
+        let minion_id = minion_id.expect("natural enemy Blitz lane minion reached mid lane");
+        let minion_idx = room.world.entities.gameplay_index(minion_id).unwrap();
+        let minion_pos = room.world.entities.position(minion_idx);
+        let minion_wire = u32::from(wire_id(minion_id));
+        let minion_slot = room.scene_views[0]
+            .slot(minion_id)
+            .expect("enemy lane minion already declared at birth");
+        assert!(
+            !room.visible[0].contains(&minion_id),
+            "enemy lane minion starts hidden in fog"
+        );
+        // Place viewer seat 0 23.0u west of the natural marching minion (inside the 6.0u pre-sync
+        // halo <= 19.2 + 6.0 = 25.2u, outside normal vision ~19.2u).
+        let viewer_pos = Position {
+            x: minion_pos.x - 23.0,
+            y: minion_pos.y,
+        };
+        room.world.entities.set_position(0, viewer_pos);
+
+        let mut minion_saw_hidden_corr = false;
+        let mut minion_saw_hidden_move = false;
+        let mut minion_any_0409 = false;
+        let mut minion_enter_aoi_tick = None;
+        let mut minion_enter_aoi_had_corr = false;
+        for _ in 0..60 {
+            room.tick();
+            let batch: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+                .flat_map(Delivery::into_records)
+                .collect();
+            let became_visible = batch.iter().any(|m| {
+                m.is(crate::Opcode::ModifyVisibility)
+                    && halcyon_protocol::ModifyVisibilityBody::read_body(&m.body).is_ok_and(|b| {
+                        b.actor == minion_wire
+                            && b.index == 1
+                            && (b.masks[0] & halcyon_protocol::VISIBILITY_BIT_NORMAL) != 0
+                    })
+            });
+            let had_corr = batch.iter().any(|m| {
+                m.is(crate::Opcode::MoveToCorrection)
+                    && halcyon_protocol::PositionBody::read_body(&m.body)
+                        .is_ok_and(|b| b.actor == minion_wire)
+            });
+            let had_move = batch.iter().any(|m| {
+                m.is(crate::Opcode::MoveTo)
+                    && halcyon_protocol::MoveToBody::read_body(&m.body)
+                        .is_ok_and(|b| b.selector == minion_slot)
+            });
+            let had_0409 = batch.iter().any(|m| {
+                m.is(crate::Opcode::TeleportTo)
+                    && halcyon_protocol::TeleportToBody::read_with_padding(&m.body)
+                        .is_ok_and(|(b, _)| b.actor == minion_wire)
+            });
+            minion_any_0409 |= had_0409;
+            if became_visible {
+                minion_enter_aoi_tick = Some(room.world.tick);
+                minion_enter_aoi_had_corr = had_corr;
+                break;
+            }
+            if had_corr {
+                minion_saw_hidden_corr = true;
+            }
+            if had_move {
+                minion_saw_hidden_move = true;
+            }
+        }
+        assert!(
+            minion_saw_hidden_corr && minion_saw_hidden_move,
+            "enemy lane minion must pre-sync hidden 0x042E ({minion_saw_hidden_corr}) and 0x03F8 ({minion_saw_hidden_move}) inside 6.0u fog halo"
+        );
+        assert!(
+            !minion_any_0409,
+            "unowned enemy lane minion must NEVER emit 0x0409 TeleportTo (Gate #38)"
+        );
+        assert!(
+            minion_enter_aoi_tick.is_some(),
+            "enemy lane minion must walk across the fog edge into vision"
+        );
+        assert!(
+            !minion_enter_aoi_had_corr,
+            "smooth pre-synced enemy lane minion Enter-AoI must NOT emit visible 0x042E slingshot"
+        );
+
+        // --- Part B: Enemy hero walking smoothly from 6.0u hidden halo into vision ---
+        let enemy_seats: Vec<usize> = (1..6)
+            .filter(|&s| room.world.entities[s].team != room.world.entities[0].team)
+            .collect();
+        let walk_enemy_seat = enemy_seats[0];
+        let blink_enemy_seat = enemy_seats[1];
+        let enemy_hero_id = room.world.entities[walk_enemy_seat].id;
+        let enemy_hero_wire = u32::from(wire_id(enemy_hero_id));
+        let enemy_hero_slot = room.scene_views[0]
+            .slot(enemy_hero_id)
+            .expect("enemy hero declared");
+        room.world.entities.set_position(
+            walk_enemy_seat,
+            Position {
+                x: viewer_pos.x + 23.5,
+                y: viewer_pos.y,
+            },
+        );
+        room.world
+            .command(enemy_hero_id, Command::MoveTo(viewer_pos))
+            .unwrap();
+
+        let mut hero_saw_hidden_0409 = false;
+        let mut hero_saw_hidden_move = false;
+        let mut hero_same_tick_stop_with_0409 = false;
+        let mut hero_enter_aoi_tick = None;
+        let mut hero_enter_aoi_had_snap_or_corr = false;
+        for _ in 0..40 {
+            room.tick();
+            let batch: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+                .flat_map(Delivery::into_records)
+                .collect();
+            let became_visible = batch.iter().any(|m| {
+                m.is(crate::Opcode::ModifyVisibility)
+                    && halcyon_protocol::ModifyVisibilityBody::read_body(&m.body).is_ok_and(|b| {
+                        b.actor == enemy_hero_wire
+                            && b.index == 1
+                            && (b.masks[0] & halcyon_protocol::VISIBILITY_BIT_NORMAL) != 0
+                    })
+            });
+            let had_0409 = batch.iter().any(|m| {
+                m.is(crate::Opcode::TeleportTo)
+                    && halcyon_protocol::TeleportToBody::read_with_padding(&m.body)
+                        .is_ok_and(|(b, _)| b.actor == enemy_hero_wire)
+            });
+            let had_corr = batch.iter().any(|m| {
+                m.is(crate::Opcode::MoveToCorrection)
+                    && halcyon_protocol::PositionBody::read_body(&m.body)
+                        .is_ok_and(|b| b.actor == enemy_hero_wire)
+            });
+            let had_stop = batch.iter().any(|m| {
+                m.is(crate::Opcode::StopActor)
+                    && halcyon_protocol::StopActorBody::read_with_padding(&m.body)
+                        .is_ok_and(|(b, _)| b.actor == enemy_hero_wire)
+            });
+            let had_move = batch.iter().any(|m| {
+                m.is(crate::Opcode::MoveTo)
+                    && halcyon_protocol::MoveToBody::read_body(&m.body)
+                        .is_ok_and(|b| b.selector == enemy_hero_slot)
+            });
+            if had_0409 && had_stop {
+                hero_same_tick_stop_with_0409 = true;
+            }
+            if became_visible {
+                hero_enter_aoi_tick = Some(room.world.tick);
+                hero_enter_aoi_had_snap_or_corr = had_0409 || had_corr;
+                break;
+            }
+            if had_0409 {
+                hero_saw_hidden_0409 = true;
+            }
+            if had_move {
+                hero_saw_hidden_move = true;
+            }
+        }
+        assert!(
+            hero_saw_hidden_0409 && hero_saw_hidden_move,
+            "enemy hero must pre-sync hidden 0x0409 ({hero_saw_hidden_0409}) and 0x03F8 ({hero_saw_hidden_move}) inside 6.0u halo"
+        );
+        assert!(
+            !hero_same_tick_stop_with_0409,
+            "hidden pre-sync 0x0409 must never pair with same-tick 0x03FB StopActor (Gate #42)"
+        );
+        assert!(
+            hero_enter_aoi_tick.is_some(),
+            "enemy hero must walk smoothly across the fog edge into vision"
+        );
+        assert!(
+            !hero_enter_aoi_had_snap_or_corr,
+            "smooth pre-synced enemy hero Enter-AoI must emit ONLY 0x042B(vis=1) with zero visible 0x0409/0x042E pop-in"
+        );
+
+        // --- Part C: Fallback when enemy hero blinks straight from deep fog into vision ---
+        let blink_hero_id = room.world.entities[blink_enemy_seat].id;
+        let blink_hero_wire = u32::from(wire_id(blink_hero_id));
+        room.world.entities.set_position(blink_enemy_seat, red_base);
+        room.world.command(blink_hero_id, Command::Stop).unwrap();
+        room.tick();
+        while rx.try_recv().is_ok() {}
+        assert!(!room.visible[0].contains(&blink_hero_id));
+        assert!(!room.scene_views[0].mirror.is_pre_synced(blink_hero_id));
+        room.world.entities.set_position(
+            blink_enemy_seat,
+            Position {
+                x: viewer_pos.x + 6.0,
+                y: viewer_pos.y,
+            },
+        );
+        room.tick();
+        let blink_batch: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+            .flat_map(Delivery::into_records)
+            .collect();
+        let idx_0409 = blink_batch
+            .iter()
+            .position(|m| {
+                m.is(crate::Opcode::TeleportTo)
+                    && halcyon_protocol::TeleportToBody::read_with_padding(&m.body)
+                        .is_ok_and(|(b, _)| b.actor == blink_hero_wire)
+            })
+            .expect("blink fallback Enter-AoI must emit 0x0409");
+        let idx_042e = blink_batch
+            .iter()
+            .position(|m| {
+                m.is(crate::Opcode::MoveToCorrection)
+                    && halcyon_protocol::PositionBody::read_body(&m.body)
+                        .is_ok_and(|b| b.actor == blink_hero_wire)
+            })
+            .expect("blink fallback Enter-AoI must emit 0x042E");
+        let idx_042b = blink_batch
+            .iter()
+            .position(|m| {
+                m.is(crate::Opcode::ModifyVisibility)
+                    && halcyon_protocol::ModifyVisibilityBody::read_body(&m.body).is_ok_and(|b| {
+                        b.actor == blink_hero_wire
+                            && b.index == 1
+                            && (b.masks[0] & halcyon_protocol::VISIBILITY_BIT_NORMAL) != 0
+                    })
+            })
+            .expect("blink fallback Enter-AoI must emit 0x042B(vis=1)");
+        assert!(
+            idx_0409 < idx_042e && idx_042e < idx_042b,
+            "blink fallback must strictly order 0x0409 ({idx_0409}) < 0x042E ({idx_042e}) < 0x042B ({idx_042b})"
         );
     }
 }

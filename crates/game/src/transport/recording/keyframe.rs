@@ -428,7 +428,15 @@ impl Effects {
             }
             if let Ok(Fields::BuffApplication(app)) = message.fields() {
                 let duration = app.prefix.duration();
-                let end = if app.prefix.duration_bits == BuffApplication::INFINITE_DURATION_BITS {
+                let is_shopping_delay = app.prefix.definition
+                    == halcyon_protocol::BuffDefinition::SpawnStageMatchStartShoppingDelay.as_raw();
+                let end = if is_shopping_delay
+                    && let Some(extras) = app.extras
+                    && f32::from_bits(extras.words[0]).is_finite()
+                    && f32::from_bits(extras.words[0]) > 0.
+                {
+                    Some(now + f64::from(f32::from_bits(extras.words[0])))
+                } else if app.prefix.duration_bits == BuffApplication::INFINITE_DURATION_BITS {
                     None
                 } else if duration.is_finite() && duration > 0. {
                     Some(now + f64::from(duration))
@@ -528,16 +536,25 @@ impl Effects {
                 continue;
             }
             let mut prefix = buff.prefix;
+            let mut extras = buff.extras;
             if let Some(end) = buff.end {
                 let remaining = (end - now) as f32;
                 if remaining <= 0. {
                     continue;
                 }
-                prefix.set_duration(remaining);
+                if prefix.definition
+                    == halcyon_protocol::BuffDefinition::SpawnStageMatchStartShoppingDelay.as_raw()
+                {
+                    if let Some(extra) = extras.as_mut() {
+                        extra.words[0] = remaining.to_bits();
+                    }
+                } else {
+                    prefix.set_duration(remaining);
+                }
             }
             if let Ok(application) = (BuffApplication {
                 prefix,
-                extras: buff.extras,
+                extras,
                 suffix: &[],
             })
             .to_message()
@@ -814,5 +831,42 @@ mod tests {
         assert_eq!(camp.lane_index, EntitySpawnBody::NO_LANE_INDEX);
         assert_eq!(camp.skin, EntitySpawnBody::JUNGLE_MINION_SKIN);
         assert_eq!(camp.slot, 53);
+    }
+
+    #[test]
+    fn shopping_delay_keyframe_decrements_remaining_seconds_and_drops_after_expiry() {
+        let mut effects = Effects::default();
+        let initial = BuffApplication::shopping_delay(1500, 2250, 15.0)
+            .to_message()
+            .expect("shopping delay message");
+        effects.observe(0, &[initial]);
+
+        let visible: BTreeSet<u32> = [1500].into_iter().collect();
+        let mut at_10s = Vec::new();
+        effects.append(10 * halcyon_sim::TICK_HZ, &visible, &mut at_10s);
+        assert_eq!(at_10s.len(), 1);
+        let Fields::BuffApplication(buff) = at_10s[0].fields().unwrap() else {
+            panic!("expected extended BuffApplication");
+        };
+        assert_eq!(
+            buff.prefix.definition,
+            halcyon_protocol::BuffDefinition::SpawnStageMatchStartShoppingDelay.as_raw()
+        );
+        assert_eq!(
+            buff.prefix.duration_bits,
+            BuffApplication::INFINITE_DURATION_BITS
+        );
+        let remaining = f32::from_bits(buff.extras.expect("shopping delay extras").words[0]);
+        assert!(
+            (remaining - 5.0).abs() < 1e-3,
+            "t=10.0s keyframe must store 5.0s remaining, got {remaining}"
+        );
+
+        let mut at_15s = Vec::new();
+        effects.append(15 * halcyon_sim::TICK_HZ, &visible, &mut at_15s);
+        assert!(
+            at_15s.is_empty(),
+            "expired ShoppingDelay must be omitted at t=15.0s"
+        );
     }
 }

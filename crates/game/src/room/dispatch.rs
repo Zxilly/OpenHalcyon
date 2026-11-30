@@ -315,6 +315,7 @@ impl Room {
         if accepted_world_input {
             self.seats[i].preamble.confirm_world_input();
             self.phase(RoomPhase::Running);
+            out.push(messages::world_clock(self.world.tick));
             out.push(halcyon_protocol::StartMatchBody.encode());
             out.extend(first_point_ack);
         }
@@ -816,12 +817,15 @@ impl Room {
             }
             if solo_scene && preamble.scene_confirmed {
                 self.phase(RoomPhase::Running);
+                out.push(messages::world_clock(self.world.tick));
                 out.push(halcyon_protocol::StartMatchBody.encode());
             } else if blitz_control && self.phase == RoomPhase::Loading {
                 if self.start_blitz_pure_world(Some(i)) {
+                    out.push(messages::world_clock(self.world.tick));
                     out.push(halcyon_protocol::StartMatchBody.encode());
                 }
             } else if !solo_scene && self.phase == RoomPhase::Running {
+                out.push(messages::world_clock(self.world.tick));
                 out.push(halcyon_protocol::StartMatchBody.encode());
             }
         } else if preamble.scene_requested {

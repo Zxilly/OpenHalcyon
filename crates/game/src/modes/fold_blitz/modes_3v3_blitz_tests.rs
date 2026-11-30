@@ -121,7 +121,11 @@ async fn pure_blitz_accepts_native_control_loading_and_existing_data_peers() {
                         .iter()
                         .map(|m| m.known_opcode())
                         .collect::<Vec<_>>(),
-                    [Some(Opcode::SceneReadyConfirm), Some(Opcode::StartMatch)]
+                    [
+                        Some(Opcode::SceneReadyConfirm),
+                        Some(Opcode::SyncWorldClock),
+                        Some(Opcode::StartMatch)
+                    ]
                 );
             }
         }

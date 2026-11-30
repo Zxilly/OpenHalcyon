@@ -358,6 +358,9 @@ pub(crate) struct MirroredActor {
     pub(crate) slot: u8,
     pub(crate) is_hero: bool,
     pub(crate) visible: bool,
+    /// True while this actor is hidden (`vis=0`) inside the `6.0u` fog pre-sync halo so the
+    /// client smoothly streams its walk right up to the fog edge before flipping `0x042B(vis=1)`.
+    pub(crate) pre_synced: bool,
     pub(crate) dead: bool,
     /// True iff this seat has observed `0x0430 ActorDeath` without a matching `0x0432 ActorRespawn`
     /// yet. `0x0431 ActorDead` never sets this flag because `libGameKindred.so` only releases the
@@ -382,6 +385,10 @@ pub(crate) struct MirroredActor {
     pub(crate) enter_aoi_tick: Option<u64>,
     pub(crate) last_stop_tick: Option<u64>,
     pub(crate) last_corr_tick: Option<u64>,
+    /// Tick when `reconcile_enter_presync` issued a hidden `0x042E` jump for an unowned minion
+    /// (separate from `last_corr_tick` so `0.16u` waypoint origin updates never reset the `0.50s`
+    /// glide settlement timer).
+    pub(crate) presync_snap_tick: Option<u64>,
 }
 
 impl MirroredActor {
@@ -541,6 +548,7 @@ impl ClientActorMirror {
                 slot,
                 is_hero,
                 visible,
+                pre_synced: false,
                 dead,
                 client_dead_via_0430: false,
                 last_known_hp,
@@ -562,6 +570,7 @@ impl ClientActorMirror {
                 enter_aoi_tick: None,
                 last_stop_tick: None,
                 last_corr_tick: None,
+                presync_snap_tick: None,
             },
         ) && old.slot != slot
             && self.slots.get(&old.slot) == Some(&id)
@@ -777,6 +786,7 @@ impl ClientActorMirror {
                 {
                     actor.dead = true;
                     actor.client_dead_via_0430 = true;
+                    actor.pre_synced = false;
                     actor.last_known_hp = 0.0;
                     actor.active_move = None;
                     actor.stopped_sent = true;
@@ -792,6 +802,7 @@ impl ClientActorMirror {
                     // `0x0431 ActorDead` never releases the client's MinimapIcon slot;
                     // intentionally leave `client_dead_via_0430` unchanged.
                     actor.dead = true;
+                    actor.pre_synced = false;
                     actor.last_known_hp = 0.0;
                     actor.active_move = None;
                     actor.stopped_sent = true;
@@ -890,8 +901,46 @@ impl ClientActorMirror {
     pub(crate) fn mark_hidden(&mut self, actor_id: u32) {
         if let Some(actor) = self.actors.get_mut(&actor_id) {
             actor.visible = false;
+            actor.pre_synced = false;
+            actor.presync_snap_tick = None;
             actor.active_move = None;
         }
+    }
+
+    /// Marks an actor hidden (`vis=0`) while keeping it smoothly tracked inside the `6.0u`
+    /// fog pre-sync ring (preserves `active_move` and `predicted_pos`).
+    pub(crate) fn mark_hidden_presync(&mut self, actor_id: u32) {
+        if let Some(actor) = self.actors.get_mut(&actor_id) {
+            actor.visible = false;
+            actor.pre_synced = true;
+        }
+    }
+
+    /// Marks a newly declared non-Blitz actor (spawned via `0x03F2` at authoritative `pos`
+    /// while hidden inside the `6.0u` fog pre-sync ring) as `visible=false, pre_synced=true`.
+    pub(crate) fn mark_pre_synced_newly_declared(
+        &mut self,
+        actor_id: u32,
+        pos: Position,
+        tick: u64,
+    ) {
+        if let Some(actor) = self.actors.get_mut(&actor_id) {
+            actor.visible = false;
+            actor.pre_synced = true;
+            actor.last_known_pos = pos;
+            actor.predicted_pos = pos;
+            actor.predicted_tick = tick;
+            actor.active_move = None;
+            actor.stopped_sent = true;
+        }
+    }
+
+    /// Returns `true` when `actor_id` is currently hidden (`vis=0`) inside the `6.0u`
+    /// fog pre-sync halo and streaming movement smoothly toward the fog boundary.
+    pub(crate) fn is_pre_synced(&self, actor_id: u32) -> bool {
+        self.actors
+            .get(&actor_id)
+            .is_some_and(|actor| actor.pre_synced && !actor.visible)
     }
 
     /// Minimum ticks between `<= 5u` hero `0x042E` micro-corrections (`0.40s` at 20 Hz),
@@ -1090,9 +1139,81 @@ impl ClientActorMirror {
         }
     }
 
-    /// Executes the `#20` zero-glide Enter-AoI 4-step prefix (step 5 movement follows
-    /// in the movement phase):
-    /// 1. `0x0409 ActionTeleportTo(actor, true_pos, flag=0)`
+    /// Positions an already-declared hidden (`vis=0`) enemy actor when it enters the `6.0u`
+    /// fog pre-sync halo so the client finishes any `0.50s` `0x042E` glide invisibly and walks
+    /// smoothly up to the fog boundary before crossing into vision.
+    ///
+    /// - Unowned lane minions receive `0x042E(pos)` ONLY (zero `0x0409`, preserving Gate #38).
+    /// - Enemy heroes receive `0x0409(flag=0) + 0x042E(pos)` + `0x041C[18]` speed sync while
+    ///   hidden, with `stopped_sent = true` so stationary heroes never emit same-tick `0x03FB`.
+    pub(crate) fn reconcile_enter_presync(&mut self, world: &World, index: usize, out: &mut Batch) {
+        let actor = world.entities.view(index);
+        let wire = wire_id(actor.id);
+        if wire == u16::MAX {
+            return;
+        }
+        let wire_actor = u32::from(wire);
+        let pos = actor.position();
+        let tick = world.tick;
+        let unowned_minion = actor.kind == Kind::Minion && actor.owner.is_none();
+
+        let Some(mirrored) = self.actors.get_mut(&actor.id) else {
+            return;
+        };
+        if mirrored.client_dead_via_0430 {
+            // Defer hidden respawn to genuine Enter-AoI so fog deaths never leak early `0x0432`.
+            return;
+        }
+        // Pristine Standard Blitz `0x03F2` births omit base move speed on the wire (`0.0`); the
+        // client loads it from CFF0 template data, so seed `move_speed_base` from the sim snapshot
+        // so dead-reckoning during the hidden `6.0u` walk tracks the real walk speed accurately.
+        if mirrored.move_speed_base <= 0.0 {
+            mirrored.move_speed_base = world.actor_move_speed_snapshot(index).base;
+        }
+        mirrored.advance_prediction(tick);
+        let drift = (mirrored.predicted_pos.x - pos.x).hypot(mirrored.predicted_pos.y - pos.y);
+        mirrored.visible = false;
+        mirrored.pre_synced = true;
+
+        if unowned_minion {
+            if drift > 0.5 {
+                out.push(Message::position(wire, pos.x, pos.y));
+                mirrored.last_known_pos = pos;
+                mirrored.predicted_pos = pos;
+                mirrored.predicted_tick = tick;
+                mirrored.active_move = None;
+                mirrored.stopped_sent = true;
+                mirrored.last_corr_tick = Some(tick);
+                mirrored.presync_snap_tick = Some(tick);
+            }
+        } else {
+            if drift > 1.0 {
+                out.push(Message::actor_relocation(
+                    wire_actor,
+                    [pos.x, 0.0, pos.y],
+                    0,
+                ));
+                out.push(Message::position(wire, pos.x, pos.y));
+                mirrored.last_known_pos = pos;
+                mirrored.predicted_pos = pos;
+                mirrored.predicted_tick = tick;
+                mirrored.active_move = None;
+                mirrored.stopped_sent = true;
+                mirrored.last_corr_tick = Some(tick);
+            }
+            self.reconcile_move_speed(world, index, true, out);
+        }
+    }
+
+    /// Executes Enter-AoI (`!visible -> visible`) reconciliation and returns `true` when the
+    /// actor crossed smoothly from the `6.0u` hidden fog pre-sync halo (emitting ONLY `0x042B`
+    /// visibility + state deltas with ZERO visible `0x0409` snap and ZERO `0x042E` slingshot,
+    /// while keeping active client movement intact).
+    ///
+    /// When the actor skipped the pre-sync halo (blink, teleport, brush exit, or unfinished
+    /// hidden minion `0x042E` glide), falls back to the `#20` zero-glide prefix strictly BEFORE
+    /// `0x042B`:
+    /// 1. `0x0409 ActionTeleportTo(actor, true_pos, flag=0)` (non-unowned-minions)
     /// 2. `0x042E MoveToCorrection(actor, true_pos)` (clears residual `v_corr`/`corr_timer`)
     /// 3. `0x042B ModifyVisibility` rows
     /// 4. Delta sync of inventory, move speed (`0x041C attr=18`), shields, hero counters,
@@ -1105,20 +1226,28 @@ impl ClientActorMirror {
         visibility_messages: &[Message],
         include_bloodrage: bool,
         out: &mut Batch,
-    ) {
+    ) -> bool {
+        /// Maximum dead-reckoned drift (`u`) allowed for a smooth pre-synced Enter-AoI without snap.
+        const SMOOTH_ENTER_AOI_MAX_DRIFT: f32 = 2.5;
+        /// Duration (`0.50s` at 20 Hz) required for a hidden `0x042E` glide on an unowned minion
+        /// (`libGameKindred.so` `0xc60dac`) to settle to `v_corr == 0` before becoming visible.
+        const MINION_CORR_GLIDE_TICKS: u64 = 10;
+
         let actor = world.entities.view(index);
         let wire = wire_id(actor.id);
         if wire == u16::MAX {
-            return;
+            return false;
         }
         let wire_actor = u32::from(wire);
         let pos = actor.position();
         let tick = world.tick;
+        let unowned_minion = actor.kind == Kind::Minion && actor.owner.is_none();
 
         // Step 0: If the client received `0x0430 ActorDeath` for this living hero (e.g. missed
         // fog respawn), force-emit `0x0432 ActorRespawn` before relocation/visibility so
         // `ActionPlayAbility` does not drop animations on `state == 3`. Strictly gated on
         // `client_dead_via_0430` so an unpaired `0x0432` never leaks a `MinimapIcon` pool slot.
+        let mut emitted_respawn = false;
         if actor.kind == Kind::Hero
             && actor.hp() > 0.0
             && let Some(mirrored) = self.actors.get_mut(&actor.id)
@@ -1133,36 +1262,58 @@ impl ClientActorMirror {
             );
             mirrored.dead = false;
             mirrored.client_dead_via_0430 = false;
+            mirrored.pre_synced = false;
             mirrored.last_known_hp = -1.0;
+            emitted_respawn = true;
         }
 
-        // Step 1: Zero-glide, zero-VFX instant snap + clear nav_active.
-        // Official CE never emits `0x0409 TeleportTo` on unowned lane minions (Gate #38);
-        // they receive `0x042E(pos)` + `0x042B(vis)` + `0x03F8(dest)` on Enter-AoI.
-        let unowned_minion = actor.kind == Kind::Minion && actor.owner.is_none();
-        if !unowned_minion {
-            out.push(Message::actor_relocation(
-                wire_actor,
-                [pos.x, 0.0, pos.y],
-                0,
-            ));
+        let smooth_presync = !emitted_respawn
+            && self.actors.get_mut(&actor.id).is_some_and(|mirrored| {
+                if !mirrored.pre_synced {
+                    return false;
+                }
+                mirrored.advance_prediction(tick);
+                let drift =
+                    (mirrored.predicted_pos.x - pos.x).hypot(mirrored.predicted_pos.y - pos.y);
+                let glide_settled = !unowned_minion
+                    || mirrored
+                        .presync_snap_tick
+                        .is_none_or(|t| tick.saturating_sub(t) >= MINION_CORR_GLIDE_TICKS);
+                drift <= SMOOTH_ENTER_AOI_MAX_DRIFT && glide_settled
+            });
+
+        if !smooth_presync {
+            // Step 1: Zero-glide, zero-VFX instant snap + clear nav_active.
+            // Official CE never emits `0x0409 TeleportTo` on unowned lane minions (Gate #38);
+            // they receive `0x042E(pos)` + `0x042B(vis)` + `0x03F8(dest)` on fallback Enter-AoI.
+            if !unowned_minion {
+                out.push(Message::actor_relocation(
+                    wire_actor,
+                    [pos.x, 0.0, pos.y],
+                    0,
+                ));
+            }
+            // Step 2: MoveToCorrection at authoritative position (clears residual v_corr / corr_timer).
+            out.push(Message::position(wire, pos.x, pos.y));
         }
-        // Step 2: MoveToCorrection at authoritative position (clears residual v_corr / corr_timer).
-        out.push(Message::position(wire, pos.x, pos.y));
-        // Step 3: Open visibility after snap so stale fog coordinates never render.
+        // Step 3: Open visibility (either smooth pre-synced walk-in or immediately after snap).
         out.extend(visibility_messages.iter().cloned());
 
         // Step 4: State / inventory / move speed / shields / counters / active buffs delta.
         if let Some(mirrored) = self.actors.get_mut(&actor.id) {
             mirrored.visible = true;
+            mirrored.pre_synced = false;
+            mirrored.presync_snap_tick = None;
             mirrored.last_visible_tick = Some(tick);
-            mirrored.last_known_pos = pos;
-            mirrored.predicted_pos = pos;
-            mirrored.predicted_tick = tick;
-            mirrored.active_move = None;
-            mirrored.stopped_sent = false;
             mirrored.enter_aoi_tick = Some(tick);
-            mirrored.last_corr_tick = Some(tick);
+            if !smooth_presync {
+                mirrored.last_known_pos = pos;
+                mirrored.predicted_pos = pos;
+                mirrored.predicted_tick = tick;
+                mirrored.active_move = None;
+                mirrored.stopped_sent = false;
+                mirrored.last_corr_tick = Some(tick);
+            }
             if actor.hp() > 0.0 && (mirrored.last_known_hp - actor.hp()).abs() > 0.5 {
                 out.push(
                     ResourceChange {
@@ -1208,6 +1359,7 @@ impl ClientActorMirror {
                 mirrored.shields = current_shield;
             }
         }
+        smooth_presync
     }
 
     /// Records a visibility row message helper for Enter-AoI callers.

@@ -250,6 +250,10 @@ async fn solo_5v5_running_reconnect_populates_match_settings_and_restores_world(
     assert_eq!(next(&mut reconnected, &cipher).await, clock);
     assert_eq!(
         next(&mut reconnected, &cipher).await.opcode,
+        wire_opcode::SyncWorldClock
+    );
+    assert_eq!(
+        next(&mut reconnected, &cipher).await.opcode,
         wire_opcode::StartMatch
     );
     assert!(shared.lock().unwrap().seats[0].preamble.confirmed());

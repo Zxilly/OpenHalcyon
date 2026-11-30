@@ -127,6 +127,7 @@ pub(crate) fn append_pursuit_stop(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn append_movement(
     world: &World,
     predicting_actor: Option<u32>,
@@ -135,19 +136,39 @@ pub(crate) fn append_movement(
     native_lane_routes: bool,
     out: &mut Vec<Message>,
 ) {
+    append_movement_with_presync(
+        world,
+        predicting_actor,
+        view,
+        visible,
+        visible,
+        native_lane_routes,
+        out,
+    );
+}
+
+pub(crate) fn append_movement_with_presync(
+    world: &World,
+    predicting_actor: Option<u32>,
+    view: &mut View,
+    tracked: &HashSet<u32>,
+    visible_targets: &HashSet<u32>,
+    native_lane_routes: bool,
+    out: &mut Vec<Message>,
+) {
     let tick = world.tick;
     view.movement
         .active
-        .retain(|actor, _| visible.contains(actor));
+        .retain(|actor, _| tracked.contains(actor));
     view.movement
         .pending_stop
-        .retain(|actor, _| visible.contains(actor));
+        .retain(|actor, _| tracked.contains(actor));
     view.movement
         .last_pos
-        .retain(|actor, _| visible.contains(actor));
+        .retain(|actor, _| tracked.contains(actor));
     for (index, actor) in movement_actors(world) {
         let id = actor.id;
-        if !visible.contains(&id) || actor.hp() <= 0. {
+        if !tracked.contains(&id) || actor.hp() <= 0. {
             continue;
         }
         let Some(slot) = view.slot(id) else {
@@ -166,12 +187,13 @@ pub(crate) fn append_movement(
             // Emit the current legal Detour corner (`point`) instead of a cross-wall `route_goal()`
             // so heroes bend cleanly around walls without straight-line dead-reckoning drift.
             raw_step.map(|(point, target)| {
-                let visible_target = target.filter(|tid| visible.contains(tid) && view.knows(*tid));
+                let visible_target =
+                    target.filter(|tid| visible_targets.contains(tid) && view.knows(*tid));
                 (point, visible_target)
             })
         } else {
             raw_step.filter(|(_, target)| {
-                target.is_none_or(|tid| visible.contains(&tid) && view.knows(tid))
+                target.is_none_or(|tid| visible_targets.contains(&tid) && view.knows(tid))
             })
         };
         // Stuck-actor guard: if a remote hero's authoritative position made `< 0.05u` forward
@@ -206,10 +228,10 @@ pub(crate) fn append_movement(
                     _ => false,
                 }
         };
-        let entered_aoi_this_tick = view
+        let corr_emitted_this_tick = view
             .mirror
             .get(id)
-            .is_some_and(|m| m.enter_aoi_tick == Some(tick));
+            .is_some_and(|m| m.enter_aoi_tick == Some(tick) || m.last_corr_tick == Some(tick));
         if let Some((point, target)) = effective_step {
             view.movement.pending_stop.remove(&id);
             if !predicts_movement && view.mirror.in_forced_move(id, tick) {
@@ -271,8 +293,8 @@ pub(crate) fn append_movement(
                         .flatten()
                     {
                         // Never emit a pre-step `origin` 0x042E behind the post-step authoritative
-                        // position when Enter-AoI or contact-arrival already owns 0x042E on this tick.
-                        if entered_aoi_this_tick || reached_contact {
+                        // position when Enter-AoI / pre-sync or contact-arrival already owns 0x042E.
+                        if corr_emitted_this_tick || reached_contact {
                             out.push(destination(slot, point));
                         } else {
                             append_blitz_path(out, slot, point, wire, origin);
@@ -287,7 +309,7 @@ pub(crate) fn append_movement(
                 }
             }
             if reached_contact {
-                if !entered_aoi_this_tick {
+                if !corr_emitted_this_tick {
                     let pos = actor.position();
                     out.push(Message::position(wire, pos.x, pos.y));
                     view.mirror.observe_sent(out.last().unwrap(), tick);
@@ -340,9 +362,9 @@ pub(crate) fn append_movement(
                 // Arrival was corrected on the moving tick. Repeat the contact
                 // waypoint once while the observer can still see the same target.
                 if path.target == actor.attack_target()
-                    && path
-                        .target
-                        .is_some_and(|target| visible.contains(&target) && view.knows(target))
+                    && path.target.is_some_and(|target| {
+                        visible_targets.contains(&target) && view.knows(target)
+                    })
                 {
                     out.push(destination(slot, pos));
                 }
@@ -363,7 +385,7 @@ pub(crate) fn append_movement(
                 if !view.mirror.try_emit_tracked_stop(id, pos, tick) {
                     continue;
                 }
-                if snap_before_stop && !entered_aoi_this_tick {
+                if snap_before_stop && !corr_emitted_this_tick {
                     out.push(Message::actor_relocation(
                         u32::from(wire),
                         [pos.x, 0.0, pos.y],
@@ -372,7 +394,7 @@ pub(crate) fn append_movement(
                 }
                 out.push(stop(id, pos));
                 if let Some(target) = actor.attack_target()
-                    && visible.contains(&target)
+                    && visible_targets.contains(&target)
                     && view.knows(target)
                 {
                     out.push(face(id, target, pos));
@@ -389,7 +411,7 @@ pub(crate) fn append_movement(
                 mirrored.predicted_pos = pos;
                 mirrored.predicted_tick = tick;
             }
-            if !entered_aoi_this_tick
+            if !corr_emitted_this_tick
                 && !view.mirror.recent_non_hero_corr(id, tick)
                 && !view.mirror.recent_hero_corr(id, tick)
             {

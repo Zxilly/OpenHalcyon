@@ -474,6 +474,10 @@ async fn solo_promotes_only_the_requesting_socket_and_reconnects_with_fog() {
             assert_eq!(next(&mut socket, &cipher).await, clock);
             assert_eq!(
                 next(&mut socket, &cipher).await.opcode,
+                crate::wire_opcode::SyncWorldClock
+            );
+            assert_eq!(
+                next(&mut socket, &cipher).await.opcode,
                 crate::wire_opcode::StartMatch
             );
             let expected: Vec<_> = {
@@ -597,6 +601,10 @@ async fn solo_promotes_only_the_requesting_socket_and_reconnects_with_fog() {
             crate::wire_opcode::SceneLoadedDismiss
         );
         if reconnect {
+            assert_eq!(
+                next(&mut socket, &cipher).await.opcode,
+                crate::wire_opcode::SyncWorldClock
+            );
             assert_eq!(
                 next(&mut socket, &cipher).await.opcode,
                 crate::wire_opcode::StartMatch
@@ -820,9 +828,13 @@ async fn first_valid_solo_move_only_starts_after_the_scene_write_and_changes_pos
         let out = room.receive(0, 0, target(6.)).unwrap();
         assert_eq!(
             out.iter().map(|m| m.opcode).collect::<Vec<_>>(),
-            [crate::wire_opcode::StartMatch, crate::wire_opcode::MoveTo]
+            [
+                crate::wire_opcode::SyncWorldClock,
+                crate::wire_opcode::StartMatch,
+                crate::wire_opcode::MoveTo
+            ]
         );
-        assert_eq!(out[1].body, [14, 0x40, 0xc0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(out[2].body, [14, 0x40, 0xc0, 0, 0, 0, 0, 0, 0]);
         assert_eq!(room.phase, crate::RoomPhase::Running);
         room.tick();
         assert_ne!(room.world.entities.position(0), before);
@@ -830,7 +842,7 @@ async fn first_valid_solo_move_only_starts_after_the_scene_write_and_changes_pos
         if op == crate::wire_opcode::RequestMoveJoystick {
             assert!(repeated.is_empty());
         } else {
-            assert_eq!(repeated, out[1..]);
+            assert_eq!(repeated, out[2..]);
         }
     }
 }
@@ -895,6 +907,7 @@ async fn solo_build_request_after_scene_write_can_confirm_and_rehydrate() {
         [
             crate::wire_opcode::RequestRecommendedBuildPath,
             crate::wire_opcode::SetRecommendedBuildPath,
+            crate::wire_opcode::SyncWorldClock,
             crate::wire_opcode::StartMatch
         ]
     );

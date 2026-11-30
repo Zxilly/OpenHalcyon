@@ -51,6 +51,7 @@ impl Room {
             }));
         }
         let mut records = self.recommended_paths(None);
+        records.push(messages::world_clock(self.world.tick));
         records.push(halcyon_protocol::StartMatchBody.encode());
         let marker = transport::TeamBatch::new(records);
         for peer in self.seats.iter().filter_map(Seat::gameplay_peer) {
@@ -66,7 +67,10 @@ impl Room {
         {
             return false;
         }
-        let marker = transport::TeamBatch::new(vec![halcyon_protocol::StartMatchBody.encode()]);
+        let marker = transport::TeamBatch::new(vec![
+            messages::world_clock(self.world.tick),
+            halcyon_protocol::StartMatchBody.encode(),
+        ]);
         for (index, seat) in self.seats.iter().enumerate() {
             if echo_seat != Some(index)
                 && seat.control_world
