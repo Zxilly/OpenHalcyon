@@ -330,14 +330,61 @@ def compare_reference(playable, by_template, reference):
     ]
 
 
+def kit_inventory(inventory, reference):
+    """Keep static registrations separate from recorded casts and callbacks."""
+    rows = []
+    for item in sorted(inventory, key=lambda entry: entry["profile"]["hero_id"]):
+        profile = item["profile"]
+        template = profile["template"]
+        hooks = []
+        for hook in item["hooks"]:
+            if isinstance(hook, str):
+                hooks.append(hook)
+            else:
+                ((name, params),) = hook.items()
+                if isinstance(params, dict):
+                    params = ", ".join(f"{k}={v}" for k, v in params.items())
+                hooks.append(f"{name}({params})")
+        if reference is None:
+            evidence = "not supplied"
+        elif template not in reference:
+            evidence = "absent"
+        else:
+            indices = {
+                s["index"] for s in item["selectors"] if s["kind"] != "Auxiliary"
+            }
+            count = sum(index in indices for _, index in reference[template].forms)
+            evidence = f"{count} cast forms" if count else "no skill cast"
+        local = "playable" if profile["is_playable"] else "inventory only"
+        rows.append(
+            f"| {profile['hero_id']} | {template} | {local} | {item['resource']} "
+            f"| `{item['perk']}` | {', '.join(hooks) or '—'} | {evidence} |"
+        )
+    return [
+        f"## Kit inventory ({len(rows)})",
+        "",
+        "Hooks are registered in the simulation. A dash means no registered perk hook.",
+        "Other combat code can still implement special behavior. Inventory-only templates",
+        "are excluded from playable totals. Reference forms count distinct cast types",
+        "and skill selectors, excluding auxiliary actions.",
+        "",
+        "| Hero key | Template | Local | Resource | Perk | Hooks | Reference |",
+        "|---|---:|---|---|---|---|---|",
+        *rows,
+        "",
+    ]
+
+
 def report(campaign, inventory, reference=None, sources=None):
     playable = {}
+    templates = set()
     for item in inventory:
         profile = item["profile"]
+        template = profile["template"]
+        if template in templates:
+            raise ValueError(f"duplicate inventory template {template}")
+        templates.add(template)
         if profile["is_playable"]:
-            template = profile["template"]
-            if template in playable:
-                raise ValueError(f"duplicate playable template {template}")
             playable[template] = item
 
     by_template = defaultdict(Observations)
@@ -455,6 +502,7 @@ def report(campaign, inventory, reference=None, sources=None):
             "|---|---|---|",
             *details,
             "",
+            *kit_inventory(inventory, reference),
             *([sources, ""] if sources else []),
             *comparison,
         ]

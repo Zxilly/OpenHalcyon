@@ -142,6 +142,9 @@ class ReferenceTests(unittest.TestCase):
     def test_variant_is_an_observed_slot_without_a_primary_cast(self):
         item = dict(
             profile=dict(hero_id="Idris", template=273, is_playable=True),
+            resource="Stamina",
+            perk="Perk__Idris",
+            hooks=["BasicAttack", dict(Cleave=dict(radius=2.2, fraction=0.75))],
             actions=[dict(ability_id="Ability__Idris__A", slot="A")],
             selectors=[
                 dict(index=0, kind=dict(Primary="A"), ability_id="Ability__Idris__A"),
@@ -170,7 +173,19 @@ class ReferenceTests(unittest.TestCase):
         campaign = dict(
             seed=31, ability_order=["A"], matches=[dict(outcome=dict(heroes=[hero]))]
         )
-        text = report(campaign, [item])
+        reserve = dict(
+            profile=dict(hero_id="Hero057", template=435, is_playable=False),
+            resource="Energy",
+            perk="Perk__Hero057",
+            hooks=[],
+            selectors=[],
+        )
+        text = report(campaign, [item, reserve])
+        self.assertIn("Kit inventory (2)", text)
+        self.assertIn("Cleave(radius=2.2, fraction=0.75)", text)
+        self.assertIn("| Hero057 | 435 | inventory only | Energy |", text)
+        with self.assertRaisesRegex(ValueError, "duplicate inventory template"):
+            report(campaign, [item, reserve, reserve])
         self.assertIn("1/1 slots appeared", text)
         self.assertIn("Primary 0/1", text)
         self.assertIn("SubAbility 1/2", text)

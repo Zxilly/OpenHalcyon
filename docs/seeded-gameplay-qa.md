@@ -55,6 +55,9 @@ python -B scripts/hero_event_report.py $env:HALCYON_QA_HERO_CAMPAIGN_DIR D:/Temp
 The report verifies each archive and checks that the template and hero key
 agree before combining repeated seats. It lists direct target and point
 records per selector, named callbacks, ability overrides and buff definitions.
+The kit inventory also lists each template's resource, perk and registered
+hooks. It separates 57 playable templates from four inventory-only entries
+and distinguishes missing reference data from a hero seen without a skill cast.
 A cast under a replacement may have zero records at its original index.
 For example, a weapon-path Idris can execute A under selector 2 with a
 recorded replacement from 0 to 2. The report keeps those observations separate.
