@@ -92,6 +92,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter, defaultdict
+from functools import cache
 import json
 import math
 from pathlib import Path
@@ -527,6 +528,122 @@ def tick_start(t: float) -> float:
     if tick <= 0 or struct.pack(">f", t) != struct.pack(">f", tick / REPLAY_TICK_HZ):
         return t
     return struct.unpack(">f", struct.pack(">f", (tick - 1) / REPLAY_TICK_HZ))[0]
+
+
+@cache
+def rise_spawn_triangles(team):
+    """Use the same triangle lists as NativeNavigation::in_spawn_stage."""
+    path = Path(__file__).resolve().parents[1] / "crates/data/assets/extra/maps/level_layouts.json"
+    if team not in (1, 2) or not path.is_file():
+        return ()
+    return tuple(
+        points[i:i + 3]
+        for level in json.loads(path.read_text(encoding="utf-8"))
+        if level["level_id"] == "SovereignsRiseLevel_Base"
+        for stage in level["spawn_stages"] if stage["team"] == team
+        for points in [stage["polygon_xz"]]
+        for i in range(0, len(points) - 2, 3)
+    )
+
+
+def inside_rise_spawn(team, x, z):
+    def cross(a, b):
+        return (b[0] - a[0]) * (z - a[1]) - (b[1] - a[1]) * (x - a[0])
+
+    for a, b, c in rise_spawn_triangles(team):
+        sides = cross(a, b), cross(b, c), cross(c, a)
+        if abs(sum(sides)) > 1e-7 and (min(sides) >= 0 or max(sides) <= 0):
+            return True
+    return False
+
+
+RISE_HOMEGUARD_SECONDS = 5
+RISE_HOMEGUARD_BONUS = 2.05
+WITHDRAW = 25
+
+
+def rise_spawn_walk(team, stop, checkpoint, order, moves, speed):
+    """Confirm a fountain stop and the boosted walk already in progress at the seek."""
+    t, sx, sz = stop
+    pt, px, pz = checkpoint
+    prior = [m for m in moves if pt - REPLAY_CHUNK_SECONDS <= m[0] < pt]
+    if len(prior) < 2 or order[0] != pt or not inside_rise_spawn(team, sx, sz):
+        return False
+    arrival, departure = prior[-2:]
+    if not (arrival[0] < t < departure[0] and arrival[1:] == (OP_MOVE_TO, sx, sz)
+            and departure[1:] == order[1:]):
+        return False
+    start, end = simulation_tick(departure[0]), simulation_tick(pt)
+    if start is None or end is None or speed <= 0:
+        return False
+    # The checkpoint precedes its labelled tick. Check only the observed
+    # straight segment, without predicting a route outside the spawn stage.
+    dx, dz = order[2] - sx, order[3] - sz
+    length = math.hypot(dx, dz)
+    walked = (end - start) * (speed + RISE_HOMEGUARD_BONUS) / REPLAY_TICK_HZ
+    return (0 < walked < length and
+            math.hypot(px - sx - dx * walked / length, pz - sz - dz * walked / length) < 1e-4)
+
+
+def rise_homeguard_distance(records, index, actor, team, checkpoint, recall, moves, definitions, speed):
+    """Bound one hidden enemy departure from a confirmed local Rise fountain visit."""
+    _, end, _, _ = records[index]
+    pt, px, pz = checkpoint
+    if not inside_rise_spawn(team, px, pz):
+        return 0.0
+    orders = [move for move in moves if pt <= move[0] < end]
+    if len(orders) != 1:
+        return 0.0
+    start, op, x, z = orders[0]
+    if (op != OP_MOVE_TO or inside_rise_spawn(team, x, z)
+            or start - pt >= RISE_HOMEGUARD_SECONDS or not math.isfinite(x + z)):
+        return 0.0
+
+    # A fountain heal alone cannot distinguish a recall, a walk and a
+    # respawn. Require either a complete Withdraw sequence or a measured walk.
+    cancelled = None
+    healed = teleported = walk_heal = confirmed = False
+    for j in range(index - 1, -1, -1):
+        _, t, op, body = records[j]
+        if t < max(recall, pt - RISE_HOMEGUARD_SECONDS):
+            break
+        if op == OP_HEALTH_IMPACT and len(body) >= 16:
+            target, source, amount = struct.unpack_from(">IIf", body)
+            if actor in (source, target) and amount < 0:
+                return 0.0
+            if target == source == actor and amount > 0 and t < pt:
+                walk_heal = True
+                if t == recall and cancelled is not None:
+                    healed = True
+        if len(body) < 8 or struct.unpack_from(">I", body)[0] != actor:
+            continue
+        if op in (OP_AUTO_MOVE, OP_MOVE_AND_FACE, OP_MOVE_CORR) or (
+                op == OP_MOD_ATTR and len(body) >= 15 and body[12] == 18):
+            return 0.0
+        if op == OP_STOP_ACTOR and recall < t < pt:
+            if walk_heal and len(body) >= 17 and body[16] == 0:
+                sx, _, sz = struct.unpack_from(">3f", body, 4)
+                confirmed = rise_spawn_walk(team, (t, sx, sz), checkpoint, orders[0], moves, speed)
+            break
+        if t != recall or t >= pt:
+            continue
+        if op == OP_CANCEL_BUFF:
+            instance = struct.unpack_from(">I", body, 4)[0]
+            if definitions.get((actor, instance)) == WITHDRAW:
+                cancelled = instance
+        elif op == OP_TELEPORT_TO and healed and len(body) >= 17:
+            tx, _, tz = struct.unpack_from(">3f", body, 4)
+            teleported = inside_rise_spawn(team, tx, tz)
+        elif op == OP_TIMEOUT_BUFF and teleported and struct.unpack_from(">I", body, 4)[0] == cancelled:
+            confirmed = True
+            break
+    if not confirmed:
+        return 0.0
+    # The host refreshes the five-second decay each tick inside the
+    # spawn stage. Count only one window, assuming immediate exit.
+    span = RISE_HOMEGUARD_SECONDS * REPLAY_TICK_HZ
+    steps = min(span, round((end - start) * REPLAY_TICK_HZ))
+    return RISE_HOMEGUARD_BONUS / REPLAY_TICK_HZ * steps * (1 - (steps - 1) / (2 * span))
 
 
 SKYE_TEMPLATE = 265
@@ -1936,7 +2053,20 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                         walk_start = tick_start(pt)
                     walk_budget = integrate_walk_budget(a, walk_start, t, boost_extra)
                     if not boost_extra:
-                        walk_budget += vanguard_distance(a, walk_start, t)
+                        extra = vanguard_distance(a, walk_start, t)
+                        # Never stack inferred homeguard with a visible 253,
+                        # boots, another action speed buff or Vanguard. Only
+                        # adjust this correction budget, not the walk predictor.
+                        if (not extra and not had_sp and dist > walk_budget
+                                and source_kind == "manifest:5v5_bots_solo"
+                                and psrc == "03F3" and living_checkpoint.get(a) == (ci, pt)
+                                and player_actor is not None
+                                and hero_meta[a]["team"] != hero_meta[player_actor]["team"]):
+                            extra = rise_homeguard_distance(
+                                records, record_index, a, hero_meta[a]["team"], (pt, px, pz),
+                                hero_last_tp_death_t[a], moves[a], buff_inst_to_def, eff_ms(a),
+                            )
+                        walk_budget += extra
                     # Unexplained snap > 5u: immediate jump (>5u and >walk_budget+1.5u in <=0.6s without dash/tp),
                     # distance exceeding client walk budget + 5u (when dt <= 10s),
                     # or Fog-of-War silent jump (>20u after >3s with no intervening 03F3/0409 and <=1s visible).

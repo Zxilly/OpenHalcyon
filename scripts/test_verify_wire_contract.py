@@ -392,6 +392,130 @@ def inara_spawn(x, z, flat=0.0):
     return body
 
 
+class RiseRecallWalkTests(unittest.TestCase):
+    def correction(
+        self, *, early=False, team=2, viewer=1, source="manifest:5v5_bots_solo",
+        omit=None, timeout_instance=0x31000C, checkpoint_pos=None, teleport=(101., -3.),
+        first_order=None, destination=(56.40535, 21.96822), correction=None, interrupt=False,
+        explicit_boost=None,
+    ):
+        # suite43/medium: the two enemy Tony returns straddle checkpoints.
+        if early:
+            t, recall, pos, flat = 190., 187.20, (91.914612, 2.086841), 0.
+            observed = (55.790379, 22.085052)
+        else:
+            t, recall, pos, flat = 1200., 1199.45, (101., -3.), 1.
+            observed = (55.740383, 22.084240)
+        actor = 1505
+        first = frame(t - 10, 0x03F3, hero(925, 1500, viewer, 14))
+        first += frame(t - 10, 0x03F3, hero(397, actor, team, 21))
+        events = [
+            (recall - 3.95, 0x043E, struct.pack(">IIeIH6x", actor, actor, 4., 0x31000C, 25)),
+            (recall, 0x0446, struct.pack(">II6x", actor, timeout_instance)),
+            (recall, 0x0409, struct.pack(">Ifff6x", actor, teleport[0], .06, teleport[1])),
+            (recall, 0x041E, struct.pack(">IIfHB7x", actor, actor, 309., 5, 0)),
+            (recall, 0x0445, struct.pack(">II6x", actor, 0x31000C)),
+        ]
+        for when, op, body in events:
+            if op != omit:
+                first += frame(when, op, body)
+        spawn = bytearray(hero(397, actor, team, 21))
+        x, z = checkpoint_pos or pos
+        struct.pack_into(">fff", spawn, 18, x, .06, z)
+        struct.pack_into(">ff", spawn, 74, 3.9, flat)
+        second = frame(t, 0x03F3, spawn)
+        if explicit_boost is not None:
+            second += frame(t, 0x043E, struct.pack(">IIeIH6x", actor, actor, 5., 100, explicit_boost))
+        if omit != 0x03F8:
+            start = first_order if first_order is not None else (t if early else t + .25)
+            second += frame(start, 0x03F8, struct.pack(">Bff", 21, *destination))
+        if interrupt:
+            second += frame(t + .5, 0x041E, struct.pack(">IIfHB7x", actor, 1500, -65., 5, 0))
+        # The next order at the correction tick cannot establish the earlier walk.
+        second += frame(t + 8.85, 0x03F8, struct.pack(">Bff", 21, 48.60535, 21.96822))
+        second += frame(t + 8.85, 0x042E, struct.pack(">Iff2x", actor, *(correction or observed)))
+        return checkpoint_metrics(first, second, source)["corr_042e_gt5u_jumps"]
+
+    def test_hidden_recall_counts_one_decaying_window_for_both_departures(self):
+        self.assertEqual(self.correction(early=True), 0)
+        self.assertEqual(self.correction(), 0)
+        # 43.61u walk budget + 5.17625u decay + existing 5u tolerance.
+        self.assertEqual(self.correction(correction=(47.20, -3.)), 1)
+
+    def test_explicit_speed_and_homeguard_evidence_do_not_stack(self):
+        for definition, x in [(253, 14.), (279, 23.)]:
+            with self.subTest(definition=definition):
+                self.assertEqual(self.correction(explicit_boost=definition, correction=(x, -3.)), 1)
+
+    def test_recall_evidence_is_local_alive_team_specific_and_interruptible(self):
+        for op in (0x043E, 0x0446, 0x0409, 0x041E, 0x0445, 0x03F8):
+            with self.subTest(omit=op):
+                self.assertEqual(self.correction(omit=op), 1)
+        for case in [
+            dict(timeout_instance=0x31000D),
+            dict(team=1, viewer=2),
+            dict(viewer=2),
+            dict(teleport=(-101., -3.)),
+            dict(checkpoint_pos=(101., -15.)),
+            dict(destination=(99., 1.)),
+            dict(first_order=1205.),
+            dict(interrupt=True),
+            dict(source="raw-vgr"),
+            dict(source="manifest:blitz_bots_solo"),
+        ]:
+            with self.subTest(case=case):
+                self.assertEqual(self.correction(**case), 1)
+
+    def walk_home(
+        self, *, omit=None, departure=1738.95, offset=0., flat=1., interrupt=False,
+        replay_goal=(56.40535, 21.96822357), correction=(55.740383, 22.084240),
+        source="manifest:5v5_bots_solo",
+    ):
+        # suite45/very_easy: this return has no Withdraw or teleport. The
+        # checkpoint is 21 boosted steps (7.2975u) beyond the fountain stop.
+        spawn = bytearray(hero(397, 1505, 2, 21))
+        struct.pack_into(">fff", spawn, 18, 62.391014, .06, 18.616905)
+        struct.pack_into(">ff", spawn, 74, 3.9, 1.)
+        first = frame(1730., 0x03F3, hero(925, 1500, 1, 14))
+        first += frame(1730., 0x03F3, spawn)
+        for label, t, op, body in [
+            ("arrival", 1730., 0x03F8, "1542ca0000c0400000"),
+            ("stop", 1738.20, 0x03FB, "000005e142ca00003d75be29c0400000000000000000"),
+            ("heal", 1738.50, 0x041E, "000005e1000005e14321ad0800050000000000000000"),
+            ("departure", departure, 0x03F8, "1542619f1441afbeec0000000000"),
+        ]:
+            if label != omit:
+                first += frame(t, op, bytes.fromhex(body))
+        if interrupt:
+            first += frame(1739.5, 0x041E, struct.pack(">IIfHB7x", 1505, 1500, -65., 5, 0))
+        struct.pack_into(">fff", spawn, 18, 94.632645 + offset, .06, .56506234)
+        struct.pack_into(">ff", spawn, 74, 3.9, flat)
+        second = frame(1740., 0x03F3, spawn)
+        if omit != "reissue":
+            second += frame(1740., 0x03F8, struct.pack(">Bff", 21, *replay_goal))
+        second += frame(1747.55, 0x03F8, struct.pack(">Bff5x", 21, 48.60535, 21.96822))
+        second += frame(1747.55, 0x042E, struct.pack(">Iff2x", 1505, *correction))
+        return checkpoint_metrics(first, second, source)["corr_042e_gt5u_jumps"]
+
+    def test_walked_home_requires_measured_spawn_speed_and_the_same_order(self):
+        self.assertEqual(self.walk_home(), 0)
+        for missing in ("arrival", "stop", "heal", "departure", "reissue"):
+            with self.subTest(missing=missing):
+                self.assertEqual(self.walk_home(omit=missing), 1)
+        for case in [
+            dict(departure=1739.),
+            dict(departure=1738.951),
+            dict(offset=.01),
+            dict(flat=.5),
+            dict(replay_goal=(56.5, 21.96822)),
+            dict(interrupt=True),
+            dict(source="raw-vgr"),
+            dict(correction=(52., 22.084240)),  # Exceeds even the single decay window.
+        ]:
+            with self.subTest(case=case):
+                self.assertEqual(self.walk_home(**case), 1)
+
+
 class VanguardWalkTests(unittest.TestCase):
     def walk(self, *, source=257, team=1, cancel=False, distance=5.181):
         # Solo Rise. Tony is slowed to 2.94 u/s. Ardan's local speed
