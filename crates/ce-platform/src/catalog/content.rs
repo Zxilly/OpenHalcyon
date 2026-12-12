@@ -2,7 +2,7 @@
 //! configured or built-in recipe can change inventory. The client supplies an
 //! identifier, never a price.
 use crate::RpcMethod;
-use crate::auth::profile::PlayerEntitlements;
+use crate::auth::profile::{Currency, PlayerEntitlements};
 use crate::{Error, Platform};
 use halcyon_community::{
     Action, Community, ItemDefinition, QuestDefinition, Recipe,
@@ -1476,32 +1476,92 @@ impl InventoryClass {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-enum InventoryField {
-    OwnedCards(Vec<InventoryItem>),
-    SkinProgress(Vec<InventoryItem>),
-    HeroMastery(Vec<InventoryItem>),
-    TrophyCase(Vec<InventoryItem>),
-    EsportsBadges(Vec<InventoryItem>),
+enum InventoryField<'a> {
+    OwnedCards(Vec<OwnedCard<'a>>),
+    TrophyCase(Vec<&'a InventoryItem>),
+    EsportsBadges(Vec<&'a InventoryItem>),
+    #[serde(untagged)]
+    SkinProgress(SkinProgress<'a>),
 }
+
+// The native card inventory reader looks up cardID and amount on every
+// element. Keep the local inventory fields available to existing clients.
+#[derive(Serialize)]
+struct OwnedCard<'a> {
+    #[serde(rename = "cardID")]
+    card_id: &'a str,
+    amount: u32,
+    #[serde(flatten)]
+    item: &'a InventoryItem,
+}
+
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SkinState {
+    owned: bool,
+    blueprints_owned: bool,
+}
+
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SkinProgress<'a> {
+    skins: BTreeMap<&'a str, SkinState>,
+    currencies: Currency,
+    // Local exchange recipes price individual items. No authoritative
+    // per-rarity essence table is available.
+    skin_tier_values: [(); 0],
+    skin_progress: Vec<&'a InventoryItem>,
+}
+
+impl<'a> SkinProgress<'a> {
+    fn from_inventory(items: &'a [InventoryItem]) -> Self {
+        let mut view = Self::default();
+        view.currencies.extend(
+            items
+                .iter()
+                .filter(|item| item.slot == "currency")
+                .map(|item| (item.id.clone(), item.count)),
+        );
+        for item in items {
+            match item.slot.as_str() {
+                "skin" => {
+                    view.skin_progress.push(item);
+                    if item.count > 0 {
+                        let key = item.id.strip_prefix("skin:").unwrap_or(&item.id);
+                        view.skins.entry(key).or_default().owned = true;
+                    }
+                }
+                "blueprint" if item.count > 0 => {
+                    // Only the built-in blueprint identifiers have a known
+                    // skin association. Preserve unrelated operator inventory.
+                    let key = match item.id.as_str() {
+                        "blueprint_ringo_shogun" => "Ringo_Skin_Shogun_T1",
+                        "blueprint_catherine_vampire" => "Catherine_Skin_Vampire_T1",
+                        "blueprint_koshka_rave" => "Koshka_Skin_Rave_T1",
+                        _ => continue,
+                    };
+                    view.skins.entry(key).or_default().blueprints_owned = true;
+                }
+                _ => {}
+            }
+        }
+        view
+    }
+}
+
+// Android 147219 and Windows 102405 both iterate every returnValue member
+// as a player record. Even a fresh guest needs a nested heroes object.
+#[derive(Serialize)]
+#[serde(transparent)]
+struct NativeMastery(BTreeMap<Uuid, PlayerMastery>);
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct InventoryProjection {
-    #[serde(flatten)]
-    inventory: InventoryField,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    hero_stats: Option<Value>,
-}
-
-// Windows 102405 walks each returnValue member as a player record, then
-// walks its heroes object. Profile scalars do not belong in this response.
-#[derive(Serialize)]
-#[serde(transparent)]
-struct WindowsMastery(BTreeMap<Uuid, PlayerMastery>);
-
-#[derive(Serialize)]
 struct PlayerMastery {
     heroes: BTreeMap<String, HeroMastery>,
+    // Local match history is separate from inventory-backed mastery levels.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hero_stats: Option<Value>,
 }
 
 #[derive(Serialize)]
@@ -1509,16 +1569,22 @@ struct HeroMastery {
     mastery: u32,
 }
 
-impl WindowsMastery {
-    fn for_player(player_id: Uuid, items: Vec<InventoryItem>) -> Self {
+impl NativeMastery {
+    fn for_player<'a>(
+        player_id: Uuid,
+        items: impl Iterator<Item = &'a InventoryItem>,
+        hero_stats: Option<Value>,
+    ) -> Self {
         let heroes = items
-            .into_iter()
             .map(|item| {
                 let mastery = item.count;
-                (item.id, HeroMastery { mastery })
+                (item.id.clone(), HeroMastery { mastery })
             })
             .collect();
-        Self(BTreeMap::from([(player_id, PlayerMastery { heroes })]))
+        Self(BTreeMap::from([(
+            player_id,
+            PlayerMastery { heroes, hero_stats },
+        )]))
     }
 }
 
@@ -1878,34 +1944,42 @@ impl Platform {
                     .execute(profile.player_id, Action::Inventory)
                     .await?,
             )?;
-            let items: Vec<_> = owned
-                .items
-                .into_iter()
-                .filter(|item| item.slot == class.slot())
-                .collect();
-            if matches!(class, InventoryClass::Mastery)
-                && self.client_build == crate::ClientBuild::Windows102405
-            {
-                return Ok(serde_json::to_value(WindowsMastery::for_player(
-                    profile.player_id,
-                    items,
-                ))?);
-            }
-            let (inventory, hero_stats) = match class {
-                InventoryClass::Card => (InventoryField::OwnedCards(items), None),
-                InventoryClass::Skin => (InventoryField::SkinProgress(items), None),
-                InventoryClass::Mastery => (
-                    InventoryField::HeroMastery(items),
-                    Some(self.meta.hero_stats(profile.player_id).await?),
+            let items = owned.items.iter().filter(|item| item.slot == class.slot());
+            let inventory = match class {
+                InventoryClass::Card => InventoryField::OwnedCards(
+                    items
+                        .map(|item| OwnedCard {
+                            card_id: &item.id,
+                            amount: item.count,
+                            item,
+                        })
+                        .collect(),
                 ),
-                InventoryClass::Trophy => (InventoryField::TrophyCase(items), None),
-                InventoryClass::Badge => (InventoryField::EsportsBadges(items), None),
+                InventoryClass::Skin => {
+                    InventoryField::SkinProgress(SkinProgress::from_inventory(&owned.items))
+                }
+                InventoryClass::Mastery => {
+                    let hero_stats = match self.client_build {
+                        crate::ClientBuild::Android147219 => {
+                            let stats = self.meta.hero_stats(profile.player_id).await?;
+                            stats
+                                .as_array()
+                                .is_some_and(|v| !v.is_empty())
+                                .then_some(stats)
+                        }
+                        crate::ClientBuild::Windows102405 => None,
+                    };
+                    return Ok(serde_json::to_value(NativeMastery::for_player(
+                        profile.player_id,
+                        items,
+                        hero_stats,
+                    ))?);
+                }
+                InventoryClass::Trophy => InventoryField::TrophyCase(items.collect()),
+                InventoryClass::Badge => InventoryField::EsportsBadges(items.collect()),
             };
             let mut info = self.project_player_info(profile).await?;
-            let patch = serde_json::to_value(InventoryProjection {
-                inventory,
-                hero_stats,
-            })?;
+            let patch = serde_json::to_value(inventory)?;
             info.as_object_mut()
                 .expect("player profile")
                 .extend(patch.as_object().expect("inventory projection").clone());
@@ -2011,7 +2085,7 @@ mod tests {
     use tower::ServiceExt;
 
     #[test]
-    fn windows_mastery_uses_hero_keys_and_integer_values() {
+    fn native_mastery_uses_hero_keys_and_integer_values() {
         let id = Uuid::nil();
         let item = InventoryItem {
             id: "*Amael*".into(),
@@ -2020,7 +2094,9 @@ mod tests {
             count: 17,
             equipped: false,
         };
-        let value = serde_json::to_value(WindowsMastery::for_player(id, vec![item])).unwrap();
+        let value =
+            serde_json::to_value(NativeMastery::for_player(id, std::iter::once(&item), None))
+                .unwrap();
         let record = &value[id.to_string()];
         assert_eq!(record.as_object().unwrap().len(), 1);
         let hero = &record["heroes"]["*Amael*"];

@@ -1,0 +1,28 @@
+{
+  "items": [
+    {"slot": "social_ping_pack", "id": "sample_pack", "name": "Sample pack"},
+    {"slot": "hat", "id": "sample_hat", "name": "Sample hat"},
+    {"slot": "hat", "id": "spare_hat", "name": "Spare hat"},
+    {"slot": "charm", "id": "sample_charm", "name": "Sample charm"},
+    {"slot": "card", "id": "sample_card", "name": "Sample card"},
+    {"slot": "mastery", "id": "Ringo", "name": "Sample mastery"}
+  ],
+  "exchanges": {
+    "collectHeroChest": {
+      "test_loadout": {
+        "reward": {
+          "sample_pack": 1,
+          "sample_hat": 1,
+          "spare_hat": 1,
+          "sample_charm": 2,
+          "sample_card": 7,
+          "Ringo": 17,
+          "skin:Catherine_Skin_Vampire_T1": 1,
+          "blueprint_ringo_shogun": 1,
+          "opal": 300
+        },
+        "limit": 1
+      }
+    }
+  }
+}

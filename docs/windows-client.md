@@ -106,7 +106,7 @@ uses server start time as a fallback cohort because local accounts lack a
 creation timestamp. Buff and season manifests use string-valued responses.
 The controller exports no RPC parameters, tokens or response bodies.
 
-### Windows 102405 mastery contract
+### Native mastery and inventory contracts
 
 The old menu crash happened after a successful `getHeroMastery`. The
 Windows reader at image-relative offset `0x5A5540` iterates the object in
@@ -114,7 +114,23 @@ Windows reader at image-relative offset `0x5A5540` iterates the object in
 keyed by hero ID. Each hero record contains an integer `mastery`. Including
 profile scalars next to the players caused the reader to look up `heroes`
 on a scalar and exit. A new guest now gets one player keyed by the session
-player UUID with an empty heroes object. The Android response is unchanged.
+player UUID with an empty heroes object. Android 147219 also walks the
+player map. Its local match history, if present, belongs inside a player
+record.
+
+The two builds also agree on the following inventory projections.
+Windows offsets below are relative to the image base.
+
+| Windows reader | Native response |
+| --- | --- |
+| `0x5A3680` | `player_global_loadout` groups items under `hat`, `charm` and `social_ping_pack`. Each item has an `equipped` boolean and a metadata object. |
+| `0x5AD3C0` | `ownedCards` is an array of records with a string `cardID` and numeric `amount`. |
+| `0x5A92F0` | `skins` maps skin keys to `owned` and `blueprintsOwned` booleans. `currencies` is an object. `skinTierValues` is an array. |
+
+The three built-in blueprint associations and whole-pack emoji grants
+are local inventory policy. The service returns an empty tier array
+until prices by rarity are independently verified. The fixture tests
+exercise purchases, equipment changes and two-player isolation.
 
 An unmodified Windows 102405 guest reached the menu and completed a local
 Solo Bots Blitz match. The control stream included lock-in (`0x0463`),

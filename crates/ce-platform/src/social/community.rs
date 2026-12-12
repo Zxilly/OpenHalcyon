@@ -487,9 +487,107 @@ pub(crate) async fn guild_state(community: &Community, actor: Uuid) -> Result<Va
     group(View::Guild, data, actor)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NativeSlot {
+    Hat,
+    Charm,
+    SocialPingPack,
+}
+
+impl NativeSlot {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Hat => "hat",
+            Self::Charm => "charm",
+            Self::SocialPingPack => "social_ping_pack",
+        }
+    }
+
+    fn parse(slot: &str) -> Option<Self> {
+        [Self::Hat, Self::Charm, Self::SocialPingPack]
+            .into_iter()
+            .find(|kind| kind.as_str() == slot)
+    }
+}
+
+// Android 147219 and Windows 102405 read slot names, item keys and boolean
+// flags. The existing flat camel-case map is retained for local callers.
+#[derive(Default, Serialize)]
+struct NativeLoadout<'a> {
+    social_ping_pack: BTreeMap<&'a str, Equipment<PingPack>>,
+    hat: BTreeMap<&'a str, Equipment<Ownership>>,
+    charm: BTreeMap<&'a str, Equipment<Ownership>>,
+}
+
+#[derive(Serialize)]
+struct Equipment<T> {
+    equipped: bool,
+    metadata: T,
+}
+
+#[derive(Serialize)]
+struct Ownership {
+    owned: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PingPack {
+    thumbs_up: bool,
+    smile: bool,
+    frown: bool,
+    toast: bool,
+    ok: bool,
+}
+
+impl<'a> NativeLoadout<'a> {
+    fn add(&mut self, item: &'a InventoryItem) {
+        if item.count == 0 {
+            return;
+        }
+        let equipped = item.equipped;
+        match NativeSlot::parse(&item.slot) {
+            Some(NativeSlot::SocialPingPack) => {
+                // Local pack grants are indivisible. No partial grants are inferred
+                // from the separately configurable emoji slot.
+                self.social_ping_pack.insert(
+                    &item.id,
+                    Equipment {
+                        equipped,
+                        metadata: PingPack {
+                            thumbs_up: true,
+                            smile: true,
+                            frown: true,
+                            toast: true,
+                            ok: true,
+                        },
+                    },
+                );
+            }
+            Some(kind @ (NativeSlot::Hat | NativeSlot::Charm)) => {
+                let slot = if kind == NativeSlot::Hat {
+                    &mut self.hat
+                } else {
+                    &mut self.charm
+                };
+                slot.insert(
+                    &item.id,
+                    Equipment {
+                        equipped,
+                        metadata: Ownership { owned: true },
+                    },
+                );
+            }
+            None => {}
+        }
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Loadout<'a> {
+    #[serde(rename = "player_global_loadout")]
+    native: NativeLoadout<'a>,
     player_global_loadout: &'a BTreeMap<String, String>,
     equipped: &'a BTreeMap<String, String>,
     owned: &'a [InventoryItem],
@@ -499,10 +597,13 @@ struct Loadout<'a> {
 fn inventory(result: Value) -> Result<Value, Error> {
     let result = Inventory::deserialize(result)?;
     let mut groups = BTreeMap::<&str, Vec<&InventoryItem>>::new();
+    let mut native = NativeLoadout::default();
     for item in &result.items {
         groups.entry(&item.slot).or_default().push(item);
+        native.add(item);
     }
     Ok(serde_json::to_value(Loadout {
+        native,
         player_global_loadout: &result.equipped,
         equipped: &result.equipped,
         owned: &result.items,
@@ -1113,23 +1214,32 @@ pub(crate) async fn dispatch(
         RpcMethod::GetInventoryGroups | RpcMethod::GetEquipmentSlotInfo => {
             (Action::Inventory, View::Inventory)
         }
-        RpcMethod::EquipToSlot => (
-            Action::Equip {
-                slot: args.text(0, SLOT)?,
-                item: args.item(1, ITEM)?,
-            },
-            View::Inventory,
-        ),
+        RpcMethod::EquipToSlot => {
+            let native = matches!(args.entries.first(), Some(Value::String(group))
+                if group == RpcMethod::PlayerGlobalLoadout.as_str());
+            let offset = usize::from(native);
+            let slot = args.text(offset, SLOT)?;
+            if native && (args.entries.len() != 3 || NativeSlot::parse(&slot).is_none()) {
+                return Err(Error::Invalid);
+            }
+            (
+                Action::Equip {
+                    slot,
+                    item: args.item(offset + 1, ITEM)?,
+                },
+                View::Inventory,
+            )
+        }
         RpcMethod::EquippedHat
         | RpcMethod::EquippedEmoji
         | RpcMethod::EquippedPingPack
         | RpcMethod::Charm
         | RpcMethod::SocialPingPack => {
             let slot = match method {
-                RpcMethod::EquippedHat => "hat",
+                RpcMethod::EquippedHat => NativeSlot::Hat.as_str(),
                 RpcMethod::EquippedEmoji => "emoji",
-                RpcMethod::Charm => "charm",
-                _ => "social_ping_pack",
+                RpcMethod::Charm => NativeSlot::Charm.as_str(),
+                _ => NativeSlot::SocialPingPack.as_str(),
             };
             let action = if args.field(0, ITEM).is_some() {
                 Action::Equip {

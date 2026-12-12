@@ -1,0 +1,40 @@
+{
+  "empty": {
+    "social_ping_pack": {},
+    "hat": {},
+    "charm": {}
+  },
+  "equipped": {
+    "social_ping_pack": {
+      "sample_pack": {
+        "equipped": true,
+        "metadata": {"thumbsUp": true, "smile": true, "frown": true, "toast": true, "ok": true}
+      }
+    },
+    "hat": {
+      "sample_hat": {"equipped": true, "metadata": {"owned": true}},
+      "spare_hat": {"equipped": false, "metadata": {"owned": true}}
+    },
+    "charm": {
+      "sample_charm": {"equipped": true, "metadata": {"owned": true}}
+    }
+  },
+  "ownedCards": [
+    {"cardID": "sample_card", "amount": 7, "id": "sample_card", "count": 7, "name": "Sample card", "slot": "card", "equipped": false}
+  ],
+  "mastery": {
+    "heroes": {"Ringo": {"mastery": 17}}
+  },
+  "skins": {
+    "Catherine_Skin_Vampire_T1": {"owned": true, "blueprintsOwned": false},
+    "Ringo_Skin_Shogun_T1": {"owned": false, "blueprintsOwned": true}
+  },
+  "currencies": {
+    "opal": 300,
+    "silver": 0,
+    "gold": 0,
+    "essence": 0,
+    "epic_key": 0,
+    "seasonal_key": 0
+  }
+}
