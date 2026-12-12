@@ -914,6 +914,17 @@ impl Room<'_> {
             return None;
         }
         let max_alt_hp = crate::heroes::native::reboot::max_reboot_hp(&self.entities, index);
+        if self.is_5v5_enabled() {
+            // In Solo c65272bb resource 1 starts empty. Its level-two SET
+            // persists at 110/120/130 s despite the 85 s cooldown at 56.5 s.
+            // The active reboot body's health is tracked by resource 0.
+            let current = if self.entities.level(index) == 1 {
+                0.
+            } else {
+                max_alt_hp
+            };
+            return Some((current, max_alt_hp));
+        }
         let current_alt_hp = match self.entities.reboot(index) {
             Some(crate::heroes::native::reboot::Phase::Rebooting { .. }) => {
                 self.entities.hp(index).clamp(0.0, max_alt_hp)

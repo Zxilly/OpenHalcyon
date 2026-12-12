@@ -140,13 +140,7 @@ pub(crate) fn set_spawn(world: &World, body: &mut HeroSpawnBody, actor: ActorVie
         body.move_speed_bonus = world.blitz_travel_speed(actor.id);
     }
     if let Some((current, maximum)) = world.actor_alt_hp(actor.id) {
-        // c65272bb declares an empty level-one pool up to the first level
-        // event, including the keyframes following Alpha's deaths.
-        body.alt_hp = if world.is_5v5_enabled() && actor.level() == 1 {
-            0.
-        } else {
-            current
-        };
+        body.alt_hp = current;
         body.max_alt_hp = maximum;
     }
     if let Some((current, maximum)) = world.actor_secondary_resource(actor.id) {

@@ -301,6 +301,27 @@ mod tests {
     }
 
     #[test]
+    fn rise_level_gain_fills_the_alternate_pool_during_recharge() {
+        let mut world = World::new(11, 10);
+        world.use_sovereigns_rise_5v5(None).unwrap();
+        world.entities[0].type_id = EntityTemplate::Alpha.as_raw();
+        world.entities.set_reboot(
+            0,
+            Some(Phase::Recharging {
+                until: 141 * TICK_HZ,
+            }),
+        );
+        world.tick = 100 * TICK_HZ;
+        assert_eq!(world.actor_alt_hp(1), Some((0., 600.)));
+        world.entities.set_level(0, 2);
+        let second = f32::from_bits(0x4443_745d);
+        for seconds in [110, 120, 130] {
+            world.tick = seconds * TICK_HZ;
+            assert_eq!(world.actor_alt_hp(1), Some((second, second)));
+        }
+    }
+
+    #[test]
     fn lethal_hit_opens_a_targetable_reboot_then_recovers_or_dies_once() {
         for (aral, destroyed) in [(true, false), (true, true), (false, false), (false, true)] {
             let mut world = if aral {
