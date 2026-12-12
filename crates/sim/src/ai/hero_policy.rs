@@ -176,6 +176,15 @@ impl Room<'_> {
             };
         }
 
+        if !urgent_move
+            && self.entities[i].type_id == halcyon_data::EntityTemplate::Ylva.as_raw()
+            && let Command::Attack(id) = cmd
+            && let Some(target) = self.index(id)
+            && self.wait_for_ylva_stun(i, target)
+        {
+            cmd = Command::Stop;
+        }
+
         let final_heading = order_heading(self, cmd);
         if let Some(live_bb) = self.state.bot_brains.blackboard_mut(actor_id) {
             if matches!(cmd, Command::MoveTo(_))

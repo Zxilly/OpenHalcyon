@@ -87,6 +87,48 @@ impl Room<'_> {
         })
     }
 
+    /// Charge Shot can stun after the windup. Wait only if the target is
+    /// likely to stay in range and there is no immediate finishing shot.
+    pub(super) fn wait_for_ylva_stun(&self, caster: usize, target: usize) -> bool {
+        use crate::heroes::engine::marks;
+        let actor = &self.entities[caster];
+        if actor.type_id != EntityTemplate::Ylva.as_raw()
+            || self.entities[target].kind != Kind::Hero
+            || self.kit_mark_stacks(actor.id, marks::YLVA_CHARGING) == 0
+            || self.bot_would_chase(caster, target)
+            || self.entities.status(target).blocks_debuffs(self.tick)
+            || self
+                .entities
+                .hero_kit(target)
+                .is_some_and(|k| k.unstoppable_until > self.tick)
+        {
+            return false;
+        }
+        let Some(windup) = self
+            .entities
+            .hero_kit(caster)
+            .and_then(|k| k.marks.get(&marks::YLVA_WINDUP))
+            .filter(|m| self.tick < m.until)
+        else {
+            return false;
+        };
+        let victim = self.entities.view(target);
+        let hp = self.predicted_hp_for(victim.id, victim.hp(), windup.until);
+        if hp <= (victim.max_hp() * 0.18).max(actor.stats.weapon) {
+            return false;
+        }
+        let here = self.entities.position(caster);
+        let distance = here.dist(victim.position());
+        let walked = victim
+            .walk_origin(self.tick)
+            .or_else(|| victim.walk_origin(self.tick.saturating_sub(1)));
+        let outward_step = walked.map_or(0., |p| (distance - here.dist(p)).max(0.));
+        let projected = distance + outward_step * (windup.until - self.tick) as f32;
+        projected
+            <= self.entity_attack_range(caster)
+                + self.basic_attack_collision_allowance(actor, &self.entities[target])
+    }
+
     /// Vanguard moves Ardan to the recipient. Judge the ally's exposure at
     /// that landing point, even when Ardan has no current attack target.
     fn ardan_vanguard_rescue(&self, caster: usize, mode: MacroMode) -> Option<Command> {
@@ -1359,6 +1401,28 @@ mod tests {
             w.step();
         }
         assert!(!w.can_cast(0, AbilitySlot::A, CastTarget::SelfCast));
+    }
+
+    #[test]
+    fn ylva_waits_for_a_stun_but_releases_for_an_execute_or_an_immune_target() {
+        let mut w = ready_hero("Ylva", AbilitySlot::A);
+        w.entities.set_position(1, Position { x: 27., y: 0. });
+        w.kit_execute_release(0, AbilitySlot::A, 1, CastTarget::SelfCast, &mut vec![])
+            .unwrap();
+        assert!(w.wait_for_ylva_stun(0, 1));
+        let hp = w.entities.hp(1);
+        w.entities.set_hp(1, 1.);
+        assert!(!w.wait_for_ylva_stun(0, 1));
+        w.entities.set_hp(1, hp);
+        w.entities.hero_kit_or_insert(1).unstoppable_until = w.tick + 2 * crate::TICK_HZ;
+        assert!(!w.wait_for_ylva_stun(0, 1));
+        w.entities.hero_kit_mut(1).unwrap().unstoppable_until = 0;
+        w.entities.set_position(1, Position { x: 38., y: 0. });
+        assert!(!w.wait_for_ylva_stun(0, 1));
+        w.entities.set_position(1, Position { x: 27., y: 0. });
+        assert!(w.wait_for_ylva_stun(0, 1));
+        w.tick += 2 * crate::TICK_HZ;
+        assert!(!w.wait_for_ylva_stun(0, 1));
     }
 
     #[test]
