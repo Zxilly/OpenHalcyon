@@ -10,9 +10,9 @@ use crate::modes::{
 use crate::replication::{self, Batch, compact, messages, slots::actor_slots::ActorSlots};
 use halcyon_protocol::{
     AttributeChange, BuffApplication, BuffChange, BuffDefinition, BuffExtras, BuffPrefix,
-    ConsumeItemBody, CooldownMode, DestroyEntityBody, Fields, HeroSpawnBody, InitCooldownBody,
-    ItemGrantBody, MatchSettingsBody, Message, ModifyCooldownBody, Opcode, PlayerInfoBody,
-    ce::KnownQueue,
+    ConsumeItemBody, CooldownMode, DestroyEntityBody, Fields, HeroDeathState, HeroSpawnBody,
+    InitCooldownBody, ItemGrantBody, MatchSettingsBody, Message, ModifyCooldownBody, Opcode,
+    PlayerInfoBody, ce::KnownQueue,
 };
 use halcyon_sim::{Kind, TICK_HZ};
 use std::{
@@ -72,7 +72,11 @@ impl Snapshot {
             .append_keyframe(&mut actors, &room.world, viewer.team + 1);
         let mut visible = BTreeSet::new();
         for (index, actor) in room.world.entities.iter_views().enumerate() {
-            if actor.hp() <= 0. || !room.world.visible_index(viewer.team, index) {
+            let in_sight = actor.hp() > 0. && room.world.visible_index(viewer.team, index);
+            // c65272bb includes all ten registered heroes at every checkpoint.
+            // The full broadcast retains their slots through fog and death.
+            let full_roster = solo_rise && profile.control_stream && actor.kind == Kind::Hero;
+            if !in_sight && !full_roster {
                 continue;
             }
             let slot = view.slot(actor.id).or_else(|| {
@@ -98,10 +102,43 @@ impl Snapshot {
                 crate::room::populate_hero_spawn_body(room, actor, &mut body);
                 body.slot = slot;
                 if solo_rise {
+                    let sent = view.mirror.get(actor.id);
+                    if full_roster {
+                        let Some(sent) = sent.filter(|s| {
+                            s.slot == slot
+                                && view.registered(actor.id, slot)
+                                && room.hero_slot(&actor) == Some(slot)
+                        }) else {
+                            continue;
+                        };
+                        let Some(hero) = sent.hero.as_ref().filter(|h| {
+                            h.template == body.template
+                                && h.team == body.team
+                                && (actor.hp() <= 0.) == (h.death != HeroDeathState::Alive)
+                        }) else {
+                            continue;
+                        };
+                        // All 130 original hero snapshots contain the exact
+                        // three rows from the last 03F3 plus subsequent 042B.
+                        body.visibility_required = hero.required;
+                        body.visibility_mask = hero.mask;
+                        body.visibility_aux = hero.aux;
+                        body.death_state = hero.death;
+                        if !in_sight {
+                            // Never substitute a hidden simulation position or HP.
+                            body.position = hero.position;
+                            if actor.hp() > 0. {
+                                if sent.last_known_hp <= 0. {
+                                    continue;
+                                }
+                                body.hp = sent.last_known_hp;
+                            }
+                        }
+                    }
                     // Live 041C updates below the threshold may be deferred.
                     // The next delta is relative to this viewer's last sent
                     // layers, even if the simulated value changed meanwhile.
-                    if let Some(sent) = view.mirror.get(actor.id)
+                    if let Some(sent) = sent
                         && sent.move_speed_base > 0.
                     {
                         body.move_speed = sent.move_speed_base;
@@ -162,6 +199,7 @@ impl Snapshot {
                     fold_blitz::append_blitz_score_snapshot(&mut actors, actor);
                 }
                 if solo_rise
+                    && in_sight
                     && let Some((waypoint, pursuit)) =
                         room.world.entities.movement_step(index, room.world.tick)
                     && pursuit.is_none_or(|target| {
@@ -172,6 +210,11 @@ impl Snapshot {
                     })
                 {
                     actors.push(replication::slots::point_move::destination(slot, waypoint));
+                }
+                if full_roster {
+                    // Hero visibility is inline. A new 042B would overwrite
+                    // the masks observed by this receiver.
+                    continue;
                 }
                 let special_visibility = replication::append_special_hero_visibility(
                     &mut actors,
@@ -216,6 +259,7 @@ impl Snapshot {
             if let Some(target_id) = actor.attack_target()
                 && let Some(target_idx) = room.world.entities.gameplay_index(target_id)
                 && room.world.entities.hp(target_idx) > 0.0
+                && room.world.visible_index(viewer.team, target_idx)
                 && room.world.entities[target_idx].team != actor.team
                 && visible.contains(&u32::from(messages::wire_id(target_id)))
                 && let Some(rot) = replication::slots::tower_aggro::rotate_towards_target_message(
@@ -717,8 +761,18 @@ impl Effects {
             }
             if let Ok(Fields::ActorDeath { victim, .. }) = message.fields() {
                 self.children.remove(victim);
+                let rise = self
+                    .buffs
+                    .range((victim, 0)..=(victim, u32::MAX))
+                    .any(|(_, b)| {
+                        b.prefix.definition == BuffDefinition::Standard5v5HeroTuning.as_raw()
+                    });
                 self.buffs.retain(|(target, _), buff| {
                     *target != victim || scene::rise_passives::persists_through_death(buff.prefix)
+                        // c65272bb Alpha keeps instance 10202 through the
+                        // next death, with the same deadline as Reboot 048A.
+                        || (rise && buff.prefix.definition == BuffDefinition::RebootCooldown.as_raw()
+                            && buff.prefix.source == victim && buff.end.is_some())
                 });
             }
             if message.is(Opcode::DestroyEntity)
@@ -887,6 +941,163 @@ mod tests {
     };
     use halcyon_types::{MatchHost, Reservation};
     use uuid::Uuid;
+
+    fn checkpoint_heroes(batch: &[Message]) -> Vec<HeroSpawnBody> {
+        batch
+            .iter()
+            .filter(|m| m.is(Opcode::HeroSpawn))
+            .map(|m| {
+                assert_eq!(m.body.len(), 746);
+                HeroSpawnBody::read_unpadded_or_padded(&m.body).unwrap()
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn rise_seek_replays_only_this_seats_registered_hero_rows_and_sent_positions() {
+        let (_rooms, _, shared, _rx, _) =
+            crate::protocol_invariants_tests::confirm_solo_room("5v5_bots_solo", None, None);
+        let mut room = shared.lock().unwrap();
+        room.tick();
+        room.world.tick = 10 * TICK_HZ;
+        let index = room
+            .world
+            .entities
+            .iter()
+            .position(|e| e.kind == Kind::Hero && e.team != room.world.entities[0].team)
+            .unwrap();
+        let id = room.world.entities[index].id;
+        let wire = messages::wire_id(id);
+        let actor = u32::from(wire);
+        assert!(!room.world.visible_index(0, index));
+        let previous_hp = room.scene_views[0].mirror.get(id).unwrap().last_known_hp;
+        room.world.entities.set_hp(index, 17.);
+        let mirror = &mut room.scene_views[0].mirror;
+        mirror.observe_flush(
+            &[
+                Message::position(wire, 11., -7.),
+                Message::actor_visibility(actor, 0, 3, [2, 0]),
+                Message::actor_visibility(actor, 7, 3, [2, 0]),
+                Message::actor_visibility(actor, 1, 3, [0, 0]),
+                Message::actor_visibility(actor, 8, 1, [15, 0]),
+            ],
+            199,
+        );
+        // Prediction can advance without sending a new position.
+        mirror.get_mut(id).unwrap().last_known_pos.x = 99.;
+        let frozen = Snapshot::capture(&room, 0, 200);
+        room.scene_views[0]
+            .mirror
+            .observe_sent(&Message::actor_visibility(actor, 1, 1, [1, 0]), 201);
+        let heroes = checkpoint_heroes(&frozen.actors);
+        assert_eq!(heroes.len(), 10);
+        let hidden = heroes.iter().find(|h| h.actor == actor).unwrap();
+        assert_eq!([hidden.position[0], hidden.position[2]], [11., -7.]);
+        assert_eq!(hidden.hp, previous_hp);
+        assert_eq!(hidden.visibility_required, [3, 3, 1, 1, 1, 1, 1, 3]);
+        assert_eq!(hidden.visibility_mask, [2, 0, 15, 0, 0, 0, 0, 2]);
+        assert_eq!(hidden.visibility_aux, [0; 8]);
+        assert!(!frozen.actors.iter().any(|m| m.is(Opcode::ModifyVisibility)
+            && ModifyVisibilityBody::read_body(&m.body).unwrap().actor == actor));
+        assert!(room.scene_views[0].release_effect(id));
+        let next = Snapshot::capture(&room, 0, 400);
+        assert!(
+            !checkpoint_heroes(&next.actors)
+                .iter()
+                .any(|h| h.actor == actor)
+        );
+        assert!(!next.visible.contains(&actor));
+    }
+
+    #[tokio::test]
+    async fn rise_seek_follows_both_death_phases_and_keeps_alphas_reboot_deadline() {
+        use halcyon_protocol::{ActorDeadBody, ActorRespawnBody};
+        let (_rooms, _, shared, _rx, opening) =
+            crate::protocol_invariants_tests::confirm_solo_roster(
+                "5v5_bots_solo",
+                Some(&["Alpha"]),
+                None,
+                None,
+            );
+        let mut room = shared.lock().unwrap();
+        let mut effects = Effects::default();
+        effects.observe(0, &opening);
+        // c65272bb Alpha 1520 mapped to the owner. Instance 10202 starts at
+        // 56.501s for 85s and remains on her second death at 99.435s.
+        const REBOOT: u32 = 0xcd86_19d8;
+        let cooldown = BuffApplication {
+            prefix: BuffPrefix::timed_self(1500, 10202, BuffDefinition::RebootCooldown, 85.),
+            extras: None,
+            suffix: &[],
+        }
+        .to_message()
+        .unwrap();
+        effects.observe(
+            1130,
+            &[
+                ModifyCooldownBody::from_mode(1500, REBOOT, 85., CooldownMode::Set).encode(),
+                cooldown,
+            ],
+        );
+        room.world.tick = 2000;
+        room.world.entities.set_hp(0, 0.);
+        room.world.entities.set_respawn(0, 2146);
+        let death = Message::actor_death(1500, 2009);
+        room.scene_views[0].mirror.observe_sent(&death, 1989);
+        effects.observe(1989, &[death]);
+        let first = Snapshot::capture(&room, 0, 2000).render(&effects);
+        let hero = checkpoint_heroes(&first)
+            .into_iter()
+            .find(|h| h.actor == 1500)
+            .unwrap();
+        assert_eq!(hero.death_state, HeroDeathState::Dead);
+        assert_eq!((hero.hp, hero.respawn_seconds), (0., 7.3));
+        let timers: Vec<_> = first
+            .iter()
+            .filter(|m| m.is(Opcode::InitCooldown))
+            .map(|m| InitCooldownBody::read_exact(&m.body).unwrap())
+            .filter(|cd| cd.owner == 1500)
+            .collect();
+        assert_eq!(timers.len(), 11);
+        let timer = timers.iter().find(|cd| cd.key == REBOOT).unwrap();
+        assert_eq!((timer.value, timer.flags[0]), (41.5, 0));
+        assert!(
+            first
+                .iter()
+                .any(|m| matches!(m.fields(), Ok(Fields::BuffApplication(b))
+            if m.is(Opcode::ApplyBuffExtended) && b.prefix.target == 1500
+                && b.prefix.instance == 10202 && b.prefix.definition == 684
+                && b.prefix.duration() == 41.5))
+        );
+        room.world.tick = 2040;
+        room.scene_views[0]
+            .mirror
+            .observe_sent(&ActorDeadBody { actor: 1500 }.encode_padded(), 2026);
+        let corpse = Snapshot::capture(&room, 0, 2040);
+        let hero = checkpoint_heroes(&corpse.actors)
+            .into_iter()
+            .find(|h| h.actor == 1500)
+            .unwrap();
+        assert_eq!(hero.death_state, HeroDeathState::CorpseOrPending);
+        assert_eq!((hero.hp, hero.respawn_seconds), (0., 5.3));
+        room.world.tick = 2146;
+        room.world.entities.set_hp(0, 250.);
+        room.scene_views[0].mirror.observe_sent(
+            &ActorRespawnBody {
+                actor: 1500,
+                position: [1., 0., 2.],
+            }
+            .encode_padded(),
+            2146,
+        );
+        let respawn = Snapshot::capture(&room, 0, 2146);
+        let hero = checkpoint_heroes(&respawn.actors)
+            .into_iter()
+            .find(|h| h.actor == 1500)
+            .unwrap();
+        assert_eq!(hero.death_state, HeroDeathState::Alive);
+        assert_eq!((hero.hp, hero.respawn_seconds), (250., -1.));
+    }
 
     #[tokio::test]
     async fn rise_bosses_use_neutral_spawns_and_visibility_across_live_replay_and_rejoin() {

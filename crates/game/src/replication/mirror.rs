@@ -15,7 +15,7 @@ use halcyon_protocol::{
     BuffMutation, BuffPrefix, BuffStack, ConsumeItemBody, DeathBody, EntitySpawnBody, Fields,
     ForcedMove, ForcedMoveMode, HeroDeathState, HeroSpawnBody, ImpactBody, ItemGrantBody, Message,
     MoveToBody, Opcode, PositionBody, ResourceChange, ServerMoveBody, StopActorBody,
-    TeleportToBody, ce::KnownQueue,
+    TeleportToBody, VisibilityBody, ce::KnownQueue,
 };
 use halcyon_sim::{
     ActiveSimBuff, ActorShieldState, ForcedMoveKind, Kind, MoveSpeedSnapshot, Position,
@@ -416,10 +416,24 @@ pub(crate) struct MirroredMove {
     pub(crate) speed: f32,
 }
 
+/// Fields recovered from this connection's hero declaration and subsequent
+/// messages. Prediction may advance last_known_pos even without a wire update.
+#[derive(Clone, Debug)]
+pub(crate) struct HeroPresentation {
+    pub(crate) template: u32,
+    pub(crate) team: u32,
+    pub(crate) position: [f32; 3],
+    pub(crate) death: HeroDeathState,
+    pub(crate) required: [u8; 8],
+    pub(crate) mask: [u8; 8],
+    pub(crate) aux: [u8; 8],
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct MirroredActor {
     pub(crate) slot: u8,
     pub(crate) is_hero: bool,
+    pub(crate) hero: Option<HeroPresentation>,
     pub(crate) visible: bool,
     pub(crate) dead: bool,
     /// True iff this seat has observed `0x0430 ActorDeath` without a matching `0x0432 ActorRespawn`
@@ -534,7 +548,15 @@ impl ClientActorMirror {
                 self.insert_declared(
                     id,
                     spawn.slot,
-                    true,
+                    Some(HeroPresentation {
+                        template: spawn.template,
+                        team: spawn.team,
+                        position: spawn.position,
+                        death: spawn.death_state,
+                        required: spawn.visibility_required,
+                        mask: spawn.visibility_mask,
+                        aux: spawn.visibility_aux,
+                    }),
                     pos,
                     spawn.move_speed,
                     spawn.move_speed_bonus,
@@ -565,7 +587,7 @@ impl ClientActorMirror {
                 self.insert_declared(
                     id,
                     spawn.slot,
-                    false,
+                    None,
                     pos,
                     spawn.move_speed(),
                     spawn.move_speed_bonus(),
@@ -585,7 +607,7 @@ impl ClientActorMirror {
         &mut self,
         id: u32,
         slot: u8,
-        is_hero: bool,
+        hero: Option<HeroPresentation>,
         pos: Position,
         move_speed_base: f32,
         move_speed_flat: f32,
@@ -604,7 +626,8 @@ impl ClientActorMirror {
             id,
             MirroredActor {
                 slot,
-                is_hero,
+                is_hero: hero.is_some(),
+                hero,
                 visible,
                 dead,
                 client_dead_via_0430: false,
@@ -641,6 +664,18 @@ impl ClientActorMirror {
         match message.known_opcode() {
             Some(Opcode::HeroSpawn | Opcode::EntitySpawn) => {
                 self.observe_declaration(message, tick, true);
+            }
+            Some(Opcode::ModifyVisibility) => {
+                if let Ok(row) = VisibilityBody::read_body(&message.body)
+                    && let Some(id) = row.actor.checked_sub(u32::from(wire_id(0)))
+                    && let Some(hero) = self.actors.get_mut(&id).and_then(|a| a.hero.as_mut())
+                    && usize::from(row.index) < hero.mask.len()
+                {
+                    let i = usize::from(row.index);
+                    hero.required[i] = row.state;
+                    hero.mask[i] = row.masks[0];
+                    hero.aux[i] = row.masks[1];
+                }
             }
             Some(Opcode::ModifyActorAttribute) => {
                 let Some(attr) = AttributeChange::read(message) else {
@@ -721,6 +756,9 @@ impl ClientActorMirror {
                         x: body.position[0],
                         y: body.position[2],
                     };
+                    if let Some(hero) = &mut actor.hero {
+                        hero.position = body.position;
+                    }
                     actor.last_known_pos = pos;
                     actor.predicted_pos = pos;
                     actor.predicted_tick = tick;
@@ -738,6 +776,10 @@ impl ClientActorMirror {
                         x: body.x,
                         y: body.y,
                     };
+                    if let Some(hero) = &mut actor.hero {
+                        hero.position[0] = body.x;
+                        hero.position[2] = body.y;
+                    }
                     actor.last_known_pos = pos;
                     actor.predicted_pos = pos;
                     actor.predicted_tick = tick;
@@ -754,6 +796,9 @@ impl ClientActorMirror {
                         x: body.values[0],
                         y: body.values[2],
                     };
+                    if let Some(hero) = &mut actor.hero {
+                        hero.position = body.values;
+                    }
                     actor.last_known_pos = pos;
                     actor.predicted_pos = pos;
                     actor.predicted_tick = tick;
@@ -770,6 +815,9 @@ impl ClientActorMirror {
                         x: body.destination[0],
                         y: body.destination[2],
                     };
+                    if let Some(hero) = &mut actor.hero {
+                        hero.position = body.destination;
+                    }
                     let flight_ticks =
                         forced_move_flight_ticks(actor.last_known_pos, pos, body.speed, 0.0);
                     let until = tick + flight_ticks;
@@ -838,6 +886,10 @@ impl ClientActorMirror {
                         x: body.position[0],
                         y: body.position[2],
                     };
+                    if let Some(hero) = &mut actor.hero {
+                        hero.position = body.position;
+                        hero.death = HeroDeathState::Alive;
+                    }
                     actor.dead = false;
                     actor.client_dead_via_0430 = false;
                     actor.last_known_hp = -1.0;
@@ -856,6 +908,9 @@ impl ClientActorMirror {
                     && let Some(id) = body.victim.checked_sub(1499)
                     && let Some(actor) = self.actors.get_mut(&id)
                 {
+                    if let Some(hero) = &mut actor.hero {
+                        hero.death = HeroDeathState::Dead;
+                    }
                     actor.dead = true;
                     actor.pending_release_position = false;
                     actor.client_dead_via_0430 = true;
@@ -873,6 +928,11 @@ impl ClientActorMirror {
                 {
                     // `0x0431 ActorDead` never releases the client's MinimapIcon slot;
                     // intentionally leave `client_dead_via_0430` unchanged.
+                    if let Some(hero) = &mut actor.hero
+                        && hero.death == HeroDeathState::Dead
+                    {
+                        hero.death = HeroDeathState::CorpseOrPending;
+                    }
                     actor.dead = true;
                     actor.last_known_hp = 0.0;
                     actor.active_move = None;
