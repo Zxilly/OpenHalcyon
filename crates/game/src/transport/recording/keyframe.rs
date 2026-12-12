@@ -206,7 +206,15 @@ impl Snapshot {
         out.push(self.settings());
         out.push(self.scene.clone());
         out.push(messages::world_clock(self.tick));
-        out.extend(self.actors.iter().cloned());
+        for message in &self.actors {
+            out.push(message.clone());
+            if message.is(Opcode::HeroSpawn)
+                && let Ok(hero) = HeroSpawnBody::read_summary_prefix(&message.body)
+                && self.visible.contains(&hero.actor)
+            {
+                effects.append_initializers(self.tick, hero.actor, &mut out);
+            }
+        }
         effects.append(self.tick, &self.visible, &mut out);
         out.push(Message::known(Opcode::SceneLoadedDismiss, [0]));
         out
@@ -381,7 +389,10 @@ impl SharedEffects {
 #[derive(Default)]
 pub(super) struct Effects {
     buffs: BTreeMap<(u32, u32), ActiveBuff>,
-    cooldowns: BTreeMap<(u32, u32), ActiveCooldown>,
+    // The 5v5 recording keeps each hero's 048A presets in declaration order
+    // after its 03F3, even when the remaining time has reached zero.
+    initializers: BTreeMap<u32, Vec<ActiveCooldown>>,
+    standalone_timers: BTreeMap<(u32, u32), f64>,
 }
 
 struct ActiveBuff {
@@ -393,7 +404,7 @@ struct ActiveBuff {
 
 struct ActiveCooldown {
     until: f64,
-    init: Option<InitCooldownBody>,
+    init: InitCooldownBody,
 }
 
 fn seconds(tick: u64) -> f64 {
@@ -404,8 +415,7 @@ impl Effects {
     pub(super) fn observe(&mut self, tick: u64, batch: &[Message]) {
         let now = seconds(tick);
         self.buffs.retain(|_, b| b.end.is_none_or(|end| end > now));
-        self.cooldowns
-            .retain(|_, cd| cd.until > now || cd.init.is_some());
+        self.standalone_timers.retain(|_, until| *until > now);
 
         for message in batch {
             if !matches!(
@@ -487,29 +497,37 @@ impl Effects {
                 && body.value.is_finite()
                 && body.value >= 0.
             {
-                self.cooldowns.insert(
-                    (body.owner, body.key),
-                    ActiveCooldown {
-                        until: now + f64::from(body.value),
-                        init: Some(body),
-                    },
-                );
+                self.standalone_timers.remove(&(body.owner, body.key));
+                let rows = self.initializers.entry(body.owner).or_default();
+                let cd = ActiveCooldown {
+                    until: now + f64::from(body.value),
+                    init: body,
+                };
+                if let Some(row) = rows.iter_mut().find(|row| row.init.key == body.key) {
+                    *row = cd;
+                } else {
+                    rows.push(cd);
+                }
             }
             if message.is(Opcode::ModifyCooldown)
                 && let Ok(body) = ModifyCooldownBody::read_exact_or_padded(&message.body)
                 && let Some(mode) = body.cooldown_mode()
                 && body.value.is_finite()
             {
-                let entry =
-                    self.cooldowns
+                let until = if let Some(row) = self
+                    .initializers
+                    .get_mut(&body.owner)
+                    .and_then(|rows| rows.iter_mut().find(|row| row.init.key == body.key))
+                {
+                    &mut row.until
+                } else {
+                    self.standalone_timers
                         .entry((body.owner, body.key))
-                        .or_insert(ActiveCooldown {
-                            until: now,
-                            init: None,
-                        });
-                entry.until = match mode {
+                        .or_insert(now)
+                };
+                *until = match mode {
                     CooldownMode::Set => now + f64::from(body.value.max(0.)),
-                    CooldownMode::Adjust => entry.until.max(now) + f64::from(body.value),
+                    CooldownMode::Adjust => until.max(now) + f64::from(body.value),
                 };
             }
             if let Ok(Fields::ActorDeath { victim, .. }) = message.fields() {
@@ -520,9 +538,21 @@ impl Effects {
                     halcyon_protocol::DestroyEntityBody::read_exact_or_padded(&message.body)
             {
                 self.buffs.retain(|(target, _), _| *target != body.actor);
-                self.cooldowns
+                self.initializers.remove(&body.actor);
+                self.standalone_timers
                     .retain(|(target, _), _| *target != body.actor);
             }
+        }
+    }
+
+    fn append_initializers(&self, tick: u64, owner: u32, out: &mut Batch) {
+        if let Some(rows) = self.initializers.get(&owner) {
+            let now = seconds(tick);
+            out.extend(rows.iter().map(|row| {
+                let mut init = row.init;
+                init.value = (row.until - now).max(0.) as f32;
+                init.encode()
+            }));
         }
     }
 
@@ -573,18 +603,12 @@ impl Effects {
                 }
             }
         }
-        for (&(owner, key), cd) in &self.cooldowns {
-            if visible.contains(&owner) {
-                let value = (cd.until - now).max(0.) as f32;
-                if let Some(mut init) = cd.init {
-                    init.value = value;
-                    out.push(init.encode());
-                } else if value > 0. {
-                    out.push(
-                        ModifyCooldownBody::from_mode(owner, key, value, CooldownMode::Set)
-                            .encode(),
-                    );
-                }
+        for (&(owner, key), &until) in &self.standalone_timers {
+            if visible.contains(&owner) && until > now {
+                let value = (until - now) as f32;
+                out.push(
+                    ModifyCooldownBody::from_mode(owner, key, value, CooldownMode::Set).encode(),
+                );
             }
         }
     }
@@ -622,6 +646,82 @@ mod tests {
     };
     use halcyon_types::{MatchHost, Reservation};
     use uuid::Uuid;
+
+    #[test]
+    fn keyframe_keeps_cooldown_presets_with_their_hero_in_registration_order() {
+        // First two 048A bodies for actor 1523, Solo c65272bb chunk 0.
+        // Ordering by key would reverse this pair.
+        let first = InitCooldownBody::read_exact(&[
+            0, 0, 5, 0xf3, 0xb8, 0x55, 0xd7, 0x52, 0, 0, 0, 0, 0x40, 0xa0, 0, 0, 1, 1, 1, 0, 1, 0,
+        ])
+        .unwrap();
+        let second = InitCooldownBody::read_exact(&[
+            0, 0, 5, 0xf3, 0x1e, 0x27, 0x5d, 0xc1, 0, 0, 0, 0, 0x3f, 0, 0, 0, 1, 1, 1, 0, 1, 0,
+        ])
+        .unwrap();
+        let other = InitCooldownBody {
+            owner: 1522,
+            ..first
+        };
+        let unseen = InitCooldownBody {
+            owner: 1521,
+            ..first
+        };
+        let hero = HeroSpawnBody::new(261, 0, first.owner, 1, 1).encode();
+        let teammate = HeroSpawnBody::new(0, 0, other.owner, 1, 2).encode();
+        let snapshot = Snapshot {
+            tick: TICK_HZ,
+            roster: vec![],
+            settings: Message::known(Opcode::MatchSettings, []),
+            scene: Message::known(Opcode::SceneSettings, []),
+            actors: vec![hero.clone(), teammate.clone()],
+            visible: BTreeSet::from([first.owner, other.owner]),
+        };
+        let set_timer = |key, value| {
+            ModifyCooldownBody::from_mode(first.owner, key, value, CooldownMode::Set).encode()
+        };
+        let mut effects = Effects::default();
+        effects.observe(
+            0,
+            &[
+                set_timer(first.key, 9.),
+                first.encode(),
+                second.encode(),
+                other.encode(),
+                unseen.encode(),
+                first.encode(),
+                set_timer(first.key, 3.),
+                set_timer(42, 4.),
+            ],
+        );
+        let rendered = snapshot.render(&effects);
+        let start = rendered
+            .iter()
+            .position(|m| m.is(Opcode::HeroSpawn))
+            .unwrap();
+        assert_eq!(
+            &rendered[start..],
+            &[
+                hero,
+                InitCooldownBody { value: 2., ..first }.encode(),
+                second.encode(),
+                teammate,
+                other.encode(),
+                set_timer(42, 3.),
+                Message::known(Opcode::SceneLoadedDismiss, [0]),
+            ]
+        );
+        effects.observe(
+            TICK_HZ,
+            &[DestroyEntityBody { actor: first.owner }.encode()],
+        );
+        let remaining: Vec<_> = snapshot
+            .render(&effects)
+            .into_iter()
+            .filter(|m| m.is(Opcode::InitCooldown) || m.is(Opcode::ModifyCooldown))
+            .collect();
+        assert_eq!(remaining, [other.encode()]);
+    }
 
     #[tokio::test]
     async fn blitz_seek_reconciles_public_items_without_regranting_known_instances() {
