@@ -6887,6 +6887,42 @@ mod warrior_captain_mechanics {
     }
 
     #[test]
+    fn baptiste_shade_delays_fleeing_until_knockback_lands() {
+        let (mut world, _, _, enemy) = matchup("Baptiste");
+        let target = world.entities[enemy].id;
+        release(
+            &mut world,
+            AbilitySlot::C,
+            CastTarget::Point(Position { x: 35., y: 0. }),
+        );
+        let landing = (0..20)
+            .find_map(|_| {
+                world.step().into_iter().find_map(|event| match event {
+                    Event::Combat(CombatEvent::ForcedMove {
+                        actor,
+                        kind: crate::ForcedMoveKind::Knockback,
+                        destination,
+                        duration_seconds,
+                        ..
+                    }) if actor == target => {
+                        assert_eq!(duration_seconds, 0.25);
+                        Some(destination)
+                    }
+                    _ => None,
+                })
+            })
+            .expect("Fearsome Shade must knock back its target");
+        // The simulation places the victim at the destination immediately,
+        // but the client is still moving there for five ticks.
+        for _ in 0..5 {
+            assert_eq!(world.entities.position(enemy), landing);
+            world.step();
+        }
+        assert!(world.entities.position(enemy).x > landing.x);
+        assert!(world.entities.hero_kit(enemy).unwrap().fear_until > world.tick);
+    }
+
+    #[test]
     fn baptiste_ordained_stuns_on_ring_exit_and_shade_launches_opd_232() {
         let (mut world, baptiste, _, enemy) = matchup("Baptiste");
         let enemy_id = world.entities[enemy].id;

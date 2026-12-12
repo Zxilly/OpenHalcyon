@@ -3877,11 +3877,15 @@ impl Room<'_> {
                     break;
                 }
             }
-            if let Some(fear_src) = self
+            if let Some(kit) = self
                 .entities
                 .hero_kit(i)
-                .and_then(|k| (self.tick < k.fear_until).then_some(k.fear_source))
+                .filter(|k| self.tick < k.fear_until)
             {
+                if self.tick < kit.forced_move_lock_until {
+                    continue;
+                }
+                let fear_src = kit.fear_source;
                 let hpos = self.entities.position(i);
                 let hteam = self.entities[i].team;
                 let away = self

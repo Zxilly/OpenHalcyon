@@ -1573,6 +1573,17 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         duration_seconds: f32,
     ) {
         let source = self.caster_id();
+        // Fearsome Shade starts fear and a knockback on the same impact.
+        // Walking the victim during the slide would move it past the
+        // announced landing before the client can start the flee route.
+        if kind == crate::ForcedMoveKind::Knockback
+            && let Some(index) = self.room.index(actor)
+            && let Some(kit) = self.room.entities.hero_kit_mut(index)
+            && kit.fear_until > self.tick
+        {
+            let landing = self.tick + seconds_to_ticks(duration_seconds);
+            kit.forced_move_lock_until = kit.forced_move_lock_until.max(landing);
+        }
         self.events.push(
             crate::CombatEvent::ForcedMove {
                 actor,
