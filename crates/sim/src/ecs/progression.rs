@@ -439,6 +439,7 @@ impl Room<'_> {
         {
             return;
         }
+        let n = n * self.solo_rise_damage_multiplier(src, t, school, origin);
         let n = if school != DamageSchool::True && self.turret_backdoor_active(i) {
             n * 0.35
         } else {

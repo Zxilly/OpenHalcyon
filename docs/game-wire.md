@@ -149,7 +149,21 @@ An unrecognized queue ID uses the 5v5 Casual label. This mapping only changes th
 
 The Android 147219 Solo Bots menu sent all five difficulty values to a loopback server. The native labels Very Easy, Easy, Medium, Hard and Very Hard sent `very_easy`, `easy`, `medium`, `hard` and `very_hard` respectively in the `joinLobby` payload. The server accepts either a JSON object or a JSON-encoded string. The original queue name remains unchanged.
 
-OpenHalcyon's hero-bot decision intervals are 16, 10, 5, 3 and 2 ticks respectively at 20 Hz. These intervals are server policy. Omitting difficulty preserves the five-tick default. The setting leaves human stats, economy, ability learning and non-hero decision frequency unchanged.
+OpenHalcyon's hero-bot decision intervals are 16, 10, 5, 3 and 2 ticks respectively at 20 Hz. These intervals are server policy. Omitting difficulty preserves the five-tick default.
+
+In Solo Rise recording `c65272bb`, the five heroes on the player's team receive
+`0x041C` attribute 4, layer 2, value 0.1 about 1.25 seconds after match start.
+Subsequent `0x03F3` snapshots retain the percentage. The two Tonys provide
+a comparison against the same jungle camp. At level one they deal 45.65
+and 41.5 damage, and receive 9.6 and 19.2. Inara's first Dance of Leaves
+against Idris deals 7.2 weapon and 100 crystal damage.
+
+The server enables this assistance only for an explicit `very_easy` selection
+in `5v5_bots_solo`. This mapping is an inference from one recording with
+mode variable value 1. The recording omits the lobby request. The implementation
+adds 10% of level-scaled base weapon power, scales the team's non-item hero
+crystal damage by 1.5 and halves incoming enemy weapon and crystal damage to
+its heroes. Other difficulty settings and the default keep normal stats.
 
 The equivalent optional field is available on `POST /api/v1/queue` for supported 5v5 bot queues. Admin room responses expose the selected difficulty. Local queues match only identical difficulty selections. In a pool, the selected difficulty and cadence are included in the existing rules digest while the Raft queue schema and default digest are preserved. Only new workers advertise the variant digests. Drain active variant rooms and let capacity offers expire before downgrading a host.
 

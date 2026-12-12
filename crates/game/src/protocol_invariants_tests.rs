@@ -485,6 +485,71 @@ async fn virtual_player_checks_energy_at_the_rank_learned_this_tick() {
 }
 
 #[tokio::test]
+async fn very_easy_solo_rise_adds_the_owner_team_weapon_layer_once_and_restores_it_in_spawn() {
+    use halcyon_protocol::AttributeChange;
+
+    for difficulty in [
+        Some(BotDifficulty::VeryEasy),
+        Some(BotDifficulty::Medium),
+        None,
+    ] {
+        let (_rooms, _, shared, mut rx, opening) =
+            confirm_solo_room("5v5_bots_solo", None, difficulty);
+        let mut room = shared.lock().unwrap();
+        let assisted = difficulty == Some(BotDifficulty::VeryEasy);
+        let owner_team = room.world.entities[0].team;
+        let spawns = opening
+            .iter()
+            .filter(|m| m.is(Opcode::HeroSpawn))
+            .collect::<Vec<_>>();
+        assert_eq!(spawns.len(), 10);
+        assert!(spawns.iter().all(|m| m.body[222..226] == [0; 4]));
+
+        let mut actual = Vec::new();
+        for _ in 0..30 {
+            room.tick();
+            for message in drain(&mut rx) {
+                if let Some(change) = AttributeChange::read(&message)
+                    && (change.index, change.layer) == (4, 2)
+                {
+                    assert_eq!(room.world.tick, 25);
+                    // c65272bb 6.372s, 0x041C for the opening player (1500).
+                    let mut fixture = [
+                        0x00, 0x00, 0x05, 0xdc, 0xff, 0xff, 0xff, 0xff, 0x3d, 0xcc, 0xcc, 0xcd, 4,
+                        2, 0, 0, 0, 0, 0, 0, 0, 0,
+                    ];
+                    fixture[..4].copy_from_slice(&change.actor.to_be_bytes());
+                    assert_eq!(message.body.as_slice(), fixture);
+                    actual.push(change.actor);
+                }
+            }
+        }
+        let mut expected = Vec::new();
+        for actor in room.world.entities.iter_views().take(10) {
+            let receives = assisted && actor.team == owner_team;
+            let spawn = crate::replication::messages::hero_spawn_body(
+                Some(&room.world),
+                actor,
+                &room.picks,
+                room.data.as_deref(),
+            )
+            .encode();
+            let percentage = if receives {
+                expected.push(u32::from(wire_id(actor.id)));
+                [0x3d, 0xcc, 0xcc, 0xcd]
+            } else {
+                [0; 4]
+            };
+            assert_eq!(spawn.body[222..226], percentage);
+        }
+        assert_eq!(expected.len(), if assisted { 5 } else { 0 });
+        actual.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(actual, expected);
+    }
+}
+
+#[tokio::test]
 async fn solo_bots_wait_for_the_countdown_then_reach_combat_on_all_three_lanes() {
     use halcyon_protocol::{GrantAbilityBody, MoveToBody, PositionBody};
     use halcyon_sim::TICK_HZ;

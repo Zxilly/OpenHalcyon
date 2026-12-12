@@ -167,6 +167,9 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Batc
             .use_sovereigns_rise_5v5(room.data.as_deref())
             .map_err(std::io::Error::other)?;
     }
+    if initial && room.known_queue == Some(KnownQueue::SoloBots) {
+        room.world.configure_solo_rise_owner(seat);
+    }
     let mut out = vec![
         messages::scene_mode_at(&room.queue, 1, room.world.tick),
         Message::known(crate::Opcode::SceneLoadedDismiss, [0]),

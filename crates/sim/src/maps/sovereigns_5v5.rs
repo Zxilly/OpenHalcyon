@@ -657,6 +657,8 @@ impl AmbientGold {
 #[derive(Clone, Serialize)]
 pub struct Map5v5State {
     palette: UnitPalette5v5,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    assisted_team: Option<u8>,
     camps: Vec<CampSlotState>,
     neutral_homes: BTreeMap<u32, NeutralHome>,
     ghostwing: BossPitState,
@@ -764,6 +766,7 @@ impl Map5v5State {
                 ability_b_ready_tick: 0,
             },
             next_purchase: [crate::AralStarter::VisionTotem.grant().instance + 1; 10],
+            assisted_team: None,
             jungle_roles: data
                 .and_then(GameData::cosmetics)
                 .into_iter()
@@ -853,6 +856,11 @@ fn fallback_in_spawn_stage(team: u8, p: Position) -> bool {
     x_ok && (-10.15..=10.15).contains(&p.y)
 }
 
+// Solo Rise c65272bb: StartMatch at 5.116s and the five weapon modifiers
+// at 6.372s. The local simulation starts on StartMatch and runs at 20 Hz.
+const SOLO_ASSIST_START: u64 = 5 * TICK_HZ / 4;
+const SOLO_WEAPON_AMPLIFIER: f32 = 0.1;
+
 impl Room<'_> {
     /// Configure full 5v5 Sovereign's Rise mechanics atop the 5v5 20-turret / 6-armory map.
     pub fn use_sovereigns_rise_5v5(&mut self, data: Option<&GameData>) -> Result<(), String> {
@@ -889,6 +897,70 @@ impl Room<'_> {
 
     pub fn is_5v5_enabled(&self) -> bool {
         self.map_5v5.is_some()
+    }
+
+    /// Capture the opening player's side once. Bot takeover and reconnects
+    /// must not move the assistance to another side or remove it.
+    pub fn configure_solo_rise_owner(&mut self, seat: usize) {
+        if self.tick == 0
+            && self.bot_difficulty == Some(halcyon_data::BotDifficulty::VeryEasy)
+            && let Some(owner) = self.entities.get(seat)
+            && owner.kind == Kind::Hero
+            && !owner.bot
+        {
+            let team = owner.team;
+            if let Some(map) = self.map_5v5.as_mut() {
+                map.assisted_team.get_or_insert(team);
+            }
+        }
+    }
+
+    fn solo_rise_assisted_team(&self) -> Option<u8> {
+        let map = self.map_5v5.as_ref()?;
+        map.assisted_team.filter(|_| self.tick >= SOLO_ASSIST_START)
+    }
+
+    pub(crate) fn solo_rise_weapon_pct(&self, hero: &crate::Entity) -> f32 {
+        if hero.kind == Kind::Hero && self.solo_rise_assisted_team() == Some(hero.team) {
+            SOLO_WEAPON_AMPLIFIER
+        } else {
+            0.0
+        }
+    }
+
+    /// c65272bb: Inara A hits Idris for 80 * 1.5 / 1.2 crystal,
+    /// while camp 327 hits the two Tonys for 9.6 vs 19.2. The reduction
+    /// follows the target hero, not the opposing bots or their lane units.
+    pub(crate) fn solo_rise_damage_multiplier(
+        &self,
+        src: u32,
+        target: &crate::Entity,
+        school: DamageSchool,
+        origin: crate::DamageOrigin,
+    ) -> f32 {
+        let Some(team) = self.solo_rise_assisted_team() else {
+            return 1.0;
+        };
+        if school == DamageSchool::True || src == target.id {
+            return 1.0;
+        }
+        let Some(source) = self.index(src).map(|i| &self.entities[i]) else {
+            return 1.0;
+        };
+        if source.team == target.team {
+            return 1.0;
+        }
+        if target.kind == Kind::Hero && target.team == team {
+            0.5
+        } else if source.kind == Kind::Hero
+            && source.team == team
+            && school == DamageSchool::Crystal
+            && origin != crate::DamageOrigin::ItemProc
+        {
+            1.5
+        } else {
+            1.0
+        }
     }
 
     /// An explicit draft lane takes precedence over the catalog's default role.
@@ -1909,6 +1981,26 @@ impl Room<'_> {
         self.advance_recalls(events);
         let tick = self.tick;
 
+        if tick == SOLO_ASSIST_START
+            && let Some(team) = self.solo_rise_assisted_team()
+        {
+            for hero in self
+                .entities
+                .iter()
+                .filter(|e| e.kind == Kind::Hero && e.team == team)
+            {
+                events.push(
+                    CombatEvent::DynamicStatDelta {
+                        actor: hero.id,
+                        source: hero.id,
+                        stat: crate::NativeItemStat::WeaponPowerAmplifier,
+                        delta: SOLO_WEAPON_AMPLIFIER,
+                    }
+                    .into(),
+                );
+            }
+        }
+
         // 0. Official 5v5 Buff_Turret_GainPowerOverTime_5v5 (#253 c65272bb):
         // every 60s starting at t=64s (capped at 15 stacks = +150 WP), living 5v5 turrets gain +10 WP.
         const TURRET_POWER_START_TICKS: u64 = 64 * TICK_HZ;
@@ -2891,6 +2983,122 @@ mod tests {
         }
         world.use_sovereigns_rise_5v5(data).unwrap();
         (world, data)
+    }
+
+    #[test]
+    fn solo_rise_assistance_tracks_the_opening_side_and_only_base_weapon() {
+        let (mut world, _) = setup_5v5_world();
+        world.set_bot_difficulty(Some(halcyon_data::BotDifficulty::VeryEasy));
+        world.configure_solo_rise_owner(7);
+        world.entities[7].bot = true;
+        world.configure_solo_rise_owner(0);
+        world.tick = 24;
+        assert_eq!(world.hero_stat_layers(6).wp_pct, 0.);
+        world.tick += 1;
+        assert_eq!(world.hero_stat_layers(0).wp_pct, 0.);
+        assert_eq!(world.hero_stat_layers(7).wp_pct, 0.1);
+
+        // c65272bb 89.242s, Tony vs 323, 041E c2706b85: (91.1 * 1.1 + 20) / 2.
+        world.entities[6].stats.weapon = 111.1;
+        world.entities[6].item_stats.bonus_weapon = 20.;
+        let layers = world.hero_stat_layers(6);
+        assert_eq!(
+            (layers.wp, layers.wp_bonus, layers.wp_pct),
+            (91.1, 20., 0.1)
+        );
+        let bonus = world.kit_bonus_stats(6);
+        assert!(((111.1 + bonus.weapon_flat) / 2. - 60.105).abs() < 0.001);
+    }
+
+    #[test]
+    fn solo_rise_assistance_reproduces_both_inara_hits_against_idris() {
+        let (mut world, data) = setup_5v5_world();
+        world.enable_builtin_hero_kits();
+        world.select_hero(0, "Inara", data.unwrap()).unwrap();
+        world.select_hero(5, "Idris", data.unwrap()).unwrap();
+        world.set_bot_difficulty(Some(halcyon_data::BotDifficulty::VeryEasy));
+        world.configure_solo_rise_owner(0);
+        world.tick = 800;
+        world.entities.set_position(0, Position { x: 10., y: 0. });
+        world.entities.set_position(5, Position { x: 13., y: 0. });
+        world.entities[0].stats.weapon = 78.;
+        world.entities[5].stats.armor = 30.;
+        world.entities[5].stats.shield = 20.;
+        let mut events = Vec::new();
+        world
+            .kit_execute_release(
+                0,
+                crate::AbilitySlot::A,
+                1,
+                crate::CastTarget::SelfCast,
+                &mut events,
+            )
+            .unwrap();
+        let hits: Vec<_> = events
+            .iter()
+            .filter_map(|ev| match ev {
+                Event::Combat(CombatEvent::Damage {
+                    target,
+                    amount,
+                    presentation: Some(p),
+                    effect: ImpactEffect::InaraDanceOfLeaves,
+                    ..
+                }) if *target == world.entities[5].id => Some((p.school, *amount)),
+                _ => None,
+            })
+            .collect();
+        // c65272bb 35.020s: 041E c0e66667 004a00 (weapon), c2c80000 004201 (crystal).
+        assert!(matches!(
+            hits.as_slice(),
+            [(DamageSchool::Weapon, _), (DamageSchool::Crystal, _)]
+        ));
+        assert!((hits[0].1 - 7.2).abs() < 0.001);
+        assert!((hits[1].1 - 100.).abs() < 0.001);
+    }
+
+    #[test]
+    fn solo_rise_reduces_hostile_damage_to_assisted_heroes_only() {
+        let (mut world, _) = setup_5v5_world();
+        world.set_bot_difficulty(Some(halcyon_data::BotDifficulty::VeryEasy));
+        world.configure_solo_rise_owner(0);
+        world.tick = 800;
+        let neutral = world.spawn(
+            NEUTRAL_TEAM,
+            Kind::Neutral,
+            0,
+            Position { x: 10., y: 0. },
+            false,
+        );
+        let mut events = Vec::new();
+        for (victim, expected) in [(0, 9.6), (5, 19.2)] {
+            let before = world.entities.hp(victim);
+            world.hurt_basic(
+                neutral,
+                NEUTRAL_TEAM,
+                victim,
+                19.2,
+                DamageSchool::Weapon,
+                &mut events,
+            );
+            assert!((before - world.entities.hp(victim) - expected).abs() < 0.001);
+        }
+        let ally = world.entities[0].id;
+        let enemy = world.entities[5].id;
+        let minion = world.spawn(0, Kind::Minion, 0, Position { x: 12., y: 0. }, false);
+        let lane = world.index(minion).unwrap();
+        let before = world.entities.hp(lane);
+        world.hurt_basic(enemy, 1, lane, 77., DamageSchool::Weapon, &mut events);
+        assert!((before - world.entities.hp(lane) - 77.).abs() < 0.001);
+        let before = world.entities.hp(0);
+        world.hurt_basic(enemy, 1, 0, 40., DamageSchool::Crystal, &mut events);
+        world.hurt_basic(enemy, 1, 0, 40., DamageSchool::True, &mut events);
+        world.hurt_basic(ally, 0, 0, 40., DamageSchool::Crystal, &mut events);
+        assert!((before - world.entities.hp(0) - 100.).abs() < 0.001);
+        let before = world.entities.hp(5);
+        world.hurt_basic(ally, 0, 5, 40., DamageSchool::Crystal, &mut events);
+        world.hurt_basic(ally, 0, 5, 40., DamageSchool::Weapon, &mut events);
+        world.hurt_item(ally, 0, 5, 40., DamageSchool::Crystal, &mut events);
+        assert!((before - world.entities.hp(5) - 140.).abs() < 0.001);
     }
 
     #[test]

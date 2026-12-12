@@ -3016,8 +3016,21 @@ impl Room<'_> {
         Ok(())
     }
 
-    /// Aggregate active temporary buffs, passive skill bonuses, and talent stats on entity `i`.
+    /// Combat, including abilities that scale with bonus WP, sees the map's
+    /// base-only percentage as extra WP. Keep it separate for the three
+    /// 0x03F3 layers so equipment and reconnects never apply it twice.
     pub(crate) fn kit_bonus_stats(&self, i: usize) -> KitStatBonus {
+        let mut bonus = self.hero_effect_bonuses(i);
+        let hero = &self.entities[i];
+        let pct = self.solo_rise_weapon_pct(hero);
+        if pct > 0.0 {
+            bonus.weapon_flat += hero.base_weapon() * pct;
+        }
+        bonus
+    }
+
+    /// Aggregate active temporary buffs, passive skill bonuses, and talent stats on entity `i`.
+    pub(crate) fn hero_effect_bonuses(&self, i: usize) -> KitStatBonus {
         let mut b = KitStatBonus::default();
         let e = &self.entities[i];
         let kit = self.entities.hero_kit(i);

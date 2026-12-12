@@ -78,6 +78,7 @@ pub(crate) fn set_spawn(world: &World, body: &mut HeroSpawnBody, actor: ActorVie
         body.max_energy_bonus = layers.max_energy_bonus;
         body.weapon_power = layers.wp;
         body.weapon_power_bonus = layers.wp_bonus;
+        body.weapon_power_pct = layers.wp_pct;
         body.crystal_power_bonus = layers.cp_bonus;
         body.armor = layers.armor;
         body.armor_bonus = layers.armor_bonus;

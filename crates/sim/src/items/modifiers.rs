@@ -21,6 +21,8 @@ pub enum NativeItemStat {
     CooldownSpeed = 25,
     CritChance = 30,
     CritDamage = 31,
+    /// Solo Rise base weapon power modifier (wire attribute 4, layer 2).
+    WeaponPowerAmplifier = 254,
     /// Flat movement speed (wire attribute index `18`, layer `1`).
     ///
     /// Use [`Self::wire_index`] or `u8::from(stat)` when encoding on the wire; the enum
@@ -52,6 +54,7 @@ impl TryFrom<u8> for NativeItemStat {
             25 => Ok(Self::CooldownSpeed),
             30 => Ok(Self::CritChance),
             31 => Ok(Self::CritDamage),
+            254 => Ok(Self::WeaponPowerAmplifier),
             255 => Ok(Self::MoveSpeedFlat),
             _ => Err("unknown NativeItemStat wire index"),
         }
@@ -63,7 +66,7 @@ impl NativeItemStat {
             Self::Health => 0,
             Self::Energy => 2,
             Self::EnergyRegen => 3,
-            Self::WeaponPower => 4,
+            Self::WeaponPower | Self::WeaponPowerAmplifier => 4,
             Self::CrystalPower => 5,
             Self::Armor => 7,
             Self::Shield => 8,
@@ -78,7 +81,7 @@ impl NativeItemStat {
     }
     pub const fn layer(self) -> u8 {
         match self {
-            Self::MoveSpeedAmplifier => 2,
+            Self::MoveSpeedAmplifier | Self::WeaponPowerAmplifier => 2,
             Self::MoveSpeedFlat => 1,
             _ => 1,
         }
@@ -86,7 +89,12 @@ impl NativeItemStat {
     pub const fn restore_after_spawn(self) -> bool {
         !matches!(
             self,
-            Self::Health | Self::Energy | Self::WeaponPower | Self::Armor | Self::Shield
+            Self::Health
+                | Self::Energy
+                | Self::WeaponPower
+                | Self::WeaponPowerAmplifier
+                | Self::Armor
+                | Self::Shield
         )
     }
     pub(crate) const fn catalog_column(self) -> Option<CffItemStat> {
@@ -104,6 +112,7 @@ impl NativeItemStat {
             Self::CritDamage => CffItemStat::CritDamage,
             Self::ArmorPierce
             | Self::ShieldPierce
+            | Self::WeaponPowerAmplifier
             | Self::MoveSpeedFlat
             | Self::MoveSpeedAmplifier => return None,
         })
@@ -175,6 +184,7 @@ impl EffectDelta {
             NativeItemStat::Energy => self.energy += value,
             NativeItemStat::EnergyRegen => self.energy_regen += value,
             NativeItemStat::WeaponPower => self.weapon_power += value,
+            NativeItemStat::WeaponPowerAmplifier => {} // Map-owned, never granted by gear.
             NativeItemStat::CrystalPower => self.crystal_power += value,
             NativeItemStat::Armor => self.armor += value,
             NativeItemStat::Shield => self.shield += value,

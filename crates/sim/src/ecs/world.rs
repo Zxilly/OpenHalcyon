@@ -101,6 +101,8 @@ pub struct HeroStatLayers {
     pub max_hp_bonus: f32,
     pub max_energy_bonus: f32,
     pub wp_bonus: f32,
+    #[serde(default)]
+    pub wp_pct: f32,
     pub cp_bonus: f32,
     pub armor_bonus: f32,
     pub shield_bonus: f32,
@@ -382,6 +384,10 @@ pub struct Entity {
     pub(crate) stats: Stats,
 }
 impl Entity {
+    pub(crate) fn base_weapon(&self) -> f32 {
+        (self.stats.weapon - self.item_stats.bonus_weapon).max(0.0)
+    }
+
     /// The level-scaled attack speed before equipment and temporary effects.
     pub fn base_attack_speed(&self, level: u8) -> Option<f32> {
         self.stats
@@ -808,7 +814,7 @@ impl Room<'_> {
         let extra = f32::from(level - 1);
         let vitals = self.entities.vitals(index);
         let kit_bonus = if self.hero_kit_enabled() || self.entities.hero_kit(index).is_some() {
-            self.kit_bonus_stats(index)
+            self.hero_effect_bonuses(index)
         } else {
             crate::heroes::engine::KitStatBonus::default()
         };
@@ -836,7 +842,7 @@ impl Room<'_> {
         item_armor += inf_armor;
         item_shield += inf_shield;
 
-        let wp = (e.stats.weapon - e.item_stats.bonus_weapon).max(0.0);
+        let wp = e.base_weapon();
         let armor = (e.stats.armor - item_armor).max(0.0);
         let shield = (e.stats.shield - item_shield).max(0.0);
         let attack_speed = e.base_attack_speed(level).unwrap_or(1.0);
@@ -882,6 +888,7 @@ impl Room<'_> {
             max_hp_bonus,
             max_energy_bonus,
             wp_bonus,
+            wp_pct: self.solo_rise_weapon_pct(e),
             cp_bonus,
             armor_bonus,
             shield_bonus,
@@ -4091,7 +4098,8 @@ impl Room<'_> {
                     }
                     let kit_active = self.hero_kit_enabled()
                         || self.entities.hero_kit(i).is_some()
-                        || self.entities.hero_kit(j).is_some();
+                        || self.entities.hero_kit(j).is_some()
+                        || self.solo_rise_weapon_pct(&self.entities[i]) > 0.0;
                     let kit_atk = if kit_active {
                         self.kit_bonus_stats(i)
                     } else {
