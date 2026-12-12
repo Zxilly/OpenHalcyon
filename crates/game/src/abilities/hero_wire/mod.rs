@@ -766,6 +766,7 @@ pub(crate) struct AbilityWireState {
     sim_buffs: BTreeMap<(u32, u32), ActiveSimBuffWire>,
     varya_pulses: Vec<varya::Pulse>,
     arc_recursions: BTreeMap<u32, arc_recursion::Window>,
+    alpha_terminations: BTreeMap<u32, alpha::Termination>,
     rise_reveals: Vec<reveal::Active>,
     aa_overrides: BTreeMap<(u32, u32), EmpoweredAaOverride>,
     gwen_boomstick: BTreeMap<u32, u32>,
@@ -807,6 +808,7 @@ impl Default for AbilityWireState {
             sim_buffs: BTreeMap::new(),
             varya_pulses: Vec::new(),
             arc_recursions: BTreeMap::new(),
+            alpha_terminations: BTreeMap::new(),
             rise_reveals: Vec::new(),
             aa_overrides: BTreeMap::new(),
             gwen_boomstick: BTreeMap::new(),
@@ -919,6 +921,11 @@ impl AbilityWireState {
             }
         }
 
+        for (&source, active) in &self.alpha_terminations {
+            if actor_visible(source) {
+                out.extend(active.snapshot(source, tick));
+            }
+        }
         for (&source, window) in &self.arc_recursions {
             if actor_visible(source) {
                 window.snapshot(tick, &mut out);
@@ -2768,6 +2775,9 @@ fn collect_cast_release_followup(
         }
     }
 
+    if actor.type_id == EntityTemplate::Alpha.as_raw() && slot == AbilitySlot::C {
+        alpha::activate(world, state, source, &mut batch);
+    }
     let (proj_spec, zone_spec, buff_specs) = resolve_cast_parts(slot_spec, recast_active);
 
     // 1. Legacy projectile fallback ONLY if `CombatEvent::ProjectileSpawned` did not fire
@@ -3729,11 +3739,7 @@ fn collect_tick_frames_with_scope(
                         source,
                         target: None,
                     },
-                    vec![Message::ability_target_used(
-                        u32::from(wire_id(source)),
-                        u32::MAX,
-                        AlphaAction::SelfDestruct as u8,
-                    )],
+                    alpha::detonate(state, source, world.tick),
                 ));
             }
             Event::HeroAbility(HeroAbilityEvent::VoxDash {
@@ -4827,6 +4833,7 @@ fn collect_tick_frames_with_scope(
             Event::Lifecycle(LifecycleEvent::Death { id, .. }) => {
                 let mut batch = Vec::new();
                 state.idris_shroudsteps.remove(&id);
+                state.alpha_terminations.remove(&id);
                 arc_recursion::interrupt(state, id, world.tick, &mut batch);
                 batch.extend(varya::consume_quick_spear(state, id));
                 let mut keep_buffs = Vec::with_capacity(state.legacy_buffs.len());

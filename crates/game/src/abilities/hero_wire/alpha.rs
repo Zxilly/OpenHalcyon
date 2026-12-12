@@ -1,22 +1,115 @@
-//! Core Charge and the two Core Overload lifecycles from c65272bb, actor 1520.
+//! Core Charge and Core Overload in c65272bb, plus Termination Protocol in ARAL 01.
 
-use super::{AbilityWireState, packets, sim_buff_expiry_tick, wire_id};
+use super::{
+    AbilitySlot, AbilityWireState, AlphaAction, EntityTemplate, TICK_HZ, World, catalog, packets,
+    sim_buff_expiry_tick, wire_id,
+};
 use halcyon_protocol::{
-    ActorResource, BuffApplication, BuffDefinition, BuffExtras, BuffPrefix, Fields,
-    HealthImpactType, ImpactBody, Message, Opcode, ResourceChange,
+    ActorResource, BuffApplication, BuffChange, BuffDefinition, BuffExtras, BuffMutation,
+    BuffPrefix, Fields, HealthImpactType, ImpactBody, Message, Opcode, ResourceChange,
 };
 
-pub(super) fn charge_start(state: &mut AbilityWireState, source: u32, cost: f32) -> Vec<Message> {
-    let actor = u32::from(wire_id(source));
-    // All five starts carry the thruster, even the three with no 0403.
-    let mut batch = Vec::with_capacity(3);
-    batch.extend(packets::apply_buff(
+fn reveal(state: &mut AbilityWireState, actor: u32) -> Message {
+    packets::apply_buff(
         actor,
         actor,
         state.alloc_buff(),
         BuffDefinition::Revealed,
         2.2,
+    )
+    .expect("Alpha self reveal")
+}
+
+pub(super) struct Termination {
+    instance: u32,
+    deadline: u64,
+}
+
+impl Termination {
+    pub(super) fn snapshot(&self, source: u32, tick: u64) -> Option<Message> {
+        let wire = u32::from(wire_id(source));
+        if tick >= self.deadline {
+            return None;
+        }
+        packets::apply_buff(
+            wire,
+            wire,
+            self.instance,
+            BuffDefinition::AlphaSelfDestruct,
+            (self.deadline - tick) as f32 / TICK_HZ as f32,
+        )
+    }
+}
+
+// ff8a37e1 i=88291..88294: 0415/2, reveal, barrier and speed. The stat
+// projection separately owns 687, which lasts only half the barrier window.
+pub(super) fn activate(
+    world: &World,
+    state: &mut AbilityWireState,
+    source: u32,
+    batch: &mut Vec<Message>,
+) {
+    let Some(deadline) = world.alpha_detonation_deadline(source) else {
+        return;
+    };
+    if deadline <= world.tick || state.alpha_terminations.contains_key(&source) {
+        return;
+    }
+    batch.push(reveal(state, u32::from(wire_id(source))));
+    let active = Termination {
+        instance: state.alloc_buff(),
+        deadline,
+    };
+    batch.extend(active.snapshot(source, world.tick));
+    state.alpha_terminations.insert(source, active);
+}
+
+// ARAL 01, actor 1501, i=88857..88861. The explosion cancels only Prime
+// Directive, its target dash, and Core Charge. Merely rebooting does not.
+pub(super) fn detonate(state: &mut AbilityWireState, source: u32, tick: u64) -> Vec<Message> {
+    let actor = u32::from(wire_id(source));
+    let primary = |slot| {
+        catalog::primary_selector(EntityTemplate::Alpha.as_raw(), slot)
+            .expect("Alpha primary selector")
+    };
+    let mut batch = Vec::with_capacity(6);
+    // i=88852 breaks the barrier. i=88853 zeros 686's own instance before
+    // the explosion, independently of the other active shields on Alpha.
+    if let Some(active) = state.alpha_terminations.remove(&source)
+        && tick < active.deadline
+    {
+        batch.push(
+            BuffMutation {
+                target: actor,
+                instance: active.instance,
+                change: BuffChange::Duration(0.),
+                padding: &[],
+            }
+            .to_message()
+            .expect("Alpha barrier depletion"),
+        );
+    }
+    batch.push(Message::ability_target_used(
+        actor,
+        u32::MAX,
+        AlphaAction::SelfDestruct as u8,
     ));
+    batch.push(reveal(state, actor));
+    for selector in [
+        primary(AbilitySlot::A),
+        AlphaAction::Dash as u8,
+        primary(AbilitySlot::B),
+    ] {
+        batch.push(packets::cancel_ability(actor, selector, false));
+    }
+    batch
+}
+
+pub(super) fn charge_start(state: &mut AbilityWireState, source: u32, cost: f32) -> Vec<Message> {
+    let actor = u32::from(wire_id(source));
+    // All five starts carry the thruster, even the three with no 0403.
+    let mut batch = Vec::with_capacity(3);
+    batch.push(reveal(state, actor));
     if cost > 0. {
         batch.push(
             ResourceChange {

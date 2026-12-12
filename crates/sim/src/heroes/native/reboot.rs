@@ -19,6 +19,13 @@ pub(crate) struct Detonation {
 }
 
 impl crate::Room<'_> {
+    /// The active Termination Protocol barrier has its own lifetime, independent
+    /// of any other barrier or the passive reboot that can follow it.
+    pub fn alpha_detonation_deadline(&self, actor_id: u32) -> Option<u64> {
+        let index = self.index(actor_id)?;
+        Some(self.entities.status(index).alpha_detonation?.release_tick)
+    }
+
     pub(crate) fn detonate_alpha(
         &mut self,
         index: usize,
