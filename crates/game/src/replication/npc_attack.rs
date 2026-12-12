@@ -229,6 +229,82 @@ pub(crate) fn release_position(room: &crate::Room, event: &Event) -> Option<Mess
     Some(Message::position(wire, pos.x, pos.y))
 }
 
+/// A release during a dash can already see its simulated endpoint. Sending that
+/// exact 042E beside the play would cut the client's 0403 flight short.
+fn defer_release_position(
+    view: &mut View,
+    actor_id: u32,
+    position: halcyon_protocol::PositionBody,
+    tick: u64,
+) -> bool {
+    let Some(actor) = view.mirror.get_mut(actor_id) else {
+        return false;
+    };
+    if actor.is_hero
+        && !actor.dead
+        && actor.forced_move_until_tick.is_some_and(|end| tick < end)
+        && actor
+            .forced_move_dest
+            .is_some_and(|end| end.x == position.x && end.y == position.y)
+    {
+        actor.pending_release_position = true;
+        return true;
+    }
+    false
+}
+
+/// Resolve deferred releases even on ticks with no new attacks. The actor may
+/// already be walking again, so never replay a stale forced-move destination.
+pub(super) fn append_landed_positions(
+    world: &World,
+    view: &mut View,
+    tracked: &std::collections::HashSet<u32>,
+    out: &mut super::Batch,
+) {
+    let tick = world.tick;
+    for (index, hero) in world
+        .entities
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.kind == Kind::Hero)
+    {
+        let id = hero.id;
+        let Some(actor) = view
+            .mirror
+            .get_mut(id)
+            .filter(|m| m.pending_release_position)
+        else {
+            continue;
+        };
+        if !tracked.contains(&id) || actor.dead || world.entities.hp(index) <= 0. {
+            actor.pending_release_position = false;
+            continue;
+        }
+        if actor.forced_move_until_tick.is_some_and(|end| tick < end) {
+            continue;
+        }
+        actor.pending_release_position = false;
+        let wire = wire_id(id);
+        if actor.last_corr_tick == Some(tick) {
+            continue;
+        }
+        if let Some(anchor) = out.iter().rev().find(|m| {
+            m.is(crate::Opcode::MoveToCorrection)
+                && halcyon_protocol::PositionBody::read_body(&m.body)
+                    .is_ok_and(|body| body.actor == u32::from(wire))
+        }) {
+            view.mirror.observe_sent(anchor, tick);
+            continue;
+        }
+        let pos = world.entities.position(index);
+        if !view.mirror.protective_position_sync(id, pos, tick, out) {
+            let anchor = Message::position(wire, pos.x, pos.y);
+            view.mirror.observe_sent(&anchor, tick);
+            out.push(anchor);
+        }
+    }
+}
+
 pub(crate) fn actors(m: &Message) -> Option<(u32, u32)> {
     if !m.is(crate::Opcode::PlayTargetAbility) {
         return None;
@@ -377,7 +453,9 @@ pub(crate) fn append_into_frames(
                     && let Ok(pos_body) = halcyon_protocol::PositionBody::read_body(&m.body)
                     && let Some(actor_id) = pos_body.actor.checked_sub(1499)
                     && (view.mirror.recent_hero_corr(actor_id, world.tick)
-                        || view.mirror.recent_non_hero_corr(actor_id, world.tick))
+                        || view.mirror.recent_non_hero_corr(actor_id, world.tick)
+                        || (guard.is(crate::Opcode::PlayTargetAbility)
+                            && defer_release_position(view, actor_id, pos_body, world.tick)))
                 {
                     continue;
                 }
@@ -424,9 +502,126 @@ fn can_receive(
 
 #[cfg(test)]
 mod tests {
-    use halcyon_sim::CombatEvent;
+    use halcyon_sim::{CombatEvent, Position};
+    use std::collections::HashSet;
 
     use super::*;
+
+    fn dashing_hero() -> (World, View) {
+        let mut world = World::new(3, 6);
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        let origin = Position { x: 0., y: 0. };
+        let end = Position { x: 10., y: 0. };
+        world.entities.set_position(0, origin);
+        world.tick = 100;
+        let mut view = View::default();
+        for index in 0..2 {
+            let mut spawn = crate::replication::messages::hero_spawn_body(
+                Some(&world),
+                world.entities.view(index),
+                &[],
+                None,
+            );
+            spawn.slot = 14 + index as u8;
+            view.declarations_at(&[spawn.encode()], world.tick - 1);
+        }
+        world.entities.set_position(0, end);
+        view.mirror
+            .mark_forced_move(1, origin, end, 20., 0., world.tick);
+        (world, view)
+    }
+
+    #[test]
+    fn attack_during_flight_plays_on_time_and_anchors_once_at_landing() {
+        let (mut world, mut view) = dashing_hero();
+        let mut seat = Seat::default();
+        let (tx, _rx) = tokio::sync::mpsc::channel(4);
+        seat.peers[1] = Some(crate::Peer {
+            tx,
+            generation: 1,
+            stalled: tokio::sync::watch::channel(false).0,
+        });
+        let mut frames = [crate::replication::SeatTickFrame::default()];
+        let play = Message::ability_target_used(1500, 1501, 0);
+        let visible = HashSet::from([1, 2]);
+        let mut out = Vec::new();
+        // San Feng can release on launch, Baron several ticks into a jump.
+        for tick in [100, 104] {
+            world.tick = tick;
+            append_into_frames(
+                &[play.clone(), Message::position(1500, 10., 0.)],
+                std::slice::from_ref(&seat),
+                &world,
+                std::slice::from_mut(&mut view),
+                0,
+                &[None; aral::SEATS],
+                &[],
+                &mut frames,
+            );
+            assert_eq!(frames[0].phase3_cast_launch, std::slice::from_ref(&play));
+            frames[0].phase3_cast_launch.clear();
+        }
+        world.tick = 109;
+        append_landed_positions(&world, &mut view, &visible, &mut out);
+        assert!(out.is_empty());
+        world.tick = 110;
+        world.entities.set_position(0, Position { x: 10.2, y: 0. });
+        append_landed_positions(&world, &mut view, &visible, &mut out);
+        assert_eq!(out, [Message::position(1500, 10.2, 0.)]);
+        assert_eq!(view.mirror.get(1).unwrap().last_corr_tick, Some(110));
+        world.tick += 1;
+        out.clear();
+        append_landed_positions(&world, &mut view, &visible, &mut out);
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn landing_uses_an_existing_movement_correction_only_once() {
+        let (mut world, mut view) = dashing_hero();
+        let pos = halcyon_protocol::PositionBody {
+            actor: 1500,
+            x: 10.,
+            y: 0.,
+        };
+        assert!(defer_release_position(&mut view, 1, pos, world.tick));
+        world.tick = 110;
+        let mut out = vec![Message::position(1500, 10., 0.)];
+        append_landed_positions(&world, &mut view, &HashSet::from([1]), &mut out);
+        assert_eq!(out.len(), 1);
+        assert!(view.mirror.recent_hero_corr(1, world.tick));
+        assert!(!view.mirror.get(1).unwrap().pending_release_position);
+    }
+
+    #[test]
+    fn deferred_anchor_preserves_real_displacement_and_drops_hidden_actors() {
+        let (mut world, mut view) = dashing_hero();
+        let visible = HashSet::from([1, 2]);
+        let mut out = Vec::new();
+        let mut pos = halcyon_protocol::PositionBody {
+            actor: 1500,
+            x: 7.,
+            y: 0.,
+        };
+        assert!(!defer_release_position(&mut view, 1, pos, world.tick));
+        pos.x = 10.;
+        assert!(defer_release_position(&mut view, 1, pos, world.tick));
+        let (_, mut hidden) = dashing_hero();
+        assert!(defer_release_position(&mut hidden, 1, pos, world.tick));
+        append_landed_positions(&world, &mut hidden, &HashSet::new(), &mut out);
+        world.tick = 110;
+        world.entities.set_position(0, Position { x: 2., y: 0. });
+        append_landed_positions(&world, &mut hidden, &visible, &mut out);
+        assert!(out.is_empty());
+        append_landed_positions(&world, &mut view, &visible, &mut out);
+        assert_eq!(
+            out,
+            [
+                Message::actor_relocation(1500, [2., 0., 0.], 0),
+                Message::position(1500, 2., 0.),
+            ]
+        );
+    }
 
     #[test]
     fn gwen_charge_selects_only_its_matching_basic_release() {

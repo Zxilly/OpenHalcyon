@@ -1670,6 +1670,15 @@ impl Room {
             }
         }
 
+        for &seat in &team_seats {
+            npc_attack::append_landed_positions(
+                &self.world,
+                &mut self.scene_views[seat],
+                stream_set,
+                &mut seat_frames[seat].phase2_movement,
+            );
+        }
+
         // ------------------------------------------------------------------
         // Phase 3 (basic attacks & AttackReveal) + Phase 4 (impacts, HP, deaths)
         // ------------------------------------------------------------------

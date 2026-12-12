@@ -310,6 +310,10 @@ pub(crate) fn encode_forced_move(
     }
 }
 
+// Distance inferred from a mirrored origin can be stale. Bound that estimate
+// without shortening a declared control interval such as Malene's 1.5 s B2.
+const MAX_INFERRED_FLIGHT_TICKS: u64 = 24;
+
 fn forced_move_flight_ticks(
     origin: Position,
     destination: Position,
@@ -317,19 +321,17 @@ fn forced_move_flight_ticks(
     duration_seconds: f32,
 ) -> u64 {
     let dist = (destination.x - origin.x).hypot(destination.y - origin.y);
-    let mut secs = if duration_seconds.is_finite() && duration_seconds > 0.0 {
-        duration_seconds
+    let declared = if duration_seconds.is_finite() && duration_seconds > 0.0 {
+        (duration_seconds * TICK_HZ as f32).ceil() as u64
     } else {
-        0.0
+        0
     };
-    if speed.is_finite() && speed > 0.1 && dist > 0.05 {
-        secs = secs.max(dist / speed);
-    }
-    if secs <= 0.0 {
-        1
+    let inferred = if speed.is_finite() && speed > 0.1 && dist > 0.05 {
+        ((dist / speed * TICK_HZ as f32).ceil() as u64).min(MAX_INFERRED_FLIGHT_TICKS)
     } else {
-        (secs * TICK_HZ as f32).ceil().clamp(1.0, 24.0) as u64
-    }
+        0
+    };
+    declared.max(inferred).max(1)
 }
 
 fn world_move_speed_snapshot(world: &World, index: usize) -> MoveSpeedSnapshot {
@@ -399,6 +401,7 @@ pub(crate) struct MirroredActor {
     pub(crate) forced_move_until_tick: Option<u64>,
     pub(crate) forced_move_dedup_until_tick: Option<u64>,
     pub(crate) forced_move_dest: Option<Position>,
+    pub(crate) pending_release_position: bool,
     pub(crate) last_stop_tick: Option<u64>,
     pub(crate) last_corr_tick: Option<u64>,
 }
@@ -579,6 +582,7 @@ impl ClientActorMirror {
                 forced_move_until_tick: None,
                 forced_move_dedup_until_tick: None,
                 forced_move_dest: None,
+                pending_release_position: false,
                 last_stop_tick: None,
                 last_corr_tick: None,
             },
@@ -677,6 +681,7 @@ impl ClientActorMirror {
                     actor.last_known_pos = pos;
                     actor.predicted_pos = pos;
                     actor.predicted_tick = tick;
+                    actor.pending_release_position = false;
                     actor.active_move = None;
                     actor.stopped_sent = false;
                 }
@@ -694,6 +699,7 @@ impl ClientActorMirror {
                     actor.predicted_pos = pos;
                     actor.predicted_tick = tick;
                     actor.last_corr_tick = Some(tick);
+                    actor.pending_release_position = false;
                 }
             }
             Some(Opcode::StopActor) => {
@@ -798,6 +804,7 @@ impl ClientActorMirror {
                     actor.active_move = None;
                     actor.stopped_sent = true;
                     actor.forced_move_until_tick = Some(tick + 1);
+                    actor.pending_release_position = false;
                     actor.forced_move_dest = Some(pos);
                 }
             }
@@ -807,6 +814,7 @@ impl ClientActorMirror {
                     && let Some(actor) = self.actors.get_mut(&id)
                 {
                     actor.dead = true;
+                    actor.pending_release_position = false;
                     actor.client_dead_via_0430 = true;
                     actor.last_known_hp = 0.0;
                     actor.active_move = None;
@@ -913,6 +921,7 @@ impl ClientActorMirror {
             actor.active_move = None;
             actor.stopped_sent = true;
             actor.forced_move_until_tick = Some(tick + 1);
+            actor.pending_release_position = false;
             actor.forced_move_dest = Some(pos);
         }
     }
@@ -1006,11 +1015,11 @@ impl ClientActorMirror {
                 forced_move_flight_ticks(origin, destination, speed, duration_seconds);
             actor.last_known_pos = destination;
             actor.predicted_pos = destination;
-            actor.predicted_tick = tick + flight_ticks.saturating_sub(1);
+            actor.predicted_tick = tick.saturating_add(flight_ticks - 1);
             actor.active_move = None;
-            actor.forced_move_until_tick = Some(tick + flight_ticks);
+            actor.forced_move_until_tick = Some(tick.saturating_add(flight_ticks));
             actor.forced_move_dedup_until_tick =
-                Some(tick + flight_ticks.max(Self::FORCED_MOVE_DEDUP_MIN_TICKS));
+                Some(tick.saturating_add(flight_ticks.max(Self::FORCED_MOVE_DEDUP_MIN_TICKS)));
             actor.forced_move_dest = Some(destination);
             actor.stopped_sent = false;
         }
@@ -1774,6 +1783,59 @@ mod tests {
         // First 0x0432 clears the gate so a second consecutive 0x0432 is blocked.
         mirror.mark_respawn_emitted(hero_id, Position { x: 0.0, y: 0.0 }, 30);
         assert!(!mirror.can_emit_respawn(hero_id));
+    }
+
+    #[test]
+    fn malene_shadow_b_keeps_its_full_control_window_across_wire_observation() {
+        let data = halcyon_data::GameData::builtin();
+        let travel = data
+            .ability_for_form(
+                halcyon_data::EntityTemplate::Malene,
+                halcyon_data::AbilitySlot::B,
+                halcyon_data::AbilityForm::Alternate,
+            )
+            .unwrap()
+            .variable("Travel Time")
+            .unwrap();
+        assert_eq!(travel.ranks.as_deref().unwrap(), &[1.5; 5]);
+        let mut world = World::from_data(3, 2, data).unwrap();
+        world.select_hero(0, "Malene", data).unwrap();
+        let mut spawn = messages::hero_spawn_body(Some(&world), world.entities.view(0), &[], None);
+        spawn.slot = 14;
+        spawn.position = [0., 0., 0.];
+        let mut mirror = ClientActorMirror::default();
+        mirror.observe_declaration(&spawn.encode(), 0, true);
+        let origin = Position { x: 0., y: 0. };
+        let dest = Position { x: 9., y: 0. };
+        let speed = dest.x / travel.base;
+        let start = 100;
+        // The 0403 itself has no duration. Observing it after the sim event
+        // must not truncate the sim's 30 ticks to the fallback estimate.
+        assert_eq!(forced_move_flight_ticks(origin, dest, speed, 0.), 24);
+        mirror.mark_forced_move(1, origin, dest, speed, travel.base, start);
+        mirror.observe_sent(
+            &ForcedMove {
+                actor: 1500,
+                speed,
+                destination: [dest.x, 0., dest.y],
+                mode: ForcedMoveMode::Dash,
+            }
+            .encode_padded(),
+            start,
+        );
+        let mut out = Vec::new();
+        assert!(mirror.in_forced_move(1, start + 24));
+        assert!(!mirror.protective_position_sync(
+            1,
+            Position { x: 7.2, y: 0. },
+            start + 24,
+            &mut out,
+        ));
+        assert!(out.is_empty());
+        assert!(mirror.in_forced_move(1, start + 29));
+        assert!(!mirror.in_forced_move(1, start + 30));
+        assert!(mirror.protective_position_sync(1, dest, start + 30, &mut out));
+        assert_eq!(out, [Message::position(1500, dest.x, dest.y)]);
     }
 
     #[test]
