@@ -195,8 +195,14 @@ produced a successful `notifyExitPostMatch` and the menu reappeared.
 There was no captured Blackclaw in this match. Its client check used
 the separate early-spawn fixture above.
 
-The client also reached early play on `solo_bots` (Fold) and
-`5v5_practice`. Practice showed a single loading portrait and one hero
+The `solo_bots` (Fold) run reached the 3v3 scoreboard at 10:31 with
+a 9–18 defeat. During play the client sent a skill upgrade, movement,
+a point cast and a Vision ping that the server accepted. The stream
+drained at tick 12,629. Finish triggered a successful
+`notifyExitPostMatch` and the guest returned to the menu.
+
+The client also reached early play on `5v5_practice`.
+Practice showed a single loading portrait and one hero
 on the Rise map. Its wire roster keeps the standard 16 slots with the
 unused entries empty. Post-match behavior in other queues and full
 hero coverage still require separate checks.
