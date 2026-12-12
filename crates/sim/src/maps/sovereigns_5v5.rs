@@ -661,6 +661,8 @@ pub struct Map5v5State {
     neutral_homes: BTreeMap<u32, NeutralHome>,
     ghostwing: BossPitState,
     blackclaw: BossPitState,
+    // Item handles in Rise are scoped to the owning hero, including after a sale.
+    pub(crate) next_purchase: [u32; 10],
     heroes: [HeroBuffs5v5; 10],
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     ambient_gold: BTreeMap<u32, AmbientGold>,
@@ -759,6 +761,7 @@ impl Map5v5State {
                 ability_a_ready_tick: 0,
                 ability_b_ready_tick: 0,
             },
+            next_purchase: [crate::AralStarter::VisionTotem.grant().instance + 1; 10],
             heroes: [HeroBuffs5v5 {
                 weapon_treant_until: 0,
                 crystal_treant_until: 0,
@@ -846,6 +849,9 @@ impl Room<'_> {
         if self.tick != 0 {
             return Err("5v5 Sovereign's Rise setup requires an unstarted world".into());
         }
+        if self.map_5v5.is_some() {
+            return Ok(());
+        }
         self.use_solo_mid_lane()?;
         let maps = data.and_then(|d| d.native_maps());
         if let Some(m) = maps
@@ -855,6 +861,18 @@ impl Room<'_> {
         }
         // 5v5 map disables legacy Solo 18-camp preloader so Map5v5 owns camp lifecycle & timers.
         self.native_camps = None;
+        for index in 0..self.entities.len() {
+            let hero = &mut self.entities[index];
+            if hero.kind == Kind::Hero {
+                let mut slots = crate::AralInventory::starting();
+                for &held in &hero.inventory {
+                    slots = slots
+                        .with_purchase(&[], held)
+                        .ok_or("invalid opening inventory")?;
+                }
+                hero.aral_inventory = Some(Box::new(slots));
+            }
+        }
         self.map_5v5 = Some(Box::new(Map5v5State::new(data, maps)));
         Ok(())
     }

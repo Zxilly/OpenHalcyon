@@ -1736,7 +1736,27 @@ async fn five_v_five_bots_solo_initializes_full_map_5v5_camps_and_042c_visibilit
             stalled: watch::channel(false).0,
         });
         let opening = super::solo_opening(&mut r, 0).unwrap();
-        assert!(!opening.is_empty());
+        let mut grants = std::collections::BTreeMap::<_, Vec<_>>::new();
+        for message in &opening {
+            if message.is(crate::Opcode::ItemGrant) {
+                let grant = halcyon_protocol::ItemGrantBody::read_exact(&message.body).unwrap();
+                grants
+                    .entry(grant.actor)
+                    .or_default()
+                    .push((grant.item, grant.instance));
+            } else if let Ok(hero) =
+                halcyon_protocol::HeroSpawnBody::read_unpadded_or_padded(&message.body)
+            {
+                assert!(grants.is_empty());
+                assert_eq!(hero.item_count, 0);
+            }
+        }
+        assert_eq!(grants.len(), 10);
+        assert!(
+            grants
+                .values()
+                .all(|items| items == &[(457, 2000), (526, 2001)])
+        );
         super::initial_structures(&mut r);
         assert!(
             r.world.is_5v5_enabled(),
@@ -1750,6 +1770,18 @@ async fn five_v_five_bots_solo_initializes_full_map_5v5_camps_and_042c_visibilit
         r.seats[0].control_world = true;
         r.seats[0].world_actor_written = true;
         r.phase(crate::RoomPhase::Running);
+        let rejoin = super::solo_opening(&mut r, 0).unwrap();
+        assert!(!rejoin.iter().any(|m| m.is(crate::Opcode::ItemGrant)));
+        let heroes = rejoin
+            .iter()
+            .filter_map(|m| halcyon_protocol::HeroSpawnBody::read_unpadded_or_padded(&m.body).ok())
+            .collect::<Vec<_>>();
+        assert_eq!(heroes.len(), 10);
+        for hero in heroes {
+            assert_eq!(hero.item_count, 2);
+            assert_eq!(hero.item_ids[..2], [457, 526]);
+            assert_eq!(hero.item_handles[..2], [2000, 2001]);
+        }
     }
 
     // Advance past 35s (CAMP_SPAWN_TICK) camp spawn time and observe 0x042C CampVisibility + camp actors.

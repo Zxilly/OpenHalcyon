@@ -1304,6 +1304,13 @@ impl Room<'_> {
         let status = self.entities.status(index);
         push_timed(
             &mut out,
+            SimBuffKind::HealingFlask,
+            actor_id,
+            status.flask_until.saturating_sub(tick),
+            1,
+        );
+        push_timed(
+            &mut out,
             SimBuffKind::Stun,
             actor_id,
             status.stun_until.saturating_sub(tick),

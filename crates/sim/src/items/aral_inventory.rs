@@ -1,4 +1,4 @@
-//! ARAL items occupy native slots independently of the shop's modifier ledger.
+//! ARAL and Sovereign's Rise starters occupy native slots independently of shop modifiers.
 #[cfg(test)]
 use crate::World;
 use crate::{HeldItem, Room};

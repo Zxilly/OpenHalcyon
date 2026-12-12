@@ -173,6 +173,7 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Batc
     ];
     out.extend(players(room));
     out.push(messages::world_clock(room.world.tick));
+    let mut starter_grants = Vec::new();
     room.visible[team as usize].clear();
     room.visibility_rows[team as usize].clear();
     if !initial {
@@ -203,17 +204,35 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Batc
             };
             let e = room.world.entities.view(idx);
             let mut decl = crate::room::populate_hero_spawn(room, e, message);
-            if !initial
-                && is_hero
+            if is_hero
                 && let Ok(mut body) =
                     halcyon_protocol::HeroSpawnBody::read_unpadded_or_padded(&decl.body)
             {
-                body.visibility_required =
-                    halcyon_protocol::EntitySpawnBody::VISIBILITY_ALL_REQUIRED;
-                body.visibility_mask = [0; 8];
-                body.visibility_mask[usize::from(e.team) + 1] =
-                    halcyon_protocol::EntitySpawnBody::VISIBILITY_ACTIVE_MASK;
-                decl = body.encode();
+                if !initial {
+                    body.visibility_required =
+                        halcyon_protocol::EntitySpawnBody::VISIBILITY_ALL_REQUIRED;
+                    body.visibility_mask = [0; 8];
+                    body.visibility_mask[usize::from(e.team) + 1] =
+                        halcyon_protocol::EntitySpawnBody::VISIBILITY_ACTIVE_MASK;
+                    decl = body.encode();
+                } else if e.inventory.is_empty() && e.aral_inventory.is_some() {
+                    // Solo c65272bb declares the roster before the two independent
+                    // 043D grants. Rejoin and respawn keep their full 03F3 slots.
+                    for slot in 0..body.item_count as usize {
+                        starter_grants.push(messages::item_grant(
+                            u32::from(messages::wire_id(e.id)),
+                            body.item_ids[slot],
+                            body.item_handles[slot],
+                        ));
+                        body.item_ids[slot] = 0;
+                        body.item_handles[slot] = 0;
+                        body.item_stacks[slot] = 0;
+                        body.item_cooldowns[slot] = 0.;
+                        body.item_charges[slot] = 0;
+                    }
+                    body.item_count = 0;
+                    decl = body.encode();
+                }
             }
             out.push(decl);
             if initial {
@@ -262,6 +281,7 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Batc
         }
     }
     if initial {
+        out.extend(starter_grants);
         out.extend(mode_variables::Opening::Solo.messages());
     } else {
         room.solo_structure_snapshot.append(&mut out);

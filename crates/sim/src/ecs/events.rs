@@ -191,6 +191,7 @@ pub enum SimBuffKind {
     TonyPerkBarrierControl,
     CrystalTreantOrb,
     WeaponTreantOrb,
+    HealingFlask,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

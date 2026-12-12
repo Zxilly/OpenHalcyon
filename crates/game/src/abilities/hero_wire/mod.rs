@@ -92,6 +92,7 @@ pub(crate) const fn sim_buff_to_wire(kind: SimBuffKind) -> Option<BuffDefinition
         SimBuffKind::TravelSpeed => BuffDefinition::FlatSpeedBoost,
         SimBuffKind::CrystalTreantOrb => BuffDefinition::JungleCrystalOrb5v5,
         SimBuffKind::WeaponTreantOrb => BuffDefinition::JungleWeaponOrb5v5,
+        SimBuffKind::HealingFlask => BuffDefinition::ItemHealingFlask,
         SimBuffKind::SprintBootsSprint => BuffDefinition::ItemSprintBootsSprint,
         SimBuffKind::BootsSprint => BuffDefinition::ItemTravelBootsSprint,
         SimBuffKind::JourneyBootsSprint => BuffDefinition::ItemJourneyBootsSprint,

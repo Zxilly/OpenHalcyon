@@ -1568,9 +1568,15 @@ impl Room<'_> {
         if h.inventory.len() - consumed.len() >= 6 || u64::from(gold) < price {
             return Ok(None);
         }
+        let next_item = if let Some(map) = &mut self.state.map_5v5 {
+            let seat = h.id.checked_sub(1).ok_or("invalid hero seat")? as usize;
+            map.next_purchase.get_mut(seat).ok_or("invalid hero seat")?
+        } else {
+            &mut self.state.next_item
+        };
         let granted = HeldItem {
             kind: item,
-            instance: self.next_item,
+            instance: *next_item,
         };
         let aral_inventory = if let Some(slots) = &h.aral_inventory {
             let Some(next) = slots.with_purchase(&consumed, granted) else {
@@ -1580,7 +1586,7 @@ impl Room<'_> {
         } else {
             None
         };
-        self.next_item = self.next_item.checked_add(1).ok_or("item instance limit")?;
+        *next_item = next_item.checked_add(1).ok_or("item instance limit")?;
         if (item as usize) >= 76 {
             self.state.shop.extended_digest_active = true;
         }
@@ -1678,7 +1684,7 @@ impl Room<'_> {
             .find(|item| item.template == AralStarter::HealingFlask.grant().template)
             .map(|item| item.instance)
     }
-    /// Activate the ARAL starter instance in this actor's own native slots.
+    /// Activate the starter instance in this actor's own native slots.
     pub fn activate_healing_flask(
         &mut self,
         actor: u32,
@@ -1718,6 +1724,16 @@ impl Room<'_> {
         self.entities.sync_shield_state(index, tick);
         self.pending_item_events
             .push(ItemEvent::FlaskActivated { actor, instance }.into());
+        // Activation can precede the next world step. Publish the full duration
+        // now and let the status timer drive reconciliation and reconnects.
+        self.record_pending_sim_buff(crate::ActiveSimBuff {
+            instance: crate::ecs::world::sim_buff_instance(actor, crate::SimBuffKind::HealingFlask),
+            target: actor,
+            source: actor,
+            kind: crate::SimBuffKind::HealingFlask,
+            remaining_seconds: rule.duration as f32 / TICK_HZ as f32,
+            stacks: 1,
+        });
         self.pending_item_events.push(
             ItemEvent::ItemCooldownUpdated {
                 actor,
@@ -2065,6 +2081,56 @@ mod tests {
     use crate::World;
     use crate::ecs::score::DamageSchool;
     use crate::ecs::world::base;
+    #[test]
+    fn rise_starters_and_shop_handles_are_scoped_to_the_buyer() {
+        let data = GameData::builtin();
+        let mut world = World::from_data(17, 10, data).unwrap();
+        world.use_sovereigns_rise_5v5(Some(data)).unwrap();
+        world.set_external_bot_driver(true);
+        for id in [1, 2] {
+            assert_eq!(world.purchase(id, Oakheart).unwrap().granted.instance, 2002);
+        }
+        world.sell_item(1, 2002).unwrap();
+        assert_eq!(
+            world.purchase(1, SprintBoots).unwrap().granted.instance,
+            2003
+        );
+        assert_eq!(world.entities[1].inventory[0].instance, 2002);
+        assert!(world.activate_healing_flask(1, 2001).is_err());
+        world.activate_healing_flask(1, 2000).unwrap();
+        assert!(world.activate_healing_flask(1, 2000).is_err());
+        assert!(world.hero_item_wire_slots(0)[0].cooldown_remaining > 0.);
+        assert_eq!(world.hero_item_wire_slots(1)[0].cooldown_remaining, 0.);
+        let events = world.step();
+        let applied = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Combat(crate::CombatEvent::BuffApplied { buff })
+                    if buff.kind == crate::SimBuffKind::HealingFlask =>
+                {
+                    Some(*buff)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(applied.len(), 1);
+        assert_eq!(
+            (
+                applied[0].source,
+                applied[0].target,
+                applied[0].remaining_seconds
+            ),
+            (1, 1, 5.)
+        );
+        let rejoin = world
+            .active_actor_buffs(1)
+            .into_iter()
+            .find(|b| b.kind == crate::SimBuffKind::HealingFlask)
+            .unwrap();
+        assert_eq!(rejoin.instance, applied[0].instance);
+        assert_eq!(rejoin.remaining_seconds, 4.95);
+    }
+
     #[test]
     fn injured_bot_activates_its_own_aral_starter_once() {
         let mut w = World::new(17, 6);
