@@ -261,6 +261,19 @@ async fn windows_menu_and_default_android_have_isolated_revisions_and_manifest_s
             assert_eq!(cohort, 0);
         }
         let token = &session["sessionToken"];
+        let mastery = rpc(&router, RpcMethod::GetHeroMastery.as_str(), (token,)).await;
+        assert_eq!(mastery["code"], 0);
+        let body = &mastery["returnValue"];
+        if windows {
+            // The 102405 reader iterates the outer members and then the
+            // heroes of each player as objects, including for a fresh guest.
+            let id = bootstrap["playerUUID"].as_str().unwrap();
+            assert_eq!(body.as_object().unwrap().len(), 1);
+            assert!(body[id]["heroes"].as_object().unwrap().is_empty());
+        } else {
+            assert!(body["heroMastery"].is_array());
+            assert!(body["heroStats"].is_array());
+        }
         for (method, key) in [
             (RpcMethod::GetBuffManifest, "buffManifest"),
             (RpcMethod::GetSeasonRewardsManifest, "seasonModels"),

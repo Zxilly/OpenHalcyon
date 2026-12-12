@@ -1493,6 +1493,35 @@ struct InventoryProjection {
     hero_stats: Option<Value>,
 }
 
+// Windows 102405 walks each returnValue member as a player record, then
+// walks its heroes object. Profile scalars do not belong in this response.
+#[derive(Serialize)]
+#[serde(transparent)]
+struct WindowsMastery(BTreeMap<Uuid, PlayerMastery>);
+
+#[derive(Serialize)]
+struct PlayerMastery {
+    heroes: BTreeMap<String, HeroMastery>,
+}
+
+#[derive(Serialize)]
+struct HeroMastery {
+    mastery: u32,
+}
+
+impl WindowsMastery {
+    fn for_player(player_id: Uuid, items: Vec<InventoryItem>) -> Self {
+        let heroes = items
+            .into_iter()
+            .map(|item| {
+                let mastery = item.count;
+                (item.id, HeroMastery { mastery })
+            })
+            .collect();
+        Self(BTreeMap::from([(player_id, PlayerMastery { heroes })]))
+    }
+}
+
 #[derive(Serialize)]
 struct ReceiptInventory {
     owned: Vec<InventoryItem>,
@@ -1849,11 +1878,19 @@ impl Platform {
                     .execute(profile.player_id, Action::Inventory)
                     .await?,
             )?;
-            let items = owned
+            let items: Vec<_> = owned
                 .items
                 .into_iter()
                 .filter(|item| item.slot == class.slot())
                 .collect();
+            if matches!(class, InventoryClass::Mastery)
+                && self.client_build == crate::ClientBuild::Windows102405
+            {
+                return Ok(serde_json::to_value(WindowsMastery::for_player(
+                    profile.player_id,
+                    items,
+                ))?);
+            }
             let (inventory, hero_stats) = match class {
                 InventoryClass::Card => (InventoryField::OwnedCards(items), None),
                 InventoryClass::Skin => (InventoryField::SkinProgress(items), None),
@@ -1972,6 +2009,24 @@ mod tests {
     };
     use serde::Serialize;
     use tower::ServiceExt;
+
+    #[test]
+    fn windows_mastery_uses_hero_keys_and_integer_values() {
+        let id = Uuid::nil();
+        let item = InventoryItem {
+            id: "*Amael*".into(),
+            name: "Amael".into(),
+            slot: "mastery".into(),
+            count: 17,
+            equipped: false,
+        };
+        let value = serde_json::to_value(WindowsMastery::for_player(id, vec![item])).unwrap();
+        let record = &value[id.to_string()];
+        assert_eq!(record.as_object().unwrap().len(), 1);
+        let hero = &record["heroes"]["*Amael*"];
+        assert_eq!(hero.as_object().unwrap().len(), 1);
+        assert_eq!(hero["mastery"].as_u64(), Some(17));
+    }
 
     struct DummyHost;
     impl MatchHost for DummyHost {
