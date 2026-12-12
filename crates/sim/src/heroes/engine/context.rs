@@ -3897,6 +3897,16 @@ impl Room<'_> {
             .map_or(0, |kit| kit.counters[0])
     }
 
+    /// Maximum ready casts for a learned skill, including overdrives and talents.
+    /// Ordinary single-use abilities carry one charge in the cooldown snapshot.
+    pub fn ability_charge_capacity(&self, actor_id: u32, slot: AbilitySlot) -> Option<u8> {
+        let i = self.index(actor_id)?;
+        if !self.hero_kit_enabled() || self.entities.ability_ranks(i)[slot.idx()] == 0 {
+            return None;
+        }
+        Some(self.kit_max_charges(i, slot).max(1))
+    }
+
     /// Remaining casts and ticks until the next charge for a learned, charge-based skill.
     /// The timer for the next charge is independent of the interval between casts.
     pub fn ability_charge_state(&self, actor_id: u32, slot: AbilitySlot) -> Option<(u8, u64)> {

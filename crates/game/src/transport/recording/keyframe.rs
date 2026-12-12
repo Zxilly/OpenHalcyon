@@ -1,3 +1,6 @@
+mod ability_timers;
+
+use self::ability_timers::RiseAbilityTimers;
 use crate::Room;
 use crate::modes::{
     aral, fold_blitz,
@@ -19,6 +22,7 @@ use std::{
 pub(crate) struct Snapshot {
     pub(crate) tick: u64,
     solo_rise: bool,
+    ability_timers: RiseAbilityTimers,
     settings: Message,
     roster: Batch,
     actors: Batch,
@@ -47,6 +51,7 @@ impl Snapshot {
             })
             .collect();
         let mut actors = Vec::new();
+        let mut ability_timers = RiseAbilityTimers::default();
         room.camp_markers
             .append_keyframe(&mut actors, &room.world, viewer.team + 1);
         let mut visible = BTreeSet::new();
@@ -76,6 +81,9 @@ impl Snapshot {
                 }
                 crate::room::populate_hero_spawn_body(room, actor, &mut body);
                 body.slot = slot;
+                if solo_rise {
+                    ability_timers.capture(&room.world, index, &body);
+                }
                 let mut message = body.encode();
                 if solo_rise {
                     message.body.truncate(HeroSpawnBody::UNPADDED_LEN);
@@ -191,6 +199,7 @@ impl Snapshot {
         Self {
             tick,
             solo_rise,
+            ability_timers,
             settings,
             roster,
             actors,
@@ -269,7 +278,12 @@ impl Snapshot {
                 {
                     out.push(timer.clone());
                 }
-                effects.append_initializers(self.tick, hero.actor, &mut out, self.solo_rise);
+                effects.append_initializers(
+                    self.tick,
+                    hero.actor,
+                    &mut out,
+                    self.solo_rise.then_some(&self.ability_timers),
+                );
             }
         }
         effects.append_snapshot(self.tick, &self.visible, &mut out, self.solo_rise);
@@ -655,17 +669,27 @@ impl Effects {
         }
     }
 
-    fn append_initializers(&self, tick: u64, owner: u32, out: &mut Batch, solo_rise: bool) {
+    fn append_initializers(
+        &self,
+        tick: u64,
+        owner: u32,
+        out: &mut Batch,
+        rise: Option<&RiseAbilityTimers>,
+    ) {
         if let Some(rows) = self.initializers.get(&owner) {
             let now = seconds(tick);
             out.extend(
                 rows.iter()
                     .filter(|row| {
-                        !solo_rise || !crate::abilities::cooldowns::rise_inventory_key(row.init.key)
+                        rise.is_none()
+                            || !crate::abilities::cooldowns::rise_inventory_key(row.init.key)
                     })
                     .map(|row| {
                         let mut init = row.init;
                         init.value = (row.until - now).max(0.) as f32;
+                        if let Some(timers) = rise {
+                            timers.apply(&mut init);
+                        }
                         init.encode()
                     }),
             );
@@ -899,6 +923,7 @@ mod tests {
         let snapshot = Snapshot {
             tick: TICK_HZ,
             solo_rise: false,
+            ability_timers: RiseAbilityTimers::default(),
             roster: vec![],
             settings: Message::known(Opcode::MatchSettings, []),
             scene: Message::known(Opcode::SceneSettings, []),
