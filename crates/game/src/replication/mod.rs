@@ -1,3 +1,4 @@
+pub(crate) mod aral_towers;
 pub(crate) mod camp_markers;
 use halcyon_sim::{CombatEvent, HeroAbilityEvent, ItemEvent, LifecycleEvent, ProgressionEvent};
 pub(crate) mod compact;
@@ -2217,6 +2218,18 @@ impl Room {
                 seat_frames[seat]
                     .phase4_impacts_health
                     .extend(phase4_shared.iter().cloned());
+            }
+        }
+        if matches!(
+            frame.profile.mode,
+            ReplicationMode::AralLegacy | ReplicationMode::AralSolo
+        ) {
+            for &seat in &team_seats {
+                aral_towers::append(
+                    &self.world,
+                    &self.scene_views[seat],
+                    &mut seat_frames[seat].phase4_impacts_health,
+                );
             }
         }
 

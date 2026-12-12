@@ -889,6 +889,7 @@ impl Room {
                     &mut batch,
                     true,
                 );
+                crate::replication::aral_towers::append(&self.world, &o.view, &mut batch);
                 if let tower_aggro::ObserverScene::Solo(slots) = scene {
                     scene::rise_shop::declare(
                         self.known_queue,
