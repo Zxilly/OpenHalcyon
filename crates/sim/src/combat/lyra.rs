@@ -4,9 +4,6 @@ use super::*;
 use crate::heroes::{engine::HeroKitContext, talents::TalentSpecial};
 use crate::{LyraHeavyRelease, ProjectileId};
 
-#[cfg(test)]
-mod tests;
-
 // Lyra v7 ActorDef +584 and Lyra_HeavyAttack +51816, both with 1.0 WP.
 // ARAL ff8a37e1 records 7945/8009: L4, CP39 vs 29.546 shield.
 pub(super) const LIGHT: LevelScaledDamage = LevelScaledDamage {
@@ -260,3 +257,6 @@ impl SpellEffect {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

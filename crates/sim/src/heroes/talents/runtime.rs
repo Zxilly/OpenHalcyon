@@ -640,6 +640,7 @@ pub(crate) fn talent_passive_stats(
 #[cfg(test)]
 const RUNTIME_TALENT_SOURCES: &[(&str, &str)] = &[
     ("talents/runtime.rs", include_str!("runtime.rs")),
+    ("combat/lyra.rs", include_str!("../../combat/lyra.rs")),
     ("engine/context.rs", include_str!("../engine/context.rs")),
     ("engine/effects.rs", include_str!("../engine/effects.rs")),
     (
