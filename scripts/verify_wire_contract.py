@@ -190,6 +190,50 @@ def hero_template_names() -> dict[int, str]:
 HERO_TEMPLATE_NAMES = hero_template_names()
 
 
+class BlitzBoosts:
+    """Local action speeds omitted from StatBlock[18] in Standard Blitz."""
+
+    MATCH_START = 254
+    DURATION = 20.0
+    INITIAL_SPEED = 2.45
+    SPRINT = {278: 2.0, 279: 2.0, 280: 2.0, 281: 3.0, 282: 3.0}
+
+    def __init__(self):
+        self.active = {}
+
+    def apply(self, instance, definition, now, duration):
+        if not math.isfinite(duration) or duration <= 0:
+            self.active.pop(instance, None)
+            return
+        end = now + duration
+        if definition == self.MATCH_START:
+            end = min(end, now + self.DURATION)
+            # A repeated declaration at a chunk boundary cannot restart decay.
+            if instance in self.active and self.active[instance][0] == definition:
+                end = min(end, self.active[instance][1])
+        elif definition not in self.SPRINT:
+            return
+        self.active[instance] = definition, end
+
+    def distance(self, start, end):
+        """Integrate the strongest local boost until each deadline or crossover."""
+        windows = [(d, t) for d, t in self.active.values() if t > start]
+        if not windows or end <= start:
+            return 0.0
+        stage_end = max((t for d, t in windows if d == self.MATCH_START), default=start)
+        slope = self.INITIAL_SPEED / self.DURATION
+        result = 0.0
+        for stop in sorted({min(t, end) for _, t in windows}):
+            sprint = max(
+                (self.SPRINT.get(d, 0.0) for d, t in windows if t > start), default=0.0
+            )
+            switch = max(start, min(stop, stage_end - sprint / slope))
+            result += slope * (stage_end - (switch + start) / 2) * (switch - start)
+            result += sprint * (stop - switch)
+            start = stop
+        return result
+
+
 def resolve_vgr_files(target: Path, include_partial: bool = False) -> Tuple[str, List[Path]]:
     """Resolve ordered `.vgr` chunk paths from a self-hosted replay dir, official dir, or file."""
     if target.is_file():
@@ -647,6 +691,12 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     hero_last_slot_cast_t: Dict[Tuple[int, int], float] = {}
     hero_paired_043c_times: Dict[Tuple[int, int], List[float]] = defaultdict(list)
 
+    # Only a known Standard Blitz manifest establishes this movement model.
+    # Leave raw captures and other queues on their original prediction path.
+    standard_blitz = source_kind in {"manifest:blitz_bots_solo", "manifest:blitz_pvp_pure"}
+    boosts = defaultdict(BlitzBoosts)
+    forced = set()
+
     def advance_hero_sim(actor_id: int, ts: float) -> Optional[Tuple[float, float]]:
         st = hero_sim.get(actor_id)
         if st is None:
@@ -656,6 +706,8 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
         if dt_s > 0.0 and mv_s:
             dist_s = math.hypot(dx_s - sx, dz_s - sz)
             step_s = spd_s * dt_s
+            if actor_id in boosts and actor_id not in forced:
+                step_s += boosts[actor_id].distance(t_s, ts)
             if dist_s <= step_s or dist_s < 1e-4:
                 sx, sz, mv_s = dx_s, dz_s, False
             else:
@@ -665,11 +717,48 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
         return (sx, sz)
 
     for ci, t, op, body in records:
+        if standard_blitz:
+            if (
+                op in (OP_APPLY_BUFF_COMPACT, OP_APPLY_BUFF_EXTENDED)
+                and len(body) >= 16
+            ):
+                actor, _, duration, instance, definition = struct.unpack_from(
+                    ">IIeIH", body
+                )
+                if actor in hero_set and (
+                    definition == BlitzBoosts.MATCH_START
+                    or definition in BlitzBoosts.SPRINT
+                ):
+                    advance_hero_sim(actor, t)
+                    boosts[actor].apply(instance, definition, t, duration)
+            elif (
+                op in (OP_CANCEL_BUFF, OP_TIMEOUT_BUFF, OP_MOD_BUFF_DURATION)
+                and len(body) >= 8
+            ):
+                actor, instance = struct.unpack_from(">II", body)
+                if actor in boosts and instance in boosts[actor].active:
+                    advance_hero_sim(actor, t)
+                    if op == OP_MOD_BUFF_DURATION and len(body) >= 12:
+                        definition = boosts[actor].active[instance][0]
+                        boosts[actor].apply(
+                            instance,
+                            definition,
+                            t,
+                            struct.unpack_from(">f", body, 8)[0],
+                        )
+                    elif op != OP_MOD_BUFF_DURATION:
+                        boosts[actor].active.pop(instance)
+            elif op == OP_ACTOR_DEATH and len(body) >= 4:
+                actor = struct.unpack_from(">I", body)[0]
+                advance_hero_sim(actor, t)
+                boosts.pop(actor, None)
+                forced.discard(actor)
         if op == OP_HERO_SPAWN and len(body) >= 746:
             a = struct.unpack_from(">I", body, 8)[0]
             x, _y, z = struct.unpack_from(">3f", body, 18)
             mb, mf, mp = struct.unpack_from(">3f", body, 74)
             dyn_slot_to_actor[body[745]] = a
+            forced.discard(a)
             ms_base[a], ms_flat[a], ms_pct[a] = mb, mf, mp
             cur_eff = eff_ms(a)
             ms_timeline[a].append((t, cur_eff))
@@ -759,7 +848,9 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                     elif lyr == 2:
                         ms_pct[a] = val if sm else ms_pct.get(a, 0.0) + val
                     cur_eff = eff_ms(a)
-                    if a in hero_sim:
+                    # A StatBlock update changes future walking speed. An
+                    # active 0x0403 still has its own explicit speed.
+                    if a in hero_sim and a not in forced:
                         hero_sim[a][6] = cur_eff
                     ms_timeline[a].append((t, cur_eff))
                     if cur_eff > max_stat18_eff:
@@ -841,6 +932,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 x, z = struct.unpack_from(">2f", body, 1)
                 moves[a].append((t, op, x, z))
                 pos_s = advance_hero_sim(a, t)
+                forced.discard(a)
                 if pos_s is not None:
                     vx_s, vz_s = x - pos_s[0], z - pos_s[1]
                     dlen_s = math.hypot(vx_s, vz_s)
@@ -864,6 +956,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 x, _y, z = struct.unpack_from(">3f", body, 1)
                 moves[a].append((t, op, x, z))
                 pos_s = advance_hero_sim(a, t)
+                forced.discard(a)
                 if pos_s is not None:
                     vx_s, vz_s = x - pos_s[0], z - pos_s[1]
                     dlen_s = math.hypot(vx_s, vz_s)
@@ -891,6 +984,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             if a in hero_set:
                 x, _y, z = struct.unpack_from(">3f", body, 8)
                 advance_hero_sim(a, t)
+                forced.discard(a)
                 if a in hero_sim:
                     hero_sim[a][3], hero_sim[a][4], hero_sim[a][5] = x, z, True
                     hero_sim[a][6], hero_sim[a][7] = eff_ms(a), t
@@ -964,6 +1058,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 specials[a].append((t, op))
                 if op == OP_AUTO_MOVE and len(body) >= 20:
                     advance_hero_sim(a, t)
+                    forced.add(a)
                     dspd, dx_m, _dy_m, dz_m = struct.unpack_from(">4f", body, 4)
                     if a in hero_sim:
                         hero_sim[a][3], hero_sim[a][4], hero_sim[a][5] = dx_m, dz_m, True

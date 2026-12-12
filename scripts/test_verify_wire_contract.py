@@ -2,8 +2,9 @@ from pathlib import Path
 import struct
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
-from verify_wire_contract import HERO_TEMPLATE_NAMES, verify_replay
+from verify_wire_contract import BlitzBoosts, HERO_TEMPLATE_NAMES, verify_replay
 
 
 def hero(template, actor, team, slot):
@@ -47,6 +48,82 @@ def ranged_bonus_replay(flight_ms=None, detonation_id=2315):
         struct.pack(">fIH", seconds, len(body) + 2, opcode) + body
         for seconds, opcode, body in records
     )
+
+
+class BlitzBoostTests(unittest.TestCase):
+    def test_sprint_projection_is_scoped_to_local_blitz_and_ordinary_movement(self):
+        spawn = bytearray(hero(260, 1504, 1, 21))
+        struct.pack_into(">f", spawn, 74, 4.0)
+        sprint = struct.pack(">IIeIH", 1504, 1504, 3.0, 777, 282)
+        walk = (0x03F8, struct.pack(">Bff", 21, 30.0, 0.0))
+        dash = (0x0403, struct.pack(">Iffff", 1504, 9.0, 30.0, 0.0, 0.0))
+        cancel = (0x0445, struct.pack(">II", 1504, 777))
+        shorten = (0x0441, struct.pack(">IIf", 1504, 777, 0.25))
+        stats = (0x041C, struct.pack(">IIfBBB", 1504, 0, 1.0, 18, 1, 0))
+        local = "manifest:blitz_bots_solo"
+        for kind, action, modification, position, errors in [
+            (local, walk, None, 7, 0),
+            (local, walk, cancel, 4.75, 0),
+            (local, walk, shorten, 5.5, 0),
+            (local, dash, None, 9, 0),
+            (local, dash, stats, 9, 0),
+            ("single-file", dash, stats, 9, 0),
+            ("single-file", walk, None, 7, 1),
+            ("manifest:practice", walk, None, 7, 1),
+        ]:
+            with (
+                self.subTest(kind=kind, position=position),
+                TemporaryDirectory() as temp,
+            ):
+                records = [(10, 0x03F3, spawn), (11, 0x043E, sprint), (11, *action)]
+                if modification:
+                    records.append((11.25, *modification))
+                records.append((12, 0x042E, struct.pack(">Iff", 1504, position, 0)))
+                path = Path(temp) / "sample.vgr"
+                path.write_bytes(
+                    b"".join(
+                        struct.pack(">fIH", t, len(body) + 2, opcode) + body
+                        for t, opcode, body in records
+                    )
+                )
+                with patch(
+                    "verify_wire_contract.resolve_vgr_files",
+                    return_value=(kind, [path]),
+                ):
+                    result = verify_replay(path)
+                self.assertEqual(
+                    len(result["metrics"]["movement"]["sample_hero_042e_err1"]), errors
+                )
+
+    def test_match_start_fades_without_resetting_at_the_next_chunk(self):
+        boosts = BlitzBoosts()
+        boosts.apply(101, 254, 15, 20)
+        self.assertAlmostEqual(boosts.distance(15, 35), 24.5)
+        boosts.apply(101, 254, 30, 20)
+        self.assertAlmostEqual(boosts.distance(30, 40), 1.53125)
+        self.assertEqual(boosts.distance(35, 40), 0)
+
+    def test_speed_uses_the_maximum_and_stops_at_each_deadline(self):
+        boosts = BlitzBoosts()
+        boosts.apply(101, 254, 15, 20)
+        boosts.apply(102, 280, 15, 2)
+        self.assertAlmostEqual(boosts.distance(15, 17), 4.655)
+        boosts.apply(103, 282, 15, 3)
+        self.assertAlmostEqual(boosts.distance(15, 19), 9 + 2.45 * 16.5 / 20)
+        boosts.apply(103, 282, 16, 0)
+        self.assertAlmostEqual(boosts.distance(16, 17), 2.45 * 18.5 / 20)
+        boosts.apply(104, 279, 18, 2)
+        # The decaying boost crosses the constant 2.0 speed during this interval.
+        crossover = 20 - 40 / 2.45
+        self.assertAlmostEqual(
+            boosts.distance(18, 20), 4 + 0.5 * (crossover - 3) * (2.45 * 17 / 20 - 2)
+        )
+
+    def test_recharge_and_unrelated_buffs_do_not_add_speed(self):
+        boosts = BlitzBoosts()
+        boosts.apply(1, 256, 15, 1.5)
+        boosts.apply(2, 21, 15, 10)
+        self.assertEqual(boosts.distance(15, 25), 0)
 
 
 class RangedBonusTests(unittest.TestCase):
