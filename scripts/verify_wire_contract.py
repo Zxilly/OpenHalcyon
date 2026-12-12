@@ -97,6 +97,7 @@ import struct
 from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from rise_entities import (
+    NEUTRAL_DRAGON_SPAWN_S,
     RISE_BASE_SHOPS, RISE_RIVER_OPEN_S, RISE_RIVER_SHOPS, RISE_STATIC_ACTORS, spawn_problem,
 )
 
@@ -557,9 +558,11 @@ class BarrageEvidence:
 RISE_SOLO_MODE = b"*GameMode_5v5_SoloBots*"
 
 
-def rise_scene_check(records, scene_chunks):
+def rise_scene_check(records, scene_chunks, *, simulation_clock=False):
     """Check the actual stream, including moves that never redeclare a reused id."""
     seen = defaultdict(set)
+    births = set()
+    last = {}
     slots = {}
     errors = 0
     samples = []
@@ -573,12 +576,16 @@ def rise_scene_check(records, scene_chunks):
     for ci, t, op, body in records:
         if ci not in scene_chunks:
             continue
+        last[ci] = t
         if op == OP_ENTITY_SPAWN and len(body) >= 117:
             tpl, skin, actor = struct.unpack_from(">III", body)
+            template = tpl & 0xFFFF
+            if NEUTRAL_DRAGON_SPAWN_S.get(template) == t:
+                births.add((ci, template))
             slots[ci, body[116]] = actor
             if actor in RISE_STATIC_ACTORS:
                 seen[ci].add(actor)
-            if issue := spawn_problem(actor, tpl & 0xFFFF, skin):
+            if issue := spawn_problem(actor, template, skin):
                 reject(ci, t, actor, issue)
         elif op == OP_HERO_SPAWN and len(body) >= 746:
             slots[ci, body[745]] = struct.unpack_from(">I", body, 8)[0]
@@ -599,10 +606,16 @@ def rise_scene_check(records, scene_chunks):
             expected = expected | RISE_RIVER_SHOPS
         for actor in sorted(expected - actors):
             reject(ci, start, actor, "missing shop")
+        # Only manifested local replays have exact simulation tick labels.
+        # A later checkpoint might legitimately follow a dragon kill.
+        if simulation_clock:
+            for template, birth in NEUTRAL_DRAGON_SPAWN_S.items():
+                if start <= birth < last[ci] and (ci, template) not in births:
+                    reject(ci, birth, "?", f"missing dragon {template} at first spawn")
     return {
         "pass": errors == 0,
         "value": f"{errors} conflicts in {len(seen)} scenes" + (" — " + ", ".join(samples) if samples else ""),
-        "threshold": "Both shops per active pair, matching templates and skins, no moves for fixed Rise actors",
+        "threshold": "Both shops per active pair, scheduled local dragon spawns, matching templates and skins, no moves for fixed Rise actors",
     }
 
 
@@ -2764,7 +2777,9 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     }
 
     if rise_scene_chunks:
-        checks["rise_scene_actors"] = rise_scene_check(records, rise_scene_chunks)
+        checks["rise_scene_actors"] = rise_scene_check(
+            records, rise_scene_chunks, simulation_clock=source_kind == "manifest:5v5_bots_solo",
+        )
     overall_pass = all(c["pass"] for c in checks.values())
     passed_count = sum(1 for c in checks.values() if c["pass"])
 

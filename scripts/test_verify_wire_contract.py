@@ -56,13 +56,15 @@ def frame(t, op, body):
 
 class RiseActorTests(unittest.TestCase):
     @staticmethod
-    def spawn(template, skin, actor, slot):
+    def spawn(template, skin, actor, slot, at=250.0):
         body = bytearray(117)
         struct.pack_into(">III", body, 0, template, skin, actor)
         body[116] = slot
-        return frame(250.0, 0x03F2, body)
+        return frame(at, 0x03F2, body)
 
-    def scene(self, *, left_skin=0xC10B41DA, right=True, tail=b"", solo=True):
+    def scene(
+        self, *, left_skin=0xC10B41DA, right=True, tail=b"", solo=True, local=False
+    ):
         mode = b"*GameMode_5v5_SoloBots*" if solo else b"*GameMode_Blitz*"
         data = (
             frame(250.0, 0x046F, mode.ljust(69, b"\0"))
@@ -76,7 +78,30 @@ class RiseActorTests(unittest.TestCase):
         with TemporaryDirectory() as temp:
             path = Path(temp) / "scene.vgr"
             path.write_bytes(data)
+            if local:
+                with patch(
+                    "verify_wire_contract.resolve_vgr_files",
+                    return_value=("manifest:5v5_bots_solo", [path]),
+                ):
+                    return verify_replay(path)["checks"].get("rise_scene_actors")
             return verify_replay(path)["checks"].get("rise_scene_actors")
+
+    def test_local_recording_must_declare_each_neutral_at_first_spawn(self):
+        wing = self.spawn(331, 0x4DD5B7D0, 10621, 88, at=540.0)
+        claw = self.spawn(332, 0x4DD5B7D0, 12621, 89, at=900.0)
+        later = self.spawn(332, 0x4DD5B7D0, 12621, 89, at=900.05)
+        after = frame(901.0, 0x042E, struct.pack(">IffH", 1506, 34.47, 18.42, 0))
+        self.assertTrue(self.scene(tail=wing + claw + after, local=True)["pass"])
+        self.assertIn(
+            "missing dragon 331", self.scene(tail=claw + after, local=True)["value"]
+        )
+        self.assertIn(
+            "missing dragon 332", self.scene(tail=wing + later, local=True)["value"]
+        )
+        # A partial ending at the spawn tick or non-simulation timestamps
+        # cannot prove that a scheduled declaration was skipped.
+        self.assertTrue(self.scene(tail=wing, local=True)["pass"])
+        self.assertTrue(self.scene(tail=after)["pass"])
 
     def test_both_keepers_must_be_restored_with_their_own_skin(self):
         self.assertTrue(self.scene()["pass"])
