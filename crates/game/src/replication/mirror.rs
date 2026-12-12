@@ -427,6 +427,8 @@ pub(crate) struct HeroPresentation {
     pub(crate) required: [u8; 8],
     pub(crate) mask: [u8; 8],
     pub(crate) aux: [u8; 8],
+    /// Set only while a paired Solo Rise 0432 is waiting for its flush.
+    pending_respawn_hp: Option<f32>,
 }
 
 #[derive(Clone, Debug)]
@@ -556,6 +558,7 @@ impl ClientActorMirror {
                         required: spawn.visibility_required,
                         mask: spawn.visibility_mask,
                         aux: spawn.visibility_aux,
+                        pending_respawn_hp: None,
                     }),
                     pos,
                     spawn.move_speed,
@@ -886,13 +889,16 @@ impl ClientActorMirror {
                         x: body.position[0],
                         y: body.position[2],
                     };
+                    actor.last_known_hp = -1.0;
                     if let Some(hero) = &mut actor.hero {
                         hero.position = body.position;
                         hero.death = HeroDeathState::Alive;
+                        if let Some(hp) = hero.pending_respawn_hp.take() {
+                            actor.last_known_hp = hp;
+                        }
                     }
                     actor.dead = false;
                     actor.client_dead_via_0430 = false;
-                    actor.last_known_hp = -1.0;
                     actor.last_known_pos = pos;
                     actor.predicted_pos = pos;
                     actor.predicted_tick = tick;
@@ -1019,8 +1025,17 @@ impl ClientActorMirror {
 
     /// Marks `0x0432 ActorRespawn` as emitted immediately during frame assembly so a second
     /// `0x0432` cannot be sent on the same tick before `observe_flush` runs.
-    pub(crate) fn mark_respawn_emitted(&mut self, actor_id: u32, pos: Position, tick: u64) {
+    pub(crate) fn mark_respawn_emitted(
+        &mut self,
+        actor_id: u32,
+        pos: Position,
+        tick: u64,
+        respawn_hp: Option<f32>,
+    ) {
         if let Some(actor) = self.actors.get_mut(&actor_id) {
+            if let Some(hero) = &mut actor.hero {
+                hero.pending_respawn_hp = respawn_hp;
+            }
             actor.dead = false;
             actor.client_dead_via_0430 = false;
             actor.last_known_hp = -1.0;
@@ -1542,7 +1557,7 @@ mod tests {
 
         // Full-map 0x0432 ActorRespawn immediately revives the mirrored hero at fountain.
         let pos = Position { x: 12.0, y: 3.0 };
-        mirror.mark_respawn_emitted(hero_id, pos, 200);
+        mirror.mark_respawn_emitted(hero_id, pos, 200, None);
         assert!(!mirror.get(hero_id).unwrap().dead);
         assert!(!mirror.can_emit_respawn(hero_id));
         assert_eq!(mirror.get(hero_id).unwrap().last_known_pos, pos);
@@ -1978,7 +1993,7 @@ mod tests {
         assert!(mirror.can_emit_respawn(hero_id));
 
         // First 0x0432 clears the gate so a second consecutive 0x0432 is blocked.
-        mirror.mark_respawn_emitted(hero_id, Position { x: 0.0, y: 0.0 }, 30);
+        mirror.mark_respawn_emitted(hero_id, Position { x: 0.0, y: 0.0 }, 30, None);
         assert!(!mirror.can_emit_respawn(hero_id));
     }
 

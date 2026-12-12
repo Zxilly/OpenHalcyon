@@ -1997,12 +1997,44 @@ impl Room {
                     position: [position.x, height, position.y],
                 }
                 .encode_padded();
+                let rise_hero = self.world.entities.gameplay_index(id).filter(|&idx| {
+                    full_broadcast
+                        && self.known_queue == Some(KnownQueue::SoloBots)
+                        && self.world.is_5v5_enabled()
+                        && self.world.entities[idx].kind == Kind::Hero
+                });
+                // The dead actor left both sight sets, but the receiver still
+                // has its pre-death mask. All six c65272bb enemy respawns have
+                // a hidden 042B before 0432. Leave ordinary transitions to phase 1.
+                let hidden_row = rise_hero.and_then(|idx| {
+                    let actor = self.world.entities.view(idx);
+                    (actor.team != viewer_team
+                        && !previous.contains(&id)
+                        && !current.contains(&id)
+                        && !newly_declared.contains(&id)
+                        && !self.world.visible_index(viewer_team, idx))
+                    .then(|| actor_visibility_rows(&self.world, idx, actor, viewer_team, false).0)
+                });
+                // In all six first post-respawn checkpoints HP is full without
+                // an absolute 041D. Later deltas are relative to this maximum.
+                let respawn_hp = rise_hero.map(|idx| self.world.entities.max_hp(idx));
                 for &seat in &team_seats {
-                    if self.scene_views[seat].mirror.can_emit_respawn(id) {
+                    let view = &mut self.scene_views[seat];
+                    if view.mirror.can_emit_respawn(id) {
+                        if let Some(row) = hidden_row
+                            && view.knows(id)
+                            && let Some(hero) = view.mirror.get(id).and_then(|a| a.hero.as_ref())
+                            && hero.mask[team + 1] != MASK_HIDDEN
+                        {
+                            self.visibility_rows[team].insert((id, viewer_team), row);
+                            seat_frames[seat]
+                                .phase1_declare_aoi
+                                .push(row.message(id, viewer_team));
+                            view.mirror.set_visible(id, false, tick);
+                        }
                         seat_frames[seat].phase4_impacts_health.push(msg.clone());
-                        self.scene_views[seat]
-                            .mirror
-                            .mark_respawn_emitted(id, position, tick);
+                        view.mirror
+                            .mark_respawn_emitted(id, position, tick, respawn_hp);
                     }
                 }
                 continue;
@@ -2756,6 +2788,81 @@ mod tests {
                 pair[1] - pair[0] >= 4,
                 "owned summon 0x042E corrections must be >= 4 ticks apart, got {corr_ticks:?}"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn rise_respawn_syncs_stale_sight_before_returning_from_fog() {
+        use halcyon_protocol::{ActorDeadBody, ActorResource, ResourceChange, VisibilityBody};
+
+        for (old_mask, in_sight, expected_hidden) in [(7, false, 1), (0, false, 0), (1, true, 0)] {
+            let (_rooms, _, shared, mut rx, _) =
+                crate::protocol_invariants_tests::confirm_solo_room("5v5_bots_solo", None, None);
+            let mut room = shared.lock().unwrap();
+            let index = room
+                .world
+                .entities
+                .iter()
+                .position(|e| e.kind == Kind::Hero && e.team != room.world.entities[0].team)
+                .unwrap();
+            let id = room.world.entities[index].id;
+            let actor = u32::from(wire_id(id));
+            let position = room
+                .world
+                .entities
+                .position(if in_sight { 0 } else { index });
+            room.world.entities.set_position(index, position);
+            assert_eq!(room.world.visible_index(0, index), in_sight);
+            room.visible[0].remove(&id);
+            let max_hp = room.world.entities.max_hp(index);
+            room.scene_views[0].mirror.observe_flush(
+                &[
+                    Message::actor_visibility(actor, 1, 1, [old_mask, 0]),
+                    Message::actor_death(actor, 1500),
+                    ActorDeadBody { actor }.encode_padded(),
+                ],
+                1,
+            );
+            room.world.tick = 100;
+            let respawn = Event::Lifecycle(LifecycleEvent::Respawn { id, position });
+            room.replicate_with_camps(
+                &[respawn.clone(), respawn],
+                &ActorDeltaBatch::default(),
+                &[Vec::new(), Vec::new()],
+            );
+            let batch: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+                .flat_map(Delivery::into_records)
+                .collect();
+            let returns: Vec<_> = batch
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| m.is(crate::Opcode::ActorRespawn))
+                .collect();
+            assert_eq!(returns.len(), 1);
+            let hidden: Vec<_> = batch
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| {
+                    m.is(crate::Opcode::ModifyVisibility)
+                        && VisibilityBody::read_body(&m.body)
+                            .is_ok_and(|v| v.actor == actor && v.index == 1 && v.masks == [0, 0])
+                })
+                .collect();
+            assert_eq!(hidden.len(), expected_hidden);
+            assert!(hidden.iter().all(|(i, _)| *i < returns[0].0));
+            let mirror = &mut room.scene_views[0].mirror;
+            let sent = mirror.get(id).unwrap();
+            assert_eq!(sent.hero.as_ref().unwrap().mask[1] != 0, in_sight);
+            assert_eq!(sent.last_known_hp, max_hp);
+            let delta = ResourceChange {
+                actor,
+                index: ActorResource::Hp.raw(),
+                value: -37.,
+                set_mode: 0,
+                flags: [1, 0],
+            };
+            mirror.observe_sent(&delta.message(), 101);
+            assert_eq!(mirror.get(id).unwrap().last_known_hp, max_hp - 37.);
         }
     }
 
