@@ -524,6 +524,26 @@ class ForcedMoveCheckpointTests(unittest.TestCase):
 
 
 class WalkCheckpointTests(unittest.TestCase):
+    def test_correction_budget_uses_the_same_pre_step_sample_as_walk_segments(self):
+        # A local 210.0 checkpoint precedes that tick. Tony's next 042E at
+        # 218.5 is 39.15 units away, inside the 34.2 + 5 budget for 171 ticks.
+        spawn = bytearray(hero(397, 1505, 2, 21)[:746])
+        spawn[18:30] = bytes.fromhex("42b418bc3d75c28f40486e85")
+        spawn[74:86] = bytes.fromhex("4079999a0000000000000000")
+        first = frame(200.0, 0x03F3, spawn)
+        second = frame(210.0, 0x03F3, spawn)
+        second += frame(210.0, 0x03F8, bytes.fromhex("1542619f1441afbeec"))
+        second += frame(218.5, 0x03F8, bytes.fromhex("1542426be141afbeec0000000000"))
+        correction = frame(
+            218.5, 0x042E, bytes.fromhex("000005e1425f295941b0ae300000")
+        )
+        key = "corr_042e_gt5u_jumps"
+        self.assertEqual(checkpoint_metrics(first, second + correction)[key], 0)
+        raw = checkpoint_metrics(first, second + correction, "single-file")
+        self.assertEqual(raw[key], 1)
+        farther = frame(218.5, 0x042E, struct.pack(">Iff2x", 1505, 55.6, 22.09))
+        self.assertEqual(checkpoint_metrics(first, second + farther)[key], 1)
+
     def test_first_step_after_local_snapshot_is_included_once(self):
         spawn = inara_spawn(-0.8762903213500977, -51.938350677490234, 1.0)
         first = frame(749.15, 0x03F3, spawn)

@@ -1916,9 +1916,15 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                         boost_extra = max(boost_extra, 3.0)
                     if any(b0 - 0.2 <= t and b1 + 0.2 >= pt for b0, b1 in local_speed_buff_windows[a]):
                         boost_extra = max(boost_extra, 3.0)
-                    walk_budget = integrate_walk_budget(a, pt, t, boost_extra)
+                    # A local checkpoint samples the end of the previous tick.
+                    # Count that first walking step without moving the record
+                    # boundary that pairs teleports, dashes and same-tick stops.
+                    walk_start = pt
+                    if psrc == "03F3" and (a, tick_start(pt)) in checkpoint_samples:
+                        walk_start = tick_start(pt)
+                    walk_budget = integrate_walk_budget(a, walk_start, t, boost_extra)
                     if not boost_extra:
-                        walk_budget += vanguard_distance(a, pt, t)
+                        walk_budget += vanguard_distance(a, walk_start, t)
                     # Unexplained snap > 5u: immediate jump (>5u and >walk_budget+1.5u in <=0.6s without dash/tp),
                     # distance exceeding client walk budget + 5u (when dt <= 10s),
                     # or Fog-of-War silent jump (>20u after >3s with no intervening 03F3/0409 and <=1s visible).
