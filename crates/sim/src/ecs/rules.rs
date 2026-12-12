@@ -963,6 +963,7 @@ impl Room<'_> {
         for idx in 0..self.entities.len() {
             if self.entities[idx].kind == Kind::Hero {
                 let id = self.entities[idx].id;
+                self.set_5v5_jungle_assignment(idx, false);
                 self.entities.set_solo_side(idx, 0);
                 self.entities.set_gold(idx, starting_gold);
                 if let Some(score) = self.state.scores.get_mut((id - 1) as usize) {

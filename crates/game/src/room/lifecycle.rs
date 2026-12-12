@@ -508,6 +508,15 @@ impl Room {
                 self.solo_slots = actor_slots::ActorSlots::from_roster(&self.world.entities);
             }
         }
+        if self.world.is_5v5_enabled() {
+            use halcyon_protocol::draft::DraftPosition;
+            for (seat, pick) in self.picks.iter().enumerate() {
+                if let Some(position) = DraftPosition::from_wire(pick.preferences.position_raw()) {
+                    self.world
+                        .set_5v5_jungle_assignment(seat, position == DraftPosition::Jungle);
+                }
+            }
+        }
         self.phase(RoomPhase::Loading);
         let loading_batch = scene::begin_loading(self);
         for (idx, seat) in self.seats.iter_mut().enumerate() {

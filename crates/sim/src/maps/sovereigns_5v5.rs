@@ -663,6 +663,8 @@ pub struct Map5v5State {
     blackclaw: BossPitState,
     // Item handles in Rise are scoped to the owning hero, including after a sale.
     pub(crate) next_purchase: [u32; 10],
+    jungle_roles: std::collections::BTreeSet<u16>,
+    jungle_assignment: [Option<bool>; 10],
     heroes: [HeroBuffs5v5; 10],
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     ambient_gold: BTreeMap<u32, AmbientGold>,
@@ -762,6 +764,14 @@ impl Map5v5State {
                 ability_b_ready_tick: 0,
             },
             next_purchase: [crate::AralStarter::VisionTotem.grant().instance + 1; 10],
+            jungle_roles: data
+                .and_then(GameData::cosmetics)
+                .into_iter()
+                .flat_map(|catalog| &catalog.heroes)
+                .filter(|hero| hero.role_en.as_deref() == Some("Role: JUNGLER"))
+                .filter_map(|hero| hero.entity_type_id)
+                .collect(),
+            jungle_assignment: [None; 10],
             heroes: [HeroBuffs5v5 {
                 weapon_treant_until: 0,
                 crystal_treant_until: 0,
@@ -879,6 +889,26 @@ impl Room<'_> {
 
     pub fn is_5v5_enabled(&self) -> bool {
         self.map_5v5.is_some()
+    }
+
+    /// An explicit draft lane takes precedence over the catalog's default role.
+    pub fn set_5v5_jungle_assignment(&mut self, seat: usize, jungle: bool) {
+        if let Some(map) = self.map_5v5.as_mut()
+            && let Some(slot) = map.jungle_assignment.get_mut(seat)
+        {
+            *slot = Some(jungle);
+        }
+    }
+
+    pub(crate) fn is_5v5_jungler(&self, index: usize) -> bool {
+        let Some(map) = self.map_5v5.as_ref() else {
+            return false;
+        };
+        let hero = &self.entities[index];
+        hero.kind == Kind::Hero
+            && map.jungle_assignment.get(index).is_some_and(|role| {
+                role.unwrap_or_else(|| map.jungle_roles.contains(&hero.type_id))
+            })
     }
 
     pub fn ambient_gold_5v5(&self, id: u32) -> Option<&AmbientGold> {

@@ -1436,7 +1436,7 @@ impl Room<'_> {
             [MetalJacket, Aegis]
         };
         let frontline = draft[BotBuild::Captain as usize] >= 2;
-        match BotBuild::for_template(actor.type_id) {
+        let mut goals = match BotBuild::for_template(actor.type_id) {
             BotBuild::Captain => [
                 FountainOfRenewal,
                 WarTreads,
@@ -1461,7 +1461,17 @@ impl Room<'_> {
                 defense,
                 other_defense,
             ],
+        };
+        // Keep both boots and a damage item. Stormcrown's first component
+        // is the 600-gold Banner seen on both allied junglers in c65272bb.
+        if self.is_5v5_jungler(i)
+            && self.shop.offers_item(Stormcrown, true)
+            && self.shop.offers_item(StormguardBanner, true)
+        {
+            goals.copy_within(0..3, 1);
+            goals[0] = Stormcrown;
         }
+        goals
     }
 
     pub(crate) fn bot_shop_purchase(&self, i: usize) -> Option<BasicItem> {
@@ -1477,6 +1487,25 @@ impl Room<'_> {
                 .flatten();
         }
         let goals = self.bot_build_goals(i);
+        if self.is_5v5_enabled()
+            && goals[0] == FountainOfRenewal
+            && actor.inventory.len() < 2
+            && actor
+                .inventory
+                .iter()
+                .all(|item| matches!(item.kind, Oakheart | SprintBoots))
+        {
+            // Open with the health component of Fountain and the base boots
+            // of War Treads. Both upgrade through the normal recipe planner.
+            for item in [Oakheart, SprintBoots] {
+                if !actor.has_item(item)
+                    && self.shop.offers_item(item, solo)
+                    && self.shop.cost(item) <= u64::from(gold)
+                {
+                    return Some(item);
+                }
+            }
+        }
         if let Some(goal) = goals.into_iter().find(|&item| {
             self.shop.offers_item(item, solo) && !actor.inventory.iter().any(|h| h.kind == item)
         }) && let Some(part) =
@@ -2081,6 +2110,45 @@ mod tests {
     use crate::World;
     use crate::ecs::score::DamageSchool;
     use crate::ecs::world::base;
+    #[test]
+    fn rise_opening_shop_uses_catalog_roles_and_explicit_draft_lanes() {
+        let data = GameData::builtin();
+        let mut world = World::from_data(17, 10, data).unwrap();
+        world.use_sovereigns_rise_5v5(Some(data)).unwrap();
+        for (idx, name) in ["Tony", "Inara", "Ardan", "Varya"].into_iter().enumerate() {
+            world.select_hero(idx, name, data).unwrap();
+            world.entities[idx].bot = true;
+        }
+        world.tick = crate::SOVEREIGNS_5V5_PREP_TICKS - 1;
+        assert_eq!(world.virtual_player_progression(1).0, None);
+        world.tick += 1;
+        for (id, expected) in [
+            (1, StormguardBanner),
+            (2, StormguardBanner),
+            (3, Oakheart),
+            (4, CrystalBit),
+        ] {
+            assert_eq!(world.virtual_player_progression(id).0, Some(expected));
+        }
+        world.set_5v5_jungle_assignment(0, false);
+        world.set_5v5_jungle_assignment(3, true);
+        assert_ne!(
+            world.virtual_player_progression(1).0,
+            Some(StormguardBanner)
+        );
+        assert_eq!(
+            world.virtual_player_progression(4).0,
+            Some(StormguardBanner)
+        );
+        world.purchase(3, Oakheart).unwrap();
+        world.tick += 1;
+        assert_eq!(world.virtual_player_progression(3).0, None);
+        world.tick += 3;
+        assert_eq!(world.virtual_player_progression(3).0, Some(SprintBoots));
+        world.configure_aram_mid_only(2000, 3).unwrap();
+        assert!(!world.is_5v5_jungler(1));
+    }
+
     #[test]
     fn rise_starters_and_shop_handles_are_scoped_to_the_buyer() {
         let data = GameData::builtin();

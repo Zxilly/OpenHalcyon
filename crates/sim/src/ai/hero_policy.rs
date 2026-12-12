@@ -30,7 +30,7 @@ pub struct HeroPolicyDecision {
 
 impl Room<'_> {
     /// The AI waits for the same match-start delay that the scene advertises.
-    /// Shopping has its own cadence and remains available during the countdown.
+    /// Rise bots also wait until this countdown ends before the first purchase.
     pub(crate) fn bot_prep_active(&self) -> bool {
         self.match_prep_ticks().is_some_and(|end| self.tick < end)
     }
@@ -45,6 +45,18 @@ impl Room<'_> {
         offset.is_multiple_of(5)
     }
 
+    /// Solo c65272bb: the first purchases coincide with the skill ranks and
+    /// the next components arrive about 200 ms later.
+    pub(crate) fn bot_shop_due(&self, offset: u64) -> bool {
+        if self.is_5v5_enabled() {
+            return self
+                .tick
+                .checked_sub(crate::SOVEREIGNS_5V5_PREP_TICKS)
+                .is_some_and(|elapsed| elapsed.is_multiple_of(crate::TICK_HZ / 5));
+        }
+        offset.is_multiple_of(5)
+    }
+
     /// Shop intention for an automated hero, honouring the bot shop deferral.
     pub(crate) fn bot_shop_intent(&self, i: usize) -> Option<BasicItem> {
         let shop_deferred = self.entities[i]
@@ -52,7 +64,7 @@ impl Room<'_> {
             .checked_sub(1)
             .and_then(|seat| self.bot_shop_deferred_until.get(seat as usize))
             .is_some_and(|&until| self.tick < until);
-        if shop_deferred {
+        if shop_deferred || (self.is_5v5_enabled() && self.bot_prep_active()) {
             None
         } else {
             self.bot_shop_purchase(i)
@@ -274,8 +286,8 @@ impl Room<'_> {
             return (None, None);
         };
         let offset = self.tick + u64::from(actor_id);
-        let purchase = offset
-            .is_multiple_of(5)
+        let purchase = self
+            .bot_shop_due(offset)
             .then(|| self.bot_shop_intent(i))
             .flatten();
         let learn = self

@@ -3898,7 +3898,7 @@ impl Room<'_> {
             }
             let e = &self.entities[i];
             if automated && e.bot {
-                if offset.is_multiple_of(5)
+                if self.bot_shop_due(offset)
                     && let Some(item) = self.bot_shop_intent(i)
                     && let Ok(receipt) = self.buy(i, item)
                 {
