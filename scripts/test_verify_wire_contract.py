@@ -50,6 +50,68 @@ def ranged_bonus_replay(flight_ms=None, detonation_id=2315):
     )
 
 
+class ForcedMoveCheckpointTests(unittest.TestCase):
+    def movement(
+        self,
+        *,
+        correction=1050.15,
+        offset=0.0,
+        checkpoint_offset=0.0,
+        stop=False,
+        source="manifest:5v5_bots_solo",
+    ):
+        # Inara 1502 crosses the 1050s checkpoint on an eight-unit 0403 dash.
+        def spawn(x, z):
+            body = bytearray(hero(440, 1502, 1, 15))
+            struct.pack_into(">fff", body, 18, x, 0, z)
+            struct.pack_into(">f", body, 74, 4.0)
+            return body
+
+        def frame(t, op, body):
+            return struct.pack(">fIH", t, len(body) + 2, op) + body
+
+        x, z = -57.08269119262695, -21.65460205078125
+        first = frame(1049.70, 0x03F3, spawn(-64.29747772216797, -18.19817543029785))
+        first += frame(
+            1049.90,
+            0x0403,
+            struct.pack(">IffffBx", 1502, 32.00000762939453, x, 0, z, 0),
+        )
+        px, pz = -62.85451889038086 + checkpoint_offset, -18.889461517333984
+        second = frame(1050.0, 0x03F3, spawn(px, pz))
+        if stop:
+            second += frame(
+                1050.05, 0x03FB, struct.pack(">IfffB5x", 1502, px, 0, pz, 0)
+            )
+        second += frame(correction, 0x042E, struct.pack(">Iff2x", 1502, x + offset, z))
+        with TemporaryDirectory() as temp:
+            paths = [Path(temp) / name for name in ("104.vgr", "105.vgr")]
+            paths[0].write_bytes(first)
+            paths[1].write_bytes(second)
+            with patch(
+                "verify_wire_contract.resolve_vgr_files", return_value=(source, paths)
+            ):
+                return verify_replay(Path(temp))["metrics"]["movement"]
+
+    def test_checkpoint_keeps_the_explicit_dash_velocity_and_destination(self):
+        movement = self.movement()
+        self.assertEqual(movement["corr_042e_gt5u_jumps"], 0)
+        self.assertEqual(movement["sample_hero_042e_err1"], [])
+
+    def test_bad_or_interrupted_dashes_still_report_the_snap(self):
+        for case in [
+            {"offset": 0.25},
+            {"checkpoint_offset": -0.25},
+            {"correction": 1050.10},
+            {"correction": 1050.149},
+            {"correction": 1050.20},
+            {"stop": True},
+            {"source": "single-file"},
+        ]:
+            with self.subTest(**case):
+                self.assertEqual(self.movement(**case)["corr_042e_gt5u_jumps"], 1)
+
+
 class BlitzBoostTests(unittest.TestCase):
     def test_sprint_projection_is_scoped_to_local_blitz_and_ordinary_movement(self):
         spawn = bytearray(hero(260, 1504, 1, 21))

@@ -717,6 +717,31 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     boosts = defaultdict(BlitzBoosts)
     forced = set()
 
+    def on_forced_path(actor: int, ts: float, x: float, z: float, *, checkpoint: bool) -> bool:
+        # Room::tick_inner captures a local checkpoint before stepping its
+        # labelled tick. A continuing 0403 must account for that position and
+        # reach its exact wire destination on the observed correction tick.
+        if actor not in forced or actor not in hero_sim or not source_kind.startswith("manifest:"):
+            return False
+        sx, sz, start, dx, dz, moving, speed, _ = hero_sim[actor]
+        if not moving or not all(map(math.isfinite, (speed, ts, start))) or speed <= 0:
+            return False
+        start_tick, tick = round(start * REPLAY_TICK_HZ), round(ts * REPLAY_TICK_HZ)
+        if struct.pack(">ff", start, ts) != struct.pack(
+            ">ff", start_tick / REPLAY_TICK_HZ, tick / REPLAY_TICK_HZ
+        ):
+            return False
+        ticks = tick - start_tick
+        distance = math.hypot(dx - sx, dz - sz)
+        if not checkpoint:
+            return (x, z) == (dx, dz) and abs(distance - speed * ticks / REPLAY_TICK_HZ) < 1e-4
+        step = speed * (ticks - 1) / REPLAY_TICK_HZ
+        if not 0 <= step < distance:
+            return False
+        px = sx + (dx - sx) * step / distance
+        pz = sz + (dz - sz) * step / distance
+        return math.hypot(x - px, z - pz) < 1e-4
+
     def advance_hero_sim(actor_id: int, ts: float) -> Optional[Tuple[float, float]]:
         st = hero_sim.get(actor_id)
         if st is None:
@@ -778,7 +803,13 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             x, _y, z = struct.unpack_from(">3f", body, 18)
             mb, mf, mp = struct.unpack_from(">3f", body, 74)
             dyn_slot_to_actor[body[745]] = a
-            forced.discard(a)
+            death_state_03f3 = struct.unpack_from(">I", body, 330)[0]
+            continuing_dash = (
+                ci > 0 and t == chunk_start_t[ci] and death_state_03f3 == 0
+                and on_forced_path(a, t, x, z, checkpoint=True)
+            )
+            if not continuing_dash:
+                forced.discard(a)
             ms_base[a], ms_flat[a], ms_pct[a] = mb, mf, mp
             cur_eff = eff_ms(a)
             ms_timeline[a].append((t, cur_eff))
@@ -789,10 +820,9 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             auth_pts[a].append((t, x, z, "03F3", cur_eff))
             if a not in hero_sim:
                 hero_sim[a] = [x, z, t, x, z, False, cur_eff, t]
-            else:
+            elif not continuing_dash:
                 hero_sim[a][0], hero_sim[a][1], hero_sim[a][2] = x, z, t
                 hero_sim[a][6], hero_sim[a][7] = cur_eff, t
-            death_state_03f3 = struct.unpack_from(">I", body, 330)[0]
             if a not in hero_seen_03f3:
                 hero_seen_03f3.add(a)
                 hero_dead_via_0430[a] = False
@@ -1018,6 +1048,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             stop_per_tick_actor[(ci, round(t, 4), a)] += 1
             if a in hero_set:
                 stop_hero_per_tick_actor[(ci, round(t, 4), a)] += 1
+                forced.discard(a)
                 update_known_pos(a, t, x, z, "03FB")
                 auth_pts[a].append((t, x, z, "03FB", eff_ms(a)))
                 hero_sim[a] = [x, z, t, x, z, False, eff_ms(a), t]
@@ -1061,6 +1092,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                             "pos": [round(x, 2), round(z, 2)],
                         })
                 specials[a].append((t, op))
+                forced.discard(a)
                 update_known_pos(a, t, x, z, "0409")
                 hero_sim[a] = [x, z, t, x, z, False, eff_ms(a), t]
                 hero_last_tp_death_t[a] = t
@@ -1085,11 +1117,13 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                         hero_sim[a][6], hero_sim[a][7] = max(dspd, 1.0), t
                     hero_last_dash_t[a] = t
                 elif op == OP_ACTOR_DEATH:
+                    forced.discard(a)
                     hero_dead_since[a] = t
                     hero_death_times[a].append(t)
                     hero_dead_via_0430[a] = True
                     hero_last_tp_death_t[a] = t
                 elif op == OP_ACTOR_RESPAWN:
+                    forced.discard(a)
                     if not hero_dead_via_0430.get(a, False):
                         orphan_respawns_0432.append({
                             "chunk": ci,
@@ -1209,6 +1243,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             x, z = struct.unpack_from(">2f", body, 4)
             if a in hero_set:
                 corr_hero += 1
+                dash_landing = on_forced_path(a, t, x, z, checkpoint=False)
                 prev_ev_t = hero_sim[a][7] if a in hero_sim else -999.0
                 sim_pos = advance_hero_sim(a, t)
                 if (
@@ -1245,6 +1280,8 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                     dt = t - pt
                     dist = math.hypot(x - px, z - pz)
                     had_sp = any(pt - 0.05 <= st <= t + 0.05 for st, _ in specials[a])
+                    if psrc == "03F3" and hero_last_dash_t[a] < pt and dash_landing:
+                        had_sp = True
                     # Account for client-local ActionSpeedBoost buffs (def=253/254/256 +4.0u/s max,
                     # def=278..282 +3.0u/s max) which intentionally do not mutate StatBlock[18].
                     boost_extra = 0.0
