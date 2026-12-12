@@ -3,7 +3,7 @@ mod children;
 
 use self::ability_timers::RiseAbilityTimers;
 use crate::Room;
-use crate::abilities::hero_wire::idris;
+use crate::abilities::hero_wire::{alpha, idris};
 use crate::modes::{
     aral, fold_blitz,
     scene::{self, spawn_common},
@@ -585,6 +585,9 @@ impl Effects {
         self.buffs.retain(|_, b| b.end.is_none_or(|end| end > now));
         self.standalone_timers.retain(|_, until| *until > now);
 
+        // Core Charge refreshes the original instance and applies a second
+        // compact ID in one live batch. A seek restores only the first ID.
+        let mut overload_refreshes = Vec::new();
         for message in batch {
             if message.is(Opcode::EntitySpawn) || message.is(Opcode::TeleportTo) {
                 self.children.observe(message);
@@ -640,6 +643,24 @@ impl Effects {
                 } else {
                     continue;
                 };
+                if app.extras.is_none()
+                    && app.prefix.target == app.prefix.source
+                    && BuffDefinition::from_raw(app.prefix.definition)
+                        .is_some_and(alpha::is_overload)
+                    && let Some(key) = overload_refreshes.iter().find(|&&key| {
+                        self.buffs.get(&key).is_some_and(|b| {
+                            b.prefix.target == app.prefix.target
+                                && b.prefix.source == app.prefix.source
+                                && b.prefix.definition == app.prefix.definition
+                                && b.prefix.instance != app.prefix.instance
+                        })
+                    })
+                    && let Some(active) = self.buffs.get_mut(key)
+                {
+                    let initial = active.extras.map_or(1, |e| u32::from(e.stacks));
+                    active.stacks = Some(active.stacks.unwrap_or(initial).saturating_add(1));
+                    continue;
+                }
                 // Solo c65272bb publishes fresh IDs for the live refresh,
                 // then references the first active instance in the next
                 // checkpoint and in the eventual cancellation.
@@ -716,6 +737,11 @@ impl Effects {
                     BuffChange::Duration(duration) if duration.is_finite() && duration > 0. => {
                         if let Some(buff) = self.buffs.get_mut(&key) {
                             buff.end = Some(now + f64::from(duration));
+                            if BuffDefinition::from_raw(buff.prefix.definition)
+                                .is_some_and(alpha::is_overload)
+                            {
+                                overload_refreshes.push(key);
+                            }
                         }
                     }
                     _ => {
@@ -1902,6 +1928,77 @@ mod tests {
         assert!(
             matches!(out[0].fields(), Ok(Fields::BuffApplication(b)) if b.prefix.instance == 9511)
         );
+    }
+
+    #[test]
+    fn core_charge_checkpoints_keep_the_refreshed_instance_for_each_overload() {
+        // c65272bb, 44.177 and 47.544. The second pair of live IDs never
+        // appears in the 50.042 checkpoint. Both original IDs have two stacks.
+        let apply = |instance: u32, def: u16| {
+            let mut body = [0u8; 22];
+            body[..10].copy_from_slice(&[0, 0, 5, 240, 0, 0, 5, 240, 0x48, 0]);
+            body[10..14].copy_from_slice(&instance.to_be_bytes());
+            body[14..16].copy_from_slice(&def.to_be_bytes());
+            Message::known(Opcode::ApplyBuffCompact, body)
+        };
+        let refresh = |instance: u32| {
+            let mut body = [0u8; 14];
+            body[..4].copy_from_slice(&[0, 0, 5, 240]);
+            body[4..8].copy_from_slice(&instance.to_be_bytes());
+            body[8..12].copy_from_slice(&8f32.to_be_bytes());
+            Message::known(Opcode::ModifyBuffDuration, body)
+        };
+        let mut effects = Effects::default();
+        effects.observe(884, &[apply(9188, 689), apply(9189, 690)]);
+        effects.observe(
+            951,
+            &[
+                refresh(9188),
+                refresh(9189),
+                apply(9421, 689),
+                apply(9422, 690),
+            ],
+        );
+        effects.observe(990, &[refresh(9188), refresh(9189)]);
+        let visible = BTreeSet::from([1520]);
+        let mut out = vec![];
+        effects.append_snapshot(1001, &visible, &mut out, true);
+        assert_eq!(out.len(), 2);
+        for (msg, (definition, instance)) in out.iter().zip([(689, 9188), (690, 9189)]) {
+            let Fields::BuffApplication(app) = msg.fields().unwrap() else {
+                panic!()
+            };
+            assert_eq!(
+                (app.prefix.definition, app.prefix.instance),
+                (definition, instance)
+            );
+            assert_eq!(app.extras.unwrap().stacks, 2);
+            assert!((app.prefix.duration() - 7.441406).abs() < 1. / TICK_HZ as f32);
+        }
+        // A cancellation addresses the original negative half only.
+        effects.observe(
+            1002,
+            &[Message::known(
+                Opcode::CancelBuff,
+                [0, 0, 5, 240, 0, 0, 0x23, 0xe5, 0, 0, 0, 0, 0, 0],
+            )],
+        );
+        effects.observe(1003, &[refresh(9188), apply(9780, 689), apply(9781, 690)]);
+        out.clear();
+        effects.append_snapshot(1004, &visible, &mut out, true);
+        let instances: Vec<_> = out
+            .iter()
+            .map(|msg| {
+                let Fields::BuffApplication(app) = msg.fields().unwrap() else {
+                    panic!()
+                };
+                (app.prefix.instance, app.extras.unwrap().stacks)
+            })
+            .collect();
+        assert_eq!(instances, [(9188, 3), (9781, 1)]);
+        out.clear();
+        effects.append_snapshot(1163, &visible, &mut out, true);
+        assert!(out.is_empty());
     }
 
     #[test]
