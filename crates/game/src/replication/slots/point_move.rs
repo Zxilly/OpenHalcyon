@@ -385,12 +385,41 @@ pub(crate) fn append_movement(
             // `0x03FB == 0.63/m`); their `0x0415 PlayTargetAbility` carries target orientation.
             let suppress_minion_stop =
                 unowned_minion || (lane_minion && world.uses_standard_blitz_basic_attack_phases());
+            let solo_bot_stop = native_lane_routes
+                && world.is_5v5_enabled()
+                && actor.kind == Kind::Hero
+                && actor.bot;
+            let send_correction = !solo_bot_stop
+                && !corr_emitted_this_tick
+                && !view.mirror.recent_non_hero_corr(id, tick)
+                && !view.mirror.recent_hero_corr(id, tick);
             if !suppress_minion_stop {
-                let snap_before_stop = !predicts_movement
-                    && view.mirror.get_mut(id).is_some_and(|m| {
-                        m.advance_prediction(tick);
-                        distance(m.predicted_pos, pos)
-                            > crate::replication::mirror::PROTECTIVE_CORRECTION_MAX_DIST
+                let target = actor
+                    .attack_target()
+                    .filter(|target| tracked.contains(target) && view.knows(*target));
+                let prediction_error =
+                    view.mirror
+                        .get_mut(id)
+                        .filter(|_| !predicts_movement)
+                        .map(|m| {
+                            m.advance_prediction(tick);
+                            distance(m.predicted_pos, pos)
+                        });
+                let snap_before_stop = prediction_error.is_some_and(|error| {
+                    error > crate::replication::mirror::PROTECTIVE_CORRECTION_MAX_DIST
+                });
+                // All 1,978 captured ARAL move-and-face actions are anchored by
+                // the same X/Z correction. At a normal pursuit arrival this pair
+                // ends the path without resetting the attack animation with 03FB.
+                let face_arrival = actor.kind == Kind::Hero
+                    && actor.bot
+                    && target.is_some()
+                    && target == path.target
+                    && send_correction
+                    && !stuck_hero
+                    && !view.mirror.in_forced_move(id, tick)
+                    && prediction_error.is_some_and(|error| {
+                        error < crate::replication::mirror::PROTECTIVE_CORRECTION_MIN_DIST
                     });
                 if !view.mirror.try_emit_tracked_stop(id, pos, tick) {
                     continue;
@@ -402,11 +431,10 @@ pub(crate) fn append_movement(
                         0,
                     ));
                 }
-                out.push(stop(world, id, pos));
-                if let Some(target) = actor.attack_target()
-                    && tracked.contains(&target)
-                    && view.knows(target)
-                {
+                if !face_arrival {
+                    out.push(stop(world, id, pos));
+                }
+                if let Some(target) = target {
                     out.push(face(world, id, target, pos));
                 } else if actor.kind == Kind::Neutral
                     && let Some(face_msg) = face_dir(id, -pos.x, -pos.y)
@@ -421,18 +449,7 @@ pub(crate) fn append_movement(
                 mirrored.predicted_pos = pos;
                 mirrored.predicted_tick = tick;
             }
-            // In 5v5 only the Solo receiver uses native lane routes. Its
-            // bot stop already carries the exact position and resets the
-            // mirror. Don't repeat that position in an unconditional 042E.
-            let solo_bot_stop = native_lane_routes
-                && world.is_5v5_enabled()
-                && actor.kind == Kind::Hero
-                && actor.bot;
-            if !solo_bot_stop
-                && !corr_emitted_this_tick
-                && !view.mirror.recent_non_hero_corr(id, tick)
-                && !view.mirror.recent_hero_corr(id, tick)
-            {
+            if send_correction {
                 out.push(Message::position(wire, pos.x, pos.y));
                 view.mirror.observe_sent(out.last().unwrap(), tick);
             }
@@ -836,6 +853,78 @@ mod tests {
             &mut batch,
         );
         assert_eq!(batch.len(), 3);
+    }
+
+    #[test]
+    fn bot_pursuit_arrival_uses_one_anchored_face_without_a_redundant_stop() {
+        let mut world = World::new(3, 6);
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        let pos = Position { x: 0., y: 0. };
+        let goal = Position { x: 1., y: 0. };
+        world.entities.set_position(0, pos);
+        world.entities.set_position(1, goal);
+        world.command(1, halcyon_sim::Command::Attack(2)).unwrap();
+        world.entities[0].bot = true;
+        world.tick = 12;
+        let visible = HashSet::from([1, 2]);
+        let make_view = || {
+            let mut view = View::default();
+            for index in 0..2 {
+                let mut spawn =
+                    messages::hero_spawn_body(Some(&world), world.entities.view(index), &[], None);
+                spawn.slot = 14 + index as u8;
+                view.declarations_at(&[spawn.encode()], world.tick - 1);
+            }
+            view.movement.active.insert(
+                1,
+                Path {
+                    point: goal,
+                    target: Some(2),
+                    tick: world.tick - 1,
+                },
+            );
+            view.mirror
+                .record_move_issued(1, goal, Some(2), 4., world.tick - 1);
+            view
+        };
+        let mut view = make_view();
+        let mut out = Vec::new();
+        append_movement(&world, Some(2), &mut view, &visible, false, &mut out);
+        assert_eq!(
+            out,
+            [
+                face(&world, 1, 2, pos),
+                Message::position(1500, pos.x, pos.y)
+            ]
+        );
+        assert!(!view.movement.active.contains_key(&1));
+        let mirror = view.mirror.get(1).unwrap();
+        assert!(mirror.active_move.is_none());
+        assert_eq!(mirror.predicted_pos, pos);
+        assert_eq!(mirror.last_corr_tick, Some(world.tick));
+        out.clear();
+        append_movement(&world, Some(2), &mut view, &visible, false, &mut out);
+        assert!(out.is_empty());
+
+        // Preserve explicit stops on a real desync or when the correction is throttled.
+        for stale_anchor in [false, true] {
+            let mut view = make_view();
+            let mirror = view.mirror.get_mut(1).unwrap();
+            if stale_anchor {
+                mirror.predicted_pos = Position { x: -2., y: 0. };
+            } else {
+                mirror.last_corr_tick = Some(world.tick - 1);
+            }
+            out.clear();
+            append_movement(&world, Some(2), &mut view, &visible, false, &mut out);
+            assert_eq!(out[0], stop(&world, 1, pos));
+            assert_eq!(out[1], face(&world, 1, 2, pos));
+            assert_eq!(
+                out.iter().any(|m| m.is(Opcode::MoveToCorrection)),
+                stale_anchor
+            );
+        }
     }
 
     #[test]

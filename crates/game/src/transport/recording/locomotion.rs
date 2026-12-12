@@ -2,8 +2,8 @@
 use crate::Room;
 use crate::replication::{Batch, messages::wire_id, slots::point_move};
 use halcyon_protocol::{
-    ActorRespawnBody, DeathBody, HeroSpawnBody, MoveToBody, Opcode, PlayTargetAbilityBody,
-    PositionBody, ServerMoveBody, StopActorBody, TeleportToBody,
+    ActorRespawnBody, DeathBody, HeroSpawnBody, MoveAndFaceBody, MoveToBody, Opcode,
+    PlayTargetAbilityBody, PositionBody, ServerMoveBody, StopActorBody, TeleportToBody,
 };
 use halcyon_sim::{Kind, Position, TICK_HZ};
 use std::collections::{HashMap, HashSet};
@@ -57,6 +57,13 @@ impl ReplayLocomotion {
                 Some(Opcode::MoveToServerAuthoritative) => {
                     if let Ok((body, _)) = ServerMoveBody::read_with_padding(&message.body) {
                         routed.insert(body.selector);
+                    }
+                }
+                Some(Opcode::MoveAndFace) => {
+                    if let Ok(body) = MoveAndFaceBody::read_exact_or_padded(&message.body) {
+                        // The live projector already supplied the arrival position and
+                        // target. Do not append an owner stop that cancels the facing.
+                        placement.insert(body.actor);
                     }
                 }
                 Some(Opcode::AutoMoveTo) => {
@@ -149,14 +156,9 @@ impl ReplayLocomotion {
                                 .gameplay_index(*id)
                                 .is_some_and(|i| room.world.visible_index(viewer.team, i))
                     });
-                    let destination = if visible_target.is_some() {
-                        point
-                    } else {
-                        hero.walked_goal(tick)
-                            .or_else(|| hero.route_goal())
-                            .unwrap_or(point)
-                    };
-                    (destination, visible_target)
+                    // Match the live projector's current navigation corner. A final
+                    // goal across a wall would send the replay down a different leg.
+                    (point, visible_target)
                 });
             let Some((point, target)) = step else {
                 // Only synthesize `0x03FB` for the predicting owner seat; non-owner heroes
@@ -229,6 +231,39 @@ mod tests {
     use halcyon_types::BotDifficulty;
 
     #[tokio::test]
+    async fn recorded_owner_arrival_retains_the_face_anchor_without_appending_a_stop() {
+        let (_, _, shared, _receiver, _) = confirm_seeded_solo_room(
+            "blitz_bots_solo",
+            None,
+            Some(BotDifficulty::Medium),
+            Some(20_261_280),
+        );
+        let room = shared.lock().unwrap();
+        let actor = u32::from(wire_id(room.world.entities[0].id));
+        let pos = room.world.entities.position(0);
+        let mut replay = ReplayLocomotion::default();
+        replay.routes.insert(
+            actor,
+            Route {
+                point: room.world.entities.position(1),
+                pursuit: true,
+                sent_tick: room.world.tick,
+            },
+        );
+        let arrival = MoveAndFaceBody {
+            actor,
+            reference: u32::from(wire_id(room.world.entities[1].id)),
+            values: [pos.x, 0., pos.y],
+        }
+        .encode_padded();
+        let correction = Message::position(actor as u16, pos.x, pos.y);
+        let mut messages = vec![arrival.clone(), correction.clone()];
+        replay.append(&room, 0, &mut messages, false);
+        assert_eq!(messages, [arrival, correction]);
+        assert!(!replay.routes.contains_key(&actor));
+    }
+
+    #[tokio::test]
     async fn a_replay_drives_real_owner_walking_stops_and_keeps_forced_placement() {
         let (_, _, shared, mut receiver, _) = confirm_seeded_solo_room(
             "blitz_bots_solo",
@@ -246,16 +281,11 @@ mod tests {
             room.tick_capturing_events();
             while receiver.try_recv().is_ok() {}
             if let Some((point, None)) = room.world.entities.movement_step(0, room.world.tick) {
-                let hero = room.world.entities.view(0);
-                let expected = hero
-                    .walked_goal(room.world.tick)
-                    .or_else(|| hero.route_goal())
-                    .unwrap_or(point);
                 let position = room.world.entities.position(0);
                 let correction = Message::position(wire, position.x, position.y);
                 let mut wire_messages = vec![correction.clone()];
                 replay.append(&room, 0, &mut wire_messages, false);
-                assert!(wire_messages.contains(&point_move::destination(selector, expected)));
+                assert!(wire_messages.contains(&point_move::destination(selector, point)));
                 assert!(!wire_messages.contains(&correction));
                 let placement =
                     Message::actor_relocation(u32::from(wire), [position.x, 0.0, position.y], 1);
@@ -263,7 +293,7 @@ mod tests {
                 let mut forced = ReplayLocomotion::default();
                 forced.append(&room, 0, &mut wire_messages, false);
                 assert!(wire_messages.starts_with(&[placement, correction]));
-                assert!(!wire_messages.contains(&point_move::destination(selector, expected)));
+                assert!(!wire_messages.contains(&point_move::destination(selector, point)));
                 for _ in 0..(30 * TICK_HZ) {
                     room.tick_capturing_events();
                     while receiver.try_recv().is_ok() {}
