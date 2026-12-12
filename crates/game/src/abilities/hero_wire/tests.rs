@@ -346,6 +346,14 @@ async fn all_57_bot_cast_selectors_follow_live_overrides_excluding_cancel_button
             };
             assert_eq!(play(&mut state), expected, "{hero} {slot:?}");
             plays += 1;
+            if hero == EntityTemplate::Tony.as_raw() && slot == AbilitySlot::A {
+                // In c65272bb only the basic attack path selects punches 1–3.
+                assert!(profile.slot(data_slot(slot), 0).recast.is_none());
+                for punch in 1..=3 {
+                    assert!(catalog::selector_spec(hero, punch).is_none());
+                    assert!(is_empowered_aa_override_selector(hero, punch));
+                }
+            }
             let Some(recast) = profile.slot(data_slot(slot), 0).recast else {
                 continue;
             };
@@ -374,7 +382,7 @@ async fn all_57_bot_cast_selectors_follow_live_overrides_excluding_cancel_button
             assert_eq!(play(&mut state), [primary], "{hero} {slot:?}");
         }
     }
-    assert_eq!((plays, windows), (171, 21));
+    assert_eq!((plays, windows), (171, 20));
 }
 
 #[tokio::test]
@@ -5992,6 +6000,205 @@ fn aral_06_hellfire_and_second_hit_match_native_compact_prefixes() {
         let message = packets::apply_buff(target, source, instance, definition, duration).unwrap();
         assert!(message.is(Opcode::ApplyBuffCompact));
         assert_eq!(&message.body[..], &expected);
+    }
+}
+
+#[tokio::test]
+async fn only_mutations_of_newly_declared_buffs_wait_for_their_application() {
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(243, 244, 245);
+    let mut room = shared.lock().unwrap();
+    let mut frames = AbilityTickFrames::default();
+    let application = packets::apply_buff(
+        1500,
+        1500,
+        100,
+        BuffDefinition::GlaiveAbilityPerkBloodsong,
+        4.,
+    )
+    .unwrap();
+    let stack = packets::update_buff_stack(1500, 100, 2).unwrap();
+    let other_actor = packets::update_buff_stack(1501, 100, 3).unwrap();
+    let other_instance = packets::update_buff_duration(1500, 101, 2.).unwrap();
+    frames.impact_and_cleanup.push((
+        TargetedDelivery::PrivateSeat(0),
+        vec![
+            application.clone(),
+            stack.clone(),
+            other_actor.clone(),
+            other_instance.clone(),
+        ],
+    ));
+    let mut seats = [crate::replication::SeatTickFrame::default()];
+    room.route_ability_tick_frames(frames, &mut seats);
+    assert_eq!(
+        seats[0].phase4_impacts_health,
+        [other_actor, other_instance]
+    );
+    assert_eq!(seats[0].phase5_cleanup_clock, [application, stack]);
+}
+
+#[tokio::test]
+async fn tony_jawbreaker_replaces_punches_and_restores_only_the_live_stage() {
+    // CE Solo c65272bb actor 1517, 48.401–50.451s. The two unfinished
+    // chains at 101.400s and 130.155s clear overrides without CancelBuff.
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Tony.as_raw(),
+        EntityTemplate::Catherine.as_raw(),
+        EntityTemplate::Ringo.as_raw(),
+    );
+    let mut room = shared.lock().unwrap();
+    let actor = room.world.entities[0].id;
+    let apply = |kind, instance, remaining_seconds| {
+        Event::Combat(CombatEvent::BuffApplied {
+            buff: ActiveSimBuff {
+                target: actor,
+                source: actor,
+                instance,
+                kind,
+                remaining_seconds,
+                stacks: 1,
+            },
+        })
+    };
+    let end = |instance, timed_out| {
+        Event::Combat(CombatEvent::BuffRemoved {
+            target: actor,
+            instance,
+            timed_out,
+        })
+    };
+    let project = |room: &mut Room, state: &mut AbilityWireState, events: &[Event]| {
+        let frames =
+            collect_tick_frames(&room.world, state, &room.seats, &room.scene_views, events);
+        let mut seats = [crate::replication::SeatTickFrame::default()];
+        room.route_ability_tick_frames(frames, &mut seats);
+        let [frame] = seats;
+        frame.into_combined()
+    };
+    let overrides = |messages: &[Message]| {
+        messages
+            .iter()
+            .filter(|m| m.is(Opcode::OverrideAbility))
+            .map(|m| OverrideAbilityBody::read_exact_or_padded(&m.body).unwrap())
+            .map(|b| (b.key, b.replacement))
+            .collect::<Vec<_>>()
+    };
+    let ranges = |messages: &[Message]| {
+        messages
+            .iter()
+            .filter_map(AttributeChange::read)
+            .map(|a| (a.source, a.index, a.layer, a.value.to_bits()))
+            .collect::<Vec<_>>()
+    };
+    let extend = (u32::MAX, 16, 1, 0x3fe6_6666);
+    let restore = (u32::MAX, 16, 1, 0xbfe6_6666);
+    let cleared = |messages: &[Message]| {
+        messages
+            .iter()
+            .filter(|m| m.is(Opcode::ClearAbilityOverride))
+            .map(|m| {
+                ClearAbilityOverrideBody::read_with_padding(&m.body)
+                    .unwrap()
+                    .0
+                    .key
+            })
+            .collect::<Vec<_>>()
+    };
+    let buffs = |messages: &[Message]| {
+        messages
+            .iter()
+            .filter_map(|m| match m.fields() {
+                Ok(Fields::BuffApplication(b)) => Some((b.prefix.definition, b.prefix.duration())),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    for timed_out in [false, true] {
+        let mut state = AbilityWireState::default();
+        let start = project(
+            &mut room,
+            &mut state,
+            &[
+                Event::Combat(CombatEvent::CastReleased {
+                    source: actor,
+                    slot: AbilitySlot::A,
+                    target: CastTarget::SelfCast,
+                }),
+                apply(SimBuffKind::TonyAChargedAttack1, 0x2500, 4.),
+                apply(SimBuffKind::TonyASpeedBoostAndDamage, 0x2501, 4.),
+            ],
+        );
+        assert_eq!(buffs(&start), [(860, 4.), (863, 4.)]);
+        assert_eq!(ranges(&start), [extend]);
+        assert_eq!(
+            overrides(&start),
+            [(2, 1), (3, 1), (10, 1), (11, 1), (12, 1)]
+        );
+        assert_eq!(state.active_aa_override_selector(actor), Some(1));
+        for (kind, previous, next, stage, remaining, definition, keys) in [
+            (
+                SimBuffKind::TonyAChargedAttack2,
+                0x2500,
+                0x2514,
+                2,
+                3.,
+                861,
+                [1, 3, 10, 11, 12],
+            ),
+            (
+                SimBuffKind::TonyAChargedAttack3,
+                0x2514,
+                0x2558,
+                3,
+                2.,
+                862,
+                [1, 2, 10, 11, 12],
+            ),
+        ] {
+            room.world.tick += TICK_HZ;
+            let messages = project(
+                &mut room,
+                &mut state,
+                &[end(previous, false), apply(kind, next, remaining)],
+            );
+            assert_eq!(messages[0].buff_mutation().unwrap().instance, previous);
+            assert_eq!(cleared(&messages), [1, 2, 3, 10, 11, 12]);
+            assert_eq!(buffs(&messages), [(definition, 4.)]);
+            assert_eq!(ranges(&messages), [restore, extend]);
+            assert_eq!(overrides(&messages), keys.map(|k| (k, stage)));
+            let update = messages.last().unwrap().buff_mutation().unwrap();
+            assert_eq!(update.instance, next);
+            assert_eq!(
+                update.change,
+                halcyon_protocol::BuffChange::Duration(remaining)
+            );
+            assert_eq!(state.active_aa_override_selector(actor), Some(stage as u8));
+            let snapshot = state.reconnect_frames(&room.world, &room.scene_views[0], 0);
+            assert_eq!(
+                buffs(&snapshot),
+                [(863, remaining), (definition, remaining)]
+            );
+            assert_eq!(overrides(&snapshot), keys.map(|k| (k, stage)));
+            assert_eq!(ranges(&snapshot), [extend]);
+        }
+        if timed_out {
+            room.world.tick += 2 * TICK_HZ;
+        }
+        let finish = project(
+            &mut room,
+            &mut state,
+            &[end(0x2558, timed_out), end(0x2501, timed_out)],
+        );
+        assert_eq!(cleared(&finish), [1, 2, 3, 10, 11, 12]);
+        assert_eq!(ranges(&finish), [restore]);
+        assert_eq!(
+            finish.iter().filter(|m| m.is(Opcode::CancelBuff)).count(),
+            if timed_out { 0 } else { 2 }
+        );
+        assert!(!finish.iter().any(|m| m.is(Opcode::TimeoutBuff)));
+        assert_eq!(state.active_aa_override_selector(actor), None);
+        let snapshot = state.reconnect_frames(&room.world, &room.scene_views[0], 0);
+        assert!(buffs(&snapshot).is_empty() && overrides(&snapshot).is_empty());
     }
 }
 

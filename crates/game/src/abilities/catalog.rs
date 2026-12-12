@@ -815,9 +815,7 @@ static HERO_SLOT_PROFILES: [HeroCatalogSpec; 61] = [
         learn_slots: [0, 4, 5],
         selectors: &[
             p(0, AbilitySlot::A, CatalogInputKind::PointOrSelf),
-            r(1, AbilitySlot::A, CatalogInputKind::PointOrSelf),
-            r(2, AbilitySlot::A, CatalogInputKind::PointOrSelf),
-            r(3, AbilitySlot::A, CatalogInputKind::PointOrSelf),
+            // A1/A2/A3 are server-selected basic attacks, not cast requests.
             p(4, AbilitySlot::B, CatalogInputKind::SelfOnly),
             p(5, AbilitySlot::C, CatalogInputKind::PointOrSelf),
         ],

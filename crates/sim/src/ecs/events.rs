@@ -177,6 +177,10 @@ pub enum SimBuffKind {
     YlvaChargeControl,
     YlvaCharged,
     YlvaAdrenaline,
+    TonyAChargedAttack1,
+    TonyAChargedAttack2,
+    TonyAChargedAttack3,
+    TonyASpeedBoostAndDamage,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

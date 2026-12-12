@@ -115,6 +115,25 @@ impl Room<'_> {
         let recast =
             |slot: AbilitySlot| hero_kit.filter(|k| self.tick < k.recast_until[slot.idx()]);
         let template = EntityTemplate::from_raw(hero.type_id);
+        // Commit a ready Jawbreaker hit before spending its limited window
+        // on another cast. Movement, retreat and turret safety still run.
+        if template == Some(EntityTemplate::Tony)
+            && bb.mode != MacroMode::Retreat
+            && hero_kit.is_some_and(|k| {
+                k.marks
+                    .get(&crate::heroes::engine::marks::TONY_A_BOOST)
+                    .is_some_and(|m| self.tick < m.until)
+            })
+            && let Some(ei) = enemy
+            && self.bot_can_target(hero.team, ei)
+            && (self.has_pending_melee_swing(hero.id)
+                || (self.entities.combat_clock(caster).next_attack <= self.tick
+                    && hero_pos.dist(self.entities.position(ei))
+                        <= self.entity_attack_range(caster)
+                            + self.basic_attack_collision_allowance(hero, &self.entities[ei])))
+        {
+            return None;
+        }
         let detonate = match template {
             Some(EntityTemplate::Lyra) if recast(A).is_some() => Some(A),
             Some(EntityTemplate::Warhawk) if recast(B).is_some() => Some(B),
@@ -881,6 +900,28 @@ mod tests {
         let mut bb = world.evaluate_macro_bt_readonly(0, &threat);
         bb.mode = MacroMode::LanePush;
         world.hero_utility_cast_order(0, enemy, &threat, &bb)
+    }
+
+    #[test]
+    fn tony_prioritizes_a_ready_punch_only_while_jawbreaker_is_live() {
+        let mut w = ready_hero("Tony", AbilitySlot::B);
+        w.entities.set_position(1, Position { x: 26., y: 0. });
+        let cast = choose(&w, Some(1));
+        assert!(matches!(
+            cast,
+            Some(Command::Cast {
+                slot: AbilitySlot::B,
+                ..
+            })
+        ));
+        w.kit_execute_release(0, AbilitySlot::A, 1, CastTarget::SelfCast, &mut vec![])
+            .unwrap();
+        assert_eq!(choose(&w, Some(1)), None);
+        w.entities.set_position(1, Position { x: 31., y: 0. });
+        assert!(choose(&w, Some(1)).is_some());
+        w.tick += 4 * crate::TICK_HZ;
+        w.entities.set_position(1, Position { x: 26., y: 0. });
+        assert_eq!(choose(&w, Some(1)), cast);
     }
 
     #[test]

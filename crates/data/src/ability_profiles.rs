@@ -14,6 +14,10 @@ use std::collections::BTreeMap;
 /// Present across CE 4.13.4 hero rigs when a slot has no specialized muzzle bone.
 pub const DEFAULT_MUZZLE_LOCATOR_HASH: u32 = fnv1a_32_const("CenterBody");
 
+/// CE Solo c65272bb gives every Jawbreaker punch an additive 1.8 range.
+/// Tony's 1.7 base attack then reaches the ability's 3.5 dash distance.
+pub const TONY_JAWBREAKER_RANGE_BONUS: f32 = 1.8;
+
 /// Closed combat child-entity template vocabulary spawned via `0x03F2 EntitySpawn`
 /// for ability warning markers, traps, and ground fields (`libGameKindred.so` `0xbfb1c4`
 /// + `entity_manifest.json`).
@@ -2584,17 +2588,10 @@ static PROFILES: [HeroAbilityProfile; 61] = [
         [None, None, None],
         SlotWireSpec::new("Ability__Tony__A", cd1(12.0))
             .buffs(&[
-                buff_stat(
-                    BuffTarget::SelfCaster,
-                    BuffKind::AttackSpeed,
-                    4.0,
-                    StatModKind::AttackSpeed,
-                    0.4,
-                ),
+                buff(BuffTarget::SelfCaster, BuffKind::AttackSpeed, 4.0),
                 buff(BuffTarget::SelfCaster, BuffKind::EmpowerAttacks, 4.0),
             ])
-            .hit(hit_cc(CcKind::Stun, 0.8, None))
-            .recast(RecastWireSpec::new(4.0, 1).hit(hit_cc(CcKind::Stun, 1.0, None))),
+            .hit(hit_cc(CcKind::Stun, 0.8, None)),
         SlotWireSpec::new("Ability__Tony__B", [20.0, 18.0, 16.0, 14.0, 12.0])
             .motion(MotionKind::Dash, 8.0, 24.0, 1.5)
             .zone(ZoneKind::GroundAoE, 3.5, 0.5, false)
@@ -2682,6 +2679,18 @@ mod tests {
     use crate::all_hero_ability_slots;
     use crate::pfx_effects::{lookup_pfx_by_hash, pfx_hash};
     use std::collections::BTreeSet;
+
+    #[test]
+    fn tony_jawbreaker_extends_basic_attacks_instead_of_opening_a_recast() {
+        let profile = hero_ability_profile_by_template(EntityTemplate::Tony).unwrap();
+        assert!(profile.slot(AbilitySlot::A, 0).recast.is_none());
+        let data = GameData::builtin();
+        let reach = data.unit("Tony").unwrap().range + TONY_JAWBREAKER_RANGE_BONUS;
+        assert_eq!(
+            data.ability_ranks("Tony", "Ability__Tony__A", "DASH_DISTANCE"),
+            Some([reach; 5].as_slice()),
+        );
+    }
 
     #[test]
     fn alpha_core_charge_uses_the_native_dash_speed() {

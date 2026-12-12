@@ -5,7 +5,7 @@ use halcyon_protocol::{
     ActorResource, AttributeChange, DeathBody, ImpactBody, MoveToBody, ResourceChange,
     ServerMoveBody,
 };
-use halcyon_sim::{AbilitySlot, BotDiagnostics, CastTarget, HeroAbilityEvent, Kind};
+use halcyon_sim::{AbilitySlot, BotDiagnostics, CastTarget, HeroAbilityEvent, Kind, SimBuffKind};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::io::{BufWriter, Write};
@@ -642,6 +642,19 @@ fn observe(
             );
             None
         }
+        // Each Jawbreaker cast arms the first punch once. A2 and A3 are
+        // subsequent basic attacks within that same window.
+        Event::Combat(CombatEvent::BuffApplied { buff })
+            if buff.kind == SimBuffKind::TonyAChargedAttack1 && buff.source == buff.target =>
+        {
+            assert!(buff.remaining_seconds > 0.0);
+            Some((
+                buff.source,
+                EntityTemplate::Tony,
+                AbilitySlot::A,
+                "first Jawbreaker punch armed",
+            ))
+        }
         Event::HeroAbility(HeroAbilityEvent::Skedaddle {
             source,
             immunity_seconds,
@@ -726,4 +739,45 @@ fn observe(
         slot.typed_effects += 1;
         slot.effect = Some(effect);
     }
+}
+
+#[test]
+fn tony_jawbreaker_campaign_counts_the_opening_once_per_cast() {
+    let world = halcyon_sim::World::new(397, 6);
+    let actors = std::array::from_fn(|seat| world.entities[seat].id);
+    let mut heroes = [HeroCoverage {
+        hero: "Tony",
+        template: EntityTemplate::Tony.as_raw(),
+        wire_actor: u32::from(wire_id(actors[0])),
+        seat: 0,
+        team: 0,
+        initial_hp: 0.,
+        initial_energy: 0.,
+        initial_gold: 0,
+        attacks: 0,
+        special: Default::default(),
+        abilities: Default::default(),
+    }];
+    for kind in [
+        SimBuffKind::TonyAChargedAttack1,
+        SimBuffKind::TonyASpeedBoostAndDamage,
+        SimBuffKind::TonyAChargedAttack2,
+        SimBuffKind::TonyAChargedAttack3,
+    ] {
+        let event = Event::Combat(CombatEvent::BuffApplied {
+            buff: halcyon_sim::ActiveSimBuff {
+                source: actors[0],
+                target: actors[0],
+                kind,
+                instance: 1,
+                remaining_seconds: 4.,
+                stacks: 1,
+            },
+        });
+        observe(&event, &actors, &mut heroes, &world, Uuid::nil());
+    }
+    assert_eq!(
+        heroes[0].abilities.each_ref().map(|a| a.typed_effects),
+        [1, 0, 0]
+    );
 }

@@ -112,6 +112,10 @@ pub(crate) mod marks {
     pub const YLVA_WINDUP: u8 = 82;
     pub const YLVA_CHARGED: u8 = 83;
     pub const YLVA_ADRENALINE: u8 = 84;
+    pub const TONY_A_FIRST: u8 = 85;
+    pub const TONY_A_SECOND: u8 = 86;
+    pub const TONY_A_THIRD: u8 = 87;
+    pub const TONY_A_BOOST: u8 = 88;
 }
 
 pub(crate) const fn mark_buff(mark: u8) -> Option<crate::SimBuffKind> {
@@ -155,6 +159,10 @@ pub(crate) const fn mark_buff(mark: u8) -> Option<crate::SimBuffKind> {
         marks::GRUMPJAW_EATEN => SimBuffKind::GrumpjawEaten,
         marks::ORDAINED_TETHER => SimBuffKind::BaptisteOrdainedTether,
         marks::TONY_PERK_BARRIER => SimBuffKind::TonyPerkBarrier,
+        marks::TONY_A_FIRST => SimBuffKind::TonyAChargedAttack1,
+        marks::TONY_A_SECOND => SimBuffKind::TonyAChargedAttack2,
+        marks::TONY_A_THIRD => SimBuffKind::TonyAChargedAttack3,
+        marks::TONY_A_BOOST => SimBuffKind::TonyASpeedBoostAndDamage,
         marks::LEO_PERK_SPEED => SimBuffKind::LeoPerkSpeed,
         marks::LEO_EMPOWERED => SimBuffKind::LeoEmpowered,
         marks::CATHERINE_STORMGUARD => SimBuffKind::CatherineStormguard,
@@ -2075,6 +2083,9 @@ pub(crate) struct TimedBuff {
     pub stat: BuffStatKind,
     pub amount: f32,
     pub until: u64,
+    /// A mark can own several stats and their single visible effect.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner_mark: Option<u8>,
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub decay_start: u64,
 }

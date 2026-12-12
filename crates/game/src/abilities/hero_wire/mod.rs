@@ -164,6 +164,10 @@ pub(crate) const fn sim_buff_to_wire(kind: SimBuffKind) -> Option<BuffDefinition
         SimBuffKind::GrumpjawEaten => BuffDefinition::GrumpjawEaten,
         SimBuffKind::BaptisteOrdainedTether => BuffDefinition::BaptisteBTetherTarget,
         SimBuffKind::TonyPerkBarrier => BuffDefinition::TonyPerkBarrier,
+        SimBuffKind::TonyAChargedAttack1 => BuffDefinition::TonyAChargedAttack1,
+        SimBuffKind::TonyAChargedAttack2 => BuffDefinition::TonyAChargedAttack2,
+        SimBuffKind::TonyAChargedAttack3 => BuffDefinition::TonyAChargedAttack3,
+        SimBuffKind::TonyASpeedBoostAndDamage => BuffDefinition::TonyASpeedBoostAndDamage,
         SimBuffKind::LeoPerkSpeed => BuffDefinition::LeoPerkSpeedBoost,
         SimBuffKind::LeoEmpowered => BuffDefinition::LeoCDashAndEmpower,
         SimBuffKind::CatherineStormguard => BuffDefinition::CatherineStormguard,
@@ -395,14 +399,31 @@ struct IdrisPathWireState {
 struct EmpoweredAaOverride {
     actor_wire: u32,
     pairs: [(u32, u32); 3],
+    // Tony also replaces the other two punches with the currently available one.
+    punch_keys: &'static [u32],
     // HeroAbility events (Double Down) have no corresponding CombatEvent::BuffApplied.
     standalone_buff: Option<BuffDefinition>,
 }
 
 impl EmpoweredAaOverride {
+    fn punch_range_change(self, delta: f32) -> Message {
+        const ATTACK_RANGE_INDEX: u8 = 16;
+        const ADDITIVE_LAYER: u8 = 1;
+        halcyon_protocol::AttributeChange {
+            actor: self.actor_wire,
+            source: u32::MAX,
+            value: delta,
+            index: ATTACK_RANGE_INDEX,
+            layer: ADDITIVE_LAYER,
+            set_mode: 0,
+        }
+        .message()
+    }
+
     const fn uniform(actor_wire: u32, keys: [u32; 3], replacement: u32) -> Self {
         Self {
             actor_wire,
+            punch_keys: &[],
             standalone_buff: None,
             pairs: [
                 (keys[0], replacement),
@@ -415,6 +436,7 @@ impl EmpoweredAaOverride {
     const fn mapped(actor_wire: u32, pairs: [(u32, u32); 3]) -> Self {
         Self {
             actor_wire,
+            punch_keys: &[],
             pairs,
             standalone_buff: None,
         }
@@ -425,6 +447,12 @@ impl EmpoweredAaOverride {
     }
 
     fn emit_apply(self, batch: &mut Vec<Message>) {
+        let punch = self.primary_replacement();
+        for &key in self.punch_keys {
+            if key != punch {
+                batch.push(packets::override_ability(self.actor_wire, key, punch, 0));
+            }
+        }
         for (key, replacement) in self.pairs {
             batch.push(packets::override_ability(
                 self.actor_wire,
@@ -433,13 +461,25 @@ impl EmpoweredAaOverride {
                 0,
             ));
         }
+        if !self.punch_keys.is_empty() {
+            batch.push(
+                self.punch_range_change(
+                    halcyon_data::ability_profiles::TONY_JAWBREAKER_RANGE_BONUS,
+                ),
+            );
+        }
     }
 
     fn emit_clear(self, batch: &mut Vec<Message>) {
+        for &key in self.punch_keys {
+            batch.push(packets::clear_override(self.actor_wire, key));
+        }
         let mut cleared_replacements = [u32::MAX; 3];
         let mut cleared_count = 0usize;
         for (_, replacement) in self.pairs {
-            if !cleared_replacements[..cleared_count].contains(&replacement) {
+            if !self.punch_keys.contains(&replacement)
+                && !cleared_replacements[..cleared_count].contains(&replacement)
+            {
                 cleared_replacements[cleared_count] = replacement;
                 cleared_count += 1;
                 batch.push(packets::clear_override(self.actor_wire, replacement));
@@ -447,6 +487,13 @@ impl EmpoweredAaOverride {
         }
         for (key, _) in self.pairs {
             batch.push(packets::clear_override(self.actor_wire, key));
+        }
+        if !self.punch_keys.is_empty() {
+            batch.push(
+                self.punch_range_change(
+                    -halcyon_data::ability_profiles::TONY_JAWBREAKER_RANGE_BONUS,
+                ),
+            );
         }
     }
 }
@@ -1813,9 +1860,6 @@ fn buff_kind_definition(caster_type_id: u16, kind: BuffKind) -> BuffDefinition {
             (Hero::Saw, BuffKind::AttackSpeed) => Some(BuffDefinition::SawHeroicPerkSpinUp),
             (Hero::Skaarf, BuffKind::Barrier | BuffKind::FortifiedHealth) => {
                 Some(BuffDefinition::SkaarfUltFortifiedHealth)
-            }
-            (Hero::Tony, BuffKind::AttackSpeed | BuffKind::EmpowerAttacks) => {
-                Some(BuffDefinition::TonyAChargedAttack1)
             }
             (Hero::Tony, BuffKind::DamageReduction) => Some(BuffDefinition::TonyBDamageReduction),
             (Hero::Varya, BuffKind::Barrier) => Some(BuffDefinition::VaryaBBarrier),
@@ -3858,12 +3902,30 @@ fn collect_tick_frames_with_scope(
                     state.alloc_buff()
                 };
                 let mut batch = Vec::new();
+                // c65272bb Tony 1517 at 48.629s and 49.627s: declare the
+                // new stage at full duration, then trim it to the shared window.
+                let follow_up = matches!(
+                    def,
+                    BuffDefinition::TonyAChargedAttack2 | BuffDefinition::TonyAChargedAttack3
+                );
+                let initial_seconds = if follow_up {
+                    state
+                        .sim_buffs
+                        .values()
+                        .find(|b| {
+                            b.target_wire == target_wire
+                                && b.definition == BuffDefinition::TonyASpeedBoostAndDamage
+                        })
+                        .map_or(buff.remaining_seconds, |b| b.initial_seconds)
+                } else {
+                    buff.remaining_seconds
+                };
                 if let Some(m) = packets::apply_buff(
                     target_wire,
                     source_wire,
                     wire_instance,
                     def,
-                    buff.remaining_seconds,
+                    initial_seconds,
                 ) {
                     batch.push(m);
                     if buff.stacks > 1
@@ -3873,9 +3935,21 @@ fn collect_tick_frames_with_scope(
                         batch.push(stack_msg);
                     }
                     if let Some(pairs) = empowered_aa_override(def) {
-                        let ov = EmpoweredAaOverride::mapped(target_wire, pairs);
+                        let mut ov = EmpoweredAaOverride::mapped(target_wire, pairs);
+                        if follow_up || def == BuffDefinition::TonyAChargedAttack1 {
+                            ov.punch_keys = &[1, 2, 3];
+                        }
                         ov.emit_apply(&mut batch);
                         state.aa_overrides.insert((buff.target, wire_instance), ov);
+                    }
+                    if follow_up
+                        && let Some(m) = packets::update_buff_duration(
+                            target_wire,
+                            wire_instance,
+                            buff.remaining_seconds,
+                        )
+                    {
+                        batch.push(m);
                     }
                     state.sim_buffs.insert(
                         (buff.target, buff.instance),
@@ -3884,7 +3958,7 @@ fn collect_tick_frames_with_scope(
                             source_wire,
                             wire_instance,
                             definition: def,
-                            initial_seconds: buff.remaining_seconds,
+                            initial_seconds,
                             expires_tick: sim_buff_expiry_tick(world.tick, buff.remaining_seconds),
                             last_sent_remaining: buff.remaining_seconds,
                             last_sent_tick: world.tick,
@@ -3916,7 +3990,7 @@ fn collect_tick_frames_with_scope(
                     ));
                 }
                 if !batch.is_empty() {
-                    let delivery = if packets::is_kit_mark(def) {
+                    let delivery = if follow_up || packets::is_kit_mark(def) {
                         &mut frames.impact_and_cleanup
                     } else {
                         &mut frames.cast_and_launch

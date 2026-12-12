@@ -3508,6 +3508,98 @@ fn karas_mistral_layers_expire_independently_and_allow_a_later_cast() {
     bonus(&mut world, 0.4);
 }
 #[test]
+fn tony_mighty_brawler_grants_attack_speed_without_arming_jawbreaker() {
+    let data = GameData::builtin();
+    for (talent, attack_speed) in [("Talent_Tony_TalentA", 0.1), ("Talent_Tony_TalentC", 0.)] {
+        let mut w = World::from_data(397, 6, data).unwrap();
+        w.use_six_human_roster().unwrap();
+        w.use_aral_lane().unwrap();
+        w.select_hero(0, "Tony", data).unwrap();
+        w.set_named_talent(1, Some((talent, NonZeroU8::MIN)), data)
+            .unwrap();
+        let spec = kit_spec_by_hero_id("Tony").unwrap();
+        let mut events = vec![];
+        let mut ctx = HeroKitContext::new(&mut w, &mut events, 0);
+        spec.perk.on_tick.unwrap()(&mut ctx);
+        assert_eq!(w.kit_bonus_stats(0).attack_speed, attack_speed);
+        assert_eq!(w.kit_mark_stacks(1, marks::TONY_A_BOOST), 0);
+    }
+}
+
+#[test]
+fn tony_jawbreaker_hits_share_a_deadline_and_consume_the_speed_boost() {
+    use crate::SimBuffKind::{
+        AttackSpeedBoost, MoveSpeedBoost, TonyAChargedAttack1, TonyAChargedAttack2,
+        TonyAChargedAttack3, TonyASpeedBoostAndDamage,
+    };
+    let spec = kit_spec_by_hero_id("Tony").unwrap();
+    for hits in 0..=3 {
+        let (mut w, actor, _, enemy) = prepare_hero_matchup(spec, 397);
+        let target = w.index(enemy).unwrap();
+        w.command(actor, Command::Learn(AbilitySlot::A)).unwrap();
+        let mut events = vec![];
+        w.kit_execute_release(0, AbilitySlot::A, 1, CastTarget::SelfCast, &mut events)
+            .unwrap();
+        for (n, kind) in [
+            TonyAChargedAttack1,
+            TonyAChargedAttack2,
+            TonyAChargedAttack3,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let active = w.active_actor_buffs(actor);
+            let left = 4.0 - n as f32;
+            for expected in [kind, TonyASpeedBoostAndDamage] {
+                assert!(
+                    active
+                        .iter()
+                        .any(|b| b.kind == expected && b.remaining_seconds == left)
+                );
+            }
+            assert!(
+                !active
+                    .iter()
+                    .any(|b| matches!(b.kind, AttackSpeedBoost | MoveSpeedBoost))
+            );
+            assert_eq!(w.kit_bonus_stats(0).move_speed_flat, 2.);
+            assert_eq!(w.kit_bonus_stats(0).attack_speed, 0.4);
+            assert_eq!(w.kit_bonus_stats(0).attack_range, 1.8);
+            if n == hits {
+                break;
+            }
+            w.tick += crate::TICK_HZ;
+            w.kit_on_basic_attack(0, target, 100., false, &mut events);
+            assert_eq!(w.entities.status(target).stun_until > w.tick, n == 2);
+        }
+        if hits < 3 {
+            w.tick = 4 * crate::TICK_HZ;
+            w.reconcile_sim_buffs(&mut events);
+            w.kit_on_basic_attack(0, target, 100., false, &mut events);
+            assert!(w.entities.status(target).stun_until <= w.tick);
+        }
+        let punches = events.iter().filter(|event| matches!(event,
+            Event::Combat(CombatEvent::ForcedMove { actor: id, kind: crate::ForcedMoveKind::Dash,
+                speed: 20., .. }) if *id == actor
+        )).count();
+        assert_eq!(punches, usize::from(hits != 0));
+        let distance = w.entities.position(0).dist(w.entities.position(target));
+        let expected = if hits == 0 { 2.5 } else { 1.85 };
+        assert!((distance - expected).abs() < 0.001);
+        assert_eq!(w.kit_bonus_stats(0).move_speed_flat, 0.);
+        assert_eq!(w.kit_bonus_stats(0).attack_speed, 0.);
+        assert_eq!(w.kit_bonus_stats(0).attack_range, 0.);
+        assert!(!w.active_actor_buffs(actor).iter().any(|b| matches!(
+            b.kind,
+            TonyAChargedAttack1
+                | TonyAChargedAttack2
+                | TonyAChargedAttack3
+                | TonyASpeedBoostAndDamage
+        )));
+    }
+}
+
+#[test]
 fn kinetic_dash_charges_one_plasma_driver_and_survives_an_ordinary_attack() {
     let spec = kit_spec_by_hero_id("Kinetic").unwrap();
     let (mut world, kinetic, _, enemy) = prepare_hero_matchup(spec, 223);

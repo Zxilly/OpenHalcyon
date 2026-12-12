@@ -10,6 +10,27 @@ use halcyon_sim::{BotDiagnostics, Event};
 use halcyon_sim::{CombatEvent, LifecycleEvent};
 use std::time::{Duration, Instant};
 
+/// Hit-time applications are delivered in phase 5. Keep a same-batch update
+/// behind its application, without delaying updates to already active buffs.
+fn follows_buff_application(previous: &[crate::Message], update: &crate::Message) -> bool {
+    if previous.is_empty() {
+        return false;
+    }
+    let key = update
+        .buff_mutation()
+        .map(|b| (b.target, b.instance))
+        .or_else(|| update.buff_stack().map(|b| (b.target, b.instance)));
+    key.is_some_and(|key| {
+        previous.iter().any(|m| {
+            matches!(
+                m.known_opcode(),
+                Some(crate::Opcode::ApplyBuffCompact | crate::Opcode::ApplyBuffExtended)
+            ) && matches!(m.fields(), Ok(halcyon_protocol::Fields::BuffApplication(b))
+                if (b.prefix.target, b.prefix.instance) == key)
+        })
+    })
+}
+
 #[derive(Clone, serde::Serialize)]
 pub struct ProjectileFrame {
     pub tick: u64,
@@ -574,8 +595,13 @@ impl Room {
             if is_cast_or_launch {
                 frame.phase3_cast_launch.extend(msgs.iter().cloned());
             } else {
-                for m in msgs {
+                for (i, m) in msgs.iter().enumerate() {
                     match m.known_opcode() {
+                        Some(Opcode::ModifyBuffDuration | Opcode::ModifyBuffStack)
+                            if follows_buff_application(&msgs[..i], m) =>
+                        {
+                            frame.phase5_cleanup_clock.push(m.clone());
+                        }
                         Some(
                             Opcode::DetonateProjectile
                             | Opcode::ModifyBuffDuration

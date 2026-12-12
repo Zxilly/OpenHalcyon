@@ -3096,7 +3096,7 @@ fn tony_perk_tick(ctx: &mut HeroKitContext<'_, '_>) {
     {
         k.counters[0] = k.counters[0].saturating_sub(1);
     }
-    if ctx.talent_special() == TalentSpecial::TonyImmuneToTaunted {
+    if ctx.talent_special() == TalentSpecial::TonyPerkAspdBarrier {
         ctx.add_buff(
             ctx.caster,
             BuffStatKind::AttackSpeed,
@@ -3135,27 +3135,55 @@ fn tony_perk_attack(
     _raw_dmg: f32,
     _is_crit: bool,
 ) -> (f32, DamageSchool) {
-    let rem = ctx
+    let Some(remaining) = ctx
         .kit()
-        .filter(|k| ctx.tick < k.timers[0])
-        .map(|k| k.counters[1])
-        .unwrap_or(0);
-    if rem == 0 {
+        .and_then(|k| k.marks.get(&marks::TONY_A_BOOST))
+        .map(|m| m.until.saturating_sub(ctx.tick))
+        .filter(|&ticks| ticks != 0)
+    else {
         return (0.0, DamageSchool::Weapon);
-    }
-    if let Some(k) = ctx.kit_mut() {
-        k.counters[1] = rem - 1;
-    }
+    };
+    // In c65272bb each hit replaces only the next punch. The three
+    // replacements share the original speed/damage buff's deadline.
+    let final_hit = if ctx.consume_mark(ctx.caster, marks::TONY_A_FIRST) != 0 {
+        ctx.add_mark_ticks(ctx.caster, marks::TONY_A_SECOND, 1, 1, remaining);
+        false
+    } else if ctx.consume_mark(ctx.caster, marks::TONY_A_SECOND) != 0 {
+        ctx.add_mark_ticks(ctx.caster, marks::TONY_A_THIRD, 1, 1, remaining);
+        false
+    } else if ctx.consume_mark(ctx.caster, marks::TONY_A_THIRD) != 0 {
+        ctx.consume_mark(ctx.caster, marks::TONY_A_BOOST);
+        true
+    } else {
+        return (0.0, DamageSchool::Weapon);
+    };
     let a_rank = ctx.room.entities.ability_ranks(ctx.caster)[0].max(1);
     let d_mult = ctx.talent_dmg_mult(AbilitySlot::A);
-    let (bonus, stun) = {
+    let (bonus, stun, dash_distance, dash_speed) = {
         let v = ctx.vars("Ability__Tony__A", a_rank);
         (
             v.var_wp("BONUS_WEAPON_DAMAGE", [10.0, 20.0, 30.0, 40.0, 50.0], 0.7) * d_mult,
             v.var("STUN_DURATION", [0.8, 0.8, 0.8, 0.8, 1.2]),
+            v.var("DASH_DISTANCE", [3.5; 5]),
+            v.var("DASH_SPEED", [20.; 5]),
         )
     };
-    if rem == 1 {
+    // c65272bb: all eight 0x0403 punches toward stationary jungle
+    // targets land between 1.843 and 1.850 units from the target.
+    const TARGET_STANDOFF: f32 = 1.85;
+    let start = ctx.caster_pos();
+    let goal = ctx.room.entities.position(target_idx);
+    let travel = (start.dist(goal) - TARGET_STANDOFF).min(dash_distance);
+    let status = ctx.room.entities.status(ctx.caster);
+    if travel > 0.01 && status.root_until <= ctx.tick && status.stun_until <= ctx.tick {
+        ctx.move_self_forced(
+            start.advance(goal, travel),
+            crate::ForcedMoveKind::Dash,
+            dash_speed,
+            0.,
+        );
+    }
+    if final_hit {
         ctx.apply_stun(target_idx, stun);
         if ctx.talent_special() == TalentSpecial::TonyJawbreakerAoE {
             let center = ctx.room.entities.position(target_idx);
@@ -3184,12 +3212,21 @@ fn tony_a_cast(
             v.var("MOVEMENTSPEED_AMOUNT", [2.0, 2.25, 2.5, 2.75, 3.0]),
         )
     };
-    ctx.add_buff(ctx.caster, BuffStatKind::AttackSpeed, aspd, dur);
-    ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, ms, dur);
-    let until = ctx.tick + seconds_to_ticks(dur);
-    let k = ctx.kit_or_insert();
-    k.counters[1] = 3;
-    k.timers[0] = until;
+    ctx.consume_mark(ctx.caster, marks::TONY_A_SECOND);
+    ctx.consume_mark(ctx.caster, marks::TONY_A_THIRD);
+    ctx.add_mark(ctx.caster, marks::TONY_A_FIRST, 1, 1, dur);
+    ctx.add_mark(ctx.caster, marks::TONY_A_BOOST, 1, 1, dur);
+    ctx.bind_mark_stats(
+        marks::TONY_A_BOOST,
+        &[
+            (
+                BuffStatKind::AttackRange,
+                halcyon_data::ability_profiles::TONY_JAWBREAKER_RANGE_BONUS,
+            ),
+            (BuffStatKind::AttackSpeed, aspd),
+            (BuffStatKind::MoveSpeedFlat, ms),
+        ],
+    );
     ctx.reset_attack_cd();
     Ok(true)
 }

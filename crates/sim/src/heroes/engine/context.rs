@@ -1047,7 +1047,8 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         // Refresh in-place only when an existing buff has the same stat, amount, and decay mode
         // so recurring small passives never extend the expiry of a larger temporary boost.
         if let Some(existing) = k.buffs.iter_mut().find(|b| {
-            b.stat == stat
+            b.owner_mark.is_none()
+                && b.stat == stat
                 && b.amount.to_bits() == amount.to_bits()
                 && (b.decay_start > 0) == decaying
         }) {
@@ -1059,15 +1060,34 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         }
         // Drop strictly dominated entries of the same stat to keep the buffer compact.
         if !decaying {
-            k.buffs
-                .retain(|b| !(b.stat == stat && b.amount <= amount && b.until <= until));
+            k.buffs.retain(|b| {
+                b.owner_mark.is_some()
+                    || !(b.stat == stat && b.amount <= amount && b.until <= until)
+            });
         }
         k.buffs.push(TimedBuff {
             stat,
             amount,
             until,
+            owner_mark: None,
             decay_start,
         });
+    }
+
+    pub(crate) fn bind_mark_stats(&mut self, mark: u8, stats: &[(BuffStatKind, f32)]) {
+        let Some(kit) = self.kit_mut() else { return };
+        let Some(&MarkInstance { until, .. }) = kit.marks.get(&mark) else {
+            return;
+        };
+        kit.buffs.retain(|b| b.owner_mark != Some(mark));
+        kit.buffs
+            .extend(stats.iter().map(|&(stat, amount)| TimedBuff {
+                stat,
+                amount,
+                until,
+                decay_start: 0,
+                owner_mark: Some(mark),
+            }));
     }
 
     pub(crate) fn clear_buff_stat(&mut self, target_idx: usize, stat: BuffStatKind) {
@@ -1225,7 +1245,9 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         if stacks == 0 {
             return 0;
         }
-        self.kit_or_insert_at(target_idx).marks.remove(&mark);
+        let kit = self.kit_or_insert_at(target_idx);
+        kit.marks.remove(&mark);
+        kit.buffs.retain(|b| b.owner_mark != Some(mark));
         if let Some(kind) = super::mark_buff(mark) {
             let target = self.room.entities[target_idx].id;
             self.room

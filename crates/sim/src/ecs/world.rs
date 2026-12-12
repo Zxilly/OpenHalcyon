@@ -1519,7 +1519,7 @@ impl Room<'_> {
             let mut max_dr_rem = 0u64;
             let mut max_stat_rem = 0u64;
             for b in &kit.buffs {
-                if b.until <= tick || b.amount <= 0.0 {
+                if b.owner_mark.is_some() || b.until <= tick || b.amount <= 0.0 {
                     continue;
                 }
                 let rem = b.until.saturating_sub(tick);
