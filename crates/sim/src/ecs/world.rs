@@ -28,6 +28,7 @@ pub fn rules_digest(_data: Option<&GameData>) -> String {
 pub const TICK_HZ: u64 = 20;
 pub(crate) const BASIC_ATTACK_WINDUP_TICKS: u64 = 3;
 const STANDARD_BARON_BASIC_COOLDOWN_TICKS: f32 = 23.;
+const RISE_BARON_BASIC_INTERVAL_TICKS: f32 = 26.;
 // Solo c65272bb, 20 tracked shots. Median 0415 to 040D is 0.410 s.
 const RISE_BARON_LAUNCH_TICKS: u64 = 8;
 
@@ -2146,12 +2147,30 @@ impl Room<'_> {
         let base_interval = if haste && twirl.is_none() {
             10.0
         } else if e.type_id == EntityTemplate::Baron.as_raw() && self.uses_baron_rocket_impact() {
-            // In Rise the plays against 1518 at 78.606..85.068 s
-            // and the minion wave at 120..124 s are about 26 ticks apart.
-            // Stationary level-nine Blitz openings showed roughly 25 ticks from
-            // release to release. Apply the same attack-speed scaling and
-            // three-tick basic preparation used by ordinary hero attacks.
-            STANDARD_BARON_BASIC_COOLDOWN_TICKS
+            // c65272bb, 78.606..85.068 s and 120..124 s. The muzzle delay
+            // lies inside the play-to-play period on the Rise.
+            if self.is_5v5_enabled() {
+                RISE_BARON_BASIC_INTERVAL_TICKS
+            } else {
+                STANDARD_BARON_BASIC_COOLDOWN_TICKS
+            }
+        } else if self.is_5v5_enabled()
+            && e.kind == Kind::Hero
+            && matches!(
+                EntityTemplate::from_raw(e.type_id),
+                Some(
+                    EntityTemplate::Alpha
+                        | EntityTemplate::Idris
+                        | EntityTemplate::Inara
+                        | EntityTemplate::Skye
+                        | EntityTemplate::Tony
+                )
+            )
+        {
+            // 22 ordinary 048A residuals in c65272bb agree with 1 / AS
+            // within a tick. Heroes skip the silent three-tick preparation
+            // on this map, so the full interval runs from the 0415 play.
+            TICK_HZ as f32
         } else if e.kind == Kind::Minion
             && self
                 .blitz_state()

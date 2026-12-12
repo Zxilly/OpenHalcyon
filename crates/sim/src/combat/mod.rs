@@ -3280,6 +3280,108 @@ mod tests {
         w.entities.set_position(1, Position { x: 29., y: 0. });
         w
     }
+    fn rise_attack_duel(hero: &str) -> World {
+        let data = GameData::builtin();
+        let mut world = World::from_data(77, 10, data).unwrap();
+        world.select_hero(0, hero, data).unwrap();
+        world.use_sovereigns_rise_5v5(None).unwrap();
+        world.enable_builtin_hero_kits();
+        world.set_external_bot_driver(true);
+        world.tick = 60 * TICK_HZ;
+        world.entities.set_position(0, Position { x: 0., y: 0. });
+        world.entities.set_position(1, Position { x: 1.5, y: 0. });
+        world.entities.set_hp(1, 5000.);
+        world.command(1, Command::Attack(2)).unwrap();
+        world
+    }
+
+    #[test]
+    fn rise_ordinary_attacks_use_the_full_play_interval_and_launch_inside_it() {
+        for (hero, period) in [
+            ("Alpha", 20),
+            ("Idris", 20),
+            ("Inara", 20),
+            ("Skye", 20),
+            ("Tony", 20),
+            ("Baron", 26),
+        ] {
+            let mut w = rise_attack_duel(hero);
+            let mut plays = Vec::new();
+            let mut launches = Vec::new();
+            let start = w.tick + 1;
+            for _ in 0..period + 10 {
+                for event in w.step() {
+                    match event {
+                        Event::Combat(CombatEvent::Attack {
+                            source: 1,
+                            target: 2,
+                            projectile,
+                        }) => {
+                            plays.push((w.tick, projectile));
+                            assert_eq!(w.basic_attack_recovery_ticks(1), Some(period), "{hero}");
+                        }
+                        Event::Combat(CombatEvent::BaronProjectile {
+                            source: 1,
+                            target: 2,
+                            projectile,
+                            release_tick,
+                        }) => {
+                            assert!(projectile.is_some());
+                            assert_eq!(w.tick, release_tick + 8);
+                            launches.push((release_tick, projectile));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            assert_eq!(
+                plays.iter().map(|p| p.0).collect::<Vec<_>>(),
+                [start, start + period],
+                "{hero}"
+            );
+            if hero == "Baron" {
+                assert_eq!(launches, plays);
+            } else {
+                assert!(launches.is_empty());
+                assert_eq!(w.basic_attack_interval(0, 1.), 10, "{hero}");
+            }
+        }
+    }
+
+    #[test]
+    fn rise_baron_dead_target_before_launch_cancels_the_windup() {
+        let mut w = rise_attack_duel("Baron");
+        let shot = w
+            .step()
+            .into_iter()
+            .find_map(|event| match event {
+                Event::Combat(CombatEvent::Attack {
+                    source: 1,
+                    target: 2,
+                    projectile,
+                }) => projectile,
+                _ => None,
+            })
+            .unwrap();
+        w.entities.set_hp(1, 0.);
+        w.entities.set_respawn(1, w.tick + 10 * TICK_HZ);
+        let mut ends = Vec::new();
+        for _ in 0..18 {
+            for event in w.step() {
+                match event {
+                    Event::Combat(CombatEvent::BaronProjectile { source: 1, .. }) => {
+                        panic!("a cancelled windup launched a rocket")
+                    }
+                    Event::Combat(CombatEvent::ProjectileEnded {
+                        projectile, reason, ..
+                    }) if projectile == shot => ends.push(reason),
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(ends, [crate::ProjectileEnd::CancelledBeforeLaunch]);
+    }
+
     #[test]
     fn rise_baron_mortar_can_overtake_a_rocket_without_suppressing_its_splash() {
         use crate::ecs::world::Stats;
