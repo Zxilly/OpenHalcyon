@@ -239,7 +239,7 @@ pub(crate) fn draft_slot_entry(
             slot.identity = FixedAscii::from_str_trunc(&uuid.to_string());
         }
     } else {
-        slot.display_name = FixedAscii::from_str_trunc(&format!("{} Bot", pick.name));
+        slot.display_name = FixedAscii::from_str_trunc(&pick.bot_name(true));
         if include_identity {
             slot.identity = FixedAscii::from_str_trunc(BOT_IDENTITY);
         }
@@ -449,10 +449,8 @@ pub(crate) fn player_info_prefix(
     let e = world.entities.view(i);
     let p = &picks[i];
     let bot = i >= players.len();
-    let name = if bot && full {
-        format!("{} Bot", p.name)
-    } else if bot {
-        p.name.clone()
+    let name = if bot {
+        p.bot_name(full)
     } else {
         GUEST_HANDLE.into()
     };
@@ -1867,6 +1865,29 @@ mod mode_tests {
         assert_eq!(&msg.body[0x2e5..0x2e9], &u32::MAX.to_be_bytes());
     }
 
+    #[test]
+    fn bot_labels_match_the_cosmetic_catalog_for_every_playable_hero() {
+        let data = halcyon_data::GameData::builtin();
+        let heroes = &data.cosmetics().unwrap().heroes;
+        assert_eq!(data.hero_names.len(), 57);
+        for key in &data.hero_names {
+            let hero = heroes.iter().find(|h| &h.hero_id == key).unwrap();
+            let pick = super::Pick {
+                name: key.clone(),
+                skin: hero.default_skin_hash_u32,
+                selected: true,
+                locked: true,
+                preferences: Default::default(),
+            };
+            assert_eq!(pick.bot_name(false), hero.name_en, "{key}");
+            assert_eq!(
+                pick.bot_name(true),
+                format!("{} Bot", hero.name_en),
+                "{key}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn unified_hero_spawn_player_info_draft_slot_and_scene_settings_fields() {
         use crate::{host::manager::Rooms, modes::aral};
@@ -1965,6 +1986,7 @@ mod mode_tests {
         assert_eq!(human.guild_tag, FixedAscii::default());
         assert_eq!(human.club_tag, FixedAscii::default());
 
+        room.picks[1].name = "Hero010".into();
         let bot_info = PlayerInfoBody::read_body(
             &super::info(&room.world, &room.players, &room.picks, 1, true).body,
         )
@@ -1974,6 +1996,14 @@ mod mode_tests {
         };
         assert_eq!(bot.is_bot, 1);
         assert_eq!(bot.skill_tier_3v3, -1);
+        assert_eq!(bot.player_name, FixedAscii::from_str_trunc("Skaarf Bot"));
+        let compact = super::player_info_prefix(&room.world, &room.players, &room.picks, 1, false);
+        assert_eq!(compact.player_name, FixedAscii::from_str_trunc("Skaarf"));
+        assert_eq!(compact.hero_template, bot.hero_template);
+        assert_eq!(compact.skin_hash, bot.skin_hash);
+        let participants = room.view(true).participants.unwrap();
+        assert_eq!(participants[1].display_name, "Skaarf Bot");
+        assert_eq!(participants[1].hero, "Hero010");
 
         let draft = super::setup_with_difficulty(
             &room.world,
@@ -1997,7 +2027,7 @@ mod mode_tests {
         assert_eq!(roster.slots[0].guild_tag, FixedAscii::default());
         assert_eq!(
             roster.slots[1].display_name,
-            FixedAscii::from_str_trunc(&format!("{} Bot", room.picks[1].name))
+            FixedAscii::from_str_trunc("Skaarf Bot")
         );
 
         let aral_msg = aral::roster(&room, 12.0, true);

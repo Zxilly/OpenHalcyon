@@ -335,6 +335,25 @@ pub(crate) struct Pick {
     pub(crate) locked: bool,
 }
 
+impl Pick {
+    /// The compact player profile omits the suffix. Keep the internal hero
+    /// key intact for template, skin, ability and draft lookups.
+    pub(crate) fn bot_name(&self, full: bool) -> String {
+        let label = match self.name.as_str() {
+            "Hero009" => "Krul",
+            "Hero010" => "Skaarf",
+            "Sayoc" => "Taka",
+            "Sanfeng" => "San Feng",
+            key => key,
+        };
+        if full {
+            format!("{label} Bot")
+        } else {
+            label.into()
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default, serde::Serialize)]
 pub(crate) struct Combat {
     pub(crate) kills: u32,
@@ -470,7 +489,7 @@ impl Room {
                         display_name: if s.is_some() {
                             "Guest".into()
                         } else {
-                            format!("{} Bot", self.picks[slot].name)
+                            self.picks[slot].bot_name(true)
                         },
                         hero: self.picks[slot].name.clone(),
                         locked: s.is_none_or(|s| s.locked),
