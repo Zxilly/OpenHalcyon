@@ -6,7 +6,7 @@ import vg_desktop as vg
 
 
 class DesktopDiagnosticsTests(unittest.TestCase):
-    def test_only_bootstrap_and_rpc_outcomes_are_exported(self):
+    def test_only_bootstrap_revision_and_rpc_outcomes_are_exported_from_dispatch(self):
         lines = [
             "routing: CE bootstrap \x1b[3mrevision\x1b[0m=102405",
             'CE RPC method="createGuestPlayer" success=true extra=ignored',
@@ -23,6 +23,60 @@ class DesktopDiagnosticsTests(unittest.TestCase):
                 'CE RPC method="update" success=false',
             ],
         )
+
+    def test_game_milestones_omit_room_versions_addresses_and_player_fields(self):
+        queue = "DEBUG openhalcyon::ce_queue: CE queue "
+        room = "DEBUG \x1b[2mhalcyon_game::room::state\x1b[0m: room event room=private kind="
+        lines = [
+            queue
+            + 'response constructed request=3 method="update" code=0 state="match_pending" '
+            'version="private" ttl=1.0 room="private" has_endpoint=false',
+            queue
+            + "notification constructed initial=false after=1 next=2 event=Some(MatchPlaying) "
+            'state="playing" room=Some(private) has_endpoint=true',
+            room + "PhaseChanged hero_select",
+            room + "Connection Authenticated channel=Control generation=1 opcode=None",
+            room + 'Protocol Hero locked opcode=EventOpcode { opcode: "0x0001" }',
+            room + "PhaseChanged loading",
+            room + "PhaseChanged running",
+            room
+            + "Protocol First client message of this type channel=Game generation=2 "
+            'opcode=Some(EventOpcode { opcode: "0x03F3", opcode_name: Some(MoveTo) })',
+            "DEBUG openhalcyon::game_stream: authenticated game stream ended room=private "
+            "seat=0 channel=1 generation=2 current_generation=true phase=Running tick=150 "
+            "reason=PeerEof error_kind=None",
+        ]
+        self.assertEqual(
+            list(vg.observations(lines)),
+            [
+                "CE queue state=match_pending has_endpoint=false",
+                "CE queue state=playing has_endpoint=true",
+                "game phase=hero_select",
+                "game connected channel=Control",
+                "game hero locked",
+                "game phase=loading",
+                "game phase=running",
+                "game first client opcode=0x03F3 channel=Game",
+                "game stream ended phase=Running tick=150 reason=PeerEof",
+            ],
+        )
+
+    def test_ignore_menu_polling_and_unknown_game_fields(self):
+        queue = "openhalcyon::ce_queue: CE queue response constructed "
+        room = "halcyon_game::room::state: room event room=private kind="
+        lines = [
+            queue + 'state="menus" has_endpoint=false',
+            queue + 'state="unexpected" has_endpoint=true',
+            room + "PhaseChanged unexpected",
+            room + "Connection Authenticated channel=unexpected",
+            room + "Protocol First client message of this type channel=Game "
+            'opcode=Some(EventOpcode { opcode: "0x123456" })',
+            room + "AdminAction private",
+            "openhalcyon::game_stream: authenticated game stream ended "
+            "phase=Loading tick=1 reason=unexpected",
+            "unrelated: room event room=private kind=PhaseChanged running",
+        ]
+        self.assertEqual(list(vg.observations(lines)), [])
 
 
 class DesktopInputTests(unittest.TestCase):

@@ -102,18 +102,73 @@ def frame_png(data: bytes) -> bytes:
     )
 
 
-# Only these observations may leave the guest. Do not export request bodies or paths.
-EVENTS = re.compile(
-    r'\bCE (?:bootstrap revision=[0-9]{1,10}|RPC method="[A-Za-z0-9_]{1,80}" success=(?:true|false))\b'
+# Only the selected fields may leave the guest. In particular, never copy
+# whole queue or room lines (they contain identifiers and snapshot versions).
+EVENTS = (
+    (
+        re.compile(
+            r'\bCE (?:bootstrap revision=[0-9]{1,10}|RPC method="[A-Za-z0-9_]{1,80}" success=(?:true|false))\b'
+        ),
+        r"\g<0>",
+    ),
+    (
+        re.compile(
+            r"\bopenhalcyon::ce_queue: CE queue (?:response|notification) constructed .*?"
+            r'\bstate="(pending_auto|match_pending|matched_partners|playing|spectating|post_match)" '
+            r".*?\bhas_endpoint=(true|false)\b"
+        ),
+        r"CE queue state=\1 has_endpoint=\2",
+    ),
+    # tracing-subscriber prints the room's `message` field as unquoted text.
+    (
+        re.compile(
+            r"\bhalcyon_game::room::state: room event room=\S+ kind=PhaseChanged "
+            r"(allocated|hero_select|loading|running|ending|ended)\b"
+        ),
+        r"game phase=\1",
+    ),
+    (
+        re.compile(
+            r"\bhalcyon_game::room::state: room event room=\S+ kind=Connection "
+            r"Authenticated channel=(Control|Game)\b"
+        ),
+        r"game connected channel=\1",
+    ),
+    (
+        re.compile(
+            r"\bhalcyon_game::room::state: room event room=\S+ kind=Protocol Hero locked\b"
+        ),
+        "game hero locked",
+    ),
+    # The room reports each new client opcode once per stream, capped at 32.
+    (
+        re.compile(
+            r"\bhalcyon_game::room::state: room event room=\S+ kind=Protocol "
+            r"First client message of this type channel=(Control|Game) "
+            r'.*?\bopcode: "(0x[A-F0-9]{4})"'
+        ),
+        r"game first client opcode=\2 channel=\1",
+    ),
+    (
+        re.compile(
+            r"\bopenhalcyon::game_stream: authenticated game stream ended .*?"
+            r"\bphase=(Allocated|HeroSelect|Loading|Running|Ending|Ended) tick=([0-9]{1,20}) "
+            r"reason=(PeerEof|ReadFailure|WriteDrained|WriteFailure|Backpressure|PeerWatchClosed|"
+            r"RoomStopped|FinalWriteDrained|FinalWriteFailure)\b"
+        ),
+        r"game stream ended phase=\1 tick=\2 reason=\3",
+    ),
 )
 SERVICE_LOG = Path("/tmp/ce.log")
 
 
 def observations(lines):
     for line in lines:
-        event = EVENTS.search(re.sub(r"\x1b\[[0-9;]*m", "", line))
-        if event:
-            yield event.group()
+        plain = re.sub(r"\x1b\[[0-9;]*m", "", line)
+        for pattern, template in EVENTS:
+            if event := pattern.search(plain):
+                yield event.expand(template)
+                break
 
 
 def launch(*args, output=subprocess.DEVNULL, **kwargs):
@@ -156,7 +211,11 @@ def start_server():
             output=output,
             env=dict(
                 os.environ,
-                RUST_LOG="warn,openhalcyon::application=info,halcyon_ce_platform::rpc::dispatch=debug",
+                RUST_LOG=(
+                    "warn,openhalcyon::application=info,halcyon_ce_platform::rpc::dispatch=debug,"
+                    "openhalcyon::ce_queue=debug,halcyon_game::room::state=debug,"
+                    "openhalcyon::game_stream=debug"
+                ),
             ),
         )
     for _ in range(100):
