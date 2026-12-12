@@ -1,0 +1,221 @@
+"""Audit hero combat counters in Solo Rise VGR and decoded ARAL previews."""
+
+import argparse
+from collections import Counter
+from dataclasses import dataclass, field
+from pathlib import Path
+import struct
+
+from hero_event_report import SCENE_SETTINGS, aral_events, vgr_events
+from verify_wire_contract import (
+    OP_ACTOR_DEATH,
+    OP_HERO_SPAWN,
+    OP_MOD_ATTR,
+    OP_MOD_RES,
+    RISE_SOLO_MODE,
+)
+
+IDENTITY = struct.Struct(">I4xI")
+SPAWN_TOTALS = struct.Struct(">298x4f")  # kills, deaths, assists, creep score
+RESOURCE = struct.Struct(">IfBBBB2s")
+KILLS, DEATHS = 41, 42
+KILL_RUN, DEATH_RUN, ASSISTS, ASSIST_RUN, AMBIENT, CREEPS, CREEP_RUN = range(9, 16)
+STREAKS = (KILL_RUN, DEATH_RUN, ASSIST_RUN, CREEP_RUN)
+
+
+@dataclass
+class Audit:
+    heroes: dict = field(default_factory=dict)
+    modes: Counter = field(default_factory=Counter)
+    issues: Counter = field(default_factory=Counter)
+    examples: dict = field(default_factory=dict)
+    confirmed_resets: int = 0
+    assisted_kills: Counter = field(default_factory=Counter)
+
+    def fail(self, reason, index, actor):
+        self.issues[reason] += 1
+        self.examples.setdefault(reason, (index, actor))
+
+
+def check(events, *, aral):
+    """Keep history across checkpoints within a match, never across matches."""
+    result = Audit()
+    scene = aral  # aral_events already checks the scene and server sequence.
+    active = set()
+    from_declaration = set()
+    totals = Counter()
+    pending = None
+    assists = []
+    victim = killer = None
+    death_run = kill_run = False
+    last_reset = 0
+
+    def finish_death():
+        if (killer is not None or death_run) and not (death_run and kill_run):
+            result.fail("incomplete credited kill", index, killer)
+        if (killer, DEATH_RUN) in active:
+            result.fail("missing killer reset", index, killer)
+        if assists:
+            result.assisted_kills[tuple(assists)] += 1
+            if aral and assists not in ([1.0], [0.5, 0.5]):
+                result.fail("ARAL assist split", index, victim)
+            assists.clear()
+
+    index = 0
+    for index, (op, body) in enumerate(events, 1):
+        if op == SCENE_SETTINGS:
+            if aral or body[:64].rstrip(b"\0") != RISE_SOLO_MODE:
+                raise ValueError("expected Solo Rise scene")
+            scene = True
+        if op == OP_HERO_SPAWN:
+            template, actor = IDENTITY.unpack_from(body)
+            template &= 0xFFFF
+            if (
+                not scene
+                or not actor
+                or result.heroes.setdefault(actor, template) != template
+            ):
+                raise ValueError("missing scene or changed hero identity")
+            if len(body) >= SPAWN_TOTALS.size:
+                # A late declaration can already include a kill, assist or
+                # last hit with no live delta. Repeated identical totals do
+                # not grant a fresh streak after a confirmed reset.
+                for resource, total in zip(STREAKS, SPAWN_TOTALS.unpack_from(body)):
+                    key = actor, resource
+                    if total > totals[key]:
+                        # The total alone does not prove an ongoing streak.
+                        # Permit a reset, but do not require one.
+                        from_declaration.add(key)
+                    totals[key] = total
+            continue
+        if op not in (SCENE_SETTINGS, OP_ACTOR_DEATH, OP_MOD_ATTR, OP_MOD_RES):
+            continue
+        actor = None if op == SCENE_SETTINGS else struct.unpack_from(">I", body)[0]
+        if actor is not None and actor not in result.heroes:
+            continue
+        if op in (SCENE_SETTINGS, OP_ACTOR_DEATH):
+            finish_death()
+            victim = killer = None
+            death_run = kill_run = False
+            last_reset = 0
+            if pending:
+                result.fail("missing counter pair", index, pending[0])
+                pending = None
+            continue
+        if op == OP_MOD_ATTR:
+            # 0430 may name the finishing tower. 041C/41 identifies the
+            # credited hero. Uncredited tower deaths carry 42 alone.
+            if len(body) < 15:
+                raise ValueError("truncated hero 041C")
+            if body[4:8] != b"\xff" * 4:
+                continue
+            if body[12] == DEATHS:
+                victim = actor
+                totals[actor, DEATH_RUN] += 1
+            elif body[12] == KILLS:
+                killer = actor
+                totals[actor, KILL_RUN] += 1
+                if any(
+                    (victim, r) in active for r in (KILL_RUN, ASSIST_RUN, CREEP_RUN)
+                ):
+                    result.fail("missing victim reset", index, victim)
+            continue
+        if len(body) != RESOURCE.size:
+            raise ValueError("unexpected hero 041D width")
+        actor, amount, resource, mode, flag1, flag2, padding = RESOURCE.unpack(body)
+        if resource not in range(KILL_RUN, CREEP_RUN + 1):
+            continue
+        result.modes[mode, flag1, flag2] += 1
+        key = actor, resource
+        if pending and (pending != key or mode != 0):
+            result.fail("incorrect counter pair", index, actor)
+        if resource in (ASSIST_RUN, CREEP_RUN) and not mode and not pending:
+            result.fail("unpaired streak", index, actor)
+        pending = None
+        if (flag1, flag2, padding) != (1, 0, b"\0\0"):
+            result.fail("flags or padding", index, actor)
+        if mode == 1:
+            if resource not in STREAKS or body[4:8] != bytes(4):
+                result.fail("invalid absolute counter", index, actor)
+                continue
+            if key in active:
+                result.confirmed_resets += 1
+                active.remove(key)
+            elif key not in from_declaration:
+                result.fail("reset without prior increase", index, actor)
+            from_declaration.discard(key)
+            if resource == DEATH_RUN:
+                if not kill_run or actor != killer:
+                    result.fail("incorrect killer reset", index, actor)
+            elif (
+                not death_run
+                or killer is not None
+                or actor != victim
+                or resource <= last_reset
+            ):
+                result.fail("incorrect victim reset", index, actor)
+            else:
+                last_reset = resource
+            continue
+        if mode != 0 or not (
+            amount == 1 or (aral and resource == ASSIST_RUN and amount == 0.5)
+        ):
+            result.fail("invalid increment", index, actor)
+            continue
+        if resource in STREAKS:
+            active.add(key)
+        if resource == DEATH_RUN:
+            if actor != victim or killer is not None or death_run:
+                result.fail("incorrect victim increment", index, actor)
+            death_run = True
+        elif resource == KILL_RUN:
+            if actor != killer or not death_run or kill_run:
+                result.fail("incorrect killer increment", index, actor)
+            kill_run = True
+        elif resource == ASSIST_RUN:
+            assists.append(amount)
+        elif resource in (ASSISTS, CREEPS):
+            pending = actor, ASSIST_RUN if resource == ASSISTS else CREEP_RUN
+            totals[pending] += 1
+    finish_death()
+    if pending:
+        result.fail("missing counter pair", index, pending[0])
+    if not result.modes:
+        raise ValueError("no hero combat counters observed")
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--solo", type=Path, action="append", default=[])
+    parser.add_argument("--aral", type=Path, action="append", default=[])
+    args = parser.parse_args()
+    if not (args.solo or args.aral):
+        parser.error("provide a Solo recording or an ARAL preview")
+    failed = False
+    for aral, paths in ((False, args.solo), (True, args.aral)):
+        for number, path in enumerate(paths, 1):
+            label = f"{'ARAL' if aral else 'Solo'} {number}"
+            events = (
+                aral_events(path) if aral else vgr_events(path, include_partial=True)
+            )
+            try:
+                audit = check(events, aral=aral)
+            except (OSError, ValueError, KeyError, TypeError, struct.error) as exc:
+                parser.exit(1, f"{label} failed: {exc}\n")
+            print(
+                f"{label}, {len(audit.heroes)} heroes, {audit.modes.total()} counter rows, "
+                f"{audit.confirmed_resets} confirmed resets"
+            )
+            print("  (mode, flag1, flag2)", dict(sorted(audit.modes.items())))
+            print("  assist increments grouped by death", dict(audit.assisted_kills))
+            for reason, count in audit.issues.items():
+                index, actor = audit.examples[reason]
+                print(f"  {reason} x{count}, first at event {index}, actor {actor}")
+            failed |= bool(audit.issues)
+    if failed:
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()
