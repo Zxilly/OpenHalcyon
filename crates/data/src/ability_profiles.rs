@@ -87,6 +87,8 @@ pub enum CombatChildTemplate {
     SilvernailGroundedBolt = 433,
     /// `*Ylva_Trap*`.
     YlvaTrap = 437,
+    /// Shattered Fang mine from Ylva's B talent.
+    YlvaShatteredFangTrap = 438,
     /// `*HeroPLUSmokeCloud*`.
     HeroPluSmokeCloud = 448,
     /// `*Warhawk_C_Warning*`.
@@ -101,7 +103,7 @@ pub enum CombatChildTemplate {
 
 impl CombatChildTemplate {
     /// Exhaustive list of all known [`CombatChildTemplate`] variants.
-    pub const ALL: [Self; 42] = [
+    pub const ALL: [Self; 43] = [
         Self::PetalMinion,
         Self::PetalSeed,
         Self::BaronAWarning,
@@ -139,6 +141,7 @@ impl CombatChildTemplate {
         Self::AnkaCClone,
         Self::SilvernailGroundedBolt,
         Self::YlvaTrap,
+        Self::YlvaShatteredFangTrap,
         Self::HeroPluSmokeCloud,
         Self::WarhawkCWarning,
         Self::MihoBWave,
@@ -189,7 +192,7 @@ impl CombatChildTemplate {
             Self::LorelaiFishFood | Self::LorelaiSplashdown => "Lorelai_DefaultSkin",
             Self::AnkaCClone => "Anka_DefaultSkin",
             Self::SilvernailGroundedBolt => "Silvernail_DefaultSkin",
-            Self::YlvaTrap => "Ylva_DefaultSkin",
+            Self::YlvaTrap | Self::YlvaShatteredFangTrap => "Ylva_DefaultSkin",
             Self::HeroPluSmokeCloud => "HeroPLU_DefaultSkin",
             Self::WarhawkCWarning => "Warhawk_DefaultSkin",
             Self::MihoBWave | Self::MihoCCenterWave => "Miho_DefaultSkin",
@@ -244,6 +247,7 @@ impl CombatChildTemplate {
             431 => Some(Self::AnkaCClone),
             433 => Some(Self::SilvernailGroundedBolt),
             437 => Some(Self::YlvaTrap),
+            438 => Some(Self::YlvaShatteredFangTrap),
             448 => Some(Self::HeroPluSmokeCloud),
             918 => Some(Self::WarhawkCWarning),
             920 => Some(Self::MihoBWave),
