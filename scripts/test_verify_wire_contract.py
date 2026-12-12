@@ -292,6 +292,165 @@ class BlitzBoostTests(unittest.TestCase):
         self.assertEqual(boosts.distance(15, 25), 0)
 
 
+class TurretBarrierTests(unittest.TestCase):
+    @staticmethod
+    def shot(pid, slot=17):
+        return 0x040D, struct.pack(">IIIH3B5x", pid, 0x1813FA9A, 0, 113, 32, 32, slot)
+
+    @staticmethod
+    def hit(damage, target=1506):
+        return 0x041E, struct.pack(">IIfHB7x", target, 2102, -damage, 5, 3)
+
+    @staticmethod
+    def shield(value, target=1506):
+        return 0x041D, struct.pack(">IfBB4x", target, value, 4, 1)
+
+    def audit(self, rows, passes):
+        tower = bytearray(120)
+        struct.pack_into(">III", tower, 0, 339, 0, 2102)
+        tower[116] = 32
+        tony = bytearray(hero(397, 1506, 1, 17))
+        struct.pack_into(">f", tony, 294, 9.0)
+        struct.pack_into(">f", tony, 50, 300.0)
+        start = int(min(rows) // 10) * 10
+        data = frame(start, 0x03F2, tower)
+        data += frame(start, 0x03F3, tony)
+        data += frame(start, 0x03F3, hero(925, 1500, 1, 14))
+        for t, (opcode, body) in sorted(rows.items()):
+            data += frame(t, opcode, body)
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "tower.vgr"
+            path.write_bytes(data)
+            result = verify_replay(path)
+        metrics = result["metrics"]["combat"]
+        self.assertEqual(
+            result["checks"]["turret_damage_ramps_on_heroes"]["pass"], passes
+        )
+        self.assertEqual(len(metrics["turret_unramped_bursts"]), 0 if passes else 1)
+        return metrics
+
+    def test_cap_survives_a_shielded_launch_at_exactly_five_seconds(self):
+        # 213402, chunks 71-72. The visible HP impacts are 6.30s apart.
+        rows = {
+            713.0: self.shot(9745),
+            713.5: self.hit(100),
+            714.0: self.shot(9753),
+            714.5: self.hit(162.5),
+            716.45: self.shot(9772),
+            717.15: self.hit(225),
+            721.45: self.shot(9822),
+            721.75: self.shield(335.8333),
+            722.15: self.shield(110.8333),
+            722.95: self.shot(9836),
+            723.45: self.hit(225),
+            726.75: self.shot(9859),
+            727.25: self.hit(231.25),
+            727.75: self.shot(9865),
+            728.45: self.hit(231.25),
+        }
+        metrics = self.audit(rows, True)
+        self.assertEqual(metrics["turret_shielded_bursts"][0]["shielded_damage"], 225.0)
+        stale = rows.copy()
+        stale[721.5] = stale.pop(721.45)
+        for case, altered in [
+            ("over five seconds", stale),
+            ("unproven cap", {t: v for t, v in rows.items() if t >= 716}),
+            ("expired", rows | {722.15: self.shield(0)}),
+            ("different damage", rows | {722.15: self.shield(111.8333)}),
+            ("reused projectile", rows | {721.45: self.shot(9772)}),
+            (
+                "non-hero reset",
+                rows | {720.0: (0x0415, struct.pack(">IIB", 2102, 6010, 0))},
+            ),
+        ]:
+            with self.subTest(case=case):
+                self.audit(altered, False)
+
+    def test_shielded_opener_on_another_hero_must_predict_both_later_hits(self):
+        # 213402, chunk 78. A minion also damages Tony's shield at 786.15.
+        rows = {
+            785.45: self.shot(10360),
+            785.7: self.shield(387.946),
+            785.95: self.shield(285.2433),
+            786.15: self.shield(281.1892),
+            787.95: self.shot(10393, 14),
+            788.45: self.hit(166.8919, 1500),
+            789.45: self.shot(10404, 14),
+            789.95: self.hit(231.0811, 1500),
+            791.45: self.shot(10413, 14),
+            792.15: self.hit(231.0811, 1500),
+        }
+        metrics = self.audit(rows, True)
+        burst = metrics["turret_fresh_bursts"][0]
+        self.assertEqual((burst["shielded_target"], burst["ratio"]), (1506, 2.25))
+        for case, altered in [
+            ("wrong victim", rows | {785.45: self.shot(10360, 14)}),
+            ("wrong follow-up", rows | {789.95: self.hit(230.0811, 1500)}),
+            (
+                "unconfirmed launch",
+                rows | {785.45: (0x0415, struct.pack(">IIB", 2102, 1506, 0))},
+            ),
+            ("missing launch", {t: v for t, v in rows.items() if t != 787.95}),
+            ("lost shield data", {t: v for t, v in rows.items() if t != 785.7}),
+        ]:
+            with self.subTest(case=case):
+                self.audit(altered, False)
+
+    def test_tony_first_residual_requires_a_live_grant_and_corresponding_drop(self):
+        # 213402 561.55: level 9 and 300 bonus HP give 296 barrier.
+        rows = {
+            561.55: (
+                0x043E,
+                bytes.fromhex("000005e2000005e240000040074e035a000000000000"),
+            ),
+            562.45: self.shot(8511),
+            562.65: self.shield(196.0),
+            563.45: self.shot(8516),
+            563.65: self.hit(162.5),
+            564.45: self.shot(8522, 14),
+            564.75: self.hit(212.5, 1500),
+            566.95: self.shot(8532),
+            567.45: self.hit(225),
+            568.45: self.shot(8537),
+            569.15: self.hit(225),
+        }
+        burst = self.audit(rows, True)["turret_fresh_bursts"][0]
+        self.assertEqual((burst["first_dmg"], burst["ratio"]), (100.0, 2.25))
+        # No 1.35x fallback for an earlier launch with no proven absorption.
+        self.audit({t: v for t, v in rows.items() if t != 561.55}, False)
+        self.audit(rows | {562.65: self.shield(195)}, False)
+        level_up = (0x041C, struct.pack(">IIfBBB7x", 1506, 0, 10, 40, 0, 1))
+        self.audit(rows | {561.0: level_up}, False)
+        for opcode in (0x0441, 0x0445, 0x0446):
+            with self.subTest(opcode=opcode):
+                self.audit(
+                    rows | {562.0: (opcode, struct.pack(">II", 1506, 0x40074E))}, False
+                )
+
+    def test_observed_shield_before_launch_requires_fresh_exact_loss(self):
+        # 214413, chunk 51. The tower accounts for the first drop, not
+        # the additional 79 damage just one tick later.
+        rows = {
+            517.05: self.shield(266.1212),
+            517.3: self.shot(8515),
+            518.0: self.shield(102.4848),
+            518.05: self.shield(23.4848),
+            518.3: self.shot(8521),
+            518.6: self.hit(265.9091),
+            519.3: self.shot(8534),
+            519.5: self.hit(368.1818),
+            520.3: self.shot(8544),
+            520.6: self.hit(368.1818),
+        }
+        burst = self.audit(rows, True)["turret_fresh_bursts"][0]
+        self.assertEqual((burst["shielded_damage"], burst["ratio"]), (163.636, 2.25))
+        stale = rows.copy()
+        stale[516.95] = stale.pop(517.05)
+        self.audit(stale, False)
+        self.audit(rows | {518.0: self.shield(101.4848)}, False)
+        self.audit(rows | {517.3: self.shot(8515, 14)}, False)
+
+
 class RangedBonusTests(unittest.TestCase):
     def test_hero_labels_match_the_native_templates(self):
         for template, name in [

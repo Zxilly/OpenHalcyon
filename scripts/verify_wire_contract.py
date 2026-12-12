@@ -94,7 +94,7 @@ import json
 import math
 from pathlib import Path
 import struct
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 
 OP_ENTITY_SPAWN = 0x03F2
@@ -146,6 +146,10 @@ FLAT_RAMP_MAX_DRIFT = 0.1  # mirror.rs::projected_flat_bonus, in world units
 PRIOR_PROJECTILE_MIN_TICKS = 3  # 150 ms
 VISIBILITY_BUFF_DEFS = {61, 62, 65, 66, 67, 68, 69, 70}
 TURRET_TEMPLATES = {299, 300, 301, 339, 340, 341, 369, 370, 371, 372}
+TURRET_PROJECTILE_PROFILE = 0x1813FA9A
+TURRET_PROJECTILE_OPERANDS = {112, 113}  # Fold and Rise towers, excluding crystals.
+TONY_TEMPLATE = 397
+TONY_PERK_BARRIER = 858
 MINION_TEMPLATES = {286, 287, 288, 289, 290, 318, 335, 336, 337, 338, 364, 365, 366, 367, 368}
 # Exhaustive 32 `CombatChildTemplate` IDs (including Petal 247/248, Fortress 284, Ishtar 923)
 # that must never spawn with `skin_hash == 0` (Android `0xc567f0` EMPTY_SKIN crash).
@@ -349,6 +353,87 @@ def turret_already_at_cap(first_hit, projectiles, resets, barriers):
     return before > 0 and any(
         second < t < first_hit and 0 <= value < before for t, value in barriers
     )
+
+
+class AbsorbedTurretShot(NamedTuple):
+    target: int
+    damage: float
+    already_capped: bool
+
+
+def confirmed_turret_barrier(
+    hero, burst, shots, hits, resets, barriers, perk_losses, previous_cap
+) -> Optional[AbsorbedTurretShot]:
+    """Recover one fully absorbed tower shot using releases and measured shield loss.
+
+    Towers stack per launch, across hero targets. A shield can be present
+    at launch or arrive in flight. Both samples must be fresh at impact.
+    Require a distinct tracked projectile, a positive residual shield (not an
+    expiry), no HP impact and numeric agreement with two actual HP hits.
+    """
+    (first_t, first), (second_t, second) = burst[:2]
+    prefix = [shot for shot in shots if shot[0] <= first_t]
+    if len(prefix) < 2:
+        return None
+    (start, pid, target), (current, current_pid, victim) = prefix[-2:]
+    if not (victim == hero and 0 < first_t - current <= 1.0
+            and 0 < current - start <= 5.0 and pid != current_pid):
+        return None
+    if any(start <= t <= current for t in resets) or any(
+        start < t <= current and actor == target for t, actor, _ in hits
+    ):
+        return None
+    values = barriers.get(target, ())
+    drops = [
+        before - after
+        for (raised, before), (t, after) in zip(values, values[1:])
+        if 0 < t - raised <= 1.0 and start < t < current and t - start <= 1.0 and 0 < after < before
+    ]
+    # Tony's first 041D can already be the residual after this impact.
+    if target == hero:
+        drops.extend(
+            loss for granted, t, loss in perk_losses.get(target, ())
+            if granted <= start < t < current and t - start <= 1.0
+        )
+
+    # Other damage (e.g. a lane minion) can land in the same flight window.
+    # Require exactly one drop matching the measured tower damage.
+    matches = [
+        loss for loss in drops if math.isclose(loss, first, abs_tol=0.001) or (
+            math.isclose(first, loss * 1.625, abs_tol=0.001)
+            and math.isclose(second, loss * 2.25, abs_tol=0.001)
+        )
+    ]
+    if len(matches) != 1:
+        return None
+    loss = matches[0]
+
+    # A previous HP hit, a shielded release and this HP hit all at cap.
+    # The preceding launch may be exactly five seconds before the shielded
+    # one, even when the two visible HP hits are more than five seconds apart.
+    if (previous_cap and len(prefix) >= 3 and target == hero
+            and math.isclose(loss, first, abs_tol=0.001)):
+        earlier, prior_pid, prior_target = prefix[-3]
+        cap_t, cap_damage = previous_cap
+        if (prior_target == hero and prior_pid not in (pid, current_pid)
+                and 0 < start - earlier <= 5.0
+                and not any(earlier <= t <= start for t in resets)
+                and earlier < cap_t < start and cap_t - earlier <= 1.0
+                and math.isclose(cap_damage, loss, abs_tol=0.001)):
+            return AbsorbedTurretShot(target, loss, already_capped=True)
+
+    # Only use the shield delta as a first-hit baseline when it independently
+    # predicts both later HP hits, including after a switch between heroes.
+    following = [shot for shot in shots if first_t < shot[0] <= second_t]
+    if following:
+        end, _, last_target = following[-1]
+        pids = {pid, current_pid, *(shot[1] for shot in following)}
+        if (last_target == hero and len(pids) == len(following) + 2
+                and end - current <= 5.0 and 0 < second_t - end <= 1.0
+                and not any(current <= t <= end for t in resets)
+                and math.isclose(first, loss * 1.625, abs_tol=0.001)):
+            return AbsorbedTurretShot(target, loss, already_capped=False)
+    return None
 
 
 def is_prior_projectile(fired: float, detonated: float) -> bool:
@@ -648,9 +733,12 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     hero_res0_micro_total = 0
     turret_hero_hits_all: Dict[int, List[Tuple[float, int, float]]] = defaultdict(list)
     turret_hero_hits_pair: Dict[Tuple[int, int], List[Tuple[float, float]]] = defaultdict(list)
-    turret_hero_prior_shots: Dict[Tuple[int, int], List[float]] = defaultdict(list)
-    turret_projectiles = defaultdict(list)
+    turret_projectiles: Dict[int, List[Tuple[float, int, int]]] = defaultdict(list)
+    turret_unverified_shots = defaultdict(list)
     hero_barriers = defaultdict(list)
+    tony_stats = {}
+    pending_tony_grants = {}
+    tony_barrier_losses = defaultdict(list)
     turret_nonhero_hits: Dict[int, List[float]] = defaultdict(list)
     turret_nonhero_shots: Dict[int, List[float]] = defaultdict(list)
 
@@ -791,6 +879,11 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
         return (sx, sz)
 
     for ci, t, op, body in records:
+        if (pending_tony_grants and op in (OP_MOD_BUFF_DURATION, OP_CANCEL_BUFF, OP_TIMEOUT_BUFF)
+                and len(body) >= 8):
+            actor, instance = struct.unpack_from(">II", body)
+            if actor in pending_tony_grants and pending_tony_grants[actor][0] == instance:
+                del pending_tony_grants[actor]
         if standard_blitz:
             if (
                 op in (OP_APPLY_BUFF_COMPACT, OP_APPLY_BUFF_EXTENDED)
@@ -832,6 +925,10 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             x, _y, z = struct.unpack_from(">3f", body, 18)
             mb, mf, mp = struct.unpack_from(">3f", body, 74)
             dyn_slot_to_actor[body[745]] = a
+            if entity_tpl.get(a) == TONY_TEMPLATE:
+                level = struct.unpack_from(">f", body, 294)[0]
+                bonus_hp = struct.unpack_from(">f", body, 50)[0]
+                tony_stats[a] = (t, level, bonus_hp)
             death_state_03f3 = struct.unpack_from(">I", body, 330)[0]
             # Both Room::tick_inner and offline recording capture the local
             # keyframe before stepping its labelled tick. Timestamp the sample
@@ -923,6 +1020,8 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             item_grants_total += 1
         elif op == OP_MOD_ATTR and len(body) >= 15:
             a = struct.unpack_from(">I", body, 0)[0]
+            if a in tony_stats and body[12] in (0, 40) and t > tony_stats[a][0]:
+                del tony_stats[a]  # HP or level changed since the last declaration.
             if body[12] == 18:
                 val = struct.unpack_from(">f", body, 8)[0]
                 lyr, sm = body[13], body[14]
@@ -957,8 +1056,6 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 turret_0415_by_sel[sel] += 1
                 if sel == 0 and tgt_ab not in hero_set:
                     turret_nonhero_shots[a].append(t)
-                elif sel == 0 and tgt_ab in hero_set:
-                    turret_hero_prior_shots[(a, tgt_ab)].append(t)
             if a in hero_set:
                 if sel >= 3:
                     aa_0415_ticks.add((ci, round(t, 4), a, tgt_ab))
@@ -1196,6 +1293,14 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             is_chunk_kf_buff = ci > 0 and (t - chunk_start_t[ci]) <= 0.25
             if tgt in hero_set and not is_chunk_kf_buff:
                 dur_h = struct.unpack(">e", struct.pack(">H", dur_b))[0]
+                if df == TONY_PERK_BARRIER and tgt == src and dur_h == 2.0 and tgt in tony_stats:
+                    declared, level, bonus_hp = tony_stats[tgt]
+                    if (0 <= t - declared <= REPLAY_CHUNK_SECONDS and level.is_integer()
+                            and 1 <= level <= 12 and math.isfinite(bonus_hp) and bonus_hp >= 0):
+                        # Tony's passive grants a 2s barrier. Sometimes the first
+                        # resource sync already reflects a hit absorbed in full.
+                        amount = 60.0 + 22.0 * (level - 1) + 0.2 * bonus_hp
+                        pending_tony_grants[tgt] = (inst, t, amount)
                 if not math.isfinite(dur_h) or dur_h <= 0.0:
                     inf_hero_buff_applied[(tgt, inst)] = (df, t)
                     if df in PERSISTENT_VISUAL_BUFF_DEFS and t < t_max - 10.0:
@@ -1276,7 +1381,12 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 if ridx == 2:
                     hero_res2_total += 1
                 elif ridx == 4 and sm == 1:
-                    hero_barriers[a].append((t, struct.unpack_from(">f", body, 4)[0]))
+                    value = struct.unpack_from(">f", body, 4)[0]
+                    hero_barriers[a].append((t, value))
+                    if a in pending_tony_grants:
+                        _, granted, amount = pending_tony_grants.pop(a)
+                        if 0 < t - granted < 2.0 and 0 < value < amount:
+                            tony_barrier_losses[a].append((granted, t, amount - value))
                 elif ridx == 0 and sm == 0:
                     val_r = struct.unpack_from(">f", body, 4)[0]
                     if 0.0 < abs(val_r) < 0.2:
@@ -1434,9 +1544,15 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                     team_proj_opd14[tm] += 1
                 else:
                     team_proj_real[tm] += 1
-            elif entity_tpl.get(shooter) in TURRET_TEMPLATES and proj_target in hero_set:
-                turret_hero_prior_shots[(shooter, proj_target)].append(t)
-                turret_projectiles[(shooter, proj_target)].append((t, pid))
+            elif entity_tpl.get(shooter) in TURRET_TEMPLATES:
+                if (proj_target in hero_set and body[14] == body[15]
+                        and opd in TURRET_PROJECTILE_OPERANDS
+                        and struct.unpack_from(">I", body, 4)[0] == TURRET_PROJECTILE_PROFILE):
+                    turret_projectiles[shooter].append((t, pid, proj_target))
+                elif proj_target is not None and proj_target not in hero_set:
+                    turret_nonhero_shots[shooter].append(t)
+                else:
+                    turret_unverified_shots[shooter].append(t)
         elif op == OP_FIRE_PT_PROJ and len(body) >= 28:
             proj_total += 1
             pid = struct.unpack_from(">I", body, 0)[0]
@@ -1931,7 +2047,10 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
         all_t_hits = turret_hero_hits_all.get(turret_a, ())
         nonhero_t_list = turret_nonhero_hits.get(turret_a, ())
         nonhero_shot_list = turret_nonhero_shots.get(turret_a, ())
+        shots = turret_projectiles.get(turret_a, ())
+        resets = [*nonhero_shot_list, *nonhero_t_list, *turret_unverified_shots[turret_a]]
         cur_burst: List[Tuple[float, float]] = []
+        previous_cap = None
 
         def turret_reset_between(t_prev: float, t_next: float) -> bool:
             if any(t_prev < t_nh < t_next for t_nh in nonhero_t_list):
@@ -1941,6 +2060,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             return any(t_prev - 0.15 < t_ns < t_next - 0.70 for t_ns in nonhero_shot_list)
 
         def flush_burst(b: List[Tuple[float, float]]) -> None:
+            nonlocal previous_cap
             if len(b) < 3:
                 return
             t0_b = b[0][0]
@@ -1956,15 +2076,12 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             if first_d <= 1.0:
                 return
             max_d = max(d for _, d in b)
-            ratio_b = max_d / first_d
-            # If the turret fired a shot 1.0..3.5s before b[0] that never landed an HP 0x041E
-            # (e.g. absorbed by Reflex Block / barrier), b[0] is already shot #2 (1.625x) so the
-            # official ramp to shot #3 (2.250x) yields 2.250 / 1.625 = 1.3846x (>= 1.35x).
-            had_absorbed_first = any(
-                t0_b - 3.5 <= ts <= t0_b - 1.0
-                for ts in turret_hero_prior_shots.get((turret_a, hero_a), ())
+            absorbed = confirmed_turret_barrier(
+                hero_a, b, shots, all_t_hits, resets, hero_barriers, tony_barrier_losses, previous_cap
             )
-            min_req_ratio = 1.35 if had_absorbed_first else 1.4
+            if absorbed and not absorbed.already_capped:
+                first_d = absorbed.damage
+            ratio_b = max_d / first_d
             entry = {
                 "turret": turret_a,
                 "turret_tpl": entity_tpl.get(turret_a, 0),
@@ -1976,15 +2093,19 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 "max_dmg": round(max_d, 1),
                 "ratio": round(ratio_b, 3),
             }
-            if turret_already_at_cap(
-                t0_b, turret_projectiles[(turret_a, hero_a)], nonhero_shot_list,
+            if absorbed:
+                entry.update(shielded_target=absorbed.target, shielded_damage=round(absorbed.damage, 3))
+            if (absorbed and absorbed.already_capped) or turret_already_at_cap(
+                t0_b, [(t, pid) for t, pid, target in shots if target == hero_a], resets,
                 hero_barriers[hero_a],
             ):
                 turret_shielded_bursts.append(entry)
                 return
             turret_fresh_bursts.append(entry)
-            if ratio_b < min_req_ratio:
+            if ratio_b < 1.4:
                 turret_unramped_bursts.append(entry)
+            elif math.isclose(b[-1][1], first_d * 2.25, abs_tol=0.001):
+                previous_cap = b[-1]
 
         for t_h, d_h in pair_hits:
             if cur_burst and (
