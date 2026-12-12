@@ -331,6 +331,24 @@ def read_all_records(files: Sequence[Path]) -> List[Tuple[int, float, int, bytes
     return records
 
 
+def turret_already_at_cap(first_hit, projectiles, resets, barriers):
+    """Require three distinct releases and a falling shield before the first HP hit."""
+    # Tower stacks advance on launch. A selector-1 rotation, selector-0
+    # attack and its projectile must never count as three separate shots.
+    shots = [(t, pid) for t, pid in projectiles if first_hit - 5.0 <= t <= first_hit]
+    if len(shots) < 3:
+        return False
+    (start, a), (second, b), (last, c) = shots[-3:]
+    if not (start < second < last and len({a, b, c}) == 3 and first_hit - last <= 1.0):
+        return False
+    if any(start <= t <= last for t in resets):
+        return False
+    before = next((value for t, value in reversed(barriers) if t <= start), 0.0)
+    return before > 0 and any(
+        second < t < first_hit and 0 <= value < before for t, value in barriers
+    )
+
+
 def is_prior_projectile(fired: float, detonated: float) -> bool:
     """Check the 150 ms flight minimum without rounding arbitrary VGR times to ticks."""
     elapsed = detonated - fired
@@ -618,6 +636,8 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     turret_hero_hits_all: Dict[int, List[Tuple[float, int, float]]] = defaultdict(list)
     turret_hero_hits_pair: Dict[Tuple[int, int], List[Tuple[float, float]]] = defaultdict(list)
     turret_hero_prior_shots: Dict[Tuple[int, int], List[float]] = defaultdict(list)
+    turret_projectiles = defaultdict(list)
+    hero_barriers = defaultdict(list)
     turret_nonhero_hits: Dict[int, List[float]] = defaultdict(list)
     turret_nonhero_shots: Dict[int, List[float]] = defaultdict(list)
 
@@ -867,7 +887,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 turret_0415_by_sel[sel] += 1
                 if sel == 0 and tgt_ab not in hero_set:
                     turret_nonhero_shots[a].append(t)
-                elif tgt_ab in hero_set:
+                elif sel == 0 and tgt_ab in hero_set:
                     turret_hero_prior_shots[(a, tgt_ab)].append(t)
             if a in hero_set:
                 if sel >= 3:
@@ -1177,6 +1197,8 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 ridx, sm = body[8], body[9]
                 if ridx == 2:
                     hero_res2_total += 1
+                elif ridx == 4 and sm == 1:
+                    hero_barriers[a].append((t, struct.unpack_from(">f", body, 4)[0]))
                 elif ridx == 0 and sm == 0:
                     val_r = struct.unpack_from(">f", body, 4)[0]
                     if 0.0 < abs(val_r) < 0.2:
@@ -1333,6 +1355,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                     team_proj_real[tm] += 1
             elif entity_tpl.get(shooter) in TURRET_TEMPLATES and proj_target in hero_set:
                 turret_hero_prior_shots[(shooter, proj_target)].append(t)
+                turret_projectiles[(shooter, proj_target)].append((t, pid))
         elif op == OP_FIRE_PT_PROJ and len(body) >= 28:
             proj_total += 1
             pid = struct.unpack_from(">I", body, 0)[0]
@@ -1818,6 +1841,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     # 1.00x -> 1.625x -> 2.250x, so max >= 1.4 * first.
     turret_fresh_bursts: List[dict] = []
     turret_unramped_bursts: List[dict] = []
+    turret_shielded_bursts: List[dict] = []
     for (turret_a, hero_a), pair_hits in turret_hero_hits_pair.items():
         all_t_hits = turret_hero_hits_all.get(turret_a, ())
         nonhero_t_list = turret_nonhero_hits.get(turret_a, ())
@@ -1867,6 +1891,12 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 "max_dmg": round(max_d, 1),
                 "ratio": round(ratio_b, 3),
             }
+            if turret_already_at_cap(
+                t0_b, turret_projectiles[(turret_a, hero_a)], nonhero_shot_list,
+                hero_barriers[hero_a],
+            ):
+                turret_shielded_bursts.append(entry)
+                return
             turret_fresh_bursts.append(entry)
             if ratio_b < min_req_ratio:
                 turret_unramped_bursts.append(entry)
@@ -2413,6 +2443,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 "hero_res0_micro_total": hero_res0_micro_total,
                 "hero_res0_micro_per_min": round(hero_res0_micro_per_min, 2),
                 "turret_fresh_bursts": turret_fresh_bursts[:8],
+                "turret_shielded_bursts": turret_shielded_bursts[:8],
                 "turret_unramped_bursts": turret_unramped_bursts[:8],
                 "turret_0415_by_sel": {str(k): v for k, v in sorted(turret_0415_by_sel.items())},
                 "item_grants_total": item_grants_total,
