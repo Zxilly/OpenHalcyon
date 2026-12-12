@@ -172,6 +172,8 @@ BOOT_SPRINT_BUFF_DEFS = {278, 279, 280, 281, 282}
 # Client-local ActionSpeedBoost buffs that do not mutate StatBlock[18] (generic speed 55,
 # 5v5 river/lane boost 187, Skye target-lock 606).
 LOCAL_ACTION_SPEED_BUFF_DEFS = {55, 187, 606}
+ARDAN_TEMPLATE = 257
+VANGUARD_SPEED = 519
 SPEED_BUFF_DEFS = {21, 55, 187, 253, 254, 256, 278, 279, 280, 281, 282, 606}
 NON_HERO_HIGH_BUFF_DEFS = {1062}
 # Official server uses 0x0441 for stack-refresh passives (Alpha 689/690, Krul 373/474,
@@ -603,6 +605,21 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     spawn_boost_times: Dict[int, List[float]] = defaultdict(list)
     boot_sprint_times: Dict[int, List[float]] = defaultdict(list)
     local_speed_buff_windows: Dict[int, List[Tuple[float, float]]] = defaultdict(list)
+    vanguard_windows = defaultdict(list)
+    vanguard_active = {}
+
+    def vanguard_distance(actor, start, end):
+        # ActionSpeedBoost takes the maximum, including when a seek
+        # checkpoint repeats a still-active buff. Never stack applications.
+        spans = [(max(start, lo), min(end, hi), speed)
+                 for lo, hi, speed in vanguard_windows.get(actor, ())
+                 if lo < end and hi > start and lo < hi]
+        if not spans:
+            return 0.0
+        boundaries = sorted({t for lo, hi, _ in spans for t in (lo, hi)})
+        return sum((b - a) * max((speed for lo, hi, speed in spans if lo <= a < hi), default=0.)
+                   for a, b in zip(boundaries, boundaries[1:]))
+
     respawn_times: Dict[int, List[float]] = defaultdict(list)
 
     def update_known_pos(actor: int, t_now: float, x: float, z: float, src: str) -> None:
@@ -879,6 +896,16 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
         return (sx, sz)
 
     for ci, t, op, body in records:
+        if vanguard_active and op == OP_ACTOR_DEATH and len(body) >= 4:
+            victim = struct.unpack_from(">I", body)[0]
+            for key in [key for key in vanguard_active if key[0] == victim]:
+                window = vanguard_active.pop(key)
+                window[1] = min(window[1], t)
+        if vanguard_active and op in (OP_CANCEL_BUFF, OP_TIMEOUT_BUFF) and len(body) >= 8:
+            key = struct.unpack_from(">II", body)
+            window = vanguard_active.pop(key, None)
+            if window is not None:
+                window[1] = min(window[1], t)
         if (pending_tony_grants and op in (OP_MOD_BUFF_DURATION, OP_CANCEL_BUFF, OP_TIMEOUT_BUFF)
                 and len(body) >= 8):
             actor, instance = struct.unpack_from(">II", body)
@@ -1345,6 +1372,17 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 dur_s = struct.unpack(">e", struct.pack(">H", dur_b))[0]
                 dur_s = max(dur_s if math.isfinite(dur_s) and dur_s > 0.0 else 2.5, 1.5)
                 local_speed_buff_windows[tgt].append((t, t + dur_s))
+            if (df == VANGUARD_SPEED and tgt in hero_set and src in hero_set
+                    and entity_tpl.get(src) == ARDAN_TEMPLATE
+                    and hero_meta[tgt]["team"] == hero_meta[src]["team"]):
+                duration = struct.unpack_from(">e", body, 8)[0]
+                if 0.0 < duration <= 2.0:
+                    previous = vanguard_active.get((tgt, inst))
+                    if previous is not None:
+                        previous[1] = min(previous[1], t)
+                    window = [t, t + duration, 1.0 if src == tgt else 2.0]
+                    vanguard_windows[tgt].append(window)
+                    vanguard_active[tgt, inst] = window
             if src in hero_set and df >= 301 and df not in NON_HERO_HIGH_BUFF_DEFS:
                 team_hero_spec_buffs[hero_meta[src]["team"]] += 1
         elif op == OP_MOD_BUFF_DURATION:
@@ -1446,6 +1484,8 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                     if any(b0 - 0.2 <= t and b1 + 0.2 >= pt for b0, b1 in local_speed_buff_windows[a]):
                         boost_extra = max(boost_extra, 3.0)
                     walk_budget = integrate_walk_budget(a, pt, t, boost_extra)
+                    if not boost_extra:
+                        walk_budget += vanguard_distance(a, pt, t)
                     # Unexplained snap > 5u: immediate jump (>5u and >walk_budget+1.5u in <=0.6s without dash/tp),
                     # distance exceeding client walk budget + 5u (when dt <= 10s),
                     # or Fog-of-War silent jump (>20u after >3s with no intervening 03F3/0409 and <=1s visible).
@@ -1729,6 +1769,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             if walk_dt < 0.4:
                 continue
             seg_ms_eff = avg_decl_ms(a, walk_t0, t1, seg_ms)
+            seg_ms_eff += vanguard_distance(a, walk_t0, t1) / walk_dt
             obs_spd = dist / walk_dt
             ratio = obs_spd / seg_ms_eff
             excess_pct = (ratio - 1.0) * 100.0

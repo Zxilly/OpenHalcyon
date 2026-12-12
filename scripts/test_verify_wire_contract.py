@@ -72,6 +72,37 @@ def inara_spawn(x, z, flat=0.0):
     return body
 
 
+class VanguardWalkTests(unittest.TestCase):
+    def walk(self, *, source=257, team=1, cancel=False, distance=5.181):
+        # Solo Rise. Tony is slowed to 2.94 u/s. Ardan's local speed
+        # buff adds 2 u/s only after he arrives at 1644.45.
+        tony = bytearray(hero(397, 1506, 1, 17))
+        struct.pack_into(">fff", tony, 18, -2.018, 0, 29.77)
+        struct.pack_into(">f", tony, 74, 2.94)
+        start = frame(1640, 0x03F3, tony)
+        start += frame(1640, 0x03F3, hero(source, 1504, team, 16))
+        start += frame(1644.15, 0x042E, struct.pack(">Iff2x", 1506, -2.018, 29.77))
+        buff = struct.pack(">IIeIH6x", 1506, 1504, 2.0, 4196206, 519)
+        start += frame(1644.45, 0x043E, buff)
+        if cancel:
+            start += frame(1644.6, 0x0445, struct.pack(">II6x", 1506, 4196206))
+        stop = struct.pack(">IfffB5x", 1506, -2.018 + distance, 0, 29.77, 0)
+        start += frame(1645.35, 0x03FB, stop)
+        return checkpoint_metrics(start, frame(1650, 0x0470, b"\0"))
+
+    def test_only_the_active_part_of_allied_vanguard_extends_the_walk(self):
+        valid = self.walk()
+        self.assertEqual(valid["walk_segments_evaluated"], 1)
+        self.assertEqual(valid["walk_segments_over_10pct_fast"], 0)
+        for case in [
+            dict(source=397),
+            dict(team=2),
+            dict(cancel=True),
+            dict(distance=6.1),
+        ]:
+            self.assertEqual(self.walk(**case)["walk_segments_over_10pct_fast"], 1)
+
+
 class ForcedMoveCheckpointTests(unittest.TestCase):
     def movement(
         self,
