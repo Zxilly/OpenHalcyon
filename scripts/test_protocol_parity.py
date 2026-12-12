@@ -7,7 +7,17 @@ from unittest.mock import patch
 
 from protocol_parity import Profile, compare, previews
 from record_protocol_suite import generate
-from run_protocol_parity import Scan, contrasts, differences, review, rooms, table
+from run_protocol_parity import (
+    FEATURE_HEADER,
+    Scan,
+    baseline_features,
+    contrasts,
+    differences,
+    evidence_changes,
+    review,
+    rooms,
+    table,
+)
 
 
 def frame(op, body):
@@ -37,6 +47,47 @@ def profile(ops=(), *, preview=False, short=False, team=1):
 
 
 class Parity(unittest.TestCase):
+    def test_evidence_changes_distinguish_overlap_from_a_missing_trigger(self):
+        def sample(label, local):
+            for form in sorted({"a", "b"} | set(local)):
+                ref = int(form in {"a", "b"})
+                count = local.count(form)
+                status = (
+                    "both"
+                    if ref and count
+                    else "reference only"
+                    if ref
+                    else "local only"
+                )
+                yield (
+                    label,
+                    "heroes",
+                    status,
+                    f"275 / motion / dash / {form}",
+                    ref,
+                    count,
+                )
+
+        before = [*sample("gain", "x"), *sample("gone", "x"), *sample("partial", "ab")]
+        after = [*sample("gain", "a"), *sample("gone", ""), *sample("partial", "aa")]
+        with TemporaryDirectory() as td:
+            path = Path(td) / "features.tsv"
+            table(path, FEATURE_HEADER, before)
+            changes = list(evidence_changes(baseline_features(path), after))
+        self.assertEqual(
+            [(row[0], *row[3:]) for row in changes],
+            [
+                ("gain", "disjoint", "overlap", "a", ""),
+                ("gone", "disjoint", "not observed", "", ""),
+                ("partial", "overlap", "overlap", "", "b"),
+            ],
+        )
+        self.assertEqual(list(evidence_changes(after, after)), [])
+        self.assertEqual(
+            list(evidence_changes([], sample("new", "a")))[0][3],
+            "reference changed",
+        )
+
     def test_identity_prefixes_are_never_protocol_constants(self):
         left = profile([frame(0x3EE, bytes(216))] * 3)
         right = profile([frame(0x3EE, bytes([1]) * 160 + bytes(55) + b"\1")] * 3)

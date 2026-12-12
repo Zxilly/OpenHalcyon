@@ -31,6 +31,7 @@ REFERENCES = {
     "b98d3255": "16133fa4bffb12c5dd2683aa866cc658e1896caf8dd9284e6e6e82ca4a9d6276",
 }
 FAMILIES = ("prelude", "shapes", "fields", "heroes", "transitions", "bytes")
+FEATURE_HEADER = ("pair", "area", "status", "feature", "reference_count", "local_count")
 
 
 def rooms(root, expected):
@@ -80,8 +81,8 @@ def review(rows):
             yield scene, family, status, feature, evidence, ", ".join(sorted(labels))
 
 
-def contrasts(rows):
-    """Find shared contexts whose two sets of encodings never intersect."""
+def contexts(rows):
+    """Group comparable features by recording and action or field."""
     buckets = {}
     for pair, area, _, feature, a, b in rows:
         parts = feature.split(" / ")
@@ -120,6 +121,12 @@ def contrasts(rows):
             ref[value] += a
         if b:
             local[value] += b
+    return buckets
+
+
+def contrasts(rows):
+    """Find shared contexts whose two sets of encodings never intersect."""
+    buckets = contexts(rows)
 
     def examples(counts):
         return " | ".join(f"{v} ({n})" for v, n in counts.most_common())
@@ -137,6 +144,43 @@ def contrasts(rows):
                 )
             )
     return sorted(results, key=lambda row: (-min(row[3], row[4]), row[:3]))
+
+
+def baseline_features(path):
+    with path.open(encoding="utf-8", newline="") as stream:
+        reader = csv.reader(stream, delimiter="\t")
+        if tuple(next(reader, [])) != FEATURE_HEADER:
+            raise ValueError("invalid features header")
+        for pair, area, status, feature, ref, local in reader:
+            yield pair, area, status, feature, int(ref), int(local)
+
+
+def evidence_changes(previous, current):
+    """A missing trigger can hide a contrast. Track support for each original form."""
+    old, new = contexts(previous), contexts(current)
+
+    def state(ref, local):
+        if not local:
+            return "not observed"
+        if ref.keys().isdisjoint(local):
+            return "disjoint"
+        return "overlap"
+
+    for key in sorted(old.keys() | new.keys()):
+        ref, before = old.get(key, ({}, {}))
+        ref_now, after = new.get(key, ({}, {}))
+        if ref != ref_now:
+            # A decoder change can expose new original fields even when the
+            # reference digests are identical. Do not count these as progress.
+            yield *key, "reference changed", "rescan baseline", "", ""
+            continue
+        if not ref:
+            continue
+        gained = (ref.keys() & after.keys()) - before.keys()
+        lost = (ref.keys() & before.keys()) - after.keys()
+        start, end = state(ref, before), state(ref, after)
+        if start != end or gained or lost:
+            yield *key, start, end, " | ".join(sorted(gained)), " | ".join(sorted(lost))
 
 
 def catalog(output, coverage):
@@ -423,7 +467,7 @@ class Scan:
         from protocol_parity_fields import COVERED, PREVIEW_COVERED
 
         self.rows.sort()
-        header = ("pair", "area", "status", "feature", "reference_count", "local_count")
+        header = FEATURE_HEADER
         deltas = [row for row in self.rows if row[2] != "both"]
         table(self.output / "features.tsv", header, self.rows)
         table(self.output / "differences.tsv", header, deltas)
@@ -519,6 +563,13 @@ class Scan:
                     raise ValueError("baseline inputs do not match this suite")
                 previous = differences(baseline / "differences.tsv")
                 current = {r[:4] for r in deltas}
+                table(
+                    self.output / "evidence-changes.tsv",
+                    ("pair", "area", "context", "before", "after", "gained", "lost"),
+                    evidence_changes(
+                        baseline_features(baseline / "features.tsv"), self.rows
+                    ),
+                )
                 table(self.output / "new.tsv", header[:4], sorted(current - previous))
                 table(
                     self.output / "not-seen.tsv", header[:4], sorted(previous - current)
@@ -589,7 +640,8 @@ class Scan:
         ]
         if baseline and self.checks.get("baseline") == "ok":
             lines.append(
-                f"\n{new} differences newly observed since the baseline. See [new.tsv](new.tsv) and [not-seen.tsv](not-seen.tsv)."
+                f"\n{new} differences newly observed since the baseline. See [new.tsv](new.tsv) and [not-seen.tsv](not-seen.tsv). "
+                "[Changes in evidence](evidence-changes.tsv) separates newly shared original forms from unobserved triggers and lost matches."
             )
         (self.output / "summary.md").write_text(
             "\n".join(lines) + "\n", encoding="utf-8"

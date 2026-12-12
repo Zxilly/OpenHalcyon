@@ -52,6 +52,7 @@ Start with `summary.md` and use the following reports together.
 | `coverage.tsv`, `opcodes.tsv`, `rpc.tsv` | Observed widths and decoded fields, the entire Rust opcode inventory and the separate platform evidence table. A server stream cannot certify client requests or platform RPC implementations. |
 | `heroes.md`, `ai.json` | Per-template registrations, local actions, overrides, effects, missing selectors and execution counts. Hero sequence entries describe nearby messages within 16 records. They do not establish causality. |
 | `new.tsv`, `not-seen.tsv` | Added and disappeared difference keys against the supplied baseline. Inspect the trigger before treating a disappeared observation as a fix. |
+| `evidence-changes.tsv` | Changes in shared widths, field values and hero actions for the same reference context. `disjoint` means both sides triggered without a common form. `not observed` means the local trigger is absent. `gained` and `lost` track individual reference forms even when others still match. A changed reference calls for rescanning the old suite with the same decoder. |
 
 Exit status 1 indicates an incomplete or failing validation. Status 2
 indicates a successful run with new difference keys against the baseline.
