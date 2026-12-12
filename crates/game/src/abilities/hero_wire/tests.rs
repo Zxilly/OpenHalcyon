@@ -1925,6 +1925,197 @@ async fn alpha_self_destruct_plays_at_detonation_only() {
 }
 
 #[tokio::test]
+async fn alpha_core_charge_pays_hp_and_plays_thruster_even_in_melee() {
+    use halcyon_protocol::ResourceChange;
+
+    for distance in [1., 3.] {
+        let (shared, ..) = setup_5v5_room_with_two_peers(EntityTemplate::Alpha.as_raw(), 244, 243);
+        let mut room = shared.lock().unwrap();
+        room.world.entities.set_ability_ranks(0, [1; 3]);
+        room.world.entities.set_hp(0, 761.);
+        room.world.entities.set_position(
+            5,
+            Position {
+                x: 10. + distance,
+                y: 0.,
+            },
+        );
+        let mut state = AbilityWireState::default();
+        mage_cast(&mut room, AbilitySlot::B, CastTarget::Entity(6));
+        let mut start = Vec::new();
+        let mut overloads = Vec::new();
+        for _ in 0..12 {
+            let (_, frames) = mage_tick(&mut room, &mut state);
+            start.extend(
+                frames
+                    .cast_and_launch
+                    .into_iter()
+                    .flat_map(|(_, batch)| batch),
+            );
+            for msg in frames
+                .impact_and_cleanup
+                .iter()
+                .flat_map(|(_, batch)| batch)
+            {
+                if let Ok(Fields::BuffApplication(b)) = msg.fields()
+                    && matches!(b.prefix.definition, 689 | 690)
+                {
+                    assert!(msg.is(Opcode::ApplyBuffCompact));
+                    overloads.push((b.prefix.definition, b.prefix.duration_bits));
+                }
+            }
+        }
+        // c65272bb 44.115, 47.498, 51.857, 92.615 and 96.153 seconds.
+        let burst = start
+            .windows(4)
+            .find(|w| {
+                w[0].is(Opcode::PlayTargetAbility)
+                    && PlayTargetAbilityBody::read_body(&w[0].body)
+                        .is_ok_and(|b| b.actor == 1500 && b.selector == 1)
+            })
+            .unwrap();
+        for (msg, def, bits) in [(&burst[1], 61, 0x4066), (&burst[3], 693, 0x2e66)] {
+            assert!(msg.is(Opcode::ApplyBuffCompact));
+            let Fields::BuffApplication(b) = msg.fields().unwrap() else {
+                panic!()
+            };
+            assert_eq!((b.prefix.source, b.prefix.target), (1500, 1500));
+            assert_eq!((b.prefix.definition, b.prefix.duration_bits), (def, bits));
+        }
+        assert!(burst[2].is(Opcode::ModifyActorResource));
+        let hp = ResourceChange::read_exact_or_padded(&burst[2].body).unwrap();
+        assert_eq!(
+            (hp.actor, hp.index, hp.set_mode, hp.flags),
+            (1500, 0, 0, [1, 0])
+        );
+        assert!((hp.value + 15.22).abs() < 0.001);
+        assert_eq!(overloads, [(689, 0x4800), (690, 0x4800)]);
+    }
+}
+
+#[tokio::test]
+async fn alpha_repeat_charge_refreshes_original_pair_then_stacks_before_splash_and_reconnects() {
+    let (shared, ..) = setup_5v5_room_with_two_peers(EntityTemplate::Alpha.as_raw(), 244, 243);
+    let mut room = shared.lock().unwrap();
+    let mut state = AbilityWireState::default();
+    let project = |room: &Room, state: &mut AbilityWireState, events: &[Event]| {
+        collect_tick_frames(&room.world, state, &room.seats, &room.scene_views, events)
+            .impact_and_cleanup
+            .into_iter()
+            .flat_map(|(_, batch)| batch)
+            .collect::<Vec<_>>()
+    };
+    let pair = [
+        (9188, SimBuffKind::AlphaCoreOverload),
+        (9189, SimBuffKind::AlphaCoreOverloadCost),
+    ];
+    project(
+        &room,
+        &mut state,
+        &pair.map(|(instance, kind)| {
+            Event::Combat(CombatEvent::BuffApplied {
+                buff: ActiveSimBuff {
+                    instance,
+                    source: 1,
+                    target: 1,
+                    kind,
+                    remaining_seconds: 8.,
+                    stacks: 1,
+                },
+            })
+        }),
+    );
+    room.world.tick += 70;
+    let update = |instance, remaining_seconds, stacks| {
+        Event::Combat(CombatEvent::BuffUpdated {
+            target: 1,
+            instance,
+            remaining_seconds,
+            stacks,
+        })
+    };
+    let batch = project(
+        &room,
+        &mut state,
+        &[
+            update(9188, Some(8.), None),
+            update(9189, Some(8.), None),
+            update(9188, None, Some(2)),
+            update(9189, None, Some(2)),
+        ],
+    );
+    assert_eq!(batch.len(), 4);
+    let mut impacts = vec![
+        Message::health_impact(1505, 1500, -101., 15, 0, 0),
+        Message::health_impact(1500, 1500, 1.75, 5, 0, 0),
+        Message::health_impact(1505, 1500, -22., 3, 1, 0),
+        Message::health_impact(1506, 1500, -22., 74, 1, 0),
+    ];
+    for msg in &batch {
+        assert!(alpha::place_overload(&state, &mut impacts, msg));
+    }
+    for (i, (instance, def)) in [(9188, 689), (9189, 690)].into_iter().enumerate() {
+        assert!(impacts[2 + i].is(Opcode::ModifyBuffDuration));
+        assert_eq!(impacts[2 + i].buff_mutation().unwrap().instance, instance);
+        let msg = &impacts[5 + i];
+        assert!(msg.is(Opcode::ApplyBuffCompact));
+        let Fields::BuffApplication(b) = msg.fields().unwrap() else {
+            panic!()
+        };
+        assert_ne!(b.prefix.instance, instance);
+        assert_eq!(b.prefix.definition, def);
+    }
+    room.world.tick += 11;
+    let snapshot = state.reconnect_frames(&room.world, &room.scene_views[0], 0);
+    let mut stacks = Vec::new();
+    for msg in &snapshot {
+        if let Ok(Fields::BuffApplication(b)) = msg.fields()
+            && matches!(b.prefix.definition, 689 | 690)
+        {
+            assert!(msg.is(Opcode::ApplyBuffExtended));
+            assert!(b.prefix.duration_bits < 0x4800);
+            stacks.push((
+                b.prefix.definition,
+                b.prefix.instance,
+                b.extras.unwrap().stacks,
+            ));
+        }
+    }
+    stacks.sort_unstable();
+    assert_eq!(stacks, [(689, 9188, 2), (690, 9189, 2)]);
+    let remove = |instance| {
+        Event::Combat(CombatEvent::BuffRemoved {
+            target: 1,
+            instance,
+            timed_out: false,
+        })
+    };
+    let reboot = project(
+        &room,
+        &mut state,
+        &[
+            Event::HeroAbility(HeroAbilityEvent::RebootStarted {
+                actor: 1,
+                source: 6,
+                instance: 9000,
+                cooldown_seconds: 85.,
+            }),
+            remove(9188),
+            remove(9189),
+        ],
+    );
+    assert_eq!(reboot.len(), 4);
+    assert!(reboot[0].is(Opcode::ActorUndead));
+    assert!(
+        matches!(reboot[1].fields(), Ok(Fields::BuffApplication(b)) if b.prefix.definition == 683)
+    );
+    for (msg, instance) in reboot[2..].iter().zip([9188, 9189]) {
+        assert!(msg.is(Opcode::CancelBuff));
+        assert_eq!(msg.buff_mutation().unwrap().instance, instance);
+    }
+}
+
+#[tokio::test]
 async fn alpha_core_charge_places_world_at_standoff_without_speculative_double_dash() {
     let (shared, mut caster, mut ally, _) =
         setup_5v5_room_with_two_peers(EntityTemplate::Alpha.as_raw(), 244, 243);
@@ -2091,6 +2282,8 @@ async fn adagio_cast_weapon_attribute_expires_without_item_infusion_or_buff_time
         "Natural Adagio B expiry must revert weapon stat without emitting 0x0446 TimeoutBuff"
     );
 }
+
+mod skye_perk;
 
 #[tokio::test]
 async fn skye_native_cancel_only_stops_the_barrage_on_its_own_selector() {
@@ -2790,6 +2983,79 @@ async fn full_map_still_gates_an_unseen_projectile_from_a_cloaked_source() {
     };
     assert!(sent(0) && sent(1));
     assert!(!sent(5));
+}
+
+#[tokio::test]
+async fn baron_mortar_uses_extended_fraction_and_retains_the_latest_hit_on_reconnect() {
+    let (shared, ..) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Baron.as_raw(),
+        EntityTemplate::Adagio.as_raw(),
+        EntityTemplate::Ringo.as_raw(),
+    );
+    let mut room = shared.lock().unwrap();
+    let mut state = AbilityWireState::default();
+    let mut first = None;
+    for amount in [0.1_f32, 0.22] {
+        let slow = Event::HeroAbility(HeroAbilityEvent::BaronMortarSlow {
+            source: 1,
+            target: 6,
+            instance: 70,
+            seconds: 2.2,
+            amount,
+        });
+        let generic = if first.is_none() {
+            CombatEvent::BuffApplied {
+                buff: ActiveSimBuff {
+                    target: 6,
+                    source: 6,
+                    instance: 70,
+                    kind: SimBuffKind::Slow,
+                    remaining_seconds: 2.2,
+                    stacks: 1,
+                },
+            }
+        } else {
+            CombatEvent::BuffUpdated {
+                target: 6,
+                instance: 70,
+                remaining_seconds: Some(2.2),
+                stacks: None,
+            }
+        };
+        let projected = collect_tick_frames(
+            &room.world,
+            &mut state,
+            &room.seats,
+            &room.scene_views,
+            &[slow, Event::Combat(generic)],
+        );
+        let live = projected
+            .cast_and_launch
+            .iter()
+            .chain(&projected.impact_and_cleanup)
+            .flat_map(|(_, batch)| batch)
+            .collect::<Vec<_>>();
+        assert_eq!(live.len(), 1);
+        assert!(live[0].is(Opcode::ApplyBuffExtended));
+        assert_eq!(live[0].body.len(), 38);
+        let Fields::BuffApplication(b) = live[0].fields().unwrap() else {
+            panic!()
+        };
+        assert_eq!((b.prefix.target, b.prefix.source), (1505, 1500));
+        assert_eq!((b.prefix.definition, b.prefix.duration_bits), (589, 0x4066));
+        assert_ne!(first, Some(b.prefix.instance));
+        first = Some(b.prefix.instance);
+        let extras = b.extras.unwrap();
+        assert_eq!(extras.stacks, 1);
+        assert_eq!(extras.words, [amount.to_bits(), 0, 0, 0]);
+        room.world.tick += 7;
+        let snapshot = state.reconnect_frames(&room.world, &room.scene_views[5], 1);
+        assert!(snapshot.iter().any(|msg| matches!(msg.fields(),
+            Ok(Fields::BuffApplication(active)) if msg.body.len() == 34
+                && active.prefix.instance == b.prefix.instance && active.prefix.definition == 589
+                && active.prefix.duration_bits < b.prefix.duration_bits && active.extras == Some(extras)
+        )));
+    }
 }
 
 #[tokio::test]
@@ -4803,6 +5069,8 @@ async fn sprint10_residual_effects_cleaned_child_040b_rona_580_malene_874_and_pe
     );
 }
 
+mod idris_lockout;
+
 #[tokio::test]
 async fn sprint10_idris_path_of_the_seeker_unlocks_blink_ranged_and_reconnect_snapshot() {
     use EntityTemplate as Hero;
@@ -5477,17 +5745,17 @@ async fn batches3_4_buffs_projectiles_and_profile_fixes_match_cff0_spec() {
         assert_ne!(child.default_skin_hash(), EntitySpawnBody::EMPTY_SKIN);
     }
 
-    // 2. Verify all 20 Batch 3 & 4 SimBuffKind variants map to exact BuffDefinition IDs and cancel on expiry.
+    // 2. Verify Batch 3 & 4 SimBuffKind variants map to exact BuffDefinition IDs and cancel on expiry.
     for (kind, expected_id) in [
         (SimBuffKind::KrulShadowsEmpowerMe, 470u16),
         (SimBuffKind::AlphaCoreOverload, 689),
+        (SimBuffKind::AlphaCoreOverloadCost, 690),
         (SimBuffKind::OzoAcrobounceSpeed, 732),
         (SimBuffKind::OzoBangarangRoll, 734),
         (SimBuffKind::KenseiEmpowered, 1003),
         (SimBuffKind::GrumpjawEating, 847),
         (SimBuffKind::GrumpjawEaten, 848),
         (SimBuffKind::BaptisteOrdainedTether, 939),
-        (SimBuffKind::TonyPerkBarrier, 858),
         (SimBuffKind::LeoPerkSpeed, 1191),
         (SimBuffKind::LeoEmpowered, 1198),
         (SimBuffKind::CatherineStormguard, 373),
@@ -5505,6 +5773,21 @@ async fn batches3_4_buffs_projectiles_and_profile_fixes_match_cff0_spec() {
         assert!(
             packets::requires_cancel_on_timeout(def),
             "Batch 3/4 visual/mark buff {def:?} must cancel cleanly on timeout"
+        );
+    }
+
+    // The sixteen pairs in c65272bb expire on the client. Only an early
+    // reset (Trash Talk) needs an explicit cancellation.
+    for (kind, expected_id, duration) in [
+        (SimBuffKind::TonyPerkBarrier, 858, 2.),
+        (SimBuffKind::TonyPerkBarrierControl, 857, 10.),
+    ] {
+        let def = sim_buff_to_wire(kind).unwrap();
+        assert_eq!(def.as_raw(), expected_id);
+        assert!(packets::end_buff_for_def(1517, 9528, def, duration, true).is_none());
+        assert!(
+            packets::end_buff_for_def(1517, 9528, def, duration, false)
+                .is_some_and(|m| m.is(Opcode::CancelBuff))
         );
     }
 
@@ -6047,83 +6330,198 @@ async fn mage_wire_skaarf_updates_goop_child_from_491_to_492() {
 }
 
 #[tokio::test]
-async fn mage_wire_varya_beams_cancel_and_skip_hero_targets() {
+async fn mage_wire_varya_projects_live_beam_hops_and_only_unexpired_visible_instances() {
     let (shared, _, _, _) = setup_5v5_room_with_two_peers(
         EntityTemplate::Varya.as_raw(),
         EntityTemplate::Catherine.as_raw(),
         EntityTemplate::Ringo.as_raw(),
     );
-    let room = shared.lock().unwrap();
-    let caster = room.world.entities[0].id;
-    let enemy = room.world.entities[5].id;
-    let units: Vec<_> = room
-        .world
-        .entities
-        .iter_views()
-        .filter(|e| e.kind != Kind::Hero)
-        .take(2)
-        .map(|e| e.id)
-        .collect();
-    assert_eq!(units.len(), 2);
+    let mut room = shared.lock().unwrap();
+    let source = room.world.entities[0].id;
+    let primary = room.world.entities[5].id;
+    let secondary = room.world.entities[1].id;
     let mut state = AbilityWireState::default();
-    for (i, (kind, raw)) in [
-        (SimBuffKind::VaryaChainBeamPrimary, 963),
-        (SimBuffKind::VaryaChainBeamSecondary, 964),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let target = units[i];
-        let instance = 730 + i as u32;
-        let apply = |target| {
-            Event::Combat(CombatEvent::BuffApplied {
-                buff: ActiveSimBuff {
-                    target,
-                    source: caster,
-                    instance,
-                    kind,
-                    remaining_seconds: 0.25,
-                    stacks: 1,
-                },
+    assert!(room.scene_views[1].release_effect(primary));
+    let basic = HeroAbilityEvent::VaryaBasicHit {
+        source,
+        target: primary,
+    }
+    .into();
+    let collect = |room: &Room, state: &mut AbilityWireState, events: &[Event]| {
+        collect_tick_frames(&room.world, state, &room.seats, &room.scene_views, events)
+    };
+    let defs = |messages: &[Message]| {
+        messages
+            .iter()
+            .filter_map(|m| match m.fields() {
+                Ok(Fields::BuffApplication(b)) => Some(b.prefix.definition),
+                _ => None,
             })
-        };
-        let events = [
-            apply(target),
-            apply(enemy),
-            Event::Combat(CombatEvent::BuffRemoved {
-                target,
-                instance,
-                timed_out: true,
-            }),
-        ];
-        let frames = collect_tick_frames(
-            &room.world,
-            &mut state,
-            &room.seats,
-            &room.scene_views,
-            &events,
-        );
-        let frames: Vec<_> = frames
+            .collect::<Vec<_>>()
+    };
+    let first = collect(&room, &mut state, &[basic]);
+    let first_fx = wire_applied(&first, 1505, 962).unwrap();
+    assert_eq!(
+        defs(&first.project_observer_launches(&room.scene_views[0])),
+        [961, 962]
+    );
+    assert!(
+        first
+            .project_observer_launches(&room.scene_views[1])
+            .is_empty()
+    );
+    assert!(
+        first
+            .cast_and_launch
+            .iter()
+            .all(|(_, batch)| defs(batch) == [961])
+    );
+    assert!(
+        first
             .impact_and_cleanup
             .iter()
-            .flat_map(|(_, batch)| batch)
-            .collect();
-        assert!(frames.iter().any(
-            |msg| matches!(msg.fields(), Ok(Fields::BuffApplication(buff))
-            if buff.prefix.target == u32::from(wire_id(target)) && buff.prefix.definition == raw)
-        ));
-        assert!(!frames.iter().any(
-            |msg| matches!(msg.fields(), Ok(Fields::BuffApplication(buff))
-            if buff.prefix.target == u32::from(wire_id(enemy)) && buff.prefix.definition == raw)
-        ));
-        assert!(frames.iter().any(|msg| {
-            msg.buff_mutation().is_some_and(|buff| {
-                buff.target == u32::from(wire_id(target))
-                    && buff.change == halcyon_protocol::BuffChange::Cancel
-            })
-        }));
-        assert!(state.sim_buffs.is_empty());
+            .all(|(_, batch)| defs(batch) == [962])
+    );
+    let mark = |target, instance, kind| {
+        Event::Combat(CombatEvent::BuffApplied {
+            buff: ActiveSimBuff {
+                target,
+                source,
+                instance,
+                kind,
+                remaining_seconds: 0.4,
+                stacks: 1,
+            },
+        })
+    };
+    let chain = [
+        HeroAbilityEvent::VaryaSpeed {
+            source,
+            chain_target: Some(primary),
+            cooldown_seconds: 1.1,
+        }
+        .into(),
+        mark(primary, 730, SimBuffKind::VaryaChainBeamPrimary),
+        mark(secondary, 731, SimBuffKind::VaryaChainBeamSecondary),
+    ];
+    room.world.tick += 6;
+    let charged = collect(&room, &mut state, &chain);
+    let all = charged.project_observer_launches(&room.scene_views[0]);
+    assert_eq!(defs(&all), [962, 55, 963, 964]);
+    assert_ne!(wire_applied(&charged, 1505, 962).unwrap(), first_fx);
+    let speed = wire_applied(&charged, 1500, 55).unwrap();
+    let cd = ModifyCooldownBody::read_body(&all[2].body).unwrap();
+    assert_eq!(
+        (cd.owner, cd.key, cd.value, cd.cooldown_mode()),
+        (1500, 0xd60c_580b, 1.1, Some(CooldownMode::Set))
+    );
+    let Ok(Fields::BuffApplication(hop)) = all[4].fields() else {
+        panic!("secondary hop")
+    };
+    assert_eq!(hop.prefix.target, 1501);
+    assert_eq!(hop.extras.unwrap().words, [0, 0, 1505, 0]);
+    // The view missing the primary cannot draw its outgoing hop either.
+    assert_eq!(
+        defs(&charged.project_observer_launches(&room.scene_views[1])),
+        [55]
+    );
+    assert!(
+        charged
+            .cast_and_launch
+            .iter()
+            .filter(|(d, _)| *d == TargetedDelivery::PrivateSeat(1))
+            .all(|(_, batch)| defs(batch) == [55])
+    );
+    let reconnect = |room: &Room, state: &AbilityWireState, seat: usize| {
+        state.reconnect_frames(&room.world, &room.scene_views[seat], 0)
+    };
+    let snapshot = reconnect(&room, &state, 0);
+    assert_eq!(defs(&snapshot), [962, 962, 55, 963, 964]);
+    assert_eq!(defs(&reconnect(&room, &state, 1)), [55]);
+    assert!(
+        matches!(snapshot.last().unwrap().fields(), Ok(Fields::BuffApplication(b)) if b.extras==hop.extras && b.prefix.instance==hop.prefix.instance)
+    );
+    room.world.tick += 8;
+    let expired = collect(
+        &room,
+        &mut state,
+        &[
+            Event::Combat(CombatEvent::BuffRemoved {
+                target: primary,
+                instance: 730,
+                timed_out: true,
+            }),
+            Event::Combat(CombatEvent::BuffRemoved {
+                target: secondary,
+                instance: 731,
+                timed_out: true,
+            }),
+        ],
+    );
+    assert!(expired.impact_and_cleanup.is_empty());
+    assert_eq!(defs(&reconnect(&room, &state, 0)), [55]);
+    let refresh = collect(
+        &room,
+        &mut state,
+        &[HeroAbilityEvent::VaryaSpeed {
+            source,
+            chain_target: None,
+            cooldown_seconds: 0.0,
+        }
+        .into()],
+    );
+    assert_ne!(wire_applied(&refresh, 1500, 55).unwrap(), speed);
+    assert_eq!(
+        refresh
+            .project_observer_launches(&room.scene_views[0])
+            .len(),
+        1
+    );
+    room.world.tick += 24;
+    let snapshot = reconnect(&room, &state, 0);
+    assert_eq!(snapshot.len(), 1);
+    assert!(
+        matches!(snapshot[0].fields(), Ok(Fields::BuffApplication(b)) if b.prefix.instance==speed &&
+        b.prefix.duration()==1.0 && b.extras.unwrap().words==[0x3f8c_cccd,0,0,0])
+    );
+    room.world.tick += 20;
+    assert!(reconnect(&room, &state, 0).is_empty());
+}
+
+#[tokio::test]
+async fn mage_wire_varya_default_spear_watches_before_actual_impact() {
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Varya.as_raw(),
+        EntityTemplate::Catherine.as_raw(),
+        EntityTemplate::Ringo.as_raw(),
+    );
+    let mut room = shared.lock().unwrap();
+    let mut state = AbilityWireState::default();
+    room.world.entities.set_ability_ranks(0, [1, 1, 1]);
+    let aim = CastTarget::Point(room.world.entities.position(5));
+    mage_cast(&mut room, AbilitySlot::A, aim);
+    let (_, start) = mage_tick(&mut room, &mut state);
+    let batch = start
+        .cast_and_launch
+        .iter()
+        .find(|(_, msgs)| msgs.first().and_then(catalog::reply_selector) == Some(0))
+        .unwrap();
+    assert_eq!(catalog::reply_selector(&batch.1[1]), Some(1));
+    assert!(
+        matches!(batch.1[2].fields(),Ok(Fields::BuffApplication(b)) if
+        b.prefix.definition==965 && b.prefix.duration_bits==0x3c66 && b.prefix.target==1500)
+    );
+    assert!(wire_applied(&start, 1505, 966).is_none());
+    let mut hits = Vec::new();
+    for _ in 0..34 {
+        let (_, frames) = mage_tick(&mut room, &mut state);
+        for m in frames.project_observer_launches(&room.scene_views[0]) {
+            if let Ok(Fields::BuffApplication(b)) = m.fields() {
+                hits.push((b.prefix.definition, b.prefix.target, b.prefix.duration_bits));
+            }
+        }
     }
+    assert_eq!(hits, [(55, 1500, 0x4066), (966, 1505, 0x34cc)]);
 }
 
 fn wire_applied(frames: &AbilityTickFrames, target: u32, definition: u16) -> Option<u32> {

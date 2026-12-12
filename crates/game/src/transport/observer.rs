@@ -824,7 +824,15 @@ impl Room {
                         ev,
                         |_| true,
                     );
+                    let start = out.len();
                     messages::append_combat(&mut out, &self.world, ev, |_| true);
+                    self.ability_wire.append_idris_lockout(
+                        &self.world,
+                        ev,
+                        ev_idx,
+                        &mut out,
+                        start,
+                    );
                     if let Event::Lifecycle(LifecycleEvent::Death { id, .. }) = ev {
                         messages::append_respawn_timer(&mut out, &self.world, *id);
                     }

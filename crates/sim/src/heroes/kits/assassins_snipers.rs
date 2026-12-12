@@ -332,7 +332,8 @@ static BARON_A_EFFS: &[PrimitiveEffect] = &[PrimitiveEffect::delayed_blast(
     DamageKind::Crystal,
 )
 .with_slow(
-    ValueSpec::var_wp("Decaying Slow Amount", [0.1; 5], 0.001),
+    // Porcupine Mortar's tooltip uses BWR (bonus weapon), not total weapon.
+    ValueSpec::var_scaled("Decaying Slow Amount", [0.1; 5], 0., 0., 0.001, 0.),
     ValueSpec::var("Decaying Slow Duration", [2.2; 5]),
 )
 .with_minion_mult(0.5)];
@@ -817,8 +818,8 @@ fn idris_a_cast(
         ctx.move_self(goal);
     }
     let last_dmg = ctx.kit().map_or(0, |k| k.last_damaged_tick);
-    let lockout = (7.0 - ctx.room.entities[ctx.caster].item_stats.bonus_weapon * 0.03).max(1.5);
-    if last_dmg == 0 || ctx.tick >= last_dmg + seconds_to_ticks(lockout) {
+    let lockout = ctx.room.idris_barrier_lockout_ticks(ctx.caster);
+    if last_dmg == 0 || ctx.tick >= last_dmg + lockout {
         let bar = ctx.vars("Ability__Idris__A", rank).var_wp(
             "Barrier Strength",
             [90.0, 130.0, 170.0, 210.0, 250.0],
@@ -830,6 +831,48 @@ fn idris_a_cast(
     let bonus_wp = ctx.room.entities[ctx.caster].weapon_power() * emp_amp;
     ctx.empower_next_attacks(1, bonus_wp, false, 0.0, 0.0, 0.0, 0.0, 4.0);
     Ok(true)
+}
+
+#[test]
+fn idris_first_damage_locks_out_shroudstep_barrier_until_the_exact_deadline() {
+    for (bonus_weapon, delay) in [(0., 140), (100., 80)] {
+        for (offset, ready) in [(delay - 1, false), (delay, true)] {
+            let mut world = crate::World::new(3, 2);
+            world.enable_builtin_hero_kits();
+            world.entities[0].type_id = T::Idris.as_raw();
+            world.entities[0].item_stats.bonus_weapon = bonus_weapon;
+            world.entities.set_ability_ranks(0, [1, 0, 0]);
+            world.entities.clear_hero_kit(0);
+            world.tick = 100;
+            let mut events = Vec::new();
+            let enemy = world
+                .entities
+                .iter()
+                .find(|e| e.kind == Kind::Hero && e.team != world.entities[0].team)
+                .unwrap();
+            let (source, team) = (enemy.id, enemy.team);
+            world.apply_damage(
+                source,
+                team,
+                0,
+                10.,
+                (DamageSchool::True, crate::ImpactEffect::Standard),
+                &mut events,
+            );
+            assert_eq!(world.idris_barrier_lockout_ticks(0), delay);
+            assert_eq!(world.entities.hero_kit(0).unwrap().last_damaged_tick, 100);
+            world.tick += offset;
+            let pos = world.entities.position(0);
+            idris_a_cast(
+                &mut HeroKitContext::new(&mut world, &mut events, 0),
+                AbilitySlot::A,
+                1,
+                CastTarget::Point(pos),
+            )
+            .unwrap();
+            assert_eq!(world.entities.shield_state(0).barrier > 0., ready);
+        }
+    }
 }
 
 fn idris_c_cast(

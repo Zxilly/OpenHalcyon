@@ -280,6 +280,29 @@ pub(super) fn baron_tube(actor: u32, instance: u32, alternate: bool) -> Message 
     .expect("Baron tube marker")
 }
 
+/// c65272bb has 23 padded live applications and three unpadded snapshots.
+pub(super) fn baron_mortar_slow(
+    target: u32,
+    source: u32,
+    instance: u32,
+    seconds: f32,
+    amount: f32,
+    live: bool,
+) -> Message {
+    let mut prefix = BuffPrefix::timed_self(target, instance, BuffDefinition::BaronASlow, seconds);
+    prefix.source = source;
+    BuffApplication {
+        prefix,
+        extras: Some(BuffExtras {
+            stacks: 1,
+            words: [amount.to_bits(), 0, 0, 0],
+        }),
+        suffix: if live { &[0; 4] } else { &[] },
+    }
+    .to_message()
+    .expect("Baron mortar slow")
+}
+
 /// Emit `0x043e` `ApplyBuffCompact`.
 pub(super) fn apply_buff(
     target: u32,
@@ -353,7 +376,6 @@ pub(super) const fn requires_cancel_on_timeout(def: BuffDefinition) -> bool {
                 | BuffDefinition::CatherineStormguard
                 | BuffDefinition::ArdanBarrier
                 | BuffDefinition::KoshkaBBarrier
-                | BuffDefinition::TonyPerkBarrier
                 | BuffDefinition::GraceAGuardOmni
                 | BuffDefinition::GraceCSelfDuringChannel
                 | BuffDefinition::YatesCBarrier
@@ -370,8 +392,6 @@ pub(super) const fn is_kit_mark(def: BuffDefinition) -> bool {
         def,
         BuffDefinition::VoxResonance
             | BuffDefinition::MagnusPerkSpellMark
-            | BuffDefinition::VaryaChainBeamPrimary
-            | BuffDefinition::VaryaChainBeamSecondary
             | BuffDefinition::SamuelBStandingInDarkField
             | BuffDefinition::LorelaiWaterSourceEmpowered
             | BuffDefinition::SkaarfBurn
@@ -400,6 +420,7 @@ pub(super) const fn is_kit_mark(def: BuffDefinition) -> bool {
             | BuffDefinition::CaineOutOfAmmo
             | BuffDefinition::MihoPerkExposeCooldown
             | BuffDefinition::AlphaCoreOverloadStacksBuff
+            | BuffDefinition::AlphaCoreOverloadStacksDebuff
             | BuffDefinition::OzoBounceSpeed
             | BuffDefinition::KenseiBEmpowered
             | BuffDefinition::LeoPerkSpeedBoost

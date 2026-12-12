@@ -7981,7 +7981,7 @@
   "dmg_mod_292": 0.0,
   "range": 6.0,
   "attack_speed": 1.0,
-  "attack_speed_per_level": 0.0136,
+  "attack_speed_per_level": 0.01363636,
   "stat_308": 1.0,
   "attack_delay_312": 0.0,
   "collision_radius": 0.6,

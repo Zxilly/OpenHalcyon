@@ -783,6 +783,11 @@ impl Room<'_> {
                 events,
             )
         {
+            // c65272bb at 53.826: Reboot starts with positive HP and cancels
+            // both Core Overload instances before the next life.
+            let mut ctx = crate::heroes::engine::HeroKitContext::new(self, events, i);
+            ctx.consume_mark(i, crate::heroes::engine::marks::CORE_OVERLOAD);
+            ctx.consume_mark(i, crate::heroes::engine::marks::CORE_OVERLOAD_COST);
             return;
         }
         if self.entities[i].kind == Kind::Hero {

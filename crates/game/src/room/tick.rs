@@ -596,6 +596,13 @@ impl Room {
                 frame.phase3_cast_launch.extend(msgs.iter().cloned());
             } else {
                 for (i, m) in msgs.iter().enumerate() {
+                    if abilities::hero_wire::alpha::place_overload(
+                        &self.ability_wire,
+                        &mut frame.phase4_impacts_health,
+                        m,
+                    ) {
+                        continue;
+                    }
                     match m.known_opcode() {
                         Some(Opcode::ModifyBuffDuration | Opcode::ModifyBuffStack)
                             if follows_buff_application(&msgs[..i], m) =>
@@ -727,7 +734,7 @@ impl Room {
     }
 
     /// Publishes only the legacy hero-ability events not yet subsumed by `collect_tick_frames`
-    /// (`Skedaddle`, `Reboot*`, `ChillWindsRoot`, Silvernail tripwires).
+    /// (`Skedaddle`, `RebootRecovered`, `ChillWindsRoot`, Silvernail tripwires).
     /// Note: Reim B's `0x0419 Effect_Reim_B_AOE_Range` is emitted in Phase 3 by `hero_wire`.
     fn publish_legacy_hero_ability_fallbacks(&mut self, events: &[Event]) {
         use halcyon_sim::HeroAbilityEvent;
@@ -738,7 +745,6 @@ impl Room {
                     ev,
                     Event::HeroAbility(
                         HeroAbilityEvent::Skedaddle { .. }
-                            | HeroAbilityEvent::RebootStarted { .. }
                             | HeroAbilityEvent::RebootRecovered { .. }
                             | HeroAbilityEvent::ChillWindsRoot { .. }
                     )

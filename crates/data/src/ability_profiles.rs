@@ -18,6 +18,12 @@ pub const DEFAULT_MUZZLE_LOCATOR_HASH: u32 = fnv1a_32_const("CenterBody");
 /// Tony's 1.7 base attack then reaches the ability's 3.5 dash distance.
 pub const TONY_JAWBREAKER_RANGE_BONUS: f32 = 1.8;
 
+/// Come At Me scales from ten seconds to six across twelve hero levels.
+/// Keep the precise duration until the simulation or wire boundary.
+pub fn tony_barrier_cooldown(level: u8) -> f32 {
+    10.0 - 4.0 * f32::from(level.clamp(1, 12) - 1) / 11.0
+}
+
 /// Closed combat child-entity template vocabulary spawned via `0x03F2 EntitySpawn`
 /// for ability warning markers, traps, and ground fields (`libGameKindred.so` `0xbfb1c4`
 /// + `entity_manifest.json`).

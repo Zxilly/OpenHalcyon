@@ -907,6 +907,15 @@ impl KitEffect {
                             }
                             _ => false,
                         };
+                        if matches!(impact, ProjectileImpact::VaryaSpear { .. }) {
+                            ctx.events.push(
+                                crate::HeroAbilityEvent::VaryaSpearHit {
+                                    source: ctx.caster_id(),
+                                    target: ctx.room.entities[j].id,
+                                }
+                                .into(),
+                            );
+                        }
                         ctx.deal_damage(j, raw, *school, 0.0, caine_bullet);
                         if *stun_ticks > 0
                             && is_hero
@@ -943,6 +952,7 @@ impl KitEffect {
                                     &mut ctx,
                                     j,
                                     chain_damage * dmg_mult,
+                                    false,
                                 );
                             }
                             ProjectileImpact::MaleneTendril { fear } if fear > 0.0 && is_hero => {

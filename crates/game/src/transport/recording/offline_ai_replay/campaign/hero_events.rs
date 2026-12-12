@@ -98,11 +98,18 @@ fn owner(event: &HeroAbilityEvent) -> u32 {
     match *event {
         // The source of the killing blow is not the owner of the reboot.
         RebootStarted { actor, .. } | RebootRecovered { actor, .. } => actor,
-        AlphaDash { source, .. } | AlphaSelfDestruct { source } => source,
-        VaryaDash { source, .. }
+        AlphaCoreChargeStarted { source, .. }
+        | AlphaCoreChargeReduction { source, .. }
+        | AlphaDash { source, .. }
+        | AlphaSelfDestruct { source } => source,
+        VaryaBasicHit { source, .. }
+        | VaryaSpeed { source, .. }
+        | VaryaSpearHit { source, .. }
+        | VaryaDash { source, .. }
         | Skedaddle { source, .. }
         | AmaelLunge { source, .. }
         | AmaelKick { source, .. }
+        | BaronMortarSlow { source, .. }
         | ChillWindsRoot { source, .. }
         | ChillWinds { source, .. }
         | DoubleDown { source, .. }

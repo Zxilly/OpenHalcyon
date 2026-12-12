@@ -79,12 +79,15 @@ fn is_alpha(room: &Room, actor: u32) -> bool {
 }
 
 pub(crate) fn start(room: &mut Room, actor: u32, instance: u32) {
-    let Some(instance) = instance.checked_add(1499) else {
-        return;
-    };
-    if !is_alpha(room, actor) {
-        return;
+    if is_alpha(room, actor)
+        && let Some(batch) = start_messages(actor, instance)
+    {
+        publish_visible(room, &[actor], &batch);
     }
+}
+
+pub(crate) fn start_messages(actor: u32, instance: u32) -> Option<Batch> {
+    let instance = instance.checked_add(1499)?;
     let wire = u32::from(wire_id(actor));
     let effect = BuffApplication {
         prefix: BuffPrefix::timed_self(wire, instance, BuffDefinition::Rebooting, 3.5),
@@ -93,14 +96,10 @@ pub(crate) fn start(room: &mut Room, actor: u32, instance: u32) {
     }
     .to_message()
     .expect("fixed reboot effect");
-    publish_visible(
-        room,
-        &[actor],
-        &[
-            halcyon_protocol::ActorUndeadBody { actor: wire }.encode(),
-            effect,
-        ],
-    );
+    Some(vec![
+        halcyon_protocol::ActorUndeadBody { actor: wire }.encode(),
+        effect,
+    ])
 }
 
 pub(crate) fn publish(room: &mut Room, actor: u32, instance: u32, seconds: f32, hp: f32) {

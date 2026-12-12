@@ -1,0 +1,269 @@
+use super::*;
+use crate::replication::{SeatTickFrame, npc_projectile};
+use halcyon_protocol::{BuffApplication, BuffPrefix};
+
+fn collect(room: &mut Room, events: &[Event]) -> AbilityTickFrames {
+    collect_tick_frames(
+        &room.world,
+        &mut room.ability_wire,
+        &room.seats,
+        &room.scene_views,
+        events,
+    )
+}
+
+fn messages(frames: &AbilityTickFrames, seat: usize) -> Vec<&Message> {
+    frames
+        .impact_and_cleanup
+        .iter()
+        .filter(|(route, _)| *route == TargetedDelivery::PrivateSeat(seat))
+        .flat_map(|(_, batch)| batch)
+        .collect()
+}
+
+fn app(message: &Message) -> BuffApplication<'_> {
+    let Ok(Fields::BuffApplication(buff)) = message.fields() else {
+        panic!("expected native Skye marker");
+    };
+    buff
+}
+
+fn mark(source: u32, target: u32, instance: u32, duration: f32) -> Event {
+    CombatEvent::BuffApplied {
+        buff: ActiveSimBuff {
+            source,
+            target,
+            instance,
+            remaining_seconds: duration,
+            stacks: 1,
+            kind: SimBuffKind::SkyeTargetLock,
+        },
+    }
+    .into()
+}
+
+fn remove(target: u32, instance: u32) -> Event {
+    CombatEvent::BuffRemoved {
+        target,
+        instance,
+        timed_out: false,
+    }
+    .into()
+}
+
+#[tokio::test]
+async fn lock_refresh_retains_cancel_keys_and_only_declares_the_indicator_once() {
+    let (shared, _owner, _ally, _enemy) =
+        setup_5v5_room_with_two_peers(EntityTemplate::Skye.as_raw(), 244, 243);
+    let mut room = shared.lock().unwrap();
+    let source = room.world.entities[0].id;
+    let target = room.world.entities[5].id;
+    let source_wire = u32::from(wire_id(source));
+    let target_wire = u32::from(wire_id(target));
+    assert!(room.scene_views[1].release_effect(target));
+    let first = collect(&mut room, &[mark(source, target, 9154, 4.)]);
+    let first_apps: Vec<_> = messages(&first, 0).into_iter().map(app).collect();
+    let signatures: Vec<_> = first_apps
+        .iter()
+        .map(|m| {
+            assert!(m.extras.is_none());
+            assert_eq!(m.suffix, [0; 6]);
+            assert_eq!(m.prefix.source, source_wire);
+            (m.prefix.target, m.prefix.definition, m.prefix.duration_bits)
+        })
+        .collect();
+    // c65272bb segment 4, 43.670 s, immediately after the weapon impact.
+    assert_eq!(
+        signatures,
+        [
+            (target_wire, 602, 0x4400),
+            (target_wire, 603, 0xbc00),
+            (source_wire, 601, 0xbc00),
+            (source_wire, 604, 0x3f33),
+        ]
+    );
+    assert_eq!(
+        messages(&first, 1)
+            .into_iter()
+            .map(|m| app(m).prefix.definition)
+            .collect::<Vec<_>>(),
+        [601, 604]
+    );
+    room.world.tick += 18;
+    let refresh = collect(
+        &mut room,
+        &[CombatEvent::BuffUpdated {
+            target,
+            instance: 9154,
+            remaining_seconds: Some(4.),
+            stacks: None,
+        }
+        .into()],
+    );
+    let refreshed = messages(&refresh, 0);
+    assert_eq!(
+        refreshed
+            .iter()
+            .map(|m| app(m).prefix.definition)
+            .collect::<Vec<_>>(),
+        [602, 601, 604]
+    );
+    for (msg, idx) in refreshed.iter().zip([0, 2, 3]) {
+        assert_ne!(app(msg).prefix.instance, first_apps[idx].prefix.instance);
+    }
+    room.world.tick += 10;
+    let mut checkpoint = Vec::new();
+    room.ability_wire.skye[&source].snapshot(source, room.world.tick, &|_| true, &mut checkpoint);
+    assert_eq!(checkpoint.len(), 4);
+    for (row, first) in checkpoint.iter().zip(&first_apps) {
+        let entry = app(row);
+        assert_eq!(row.body.len(), 34);
+        assert_eq!(entry.prefix.instance, first.prefix.instance);
+        assert_eq!(entry.extras.unwrap().stacks, 1);
+        assert_eq!(entry.extras.unwrap().words, [0; 4]);
+    }
+    assert_eq!(app(&checkpoint[0]).prefix.duration(), 3.5);
+    let ended = collect(&mut room, &[remove(target, 9154)]);
+    let cancels: Vec<_> = messages(&ended, 0)
+        .iter()
+        .map(|m| {
+            assert!(m.is(Opcode::CancelBuff));
+            assert_eq!(m.body.len(), 14);
+            m.buff_mutation().unwrap().instance
+        })
+        .collect();
+    assert_eq!(
+        cancels,
+        first_apps
+            .iter()
+            .map(|m| m.prefix.instance)
+            .collect::<Vec<_>>()
+    );
+}
+
+#[tokio::test]
+async fn switch_locks_new_target_before_cancelling_old_and_death_only_drops_the_indicator() {
+    let (shared, _owner, _ally, _enemy) =
+        setup_5v5_room_with_two_peers(EntityTemplate::Skye.as_raw(), 244, 243);
+    let mut room = shared.lock().unwrap();
+    let source = room.world.entities[0].id;
+    let old = room.world.entities[5].id;
+    let next = room.world.entities[6].id;
+    let mut body = super::messages::hero_spawn_body(
+        Some(&room.world),
+        room.world.entities.view(6),
+        &room.picks,
+        None,
+    );
+    body.slot = 22;
+    room.scene_views[0].declarations(&[body.encode()]);
+    let original = collect(&mut room, &[mark(source, old, 10654, 4.)]);
+    let initial = messages(&original, 0);
+    room.world.tick += 10;
+    let switch = collect(
+        &mut room,
+        &[remove(old, 10654), mark(source, next, 10908, 4.5)],
+    );
+    let batch = messages(&switch, 0);
+    // c65272bb 65.113 s: 602(new), cancel 602/603(old), 603(new), 601, 604.
+    assert_eq!(batch.len(), 6);
+    assert_eq!(app(batch[0]).prefix.definition, 602);
+    assert_eq!(app(batch[0]).prefix.duration_bits, 0x4480);
+    assert_eq!(app(batch[0]).prefix.target, u32::from(wire_id(next)));
+    for (row, previous) in batch[1..3].iter().zip(&initial) {
+        assert_eq!(
+            row.buff_mutation().unwrap().instance,
+            app(previous).prefix.instance
+        );
+    }
+    assert_eq!(
+        batch[3..]
+            .iter()
+            .map(|m| app(m).prefix.definition)
+            .collect::<Vec<_>>(),
+        [603, 601, 604]
+    );
+    room.world.entities.set_hp(6, 0.);
+    let death = collect(&mut room, &[remove(next, 10908)]);
+    let cancel: Vec<_> = messages(&death, 0)
+        .iter()
+        .map(|m| m.buff_mutation().unwrap().instance)
+        .collect();
+    assert_eq!(
+        cancel,
+        [
+            app(batch[3]).prefix.instance,
+            app(initial[2]).prefix.instance,
+            app(initial[3]).prefix.instance
+        ]
+    );
+}
+
+#[tokio::test]
+async fn pending_jet_follows_only_a_visible_shot_and_the_first_walk_consumes_it() {
+    let (shared, _owner, _ally, _enemy) =
+        setup_5v5_room_with_two_peers(EntityTemplate::Skye.as_raw(), 244, 243);
+    let mut room = shared.lock().unwrap();
+    let source = room.world.entities[0].id;
+    let target = room.world.entities[5].id;
+    room.world.tick = 400;
+    assert!(room.scene_views[1].release_effect(target));
+    let event = CombatEvent::Attack {
+        source,
+        target,
+        projectile: Some(ProjectileId::Hero(40)),
+    }
+    .into();
+    let mut frames = vec![SeatTickFrame::default(); room.seats.len()];
+    npc_projectile::collect_into_frames(&mut room, &[event], &[false], &mut frames);
+    let launch = &frames[0].phase3_cast_launch;
+    assert_eq!(launch.len(), 2);
+    assert!(launch[0].is(Opcode::FireProjectile));
+    let pending = app(&launch[1]);
+    let actor = u32::from(wire_id(source));
+    assert_eq!(
+        pending.prefix,
+        BuffPrefix {
+            target: actor,
+            source: actor,
+            instance: pending.prefix.instance,
+            duration_bits: 0x3ecc,
+            definition: 605,
+        }
+    );
+    assert!(frames[1].phase3_cast_launch.is_empty());
+    assert_eq!(frames[5].phase3_cast_launch, *launch);
+    let fired = collect(&mut room, &[]);
+    assert!(messages(&fired, 0).is_empty());
+    room.world
+        .command(
+            source,
+            halcyon_sim::Command::MoveTo(Position { x: 14., y: 0. }),
+        )
+        .unwrap();
+    for _ in 0..8 {
+        room.world.step();
+        if room
+            .world
+            .entities
+            .walked_position(0, room.world.tick)
+            .is_some()
+        {
+            break;
+        }
+    }
+    let moved = collect(&mut room, &[]);
+    let jets = messages(&moved, 0);
+    assert_eq!(jets.len(), 2);
+    assert_eq!(
+        jets[0].buff_mutation().unwrap().instance,
+        pending.prefix.instance
+    );
+    assert_eq!(jets[1].body.len(), 38);
+    let jet = app(jets[1]);
+    assert_eq!(jet.prefix.definition, 606);
+    assert_eq!(jet.prefix.duration_bits, 0x3ccc);
+    assert_eq!(jet.extras.unwrap().words, [0x3f80_0000, 0, 0, 0]);
+    let repeated = collect(&mut room, &[]);
+    assert!(messages(&repeated, 0).is_empty());
+}

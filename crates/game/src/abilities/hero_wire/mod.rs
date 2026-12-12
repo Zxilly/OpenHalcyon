@@ -28,11 +28,15 @@ use crate::replication::slots::tower_aggro::View;
 use crate::transport::{Delivery, TeamBatch};
 use crate::{Room, Seat};
 
+pub(crate) mod alpha;
+mod idris;
 pub(crate) mod packets;
 pub(crate) mod profiles;
+mod skye;
 mod stealth;
 #[cfg(test)]
 mod tests;
+mod varya;
 
 use profiles::{
     BuffKind, BuffTarget, BuffWireSpec, ProjectileKind, ProjectileWireSpec, SlotWireSpec, ZoneKind,
@@ -147,8 +151,9 @@ pub(crate) const fn sim_buff_to_wire(kind: SimBuffKind) -> Option<BuffDefinition
         SimBuffKind::CaineOutOfAmmo => BuffDefinition::CaineOutOfAmmo,
         SimBuffKind::MihoUnguarded => BuffDefinition::MihoPerkExposeCooldown,
         SimBuffKind::MagnusArcaneMark => BuffDefinition::MagnusPerkSpellMark,
-        SimBuffKind::VaryaChainBeamPrimary => BuffDefinition::VaryaChainBeamPrimary,
-        SimBuffKind::VaryaChainBeamSecondary => BuffDefinition::VaryaChainBeamSecondary,
+        // Both live and reconnect need the previous hop, which the compact
+        // generic snapshot cannot represent. Varya projects these below.
+        SimBuffKind::VaryaChainBeamPrimary | SimBuffKind::VaryaChainBeamSecondary => return None,
         SimBuffKind::SkaarfBurn => BuffDefinition::SkaarfBurn,
         SimBuffKind::SamuelInDarkField => BuffDefinition::SamuelBStandingInDarkField,
         SimBuffKind::LorelaiInPool => BuffDefinition::LorelaiWaterSourceEmpowered,
@@ -163,6 +168,7 @@ pub(crate) const fn sim_buff_to_wire(kind: SimBuffKind) -> Option<BuffDefinition
         SimBuffKind::ViolaLullabyReady => BuffDefinition::ViolaGrantLullaby,
         SimBuffKind::KrulShadowsEmpowerMe => BuffDefinition::KrulShadowsEmpowerMe,
         SimBuffKind::AlphaCoreOverload => BuffDefinition::AlphaCoreOverloadStacksBuff,
+        SimBuffKind::AlphaCoreOverloadCost => BuffDefinition::AlphaCoreOverloadStacksDebuff,
         SimBuffKind::OzoAcrobounceSpeed => BuffDefinition::OzoBounceSpeed,
         SimBuffKind::OzoBangarangRoll => BuffDefinition::OzoRolling,
         SimBuffKind::KenseiEmpowered => BuffDefinition::KenseiBEmpowered,
@@ -170,6 +176,7 @@ pub(crate) const fn sim_buff_to_wire(kind: SimBuffKind) -> Option<BuffDefinition
         SimBuffKind::GrumpjawEaten => BuffDefinition::GrumpjawEaten,
         SimBuffKind::BaptisteOrdainedTether => BuffDefinition::BaptisteBTetherTarget,
         SimBuffKind::TonyPerkBarrier => BuffDefinition::TonyPerkBarrier,
+        SimBuffKind::TonyPerkBarrierControl => BuffDefinition::TonyPerkBarrierControl,
         SimBuffKind::TonyAChargedAttack1 => BuffDefinition::TonyAChargedAttack1,
         SimBuffKind::TonyAChargedAttack2 => BuffDefinition::TonyAChargedAttack2,
         SimBuffKind::TonyAChargedAttack3 => BuffDefinition::TonyAChargedAttack3,
@@ -219,6 +226,7 @@ pub(crate) struct AbilityTickFrames {
     /// `0x0441`/`0x0443` buff updates, `0x0445`/`0x0446` buff removals, `0x0423` zone teardown).
     pub(crate) impact_and_cleanup: Vec<(TargetedDelivery, Vec<Message>)>,
     observer_launches: Vec<PendingProjectileFire>,
+    observer_beams: Vec<varya::Pulse>,
 }
 
 impl AbilityTickFrames {
@@ -229,6 +237,12 @@ impl AbilityTickFrames {
         self.observer_launches
             .iter()
             .flat_map(|launch| launch.for_view(view))
+            .chain(
+                self.observer_beams
+                    .iter()
+                    .filter(|pulse| pulse.visible(|id| view.knows(id)))
+                    .flat_map(|pulse| pulse.launch()),
+            )
             .collect()
     }
 }
@@ -386,6 +400,7 @@ struct ActiveSimBuffWire {
     source_wire: u32,
     wire_instance: u32,
     definition: BuffDefinition,
+    baron_slow_amount: Option<f32>,
     initial_seconds: f32,
     // Reconnect uses simulation updates even when live duration packets are throttled.
     expires_tick: Option<u64>,
@@ -663,15 +678,18 @@ pub(crate) struct AbilityWireState {
     vox_aim: BTreeMap<u32, [f32; 3]>,
     channel_debuff_until: BTreeMap<(u32, u32), u64>,
     churnwalker_chains: BTreeMap<(u32, u32), ActiveChurnwalkerChain>,
+    skye: BTreeMap<u32, skye::Perk>,
     active_projectiles: HashMap<ProjectileId, ActiveWireProjectile>,
     untracked_projectiles: Vec<ActiveUntrackedProjectile>,
     active_children: Vec<ActiveReconnectChild>,
     zones: Vec<ActiveZone>,
     sim_buffs: BTreeMap<(u32, u32), ActiveSimBuffWire>,
+    varya_pulses: Vec<varya::Pulse>,
     aa_overrides: BTreeMap<(u32, u32), EmpoweredAaOverride>,
     gwen_boomstick: BTreeMap<u32, u32>,
     malene_dark_form_buff: BTreeMap<u32, u32>,
     idris_paths: BTreeMap<u32, IdrisPathWireState>,
+    idris_lockouts: BTreeMap<u32, idris::BarrierLockout>,
     legacy_buffs: Vec<ActiveLegacyBuff>,
     stealth_buffs: BTreeMap<u32, stealth::WireStealth>,
     rona_whirlwinds: BTreeMap<u32, RonaWhirlwindWire>,
@@ -697,15 +715,18 @@ impl Default for AbilityWireState {
             vox_aim: BTreeMap::new(),
             channel_debuff_until: BTreeMap::new(),
             churnwalker_chains: BTreeMap::new(),
+            skye: BTreeMap::new(),
             active_projectiles: HashMap::new(),
             untracked_projectiles: Vec::new(),
             active_children: Vec::new(),
             zones: Vec::new(),
             sim_buffs: BTreeMap::new(),
+            varya_pulses: Vec::new(),
             aa_overrides: BTreeMap::new(),
             gwen_boomstick: BTreeMap::new(),
             malene_dark_form_buff: BTreeMap::new(),
             idris_paths: BTreeMap::new(),
+            idris_lockouts: BTreeMap::new(),
             legacy_buffs: Vec::new(),
             stealth_buffs: BTreeMap::new(),
             rona_whirlwinds: BTreeMap::new(),
@@ -809,6 +830,13 @@ impl AbilityWireState {
             }
         }
 
+        for pulse in &self.varya_pulses {
+            if pulse.visible(actor_visible)
+                && let Some(message) = pulse.reconnect(tick)
+            {
+                out.push(message);
+            }
+        }
         // 3. Active authoritative buffs (`0x043E` + `0x0443` stacks).
         for (&(target_id, _), active) in &self.sim_buffs {
             if !actor_visible(target_id) {
@@ -819,6 +847,27 @@ impl AbilityWireState {
                 Some(expires) => (expires - tick) as f32 / TICK_HZ as f32,
                 None => -1.0,
             };
+            if let Some(amount) = active.baron_slow_amount {
+                out.push(packets::baron_mortar_slow(
+                    active.target_wire,
+                    active.source_wire,
+                    active.wire_instance,
+                    rem,
+                    amount,
+                    false,
+                ));
+                continue;
+            }
+            if alpha::is_overload(active.definition) {
+                out.push(alpha::overload_snapshot(
+                    active.target_wire,
+                    active.wire_instance,
+                    active.definition,
+                    rem,
+                    active.last_sent_stacks,
+                ));
+                continue;
+            }
             if let Some(m) = packets::apply_buff(
                 active.target_wire,
                 active.source_wire,
@@ -837,6 +886,9 @@ impl AbilityWireState {
                     out.push(stack_msg);
                 }
             }
+        }
+        for (&source, perk) in &self.skye {
+            perk.snapshot(source, tick, &actor_visible, &mut out);
         }
         // 3b. Active Churnwalker chain tethers (`775`); requires living Churnwalker owner in view
         // to satisfy the `libGameKindred.so` `0xc9eb64` owner-actor crash invariant.
@@ -867,6 +919,11 @@ impl AbilityWireState {
         for r in &self.recasts {
             if r.expires_tick > tick && actor_visible(r.caster_id) {
                 out.extend(r.open_message());
+            }
+        }
+        for (&actor_id, lockout) in &self.idris_lockouts {
+            if actor_visible(actor_id) {
+                out.extend(lockout.snapshot(actor_id, tick));
             }
         }
         for (&actor_id, &paths) in &self.idris_paths {
@@ -1938,17 +1995,6 @@ fn resolve_sim_buff_for_actor(
     source_id: u32,
     kind: SimBuffKind,
 ) -> Option<BuffDefinition> {
-    // The client table has f24=0 for these two transient beam definitions.
-    if matches!(
-        kind,
-        SimBuffKind::VaryaChainBeamPrimary | SimBuffKind::VaryaChainBeamSecondary
-    ) && world
-        .entities
-        .iter_views()
-        .any(|actor| actor.id == target_id && actor.kind == halcyon_sim::Kind::Hero)
-    {
-        return None;
-    }
     if kind == SimBuffKind::Sleep
         && world
             .entities
@@ -2035,9 +2081,6 @@ fn resolve_sim_buff_for_actor(
             match (hero, kind) {
                 (EntityTemplate::Ringo, SimBuffKind::Slow) => {
                     return Some(BuffDefinition::RingoAchillesShotSlow);
-                }
-                (EntityTemplate::Baron, SimBuffKind::Slow) => {
-                    return Some(BuffDefinition::BaronASlow);
                 }
                 (EntityTemplate::Phinn, SimBuffKind::Slow) => {
                     return Some(BuffDefinition::PhinnGroundSlamSlow);
@@ -3366,8 +3409,12 @@ fn collect_tick_frames_with_scope(
     let mut cast_released_slots: BTreeSet<(u32, DataAbilitySlot)> = BTreeSet::new();
     let mut churnwalker_cast_slots: BTreeSet<(u32, DataAbilitySlot)> = BTreeSet::new();
     let mut same_tick_attacker: BTreeMap<u32, u32> = BTreeMap::new();
+    let mut baron_slows = BTreeSet::new();
     let mut grace_slam_pfx_emitted: BTreeSet<u32> = BTreeSet::new();
     let mut varya_dashes = BTreeSet::new();
+    state
+        .varya_pulses
+        .retain(|pulse| pulse.expires > world.tick);
     let mut vox_volleys = BTreeSet::new();
 
     // Pre-scan which `(source, slot)` emitted authoritative `ProjectileSpawned` or Churnwalker
@@ -3376,6 +3423,11 @@ fn collect_tick_frames_with_scope(
     // so CC debuffs emitted with `source == target` attribute cleanly to the real enemy hero.
     for event in events {
         match *event {
+            Event::HeroAbility(HeroAbilityEvent::BaronMortarSlow {
+                target, instance, ..
+            }) => {
+                baron_slows.insert((target, instance));
+            }
             Event::HeroAbility(HeroAbilityEvent::VaryaDash { source, .. }) => {
                 varya_dashes.insert((source, DataAbilitySlot::B));
             }
@@ -3420,6 +3472,33 @@ fn collect_tick_frames_with_scope(
                     if d > 1e-3 {
                         state.last_dir.insert(id, (dx / d, dy / d));
                     }
+                }
+            }
+            Event::HeroAbility(HeroAbilityEvent::AlphaCoreChargeStarted {
+                source,
+                health_cost,
+            }) => {
+                frames.cast_and_launch.push((
+                    TargetedDelivery::VisibleTo {
+                        source,
+                        target: None,
+                    },
+                    alpha::charge_start(state, source, health_cost),
+                ));
+            }
+            Event::HeroAbility(HeroAbilityEvent::RebootStarted {
+                actor, instance, ..
+            }) => {
+                if let Some(batch) =
+                    crate::abilities::legacy::reboot::start_messages(actor, instance)
+                {
+                    frames.impact_and_cleanup.push((
+                        TargetedDelivery::VisibleTo {
+                            source: actor,
+                            target: None,
+                        },
+                        batch,
+                    ));
                 }
             }
             Event::HeroAbility(HeroAbilityEvent::AlphaDash { source, target }) => {
@@ -3473,6 +3552,21 @@ fn collect_tick_frames_with_scope(
                         action as u8,
                     )],
                 ));
+            }
+            Event::HeroAbility(
+                HeroAbilityEvent::VaryaBasicHit { .. }
+                | HeroAbilityEvent::VaryaSpearHit { .. }
+                | HeroAbilityEvent::VaryaSpeed { .. },
+            )
+            | Event::Combat(CombatEvent::BuffApplied {
+                buff:
+                    halcyon_sim::ActiveSimBuff {
+                        kind:
+                            SimBuffKind::VaryaChainBeamPrimary | SimBuffKind::VaryaChainBeamSecondary,
+                        ..
+                    },
+            }) => {
+                varya::collect(world, state, views, scope, event, &mut frames);
             }
             Event::HeroAbility(HeroAbilityEvent::VaryaDash {
                 source,
@@ -3549,6 +3643,13 @@ fn collect_tick_frames_with_scope(
                         let followup = point_sub_ability(world, source, actor.type_id, slot, &msg);
                         let mut batch = vec![msg];
                         batch.extend(followup);
+                        if actor.type_id == EntityTemplate::Varya.as_raw()
+                            && slot == AbilitySlot::A
+                            && batch.len() == 2
+                            && !world.varya_quick_spear_ready(source)
+                        {
+                            batch.push(varya::spear_watch(state, source, world.tick));
+                        }
                         frames.cast_and_launch.push((
                             TargetedDelivery::VisibleTo {
                                 source,
@@ -3897,7 +3998,56 @@ fn collect_tick_frames_with_scope(
             }
             // `CombatEvent::ForcedMove` is encoded exclusively by Track 2 `phase2_movement`
             // (which also suppresses same-tick `0x042E`) to prevent duplicate `0x0403`/`0x0409`/`0x0402`.
+            Event::HeroAbility(HeroAbilityEvent::BaronMortarSlow {
+                source,
+                target,
+                instance,
+                seconds,
+                amount,
+            }) => {
+                // Each shell gets a new application, including hits during an
+                // existing slow. The sim's shared Slow key owns cancellation.
+                let wire_instance = state.alloc_buff();
+                let source_wire = u32::from(wire_id(source));
+                let target_wire = u32::from(wire_id(target));
+                state.sim_buffs.insert(
+                    (target, instance),
+                    ActiveSimBuffWire {
+                        target_wire,
+                        source_wire,
+                        wire_instance,
+                        definition: BuffDefinition::BaronASlow,
+                        baron_slow_amount: Some(amount),
+                        initial_seconds: seconds,
+                        expires_tick: sim_buff_expiry_tick(world.tick, seconds),
+                        last_sent_remaining: seconds,
+                        last_sent_tick: world.tick,
+                        last_sent_stacks: 1,
+                    },
+                );
+                frames.impact_and_cleanup.push((
+                    TargetedDelivery::VisibleTo {
+                        source: target,
+                        target: Some(source),
+                    },
+                    vec![packets::baron_mortar_slow(
+                        target_wire,
+                        source_wire,
+                        wire_instance,
+                        seconds,
+                        amount,
+                        true,
+                    )],
+                ));
+            }
             Event::Combat(CombatEvent::BuffApplied { buff }) => {
+                if baron_slows.contains(&(buff.target, buff.instance)) {
+                    continue;
+                }
+                // Skye's 602 owns a paired indicator and two caster markers.
+                if buff.kind == SimBuffKind::SkyeTargetLock {
+                    continue;
+                }
                 // Recall channel buffs (`def=25` + `def=26`) are emitted atomically alongside
                 // `0x0415(withdraw_selector)` and `0x03FB` by Track 2 on `LifecycleEvent::RecallStarted`.
                 if buff.kind == SimBuffKind::RecallChannel {
@@ -3952,7 +4102,17 @@ fn collect_tick_frames_with_scope(
                     def,
                     BuffDefinition::TonyAChargedAttack2 | BuffDefinition::TonyAChargedAttack3
                 );
-                let initial_seconds = if follow_up {
+                let initial_seconds = if def == BuffDefinition::TonyPerkBarrierControl {
+                    // The initial declaration uses the unquantized level curve.
+                    world.entities.gameplay_index(buff.target).map_or(
+                        buff.remaining_seconds,
+                        |idx| {
+                            halcyon_data::ability_profiles::tony_barrier_cooldown(
+                                world.entities.level(idx),
+                            )
+                        },
+                    )
+                } else if follow_up {
                     state
                         .sim_buffs
                         .values()
@@ -4002,6 +4162,7 @@ fn collect_tick_frames_with_scope(
                             source_wire,
                             wire_instance,
                             definition: def,
+                            baron_slow_amount: None,
                             initial_seconds,
                             expires_tick: sim_buff_expiry_tick(world.tick, buff.remaining_seconds),
                             last_sent_remaining: buff.remaining_seconds,
@@ -4054,6 +4215,32 @@ fn collect_tick_frames_with_scope(
                 remaining_seconds,
                 stacks,
             }) => {
+                if baron_slows.contains(&(target, instance)) {
+                    continue;
+                }
+                if state
+                    .sim_buffs
+                    .get(&(target, instance))
+                    .is_some_and(|b| alpha::is_overload(b.definition))
+                {
+                    let batch = alpha::refresh(
+                        state,
+                        (target, instance),
+                        world.tick,
+                        remaining_seconds,
+                        stacks,
+                    );
+                    if !batch.is_empty() {
+                        frames.impact_and_cleanup.push((
+                            TargetedDelivery::VisibleTo {
+                                source: target,
+                                target: None,
+                            },
+                            batch,
+                        ));
+                    }
+                    continue;
+                }
                 if let Some(active) = state.sim_buffs.get_mut(&(target, instance)) {
                     let mut batch = Vec::new();
                     if let Some(secs) = remaining_seconds {
@@ -4114,6 +4301,16 @@ fn collect_tick_frames_with_scope(
                 timed_out,
             }) => {
                 if let Some(active) = state.sim_buffs.remove(&(target, instance)) {
+                    // Ordinary death at 99.435s clears both effects locally.
+                    // Reboot at 53.826s leaves Alpha alive and sends both 0445s.
+                    if alpha::is_overload(active.definition)
+                        && world
+                            .entities
+                            .gameplay_index(target)
+                            .is_some_and(|i| world.entities.hp(i) <= 0.)
+                    {
+                        continue;
+                    }
                     let mut batch = Vec::new();
                     if let Some(m) = packets::end_buff_for_def(
                         active.target_wire,
@@ -4432,6 +4629,7 @@ fn collect_tick_frames_with_scope(
                         batch.push(m);
                     }
                 }
+                state.idris_lockouts.remove(&id);
                 if let Some(paths) = state.idris_paths.remove(&id) {
                     let actor_wire = u32::from(wire_id(id));
                     if let Some((_, inst)) = paths.path_buff
@@ -4622,6 +4820,7 @@ fn collect_tick_frames_with_scope(
         }
     }
 
+    skye::collect(world, state, views, events, scope, &mut frames);
     sync_combat_children(world, state, seats, views, &mut frames);
     collect_housekeeping(world, state, seats, &mut frames);
     frames
@@ -4670,16 +4869,12 @@ fn deliver_targeted(room: &mut Room, delivery: TargetedDelivery, batch: &[Messag
 }
 
 fn deliver_frames_to_room(room: &mut Room, frames: AbilityTickFrames) {
-    let observer_launches = frames.observer_launches;
-    for (delivery, batch) in frames.cast_and_launch {
-        deliver_targeted(room, delivery, &batch);
+    for (delivery, batch) in &frames.cast_and_launch {
+        deliver_targeted(room, *delivery, batch);
     }
-    if !observer_launches.is_empty() {
+    if !frames.observer_launches.is_empty() || !frames.observer_beams.is_empty() {
         room.project_observer_scenes(|view| {
-            let msgs: Vec<Message> = observer_launches
-                .iter()
-                .flat_map(|p| p.for_view(view))
-                .collect();
+            let msgs = frames.project_observer_launches(view);
             (!msgs.is_empty()).then_some(msgs)
         });
     }

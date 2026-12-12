@@ -163,6 +163,22 @@ pub(crate) fn append(
     previously_declared: impl Fn(u32) -> bool,
 ) -> bool {
     match *event {
+        Event::HeroAbility(halcyon_sim::HeroAbilityEvent::AlphaCoreChargeReduction {
+            source,
+            seconds,
+        }) => {
+            if previously_declared(source) {
+                out.push(
+                    halcyon_protocol::ModifyCooldownBody::from_mode(
+                        u32::from(wire_id(source)),
+                        halcyon_data::fnv1a_32_const("Ability__Alpha__B"),
+                        -seconds,
+                        halcyon_protocol::CooldownMode::Adjust,
+                    )
+                    .encode_padded(),
+                );
+            }
+        }
         Event::Progression(ProgressionEvent::TravelSpeedChanged { id, delta }) => {
             if previously_declared(id) {
                 out.push(AttributeChange::flat_move_speed(u32::from(wire_id(id)), delta).message());
@@ -340,6 +356,25 @@ mod tests {
     use halcyon_types::{MatchHost, Reservation};
     use tokio::sync::{mpsc, watch};
     use uuid::Uuid;
+
+    #[test]
+    fn alpha_default_attack_adjusts_declared_core_charge_by_one_second() {
+        let world = World::new(3, 6);
+        let mut out = Vec::new();
+        let event = Event::HeroAbility(halcyon_sim::HeroAbilityEvent::AlphaCoreChargeReduction {
+            source: 21,
+            seconds: 1.,
+        });
+        assert!(append(&world, &mut out, &event, |_| false));
+        assert!(out.is_empty());
+        assert!(append(&world, &mut out, &event, |actor| actor == 21));
+        assert_eq!(out.len(), 1);
+        assert!(out[0].is(halcyon_protocol::Opcode::ModifyCooldown));
+        assert_eq!(
+            out[0].body.as_slice(),
+            [0, 0, 5, 240, 180, 220, 41, 87, 191, 128, 0, 0, 0, 0],
+        );
+    }
 
     #[test]
     fn blitz_hp_carries_small_heals_until_threshold_or_regeneration_refresh() {

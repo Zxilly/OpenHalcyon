@@ -237,15 +237,54 @@ pub(super) static AMAEL: HeroKitSpec = HeroKitSpec::new(
 // 2. Alpha (tid=268)
 // ============================================================================
 
+const ALPHA_OVERLOAD_LIMIT: u8 = 4;
+
+/// c65272bb: the health cost is paid before the thruster and dash. Only
+/// the negative half of Core Overload increases this cost.
+pub(crate) fn alpha_start_core_charge(ctx: &mut HeroKitContext<'_, '_>, rank: u8) {
+    let stacks = ctx.mark_stacks(ctx.caster, marks::CORE_OVERLOAD_COST);
+    let v = ctx.vars("Ability__Alpha__B", rank);
+    let pct = v.var("Health Cost", [0.02; 5])
+        + v.var("Health Cost Pct Inc Per Stack", [0.02; 5]) * f32::from(stacks);
+    let hp = ctx.room.entities.hp(ctx.caster);
+    let health_cost = (hp * pct).min((hp - 1.).max(0.));
+    ctx.room.entities.set_hp(ctx.caster, hp - health_cost);
+    ctx.events.push(
+        crate::HeroAbilityEvent::AlphaCoreChargeStarted {
+            source: ctx.caster_id(),
+            health_cost,
+        }
+        .into(),
+    );
+}
+
 fn alpha_on_basic_attack(
     ctx: &mut HeroKitContext<'_, '_>,
     target_idx: usize,
     _base: f32,
     _crit: bool,
 ) -> (f32, DamageSchool) {
+    let rank = ctx.room.entities.ability_ranks(ctx.caster)[1];
+    if rank > 0 {
+        let seconds = ctx
+            .vars("Ability__Alpha__B", rank)
+            .var("-BCooldown per Default Attack", [1., 1., 1., 1., 1.2]);
+        ctx.reduce_slot_cd(AbilitySlot::B, seconds);
+        ctx.events.push(
+            crate::HeroAbilityEvent::AlphaCoreChargeReduction {
+                source: ctx.caster_id(),
+                seconds,
+            }
+            .into(),
+        );
+        alpha_refresh_overload(ctx, target_idx, rank);
+    }
+    (0.0, DamageSchool::Weapon)
+}
+
+fn alpha_refresh_overload(ctx: &mut HeroKitContext<'_, '_>, target_idx: usize, r: u8) {
     let stacks = ctx.mark_stacks(ctx.caster, marks::CORE_OVERLOAD);
     if stacks > 0 {
-        let r = ctx.room.entities.ability_ranks(ctx.caster)[1].max(1);
         let heal_per = ctx.eval_var(
             "Ability__Alpha__B",
             r,
@@ -272,12 +311,24 @@ fn alpha_on_basic_attack(
             r,
             ValueSpec::var("Stacks Duration", [8.0; 5]),
         );
-        ctx.add_mark(ctx.caster, marks::CORE_OVERLOAD, 0, 4, duration);
         ctx.heal_unit(ctx.caster, heal_per * f32::from(stacks) * mult);
-        let cdr = if r >= 5 { 1.2 } else { 1.0 };
-        ctx.reduce_slot_cd(AbilitySlot::B, cdr);
+        ctx.add_mark(
+            ctx.caster,
+            marks::CORE_OVERLOAD,
+            0,
+            ALPHA_OVERLOAD_LIMIT,
+            duration,
+        );
+        if ctx.mark_stacks(ctx.caster, marks::CORE_OVERLOAD_COST) > 0 {
+            ctx.add_mark(
+                ctx.caster,
+                marks::CORE_OVERLOAD_COST,
+                0,
+                ALPHA_OVERLOAD_LIMIT,
+                duration,
+            );
+        }
     }
-    (0.0, DamageSchool::Weapon)
 }
 
 fn alpha_a_cast(
@@ -347,7 +398,10 @@ fn alpha_a_cast(
         }
         .into(),
     );
-    let stacks = ctx.consume_mark(ctx.caster, marks::CORE_OVERLOAD);
+    // Prime Directive clears only the negative effect. The damage and
+    // on-hit healing stacks remain active and can still be refreshed.
+    let stacks = ctx.mark_stacks(ctx.caster, marks::CORE_OVERLOAD);
+    ctx.consume_mark(ctx.caster, marks::CORE_OVERLOAD_COST);
     let total = (base_dmg + per_stack * f32::from(stacks)) * d_mult;
     for j in ctx.enemies_in_radius(ctx.caster_pos(), 4.5, false) {
         let m = if ctx.room.entities[j].kind == Kind::Hero {
@@ -380,12 +434,10 @@ fn alpha_b_cast(
     // a stationary target, including camp units of different templates.
     const TARGET_STANDOFF: f32 = 1.9;
     let stacks = ctx.mark_stacks(ctx.caster, marks::CORE_OVERLOAD);
-    let hp_cost_pct = 0.02 + 0.02 * f32::from(stacks);
-    let cur_hp = ctx.room.entities.hp(ctx.caster);
-    ctx.room
-        .entities
-        .set_hp(ctx.caster, (cur_hp - cur_hp * hp_cost_pct).max(1.0));
-    if let Some(j) = ctx.resolve_target_idx(target) {
+    if let Some(j) = ctx.resolve_target_idx(target)
+        && ctx.room.entities.hp(j) > 0.
+        && !ctx.room.is_untargetable(j)
+    {
         let goal = ctx.room.entities.position(j);
         let start = ctx.caster_pos();
         let travel = start.dist(goal) - TARGET_STANDOFF;
@@ -405,22 +457,43 @@ fn alpha_b_cast(
         // damage block. The second block supplies the independent crystal term.
         let weapon = 1.1 * ctx.eval_inputs().wp * stack_mult;
         ctx.deal_damage(j, weapon, DamageSchool::Weapon, 0.0, true);
+        // On a repeat charge the primary strike heals and refreshes the
+        // existing stacks before the crystal hit. It is not a default attack.
+        alpha_refresh_overload(ctx, j, rank);
         ctx.deal_damage(j, crystal, DamageSchool::Crystal, 0.0, false);
+        let duration = ctx
+            .vars("Ability__Alpha__B", rank)
+            .var("Stacks Duration", [8.; 5]);
+        let new_stacks = ctx.add_mark(
+            ctx.caster,
+            marks::CORE_OVERLOAD,
+            1,
+            ALPHA_OVERLOAD_LIMIT,
+            duration,
+        );
+        ctx.add_mark(
+            ctx.caster,
+            marks::CORE_OVERLOAD_COST,
+            1,
+            ALPHA_OVERLOAD_LIMIT,
+            duration,
+        );
+        if ctx.talent_special() == TalentSpecial::None
+            && ctx.has_talent("Talent_Alpha_CoreOverclock")
+        {
+            let as_per_stack = ctx.talent_mod("ATTACK_SPEED_PER_STACK").unwrap_or(0.15);
+            ctx.add_buff(
+                ctx.caster,
+                BuffStatKind::AttackSpeed,
+                as_per_stack * f32::from(new_stacks),
+                duration,
+            );
+        }
         for nearby in ctx.enemies_in_radius(goal, WITNESSED_SPLASH_RADIUS, false) {
             if nearby != j {
                 ctx.deal_damage(nearby, crystal, DamageSchool::Crystal, 0.0, false);
             }
         }
-    }
-    let new_stacks = ctx.add_mark(ctx.caster, marks::CORE_OVERLOAD, 1, 4, 8.0);
-    if ctx.talent_special() == TalentSpecial::None && ctx.has_talent("Talent_Alpha_CoreOverclock") {
-        let as_per_stack = ctx.talent_mod("ATTACK_SPEED_PER_STACK").unwrap_or(0.15);
-        ctx.add_buff(
-            ctx.caster,
-            BuffStatKind::AttackSpeed,
-            as_per_stack * f32::from(new_stacks),
-            8.0,
-        );
     }
     Ok(true)
 }
@@ -3144,11 +3217,6 @@ pub(super) static SHIN: HeroKitSpec = HeroKitSpec::new(
 // ============================================================================
 
 fn tony_perk_tick(ctx: &mut HeroKitContext<'_, '_>) {
-    if let Some(k) = ctx.kit_mut()
-        && k.counters[0] > 0
-    {
-        k.counters[0] = k.counters[0].saturating_sub(1);
-    }
     if ctx.talent_special() == TalentSpecial::TonyPerkAspdBarrier {
         ctx.add_buff(
             ctx.caster,
@@ -3165,19 +3233,21 @@ fn tony_perk_take_damage(
     _amount: f32,
     _school: DamageSchool,
 ) -> f32 {
-    let cd_zero = ctx.kit().is_none_or(|k| k.counters[0] == 0);
-    if cd_zero {
+    if ctx.mark_stacks(ctx.caster, marks::TONY_PERK_CONTROL) == 0 {
         let mult = if ctx.talent_special() == TalentSpecial::TonyPerkAspdBarrier {
             1.0 + ctx.talent_mod("BARRIER_MODIFIER").unwrap_or(0.0)
         } else {
             1.0
         };
-        let barrier = ctx.room.entities.max_hp(ctx.caster) * 0.12 * mult;
-        ctx.grant_barrier(ctx.caster, barrier, 3.0, None);
-        ctx.add_mark(ctx.caster, marks::TONY_PERK_BARRIER, 1, 1, 3.0);
-        if let Some(k) = ctx.kit_mut() {
-            k.counters[0] = seconds_to_ticks(10.0) as u32;
-        }
+        // Solo c65272bb: actors 1517 and 1521 gain 90/60 at level one,
+        // then 112/82 at level two. Only the former has +150 bonus health.
+        let level = ctx.room.entities.level(ctx.caster).clamp(1, 12);
+        let bonus_hp = ctx.room.entities.bonus_hp(ctx.caster);
+        let barrier = (60.0 + 22.0 * f32::from(level - 1) + 0.2 * bonus_hp) * mult;
+        let cooldown = halcyon_data::ability_profiles::tony_barrier_cooldown(level);
+        ctx.add_mark(ctx.caster, marks::TONY_PERK_BARRIER, 1, 1, 2.0);
+        ctx.grant_barrier(ctx.caster, barrier, 2.0, None);
+        ctx.add_mark(ctx.caster, marks::TONY_PERK_CONTROL, 1, 1, cooldown);
     }
     1.0
 }
@@ -3303,9 +3373,7 @@ fn tony_b_cast(
         )
     };
     ctx.add_buff(ctx.caster, BuffStatKind::DamageReduction, dr, 0.8);
-    if let Some(k) = ctx.kit_mut() {
-        k.counters[0] = 0;
-    }
+    ctx.consume_mark(ctx.caster, marks::TONY_PERK_CONTROL);
     let bonus_dur = (b_wp + base_taunt).min(2.0);
     for j in ctx.enemies_in_radius(dest, 3.8, false) {
         ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);

@@ -102,6 +102,7 @@ pub(crate) mod marks {
     pub const GRACE_ULT_CHANNEL: u8 = 72;
     pub const YATES_LANDING_BARRIER: u8 = 73;
     pub const TONY_PERK_BARRIER: u8 = 74;
+    pub const TONY_PERK_CONTROL: u8 = 94;
     pub const LEO_PERK_SPEED: u8 = 75;
     pub const OZO_BOUNCE_SPEED: u8 = 76;
     pub const OZO_ROLLING: u8 = 77;
@@ -118,6 +119,9 @@ pub(crate) mod marks {
     pub const TONY_A_BOOST: u8 = 88;
     pub const LYRA_PORTAL_SPEED: u8 = 89;
     pub const LYRA_SIGIL_SPEED: u8 = 90;
+    pub const CORE_OVERLOAD_COST: u8 = 91;
+    pub const SKYE_CIRCLE_STRAFING: u8 = 92;
+    pub const VARYA_DECAYING_SPEED: u8 = 93;
 }
 
 pub(crate) const fn mark_buff(mark: u8) -> Option<crate::SimBuffKind> {
@@ -156,6 +160,7 @@ pub(crate) const fn mark_buff(mark: u8) -> Option<crate::SimBuffKind> {
         marks::FORTRESS_MARK => SimBuffKind::FortressBleeding,
         marks::KRUL_SHADOWS => SimBuffKind::KrulShadowsEmpowerMe,
         marks::CORE_OVERLOAD => SimBuffKind::AlphaCoreOverload,
+        marks::CORE_OVERLOAD_COST => SimBuffKind::AlphaCoreOverloadCost,
         marks::OZO_BOUNCE_SPEED => SimBuffKind::OzoAcrobounceSpeed,
         marks::OZO_ROLLING => SimBuffKind::OzoBangarangRoll,
         marks::KENSHO_STANCE => SimBuffKind::KenseiEmpowered,
@@ -163,6 +168,7 @@ pub(crate) const fn mark_buff(mark: u8) -> Option<crate::SimBuffKind> {
         marks::GRUMPJAW_EATEN => SimBuffKind::GrumpjawEaten,
         marks::ORDAINED_TETHER => SimBuffKind::BaptisteOrdainedTether,
         marks::TONY_PERK_BARRIER => SimBuffKind::TonyPerkBarrier,
+        marks::TONY_PERK_CONTROL => SimBuffKind::TonyPerkBarrierControl,
         marks::TONY_A_FIRST => SimBuffKind::TonyAChargedAttack1,
         marks::TONY_A_SECOND => SimBuffKind::TonyAChargedAttack2,
         marks::TONY_A_THIRD => SimBuffKind::TonyAChargedAttack3,
@@ -2325,6 +2331,16 @@ impl HeroKitState {
             if tick < until {
                 best = best.max(spd);
             }
+        }
+        // Varya's 55 carries its own decaying movement boost. Never add
+        // the same curve again through a StatBlock[18] modifier.
+        if self.marks.contains_key(&marks::VARYA_DECAYING_SPEED)
+            && let Some(speed) = self
+                .buffs
+                .iter()
+                .find(|b| b.owner_mark == Some(marks::VARYA_DECAYING_SPEED) && tick < b.until)
+        {
+            best = best.max(speed.effective_amount(tick));
         }
         best
     }

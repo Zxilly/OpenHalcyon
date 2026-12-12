@@ -386,12 +386,37 @@ pub(crate) fn attack_reveal_buff_message(
 pub(crate) struct AttackReveal {
     pub actor: u32,
     instance: u32,
-    global: Option<GlobalReveal>,
+    release: Option<AttackReleaseEffects>,
 }
 
-struct GlobalReveal {
+struct AttackReleaseEffects {
     target: u32,
-    instance: u32,
+    global: Option<u32>,
+    baron_charge: Option<u32>,
+}
+
+/// c65272bb, actor 1523: all 21 default/alternate rocket releases have
+/// 043F(590) after 61 and (only against heroes) 66. Despite its name this
+/// is not an effect of casting Jump Jets. No quick volley was observed.
+fn baron_rocket_charge(release: &Message, instance: u32) -> Option<Message> {
+    use halcyon_protocol::{
+        BuffApplication, BuffDefinition, BuffExtras, BuffPrefix, PlayTargetAbilityBody,
+    };
+    let play = PlayTargetAbilityBody::read_exact(&release.body).ok()?;
+    let profile = halcyon_data::hero_basic_attack_profile(EntityTemplate::Baron)?;
+    if ![profile.default_selector, profile.alt_selector].contains(&play.selector) {
+        return None;
+    }
+    BuffApplication {
+        prefix: BuffPrefix::timed_self(play.actor, instance, BuffDefinition::BaronBCharging, 0.5),
+        extras: Some(BuffExtras {
+            stacks: 0,
+            words: [0; 4],
+        }),
+        suffix: &[0; 4],
+    }
+    .to_message()
+    .ok()
 }
 
 impl AttackReveal {
@@ -402,21 +427,20 @@ impl AttackReveal {
         else {
             return;
         };
-        let Some(global) = &self.global else {
+        let Some(effects) = &self.release else {
             batch.push(revealed);
             return;
         };
-        let Some(visible) = attack_reveal_buff_message(
-            self.actor,
-            global.instance,
-            BuffDefinition::GloballyVisible,
-        ) else {
-            return;
-        };
-        let mut after = batch
+        let visible = effects.global.and_then(|instance| {
+            attack_reveal_buff_message(self.actor, instance, BuffDefinition::GloballyVisible)
+        });
+        let release = batch
             .iter()
-            .position(|m| npc_attack::actors(m) == Some((self.actor, global.target)))
-            .map_or(batch.len(), |i| i + 1);
+            .position(|m| npc_attack::actors(m) == Some((self.actor, effects.target)));
+        let charge = effects
+            .baron_charge
+            .and_then(|instance| baron_rocket_charge(&batch[release?], instance));
+        let mut after = release.map_or(batch.len(), |i| i + 1);
         if batch.get(after).is_some_and(|m| {
             m.is(crate::Opcode::MoveToCorrection)
                 && m.body
@@ -424,7 +448,10 @@ impl AttackReveal {
         }) {
             after += 1;
         }
-        batch.splice(after..after, [revealed, visible]);
+        batch.splice(
+            after..after,
+            std::iter::once(revealed).chain(visible).chain(charge),
+        );
     }
 }
 
@@ -565,28 +592,31 @@ impl Room {
                 && wire_id(e.id) != u16::MAX
             {
                 let actor = e.id;
-                let target =
-                    if self.is_standard_blitz() && e.kind == Kind::Hero {
-                        events.iter().find_map(|ev| match *ev {
-                            Event::Combat(CombatEvent::Attack { source, target, .. })
-                                if source == actor
-                                    && self.world.entities.gameplay_index(target).is_some_and(
-                                        |i| self.world.entities[i].kind == Kind::Hero,
-                                    ) =>
-                            {
-                                Some(target)
-                            }
-                            _ => None,
-                        })
-                    } else {
-                        None
-                    };
+                let baron = e.type_id == EntityTemplate::Baron.as_raw();
+                let attack = if e.kind == Kind::Hero && (self.is_standard_blitz() || baron) {
+                    events.iter().find_map(|ev| match *ev {
+                        Event::Combat(CombatEvent::Attack { source, target, .. })
+                            if source == actor =>
+                        {
+                            let hero = self
+                                .world
+                                .entities
+                                .gameplay_index(target)
+                                .is_some_and(|i| self.world.entities[i].kind == Kind::Hero);
+                            (baron || hero).then_some((target, hero))
+                        }
+                        _ => None,
+                    })
+                } else {
+                    None
+                };
                 reveals.push(AttackReveal {
                     actor,
                     instance: self.allocate_combat_buff_instance(),
-                    global: target.map(|target| GlobalReveal {
+                    release: attack.map(|(target, hero)| AttackReleaseEffects {
                         target,
-                        instance: self.allocate_combat_buff_instance(),
+                        global: hero.then(|| self.allocate_combat_buff_instance()),
+                        baron_charge: baron.then(|| self.allocate_combat_buff_instance()),
                     }),
                 });
             }
@@ -1962,7 +1992,13 @@ impl Room {
                 ev,
                 known,
             );
+            let mut lockout = |batch: &mut Batch, start| {
+                self.ability_wire
+                    .append_idris_lockout(&self.world, ev, ev_idx, batch, start);
+            };
+            let start = phase4_shared.len();
             messages::append_combat(&mut phase4_shared, &self.world, ev, known);
+            lockout(&mut phase4_shared, start);
             if let Event::Combat(CombatEvent::Damage {
                 source,
                 target,
@@ -1995,12 +2031,12 @@ impl Room {
                                 && self.scene_views[seat]
                                     .saw_projectile(projectile, peer.generation)
                             {
-                                messages::append_combat(
-                                    &mut seat_frames[seat].phase4_impacts_health,
-                                    &self.world,
-                                    ev,
-                                    |id| id == source || id == target,
-                                );
+                                let batch = &mut seat_frames[seat].phase4_impacts_health;
+                                let start = batch.len();
+                                messages::append_combat(batch, &self.world, ev, |id| {
+                                    id == source || id == target
+                                });
+                                lockout(batch, start);
                             }
                         }
                     } else if usize::from(self.world.entities[source_idx].team) == team
@@ -2009,12 +2045,12 @@ impl Room {
                         && view.knows(target)
                         && view.saw_own_basic_release(projectile, peer.generation)
                     {
-                        messages::append_combat(
-                            &mut seat_frames[source_idx].phase4_impacts_health,
-                            &self.world,
-                            ev,
-                            |id| id == source || id == target,
-                        );
+                        let batch = &mut seat_frames[source_idx].phase4_impacts_health;
+                        let start = batch.len();
+                        messages::append_combat(batch, &self.world, ev, |id| {
+                            id == source || id == target
+                        });
+                        lockout(batch, start);
                     }
                 } else {
                     // Visible victim taking damage from a dead or fog/brush-hidden source
@@ -2025,13 +2061,16 @@ impl Room {
                             || self.seats[seat].peers[1].is_some()
                         {
                             let knows_source = self.scene_views[seat].knows(source);
+                            let batch = &mut seat_frames[seat].phase4_impacts_health;
+                            let start = batch.len();
                             messages::append_combat_damage_for_visible_target(
-                                &mut seat_frames[seat].phase4_impacts_health,
+                                batch,
                                 &self.world,
                                 ev,
                                 |id| id == target,
                                 |id| id == source && knows_source,
                             );
+                            lockout(batch, start);
                         }
                     }
                 }
@@ -2152,6 +2191,57 @@ mod tests {
     use uuid::Uuid;
 
     #[test]
+    fn baron_normal_rockets_charge_after_visibility_buffs_only_on_release() {
+        for (selector, target, global) in [(8, 1518, true), (9, 11584, false)] {
+            let reveal = AttackReveal {
+                actor: 24,
+                instance: 9024,
+                release: Some(AttackReleaseEffects {
+                    target: target - 1499,
+                    global: global.then_some(9025),
+                    baron_charge: Some(9026),
+                }),
+            };
+            let mut batch = vec![
+                Message::ability_target_used(1523, target, selector),
+                Message::ability_target_used(1500, 1501, 8),
+            ];
+            reveal.append(&mut batch);
+            let effects = batch
+                .iter()
+                .filter_map(|m| match m.fields().ok()? {
+                    halcyon_protocol::Fields::BuffApplication(b) => Some(b.prefix.definition),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                effects,
+                if global {
+                    vec![61, 66, 590]
+                } else {
+                    vec![61, 590]
+                }
+            );
+            let charge = &batch[effects.len()];
+            assert!(charge.is(crate::Opcode::ApplyBuffExtended));
+            // c65272bb at 41.088s, instance 9026. All 22 trailing bytes are zero.
+            assert_eq!(
+                &charge.body[..16],
+                &[0, 0, 5, 243, 0, 0, 5, 243, 56, 0, 0, 0, 35, 66, 2, 78]
+            );
+            assert_eq!(&charge.body[16..], &[0; 22]);
+            for mut absent in [vec![], vec![Message::ability_target_used(1523, target, 0)]] {
+                reveal.append(&mut absent);
+                assert!(
+                    !absent
+                        .iter()
+                        .any(|m| m.is(crate::Opcode::ApplyBuffExtended))
+                );
+            }
+        }
+    }
+
+    #[test]
     fn hero_attack_visibility_effects_follow_the_release_position() {
         let mut batch = vec![
             Message::ability_target_used(1500, 1501, 8),
@@ -2161,9 +2251,10 @@ mod tests {
         AttackReveal {
             actor: 1,
             instance: 100_000,
-            global: Some(GlobalReveal {
+            release: Some(AttackReleaseEffects {
                 target: 2,
-                instance: 100_001,
+                global: Some(100_001),
+                baron_charge: None,
             }),
         }
         .append(&mut batch);

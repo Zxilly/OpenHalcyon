@@ -1092,6 +1092,13 @@ impl Room<'_> {
                 }
                 .into(),
             );
+            if slot == AbilitySlot::B && self.entities[i].type_id == EntityTemplate::Alpha.as_raw()
+            {
+                let mut ev = Vec::new();
+                let mut ctx = crate::heroes::engine::HeroKitContext::new(self, &mut ev, i);
+                crate::heroes::kits::alpha_start_core_charge(&mut ctx, rank);
+                self.state.pending_item_events.extend(ev);
+            }
             if windup > 0
                 && self.entities[i].type_id == EntityTemplate::Grace.as_raw()
                 && slot == AbilitySlot::C

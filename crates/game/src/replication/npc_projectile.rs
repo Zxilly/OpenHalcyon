@@ -312,6 +312,7 @@ impl Shot {
         let fired = shot.is_some();
         out.extend(shot);
         if let Some(prefix) = self.perk_timer
+            && (fired || prefix.definition != BuffDefinition::SkyeJumpJetsPending.as_raw())
             && visible(self.source)
             && view.slot(self.source).is_some()
         {
@@ -367,6 +368,11 @@ pub(crate) fn collect_into_frames(
                     BuffDefinition::GwenPerkTimer,
                     *seconds,
                 ));
+            } else if entity_by_id(&room.world, shot.source)
+                .is_some_and(|(_, actor)| actor.type_id == EntityTemplate::Skye.as_raw())
+            {
+                // All 92 Skye projectiles in c65272bb immediately precede 605.
+                shot.perk_timer = Some(room.ability_wire.skye_launch(shot.source, room.world.tick));
             }
             shots.push(shot);
         }

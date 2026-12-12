@@ -626,6 +626,26 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         let tick = self.tick;
         let status = self.room.entities.status_mut(target_idx);
         status.push_slow(speed_factor, tick + dur, tick);
+        // Porcupine Mortar is Baron's only kit slow. Preserve the accepted
+        // amount before combining it with other movement effects.
+        if self.caster_type() == halcyon_data::EntityTemplate::Baron.as_raw()
+            && self.room.entities.hp(target_idx) > 0.
+        {
+            let target = self.room.entities[target_idx].id;
+            self.events.push(
+                crate::HeroAbilityEvent::BaronMortarSlow {
+                    source: self.caster_id(),
+                    target,
+                    instance: crate::ecs::world::sim_buff_instance(
+                        target,
+                        crate::SimBuffKind::Slow,
+                    ),
+                    seconds: dur as f32 / TICK_HZ as f32,
+                    amount: eff_slow,
+                }
+                .into(),
+            );
+        }
     }
 
     pub(crate) fn apply_root(&mut self, target_idx: usize, sec: f32) {
@@ -3071,6 +3091,9 @@ impl Room<'_> {
             let mut active_buff_max = [0.0_f32; 16];
             let mut active_buff_set = [false; 16];
             for buff in &k.buffs {
+                if buff.owner_mark == Some(marks::VARYA_DECAYING_SPEED) {
+                    continue; // accounted for by active_action_speed
+                }
                 if self.tick < buff.until {
                     let eff = buff.effective_amount(self.tick);
                     if buff.stat == BuffStatKind::MoveSpeedFlat {
@@ -3712,6 +3735,12 @@ impl Room<'_> {
         }
 
         // Record combat timestamp & trigger on_take_damage perk.
+        // A first hit can arrive before Idris has cast and allocated kit state.
+        if self.entities[target_idx].type_id == halcyon_data::EntityTemplate::Idris.as_raw()
+            && self.entities.ability_ranks(target_idx)[0] > 0
+        {
+            self.entities.hero_kit_or_insert(target_idx);
+        }
         if let Some(k) = self.entities.hero_kit_mut(target_idx) {
             k.last_damaged_tick = tick;
             if tick < k.sleep_until && !k.sleep_unwaking {

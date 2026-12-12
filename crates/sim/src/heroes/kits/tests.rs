@@ -120,6 +120,40 @@ fn joule_heavy_plating_follows_walk_and_basic_attack_facing() {
 }
 
 #[test]
+fn baron_mortar_carries_only_bonus_weapon_scaling_into_the_applied_slow() {
+    for (bonus, expected) in [(0., 0.1), (120., 0.22)] {
+        let (mut world, source, _, target) =
+            prepare_hero_matchup(kit_spec_by_hero_id("Baron").unwrap(), 77);
+        let victim = world.index(target).unwrap();
+        world.entities[victim].type_id = halcyon_data::EntityTemplate::Ringo.as_raw();
+        world.entities[0].item_stats.bonus_weapon = bonus;
+        world.entities[0].stats.weapon = 80. + bonus;
+        let aim = CastTarget::Point(world.entities.position(victim));
+        world
+            .kit_execute_release(0, AbilitySlot::A, 1, aim, &mut Vec::new())
+            .unwrap();
+        let events = step_ticks(&mut world, 28);
+        let slow = events
+            .iter()
+            .find_map(|event| match *event {
+                Event::HeroAbility(crate::HeroAbilityEvent::BaronMortarSlow {
+                    source: owner,
+                    target: hit,
+                    amount,
+                    seconds,
+                    ..
+                }) if (owner, hit) == (source, target) => Some((amount, seconds)),
+                _ => None,
+            })
+            .unwrap();
+        assert!((slow.0 - expected).abs() < 1e-6);
+        assert_eq!(slow.1, 2.2);
+        let factor = world.entities.status(victim).active_slow_factor(world.tick);
+        assert!((factor - (1. - expected)).abs() < 1e-6);
+    }
+}
+
+#[test]
 fn baron_rocket_launcher_uses_distinct_primary_and_splash_weapon_ratios() {
     let data = GameData::builtin();
     let mut world = World::from_data(77, 6, data).unwrap();
@@ -3535,6 +3569,60 @@ fn karas_mistral_layers_expire_independently_and_allow_a_later_cast() {
     bonus(&mut world, 0.4);
 }
 #[test]
+fn tony_perk_barrier_and_lockout_use_separate_deadlines_and_taunt_resets_only_lockout() {
+    use crate::SimBuffKind::{TonyPerkBarrier, TonyPerkBarrierControl};
+    let spec = kit_spec_by_hero_id("Tony").unwrap();
+    for (level, bonus, amount, cooldown_ticks) in [
+        (1, 0., 60., 200),
+        (1, 150., 90., 200),
+        (2, 0., 82., 193),
+        (2, 150., 112., 193),
+        (12, 0., 302., 120),
+    ] {
+        let (mut world, actor, _, _) = prepare_hero_matchup(spec, 397);
+        world.entities.set_level(0, level);
+        *world.entities.bonus_hp_mut(0) = bonus;
+        let mut events = vec![];
+        let mut ctx = HeroKitContext::new(&mut world, &mut events, 0);
+        let hit = spec.perk.on_take_damage.unwrap();
+        hit(&mut ctx, None, 10., crate::DamageSchool::Weapon);
+        hit(&mut ctx, None, 10., crate::DamageSchool::Weapon);
+        let status = world.entities.status(0);
+        assert_eq!(status.barrier, amount);
+        assert_eq!(status.barrier_until, world.tick + 2 * crate::TICK_HZ);
+        let applied = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Combat(CombatEvent::BuffApplied { buff }) => {
+                    Some((buff.kind, buff.remaining_seconds))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            applied,
+            [
+                (TonyPerkBarrier, 2.),
+                (
+                    TonyPerkBarrierControl,
+                    cooldown_ticks as f32 / crate::TICK_HZ as f32
+                )
+            ]
+        );
+        world
+            .kit_execute_release(0, AbilitySlot::B, 1, CastTarget::SelfCast, &mut events)
+            .unwrap();
+        let active = world.active_actor_buffs(actor);
+        assert!(active.iter().any(|buff| buff.kind == TonyPerkBarrier));
+        assert!(
+            !active
+                .iter()
+                .any(|buff| buff.kind == TonyPerkBarrierControl)
+        );
+    }
+}
+
+#[test]
 fn tony_mighty_brawler_grants_attack_speed_without_arming_jawbreaker() {
     let data = GameData::builtin();
     for (talent, attack_speed) in [("Talent_Tony_TalentA", 0.1), ("Talent_Tony_TalentC", 0.)] {
@@ -4509,6 +4597,32 @@ mod directed_b_slots {
     }
 
     #[test]
+    fn alpha_prime_directive_preserves_positive_overload_and_clears_health_penalty() {
+        let (mut world, alpha, target_idx, target) = setup("Alpha");
+        let hit = CastTarget::Entity(target);
+        let first = cast_b(&mut world, alpha, hit);
+        assert!(!first.iter().any(|e| matches!(
+            e,
+            Event::HeroAbility(crate::HeroAbilityEvent::AlphaCoreChargeReduction { .. })
+        )));
+        assert_eq!(world.kit_mark_stacks(alpha, marks::CORE_OVERLOAD), 1);
+        assert_eq!(world.kit_mark_stacks(alpha, marks::CORE_OVERLOAD_COST), 1);
+        let aim = CastTarget::Point(world.entities.position(target_idx));
+        world
+            .kit_execute_release(0, AbilitySlot::A, 1, aim, &mut Vec::new())
+            .unwrap();
+        assert_eq!(world.kit_mark_stacks(alpha, marks::CORE_OVERLOAD), 1);
+        assert_eq!(world.kit_mark_stacks(alpha, marks::CORE_OVERLOAD_COST), 0);
+        world.entities.cooldown_mut(0)[1] = 0;
+        let hp = world.entities.hp(0);
+        world.command(alpha, b(hit)).unwrap();
+        assert!((world.entities.hp(0) - hp * 0.98).abs() < 0.001);
+        step_ticks(&mut world, 16);
+        assert_eq!(world.kit_mark_stacks(alpha, marks::CORE_OVERLOAD), 2);
+        assert_eq!(world.kit_mark_stacks(alpha, marks::CORE_OVERLOAD_COST), 1);
+    }
+
+    #[test]
     fn alpha_basic_refreshes_core_overload_and_only_lane_minions_reduce_healing() {
         use crate::heroes::engine::marks;
 
@@ -4549,6 +4663,14 @@ mod directed_b_slots {
             let refreshed = world.entities.hero_kit(source).unwrap().marks[&marks::CORE_OVERLOAD];
             assert_eq!(refreshed.stacks, initial.stacks);
             assert!(refreshed.until > initial.until);
+            let cost = world.entities.hero_kit(source).unwrap().marks[&marks::CORE_OVERLOAD_COST];
+            assert_eq!((cost.stacks, cost.until), (1, refreshed.until));
+            assert!(events.iter().any(|e| matches!(
+                e,
+                Event::HeroAbility(crate::HeroAbilityEvent::AlphaCoreChargeReduction {
+                    source, seconds: 1.,
+                }) if *source == alpha
+            )));
         }
         assert!((healing[0] - healing[1]).abs() < 0.001);
         assert!((healing[0] * 0.25 - healing[2]).abs() < 0.001);
@@ -4590,6 +4712,40 @@ mod directed_b_slots {
         let events = cast_b(&mut world, actor, CastTarget::Point(aim));
         assert!(hit(&events, actor, enemy));
         assert!(!hit(&events, actor, ally));
+    }
+
+    #[test]
+    fn skye_target_lock_uses_the_native_b_rank_and_owns_its_strafe_speed() {
+        for (rank, duration) in [(1, 4.0), (2, 4.5)] {
+            let (mut world, source, index, target) = setup("Skye");
+            world.entities.set_ability_ranks(0, [0, rank, 0]);
+            let mut events = Vec::new();
+            world.kit_on_basic_attack(0, index, 60.0, false, &mut events);
+            assert!(events.iter().any(|event| matches!(event,
+                Event::Combat(CombatEvent::BuffApplied { buff })
+                    if buff.kind == crate::SimBuffKind::SkyeTargetLock
+                        && buff.source == source && buff.target == target
+                        && buff.remaining_seconds == duration
+            )));
+            let kit = world.entities.hero_kit(0).unwrap();
+            assert_eq!(
+                kit.lock_target_until,
+                world.tick + (duration * crate::TICK_HZ as f32) as u64
+            );
+            assert!(
+                kit.buffs
+                    .iter()
+                    .any(|b| b.stat == BuffStatKind::MoveSpeedFlat
+                        && b.until == world.tick + 36
+                        && b.owner_mark.is_some())
+            );
+            assert!(
+                !world
+                    .active_actor_buffs(source)
+                    .iter()
+                    .any(|b| b.kind == crate::SimBuffKind::MoveSpeedBoost)
+            );
+        }
     }
 
     #[test]
@@ -5271,6 +5427,73 @@ mod mage_mechanics {
             &mut Vec::new(),
         );
         assert!(!has_buff(&world, secondary, SimBuffKind::MagnusArcaneMark));
+    }
+
+    #[test]
+    fn varya_charged_speed_decays_once_and_a_killing_basic_hit_does_not_charge() {
+        for killed in [false, true] {
+            let (mut world, source, enemy) = matchup("Varya");
+            let target = world.entities[enemy].id;
+            let mut events = Vec::new();
+            world.kit_on_basic_attack(0, enemy, 80., false, &mut events);
+            assert!(events.iter().any(|event| matches!(event,
+                Event::HeroAbility(crate::HeroAbilityEvent::VaryaBasicHit { source:s, target:t })
+                if (*s,*t)==(source,target)
+            )));
+            if killed {
+                world.hurt(
+                    source,
+                    world.entities[0].team,
+                    enemy,
+                    10_000.,
+                    crate::DamageSchool::True,
+                    &mut events,
+                );
+                assert!(world.entities.respawn_tick(enemy) > world.tick + 6);
+            }
+            let charged = step_ticks(&mut world, 6);
+            assert_eq!(charged.iter().any(|event| matches!(event,
+                Event::HeroAbility(crate::HeroAbilityEvent::VaryaSpeed {chain_target: Some(t),..}) if *t==target
+            )),!killed);
+            assert_eq!(
+                has_buff(&world, enemy, SimBuffKind::VaryaChainBeamPrimary),
+                !killed
+            );
+            assert!(!has_buff(&world, 0, SimBuffKind::MoveSpeedBoost));
+            let kit = world.entities.hero_kit(0).unwrap();
+            assert_eq!(
+                kit.active_action_speed(world.tick),
+                if killed { 0. } else { 1.1 }
+            );
+            assert_eq!(
+                kit.active_action_speed(world.tick + 22),
+                if killed { 0. } else { 0.55 }
+            );
+            assert_eq!(kit.active_action_speed(world.tick + 44), 0.);
+            assert_eq!(world.kit_bonus_stats(0).move_speed_flat, 0.);
+        }
+    }
+
+    #[test]
+    fn varya_chain_cooldown_keeps_native_precision_across_level_up() {
+        // c65272bb, 0428 for 0xd60c580b at 86.124s and 87.587s.
+        for (level, expected) in [(1, 0x3f8c_cccd), (2, 0x3f8a_e7e5)] {
+            let (mut world, _, enemy) = matchup("Varya");
+            world.select_hero(0, "Varya", GameData::builtin()).unwrap();
+            world.entities.set_level(0, level);
+            world.entities.set_energy(0, 950.);
+            world.kit_on_basic_attack(0, enemy, 80., false, &mut Vec::new());
+            let events = step_ticks(&mut world, 6);
+            let cooldown = events.iter().find_map(|event| match event {
+                Event::HeroAbility(crate::HeroAbilityEvent::VaryaSpeed {
+                    cooldown_seconds,
+                    chain_target: Some(_),
+                    ..
+                }) => Some(cooldown_seconds.to_bits()),
+                _ => None,
+            });
+            assert_eq!(cooldown, Some(expected));
+        }
     }
 
     #[test]

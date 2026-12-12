@@ -1990,9 +1990,18 @@ fn skye_perk_attack(
     let tick = ctx.tick;
     let k = ctx.kit_or_insert();
     k.lock_target_id = tid;
-    k.lock_target_until = tick + seconds_to_ticks(3.5 + bonus_dur);
-    ctx.add_mark(target_idx, marks::SKYE_LOCK, 1, 1, 3.5 + bonus_dur);
-    ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, 1.4, 2.0);
+    // c65272bb: B (operand 2) at 15.028 / 87.499, then 602 lasts
+    // 4.0 / 4.5 seconds. B adds 1.0 / 1.5 to the same base window.
+    let lock_ticks = seconds_to_ticks(3.0 + bonus_dur);
+    k.lock_target_until = tick + lock_ticks;
+    ctx.add_mark_ticks(target_idx, marks::SKYE_LOCK, 1, 1, lock_ticks);
+    // The caster's on-hit speed belongs to Circle Strafing (604). Keep it
+    // separate from other speed sources so it does not also grant generic 21.
+    ctx.add_mark(ctx.caster, marks::SKYE_CIRCLE_STRAFING, 1, 1, 1.8);
+    ctx.bind_mark_stats(
+        marks::SKYE_CIRCLE_STRAFING,
+        &[(BuffStatKind::MoveSpeedFlat, 1.4)],
+    );
     (0.0, DamageSchool::Weapon)
 }
 
@@ -2111,6 +2120,7 @@ fn skye_barrage_tick(ctx: &mut HeroKitContext<'_, '_>) {
             if let Some(j) = locked {
                 ctx.consume_mark(j, marks::SKYE_LOCK);
             }
+            ctx.consume_mark(ctx.caster, marks::SKYE_CIRCLE_STRAFING);
             let k = ctx.kit_or_insert();
             k.lock_target_id = 0;
             k.lock_target_until = 0;
@@ -2327,9 +2337,23 @@ pub(super) static SKYE: HeroKitSpec = HeroKitSpec::new(
 // 51. Varya (tid=413)
 // ============================================================================
 
-const VARYA_BEAM_PULSE: f32 = 0.25;
+const VARYA_BEAM_PULSE: f32 = 0.4;
 const VARYA_CHAIN_ENERGY: f32 = 170.0;
 const VARYA_CHAIN_COOLDOWN: f32 = 1.1;
+
+fn varya_speed(ctx: &mut HeroKitContext<'_, '_>, chain: Option<(u32, f32)>) {
+    // A refresh restarts one decay curve. The live effect carries its
+    // own instance and magnitude rather than a generic flat-speed buff.
+    ctx.add_decaying_speed_mark(ctx.caster, marks::VARYA_DECAYING_SPEED, 1.1, 2.2);
+    ctx.events.push(
+        crate::HeroAbilityEvent::VaryaSpeed {
+            source: ctx.caster_id(),
+            chain_target: chain.map(|(target, _)| target),
+            cooldown_seconds: chain.map_or(0.0, |(_, cooldown)| cooldown),
+        }
+        .into(),
+    );
+}
 
 fn varya_perk_attack(
     ctx: &mut HeroKitContext<'_, '_>,
@@ -2338,7 +2362,13 @@ fn varya_perk_attack(
     _crit: bool,
 ) -> (f32, DamageSchool) {
     let origin = ctx.caster_pos();
-    ctx.add_decaying_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, 1.1, 2.2);
+    ctx.events.push(
+        crate::HeroAbilityEvent::VaryaBasicHit {
+            source: ctx.caster_id(),
+            target: ctx.room.entities[target_idx].id,
+        }
+        .into(),
+    );
     if ctx.room.entities.energy(ctx.caster) >= VARYA_CHAIN_ENERGY
         && ctx.kit().is_none_or(|k| ctx.tick >= k.timers[2])
     {
@@ -2372,13 +2402,26 @@ pub(crate) fn varya_chain_charge(ctx: &mut HeroKitContext<'_, '_>, origin: Posit
     ctx.room
         .entities
         .set_energy(ctx.caster, energy - VARYA_CHAIN_ENERGY);
-    ctx.kit_or_insert().timers[2] = ctx.tick + seconds_to_ticks(VARYA_CHAIN_COOLDOWN);
+    // The level-up at 86.860s in c65272bb changes the shared cooldown
+    // from 0x3f8ccccd to 0x3f8ae7e5. Only the simulation rounds to ticks.
+    let speed = ctx.room.entities[ctx.caster]
+        .base_attack_speed(ctx.room.entities.level(ctx.caster))
+        .unwrap_or(1.0);
+    let cooldown = VARYA_CHAIN_COOLDOWN / speed;
+    ctx.kit_or_insert().timers[2] = ctx.tick + seconds_to_ticks(cooldown);
+    let chain_target = ctx.room.entities[target].id;
+    varya_speed(ctx, Some((chain_target, cooldown)));
     let cp = ctx.eval_inputs().cp;
-    varya_chain(ctx, target, 20.0 + cp * 0.25);
+    varya_chain(ctx, target, 20.0 + cp * 0.25, true);
     ctx.deal_damage(target, 20.0 + cp * 0.35, DamageSchool::Crystal, 0.0, false);
 }
 
-pub(crate) fn varya_chain(ctx: &mut HeroKitContext<'_, '_>, primary: usize, damage: f32) {
+pub(crate) fn varya_chain(
+    ctx: &mut HeroKitContext<'_, '_>,
+    primary: usize,
+    damage: f32,
+    basic_attack: bool,
+) {
     let rank = ctx.room.entities.ability_ranks(ctx.caster)[2];
     let bonus = if rank == 0 {
         0
@@ -2399,11 +2442,13 @@ pub(crate) fn varya_chain(ctx: &mut HeroKitContext<'_, '_>, primary: usize, dama
             .total_cmp(&ctx.room.entities.position(b).dist(pos))
             .then_with(|| ctx.room.entities[a].id.cmp(&ctx.room.entities[b].id))
     });
-    if !targets.is_empty() && ctx.room.entities[primary].kind != Kind::Hero {
+    // The primary beam also plays on an isolated hero. Stormforged Spear
+    // shares the bounce damage calculation but has its own impact effect.
+    if basic_attack {
         ctx.add_mark(primary, marks::VARYA_CHAIN_PRIMARY, 1, 1, VARYA_BEAM_PULSE);
     }
     for target in targets.into_iter().take(3 + bonus) {
-        if ctx.room.entities[target].kind != Kind::Hero {
+        if basic_attack {
             ctx.add_mark(target, marks::VARYA_CHAIN_SECONDARY, 1, 1, VARYA_BEAM_PULSE);
         }
         ctx.deal_damage(target, damage, DamageSchool::Crystal, 0.0, false);
@@ -2442,6 +2487,7 @@ fn varya_a_cast(
     } else {
         0.0
     };
+    varya_speed(ctx, None);
     ctx.spawn_effect(
         KitEffectKind::projectile(
             slot.idx() as u8,

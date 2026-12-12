@@ -22,6 +22,7 @@ mod event_inventory;
 #[cfg(test)]
 mod tests;
 mod warriors_brawlers;
+pub(crate) use warriors_brawlers::alpha_start_core_charge;
 
 pub(super) use halcyon_data::{AbilitySlot as S, EntityTemplate as T};
 

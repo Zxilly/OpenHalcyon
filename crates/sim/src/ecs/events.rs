@@ -187,6 +187,8 @@ pub enum SimBuffKind {
     JourneyBootsSprint,
     HalcyonChargersSprint,
     WarTreadsSpeed,
+    AlphaCoreOverloadCost,
+    TonyPerkBarrierControl,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -723,6 +725,14 @@ pub enum ArcRecursionPhase {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum HeroAbilityEvent {
+    AlphaCoreChargeStarted {
+        source: u32,
+        health_cost: f32,
+    },
+    AlphaCoreChargeReduction {
+        source: u32,
+        seconds: f32,
+    },
     AlphaDash {
         source: u32,
         target: u32,
@@ -761,6 +771,13 @@ pub enum HeroAbilityEvent {
         target: u32,
         instance: u32,
         kind: KickKind,
+    },
+    BaronMortarSlow {
+        source: u32,
+        target: u32,
+        instance: u32,
+        seconds: f32,
+        amount: f32,
     },
     ChillWindsRoot {
         source: u32,
@@ -829,6 +846,19 @@ pub enum HeroAbilityEvent {
         source: u32,
         point: Position,
         has_target: bool,
+    },
+    VaryaBasicHit {
+        source: u32,
+        target: u32,
+    },
+    VaryaSpeed {
+        source: u32,
+        chain_target: Option<u32>,
+        cooldown_seconds: f32,
+    },
+    VaryaSpearHit {
+        source: u32,
+        target: u32,
     },
     VaryaDash {
         source: u32,

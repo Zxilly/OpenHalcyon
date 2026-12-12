@@ -195,6 +195,16 @@ pub(crate) fn encode_active_sim_buff(buff: &ActiveSimBuff, out: &mut Batch) {
         }
     };
     let target = u32::from(target_wire);
+    if crate::abilities::hero_wire::alpha::is_overload(definition) {
+        out.push(crate::abilities::hero_wire::alpha::overload_snapshot(
+            target,
+            buff.instance,
+            definition,
+            buff.remaining_seconds,
+            buff.stacks,
+        ));
+        return;
+    }
     let prefix = if buff.remaining_seconds < 0.0 || !buff.remaining_seconds.is_finite() {
         BuffPrefix {
             target,

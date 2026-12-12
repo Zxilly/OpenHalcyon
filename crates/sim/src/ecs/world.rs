@@ -770,6 +770,13 @@ impl Room<'_> {
         crate::heroes::kits::idris_unlocked_paths_for_room(self, index)
     }
 
+    /// Shroudstep's Delay From Damage and LOCKOUT_WEAPON_RATIO. The
+    /// replicated 826 and the barrier eligibility check share one interval.
+    pub fn idris_barrier_lockout_ticks(&self, index: usize) -> u64 {
+        let bonus = self.entities[index].item_stats.bonus_weapon;
+        crate::heroes::engine::seconds_to_ticks((7.0 - bonus * 0.03).max(1.5))
+    }
+
     /// Drain and return the reactive actor deltas collected during the most recent `FixedTick`.
     pub fn take_actor_deltas(&mut self) -> ActorDeltaBatch {
         std::mem::take(&mut self.state.actor_deltas)
