@@ -115,6 +115,35 @@ To inspect one complete server archive independently, pass its UUID directory to
 cargo +1.100.0 run --quiet --locked -p halcyon-protocol --example campaign_replay_check -- D:/Temp/gameplay-campaign-20261124/MATCH_UUID
 ```
 
+## Compare a Solo Rise match with the reference lineup
+
+Use the original ordered VGR chunks for `c65272bb` and a fresh output directory.
+The regression runs the ten-seat draft with medium bots and seed 20261124. It
+stops on victory or at one simulated hour. The player's seat becomes a bot
+after scene confirmation. The reference player's decisions and input timing
+are not reproduced.
+
+```powershell
+$env:HALCYON_QA_AI_REPLAY_DIR = 'D:/Temp/solo-rise-reference'
+cargo +1.100.0 test --locked -p halcyon-game --lib offline_ai_5v5_reference_roster -- --ignored --nocapture
+$match = (Get-ChildItem -LiteralPath $env:HALCYON_QA_AI_REPLAY_DIR -Directory).FullName
+python -B scripts/compare_solo_replay.py D:/Temp/c65272bb $match --output D:/Temp/solo-rise-events.md
+python -B scripts/verify_wire_contract.py --strict --include-partial $match
+```
+
+Run both readers after the recorder closes. A short last chunk retains its
+`.vgr.partial` extension even when it contains the statistics and end messages.
+The comparison checks each chunk's compact roster and scene boundary, then
+checks transport alignment on live messages. It separates casts, projectile
+types, cooldown keys and source effects by team and scene slot. The two Tony
+players occupy slots 17 and 21. Checkpoint effects count only towards
+checkpoint coverage. They cannot supply evidence for a live ability.
+
+A missing event can reflect a different fight, inventory, visibility or match
+length. An observed opcode and size do not establish the field values,
+ordering or visual outcome. Inspect the underlying events before interpreting
+coverage. The separate strict checks cover timing and cross-message invariants.
+
 ## Export a completed host match for the replay QA mod
 
 Use a trusted OpenHalcyon room archive from this test or a supervised local match. The exporter

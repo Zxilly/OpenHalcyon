@@ -1,0 +1,197 @@
+"""Compare two complete Solo Rise VGR streams by scene slot and recording phase."""
+
+import argparse
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+import math
+from pathlib import Path
+import struct
+
+from verify_wire_contract import (
+    HERO_TEMPLATE_NAMES,
+    OP_APPLY_BUFF_COMPACT,
+    OP_APPLY_BUFF_EXTENDED,
+    OP_FIRE_PROJ,
+    OP_HERO_SPAWN,
+    OP_INIT_COOLDOWN,
+    OP_PLAY_PT_ABILITY,
+    OP_PLAY_TGT_ABILITY,
+    read_all_records,
+    resolve_vgr_files,
+)
+
+PLAYER_INFO = 0x03EE
+MATCH_SETTINGS = 0x03E9
+SCENE_SETTINGS = 0x046F
+DISMISS = 0x0470
+SCENE_SLOT_OFFSET = 745
+SHOOTER_OFFSET = 14
+SLOTS = range(14, 24)
+PREAMBLE = [(PLAYER_INFO, 216)] * len(SLOTS) + [
+    (MATCH_SETTINGS, 101),
+    (SCENE_SETTINGS, 69),
+]
+READY = (0x046E, 0x0471, DISMISS, 0x046D, DISMISS, 0x03EF)
+
+
+@dataclass
+class Stream:
+    roster: dict = field(default_factory=dict)
+    actors: dict = field(default_factory=dict)
+    checkpoint: Counter = field(default_factory=Counter)
+    live: Counter = field(default_factory=Counter)
+    events: dict = field(default_factory=lambda: defaultdict(Counter))
+    last_time: float = 0.0
+
+    def declare(self, body):
+        template, _, actor, team = struct.unpack_from(">IIII", body)
+        template &= 0xFFFF
+        slot = body[SCENE_SLOT_OFFSET]
+        if slot not in SLOTS or team != (1 if slot < 19 else 2):
+            raise ValueError(f"invalid Solo team {team} for slot {slot}")
+        if self.roster.setdefault(slot, (template, actor)) != (template, actor):
+            raise ValueError(f"hero identity changed at slot {slot}")
+        if self.actors.setdefault(actor, slot) != slot:
+            raise ValueError(f"actor {actor} changed slots")
+
+    def event(self, op, body):
+        if op in (OP_APPLY_BUFF_COMPACT, OP_APPLY_BUFF_EXTENDED):
+            target, source, _, _, definition = struct.unpack_from(">IIeIH", body)
+            slot = self.actors.get(source)
+            role = "self" if target == source else "other"
+            key = f"{op:04X}/{definition}/{role}"
+        elif op in (OP_PLAY_PT_ABILITY, OP_PLAY_TGT_ABILITY):
+            slot = self.actors.get(struct.unpack_from(">I", body)[0])
+            selector = body[16 if op == OP_PLAY_PT_ABILITY else 8]
+            key = f"{op:04X}/{selector}"
+        elif op == OP_FIRE_PROJ:
+            slot = body[SHOOTER_OFFSET]
+            key = f"{op:04X}/{struct.unpack_from('>H', body, 12)[0]}"
+        elif op == OP_INIT_COOLDOWN:
+            actor, preset = struct.unpack_from(">II", body)
+            slot = self.actors.get(actor)
+            key = f"{op:04X}/{preset:08X}"
+        else:
+            return
+        if slot in self.roster:
+            self.events[slot][key] += 1
+
+    def chunk(self, records, first):
+        if [(op, len(body)) for _, _, op, body in records[: len(PREAMBLE)]] != PREAMBLE:
+            raise ValueError(
+                "expected compact ten-player roster, match and scene settings"
+            )
+        header = True
+        ready = []
+        for i, (_, timestamp, op, body) in enumerate(records):
+            if not math.isfinite(timestamp) or timestamp < self.last_time:
+                raise ValueError("invalid recording time")
+            self.last_time = timestamp
+            if op == OP_HERO_SPAWN:
+                if len(body) != (746 if header else 750):
+                    raise ValueError("invalid hero declaration width")
+                self.declare(body)
+            if header:
+                self.checkpoint[op, len(body)] += 1
+                if op == DISMISS:
+                    if body != bytes(1) or (first and i != len(PREAMBLE)):
+                        raise ValueError("invalid compact scene boundary")
+                    header = False
+            else:
+                if len(body) % 8 != 6:
+                    raise ValueError(f"unaligned live opcode {op:04X}")
+                self.live[op, len(body)] += 1
+                if first and op in READY:
+                    ready.append(op)
+                self.event(op, body)
+        if header:
+            raise ValueError("missing compact scene boundary")
+        if first and (tuple(ready) != READY or self.roster.keys() != set(SLOTS)):
+            raise ValueError(
+                "incomplete Solo opening or out-of-order readiness messages"
+            )
+
+
+def read_stream(path):
+    # A stopped recorder keeps its short terminal chunk as .vgr.partial.
+    # Read it as well and check every record boundary before comparison.
+    _, chunks = resolve_vgr_files(path, include_partial=True)
+    stream = Stream()
+    for i, chunk in enumerate(chunks):
+        records = read_all_records([chunk])
+        if (
+            not records
+            or sum(10 + len(b) for _, _, _, b in records) != chunk.stat().st_size
+        ):
+            raise ValueError(f"incomplete VGR chunk {chunk.name}")
+        stream.chunk(records, i == 0)
+    return stream
+
+
+def describe(keys):
+    return ", ".join(sorted(keys)) or "none"
+
+
+def report(reference, candidate):
+    lines = [
+        "# Solo Rise recording comparison",
+        "",
+        f"Reference {reference.last_time:.2f}s. Candidate {candidate.last_time:.2f}s.",
+        "Counts describe distinct observations. Match length, visibility and decisions can change coverage.",
+    ]
+    for phase in ("checkpoint", "live"):
+        expected, actual = getattr(reference, phase), getattr(candidate, phase)
+
+        def shapes(delta):
+            return describe(f"{op:04X}/{width}" for op, width in delta)
+
+        common = expected.keys() & actual.keys()
+        lines.extend(
+            [
+                "",
+                f"## {phase.title()} opcode and body length",
+                "",
+                f"Shared {len(common)} of {len(expected)} reference shapes.",
+                f"- Reference only — {shapes(expected.keys() - actual.keys())}",
+                f"- Candidate only — {shapes(actual.keys() - expected.keys())}",
+            ]
+        )
+    lines.extend(
+        [
+            "",
+            "## Live hero events",
+            "",
+            "Keys use opcode plus cast selector, projectile type, cooldown key or buff definition and target role.",
+            "Actor IDs are local to a recording. The same hero on opposing teams has separate rows.",
+            "",
+            "| Slot | Hero | Shared / reference | Reference only | Candidate only |",
+            "|---|---|---|---|---|",
+        ]
+    )
+    for slot in SLOTS:
+        template = reference.roster[slot][0]
+        if candidate.roster[slot][0] != template:
+            raise ValueError(f"mismatched hero at slot {slot}")
+        name = HERO_TEMPLATE_NAMES.get(template, str(template))
+        left, right = reference.events[slot].keys(), candidate.events[slot].keys()
+        lines.append(
+            f"| {slot} | {name} | {len(left & right)} / {len(left)} | {describe(left - right)} | {describe(right - left)} |"
+        )
+    return "\n".join(lines) + "\n"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("reference", type=Path)
+    parser.add_argument("candidate", type=Path)
+    parser.add_argument("--output", type=Path)
+    args = parser.parse_args()
+    result = report(read_stream(args.reference), read_stream(args.candidate))
+    if args.output:
+        args.output.write_text(result, encoding="utf-8")
+    else:
+        print(result, end="")
+
+
+if __name__ == "__main__":
+    main()

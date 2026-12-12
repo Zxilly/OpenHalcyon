@@ -1,0 +1,67 @@
+from pathlib import Path
+import struct
+from tempfile import TemporaryDirectory
+import unittest
+
+from compare_solo_replay import Stream, read_stream, report
+
+
+def opening(base):
+    rows = [(0, 0, 0x3EE, bytes(216))] * 10
+    rows += [(0, 0, 0x3E9, bytes(101)), (0, 0, 0x46F, bytes(69)), (0, 0, 0x470, b"\0")]
+    rows += [(0, 0, 0x3EE, bytes(222))] * 10
+    for slot in range(14, 24):
+        template = 397 if slot in (17, 21) else slot
+        body = bytearray(750)
+        struct.pack_into(
+            ">IIII", body, 0, template, 0, base + slot, 1 if slot < 19 else 2
+        )
+        body[745] = slot
+        rows.append((0, 0, 0x3F3, bytes(body)))
+    rows += [(0, 0, op, bytes(6)) for op in [0x46E, 0x471, 0x470, 0x46D, 0x470, 0x3EF]]
+    return rows
+
+
+def barrier(actor):
+    return (0, 0, 0x43E, struct.pack(">IIeIH6x", actor, actor, 2.0, 9527, 858))
+
+
+class SoloComparison(unittest.TestCase):
+    def test_opposing_tonys_and_local_ids(self):
+        a, b = Stream(), Stream()
+        a.chunk(opening(1500) + [barrier(1517)], True)
+        b.chunk(opening(1300) + [barrier(1321)], True)
+        rows = report(a, b).splitlines()
+        self.assertIn("| 17 | Tony | 0 / 1 | 043E/858/self | none |", rows)
+        self.assertIn("| 21 | Tony | 0 / 0 | none | 043E/858/self |", rows)
+        b.roster[21] = (265, 1321)
+        with self.assertRaisesRegex(ValueError, "mismatched hero"):
+            report(a, b)
+
+    def test_checkpoint_never_supplies_live_evidence(self):
+        stream = Stream()
+        stream.chunk(opening(1500), True)
+        rows = opening(1500)[:13]
+        rows.insert(
+            -1, (1, 0, 0x43F, struct.pack(">IIeIHH16x", 1517, 1517, 1.0, 9527, 858, 1))
+        )
+        stream.chunk(rows, False)
+        self.assertEqual(stream.checkpoint[0x43F, 34], 1)
+        self.assertFalse(stream.events[17])
+
+    def test_bad_boundaries_and_truncated_records_fail(self):
+        rows = opening(1500)
+        for bad in (rows[:12], rows[:-1], rows + [(0, 0, 0x3F8, bytes(9))]):
+            with self.assertRaises(ValueError):
+                Stream().chunk(bad, True)
+        with TemporaryDirectory() as root:
+            path = Path(root) / "0.vgr"
+            path.write_bytes(
+                b"".join(
+                    struct.pack(">fIH", t, len(body) + 2, op) + body
+                    for _, t, op, body in rows
+                )
+                + b"\x00"
+            )
+            with self.assertRaisesRegex(ValueError, "incomplete VGR"):
+                read_stream(path)
