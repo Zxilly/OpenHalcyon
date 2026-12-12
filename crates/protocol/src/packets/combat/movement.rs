@@ -36,6 +36,15 @@ pub struct MoveToBody {
 }
 fixed_packet!(MoveToBody, Opcode::MoveTo, 9);
 
+/// A world direction uses three IEEE-754 components in X, Y, Z order.
+#[derive(Clone, Copy, Debug, PartialEq, BinRead, BinWrite)]
+#[brw(big)]
+pub struct FaceDirBody {
+    pub actor: u32,
+    pub direction: [f32; 3],
+}
+fixed_packet!(FaceDirBody, Opcode::FaceDir, 16);
+
 /// `0x03f5 RequestMovePoint`: 8-byte client ground movement request.
 #[derive(Clone, Copy, Debug, PartialEq, BinRead, BinWrite)]
 #[brw(big)]

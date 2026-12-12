@@ -39,7 +39,7 @@ pub use lifecycle::{
     VISIBILITY_BIT_NORMAL, VISIBILITY_BIT_STEALTH, VisibilityBody,
 };
 pub use movement::{
-    ActorBounceBody, ForcedMove, ForcedMoveMode, MoveAndFaceBody, MoveCmd, MovePointRequestBody,
-    MoveToBody, PositionBody, ServerMoveBody, StopActorBody, TeleportToBody,
+    ActorBounceBody, FaceDirBody, ForcedMove, ForcedMoveMode, MoveAndFaceBody, MoveCmd,
+    MovePointRequestBody, MoveToBody, PositionBody, ServerMoveBody, StopActorBody, TeleportToBody,
 };
 pub use zones_orbits::{OrbitAction, OrbitPosition, SendAggroStateBody, TowerAggro, ZoneAction};

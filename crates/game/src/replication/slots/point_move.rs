@@ -628,12 +628,13 @@ pub(crate) fn face_dir(actor: u32, dx: f32, dz: f32) -> Option<Message> {
     if wire == u16::MAX {
         return None;
     }
-    let mut body = [0u8; 16];
-    body[0..4].copy_from_slice(&u32::from(wire).to_be_bytes());
-    body[4..8].copy_from_slice(&(dx / len).to_be_bytes());
-    body[8..12].copy_from_slice(&0.0f32.to_be_bytes());
-    body[12..16].copy_from_slice(&(dz / len).to_be_bytes());
-    Some(Message::known(halcyon_protocol::Opcode::FaceDir, body))
+    Some(
+        halcyon_protocol::FaceDirBody {
+            actor: u32::from(wire),
+            direction: [dx / len, 0., dz / len],
+        }
+        .encode(),
+    )
 }
 
 /// The native path action addresses the actor by the recipient's scene slot.

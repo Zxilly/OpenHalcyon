@@ -67,6 +67,7 @@ pub(super) fn round_trip(message: &Message) -> io::Result<Option<usize>> {
         ServerMoveBody,
         MoveAndFaceBody,
         StopActorBody,
+        FaceDirBody,
         ActorBounceBody,
         ForcedMove,
         TeleportToBody,
@@ -373,6 +374,7 @@ mod tests {
             (MoveToServerAuthoritative, 14),
             (MoveAndFace, 20),
             (StopActor, 17),
+            (FaceDir, 16),
             (AutoActorBounce, 16),
             (AutoMoveTo, 21),
             (TeleportTo, 17),
@@ -486,26 +488,52 @@ mod tests {
 
     #[test]
     fn preserves_float_bits_actor_width_flags_and_nonzero_tails() {
+        // Pre-migration medium Solo archive. The four original games lack 0401.
+        let facing = [
+            0, 0, 0x14, 0x11, 0x3e, 0xc3, 8, 0x2d, 0, 0, 0, 0, 0x3f, 0x6c, 0xb3, 0x10, 0, 0, 0, 0,
+            0, 0,
+        ];
+        let (face, tail) = wire::FaceDirBody::read_with_padding(&facing).unwrap();
+        assert_eq!(face.actor, 0x1411);
+        assert_eq!(
+            face.direction.map(f32::to_bits),
+            [0x3ec3_082d, 0, 0x3f6c_b310]
+        );
+        assert_eq!(tail, &[0; 6]);
+        assert_eq!(face.encode().body, facing[..16]);
+        assert_eq!(
+            round_trip(&Message::known(Opcode::FaceDir, facing)).unwrap(),
+            Some(16)
+        );
         // 042E high actor word, signaling NaN, negative zero, alignment.
         let pos = [
             0x12, 0x34, 0x56, 0x78, 0x7f, 0x80, 0, 0x51, 0x80, 0, 0, 0, 0x45, 0xff,
         ];
-        assert_eq!(round_trip(&Message::new(0x042e, pos)).unwrap(), Some(12));
+        assert_eq!(
+            round_trip(&Message::known(Opcode::MoveToCorrection, pos)).unwrap(),
+            Some(12)
+        );
         // ARAL self application with permanent duration and definition 1062.
         let buff = [
             0, 0, 5, 0xe1, 0, 0, 5, 0xe1, 0xbc, 0, 0, 0, 0x27, 0x22, 4, 0x26, 1, 2, 3, 4, 5, 6,
         ];
-        assert_eq!(round_trip(&Message::new(0x043e, buff)).unwrap(), Some(16));
+        assert_eq!(
+            round_trip(&Message::known(Opcode::ApplyBuffCompact, buff)).unwrap(),
+            Some(16)
+        );
         let cancel = [0, 0, 5, 0xdc, 0, 0, 7, 0xd0, 0, 1, 0xde, 0xad, 0xbe, 0xef];
-        assert_eq!(round_trip(&Message::new(0x043c, cancel)).unwrap(), Some(10));
+        assert_eq!(
+            round_trip(&Message::known(Opcode::CancelAbility, cancel)).unwrap(),
+            Some(10)
+        );
     }
 
     #[test]
     fn rejects_short_reads_and_distinguishes_absent_codecs() {
-        assert!(round_trip(&Message::new(0x041d, [0; 8])).is_err());
-        assert!(round_trip(&Message::new(0x043e, [0; 15])).is_err());
-        assert!(round_trip(&Message::new(0x040d, [0; 16])).is_err());
-        assert!(round_trip(&Message::new(0x043c, [0; 11])).is_err());
+        assert!(round_trip(&Message::known(Opcode::ModifyActorResource, [0; 8])).is_err());
+        assert!(round_trip(&Message::known(Opcode::ApplyBuffCompact, [0; 15])).is_err());
+        assert!(round_trip(&Message::known(Opcode::FireProjectile, [0; 16])).is_err());
+        assert!(round_trip(&Message::known(Opcode::CancelAbility, [0; 11])).is_err());
         assert_eq!(round_trip(&Message::new(0xfffe, [0; 14])).unwrap(), None);
         let talent = Message::known(Opcode::RequestEquipTalent, [0, 1, 0, 0]);
         assert_eq!(round_trip(&talent).unwrap(), None);
@@ -513,12 +541,19 @@ mod tests {
 
     #[test]
     fn a_changed_opcode_length_or_tail_is_a_failure() {
-        let original = Message::new(0x043c, [0; 14]);
-        assert!(compare(&original, Message::new(0x043d, [0; 14]), 10).is_err());
-        assert!(compare(&original, Message::new(0x043c, [0; 10]), 10).is_err());
+        let original = Message::known(Opcode::CancelAbility, [0; 14]);
+        assert!(compare(&original, Message::known(Opcode::ItemGrant, [0; 14]), 10).is_err());
+        assert!(
+            compare(
+                &original,
+                Message::known(Opcode::CancelAbility, [0; 10]),
+                10
+            )
+            .is_err()
+        );
         let mut revised = original.clone();
         revised.body[13] = 1;
         assert!(compare(&original, revised, 10).is_err());
-        assert!(with_tail(&original, Message::new(0x043c, [0; 9]), 10).is_err());
+        assert!(with_tail(&original, Message::known(Opcode::CancelAbility, [0; 9]), 10).is_err());
     }
 }
