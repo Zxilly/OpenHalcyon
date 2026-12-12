@@ -214,6 +214,21 @@ pub(crate) fn set_spawn(world: &World, body: &mut HeroSpawnBody, actor: ActorVie
     body.active_flag = HeroSpawnBody::ACTIVE_FLAG;
 }
 
+/// Deliver an award after the caller has checked each recipient's existing
+/// declaration. Ordinary gold is normally handled by the team's sight gate.
+pub(super) fn append_declared_award(world: &World, out: &mut Vec<Message>, event: &Event) {
+    if !append(world, out, event, |_| true)
+        && let Event::Progression(ProgressionEvent::GoldAward { id, amount, reward }) = *event
+    {
+        out.push(reward_change(
+            id,
+            amount as f32,
+            ActorResource::SpendableGold,
+            reward,
+        ));
+    }
+}
+
 /// Newly declared heroes already have their post-tick XP and level in 0x03F3.
 pub(crate) fn append(
     world: &World,
@@ -285,20 +300,6 @@ pub(crate) fn append(
                     }
                     .message(),
                 );
-            }
-        }
-        Event::Progression(ProgressionEvent::GoldAward {
-            id,
-            amount,
-            reward: RewardSource::PeriodicIncome,
-        }) => {
-            if previously_declared(id) {
-                out.push(reward_change(
-                    id,
-                    amount as f32,
-                    ActorResource::SpendableGold,
-                    RewardSource::PeriodicIncome,
-                ));
             }
         }
         Event::Progression(ProgressionEvent::PassiveIncomePulse { id, gold, xp }) => {

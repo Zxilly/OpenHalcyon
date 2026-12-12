@@ -1954,7 +1954,7 @@ impl Room {
                     self.scene_views[seat].knows(id) && !partial_hero_spawns.contains(&(seat, id))
                 };
                 if team_seats.iter().all(|&seat| receives(seat)) {
-                    hero_progress::append(&self.world, &mut phase4_shared, ev, |_| true);
+                    hero_progress::append_declared_award(&self.world, &mut phase4_shared, ev);
                 } else if team_seats.iter().any(|&seat| receives(seat)) {
                     // Keep a private award after the shared death/kill
                     // records and before any subsequent shared awards.
@@ -1962,7 +1962,7 @@ impl Room {
                         let out = &mut seat_frames[seat].phase4_impacts_health;
                         out.extend(phase4_shared.iter().cloned());
                         if receives(seat) {
-                            hero_progress::append(&self.world, out, ev, |_| true);
+                            hero_progress::append_declared_award(&self.world, out, ev);
                         }
                     }
                     phase4_shared.clear();
@@ -1993,20 +1993,7 @@ impl Room {
                         continue;
                     }
                     let out = &mut seat_frames[seat].phase4_impacts_health;
-                    if !hero_progress::append(&self.world, out, ev, |_| true)
-                        && let Event::Progression(ProgressionEvent::GoldAward {
-                            amount,
-                            reward,
-                            ..
-                        }) = *ev
-                    {
-                        out.push(hero_progress::reward_change(
-                            id,
-                            amount as f32,
-                            halcyon_protocol::ActorResource::SpendableGold,
-                            reward,
-                        ));
-                    }
+                    hero_progress::append_declared_award(&self.world, out, ev);
                 }
                 continue;
             }
