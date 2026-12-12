@@ -1075,7 +1075,38 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
     }
 
     pub(crate) fn bind_mark_stats(&mut self, mark: u8, stats: &[(BuffStatKind, f32)]) {
-        let Some(kit) = self.kit_mut() else { return };
+        self.bind_mark_stats_at(self.caster, mark, stats, 0);
+    }
+
+    /// Keep the ability's source and lifetime on the recipient, including
+    /// when another ability grants a simultaneous decaying speed increase.
+    pub(crate) fn add_decaying_speed_mark(
+        &mut self,
+        target: usize,
+        mark: u8,
+        amount: f32,
+        duration_sec: f32,
+    ) {
+        if self.add_mark(target, mark, 1, 1, duration_sec) != 0 {
+            self.bind_mark_stats_at(
+                target,
+                mark,
+                &[(BuffStatKind::MoveSpeedFlat, amount)],
+                self.tick,
+            );
+        }
+    }
+
+    fn bind_mark_stats_at(
+        &mut self,
+        target: usize,
+        mark: u8,
+        stats: &[(BuffStatKind, f32)],
+        decay_start: u64,
+    ) {
+        let Some(kit) = self.kit_of_mut(target) else {
+            return;
+        };
         let Some(&MarkInstance { until, .. }) = kit.marks.get(&mark) else {
             return;
         };
@@ -1085,7 +1116,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                 stat,
                 amount,
                 until,
-                decay_start: 0,
+                decay_start,
                 owner_mark: Some(mark),
             }));
     }

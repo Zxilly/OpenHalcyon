@@ -733,9 +733,20 @@ pub(crate) struct SpellfireBurn {
     pub remaining: u8,
 }
 
-/// Boxed per-entity item runtime state (`None` unless holding T2/T3 stateful items or active debuffs).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub(crate) struct ActiveSprint {
+    pub kind: crate::SimBuffKind,
+    pub source: u32,
+    pub until: u64,
+}
+
+/// Boxed per-entity item runtime state, allocated for active item effects.
 #[derive(Clone, Default, Debug, PartialEq, Serialize)]
 pub(crate) struct ItemRuntimeState {
+    // The fastest sprint determines movement. Slower concurrent buffs still
+    // have their own native definitions, casters and expiration events.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sprints: Vec<ActiveSprint>,
     // Persistent item cooldowns & pools (survive death)
     pub crucible_ready: u64,
     pub fountain_ready: u64,
@@ -1219,8 +1230,37 @@ fn recharge_flare_charges(rt: &mut ItemRuntimeState, max_charges: u8, recharge: 
     }
 }
 
-fn apply_sprint_buff(target: &mut Entity, speed: f32, until: u64, tick: u64) {
-    target.item_stats.push_sprint(speed, until, tick);
+impl Room<'_> {
+    pub(super) fn apply_item_sprint(
+        &mut self,
+        index: usize,
+        source: u32,
+        kind: crate::SimBuffKind,
+        speed: f32,
+        duration: u64,
+    ) -> crate::ActiveSimBuff {
+        let tick = self.tick;
+        let until = tick.saturating_add(duration);
+        let target = self.entities[index].id;
+        self.entities[index]
+            .item_stats
+            .push_sprint(speed, until, tick);
+        let sprints = &mut self.entities.item_runtime_or_insert(index).sprints;
+        sprints.retain(|s| s.until > tick && s.kind != kind);
+        sprints.push(ActiveSprint {
+            kind,
+            source,
+            until,
+        });
+        crate::ActiveSimBuff {
+            instance: crate::ecs::world::sim_buff_instance(target, kind),
+            target,
+            source,
+            kind,
+            remaining_seconds: duration as f32 / TICK_HZ as f32,
+            stacks: 1,
+        }
+    }
 }
 
 fn allied_hero_indices(
@@ -1531,11 +1571,12 @@ pub(crate) fn advance_active_effects(room: &mut Room<'_>, events: &mut Vec<Event
                     let id = room.entities[i].id;
                     room.entities.set_position(i, dest);
                     room.entities.set_order(i, Command::Stop);
-                    apply_sprint_buff(
-                        &mut room.entities[i],
+                    room.apply_item_sprint(
+                        i,
+                        id,
+                        crate::SimBuffKind::BootsSprint,
                         rules.teleport_arrival_speed,
-                        tick + rules.teleport_arrival_duration,
-                        tick,
+                        rules.teleport_arrival_duration,
                     );
                     room.entities.navigation_mut(i).path = Default::default();
                     if let Some(map) = &mut room.state.native_navigation {
@@ -1852,18 +1893,21 @@ impl Room<'_> {
                 if tick < hero.item_stats.sprint_ready {
                     return Err("boots sprint on cooldown");
                 }
-                let (cd, speed, dur) = match held.kind {
+                let (kind, cd, speed, dur) = match held.kind {
                     BasicItem::TravelBoots => (
+                        crate::SimBuffKind::BootsSprint,
                         rules.travel_cooldown,
                         rules.travel_speed,
                         rules.travel_duration,
                     ),
                     BasicItem::JourneyBoots => (
+                        crate::SimBuffKind::JourneyBootsSprint,
                         rules.journey_cooldown,
                         rules.journey_speed,
                         rules.journey_duration,
                     ),
                     BasicItem::HalcyonChargers => (
+                        crate::SimBuffKind::HalcyonChargersSprint,
                         rules.halcyon_cooldown,
                         rules.halcyon_speed,
                         rules.halcyon_duration,
@@ -1871,19 +1915,8 @@ impl Room<'_> {
                     _ => unreachable!(),
                 };
                 hero.item_stats.sprint_ready = tick + cd;
-                apply_sprint_buff(hero, speed, tick + dur, tick);
                 let src_id = hero.id;
-                let buff = crate::ActiveSimBuff {
-                    instance: crate::ecs::world::sim_buff_instance(
-                        src_id,
-                        crate::SimBuffKind::BootsSprint,
-                    ),
-                    target: src_id,
-                    source: src_id,
-                    kind: crate::SimBuffKind::BootsSprint,
-                    remaining_seconds: dur as f32 / TICK_HZ as f32,
-                    stacks: 1,
-                };
+                let buff = self.apply_item_sprint(i, src_id, kind, speed, dur);
                 self.record_pending_sim_buff(buff);
                 self.state.pending_item_events.push(
                     ItemEvent::ItemActivated {
@@ -1908,29 +1941,14 @@ impl Room<'_> {
                 let src_id = self.entities[i].id;
                 self.entities.item_runtime_or_insert(i).war_treads_ready =
                     tick + rules.war_treads_cooldown;
-                let until = tick + rules.war_treads_duration;
-                let mut sprint_buffs = Vec::new();
                 for ally in allied_hero_indices(&self.entities, i, rules.war_treads_range) {
-                    apply_sprint_buff(
-                        &mut self.entities[ally],
+                    let buff = self.apply_item_sprint(
+                        ally,
+                        src_id,
+                        crate::SimBuffKind::WarTreadsSpeed,
                         rules.war_treads_speed,
-                        until,
-                        tick,
+                        rules.war_treads_duration,
                     );
-                    let target_id = self.entities[ally].id;
-                    sprint_buffs.push(crate::ActiveSimBuff {
-                        instance: crate::ecs::world::sim_buff_instance(
-                            target_id,
-                            crate::SimBuffKind::BootsSprint,
-                        ),
-                        target: target_id,
-                        source: src_id,
-                        kind: crate::SimBuffKind::BootsSprint,
-                        remaining_seconds: rules.war_treads_duration as f32 / TICK_HZ as f32,
-                        stacks: 1,
-                    });
-                }
-                for buff in sprint_buffs {
                     self.record_pending_sim_buff(buff);
                 }
                 self.state.pending_item_events.push(

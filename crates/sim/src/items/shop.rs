@@ -1748,17 +1748,14 @@ impl Room<'_> {
         {
             return Err("cannot activate sprint");
         }
-        h.item_stats
-            .push_sprint(rule.speed, tick.saturating_add(rule.duration), tick);
         h.item_stats.sprint_ready = tick.saturating_add(rule.cooldown);
-        let buff = crate::ActiveSimBuff {
-            instance: crate::ecs::world::sim_buff_instance(actor, crate::SimBuffKind::BootsSprint),
-            target: actor,
-            source: actor,
-            kind: crate::SimBuffKind::BootsSprint,
-            remaining_seconds: rule.duration as f32 / TICK_HZ as f32,
-            stacks: 1,
-        };
+        let buff = self.apply_item_sprint(
+            index,
+            actor,
+            crate::SimBuffKind::SprintBootsSprint,
+            rule.speed,
+            rule.duration,
+        );
         self.record_pending_sim_buff(buff);
         Ok(())
     }
@@ -1926,15 +1923,6 @@ impl ItemStats {
             best = best.max(fb_spd);
         }
         best
-    }
-
-    #[inline]
-    pub(crate) fn active_sprint_remaining(&self, tick: u64) -> u64 {
-        let primary = self.sprint_until.saturating_sub(tick);
-        let fallback = self
-            .sprint_fallback
-            .map_or(0, |(_, u)| u.saturating_sub(tick));
-        primary.max(fallback)
     }
 }
 /// One SplitMix64 draw per eligible released weapon attack. The top 24 bits

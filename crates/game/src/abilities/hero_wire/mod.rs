@@ -85,7 +85,11 @@ pub(crate) const fn sim_buff_to_wire(kind: SimBuffKind) -> Option<BuffDefinition
             BuffDefinition::SpawnStageRechargeAndAlwaysSpeedBoost
         }
         SimBuffKind::TravelSpeed => BuffDefinition::FlatSpeedBoost,
+        SimBuffKind::SprintBootsSprint => BuffDefinition::ItemSprintBootsSprint,
         SimBuffKind::BootsSprint => BuffDefinition::ItemTravelBootsSprint,
+        SimBuffKind::JourneyBootsSprint => BuffDefinition::ItemJourneyBootsSprint,
+        SimBuffKind::HalcyonChargersSprint => BuffDefinition::ItemHalcyonChargersSprint,
+        SimBuffKind::WarTreadsSpeed => BuffDefinition::ItemWarTreadsSpeed,
         SimBuffKind::Stun => BuffDefinition::Stunned,
         SimBuffKind::Root => BuffDefinition::Rooted,
         SimBuffKind::Slow => BuffDefinition::Slow,
@@ -149,6 +153,8 @@ pub(crate) const fn sim_buff_to_wire(kind: SimBuffKind) -> Option<BuffDefinition
         SimBuffKind::SamuelInDarkField => BuffDefinition::SamuelBStandingInDarkField,
         SimBuffKind::LorelaiInPool => BuffDefinition::LorelaiWaterSourceEmpowered,
         SimBuffKind::LyraSigilHeal => BuffDefinition::LyraSpiritFlameHeal,
+        SimBuffKind::LyraPortalSpeedBoost => BuffDefinition::LyraPortalSpeedBoost,
+        SimBuffKind::LyraSigilSpeedBoost => BuffDefinition::LyraSpiritFlameSpeedBoost,
         SimBuffKind::ViolaHarmonyNotes => BuffDefinition::ViolaHarmonyNotes,
         SimBuffKind::ViolaDiscordNotes => BuffDefinition::ViolaDiscordNotes,
         SimBuffKind::ViolaTempestaReady => BuffDefinition::ViolaGrantTempesta,
@@ -1835,7 +1841,6 @@ fn buff_kind_definition(caster_type_id: u16, kind: BuffKind) -> BuffDefinition {
             }
             (Hero::Lorelai, BuffKind::Barrier) => Some(BuffDefinition::LorelaiWaterShield),
             (Hero::Lyra, BuffKind::HealOverTime) => Some(BuffDefinition::LyraSpiritFlameHeal),
-            (Hero::Lyra, BuffKind::Speed) => Some(BuffDefinition::LyraSpiritFlameSpeedBoost),
             (Hero::Malene, BuffKind::Barrier) => Some(BuffDefinition::MaleneB1MirrorsBlessing),
             (Hero::Malene, BuffKind::Untargetable) => Some(BuffDefinition::MaleneB2ShadowWalk),
             (Hero::Malene, BuffKind::FormSwap) => Some(BuffDefinition::MaleneDarkForm),

@@ -520,7 +520,12 @@ impl KitEffect {
                         1,
                         end_tick.saturating_sub(tick),
                     );
-                    ctx.add_decaying_buff(i, BuffStatKind::MoveSpeedFlat, *speed, *speed_duration);
+                    ctx.add_decaying_speed_mark(
+                        i,
+                        marks::LYRA_PORTAL_SPEED,
+                        *speed,
+                        *speed_duration,
+                    );
                     ctx.emit_forced_move(
                         actor,
                         crate::ForcedMoveKind::Blink,

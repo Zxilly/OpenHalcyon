@@ -116,6 +116,8 @@ pub(crate) mod marks {
     pub const TONY_A_SECOND: u8 = 86;
     pub const TONY_A_THIRD: u8 = 87;
     pub const TONY_A_BOOST: u8 = 88;
+    pub const LYRA_PORTAL_SPEED: u8 = 89;
+    pub const LYRA_SIGIL_SPEED: u8 = 90;
 }
 
 pub(crate) const fn mark_buff(mark: u8) -> Option<crate::SimBuffKind> {
@@ -128,6 +130,8 @@ pub(crate) const fn mark_buff(mark: u8) -> Option<crate::SimBuffKind> {
         marks::SAMUEL_IN_DARK_FIELD => SimBuffKind::SamuelInDarkField,
         marks::LORELAI_IN_POOL => SimBuffKind::LorelaiInPool,
         marks::LYRA_SIGIL_HEAL => SimBuffKind::LyraSigilHeal,
+        marks::LYRA_PORTAL_SPEED => SimBuffKind::LyraPortalSpeedBoost,
+        marks::LYRA_SIGIL_SPEED => SimBuffKind::LyraSigilSpeedBoost,
         marks::RESONANCE => SimBuffKind::VoxResonance,
         marks::FIRESTARTER => SimBuffKind::RezaVolatileSpark,
         marks::HEARTTHROB => SimBuffKind::BlackfeatherHeartthrob,

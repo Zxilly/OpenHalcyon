@@ -181,6 +181,12 @@ pub enum SimBuffKind {
     TonyAChargedAttack2,
     TonyAChargedAttack3,
     TonyASpeedBoostAndDamage,
+    LyraPortalSpeedBoost,
+    LyraSigilSpeedBoost,
+    SprintBootsSprint,
+    JourneyBootsSprint,
+    HalcyonChargersSprint,
+    WarTreadsSpeed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

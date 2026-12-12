@@ -1716,7 +1716,7 @@ fn lyra_a_detonate(
     for a in ctx.allies_in_radius(center, rad, true, true) {
         ctx.heal_unit(a, heal);
         ctx.consume_mark(a, marks::LYRA_SIGIL_HEAL);
-        ctx.add_decaying_buff(a, BuffStatKind::MoveSpeedFlat, ms, ms_dur);
+        ctx.add_decaying_speed_mark(a, marks::LYRA_SIGIL_SPEED, ms, ms_dur);
     }
     Ok(true)
 }

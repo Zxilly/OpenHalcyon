@@ -18,6 +18,19 @@ use halcyon_types::MatchHost;
 use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 
+#[test]
+fn boot_sprints_have_distinct_native_definitions() {
+    for (kind, definition) in [
+        (SimBuffKind::SprintBootsSprint, 278),
+        (SimBuffKind::BootsSprint, 279),
+        (SimBuffKind::JourneyBootsSprint, 280),
+        (SimBuffKind::HalcyonChargersSprint, 281),
+        (SimBuffKind::WarTreadsSpeed, 282),
+    ] {
+        assert_eq!(sim_buff_to_wire(kind).unwrap().as_raw(), definition);
+    }
+}
+
 fn drain_deliveries(rx: &mut mpsc::Receiver<Delivery>) -> Vec<Message> {
     let mut out = Vec::new();
     while let Ok(delivery) = rx.try_recv() {
@@ -6332,6 +6345,78 @@ async fn mage_wire_samuel_empowered_bolts_and_oblivion_warning() {
         sleep = sleep.or_else(|| wire_applied(&frames, u32::from(wire_id(target)), 771));
     }
     assert!(warning.is_some() && sleep.is_some());
+}
+
+#[tokio::test]
+async fn mage_wire_lyra_portal_and_sigil_keep_their_own_speed_buffs_on_allies() {
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Lyra.as_raw(),
+        EntityTemplate::Silvernail.as_raw(),
+        EntityTemplate::Petal.as_raw(),
+    );
+    let mut room = shared.lock().unwrap();
+    let origin = room.world.entities.position(0);
+    let exit = Position { x: 16.0, y: 0.0 };
+    room.world.entities.set_position(1, origin);
+    room.world.entities.set_ability_ranks(0, [1, 0, 1]);
+    let mut state = AbilityWireState::default();
+    let speed_buffs = |room: &mut Room, state: &mut AbilityWireState, ticks| {
+        let mut buffs = Vec::new();
+        for _ in 0..ticks {
+            let (_, frames) = mage_tick(room, state);
+            for msg in frames
+                .cast_and_launch
+                .iter()
+                .chain(&frames.impact_and_cleanup)
+                .flat_map(|(_, batch)| batch)
+            {
+                if let Ok(Fields::BuffApplication(buff)) = msg.fields() {
+                    let p = buff.prefix;
+                    if matches!(p.target, 1500 | 1501) && matches!(p.definition, 21 | 706 | 713) {
+                        buffs.push((p.target, p.source, p.definition, p.duration()));
+                    }
+                }
+            }
+        }
+        buffs.sort_by_key(|b| b.0);
+        buffs
+    };
+    mage_cast(&mut room, AbilitySlot::C, CastTarget::Point(exit));
+    assert_eq!(
+        speed_buffs(&mut room, &mut state, 8),
+        [(1500, 1500, 706, 1.0), (1501, 1500, 706, 1.0)]
+    );
+    for i in [0, 1] {
+        assert_eq!(room.world.entities.position(i), exit);
+    }
+    mage_cast(&mut room, AbilitySlot::A, CastTarget::Point(exit));
+    assert!(speed_buffs(&mut room, &mut state, 6).is_empty());
+    mage_cast(&mut room, AbilitySlot::A, CastTarget::SelfCast);
+    assert_eq!(
+        speed_buffs(&mut room, &mut state, 5),
+        [(1500, 1500, 713, 2.0), (1501, 1500, 713, 2.0)]
+    );
+
+    // Both effects must survive a reconnect and expire independently.
+    for (ticks, expected) in [(0, vec![706, 713]), (20, vec![713]), (20, vec![])] {
+        assert!(speed_buffs(&mut room, &mut state, ticks).is_empty());
+        let mut definitions = state
+            .reconnect_frames(&room.world, &room.scene_views[0], 0)
+            .iter()
+            .filter_map(|m| match m.fields() {
+                Ok(Fields::BuffApplication(buff))
+                    if buff.prefix.source == 1500
+                        && buff.prefix.target == 1501
+                        && matches!(buff.prefix.definition, 706 | 713) =>
+                {
+                    Some(buff.prefix.definition)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        definitions.sort_unstable();
+        assert_eq!(definitions, expected);
+    }
 }
 
 #[tokio::test]

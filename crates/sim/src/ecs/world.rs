@@ -1252,13 +1252,17 @@ impl Room<'_> {
                 stacks: u32::from(travel_stacks),
             });
         }
-        push_timed(
-            &mut out,
-            SimBuffKind::BootsSprint,
-            actor_id,
-            e.item_stats.active_sprint_remaining(tick),
-            1,
-        );
+        if let Some(runtime) = self.entities.item_runtime(index) {
+            for sprint in &runtime.sprints {
+                push_timed(
+                    &mut out,
+                    sprint.kind,
+                    sprint.source,
+                    sprint.until.saturating_sub(tick),
+                    1,
+                );
+            }
+        }
 
         let status = self.entities.status(index);
         push_timed(

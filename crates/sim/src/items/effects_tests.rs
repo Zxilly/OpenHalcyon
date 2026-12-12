@@ -375,6 +375,60 @@ fn atlas_pauldron_delays_then_slows_attack_speed_and_reduces_wp_unless_blocked()
 }
 
 #[test]
+fn overlapping_boot_sprints_retain_both_sources_and_expire_independently() {
+    use crate::SimBuffKind;
+    let mut world = sim_room(4);
+    enable_all_store(&mut world);
+    let boots = world.purchase(1, BasicItem::JourneyBoots).unwrap().granted;
+    let treads = world.purchase(3, BasicItem::WarTreads).unwrap().granted;
+    let pos = world.entities.position(0);
+    world.entities.set_position(2, pos);
+    let activate = |instance| Command::ActivateItem {
+        instance,
+        target: ItemTarget::SelfCast,
+    };
+    world.command(1, activate(boots.instance)).unwrap();
+    world.tick += 1;
+    world.command(3, activate(treads.instance)).unwrap();
+    let active = |world: &World| {
+        world
+            .active_actor_buffs(1)
+            .into_iter()
+            .filter(|b| {
+                matches!(
+                    b.kind,
+                    SimBuffKind::JourneyBootsSprint | SimBuffKind::WarTreadsSpeed
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let snapshot = active(&world);
+    assert_eq!(snapshot.len(), 2);
+    assert_ne!(snapshot[0].instance, snapshot[1].instance);
+    assert_eq!(
+        (snapshot[0].kind, snapshot[0].source),
+        (SimBuffKind::JourneyBootsSprint, 1)
+    );
+    assert_eq!(
+        (snapshot[1].kind, snapshot[1].source),
+        (SimBuffKind::WarTreadsSpeed, 3)
+    );
+    assert_eq!(snapshot[0].remaining_seconds, 1.95);
+    assert_eq!(snapshot[1].remaining_seconds, 3.0);
+    assert_eq!(
+        world.entities[0].item_stats.active_sprint_speed(world.tick),
+        3.0
+    );
+    world.tick = 2 * TICK_HZ;
+    let remaining = active(&world);
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].instance, snapshot[1].instance);
+    assert_eq!(remaining[0].remaining_seconds, 1.05);
+    world.tick = 3 * TICK_HZ + 1;
+    assert!(active(&world).is_empty());
+}
+
+#[test]
 fn boots_actives_travel_passive_journey_combat_cd_war_treads_and_teleport_boots() {
     let mut w = sim_room(4);
     enable_all_store(&mut w);
