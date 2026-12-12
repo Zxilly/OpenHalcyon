@@ -133,6 +133,95 @@ impl Room<'_> {
         })
     }
 
+    /// A fourth note replaces the oldest. Evaluate the current Power Ballad
+    /// before scoring another Harmony or Discord that would change the song.
+    fn viola_song_order(
+        &self,
+        caster: usize,
+        mode: MacroMode,
+        threat: &ThreatAssessment,
+    ) -> Option<Command> {
+        use crate::heroes::engine::{MusicalNote, marks};
+
+        let slot = AbilitySlot::C;
+        let target = CastTarget::SelfCast;
+        let kit = self.entities.hero_kit(caster)?;
+        if !self.can_cast(caster, slot, target) {
+            return None;
+        }
+        let team = self.entities[caster].team;
+        let center = self.entities.position(caster);
+        let radius = self.ai_effective_cast_range(caster, slot, None);
+        let discord = kit.count_notes(MusicalNote::Discord);
+        let useful = self.entities.iter().enumerate().any(|(i, actor)| {
+            if actor.kind != Kind::Hero {
+                return false;
+            }
+            if discord >= 2 {
+                if !self.bot_can_target(team, i)
+                    || self.entities.is_rebooting(i)
+                    || center.dist(self.entities.position(i)) > radius
+                {
+                    return false;
+                }
+                // Dissonance still deals damage through CC immunity.
+                return discord == 2
+                    || (!self.entities.status(i).blocks_debuffs(self.tick)
+                        && !self.entities.hero_kit(i).is_some_and(|k| {
+                            k.unstoppable_until > self.tick
+                                || k.marks
+                                    .get(&marks::VIOLA_LULLABY_IMMUNITY)
+                                    .is_some_and(|m| m.until > self.tick && m.stacks > 0)
+                        }));
+            }
+            if actor.team != team
+                || self.entities.is_rebooting(i)
+                || self.entities.hp(i) <= 0.
+                || center.dist(self.entities.position(i)) > radius
+            {
+                return false;
+            }
+            let status = self.entities.status(i);
+            if discord == 0 {
+                return (mode == MacroMode::Retreat && threat.nearby_enemy_heroes > 0)
+                    || status.stun_until > self.tick
+                    || status.root_until > self.tick
+                    || status.active_slow_remaining(self.tick) > 0
+                    || status.bulwark_slow_until > self.tick
+                    || status.water_slow_until > self.tick
+                    || status.silence_until > self.tick
+                    || self.entities.hero_kit(i).is_some_and(|k| {
+                        k.fear_until > self.tick
+                            || k.sleep_until > self.tick
+                            || k.taunt_until > self.tick
+                    });
+            }
+            // Tempo benefits allies inside the aura, even when their
+            // opponent is outside Viola's own range.
+            if mode == MacroMode::Retreat || status.stun_until > self.tick {
+                return false;
+            }
+            let victim = match self.entities.order(i) {
+                Command::Attack(id) => id,
+                _ => {
+                    let Some(k) = self.entities.hero_kit(i).filter(|k| {
+                        k.last_attack_tick != 0
+                            && self.tick.saturating_sub(k.last_attack_tick) <= crate::TICK_HZ
+                    }) else {
+                        return false;
+                    };
+                    k.lock_target_id
+                }
+            };
+            self.index(victim).is_some_and(|j| {
+                self.entities[j].kind == Kind::Hero
+                    && self.bot_can_target(team, j)
+                    && !self.bot_would_chase(i, j)
+            })
+        });
+        useful.then_some(Command::Cast { slot, target })
+    }
+
     fn jawbreaker_active(&self, caster: usize) -> bool {
         self.entities.hero_kit(caster).is_some_and(|k| {
             k.marks
@@ -244,6 +333,11 @@ impl Room<'_> {
         }
 
         // 1. High-priority modeled hero support/signature triggers (e.g. Adagio heal, Lorelai veil).
+        if template == Some(EntityTemplate::Viola)
+            && let Some(song) = self.viola_song_order(caster, bb.mode, threat)
+        {
+            return Some(song);
+        }
         if template == Some(EntityTemplate::Ardan)
             && let Some(rescue) = self.ardan_vanguard_rescue(caster, bb.mode)
         {
@@ -319,7 +413,7 @@ impl Room<'_> {
         let mut best_cast: Option<(f32, u8, Command)> = None;
         for mut classified in slots.iter().copied() {
             let slot = classified.slot;
-            if detonate == Some(slot) {
+            if detonate == Some(slot) || (slot == C && template == Some(EntityTemplate::Viola)) {
                 continue;
             }
             let kit_recast = recast(slot);
@@ -521,7 +615,8 @@ impl Room<'_> {
                     r >= 180.0 || distance <= r + 0.5
                 };
                 return cast(
-                    enemy_entity.kind == Kind::Hero
+                    template != Some(EntityTemplate::Viola)
+                        && enemy_entity.kind == Kind::Hero
                         && enemy_vitals.hp < enemy_vitals.max_hp * 0.35
                         && distance > hero.stats.range
                         && in_range(C),
@@ -1231,6 +1326,67 @@ mod tests {
             let stage = w.entities.hero_kit(0).unwrap().step_stage[slot.idx()];
             assert_eq!(stage, if slot == AbilitySlot::B { 2 } else { 0 }, "{name}");
         }
+    }
+
+    #[test]
+    fn viola_uses_tempo_before_replacing_the_chord_in_an_allied_fight() {
+        use crate::heroes::engine::MusicalNote::{Discord, Harmony};
+        let mut w = ready_hero("Viola", AbilitySlot::C);
+        w.entities.set_ability_ranks(0, [1, 1, 1]);
+        let song = Some(Command::Cast {
+            slot: AbilitySlot::C,
+            target: CastTarget::SelfCast,
+        });
+        // The attacking ally is inside the aura, its enemy is outside.
+        w.entities.set_position(2, Position { x: 31., y: 0. });
+        w.entities.set_position(1, Position { x: 32., y: 0. });
+        let victim = w.entities[1].id;
+        w.entities.set_order(2, Command::Attack(victim));
+        let kit = w.entities.hero_kit_or_insert(0);
+        kit.musical_notes = [Some(Harmony), Some(Harmony), None];
+        kit.musical_note_count = 2;
+        assert_ne!(choose(&w, Some(1)), song);
+        let kit = w.entities.hero_kit_or_insert(0);
+        kit.musical_notes[2] = Some(Discord);
+        kit.musical_note_count = 3;
+        assert_eq!(w.viola_song_selector(w.entities[0].id), Some(4));
+        assert_eq!(choose(&w, Some(1)), song);
+        assert_eq!(choose(&w, None), song);
+        let until = w.tick + crate::TICK_HZ;
+        w.entities.cooldown_mut(0)[AbilitySlot::C.idx()] = until;
+        assert_ne!(choose(&w, None), song);
+        w.entities.cooldown_mut(0)[AbilitySlot::C.idx()] = 0;
+        w.entities.set_position(2, Position { x: 32., y: 0. });
+        assert_ne!(choose(&w, Some(1)), song);
+        w.entities.set_position(2, Position { x: 31., y: 0. });
+        w.entities.hero_kit_or_insert(1).stealth_until = until;
+        w.entities.sync_visibility_flags(1, w.tick);
+        assert!(!w.visible_index(w.entities[0].team, 1));
+        assert_ne!(choose(&w, None), song);
+    }
+
+    #[test]
+    fn viola_checks_cleanse_and_lullaby_recipients_before_spending_notes() {
+        use crate::heroes::engine::MusicalNote::{Discord, Harmony};
+        let mut w = ready_hero("Viola", AbilitySlot::C);
+        let song = Some(Command::Cast {
+            slot: AbilitySlot::C,
+            target: CastTarget::SelfCast,
+        });
+        w.entities.set_position(2, Position { x: 29., y: 0. });
+        w.entities.set_position(1, Position { x: 30., y: 0. });
+        let kit = w.entities.hero_kit_or_insert(0);
+        kit.musical_notes = [Some(Harmony); 3];
+        kit.musical_note_count = 3;
+        assert_ne!(choose(&w, Some(1)), song);
+        w.entities.status_mut(2).root_until = w.tick + crate::TICK_HZ;
+        assert_eq!(choose(&w, None), song);
+        w.entities.hero_kit_or_insert(0).musical_notes = [Some(Discord); 3];
+        assert_eq!(choose(&w, Some(1)), song);
+        w.entities.hero_kit_or_insert(1).unstoppable_until = w.tick + crate::TICK_HZ;
+        assert_ne!(choose(&w, Some(1)), song);
+        w.entities.hero_kit_or_insert(0).musical_notes[0] = Some(Harmony);
+        assert_eq!(choose(&w, Some(1)), song);
     }
 
     #[test]
