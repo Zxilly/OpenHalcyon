@@ -238,7 +238,7 @@ impl Shot {
             ) => (source, target, Some(false), projectile),
             _ => return None,
         };
-        let (ai, a) = entity_by_id(world, source)?;
+        let (_, a) = entity_by_id(world, source)?;
         let (_, b) = entity_by_id(world, target)?;
         if a.kind != Kind::Hero
             || a.team == b.team
@@ -259,8 +259,10 @@ impl Shot {
             return None;
         }
         let proj = if template == EntityTemplate::Idris {
-            (world.entity_attack_range(ai) >= 4.0 || a.item_stats.crystal >= 100.0)
-                .then_some(IDRIS_RANGED_PROJECTILE)?
+            // Crystal Path also allows melee swings. Only authoritative
+            // ranged attacks launch a chakram (ARAL 01, selectors 10..=12).
+            projectile?;
+            IDRIS_RANGED_PROJECTILE
         } else if template == EntityTemplate::Gwen
             && deferred_charge
                 .unwrap_or_else(|| super::npc_attack::gwen_boomstick(source, target, frame_events))
@@ -392,6 +394,10 @@ pub(crate) fn collect_into_frames(
             {
                 // All 92 Skye projectiles in c65272bb immediately precede 605.
                 shot.perk_timer = Some(room.ability_wire.skye_launch(shot.source, room.world.tick));
+            } else if shot.operand == IDRIS_RANGED_PROJECTILE.operand
+                && room.ability_wire.idris_empowered_projectile(shot.source)
+            {
+                shot.operand = halcyon_data::IDRIS_EMPOWERED_PROJECTILE.operand;
             }
             shots.push(shot);
         }
@@ -1080,14 +1086,14 @@ mod tests {
         assert!(recordable(&skye_p.project(&view, &|_| true).unwrap()));
         assert!(recordable(&skye_a.project(&view, &|_| true).unwrap()));
 
-        // Idris: melee emits None, CP ranged (crystal >= 100 or range >= 4.0) emits operand 122
+        // Only a real ranged release fires a chakram, even with Crystal Path.
         let data = halcyon_data::GameData::builtin();
         let mut idris_world = World::from_data(5, 6, data).unwrap();
         idris_world.use_six_human_roster().unwrap();
         idris_world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
         idris_world.select_hero(0, "Idris", data).unwrap();
         idris_world.use_aral_lane().unwrap();
-        idris_world.entities[0].item_stats.crystal = 0.0;
+        idris_world.entities[0].item_stats.crystal = 120.0;
         assert!(
             Shot::from_hero_attack(
                 &idris_world,
@@ -1102,20 +1108,19 @@ mod tests {
             )
             .is_none()
         );
-        idris_world.entities[0].item_stats.crystal = 120.0;
         let idris_cp = Shot::from_hero_attack(
             &idris_world,
             &Event::Combat(CombatEvent::Attack {
                 source: 1,
                 target: 2,
-                projectile: None,
+                projectile: Some(halcyon_sim::ProjectileId::Hero(7)),
             }),
             false,
             &[],
             &mut next_wire,
         )
         .unwrap();
-        assert_eq!(idris_cp.operand, 122);
+        assert_eq!((idris_cp.profile, idris_cp.operand), (0x3e32_70a0, 122));
         assert!(recordable(&idris_cp.project(&view, &|_| true).unwrap()));
     }
 

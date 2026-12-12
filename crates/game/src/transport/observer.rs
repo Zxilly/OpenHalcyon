@@ -673,7 +673,7 @@ impl Room {
                 }));
             let aa_override = match *ev {
                 Event::Combat(CombatEvent::Attack { source, .. }) => {
-                    self.ability_wire.active_aa_override_selector(source)
+                    self.ability_wire.swing_selector(source)
                 }
                 _ => None,
             };
@@ -724,7 +724,7 @@ impl Room {
                         .get(&source)
                         .copied()
                         .unwrap_or(true);
-                    let aa_override = self.ability_wire.active_aa_override_selector(source);
+                    let aa_override = self.ability_wire.swing_selector(source);
                     if let Some(cancel) =
                         npc_attack::cancel_swing(&self.world, source, alt_swing, aa_override)
                     {

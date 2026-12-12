@@ -835,7 +835,6 @@ pub(crate) fn step_and_audit(
                                         4
                                     )
                                     | (Some(EntityTemplate::Baptiste), 5)
-                                    | (Some(EntityTemplate::Idris), 6..=9)
                                     | (Some(EntityTemplate::Malene), 6..=10)
                             );
                     let valid_basic = gwen_boomstick_basic
@@ -854,6 +853,11 @@ pub(crate) fn step_and_audit(
                     const SHATTERED_FANG: u8 = 4;
                     let hero = EntityTemplate::from_raw(actor.type_id);
                     let valid_auxiliary = match (hero, body.selector) {
+                        (Some(EntityTemplate::Idris), 10..=13) => events.iter().any(|ev| {
+                            matches!(ev, Event::Combat(CombatEvent::Attack {source, target, projectile})
+                                if *source == actor_id && u32::from(wire_id(*target)) == body.target
+                                    && projectile.is_some() == (body.selector != 13))
+                        }),
                         (Some(EntityTemplate::Vox), SONIC_ZOOM_VOLLEY) => events.iter().any(|ev| {
                             matches!(ev, Event::Combat(CombatEvent::ProjectileSpawned {
                                 source,

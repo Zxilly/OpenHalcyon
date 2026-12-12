@@ -6,6 +6,7 @@ use super::{
     AbilityWireState, BuffDefinition, CombatEvent, EntityTemplate, Event, Kind, Message, TICK_HZ,
     World, wire_id,
 };
+use halcyon_data::IdrisBasicAttack;
 use halcyon_protocol::{
     BuffApplication, BuffExtras, BuffPrefix, Fields, ImpactBody, Opcode, PlayPointAbilityBody,
 };
@@ -15,6 +16,46 @@ use halcyon_protocol::{
 const DONT_CATCH_SECONDS: f32 = 0.599_609_4;
 const STAMINA_PAUSE_SECONDS: f32 = 2.2;
 const EMPOWERED_SECONDS: f32 = 4.;
+
+impl AbilityWireState {
+    /// Select once before projecting the attack to observers and either team.
+    /// ARAL 01 has 54 same-hand and 46 opposite-hand consecutive ranged
+    /// pairs. Neither a strict toggle nor restarting after a cancel fits.
+    pub(crate) fn select_idris_swing(&mut self, actor: u32, tick: u64, ranged: bool) -> bool {
+        let alternate =
+            crate::modes::fun_modes::splitmix64((u64::from(actor) << 32) ^ tick) & 1 != 0;
+        let empowered = self
+            .sim_buffs
+            .range((actor, 0)..=(actor, u32::MAX))
+            .any(|(_, b)| {
+                b.source_wire == b.target_wire
+                    && b.expires_tick.is_none_or(|end| tick < end)
+                    && matches!(
+                        b.definition,
+                        BuffDefinition::IdrisAEmpoweredAttackAvailable
+                            | BuffDefinition::IdrisRangedEmpoweredAttackAvailable
+                    )
+            });
+        self.idris_swings.insert(
+            actor,
+            IdrisBasicAttack::select(ranged, empowered, alternate),
+        );
+        alternate
+    }
+
+    /// A cancelled windup still refers to its original play when a buff
+    /// expires or the path changes between the play and the cancellation.
+    pub(crate) fn swing_selector(&self, actor: u32) -> Option<u8> {
+        self.idris_swings
+            .get(&actor)
+            .map(|s| *s as u8)
+            .or_else(|| self.active_aa_override_selector(actor))
+    }
+
+    pub(crate) fn idris_empowered_projectile(&self, actor: u32) -> bool {
+        self.idris_swings.get(&actor) == Some(&IdrisBasicAttack::EmpoweredRanged)
+    }
+}
 
 pub(super) struct Shroudstep {
     started: u64,
@@ -83,7 +124,7 @@ pub(super) fn shroudstep(
     batch: &mut Vec<Message>,
 ) {
     // All six dashes during the Crystal Path marker (823) have both 828 and
-    // 829. Only 829 controls the live ranged attack override.
+    // 829. The attack's projectile determines which animation is played.
     let wire = u32::from(wire_id(actor));
     let step = Shroudstep {
         started: tick,

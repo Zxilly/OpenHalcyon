@@ -366,8 +366,6 @@ const fn empowered_aa_override(def: BuffDefinition) -> Option<[(u32, u32); 3]> {
         BuffDefinition::AnkaPerkReady => Some([(9, 4), (10, 4), (11, 4)]),
         BuffDefinition::WarhawkEnhancedBasicAttack => Some([(11, 4), (12, 4), (13, 4)]),
         BuffDefinition::BaptistePerkEmpowered => Some([(10, 3), (11, 4), (12, 5)]),
-        BuffDefinition::IdrisAEmpoweredAttackAvailable => Some([(14, 9), (15, 9), (16, 9)]),
-        BuffDefinition::IdrisRangedEmpoweredAttackAvailable => Some([(14, 6), (15, 6), (16, 6)]),
         BuffDefinition::MaleneLightEmpAttack => Some([(15, 6), (16, 6), (17, 6)]),
         BuffDefinition::MaleneDarkEmpAttack => Some([(15, 7), (16, 7), (17, 7)]),
         _ => None,
@@ -395,7 +393,6 @@ pub(super) fn is_empowered_aa_override_selector(type_id: u16, selector: u8) -> b
             )
             | (Hero::Anka | Hero::Warhawk, 4)
             | (Hero::Baptiste, 3..=5)
-            | (Hero::Idris, 6..=9)
             | (Hero::Malene, 6 | 7)
     )
 }
@@ -772,6 +769,7 @@ pub(crate) struct AbilityWireState {
     gwen_boomstick: BTreeMap<u32, u32>,
     malene_dark_form_buff: BTreeMap<u32, u32>,
     idris_paths: BTreeMap<u32, IdrisPathWireState>,
+    idris_swings: BTreeMap<u32, halcyon_data::IdrisBasicAttack>,
     idris_lockouts: BTreeMap<u32, idris::BarrierLockout>,
     idris_shroudsteps: BTreeMap<u32, idris::Shroudstep>,
     legacy_buffs: Vec<ActiveLegacyBuff>,
@@ -814,6 +812,7 @@ impl Default for AbilityWireState {
             gwen_boomstick: BTreeMap::new(),
             malene_dark_form_buff: BTreeMap::new(),
             idris_paths: BTreeMap::new(),
+            idris_swings: BTreeMap::new(),
             idris_lockouts: BTreeMap::new(),
             idris_shroudsteps: BTreeMap::new(),
             legacy_buffs: Vec::new(),
@@ -1046,10 +1045,6 @@ impl AbilityWireState {
                 if paths.wp_unlocked {
                     out.push(packets::override_ability(actor_wire, 0, 2, 0));
                 }
-                if paths.cp_unlocked {
-                    out.push(packets::override_ability(actor_wire, 14, 7, 0));
-                    out.push(packets::override_ability(actor_wire, 15, 8, 0));
-                }
             }
         }
         for (&(actor_id, instance), &ov) in &self.aa_overrides {
@@ -1233,13 +1228,6 @@ impl AbilityWireState {
         }
         if self.gwen_boomstick.contains_key(&actor_id) {
             return Some(0);
-        }
-        if self
-            .idris_paths
-            .get(&actor_id)
-            .is_some_and(|paths| paths.cp_unlocked)
-        {
-            return Some(7);
         }
         None
     }
@@ -2439,7 +2427,7 @@ fn sync_dual_form_override(
 /// onto the wire:
 /// - Path buff: `822` (`WeaponPath`), `823` (`CrystalPath`), or `824` (`HybridPath`) with `-1.0`
 /// - WP Blink unlock: `0x041A(idris, 0 -> 2)` (`Ability__Idris__A` -> `Ability__Idris__A_Blink`)
-/// - CP Ranged unlock: `0x041A(idris, 14 -> 7, 15 -> 8)` (`RangedAttack` / `AltRangedAttack`)
+/// - ARAL 01: Crystal Path uses direct basic attack plays without AA overrides.
 fn sync_idris_divergent_paths(
     batch: &mut Vec<Message>,
     state: &mut AbilityWireState,
@@ -2487,13 +2475,6 @@ fn sync_idris_divergent_paths(
         batch.push(packets::override_ability(actor_wire, 0, 2, 0));
     } else if !wp_unlocked && prev.wp_unlocked {
         batch.push(packets::clear_override(actor_wire, 0));
-    }
-    if cp_unlocked && !prev.cp_unlocked {
-        batch.push(packets::override_ability(actor_wire, 14, 7, 0));
-        batch.push(packets::override_ability(actor_wire, 15, 8, 0));
-    } else if !cp_unlocked && prev.cp_unlocked {
-        batch.push(packets::clear_override(actor_wire, 14));
-        batch.push(packets::clear_override(actor_wire, 15));
     }
     if wp_unlocked || cp_unlocked || next_path_buff.is_some() {
         state.idris_paths.insert(
@@ -4599,16 +4580,6 @@ fn collect_tick_frames_with_scope(
                         && active.definition != BuffDefinition::RonaSecondHitAvailable
                     {
                         ov.emit_clear(&mut batch);
-                        // If Idris has Crystal Path unlocked (`14->7, 15->8`), restore his
-                        // ranged basic-attack overrides immediately after consuming `829` (`6`).
-                        if state
-                            .idris_paths
-                            .get(&target)
-                            .is_some_and(|paths| paths.cp_unlocked)
-                        {
-                            batch.push(packets::override_ability(active.target_wire, 14, 7, 0));
-                            batch.push(packets::override_ability(active.target_wire, 15, 8, 0));
-                        }
                     }
                     if !batch.is_empty() {
                         frames.impact_and_cleanup.push((
@@ -4853,6 +4824,7 @@ fn collect_tick_frames_with_scope(
             Event::Lifecycle(LifecycleEvent::Death { id, .. }) => {
                 let mut batch = Vec::new();
                 state.idris_shroudsteps.remove(&id);
+                state.idris_swings.remove(&id);
                 state.alpha_terminations.remove(&id);
                 arc_recursion::interrupt(state, id, world.tick, &mut batch);
                 batch.extend(varya::consume_quick_spear(state, id));
@@ -4950,10 +4922,6 @@ fn collect_tick_frames_with_scope(
                     }
                     if paths.wp_unlocked {
                         batch.push(packets::clear_override(actor_wire, 0));
-                    }
-                    if paths.cp_unlocked {
-                        batch.push(packets::clear_override(actor_wire, 14));
-                        batch.push(packets::clear_override(actor_wire, 15));
                     }
                 }
                 let dead_sim_buff_keys: Vec<(u32, u32)> = state

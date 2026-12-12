@@ -49,11 +49,44 @@ impl BasicProjectileProfile {
     }
 }
 
-/// Idris's ranged chakram `0x040D` profile when crystal/hybrid path enables ranged basic attacks.
+/// ARAL 01 (ff8a37e1), Idris 1500. These are direct 0415 plays, not
+/// replacements of his melee selectors. Both normal hands use CenterBody.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum IdrisBasicAttack {
+    EmpoweredRanged = 10,
+    Ranged = 11,
+    AlternateRanged = 12,
+    EmpoweredMelee = 13,
+    Melee = 14,
+    AlternateMelee = 15,
+}
+
+impl IdrisBasicAttack {
+    #[must_use]
+    pub const fn select(ranged: bool, empowered: bool, alternate: bool) -> Self {
+        match (ranged, empowered, alternate) {
+            (true, true, _) => Self::EmpoweredRanged,
+            (true, false, false) => Self::Ranged,
+            (true, false, true) => Self::AlternateRanged,
+            (false, true, _) => Self::EmpoweredMelee,
+            (false, false, false) => Self::Melee,
+            (false, false, true) => Self::AlternateMelee,
+        }
+    }
+}
+
+/// All 108 ordinary ranged releases with tracked fire used this profile.
 pub const IDRIS_RANGED_PROJECTILE: BasicProjectileProfile = BasicProjectileProfile {
-    muzzle_primary: fnv1a_32_const("Bone_RightHand"),
-    muzzle_alt: fnv1a_32_const("Bone_LeftHand"),
+    muzzle_primary: crate::DEFAULT_MUZZLE_LOCATOR_HASH,
+    muzzle_alt: crate::DEFAULT_MUZZLE_LOCATOR_HASH,
     operand: 122,
+};
+
+/// ARAL 01 records 72211 and 76640, both following selector 10.
+pub const IDRIS_EMPOWERED_PROJECTILE: BasicProjectileProfile = BasicProjectileProfile {
+    operand: 123,
+    ..IDRIS_RANGED_PROJECTILE
 };
 
 /// Stock Gwen Boomstick tracked fire, paired with its special basic selector.
@@ -296,7 +329,12 @@ pub const HERO_BASIC_ATTACKS: [HeroBasicAttackProfile; 61] = [
     melee(EntityTemplate::Grumpjaw, 10, 11, 12),
     ranged(EntityTemplate::Gwen, 8, 9, 10, "AA_1", "AA_1", 25),
     melee(EntityTemplate::Hero057, 8, 9, 10),
-    melee(EntityTemplate::Idris, 14, 15, 16),
+    melee(
+        EntityTemplate::Idris,
+        IdrisBasicAttack::Melee as u8,
+        IdrisBasicAttack::AlternateMelee as u8,
+        16,
+    ),
     ranged(EntityTemplate::Lyra, 8, 9, 10, "Proj", "Proj", 63),
     ranged(EntityTemplate::Malene, 15, 16, 17, "AA", "AA", 68),
     melee(EntityTemplate::Ozo, 13, 14, 15),
@@ -397,6 +435,7 @@ pub fn is_valid_hero_basic_projectile(profile_word: u32, operand: u16) -> bool {
             && (proj.muzzle_primary == profile_word || proj.muzzle_alt == profile_word)
     };
     matches_proj(IDRIS_RANGED_PROJECTILE)
+        || matches_proj(IDRIS_EMPOWERED_PROJECTILE)
         || matches_proj(GWEN_BOOMSTICK_PROJECTILE)
         || HERO_BASIC_ATTACKS
             .iter()

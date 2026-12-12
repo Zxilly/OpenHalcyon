@@ -4689,16 +4689,6 @@ async fn sprint8_empowered_aa_overrides_match_cff0_and_exclude_non_override_hero
             Hero::Baptiste,
         ),
         (
-            BuffDefinition::IdrisAEmpoweredAttackAvailable,
-            [(14, 9), (15, 9), (16, 9)],
-            Hero::Idris,
-        ),
-        (
-            BuffDefinition::IdrisRangedEmpoweredAttackAvailable,
-            [(14, 6), (15, 6), (16, 6)],
-            Hero::Idris,
-        ),
-        (
             BuffDefinition::MaleneLightEmpAttack,
             [(15, 6), (16, 6), (17, 6)],
             Hero::Malene,
@@ -4726,6 +4716,8 @@ async fn sprint8_empowered_aa_overrides_match_cff0_and_exclude_non_override_hero
 
     // 2. Non-override heroes and non-AA buffs must NEVER emit 0x041A.
     for forbidden in [
+        BuffDefinition::IdrisAEmpoweredAttackAvailable,
+        BuffDefinition::IdrisRangedEmpoweredAttackAvailable,
         BuffDefinition::MagnusPerkSpellMark,
         BuffDefinition::CatherineMercilessPursuitSpeed,
         BuffDefinition::RezaBEmpoweredAttack,
@@ -5244,6 +5236,7 @@ mod arc_recursion;
 mod cancel_buttons;
 mod conditional_casts;
 mod dash_recasts;
+mod idris_attacks;
 mod idris_lockout;
 mod leo;
 mod shin_recasts;
@@ -5327,12 +5320,8 @@ async fn sprint10_idris_path_of_the_seeker_unlocks_blink_ranged_and_reconnect_sn
         .filter(|(b, _)| b.actor == idris_wire)
         .map(|(b, _)| (b.key, b.replacement))
         .collect();
-    assert_eq!(
-        overrides,
-        vec![(0, 2), (14, 7), (15, 8)],
-        "PathOfTheSeeker must emit 0x041A(0->2 A_Blink) and 0x041A(14->7, 15->8 Ranged AA)"
-    );
-    assert_eq!(state.active_aa_override_selector(idris), Some(7));
+    assert_eq!(overrides, [(0, 2)]);
+    assert_eq!(state.active_aa_override_selector(idris), None);
 
     // Default cast message for Idris A with WP path unlocked must use `sel=2` (`Ability__Idris__A_Blink`).
     let cast_a = crate::abilities::catalog::default_cast_message(
@@ -5346,8 +5335,7 @@ async fn sprint10_idris_path_of_the_seeker_unlocks_blink_ranged_and_reconnect_sn
     let point_body = PlayPointAbilityBody::read_body(&cast_a.body).expect("PlayPointAbility");
     assert_eq!(point_body.selector, 2);
 
-    // Empowered AA in CP path uses `IdrisRangedEmpoweredAttackAvailable (829 -> 6)` and
-    // restores `(14->7, 15->8)` immediately after consuming `829`.
+    // The empowered ranged attack is a direct play, not a button override.
     let emp_frames = collect_tick_frames(
         &room.world,
         &mut state,
@@ -5378,7 +5366,7 @@ async fn sprint10_idris_path_of_the_seeker_unlocks_blink_ranged_and_reconnect_sn
                 )
             })
     );
-    assert_eq!(state.active_aa_override_selector(idris), Some(6));
+    assert_eq!(state.active_aa_override_selector(idris), None);
 
     let consume_frames = collect_tick_frames(
         &room.world,
@@ -5400,14 +5388,10 @@ async fn sprint10_idris_path_of_the_seeker_unlocks_blink_ranged_and_reconnect_sn
         .filter(|(b, _)| b.actor == idris_wire)
         .map(|(b, _)| (b.key, b.replacement))
         .collect();
-    assert_eq!(
-        restored,
-        vec![(14, 7), (15, 8)],
-        "consuming Idris ranged empowered AA (829) must restore CP ranged overrides (14->7, 15->8)"
-    );
-    assert_eq!(state.active_aa_override_selector(idris), Some(7));
+    assert!(restored.is_empty());
+    assert_eq!(state.active_aa_override_selector(idris), None);
 
-    // Reconnect snapshot replays `824`, `(0->2)`, and `(14->7, 15->8)`.
+    // Reconnect restores 824 and the A blink button.
     let snap = state.reconnect_frames(&room.world, &room.scene_views[0], 0);
     assert!(snap.iter().any(|m| {
         matches!(
@@ -5423,7 +5407,7 @@ async fn sprint10_idris_path_of_the_seeker_unlocks_blink_ranged_and_reconnect_sn
         .filter(|(b, _)| b.actor == idris_wire)
         .map(|(b, _)| (b.key, b.replacement))
         .collect();
-    assert_eq!(snap_ovs, vec![(0, 2), (14, 7), (15, 8)]);
+    assert_eq!(snap_ovs, [(0, 2)]);
 }
 
 #[tokio::test]

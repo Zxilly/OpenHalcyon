@@ -571,6 +571,22 @@ impl Room {
         let mut parities = Vec::with_capacity(events.len());
         for ev in events {
             let alt = match *ev {
+                Event::Combat(CombatEvent::Attack {
+                    source, projectile, ..
+                }) if self
+                    .world
+                    .entities
+                    .gameplay_index(source)
+                    .is_some_and(|idx| {
+                        self.world.entities[idx].type_id == EntityTemplate::Idris.as_raw()
+                    }) =>
+                {
+                    self.ability_wire.select_idris_swing(
+                        source,
+                        self.world.tick,
+                        projectile.is_some(),
+                    )
+                }
                 Event::Combat(CombatEvent::Attack { source, .. }) => {
                     let entry = self.attack_swing_parity.entry(source).or_insert(false);
                     let current = *entry;
@@ -1853,7 +1869,7 @@ impl Room {
                         .get(&source)
                         .copied()
                         .unwrap_or(true);
-                    let aa_override = self.ability_wire.active_aa_override_selector(source);
+                    let aa_override = self.ability_wire.swing_selector(source);
                     if let Some(cancel) =
                         npc_attack::cancel_swing(&self.world, source, alt_swing, aa_override)
                     {
@@ -1882,7 +1898,7 @@ impl Room {
                 }));
             let aa_override = match *ev {
                 Event::Combat(CombatEvent::Attack { source, .. }) => {
-                    self.ability_wire.active_aa_override_selector(source)
+                    self.ability_wire.swing_selector(source)
                 }
                 _ => None,
             };

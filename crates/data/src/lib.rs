@@ -21,8 +21,9 @@ pub use ability_slots::{
 mod basic_attacks;
 pub use basic_attacks::{
     BasicProjectileProfile, GWEN_BOOMSTICK_PROJECTILE, HERO_BASIC_ATTACKS, HeroBasicAttackProfile,
-    IDRIS_RANGED_PROJECTILE, fnv1a_32_const, hero_basic_attack_profile,
-    hero_basic_attack_profile_by_raw, is_valid_hero_basic_projectile, is_valid_hero_basic_selector,
+    IDRIS_EMPOWERED_PROJECTILE, IDRIS_RANGED_PROJECTILE, IdrisBasicAttack, fnv1a_32_const,
+    hero_basic_attack_profile, hero_basic_attack_profile_by_raw, is_valid_hero_basic_projectile,
+    is_valid_hero_basic_selector,
 };
 mod assets;
 pub mod combat_content;
