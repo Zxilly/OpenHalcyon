@@ -365,6 +365,45 @@ class AbsorbedTurretShot(NamedTuple):
     already_capped: bool
 
 
+class TonyBarrier(NamedTuple):
+    instance: int
+    granted: float
+    amount: float
+    first_balance: Optional[Tuple[float, float]] = None
+
+
+class TonyBarrierPair(NamedTuple):
+    granted: float
+    first_t: float
+    first_loss: float
+    second_t: float
+    second_loss: float
+
+
+def confirmed_tony_opener(hero, first_hit, shots, hits, resets, pairs) -> Optional[AbsorbedTurretShot]:
+    """A two-second Tony barrier can absorb both shots before the first HP loss."""
+    if not pairs:
+        return None
+    t, damage = first_hit
+    recent = [shot for shot in shots if t - 5.0 <= shot[0] <= t][-3:]
+    if (len(recent) != 3 or len({pid for _, pid, _ in recent}) != 3
+            or any(target != hero for _, _, target in recent)):
+        return None
+    start, second, third = (fired for fired, _, _ in recent)
+    if (not 0 < t - third <= 1.0 or any(start <= reset <= third for reset in resets)
+            or any(start <= when < t for when, _, _ in hits)):
+        return None
+    # Match consecutive positive residuals to separate releases. In particular,
+    # the zero balance at expiry is never evidence of a projectile landing.
+    for pair in pairs:
+        if (pair.granted <= start < pair.first_t < second < pair.second_t < third
+                and pair.first_t - start <= 1.0 and pair.second_t - second <= 1.0
+                and math.isclose(pair.second_loss, pair.first_loss * 1.625, abs_tol=0.001)
+                and math.isclose(damage, pair.first_loss * 2.25, abs_tol=0.001)):
+            return AbsorbedTurretShot(hero, pair.first_loss, already_capped=False)
+    return None
+
+
 def confirmed_turret_barrier(
     hero, burst, shots, hits, resets, barriers, verified_losses, previous_cap
 ) -> Optional[AbsorbedTurretShot]:
@@ -464,6 +503,51 @@ def tick_start(t: float) -> float:
     if tick <= 0 or struct.pack(">f", t) != struct.pack(">f", tick / REPLAY_TICK_HZ):
         return t
     return struct.unpack(">f", struct.pack(">f", (tick - 1) / REPLAY_TICK_HZ))[0]
+
+
+SKYE_TEMPLATE = 265
+FORWARD_BARRAGE_PROJECTILE = 110
+FORWARD_BARRAGE_DURATION_S = 3.0
+FORWARD_BARRAGE_SHOT_TICKS = REPLAY_TICK_HZ // 10
+
+
+class BarrageEvidence:
+    """Resolve the two-tick shots of Forward Barrage independently of a new basic attack."""
+
+    def __init__(self):
+        self.active = {}
+        self.shots = {}
+        self.arrivals = {}
+        self.hits = set()
+
+    def fire(self, actor, pid, t):
+        start = self.active.get(actor)
+        if start is not None and 0 < t - start <= FORWARD_BARRAGE_DURATION_S:
+            self.shots[pid] = (actor, start, t)
+
+    def detonate(self, pid, t):
+        shot = self.shots.pop(pid, None)
+        if shot is None:
+            return
+        actor, start, fired = shot
+        # Only exact 20 Hz wire labels count. A 100 ms gap on its own
+        # is insufficient evidence to ignore a zero-flight damage burst.
+        before = t
+        for _ in range(FORWARD_BARRAGE_SHOT_TICKS):
+            before = tick_start(before)
+        if fired < t and before == fired:
+            self.arrivals[actor, t] = (pid, start, fired)
+
+    def confirms(self, actor, target, t):
+        current = self.arrivals.get((actor, t))
+        if current is None:
+            return False
+        pid, start, fired = current
+        previous = self.arrivals.get((actor, fired))
+        return (
+            previous is not None and previous[0] != pid and previous[1] == start
+            and (actor, target, fired) in self.hits and (actor, target, t) in self.hits
+        )
 
 
 # Solo Rise c65272bb contains both base shops and all camp markers. The
@@ -793,6 +877,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     summon_debuff_windows: Dict[Tuple[int, int], List[Tuple[float, float]]] = defaultdict(list)
     proj_owner_fire_t: Dict[int, Tuple[int, float]] = {}
     det_prior_proj_ticks: set = set()
+    barrage = BarrageEvidence()
     impact_000a_by_tick: Dict[Tuple[int, float, int, int], List[Tuple[float, int]]] = defaultdict(list)
     impact_000a_tgts_by_tick: Dict[Tuple[int, float, int], set] = defaultdict(set)
     impact_000a_all_hits: Dict[Tuple[int, int], List[Tuple[int, float, float]]] = defaultdict(list)
@@ -828,6 +913,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     hero_barriers = defaultdict(list)
     tony_stats = {}
     pending_tony_grants = {}
+    tony_barrier_pairs = defaultdict(list)
     living_checkpoint = {}
     checkpoint_barriers = {}
     verified_barrier_losses = defaultdict(list)
@@ -988,10 +1074,12 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             window = vanguard_active.pop(key, None)
             if window is not None:
                 window[1] = min(window[1], t)
+        if pending_tony_grants and op in (OP_ACTOR_DEATH, OP_ACTOR_DEAD, OP_ACTOR_RESPAWN) and len(body) >= 4:
+            pending_tony_grants.pop(struct.unpack_from(">I", body)[0], None)
         if (pending_tony_grants and op in (OP_MOD_BUFF_DURATION, OP_CANCEL_BUFF, OP_TIMEOUT_BUFF)
                 and len(body) >= 8):
             actor, instance = struct.unpack_from(">II", body)
-            if actor in pending_tony_grants and pending_tony_grants[actor][0] == instance:
+            if actor in pending_tony_grants and pending_tony_grants[actor].instance == instance:
                 del pending_tony_grants[actor]
         if standard_blitz:
             if (
@@ -1035,6 +1123,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             mb, mf, mp = struct.unpack_from(">3f", body, 74)
             dyn_slot_to_actor[body[745]] = a
             checkpoint_barriers.pop(a, None)
+            pending_tony_grants.pop(a, None)
             if entity_tpl.get(a) == TONY_TEMPLATE:
                 level = struct.unpack_from(">f", body, 294)[0]
                 bonus_hp = struct.unpack_from(">f", body, 50)[0]
@@ -1136,6 +1225,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             a = struct.unpack_from(">I", body, 0)[0]
             if a in tony_stats and body[12] in (0, 40) and t > tony_stats[a][0]:
                 del tony_stats[a]  # HP or level changed since the last declaration.
+                pending_tony_grants.pop(a, None)
             if body[12] == 18:
                 val = struct.unpack_from(">f", body, 8)[0]
                 lyr, sm = body[13], body[14]
@@ -1202,6 +1292,8 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             sel = body[16]
             mark_src_visual(a, t)
             if a in hero_set:
+                if sel == 0 and hero_meta[a]["template"] == SKYE_TEMPLATE:
+                    barrage.active[a] = t
                 ability_casts[a].append(t)
                 if sel <= 5:
                     hero_last_slot_cast_t[(a, sel)] = t
@@ -1405,7 +1497,11 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             tgt, src, dur_b, inst, df = struct.unpack_from(">IIHIH", body, 0)
             buff_inst_to_def[(tgt, inst)] = df
             is_chunk_kf_buff = ci > 0 and (t - chunk_start_t[ci]) <= 0.25
+            if df == TONY_PERK_BARRIER:
+                pending_tony_grants.pop(tgt, None)
             if df == HERO_BARRIER:
+                if tgt in pending_tony_grants and (src != tgt or pending_tony_grants[tgt].granted != t):
+                    del pending_tony_grants[tgt]
                 checkpoint_barriers.pop(tgt, None)
                 # Long-lived barriers can go many seconds without a change.
                 # Only accept an explicit balance, living hero declaration
@@ -1426,7 +1522,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                         # Tony's passive grants a 2s barrier. Sometimes the first
                         # resource sync already reflects a hit absorbed in full.
                         amount = 60.0 + 22.0 * (level - 1) + 0.2 * bonus_hp
-                        pending_tony_grants[tgt] = (inst, t, amount)
+                        pending_tony_grants[tgt] = TonyBarrier(inst, t, amount)
                 if not math.isfinite(dur_h) or dur_h <= 0.0:
                     inf_hero_buff_applied[(tgt, inst)] = (df, t)
                     if df in PERSISTENT_VISUAL_BUFF_DEFS and t < t_max - 10.0:
@@ -1527,11 +1623,20 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                         if sampled + 1.0 < t < until and 0 < value < amount:
                             verified_barrier_losses[a].append((sampled, t, amount - value))
                     if a in pending_tony_grants:
-                        _, granted, amount = pending_tony_grants.pop(a)
-                        if 0 < t - granted < 2.0 and 0 < value < amount:
-                            verified_barrier_losses[a].append((granted, t, amount - value))
+                        grant = pending_tony_grants.pop(a)
+                        if 0 < t - grant.granted < 2.0 and 0 < value < grant.amount:
+                            if grant.first_balance is None:
+                                verified_barrier_losses[a].append((grant.granted, t, grant.amount - value))
+                                pending_tony_grants[a] = grant._replace(first_balance=(t, value))
+                            else:
+                                sampled, before = grant.first_balance
+                                if sampled < t and value < before:
+                                    tony_barrier_pairs[a].append(TonyBarrierPair(
+                                        grant.granted, sampled, grant.amount - before, t, before - value
+                                    ))
                 elif ridx == 4:
                     checkpoint_barriers.pop(a, None)
+                    pending_tony_grants.pop(a, None)
                 elif ridx == 0 and sm == 0:
                     val_r = struct.unpack_from(">f", body, 4)[0]
                     if 0.0 < abs(val_r) < 0.2:
@@ -1722,6 +1827,8 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             pid = struct.unpack_from(">I", body, 0)[0]
             opd = struct.unpack_from(">H", body, 40)[0]
             shooter = dyn_slot_to_actor.get(body[42])
+            if opd == FORWARD_BARRAGE_PROJECTILE:
+                barrage.fire(shooter, pid, t)
             mark_src_visual(shooter, t)
             proj_fire_t[pid] = t
             proj_opd_hist[opd] += 1
@@ -1737,6 +1844,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
         elif op == OP_DETONATE_PROJ and len(body) >= 17:
             det_total += 1
             pid = struct.unpack_from(">I", body, 0)[0]
+            barrage.detonate(pid, t)
             det_per_pid[pid] += 1
             ft = proj_fire_t.get(pid)
             if ft is not None and abs(t - ft) < 0.001:
@@ -1765,6 +1873,8 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                         impact_000a_ty0 += 1
                     if src in hero_set:
                         impact_000a_tgts_by_tick[(ci, round(t, 4), src)].add(tgt)
+                        if ty == 1 and src in barrage.active:
+                            barrage.hits.add((src, tgt, t))
                         if abs(val) >= 50.0:
                             impact_000a_by_tick[(ci, round(t, 4), src, tgt)].append((val, ty))
                             impact_000a_all_hits[(src, tgt)].append((ci, t, val))
@@ -2227,6 +2337,10 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             absorbed = confirmed_turret_barrier(
                 hero_a, b, shots, all_t_hits, resets, hero_barriers, verified_barrier_losses, previous_cap
             )
+            if absorbed is None:
+                absorbed = confirmed_tony_opener(
+                    hero_a, b[0], shots, all_t_hits, resets, tony_barrier_pairs.get(hero_a)
+                )
             if absorbed and not absorbed.already_capped:
                 first_d = absorbed.damage
             ratio_b = max_d / first_d
@@ -2281,6 +2395,8 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
         if not bonuses:
             continue
         if (ci_p, tkey, sh) in det_prior_proj_ticks:
+            continue
+        if barrage.confirms(sh, tg, tp):
             continue
         if any(0.30 <= tp - ct <= 3.5 for ct in hero_tgt_abc_casts.get(sh, ())):
             continue

@@ -648,6 +648,47 @@ class RangedBonusTests(unittest.TestCase):
         self.check_bonus(ranged_bonus_replay(), 1)
         self.check_bonus(ranged_bonus_replay(150, detonation_id=9999), 1)
 
+    def test_forward_barrage_requires_a_matching_earlier_shot_and_impact(self):
+        # Same-roster Solo Rise, 444.10s. The barrage crosses the launch
+        # tick of a basic attack, which reaches the same hero 150ms later.
+        def replay(*, detonation=0xB4D, slot=19, target=1506, ability=0, gap=0.1):
+            def shot(t, pid):
+                return frame(t, 0x040F, struct.pack(">I36xHBB2x", pid, 110, slot, slot))
+
+            def hit(t, victim, amount, word):
+                return frame(
+                    t,
+                    0x041E,
+                    struct.pack(
+                        ">IIfHB7x", victim, 1501, amount, word, int(word == 10)
+                    ),
+                )
+
+            return (
+                frame(440, 0x03F3, hero(265, 1501, 1, 19))
+                + frame(440, 0x03F3, hero(397, 1506, 2, 17))
+                + frame(442.7, 0x0416, struct.pack(">I3fB", 1501, -14, 0, 2, ability))
+                + shot(443.9, 0xB4C)
+                + shot(444.1 - gap, 0xB4D)
+                + hit(444.0, target, -38.57, 10)
+                + frame(444.0, 0x0410, struct.pack(">I3fB", 0xB4C, -7, 0.5, 1.36, 1))
+                + frame(444.1, 0x0415, struct.pack(">IIB", 1501, 1506, 13))
+                + frame(444.1, 0x040D, struct.pack(">I8xH3B5x", 30370, 108, 19, 19, 17))
+                + shot(444.1, 0xB4E)
+                + hit(444.1, 1506, -51.42, 10)
+                + frame(
+                    444.1, 0x0410, struct.pack(">I3fB", detonation, -7, 0.5, 1.36, 1)
+                )
+                + hit(444.25, 1506, -69.87, 5)
+            )
+
+        self.check_bonus(replay(), 0)
+        self.check_bonus(replay(detonation=0xB4E), 1)
+        self.check_bonus(replay(slot=17), 1)
+        self.check_bonus(replay(target=1500), 1)
+        self.check_bonus(replay(ability=1), 1)
+        self.check_bonus(replay(gap=0.099), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
