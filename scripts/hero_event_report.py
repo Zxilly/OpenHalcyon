@@ -10,9 +10,11 @@ import struct
 
 from verify_hero_campaign import load, verify
 from verify_wire_contract import (
+    OP_ACTOR_DEATH,
     OP_APPLY_BUFF_COMPACT,
     OP_APPLY_BUFF_EXTENDED,
     OP_HERO_SPAWN,
+    OP_MOD_ATTR,
     OP_MOD_RES,
     OP_PLAY_PT_ABILITY,
     OP_PLAY_TGT_ABILITY,
@@ -169,11 +171,15 @@ def vgr_events(path, *, include_partial=False):
 
 
 SCENE_SETTINGS = 0x046F
+OP_LEVEL_UP = 0x0434
 ARAL_SCENE = b"*GameMode_Aral_Casual*"
 PREVIEW_BYTES = 48
 ARAL_FRAME_BYTES = {
     SCENE_SETTINGS: 72,
     OP_HERO_SPAWN: 752,
+    OP_LEVEL_UP: 16,
+    OP_ACTOR_DEATH: 16,
+    OP_MOD_ATTR: 24,
     OP_MOD_RES: 16,
     OP_PLAY_TGT_ABILITY: 16,
     OP_PLAY_PT_ABILITY: 24,

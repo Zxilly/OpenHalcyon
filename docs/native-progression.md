@@ -43,6 +43,13 @@ one during Rebooting. Rounding each interpolated capacity to a float
 before subtracting the previous capacity reproduces all nine observed
 deltas. The current body's HP is a separate resource.
 
+Run `python -B scripts/verify_hero_levels.py --solo D:/Temp/c65272bb --aral D:/Temp/ff8a37e1.jsonl`
+to check the ordered messages, including the actor, mode, exact float
+words and transport padding. The checker assumes base Reboot capacity
+without extra energy from items. It covers 9 observed Solo and 93 ARAL
+hero increments across four recordings. The checker skips tower
+increments because they have no hero threshold setter.
+
 Generic layouts retain their existing economy and thresholds. The
 replication ordering and snapshot field values are covered by local
 tests. The captures and offline reader evidence do not establish exact
