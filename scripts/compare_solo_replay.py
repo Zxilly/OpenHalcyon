@@ -44,6 +44,7 @@ class Stream:
     checkpoint: Counter = field(default_factory=Counter)
     live: Counter = field(default_factory=Counter)
     events: dict = field(default_factory=lambda: defaultdict(Counter))
+    damage: dict = field(default_factory=lambda: defaultdict(list))
     last_time: float = 0.0
 
     def declare(self, body):
@@ -79,16 +80,29 @@ class Stream:
             slot = self.actors.get(actor)
             key = f"{op:04X}/{preset:08X}/{mode}"
         elif op == OP_HEALTH_IMPACT:
-            _, source, value, word, school, flags = struct.unpack_from(">IIfHBB", body)
+            target, source, value, word, school, flags = struct.unpack_from(
+                ">IIfHBB", body
+            )
             if not math.isfinite(value):
                 raise ValueError("non-finite health impact")
             slot = self.actors.get(source)
             sign = "-" if value < 0 else "+" if value > 0 else "0"
             key = f"{op:04X}/{sign}/{word:04X}/{school}/{flags}"
+            if value < 0 and slot in self.roster:
+                self.damage[slot, target, self.last_time].append((word, school, flags))
         else:
             return
         if slot in self.roster:
             self.events[slot][key] += 1
+
+    def damage_sequences(self):
+        # Group within a recording before discarding local target IDs.
+        # A simultaneous heal or damage to a different unit may interleave.
+        return Counter(
+            (slot, tuple(hits))
+            for (slot, _, _), hits in self.damage.items()
+            if len(hits) > 1
+        )
 
     def chunk(self, records, first):
         if [(op, len(body)) for _, _, op, body in records[: len(PREAMBLE)]] != PREAMBLE:
@@ -191,6 +205,28 @@ def report(reference, candidate):
         left, right = reference.events[slot].keys(), candidate.events[slot].keys()
         lines.append(
             f"| {slot} | {name} | {len(left & right)} / {len(left)} | {describe(left - right)} | {describe(right - left)} |"
+        )
+    observed = reference.damage_sequences()
+    actual = candidate.damage_sequences()
+    lines.extend(
+        [
+            "",
+            "## Same-target damage order",
+            "",
+            "Each row counts ordered negative 041E operands from one hero to one target at one timestamp.",
+            "Separate attacks can coincide. A zero may mean the attacks never landed together.",
+            f"Shared {len(observed.keys() & actual.keys())} of {len(observed)} reference sequences. Candidate-only sequences {len(actual.keys() - observed.keys())}.",
+            "",
+            "| Slot | Hero | Word / class / flags | Reference | Candidate |",
+            "|---|---|---|---|---|",
+        ]
+    )
+    for (slot, sequence), count in sorted(observed.items()):
+        template = reference.roster[slot][0]
+        name = HERO_TEMPLATE_NAMES.get(template, str(template))
+        order = " → ".join(f"{w:04X}/{s}/{f}" for w, s, f in sequence)
+        lines.append(
+            f"| {slot} | {name} | {order} | {count} | {actual[slot, sequence]} |"
         )
     return "\n".join(lines) + "\n"
 

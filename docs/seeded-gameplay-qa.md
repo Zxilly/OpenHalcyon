@@ -135,8 +135,14 @@ Run both readers after the recorder closes. A short last chunk retains its
 `.vgr.partial` extension even when it contains the statistics and end messages.
 The comparison checks each chunk's compact roster and scene boundary, then
 checks transport alignment on live messages. It separates casts, projectile
-types, cooldown keys and source effects by team and scene slot. The two Tony
-players occupy slots 17 and 21. Checkpoint effects count only towards
+types, cooldown keys, update modes and source effects by team and scene slot.
+For each health impact it compares the sign, presentation word, damage class
+and flags. This distinguishes Baron's splash from a primary rocket and both
+parts of Inara's Dance of Leaves. The two Tony players occupy slots 17
+and 21. The damage order table groups negative operands by timestamp,
+attacker and target before comparing the ordered components. Simultaneous
+independent hits can also appear together. Check the raw records for
+magnitudes and timing. Checkpoint effects count only towards
 checkpoint coverage. They cannot supply evidence for a live ability.
 
 A missing event can reflect a different fight, inventory, visibility or match

@@ -72,6 +72,44 @@ class SoloComparison(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "mismatched hero"):
             report(a, b)
 
+    def test_same_target_damage_order_keeps_multiplicity_and_separates_timestamps(self):
+        def hit(timestamp, target, source, word, school, damage=-1):
+            body = struct.pack(">IIfHBB6x", target, source, damage, word, school, 0)
+            return 0, timestamp, 0x41E, body
+
+        a, b = Stream(), Stream()
+        a.chunk(
+            opening(1500)
+            + [
+                hit(1, 80, 1517, 15, 0),
+                hit(1, 81, 1517, 5, 0),
+                hit(1, 80, 1517, 5, 0, 1),
+                hit(1, 80, 1521, 5, 0),
+                hit(1, 80, 1517, 1, 2),
+                hit(2, 80, 1517, 15, 0),
+            ],
+            True,
+        )
+        b.chunk(
+            opening(1300)
+            + [
+                hit(7, 22, 1317, 1, 2),
+                hit(7, 22, 1317, 15, 0),
+                hit(8, 22, 1317, 15, 0),
+                hit(8, 22, 1317, 15, 0),
+            ],
+            True,
+        )
+        self.assertEqual(a.damage_sequences(), {(17, ((15, 0, 0), (1, 2, 0))): 1})
+        self.assertEqual(len(b.damage_sequences()), 2)
+        self.assertIn("Shared 0 of 1 reference sequences", report(a, b))
+        b.chunk(
+            [(1, 9, op, body) for _, _, op, body in opening(1300)[:13]]
+            + [hit(9, 22, 1317, 15, 0), hit(9, 22, 1317, 1, 2)],
+            False,
+        )
+        self.assertIn("Shared 1 of 1 reference sequences", report(a, b))
+
     def test_checkpoint_never_supplies_live_evidence(self):
         stream = Stream()
         stream.chunk(opening(1500), True)
