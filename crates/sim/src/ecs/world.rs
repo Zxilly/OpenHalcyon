@@ -4600,7 +4600,7 @@ impl Room<'_> {
                     });
                     // Lance is a melee spear hero whose reach is 4.5 units; every
                     // other melee hero is <= 3.8 and every ranged hero (including
-                    // CP-path Idris with +4.0 kit attack range) is >= 5.3.
+                    // Crystal Path Idris) is >= 5.3.
                     let ranged = e.kind == Kind::Hero
                         && (e.stats.range + kit_atk.attack_range) >= 4.
                         && e.type_id != EntityTemplate::Lance.as_raw();
@@ -9752,8 +9752,8 @@ mod tests {
             "WP-unlocked Idris A must emit ForcedMoveKind::Blink, got {cast_events:?}"
         );
 
-        // 2. CP-path unlocked Idris has +4.0 basic attack range and fires a ranged projectile
-        //    immediately on tick+1 from 5.5u away without chasing into melee!
+        // 2. Crystal Path adds 3.8 to Idris's native 2.4 range.
+        assert!((w.entity_attack_range(0) - 6.2).abs() < 0.001);
         let origin = Position { x: -10.0, y: 4.5 };
         w.entities.set_position(0, origin);
         w.entities.set_position(1, Position { x: -4.5, y: 4.5 });

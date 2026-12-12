@@ -14,6 +14,118 @@ fn assert_no_attack_override(messages: &[Message]) {
     }
 }
 
+fn ranges(messages: &[Message]) -> Vec<u32> {
+    messages
+        .iter()
+        .filter_map(|m| {
+            let change = AttributeChange::read(m)?;
+            if change.actor != 1500 || change.index != 16 {
+                return None;
+            }
+            assert_eq!(
+                (change.source, change.layer, change.set_mode),
+                (u32::MAX, 1, 0)
+            );
+            assert!(is_recordable_message(m.clone()));
+            Some(change.value.to_bits())
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn idris_crystal_range_tracks_inventory_even_while_dead_without_stacking() {
+    use halcyon_sim::{BasicItem, LifecycleEvent};
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(EntityTemplate::Idris.as_raw(), 244, 243);
+    let mut room = shared.lock().unwrap();
+    room.world
+        .select_hero(0, "Idris", halcyon_data::GameData::builtin())
+        .unwrap();
+    let actor = room.world.entities[0].id;
+    room.world.entities.set_gold(0, 12_000);
+    let spawn = room.world.entities.position(2);
+    room.world.entities.set_position(0, spawn);
+    let mut state = AbilityWireState::default();
+    let collect = |room: &Room, state: &mut AbilityWireState, events: &[Event]| {
+        let frames =
+            collect_tick_frames(&room.world, state, &room.seats, &room.scene_views, events);
+        frames
+            .impact_and_cleanup
+            .into_iter()
+            .flat_map(|(_, messages)| messages)
+            .collect::<Vec<_>>()
+    };
+    let snapshot = |room: &Room, state: &AbilityWireState| {
+        state.reconnect_frames(&room.world, &room.scene_views[0], 0)
+    };
+    let extend = [0x4073_3333];
+    let reset = [0xc073_3333];
+    let crystal = room
+        .world
+        .purchase(actor, BasicItem::Shatterglass)
+        .unwrap()
+        .granted
+        .instance;
+    let gained = collect(&room, &mut state, &[]);
+    assert_eq!(ranges(&gained), extend);
+    assert_eq!(ranges(&snapshot(&room, &state)), extend);
+    assert!((room.world.entity_attack_range(0) - 6.2).abs() < 0.001);
+    let marker = gained
+        .iter()
+        .find_map(|m| match m.fields() {
+            Ok(Fields::BuffApplication(app)) if app.prefix.definition == 823 => {
+                Some(app.prefix.instance)
+            }
+            _ => None,
+        })
+        .unwrap();
+    room.world.entities.set_hp(0, 0.);
+    let death = collect(
+        &room,
+        &mut state,
+        &[LifecycleEvent::Death {
+            id: actor,
+            killer: 6,
+        }
+        .into()],
+    );
+    assert!(ranges(&death).is_empty());
+    assert!(
+        !death
+            .iter()
+            .any(|m| m.buff_mutation().is_some_and(|b| b.instance == marker))
+    );
+    assert_eq!(ranges(&snapshot(&room, &state)), extend);
+
+    room.world.sell_item(actor, crystal).unwrap();
+    let lost = collect(&room, &mut state, &[]);
+    assert_eq!(ranges(&lost), reset);
+    assert!(lost.windows(2).any(|pair| {
+        pair[0]
+            .buff_mutation()
+            .is_some_and(|b| b.instance == marker)
+            && AttributeChange::read(&pair[1]).is_some_and(|c| c.index == 16)
+    }));
+    assert!(ranges(&snapshot(&room, &state)).is_empty());
+    assert!((room.world.entity_attack_range(0) - 2.4).abs() < 0.001);
+    let crystal = room
+        .world
+        .purchase(actor, BasicItem::Shatterglass)
+        .unwrap()
+        .granted
+        .instance;
+    assert_eq!(ranges(&collect(&room, &mut state, &[])), extend);
+    room.world.purchase(actor, BasicItem::Sorrowblade).unwrap();
+    assert_eq!(room.world.idris_unlocked_paths(actor), (true, true));
+    assert!(ranges(&collect(&room, &mut state, &[])).is_empty());
+    room.world.entities.set_hp(0, 500.);
+    assert!(ranges(&collect(&room, &mut state, &[])).is_empty());
+    assert_eq!(ranges(&snapshot(&room, &state)), extend);
+    room.world.sell_item(actor, crystal).unwrap();
+    assert_eq!(ranges(&collect(&room, &mut state, &[])), reset);
+    assert_eq!(room.world.idris_unlocked_paths(actor), (true, false));
+    assert!(ranges(&snapshot(&room, &state)).is_empty());
+}
+
 fn attacks(messages: &[Message]) -> Vec<(u8, Option<u16>)> {
     let mut attacks = Vec::new();
     for m in messages {

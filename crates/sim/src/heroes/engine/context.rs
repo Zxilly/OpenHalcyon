@@ -3117,7 +3117,7 @@ impl Room<'_> {
         }
         if self.idris_unlocked_paths_index(i).1 {
             // Idris CP path (or Talent_Idris_PathOfTheSeeker) unlocks ranged chakram basic attacks.
-            b.attack_range += 4.0;
+            b.attack_range += halcyon_data::ability_profiles::IDRIS_CRYSTAL_RANGE_BONUS;
         }
         if !self.hero_kit_enabled() && kit.is_none() {
             return b;

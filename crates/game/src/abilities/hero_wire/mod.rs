@@ -30,7 +30,7 @@ use crate::{Room, Seat};
 
 pub(crate) mod alpha;
 mod arc_recursion;
-mod idris;
+pub(crate) mod idris;
 pub(crate) mod inara;
 pub(crate) mod packets;
 pub(crate) mod profiles;
@@ -435,21 +435,21 @@ struct EmpoweredAaOverride {
     standalone_buff: Option<BuffDefinition>,
 }
 
-impl EmpoweredAaOverride {
-    fn punch_range_change(self, delta: f32) -> Message {
-        const ATTACK_RANGE_INDEX: u8 = 16;
-        const ADDITIVE_LAYER: u8 = 1;
-        halcyon_protocol::AttributeChange {
-            actor: self.actor_wire,
-            source: u32::MAX,
-            value: delta,
-            index: ATTACK_RANGE_INDEX,
-            layer: ADDITIVE_LAYER,
-            set_mode: 0,
-        }
-        .message()
+fn attack_range_change(actor: u32, delta: f32) -> Message {
+    const ATTACK_RANGE_INDEX: u8 = 16;
+    const ADDITIVE_LAYER: u8 = 1;
+    halcyon_protocol::AttributeChange {
+        actor,
+        source: u32::MAX,
+        value: delta,
+        index: ATTACK_RANGE_INDEX,
+        layer: ADDITIVE_LAYER,
+        set_mode: 0,
     }
+    .message()
+}
 
+impl EmpoweredAaOverride {
     const fn uniform(actor_wire: u32, keys: [u32; 3], replacement: u32) -> Self {
         Self {
             actor_wire,
@@ -492,11 +492,10 @@ impl EmpoweredAaOverride {
             ));
         }
         if !self.punch_keys.is_empty() {
-            batch.push(
-                self.punch_range_change(
-                    halcyon_data::ability_profiles::TONY_JAWBREAKER_RANGE_BONUS,
-                ),
-            );
+            batch.push(attack_range_change(
+                self.actor_wire,
+                halcyon_data::ability_profiles::TONY_JAWBREAKER_RANGE_BONUS,
+            ));
         }
     }
 
@@ -519,11 +518,10 @@ impl EmpoweredAaOverride {
             batch.push(packets::clear_override(self.actor_wire, key));
         }
         if !self.punch_keys.is_empty() {
-            batch.push(
-                self.punch_range_change(
-                    -halcyon_data::ability_profiles::TONY_JAWBREAKER_RANGE_BONUS,
-                ),
-            );
+            batch.push(attack_range_change(
+                self.actor_wire,
+                -halcyon_data::ability_profiles::TONY_JAWBREAKER_RANGE_BONUS,
+            ));
         }
     }
 }
@@ -1042,9 +1040,7 @@ impl AbilityWireState {
                 {
                     out.push(m);
                 }
-                if paths.wp_unlocked {
-                    out.push(packets::override_ability(actor_wire, 0, 2, 0));
-                }
+                idris::restore_path(&mut out, actor_wire, paths.wp_unlocked, paths.cp_unlocked);
             }
         }
         for (&(actor_id, instance), &ov) in &self.aa_overrides {
@@ -2460,6 +2456,12 @@ fn sync_idris_divergent_paths(
             {
                 batch.push(m);
             }
+            if prev.cp_unlocked && !cp_unlocked {
+                batch.push(attack_range_change(
+                    actor_wire,
+                    -halcyon_data::ability_profiles::IDRIS_CRYSTAL_RANGE_BONUS,
+                ));
+            }
             if let Some(new_def) = new {
                 let inst = state.alloc_buff();
                 packets::apply_buff(actor_wire, actor_wire, inst, new_def, -1.0).map(|m| {
@@ -2471,9 +2473,13 @@ fn sync_idris_divergent_paths(
             }
         }
     };
-    if wp_unlocked && !prev.wp_unlocked {
-        batch.push(packets::override_ability(actor_wire, 0, 2, 0));
-    } else if !wp_unlocked && prev.wp_unlocked {
+    idris::restore_path(
+        batch,
+        actor_wire,
+        wp_unlocked && !prev.wp_unlocked,
+        cp_unlocked && !prev.cp_unlocked,
+    );
+    if !wp_unlocked && prev.wp_unlocked {
         batch.push(packets::clear_override(actor_wire, 0));
     }
     if wp_unlocked || cp_unlocked || next_path_buff.is_some() {
@@ -3404,7 +3410,9 @@ fn collect_housekeeping(
                 );
             }
         }
-        if e.type_id == EntityTemplate::Idris.as_raw() && e.hp() > 0.0 {
+        // ARAL 01: permanent path markers survive death. Inventory
+        // changes while dead still update the path (29307 and 57723).
+        if e.type_id == EntityTemplate::Idris.as_raw() {
             let (wp_unlocked, cp_unlocked) = world.idris_unlocked_paths(e.id);
             let batch = per_source_cleanup.entry(e.id).or_default();
             sync_idris_divergent_paths(batch, state, e.id, actor_wire, wp_unlocked, cp_unlocked);
@@ -4919,17 +4927,6 @@ fn collect_tick_frames_with_scope(
                     }
                 }
                 state.idris_lockouts.remove(&id);
-                if let Some(paths) = state.idris_paths.remove(&id) {
-                    let actor_wire = u32::from(wire_id(id));
-                    if let Some((_, inst)) = paths.path_buff
-                        && let Some(m) = packets::end_buff(actor_wire, inst, false)
-                    {
-                        batch.push(m);
-                    }
-                    if paths.wp_unlocked {
-                        batch.push(packets::clear_override(actor_wire, 0));
-                    }
-                }
                 let dead_sim_buff_keys: Vec<(u32, u32)> = state
                     .sim_buffs
                     .keys()

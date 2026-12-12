@@ -3,6 +3,7 @@ mod children;
 
 use self::ability_timers::RiseAbilityTimers;
 use crate::Room;
+use crate::abilities::hero_wire::idris;
 use crate::modes::{
     aral, fold_blitz,
     scene::{self, spawn_common},
@@ -769,6 +770,7 @@ impl Effects {
                     });
                 self.buffs.retain(|(target, _), buff| {
                     *target != victim || scene::rise_passives::persists_through_death(buff.prefix)
+                        || idris::permanent_paths(buff.prefix).is_some()
                         // c65272bb Alpha keeps instance 10202 through the
                         // next death, with the same deadline as Reboot 048A.
                         || (rise && buff.prefix.definition == BuffDefinition::RebootCooldown.as_raw()
@@ -882,6 +884,9 @@ impl Effects {
             .to_message()
             {
                 out.push(application);
+                if let Some((weapon, crystal)) = idris::permanent_paths(prefix) {
+                    idris::restore_path(out, prefix.target, weapon, crystal);
+                }
                 if let Some(count) = stacks
                     && let Ok(stack) = (halcyon_protocol::BuffStack {
                         target: prefix.target,
@@ -1925,6 +1930,42 @@ mod tests {
         assert!(
             matches!(out[0].fields(), Ok(Fields::BuffApplication(b)) if b.prefix.instance == 9269)
         );
+    }
+
+    #[test]
+    fn idris_crystal_path_replays_range_until_the_item_change_not_death() {
+        // ARAL 01, 13529..13530, death at 27782, removal at 29307.
+        // VGR compact applications omit the live frame's six alignment bytes.
+        let prefix = [0, 0, 5, 220, 0, 0, 5, 220, 188, 0, 0, 0, 22, 15, 3, 55];
+        let path = Message::known(Opcode::ApplyBuffCompact, [&prefix[..], &[0; 6]].concat());
+        let range = Message::known(
+            Opcode::ModifyActorAttribute,
+            [
+                0, 0, 5, 220, 255, 255, 255, 255, 64, 115, 51, 51, 16, 1, 0, 0, 0, 0, 0, 0, 0, 0,
+            ],
+        );
+        let mut effects = Effects::default();
+        effects.observe(1, &[path, range.clone()]);
+        effects.observe(2, &[Message::actor_death(1500, 1504)]);
+        let visible = BTreeSet::from([1500]);
+        let mut out = Vec::new();
+        effects.append(3, &BTreeSet::new(), &mut out);
+        assert!(out.is_empty());
+        effects.append(3, &visible, &mut out);
+        assert_eq!(
+            out,
+            [Message::known(Opcode::ApplyBuffCompact, prefix), range]
+        );
+        effects.observe(
+            4,
+            &[Message::known(
+                Opcode::CancelBuff,
+                [0, 0, 5, 220, 0, 0, 22, 15, 0, 0, 0, 0, 0, 0],
+            )],
+        );
+        out.clear();
+        effects.append(5, &visible, &mut out);
+        assert!(out.is_empty());
     }
 
     #[test]

@@ -17,6 +17,34 @@ const DONT_CATCH_SECONDS: f32 = 0.599_609_4;
 const STAMINA_PAUSE_SECONDS: f32 = 2.2;
 const EMPOWERED_SECONDS: f32 = 4.;
 
+/// The two path flags describe inventory or talent state. A temporary
+/// effect or another actor's buff must never restore a path on seek.
+pub(crate) fn permanent_paths(prefix: BuffPrefix) -> Option<(bool, bool)> {
+    if prefix.target != prefix.source
+        || prefix.duration_bits != BuffApplication::INFINITE_DURATION_BITS
+    {
+        return None;
+    }
+    match BuffDefinition::from_raw(prefix.definition)? {
+        BuffDefinition::IdrisPerkWeaponPath => Some((true, false)),
+        BuffDefinition::IdrisPerkCrystalPath => Some((false, true)),
+        BuffDefinition::IdrisPerkHybridPath => Some((true, true)),
+        _ => None,
+    }
+}
+
+pub(crate) fn restore_path(batch: &mut Vec<Message>, actor: u32, weapon: bool, crystal: bool) {
+    if crystal {
+        batch.push(super::attack_range_change(
+            actor,
+            halcyon_data::ability_profiles::IDRIS_CRYSTAL_RANGE_BONUS,
+        ));
+    }
+    if weapon {
+        batch.push(super::packets::override_ability(actor, 0, 2, 0));
+    }
+}
+
 impl AbilityWireState {
     /// Select once before projecting the attack to observers and either team.
     /// ARAL 01 has 54 same-hand and 46 opposite-hand consecutive ranged

@@ -18,6 +18,10 @@ pub const DEFAULT_MUZZLE_LOCATOR_HASH: u32 = fnv1a_32_const("CenterBody");
 /// Tony's 1.7 base attack then reaches the ability's 3.5 dash distance.
 pub const TONY_JAWBREAKER_RANGE_BONUS: f32 = 1.8;
 
+/// ARAL 01: every Crystal Path (823) grant and removal carries a
+/// matching additive range change (041C index 16, layer 1).
+pub const IDRIS_CRYSTAL_RANGE_BONUS: f32 = 3.8;
+
 /// ARAL 01 (ff8a37e1), nine Shroudstep dashes, excluding the weapon-path blink.
 /// The distance between 042E and 0403 is 4.5 even for a closer 0416 aim.
 pub const IDRIS_DASH_DISTANCE: f32 = 4.5;
