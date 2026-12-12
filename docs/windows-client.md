@@ -64,7 +64,28 @@ request. Reading `logs` does not extend that deadline.
 | `drag X Y X2 Y2` | Hold the left button through eight intermediate moves, then release. |
 | `key q` | Send one of q, w, e, r, 1 through 6, escape, enter, space or tab. |
 | `shot FILE.png` | Write the current 1024 × 576 frame. The destination directory must exist. |
-| `logs` | Read the latest session timeline, including input, bootstrap revision, RPC outcomes and client exit. Timestamps reflect when the controller observed an event. |
+| `logs` | Read input, bootstrap, RPC outcomes, queue transitions, match phases, first client opcodes per stream and client exit. Timestamps reflect when the controller observed an event. |
+
+## Run the Solo Bots Blitz check
+
+After preparation, stop any previous desktop and run
+
+```powershell
+python scripts/check_windows_blitz.py --finish
+```
+
+This starts a fresh offline guest. It drives the 1024 × 576 English UI,
+selects Solo Bots, Blitz, Very Easy and Amael, locks in, waits for the
+scene, chooses a build, upgrades B, moves and aims a point ability.
+The check requires the corresponding client events after entering the
+match. With `--finish` it also waits for the scoreboard, clicks Finish
+and requires a successful `notifyExitPostMatch`. Without the flag it
+stops after the point ability. It saves PNGs and the filtered timeline
+under `target/windows-blitz/<timestamp>` and stops its own desktop.
+
+The check uses coordinates specific to this client and guest layout.
+Inspect the screenshots alongside the timeline. This is an opt-in local
+check that needs the Windows game files. CI runs the fixture tests only.
 
 ## Isolation and evidence
 
@@ -85,11 +106,24 @@ uses server start time as a fallback cohort because local accounts lack a
 creation timestamp. Buff and season manifests use string-valued responses.
 The controller exports no RPC parameters, tokens or response bodies.
 
-In the tested run, clicking Retry produced the bootstrap request and
-successful server responses for guest creation, session start and menu
-requests. The stock executable then exited with code 5. A successful RPC
-only proves the server accepted the request. Menu usability and in-match
-Windows events remain unverified.
+### Windows 102405 mastery contract
+
+The old menu crash happened after a successful `getHeroMastery`. The
+Windows reader at image-relative offset `0x5A5540` iterates the object in
+`returnValue` as a map of players. Each value contains a `heroes` object
+keyed by hero ID. Each hero record contains an integer `mastery`. Including
+profile scalars next to the players caused the reader to look up `heroes`
+on a scalar and exit. A new guest now gets one player keyed by the session
+player UUID with an empty heroes object. The Android response is unchanged.
+
+An unmodified Windows 102405 guest reached the menu and completed a local
+Solo Bots Blitz match. The control stream included lock-in (`0x0463`),
+scene request and confirmation (`0x046E`, `0x0471`), build selection
+(`0x0485`), skill upgrade (`0x0436`), movement (`0x03F4`), point cast
+(`0x0412`), attack targeting (`0x0424`) and item purchase (`0x0439`).
+The match reached `post_match` and returned to the menu. This verifies
+one Windows client flow. Other modes, heroes and populated mastery
+inventories still need independent live checks.
 
 For independent offline checks, use the following with your own extracted
 data and VGR chunk directory.
