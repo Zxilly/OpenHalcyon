@@ -1901,6 +1901,46 @@ impl Room {
                 continue;
             }
             result_frames::append_postgame(&mut phase4_shared, ev, frame.postgame);
+            // The Rise stream drops a hero from the living set after the
+            // death tick. Passive payments (c65272bb) and credit for a
+            // projectile still in flight continue until respawn. Check each
+            // connection's declaration without making the actor visible.
+            if full_broadcast
+                && self.world.is_5v5_enabled()
+                && let Event::Progression(
+                    ProgressionEvent::GoldAward { id, .. }
+                    | ProgressionEvent::PassiveIncomePulse { id, .. }
+                    | ProgressionEvent::XpGain { id, .. }
+                    | ProgressionEvent::Level { id, .. }
+                    | ProgressionEvent::Assist { id, .. }
+                    | ProgressionEvent::CreepScore { id, .. },
+                ) = *ev
+                && !known(id)
+                && self.world.entities.gameplay_index(id).is_some_and(|i| {
+                    self.world.entities[i].kind == Kind::Hero && self.world.entities.hp(i) <= 0.
+                })
+            {
+                for &seat in &declaration_seats {
+                    if !self.scene_views[seat].knows(id) {
+                        continue;
+                    }
+                    let out = &mut seat_frames[seat].phase4_impacts_health;
+                    if let Event::Progression(ProgressionEvent::GoldAward {
+                        amount, reward, ..
+                    }) = *ev
+                    {
+                        out.push(hero_progress::reward_change(
+                            id,
+                            amount as f32,
+                            halcyon_protocol::ActorResource::SpendableGold,
+                            reward,
+                        ));
+                    } else {
+                        hero_progress::append(&self.world, out, ev, |_| true);
+                    }
+                }
+                continue;
+            }
             if hero_progress::append(&self.world, &mut phase4_shared, ev, |id| {
                 !newly_declared.contains(&id)
                     && (known(id)

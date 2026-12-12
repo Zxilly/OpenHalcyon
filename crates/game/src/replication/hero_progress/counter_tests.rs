@@ -1,6 +1,69 @@
 use super::*;
 use halcyon_sim::{Command, LifecycleEvent, Position};
 
+#[tokio::test]
+async fn rise_dead_enemy_receives_delayed_last_hit_and_income_only_after_declaration() {
+    let (_rooms, _, shared, mut rx, _) =
+        crate::protocol_invariants_tests::confirm_solo_room("5v5_bots_solo", None, None);
+    let mut room = shared.lock().unwrap();
+    let id = 10;
+    assert_ne!(room.world.entities[0].team, room.world.entities[9].team);
+    assert!(room.scene_views[0].knows(id));
+    room.world.entities.set_hp(9, 0.);
+    room.replicate(&[LifecycleEvent::Death { id, killer: 3 }.into()]);
+    while rx.try_recv().is_ok() {}
+    // easy23: Baron's shot killed a ranged minion 1.05 seconds after
+    // his death. The earlier stream omitted both the payout and 14/15.
+    let rewards: [Event; 6] = [
+        ProgressionEvent::GoldAward {
+            id,
+            amount: 35,
+            reward: RewardSource::LaneLastHit,
+        }
+        .into(),
+        ProgressionEvent::CreepScore { id, ambient: false }.into(),
+        ProgressionEvent::XpGain {
+            id,
+            amount: 20.,
+            reward: RewardSource::Bounty,
+        }
+        .into(),
+        ProgressionEvent::Level { id, level: 2 }.into(),
+        ProgressionEvent::Assist { id, shared: false }.into(),
+        ProgressionEvent::PassiveIncomePulse {
+            id,
+            gold: 0.3,
+            xp: 0.06,
+        }
+        .into(),
+    ];
+    for declared in [true, false] {
+        if !declared {
+            assert!(room.scene_views[0].release_effect(id));
+        }
+        room.replicate(&rewards);
+        let messages: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+            .flat_map(|delivery| delivery.into_records())
+            .collect();
+        let updates: Vec<_> = messages
+            .iter()
+            .filter_map(ResourceChange::read)
+            .filter(|row| row.actor == 1509 && row.index >= 6)
+            .map(|row| row.index)
+            .collect();
+        let levels = messages
+            .iter()
+            .filter(|m| m.is(crate::Opcode::LevelUp) && m.body.starts_with(&1509u32.to_be_bytes()))
+            .count();
+        assert_eq!(levels, usize::from(declared));
+        if declared {
+            assert_eq!(updates, [6, 14, 15, 8, 11, 12, 6, 8]);
+        } else {
+            assert!(updates.is_empty());
+        }
+    }
+}
+
 fn assert_frames(out: &[Message], fixture: &[(u16, &str)]) {
     assert_eq!(out.len(), fixture.len());
     for (m, (opcode, bytes)) in out.iter().zip(fixture) {
