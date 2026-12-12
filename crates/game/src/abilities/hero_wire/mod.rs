@@ -4180,6 +4180,7 @@ fn collect_tick_frames_with_scope(
                 source,
                 slot,
                 target,
+                ..
             }) => {
                 let dslot = data_slot(slot);
                 if cast_released_slots.insert((source, dslot)) {

@@ -64,6 +64,7 @@ fn overlapping_bulwark_and_fire_match_baseline() {
     let mut trace = Sha256::new();
     let mut events_only = Sha256::new();
     let mut full_events = Sha256::new();
+    let mut before_release_costs = Sha256::new();
     let mut casts = 0;
     for tick in 1..=150 {
         if tick == 20 || tick == 60 {
@@ -76,12 +77,20 @@ fn overlapping_bulwark_and_fire_match_baseline() {
                 },
             );
         }
-        let events = world.step();
+        let mut events = world.step();
         casts += events
             .iter()
             .filter(|event| matches!(event, Event::Combat(CombatEvent::Cast { .. })))
             .count();
         serde_json::to_writer(&mut full_events, &events).unwrap();
+        // Keep checking the entire historical trace as well. Only the
+        // release's optional debit was added to the serialized event.
+        for event in &mut events {
+            if let Event::Combat(CombatEvent::CastReleased { energy_spent, .. }) = event {
+                assert!(energy_spent.take().is_some_and(|cost| cost > 0.));
+            }
+        }
+        serde_json::to_writer(&mut before_release_costs, &events).unwrap();
         let legacy_events: Vec<&Event> = events
             .iter()
             .filter(|event| {
@@ -111,6 +120,10 @@ fn overlapping_bulwark_and_fire_match_baseline() {
     );
     assert_eq!(
         format!("{:x}", full_events.finalize()),
+        "8dc6e6ef37b49b5dd58e1e9ef7310c1097a9869e0bef8db69939430913ce9465"
+    );
+    assert_eq!(
+        format!("{:x}", before_release_costs.finalize()),
         "6e6654cff0286e7ad6d9e216a261694ecc236a7ce53df402bc279d4ea0aefa49"
     );
     // Arcane Renewal changes these casters' energy while preserving the event stream.

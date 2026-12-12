@@ -2602,6 +2602,7 @@ async fn collect_tick_frames_projects_authoritative_lifecycle_without_speculatio
             source: kestrel,
             slot: AbilitySlot::A,
             target: CastTarget::Point(Position { x: 20.0, y: 0.0 }),
+            energy_spent: None,
         }),
         Event::Combat(CombatEvent::ProjectileEnded {
             projectile: proj_id,
@@ -3295,6 +3296,7 @@ async fn sprint4_fog_projectiles_child_warnings_channel_pulse_and_adagio_burn() 
             source: baron,
             slot: AbilitySlot::A,
             target: CastTarget::Point(saw_pos),
+            energy_spent: None,
         }),
     ];
     let f_fog = collect_tick_frames(
@@ -3370,6 +3372,7 @@ async fn sprint4_fog_projectiles_child_warnings_channel_pulse_and_adagio_burn() 
             source: adagio,
             slot: AbilitySlot::A,
             target: CastTarget::Entity(saw),
+            energy_spent: None,
         })],
     );
     assert!(
@@ -3634,11 +3637,13 @@ async fn sprint6_reconnect_frames_rebuilds_children_zones_buffs_and_overrides() 
             source: ardan,
             slot: AbilitySlot::C,
             target: CastTarget::Point(ardan_pos),
+            energy_spent: None,
         }),
         Event::Combat(CombatEvent::CastReleased {
             source: kestrel,
             slot: AbilitySlot::B,
             target: CastTarget::Point(ardan_pos),
+            energy_spent: None,
         }),
         Event::Combat(CombatEvent::BuffApplied {
             buff: ActiveSimBuff {
@@ -3798,6 +3803,7 @@ async fn sprint6_official_0419_whitelist_emits_grace_silvernail_b_and_shin_c2() 
             source: grace,
             slot: AbilitySlot::A,
             target: CastTarget::Entity(shin),
+            energy_spent: None,
         })],
     );
     let grace_a_pfx: Vec<u32> = grace_a
@@ -3858,6 +3864,7 @@ async fn sprint6_official_0419_whitelist_emits_grace_silvernail_b_and_shin_c2() 
             source: silvernail,
             slot: AbilitySlot::B,
             target: CastTarget::Point(aim),
+            energy_spent: None,
         })],
     );
     let sn_b_pfx: Vec<u32> = sn_b
@@ -3881,6 +3888,7 @@ async fn sprint6_official_0419_whitelist_emits_grace_silvernail_b_and_shin_c2() 
                 source: shin,
                 slot: AbilitySlot::C,
                 target: CastTarget::Point(aim),
+                energy_spent: None,
             }),
             Event::Combat(CombatEvent::AbilityOverrideChanged {
                 source: shin,
@@ -3909,6 +3917,7 @@ async fn sprint6_official_0419_whitelist_emits_grace_silvernail_b_and_shin_c2() 
             source: shin,
             slot: AbilitySlot::C,
             target: CastTarget::Point(aim),
+            energy_spent: None,
         })],
     );
     let shin_c2_pfx: Vec<u32> = shin_c2
@@ -3972,6 +3981,7 @@ async fn sprint6_churnwalker_chains_apply_775_pull_777_cancel_on_c_and_reconnect
                 source: cw,
                 slot: AbilitySlot::A,
                 target: CastTarget::Point(victim_pos),
+                energy_spent: None,
             }),
         ],
     );
@@ -4027,6 +4037,7 @@ async fn sprint6_churnwalker_chains_apply_775_pull_777_cancel_on_c_and_reconnect
                 source: cw,
                 slot: AbilitySlot::B,
                 target: CastTarget::SelfCast,
+                energy_spent: None,
             }),
             crystal_ability_hit(120.0),
         ],
@@ -4058,6 +4069,7 @@ async fn sprint6_churnwalker_chains_apply_775_pull_777_cancel_on_c_and_reconnect
                 source: cw,
                 slot: AbilitySlot::C,
                 target: CastTarget::Point(victim_pos),
+                energy_spent: None,
             }),
             crystal_ability_hit(300.0),
         ],
@@ -4112,6 +4124,7 @@ async fn sprint6_1_reim_a_spire_debuff_attribution_and_0441_anti_flood() {
             source: reim,
             slot: AbilitySlot::A,
             target: CastTarget::Point(taka_pos),
+            energy_spent: None,
         })],
     );
     let reim_a_msgs: Vec<&Message> = reim_a
@@ -5630,6 +5643,7 @@ async fn vox_authoritative_projectiles_project_all_three_slots_per_view() {
         source: vox,
         slot: AbilitySlot::A,
         target: CastTarget::Point(Position { x: 11.0, y: 0.0 }),
+        energy_spent: None,
     })];
     let dash = collect_tick_frames(
         &room.world,
@@ -6890,6 +6904,7 @@ async fn tony_jawbreaker_replaces_punches_and_restores_only_the_live_stage() {
                     source: actor,
                     slot: AbilitySlot::A,
                     target: CastTarget::SelfCast,
+                    energy_spent: None,
                 }),
                 apply(SimBuffKind::TonyAChargedAttack1, 0x2500, 4.),
                 apply(SimBuffKind::TonyASpeedBoostAndDamage, 0x2501, 4.),

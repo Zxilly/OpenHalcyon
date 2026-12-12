@@ -1275,6 +1275,7 @@ impl Room<'_> {
                     source: src,
                     slot: c.slot,
                     target: c.target,
+                    energy_spent: validated.energy_spent,
                 }
                 .into(),
             );
@@ -1309,6 +1310,7 @@ impl Room<'_> {
                     source: src,
                     slot: c.slot,
                     target: c.target,
+                    energy_spent: None,
                 }
                 .into(),
             );
@@ -1346,6 +1348,7 @@ impl Room<'_> {
                     source: src,
                     slot: c.slot,
                     target: c.target,
+                    energy_spent: None,
                 }
                 .into(),
             );
@@ -1395,6 +1398,7 @@ impl Room<'_> {
                 source: src,
                 slot: c.slot,
                 target: c.target,
+                energy_spent: (s != Skill::Chakram && rule.cost > 0.).then_some(rule.cost),
             }
             .into(),
         );

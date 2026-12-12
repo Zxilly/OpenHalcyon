@@ -443,6 +443,10 @@ pub enum CombatEvent {
         source: u32,
         slot: AbilitySlot,
         target: CastTarget,
+        /// Cost actually charged at release, excluding secondary resources,
+        /// up-front channel costs and free recasts.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        energy_spent: Option<f32>,
     },
     CastCancelled {
         source: u32,

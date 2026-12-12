@@ -12,6 +12,7 @@ use crate::{Event, Kind, Position, Room, StealthKind, StealthSource, TICK_HZ};
 pub(crate) struct ValidatedKitCast {
     pub(crate) rank: u8,
     pub(crate) cost: f32,
+    pub(crate) energy_spent: Option<f32>,
     pub(crate) cooldown_ticks: u64,
 }
 
@@ -2825,6 +2826,8 @@ impl Room<'_> {
         Ok(ValidatedKitCast {
             rank: eval_rank,
             cost,
+            energy_spent: (spec.resource == ResourceKind::Energy && cost > 0. && !is_recast)
+                .then_some(cost),
             cooldown_ticks: cd_ticks,
         })
     }
@@ -2842,6 +2845,7 @@ impl Room<'_> {
             rank: eval_rank,
             cost,
             cooldown_ticks: cd_ticks,
+            ..
         } = validated;
         let ab = self
             .active_ability_spec(i, slot)
