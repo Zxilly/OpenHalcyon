@@ -2679,7 +2679,7 @@ fn collect_cast_release_followup(
         && slot == AbilitySlot::C
         && !world.rona_whirlwind_active(source)
     {
-        collect_cancel_cleanup(world, state, source, frames);
+        collect_cancel_cleanup(world, state, source, Some(slot), frames);
         return;
     }
     let Some(profile) = hero_wire_profile(actor.type_id) else {
@@ -3076,6 +3076,9 @@ fn collect_cast_release_followup(
             ));
         }
     } else if let Some(rec) = slot_spec.recast
+        // Only an empowered Shin cast spends Heat and opens a second action.
+        && (actor.type_id != EntityTemplate::Shin.as_raw()
+            || world.actor_ability_recast_stage(source, slot).is_some())
         && !(actor.type_id == EntityTemplate::Anka.as_raw()
             && slot == AbilitySlot::A
             && sim_spawned_projectile)
@@ -3193,8 +3196,12 @@ fn collect_cancel_cleanup(
     world: &World,
     state: &mut AbilityWireState,
     caster_id: u32,
+    slot: Option<AbilitySlot>,
     frames: &mut AbilityTickFrames,
 ) {
+    if let Some(slot) = slot {
+        state.cast_started.remove(&(caster_id, data_slot(slot)));
+    }
     let mut batch = Vec::new();
     let caster_wire = u32::from(wire_id(caster_id));
     let whirlwind_tail = world.rona_whirlwind_buffs(caster_id);
@@ -3203,7 +3210,7 @@ fn collect_cancel_cleanup(
     }
     let mut keep_recasts = Vec::with_capacity(state.recasts.len());
     for rec in state.recasts.drain(..) {
-        if rec.caster_id == caster_id {
+        if rec.caster_id == caster_id && slot.is_none_or(|slot| rec.slot == slot) {
             batch.extend(rec.clear_message());
             if rec.cd_on_recast {
                 batch.push(packets::modify_cooldown(
@@ -4170,7 +4177,7 @@ fn collect_tick_frames_with_scope(
                         vec![packets::cancel_ability(actor_wire, selector, false)],
                     ));
                 }
-                collect_cancel_cleanup(world, state, source, &mut frames);
+                collect_cancel_cleanup(world, state, source, Some(slot), &mut frames);
             }
             // `CombatEvent::ForcedMove` is encoded exclusively by Track 2 `phase2_movement`
             // (which also suppresses same-tick `0x042E`) to prevent duplicate `0x0403`/`0x0409`/`0x0402`.
@@ -5216,12 +5223,11 @@ pub(super) fn on_cast(
 }
 
 /// Legacy bridge: handle explicit player cast/channel cancellation (`0x0414`).
-pub(crate) fn on_cancel(room: &mut Room, caster_id: u32) {
-    let _ = room.world.cancel_rona_whirlwind(caster_id);
+pub(crate) fn on_cancel(room: &mut Room, caster_id: u32, slot: Option<AbilitySlot>) {
     let mut state = std::mem::take(&mut room.ability_wire);
     state.maybe_reset_for_tick(room.world.tick);
     let mut frames = AbilityTickFrames::default();
-    collect_cancel_cleanup(&room.world, &mut state, caster_id, &mut frames);
+    collect_cancel_cleanup(&room.world, &mut state, caster_id, slot, &mut frames);
     room.ability_wire = state;
     deliver_frames_to_room(room, frames);
 }

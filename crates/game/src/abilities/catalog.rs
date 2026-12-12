@@ -1522,6 +1522,14 @@ pub(super) fn decode_cast_intent(
     }
 }
 
+fn finish_slot_cancel(room: &mut Room, seat: usize, slot: AbilitySlot) {
+    room.seats[seat]
+        .native_abilities
+        .catalog_cast
+        .take_if(|pending| pending.slot == slot);
+    native_abilities::hero_wire::on_cancel(room, room.world.entities[seat].id, Some(slot));
+}
+
 pub(crate) fn receive(room: &mut Room, seat: usize, m: Message) -> Vec<Message> {
     let id = room.world.entities[seat].id;
     let hero = room.world.entities[seat].type_id;
@@ -1530,14 +1538,12 @@ pub(crate) fn receive(room: &mut Room, seat: usize, m: Message) -> Vec<Message> 
 
     match m.known_opcode() {
         Some(Opcode::RequestCancelAbility)
-            if matches!(
-                halcyon_data::EntityTemplate::from_raw(hero),
-                Some(
-                    halcyon_data::EntityTemplate::Skye
-                        | halcyon_data::EntityTemplate::Ylva
-                        | halcyon_data::EntityTemplate::Saw
-                )
-            ) =>
+            if hero_profile(hero).is_some_and(|profile| {
+                profile
+                    .selectors
+                    .iter()
+                    .any(|spec| matches!(spec.role, CatalogSlotRole::Cancel(_)))
+            }) =>
         {
             let Ok(request) = halcyon_protocol::RequestCancelAbilityBody::read_padded_zero(&m.body)
             else {
@@ -1547,20 +1553,13 @@ pub(crate) fn receive(room: &mut Room, seat: usize, m: Message) -> Vec<Message> 
                 return Vec::new();
             };
             let slot = spec.role.slot();
-            let is_saw = hero == halcyon_data::EntityTemplate::Saw.as_raw();
-            let cancelled = match slot {
-                AbilitySlot::A => {
-                    room.world.cancel_skye_barrage(id) || room.world.cancel_ylva_charge(id)
-                }
-                AbilitySlot::B if is_saw => room.world.cancel_saw_suppressing_fire(id),
-                _ => false,
-            };
-            if is_saw && !cancelled {
+            if room.world.cancel_native_ability(id, slot) {
+                finish_slot_cancel(room, seat, slot);
+            } else if !matches!(
+                halcyon_data::EntityTemplate::from_raw(hero),
+                Some(halcyon_data::EntityTemplate::Skye | halcyon_data::EntityTemplate::Ylva)
+            ) {
                 return Vec::new();
-            }
-            if cancelled {
-                room.seats[seat].native_abilities.catalog_cast = None;
-                native_abilities::hero_wire::on_cancel(room, id);
             }
             let selector = learn_operand(hero, slot).unwrap_or(request.ability_slot);
             let cancel = cancel_message(wire, selector, false);
@@ -1582,7 +1581,7 @@ pub(crate) fn receive(room: &mut Room, seat: usize, m: Message) -> Vec<Message> 
                 .unwrap_or(0);
             let cancel = cancel_message(wire, selector, false);
             native_abilities::witness(room, id, None, &cancel, None);
-            native_abilities::hero_wire::on_cancel(room, id);
+            native_abilities::hero_wire::on_cancel(room, id, None);
             vec![m, cancel]
         }
         Some(Opcode::RequestUpgradeAbility) => {
@@ -1632,28 +1631,13 @@ pub(crate) fn receive(room: &mut Room, seat: usize, m: Message) -> Vec<Message> 
             };
             match intent {
                 CatalogCastIntent::Cancel { slot, reply } => {
-                    if hero == halcyon_data::EntityTemplate::Saw.as_raw()
-                        && !room.world.cancel_saw_suppressing_fire(id)
+                    if !room.world.cancel_native_ability(id, slot)
+                        && hero != halcyon_data::EntityTemplate::Skye.as_raw()
                     {
                         return Vec::new();
                     }
-                    if hero == halcyon_data::EntityTemplate::Ylva.as_raw()
-                        && !room.world.cancel_ylva_charge(id)
-                    {
-                        return Vec::new();
-                    }
-                    if hero == halcyon_data::EntityTemplate::Rona.as_raw()
-                        && !room.world.rona_whirlwind_active(id)
-                    {
-                        return Vec::new();
-                    }
-                    if hero == halcyon_data::EntityTemplate::Skye.as_raw() && slot == AbilitySlot::A
-                    {
-                        room.world.cancel_skye_barrage(id);
-                    }
-                    room.seats[seat].native_abilities.catalog_cast = None;
                     native_abilities::witness(room, id, None, &reply, None);
-                    native_abilities::hero_wire::on_cancel(room, id);
+                    finish_slot_cancel(room, seat, slot);
                     vec![m, reply]
                 }
                 CatalogCastIntent::Cast {

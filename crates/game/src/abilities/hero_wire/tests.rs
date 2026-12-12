@@ -1065,6 +1065,8 @@ async fn all_57_playable_heroes_emit_authentic_typed_wire_packets_for_abc() {
                 );
             }
             if let Some(recast) = slot_spec.recast {
+                // This first A-B-C sequence builds Heat; the next cast can spend it.
+                let unempowered = type_id == EntityTemplate::Shin.as_raw();
                 let direct = type_id == EntityTemplate::Ylva.as_raw() && slot == AbilitySlot::A
                     || DIRECT_RECAST_FIXTURES.contains(&(
                         type_id,
@@ -1083,7 +1085,7 @@ async fn all_57_playable_heroes_emit_authentic_typed_wire_packets_for_abc() {
                                 },
                             )
                     }),
-                    !direct,
+                    !direct && !unempowered,
                     "{hero_name} {slot:?} unexpected primary override behavior"
                 );
             }
@@ -3867,18 +3869,26 @@ async fn sprint6_official_0419_whitelist_emits_grace_silvernail_b_and_shin_c2() 
     assert_eq!(sn_b_pfx, vec![EFFECT_SILVERNAIL_B_WARNING]);
     assert!(halcyon_data::lookup_pfx_by_hash(EFFECT_SILVERNAIL_B_WARNING).is_some());
 
-    // 3. Shin C1 opens recast without 0x0419; Shin C2 recast emits Effect_Shin_C2_Cast_WIP (0xb0a02a4c).
+    // 3. Empowered Shin C opens recast without 0x0419; C2 emits Effect_Shin_C2_Cast_WIP (0xb0a02a4c).
     room.world.tick += 5;
     let shin_c1 = collect_tick_frames(
         &room.world,
         &mut state,
         &room.seats,
         &room.scene_views,
-        &[Event::Combat(CombatEvent::CastReleased {
-            source: shin,
-            slot: AbilitySlot::C,
-            target: CastTarget::Point(aim),
-        })],
+        &[
+            Event::Combat(CombatEvent::CastReleased {
+                source: shin,
+                slot: AbilitySlot::C,
+                target: CastTarget::Point(aim),
+            }),
+            Event::Combat(CombatEvent::AbilityOverrideChanged {
+                source: shin,
+                slot: AbilitySlot::C,
+                stage: 1,
+                remaining_seconds: 3.5,
+            }),
+        ],
     );
     assert!(
         !shin_c1
@@ -5141,6 +5151,7 @@ async fn sprint10_residual_effects_cleaned_child_040b_rona_580_malene_874_and_pe
     );
 }
 
+mod cancel_buttons;
 mod conditional_casts;
 mod dash_recasts;
 mod idris_lockout;

@@ -4055,9 +4055,58 @@ impl Room<'_> {
         true
     }
 
-    /// The native cancel button already confirms the cancellation to the
-    /// caster and witnesses. Stop only SAW's windup or beam without queuing
-    /// a second CastCancelled event, and keep the cooldown after release.
+    // The native request already confirms cancellation to the caster and witnesses.
+    // Don't queue a second CastCancelled event or refund an already released cast.
+    fn cancel_native_windup(&mut self, i: usize, slot: AbilitySlot) -> bool {
+        if self.entities.cast(i).is_none_or(|cast| cast.slot != slot) {
+            return false;
+        }
+        let actor_id = self.entities[i].id;
+        self.entities.take_cast(i, self.state.tick);
+        // A request and its cancel can both arrive before the next tick.
+        self.state.pending_item_events.retain(|ev| {
+            !matches!(ev, Event::Combat(crate::CombatEvent::CastStarted {
+                source, slot: started, ..
+            }) if *source == actor_id && *started == slot)
+        });
+        true
+    }
+
+    /// Cancel a live windup, channel or recast window owned by the selected slot.
+    pub fn cancel_native_ability(&mut self, actor_id: u32, slot: AbilitySlot) -> bool {
+        use halcyon_data::EntityTemplate as Hero;
+
+        let Some(i) = self.index(actor_id) else {
+            return false;
+        };
+        let Some(hero) = Hero::from_raw(self.entities[i].type_id) else {
+            return false;
+        };
+        match (hero, slot) {
+            (Hero::Skye, AbilitySlot::A) => self.cancel_skye_barrage(actor_id),
+            (Hero::Ylva, AbilitySlot::A) => self.cancel_ylva_charge(actor_id),
+            (Hero::Saw, AbilitySlot::B) => self.cancel_saw_suppressing_fire(actor_id),
+            // Karas's blade belongs to the projectile system once released.
+            (Hero::Karas, AbilitySlot::A) => self.cancel_native_windup(i, slot),
+            (Hero::Rona, AbilitySlot::C) => {
+                let pending = self.cancel_native_windup(i, slot);
+                self.cancel_rona_whirlwind(actor_id) || pending
+            }
+            (Hero::Miho, AbilitySlot::B) | (Hero::Shin, AbilitySlot::C) => {
+                let pending = self.cancel_native_windup(i, slot);
+                if self.actor_ability_recast_stage(actor_id, slot).is_none() {
+                    return pending;
+                }
+                let mut events = Vec::new();
+                HeroKitContext::new(self, &mut events, i).clear_recast(slot);
+                self.state.pending_item_events.extend(events);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Stop only SAW's windup or beam, keeping the cooldown after release.
     pub fn cancel_saw_suppressing_fire(&mut self, actor_id: u32) -> bool {
         let Some(i) = self.index(actor_id) else {
             return false;
@@ -4065,18 +4114,7 @@ impl Room<'_> {
         if self.entities[i].type_id != halcyon_data::EntityTemplate::Saw.as_raw() {
             return false;
         }
-        if self
-            .entities
-            .cast(i)
-            .is_some_and(|cast| cast.slot == AbilitySlot::B)
-        {
-            self.entities.take_cast(i, self.state.tick);
-            // A request and its cancel can both arrive before the next tick.
-            self.state.pending_item_events.retain(|ev| {
-                !matches!(ev, Event::Combat(crate::CombatEvent::CastStarted {
-                    source, slot: AbilitySlot::B, ..
-                }) if *source == actor_id)
-            });
+        if self.cancel_native_windup(i, AbilitySlot::B) {
             return true;
         }
         HeroKitContext::new(self, &mut Vec::new(), i).remove_owned_effects(|effect| {

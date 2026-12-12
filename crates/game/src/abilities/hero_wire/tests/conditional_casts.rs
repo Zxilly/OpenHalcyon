@@ -2,7 +2,7 @@
 use super::*;
 use halcyon_protocol::{CancelAbilityBody, RequestCancelAbilityBody};
 
-fn tick_peers(
+pub(super) fn tick_peers(
     room: &mut Room,
     owner: &mut mpsc::Receiver<Delivery>,
     ally: &mut mpsc::Receiver<Delivery>,
